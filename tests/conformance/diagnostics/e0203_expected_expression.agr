@@ -1,0 +1,4 @@
+// test: e0203_expected_expression
+// expect-error: E0203
+// expect-error-span: 4:22-4:23
+i32 main() { i32 x = ; return 0; }

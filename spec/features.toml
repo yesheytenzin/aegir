@@ -1,0 +1,895 @@
+# Aegir M0 feature matrix and conformance-test index.
+# Version: 0.1.0-m0
+#
+# Schema per [[feature]] entry:
+#   id            stable feature identifier (area.name; diagnostics use diag.<CODE>)
+#   summary       one-line description
+#   spec          array of spec section identifiers ("01.5", "09.2", ...)
+#   grammar_rules array of production names from grammar/grammar.ebnf (may be empty)
+#   tests         array of conformance test paths under tests/conformance/
+#                 (self-describing .agr files with // expect / // expect-error /
+#                  // expect-exit / // expect-stderr directives; see spec/00.8)
+#   status        "accepted" (normative in M0) or "deferred" (not in M0)
+#   note          optional; required when tests is empty (why no conformance test)
+#
+# Every grammar production in grammar/grammar.ebnf appears in at least one
+# accepted row's grammar_rules. Every registered diagnostic/trap code appears in
+# a diag.<CODE> row. Deferred rows point to spec section 00.6.
+
+schema = 1
+version = "0.1.0-m0"
+
+# ---------------------------------------------------------------------------
+# Lexical features
+# ---------------------------------------------------------------------------
+
+[[feature]]
+id = "lex.identifiers"
+summary = "ASCII identifiers [A-Za-z_][A-Za-z0-9_]*, case-sensitive, max 255 bytes"
+spec = ["01.5", "01.9"]
+grammar_rules = ["identifier", "letter"]
+tests = ["tests/conformance/syntax/identifiers.agr"]
+status = "accepted"
+
+[[feature]]
+id = "lex.comments"
+summary = "Line comments // and non-nested block comments /* ... */"
+spec = ["01.4"]
+grammar_rules = ["line_comment", "block_comment"]
+tests = ["tests/conformance/syntax/comments.agr"]
+status = "accepted"
+
+[[feature]]
+id = "lex.whitespace_newlines"
+summary = "Whitespace includes LF/CR/tab/space; newlines are not statement terminators"
+spec = ["01.2", "01.3"]
+grammar_rules = ["whitespace"]
+tests = ["tests/conformance/syntax/newlines.agr"]
+status = "accepted"
+
+[[feature]]
+id = "lex.int_literals"
+summary = "Decimal integer literals with underscores between digits, value 0..2^64-1"
+spec = ["01.6"]
+grammar_rules = ["int_literal", "digit"]
+tests = ["tests/conformance/types/int_literals.agr", "tests/conformance/types/literal_underscores.agr", "tests/conformance/types/literal_bounds.agr"]
+status = "accepted"
+
+[[feature]]
+id = "lex.string_literals"
+summary = "Double-quoted string literals with escapes \\n \\t \\\\ \\\" \\0"
+spec = ["01.7"]
+grammar_rules = ["string_literal", "string_char", "escape"]
+tests = ["tests/conformance/types/string_escapes.agr"]
+status = "accepted"
+
+[[feature]]
+id = "lex.bool_literals"
+summary = "Boolean literals true and false"
+spec = ["01.5", "04.2"]
+grammar_rules = ["bool_literal"]
+tests = ["tests/conformance/types/bool.agr"]
+status = "accepted"
+
+[[feature]]
+id = "lex.keywords"
+summary = "15 reserved keywords: 7 type names, true/false, if/else/while/return/break/continue"
+spec = ["01.5"]
+grammar_rules = ["builtin_type", "bool_literal"]
+tests = ["tests/conformance/syntax/keywords.agr"]
+status = "accepted"
+
+[[feature]]
+id = "lex.operators_punctuation"
+summary = "Complete punctuation/operator token set with maximal munch"
+spec = ["01.8"]
+grammar_rules = []
+tests = ["tests/conformance/syntax/operators.agr"]
+status = "accepted"
+
+# ---------------------------------------------------------------------------
+# Syntax / grammar productions
+# ---------------------------------------------------------------------------
+
+[[feature]]
+id = "syntax.program"
+summary = "Single-file program = zero or more top-level function definitions"
+spec = ["02.2", "06.1"]
+grammar_rules = ["program", "function_decl", "block", "block_item", "statement"]
+tests = ["tests/conformance/syntax/hello.agr", "tests/conformance/syntax/blocks.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.functions"
+summary = "Top-level function definition Type name(params) { ... }"
+spec = ["06.2"]
+grammar_rules = ["function_decl"]
+tests = ["tests/conformance/syntax/functions.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.params"
+summary = "Comma-separated parameters Type name, at most 255, no trailing comma"
+spec = ["06.4", "02.3"]
+grammar_rules = ["param_list", "param"]
+tests = ["tests/conformance/syntax/params.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.types"
+summary = "Type positions accept built-in type keywords or identifiers (unknown -> E0303)"
+spec = ["02.2", "03.1"]
+grammar_rules = ["type", "builtin_type"]
+tests = ["tests/conformance/types/integer_types.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.local_decl"
+summary = "Local variable declaration Type name = expression; inside blocks only"
+spec = ["02.3", "05.2"]
+grammar_rules = ["local_decl"]
+tests = ["tests/conformance/syntax/local_decl.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.if_else"
+summary = "if (condition) statement [else statement]; dangling else binds to nearest if"
+spec = ["02.3", "05.6"]
+grammar_rules = ["if_stmt"]
+tests = ["tests/conformance/syntax/if_else.agr", "tests/conformance/syntax/dangling_else.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.while"
+summary = "while (condition) statement pre-test loop"
+spec = ["02.3", "05.7"]
+grammar_rules = ["while_stmt"]
+tests = ["tests/conformance/syntax/while.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.break_continue"
+summary = "break; and continue; targeting the innermost lexically enclosing while"
+spec = ["02.3", "05.8"]
+grammar_rules = ["break_stmt", "continue_stmt"]
+tests = ["tests/conformance/syntax/break_continue.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.return"
+summary = "return; in void functions and return expression; in non-void functions"
+spec = ["02.3", "05.9"]
+grammar_rules = ["return_stmt"]
+tests = ["tests/conformance/syntax/return_void.agr", "tests/conformance/syntax/void_early_return.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.assign"
+summary = "Assignment statement identifier = expression; (not an expression)"
+spec = ["02.3", "05.3"]
+grammar_rules = ["assign_stmt"]
+tests = ["tests/conformance/semantics/assignment.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.expr_stmt"
+summary = "Expression statement expression; (values discarded, void calls allowed)"
+spec = ["02.3", "05.4"]
+grammar_rules = ["expr_stmt"]
+tests = ["tests/conformance/syntax/builtins.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.empty"
+summary = "Empty statement ;"
+spec = ["02.3", "05.5"]
+grammar_rules = ["empty_stmt"]
+tests = ["tests/conformance/syntax/empty_stmt.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.expressions"
+summary = "Expression grammar entry point and precedence climbing"
+spec = ["02.4"]
+grammar_rules = ["expression"]
+tests = ["tests/conformance/types/precedence.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.logical"
+summary = "Short-circuit && and || expressions"
+spec = ["02.4", "04.8"]
+grammar_rules = ["or_expr", "and_expr"]
+tests = ["tests/conformance/types/short_circuit.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.equality"
+summary = "Equality == and != yield bool"
+spec = ["02.4", "04.7"]
+grammar_rules = ["equality_expr"]
+tests = ["tests/conformance/types/equality.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.relational"
+summary = "Relational < <= > >= on integer types yield bool"
+spec = ["02.4", "04.7"]
+grammar_rules = ["relational_expr"]
+tests = ["tests/conformance/types/comparisons.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.arithmetic"
+summary = "Additive + - and multiplicative * / % operators"
+spec = ["02.4", "04.6"]
+grammar_rules = ["additive_expr", "multiplicative_expr"]
+tests = ["tests/conformance/types/precedence.agr", "tests/conformance/types/arithmetic.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.unary"
+summary = "Prefix unary - and ! operators"
+spec = ["02.4", "04.5"]
+grammar_rules = ["unary_expr"]
+tests = ["tests/conformance/types/unary.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.primary"
+summary = "Primary expressions: literals, call, identifier, parenthesized expression"
+spec = ["02.4"]
+grammar_rules = ["primary_expr"]
+tests = ["tests/conformance/types/literals_context.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.calls"
+summary = "Function call expression identifier(arg1, ...)"
+spec = ["02.4", "04.3"]
+grammar_rules = ["call_expr", "argument_list"]
+tests = ["tests/conformance/syntax/forward_call.agr", "tests/conformance/syntax/arguments.agr"]
+status = "accepted"
+
+# ---------------------------------------------------------------------------
+# Types and typing
+# ---------------------------------------------------------------------------
+
+[[feature]]
+id = "types.integers"
+summary = "Integer types i32, i64, u32, u64 with exact ranges; no implicit conversion"
+spec = ["03.1", "03.3"]
+grammar_rules = []
+tests = ["tests/conformance/types/integer_types.agr", "tests/conformance/types/literals_bounds.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.bool"
+summary = "bool type, true/false literals, no truthiness"
+spec = ["03.1", "04.2"]
+grammar_rules = []
+tests = ["tests/conformance/types/bool.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.str"
+summary = "Immutable str values from string literals; assignment and print_str only"
+spec = ["03.1", "03.2", "07.1"]
+grammar_rules = []
+tests = ["tests/conformance/types/str.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.void"
+summary = "void only as function return type; void calls only as expression statements"
+spec = ["03.1", "03.4"]
+grammar_rules = []
+tests = ["tests/conformance/syntax/return_void.agr", "tests/conformance/syntax/void_early_return.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.literal_context"
+summary = "Contextual typing of integer literals and folded negated literals with range checks"
+spec = ["03.3", "03.4"]
+grammar_rules = []
+tests = ["tests/conformance/types/literals_context.agr", "tests/conformance/types/literal_bounds.agr", "tests/conformance/types/unary.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.no_implicit_conversion"
+summary = "No implicit conversions between integer widths, signedness, bool, str, or void"
+spec = ["03.1", "03.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0304_initializer_mismatch.agr", "tests/conformance/diagnostics/e0306_wrong_arg_type.agr", "tests/conformance/diagnostics/e0311_assign_type_mismatch.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.scopes_shadowing"
+summary = "Block scopes; same-scope duplicate forbidden; inner-block shadowing allowed; initializer scope"
+spec = ["03.6", "05.2"]
+grammar_rules = []
+tests = ["tests/conformance/semantics/shadowing.agr", "tests/conformance/semantics/initializer_scope.agr"]
+status = "accepted"
+
+# ---------------------------------------------------------------------------
+# Expressions and runtime semantics
+# ---------------------------------------------------------------------------
+
+[[feature]]
+id = "semantics.eval_order"
+summary = "Deterministic left-to-right evaluation, argument order, and print/trap ordering"
+spec = ["04.1"]
+grammar_rules = []
+tests = ["tests/conformance/semantics/evaluation_order.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.arithmetic_checked"
+summary = "Checked signed arithmetic, truncating division, remainder sign, unsigned wrapping"
+spec = ["04.5", "04.6"]
+grammar_rules = []
+tests = ["tests/conformance/types/arithmetic.agr", "tests/conformance/semantics/division_remainder.agr", "tests/conformance/semantics/unsigned_wrap.agr", "tests/conformance/runtime/division_truncation.agr", "tests/conformance/runtime/remainder_sign.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.unary"
+summary = "Unary minus on signed integers/literals; logical not on bool"
+spec = ["04.5"]
+grammar_rules = []
+tests = ["tests/conformance/types/unary.agr", "tests/conformance/semantics/unary_minus.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.comparisons_equality"
+summary = "Relational and equality operators, bool equality, no str comparison"
+spec = ["04.7"]
+grammar_rules = []
+tests = ["tests/conformance/types/comparisons.agr", "tests/conformance/types/equality.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.short_circuit"
+summary = "&& and || short-circuit; skipped operand produces no print or trap"
+spec = ["04.8"]
+grammar_rules = []
+tests = ["tests/conformance/types/short_circuit.agr", "tests/conformance/runtime/trap_not_evaluated_short_circuit.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.assignment"
+summary = "Simple assignment stores RHS value; self-assignment; no compound assignment"
+spec = ["05.3"]
+grammar_rules = []
+tests = ["tests/conformance/semantics/assignment.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.params_mutable"
+summary = "Parameters are mutable by-value locals; caller is unaffected"
+spec = ["06.4"]
+grammar_rules = []
+tests = ["tests/conformance/semantics/param_mutable.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.guaranteed_return"
+summary = "Structural guaranteed-return rule; while never guarantees; E0312"
+spec = ["05.10"]
+grammar_rules = []
+tests = ["tests/conformance/semantics/guaranteed_return.agr", "tests/conformance/diagnostics/e0312_missing_return.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.unreachable_code"
+summary = "Statements after return/break/continue are allowed, typechecked, never executed"
+spec = ["05.1"]
+grammar_rules = []
+tests = ["tests/conformance/semantics/unreachable_after_return.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.loop_control"
+summary = "while condition re-evaluated each iteration; continue jumps to condition; break exits"
+spec = ["05.7", "05.8"]
+grammar_rules = []
+tests = ["tests/conformance/semantics/while_continue_condition.agr", "tests/conformance/syntax/break_continue.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.forward_recursion"
+summary = "Two-pass signature collection enables forward calls, recursion, mutual recursion"
+spec = ["06.3"]
+grammar_rules = []
+tests = ["tests/conformance/syntax/forward_call.agr", "tests/conformance/syntax/recursion.agr", "tests/conformance/syntax/mutual_recursion.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.builtins"
+summary = "Seven print builtins and exact stdout formatting, no implicit conversion"
+spec = ["03.2", "04.4", "06.6"]
+grammar_rules = []
+tests = ["tests/conformance/syntax/builtins.agr", "tests/conformance/types/print_formats.agr", "tests/conformance/runtime/print_i64_min.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.entry_exit"
+summary = "Entry point i32 main(); exit code is main return value & 0xFF"
+spec = ["06.5", "05.9"]
+grammar_rules = []
+tests = ["tests/conformance/syntax/main_exit_code.agr", "tests/conformance/semantics/exit_code_low8.agr", "tests/conformance/diagnostics/e0315_main_signature.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.limits"
+summary = "File size, identifier/string/int limits, nesting/parameter limits, call depth"
+spec = ["01.9", "02.6", "04.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0105_identifier_too_long.agr", "tests/conformance/diagnostics/e0106_integer_literal_range.agr", "tests/conformance/diagnostics/e0107_string_too_long.agr", "tests/conformance/diagnostics/e0205_limit_exceeded.agr", "tests/conformance/runtime/trap_call_depth.agr"]
+status = "accepted"
+
+[[feature]]
+id = "runtime.trap_r0001"
+summary = "Division/modulo by zero traps R0001 with exit 101"
+spec = ["04.6", "04.11", "08.2"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/trap_div_zero.agr", "tests/conformance/runtime/trap_mod_zero.agr"]
+status = "accepted"
+
+[[feature]]
+id = "runtime.trap_r0002"
+summary = "Signed overflow traps R0002: add/sub/mul, unary minus, min/-1 and min%-1"
+spec = ["04.5", "04.6", "04.11", "08.2"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/trap_i32_add_overflow.agr", "tests/conformance/runtime/trap_i32_sub_overflow.agr", "tests/conformance/runtime/trap_i32_mul_overflow.agr", "tests/conformance/runtime/trap_i64_overflow.agr", "tests/conformance/runtime/trap_neg_min.agr", "tests/conformance/runtime/trap_div_min_neg_one.agr", "tests/conformance/runtime/trap_mod_min_neg_one.agr"]
+status = "accepted"
+
+[[feature]]
+id = "runtime.trap_r0003"
+summary = "Call depth above 1024 active user-function frames traps R0003"
+spec = ["04.3", "04.11", "08.2"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/trap_call_depth.agr"]
+status = "accepted"
+
+[[feature]]
+id = "runtime.unsigned_wrap"
+summary = "Unsigned + - * wrap modulo 2^32 / 2^64; never trap R0002"
+spec = ["04.6"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/unsigned_wrap.agr", "tests/conformance/semantics/unsigned_wrap.agr"]
+status = "accepted"
+
+# ---------------------------------------------------------------------------
+# Diagnostic coverage (compile-time E codes, runtime R codes)
+# ---------------------------------------------------------------------------
+
+[[feature]]
+id = "diag.E0000"
+summary = "Internal compiler error (internal invariant failure; not source-triggerable)"
+spec = ["09.2", "08.5"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Internal invariant failure cannot be triggered by a conforming source program; covered by implementation unit tests for internal error paths."
+
+[[feature]]
+id = "diag.E0101"
+summary = "Invalid character / invalid UTF-8 / raw NUL / raw control in string / single & or |"
+spec = ["09.2", "01.10"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0101_invalid_char.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0102"
+summary = "Unterminated string literal"
+spec = ["09.2", "01.7"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0102_unterminated_string.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0103"
+summary = "Unterminated block comment"
+spec = ["09.2", "01.4"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0103_unterminated_comment.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0104"
+summary = "Invalid string escape sequence"
+spec = ["09.2", "01.7"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0104_invalid_escape.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0105"
+summary = "Identifier longer than 255 bytes"
+spec = ["09.2", "01.9"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0105_identifier_too_long.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0106"
+summary = "Integer literal value above 2^64-1"
+spec = ["09.2", "01.6"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0106_integer_literal_range.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0107"
+summary = "String literal decoded length above 65535 bytes"
+spec = ["09.2", "01.7"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0107_string_too_long.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0201"
+summary = "Unexpected token"
+spec = ["09.2", "02.7"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0201_unexpected_token.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0202"
+summary = "Expected token (delimiter, keyword, type, identifier, =, etc.)"
+spec = ["09.2", "02.7"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0202_expected_token.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0203"
+summary = "Expected expression"
+spec = ["09.2", "02.7"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0203_expected_expression.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0204"
+summary = "Declaration not allowed here (global var, prototype, nested function, unbraced body decl)"
+spec = ["09.2", "02.7"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0204_declaration_placement.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0205"
+summary = "Implementation limit exceeded (file size, nesting, params)"
+spec = ["09.2", "02.6"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0205_limit_exceeded.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0301"
+summary = "Unknown identifier in value position"
+spec = ["09.2", "03.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0301_unknown_identifier.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0302"
+summary = "Duplicate declaration in same scope or duplicate top-level function/builtin name"
+spec = ["09.2", "03.6"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0302_duplicate_declaration.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0303"
+summary = "Unknown type name"
+spec = ["09.2", "03.5"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0303_unknown_type.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0304"
+summary = "Initializer type mismatch"
+spec = ["09.2", "03.4"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0304_initializer_mismatch.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0305"
+summary = "Wrong number of arguments"
+spec = ["09.2", "03.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0305_wrong_arg_count.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0306"
+summary = "Wrong argument type"
+spec = ["09.2", "03.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0306_wrong_arg_type.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0307"
+summary = "Condition must have type bool"
+spec = ["09.2", "03.4"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0307_non_bool_condition.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0308"
+summary = "Invalid return form or return type mismatch"
+spec = ["09.2", "05.9"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0308_invalid_return.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0309"
+summary = "break/continue outside loop"
+spec = ["09.2", "05.8"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0309_break_outside_loop.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0310"
+summary = "Assignment to undeclared variable"
+spec = ["09.2", "05.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0310_assign_undeclared.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0311"
+summary = "Assignment type mismatch"
+spec = ["09.2", "05.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0311_assign_type_mismatch.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0312"
+summary = "Missing return in non-void function"
+spec = ["09.2", "05.10"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0312_missing_return.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0313"
+summary = "Duplicate parameter name"
+spec = ["09.2", "06.4"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0313_duplicate_parameter.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0314"
+summary = "Invalid operator operand types"
+spec = ["09.2", "03.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0314_operator_operands.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0315"
+summary = "Missing or invalid main signature"
+spec = ["09.2", "06.5"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0315_main_signature.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0316"
+summary = "Function/builtin name used as value or assignment target"
+spec = ["09.2", "03.6"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0316_function_as_value.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0317"
+summary = "Integer literal out of range for its contextual type"
+spec = ["09.2", "03.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0317_literal_out_of_range.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0318"
+summary = "Unknown function (call target not in function namespace)"
+spec = ["09.2", "06.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0318_unknown_function.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0319"
+summary = "void used as local or parameter type"
+spec = ["09.2", "03.5"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0319_void_type_use.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.R0000"
+summary = "VM internal error trap (malformed bytecode/invariant; not source-triggerable)"
+spec = ["09.3", "08.6"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "VM internal error is an implementation-defect path and cannot be triggered by verified bytecode from valid source; covered by VM verifier unit tests."
+
+[[feature]]
+id = "diag.R0001"
+summary = "Division/modulo by zero trap"
+spec = ["09.3", "08.2"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/trap_div_zero.agr", "tests/conformance/runtime/trap_mod_zero.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.R0002"
+summary = "Signed integer overflow trap"
+spec = ["09.3", "08.2"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/trap_i32_add_overflow.agr", "tests/conformance/runtime/trap_i32_sub_overflow.agr", "tests/conformance/runtime/trap_i32_mul_overflow.agr", "tests/conformance/runtime/trap_i64_overflow.agr", "tests/conformance/runtime/trap_neg_min.agr", "tests/conformance/runtime/trap_div_min_neg_one.agr", "tests/conformance/runtime/trap_mod_min_neg_one.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.R0003"
+summary = "Call depth limit exceeded trap (max 1024 active frames)"
+spec = ["09.3", "08.2"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/trap_call_depth.agr"]
+status = "accepted"
+
+# ---------------------------------------------------------------------------
+# Deferred features (not in M0; see spec/00.6)
+# ---------------------------------------------------------------------------
+
+[[feature]]
+id = "deferred.for_loop"
+summary = "for loop"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+note = "M0 uses while only; no for syntax is accepted."
+
+[[feature]]
+id = "deferred.match"
+summary = "match expression/statement"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.structs_enums"
+summary = "User-defined structs, enums, sum types, type aliases"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.generics"
+summary = "Generics with cached monomorphization"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.floats"
+summary = "Floating-point types f32/f64"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.casts"
+summary = "Explicit casts/conversions between types"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.pointers_arrays"
+summary = "Pointers, references, arrays, slices, indexing, field access"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.string_ops"
+summary = "String concatenation, comparison, length, indexing"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.modules"
+summary = "Imports, modules, packages, manifests, standard library modules"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.globals_consts"
+summary = "Global variables, constants, prototypes"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.compound_assignment"
+summary = "Compound assignment, increment/decrement, assignment as expression"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.bitwise"
+summary = "Bitwise and shift operators"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.ownership_memory"
+summary = "Ownership/move/borrow checking, mut, RC, allocators, destructors, unchecked, GC opt-in"
+spec = ["00.6", "07.4"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.contracts_verify"
+summary = "Contracts (requires/ensures/invariant/decreases), proof obligations, lang verify"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.cli_json_warnings"
+summary = "--json diagnostics, warnings W####, other CLI subcommands (build/test/bench/fmt/doc/verify)"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.native_backend"
+summary = "Native AOT/C-emitting release backend, optimizations, caches, package builds"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.tooling"
+summary = "Formatter, linter, LSP/editor tooling, self-hosting, concurrency, FFI"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"

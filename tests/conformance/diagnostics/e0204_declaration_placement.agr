@@ -1,0 +1,4 @@
+// test: e0204_declaration_placement
+// expect-error: E0204
+// expect-error-span: 4:5-4:6
+i32 x = 1;

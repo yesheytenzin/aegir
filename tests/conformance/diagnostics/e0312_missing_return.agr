@@ -1,0 +1,5 @@
+// test: e0312_missing_return
+// expect-error: E0312
+// expect-error-span: 5:1-5:2
+i32 main() {
+}

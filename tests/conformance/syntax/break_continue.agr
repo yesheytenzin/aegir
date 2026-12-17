@@ -1,0 +1,47 @@
+// test: break_continue
+// expect: 1
+// expect: 3
+// expect: 30
+// expect: 21
+i32 main() {
+    i32 i = 0;
+    while (i < 5) {
+        i = i + 1;
+        if (i == 2) {
+            continue;
+        }
+        if (i == 4) {
+            break;
+        }
+        print_i32(i);
+        print_nl();
+    }
+    i32 outer = 0;
+    i32 count = 0;
+    while (outer < 3) {
+        outer = outer + 1;
+        i32 inner = 0;
+        while (inner < 3) {
+            inner = inner + 1;
+            if (inner == 2) {
+                break;
+            }
+            count = count + 10;
+        }
+    }
+    print_i32(count);
+    print_nl();
+    i32 n = 0;
+    while (n < 10) {
+        n = n + 1;
+        if (n == 2) {
+            continue;
+        }
+        if (n == 5) {
+            break;
+        }
+    }
+    print_i32(n + 16);
+    print_nl();
+    return 0;
+}

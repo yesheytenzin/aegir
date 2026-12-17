@@ -1,0 +1,17 @@
+// test: unary_minus
+// expect: -5
+// expect: 5
+// expect: 0
+// expect: -9223372036854775808
+// expect: 9223372036854775807
+i32 main() {
+    i32 a = 5;
+    i32 z = 0;
+    print_i32(-a); print_nl();
+    print_i32(-(-a)); print_nl();
+    print_i32(-z); print_nl();
+    i64 m = -9223372036854775808;
+    print_i64(m); print_nl();
+    print_i64(-(-9223372036854775807)); print_nl();
+    return 0;
+}

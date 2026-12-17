@@ -1,0 +1,6 @@
+// test: e0315_missing_main
+// expect-error: E0315
+// expect-error-span: 1:1-1:2
+i32 helper() {
+    return 0;
+}

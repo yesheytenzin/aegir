@@ -1,0 +1,6 @@
+// test: e0313_duplicate_parameter
+// expect-error: E0313
+// expect-error-span: 4:18-4:19
+i32 f(i32 a, i32 a) {
+    return 0;
+}

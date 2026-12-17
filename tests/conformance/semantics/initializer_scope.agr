@@ -1,0 +1,24 @@
+// test: initializer_scope
+// expect: 11
+// expect: 1
+// expect: 6
+// expect: 5
+i32 f(i32 x) {
+    {
+        i32 x = x + 1;
+        print_i32(x); print_nl();
+    }
+    return x;
+}
+
+i32 main() {
+    i32 x = 1;
+    {
+        i32 x = x + 10;
+        print_i32(x); print_nl();
+    }
+    print_i32(x); print_nl();
+    i32 r = f(5);
+    print_i32(r); print_nl();
+    return 0;
+}

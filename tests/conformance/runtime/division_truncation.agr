@@ -1,0 +1,16 @@
+// test: division_truncation
+// expect: 3
+// expect: -3
+// expect: -3
+// expect: 3
+i32 main() {
+    i32 p = 7;
+    i32 n = -7;
+    i32 two = 2;
+    i32 ntwo = -2;
+    print_i32(p / two); print_nl();
+    print_i32(n / two); print_nl();
+    print_i32(p / ntwo); print_nl();
+    print_i32(n / ntwo); print_nl();
+    return 0;
+}

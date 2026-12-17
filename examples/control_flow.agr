@@ -1,0 +1,39 @@
+// Aegir M0 example: if/else, while, break and continue.
+// expect: 15
+// expect: 12
+// expect: 1
+// expect: 3
+i32 main() {
+    i32 x = 10;
+    x = x + 5;
+    if (x > 10) {
+        print_i32(x);
+        print_nl();
+    } else {
+        print_str("small\n");
+    }
+    while (x > 12) {
+        x = x - 1;
+        if (x == 13) {
+            continue;
+        }
+        if (x == 12) {
+            break;
+        }
+    }
+    print_i32(x);
+    print_nl();
+    i32 i = 0;
+    while (i < 5) {
+        i = i + 1;
+        if (i == 2) {
+            continue;
+        }
+        if (i == 4) {
+            break;
+        }
+        print_i32(i);
+        print_nl();
+    }
+    return 0;
+}

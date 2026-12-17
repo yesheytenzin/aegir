@@ -1,0 +1,7 @@
+// test: e0317_literal_out_of_range
+// expect-error: E0317
+// expect-error-span: 5:13-5:14
+i32 main() {
+    i32 x = 2147483648;
+    return 0;
+}

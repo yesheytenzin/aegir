@@ -1,0 +1,30 @@
+// test: unreachable_after_return
+// expect: before
+// expect: 1
+// expect: 3
+i32 f() {
+    return 42;
+    print_str("never\n");
+}
+
+i32 main() {
+    print_str("before\n");
+    i32 i = 0;
+    while (i < 3) {
+        i = i + 1;
+        if (i == 2) {
+            continue;
+            print_str("never-continue\n");
+        }
+        print_i32(i);
+        print_nl();
+        if (i == 3) {
+            break;
+            print_str("never-break\n");
+        }
+    }
+    return 0;
+    print_str("never-after-return\n");
+    i32 x = 1 + 2;
+    if (x > 0) { print_str("never-if\n"); }
+}

@@ -1,0 +1,22 @@
+// test: while_continue_condition
+// expect: 0
+// expect: 1
+// expect: 2
+// expect: 3
+// expect: 4
+bool cond(i32 x) {
+    print_i32(x);
+    print_nl();
+    return x < 4;
+}
+
+i32 main() {
+    i32 i = 0;
+    while (cond(i)) {
+        i = i + 1;
+        if (i == 2) {
+            continue;
+        }
+    }
+    return 0;
+}

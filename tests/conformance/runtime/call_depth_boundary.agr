@@ -1,0 +1,17 @@
+// test: call_depth_boundary
+// expect: ok
+i32 rec(i32 n) {
+    if (n == 0) {
+        return 0;
+    }
+    return rec(n - 1);
+}
+
+i32 main() {
+    i32 r = rec(1022);
+    if (r == 0) {
+        print_str("ok");
+        print_nl();
+    }
+    return 0;
+}

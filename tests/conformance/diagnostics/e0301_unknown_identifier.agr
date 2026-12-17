@@ -1,0 +1,7 @@
+// test: e0301_unknown_identifier
+// expect-error: E0301
+// expect-error-span: 5:13-5:14
+i32 main() {
+    i32 x = y + 1;
+    return 0;
+}

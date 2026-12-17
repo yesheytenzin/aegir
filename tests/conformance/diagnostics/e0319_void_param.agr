@@ -1,0 +1,7 @@
+// test: e0319_void_param
+// expect-error: E0319
+// expect-error-span: 4:7-4:8
+i32 f(void x) {
+    return 0;
+}
+i32 main() { return 0; }

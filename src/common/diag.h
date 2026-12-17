@@ -1,0 +1,39 @@
+#ifndef AEGIR_COMMON_DIAG_H
+#define AEGIR_COMMON_DIAG_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+typedef enum DiagCode {
+    DIAG_NONE = 0,
+    E0000,
+    E0101, E0102, E0103, E0104, E0105, E0106, E0107,
+    E0201, E0202, E0203, E0204, E0205,
+    E0301, E0302, E0303, E0304, E0305, E0306, E0307, E0308, E0309,
+    E0310, E0311, E0312, E0313, E0314, E0315, E0316, E0317, E0318,
+    E0319
+} DiagCode;
+
+typedef struct Diag {
+    DiagCode code;
+    size_t offset;      /* byte offset of the reported span start */
+    const char *detail; /* optional static detail text, or NULL */
+} Diag;
+
+const char *diag_code_str(DiagCode code);
+const char *diag_base_message(DiagCode code);
+
+void diag_clear(Diag *diag);
+/* Set a diagnostic; ignored if one is already set. detail may be NULL. */
+bool diag_set(Diag *diag, DiagCode code, size_t offset, const char *detail);
+
+struct SourceFile;
+
+/* Render the exact three-line compile diagnostic to stderr. */
+void diag_render(const char *path, const struct SourceFile *src, const Diag *diag);
+
+/* Internal E0000 rendering. */
+void internal_error_report(const char *detail);
+_Noreturn void internal_error_fatal(const char *detail);
+
+#endif

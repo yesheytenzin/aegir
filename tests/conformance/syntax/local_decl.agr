@@ -1,0 +1,16 @@
+// test: local_decl
+// expect: 10
+// expect: true
+// expect: hello
+// expect: 3
+i32 main() {
+    i32 a = 10;
+    bool b = true;
+    str s = "hello";
+    i64 c = 3;
+    print_i32(a); print_nl();
+    print_bool(b); print_nl();
+    print_str(s); print_nl();
+    print_i64(c); print_nl();
+    return 0;
+}

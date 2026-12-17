@@ -1,0 +1,36 @@
+// test: unsigned_wrap
+// expect: 4294967295
+// expect: 0
+// expect: 0
+// expect: 1431655765
+// expect: 18446744073709551615
+// expect: 0
+// expect: 0
+// expect: 1844674407370955161
+i32 main() {
+    u32 a = 0;
+    a = a - 1;
+    print_u32(a); print_nl();
+    u32 b = 4294967295;
+    b = b + 1;
+    print_u32(b); print_nl();
+    u32 c = 2147483648;
+    c = c * 2;
+    print_u32(c); print_nl();
+    u32 d = 4294967295;
+    u32 e = 3;
+    print_u32(d / e); print_nl();
+    u64 f = 0;
+    f = f - 1;
+    print_u64(f); print_nl();
+    u64 g = 18446744073709551615;
+    g = g + 1;
+    print_u64(g); print_nl();
+    u64 h = 4294967296;
+    h = h * 4294967296;
+    print_u64(h); print_nl();
+    u64 i = 18446744073709551615;
+    u64 j = 10;
+    print_u64(i / j); print_nl();
+    return 0;
+}

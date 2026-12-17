@@ -1,0 +1,16 @@
+// test: bool
+// expect: true
+// expect: false
+// expect: true
+// expect: false
+// expect: true
+i32 main() {
+    bool t = true;
+    bool f = false;
+    print_bool(t); print_nl();
+    print_bool(f); print_nl();
+    print_bool(!f); print_nl();
+    print_bool(!t); print_nl();
+    print_bool(t == true); print_nl();
+    return 0;
+}

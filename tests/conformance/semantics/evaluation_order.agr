@@ -1,0 +1,20 @@
+// test: evaluation_order
+// expect: AB3
+// expect: CD7
+// expect: E
+// expect: AB2
+i32 mark_a() { print_str("A"); return 1; }
+i32 mark_b() { print_str("B"); return 2; }
+i32 mark_c() { print_str("C"); return 3; }
+i32 mark_d() { print_str("D"); return 4; }
+bool mark_e() { print_str("E"); return true; }
+i32 add(i32 x, i32 y) { return x + y; }
+
+i32 main() {
+    print_i32(mark_a() + mark_b()); print_nl();
+    print_i32(add(mark_c(), mark_d())); print_nl();
+    if (mark_e()) { print_str("\n"); }
+    i32 z = mark_a() * mark_b();
+    print_i32(z); print_nl();
+    return 0;
+}

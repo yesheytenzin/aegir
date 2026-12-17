@@ -1,0 +1,5 @@
+// test: e0302_builtin_redeclare
+// expect-error: E0302
+// expect-error-span: 4:5-4:6
+i32 print_nl() { return 0; }
+i32 main() { return 0; }

@@ -1,0 +1,91 @@
+(* Aegir M0 — normative EBNF grammar.
+   Version: 0.1.0-m0
+   Authority: this file is authoritative for syntax; spec/02-grammar.md
+   explains it and MUST agree with it. Terminal classes are defined in
+   spec/01-lexical.md.
+
+   Notation:
+     { X }  zero or more X        [ X ]  optional X
+     ,      concatenation         |      alternation
+     "..."  literal token/keyword
+
+   Lookahead: at most two tokens. In a block item or statement position:
+     - a builtin_type keyword starts local_decl;
+     - IDENT IDENT starts local_decl (an identifier used as a type);
+     - IDENT "=" starts assign_stmt;
+     - other IDENT starts expr_stmt (including call_expr).
+   In expression position IDENT "(" is call_expr; other IDENT is a variable
+   reference. Local declarations are not statements of their own: they are
+   block_items and are rejected as unbraced if/while bodies (E0204).
+   Limits (identifier length, literal size, nesting depth, parameter count,
+   file size) are normative in spec/01.9 and spec/02.6; they are not
+   expressible in plain EBNF. *)
+
+program            = { function_decl } , ? end of input (position per spec/01.2) ? ;
+
+function_decl      = type , identifier , "(" , [ param_list ] , ")" , block ;
+param_list         = param , { "," , param } ;
+param              = type , identifier ;
+type               = builtin_type | identifier ;
+builtin_type       = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str" ;
+
+block              = "{" , { block_item } , "}" ;
+block_item         = statement | local_decl ;
+statement          = block
+                   | if_stmt
+                   | while_stmt
+                   | return_stmt
+                   | break_stmt
+                   | continue_stmt
+                   | assign_stmt
+                   | expr_stmt
+                   | empty_stmt ;
+
+local_decl         = type , identifier , "=" , expression , ";" ;
+if_stmt            = "if" , "(" , expression , ")" , statement , [ "else" , statement ] ;
+while_stmt         = "while" , "(" , expression , ")" , statement ;
+return_stmt        = "return" , [ expression ] , ";" ;
+break_stmt         = "break" , ";" ;
+continue_stmt      = "continue" , ";" ;
+assign_stmt        = identifier , "=" , expression , ";" ;
+expr_stmt          = expression , ";" ;
+empty_stmt         = ";" ;
+
+expression         = or_expr ;
+or_expr            = and_expr , { "||" , and_expr } ;
+and_expr           = equality_expr , { "&&" , equality_expr } ;
+equality_expr      = relational_expr , { ( "==" | "!=" ) , relational_expr } ;
+relational_expr    = additive_expr , { ( "<" | "<=" | ">" | ">=" ) , additive_expr } ;
+additive_expr      = multiplicative_expr , { ( "+" | "-" ) , multiplicative_expr } ;
+multiplicative_expr = unary_expr , { ( "*" | "/" | "%" ) , unary_expr } ;
+unary_expr         = "-" , unary_expr
+                   | "!" , unary_expr
+                   | primary_expr ;
+primary_expr       = int_literal
+                   | bool_literal
+                   | string_literal
+                   | call_expr
+                   | identifier
+                   | "(" , expression , ")" ;
+call_expr          = identifier , "(" , [ argument_list ] , ")" ;
+argument_list      = expression , { "," , expression } ;
+
+(* ---------- lexical productions (defined normatively in spec/01) ---------- *)
+
+identifier         = letter , { letter | digit } ;
+letter             = "A" .. "Z" | "a" .. "z" | "_" ;
+digit              = "0" .. "9" ;
+
+int_literal        = digit , { [ "_" ] , digit } ;
+(* decimal only; underscores only between digits; value 0..2^64-1 *)
+
+bool_literal       = "true" | "false" ;
+
+string_literal     = '"' , { string_char | escape } , '"' ;
+string_char        = ? any Unicode scalar value except '"', '\', LF, CR,
+                       and C0 control bytes 0x00..0x1F, 0x7F ?
+escape             = "\\" , ( "n" | "t" | "\\" | "\"" | "0" ) ;
+
+whitespace         = " " | "\t" | "\r" | "\n" ;
+line_comment       = "//" , { ? any byte except LF ? } ;
+block_comment      = "/*" , { ? any bytes, non-nested, until first "*/" ? } , "*/" ;

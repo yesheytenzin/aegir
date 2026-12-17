@@ -1,0 +1,22 @@
+// test: short_circuit
+// expect: false
+// expect: true
+// expect: Nfalse
+// expect: Nfalse
+bool yes() {
+    print_str("Y");
+    return true;
+}
+
+bool no() {
+    print_str("N");
+    return false;
+}
+
+i32 main() {
+    print_bool(false && yes()); print_nl();
+    print_bool(true || yes()); print_nl();
+    print_bool(true && no()); print_nl();
+    print_bool(false || no()); print_nl();
+    return 0;
+}

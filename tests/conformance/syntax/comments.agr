@@ -1,0 +1,11 @@
+// test: comments
+// expect: 42
+/* leading block comment */
+// leading line comment
+i32/*c*/main() {
+    /**/ /* non-nested /* inner */
+    i32 x = 40 /* middle */ + 2; // trailing comment
+    print_i32(x);
+    print_nl();
+    return 0;
+}

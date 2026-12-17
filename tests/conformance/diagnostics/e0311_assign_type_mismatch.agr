@@ -1,0 +1,8 @@
+// test: e0311_assign_type_mismatch
+// expect-error: E0311
+// expect-error-span: 6:9-6:10
+i32 main() {
+    i32 x = 1;
+    x = true;
+    return 0;
+}

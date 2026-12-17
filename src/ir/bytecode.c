@@ -1,0 +1,529 @@
+#include "ir/bytecode.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "common/util.h"
+
+static const char *const OP_NAMES[BC_OP_COUNT] = {
+    "nop",
+    "push_i32",
+    "push_i64",
+    "push_u32",
+    "push_u64",
+    "push_bool",
+    "push_str",
+    "load",
+    "store",
+    "pop",
+    "neg_i32",
+    "neg_i64",
+    "not_bool",
+    "add_i32",
+    "add_i64",
+    "add_u32",
+    "add_u64",
+    "sub_i32",
+    "sub_i64",
+    "sub_u32",
+    "sub_u64",
+    "mul_i32",
+    "mul_i64",
+    "mul_u32",
+    "mul_u64",
+    "div_i32",
+    "div_i64",
+    "div_u32",
+    "div_u64",
+    "mod_i32",
+    "mod_i64",
+    "mod_u32",
+    "mod_u64",
+    "eq_i32",
+    "eq_i64",
+    "eq_u32",
+    "eq_u64",
+    "eq_bool",
+    "ne_i32",
+    "ne_i64",
+    "ne_u32",
+    "ne_u64",
+    "ne_bool",
+    "lt_i32",
+    "lt_i64",
+    "lt_u32",
+    "lt_u64",
+    "le_i32",
+    "le_i64",
+    "le_u32",
+    "le_u64",
+    "gt_i32",
+    "gt_i64",
+    "gt_u32",
+    "gt_u64",
+    "ge_i32",
+    "ge_i64",
+    "ge_u32",
+    "ge_u64",
+    "jmp",
+    "jmp_if_false",
+    "jmp_if_true",
+    "call",
+    "call_builtin",
+    "return_value",
+    "return_void",
+    "trap_internal",
+};
+
+const char *bc_op_name(BcOp op) {
+    if ((unsigned)op >= (unsigned)BC_OP_COUNT) {
+        return "unknown";
+    }
+    return OP_NAMES[op];
+}
+
+void bc_module_init(BcModule *mod) {
+    memset(mod, 0, sizeof(*mod));
+}
+
+void bc_buffer_free(BcBuffer *buf) {
+    free(buf->data);
+    buf->data = NULL;
+    buf->len = 0;
+}
+
+void bc_module_destroy(BcModule *mod) {
+    uint32_t i;
+    if (mod == NULL) {
+        return;
+    }
+    if (mod->strings != NULL) {
+        for (i = 0; i < mod->nstrings; i++) {
+            free(mod->strings[i].data);
+        }
+    }
+    free(mod->strings);
+    if (mod->funcs != NULL) {
+        for (i = 0; i < mod->nfuncs; i++) {
+            free(mod->funcs[i].local_types);
+            free(mod->funcs[i].code);
+        }
+    }
+    free(mod->funcs);
+    memset(mod, 0, sizeof(*mod));
+}
+
+static void put_u32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void put_u64(uint8_t *p, uint64_t v) {
+    unsigned i;
+    for (i = 0; i < 8; i++) {
+        p[i] = (uint8_t)((v >> (8u * i)) & 0xFFu);
+    }
+}
+
+static uint32_t get_u32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t get_u64(const uint8_t *p) {
+    uint64_t v = 0;
+    unsigned i;
+    for (i = 0; i < 8; i++) {
+        v |= ((uint64_t)p[i]) << (8u * i);
+    }
+    return v;
+}
+
+typedef struct EncBuf {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+} EncBuf;
+
+static bool enc_reserve(EncBuf *b, size_t extra, const char **err) {
+    size_t need;
+    size_t new_cap;
+    uint8_t *tmp;
+    if (util_add_overflow(b->len, extra, &need)) {
+        *err = "encoded module size overflow";
+        return false;
+    }
+    if (need <= b->cap) {
+        return true;
+    }
+    new_cap = b->cap == 0 ? 256 : b->cap;
+    while (new_cap < need) {
+        if (new_cap > SIZE_MAX / 2) {
+            new_cap = need;
+            break;
+        }
+        new_cap *= 2;
+    }
+    tmp = (uint8_t *)realloc(b->data, new_cap);
+    if (tmp == NULL) {
+        *err = "out of memory while encoding";
+        return false;
+    }
+    b->data = tmp;
+    b->cap = new_cap;
+    return true;
+}
+
+static bool enc_bytes(EncBuf *b, const void *data, size_t len,
+                      const char **err) {
+    if (!enc_reserve(b, len, err)) {
+        return false;
+    }
+    if (len > 0) {
+        memcpy(b->data + b->len, data, len);
+    }
+    b->len += len;
+    return true;
+}
+
+static bool enc_u32(EncBuf *b, uint32_t v, const char **err) {
+    uint8_t tmp[4];
+    put_u32(tmp, v);
+    return enc_bytes(b, tmp, sizeof(tmp), err);
+}
+
+bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
+    EncBuf b;
+    uint32_t i;
+    const char *detail = NULL;
+
+    out->data = NULL;
+    out->len = 0;
+    memset(&b, 0, sizeof(b));
+    *err = NULL;
+
+    if (mod == NULL || (mod->nstrings > 0 && mod->strings == NULL) ||
+        (mod->nfuncs > 0 && mod->funcs == NULL)) {
+        *err = "cannot encode invalid module handle";
+        return false;
+    }
+
+    {
+        static const uint8_t magic[4] = {'A', 'G', 'R', 'M'};
+        if (!enc_bytes(&b, magic, sizeof(magic), err)) {
+            goto fail;
+        }
+    }
+    if (!enc_u32(&b, BC_VERSION, err) || !enc_u32(&b, mod->nstrings, err) ||
+        !enc_u32(&b, mod->nfuncs, err) || !enc_u32(&b, mod->main_index, err)) {
+        goto fail;
+    }
+
+    for (i = 0; i < mod->nstrings; i++) {
+        const BcString *s = &mod->strings[i];
+        if (s->len > BC_MAX_STRING_LEN ||
+            (s->len > 0 && s->data == NULL)) {
+            *err = "invalid string constant";
+            goto fail;
+        }
+        if (!enc_u32(&b, s->len, err)) {
+            goto fail;
+        }
+        if (s->len > 0 && !enc_bytes(&b, s->data, s->len, err)) {
+            goto fail;
+        }
+    }
+
+    for (i = 0; i < mod->nfuncs; i++) {
+        const BcFunction *fn = &mod->funcs[i];
+        uint32_t j;
+        if (fn->nparams > fn->local_count ||
+            (fn->local_count > 0 && fn->local_types == NULL) ||
+            (fn->code_len > 0 && fn->code == NULL)) {
+            *err = "invalid function record";
+            goto fail;
+        }
+        if ((unsigned)fn->ret_type >= (unsigned)TY_STR + 1u) {
+            *err = "invalid return type";
+            goto fail;
+        }
+        if (!enc_u32(&b, fn->nparams, err) ||
+            !enc_u32(&b, fn->local_count, err) ||
+            !enc_u32(&b, (uint32_t)fn->ret_type, err) ||
+            !enc_u32(&b, fn->code_len, err)) {
+            goto fail;
+        }
+        for (j = 0; j < fn->local_count; j++) {
+            uint8_t t = (uint8_t)fn->local_types[j];
+            if ((unsigned)fn->local_types[j] > (unsigned)TY_STR) {
+                *err = "invalid local type";
+                goto fail;
+            }
+            if (!enc_bytes(&b, &t, 1, err)) {
+                goto fail;
+            }
+        }
+        for (j = 0; j < fn->code_len; j++) {
+            const BcInstr *ins = &fn->code[j];
+            uint8_t rec[BC_INSTR_SIZE];
+            memset(rec, 0, sizeof(rec));
+            if ((unsigned)ins->op >= (unsigned)BC_OP_COUNT) {
+                *err = "invalid instruction opcode";
+                goto fail;
+            }
+            rec[0] = ins->op;
+            put_u32(rec + 4, ins->operand);
+            put_u64(rec + 8, ins->imm);
+            if (!enc_bytes(&b, rec, sizeof(rec), err)) {
+                goto fail;
+            }
+        }
+    }
+
+    out->data = b.data;
+    out->len = b.len;
+    (void)detail;
+    return true;
+
+fail:
+    free(b.data);
+    return false;
+}
+
+typedef struct DecBuf {
+    const uint8_t *data;
+    size_t len;
+    size_t off;
+} DecBuf;
+
+static bool dec_need(const DecBuf *b, size_t n, const char **err) {
+    if (n > b->len - b->off) {
+        *err = "truncated bytecode";
+        return false;
+    }
+    return true;
+}
+
+static bool dec_u32(DecBuf *b, uint32_t *out, const char **err) {
+    if (!dec_need(b, 4, err)) {
+        return false;
+    }
+    *out = get_u32(b->data + b->off);
+    b->off += 4;
+    return true;
+}
+
+static bool dec_bytes(DecBuf *b, size_t n, const uint8_t **out,
+                      const char **err) {
+    if (!dec_need(b, n, err)) {
+        return false;
+    }
+    *out = b->data + b->off;
+    b->off += n;
+    return true;
+}
+
+bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err) {
+    DecBuf b;
+    static const uint8_t magic[4] = {'A', 'G', 'R', 'M'};
+    uint32_t version;
+    uint32_t i;
+
+    bc_module_init(out);
+    *err = NULL;
+    if (data == NULL && len > 0) {
+        *err = "null bytecode buffer";
+        return false;
+    }
+    b.data = data;
+    b.len = len;
+    b.off = 0;
+
+    if (!dec_need(&b, BC_HEADER_SIZE, err)) {
+        return false;
+    }
+    if (memcmp(data, magic, sizeof(magic)) != 0) {
+        *err = "bad bytecode magic";
+        return false;
+    }
+    b.off = 4;
+    if (!dec_u32(&b, &version, err)) {
+        goto fail;
+    }
+    if (version != BC_VERSION) {
+        *err = "unsupported bytecode version";
+        goto fail;
+    }
+    if (!dec_u32(&b, &out->nstrings, err) ||
+        !dec_u32(&b, &out->nfuncs, err) ||
+        !dec_u32(&b, &out->main_index, err)) {
+        goto fail;
+    }
+
+    {
+        size_t rem = b.len - b.off;
+        if ((size_t)out->nstrings > rem / 4u) {
+            *err = "string count exceeds input";
+            goto fail;
+        }
+        if ((size_t)out->nfuncs > rem / 20u) {
+            *err = "function count exceeds input";
+            goto fail;
+        }
+    }
+
+    if (out->nstrings > 0) {
+        size_t bytes = 0;
+        if (util_mul_overflow((size_t)out->nstrings, sizeof(BcString),
+                              &bytes)) {
+            *err = "string table size overflow";
+            goto fail;
+        }
+        out->strings = (BcString *)calloc(1, bytes);
+        if (out->strings == NULL) {
+            *err = "out of memory decoding strings";
+            goto fail;
+        }
+    }
+    for (i = 0; i < out->nstrings; i++) {
+        uint32_t slen;
+        const uint8_t *sdata;
+        if (!dec_u32(&b, &slen, err)) {
+            goto fail;
+        }
+        if (slen > BC_MAX_STRING_LEN) {
+            *err = "string constant exceeds limit";
+            goto fail;
+        }
+        if (!dec_need(&b, (size_t)slen, err)) {
+            goto fail;
+        }
+        if (!dec_bytes(&b, (size_t)slen, &sdata, err)) {
+            goto fail;
+        }
+        out->strings[i].len = slen;
+        if (slen > 0) {
+            out->strings[i].data = (uint8_t *)malloc((size_t)slen);
+            if (out->strings[i].data == NULL) {
+                *err = "out of memory decoding string";
+                goto fail;
+            }
+            memcpy(out->strings[i].data, sdata, (size_t)slen);
+        }
+    }
+
+    if (out->nfuncs > 0) {
+        size_t bytes = 0;
+        if (util_mul_overflow((size_t)out->nfuncs, sizeof(BcFunction),
+                              &bytes)) {
+            *err = "function table size overflow";
+            goto fail;
+        }
+        out->funcs = (BcFunction *)calloc(1, bytes);
+        if (out->funcs == NULL) {
+            *err = "out of memory decoding functions";
+            goto fail;
+        }
+    }
+
+    for (i = 0; i < out->nfuncs; i++) {
+        BcFunction *fn = &out->funcs[i];
+        uint32_t ret_raw;
+        uint32_t j;
+        size_t bytes = 0;
+        if (!dec_u32(&b, &fn->nparams, err) ||
+            !dec_u32(&b, &fn->local_count, err) ||
+            !dec_u32(&b, &ret_raw, err) ||
+            !dec_u32(&b, &fn->code_len, err)) {
+            goto fail;
+        }
+        if (ret_raw > (uint32_t)TY_STR) {
+            *err = "invalid return type tag";
+            goto fail;
+        }
+        fn->ret_type = (Type)ret_raw;
+        if (fn->nparams > fn->local_count) {
+            *err = "parameter count exceeds local count";
+            goto fail;
+        }
+        if ((size_t)fn->local_count > b.len - b.off) {
+            *err = "local type table exceeds input";
+            goto fail;
+        }
+        if (fn->local_count > 0) {
+            if (util_mul_overflow((size_t)fn->local_count, sizeof(Type),
+                                  &bytes)) {
+                *err = "local type table size overflow";
+                goto fail;
+            }
+            fn->local_types = (Type *)malloc(bytes);
+            if (fn->local_types == NULL) {
+                *err = "out of memory decoding locals";
+                goto fail;
+            }
+            for (j = 0; j < fn->local_count; j++) {
+                uint8_t t;
+                const uint8_t *tp;
+                if (!dec_bytes(&b, 1, &tp, err)) {
+                    goto fail;
+                }
+                t = *tp;
+                if (t > (uint8_t)TY_STR) {
+                    *err = "invalid local type tag";
+                    goto fail;
+                }
+                fn->local_types[j] = (Type)t;
+            }
+        }
+        {
+            size_t code_bytes = 0;
+            if ((size_t)fn->code_len > (b.len - b.off) / BC_INSTR_SIZE) {
+                *err = "code length exceeds input";
+                goto fail;
+            }
+            if (util_mul_overflow((size_t)fn->code_len, BC_INSTR_SIZE,
+                                  &code_bytes)) {
+                *err = "code size overflow";
+                goto fail;
+            }
+            if (fn->code_len > 0) {
+                if (util_mul_overflow((size_t)fn->code_len, sizeof(BcInstr),
+                                      &bytes)) {
+                    *err = "instruction array size overflow";
+                    goto fail;
+                }
+                fn->code = (BcInstr *)calloc(1, bytes);
+                if (fn->code == NULL) {
+                    *err = "out of memory decoding code";
+                    goto fail;
+                }
+            }
+            for (j = 0; j < fn->code_len; j++) {
+                const uint8_t *rec;
+                if (!dec_bytes(&b, BC_INSTR_SIZE, &rec, err)) {
+                    goto fail;
+                }
+                if (rec[1] != 0 || rec[2] != 0 || rec[3] != 0) {
+                    *err = "nonzero instruction padding";
+                    goto fail;
+                }
+                fn->code[j].op = rec[0];
+                fn->code[j].operand = get_u32(rec + 4);
+                fn->code[j].imm = get_u64(rec + 8);
+            }
+            (void)code_bytes;
+        }
+    }
+
+    if (b.off != b.len) {
+        *err = "trailing bytes after module";
+        goto fail;
+    }
+    return true;
+
+fail:
+    bc_module_destroy(out);
+    return false;
+}

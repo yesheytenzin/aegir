@@ -1,0 +1,45 @@
+// test: keywords
+// expect: 3
+// expect: true
+// expect: done
+void noop() {
+    return;
+}
+
+bool yes() {
+    return true;
+}
+
+i32 main() {
+    i32 i = 0;
+    while (i < 3) {
+        i = i + 1;
+        if (i == 2) {
+            continue;
+        }
+        if (i == 3) {
+            break;
+        }
+    }
+    if (yes()) {
+        print_i32(i);
+        print_nl();
+    } else {
+        print_str("no\n");
+    }
+    bool b = true;
+    bool f = false;
+    if (f) {
+        print_str("bad\n");
+    }
+    print_bool(b);
+    print_nl();
+    i64 v64 = 1;
+    u32 v32 = 2;
+    u64 vu64 = 3;
+    str s = "done";
+    noop();
+    print_str(s);
+    print_nl();
+    return 0;
+}

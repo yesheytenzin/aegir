@@ -1,0 +1,8 @@
+// test: exit_code_low8
+// expect: bye
+// expect-exit: 255
+i32 main() {
+    print_str("bye");
+    print_nl();
+    return -1;
+}

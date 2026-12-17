@@ -1,0 +1,25 @@
+// test: str
+// expect: hello
+// expect: world
+// expect: hello
+// expect: héllo
+// expect:
+// expect: end
+str pass(str s) {
+    return s;
+}
+
+i32 main() {
+    str a = "hello";
+    str b = a;
+    a = "world";
+    print_str(b); print_nl();
+    print_str(a); print_nl();
+    print_str(pass("hello")); print_nl();
+    str u = "héllo";
+    print_str(u); print_nl();
+    str e = "";
+    print_str(e); print_nl();
+    print_str("end"); print_nl();
+    return 0;
+}

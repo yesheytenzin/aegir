@@ -1,0 +1,23 @@
+// test: blocks
+// expect: 1
+// expect: 3
+// expect: 2
+i32 main() {
+    {
+        i32 x = 1;
+        print_i32(x);
+        print_nl();
+    }
+    { }
+    i32 y = 2;
+    if (true) {
+        {
+            i32 z = y + 1;
+            print_i32(z);
+            print_nl();
+        }
+    }
+    print_i32(y);
+    print_nl();
+    return 0;
+}

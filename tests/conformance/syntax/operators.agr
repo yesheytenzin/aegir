@@ -1,0 +1,35 @@
+// test: operators
+// expect: 7
+// expect: -1
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+i32 calc(i32 a, i32 b) {
+    i32 sum = a + b;
+    i32 diff = a - b;
+    i32 prod = a * b;
+    i32 quot = a / b;
+    i32 rem = a % b;
+    if (sum == 7 && diff == 3 && prod == 10 && quot == 2 && rem == 1) {
+        return 1;
+    }
+    return 0;
+}
+
+i32 main() {
+    i32 r = calc(5, 2);
+    print_i32(r + 6);
+    print_nl();
+    print_i32(1 - 2);
+    print_nl();
+    print_bool(!false);
+    print_nl();
+    print_bool(1 < 2 && 2 <= 2 && 3 > 2 && 4 >= 4);
+    print_nl();
+    print_bool(1 != 2 && !(1 == 2));
+    print_nl();
+    print_bool(false || true);
+    print_nl();
+    return 0;
+}

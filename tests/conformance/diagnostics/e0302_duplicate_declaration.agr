@@ -1,0 +1,8 @@
+// test: e0302_duplicate_declaration
+// expect-error: E0302
+// expect-error-span: 6:9-6:10
+i32 main() {
+    i32 x = 1;
+    i32 x = 2;
+    return 0;
+}

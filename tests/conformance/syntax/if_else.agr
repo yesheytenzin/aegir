@@ -1,0 +1,31 @@
+// test: if_else
+// expect: one
+// expect: three
+// expect: fallback
+// expect: else-if
+i32 main() {
+    i32 x = 1;
+    if (x == 1) {
+        print_str("one\n");
+    } else {
+        print_str("not-one\n");
+    }
+    if (x == 3) {
+        print_str("two\n");
+    } else if (x < 3) {
+        print_str("three\n");
+    } else {
+        print_str("other\n");
+    }
+    if (false) {
+        print_str("never\n");
+    } else {
+        print_str("fallback\n");
+    }
+    if (x == 2) {
+        print_str("no\n");
+    } else if (x == 1) {
+        print_str("else-if\n");
+    }
+    return 0;
+}

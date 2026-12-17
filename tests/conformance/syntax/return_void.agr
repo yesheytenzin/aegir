@@ -1,0 +1,24 @@
+// test: return_void
+// expect: 5
+// expect: end
+void show(i32 x) {
+    print_i32(x);
+    print_nl();
+    return;
+}
+
+void silent() {
+}
+
+void early() {
+    print_str("end");
+    print_nl();
+    return;
+}
+
+i32 main() {
+    show(5);
+    silent();
+    early();
+    return 0;
+}

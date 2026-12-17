@@ -1,0 +1,27 @@
+// test: assignment
+// expect: 2
+// expect: 2
+// expect: 10
+// expect: true
+// expect: hi
+// expect: 18446744073709551615
+i32 main() {
+    i32 x = 1;
+    x = x + 1;
+    print_i32(x); print_nl();
+    x = x;
+    print_i32(x); print_nl();
+    i64 y = 3;
+    y = 10;
+    print_i64(y); print_nl();
+    bool b = false;
+    b = true;
+    print_bool(b); print_nl();
+    str s = "bye";
+    s = "hi";
+    print_str(s); print_nl();
+    u64 u = 0;
+    u = 18446744073709551615;
+    print_u64(u); print_nl();
+    return 0;
+}

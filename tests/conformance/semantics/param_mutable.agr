@@ -1,0 +1,26 @@
+// test: param_mutable
+// expect: 6
+// expect: 5
+// expect: false
+// expect: true
+// expect: false
+i32 inc(i32 x) {
+    x = x + 1;
+    return x;
+}
+
+bool flip(bool b) {
+    b = !b;
+    return b;
+}
+
+i32 main() {
+    i32 a = 5;
+    print_i32(inc(a)); print_nl();
+    print_i32(a); print_nl();
+    bool f = false;
+    print_bool(f); print_nl();
+    print_bool(flip(f)); print_nl();
+    print_bool(f); print_nl();
+    return 0;
+}

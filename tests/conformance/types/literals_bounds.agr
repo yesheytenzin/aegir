@@ -1,0 +1,22 @@
+// test: literals_bounds
+// expect: 2147483647
+// expect: -2147483648
+// expect: 9223372036854775807
+// expect: -9223372036854775808
+// expect: 4294967295
+// expect: 18446744073709551615
+// expect: 4294967295
+// expect: 9223372036854775807
+i32 main() {
+    print_i32(2147483647); print_nl();
+    print_i32(-2147483648); print_nl();
+    print_i64(9223372036854775807); print_nl();
+    print_i64(-9223372036854775808); print_nl();
+    print_u32(4294967295); print_nl();
+    print_u64(18446744073709551615); print_nl();
+    i64 big = 4294967295;
+    print_i64(big); print_nl();
+    u64 big2 = 9223372036854775807;
+    print_u64(big2); print_nl();
+    return 0;
+}

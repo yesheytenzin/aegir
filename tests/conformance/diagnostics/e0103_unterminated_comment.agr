@@ -1,0 +1,4 @@
+// test: e0103_unterminated_comment
+// expect-error: E0103
+// expect-error-span: 4:1-4:2
+/* no close

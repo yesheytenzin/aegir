@@ -1,0 +1,16 @@
+// test: integer_types
+// expect: 10
+// expect: -20
+// expect: 3000000000
+// expect: 18000000000000000000
+i32 main() {
+    i32 a = 10;
+    i64 b = -20;
+    u32 c = 3000000000;
+    u64 d = 18000000000000000000;
+    print_i32(a); print_nl();
+    print_i64(b); print_nl();
+    print_u32(c); print_nl();
+    print_u64(d); print_nl();
+    return 0;
+}

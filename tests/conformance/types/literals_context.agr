@@ -1,0 +1,41 @@
+// test: literals_context
+// expect: 3
+// expect: 12
+// expect: 5
+// expect: 42
+// expect: 7
+// expect: true
+// expect: true
+// expect: 9
+// expect: 6
+i32 add(i32 a, i32 b) {
+    return a + b;
+}
+
+i32 pick(i32 x) {
+    return x;
+}
+
+i32 main() {
+    i32 a = 1 + 2;
+    i64 b = 3 * 4;
+    u32 c = 5;
+    u64 d = 42;
+    i32 e = 7;
+    e = 7;
+    bool f = 3 < 4;
+    bool g = 1 == 1;
+    print_i32(a); print_nl();
+    print_i64(b); print_nl();
+    print_u32(c); print_nl();
+    print_u64(d); print_nl();
+    print_i32(e); print_nl();
+    print_bool(f); print_nl();
+    print_bool(g); print_nl();
+    i32 h = add(4, 5);
+    print_i32(h); print_nl();
+    i32 p = pick(6);
+    print_i32(p); print_nl();
+    1 + 2;
+    return 0;
+}

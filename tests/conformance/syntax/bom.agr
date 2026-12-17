@@ -1,0 +1,3 @@
+﻿// test: bom
+// expect: ok
+i32 main() { print_str("ok"); print_nl(); return 0; }

@@ -1,0 +1,17 @@
+// test: identifiers
+// expect: 3 4 5 6 7 8
+i32 main() {
+    i32 _ = 3;
+    i32 x1 = 4;
+    i32 x = 5;
+    i32 X = 6;
+    i32 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa = 7;
+    i32 _under_score2 = 8;
+    print_i32(_); print_str(" ");
+    print_i32(x1); print_str(" ");
+    print_i32(x); print_str(" ");
+    print_i32(X); print_str(" ");
+    print_i32(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa); print_str(" ");
+    print_i32(_under_score2); print_nl();
+    return 0;
+}

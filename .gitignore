@@ -1,0 +1,12 @@
+build/
+.pi/
+*.o
+*.d
+*.a
+*.so
+core
+core.*
+vgcore.*
+*.swp
+*.tmp
+.DS_Store

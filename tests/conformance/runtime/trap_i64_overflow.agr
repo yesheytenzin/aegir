@@ -1,0 +1,9 @@
+// test: trap_i64_overflow
+// expect-exit: 101
+// expect-stderr: runtime error[R0002]: integer overflow
+i32 main() {
+    i64 a = 9223372036854775807;
+    i64 b = 1;
+    i64 x = a + b;
+    return 0;
+}

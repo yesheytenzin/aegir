@@ -1,0 +1,27 @@
+// test: mutual_recursion
+// expect: true
+// expect: false
+// expect: true
+i32 is_even(i32 n) {
+    if (n == 0) {
+        return 1;
+    }
+    return is_odd(n - 1);
+}
+
+i32 is_odd(i32 n) {
+    if (n == 0) {
+        return 0;
+    }
+    return is_even(n - 1);
+}
+
+i32 main() {
+    print_bool(is_even(10) == 1);
+    print_nl();
+    print_bool(is_even(7) == 1);
+    print_nl();
+    print_bool(is_odd(7) == 1);
+    print_nl();
+    return 0;
+}

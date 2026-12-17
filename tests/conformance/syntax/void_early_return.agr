@@ -1,0 +1,28 @@
+// test: void_early_return
+// expect: after
+// expect: after
+void maybe(bool b) {
+    if (b) {
+        return;
+    }
+    print_str("after");
+    print_nl();
+}
+
+void nested(bool b) {
+    if (b) {
+        {
+            return;
+        }
+    }
+    print_str("after");
+    print_nl();
+}
+
+i32 main() {
+    maybe(true);
+    maybe(false);
+    nested(true);
+    nested(false);
+    return 0;
+}

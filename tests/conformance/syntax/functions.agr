@@ -1,0 +1,53 @@
+// test: functions
+// expect: 42
+// expect: true
+// expect: -5
+// expect: 7
+// expect: 9
+// expect: hi
+// expect: ok
+void greet() {
+    print_str("hi");
+    print_nl();
+}
+
+bool flag() {
+    return true;
+}
+
+i32 answer() {
+    return 42;
+}
+
+i64 neg() {
+    return -5;
+}
+
+u32 seven() {
+    return 7;
+}
+
+u64 nine() {
+    return 9;
+}
+
+str word() {
+    return "ok";
+}
+
+i32 main() {
+    print_i32(answer());
+    print_nl();
+    print_bool(flag());
+    print_nl();
+    print_i64(neg());
+    print_nl();
+    print_u32(seven());
+    print_nl();
+    print_u64(nine());
+    print_nl();
+    greet();
+    print_str(word());
+    print_nl();
+    return 0;
+}

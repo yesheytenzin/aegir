@@ -1,0 +1,18 @@
+// test: forward_call
+// expect: 10
+// expect: 25
+i32 main() {
+    print_i32(add(4, 6));
+    print_nl();
+    print_i32(combo(5));
+    print_nl();
+    return 0;
+}
+
+i32 combo(i32 x) {
+    return add(x * x, 0);
+}
+
+i32 add(i32 a, i32 b) {
+    return a + b;
+}

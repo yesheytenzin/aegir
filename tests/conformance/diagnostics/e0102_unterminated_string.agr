@@ -1,0 +1,5 @@
+// test: e0102_unterminated_string
+// expect-error: E0102
+// expect-error-span: 4:22-4:23
+i32 main() { str s = "abc
+}

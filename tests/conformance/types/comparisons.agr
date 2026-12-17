@@ -1,0 +1,25 @@
+// test: comparisons
+// expect: true
+// expect: false
+// expect: true
+// expect: true
+// expect: true
+// expect: false
+// expect: true
+// expect: true
+i32 main() {
+    i32 a = -1;
+    i32 b = 0;
+    i64 c = 9223372036854775807;
+    u32 d = 4294967295;
+    u64 e = 18446744073709551615;
+    print_bool(a < b); print_nl();
+    print_bool(a > b); print_nl();
+    print_bool(a <= -1); print_nl();
+    print_bool(b >= 0); print_nl();
+    print_bool(c > 9223372036854775806); print_nl();
+    print_bool(d < 0); print_nl();
+    print_bool(d > 0); print_nl();
+    print_bool(e >= 18446744073709551615); print_nl();
+    return 0;
+}

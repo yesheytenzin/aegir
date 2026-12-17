@@ -1,0 +1,29 @@
+// test: arithmetic
+// expect: 5
+// expect: -1
+// expect: 6
+// expect: 2
+// expect: 1
+// expect: 10
+// expect: -3
+// expect: 7
+// expect: 12
+// expect: 5
+i32 main() {
+    i32 a = 2;
+    i32 b = 3;
+    print_i32(a + b); print_nl();
+    print_i32(a - b); print_nl();
+    print_i32(a * b); print_nl();
+    print_i32(7 / 3); print_nl();
+    print_i32(7 % 3); print_nl();
+    i64 c = 10;
+    print_i64(c + 0); print_nl();
+    print_i64(-10 / 3); print_nl();
+    u32 e = 7;
+    print_u32(e + 0); print_nl();
+    u64 f = 12;
+    print_u64(f + 0); print_nl();
+    print_i32(5); print_nl();
+    return 0;
+}

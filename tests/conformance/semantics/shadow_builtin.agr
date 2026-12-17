@@ -1,0 +1,11 @@
+// test: shadow_builtin
+// expect: 6
+// expect:
+i32 main() {
+    i32 print_nl = 5;
+    print_nl = print_nl + 1;
+    print_i32(print_nl);
+    print_nl();
+    print_nl();
+    return 0;
+}

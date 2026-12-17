@@ -1,0 +1,22 @@
+// test: arguments
+// expect: 123
+// expect: 3
+// expect: 123
+i32 id(i32 x) {
+    print_i32(x);
+    return x;
+}
+
+i32 add(i32 a, i32 b) {
+    return a + b;
+}
+
+i32 main() {
+    print_i32(add(id(1), id(2)));
+    print_nl();
+    print_i32(add(add(1, 1), 1));
+    print_nl();
+    print_str("123");
+    print_nl();
+    return 0;
+}

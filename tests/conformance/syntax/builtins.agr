@@ -1,0 +1,28 @@
+// test: builtins
+// expect: -42
+// expect: 9223372036854775807
+// expect: 4294967295
+// expect: 18446744073709551615
+// expect: hello
+// expect: true
+// expect:
+// expect: done
+i32 main() {
+    print_i32(-42);
+    print_nl();
+    print_i64(9223372036854775807);
+    print_nl();
+    print_u32(4294967295);
+    print_nl();
+    print_u64(18446744073709551615);
+    print_nl();
+    print_str("hello");
+    print_nl();
+    print_bool(true);
+    print_nl();
+    print_str("");
+    print_nl();
+    print_str("done");
+    print_nl();
+    return 0;
+}

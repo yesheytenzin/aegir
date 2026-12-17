@@ -1,0 +1,208 @@
+# Aegir M0 — Declarations, Functions, and Entry Point
+
+This section defines the top-level program structure, function declarations,
+parameters, forward references, the entry point, and the predeclared builtins.
+
+## §06.1 Compilation unit and module model
+
+* One `.agr` source file is one module and one compilation unit. There are no
+  imports, exports, package manifests, include files, or multiple-file builds
+  in M0. Every top-level function in the file is visible to every other
+  function in that file, regardless of order.
+* The top level contains only function definitions (`function_decl`). Global
+  variables and constants are not in M0 (`E0204`, §02.7). Top-level statements
+  and expressions are not allowed (`E0201`).
+* No declaration is required to be "exported"; all functions are internal to
+  the file. The only externally visible function is the entry point `main`
+  (§06.5).
+
+## §06.2 Function definitions
+
+Syntax: `Type name ( [ Type param { , Type param } ] ) Block`
+
+* `Type` is a built-in type keyword (`void`, `bool`, `i32`, `i64`, `u32`,
+  `u64`, `str`) or an identifier. An identifier type is rejected with `E0303`
+  at the type token (no user-defined types in M0).
+* A function returns either `void` or a value of one built-in non-`void` type.
+  The return type is fixed; there is no `auto`/inferred return type and no
+  overloading.
+* A function body is a block `{ ... }`. The closing `}` is not followed by a
+  semicolon. A bodyless function `i32 f();` is `E0204` at the `;`.
+* Function names share one namespace with the seven builtin names. A function
+  declared with the name of an earlier top-level function or a builtin name is
+  `E0302` at the second occurrence of the name (for a user declaration and a
+  builtin, the user declaration is the second occurrence).
+* A function may call itself (recursion) and any other function in the file,
+  including functions defined later (forward calls, §06.3). Recursion is
+  unbounded statically; the runtime call-depth limit (§04.3, `R0003`) applies.
+* Functions are not values: a function name cannot be assigned, passed as an
+  argument, returned, or used as an expression (`E0316`). A call's callee is
+  always an identifier resolved statically in the function namespace (`E0318`
+  if unknown).
+* Nested function definitions are not allowed (`E0204`).
+
+## §06.3 Signature collection and forward calls
+
+Type checking is two-pass over top-level functions:
+
+1. **Signature pass:** traverse top-level functions in source order and
+   validate return types, names, parameter types, and parameter names
+   (§03.5, §03.7). Record every function's signature and parameter list before
+   checking any body.
+2. **Body pass:** traverse function bodies in source order and check each body
+   with all top-level signatures already visible.
+
+Therefore:
+
+* A function may call a function defined later in the same file.
+* Mutual recursion is allowed: `even` may call `odd` defined after it, and
+  `odd` may call `even`.
+* The order of function definitions has no effect on name resolution or
+  semantics (other than diagnostic ordering for duplicate names/errors, which
+  follows source order, §03.7).
+* A call to a name with no top-level function or builtin definition is
+  `E0318` at the callee identifier, regardless of whether a local variable has
+  that name (calls never resolve to locals, §03.6).
+
+Example with a forward call and mutual recursion:
+
+```agr
+i32 is_even(i32 n) {
+    if (n == 0) {
+        return 1;
+    }
+    return is_odd(n - 1);
+}
+
+i32 is_odd(i32 n) {
+    if (n == 0) {
+        return 0;
+    }
+    return is_even(n - 1);
+}
+
+i32 main() {
+    print_bool(is_even(10) == 1);
+    print_nl();
+    return 0;
+}
+```
+
+Expected stdout:
+
+```text
+true
+```
+
+## §06.4 Parameters
+
+* A parameter is `Type name`, separated by commas; the list may be empty.
+  There is no trailing comma allowed in M0 (`i32 f(i32 a,)` is a syntax error,
+  `E0202`).
+* At most **255** parameters are allowed per function; the 256th is `E0205`
+  at its type token (§02.6).
+* A parameter type of `void` is `E0319` at the `void` token. Parameter types
+  may otherwise be any built-in non-`void` type; unknown type identifiers are
+  `E0303`.
+* Duplicate parameter names within one function are `E0313` at the second
+  parameter's identifier.
+* Parameters are passed **by value**. Each call evaluates arguments
+  left-to-right and binds each parameter to the corresponding argument value
+  before executing the body. There is no implicit conversion at the call
+  boundary (`E0306`, or `E0317` for an out-of-range integer literal).
+* Parameters are ordinary mutable local variables: the function body may
+  assign to them with `x = expression;` (§05.3). Assigning to a parameter does
+  not affect the caller's variable.
+* The parameters belong to the function body block's scope (§03.6): a local
+  declaration directly in the body with a parameter's name is `E0302`;
+  shadowing inside a nested block is allowed.
+* Parameters are initialized before the body starts; there is no
+  uninitialized-parameter state.
+
+## §06.5 Entry point `main`
+
+Every program MUST define the entry point with exactly this signature:
+
+```agr
+i32 main() { ... }
+```
+
+Requirements:
+
+* A top-level function named `main` MUST exist. If absent (including an empty
+  file or a file defining only other functions), report `E0315` at line 1,
+  column 1, with a message indicating missing `main`.
+* `main` MUST return `i32` and MUST take **zero** parameters. Any other
+  signature (return `void`/`bool`/`i64`/`u32`/`u64`/`str`, or any parameter
+  list, or unknown return type that otherwise passes signature syntax) is
+  `E0315` at the `main` identifier. More precisely, signature-pass errors
+  (`E0303` unknown return type, `E0302` duplicate, `E0313`, etc.) are reported
+  first in source order; then the main check rejects a `main` whose resolved
+  signature is not `i32 main()`. A `void main()` therefore reports `E0315`,
+  not `E0319`.
+* Because `main` returns `i32`, its body must guarantee return (§05.10);
+  otherwise `E0312` at the body's closing `}`. `return;` in `main` is `E0308`.
+* `main` is otherwise an ordinary function: it may be recursive, may call and
+  be called by other functions (if declared/visible), and is subject to the
+  runtime call-depth limit with itself as activation 1.
+* **Process exit code:** when `main` returns an `i32` value `r`, the process
+  exits normally with code `r & 0xFF` (the low 8 bits, as an unsigned value in
+  `0..255`, following POSIX wait-status convention). Examples:
+  * `return 0;` -> exit 0
+  * `return 1;` -> exit 1
+  * `return 256;` -> exit 0
+  * `return -1;` -> exit 255
+  * `return 2147483647;` -> exit 255
+  This exit code is the process result only after successful compilation and
+  execution; compile errors exit 1 and runtime traps exit 101 regardless of
+  `main` (§08). Since 1/2/101 are also possible low-8-bit return values of a
+  normal run, callers distinguish them by the absence of diagnostics/trap
+  stderr and by stdout behavior.
+
+## §06.6 Builtin functions
+
+The runtime predeclares seven functions in the function namespace. Their
+signatures are in §03.2; their exact output semantics are in §04.4.
+
+| Builtin | Signature | Behavior |
+|---|---|---|
+| `print_i32` | `(i32) -> void` | write decimal signed 32-bit value to stdout |
+| `print_i64` | `(i64) -> void` | write decimal signed 64-bit value to stdout |
+| `print_u32` | `(u32) -> void` | write decimal unsigned 32-bit value to stdout |
+| `print_u64` | `(u64) -> void` | write decimal unsigned 64-bit value to stdout |
+| `print_str` | `(str) -> void` | write exact bytes of the string to stdout |
+| `print_bool` | `(bool) -> void` | write `true` or `false` to stdout |
+| `print_nl` | `() -> void` | write one LF (`0x0A`) to stdout |
+
+Rules:
+
+* Builtins are not source declarations and cannot be redeclared: a top-level
+  function with a builtin's name is `E0302` at its name token.
+* Builtins are not values: using a builtin name as an expression or assignment
+  target is `E0316`; assigning to a builtin name with a local of the same name
+  absent is `E0316`.
+* Calls to builtins check argument count (`E0305`), argument type (`E0306`),
+  and literal range (`E0317`) like user functions. There are no implicit
+  conversions: `print_i32(i64_value)` is `E0306`, `print_i32(2147483648)` is
+  `E0317`, `print_bool(1)` is `E0306`, `print_nl(1)` is `E0305`.
+* A local variable may have the same name as a builtin (it shadows the name in
+  the value namespace only); calls `print_nl(...)` still resolve to the builtin
+  in the function namespace (§03.6).
+* Builtins do not create user activation frames and do not count toward the
+  call-depth limit `R0003`.
+
+## §06.7 Declarations and diagnostics summary
+
+| Condition | Code | Position |
+|---|---|---|
+| duplicate top-level function name or builtin name | `E0302` | second name token |
+| duplicate parameter name | `E0313` | second parameter identifier |
+| unknown type name in return/parameter type | `E0303` | type token |
+| `void` parameter type | `E0319` | `void` token |
+| missing `main` | `E0315` | 1:1 |
+| wrong `main` signature | `E0315` | `main` identifier |
+| global variable or bodyless/prototyped function | `E0204` | `=`/`;`/identifier per §02.7 |
+| nested function | `E0204` | identifier |
+| too many parameters (>255) | `E0205` | 256th parameter's type token |
+| more than one declaration with `main` name | `E0302` | second `main` identifier (later main-signature checks do not run) |
+| non-`void` function missing guaranteed return | `E0312` | body closing `}` |

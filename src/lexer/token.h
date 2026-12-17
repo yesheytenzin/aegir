@@ -1,0 +1,60 @@
+#ifndef AEGIR_LEXER_TOKEN_H
+#define AEGIR_LEXER_TOKEN_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "common/source.h"
+
+typedef enum TokenKind {
+    TK_EOF = 0,
+    TK_IDENT,
+    TK_INT,
+    TK_STRING,
+    TK_KW_VOID,
+    TK_KW_BOOL,
+    TK_KW_I32,
+    TK_KW_I64,
+    TK_KW_U32,
+    TK_KW_U64,
+    TK_KW_STR,
+    TK_KW_TRUE,
+    TK_KW_FALSE,
+    TK_KW_IF,
+    TK_KW_ELSE,
+    TK_KW_WHILE,
+    TK_KW_RETURN,
+    TK_KW_BREAK,
+    TK_KW_CONTINUE,
+    TK_LPAREN,
+    TK_RPAREN,
+    TK_LBRACE,
+    TK_RBRACE,
+    TK_SEMI,
+    TK_COMMA,
+    TK_ASSIGN,
+    TK_PLUS,
+    TK_MINUS,
+    TK_STAR,
+    TK_SLASH,
+    TK_PERCENT,
+    TK_BANG,
+    TK_EQ,
+    TK_NE,
+    TK_LT,
+    TK_LE,
+    TK_GT,
+    TK_GE,
+    TK_ANDAND,
+    TK_OROR
+} TokenKind;
+
+typedef struct Token {
+    TokenKind kind;
+    Span span;
+    uint64_t int_value;    /* TK_INT magnitude 0..2^64-1 */
+    const uint8_t *str_data; /* TK_STRING decoded bytes (arena), may be NULL if len 0 */
+    size_t str_len;
+} Token;
+
+#endif

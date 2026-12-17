@@ -1,0 +1,17 @@
+// test: string_escapes
+// expect: a
+// expect: b	c\d"e
+// expect: héllo
+// expect: ok
+i32 main() {
+    str nul = "h\0i";
+    str empty = "";
+    print_str("a\nb\tc\\d\"e");
+    print_nl();
+    print_str("héllo");
+    print_nl();
+    print_str(empty);
+    print_str("ok");
+    print_nl();
+    return 0;
+}

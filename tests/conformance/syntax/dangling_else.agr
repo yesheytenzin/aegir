@@ -1,0 +1,23 @@
+// test: dangling_else
+// expect: else-inner
+// expect: outer-taken
+i32 main() {
+    bool a = true;
+    bool b = false;
+    if (a)
+        if (b)
+            print_str("inner-true\n");
+        else
+            print_str("else-inner\n");
+    if (a) {
+        if (b)
+            print_str("x\n");
+    } else {
+        print_str("outer-else\n");
+    }
+    if (a)
+        print_str("outer-taken\n");
+    else
+        print_str("outer-skip\n");
+    return 0;
+}

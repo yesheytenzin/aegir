@@ -1,0 +1,7 @@
+// test: e0317_neg_literal_range
+// expect-error: E0317
+// expect-error-span: 5:13-5:14
+i32 main() {
+    u32 x = -1;
+    return 0;
+}

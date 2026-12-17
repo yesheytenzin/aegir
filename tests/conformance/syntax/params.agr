@@ -1,0 +1,32 @@
+// test: params
+// expect: 6
+// expect: 30
+// expect: 7
+i32 zero() {
+    return 0;
+}
+
+i32 add2(i32 a, i32 b) {
+    return a + b;
+}
+
+i32 weighted(i32 a, i32 b, i32 c) {
+    return a * 100 + b * 10 + c;
+}
+
+bool both(bool x, bool y) {
+    return x && y;
+}
+
+i32 main() {
+    print_i32(add2(2, 4));
+    print_nl();
+    print_i32(weighted(0, 3, 0));
+    print_nl();
+    print_i32(zero() + 7);
+    print_nl();
+    if (both(true, true)) {
+        return 0;
+    }
+    return 1;
+}

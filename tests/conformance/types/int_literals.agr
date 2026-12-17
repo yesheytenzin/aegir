@@ -1,0 +1,22 @@
+// test: int_literals
+// expect: 0
+// expect: 42
+// expect: 7
+// expect: 1000000
+// expect: 18446744073709551615
+// expect: 4294967295
+i32 main() {
+    i32 a = 0;
+    i32 b = 42;
+    i32 c = 007;
+    i64 d = 1_000_000;
+    u64 e = 18446744073709551615;
+    u32 f = 4294967295;
+    print_i32(a); print_nl();
+    print_i32(b); print_nl();
+    print_i32(c); print_nl();
+    print_i64(d); print_nl();
+    print_u64(e); print_nl();
+    print_u32(f); print_nl();
+    return 0;
+}

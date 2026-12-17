@@ -1,0 +1,11 @@
+// test: empty_stmt
+// expect: ok
+i32 main() {
+    ;
+    ;;
+    if (true) ;
+    else ;
+    while (false) ;
+    if (true) { ; print_str("ok"); print_nl(); ; }
+    return 0;
+}

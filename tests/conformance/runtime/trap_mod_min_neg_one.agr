@@ -1,0 +1,9 @@
+// test: trap_mod_min_neg_one
+// expect-exit: 101
+// expect-stderr: runtime error[R0002]: integer overflow
+i32 main() {
+    i32 x = -2147483648;
+    i32 y = -1;
+    i32 z = x % y;
+    return z;
+}

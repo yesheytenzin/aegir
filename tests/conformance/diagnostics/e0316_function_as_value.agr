@@ -1,0 +1,7 @@
+// test: e0316_function_as_value
+// expect-error: E0316
+// expect-error-span: 5:13-5:14
+i32 main() {
+    i32 x = print_i32;
+    return 0;
+}

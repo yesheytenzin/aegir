@@ -1,0 +1,13 @@
+// test: trap_call_depth
+// expect: start
+// expect-exit: 101
+// expect-stderr: runtime error[R0003]: call depth limit exceeded
+i32 f() {
+    return f();
+}
+
+i32 main() {
+    print_str("start");
+    print_nl();
+    return f();
+}

@@ -1,0 +1,7 @@
+// test: print_i64_min
+// expect: -9223372036854775808
+i32 main() {
+    print_i64(-9223372036854775808);
+    print_nl();
+    return 0;
+}

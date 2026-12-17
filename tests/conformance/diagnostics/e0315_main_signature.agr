@@ -1,0 +1,6 @@
+// test: e0315_main_signature
+// expect-error: E0315
+// expect-error-span: 4:6-4:7
+void main() {
+    return;
+}

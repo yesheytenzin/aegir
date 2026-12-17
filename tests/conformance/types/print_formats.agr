@@ -1,0 +1,32 @@
+// test: print_formats
+// expect: 0
+// expect: -1
+// expect: 2147483647
+// expect: -2147483648
+// expect: 0
+// expect: -9223372036854775808
+// expect: 9223372036854775807
+// expect: 0
+// expect: 4294967295
+// expect: 0
+// expect: 18446744073709551615
+// expect: true
+// expect: false
+// expect: ab
+i32 main() {
+    print_i32(0); print_nl();
+    print_i32(-1); print_nl();
+    print_i32(2147483647); print_nl();
+    print_i32(-2147483648); print_nl();
+    print_i64(0); print_nl();
+    print_i64(-9223372036854775808); print_nl();
+    print_i64(9223372036854775807); print_nl();
+    print_u32(0); print_nl();
+    print_u32(4294967295); print_nl();
+    print_u64(0); print_nl();
+    print_u64(18446744073709551615); print_nl();
+    print_bool(true); print_nl();
+    print_bool(false); print_nl();
+    print_str("a"); print_str("b"); print_nl();
+    return 0;
+}

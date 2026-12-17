@@ -1,0 +1,6 @@
+// test: e0308_invalid_return
+// expect-error: E0308
+// expect-error-span: 5:12-5:13
+i32 main() {
+    return true;
+}

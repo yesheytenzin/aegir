@@ -1,0 +1,503 @@
+#include "lexer/lexer.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "common/util.h"
+
+#define AEGIR_MAX_IDENT 255u
+#define AEGIR_MAX_STRING 65535u
+#define AEGIR_STRING_BUF (AEGIR_MAX_STRING + 1u)
+
+typedef struct LexState {
+    const SourceFile *src;
+    Arena *arena;
+    Diag *diag;
+    TokenList *out;
+    uint8_t *strbuf;
+} LexState;
+
+static bool is_ident_start(uint8_t c) {
+    return (c >= (uint8_t)'A' && c <= (uint8_t)'Z') ||
+           (c >= (uint8_t)'a' && c <= (uint8_t)'z') || c == (uint8_t)'_';
+}
+
+static bool is_ident_cont(uint8_t c) {
+    return is_ident_start(c) || (c >= (uint8_t)'0' && c <= (uint8_t)'9');
+}
+
+static bool is_digit(uint8_t c) {
+    return c >= (uint8_t)'0' && c <= (uint8_t)'9';
+}
+
+static const char *keyword_for(const uint8_t *s, size_t len, TokenKind *out) {
+    static const struct {
+        const char *text;
+        size_t len;
+        TokenKind kind;
+    } kws[] = {
+        {"void", 4, TK_KW_VOID},
+        {"bool", 4, TK_KW_BOOL},
+        {"i32", 3, TK_KW_I32},
+        {"i64", 3, TK_KW_I64},
+        {"u32", 3, TK_KW_U32},
+        {"u64", 3, TK_KW_U64},
+        {"str", 3, TK_KW_STR},
+        {"true", 4, TK_KW_TRUE},
+        {"false", 5, TK_KW_FALSE},
+        {"if", 2, TK_KW_IF},
+        {"else", 4, TK_KW_ELSE},
+        {"while", 5, TK_KW_WHILE},
+        {"return", 6, TK_KW_RETURN},
+        {"break", 5, TK_KW_BREAK},
+        {"continue", 8, TK_KW_CONTINUE},
+    };
+    size_t i;
+    for (i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {
+        if (kws[i].len == len && memcmp(kws[i].text, s, len) == 0) {
+            *out = kws[i].kind;
+            return kws[i].text;
+        }
+    }
+    return NULL;
+}
+
+static bool push_token(LexState *ls, TokenKind kind, size_t offset, size_t len,
+                       uint64_t int_value, const uint8_t *str_data,
+                       size_t str_len) {
+    Token *tok;
+    if (ls->out->count == ls->out->cap) {
+        size_t new_cap = ls->out->cap == 0 ? 64 : ls->out->cap * 2;
+        size_t bytes = 0;
+        if (new_cap < ls->out->cap ||
+            util_mul_overflow(new_cap, sizeof(Token), &bytes)) {
+            internal_error_fatal("token capacity overflow");
+        }
+        ls->out->items = (Token *)xrealloc_or_fatal(ls->out->items, bytes);
+        ls->out->cap = new_cap;
+    }
+    tok = &ls->out->items[ls->out->count++];
+    tok->kind = kind;
+    tok->span.offset = offset;
+    tok->span.len = len;
+    tok->int_value = int_value;
+    tok->str_data = str_data;
+    tok->str_len = str_len;
+    return true;
+}
+
+static bool utf8_seq_len(const uint8_t *data, size_t len, size_t pos,
+                         size_t *out_len) {
+    uint8_t b0 = data[pos];
+    if (b0 < 0x80u) {
+        *out_len = 1;
+        return true;
+    }
+    if (b0 >= 0xC2u && b0 <= 0xDFu) {
+        if (pos + 1 >= len) {
+            return false;
+        }
+        if (data[pos + 1] < 0x80u || data[pos + 1] > 0xBFu) {
+            return false;
+        }
+        *out_len = 2;
+        return true;
+    }
+    if (b0 == 0xE0u) {
+        if (pos + 2 >= len) {
+            return false;
+        }
+        if (data[pos + 1] < 0xA0u || data[pos + 1] > 0xBFu ||
+            data[pos + 2] < 0x80u || data[pos + 2] > 0xBFu) {
+            return false;
+        }
+        *out_len = 3;
+        return true;
+    }
+    if ((b0 >= 0xE1u && b0 <= 0xECu) || b0 == 0xEEu || b0 == 0xEFu) {
+        if (pos + 2 >= len) {
+            return false;
+        }
+        if (data[pos + 1] < 0x80u || data[pos + 1] > 0xBFu ||
+            data[pos + 2] < 0x80u || data[pos + 2] > 0xBFu) {
+            return false;
+        }
+        *out_len = 3;
+        return true;
+    }
+    if (b0 == 0xEDu) {
+        if (pos + 2 >= len) {
+            return false;
+        }
+        if (data[pos + 1] < 0x80u || data[pos + 1] > 0x9Fu ||
+            data[pos + 2] < 0x80u || data[pos + 2] > 0xBFu) {
+            return false;
+        }
+        *out_len = 3;
+        return true;
+    }
+    if (b0 == 0xF0u) {
+        if (pos + 3 >= len) {
+            return false;
+        }
+        if (data[pos + 1] < 0x90u || data[pos + 1] > 0xBFu ||
+            data[pos + 2] < 0x80u || data[pos + 2] > 0xBFu ||
+            data[pos + 3] < 0x80u || data[pos + 3] > 0xBFu) {
+            return false;
+        }
+        *out_len = 4;
+        return true;
+    }
+    if (b0 >= 0xF1u && b0 <= 0xF3u) {
+        if (pos + 3 >= len) {
+            return false;
+        }
+        if (data[pos + 1] < 0x80u || data[pos + 1] > 0xBFu ||
+            data[pos + 2] < 0x80u || data[pos + 2] > 0xBFu ||
+            data[pos + 3] < 0x80u || data[pos + 3] > 0xBFu) {
+            return false;
+        }
+        *out_len = 4;
+        return true;
+    }
+    if (b0 == 0xF4u) {
+        if (pos + 3 >= len) {
+            return false;
+        }
+        if (data[pos + 1] < 0x80u || data[pos + 1] > 0x8Fu ||
+            data[pos + 2] < 0x80u || data[pos + 2] > 0xBFu ||
+            data[pos + 3] < 0x80u || data[pos + 3] > 0xBFu) {
+            return false;
+        }
+        *out_len = 4;
+        return true;
+    }
+    return false;
+}
+
+static bool lex_line_comment(LexState *ls, size_t *pos) {
+    const uint8_t *data = ls->src->data;
+    size_t len = ls->src->len;
+    size_t p = *pos + 2;
+    while (p < len && data[p] != (uint8_t)'\n') {
+        if (data[p] == 0) {
+            diag_set(ls->diag, E0101, p, NULL);
+            return false;
+        }
+        if (data[p] < 0x80u) {
+            p++;
+            continue;
+        }
+        {
+            size_t sl = 0;
+            if (!utf8_seq_len(data, len, p, &sl)) {
+                diag_set(ls->diag, E0101, p, NULL);
+                return false;
+            }
+            p += sl;
+        }
+    }
+    *pos = p;
+    return true;
+}
+
+static bool lex_block_comment(LexState *ls, size_t *pos) {
+    const uint8_t *data = ls->src->data;
+    size_t len = ls->src->len;
+    size_t open = *pos;
+    size_t p = *pos + 2;
+    while (p < len) {
+        if (data[p] == (uint8_t)'*' && p + 1 < len &&
+            data[p + 1] == (uint8_t)'/') {
+            *pos = p + 2;
+            return true;
+        }
+        if (data[p] == 0) {
+            diag_set(ls->diag, E0101, p, NULL);
+            return false;
+        }
+        if (data[p] < 0x80u) {
+            p++;
+            continue;
+        }
+        {
+            size_t sl = 0;
+            if (!utf8_seq_len(data, len, p, &sl)) {
+                diag_set(ls->diag, E0101, p, NULL);
+                return false;
+            }
+            p += sl;
+        }
+    }
+    diag_set(ls->diag, E0103, open, NULL);
+    return false;
+}
+
+static bool lex_string(LexState *ls, size_t *pos) {
+    const uint8_t *data = ls->src->data;
+    size_t len = ls->src->len;
+    size_t open = *pos;
+    size_t p = *pos + 1;
+    size_t declen = 0;
+    while (true) {
+        uint8_t b;
+        if (p >= len) {
+            diag_set(ls->diag, E0102, open, NULL);
+            return false;
+        }
+        b = data[p];
+        if (b == (uint8_t)'"') {
+            const uint8_t *stored = NULL;
+            p++;
+            if (declen > 0) {
+                uint8_t *storage =
+                    (uint8_t *)arena_alloc(ls->arena, declen);
+                memcpy(storage, ls->strbuf, declen);
+                stored = storage;
+            }
+            push_token(ls, TK_STRING, open, p - open, 0, stored, declen);
+            *pos = p;
+            return true;
+        }
+        if (b == (uint8_t)'\n' || b == (uint8_t)'\r') {
+            diag_set(ls->diag, E0102, open, NULL);
+            return false;
+        }
+        if (b == (uint8_t)'\\') {
+            size_t bs = p;
+            uint8_t decoded;
+            p++;
+            if (p >= len) {
+                diag_set(ls->diag, E0102, open, NULL);
+                return false;
+            }
+            b = data[p];
+            if (b == (uint8_t)'\n' || b == (uint8_t)'\r') {
+                diag_set(ls->diag, E0102, open, NULL);
+                return false;
+            }
+            if (b == 0) {
+                diag_set(ls->diag, E0101, p, NULL);
+                return false;
+            }
+            switch (b) {
+            case (uint8_t)'n': decoded = 0x0Au; break;
+            case (uint8_t)'t': decoded = 0x09u; break;
+            case (uint8_t)'\\': decoded = 0x5Cu; break;
+            case (uint8_t)'"': decoded = 0x22u; break;
+            case (uint8_t)'0': decoded = 0x00u; break;
+            default:
+                diag_set(ls->diag, E0104, bs, NULL);
+                return false;
+            }
+            if (declen >= AEGIR_MAX_STRING) {
+                diag_set(ls->diag, E0107, open, NULL);
+                return false;
+            }
+            ls->strbuf[declen++] = decoded;
+            p++;
+            continue;
+        }
+        if (b < 0x20u || b == 0x7Fu) {
+            diag_set(ls->diag, E0101, p, NULL);
+            return false;
+        }
+        if (b < 0x80u) {
+            if (declen >= AEGIR_MAX_STRING) {
+                diag_set(ls->diag, E0107, open, NULL);
+                return false;
+            }
+            ls->strbuf[declen++] = b;
+            p++;
+            continue;
+        }
+        {
+            size_t sl = 0;
+            if (!utf8_seq_len(data, len, p, &sl)) {
+                diag_set(ls->diag, E0101, p, NULL);
+                return false;
+            }
+            if (sl > AEGIR_MAX_STRING - declen) {
+                diag_set(ls->diag, E0107, open, NULL);
+                return false;
+            }
+            memcpy(ls->strbuf + declen, data + p, sl);
+            declen += sl;
+            p += sl;
+        }
+    }
+}
+
+static bool lex_number(LexState *ls, size_t *pos) {
+    const uint8_t *data = ls->src->data;
+    size_t len = ls->src->len;
+    size_t start = *pos;
+    size_t p = *pos;
+    uint64_t value = 0;
+    while (p < len) {
+        uint8_t c = data[p];
+        if (is_digit(c)) {
+            uint64_t digit = (uint64_t)(c - (uint8_t)'0');
+            if (value > (UINT64_MAX - digit) / 10u) {
+                diag_set(ls->diag, E0106, start, NULL);
+                return false;
+            }
+            value = value * 10u + digit;
+            p++;
+        } else if (c == (uint8_t)'_' && p + 1 < len && is_digit(data[p + 1])) {
+            p++;
+        } else {
+            break;
+        }
+    }
+    push_token(ls, TK_INT, start, p - start, value, NULL, 0);
+    *pos = p;
+    return true;
+}
+
+static bool lex_ident_or_keyword(LexState *ls, size_t *pos) {
+    const uint8_t *data = ls->src->data;
+    size_t len = ls->src->len;
+    size_t start = *pos;
+    size_t p = *pos;
+    size_t n;
+    TokenKind kind = TK_IDENT;
+    (void)keyword_for;
+    while (p < len && is_ident_cont(data[p])) {
+        p++;
+    }
+    n = p - start;
+    if (n > AEGIR_MAX_IDENT) {
+        diag_set(ls->diag, E0105, start, NULL);
+        return false;
+    }
+    (void)keyword_for(data + start, n, &kind);
+    push_token(ls, kind, start, n, 0, NULL, 0);
+    *pos = p;
+    return true;
+}
+
+static bool lex_simple(LexState *ls, size_t *pos) {
+    const uint8_t *data = ls->src->data;
+    size_t len = ls->src->len;
+    size_t p = *pos;
+    uint8_t c = data[p];
+    uint8_t next = (p + 1 < len) ? data[p + 1] : 0;
+    TokenKind kind;
+    size_t tlen = 1;
+
+    switch (c) {
+    case (uint8_t)'(' : kind = TK_LPAREN; break;
+    case (uint8_t)')' : kind = TK_RPAREN; break;
+    case (uint8_t)'{' : kind = TK_LBRACE; break;
+    case (uint8_t)'}' : kind = TK_RBRACE; break;
+    case (uint8_t)';' : kind = TK_SEMI; break;
+    case (uint8_t)',' : kind = TK_COMMA; break;
+    case (uint8_t)'+' : kind = TK_PLUS; break;
+    case (uint8_t)'-' : kind = TK_MINUS; break;
+    case (uint8_t)'*' : kind = TK_STAR; break;
+    case (uint8_t)'%' : kind = TK_PERCENT; break;
+    case (uint8_t)'/' : kind = TK_SLASH; break;
+    case (uint8_t)'=':
+        if (next == (uint8_t)'=') { kind = TK_EQ; tlen = 2; } else { kind = TK_ASSIGN; }
+        break;
+    case (uint8_t)'!':
+        if (next == (uint8_t)'=') { kind = TK_NE; tlen = 2; } else { kind = TK_BANG; }
+        break;
+    case (uint8_t)'<':
+        if (next == (uint8_t)'=') { kind = TK_LE; tlen = 2; } else { kind = TK_LT; }
+        break;
+    case (uint8_t)'>':
+        if (next == (uint8_t)'=') { kind = TK_GE; tlen = 2; } else { kind = TK_GT; }
+        break;
+    case (uint8_t)'&':
+        if (next == (uint8_t)'&') { kind = TK_ANDAND; tlen = 2; } else {
+            diag_set(ls->diag, E0101, p, NULL);
+            return false;
+        }
+        break;
+    case (uint8_t)'|':
+        if (next == (uint8_t)'|') { kind = TK_OROR; tlen = 2; } else {
+            diag_set(ls->diag, E0101, p, NULL);
+            return false;
+        }
+        break;
+    default:
+        diag_set(ls->diag, E0101, p, NULL);
+        return false;
+    }
+    push_token(ls, kind, p, tlen, 0, NULL, 0);
+    *pos = p + tlen;
+    return true;
+}
+
+bool lex_source(const SourceFile *src, Arena *arena, TokenList *out, Diag *diag) {
+    LexState ls;
+    size_t pos = src->content_start;
+    bool ok = false;
+
+    memset(out, 0, sizeof(*out));
+    ls.src = src;
+    ls.arena = arena;
+    ls.diag = diag;
+    ls.out = out;
+    ls.strbuf = (uint8_t *)xmalloc_or_fatal(AEGIR_STRING_BUF);
+
+    while (pos < src->len) {
+        uint8_t c = src->data[pos];
+        if (c == (uint8_t)' ' || c == (uint8_t)'\t' || c == (uint8_t)'\n' ||
+            c == (uint8_t)'\r') {
+            pos++;
+            continue;
+        }
+        if (c == (uint8_t)'/' && pos + 1 < src->len) {
+            uint8_t next = src->data[pos + 1];
+            if (next == (uint8_t)'/') {
+                if (!lex_line_comment(&ls, &pos)) {
+                    goto done;
+                }
+                continue;
+            }
+            if (next == (uint8_t)'*') {
+                if (!lex_block_comment(&ls, &pos)) {
+                    goto done;
+                }
+                continue;
+            }
+        }
+        if (is_digit(c)) {
+            if (!lex_number(&ls, &pos)) {
+                goto done;
+            }
+            continue;
+        }
+        if (is_ident_start(c)) {
+            if (!lex_ident_or_keyword(&ls, &pos)) {
+                goto done;
+            }
+            continue;
+        }
+        if (c == (uint8_t)'"') {
+            if (!lex_string(&ls, &pos)) {
+                goto done;
+            }
+            continue;
+        }
+        if (!lex_simple(&ls, &pos)) {
+            goto done;
+        }
+    }
+    push_token(&ls, TK_EOF, src->len, 0, 0, NULL, 0);
+    ok = true;
+
+done:
+    free(ls.strbuf);
+    return ok;
+}
+
+void token_list_free(TokenList *list) {
+    free(list->items);
+    list->items = NULL;
+    list->count = 0;
+    list->cap = 0;
+}

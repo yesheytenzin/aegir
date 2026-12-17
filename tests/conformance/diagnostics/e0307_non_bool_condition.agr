@@ -1,0 +1,8 @@
+// test: e0307_non_bool_condition
+// expect-error: E0307
+// expect-error-span: 6:9-6:10
+i32 main() {
+    i32 x = 1;
+    if (x) { return 1; }
+    return 0;
+}

@@ -1,0 +1,479 @@
+#!/bin/sh
+# Deterministic conformance test runner for Aegir M0.
+#
+# Usage:
+#   tests/run-tests.sh [options] [command...]
+#
+# The command may be a lang binary or a command line with spaces, e.g.:
+#   tests/run-tests.sh build/release/lang
+#   tests/run-tests.sh "python3 tools/reference/refinterp.py"
+#   tests/run-tests.sh --ref build/debug/lang
+#   tests/run-tests.sh -run fib build/release/lang
+#   tests/run-tests.sh tests/conformance/syntax/hello.agr
+#
+# Environment:
+#   LANG_BIN   command to test (overrides positional command)
+#   CONFIG     default binary selection build/$CONFIG/lang
+#   REF=1      also differential-test against tools/reference/refinterp.py
+#
+# Exit status: 0 all tests pass, 1 failures, 2 usage/environment error.
+
+set -u
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+PYTHON=${PYTHON:-python3}
+REF_CMD="$PYTHON $ROOT/tools/reference/refinterp.py"
+
+REF=${REF:-0}
+FILTER=""
+SINGLE=""
+CMD_PARTS=""
+TIMEOUT_BIN=""
+if command -v timeout >/dev/null 2>&1; then
+    TIMEOUT_BIN=timeout
+fi
+
+usage() {
+    cat <<'EOF'
+usage: tests/run-tests.sh [--ref] [-run <regex>] [<test.agr>] [command...]
+
+Runs tests/conformance/**/*.agr against a lang-compatible command.
+Options:
+  --ref          also run the Python reference interpreter and compare
+  -run <regex>   run only tests whose path matches the extended regex
+  <test.agr>     run a single test file (when no command is given)
+  --             end option parsing
+Environment: LANG_BIN (command), CONFIG (build/$CONFIG/lang), REF=1.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --ref)
+            REF=1
+            shift
+            ;;
+        -run|--run)
+            if [ $# -lt 2 ]; then
+                echo "tests/run-tests.sh: -run requires a pattern" >&2
+                exit 2
+            fi
+            FILTER=$2
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *.agr)
+            if [ -f "$1" ] && [ -z "$SINGLE" ] && [ -z "$CMD_PARTS" ]; then
+                SINGLE=$1
+                shift
+            else
+                CMD_PARTS="${CMD_PARTS:+$CMD_PARTS }$1"
+                shift
+            fi
+            ;;
+        *)
+            CMD_PARTS="${CMD_PARTS:+$CMD_PARTS }$1"
+            shift
+            ;;
+    esac
+done
+# Remaining args after -- are command words.
+while [ $# -gt 0 ]; do
+    CMD_PARTS="${CMD_PARTS:+$CMD_PARTS }$1"
+    shift
+done
+
+if [ -n "${LANG_BIN:-}" ]; then
+    CMD=$LANG_BIN
+elif [ -n "$CMD_PARTS" ]; then
+    CMD=$CMD_PARTS
+elif [ -n "${CONFIG:-}" ]; then
+    if [ -x "$ROOT/build/$CONFIG/lang" ]; then
+        CMD="$ROOT/build/$CONFIG/lang"
+    else
+        echo "tests/run-tests.sh: no executable at build/$CONFIG/lang" >&2
+        exit 2
+    fi
+else
+    if [ -x "$ROOT/build/release/lang" ]; then
+        CMD="$ROOT/build/release/lang"
+    elif [ -x "$ROOT/build/debug/lang" ]; then
+        CMD="$ROOT/build/debug/lang"
+    else
+        echo "tests/run-tests.sh: no lang binary found (pass a command, set LANG_BIN, or build build/release/lang or build/debug/lang)" >&2
+        exit 2
+    fi
+fi
+
+if [ -n "$SINGLE" ]; then
+    case "$SINGLE" in
+        /*) ;;
+        *) SINGLE="$PWD/$SINGLE" ;;
+    esac
+    if [ ! -f "$SINGLE" ]; then
+        echo "tests/run-tests.sh: test file not found: $SINGLE" >&2
+        exit 2
+    fi
+fi
+
+TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/aegir-tests.XXXXXX") || exit 2
+cleanup() {
+    rm -rf "$TMPROOT"
+}
+trap cleanup EXIT HUP INT TERM
+
+PASSED=0
+FAILED=0
+SKIPPED=0
+TEST_INDEX=0
+
+base_message() {
+    case "$1" in
+        E0000) echo "internal compiler error" ;;
+        E0101) echo "invalid character" ;;
+        E0102) echo "unterminated string literal" ;;
+        E0103) echo "unterminated block comment" ;;
+        E0104) echo "invalid escape sequence" ;;
+        E0105) echo "identifier exceeds 255 bytes" ;;
+        E0106) echo "integer literal out of range" ;;
+        E0107) echo "string literal exceeds 65535 bytes" ;;
+        E0201) echo "unexpected token" ;;
+        E0202) echo "expected token" ;;
+        E0203) echo "expected expression" ;;
+        E0204) echo "declaration not allowed here" ;;
+        E0205) echo "limit exceeded" ;;
+        E0301) echo "unknown identifier" ;;
+        E0302) echo "duplicate declaration" ;;
+        E0303) echo "unknown type" ;;
+        E0304) echo "type mismatch in initializer" ;;
+        E0305) echo "wrong number of arguments" ;;
+        E0306) echo "wrong argument type" ;;
+        E0307) echo "condition must have type bool" ;;
+        E0308) echo "invalid return" ;;
+        E0309) echo "break or continue outside loop" ;;
+        E0310) echo "assignment to undeclared variable" ;;
+        E0311) echo "assignment type mismatch" ;;
+        E0312) echo "missing return" ;;
+        E0313) echo "duplicate parameter" ;;
+        E0314) echo "invalid operand type for operator" ;;
+        E0315) echo "invalid main function" ;;
+        E0316) echo "function name cannot be used as a variable" ;;
+        E0317) echo "integer literal out of range for type" ;;
+        E0318) echo "unknown function" ;;
+        E0319) echo "void is only valid as a function return type" ;;
+        *) echo "" ;;
+    esac
+}
+
+# extract_diag <stderr-file>
+# Sets D_OK, D_LINE, D_COL, D_CODE, D_MSG, D_FORMAT_OK.
+extract_diag() {
+    dfile=$1
+    D_OK=0
+    D_FORMAT_OK=0
+    D_LINE=""
+    D_COL=""
+    D_CODE=""
+    D_MSG=""
+    dlines=$(wc -l < "$dfile" | tr -d ' ')
+    if [ "$dlines" != "3" ]; then
+        return 0
+    fi
+    dheader=$(sed -n '1p' "$dfile")
+    dparsed=$(printf '%s\n' "$dheader" | sed -n 's/^.*:\([0-9][0-9]*\):\([0-9][0-9]*\): error\[\(E[0-9][0-9][0-9][0-9]\)\]: \(.*\)$/\1 \2 \3 \4/p')
+    if [ -z "$dparsed" ]; then
+        return 0
+    fi
+    D_LINE=${dparsed%% *}
+    drest=${dparsed#* }
+    D_COL=${drest%% *}
+    drest=${drest#* }
+    D_CODE=${drest%% *}
+    D_MSG=${drest#* }
+    dline2=$(sed -n '2p' "$dfile")
+    dline3=$(sed -n '3p' "$dfile")
+    case "$dline2" in
+        "  "*) ;;
+        *) return 0 ;;
+    esac
+    case "$dline3" in
+        "  "*"^") ;;
+        *) return 0 ;;
+    esac
+    D_FORMAT_OK=1
+    D_OK=1
+    return 0
+}
+
+validate_diag() {
+    # validate_diag <errfile> <expected-code> <expected-span> <outfile>
+    vfile=$1
+    vcode=$2
+    vspan=$3
+    vout=$4
+    if [ -s "$vout" ]; then
+        return 1
+    fi
+    extract_diag "$vfile"
+    if [ "$D_OK" != "1" ] || [ "$D_FORMAT_OK" != "1" ]; then
+        return 1
+    fi
+    if [ "$D_CODE" != "$vcode" ]; then
+        return 1
+    fi
+    if [ -n "$vspan" ]; then
+        vstart=${vspan%%-*}
+        if [ "$D_LINE:$D_COL" != "$vstart" ]; then
+            return 1
+        fi
+    fi
+    vbase=$(base_message "$D_CODE")
+    if [ -z "$vbase" ]; then
+        return 1
+    fi
+    case "$D_MSG" in
+        "$vbase"|"$vbase":*) ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+show_diff() {
+    # show_diff <label> <expected-file> <actual-file>
+    if command -v diff >/dev/null 2>&1; then
+        echo "  $1 differs:"
+        diff -u "$2" "$3" | sed 's/^/    /'
+    else
+        echo "  $1 differs"
+    fi
+}
+
+# invoke <cmdstring> <outfile> <errfile> [args...]
+invoke() {
+    icmd=$1
+    iout=$2
+    ierr=$3
+    shift 3
+    if [ -n "$TIMEOUT_BIN" ]; then
+        timeout 10s sh -c 'exec '"$icmd"' "$@"' _ "$@" >"$iout" 2>"$ierr"
+    else
+        sh -c 'exec '"$icmd"' "$@"' _ "$@" >"$iout" 2>"$ierr"
+    fi
+    return $?
+}
+
+# Collect test files deterministically.
+if [ -n "$SINGLE" ]; then
+    TEST_LIST=$SINGLE
+elif [ -n "$FILTER" ]; then
+    TEST_LIST=$(find "$ROOT/tests/conformance" -type f -name '*.agr' | LC_ALL=C sort | grep -E -- "$FILTER" || true)
+else
+    TEST_LIST=$(find "$ROOT/tests/conformance" -type f -name '*.agr' | LC_ALL=C sort)
+fi
+
+if [ -z "$TEST_LIST" ]; then
+    echo "0 passed, 0 failed, 0 skipped"
+    exit 0
+fi
+
+# Process newline-separated list (paths contain no newlines).
+OLDIFS=$IFS
+IFS='
+'
+for TEST_FILE in $TEST_LIST; do
+    IFS=$OLDIFS
+    TEST_INDEX=$((TEST_INDEX + 1))
+    TEST_DIR=$(mktemp -d "$TMPROOT/t.XXXXXX") || exit 2
+    REL=${TEST_FILE#"$ROOT"/}
+
+    EXP_OUT="$TEST_DIR/expected_out"
+    EXP_ERR="$TEST_DIR/expected_err"
+    : > "$EXP_OUT"
+    : > "$EXP_ERR"
+    EXP_EXIT=0
+    EXP_ERROR=""
+    EXP_SPAN=""
+
+    cr=$(printf '\r')
+    bom=$(printf '\357\273\277')
+    hfirst=1
+    while IFS= read -r hline || [ -n "$hline" ]; do
+        hline=${hline%"$cr"}
+        if [ "$hfirst" = "1" ]; then
+            hline=${hline#"$bom"}
+            hfirst=0
+        fi
+        case "$hline" in
+            "// expect-exit:"*)
+                val=${hline#// expect-exit:}
+                val=${val# }
+                EXP_EXIT=$(printf '%s' "$val" | tr -d ' \t\r')
+                ;;
+            "// expect-error-span:"*)
+                val=${hline#// expect-error-span:}
+                val=${val# }
+                EXP_SPAN=$(printf '%s' "$val" | tr -d ' \t\r')
+                ;;
+            "// expect-error:"*)
+                val=${hline#// expect-error:}
+                val=${val# }
+                EXP_ERROR=$(printf '%s' "$val" | tr -d ' \t\r')
+                ;;
+            "// expect-stderr:"*)
+                val=${hline#// expect-stderr:}
+                val=${val# }
+                printf '%s\n' "$val" >> "$EXP_ERR"
+                ;;
+            "// expect:"*)
+                val=${hline#// expect:}
+                val=${val# }
+                printf '%s\n' "$val" >> "$EXP_OUT"
+                ;;
+            "//"*)
+                ;;
+            *)
+                # Stop at first non-comment, non-blank line (the code).
+                if [ -z "$(printf '%s' "$hline" | tr -d ' \t\r')" ]; then
+                    continue
+                fi
+                break
+                ;;
+        esac
+    done < "$TEST_FILE"
+    IFS='
+'
+
+    OUT1="$TEST_DIR/out1"
+    ERR1="$TEST_DIR/err1"
+    OUT2="$TEST_DIR/out2"
+    ERR2="$TEST_DIR/err2"
+    FAIL_REASON=""
+
+    if [ -n "$EXP_ERROR" ]; then
+        # Invalid program: check and run must both fail with the same diagnostic.
+        invoke "$CMD" "$OUT1" "$ERR1" check "$TEST_FILE"
+        RC=$?
+        if [ "$RC" != "1" ]; then
+            FAIL_REASON="check exit $RC, expected 1"
+        elif [ -s "$OUT1" ]; then
+            FAIL_REASON="check produced stdout on error"
+        elif ! validate_diag "$ERR1" "$EXP_ERROR" "$EXP_SPAN" "$OUT1"; then
+            FAIL_REASON="diagnostic mismatch (expected $EXP_ERROR ${EXP_SPAN:-})"
+        else
+            invoke "$CMD" "$OUT2" "$ERR2" run "$TEST_FILE"
+            RC2=$?
+            if [ "$RC2" != "1" ]; then
+                FAIL_REASON="run exit $RC2, expected 1"
+            elif [ -s "$OUT2" ]; then
+                FAIL_REASON="run produced stdout on compile error"
+            elif ! validate_diag "$ERR2" "$EXP_ERROR" "$EXP_SPAN" "$OUT2"; then
+                FAIL_REASON="run diagnostic mismatch"
+            elif ! cmp -s "$ERR1" "$ERR2"; then
+                FAIL_REASON="run diagnostic differs from check diagnostic"
+            fi
+        fi
+
+        if [ -z "$FAIL_REASON" ] && [ "$REF" = "1" ]; then
+            invoke "$REF_CMD" "$OUT2" "$ERR2" check "$TEST_FILE"
+            RRC=$?
+            if [ "$RRC" != "1" ]; then
+                FAIL_REASON="reference check exit $RRC, expected 1"
+            elif [ -s "$OUT2" ]; then
+                FAIL_REASON="reference produced stdout on error"
+            elif ! validate_diag "$ERR2" "$EXP_ERROR" "$EXP_SPAN" "$OUT2"; then
+                FAIL_REASON="reference diagnostic mismatch"
+            else
+                extract_diag "$ERR1"
+                T_LINE=$D_LINE; T_COL=$D_COL; T_CODE=$D_CODE
+                extract_diag "$ERR2"
+                if [ "$D_CODE" != "$T_CODE" ] || [ "$D_LINE" != "$T_LINE" ] || [ "$D_COL" != "$T_COL" ]; then
+                    FAIL_REASON="reference diagnostic code/position differs from target"
+                fi
+            fi
+        fi
+
+        if [ -z "$FAIL_REASON" ]; then
+            PASSED=$((PASSED + 1))
+            echo "PASS $REL"
+        else
+            FAILED=$((FAILED + 1))
+            echo "FAIL $REL: $FAIL_REASON"
+            if [ -s "$ERR1" ]; then
+                echo "  stderr:"
+                sed -n '1,3p' "$ERR1" | cut -c1-240 | sed 's/^/    /'
+            fi
+            if [ -s "$ERR2" ]; then
+                echo "  second stderr:"
+                sed -n '1,3p' "$ERR2" | cut -c1-240 | sed 's/^/    /'
+            fi
+        fi
+    else
+        # Valid program: run and compare stdout, stderr, exit code.
+        invoke "$CMD" "$OUT1" "$ERR1" run "$TEST_FILE"
+        RC=$?
+        if [ "$RC" = "124" ] || [ "$RC" = "137" ]; then
+            FAIL_REASON="timeout"
+        elif [ "$RC" != "$EXP_EXIT" ]; then
+            FAIL_REASON="exit $RC, expected $EXP_EXIT"
+        elif ! cmp -s "$EXP_OUT" "$OUT1"; then
+            FAIL_REASON="stdout mismatch"
+        elif ! cmp -s "$EXP_ERR" "$ERR1"; then
+            FAIL_REASON="stderr mismatch"
+        fi
+
+        if [ -z "$FAIL_REASON" ] && [ "$REF" = "1" ]; then
+            invoke "$REF_CMD" "$OUT2" "$ERR2" run "$TEST_FILE"
+            RRC=$?
+            if [ "$RRC" != "$RC" ]; then
+                FAIL_REASON="reference exit $RRC differs from target $RC"
+            elif ! cmp -s "$OUT1" "$OUT2"; then
+                FAIL_REASON="reference stdout differs from target"
+            elif ! cmp -s "$ERR1" "$ERR2"; then
+                FAIL_REASON="reference stderr differs from target"
+            fi
+        fi
+
+        if [ -z "$FAIL_REASON" ]; then
+            PASSED=$((PASSED + 1))
+            echo "PASS $REL"
+        else
+            FAILED=$((FAILED + 1))
+            echo "FAIL $REL: $FAIL_REASON"
+            if [ "$FAIL_REASON" = "stdout mismatch" ] || [ "$FAIL_REASON" = "reference stdout differs from target" ]; then
+                if [ "$FAIL_REASON" = "stdout mismatch" ]; then
+                    show_diff "stdout" "$EXP_OUT" "$OUT1"
+                else
+                    show_diff "reference-vs-target stdout" "$OUT1" "$OUT2"
+                fi
+            fi
+            if [ "$FAIL_REASON" = "stderr mismatch" ]; then
+                show_diff "stderr" "$EXP_ERR" "$ERR1"
+            fi
+            if [ -s "$ERR1" ] && [ "$FAIL_REASON" != "stderr mismatch" ]; then
+                echo "  stderr:"
+                sed -n '1,3p' "$ERR1" | cut -c1-240 | sed 's/^/    /'
+            fi
+            if [ "$REF" = "1" ] && [ -s "$ERR2" ] && [ "$FAIL_REASON" = "reference stderr differs from target" ]; then
+                show_diff "reference-vs-target stderr" "$ERR1" "$ERR2"
+            fi
+        fi
+    fi
+
+    IFS='
+'
+done
+IFS=$OLDIFS
+
+printf '%d passed, %d failed, %d skipped\n' "$PASSED" "$FAILED" "$SKIPPED"
+if [ "$FAILED" -eq 0 ]; then
+    exit 0
+fi
+exit 1

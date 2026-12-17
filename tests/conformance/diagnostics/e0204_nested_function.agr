@@ -1,0 +1,4 @@
+// test: e0204_nested_function
+// expect-error: E0204
+// expect-error-span: 4:18-4:19
+i32 main() { i32 f() { return 0; } return 0; }

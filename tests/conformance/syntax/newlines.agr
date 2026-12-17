@@ -1,0 +1,21 @@
+// test: newlines
+// expect: 3
+// expect: 7
+i32
+main
+(
+)
+{
+    i32 x =
+        1
+        +
+        2
+    ;
+    i32 y = 3; i32 z = 4;
+    print_i32(x);
+    print_nl();
+    print_i32(y + z);
+    print_nl();
+    return
+        0;
+}

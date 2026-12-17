@@ -1,0 +1,8 @@
+// test: trap_i32_add_overflow
+// expect-exit: 101
+// expect-stderr: runtime error[R0002]: integer overflow
+i32 main() {
+    i32 a = 2147483647;
+    i32 b = 1;
+    return a + b;
+}

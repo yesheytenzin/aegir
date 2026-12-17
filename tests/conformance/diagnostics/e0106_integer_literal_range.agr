@@ -1,0 +1,4 @@
+// test: e0106_integer_literal_range
+// expect-error: E0106
+// expect-error-span: 4:22-4:23
+i32 main() { i64 x = 18446744073709551616; return 0; }

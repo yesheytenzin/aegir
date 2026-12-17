@@ -1,0 +1,7 @@
+// test: main_exit_code
+// expect: ok
+i32 main() {
+    print_str("ok");
+    print_nl();
+    return 0;
+}

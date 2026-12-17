@@ -1,0 +1,22 @@
+// test: literal_underscores
+// expect: 1000
+// expect: 0
+// expect: 123
+// expect: 123456
+// expect: 1
+// expect: 100
+i32 main() {
+    i32 a = 1_000;
+    i32 b = 0_0;
+    i32 c = 1_2_3;
+    i32 d = 12_34_56;
+    i32 e = 0_0_1;
+    i32 f = 1_0_0;
+    print_i32(a); print_nl();
+    print_i32(b); print_nl();
+    print_i32(c); print_nl();
+    print_i32(d); print_nl();
+    print_i32(e); print_nl();
+    print_i32(f); print_nl();
+    return 0;
+}

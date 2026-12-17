@@ -1,0 +1,20 @@
+// Aegir M0 example: integer arithmetic and unsigned wrapping.
+// expect: 7
+// expect: 3
+// expect: -3
+// expect: 4294967295
+i32 main() {
+    print_i32(1 + 2 * 3);
+    print_nl();
+    i32 a = 7;
+    i32 b = 2;
+    print_i32(a / b);
+    print_nl();
+    print_i32(-7 / b);
+    print_nl();
+    u32 w = 0;
+    w = w - 1;
+    print_u32(w);
+    print_nl();
+    return 0;
+}

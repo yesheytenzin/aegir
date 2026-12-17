@@ -1,0 +1,5 @@
+// test: exit_code_256
+// expect-exit: 0
+i32 main() {
+    return 256;
+}

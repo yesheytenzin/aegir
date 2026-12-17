@@ -1,0 +1,22 @@
+// test: precedence
+// expect: 7
+// expect: 9
+// expect: true
+// expect: -3
+// expect: -4
+// expect: 2
+// expect: 4
+// expect: true
+// expect: false
+i32 main() {
+    print_i32(1 + 2 * 3); print_nl();
+    print_i32((1 + 2) * 3); print_nl();
+    print_bool(!true || true); print_nl();
+    print_i32(-7 / 2); print_nl();
+    print_i32(1 - 2 - 3); print_nl();
+    print_i32(8 / 2 / 2); print_nl();
+    print_i32(10 % 4 * 2); print_nl();
+    print_bool(1 + 2 == 3 && 2 * 2 == 4); print_nl();
+    print_bool((true || false) && false); print_nl();
+    return 0;
+}

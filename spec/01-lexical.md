@@ -1,0 +1,266 @@
+# Aegir M0 — Lexical Structure
+
+This section is normative. Tokens, positions, limits, and lexical error
+conditions are defined here. `grammar/grammar.ebnf` reproduces the token
+grammar.
+
+## §01.1 Source files and encoding
+
+1. An Aegir source file has extension `.agr` and is a finite sequence of bytes.
+   `lang run` and `lang check` MUST require the `.agr` extension (CLI usage
+   error otherwise, §08 and `docs/reference/cli.md`).
+2. The byte sequence MUST be valid UTF-8, with one exception: a single UTF-8
+   byte order mark `EF BB BF` at byte offset 0 MAY be present and MUST be
+   ignored (it is not a token, not whitespace for column counting, and does not
+   affect line 1 column 1). A BOM at any later offset is U+FEFF; outside a
+   string literal or comment it is an invalid character (`E0101`).
+3. A raw NUL byte (`0x00`) MUST NOT appear anywhere in the source file,
+   including inside comments and string literals; it is `E0101` at that byte.
+   The bytes `\` and `0` inside a string literal denote a decoded NUL value;
+   that decoded NUL is data, not source text.
+4. Invalid UTF-8 sequences are `E0101` at the first offending byte. UTF-8
+   validation is lexical: every comment and string literal content MUST also
+   be valid UTF-8.
+5. The maximum source file size is **16,777,216 bytes (16 MiB)**. A larger
+   file MUST be rejected with `E0205` at line 1, column 1 before lexing.
+6. Source text is case-sensitive. There is no Unicode normalization.
+
+## §01.2 Lines and columns
+
+1. A line terminator is a single LF byte (`0x0A`). A CR byte (`0x0D`) is
+   whitespace (and is allowed in comments); CRLF is therefore CR whitespace
+   followed by an LF line terminator. A lone CR does not start a new line.
+2. Lines are numbered from **1**. Columns are numbered from **1**.
+3. A column is a **byte column**: the column of a byte is one plus the number
+   of bytes since the start of its line (the first byte after the preceding LF,
+   or the first byte after a stripped BOM for line 1). A tab is one byte and
+   therefore advances the column by 1. A multi-byte UTF-8 scalar advances the
+   column by its byte length.
+4. A token's position is the line and column of its first byte. An error
+   reported "at byte X" uses the line and column of byte X. The reported column
+   is always 1-based.
+5. The **EOF position** is the position immediately after the last byte:
+   * if the file ends with LF, EOF is on the next line at column 1;
+   * otherwise EOF is on the current line at column `line_length_in_bytes + 1`.
+   The EOF position is used when a diagnostic points at end of input.
+6. The display rendering of a diagnostic and caret alignment is specified in
+   §08.3. Trailing CR and LF are not part of the displayed source line.
+
+## §01.3 Whitespace and newlines
+
+Whitespace separates tokens and is otherwise semantically irrelevant. A
+newline carries **no** statement-termination semantics; there is **no
+automatic semicolon insertion (ASI)** and no newline-sensitive syntax.
+
+The only whitespace characters are:
+
+| Byte | Name |
+|---|---|
+| `0x20` | space |
+| `0x09` | horizontal tab |
+| `0x0A` | line feed (line terminator) |
+| `0x0D` | carriage return |
+
+Any other byte that is not part of a token, comment, or string literal is
+`E0101`. In particular, `\v` (`0x0B`), `\f` (`0x0C`), and non-ASCII whitespace
+are not whitespace in M0.
+
+Comments are whitespace for token separation: `i32/*c*/x = 1;` is three tokens
+plus punctuation and is valid.
+
+## §01.4 Comments
+
+Two comment forms exist, both non-nesting:
+
+* **Line comment:** `//` followed by zero or more bytes up to (not including)
+  the next LF or EOF. The LF is not consumed by the comment; it is whitespace.
+* **Block comment:** `/*` followed by zero or more bytes up to the first
+  occurrence of `*/`, which is consumed. If EOF is reached before `*/`, the
+  lexer reports `E0103` at the column of the opening `/`. A `/*` inside a block
+  comment is ordinary content; the comment ends at the first `*/` (non-nested
+  per this specification). `/*/` is unterminated (`E0103`); `/**/` is a closed
+  empty comment.
+
+The lexer MUST check UTF-8 validity and reject raw NUL bytes inside comments
+(`E0101`) before/while scanning them. A line comment ends before LF; a CR
+before LF belongs to the comment content (and is valid). A block comment may
+contain LF bytes; they still advance line numbers and reset byte columns.
+
+## §01.5 Identifiers and keywords
+
+An identifier is:
+
+```ebnf
+identifier = letter , { letter | digit } ;
+letter     = "A".."Z" | "a".."z" | "_" ;
+digit      = "0".."9" ;
+```
+
+* Identifiers are ASCII-only, are case-sensitive, and have a maximum length of
+  **255 bytes**. An identifier token of 256 or more bytes is `E0105` at its
+  first byte.
+* `_` alone is a valid identifier.
+* A non-ASCII byte outside a string literal or comment is `E0101`.
+
+The following **15 keywords** are reserved and MUST NOT be used as identifiers:
+
+| Keywords |
+|---|
+| `void` `bool` `i32` `i64` `u32` `u64` `str` |
+| `true` `false` |
+| `if` `else` `while` `return` `break` `continue` |
+
+Notes:
+
+* `void`, `bool`, `i32`, `i64`, `u32`, `u64`, and `str` are lexed as
+  **built-in type keywords** (they are the `builtin_type` production). They
+  cannot appear as variable, parameter, or function identifiers.
+* `true` and `false` are boolean literal keywords.
+* The seven builtin function names (`print_i32`, `print_i64`, `print_u32`,
+  `print_u64`, `print_str`, `print_bool`, `print_nl`) are ordinary
+  identifiers, not keywords. They are predeclared function names (§06.6).
+* No other words are reserved in M0. Word-like tokens such as `for`, `match`,
+  `func`, `let`, `mut`, `struct`, `import`, `int`, or `null` lex as identifiers
+  and are rejected only by the grammar or type checker where they appear
+  (for example `int x = 1;` parses with type identifier `int` and reports
+  `E0303`; `let x = 1;` reports a syntax error).
+
+## §01.6 Integer literals
+
+```ebnf
+int_literal = digit , { [ "_" ] , digit } ;
+digit       = "0".."9" ;
+```
+
+* Integer literals are **decimal only**. There are no hexadecimal (`0x`),
+  octal (`0o` or leading-zero), binary (`0b`), floating-point, or character
+  literals in M0. Leading zeros are decimal zeros: `007` has value 7.
+* An underscore `_` MAY separate two digits; `_` is not permitted before the
+  first digit, after the last digit, or doubled. The regex is exactly
+  `[0-9](_?[0-9])*`. Because tokenization is maximal-munch, malformed forms
+  such as `1_` or `1__2` do not produce an integer-literal lexical error: they
+  lex as `1` followed by an identifier (`_`, `__2`), which is then rejected by
+  the parser with the applicable `E02xx` diagnostic. In particular `1_000`
+  has value 1000, and `0x10` lexes as `0` followed by identifier `x10`.
+* The mathematical value is the base-10 value of the digit sequence ignoring
+  underscores. It MUST be an integer in the range
+  **0 .. 18,446,744,073,709,551,615** (`2^64 - 1`). Any larger value is
+  `E0106` at the first digit of the literal. The lexer MUST detect overflow
+  without relying on wrapping host arithmetic, and MUST handle leading zeros
+  of arbitrary length within the file-size limit without overflow (e.g. a
+  literal with many leading zeros and value 1 is valid).
+* An integer literal has no inherent signedness or width. Its type is
+  determined contextually (§03.3). Unary `-` directly applied to an untyped
+  integer literal folds into a negated literal before range checking
+  (§03.3, §04.5), so `-9223372036854775808` is a valid `i64` literal while
+  `9223372036854775808` is not a valid `i64` literal.
+* Examples: `0`, `42`, `1_000_000`, `007` (= 7), `18446744073709551615`
+  (valid lexically; only fits `u64`).
+
+## §01.7 String literals
+
+```ebnf
+string_literal = '"' , { string_char | escape } , '"' ;
+escape         = "\\" , ( "n" | "t" | "\\" | '"' | "0" ) ;
+```
+
+* A string literal begins and ends with `"` (`0x22`). Single quotes are not
+  string delimiters (`'` is `E0101`). There is no string interpolation,
+  raw-string form, or multi-line string form.
+* Inside a string literal, an unescaped `"` closes the literal. An unescaped
+  LF or CR ends the literal as **unterminated** (`E0102` at the opening quote).
+  An unescaped control byte `0x00`–`0x1F` or `0x7F` (including raw tab) is
+  `E0101` at that byte. Bytes `>= 0x80` are permitted only as part of valid
+  UTF-8 scalar values; invalid UTF-8 is `E0101` at the first invalid byte.
+* The only escape sequences are:
+
+  | Escape | Decoded byte(s) |
+  |---|---|
+  | `\n` | `0x0A` (LF) |
+  | `\t` | `0x09` (tab) |
+  | `\\` | `0x5C` (backslash) |
+  | `\"` | `0x22` (double quote) |
+  | `\0` | `0x00` (NUL) |
+
+  Any other character after `\` is `E0104` at the column of the backslash.
+  If `\` is followed by EOF, LF, or CR, the literal is unterminated: `E0102`
+  at the opening quote. A trailing `\` at end of file is `E0102`, not `E0104`.
+* The decoded value of a string literal is the byte sequence obtained by
+  replacing each escape with its decoded byte and copying every other UTF-8
+  scalar as its UTF-8 bytes. It is length-delimited and MAY contain embedded
+  `0x00` bytes (via `\0`). No implicit terminating NUL is part of the value.
+* The decoded byte length MUST be at most **65,535 bytes**. A longer literal is
+  `E0107` at the opening quote.
+* If EOF occurs before the closing `"` (and no earlier raw line terminator or
+  invalid byte occurred), the literal is unterminated: `E0102` at the opening
+  quote.
+* Type: `str` (§03.2). String literals are immutable values. M0 has no string
+  concatenation, indexing, length, or comparison operations.
+
+Examples of valid literals: `""`, `"hello"`, `"a\nb\tc"`, `"\\\""`, `"h\0i"`,
+`"héllo"` (decoded length 6 bytes for `héllo`).
+
+## §01.8 Punctuation and operators
+
+Tokens are recognized by **maximal munch**. The complete set of punctuation
+and operator tokens in M0 is:
+
+| Token | Token | Token | Token | Token | Token |
+|---|---|---|---|---|---|
+| `(` | `)` | `{` | `}` | `;` | `,` |
+| `=` | `+` | `-` | `*` | `/` | `%` |
+| `!` | `==` | `!=` | `<` | `<=` | `>` |
+| `>=` | `&&` | `\|\|` | | | |
+
+Recognition rules:
+
+* `/` begins a line comment if followed by `/`, or a block comment if followed
+  by `*`; otherwise it is the division token `/`.
+* `==` is one token; `=` is one token. `!=` is one token (maximal munch before
+  `!`). `<=` and `>=` are one token each before `<` and `>`.
+* `&&` is one token; a single `&` is not a token and is `E0101`. `||` is one
+  token; a single `|` is not a token and is `E0101`.
+* There are no tokens for `++`, `--`, `->`, `::`, `:=`, `+=`, `-=`, `*=`, `/=`,
+  `%=`, `&`, `|`, `^`, `~`, `<<`, `>>`, `?`, `:`, `.`, `[`, `]`, `'`, `"`,
+  `#`, `@`, `$`, or backtick. Such bytes (other than the constituent tokens
+  listed above) are `E0101` at the byte. For example `+=` lexes as `+` then
+  `=` and is rejected by the parser (`E0202`); `:` and `.` are `E0101`.
+* Maximal munch never merges across a comment: `a/*x*/b` is two identifier
+  tokens `a`, `b`.
+
+## §01.9 Tokens and implementation limits
+
+The token stream ends with an implicit EOF token whose position is defined in
+§01.2. Token kinds are: keyword/type keyword/bool literal; identifier; integer
+literal; string literal; punctuation/operator; EOF.
+
+Implementation limits (all normative):
+
+| Item | Limit | Violation |
+|---|---|---|
+| source file size | 16,777,216 bytes | `E0205` at 1:1 |
+| identifier length | 255 bytes | `E0105` at identifier start |
+| integer literal value | `0 .. 2^64-1` | `E0106` at literal start |
+| string literal decoded length | 65,535 bytes | `E0107` at opening quote |
+| block nesting depth | 256 (§02.7) | `E0205` |
+| statement nesting depth | 256 (§02.7) | `E0205` |
+| expression delimiter/unary depth | 256 (§02.7) | `E0205` |
+| parameters per function | 255 (§02.7) | `E0205` |
+| active runtime call depth | 1024 (§08) | `R0003` trap |
+
+## §01.10 Lexical error order
+
+Lexing is done for the whole file before parsing. The lexer MUST report the
+lexical error with the smallest byte offset (the first error in source order)
+and stop. A lexical error anywhere in the file therefore takes precedence over
+any syntax or semantic error, even if an earlier parse error would exist.
+
+| Code | Name | Condition | Position |
+|---|---|---|---|
+| `E0101` | invalid character | byte/sequence not valid in context; raw NUL; single `&`/`|`; non-ASCII outside string/comment; raw control in string; invalid UTF-8 | the offending byte |
+| `E0102` | unterminated string literal | EOF, raw LF/CR, or backslash+line-end/EOF before closing `"` | opening `"` |
+| `E0103` | unterminated block comment | EOF before `*/` | opening `/` of `/*` |
+| `E0104` | invalid escape sequence | `\` followed by a byte other than `n t \ " 0` | the `\` |
+| `E0105` | identifier too long | identifier length > 255 bytes | first byte |
+| `E0106` | integer literal out of range | decimal value > 2^64-1 | first digit |
+| `E0107` | string literal too long | decoded length > 65,535 bytes | opening `"` |

@@ -1,0 +1,4 @@
+// test: e0204_unbraced_decl
+// expect-error: E0204
+// expect-error-span: 4:24-4:25
+i32 main() { if (true) i32 x = 1; return 0; }
