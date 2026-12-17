@@ -51,6 +51,11 @@ static const char *keyword_for(const uint8_t *s, size_t len, TokenKind *out) {
         {"return", 6, TK_KW_RETURN},
         {"break", 5, TK_KW_BREAK},
         {"continue", 8, TK_KW_CONTINUE},
+        {"struct", 6, TK_KW_STRUCT},
+        {"enum", 4, TK_KW_ENUM},
+        {"match", 5, TK_KW_MATCH},
+        {"mut", 3, TK_KW_MUT},
+        {"as", 2, TK_KW_AS},
     };
     size_t i;
     for (i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {
@@ -399,7 +404,14 @@ static bool lex_simple(LexState *ls, size_t *pos) {
     case (uint8_t)'%' : kind = TK_PERCENT; break;
     case (uint8_t)'/' : kind = TK_SLASH; break;
     case (uint8_t)'=':
-        if (next == (uint8_t)'=') { kind = TK_EQ; tlen = 2; } else { kind = TK_ASSIGN; }
+        if (next == (uint8_t)'=') { kind = TK_EQ; tlen = 2; }
+        else if (next == (uint8_t)'>') { kind = TK_FATARROW; tlen = 2; }
+        else { kind = TK_ASSIGN; }
+        break;
+    case (uint8_t)'.': kind = TK_DOT; break;
+    case (uint8_t)':':
+        if (next == (uint8_t)':') { kind = TK_COLONCOLON; tlen = 2; }
+        else { kind = TK_COLON; }
         break;
     case (uint8_t)'!':
         if (next == (uint8_t)'=') { kind = TK_NE; tlen = 2; } else { kind = TK_BANG; }
@@ -411,10 +423,7 @@ static bool lex_simple(LexState *ls, size_t *pos) {
         if (next == (uint8_t)'=') { kind = TK_GE; tlen = 2; } else { kind = TK_GT; }
         break;
     case (uint8_t)'&':
-        if (next == (uint8_t)'&') { kind = TK_ANDAND; tlen = 2; } else {
-            diag_set(ls->diag, E0101, p, NULL);
-            return false;
-        }
+        if (next == (uint8_t)'&') { kind = TK_ANDAND; tlen = 2; } else { kind = TK_AMP; }
         break;
     case (uint8_t)'|':
         if (next == (uint8_t)'|') { kind = TK_OROR; tlen = 2; } else {

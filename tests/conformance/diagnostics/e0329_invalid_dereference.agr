@@ -1,0 +1,7 @@
+// test: e0329_invalid_dereference
+// expect-error: E0329
+// expect-error-span: 6:12-6:13
+i32 main() {
+    i32 x = 1;
+    return *x;
+}

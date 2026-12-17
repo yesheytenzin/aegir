@@ -1,0 +1,7 @@
+// test: e0302_duplicate_field
+// expect-error: E0302
+// expect-error-span: 4:23-4:24
+struct P { i32 x; i32 x; }
+i32 main() {
+    return 0;
+}

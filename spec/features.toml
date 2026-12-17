@@ -1,5 +1,5 @@
-# Aegir M0 feature matrix and conformance-test index.
-# Version: 0.1.0-m0
+# Aegir M1 feature matrix and conformance-test index.
+# Version: 0.2.0-m1
 #
 # Schema per [[feature]] entry:
 #   id            stable feature identifier (area.name; diagnostics use diag.<CODE>)
@@ -9,15 +9,18 @@
 #   tests         array of conformance test paths under tests/conformance/
 #                 (self-describing .agr files with // expect / // expect-error /
 #                  // expect-exit / // expect-stderr directives; see spec/00.8)
-#   status        "accepted" (normative in M0) or "deferred" (not in M0)
+#   status        "accepted" (normative in M1) or "deferred" (not in M1)
 #   note          optional; required when tests is empty (why no conformance test)
+#
+# M1 status: structs/enums, match, casts, references/borrows, moves accepted;
+# deferred rows remain not accepted by the M1 compiler.
 #
 # Every grammar production in grammar/grammar.ebnf appears in at least one
 # accepted row's grammar_rules. Every registered diagnostic/trap code appears in
 # a diag.<CODE> row. Deferred rows point to spec section 00.6.
 
 schema = 1
-version = "0.1.0-m0"
+version = "0.2.0-m1"
 
 # ---------------------------------------------------------------------------
 # Lexical features
@@ -44,7 +47,7 @@ id = "lex.whitespace_newlines"
 summary = "Whitespace includes LF/CR/tab/space; newlines are not statement terminators"
 spec = ["01.2", "01.3"]
 grammar_rules = ["whitespace"]
-tests = ["tests/conformance/syntax/newlines.agr"]
+tests = ["tests/conformance/syntax/newlines.agr", "tests/conformance/syntax/bom.agr"]
 status = "accepted"
 
 [[feature]]
@@ -60,7 +63,7 @@ id = "lex.string_literals"
 summary = "Double-quoted string literals with escapes \\n \\t \\\\ \\\" \\0"
 spec = ["01.7"]
 grammar_rules = ["string_literal", "string_char", "escape"]
-tests = ["tests/conformance/types/string_escapes.agr"]
+tests = ["tests/conformance/types/string_escapes.agr", "tests/conformance/types/string_max.agr"]
 status = "accepted"
 
 [[feature]]
@@ -73,7 +76,7 @@ status = "accepted"
 
 [[feature]]
 id = "lex.keywords"
-summary = "15 reserved keywords: 7 type names, true/false, if/else/while/return/break/continue"
+summary = "20 reserved keywords: 7 type names, true/false, if/else/while/return/break/continue, struct/enum/match/mut/as"
 spec = ["01.5"]
 grammar_rules = ["builtin_type", "bool_literal"]
 tests = ["tests/conformance/syntax/keywords.agr"]
@@ -81,7 +84,7 @@ status = "accepted"
 
 [[feature]]
 id = "lex.operators_punctuation"
-summary = "Complete punctuation/operator token set with maximal munch"
+summary = "Complete punctuation/operator token set with maximal munch, including . : :: => &"
 spec = ["01.8"]
 grammar_rules = []
 tests = ["tests/conformance/syntax/operators.agr"]
@@ -93,10 +96,10 @@ status = "accepted"
 
 [[feature]]
 id = "syntax.program"
-summary = "Single-file program = zero or more top-level function definitions"
+summary = "Single-file program = zero or more top-level function, struct, and enum declarations"
 spec = ["02.2", "06.1"]
-grammar_rules = ["program", "function_decl", "block", "block_item", "statement"]
-tests = ["tests/conformance/syntax/hello.agr", "tests/conformance/syntax/blocks.agr"]
+grammar_rules = ["program", "top_decl", "function_decl", "block", "block_item", "statement"]
+tests = ["tests/conformance/syntax/hello.agr", "tests/conformance/syntax/blocks.agr", "tests/conformance/types/structs.agr", "tests/conformance/types/enums_match.agr"]
 status = "accepted"
 
 [[feature]]
@@ -112,7 +115,7 @@ id = "syntax.params"
 summary = "Comma-separated parameters Type name, at most 255, no trailing comma"
 spec = ["06.4", "02.3"]
 grammar_rules = ["param_list", "param"]
-tests = ["tests/conformance/syntax/params.agr"]
+tests = ["tests/conformance/syntax/params.agr", "tests/conformance/syntax/params_max.agr"]
 status = "accepted"
 
 [[feature]]
@@ -408,7 +411,7 @@ id = "semantics.builtins"
 summary = "Seven print builtins and exact stdout formatting, no implicit conversion"
 spec = ["03.2", "04.4", "06.6"]
 grammar_rules = []
-tests = ["tests/conformance/syntax/builtins.agr", "tests/conformance/types/print_formats.agr", "tests/conformance/runtime/print_i64_min.agr"]
+tests = ["tests/conformance/syntax/builtins.agr", "tests/conformance/types/print_formats.agr", "tests/conformance/runtime/print_i64_min.agr", "tests/conformance/semantics/shadow_builtin.agr"]
 status = "accepted"
 
 [[feature]]
@@ -416,7 +419,7 @@ id = "semantics.entry_exit"
 summary = "Entry point i32 main(); exit code is main return value & 0xFF"
 spec = ["06.5", "05.9"]
 grammar_rules = []
-tests = ["tests/conformance/syntax/main_exit_code.agr", "tests/conformance/semantics/exit_code_low8.agr", "tests/conformance/diagnostics/e0315_main_signature.agr"]
+tests = ["tests/conformance/syntax/main_exit_code.agr", "tests/conformance/semantics/exit_code_low8.agr", "tests/conformance/diagnostics/e0315_main_signature.agr", "tests/conformance/semantics/exit_code_256.agr", "tests/conformance/semantics/exit_code_257.agr"]
 status = "accepted"
 
 [[feature]]
@@ -448,7 +451,7 @@ id = "runtime.trap_r0003"
 summary = "Call depth above 1024 active user-function frames traps R0003"
 spec = ["04.3", "04.11", "08.2"]
 grammar_rules = []
-tests = ["tests/conformance/runtime/trap_call_depth.agr"]
+tests = ["tests/conformance/runtime/trap_call_depth.agr", "tests/conformance/runtime/call_depth_boundary.agr"]
 status = "accepted"
 
 [[feature]]
@@ -457,6 +460,170 @@ summary = "Unsigned + - * wrap modulo 2^32 / 2^64; never trap R0002"
 spec = ["04.6"]
 grammar_rules = []
 tests = ["tests/conformance/runtime/unsigned_wrap.agr", "tests/conformance/semantics/unsigned_wrap.agr"]
+status = "accepted"
+
+# ---------------------------------------------------------------------------
+# M1: user-defined types, casts, references, ownership, match
+# ---------------------------------------------------------------------------
+
+[[feature]]
+id = "lex.dot_colon_path_tokens"
+summary = "Dot field access, single colon struct fields, double colon enum paths, fat arrow match arms, single ampersand borrow token"
+spec = ["01.8", "02.4"]
+grammar_rules = ["postfix_expr", "field_init", "variant_expr", "match_arm", "unary_expr"]
+tests = ["tests/conformance/types/structs.agr", "tests/conformance/types/enums_match.agr", "tests/conformance/memory/borrows.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.struct_decls"
+summary = "Top-level struct declarations with 1..16 field declarations; duplicate fields and limits diagnosed"
+spec = ["02.2", "02.6", "06.8"]
+grammar_rules = ["struct_decl", "field_decl"]
+tests = ["tests/conformance/types/structs.agr", "tests/conformance/diagnostics/e0320_unknown_field.agr", "tests/conformance/diagnostics/e0321_missing_field.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.enum_decls"
+summary = "Top-level enum declarations with variants and optional Copy scalar payloads; limits diagnosed"
+spec = ["02.2", "02.6", "06.9"]
+grammar_rules = ["enum_decl", "variant_decl"]
+tests = ["tests/conformance/types/enums_match.agr", "tests/conformance/diagnostics/e0323_invalid_variant.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.struct_literals"
+summary = "Struct literal Name { field: expr, ... } with any field order, required fields, source-order evaluation"
+spec = ["02.4", "03.9", "04.13", "06.8"]
+grammar_rules = ["struct_lit", "field_init"]
+tests = ["tests/conformance/types/structs.agr", "tests/conformance/diagnostics/e0321_missing_field.agr", "tests/conformance/diagnostics/e0322_not_struct.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.field_access"
+summary = "Postfix field access base.field with auto-deref through &/&mut references; field assignment on mutable places"
+spec = ["02.4", "03.9", "04.13", "05.3"]
+grammar_rules = ["postfix_expr", "lvalue"]
+tests = ["tests/conformance/types/structs.agr", "tests/conformance/memory/borrows.agr", "tests/conformance/diagnostics/e0320_unknown_field.agr", "tests/conformance/diagnostics/e0322_not_struct.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.enum_paths"
+summary = "Enum construction Enum::Variant / Enum::Variant(args) and match pattern paths"
+spec = ["02.4", "03.9", "04.13", "06.9"]
+grammar_rules = ["variant_expr", "pattern"]
+tests = ["tests/conformance/types/enums_match.agr", "tests/conformance/diagnostics/e0323_invalid_variant.agr", "tests/conformance/diagnostics/e0326_invalid_match.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.match_stmt"
+summary = "match (local_enum) { Pattern => statement ... } statement with exhaustive arms and payload bindings"
+spec = ["02.3", "03.9", "04.14", "05.12"]
+grammar_rules = ["match_stmt", "match_arm", "pattern"]
+tests = ["tests/conformance/types/enums_match.agr", "tests/conformance/diagnostics/e0325_non_exhaustive_match.agr", "tests/conformance/diagnostics/e0326_invalid_match.agr", "tests/conformance/diagnostics/e0326_duplicate_arm.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.casts"
+summary = "Explicit as cast expression between integer types and bool-to-integer; total bit extend/truncate semantics"
+spec = ["02.4", "03.10", "04.12"]
+grammar_rules = ["cast_expr"]
+tests = ["tests/conformance/types/casts.agr", "tests/conformance/diagnostics/e0324_invalid_cast.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.references_borrows"
+summary = "Reference types &T/&mut T (parameters only), borrow expressions &x/&mut x, dereference *r and auto-deref field access"
+spec = ["02.2", "03.1", "04.5", "04.15", "07.2"]
+grammar_rules = ["type", "unary_expr"]
+tests = ["tests/conformance/memory/borrows.agr", "tests/conformance/diagnostics/e0327_reference_type_location.agr", "tests/conformance/diagnostics/e0329_invalid_dereference.agr", "tests/conformance/diagnostics/e0405_invalid_borrow_target.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.structs"
+summary = "Struct values with Copy scalar fields (flat, non-recursive), literals, field reads/writes, moves, returns"
+spec = ["03.9", "04.13", "06.8", "07.1"]
+grammar_rules = []
+tests = ["tests/conformance/types/structs.agr", "tests/conformance/memory/moves.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.enums"
+summary = "Enum sum values with variants and Copy scalar payloads, constructors, pattern payload bindings"
+spec = ["03.9", "04.13", "06.9", "07.1"]
+grammar_rules = []
+tests = ["tests/conformance/types/enums_match.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.match_exhaustiveness"
+summary = "Match requires a local enum scrutinee, exact payload binding count, no duplicate arms, all variants covered; match does not move scrutinee"
+spec = ["03.9", "03.11", "04.14", "05.12"]
+grammar_rules = []
+tests = ["tests/conformance/types/enums_match.agr", "tests/conformance/diagnostics/e0325_non_exhaustive_match.agr", "tests/conformance/diagnostics/e0326_invalid_match.agr", "tests/conformance/diagnostics/e0326_duplicate_arm.agr", "tests/conformance/diagnostics/e0323_invalid_variant.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.casts"
+summary = "Total explicit casts integer<->integer and bool->integer with sign/zero extension and low-bit truncation"
+spec = ["03.10", "04.12"]
+grammar_rules = []
+tests = ["tests/conformance/types/casts.agr", "tests/conformance/diagnostics/e0324_invalid_cast.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.references"
+summary = "Reference types only in parameter position; void/reference/field/payload type validation"
+spec = ["03.1", "06.4", "06.8", "06.9", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/memory/borrows.agr", "tests/conformance/diagnostics/e0327_reference_type_location.agr", "tests/conformance/diagnostics/e0327_return_ref.agr", "tests/conformance/diagnostics/e0328_invalid_field_type.agr", "tests/conformance/diagnostics/e0328_invalid_payload_type.agr"]
+status = "accepted"
+
+[[feature]]
+id = "memory.value_categories"
+summary = "Copy scalars/str/refs versus move-only structs/enums; field/payload scalar Copy restriction"
+spec = ["03.1", "07.1", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/memory/moves.agr", "tests/conformance/types/structs.agr", "tests/conformance/diagnostics/e0328_invalid_field_type.agr", "tests/conformance/diagnostics/e0328_invalid_payload_type.agr"]
+status = "accepted"
+
+[[feature]]
+id = "memory.moves"
+summary = "Move semantics for structs/enums on init/assign/arg/return/discard; use-after-move E0401; reinitialization by assignment"
+spec = ["07.1", "07.3", "05.2", "05.3"]
+grammar_rules = []
+tests = ["tests/conformance/memory/moves.agr", "tests/conformance/diagnostics/e0401_use_after_move.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr"]
+status = "accepted"
+
+[[feature]]
+id = "memory.branches_loops"
+summary = "Conservative move-state merge across if branches and match arms; outer non-Copy moves forbidden in while condition/body; post-loop state restored"
+spec = ["05.6", "05.7", "05.12", "07.3"]
+grammar_rules = []
+tests = ["tests/conformance/memory/moves.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr"]
+status = "accepted"
+
+[[feature]]
+id = "memory.borrows"
+summary = "Shared/unique borrow conflicts, temporary borrow lifetimes, reborrow of reference parameters, match scrutinee shared borrow"
+spec = ["04.5", "04.15", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/memory/borrows.agr", "tests/conformance/diagnostics/e0402_borrow_conflict.agr", "tests/conformance/diagnostics/e0402_mut_borrow_twice.agr", "tests/conformance/diagnostics/e0403_assignment_to_borrowed.agr", "tests/conformance/diagnostics/e0405_borrow_ref_param.agr"]
+status = "accepted"
+
+[[feature]]
+id = "memory.reference_mutation"
+summary = "Mutation through &mut (*r= and r.field=); shared & mutation E0404; reference bindings cannot be assigned E0406; no moving out of borrowed content E0407"
+spec = ["05.3", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/memory/borrows.agr", "tests/conformance/diagnostics/e0404_mutation_through_immutable_ref.agr", "tests/conformance/diagnostics/e0404_deref_shared_ref.agr", "tests/conformance/diagnostics/e0406_cannot_assign_reference.agr", "tests/conformance/diagnostics/e0407_move_out_of_borrowed.agr"]
+status = "accepted"
+
+[[feature]]
+id = "memory.no_gc_cost_model"
+summary = "No GC/RC/hidden clone; move/borrow/field/cast O(1) semantics; VM aggregate arena reclaimed at exit"
+spec = ["07.1", "07.4"]
+grammar_rules = []
+tests = ["tests/conformance/memory/moves.agr", "tests/conformance/memory/borrows.agr"]
 status = "accepted"
 
 # ---------------------------------------------------------------------------
@@ -557,7 +724,7 @@ id = "diag.E0204"
 summary = "Declaration not allowed here (global var, prototype, nested function, unbraced body decl)"
 spec = ["09.2", "02.7"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0204_declaration_placement.agr"]
+tests = ["tests/conformance/diagnostics/e0204_declaration_placement.agr", "tests/conformance/diagnostics/e0204_nested_function.agr", "tests/conformance/diagnostics/e0204_prototype.agr", "tests/conformance/diagnostics/e0204_unbraced_decl.agr"]
 status = "accepted"
 
 [[feature]]
@@ -565,7 +732,7 @@ id = "diag.E0205"
 summary = "Implementation limit exceeded (file size, nesting, params)"
 spec = ["09.2", "02.6"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0205_limit_exceeded.agr"]
+tests = ["tests/conformance/diagnostics/e0205_limit_exceeded.agr", "tests/conformance/diagnostics/e0205_block_nesting.agr"]
 status = "accepted"
 
 [[feature]]
@@ -573,7 +740,7 @@ id = "diag.E0301"
 summary = "Unknown identifier in value position"
 spec = ["09.2", "03.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0301_unknown_identifier.agr"]
+tests = ["tests/conformance/diagnostics/e0301_unknown_identifier.agr", "tests/conformance/diagnostics/e0301_self_reference.agr"]
 status = "accepted"
 
 [[feature]]
@@ -581,7 +748,7 @@ id = "diag.E0302"
 summary = "Duplicate declaration in same scope or duplicate top-level function/builtin name"
 spec = ["09.2", "03.6"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0302_duplicate_declaration.agr"]
+tests = ["tests/conformance/diagnostics/e0302_duplicate_declaration.agr", "tests/conformance/diagnostics/e0302_builtin_redeclare.agr", "tests/conformance/diagnostics/e0302_duplicate_function.agr", "tests/conformance/diagnostics/e0302_duplicate_type.agr", "tests/conformance/diagnostics/e0302_duplicate_field.agr", "tests/conformance/diagnostics/e0302_duplicate_literal_field.agr"]
 status = "accepted"
 
 [[feature]]
@@ -629,7 +796,7 @@ id = "diag.E0308"
 summary = "Invalid return form or return type mismatch"
 spec = ["09.2", "05.9"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0308_invalid_return.agr"]
+tests = ["tests/conformance/diagnostics/e0308_invalid_return.agr", "tests/conformance/diagnostics/e0308_return_void_expr.agr"]
 status = "accepted"
 
 [[feature]]
@@ -637,7 +804,7 @@ id = "diag.E0309"
 summary = "break/continue outside loop"
 spec = ["09.2", "05.8"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0309_break_outside_loop.agr"]
+tests = ["tests/conformance/diagnostics/e0309_break_outside_loop.agr", "tests/conformance/diagnostics/e0309_continue_outside_loop.agr"]
 status = "accepted"
 
 [[feature]]
@@ -685,7 +852,7 @@ id = "diag.E0315"
 summary = "Missing or invalid main signature"
 spec = ["09.2", "06.5"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0315_main_signature.agr"]
+tests = ["tests/conformance/diagnostics/e0315_main_signature.agr", "tests/conformance/diagnostics/e0315_missing_main.agr"]
 status = "accepted"
 
 [[feature]]
@@ -693,7 +860,7 @@ id = "diag.E0316"
 summary = "Function/builtin name used as value or assignment target"
 spec = ["09.2", "03.6"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0316_function_as_value.agr"]
+tests = ["tests/conformance/diagnostics/e0316_function_as_value.agr", "tests/conformance/diagnostics/e0316_assign_function.agr"]
 status = "accepted"
 
 [[feature]]
@@ -701,7 +868,7 @@ id = "diag.E0317"
 summary = "Integer literal out of range for its contextual type"
 spec = ["09.2", "03.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0317_literal_out_of_range.agr"]
+tests = ["tests/conformance/diagnostics/e0317_literal_out_of_range.agr", "tests/conformance/diagnostics/e0317_neg_literal_range.agr"]
 status = "accepted"
 
 [[feature]]
@@ -717,7 +884,143 @@ id = "diag.E0319"
 summary = "void used as local or parameter type"
 spec = ["09.2", "03.5"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0319_void_type_use.agr"]
+tests = ["tests/conformance/diagnostics/e0319_void_type_use.agr", "tests/conformance/diagnostics/e0319_void_param.agr", "tests/conformance/diagnostics/e0319_void_field.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0320"
+summary = "Unknown field in struct access or struct literal"
+spec = ["09.2", "03.9"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0320_unknown_field.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0321"
+summary = "Missing field in struct literal"
+spec = ["09.2", "03.9"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0321_missing_field.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0322"
+summary = "Field access or struct literal on non-struct type"
+spec = ["09.2", "03.9"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0322_not_struct.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0323"
+summary = "Invalid enum variant, enum path, or pattern enum mismatch"
+spec = ["09.2", "03.9"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0323_invalid_variant.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0324"
+summary = "Invalid cast source or target type"
+spec = ["09.2", "03.10"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0324_invalid_cast.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0325"
+summary = "Non-exhaustive match"
+spec = ["09.2", "03.9"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0325_non_exhaustive_match.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0326"
+summary = "Invalid match (scrutinee, duplicate arm, binding arity)"
+spec = ["09.2", "03.9"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0326_invalid_match.agr", "tests/conformance/diagnostics/e0326_duplicate_arm.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0327"
+summary = "Reference type outside parameter type position"
+spec = ["09.2", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0327_reference_type_location.agr", "tests/conformance/diagnostics/e0327_return_ref.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0328"
+summary = "Invalid struct field or enum payload type (not Copy scalar)"
+spec = ["09.2", "03.9"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0328_invalid_field_type.agr", "tests/conformance/diagnostics/e0328_invalid_payload_type.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0329"
+summary = "Invalid dereference of non-reference"
+spec = ["09.2", "04.5"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0329_invalid_dereference.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0401"
+summary = "Use of moved value / outer value moved inside loop"
+spec = ["09.2", "07.1", "07.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0401_use_after_move.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0402"
+summary = "Borrow conflict"
+spec = ["09.2", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0402_borrow_conflict.agr", "tests/conformance/diagnostics/e0402_mut_borrow_twice.agr", "tests/conformance/diagnostics/e0402_reborrow_mut.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0403"
+summary = "Assignment to borrowed value"
+spec = ["09.2", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0403_assignment_to_borrowed.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0404"
+summary = "Mutation through immutable reference"
+spec = ["09.2", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0404_mutation_through_immutable_ref.agr", "tests/conformance/diagnostics/e0404_deref_shared_ref.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0405"
+summary = "Invalid borrow target"
+spec = ["09.2", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0405_invalid_borrow_target.agr", "tests/conformance/diagnostics/e0405_borrow_ref_param.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0406"
+summary = "Cannot assign to reference binding"
+spec = ["09.2", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0406_cannot_assign_reference.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0407"
+summary = "Cannot move out of borrowed content"
+spec = ["09.2", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0407_move_out_of_borrowed.agr"]
 status = "accepted"
 
 [[feature]]
@@ -754,33 +1057,43 @@ tests = ["tests/conformance/runtime/trap_call_depth.agr"]
 status = "accepted"
 
 # ---------------------------------------------------------------------------
-# Deferred features (not in M0; see spec/00.6)
+# Deferred features (not in M1; see spec/00.6)
 # ---------------------------------------------------------------------------
 
 [[feature]]
 id = "deferred.for_loop"
-summary = "for loop"
+summary = "for loop and labeled break/continue"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M0 uses while only; no for syntax is accepted."
+note = "M1 uses while only; no for syntax is accepted."
 
 [[feature]]
-id = "deferred.match"
-summary = "match expression/statement"
+id = "deferred.match_extensions"
+summary = "match expressions, wildcard/bool/integer patterns, match guards"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+note = "M1 match is a statement on a local enum with exhaustive variant patterns only."
+
+[[feature]]
+id = "deferred.option_result"
+summary = "Built-in generic Option[T] and Result[T, E]"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
 
 [[feature]]
-id = "deferred.structs_enums"
-summary = "User-defined structs, enums, sum types, type aliases"
+id = "deferred.nested_aggregates"
+summary = "Recursive/nested aggregate fields and payloads (structs/enums inside fields/payloads)"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
+note = "M1 restricts struct fields and enum payloads to built-in Copy scalar types."
 
 [[feature]]
 id = "deferred.generics"
@@ -799,20 +1112,22 @@ tests = []
 status = "deferred"
 
 [[feature]]
-id = "deferred.casts"
-summary = "Explicit casts/conversions between types"
+id = "deferred.arrays_slices_pointers"
+summary = "Arrays, slices, raw pointers, indexing"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
+note = "M1 supports parameter-only references; arrays/slices/raw pointers/indexing are not accepted."
 
 [[feature]]
-id = "deferred.pointers_arrays"
-summary = "Pointers, references, arrays, slices, indexing, field access"
-spec = ["00.6"]
+id = "deferred.reference_storage"
+summary = "Reference locals, reference fields/payloads, returning references, storing refs in aggregates"
+spec = ["00.6", "07.5"]
 grammar_rules = []
 tests = []
 status = "deferred"
+note = "M1 rejects these with E0327/E0405; references live only as parameter views."
 
 [[feature]]
 id = "deferred.string_ops"
@@ -850,14 +1165,6 @@ status = "deferred"
 id = "deferred.bitwise"
 summary = "Bitwise and shift operators"
 spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
-
-[[feature]]
-id = "deferred.ownership_memory"
-summary = "Ownership/move/borrow checking, mut, RC, allocators, destructors, unchecked, GC opt-in"
-spec = ["00.6", "07.4"]
 grammar_rules = []
 tests = []
 status = "deferred"

@@ -1,0 +1,12 @@
+// test: e0403_assignment_to_borrowed
+// expect-error: E0403
+// expect-error-span: 8:19-8:20
+enum E { A, B }
+i32 main() {
+    E e = E::A;
+    match (e) {
+        E::A => { e = E::B; }
+        E::B => { }
+    }
+    return 0;
+}

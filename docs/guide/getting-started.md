@@ -1,10 +1,10 @@
-# Getting started with Aegir M0
+# Getting started with Aegir M1
 
-By the end of this guide you can build the M0 compiler, run and check `.agr`
+By the end of this guide you can build the M1 compiler, run and check `.agr`
 programs, and write small programs using variables, types, control flow,
 functions, and the built-in print functions.
 
-This guide applies to Aegir `0.1.0-m0` (M0). The [normative
+This guide applies to Aegir `0.2.0-m1` (M1). The [normative
 specification](../../spec/00-overview.md) is the source of truth; the
 [language reference](../reference/language.md) has the complete rules.
 
@@ -13,7 +13,7 @@ specification](../../spec/00-overview.md) is the source of truth; the
 - A C toolchain and `make` to build the compiler. The repository `Makefile` is
   the single build entry point.
 - No package manifest, configuration file, or external dependency is needed to
-  compile an M0 program.
+  compile an M1 program.
 
 ## Build the compiler
 
@@ -34,10 +34,10 @@ build/release/lang --help
 `lang version` prints:
 
 ```text
-aegir 0.1.0-m0
+aegir 0.2.0-m1
 ```
 
-M0 has exactly four CLI operations: `lang run <file.agr>`,
+M1 has exactly four CLI operations: `lang run <file.agr>`,
 `lang check <file.agr>`, `lang version`, and `lang --help`. See the [CLI
 reference](../reference/cli.md).
 
@@ -80,9 +80,10 @@ On success `lang check` prints nothing and exits `0`.
 
 ## Variables and types
 
-M0 has seven built-in types: `void`, `bool`, `i32`, `i64`, `u32`, `u64`, and
-`str`. Every local declaration has the form `Type name = expression;`; the
-type is required and the initializer is mandatory.
+M1 has seven built-in types (`void`, `bool`, `i32`, `i64`, `u32`, `u64`,
+`str`) plus user-defined structs and enums and parameter-only references.
+Every local declaration has the form `Type name = expression;`; the type is
+required and the initializer is mandatory.
 
 ```agr
 i32 main() {
@@ -122,10 +123,12 @@ Important type rules:
 - `-` directly applied to an integer literal folds into a negative literal, so
   `-2147483648` is a valid `i32` value.
 - There is no truthiness: conditions must have type `bool`.
-- `str` values are immutable byte sequences. M0 has no string concatenation,
-  comparison, indexing, or length operation.
-- `void` is valid only as a function return type; a local or parameter cannot
-  have type `void`.
+- `str` values are immutable byte sequences. M1 still has no string
+  concatenation, comparison, indexing, or length operation.
+- Explicit casts use `value as Type` between integer types or from `bool` to an
+  integer; see the M1 tour below.
+- `void` is valid only as a function return type; a local, parameter, field,
+  or payload cannot have type `void`.
 
 ## Control flow
 
@@ -170,7 +173,7 @@ sum is 12
 - `else` binds to the nearest unmatched `if`. Use braces when associating an
   `else` with an outer `if`.
 - Assignment is a statement (`x = expression;`), not an expression. There is
-  no `+=` or `++` in M0.
+  no `+=` or `++` in M1.
 
 ## Functions
 
@@ -296,6 +299,84 @@ A normal run exits with `main`'s returned `i32` masked to its low 8 bits:
 `return -1;` exits 255. CLI usage errors exit `2` and print `lang: error:
 <message>` plus a usage line to stderr.
 
+## M1 types, matching, casts, and borrows
+
+M1 adds structs (flat Copy scalar fields), enums (Copy scalar payloads),
+exhaustive `match`, explicit `as` casts, and checked moves/borrows with
+parameter-only references. Structs and enums are move-only values; locals and
+parameters stay mutable as in M0, and `mut` appears only in `&mut`.
+
+```agr
+struct Point {
+    i32 x;
+    i32 y;
+}
+
+enum Shape {
+    Dot,
+    Line(i32),
+    Rect(i32, i32)
+}
+
+i32 area(Shape s) {
+    match (s) {
+        Shape::Dot => { return 0; }
+        Shape::Line(n) => { return n; }
+        Shape::Rect(w, h) => { return w * h; }
+    }
+}
+
+void bump(&mut Point p) {
+    p.x = p.x + 1;
+}
+
+i32 main() {
+    Point p = Point { y: 2, x: 40 };
+    bump(&mut p);
+    print_i32(p.x + p.y);
+    print_nl();
+    Shape s = Shape::Rect(6, 7);
+    print_i32(area(s));
+    print_nl();
+    u32 mask = -1 as u32;
+    print_u32(mask);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+43
+42
+4294967295
+```
+
+- Struct literal fields may be written in any order and are evaluated in
+  source order; all fields are required (missing field `E0321`, unknown field
+  `E0320`). Field access/assignment uses `.` and auto-derefs a reference to a
+  struct (`r.x`).
+- Enums are constructed with `Enum::Variant` / `Enum::Variant(args)`. `match`
+  is a statement on a local enum variable; it does not move the scrutinee (it
+  is shared-borrowed for the match), has no commas between arms, binds payloads
+  in parentheses, rejects duplicate arms and arity mismatches (`E0326`), and
+  requires every variant (`E0325`).
+- `as` casts are total bit extend/truncate conversions (`-1 as u32` is
+  `4294967295`); invalid source/target types are `E0324`.
+- A parameter can be `&T` (read-only) or `&mut T` (unique mutation). Pass
+  `&x`/`&mut x` at calls; write through `&mut` with `*r = v` or `r.field = v`.
+  Shared borrows forbid mutation/move (`E0402`/`E0403`/`E0404`); a reference
+  binding cannot be assigned (`E0406`); references cannot be stored/returned
+  (`E0327`). Borrows passed as call arguments last for that call only.
+- Using a struct/enum variable by value moves it; reusing it before assignment
+  is `E0401`. Assigning a new value reinitializes it. Moving an outer non-Copy
+  variable inside a `while` loop is rejected (`E0401`); inner body locals are
+  fresh per iteration. Inside an `if`/`match`, a variable moved in any branch
+  is considered moved after it.
+- Run `make spec-check` (with the built compiler) to verify the feature matrix,
+  grammar coverage, diagnostic registry/docs anchors, and simplicity budgets.
+
 ## Next
 
 - [Language reference](../reference/language.md) — complete lexical, grammar,
@@ -304,7 +385,8 @@ A normal run exits with `main`'s returned `i32` masked to its low 8 bits:
   codes.
 - [Error reference](../reference/errors.md) — every diagnostic and trap with a
   fix.
-- [Compiler pipeline](../internals/pipeline.md) — how M0 compiles and runs a
+- [Compiler pipeline](../internals/pipeline.md) — how M1 compiles and runs a
   program.
+- [Migration notes](migration/0.2.0-m1.md) — M0 to M1 changes.
 - [Normative specification](../../spec/00-overview.md) — the authority for all
-  M0 behavior.
+  M1 behavior.

@@ -1,0 +1,8 @@
+// test: e0320_unknown_field
+// expect-error: E0320
+// expect-error-span: 7:14-7:15
+struct Point { i32 x; }
+i32 main() {
+    Point p = Point { x: 1 };
+    return p.z;
+}

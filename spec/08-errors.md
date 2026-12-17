@@ -1,4 +1,4 @@
-# Aegir M0 — Errors, Diagnostics, Traps, and Exit Codes
+# Aegir M1 — Errors, Diagnostics, Traps, and Exit Codes
 
 This section is normative. The registry of every diagnostic and trap code is
 `spec/diagnostics.md` (numbered `§09`).
@@ -13,9 +13,11 @@ For both `lang check` and `lang run`, compilation runs in this order:
    and stop with exit 1.
 3. **Parse:** parse the token stream. On the first syntax error (`E02xx`), emit
    it and stop with exit 1.
-4. **Sema:** signature pass, main check, body pass (`E03xx`, §03.7). On the
-   first semantic error, emit it and stop with exit 1.
-5. **Lower/encode/verify** to typed IR and bytecode (internal errors `E0000`).
+4. **Sema:** type declaration pass, signature pass, main check, body pass
+   (`E03xx`/`E04xx`, §03.7). On the first semantic error, emit it and stop with
+   exit 1.
+5. **Lower/encode/verify** to the typed module with its type table and
+   bytecode version 2 (internal errors `E0000`).
 6. For **`lang run` only:** execute the bytecode VM. Runtime traps are
    `R####` (§08.2).
 
@@ -35,12 +37,12 @@ A **trap** aborts program execution immediately. On a trap the VM MUST:
    `runtime error[R####]: <message>` followed by LF (`0x0A`);
 3. exit with process exit code **101**.
 
-Traps have no source location/span in M0 (the runtime error line has no file or
+Traps have no source location/span in M1 (the runtime error line has no file or
 line prefix). Trap messages are exact:
 
 | Code | Message (exact after `runtime error[CODE]: `) | Trigger |
 |---|---|---|
-| `R0000` | `internal VM error` | VM detects malformed bytecode or an internal invariant failure (implementation bug); no valid source program triggers this deliberately. Detail MAY be appended as `: <detail>` for implementation bugs. |
+| `R0000` | `internal VM error` | VM detects malformed bytecode/type table/aggregate/reference state or an internal invariant failure (implementation bug); no valid source program triggers this deliberately. Detail MAY be appended as `: <detail>` for implementation bugs. |
 | `R0001` | `division by zero` (for `/`); `modulo by zero` (for `%`) | integer `/` or `%` by zero |
 | `R0002` | `integer overflow` | signed `i32`/`i64` overflow in `+`, `-`, `*`, unary `-`, or `min / -1`, `min % -1` |
 | `R0003` | `call depth limit exceeded` | a user-function call would create active activation 1025 (max 1024) |
@@ -96,7 +98,7 @@ Rules:
   displayed source line itself is empty: the second line is still the two-space
   prefix plus an empty line).
 * If multiple diagnostics were ever emitted they would appear in source order,
-  but M0 emits at most one per invocation.
+  but M1 emits at most one per invocation.
 
 Example (`bad.agr`):
 
@@ -151,12 +153,13 @@ failure, it MUST trap with `R0000` as specified in §08.2 (stderr line, exit
 
 ## §08.7 Specification of no undefined behavior
 
-For a well-typed M0 program that stays within the documented limits:
+For a well-typed M1 program that stays within the documented limits:
 
 * Every operation either has a defined result (§04) or traps with a registered
   `R####` code.
 * There is no uninitialized read, no use-after-scope, no out-of-bounds access,
-  no null dereference, no data race, and no undefined numeric result.
+  no null dereference, no use-after-move, no dangling/aliasing mutable
+  reference, no data race, and no undefined numeric result.
 * Memory exhaustion or host resource limits during compilation/execution are
   outside the language semantics; an implementation MUST reject inputs beyond
   the normative limits with the specified diagnostics (`E0205`, `R0003`) and

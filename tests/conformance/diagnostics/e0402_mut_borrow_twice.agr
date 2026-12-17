@@ -1,0 +1,10 @@
+// test: e0402_mut_borrow_twice
+// expect-error: E0402
+// expect-error-span: 8:15-8:16
+struct P { i32 x; }
+void f(&mut P a, &mut P b) { }
+i32 main() {
+    P p = P { x: 1 };
+    f(&mut p, &mut p);
+    return 0;
+}

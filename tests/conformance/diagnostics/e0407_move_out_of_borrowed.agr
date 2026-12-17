@@ -1,0 +1,10 @@
+// test: e0407_move_out_of_borrowed
+// expect-error: E0407
+// expect-error-span: 6:15-6:16
+struct Point { i32 x; }
+void f(&Point p) {
+    Point q = *p;
+}
+i32 main() {
+    return 0;
+}

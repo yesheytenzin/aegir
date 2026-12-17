@@ -24,8 +24,8 @@ typedef struct BuiltinSig {
     const char *name;
     size_t name_len;
     bool has_param;
-    Type param_type;
-    Type return_type;
+    TypeId param_type;
+    TypeId return_type;
 } BuiltinSig;
 
 extern const BuiltinSig SEMA_BUILTINS[BI_COUNT];

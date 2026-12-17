@@ -1,0 +1,83 @@
+// test: enums_match
+// expect: 0
+// expect: 7
+// expect: 42
+// expect: 3
+// expect: 4
+// expect: 3
+// expect: 4
+// expect: 12
+enum Shape {
+    Dot,
+    Line(i32),
+    Rect(i32, i32)
+}
+
+i32 area(Shape s) {
+    match (s) {
+        Shape::Dot => {
+            return 0;
+        }
+        Shape::Line(n) => {
+            return n;
+        }
+        Shape::Rect(w, h) => {
+            return w * h;
+        }
+    }
+}
+
+i32 emit(i32 v) {
+    print_i32(v);
+    print_nl();
+    return v;
+}
+
+Shape make_shape() {
+    return Shape::Rect(emit(3), emit(4));
+}
+
+i32 main() {
+    Shape a = Shape::Dot;
+    Shape b = Shape::Line(7);
+    Shape c = Shape::Rect(6, 7);
+    print_i32(area(a));
+    print_nl();
+    print_i32(area(b));
+    print_nl();
+    print_i32(area(c));
+    print_nl();
+    Shape d = Shape::Line(3);
+    match (d) {
+        Shape::Dot => {
+            print_i32(-1);
+            print_nl();
+        }
+        Shape::Line(v) => {
+            print_i32(v);
+            print_nl();
+        }
+        Shape::Rect(x, y) => {
+            print_i32(x + y);
+            print_nl();
+        }
+    }
+    match (d) {
+        Shape::Dot => {
+            print_i32(-1);
+            print_nl();
+        }
+        Shape::Line(v) => {
+            print_i32(v + 1);
+            print_nl();
+        }
+        Shape::Rect(x, y) => {
+            print_i32(x + y);
+            print_nl();
+        }
+    }
+    Shape e = make_shape();
+    print_i32(area(e));
+    print_nl();
+    return 0;
+}

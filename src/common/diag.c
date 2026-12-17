@@ -42,6 +42,23 @@ const char *diag_code_str(DiagCode code) {
     case E0317: return "E0317";
     case E0318: return "E0318";
     case E0319: return "E0319";
+    case E0320: return "E0320";
+    case E0321: return "E0321";
+    case E0322: return "E0322";
+    case E0323: return "E0323";
+    case E0324: return "E0324";
+    case E0325: return "E0325";
+    case E0326: return "E0326";
+    case E0327: return "E0327";
+    case E0328: return "E0328";
+    case E0329: return "E0329";
+    case E0401: return "E0401";
+    case E0402: return "E0402";
+    case E0403: return "E0403";
+    case E0404: return "E0404";
+    case E0405: return "E0405";
+    case E0406: return "E0406";
+    case E0407: return "E0407";
     }
     return "";
 }
@@ -81,6 +98,23 @@ const char *diag_base_message(DiagCode code) {
     case E0317: return "integer literal out of range for type";
     case E0318: return "unknown function";
     case E0319: return "void is only valid as a function return type";
+    case E0320: return "unknown field";
+    case E0321: return "missing field in struct literal";
+    case E0322: return "not a struct";
+    case E0323: return "invalid enum variant";
+    case E0324: return "invalid cast";
+    case E0325: return "non-exhaustive match";
+    case E0326: return "invalid match";
+    case E0327: return "reference type is only allowed as a parameter type";
+    case E0328: return "invalid field or payload type";
+    case E0329: return "invalid dereference";
+    case E0401: return "use of moved value";
+    case E0402: return "borrow conflict";
+    case E0403: return "assignment to borrowed value";
+    case E0404: return "mutation through immutable reference";
+    case E0405: return "invalid borrow target";
+    case E0406: return "cannot assign to reference";
+    case E0407: return "cannot move out of borrowed content";
     }
     return "";
 }

@@ -1,0 +1,44 @@
+// test: moves
+// expect: 1
+// expect: 2
+// expect: 4
+// expect: 5
+// expect: 10
+// expect: 11
+struct Token { i32 id; }
+
+i32 take(Token t) {
+    return t.id;
+}
+
+i32 main() {
+    Token a = Token { id: 1 };
+    Token b = a;
+    print_i32(take(b));
+    print_nl();
+    b = Token { id: 2 };
+    print_i32(take(b));
+    print_nl();
+    bool cond = true;
+    Token d = Token { id: 4 };
+    if (cond) {
+        Token e = d;
+        print_i32(e.id);
+        print_nl();
+    } else {
+        Token f = Token { id: 99 };
+        print_i32(f.id);
+        print_nl();
+    }
+    d = Token { id: 5 };
+    print_i32(d.id);
+    print_nl();
+    i32 i = 0;
+    while (i < 2) {
+        Token t = Token { id: i + 10 };
+        print_i32(take(t));
+        print_nl();
+        i = i + 1;
+    }
+    return 0;
+}

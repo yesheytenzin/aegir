@@ -1,0 +1,7 @@
+// test: e0328_invalid_field_type
+// expect-error: E0328
+// expect-error-span: 4:14-4:15
+struct Bad { Bad b; }
+i32 main() {
+    return 0;
+}

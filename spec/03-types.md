@@ -1,4 +1,4 @@
-# Aegir M0 — Types and Type Checking
+# Aegir M1 — Types and Type Checking
 
 This section defines the type universe, typing rules, literal contextual
 typing, scopes, and name resolution. All types are **explicit** in
@@ -7,30 +7,48 @@ conversion anywhere.
 
 ## §03.1 Type universe
 
-The only types in M0 are the seven built-in types:
+M1 types are built-in scalar/string types, user-defined struct and enum types,
+and reference types. Every type has one identity (structural after declaration
+collection; two declarations with the same name in the type namespace collide
+with `E0302`).
 
-| Type | Kind | Values |
+| Type | Kind | Values / rules |
 |---|---|---|
-| `void` | no-value return type | none; valid only as a function return type |
-| `bool` | boolean | `true`, `false` |
-| `i32` | signed 32-bit integer | −2,147,483,648 .. 2,147,483,647 |
-| `i64` | signed 64-bit integer | −9,223,372,036,854,775,808 .. 9,223,372,036,854,775,807 |
-| `u32` | unsigned 32-bit integer | 0 .. 4,294,967,295 |
-| `u64` | unsigned 64-bit integer | 0 .. 18,446,744,073,709,551,615 |
-| `str` | immutable byte string | byte sequence of length 0 .. 65,535 in M0 |
+| `void` | no-value return type | none; valid only as a function return type; other positions are `E0319` |
+| `bool` | boolean scalar | `true`, `false`; Copy |
+| `i32` | signed 32-bit integer | −2,147,483,648 .. 2,147,483,647; Copy |
+| `i64` | signed 64-bit integer | −9,223,372,036,854,775,808 .. 9,223,372,036,854,775,807; Copy |
+| `u32` | unsigned 32-bit integer | 0 .. 4,294,967,295; Copy |
+| `u64` | unsigned 64-bit integer | 0 .. 18,446,744,073,709,551,615; Copy |
+| `str` | immutable byte string | byte sequence of length 0 .. 65,535; Copy |
+| `struct Name { ... }` | user-defined product type | fields are Copy scalar types; move-only (§07.1) |
+| `enum Name { ... }` | user-defined sum type | variants with zero or more Copy scalar payloads; move-only (§07.1) |
+| `&T` | shared reference | read-only view of a parameter target; allowed only as a parameter type; Copy view value, not storable |
+| `&mut T` | unique mutable reference | read-write view of a parameter target; allowed only as a parameter type; Copy view value, not storable |
 
 * All four integer types have two's-complement representation when stored and
   when passed to functions. Arithmetic semantics are defined in §04.6 (signed
-  overflow traps; unsigned arithmetic wraps modulo 2^N).
-* There are no user-defined types, type aliases, arrays, slices, pointers,
-  references, generics, floats, characters, `Option`/`Result`, or function
-  types in M0.
-* There are no implicit conversions between any types, including between
-  integer types of different widths or signedness. `i32` and `i64` are
-  distinct types; a value of one is never automatically converted to the
-  other.
-* There is no truthiness: only `bool` is accepted where a condition or logical
-  operand is required. Integers, `str`, and `void` are never implicitly bool.
+  overflow traps; unsigned arithmetic wraps modulo `2^N`).
+* **Struct and enum field/payload restriction (M1):** every struct field and
+  every enum payload entry MUST have one of the built-in Copy scalar types
+  `bool`, `i32`, `i64`, `u32`, `u64`, or `str` (§03.9). `void` fields/payloads
+  are `E0319`; user types, nested aggregates, and reference fields/payloads
+  are `E0328`/`E0327`. Structs and enums themselves are move-only; arrays,
+  slices, raw pointers, floats, `Option`/`Result`, and generics are deferred.
+* **Copy vs move types:** `bool`, all integer types, `str`, and reference view
+  types are Copy for ownership purposes. A `str` copy shares immutable bytes;
+  a reference view is a temporary/borrowed view that cannot be stored in a
+  local, field, payload, or returned (reference types outside parameters are
+  `E0327`). Struct and enum values are non-Copy (move-only, §07.1).
+* **No implicit conversions** between any types remain in M1, including
+  integer widths/signedness, `bool`/integers, `str`, references, and user
+  types. Explicit `as` casts are defined only for integer/bool sources to
+  integer targets (§03.10). There is no truthiness: only `bool` is accepted
+  where a condition or logical operand is required.
+* Unknown type names in any type position are `E0303` at the type token.
+  Reference types outside function parameters are `E0327` at the `&` token
+  (or type start). `void` in a local/parameter/field/payload position is
+  `E0319`.
 
 ## §03.2 Built-in function signatures
 
@@ -86,17 +104,28 @@ to `i32` (§03.4).
      at the `-` token with `E0314` (invalid operand type for operator).
 4. **Unary `!`**: `check(operand, bool, E0314)`; result `bool`.
 5. **Variable reference** `identifier`: resolve to the innermost visible local
-   or parameter (§03.6). If found, `synth` is its declared type. If not found:
+   or parameter (§03.6). If not found:
    * if the name is a top-level function or builtin, report `E0316` at the
      identifier (function name cannot be used as a variable/value);
    * otherwise report `E0301` at the identifier (unknown identifier).
+   If found, the variable must not already have been moved (`E0401`) and must
+   not be currently mutably borrowed (`E0402`); its `synth` type is its
+   declared type. Using a non-Copy (struct/enum) variable as a value in a
+   consuming context (initializer, argument, return, assignment RHS,
+   expression statement discard) moves it (§07.1); a Copy variable is copied.
+   Reading fields and borrowing do not move the base variable (§03.9, §07.2).
 6. **Call** `identifier ( arguments )`: resolve the callee name in the
    function namespace (user functions + builtins). If not found, `E0318` at
    the callee identifier. Check the argument count against the signature; a
    mismatch is `E0305` at the callee identifier. For each argument in source
    order, `check(arg, parameter_type, E0306)` at that argument (an integer
    literal outside the parameter type's range yields `E0317` at the literal
-   instead of `E0306`). `synth` of the call is the declared return type, which
+   instead of `E0306`). Non-Copy struct/enum arguments are moved from
+   variables; a reference parameter expects a borrow expression `&x`/`&mut x`
+   of the matching base type and mutability (type mismatch is `E0306` at the
+   argument, i.e. the `&` token) or a reference parameter variable (a
+   reborrow). Temporary argument borrows live until the call expression
+   completes (§07.2). `synth` of the call is the declared return type, which
    may be `void`.
 
 ### Binary operator rules
@@ -179,8 +208,8 @@ The following contexts supply the expected type and the mismatch code:
 
 | Construct | Requirement | Diagnostic |
 |---|---|---|
-| local declaration `T x = e;` | `T` must name a built-in type and MUST NOT be `void`; `check(e, T, E0304)` | `E0303` unknown type (at type), `E0319` void type (at type), `E0304` initializer mismatch, `E0317` literal range; duplicate name `E0302` at `x` |
-| assignment `x = e;` | `x` must resolve to a visible local/parameter; `check(e, type(x), E0311)` | `E0310` undeclared target, `E0316` function name target, `E0311` mismatch, `E0317` literal range |
+| local declaration `T x = e;` | `T` must resolve to a built-in non-`void` value type or a user struct/enum (reference types are `E0327`); `check(e, T, E0304)` | `E0303` unknown type (at type), `E0327` reference type, `E0319` void type (at type), `E0304` initializer mismatch, `E0317` literal range; duplicate name `E0302` at `x` |
+| assignment `lvalue = e;` | lvalue must be a local, a field path rooted at a local struct or reference parameter, or `*refparam`; `check(e, type(lvalue), E0311)`; target validation per §03.9/§07 | `E0310` undeclared target, `E0316` function name target, `E0311` mismatch, `E0317` literal range, `E0403` assignment to borrowed value, `E0404` mutation through shared reference, `E0406` assignment to reference binding, `E0322` field on non-struct, `E0329` deref non-reference |
 | `return;` | allowed only in a `void` function | in a non-void function: `E0308` at `return` |
 | `return e;` | allowed only in a non-void function; `check(e, return_type, E0308)` | in a `void` function: `E0308` at `return`; mismatch `E0308`; literal range `E0317` |
 | `if (e)` / `while (e)` | `check(e, bool, E0307)` | `E0307` at the condition expression |
@@ -197,16 +226,20 @@ reports the context's mismatch code as described above.
 
 For each `function_decl` in source order:
 
-1. Validate the return type: if it is an identifier that is not a built-in type
-   keyword, report `E0303` at the type token. `void` is allowed as a return
-   type for every function except `main` (§06.5). (Identifier type keywords are
-   only the built-ins; user types do not exist in M0.)
+1. Validate the return type: resolve built-in or user struct/enum type; an
+   unknown name reports `E0303` at the type token. A reference return type is
+   forbidden (`E0327`: reference types are only allowed as parameters).
+   `void` is allowed as a return type for every function except `main`
+   (§06.5); returning a struct/enum value by value is allowed and moves the
+   returned value (§07.1).
 2. Check the function name for duplicates against earlier top-level function
    declarations and against the seven builtin names. A duplicate is `E0302` at
    the second function's name token.
 3. For each parameter left-to-right:
    * validate the parameter type: unknown type `E0303` at the type token;
-     `void` parameter `E0319` at the type token;
+     `void` parameter `E0319` at the type token; reference parameter `&T`/
+     `&mut T` is allowed where the base type is a non-void value type (a
+     reference to `void` is `E0319` at the `void` token);
    * check the parameter name against earlier parameter names in the same
      function: duplicate is `E0313` at the second parameter's identifier.
    * (Parameter count > 255 was already rejected at parse time with `E0205`.)
@@ -252,10 +285,17 @@ lists.
    variable named `print_nl` or `add` does not change what `print_nl(...)` or
    `add(...)` calls. A name that is not in the function namespace is `E0318`
    even if a local with that name exists.
-7. **Types** live in a separate type namespace containing only the seven
-   built-in type keywords. Any identifier in type position is `E0303` in M0.
-8. There are no block-level function declarations; nested functions are
-   `E0204`.
+7. **Types** live in a separate type namespace containing the seven built-in
+   type keywords plus top-level `struct` and `enum` declarations (which share
+   one user-type namespace; duplicate type names report `E0302` at the second
+   declaration, §03.9). Local variables/functions cannot shadow type names in
+   type position. An unknown identifier in type position is `E0303`.
+8. There are no block-level type or function declarations; nested functions
+   and nested `struct`/`enum` declarations are `E0204`.
+9. Each variable binding has its own move state and borrow records (§07). A
+   shadowing declaration in an inner block creates a fresh binding whose move
+   state starts unmoved; after the inner block exits the outer binding's move
+   state is unchanged except for moves performed on it while visible.
 
 Example of legal shadowing:
 
@@ -282,17 +322,30 @@ A conforming implementation reports **at most one semantic diagnostic** — the
 first in the fixed order below — and stops. This makes error positions and
 codes deterministic for tests and agents.
 
+0. **Type declaration pass:** (a) traverse top-level `struct`/`enum`
+   declarations in source order and reject duplicate type names (`E0302` at
+   the second name). (b) traverse type declarations in source order and
+   validate every struct field / enum variant and payload left-to-right:
+   resolve the type (`E0303` unknown; `E0327` reference field/payload;
+   `E0319` void field/payload), enforce the Copy scalar rule (`E0328`),
+   reject duplicate field/variant names (`E0302`). Enum duplicate variant
+   names are checked at the variant name before resolving that variant's
+   payload types; struct field types are validated before that field's
+   duplicate-name check.
 1. **Signature pass:** for each top-level function in source order: a)
-   validate return type (`E0303`); b) duplicate function name (`E0302`);
-   c) for each parameter left-to-right: validate type (`E0303`/`E0319`), then
-   duplicate parameter (`E0313`). Note the token order is return type, function
-   name, parameter types/names.
+   resolve return type (`E0303` unknown, `E0327` reference return); b)
+   duplicate function name (`E0302`); c) for each parameter left-to-right:
+   resolve type (`E0303` unknown, `E0327` reference outside param is not
+   applicable, `E0319` void / reference-to-void), then duplicate parameter
+   (`E0313`). Token order is return type, function name, parameter
+   types/names.
 2. **Main check:** after all signatures are collected, require a function named
    `main` with return type `i32` and zero parameters (`E0315`; §06.5). Missing
    `main` is reported at line 1, column 1; a wrong signature is reported at the
    `main` identifier.
 3. **Body pass:** for each function body in top-level source order, check the
-   body block's statements top to bottom. Within a statement:
+   body block's statements top to bottom. Non-Copy move state and borrow
+   records are per function and per binding. Within a statement:
    * `Block`: check items in order.
    * `LocalDecl`: validate declared type (`E0303`/`E0319`), check duplicate
      name in the current block scope (`E0302`), then check the initializer with
@@ -354,3 +407,158 @@ Detailed spans for context mismatch codes: `E0304`, `E0311`, `E0306`, `E0308`
 expression. `E0317` is always at the first token of the integer literal
 (including the `-` token of a negated literal). `E0314` is always at the
 operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
+
+## §03.9 User-defined types (`struct`, `enum`)
+
+### Struct declarations and values
+
+* `struct Name { Type f; ... }` declares a product type with 1..16 fields.
+  Every field type MUST be a built-in Copy scalar type (`bool`, `i32`, `i64`,
+  `u32`, `u64`, `str`); `void` is `E0319`, references are `E0327`, and user
+  types/nested aggregates are `E0328`. Duplicate field names are `E0302` at
+  the second field name. Duplicate type names in the type namespace are
+  `E0302` at the second type declaration.
+* Struct literal `Name { f: e, ... }`:
+  * `Name` must resolve to a struct in the type namespace; unknown is `E0303`
+    at the name token, and an enum or non-type is `E0322` at the name token.
+  * Every initializer field name must be a declared field (`E0320` at the
+    field name), must not repeat a field (`E0302` at the duplicate field
+    name), and every declared field MUST be initialized exactly once
+    (`E0321` missing field at the struct name token). Fields may be written in
+    any order; expressions are evaluated in **source order**, then stored into
+    the struct value so the resulting field order follows the declaration.
+  * Each field expression is checked against that field's declared type
+    (`E0304` initializer mismatch, `E0317` literal range). All field types are
+    Copy, so reading a field expression never moves its source variable.
+  * Result type is the struct type. A struct value is move-only (§07.1).
+* Field access `base.field`:
+  * `base` is evaluated as a place for a variable/struct or a value for a
+    temporary. If `base` has a reference type `&S`/`&mut S`, it is
+    automatically dereferenced to `S` (no explicit `*` needed).
+  * The base type must be a struct (or a reference to one) after auto-deref,
+    otherwise `E0322` at the field token. The field must exist (`E0320` at the
+    field token). The result has the declared Copy scalar field type.
+  * Field read does not move the struct; it requires the base variable not
+    moved (`E0401`) and not currently mutably borrowed (`E0402`). A shared
+    borrow of the base permits reading its fields.
+* Field assignment `base.field = rhs;` is an assignment statement (§05.3).
+  The base must be a local struct variable or a `&mut` reference parameter
+  auto-dereferenced to a struct (shared `&` reference is `E0404`). The base
+  variable must not be moved (`E0401`); a direct local base must not have any
+  active borrow (`E0403`). Unknown field/non-struct/deref errors as above;
+  the RHS is checked with `E0311`.
+
+### Enum declarations and constructors
+
+* `enum Name { V, V2(Type, ...), ... }` declares a sum type with 1..64
+  variants and 0..16 Copy scalar payload entries per variant. Payload types
+  obey the same Copy scalar rule as struct fields (`E0319`/`E0327`/`E0328`).
+  Duplicate variant names are `E0302` at the second variant name; duplicate
+  type names are `E0302` at the second type declaration.
+* Constructor `Name::V` (zero payload) or `Name::V(arg, ...)`:
+  * `Name` must resolve to an enum in the type namespace; unknown type is
+    `E0303` at the name token; a struct/non-enum is `E0323` at the name token.
+  * Variant `V` must belong to that enum (`E0323` at the variant token).
+  * Argument count must equal the variant payload count (`E0305` at the
+    variant token); each argument is checked against the corresponding
+    payload type (`E0306` argument mismatch, `E0317` literal range).
+  * Arguments are evaluated left-to-right and the resulting enum value has the
+    enum type. It is move-only (§07.1).
+
+### Match statement typing
+
+`match (scrutinee) { Pattern => statement ... }`:
+
+* **Scrutinee:** MUST be a local variable identifier of an enum type. A
+  non-identifier scrutinee or non-enum type reports `E0326` at the scrutinee
+  expression start; undeclared names use `E0301`/`E0316`; a moved scrutinee
+  reports `E0401` at the scrutinee identifier; an active mutable borrow on it
+  reports `E0402`. Matching **does not move** the scrutinee: it borrows it
+  shared for the duration of the match arms (so assignment to it inside any
+  arm is `E0403`, further `&mut` borrow is `E0402`), and the scrutinee remains
+  usable after the match.
+* **Patterns:** `Enum::Variant` or `Enum::Variant(b1, ..., bn)`. `Enum` MUST
+  name the same enum as the scrutinee (`E0323` at the pattern's enum token if
+  not); `Variant` MUST exist in that enum (`E0323` at the variant token); the
+  number of bindings MUST equal the variant payload count (`E0326` at the
+  variant token); duplicate binding names in one arm are `E0302` at the second
+  binding token. If there are bindings, each is a fresh local variable of the
+  corresponding Copy payload type, scoped to that arm's body (after the scope
+  of the arm body ends, earlier bindings are visible again).
+* **Duplicate arms:** an arm for a variant already covered by an earlier arm
+  in the same match is `E0326` at the duplicate arm's variant token.
+* **Exhaustiveness:** every variant of the enum MUST have an arm; if any
+  variant is uncovered after all arms, report `E0325` at the `match` keyword.
+* **Arm bodies:** each arm body is checked in source order in its own scope
+  with the bindings visible. Arm bodies may contain `break`/`continue` if the
+  match is lexically inside a `while` body; match does not create a loop.
+  Move-state merge across arms follows §07.3.
+* Match is a statement; its value is none (`void`-like) and it cannot appear
+  in expression position.
+
+## §03.10 Casts
+
+`expression as Type` is an explicit total conversion:
+
+* The operand is typed first. An untyped integer literal/expression operand
+  defaults to `i32` (with `E0317` range check against `i32`). A real operand
+  MUST have an integer type (`i32`/`i64`/`u32`/`u64`) or `bool`; any other
+  source type (`str`, struct, enum, reference, `void`) is `E0324` at the `as`
+  token.
+* The target type is then resolved: unknown names are `E0303`; reference
+  targets are `E0327`; any resolved target whose kind is not an integer type
+  (including `bool`, `str`, `void`, structs/enums) is `E0324` at the `as`
+  token.
+* Allowed conversions: any integer type or `bool` -> any integer type. `bool`
+  converts to `0`/`1`; integer conversions follow the exact bit/truncation rule
+  in §04.12. Casts never trap and adjust the static type to the target.
+* The result is a Copy scalar integer; casting to `bool` is not allowed.
+
+## §03.11 Typing summary for new expressions and statements
+
+| Construct | Requirement | Diagnostics |
+|---|---|---|
+| struct declaration | fields Copy scalar, unique field/type names, 1..16 | `E0303`, `E0319`, `E0327`, `E0328`, `E0302`, `E0205` |
+| enum declaration | variants 1..64, payloads Copy scalar ≤16, unique names | `E0303`, `E0319`, `E0327`, `E0328`, `E0302`, `E0205` |
+| struct literal | struct type, all fields once, field types | `E0303`, `E0322`, `E0320`, `E0321`, `E0302`, `E0304`, `E0317` |
+| field access/assign | struct or `&`/`&mut` to struct, field exists, mutable where needed | `E0322`, `E0320`, `E0401`, `E0402`, `E0403`, `E0404`, `E0329` |
+| enum constructor | enum type, variant exists, arg count/types | `E0303`, `E0323`, `E0305`, `E0306`, `E0317` |
+| match | local enum scrutinee, valid unique exhaustive arms | `E0326`, `E0323`, `E0325`, `E0302`, `E0401`, `E0402` |
+| cast | integer/bool source, integer target | `E0303`, `E0324`, `E0327`, `E0317` |
+| borrow `&`/`&mut` | operand local identifier, not ref/moved, borrow conflicts | `E0405`, `E0401`, `E0402`, `E0301`, `E0316` |
+| deref `*` | operand local reference parameter; Copy pointee for value read | `E0329`, `E0402`, `E0407`, `E0301`, `E0316` |
+| reference type | only as a parameter type; non-void base | `E0327`, `E0319`, `E0303` |
+
+## §03.12 Semantic diagnostics summary (M1 additions)
+
+M0 codes `E0301`–`E0319` retain their meaning with these extensions:
+`E0302` duplicate declaration now also covers duplicate type names, struct
+fields, enum variants, duplicate struct-literal fields, and duplicate match
+pattern bindings; `E0303` unknown type includes unknown user type names;
+`E0314` invalid operand type for operators still rejects struct/enum/ref/str
+operands; `E0319` void outside return positions includes void fields and void
+enum payloads and references to `void`.
+
+M1 adds:
+
+| Code | Meaning | Where |
+|---|---|---|
+| `E0320` | unknown field (struct access or struct literal) | field identifier |
+| `E0321` | missing field in struct literal | struct type name |
+| `E0322` | not a struct (field access/literal on non-struct) | field token or type name |
+| `E0323` | invalid enum variant (unknown/wrong enum in constructor, pattern, or non-enum constructor type) | variant or enum name token |
+| `E0324` | invalid cast (source/target type) | `as` token |
+| `E0325` | non-exhaustive match | `match` keyword |
+| `E0326` | invalid match (non-identifier/non-enum scrutinee, duplicate arm, binding arity) | scrutinee start or variant token |
+| `E0327` | reference type is only allowed as a parameter type | `&`/type start |
+| `E0328` | invalid field or payload type (not a Copy scalar built-in) | type token |
+| `E0329` | invalid dereference (non-reference/non-identifier operand) | `*` token |
+| `E0401` | use of moved value (including outer value moved inside loop) | variable/field/pattern use |
+| `E0402` | borrow conflict | `&` token or conflicting use |
+| `E0403` | assignment to borrowed value | assignment target start |
+| `E0404` | mutation through immutable reference | assignment target start |
+| `E0405` | invalid borrow target (non-identifier/non-local or reference variable) | `&` token (or target for ref-to-ref as defined in §07) |
+| `E0406` | cannot assign to reference binding | target identifier |
+| `E0407` | cannot move out of borrowed content (deref of non-Copy value) | `*` token |
+
+Exact positions and messages are normative in `spec/diagnostics.md`.

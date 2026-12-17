@@ -1,0 +1,8 @@
+// test: e0321_missing_field
+// expect-error: E0321
+// expect-error-span: 6:15-6:16
+struct Point { i32 x; i32 y; }
+i32 main() {
+    Point p = Point { x: 1 };
+    return 0;
+}

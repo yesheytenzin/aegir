@@ -26,6 +26,11 @@ typedef enum TokenKind {
     TK_KW_RETURN,
     TK_KW_BREAK,
     TK_KW_CONTINUE,
+    TK_KW_STRUCT,
+    TK_KW_ENUM,
+    TK_KW_MATCH,
+    TK_KW_MUT,
+    TK_KW_AS,
     TK_LPAREN,
     TK_RPAREN,
     TK_LBRACE,
@@ -46,7 +51,12 @@ typedef enum TokenKind {
     TK_GT,
     TK_GE,
     TK_ANDAND,
-    TK_OROR
+    TK_OROR,
+    TK_AMP,
+    TK_DOT,
+    TK_COLON,
+    TK_COLONCOLON,
+    TK_FATARROW
 } TokenKind;
 
 typedef struct Token {

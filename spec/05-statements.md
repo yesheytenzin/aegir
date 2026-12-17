@@ -1,4 +1,4 @@
-# Aegir M0 — Statements and Control Flow
+# Aegir M1 — Statements and Control Flow
 
 This section defines statement execution, scoping effects, assignment,
 control-flow transfer, and the guaranteed-return rule. Typing is in §03.
@@ -16,8 +16,13 @@ A block is `{` followed by zero or more block items and `}`.
   after the block.
 * Statements after a `return`, `break`, or `continue` in the same block are
   **unreachable**: they are still parsed and typechecked (so errors in them are
-  reported) but are never executed. M0 has no unreachable-code diagnostic.
-* There are no destructors or cleanup actions on block exit in M0 (§07).
+  reported) but are never executed. M1 has no unreachable-code diagnostic.
+* Variables declared in a block are fresh bindings each time the block is
+  entered (including each `while` iteration); their move state starts unmoved.
+  Moving an outer non-Copy variable in a nested block updates the outer
+  binding's move state after the block. Borrow temporary lifetimes are
+  specified in §07.2.
+* There are no destructors or cleanup actions on block exit in M1 (§07.5).
 
 ## §05.2 Local variable declarations
 
@@ -29,43 +34,70 @@ A block is `{` followed by zero or more block items and `}`.
   block. A local's value never changes except by an assignment statement
   naming it.
 * The initializer is mandatory (no default value, no uninitialized locals).
-  The declared type must be a built-in non-`void` type; the initializer is
-  checked against it with no implicit conversion (`E0304`, literal range
-  `E0317`; type errors in the declared type `E0303`/`E0319`).
+  The declared type must be a built-in non-`void` value type or a user
+  struct/enum type; reference local types are rejected (`E0327`). The
+  initializer is checked against it with no implicit conversion (`E0304`,
+  literal range `E0317`; type errors in the declared type `E0303`/`E0319`).
+* The initializer is evaluated before the new binding enters scope. If the
+  initializer is a non-Copy struct/enum variable/value, it is moved into the
+  new local (§07.1); the new binding starts unmoved.
 * Redeclaring a name already declared in the same block scope (including a
   parameter of the enclosing function at the top level of the body block) is
   `E0302`. Declaring the same name in a nested block is allowed shadowing and
-  creates a distinct variable (§03.6).
+  creates a distinct variable with fresh move state (§03.6).
 * If the initializer traps, the variable is not bound and execution stops with
   the trap.
 
 ## §05.3 Assignment statements
 
-`identifier = expression;` is a statement, not an expression.
+`lvalue = expression;` is a statement, not an expression. The three lvalue
+forms are:
 
-* The target `identifier` is resolved in the value namespace: it MUST name a
-  local variable or parameter visible at that point (parameters are ordinary
-  mutable locals, §06.4).
-  * If no such local is visible: if the name is a top-level function or builtin
-    name, report `E0316`; otherwise report `E0310` (assignment to undeclared
-    variable). Both at the target identifier.
-  * A local variable named the same as a function shadows the function for
-    value lookup and is a valid assignment target.
-* The right-hand side is checked against the target variable's declared type
-  with `E0311` for non-integer mismatch and `E0317` for an integer literal out
-  of range. No implicit conversion is performed. The declared type of a
-  variable never changes; assigning a value of another declared type requires
-  a distinct variable (casts do not exist in M0).
-* **Evaluation order:** evaluate the right-hand expression to a value; if it
-  traps, nothing is stored and execution stops; otherwise store the value in
-  the target variable. The value stored is exactly the evaluated value
-  (for `str`, the immutable byte-sequence value).
-* Assignment produces no value and is not an expression. `x = y = 1;` is a
-  syntax error (`E0202`, expected `;` at the second `=`) and `(x) = 1;` is a
-  syntax error (`E0202`, expected `;` after `(x)`). Compound assignment
-  operators do not exist; `x += 1;` lexes as `x`, `+`, `=`, ... and is a
-  syntax error.
-* Self-assignment `x = x;` is valid and has no effect.
+1. **Local identifier** `x = e;` — target resolves in the value namespace to a
+   local variable or parameter visible at that point. If not found: function/
+   builtin name is `E0316`, otherwise `E0310` (both at the target identifier).
+   A local reference parameter binding cannot be assigned (`E0406` at the
+   target). The target variable must not have any active borrow (`E0403` at the
+   target). Assigning to a moved non-reference local is allowed and
+   reinitializes it (its move state becomes unmoved).
+2. **Field** `base.field = e;` where `base` is a local struct variable or a
+   reference parameter `&T`/`&mut T` auto-dereferenced to a struct.
+   * `base` must resolve to a visible local/parameter (`E0310`/`E0316`); a
+     moved base is `E0401` at the base identifier; a non-struct base (or
+     reference to non-struct) is `E0322` at the field token; an unknown field
+     is `E0320` at the field token.
+   * Writing through a shared `&T` reference is `E0404` at the target start;
+     writing through `&mut T` is allowed.
+   * Writing a field of a direct local struct requires the base variable to
+     have no active borrow (`E0403` at the target start).
+   * Only one field level exists in M1 because struct fields are Copy scalars;
+     a field chain beyond a scalar reports `E0322` on the later field.
+3. **Dereference** `*r = e;` where `r` is a local reference parameter.
+   * `r` must be a local reference parameter (`E0329` if not a reference,
+     `E0310`/`E0316` if unresolved); `r` moved is impossible for references
+     but checked as `E0401` defensively.
+   * Writing through shared `&T` is `E0404` at the target start (`*` token);
+     writing through `&mut T` is allowed and writes the pointed-to value.
+   * The target value type is the reference base type; assigning a struct/enum
+     value moves the RHS into the pointee and the pointee becomes the new
+     owned value.
+
+The RHS is checked against the target's declared/inner type with `E0311` for
+non-integer mismatch and `E0317` for an integer literal out of range. No
+implicit conversion is performed. For a non-Copy struct/enum RHS variable, the
+RHS is moved (§07.1).
+
+**Evaluation order:** the target place is resolved first (no user-visible
+effect); then evaluate the right-hand expression to a value; if it traps,
+nothing is stored and execution stops; otherwise store the value in the
+target. For a field target, the base struct is modified in place; for a
+dereference target, the pointed-to value is replaced. Assignment produces no
+value and is not an expression. `x = y = 1;` is a syntax error (`E0202`,
+expected `;` at the second `=`), `(x) = 1;` is a syntax error (`E0202`,
+expected `;` after `(x)`), and compound assignment operators do not exist;
+`x += 1;` lexes as `x`, `+`, `=`, ... and is a syntax error. Self-assignment
+`x = x;` is valid (for a struct it consumes and reinitializes the same binding
+with no observable change); `p.x = p.y;` is valid when the types match.
 
 ## §05.4 Expression statements
 
@@ -80,6 +112,8 @@ A block is `{` followed by zero or more block items and `}`.
 * An untyped integer expression in an expression statement is checked against
   `i32` (`Untyped` defaults to `i32`; a literal outside `i32` range is
   `E0317`). For example `1 + 2;` is valid, `4294967295;` is `E0317`.
+* Discarding a non-Copy struct/enum value expression (e.g. a bare variable
+  `p;`) consumes/moves it from its binding (§07.1).
 * Evaluation follows §04.1; a trap in the expression stops execution.
 
 ## §05.5 Empty statement
@@ -100,6 +134,12 @@ repeatedly evaluates `cond`).
   otherwise do nothing.
 * Statements are executed as defined in this section; a non-block statement
   body cannot contain a declaration (`E0204`, §02.7). Wrap locals in `{ }`.
+* **Move state across `if`:** the condition is evaluated once; each branch is
+  checked starting from the move state after the condition. After the `if`
+  statement, a variable is considered moved if it was moved in either the
+  `then` branch or the `else` branch (or absent `else`); thus a variable moved
+  in one branch must be reinitialized (assignment) before use after the `if`.
+  Temporary borrows created in the condition end before either branch runs.
 * **Dangling else:** `else` binds to the nearest unmatched `if` (grammar in
   §02.3). For example, in
   `if (a) if (b) print_i32(1); else print_i32(2);` the `else` belongs to
@@ -123,7 +163,18 @@ Execution:
   `continue`. It is evaluated at least once (it is a pre-test loop), so
   `while (false) { ... }` never executes its body.
 * A non-block body cannot be a declaration (`E0204`).
-* M0 has no `for`, `do ... while`, loop labels, or `else` clause on loops.
+* **Ownership in loops:** a non-Copy value declared outside a `while` statement
+  MUST NOT be moved in the loop condition or body (whether used by value,
+  passed to a function, returned, or discarded), even if it is reassigned
+  later in the body; a move attempt reports `E0401` at the moving expression
+  ("cannot move outer value inside loop"). Variables declared inside the loop
+  body are fresh each iteration and may be moved. After the loop, move state
+  of outer variables is conservatively restored to its state before the loop
+  (assignments inside a possibly-zero-iteration loop do not make a previously
+  moved outer value usable after the loop). Temporary borrows in the condition
+  end before the body executes; borrows inside the body end with their
+  expression/statement. See §07.3.
+* M1 has no `for`, `do ... while`, loop labels, or `else` clause on loops.
 
 ## §05.8 `break` and `continue`
 
@@ -139,7 +190,7 @@ Execution:
   body with no enclosing loop, and in a function body where the only enclosing
   construct is an `if`.
 * `break`/`continue` do not cross function boundaries (nested functions do not
-  exist in M0), and they cannot appear in a loop condition because conditions
+  exist in M1), and they cannot appear in a loop condition because conditions
   are expressions, not statements.
 * Both statements always transfer control when executed; they never trap.
 
@@ -182,6 +233,7 @@ The predicate `guarantees_return(S)` for a statement `S` is defined exactly as:
 | `if (c) T else E` | **true** iff both `T` and `E` exist and `guarantees_return(T)` and `guarantees_return(E)` are true |
 | `if (c) T` (no `else`) | **false** |
 | `while (c) B` | **false** (always; even `while (true)` is not analyzed) |
+| `match (e) { P => B, ... }` | **true** iff there is at least one arm and every arm body `B` satisfies `guarantees_return(B) == true` (match is exhaustive) |
 | `LocalDecl`, `AssignStmt`, `ExprStmt`, `EmptyStmt`, `break`, `continue` | **false** |
 
 A non-`void` function body is a `Block`; it MUST satisfy
@@ -199,6 +251,8 @@ A non-`void` function body is a `Block`; it MUST satisfy
   a block containing that block is a block item that guarantees return).
 * `void f() { }` — **valid** (`void` has no guaranteed-return requirement; a
   `void` function may use `return;` early).
+* `i32 f(E e) { match (e) { E::A => { return 1; } E::B => { return 2; } } }` —
+  **valid** (all arms guarantee return); if one arm falls through, `E0312`.
 
 The analysis is purely structural and does not consider constant conditions,
 reachability, or whether a `return` is itself unreachable after an earlier
@@ -223,3 +277,23 @@ transfer statement.
 | invalid return form/type | `E0308` |
 | missing guaranteed return | `E0312` |
 | integer literal out of range | `E0317` |
+| unknown field / missing field / not struct | `E0320` / `E0321` / `E0322` |
+| invalid enum variant / invalid cast | `E0323` / `E0324` |
+| non-exhaustive match / invalid match | `E0325` / `E0326` |
+| reference type outside parameter / invalid field/payload type / invalid deref | `E0327` / `E0328` / `E0329` |
+| use of moved value / borrow conflict / assignment to borrowed value | `E0401` / `E0402` / `E0403` |
+| mutation through immutable ref / invalid borrow target / assign reference / move out of borrowed content | `E0404` / `E0405` / `E0406` / `E0407` |
+
+## §05.12 Match statements
+
+`match (scrutinee) { arm... }` is a statement whose scrutinee must be a local
+enum variable (§03.9, §04.14, §05.3). It evaluates no value and produces none.
+Arm bodies execute as ordinary statements; the matched arm's payload bindings
+are fresh Copy local variables scoped to that arm body. Move state after the
+match is the union of moves performed in any arm (conservatively: a variable is
+moved after the match if it was moved in at least one arm, even though only
+one arm executes at runtime). The scrutinee is shared-borrowed for arm
+checking/execution, so it cannot be assigned or mutably borrowed inside an
+arm. `break`/`continue` inside an arm apply to an enclosing `while`, if any;
+`return` returns from the function. Exhaustiveness is guaranteed statically so
+there is no runtime "no arm matched" trap.

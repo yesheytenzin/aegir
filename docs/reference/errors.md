@@ -1,6 +1,6 @@
-# Aegir M0 error reference
+# Aegir M1 error reference
 
-Every compile-time diagnostic (`E####`) and runtime trap (`R####`) in M0 is
+Every compile-time diagnostic (`E####`) and runtime trap (`R####`) in M1 is
 listed here with its meaning, when it fires, a trigger example, and a tested
 fix. The normative registry is [`spec/diagnostics.md`](../../spec/diagnostics.md);
 diagnostic rendering, streams, and exit codes are in
@@ -31,7 +31,7 @@ Diagnostic format:
 
 Fences marked `expect_error=E####` are intentionally invalid trigger programs;
 fences marked `expect_exit=101` trap at runtime. All other `agr` fences are
-complete valid M0 programs. Expected output follows in a `text` block where
+complete valid M1 programs. Expected output follows in a `text` block where
 the program prints something; programs that print nothing state that
 explicitly.
 
@@ -42,7 +42,9 @@ explicitly.
 | Internal | [E0000](#E0000) |
 | Lexical | [E0101](#E0101) [E0102](#E0102) [E0103](#E0103) [E0104](#E0104) [E0105](#E0105) [E0106](#E0106) [E0107](#E0107) |
 | Syntax/limits | [E0201](#E0201) [E0202](#E0202) [E0203](#E0203) [E0204](#E0204) [E0205](#E0205) |
-| Semantic | [E0301](#E0301) [E0302](#E0302) [E0303](#E0303) [E0304](#E0304) [E0305](#E0305) [E0306](#E0306) [E0307](#E0307) [E0308](#E0308) [E0309](#E0309) [E0310](#E0310) [E0311](#E0311) [E0312](#E0312) [E0313](#E0313) [E0314](#E0314) [E0315](#E0315) [E0316](#E0316) [E0317](#E0317) [E0318](#E0318) [E0319](#E0319) |
+| Semantic (M0) | [E0301](#E0301) [E0302](#E0302) [E0303](#E0303) [E0304](#E0304) [E0305](#E0305) [E0306](#E0306) [E0307](#E0307) [E0308](#E0308) [E0309](#E0309) [E0310](#E0310) [E0311](#E0311) [E0312](#E0312) [E0313](#E0313) [E0314](#E0314) [E0315](#E0315) [E0316](#E0316) [E0317](#E0317) [E0318](#E0318) [E0319](#E0319) |
+| Semantic (M1 types/match/casts) | [E0320](#E0320) [E0321](#E0321) [E0322](#E0322) [E0323](#E0323) [E0324](#E0324) [E0325](#E0325) [E0326](#E0326) [E0327](#E0327) [E0328](#E0328) [E0329](#E0329) |
+| Semantic (M1 ownership/borrows) | [E0401](#E0401) [E0402](#E0402) [E0403](#E0403) [E0404](#E0404) [E0405](#E0405) [E0406](#E0406) [E0407](#E0407) |
 | Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) |
 
 ## Internal
@@ -56,7 +58,7 @@ bug). It is rendered as `lang: internal error[E0000]: <detail>` without a
 source line or caret and exits 1.
 
 **When it fires:** on an internal compiler invariant failure; a conforming
-compiler never reports E0000 for source input within the M0 limits. It cannot
+compiler never reports E0000 for source input within the M1 limits. It cannot
 be triggered by a valid or invalid `.agr` program.
 
 **Trigger:** not triggerable from source (implementation defect).
@@ -72,10 +74,10 @@ and detail message; the implementation must be repaired. See
 **Base message:** `invalid character`
 
 **Meaning:** a byte or byte sequence is not valid in its context: an unknown
-punctuation character (e.g. `@`, `:`, `.`, `[`, `]`, `'`, backtick), a single
-`&` or `|`, a non-ASCII byte outside a string/comment, invalid UTF-8, a raw
-NUL byte anywhere, or a raw C0 control byte inside a string literal. Reported
-at the offending byte.
+punctuation character (e.g. `@`, `[`, `]`, `?`, backtick), a single `|`, a
+non-ASCII byte outside a string/comment, invalid UTF-8, a raw NUL byte
+anywhere, or a raw C0 control byte inside a string literal. (In M1 `.`, `:`,
+`::`, `=>`, and single `&` are valid tokens.) Reported at the offending byte.
 
 **When it fires:** during lexing of the whole file, at the first invalid
 byte/sequence in source order (a lexical error anywhere precedes parse and
@@ -586,7 +588,7 @@ Spec: §03.5, §03.6, §06.2.
 
 **Meaning:** a type name is an identifier that is not one of the seven
 built-in type keywords (`void`, `bool`, `i32`, `i64`, `u32`, `u64`, `str`).
-User-defined types do not exist in M0. Reported at the type token.
+User-defined types are declared in the type namespace in M1. Reported at the type token.
 
 **When it fires:** during the signature pass or body pass when a return type,
 parameter type, or local declaration type is an identifier that is not a
@@ -1418,6 +1420,744 @@ Expected output:
 ```
 
 Spec: §04.3, §04.11, §08.2.
+
+## M1 types, enums, match, and casts
+
+### <a id="E0320"></a>E0320 — unknown field
+
+**Base message:** `unknown field`
+
+**Meaning:** a field name used in `base.field` or in a struct literal is not a
+field declared by the struct type. Reported at the field identifier token.
+Spec: §03.9, §06.8.
+
+**When it fires:** during semantic checking of field access or a struct literal.
+
+**Trigger:**
+
+```agr,expect_error=E0320
+struct Point { i32 x; }
+i32 main() {
+    Point p = Point { x: 1 };
+    return p.z;
+}
+```
+
+**Fix:** use one of the declared fields.
+
+```agr
+struct Point { i32 x; }
+i32 main() {
+    Point p = Point { x: 1 };
+    print_i32(p.x);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+1
+```
+
+### <a id="E0321"></a>E0321 — missing field in struct literal
+
+**Base message:** `missing field in struct literal`
+
+**Meaning:** a struct literal omitted one or more declared fields. Fields may
+be written in any order but every declared field must appear exactly once.
+Reported at the struct type name token. Fields already listed are checked in
+source order before missing-field validation. Spec: §03.9, §06.8.
+
+**When it fires:** during semantic checking of a struct literal after its
+present fields are validated.
+
+**Trigger:**
+
+```agr,expect_error=E0321
+struct Point { i32 x; i32 y; }
+i32 main() {
+    Point p = Point { x: 1 };
+    return 0;
+}
+```
+
+**Fix:** initialize every declared field.
+
+```agr
+struct Point { i32 x; i32 y; }
+i32 main() {
+    Point p = Point { x: 1, y: 2 };
+    print_i32(p.x + p.y);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+3
+```
+
+### <a id="E0322"></a>E0322 — not a struct
+
+**Base message:** `not a struct`
+
+**Meaning:** field access or field assignment was applied to a base that is
+not a struct or reference to a struct (after auto-deref), a struct literal
+named a non-struct type, or a field chain continued through a Copy scalar
+field. Reported at the field token (or type name token for a literal).
+Spec: §03.9, §04.13, §06.8.
+
+**When it fires:** during semantic checking of field access, field assignment,
+or struct literal type resolution.
+
+**Trigger:**
+
+```agr,expect_error=E0322
+i32 main() {
+    i32 x = 1;
+    return x.y;
+}
+```
+
+**Fix:** access `.` only on struct values or references to structs.
+
+```agr
+struct Point { i32 y; }
+i32 main() {
+    Point p = Point { y: 3 };
+    print_i32(p.y);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+3
+```
+
+### <a id="E0323"></a>E0323 — invalid enum variant
+
+**Base message:** `invalid enum variant`
+
+**Meaning:** an unknown variant name was used in `Enum::Variant`, the type
+before `::` is not an enum, or a match pattern names an enum different from the
+scrutinee's enum. Reported at the variant token (or enum/type name token for a
+wrong/non-enum type). Spec: §03.9, §04.13, §06.9.
+
+**When it fires:** during semantic checking of an enum constructor or match
+pattern.
+
+**Trigger:**
+
+```agr,expect_error=E0323
+enum E { A, B }
+i32 main() {
+    E e = E::C;
+    return 0;
+}
+```
+
+**Fix:** use a declared variant of that enum.
+
+```agr
+enum E { A, B }
+i32 main() {
+    E e = E::B;
+    match (e) {
+        E::A => {
+            print_i32(1);
+            print_nl();
+        }
+        E::B => {
+            print_i32(2);
+            print_nl();
+        }
+    }
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+2
+```
+
+### <a id="E0324"></a>E0324 — invalid cast
+
+**Base message:** `invalid cast`
+
+**Meaning:** `as` was used with a source type other than an integer or `bool`,
+or a target type that is not an integer type (targets `bool`, `str`, `void`,
+structs, and enums are invalid). Reference targets report `E0327`; unknown
+target type names report `E0303`. Reported at the `as` token. Spec: §03.10,
+§04.12.
+
+**When it fires:** during semantic checking of a cast expression.
+
+**Trigger:**
+
+```agr,expect_error=E0324
+i32 main() {
+    str s = "x";
+    i32 n = s as i32;
+    return 0;
+}
+```
+
+**Fix:** cast only between integers or from `bool` to an integer; use explicit
+operations/fields for other conversions.
+
+```agr
+i32 main() {
+    i32 x = -1;
+    u32 y = x as u32;
+    print_u32(y);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+4294967295
+```
+
+### <a id="E0325"></a>E0325 — non-exhaustive match
+
+**Base message:** `non-exhaustive match`
+
+**Meaning:** a `match` statement has no arm for at least one variant of its
+enum scrutinee. Reported at the `match` keyword after all arms have been
+validated and checked. Spec: §03.9, §05.12.
+
+**When it fires:** after semantic checking of all arms of a match statement.
+
+**Trigger:**
+
+```agr,expect_error=E0325
+enum E { A, B }
+i32 main() {
+    E e = E::A;
+    match (e) {
+        E::A => { }
+    }
+    return 0;
+}
+```
+
+**Fix:** add an arm for every variant of the enum.
+
+```agr
+enum E { A, B }
+i32 main() {
+    E e = E::B;
+    match (e) {
+        E::A => { print_i32(1); }
+        E::B => { print_i32(2); }
+    }
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+2
+```
+
+### <a id="E0326"></a>E0326 — invalid match
+
+**Base message:** `invalid match`
+
+**Meaning:** a match scrutinee is not a local enum variable (non-identifier or
+non-enum type), an arm duplicates a variant already covered by an earlier arm,
+or a pattern binding count differs from the variant payload count. Reported at
+the scrutinee start (scrutinee errors), duplicate arm's variant token, or the
+arity-mismatched variant token. Spec: §03.9, §05.12.
+
+**When it fires:** during semantic checking of a match statement/pattern.
+
+**Trigger:**
+
+```agr,expect_error=E0326
+enum E { A(i32), B }
+i32 main() {
+    E e = E::A(1);
+    match (e) {
+        E::A => { }
+        E::B => { }
+    }
+    return 0;
+}
+```
+
+**Fix:** bind exactly the payload entries of the variant.
+
+```agr
+enum E { A(i32), B }
+i32 main() {
+    E e = E::A(7);
+    match (e) {
+        E::A(v) => { print_i32(v); }
+        E::B => { print_i32(0); }
+    }
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+7
+```
+
+### <a id="E0327"></a>E0327 — reference type is only allowed as a parameter type
+
+**Base message:** `reference type is only allowed as a parameter type`
+
+**Meaning:** a reference type `&T`/`&mut T` appeared in a local declaration,
+function return type, struct field, enum payload, or cast target. References
+may be declared only as function parameter types in M1. Reported at the
+reference type start (`&` token). Spec: §03.1, §06.4, §07.2.
+
+**When it fires:** when resolving a type in a non-parameter position.
+
+**Trigger:**
+
+```agr,expect_error=E0327
+i32 main() {
+    i32 x = 1;
+    &i32 r = &x;
+    return 0;
+}
+```
+
+**Fix:** take references only as function parameters and pass a borrow at the
+call site.
+
+```agr
+void bump(&mut i32 x) {
+    *x = *x + 1;
+}
+
+i32 main() {
+    i32 x = 1;
+    bump(&mut x);
+    print_i32(x);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+2
+```
+
+### <a id="E0328"></a>E0328 — invalid field or payload type
+
+**Base message:** `invalid field or payload type`
+
+**Meaning:** a struct field or enum payload type is not one of the built-in
+Copy scalar types `bool`, `i32`, `i64`, `u32`, `u64`, `str` (for example a user
+struct/enum nested field). Reported at the type token. Spec: §03.9, §06.8,
+§06.9.
+
+**When it fires:** when resolving struct field or enum payload types.
+
+**Trigger:**
+
+```agr,expect_error=E0328
+struct Bad { Bad b; }
+i32 main() {
+    return 0;
+}
+```
+
+**Fix:** use a built-in Copy scalar type for M1 fields/payloads.
+
+```agr
+struct Good { i32 b; }
+i32 main() {
+    Good g = Good { b: 5 };
+    print_i32(g.b);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+5
+```
+
+### <a id="E0329"></a>E0329 — invalid dereference
+
+**Base message:** `invalid dereference`
+
+**Meaning:** unary `*` was applied to something other than a local reference
+parameter identifier, or an assignment target `*r` has a non-reference base.
+Reported at the `*` token (unresolved names use `E0301`/`E0316` at the name).
+Spec: §04.5, §04.15, §07.2.
+
+**When it fires:** during semantic checking of a dereference expression or
+dereference assignment target.
+
+**Trigger:**
+
+```agr,expect_error=E0329
+i32 main() {
+    i32 x = 1;
+    return *x;
+}
+```
+
+**Fix:** dereference only reference parameters.
+
+```agr
+i32 read(&i32 p) {
+    return *p;
+}
+
+i32 main() {
+    i32 x = 9;
+    print_i32(read(&x));
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+9
+```
+
+## M1 ownership and borrows
+
+### <a id="E0401"></a>E0401 — use of moved value
+
+**Base message:** `use of moved value`
+
+**Meaning:** a struct/enum variable was used after being moved (value use,
+field base, borrow, match, argument, return, RHS, or discard), or a non-Copy
+outer variable was moved inside a `while` condition/body. Reported at the
+variable/field/use token. Spec: §07.1, §07.3.
+
+**When it fires:** when reading/using a moved binding or attempting an outer
+move inside a loop.
+
+**Trigger:**
+
+```agr,expect_error=E0401
+struct Point { i32 x; }
+i32 main() {
+    Point p = Point { x: 1 };
+    Point q = p;
+    print_i32(p.x);
+    return 0;
+}
+```
+
+**Fix:** use the binding that now owns the value, or reinitialize a moved
+variable before reuse.
+
+```agr
+struct Point { i32 x; }
+i32 main() {
+    Point p = Point { x: 1 };
+    Point q = p;
+    print_i32(q.x);
+    print_nl();
+    p = Point { x: 2 };
+    print_i32(p.x);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+1
+2
+```
+
+### <a id="E0402"></a>E0402 — borrow conflict
+
+**Base message:** `borrow conflict`
+
+**Meaning:** a borrow creation conflicts with an active borrow (`&mut` with
+any active borrow; `&` with an active `&mut`), a direct read/use conflicts with
+an active mutable borrow, a move conflicts with an active borrow, a reference
+parameter reborrow conflicts, or a match scrutinee has a conflicting mutable
+borrow. Reported at the `&` token or variable identifier. Spec: §07.2.
+
+**When it fires:** when checking a borrow, variable read/move, call argument,
+or match scrutinee against active temporary borrows.
+
+**Trigger:**
+
+```agr,expect_error=E0402
+struct Point { i32 x; }
+void f(&mut Point a, Point b) { }
+i32 main() {
+    Point p = Point { x: 1 };
+    f(&mut p, p);
+    return 0;
+}
+```
+
+**Fix:** do not use a value directly while a conflicting borrow is active;
+pass a separate value or wait until after the call.
+
+```agr
+struct Point { i32 x; }
+void take(&mut Point a, Point b) {
+    a.x = a.x + b.x;
+}
+i32 main() {
+    Point p = Point { x: 1 };
+    take(&mut p, Point { x: 2 });
+    print_i32(p.x);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+3
+```
+
+### <a id="E0403"></a>E0403 — assignment to borrowed value
+
+**Base message:** `assignment to borrowed value`
+
+**Meaning:** assignment targets a local or field whose root variable currently
+has an active borrow, or assigns to the shared-borrowed scrutinee inside a
+match arm. Reported at the assignment target start. Spec: §05.3, §07.2.
+
+**When it fires:** when checking an assignment target against active borrows.
+
+**Trigger:**
+
+```agr,expect_error=E0403
+enum E { A, B }
+i32 main() {
+    E e = E::A;
+    match (e) {
+        E::A => { e = E::B; }
+        E::B => { }
+    }
+    return 0;
+}
+```
+
+**Fix:** mutate after the borrow/match finishes, or use a separate variable.
+
+```agr
+enum E { A, B }
+i32 main() {
+    E e = E::A;
+    e = E::B;
+    match (e) {
+        E::A => { print_i32(0); }
+        E::B => { print_i32(1); }
+    }
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+1
+```
+
+### <a id="E0404"></a>E0404 — mutation through immutable reference
+
+**Base message:** `mutation through immutable reference`
+
+**Meaning:** `*r = ...` or `r.field = ...` writes through a shared `&T`
+reference parameter. Reported at the assignment target start. Spec: §05.3,
+§07.2.
+
+**When it fires:** when checking a dereference or field assignment through a
+shared reference.
+
+**Trigger:**
+
+```agr,expect_error=E0404
+struct Point { i32 x; }
+void f(&Point p) {
+    p.x = 1;
+}
+i32 main() {
+    return 0;
+}
+```
+
+**Fix:** declare the parameter `&mut T` and pass `&mut x`.
+
+```agr
+struct Point { i32 x; }
+void f(&mut Point p) {
+    p.x = 1;
+}
+i32 main() {
+    Point p = Point { x: 5 };
+    f(&mut p);
+    print_i32(p.x);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+1
+```
+
+### <a id="E0405"></a>E0405 — invalid borrow target
+
+**Base message:** `invalid borrow target`
+
+**Meaning:** the operand of `&`/`&mut` is not exactly a local variable
+identifier, or the target variable itself has a reference type. Reported at
+the `&` token (unresolved names use `E0301`/`E0316`). Spec: §04.5, §07.2.
+
+**When it fires:** during semantic checking of a borrow expression.
+
+**Trigger:**
+
+```agr,expect_error=E0405
+void f(&i32 x) { }
+i32 main() {
+    i32 a = 1;
+    f(&(a));
+    return 0;
+}
+```
+
+**Fix:** borrow a plain local variable identifier directly.
+
+```agr
+i32 read(&i32 x) {
+    return *x;
+}
+i32 main() {
+    i32 a = 4;
+    print_i32(read(&a));
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+4
+```
+
+### <a id="E0406"></a>E0406 — cannot assign to reference
+
+**Base message:** `cannot assign to reference`
+
+**Meaning:** an assignment target is a reference parameter variable binding
+(`r = ...`). Reported at the target identifier. Spec: §05.3, §07.2.
+
+**When it fires:** when checking assignment to a reference-typed binding.
+
+**Trigger:**
+
+```agr,expect_error=E0406
+void f(&mut i32 p) {
+    p = 1;
+}
+i32 main() {
+    return 0;
+}
+```
+
+**Fix:** write through the reference (`*p = 1;`).
+
+```agr
+void f(&mut i32 p) {
+    *p = 1;
+}
+i32 main() {
+    i32 a = 0;
+    f(&mut a);
+    print_i32(a);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+1
+```
+
+### <a id="E0407"></a>E0407 — cannot move out of borrowed content
+
+**Base message:** `cannot move out of borrowed content`
+
+**Meaning:** dereferencing a `&T`/`&mut T` reference parameter whose inner
+type is non-Copy (struct/enum) in value-reading position. Reported at the `*`
+token. Spec: §04.5, §07.2.
+
+**When it fires:** when checking `*r` value use of a non-Copy pointee.
+
+**Trigger:**
+
+```agr,expect_error=E0407
+struct Point { i32 x; }
+void f(&Point p) {
+    Point q = *p;
+}
+i32 main() {
+    return 0;
+}
+```
+
+**Fix:** read or copy fields through the reference (fields are Copy scalar).
+
+```agr
+struct Point { i32 x; }
+i32 read_x(&Point p) {
+    return p.x;
+}
+i32 main() {
+    Point p = Point { x: 8 };
+    print_i32(read_x(&p));
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+8
+```
 
 ## See also
 

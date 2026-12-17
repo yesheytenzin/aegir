@@ -73,6 +73,16 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "return_value",
     "return_void",
     "trap_internal",
+    "struct_new",
+    "enum_new",
+    "field_get",
+    "field_set",
+    "enum_tag",
+    "enum_payload",
+    "make_ref",
+    "deref_load",
+    "deref_store",
+    "cast",
 };
 
 const char *bc_op_name(BcOp op) {
@@ -103,6 +113,19 @@ void bc_module_destroy(BcModule *mod) {
         }
     }
     free(mod->strings);
+    if (mod->types != NULL) {
+        for (i = 0; i < mod->ntypes; i++) {
+            uint32_t vi;
+            free(mod->types[i].field_types);
+            if (mod->types[i].variants != NULL) {
+                for (vi = 0; vi < mod->types[i].nvariants; vi++) {
+                    free(mod->types[i].variants[vi].field_types);
+                }
+            }
+            free(mod->types[i].variants);
+        }
+    }
+    free(mod->types);
     if (mod->funcs != NULL) {
         for (i = 0; i < mod->nfuncs; i++) {
             free(mod->funcs[i].local_types);
@@ -197,14 +220,19 @@ static bool enc_u32(EncBuf *b, uint32_t v, const char **err) {
 bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
     EncBuf b;
     uint32_t i;
-    const char *detail = NULL;
+    const char *dummy = NULL;
 
+    if (err == NULL) {
+        err = &dummy;
+    }
     out->data = NULL;
     out->len = 0;
     memset(&b, 0, sizeof(b));
     *err = NULL;
 
-    if (mod == NULL || (mod->nstrings > 0 && mod->strings == NULL) ||
+    if (mod == NULL ||
+        (mod->nstrings > 0 && mod->strings == NULL) ||
+        (mod->ntypes > 0 && mod->types == NULL) ||
         (mod->nfuncs > 0 && mod->funcs == NULL)) {
         *err = "cannot encode invalid module handle";
         return false;
@@ -216,8 +244,11 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             goto fail;
         }
     }
-    if (!enc_u32(&b, BC_VERSION, err) || !enc_u32(&b, mod->nstrings, err) ||
-        !enc_u32(&b, mod->nfuncs, err) || !enc_u32(&b, mod->main_index, err)) {
+    if (!enc_u32(&b, BC_VERSION, err) ||
+        !enc_u32(&b, mod->nstrings, err) ||
+        !enc_u32(&b, mod->nfuncs, err) ||
+        !enc_u32(&b, mod->main_index, err) ||
+        !enc_u32(&b, mod->ntypes, err)) {
         goto fail;
     }
 
@@ -236,6 +267,72 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
         }
     }
 
+    for (i = 0; i < mod->ntypes; i++) {
+        const BcTypeDef *td = &mod->types[i];
+        uint32_t j;
+        if (td->kind > (uint32_t)TY_REF_MUT) {
+            *err = "invalid type kind";
+            goto fail;
+        }
+        if (!enc_u32(&b, td->kind, err) ||
+            !enc_u32(&b, td->base, err) ||
+            !enc_u32(&b, td->nfields, err) ||
+            !enc_u32(&b, td->nvariants, err)) {
+            goto fail;
+        }
+        if (td->kind == (uint32_t)TY_STRUCT) {
+            if (td->nfields > 0 && td->field_types == NULL) {
+                *err = "missing struct field types";
+                goto fail;
+            }
+            if (td->nvariants != 0) {
+                *err = "struct type has variants";
+                goto fail;
+            }
+            for (j = 0; j < td->nfields; j++) {
+                if (!enc_u32(&b, (uint32_t)td->field_types[j], err)) {
+                    goto fail;
+                }
+            }
+        } else if (td->kind == (uint32_t)TY_ENUM) {
+            if (td->nfields != 0) {
+                *err = "enum type has fields";
+                goto fail;
+            }
+            if (td->nvariants > 0 && td->variants == NULL) {
+                *err = "missing enum variants";
+                goto fail;
+            }
+            for (j = 0; j < td->nvariants; j++) {
+                const BcVariantDef *vd = &td->variants[j];
+                uint32_t k;
+                if (!enc_u32(&b, vd->nfields, err)) {
+                    goto fail;
+                }
+                if (vd->nfields > 0 && vd->field_types == NULL) {
+                    *err = "missing enum payload types";
+                    goto fail;
+                }
+                for (k = 0; k < vd->nfields; k++) {
+                    if (!enc_u32(&b, (uint32_t)vd->field_types[k], err)) {
+                        goto fail;
+                    }
+                }
+            }
+        } else {
+            if (td->nfields != 0 || td->nvariants != 0) {
+                *err = "non-aggregate type has fields";
+                goto fail;
+            }
+            if ((td->kind == (uint32_t)TY_REF_SHARED ||
+                 td->kind == (uint32_t)TY_REF_MUT) &&
+                td->base >= mod->ntypes) {
+                *err = "reference base type out of range";
+                goto fail;
+            }
+        }
+    }
+
     for (i = 0; i < mod->nfuncs; i++) {
         const BcFunction *fn = &mod->funcs[i];
         uint32_t j;
@@ -245,7 +342,7 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             *err = "invalid function record";
             goto fail;
         }
-        if ((unsigned)fn->ret_type >= (unsigned)TY_STR + 1u) {
+        if ((uint64_t)fn->ret_type >= (uint64_t)mod->ntypes) {
             *err = "invalid return type";
             goto fail;
         }
@@ -256,12 +353,11 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             goto fail;
         }
         for (j = 0; j < fn->local_count; j++) {
-            uint8_t t = (uint8_t)fn->local_types[j];
-            if ((unsigned)fn->local_types[j] > (unsigned)TY_STR) {
+            if ((uint64_t)fn->local_types[j] >= (uint64_t)mod->ntypes) {
                 *err = "invalid local type";
                 goto fail;
             }
-            if (!enc_bytes(&b, &t, 1, err)) {
+            if (!enc_u32(&b, (uint32_t)fn->local_types[j], err)) {
                 goto fail;
             }
         }
@@ -284,7 +380,6 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
 
     out->data = b.data;
     out->len = b.len;
-    (void)detail;
     return true;
 
 fail:
@@ -330,7 +425,11 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
     static const uint8_t magic[4] = {'A', 'G', 'R', 'M'};
     uint32_t version;
     uint32_t i;
+    const char *dummy = NULL;
 
+    if (err == NULL) {
+        err = &dummy;
+    }
     bc_module_init(out);
     *err = NULL;
     if (data == NULL && len > 0) {
@@ -358,7 +457,8 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
     }
     if (!dec_u32(&b, &out->nstrings, err) ||
         !dec_u32(&b, &out->nfuncs, err) ||
-        !dec_u32(&b, &out->main_index, err)) {
+        !dec_u32(&b, &out->main_index, err) ||
+        !dec_u32(&b, &out->ntypes, err)) {
         goto fail;
     }
 
@@ -368,7 +468,11 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             *err = "string count exceeds input";
             goto fail;
         }
-        if ((size_t)out->nfuncs > rem / 20u) {
+        if ((size_t)out->ntypes > rem / 16u) {
+            *err = "type count exceeds input";
+            goto fail;
+        }
+        if ((size_t)out->nfuncs > rem / 16u) {
             *err = "function count exceeds input";
             goto fail;
         }
@@ -414,6 +518,109 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
         }
     }
 
+    if (out->ntypes > 0) {
+        size_t bytes = 0;
+        if (util_mul_overflow((size_t)out->ntypes, sizeof(BcTypeDef),
+                              &bytes)) {
+            *err = "type table size overflow";
+            goto fail;
+        }
+        out->types = (BcTypeDef *)calloc(1, bytes);
+        if (out->types == NULL) {
+            *err = "out of memory decoding types";
+            goto fail;
+        }
+    }
+    for (i = 0; i < out->ntypes; i++) {
+        BcTypeDef *td = &out->types[i];
+        uint32_t j;
+        if (!dec_u32(&b, &td->kind, err) ||
+            !dec_u32(&b, &td->base, err) ||
+            !dec_u32(&b, &td->nfields, err) ||
+            !dec_u32(&b, &td->nvariants, err)) {
+            goto fail;
+        }
+        if (td->kind > (uint32_t)TY_REF_MUT) {
+            *err = "invalid type kind";
+            goto fail;
+        }
+        if (td->kind == (uint32_t)TY_STRUCT) {
+            if ((size_t)td->nfields > (b.len - b.off) / 4u) {
+                *err = "struct fields exceed input";
+                goto fail;
+            }
+            if (td->nfields > 0) {
+                size_t bytes = 0;
+                if (util_mul_overflow((size_t)td->nfields, sizeof(TypeId),
+                                      &bytes)) {
+                    *err = "struct field table overflow";
+                    goto fail;
+                }
+                td->field_types = (TypeId *)malloc(bytes);
+                if (td->field_types == NULL) {
+                    *err = "out of memory decoding struct fields";
+                    goto fail;
+                }
+                for (j = 0; j < td->nfields; j++) {
+                    uint32_t raw;
+                    if (!dec_u32(&b, &raw, err)) {
+                        goto fail;
+                    }
+                    td->field_types[j] = (TypeId)raw;
+                }
+            }
+        } else if (td->kind == (uint32_t)TY_ENUM) {
+            if ((size_t)td->nvariants > (b.len - b.off) / 4u) {
+                *err = "enum variants exceed input";
+                goto fail;
+            }
+            if (td->nvariants > 0) {
+                size_t bytes = 0;
+                if (util_mul_overflow((size_t)td->nvariants,
+                                      sizeof(BcVariantDef), &bytes)) {
+                    *err = "enum variant table overflow";
+                    goto fail;
+                }
+                td->variants = (BcVariantDef *)calloc(1, bytes);
+                if (td->variants == NULL) {
+                    *err = "out of memory decoding enum variants";
+                    goto fail;
+                }
+                for (j = 0; j < td->nvariants; j++) {
+                    BcVariantDef *vd = &td->variants[j];
+                    uint32_t k;
+                    if (!dec_u32(&b, &vd->nfields, err)) {
+                        goto fail;
+                    }
+                    if ((size_t)vd->nfields > (b.len - b.off) / 4u) {
+                        *err = "enum payload exceeds input";
+                        goto fail;
+                    }
+                    if (vd->nfields > 0) {
+                        size_t pbytes = 0;
+                        if (util_mul_overflow((size_t)vd->nfields,
+                                              sizeof(TypeId), &pbytes)) {
+                            *err = "enum payload table overflow";
+                            goto fail;
+                        }
+                        vd->field_types = (TypeId *)malloc(pbytes);
+                        if (vd->field_types == NULL) {
+                            *err = "out of memory decoding enum payload";
+                            goto fail;
+                        }
+                        for (k = 0; k < vd->nfields; k++) {
+                            uint32_t raw;
+                            if (!dec_u32(&b, &raw, err)) {
+                                goto fail;
+                            }
+                            vd->field_types[k] = (TypeId)raw;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (out->nfuncs > 0) {
         size_t bytes = 0;
         if (util_mul_overflow((size_t)out->nfuncs, sizeof(BcFunction),
@@ -439,47 +646,38 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             !dec_u32(&b, &fn->code_len, err)) {
             goto fail;
         }
-        if (ret_raw > (uint32_t)TY_STR) {
-            *err = "invalid return type tag";
-            goto fail;
-        }
-        fn->ret_type = (Type)ret_raw;
+        fn->ret_type = (TypeId)ret_raw;
         if (fn->nparams > fn->local_count) {
             *err = "parameter count exceeds local count";
             goto fail;
         }
-        if ((size_t)fn->local_count > b.len - b.off) {
+        if ((size_t)fn->local_count > (b.len - b.off) / 4u) {
             *err = "local type table exceeds input";
             goto fail;
         }
         if (fn->local_count > 0) {
-            if (util_mul_overflow((size_t)fn->local_count, sizeof(Type),
+            if (util_mul_overflow((size_t)fn->local_count, sizeof(TypeId),
                                   &bytes)) {
                 *err = "local type table size overflow";
                 goto fail;
             }
-            fn->local_types = (Type *)malloc(bytes);
+            fn->local_types = (TypeId *)malloc(bytes);
             if (fn->local_types == NULL) {
                 *err = "out of memory decoding locals";
                 goto fail;
             }
             for (j = 0; j < fn->local_count; j++) {
-                uint8_t t;
-                const uint8_t *tp;
-                if (!dec_bytes(&b, 1, &tp, err)) {
+                uint32_t raw;
+                if (!dec_u32(&b, &raw, err)) {
                     goto fail;
                 }
-                t = *tp;
-                if (t > (uint8_t)TY_STR) {
-                    *err = "invalid local type tag";
-                    goto fail;
-                }
-                fn->local_types[j] = (Type)t;
+                fn->local_types[j] = (TypeId)raw;
             }
         }
         {
             size_t code_bytes = 0;
-            if ((size_t)fn->code_len > (b.len - b.off) / BC_INSTR_SIZE) {
+            if ((size_t)fn->code_len >
+                (b.len - b.off) / BC_INSTR_SIZE) {
                 *err = "code length exceeds input";
                 goto fail;
             }
@@ -489,8 +687,8 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
                 goto fail;
             }
             if (fn->code_len > 0) {
-                if (util_mul_overflow((size_t)fn->code_len, sizeof(BcInstr),
-                                      &bytes)) {
+                if (util_mul_overflow((size_t)fn->code_len,
+                                      sizeof(BcInstr), &bytes)) {
                     *err = "instruction array size overflow";
                     goto fail;
                 }

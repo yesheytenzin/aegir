@@ -169,6 +169,23 @@ base_message() {
         E0317) echo "integer literal out of range for type" ;;
         E0318) echo "unknown function" ;;
         E0319) echo "void is only valid as a function return type" ;;
+        E0320) echo "unknown field" ;;
+        E0321) echo "missing field in struct literal" ;;
+        E0322) echo "not a struct" ;;
+        E0323) echo "invalid enum variant" ;;
+        E0324) echo "invalid cast" ;;
+        E0325) echo "non-exhaustive match" ;;
+        E0326) echo "invalid match" ;;
+        E0327) echo "reference type is only allowed as a parameter type" ;;
+        E0328) echo "invalid field or payload type" ;;
+        E0329) echo "invalid dereference" ;;
+        E0401) echo "use of moved value" ;;
+        E0402) echo "borrow conflict" ;;
+        E0403) echo "assignment to borrowed value" ;;
+        E0404) echo "mutation through immutable reference" ;;
+        E0405) echo "invalid borrow target" ;;
+        E0406) echo "cannot assign to reference" ;;
+        E0407) echo "cannot move out of borrowed content" ;;
         *) echo "" ;;
     esac
 }

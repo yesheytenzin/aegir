@@ -1,0 +1,8 @@
+// test: e0302_duplicate_literal_field
+// expect-error: E0302
+// expect-error-span: 6:21-6:22
+struct P { i32 x; }
+i32 main() {
+    P p = P { x: 1, x: 2 };
+    return 0;
+}

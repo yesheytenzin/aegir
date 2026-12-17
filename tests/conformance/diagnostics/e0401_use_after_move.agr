@@ -1,0 +1,10 @@
+// test: e0401_use_after_move
+// expect-error: E0401
+// expect-error-span: 8:15-8:16
+struct Point { i32 x; }
+i32 main() {
+    Point p = Point { x: 1 };
+    Point q = p;
+    print_i32(p.x);
+    return 0;
+}

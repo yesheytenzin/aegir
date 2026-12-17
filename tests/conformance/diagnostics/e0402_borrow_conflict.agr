@@ -1,0 +1,10 @@
+// test: e0402_borrow_conflict
+// expect-error: E0402
+// expect-error-span: 8:15-8:16
+struct Point { i32 x; }
+void f(&mut Point a, Point b) { }
+i32 main() {
+    Point p = Point { x: 1 };
+    f(&mut p, p);
+    return 0;
+}

@@ -1,0 +1,13 @@
+// test: e0326_duplicate_arm
+// expect-error: E0326
+// expect-error-span: 9:12-9:13
+enum E { A, B }
+i32 main() {
+    E e = E::A;
+    match (e) {
+        E::A => { }
+        E::A => { }
+        E::B => { }
+    }
+    return 0;
+}

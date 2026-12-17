@@ -1,4 +1,4 @@
-# Aegir M0 — Declarations, Functions, and Entry Point
+# Aegir M1 — Declarations, Functions, and Entry Point
 
 This section defines the top-level program structure, function declarations,
 parameters, forward references, the entry point, and the predeclared builtins.
@@ -7,11 +7,12 @@ parameters, forward references, the entry point, and the predeclared builtins.
 
 * One `.agr` source file is one module and one compilation unit. There are no
   imports, exports, package manifests, include files, or multiple-file builds
-  in M0. Every top-level function in the file is visible to every other
-  function in that file, regardless of order.
-* The top level contains only function definitions (`function_decl`). Global
-  variables and constants are not in M0 (`E0204`, §02.7). Top-level statements
-  and expressions are not allowed (`E0201`).
+  in M1. Every top-level function and type in the file is visible to every
+  other declaration in that file, regardless of order.
+* The top level contains function definitions (`function_decl`) and user type
+  declarations (`struct_decl`, `enum_decl`). Global variables and constants are
+  not in M1 (`E0204`, §02.7). Top-level statements and expressions are not
+  allowed (`E0201`).
 * No declaration is required to be "exported"; all functions are internal to
   the file. The only externally visible function is the entry point `main`
   (§06.5).
@@ -21,11 +22,13 @@ parameters, forward references, the entry point, and the predeclared builtins.
 Syntax: `Type name ( [ Type param { , Type param } ] ) Block`
 
 * `Type` is a built-in type keyword (`void`, `bool`, `i32`, `i64`, `u32`,
-  `u64`, `str`) or an identifier. An identifier type is rejected with `E0303`
-  at the type token (no user-defined types in M0).
-* A function returns either `void` or a value of one built-in non-`void` type.
-  The return type is fixed; there is no `auto`/inferred return type and no
-  overloading.
+  `u64`, `str`), a user struct/enum type name, or (for parameters only) a
+  reference type `&T`/`&mut T`. Unknown type identifiers are `E0303` at the
+  type token; reference return types are `E0327`.
+* A function returns `void` or a value of one non-`void` type (built-in
+  scalar/str or user struct/enum). Returning struct/enum moves the returned
+  value (§07.1). The return type is fixed; there is no `auto`/inferred return
+  type and no overloading.
 * A function body is a block `{ ... }`. The closing `}` is not followed by a
   semicolon. A bodyless function `i32 f();` is `E0204` at the `;`.
 * Function names share one namespace with the seven builtin names. A function
@@ -43,18 +46,23 @@ Syntax: `Type name ( [ Type param { , Type param } ] ) Block`
 
 ## §06.3 Signature collection and forward calls
 
-Type checking is two-pass over top-level functions:
+Type checking collects types and signatures before bodies:
 
+0. **Type declaration pass:** collect all top-level struct/enum names, reject
+   duplicates (`E0302`), resolve all fields/variants/payloads and enforce the
+   Copy scalar field/payload rule and name uniqueness (§03.7, §03.9).
 1. **Signature pass:** traverse top-level functions in source order and
    validate return types, names, parameter types, and parameter names
    (§03.5, §03.7). Record every function's signature and parameter list before
    checking any body.
 2. **Body pass:** traverse function bodies in source order and check each body
-   with all top-level signatures already visible.
+   with all top-level types and signatures already visible.
 
 Therefore:
 
-* A function may call a function defined later in the same file.
+* A function may call a function defined later in the same file and may use a
+  struct/enum declared later in the same file (types are collected before
+  function signatures in M1).
 * Mutual recursion is allowed: `even` may call `odd` defined after it, and
   `odd` may call `even`.
 * The order of function definitions has no effect on name resolution or
@@ -97,7 +105,7 @@ true
 ## §06.4 Parameters
 
 * A parameter is `Type name`, separated by commas; the list may be empty.
-  There is no trailing comma allowed in M0 (`i32 f(i32 a,)` is a syntax error,
+  There is no trailing comma allowed in M1 (`i32 f(i32 a,)` is a syntax error,
   `E0202`).
 * At most **255** parameters are allowed per function; the 256th is `E0205`
   at its type token (§02.6).
@@ -106,13 +114,23 @@ true
   `E0303`.
 * Duplicate parameter names within one function are `E0313` at the second
   parameter's identifier.
-* Parameters are passed **by value**. Each call evaluates arguments
-  left-to-right and binds each parameter to the corresponding argument value
-  before executing the body. There is no implicit conversion at the call
-  boundary (`E0306`, or `E0317` for an out-of-range integer literal).
-* Parameters are ordinary mutable local variables: the function body may
-  assign to them with `x = expression;` (§05.3). Assigning to a parameter does
-  not affect the caller's variable.
+* Parameters are passed **by value** for non-reference types. Each call
+  evaluates arguments left-to-right and binds each parameter to the
+  corresponding argument value before executing the body; non-Copy struct/enum
+  arguments are moved from the caller's variable (§07.1). There is no implicit
+  conversion at the call boundary (`E0306`, or `E0317` for an out-of-range
+  integer literal).
+* A reference parameter `&T` / `&mut T` is allowed where `T` is any non-void
+  value type. It receives a borrowed view of a caller local (`&x`/`&mut x`) or
+  a reborrow of another reference parameter of matching type; reference types
+  are only allowed in parameter position (`E0327` elsewhere). `&T` is
+  read-only; `&mut T` permits mutation of fields or `*r`; the borrow rules are
+  in §07.2.
+* Parameters are ordinary mutable local variables (as in M0; `mut` is only a
+  reference keyword in M1): the body may assign to scalar/user-type parameters
+  with `x = expression;` (§05.3). Assigning to a parameter does not affect the
+  caller's variable. A reference parameter binding itself cannot be assigned
+  (`E0406`).
 * The parameters belong to the function body block's scope (§03.6): a local
   declaration directly in the body with a parameter's name is `E0302`;
   shadowing inside a nested block is allowed.
@@ -198,6 +216,10 @@ Rules:
 | duplicate top-level function name or builtin name | `E0302` | second name token |
 | duplicate parameter name | `E0313` | second parameter identifier |
 | unknown type name in return/parameter type | `E0303` | type token |
+| reference type outside parameter (return/local/field/payload) | `E0327` | `&`/type token |
+| reference to void or void parameter/local/field/payload | `E0319` | `void`/type token |
+| invalid field/payload type (not Copy scalar) | `E0328` | type token |
+| duplicate type name/field/variant | `E0302` | second name token |
 | `void` parameter type | `E0319` | `void` token |
 | missing `main` | `E0315` | 1:1 |
 | wrong `main` signature | `E0315` | `main` identifier |
@@ -206,3 +228,60 @@ Rules:
 | too many parameters (>255) | `E0205` | 256th parameter's type token |
 | more than one declaration with `main` name | `E0302` | second `main` identifier (later main-signature checks do not run) |
 | non-`void` function missing guaranteed return | `E0312` | body closing `}` |
+
+## §06.8 Struct declarations
+
+Syntax: `struct Name { Type field; ... }` (§02.2).
+
+* The name is a user type name in the type namespace; duplicate struct/enum
+  names in the program are `E0302` at the second declaration's name token.
+* A struct MUST have 1..16 fields (`E0205` at the 17th field's type token if
+  more). Each field is `Type name;`; field names MUST be unique (`E0302` at the
+  second duplicate field name).
+* Field types MUST be built-in Copy scalar types (`bool`, `i32`, `i64`, `u32`,
+  `u64`, `str`): unknown names `E0303`; reference types `E0327`; `void`
+  `E0319`; user/nested types `E0328` (all at the type token). In particular
+  there are no recursive or nested aggregate fields in M1.
+* A struct value is move-only (non-Copy). It is constructed with a struct
+  literal (§03.9), fields are read/updated with `.` (`p.x`), and fields are
+  Copy scalars. Passing/assigning/returning a struct value moves it.
+* Struct literal rules (field uniqueness/order evaluation/errors) are in
+  §03.9: fields may be listed in any order, must be complete and non-duplicate
+  (`E0320`/`E0321`/`E0302`), and are evaluated in source order.
+
+## §06.9 Enum declarations
+
+Syntax: `enum Name { Variant, Variant(Type, ...), ... }` (§02.2).
+
+* The name is a user type name sharing the user-type namespace with structs;
+  duplicate type names are `E0302` at the second declaration's name.
+* An enum MUST have 1..64 variants (`E0205` at the 65th variant's name token).
+  Variant names MUST be unique (`E0302` at the second duplicate variant name).
+* A variant has zero or more payload entries (parentheses with at least one
+  `type`, at most 16, `E0205` at the 17th payload type token). Payload types
+  MUST be built-in Copy scalar types (`bool`, `i32`, `i64`, `u32`, `u64`,
+  `str`): unknown `E0303`; reference `E0327`; `void` `E0319`; user/nested type
+  `E0328`.
+* Construct a value with `Name::Variant` (zero payload) or
+  `Name::Variant(arg, ...)` (matching payload count/types; `E0323` unknown
+  variant/non-enum type, `E0305` wrong argument count, `E0306`/`E0317` arg
+  type/range). Enum values are move-only. Destructure with an exhaustive
+  `match` statement (§03.9, §05.12): every variant must be covered (`E0325`
+  missing at the `match` keyword; duplicate arm `E0326` at the variant;
+  pattern enum mismatch/variant unknown `E0323`; binding arity mismatch
+  `E0326` at the variant; duplicate binding `E0302`).
+
+## §06.10 Updated declarations diagnostics summary
+
+The M0 summary above remains normative for existing codes. M1 adds the
+following declaration-related conditions (full registry in
+`spec/diagnostics.md`):
+
+| Condition | Code | Position |
+|---|---|---|
+| duplicate type name (struct/enum), duplicate struct field, duplicate enum variant, duplicate struct-literal field, duplicate match binding | `E0302` | second name token |
+| unknown user type name anywhere in type position | `E0303` | type token |
+| `void` local/parameter/field/payload or reference to `void` | `E0319` | type/`void` token |
+| reference type outside a parameter type | `E0327` | `&`/type token |
+| field or enum payload type is not a Copy scalar built-in | `E0328` | type token |
+| struct/enum field/variant/payload limit exceeded | `E0205` | offending token |

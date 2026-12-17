@@ -1,0 +1,10 @@
+// test: e0404_mutation_through_immutable_ref
+// expect-error: E0404
+// expect-error-span: 6:5-6:6
+struct Point { i32 x; }
+void f(&Point p) {
+    p.x = 1;
+}
+i32 main() {
+    return 0;
+}

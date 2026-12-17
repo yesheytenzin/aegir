@@ -1,0 +1,7 @@
+// test: e0319_void_field
+// expect-error: E0319
+// expect-error-span: 4:12-4:13
+struct V { void v; }
+i32 main() {
+    return 0;
+}

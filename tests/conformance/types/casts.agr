@@ -1,0 +1,52 @@
+// test: casts
+// expect: 4294967295
+// expect: 18446744073709551615
+// expect: 4294967295
+// expect: 0
+// expect: -1
+// expect: -1
+// expect: 1
+// expect: 0
+// expect: 42
+// expect: -1
+i32 main() {
+    i32 a = -1;
+    u32 b = a as u32;
+    print_u32(b);
+    print_nl();
+    u64 c = a as u64;
+    print_u64(c);
+    print_nl();
+    u32 d = 4294967295;
+    i64 e = d as i64;
+    print_i64(e);
+    print_nl();
+    i64 f = 4294967296;
+    i32 g = f as i32;
+    print_i32(g);
+    print_nl();
+    i64 h = -4294967297;
+    i32 i = h as i32;
+    print_i32(i);
+    print_nl();
+    u32 j = 4294967295;
+    i32 k = j as i32;
+    print_i32(k);
+    print_nl();
+    bool t = true;
+    i32 one = t as i32;
+    print_i32(one);
+    print_nl();
+    bool fl = false;
+    u64 z = fl as u64;
+    print_u64(z);
+    print_nl();
+    i64 lit = 42 as i64;
+    print_i64(lit);
+    print_nl();
+    i64 neg = -1;
+    i64 cast_back = neg as i32 as i64;
+    print_i64(cast_back);
+    print_nl();
+    return 0;
+}

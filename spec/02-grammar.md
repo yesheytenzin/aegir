@@ -1,4 +1,4 @@
-# Aegir M0 — Grammar
+# Aegir M1 — Grammar
 
 This section explains the normative grammar in `grammar/grammar.ebnf`. If this
 prose and `grammar/grammar.ebnf` ever disagree, `grammar/grammar.ebnf` is
@@ -15,83 +15,124 @@ authoritative and this file is defective. Terminal spellings are defined in
 
   | Context | Lookahead decision |
   |---|---|
-  | top-level item | `builtin_type` or `IDENT` starts a `function_decl`; any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
-  | block item | `builtin_type` starts `local_decl`; `IDENT IDENT` starts `local_decl` (an identifier used as a type name); `IDENT "="` starts `assign_stmt`; other `IDENT ...` starts `expr_stmt`; `{`, `if`, `while`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
-  | statement (non-block body of `if`/`while`) | same as block item except declarations are not permitted: a `builtin_type` or `IDENT IDENT` here is `E0204` |
-  | primary expression | `IDENT "("` is `call_expr`; other `IDENT` is an identifier expression; literals and `(` select themselves |
-  | unary expression | leading `-` or `!` is prefix; otherwise `primary_expr` |
+  | top-level item | `struct` starts `struct_decl`; `enum` starts `enum_decl`; `builtin_type`, `&`, `IDENT IDENT` or other type-start identifier shapes start `function_decl`; any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
+  | block item | a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `match`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
+  | statement (non-block body of `if`/`while`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204` |
+  | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; other `IDENT` is an identifier expression; literals and `(` select themselves |
+  | unary expression | leading `-`, `!`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
+  | postfix expression | an expression followed by `.` and an identifier is field access, repeatedly |
 
 * Function calls are syntactically `IDENT "(" ... ")"` only. There are no
-  postfix operators (no indexing, field access, or general callable
-  expressions) in M0.
-* Assignment is a **statement form**, not an expression. The left-hand side of
-  an assignment is exactly one identifier token. No compound assignment,
+  first-class functions, method calls, indexing, or general callable
+  expressions. Field access `base.field` is the only postfix operator.
+* Enum construction is written `Enum::Variant` (zero payload) or
+  `Enum::Variant(args...)` (payload). `::` is reserved for type-to-variant
+  construction and match patterns; struct fields use `.`.
+* Assignment is a **statement form**, not an expression. Its left-hand side is
+  an `lvalue`: either a local identifier, a field access chain rooted at an
+  identifier (`p.x`), or a single dereference of a reference parameter (`*r`).
+  The parser parses an expression followed by `=` and accepts it as an
+  assignment only if the expression has lvalue syntax; otherwise the offending
+  `=` is reported as `E0202` (expected `;`). No compound assignment,
   increment/decrement, or chained assignment exists.
+* A cast `expression as Type` binds tighter than multiplicative operators and
+  looser than unary operators; casts chain left-to-right
+  (`x as i32 as i64`).
 * Newlines are whitespace (§01.3); grammar productions may span lines freely
   and multiple statements may appear on one line. Semicolons are mandatory on
-  every statement that the grammar terminates with `;`.
+  every statement that the grammar terminates with `;` (blocks and `match`
+  statements do not take a trailing semicolon).
 * `else` binds to the nearest unmatched `if` (the grammar's optional
   `[ "else" statement ]` is greedy and unambiguous). `else if` is parsed as an
   `else` whose controlled statement is another `if_stmt`; there is no separate
   `elif` form.
 * The block `{ ... }` is a statement and a controlled statement. A declaration
-  is a `block_item` only; it cannot be the unbraced body of `if` or `while`.
-* An empty file is syntactically valid (`{ function_decl }` with zero
-  functions); it is then rejected semantically with `E0315` (missing `main`).
+  is a `block_item` only; it cannot be the unbraced body of `if` or `while`, or
+  an unbraced match arm body.
+* A `match` statement is a statement, not an expression. Its scrutinee is an
+  expression syntactically; sema requires it to be a local enum variable
+  (§03.11). Match arms are separated only by the end of their `statement`; no
+  commas are written between arms.
+* A struct literal has the syntax `Name { field: expr, ... }`; an empty field
+  list `Name {}` parses (and is verified against the declared fields, which are
+  at least one). Trailing commas are not accepted in struct literals, variant
+  payloads, parameter lists, or argument lists.
+* An empty file is syntactically valid (`{ top_decl }` with zero declarations);
+  it is then rejected semantically with `E0315` (missing `main`).
 
 ## §02.2 Program structure
 
 ```ebnf
-program        = { function_decl } , eof ;
+program        = { top_decl } , eof ;
+top_decl       = function_decl | struct_decl | enum_decl ;
+struct_decl    = "struct" , identifier , "{" , field_decl , { field_decl } , "}" ;
+field_decl     = type , identifier , ";" ;
+enum_decl      = "enum" , identifier , "{" , variant_decl , { "," , variant_decl } , "}" ;
+variant_decl   = identifier , [ "(" , type , { "," , type } , ")" ] ;
 function_decl  = type , identifier , "(" , [ param_list ] , ")" , block ;
 param_list     = param , { "," , param } ;
 param          = type , identifier ;
-type           = builtin_type | identifier ;
+type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ;
 builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str" ;
 ```
 
-* A file is a single module consisting of zero or more top-level function
-  definitions. Global variables, constants, prototypes, and top-level
-  statements are not in M0 (`E0204`/`E0201`).
-* A `type` is either one of the seven built-in type keywords or an identifier.
-  An identifier in type position is parsed and then rejected by sema with
-  `E0303` (no user-defined types exist in M0).
+* A file is a single module consisting of zero or more top-level function and
+  type definitions in any order.
+* A `struct` declaration MUST declare at least one field; an `enum` MUST
+  declare at least one variant; a variant payload list, if parentheses are
+  present, MUST contain at least one type. Empty forms are syntax errors
+  (`E0202`).
+* A `type` is a built-in type keyword, a user type name (struct or enum), or a
+  reference type `&T` / `&mut T`. User names are resolved in the type namespace
+  (§03.9); unknown names are `E0303`. Reference types are permitted only as
+  function parameter types; syntax parses them elsewhere and sema reports
+  `E0327` (§06, §07).
+* Global variables, constants, prototypes, methods, and top-level statements
+  are not in M1 (`E0204`/`E0201`).
 * Function bodies are blocks. No semicolon follows a function's closing `}`.
 * There are no explicit prototypes; forward references are resolved by
-  collecting all top-level signatures before checking bodies (§06.3).
+  collecting all type declarations and function signatures before checking
+  bodies (§03.7, §06.3).
 
 ## §02.3 Statements and blocks
 
 ```ebnf
 block          = "{" , { block_item } , "}" ;
 block_item     = statement | local_decl ;
-statement      = block
-               | if_stmt
-               | while_stmt
-               | return_stmt
-               | break_stmt
-               | continue_stmt
-               | assign_stmt
-               | expr_stmt
+statement      = block | if_stmt | while_stmt | match_stmt | return_stmt
+               | break_stmt | continue_stmt | assign_stmt | expr_stmt
                | empty_stmt ;
 local_decl     = type , identifier , "=" , expression , ";" ;
 if_stmt        = "if" , "(" , expression , ")" , statement , [ "else" , statement ] ;
 while_stmt     = "while" , "(" , expression , ")" , statement ;
+match_stmt     = "match" , "(" , expression , ")" , "{" , { match_arm } , "}" ;
+match_arm      = pattern , "=>" , statement ;
+pattern        = identifier , "::" , identifier ,
+                 [ "(" , identifier , { "," , identifier } , ")" ] ;
 return_stmt    = "return" , [ expression ] , ";" ;
 break_stmt     = "break" , ";" ;
 continue_stmt  = "continue" , ";" ;
-assign_stmt    = identifier , "=" , expression , ";" ;
+assign_stmt    = lvalue , "=" , expression , ";" ;
+lvalue         = identifier , { "." , identifier } | "*" , identifier ;
 expr_stmt      = expression , ";" ;
 empty_stmt     = ";" ;
 ```
 
 * A local variable declaration MUST have an initializer (`= expression`);
   `i32 x;` is a syntax error (`E0202` expecting `=` at `;`). There is no
-  uninitialized local declaration in M0.
+  uninitialized local declaration in M1.
+* A local declaration's type may be a built-in scalar/str, a user struct/enum,
+  or syntactically a reference type; a reference local is rejected by sema
+  (`E0327`).
 * `return` has an optional expression syntactically; the presence/absence is
   checked against the function's return type in sema (`E0308`, §03.4).
 * A local declaration is only allowed directly inside a block (`block_item`).
-  It is not allowed as the unbraced body of `if`/`while` (`E0204`).
+  It is not allowed as the unbraced body of `if`/`while` or as an unbraced
+  match-arm body (`E0204`).
+* A `match` arm body is a `statement`; use a block for multiple statements.
+  Arms are written without separators: `Pattern => statement Pattern =>
+  statement`. The `}` ends the match. Zero arms parse; sema then reports
+  `E0325` (non-exhaustive) for the enum's required variants.
 * Blocks do not require a trailing semicolon.
 
 ## §02.4 Expressions and precedence
@@ -103,17 +144,22 @@ and_expr       = equality_expr , { "&&" , equality_expr } ;
 equality_expr  = relational_expr , { ( "==" | "!=" ) , relational_expr } ;
 relational_expr = additive_expr , { ( "<" | "<=" | ">" | ">=" ) , additive_expr } ;
 additive_expr  = multiplicative_expr , { ( "+" | "-" ) , multiplicative_expr } ;
-multiplicative_expr = unary_expr , { ( "*" | "/" | "%" ) , unary_expr } ;
+multiplicative_expr = cast_expr , { ( "*" | "/" | "%" ) , cast_expr } ;
+cast_expr      = unary_expr , { "as" , type } ;
 unary_expr     = "-" , unary_expr
                | "!" , unary_expr
-               | primary_expr ;
-primary_expr   = int_literal
-               | bool_literal
-               | string_literal
-               | call_expr
-               | identifier
-               | "(" , expression , ")" ;
+               | "*" , unary_expr
+               | "&" , [ "mut" ] , unary_expr
+               | postfix_expr ;
+postfix_expr   = primary_expr , { "." , identifier } ;
+primary_expr   = int_literal | bool_literal | string_literal
+               | call_expr | variant_expr | struct_lit
+               | identifier | "(" , expression , ")" ;
 call_expr      = identifier , "(" , [ argument_list ] , ")" ;
+variant_expr   = identifier , "::" , identifier ,
+                 [ "(" , [ argument_list ] , ")" ] ;
+struct_lit     = identifier , "{" , [ field_init , { "," , field_init } ] , "}" ;
+field_init     = identifier , ":" , expression ;
 argument_list  = expression , { "," , expression } ;
 ```
 
@@ -129,15 +175,25 @@ From lowest to highest binding power:
 | 4 | `<` `<=` `>` `>=` | left | same integer type (literals contextual); bool result |
 | 5 | `+` `-` | left | same integer type; that type result |
 | 6 | `*` `/` `%` | left | same integer type; that type result |
-| 7 | unary `-` `!` | right (prefix) | `-`: signed integer (`i32`/`i64`); `!`: bool |
-| 8 (highest) | primary, call, `( ... )` | — | as specified |
+| 7 | `as Type` | left | integer/bool source to integer target; target type (§03.10) |
+| 8 | unary `-` `!` `*` `&` `&mut` | right (prefix) | `-`: signed integer; `!`: bool; `*`: reference deref; `&`/`&mut`: borrow expression (§04.5, §07) |
+| 9 (highest) | primary, call, variant, struct literal, field `.`, `( ... )` | — | as specified |
 
-* All binary operators are left-associative. `-` and `!` are prefix unary
-  operators and chain right-to-left (`!-x` parses as `!(-x)`, which is a type
-  error because `-x` is not bool; `--x` parses as `-(-x)`).
+* All binary operators are left-associative. Unary operators are prefix and
+  chain right-to-left (`!-x` parses as `!(-x)`, which is a type error because
+  `-x` is not bool; `--x` parses as `-(-x)`; `*r.x` parses as `*(r.x)`).
+* `TYPE` in `as TYPE` and after `&`/`&mut` is parsed by `type`; reference
+  targets in casts are rejected (`E0327`/`E0324`, §03.10).
+* A borrow expression syntactically accepts any unary operand, but sema
+  requires its operand to be exactly a local variable identifier; other
+  operands report `E0405` (§07.2).
 * Parentheses group only; they have no other semantics and cannot turn an
-  assignment or declaration into an expression.
-* There is no ternary, comma, `sizeof`, cast, or bitwise operator syntax in M0.
+  assignment or declaration into an expression. `(x) = 1;` is a syntax error
+  (`E0202`, expected `;`).
+* There is no ternary, comma, `sizeof`, or bitwise operator syntax in M1.
+* Struct literal field initializers may appear in any order (all declared
+  fields must be present exactly once, §03.9); they are evaluated in source
+  order.
 * Constant folding is not required at compile time; the only compile-time
   literal rule is range checking against the contextual type (§03.3). `1 / 0`
   is a well-typed expression that traps at runtime if evaluated (`R0001`).
@@ -148,11 +204,10 @@ The normative file `grammar/grammar.ebnf` contains exactly these productions:
 
 | Production | Section |
 |---|---|
-| `program` | §02.2 |
-| `function_decl`, `param_list`, `param`, `type`, `builtin_type` | §02.2, §06 |
+| `program`, `top_decl`, `struct_decl`, `field_decl`, `enum_decl`, `variant_decl`, `function_decl`, `param_list`, `param`, `type`, `builtin_type` | §02.2, §06 |
 | `block`, `block_item`, `statement` | §02.3 |
-| `local_decl`, `if_stmt`, `while_stmt`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `expr_stmt`, `empty_stmt` | §02.3, §05 |
-| `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `additive_expr`, `multiplicative_expr`, `unary_expr`, `primary_expr`, `call_expr`, `argument_list` | §02.4, §04 |
+| `local_decl`, `if_stmt`, `while_stmt`, `match_stmt`, `match_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `expr_stmt`, `empty_stmt` | §02.3, §05 |
+| `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `struct_lit`, `field_init`, `argument_list` | §02.4, §04 |
 | `int_literal`, `bool_literal`, `string_literal`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01 |
 
 ## §02.6 Parser limits
@@ -164,12 +219,16 @@ report `E0205` at the offending token (at 1:1 for file size):
 |---|---|
 | file size | > 16,777,216 bytes (`E0205` 1:1) |
 | block nesting depth | The function body block has depth 1; each nested `{ ... }` block adds 1. Depth > 256 is `E0205` at the `{` that would exceed it. |
-| statement nesting depth | A function body block's direct statements have depth 1; the body `statement` of `if`, `else`, or `while` adds 1; a nested `block` adds 1 for its statements. A statement at depth > 256 is `E0205` at its first token. |
-| expression delimiter/unary depth | While parsing an expression, every open `(` (grouping **or** call argument list) and every pending prefix unary `-`/`!` counts as one level. Depth > 256 is `E0205` at the token that would open level 257 (the `(` or the unary operator). |
+| statement nesting depth | A function body block's direct statements have depth 1; the body `statement` of `if`, `else`, `while`, or a match arm adds 1; a nested `block` adds 1 for its statements. A statement at depth > 256 is `E0205` at its first token. |
+| expression delimiter/unary depth | While parsing an expression, every open `(` (grouping **or** call argument list), struct literal field nesting, and every pending prefix unary `-`/`!`/`*`/`&` counts as one level. Depth > 256 is `E0205` at the token that would open level 257 (the `(` or the unary operator). |
 | parameters per function | At most 255 `param` entries. The 256th parameter is `E0205` at its type token. |
+| struct fields per struct | At most 16 `field_decl` entries. The 17th field type token is `E0205`. |
+| variants per enum | At most 64 `variant_decl` entries. The 65th variant name token is `E0205`. |
+| payload types per variant | At most 16 types in one variant's payload list. The 17th type token is `E0205`. |
 
-These limits bound parser recursion; a conforming implementation MUST enforce
-them before recursing beyond the limit.
+These limits bound parser recursion and aggregate sizes; a conforming
+implementation MUST enforce them before recursing or allocating beyond the
+limit.
 
 ## §02.7 Syntax error conditions
 
@@ -181,13 +240,15 @@ order — and stops. The exact conditions for the `E02xx` codes are:
 A token appears where a syntactic category begins and the token is not in the
 category's FIRST set:
 
-* top level: any token other than a type keyword or an identifier (or, for
-  the specific malformed declaration forms below, `E0204`), e.g. a stray `;`,
-  `}`, `return`, or operator;
+* top level: any token other than `struct`, `enum`, a type-start token, or an
+  identifier (or, for the specific malformed declaration forms below,
+  `E0204`), e.g. a stray `;`, `}`, `return`, or operator;
 * block item or statement start: a token that cannot start a `block_item` /
   `statement`, e.g. `)`, `else`, `+`, `=`, `,`, `]`, a string/int literal is
-  **not** this case because it starts an `expr_stmt`; a type keyword or
-  `IDENT IDENT` in a non-block statement position is `E0204`;
+  **not** this case because it starts an `expr_stmt`; a local declaration or
+  `struct`/`enum` declaration in a non-block statement position is `E0204`;
+* match arm start: a token other than an identifier (a pattern must begin
+  with an identifier);
 * after a complete top-level declaration, any remaining token that is not the
   start of another declaration (e.g. `i32 main() { return 0; } ;` reports
   `E0201` at `;`).
@@ -201,45 +262,55 @@ token. Cases include:
 * missing `;` at the end of `local_decl`, `assign_stmt`, `expr_stmt`,
   `return_stmt`, `break_stmt`, or `continue_stmt`; e.g. `return 0 }` ->
   `E0202` at `}` (expected `;`);
-* missing `)` after a call argument list, parameter list, or condition;
-* missing `(` after a function name in `function_decl`, or after a call
-  callee is not applicable (a call requires the `(`);
-* missing `{` where a function body block is required;
-* missing `}` at EOF or before an unexpected token closing a block;
-* missing identifier after a type in a `local_decl`, parameter, or function
-  declaration;
+* missing `)` after a call argument list, parameter list, condition, or match
+  scrutinee;
+* missing `(` after a function name in `function_decl` or after `if`, `while`,
+  `match`;
+* missing `{` where a function body block, struct/enum body, match body, or
+  struct literal body is required;
+* missing `}` at EOF or before an unexpected token closing a block/struct/enum/
+  match;
+* missing identifier after a type in a `local_decl`, parameter, field
+  declaration, enum variant, or function declaration;
 * missing `=` in a `local_decl` (e.g. `i32 x;` -> `E0202` at `;`);
-* missing `,` or `)` after an argument or parameter (e.g. `f(1 2)` ->
-  expected `,` or `)` at `2`);
+* missing `,` or `)` after an argument, parameter, variant payload type, or
+  pattern binding (e.g. `f(1 2)` -> expected `,` or `)` at `2`);
+* missing `,` or `}` after an enum variant or struct literal field;
+* missing `:` after a struct literal field name, or missing field name;
+* missing `::` between enum type and variant in a pattern, or missing `=>`
+  after a match pattern;
+* missing match pattern binding name (empty `(` in a pattern is `E0202`);
 * missing `}` after a function's `)` that is followed by something other than
-  `{` or the `E0204` prototype form (`;`).
+  `{` or the `E0204` prototype form (`;`);
+* missing expression after `as` (expected type) in a cast;
+* reference type missing its base type after `&` / `&mut`.
 
 ### `E0203` — expected expression
 
 An expression is required and the next token cannot start an expression. This
 applies after `=` in a `local_decl`, after `return` when a token other than
-`;` is present but not an expression start, inside call arguments (including
-an empty slot `f(,1)`), after any binary operator, after unary `-`/`!`, after
-`(`, and in an `if`/`while` condition when `)` appears immediately. Position:
-the offending token (or EOF).
+`;` is present but not an expression start, inside call arguments and variant
+constructor arguments (including an empty slot `f(,1)`), after any binary or
+unary operator, after `(`, in struct literal field values, and in an
+`if`/`while`/`match` condition when a closing `)` appears immediately.
+Position: the offending token (or EOF).
 
 ### `E0204` — declaration not allowed here
 
 A declaration form appears where it is not permitted:
 
 1. **Global variable:** at top level, `type identifier` followed by `=` or `;`
-   (e.g. `i32 x = 1;`). Reported at the identifier. Only functions may be
-   declared at top level in M0.
+   (e.g. `i32 x = 1;`). Reported at the identifier. Only functions and
+   `struct`/`enum` declarations may appear at top level in M1.
 2. **Function prototype / bodyless function:** at top level, after
    `type identifier ( ... )`, the next token is `;` instead of `{`. Reported
-   at the `;`. Function prototypes are not in M0; every function has a body.
+   at the `;`. Function prototypes are not in M1; every function has a body.
 3. **Nested function:** inside a block, `type identifier` is followed by `(`
    rather than `=`. Reported at the identifier.
 4. **Declaration as unbraced body:** in the statement position that is the
-   unbraced body of `if`, `else`, or `while`, a `builtin_type` token or an
-   `IDENT IDENT` pair appears (a `local_decl`), or `type identifier (` for a
-   function. Reported at the first token of the declaration. Wrap the
-   declaration in `{ ... }`.
+   unbraced body of `if`, `else`, `while`, or a match arm, a declaration
+   (`local_decl` shape or `struct`/`enum`) appears. Reported at the first token
+   of the declaration. Wrap the declaration in `{ ... }`.
 
 ### `E0205` — limit exceeded
 
@@ -252,7 +323,7 @@ SHOULD name the limit.
 Parsing proceeds left to right. The first token at which a rule above is
 violated determines the reported diagnostic. If a malformed construct could be
 classified two ways, the classification is fixed by the lookahead rules in
-§02.1 and the specific conditions above; e.g. `i32 x = ;` is `E0203` (the `=` is
-present, initializer expression missing), `i32 x;` is `E0202` (missing `=`),
+§02.1 and the specific conditions above; e.g. `i32 x = ;` is `E0203` (the `=`
+is present, initializer expression missing), `i32 x;` is `E0202` (missing `=`),
 `i32 x = 1;` at top level is `E0204` (global variable), and `i32 x = 1`
 inside a block missing `;` is `E0202` at EOF/`}`.

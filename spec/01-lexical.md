@@ -1,4 +1,4 @@
-# Aegir M0 — Lexical Structure
+# Aegir M1 — Lexical Structure
 
 This section is normative. Tokens, positions, limits, and lexical error
 conditions are defined here. `grammar/grammar.ebnf` reproduces the token
@@ -63,7 +63,7 @@ The only whitespace characters are:
 
 Any other byte that is not part of a token, comment, or string literal is
 `E0101`. In particular, `\v` (`0x0B`), `\f` (`0x0C`), and non-ASCII whitespace
-are not whitespace in M0.
+are not whitespace in M1.
 
 Comments are whitespace for token separation: `i32/*c*/x = 1;` is three tokens
 plus punctuation and is valid.
@@ -102,13 +102,14 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier.
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **15 keywords** are reserved and MUST NOT be used as identifiers:
+The following **20 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
 | `void` `bool` `i32` `i64` `u32` `u64` `str` |
 | `true` `false` |
 | `if` `else` `while` `return` `break` `continue` |
+| `struct` `enum` `match` `mut` `as` |
 
 Notes:
 
@@ -116,14 +117,19 @@ Notes:
   **built-in type keywords** (they are the `builtin_type` production). They
   cannot appear as variable, parameter, or function identifiers.
 * `true` and `false` are boolean literal keywords.
+* `struct` and `enum` begin type declarations. `match` begins a match
+  statement, `as` is the explicit cast operator, and `mut` is used only inside
+  reference types and borrow expressions (`&mut T`, `&mut x`); it is not a
+  declaration modifier in M1 (ordinary locals and parameters are mutable
+  bindings as in M0).
 * The seven builtin function names (`print_i32`, `print_i64`, `print_u32`,
   `print_u64`, `print_str`, `print_bool`, `print_nl`) are ordinary
   identifiers, not keywords. They are predeclared function names (§06.6).
-* No other words are reserved in M0. Word-like tokens such as `for`, `match`,
-  `func`, `let`, `mut`, `struct`, `import`, `int`, or `null` lex as identifiers
-  and are rejected only by the grammar or type checker where they appear
-  (for example `int x = 1;` parses with type identifier `int` and reports
-  `E0303`; `let x = 1;` reports a syntax error).
+* No other words are reserved in M1. Word-like tokens such as `for`, `loop`,
+  `func`, `let`, `import`, `int`, `Option`, `result`, or `null` lex as
+  identifiers and are rejected only by the grammar or type checker where they
+  appear (for example `int x = 1;` parses with type identifier `int` and
+  reports `E0303`; `let x = 1;` reports a syntax error).
 
 ## §01.6 Integer literals
 
@@ -134,7 +140,7 @@ digit       = "0".."9" ;
 
 * Integer literals are **decimal only**. There are no hexadecimal (`0x`),
   octal (`0o` or leading-zero), binary (`0b`), floating-point, or character
-  literals in M0. Leading zeros are decimal zeros: `007` has value 7.
+  literals in M1. Leading zeros are decimal zeros: `007` has value 7.
 * An underscore `_` MAY separate two digits; `_` is not permitted before the
   first digit, after the last digit, or doubled. The regex is exactly
   `[0-9](_?[0-9])*`. Because tokenization is maximal-munch, malformed forms
@@ -194,7 +200,7 @@ escape         = "\\" , ( "n" | "t" | "\\" | '"' | "0" ) ;
 * If EOF occurs before the closing `"` (and no earlier raw line terminator or
   invalid byte occurred), the literal is unterminated: `E0102` at the opening
   quote.
-* Type: `str` (§03.2). String literals are immutable values. M0 has no string
+* Type: `str` (§03.2). String literals are immutable values. M1 has no string
   concatenation, indexing, length, or comparison operations.
 
 Examples of valid literals: `""`, `"hello"`, `"a\nb\tc"`, `"\\\""`, `"h\0i"`,
@@ -203,28 +209,36 @@ Examples of valid literals: `""`, `"hello"`, `"a\nb\tc"`, `"\\\""`, `"h\0i"`,
 ## §01.8 Punctuation and operators
 
 Tokens are recognized by **maximal munch**. The complete set of punctuation
-and operator tokens in M0 is:
+and operator tokens in M1 is:
 
 | Token | Token | Token | Token | Token | Token |
 |---|---|---|---|---|---|
 | `(` | `)` | `{` | `}` | `;` | `,` |
-| `=` | `+` | `-` | `*` | `/` | `%` |
-| `!` | `==` | `!=` | `<` | `<=` | `>` |
-| `>=` | `&&` | `\|\|` | | | |
+| `.` | `:` | `::` | `=` | `=>` | `+` |
+| `-` | `*` | `/` | `%` | `!` | `==` |
+| `!=` | `<` | `<=` | `>` | `>=` | `&&` |
+| `\|\|` | `&` | | | | |
 
 Recognition rules:
 
 * `/` begins a line comment if followed by `/`, or a block comment if followed
   by `*`; otherwise it is the division token `/`.
-* `==` is one token; `=` is one token. `!=` is one token (maximal munch before
-  `!`). `<=` and `>=` are one token each before `<` and `>`.
-* `&&` is one token; a single `&` is not a token and is `E0101`. `||` is one
-  token; a single `|` is not a token and is `E0101`.
-* There are no tokens for `++`, `--`, `->`, `::`, `:=`, `+=`, `-=`, `*=`, `/=`,
-  `%=`, `&`, `|`, `^`, `~`, `<<`, `>>`, `?`, `:`, `.`, `[`, `]`, `'`, `"`,
-  `#`, `@`, `$`, or backtick. Such bytes (other than the constituent tokens
-  listed above) are `E0101` at the byte. For example `+=` lexes as `+` then
-  `=` and is rejected by the parser (`E0202`); `:` and `.` are `E0101`.
+* `==` is one token; `=` is one token; `=>` is one token (maximal munch before
+  `=` and `>`). `!=` is one token before `!`. `<=` and `>=` are one token
+  each before `<` and `>`.
+* `:` is one token; `::` is one token (maximal munch before `:`). `:` is used
+  in struct literal fields; `::` separates an enum type from a variant.
+* `.` is one token used for field access (`p.x`); it is not a floating-point
+  point.
+* `&&` is one token (logical AND); a single `&` is the borrow/reference token
+  `&` (and the prefix of `&mut`). Bitwise AND is not in M1: in expression
+  position a binary `&` is a syntax error (E0202), not a bitwise operator.
+* `||` is one token; a single `|` is not a token and is `E0101`.
+* There are no tokens for `++`, `--`, `->`, `:=`, `+=`, `-=`, `*=`, `/=`,
+  `%=`, `|`, `^`, `~`, `<<`, `>>`, `?`, `[`, `]`, `'`, `"`, `#`, `@`, `$`,
+  or backtick. Such bytes (other than the constituent tokens listed above) are
+  `E0101` at the byte. For example `+=` lexes as `+` then `=` and is rejected
+  by the parser (`E0202`); `[` and `]` are `E0101`.
 * Maximal munch never merges across a comment: `a/*x*/b` is two identifier
   tokens `a`, `b`.
 
@@ -245,7 +259,10 @@ Implementation limits (all normative):
 | block nesting depth | 256 (§02.7) | `E0205` |
 | statement nesting depth | 256 (§02.7) | `E0205` |
 | expression delimiter/unary depth | 256 (§02.7) | `E0205` |
-| parameters per function | 255 (§02.7) | `E0205` |
+| parameters per function | 255 (§02.6) | `E0205` |
+| struct fields per struct | 16 (§02.6) | `E0205` |
+| variants per enum | 64 (§02.6) | `E0205` |
+| payload types per variant | 16 (§02.6) | `E0205` |
 | active runtime call depth | 1024 (§08) | `R0003` trap |
 
 ## §01.10 Lexical error order
@@ -257,7 +274,7 @@ any syntax or semantic error, even if an earlier parse error would exist.
 
 | Code | Name | Condition | Position |
 |---|---|---|---|
-| `E0101` | invalid character | byte/sequence not valid in context; raw NUL; single `&`/`|`; non-ASCII outside string/comment; raw control in string; invalid UTF-8 | the offending byte |
+| `E0101` | invalid character | byte/sequence not valid in context; raw NUL; single `|`; unknown punctuation such as `[`, `]`, `?`, substitute; non-ASCII outside string/comment; raw control in string; invalid UTF-8 | the offending byte |
 | `E0102` | unterminated string literal | EOF, raw LF/CR, or backslash+line-end/EOF before closing `"` | opening `"` |
 | `E0103` | unterminated block comment | EOF before `*/` | opening `/` of `/*` |
 | `E0104` | invalid escape sequence | `\` followed by a byte other than `n t \ " 0` | the `\` |

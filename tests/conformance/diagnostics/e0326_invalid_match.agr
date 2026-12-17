@@ -1,0 +1,12 @@
+// test: e0326_invalid_match
+// expect-error: E0326
+// expect-error-span: 8:12-8:13
+enum E { A(i32), B }
+i32 main() {
+    E e = E::A(1);
+    match (e) {
+        E::A => { }
+        E::B => { }
+    }
+    return 0;
+}

@@ -1,0 +1,10 @@
+// test: e0405_borrow_ref_param
+// expect-error: E0405
+// expect-error-span: 6:7-6:8
+void g(&mut i32 p) { }
+void f(&mut i32 p) {
+    g(&p);
+}
+i32 main() {
+    return 0;
+}

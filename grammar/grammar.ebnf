@@ -1,5 +1,5 @@
-(* Aegir M0 — normative EBNF grammar.
-   Version: 0.1.0-m0
+(* Aegir M1 — normative EBNF grammar.
+   Version: 0.2.0-m1
    Authority: this file is authoritative for syntax; spec/02-grammar.md
    explains it and MUST agree with it. Terminal classes are defined in
    spec/01-lexical.md.
@@ -9,24 +9,34 @@
      ,      concatenation         |      alternation
      "..."  literal token/keyword
 
-   Lookahead: at most two tokens. In a block item or statement position:
-     - a builtin_type keyword starts local_decl;
-     - IDENT IDENT starts local_decl (an identifier used as a type);
-     - IDENT "=" starts assign_stmt;
-     - other IDENT starts expr_stmt (including call_expr).
-   In expression position IDENT "(" is call_expr; other IDENT is a variable
-   reference. Local declarations are not statements of their own: they are
+   Lookahead: at most two tokens. At top level `struct` and `enum` start type
+   declarations, and a builtin type keyword, `&`, or `IDENT IDENT` starts a
+   function declaration. In a block item position a builtin type keyword, a
+   reference type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT`
+   starts local_decl; `IDENT "="` and lvalue assignments start assign_stmt;
+   other IDENT starts expr_stmt. In expression position `IDENT "("` is a call,
+   `IDENT "::"` is an enum variant constructor, and `IDENT "{"` is a struct
+   literal. Local declarations are not statements of their own: they are
    block_items and are rejected as unbraced if/while bodies (E0204).
    Limits (identifier length, literal size, nesting depth, parameter count,
-   file size) are normative in spec/01.9 and spec/02.6; they are not
-   expressible in plain EBNF. *)
+   file size, aggregate/field/variant counts) are normative in spec/01.9 and
+   spec/02.6; they are not expressible in plain EBNF. *)
 
-program            = { function_decl } , ? end of input (position per spec/01.2) ? ;
+program            = { top_decl } , ? end of input (position per spec/01.2) ? ;
+
+top_decl           = function_decl | struct_decl | enum_decl ;
+struct_decl        = "struct" , identifier , "{" , field_decl ,
+                     { field_decl } , "}" ;
+field_decl         = type , identifier , ";" ;
+enum_decl          = "enum" , identifier , "{" , variant_decl ,
+                     { "," , variant_decl } , "}" ;
+variant_decl       = identifier ,
+                     [ "(" , type , { "," , type } , ")" ] ;
 
 function_decl      = type , identifier , "(" , [ param_list ] , ")" , block ;
 param_list         = param , { "," , param } ;
 param              = type , identifier ;
-type               = builtin_type | identifier ;
+type               = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ;
 builtin_type       = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str" ;
 
 block              = "{" , { block_item } , "}" ;
@@ -34,6 +44,7 @@ block_item         = statement | local_decl ;
 statement          = block
                    | if_stmt
                    | while_stmt
+                   | match_stmt
                    | return_stmt
                    | break_stmt
                    | continue_stmt
@@ -42,12 +53,20 @@ statement          = block
                    | empty_stmt ;
 
 local_decl         = type , identifier , "=" , expression , ";" ;
-if_stmt            = "if" , "(" , expression , ")" , statement , [ "else" , statement ] ;
+if_stmt            = "if" , "(" , expression , ")" , statement ,
+                     [ "else" , statement ] ;
 while_stmt         = "while" , "(" , expression , ")" , statement ;
+match_stmt         = "match" , "(" , expression , ")" , "{" ,
+                     { match_arm } , "}" ;
+match_arm          = pattern , "=>" , statement ;
+pattern            = identifier , "::" , identifier ,
+                     [ "(" , identifier , { "," , identifier } , ")" ] ;
 return_stmt        = "return" , [ expression ] , ";" ;
 break_stmt         = "break" , ";" ;
 continue_stmt      = "continue" , ";" ;
-assign_stmt        = identifier , "=" , expression , ";" ;
+assign_stmt        = lvalue , "=" , expression , ";" ;
+lvalue             = identifier , { "." , identifier }
+                   | "*" , identifier ;
 expr_stmt          = expression , ";" ;
 empty_stmt         = ";" ;
 
@@ -57,17 +76,28 @@ and_expr           = equality_expr , { "&&" , equality_expr } ;
 equality_expr      = relational_expr , { ( "==" | "!=" ) , relational_expr } ;
 relational_expr    = additive_expr , { ( "<" | "<=" | ">" | ">=" ) , additive_expr } ;
 additive_expr      = multiplicative_expr , { ( "+" | "-" ) , multiplicative_expr } ;
-multiplicative_expr = unary_expr , { ( "*" | "/" | "%" ) , unary_expr } ;
+multiplicative_expr = cast_expr , { ( "*" | "/" | "%" ) , cast_expr } ;
+cast_expr          = unary_expr , { "as" , type } ;
 unary_expr         = "-" , unary_expr
                    | "!" , unary_expr
-                   | primary_expr ;
+                   | "*" , unary_expr
+                   | "&" , [ "mut" ] , unary_expr
+                   | postfix_expr ;
+postfix_expr       = primary_expr , { "." , identifier } ;
 primary_expr       = int_literal
                    | bool_literal
                    | string_literal
                    | call_expr
+                   | variant_expr
+                   | struct_lit
                    | identifier
                    | "(" , expression , ")" ;
 call_expr          = identifier , "(" , [ argument_list ] , ")" ;
+variant_expr       = identifier , "::" , identifier ,
+                     [ "(" , [ argument_list ] , ")" ] ;
+struct_lit         = identifier , "{" ,
+                     [ field_init , { "," , field_init } ] , "}" ;
+field_init         = identifier , ":" , expression ;
 argument_list      = expression , { "," , expression } ;
 
 (* ---------- lexical productions (defined normatively in spec/01) ---------- *)

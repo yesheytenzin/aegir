@@ -9,6 +9,9 @@
 #define AEGIR_MAX_STMT_DEPTH 256u
 #define AEGIR_MAX_EXPR_DEPTH 256u
 #define AEGIR_MAX_PARAMS 255u
+#define AEGIR_MAX_STRUCT_FIELDS 16u
+#define AEGIR_MAX_ENUM_VARIANTS 64u
+#define AEGIR_MAX_VARIANT_PAYLOAD 16u
 
 typedef struct Parser {
     const SourceFile *src;
@@ -30,6 +33,36 @@ typedef struct OpVec {
     size_t len;
     size_t cap;
 } OpVec;
+
+typedef struct FieldVec {
+    FieldInit *items;
+    size_t len;
+    size_t cap;
+} FieldVec;
+
+typedef struct ArmVec {
+    MatchArm *items;
+    size_t len;
+    size_t cap;
+} ArmVec;
+
+typedef struct FieldDeclVec {
+    FieldDecl *items;
+    size_t len;
+    size_t cap;
+} FieldDeclVec;
+
+typedef struct VariantDeclVec {
+    VariantDecl *items;
+    size_t len;
+    size_t cap;
+} VariantDeclVec;
+
+typedef struct TypeRefVec {
+    TypeRef *items;
+    size_t len;
+    size_t cap;
+} TypeRefVec;
 
 static bool fail(Parser *p, DiagCode code, size_t offset, const char *detail) {
     diag_set(p->diag, code, offset, detail);
@@ -90,7 +123,73 @@ static void opvec_push(Parser *p, OpVec *v, ChainOp op) {
     v->items[v->len++] = op;
 }
 
-static bool builtin_type_from_token(TokenKind kind, Type *out) {
+static void fieldvec_push(Parser *p, FieldVec *v, FieldInit item) {
+    if (v->len == v->cap) {
+        size_t new_cap = v->cap == 0 ? 4 : v->cap * 2;
+        if (new_cap < v->cap) {
+            internal_error_fatal("parser vector overflow");
+        }
+        v->items = (FieldInit *)arena_grow(p->arena, v->items, v->len,
+                                           new_cap, sizeof(FieldInit));
+        v->cap = new_cap;
+    }
+    v->items[v->len++] = item;
+}
+
+static void armvec_push(Parser *p, ArmVec *v, MatchArm item) {
+    if (v->len == v->cap) {
+        size_t new_cap = v->cap == 0 ? 4 : v->cap * 2;
+        if (new_cap < v->cap) {
+            internal_error_fatal("parser vector overflow");
+        }
+        v->items = (MatchArm *)arena_grow(p->arena, v->items, v->len,
+                                          new_cap, sizeof(MatchArm));
+        v->cap = new_cap;
+    }
+    v->items[v->len++] = item;
+}
+
+static void fielddeclvec_push(Parser *p, FieldDeclVec *v, FieldDecl item) {
+    if (v->len == v->cap) {
+        size_t new_cap = v->cap == 0 ? 4 : v->cap * 2;
+        if (new_cap < v->cap) {
+            internal_error_fatal("parser vector overflow");
+        }
+        v->items = (FieldDecl *)arena_grow(p->arena, v->items, v->len,
+                                           new_cap, sizeof(FieldDecl));
+        v->cap = new_cap;
+    }
+    v->items[v->len++] = item;
+}
+
+static void variantdeclvec_push(Parser *p, VariantDeclVec *v,
+                                VariantDecl item) {
+    if (v->len == v->cap) {
+        size_t new_cap = v->cap == 0 ? 4 : v->cap * 2;
+        if (new_cap < v->cap) {
+            internal_error_fatal("parser vector overflow");
+        }
+        v->items = (VariantDecl *)arena_grow(p->arena, v->items, v->len,
+                                             new_cap, sizeof(VariantDecl));
+        v->cap = new_cap;
+    }
+    v->items[v->len++] = item;
+}
+
+static void typerefvec_push(Parser *p, TypeRefVec *v, TypeRef item) {
+    if (v->len == v->cap) {
+        size_t new_cap = v->cap == 0 ? 4 : v->cap * 2;
+        if (new_cap < v->cap) {
+            internal_error_fatal("parser vector overflow");
+        }
+        v->items = (TypeRef *)arena_grow(p->arena, v->items, v->len, new_cap,
+                                         sizeof(TypeRef));
+        v->cap = new_cap;
+    }
+    v->items[v->len++] = item;
+}
+
+static bool builtin_type_from_token(TokenKind kind, TypeKind *out) {
     switch (kind) {
     case TK_KW_VOID: *out = TY_VOID; return true;
     case TK_KW_BOOL: *out = TY_BOOL; return true;
@@ -104,12 +203,12 @@ static bool builtin_type_from_token(TokenKind kind, Type *out) {
 }
 
 static bool is_builtin_type_token(const Token *t) {
-    Type tmp;
+    TypeKind tmp;
     return builtin_type_from_token(t->kind, &tmp);
 }
 
 static bool is_type_start_token(const Token *t) {
-    return is_builtin_type_token(t) || t->kind == TK_IDENT;
+    return is_builtin_type_token(t) || t->kind == TK_IDENT || t->kind == TK_AMP;
 }
 
 static bool is_expr_start_token(const Token *t) {
@@ -122,6 +221,8 @@ static bool is_expr_start_token(const Token *t) {
     case TK_LPAREN:
     case TK_MINUS:
     case TK_BANG:
+    case TK_STAR:
+    case TK_AMP:
         return true;
     default:
         return false;
@@ -136,19 +237,42 @@ static Ident ident_from_token(const Parser *p, const Token *t) {
     return id;
 }
 
+static TypeRef type_ref_invalid(void) {
+    TypeRef tr;
+    memset(&tr, 0, sizeof(tr));
+    tr.resolved = TID_INVALID;
+    return tr;
+}
+
 static bool parse_type(Parser *p, TypeRef *out) {
     const Token *t = peek(p);
-    Type builtin;
-    if (builtin_type_from_token(t->kind, &builtin)) {
-        out->type = builtin;
-        out->span = t->span;
+    TypeRef tr = type_ref_invalid();
+    tr.span = t->span;
+    if (t->kind == TK_AMP) {
+        tr.is_ref = true;
         advance(p);
+        if (peek(p)->kind == TK_KW_MUT) {
+            tr.ref_mut = true;
+            advance(p);
+        }
+        t = peek(p);
+    }
+    if (is_builtin_type_token(t)) {
+        TypeKind bk;
+        (void)builtin_type_from_token(t->kind, &bk);
+        tr.builtin = bk;
+        tr.is_named = false;
+        tr.base_span = t->span;
+        advance(p);
+        *out = tr;
         return true;
     }
     if (t->kind == TK_IDENT) {
-        out->type = TY_UNKNOWN;
-        out->span = t->span;
+        tr.is_named = true;
+        tr.name = ident_from_token(p, t);
+        tr.base_span = t->span;
         advance(p);
+        *out = tr;
         return true;
     }
     return fail(p, E0202, t->span.offset, "expected type");
@@ -168,6 +292,50 @@ static bool expect_kind(Parser *p, TokenKind kind, const char *detail,
 }
 
 static Expr *parse_expression(Parser *p, size_t depth);
+
+static bool parse_argument_list(Parser *p, size_t inner_depth,
+                                Expr ***out_args, size_t *out_nargs,
+                                const Token **out_rparen) {
+    PtrVec args = {NULL, 0, 0};
+    const Token *lp = peek(p);
+    const Token *rp;
+    if (lp->kind != TK_LPAREN) {
+        return fail(p, E0202, lp->span.offset, "expected '('");
+    }
+    advance(p);
+    if (peek(p)->kind != TK_RPAREN) {
+        while (true) {
+            Expr *arg = parse_expression(p, inner_depth);
+            const Token *after;
+            if (arg == NULL) {
+                return false;
+            }
+            ptrvec_push(p, &args, arg);
+            after = peek(p);
+            if (after->kind == TK_COMMA) {
+                advance(p);
+                continue;
+            }
+            if (after->kind == TK_RPAREN) {
+                break;
+            }
+            fail(p, E0202, after->span.offset, "expected ',' or ')'");
+            return false;
+        }
+    }
+    rp = peek(p);
+    if (rp->kind != TK_RPAREN) {
+        fail(p, E0202, rp->span.offset, "expected ')'");
+        return false;
+    }
+    advance(p);
+    *out_args = (Expr **)args.items;
+    *out_nargs = args.len;
+    if (out_rparen != NULL) {
+        *out_rparen = rp;
+    }
+    return true;
+}
 
 static Expr *parse_primary(Parser *p, size_t depth) {
     const Token *t = peek(p);
@@ -198,50 +366,124 @@ static Expr *parse_primary(Parser *p, size_t depth) {
         return e;
     case TK_IDENT:
         if (peek_at(p, 1)->kind == TK_LPAREN) {
-            PtrVec args = {NULL, 0, 0};
-            size_t inner_depth;
             const Token *name = advance(p);
-            const Token *lp = peek(p);
+            Expr **args = NULL;
+            size_t nargs = 0;
+            const Token *rp = NULL;
             if (depth + 1 > AEGIR_MAX_EXPR_DEPTH) {
-                fail(p, E0205, lp->span.offset, "expression nesting limit exceeded");
+                fail(p, E0205, peek(p)->span.offset,
+                     "expression nesting limit exceeded");
                 return NULL;
             }
-            inner_depth = depth + 1;
-            advance(p); /* ( */
-            if (peek(p)->kind != TK_RPAREN) {
+            if (!parse_argument_list(p, depth + 1, &args, &nargs, &rp)) {
+                return NULL;
+            }
+            e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
+            e->kind = EX_CALL;
+            e->span.offset = name->span.offset;
+            e->span.len = (rp->span.offset + rp->span.len) - name->span.offset;
+            e->u.call.callee = ident_from_token(p, name);
+            e->u.call.args = args;
+            e->u.call.nargs = nargs;
+            return e;
+        }
+        if (peek_at(p, 1)->kind == TK_COLONCOLON) {
+            const Token *name = advance(p);
+            const Token *cc = advance(p);
+            const Token *var_tok = peek(p);
+            Expr **args = NULL;
+            size_t nargs = 0;
+            size_t end_off;
+            (void)cc;
+            if (var_tok->kind != TK_IDENT) {
+                fail(p, E0202, var_tok->span.offset, "expected variant name");
+                return NULL;
+            }
+            advance(p);
+            end_off = var_tok->span.offset + var_tok->span.len;
+            if (peek(p)->kind == TK_LPAREN) {
+                const Token *rp = NULL;
+                if (depth + 1 > AEGIR_MAX_EXPR_DEPTH) {
+                    fail(p, E0205, peek(p)->span.offset,
+                         "expression nesting limit exceeded");
+                    return NULL;
+                }
+                if (!parse_argument_list(p, depth + 1, &args, &nargs, &rp)) {
+                    return NULL;
+                }
+                end_off = rp->span.offset + rp->span.len;
+            }
+            e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
+            e->kind = EX_VARIANT;
+            e->span.offset = name->span.offset;
+            e->span.len = end_off - name->span.offset;
+            e->u.variant.type_name = ident_from_token(p, name);
+            e->u.variant.name_offset = name->span.offset;
+            e->u.variant.variant = ident_from_token(p, var_tok);
+            e->u.variant.variant_offset = var_tok->span.offset;
+            e->u.variant.args = args;
+            e->u.variant.nargs = nargs;
+            return e;
+        }
+        if (peek_at(p, 1)->kind == TK_LBRACE) {
+            const Token *name = advance(p);
+            const Token *lb = peek(p);
+            FieldVec fields = {NULL, 0, 0};
+            if (depth + 1 > AEGIR_MAX_EXPR_DEPTH) {
+                fail(p, E0205, lb->span.offset,
+                     "expression nesting limit exceeded");
+                return NULL;
+            }
+            advance(p); /* { */
+            if (peek(p)->kind != TK_RBRACE) {
                 while (true) {
-                    Expr *arg = parse_expression(p, inner_depth);
+                    const Token *fname = peek(p);
+                    FieldInit fi;
                     const Token *after;
-                    if (arg == NULL) {
+                    if (fname->kind != TK_IDENT) {
+                        fail(p, E0202, fname->span.offset,
+                             "expected field name");
                         return NULL;
                     }
-                    ptrvec_push(p, &args, arg);
+                    advance(p);
+                    if (!expect_kind(p, TK_COLON, "expected ':'", NULL)) {
+                        return NULL;
+                    }
+                    memset(&fi, 0, sizeof(fi));
+                    fi.name = ident_from_token(p, fname);
+                    fi.value = parse_expression(p, depth + 1);
+                    if (fi.value == NULL) {
+                        return NULL;
+                    }
+                    fieldvec_push(p, &fields, fi);
                     after = peek(p);
                     if (after->kind == TK_COMMA) {
                         advance(p);
                         continue;
                     }
-                    if (after->kind == TK_RPAREN) {
+                    if (after->kind == TK_RBRACE) {
                         break;
                     }
-                    fail(p, E0202, after->span.offset, "expected ',' or ')'");
+                    fail(p, E0202, after->span.offset, "expected ',' or '}'");
                     return NULL;
                 }
             }
             {
-                const Token *rp = peek(p);
-                if (rp->kind != TK_RPAREN) {
-                    fail(p, E0202, rp->span.offset, "expected ')'");
+                const Token *rb = peek(p);
+                if (rb->kind != TK_RBRACE) {
+                    fail(p, E0202, rb->span.offset, "expected '}'");
                     return NULL;
                 }
                 advance(p);
                 e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-                e->kind = EX_CALL;
+                e->kind = EX_STRUCT_LIT;
                 e->span.offset = name->span.offset;
-                e->span.len = (rp->span.offset + rp->span.len) - name->span.offset;
-                e->u.call.callee = ident_from_token(p, name);
-                e->u.call.args = (Expr **)args.items;
-                e->u.call.nargs = args.len;
+                e->span.len = (rb->span.offset + rb->span.len) - name->span.offset;
+                e->u.struct_lit.type_name = ident_from_token(p, name);
+                e->u.struct_lit.name_offset = name->span.offset;
+                e->u.struct_lit.fields = fields.items;
+                e->u.struct_lit.nfields = fields.len;
+                e->u.struct_lit.struct_type = TID_INVALID;
                 return e;
             }
         }
@@ -282,30 +524,107 @@ static Expr *parse_primary(Parser *p, size_t depth) {
     }
 }
 
+static Expr *parse_postfix(Parser *p, size_t depth) {
+    Expr *e = parse_primary(p, depth);
+    if (e == NULL) {
+        return NULL;
+    }
+    while (peek(p)->kind == TK_DOT) {
+        const Token *dot = advance(p);
+        const Token *ft = peek(p);
+        Expr *f;
+        if (ft->kind != TK_IDENT) {
+            fail(p, E0202, ft->span.offset, "expected field name");
+            return NULL;
+        }
+        advance(p);
+        f = (Expr *)arena_alloc(p->arena, sizeof(Expr));
+        f->kind = EX_FIELD;
+        f->span.offset = e->span.offset;
+        f->span.len = (ft->span.offset + ft->span.len) - e->span.offset;
+        f->u.field.base = e;
+        f->u.field.field = ident_from_token(p, ft);
+        f->u.field.dot_offset = dot->span.offset;
+        e = f;
+    }
+    return e;
+}
+
 static Expr *parse_unary(Parser *p, size_t depth) {
     const Token *t = peek(p);
-    if (t->kind == TK_MINUS || t->kind == TK_BANG) {
+    if (t->kind == TK_MINUS || t->kind == TK_BANG || t->kind == TK_STAR ||
+        t->kind == TK_AMP) {
         Expr *operand;
         Expr *e;
+        bool borrow_mut = false;
         if (depth + 1 > AEGIR_MAX_EXPR_DEPTH) {
             fail(p, E0205, t->span.offset, "expression nesting limit exceeded");
             return NULL;
         }
         advance(p);
+        if (t->kind == TK_AMP && peek(p)->kind == TK_KW_MUT) {
+            borrow_mut = true;
+            advance(p);
+        }
         operand = parse_unary(p, depth + 1);
         if (operand == NULL) {
             return NULL;
         }
         e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
+        if (t->kind == TK_AMP) {
+            e->kind = EX_BORROW;
+            e->span.offset = t->span.offset;
+            e->span.len = (operand->span.offset + operand->span.len) -
+                          t->span.offset;
+            e->u.borrow.is_mut = borrow_mut;
+            e->u.borrow.amp_offset = t->span.offset;
+            e->u.borrow.operand = operand;
+            return e;
+        }
         e->kind = EX_UNARY;
         e->span.offset = t->span.offset;
         e->span.len = (operand->span.offset + operand->span.len) - t->span.offset;
-        e->u.unary.op = (t->kind == TK_MINUS) ? UNARY_NEG : UNARY_NOT;
+        if (t->kind == TK_MINUS) {
+            e->u.unary.op = UNARY_NEG;
+        } else if (t->kind == TK_BANG) {
+            e->u.unary.op = UNARY_NOT;
+        } else {
+            e->u.unary.op = UNARY_DEREF;
+        }
         e->u.unary.op_offset = t->span.offset;
         e->u.unary.operand = operand;
         return e;
     }
-    return parse_primary(p, depth);
+    return parse_postfix(p, depth);
+}
+
+static Expr *parse_cast(Parser *p, size_t depth) {
+    Expr *e = parse_unary(p, depth);
+    if (e == NULL) {
+        return NULL;
+    }
+    while (peek(p)->kind == TK_KW_AS) {
+        const Token *as_tok = advance(p);
+        TypeRef tr;
+        Expr *c;
+        size_t end_off;
+        if (!parse_type(p, &tr)) {
+            return NULL;
+        }
+        end_off = tr.base_span.offset + tr.base_span.len;
+        if (tr.is_ref) {
+            end_off = tr.base_span.offset + tr.base_span.len;
+        }
+        c = (Expr *)arena_alloc(p->arena, sizeof(Expr));
+        c->kind = EX_CAST;
+        c->span.offset = e->span.offset;
+        c->span.len = end_off - e->span.offset;
+        c->u.cast.operand = e;
+        c->u.cast.type = tr;
+        c->u.cast.as_offset = as_tok->span.offset;
+        e = c;
+    }
+    return e;
 }
 
 typedef bool (*OpMatcher)(TokenKind);
@@ -405,10 +724,35 @@ static Expr *parse_additive(Parser *p, size_t depth) {
     return parse_chain_level(p, depth, parse_multiplicative, match_add, map_add);
 }
 static Expr *parse_multiplicative(Parser *p, size_t depth) {
-    return parse_chain_level(p, depth, parse_unary, match_mul, map_mul);
+    return parse_chain_level(p, depth, parse_cast, match_mul, map_mul);
 }
 static Expr *parse_expression(Parser *p, size_t depth) {
     return parse_or(p, depth);
+}
+
+static bool looks_like_ref_local_decl(const Parser *p) {
+    size_t i = p->pos;
+    size_t count = p->tokens->count;
+    const Token *t;
+    if (i >= count || p->tokens->items[i].kind != TK_AMP) {
+        return false;
+    }
+    i++;
+    if (i < count && p->tokens->items[i].kind == TK_KW_MUT) {
+        i++;
+    }
+    if (i >= count) {
+        return false;
+    }
+    t = &p->tokens->items[i];
+    if (!is_builtin_type_token(t) && t->kind != TK_IDENT) {
+        return false;
+    }
+    i++;
+    if (i + 1 >= count || p->tokens->items[i].kind != TK_IDENT) {
+        return false;
+    }
+    return p->tokens->items[i + 1].kind == TK_ASSIGN;
 }
 
 static bool is_local_decl_start(const Parser *p) {
@@ -416,7 +760,10 @@ static bool is_local_decl_start(const Parser *p) {
     if (is_builtin_type_token(t)) {
         return true;
     }
-    return t->kind == TK_IDENT && peek_at(p, 1)->kind == TK_IDENT;
+    if (t->kind == TK_IDENT && peek_at(p, 1)->kind == TK_IDENT) {
+        return true;
+    }
+    return looks_like_ref_local_decl(p);
 }
 
 static Stmt *parse_block(Parser *p, size_t block_depth, size_t item_depth);
@@ -644,57 +991,182 @@ static Stmt *parse_jump(Parser *p, StmtKind kind) {
     return s;
 }
 
-static Stmt *parse_assign(Parser *p) {
-    const Token *target = peek(p);
-    Ident name;
-    Expr *rhs;
-    const Token *semi;
-    Stmt *s;
-    advance(p); /* identifier */
-    name = ident_from_token(p, target);
-    if (!expect_kind(p, TK_ASSIGN, "expected '='", NULL)) {
-        return NULL;
+static bool expr_is_syntax_lvalue(const Expr *e) {
+    switch (e->kind) {
+    case EX_VAR:
+        return true;
+    case EX_FIELD:
+        return expr_is_syntax_lvalue(e->u.field.base);
+    case EX_UNARY:
+        return e->u.unary.op == UNARY_DEREF && e->u.unary.operand != NULL &&
+               e->u.unary.operand->kind == EX_VAR;
+    default:
+        return false;
     }
-    rhs = parse_expression(p, 0);
-    if (rhs == NULL) {
-        return NULL;
-    }
-    semi = peek(p);
-    if (semi->kind != TK_SEMI) {
-        fail(p, E0202, semi->span.offset, "expected ';'");
-        return NULL;
-    }
-    advance(p);
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    s->kind = ST_ASSIGN;
-    s->span.offset = target->span.offset;
-    s->span.len = (semi->span.offset + semi->span.len) - target->span.offset;
-    s->u.assign.target = name;
-    s->u.assign.value = rhs;
-    s->u.assign.slot = 0;
-    return s;
 }
 
-static Stmt *parse_expr_stmt(Parser *p) {
+static Stmt *parse_expr_or_assign(Parser *p) {
     const Token *start = peek(p);
-    Expr *expr;
-    const Token *semi;
+    Expr *e;
+    const Token *t;
     Stmt *s;
-    expr = parse_expression(p, 0);
-    if (expr == NULL) {
+    e = parse_expression(p, 0);
+    if (e == NULL) {
         return NULL;
     }
-    semi = peek(p);
-    if (semi->kind != TK_SEMI) {
-        fail(p, E0202, semi->span.offset, "expected ';'");
+    t = peek(p);
+    if (t->kind == TK_ASSIGN) {
+        Expr *rhs;
+        const Token *semi;
+        const Token *eq_tok = t;
+        if (!expr_is_syntax_lvalue(e)) {
+            fail(p, E0202, eq_tok->span.offset, "expected ';'");
+            return NULL;
+        }
+        advance(p);
+        rhs = parse_expression(p, 0);
+        if (rhs == NULL) {
+            return NULL;
+        }
+        semi = peek(p);
+        if (semi->kind != TK_SEMI) {
+            fail(p, E0202, semi->span.offset, "expected ';'");
+            return NULL;
+        }
+        advance(p);
+        s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+        s->kind = ST_ASSIGN;
+        s->span.offset = start->span.offset;
+        s->span.len = (semi->span.offset + semi->span.len) - start->span.offset;
+        s->u.assign.target = e;
+        s->u.assign.value = rhs;
+        return s;
+    }
+    if (t->kind != TK_SEMI) {
+        fail(p, E0202, t->span.offset, "expected ';'");
         return NULL;
     }
     advance(p);
     s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
     s->kind = ST_EXPR;
     s->span.offset = start->span.offset;
-    s->span.len = (semi->span.offset + semi->span.len) - start->span.offset;
-    s->u.expr_s.expr = expr;
+    s->span.len = (t->span.offset + t->span.len) - start->span.offset;
+    s->u.expr_s.expr = e;
+    return s;
+}
+
+static Stmt *parse_match(Parser *p, size_t depth) {
+    const Token *kw = peek(p);
+    Expr *scrutinee;
+    ArmVec arms = {NULL, 0, 0};
+    const Token *rb = NULL;
+    Stmt *s;
+    advance(p); /* match */
+    if (!expect_kind(p, TK_LPAREN, "expected '('", NULL)) {
+        return NULL;
+    }
+    scrutinee = parse_expression(p, 0);
+    if (scrutinee == NULL) {
+        return NULL;
+    }
+    if (!expect_kind(p, TK_RPAREN, "expected ')'", NULL)) {
+        return NULL;
+    }
+    if (!expect_kind(p, TK_LBRACE, "expected '{'", NULL)) {
+        return NULL;
+    }
+    while (true) {
+        const Token *t = peek(p);
+        MatchArm arm;
+        memset(&arm, 0, sizeof(arm));
+        if (t->kind == TK_RBRACE) {
+            rb = t;
+            advance(p);
+            break;
+        }
+        if (t->kind == TK_EOF) {
+            fail(p, E0202, t->span.offset, "expected '}'");
+            return NULL;
+        }
+        if (t->kind != TK_IDENT) {
+            fail(p, E0201, t->span.offset, "expected match arm");
+            return NULL;
+        }
+        arm.enum_name = ident_from_token(p, t);
+        arm.enum_span = t->span;
+        advance(p);
+        if (!expect_kind(p, TK_COLONCOLON, "expected '::'", NULL)) {
+            return NULL;
+        }
+        t = peek(p);
+        if (t->kind != TK_IDENT) {
+            fail(p, E0202, t->span.offset, "expected variant name");
+            return NULL;
+        }
+        arm.variant = ident_from_token(p, t);
+        arm.variant_span = t->span;
+        advance(p);
+        if (peek(p)->kind == TK_LPAREN) {
+            PtrVec bind_idents = {NULL, 0, 0};
+            const Token *rp;
+            advance(p); /* ( */
+            t = peek(p);
+            if (t->kind == TK_RPAREN) {
+                fail(p, E0202, t->span.offset, "expected binding name");
+                return NULL;
+            }
+            while (true) {
+                const Token *bt = peek(p);
+                Ident *id_store;
+                if (bt->kind != TK_IDENT) {
+                    fail(p, E0202, bt->span.offset, "expected binding name");
+                    return NULL;
+                }
+                advance(p);
+                id_store = (Ident *)arena_alloc(p->arena, sizeof(Ident));
+                *id_store = ident_from_token(p, bt);
+                ptrvec_push(p, &bind_idents, id_store);
+                if (peek(p)->kind == TK_COMMA) {
+                    advance(p);
+                    continue;
+                }
+                if (peek(p)->kind == TK_RPAREN) {
+                    break;
+                }
+                fail(p, E0202, peek(p)->span.offset, "expected ',' or ')'");
+                return NULL;
+            }
+            rp = advance(p);
+            arm.rparen_offset = rp->span.offset;
+            arm.nbinds = bind_idents.len;
+            if (arm.nbinds > 0) {
+                size_t bi;
+                arm.binds = (Ident *)arena_alloc(
+                    p->arena, arm.nbinds * sizeof(Ident));
+                for (bi = 0; bi < arm.nbinds; bi++) {
+                    arm.binds[bi] = *(Ident *)bind_idents.items[bi];
+                }
+            }
+        }
+        if (!expect_kind(p, TK_FATARROW, "expected '=>'", NULL)) {
+            return NULL;
+        }
+        arm.body = parse_statement(p, depth + 1);
+        if (arm.body == NULL) {
+            return NULL;
+        }
+        armvec_push(p, &arms, arm);
+    }
+    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+    s->kind = ST_MATCH;
+    s->span.offset = kw->span.offset;
+    s->span.len = (rb->span.offset + rb->span.len) - kw->span.offset;
+    s->u.match_s.scrutinee = scrutinee;
+    s->u.match_s.arms = arms.items;
+    s->u.match_s.narms = arms.len;
+    s->u.match_s.kw_offset = kw->span.offset;
+    s->u.match_s.rbrace_offset = rb->span.offset;
+    s->u.match_s.scrutinee_slot = 0;
     return s;
 }
 
@@ -705,8 +1177,8 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
         fail(p, E0205, t->span.offset, "statement nesting limit exceeded");
         return NULL;
     }
-    if (is_builtin_type_token(t) ||
-        (t->kind == TK_IDENT && peek_at(p, 1)->kind == TK_IDENT)) {
+    if (is_local_decl_start(p) || t->kind == TK_KW_STRUCT ||
+        t->kind == TK_KW_ENUM) {
         fail(p, E0204, t->span.offset, "declaration not allowed here");
         return NULL;
     }
@@ -723,11 +1195,8 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
         return parse_jump(p, ST_BREAK);
     case TK_KW_CONTINUE:
         return parse_jump(p, ST_CONTINUE);
-    case TK_IDENT:
-        if (peek_at(p, 1)->kind == TK_ASSIGN) {
-            return parse_assign(p);
-        }
-        return parse_expr_stmt(p);
+    case TK_KW_MATCH:
+        return parse_match(p, depth);
     case TK_SEMI:
         advance(p);
         s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
@@ -736,7 +1205,7 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
         return s;
     default:
         if (is_expr_start_token(t)) {
-            return parse_expr_stmt(p);
+            return parse_expr_or_assign(p);
         }
         fail(p, E0201, t->span.offset, "expected statement");
         return NULL;
@@ -830,8 +1299,10 @@ static FunctionDecl *parse_function(Parser *p) {
         return NULL;
     }
     fn = (FunctionDecl *)arena_alloc(p->arena, sizeof(FunctionDecl));
+    memset(fn, 0, sizeof(*fn));
     fn->ret_type = ret;
     fn->name = ident_from_token(p, name_tok);
+    fn->name_offset = name_tok->span.offset;
     fn->nparams = nparams;
     if (nparams > 0) {
         size_t bytes = nparams * sizeof(Param);
@@ -845,7 +1316,205 @@ static FunctionDecl *parse_function(Parser *p) {
     fn->local_types = NULL;
     fn->local_count = 0;
     fn->index = 0;
+    fn->ret_type_id = TID_INVALID;
     return fn;
+}
+
+static StructDecl *parse_struct(Parser *p) {
+    const Token *kw = peek(p);
+    const Token *name_tok;
+    const Token *lb;
+    const Token *rb;
+    FieldDeclVec fields = {NULL, 0, 0};
+    StructDecl *sd;
+    (void)kw;
+    advance(p); /* struct */
+    name_tok = peek(p);
+    if (name_tok->kind != TK_IDENT) {
+        fail(p, E0202, name_tok->span.offset, "expected type name");
+        return NULL;
+    }
+    advance(p);
+    lb = peek(p);
+    if (!expect_kind(p, TK_LBRACE, "expected '{'", NULL)) {
+        return NULL;
+    }
+    (void)lb;
+    while (peek(p)->kind != TK_RBRACE) {
+        const Token *t = peek(p);
+        FieldDecl fd;
+        if (t->kind == TK_EOF) {
+            fail(p, E0202, t->span.offset, "expected '}'");
+            return NULL;
+        }
+        if (fields.len == AEGIR_MAX_STRUCT_FIELDS) {
+            fail(p, E0205, t->span.offset, "too many struct fields (max 16)");
+            return NULL;
+        }
+        if (!parse_type(p, &fd.type)) {
+            return NULL;
+        }
+        t = peek(p);
+        if (t->kind != TK_IDENT) {
+            fail(p, E0202, t->span.offset, "expected field name");
+            return NULL;
+        }
+        advance(p);
+        fd.name = ident_from_token(p, t);
+        if (!expect_kind(p, TK_SEMI, "expected ';'", NULL)) {
+            return NULL;
+        }
+        fielddeclvec_push(p, &fields, fd);
+    }
+    if (fields.len == 0) {
+        fail(p, E0202, peek(p)->span.offset, "expected field declaration");
+        return NULL;
+    }
+    rb = advance(p); /* } */
+    (void)rb;
+    sd = (StructDecl *)arena_alloc(p->arena, sizeof(StructDecl));
+    memset(sd, 0, sizeof(*sd));
+    sd->name = ident_from_token(p, name_tok);
+    sd->name_offset = name_tok->span.offset;
+    sd->nfields = fields.len;
+    if (fields.len > 0) {
+        size_t bytes = fields.len * sizeof(FieldDecl);
+        FieldDecl *copy = (FieldDecl *)arena_alloc(p->arena, bytes);
+        memcpy(copy, fields.items, bytes);
+        sd->fields = copy;
+    }
+    sd->type_id = TID_INVALID;
+    return sd;
+}
+
+static EnumDecl *parse_enum(Parser *p) {
+    const Token *name_tok;
+    VariantDeclVec variants = {NULL, 0, 0};
+    EnumDecl *ed;
+    advance(p); /* enum */
+    name_tok = peek(p);
+    if (name_tok->kind != TK_IDENT) {
+        fail(p, E0202, name_tok->span.offset, "expected type name");
+        return NULL;
+    }
+    advance(p);
+    if (!expect_kind(p, TK_LBRACE, "expected '{'", NULL)) {
+        return NULL;
+    }
+    while (peek(p)->kind != TK_RBRACE) {
+        const Token *t = peek(p);
+        VariantDecl vd;
+        if (t->kind == TK_EOF) {
+            fail(p, E0202, t->span.offset, "expected '}'");
+            return NULL;
+        }
+        if (t->kind != TK_IDENT) {
+            fail(p, E0201, t->span.offset, "expected variant name");
+            return NULL;
+        }
+        if (variants.len == AEGIR_MAX_ENUM_VARIANTS) {
+            fail(p, E0205, t->span.offset, "too many enum variants (max 64)");
+            return NULL;
+        }
+        memset(&vd, 0, sizeof(vd));
+        advance(p);
+        vd.name = ident_from_token(p, t);
+        if (peek(p)->kind == TK_LPAREN) {
+            TypeRefVec payload = {NULL, 0, 0};
+            advance(p); /* ( */
+            if (peek(p)->kind == TK_RPAREN) {
+                fail(p, E0202, peek(p)->span.offset,
+                     "expected payload type");
+                return NULL;
+            }
+            while (true) {
+                TypeRef tr;
+                const Token *pt = peek(p);
+                if (payload.len == AEGIR_MAX_VARIANT_PAYLOAD) {
+                    fail(p, E0205, pt->span.offset,
+                         "too many payload types (max 16)");
+                    return NULL;
+                }
+                if (!parse_type(p, &tr)) {
+                    return NULL;
+                }
+                typerefvec_push(p, &payload, tr);
+                if (peek(p)->kind == TK_COMMA) {
+                    advance(p);
+                    continue;
+                }
+                if (peek(p)->kind == TK_RPAREN) {
+                    break;
+                }
+                fail(p, E0202, peek(p)->span.offset, "expected ',' or ')'");
+                return NULL;
+            }
+            advance(p); /* ) */
+            vd.npayload = payload.len;
+            if (payload.len > 0) {
+                size_t bytes = payload.len * sizeof(TypeRef);
+                TypeRef *copy = (TypeRef *)arena_alloc(p->arena, bytes);
+                memcpy(copy, payload.items, bytes);
+                vd.payload = copy;
+            }
+        }
+        variantdeclvec_push(p, &variants, vd);
+        if (peek(p)->kind == TK_COMMA) {
+            advance(p);
+            if (peek(p)->kind == TK_RBRACE) {
+                fail(p, E0202, peek(p)->span.offset,
+                     "expected variant name");
+                return NULL;
+            }
+            continue;
+        }
+        if (peek(p)->kind == TK_RBRACE) {
+            break;
+        }
+        fail(p, E0202, peek(p)->span.offset, "expected ',' or '}'");
+        return NULL;
+    }
+    if (variants.len == 0) {
+        fail(p, E0202, peek(p)->span.offset, "expected variant declaration");
+        return NULL;
+    }
+    advance(p); /* } */
+    ed = (EnumDecl *)arena_alloc(p->arena, sizeof(EnumDecl));
+    memset(ed, 0, sizeof(*ed));
+    ed->name = ident_from_token(p, name_tok);
+    ed->name_offset = name_tok->span.offset;
+    ed->nvariants = variants.len;
+    if (variants.len > 0) {
+        size_t bytes = variants.len * sizeof(VariantDecl);
+        VariantDecl *copy = (VariantDecl *)arena_alloc(p->arena, bytes);
+        memcpy(copy, variants.items, bytes);
+        ed->variants = copy;
+    }
+    ed->type_id = TID_INVALID;
+    return ed;
+}
+
+static TypeId program_add_type(Parser *p, Program *prog, TypeKind kind,
+                               StructDecl *sd, EnumDecl *ed) {
+    if (prog->ntypes == prog->types_cap) {
+        size_t new_cap = prog->types_cap == 0 ? 16 : prog->types_cap * 2;
+        if (new_cap < prog->types_cap) {
+            internal_error_fatal("type table vector overflow");
+        }
+        prog->types = (TypeDef *)arena_grow(p->arena, prog->types,
+                                            prog->ntypes, new_cap,
+                                            sizeof(TypeDef));
+        prog->types_cap = new_cap;
+    }
+    {
+        TypeDef *td = &prog->types[prog->ntypes];
+        memset(td, 0, sizeof(*td));
+        td->kind = kind;
+        td->base = 0;
+        td->st = sd;
+        td->en = ed;
+        return (TypeId)prog->ntypes++;
+    }
 }
 
 static bool program_push(Parser *p, Program *prog, FunctionDecl *fn) {
@@ -863,6 +1532,60 @@ static bool program_push(Parser *p, Program *prog, FunctionDecl *fn) {
     return true;
 }
 
+static void program_push_struct(Parser *p, Program *prog, StructDecl *sd) {
+    if (prog->nstructs == prog->structs_cap) {
+        size_t new_cap = prog->structs_cap == 0 ? 8 : prog->structs_cap * 2;
+        if (new_cap < prog->structs_cap) {
+            internal_error_fatal("program vector overflow");
+        }
+        prog->structs = (StructDecl **)arena_grow(
+            p->arena, prog->structs, prog->nstructs, new_cap,
+            sizeof(StructDecl *));
+        prog->structs_cap = new_cap;
+    }
+    prog->structs[prog->nstructs++] = sd;
+}
+
+static void program_push_enum(Parser *p, Program *prog, EnumDecl *ed) {
+    if (prog->nenums == prog->enums_cap) {
+        size_t new_cap = prog->enums_cap == 0 ? 8 : prog->enums_cap * 2;
+        if (new_cap < prog->enums_cap) {
+            internal_error_fatal("program vector overflow");
+        }
+        prog->enums = (EnumDecl **)arena_grow(
+            p->arena, prog->enums, prog->nenums, new_cap, sizeof(EnumDecl *));
+        prog->enums_cap = new_cap;
+    }
+    prog->enums[prog->nenums++] = ed;
+}
+
+static void program_push_item(Parser *p, Program *prog, TopItemKind kind,
+                              void *ptr) {
+    if (prog->nitems == prog->items_cap) {
+        size_t new_cap = prog->items_cap == 0 ? 8 : prog->items_cap * 2;
+        if (new_cap < prog->items_cap) {
+            internal_error_fatal("program item vector overflow");
+        }
+        prog->items = (TopItem *)arena_grow(p->arena, prog->items,
+                                            prog->nitems, new_cap,
+                                            sizeof(TopItem));
+        prog->items_cap = new_cap;
+    }
+    prog->items[prog->nitems].kind = kind;
+    prog->items[prog->nitems].ptr = ptr;
+    prog->nitems++;
+}
+
+static void init_builtin_types(Parser *p, Program *prog) {
+    TypeKind k;
+    for (k = TY_VOID; k <= TY_STR; k = (TypeKind)(k + 1)) {
+        TypeId id = program_add_type(p, prog, k, NULL, NULL);
+        if (id != (TypeId)k) {
+            internal_error_fatal("builtin type table misordered");
+        }
+    }
+}
+
 bool parse_source(const SourceFile *src, const TokenList *tokens, Arena *arena,
                   Diag *diag, Program **out) {
     Parser p;
@@ -877,23 +1600,43 @@ bool parse_source(const SourceFile *src, const TokenList *tokens, Arena *arena,
 
     *out = NULL;
     prog = (Program *)arena_alloc(arena, sizeof(Program));
-    prog->funcs = NULL;
-    prog->nfuncs = 0;
-    prog->funcs_cap = 0;
-    prog->main_index = 0;
+    memset(prog, 0, sizeof(*prog));
+    init_builtin_types(&p, prog);
 
     while (peek(&p)->kind != TK_EOF) {
         const Token *t = peek(&p);
-        FunctionDecl *fn;
+        if (t->kind == TK_KW_STRUCT) {
+            StructDecl *sd = parse_struct(&p);
+            if (sd == NULL) {
+                return false;
+            }
+            sd->type_id = program_add_type(&p, prog, TY_STRUCT, sd, NULL);
+            program_push_struct(&p, prog, sd);
+            program_push_item(&p, prog, TOP_STRUCT, sd);
+            continue;
+        }
+        if (t->kind == TK_KW_ENUM) {
+            EnumDecl *ed = parse_enum(&p);
+            if (ed == NULL) {
+                return false;
+            }
+            ed->type_id = program_add_type(&p, prog, TY_ENUM, NULL, ed);
+            program_push_enum(&p, prog, ed);
+            program_push_item(&p, prog, TOP_ENUM, ed);
+            continue;
+        }
         if (!is_type_start_token(t)) {
-            fail(&p, E0201, t->span.offset, "expected function declaration");
+            fail(&p, E0201, t->span.offset, "expected declaration");
             return false;
         }
-        fn = parse_function(&p);
-        if (fn == NULL) {
-            return false;
+        {
+            FunctionDecl *fn = parse_function(&p);
+            if (fn == NULL) {
+                return false;
+            }
+            program_push(&p, prog, fn);
+            program_push_item(&p, prog, TOP_FUNCTION, fn);
         }
-        program_push(&p, prog, fn);
     }
     *out = prog;
     return true;

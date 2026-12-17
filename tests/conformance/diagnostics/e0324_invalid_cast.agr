@@ -1,0 +1,8 @@
+// test: e0324_invalid_cast
+// expect-error: E0324
+// expect-error-span: 6:15-6:16
+i32 main() {
+    str s = "x";
+    i32 n = s as i32;
+    return 0;
+}

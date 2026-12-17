@@ -1,4 +1,4 @@
-# Aegir M0 — Expressions and Evaluation
+# Aegir M1 — Expressions and Evaluation
 
 This section defines expression evaluation, operator semantics, traps, and the
 exact observable output of the builtins. Typing rules are in §03; syntax and
@@ -30,8 +30,34 @@ short-circuit operators `&&` and `||`:
   store it in `x`.
 * **Conditions:** evaluate the condition expression; then choose the branch
   (`if`) or exit/repeat (`while`).
+* **Struct literals:** evaluate each field initializer expression in **source
+  order** (the order written, regardless of declaration order), then construct
+  the struct value. The field expression results are stored into their
+  declared fields after all are evaluated; side effects (prints/traps) occur in
+  source order.
+* **Enum constructors:** evaluate payload expressions left-to-right in source
+  order, then construct the enum value with its tag.
+* **Field access `base.field`:** evaluate `base` to a value/place, then read
+  the field. Reading a field does not move a struct variable and has no side
+  effect beyond evaluating `base`; auto-deref through a reference reads the
+  referenced struct.
+* **Casts `e as T`:** evaluate `e`, then convert the value exactly per §04.12.
+  Casts are total and never trap.
+* **Borrows `&x` / `&mut x`:** create a reference view of the local variable
+  without evaluating/copying its value; no output or trap occurs at borrow
+  creation (conflicts are compile-time `E0402`/`E0405`). The borrow's static
+  lifetime is described in §07.2.
+* **Dereference `*r`:** evaluate the reference expression `r`, then read the
+  pointed-to Copy value; no user-visible side effect beyond evaluating `r`.
+  Dereferencing a non-Copy value in value position is a compile-time `E0407`.
+* **Match statement:** evaluate the scrutinee local variable once (a read, not
+  a move); choose the first arm whose variant matches the runtime tag (arms
+  are mutually exclusive because duplicate variants are rejected), bind the
+  payload values to the arm's binding locals left-to-right, then execute that
+  arm's body. No other arm body is executed. Match is exhaustive so exactly
+  one arm matches for every runtime value.
 
-The only observable effects in M0 are output from the print builtins and
+The only observable effects in M1 are output from the print builtins and
 runtime traps. Because output order and trap timing are observable, all
 evaluation order rules above are normative.
 
@@ -48,7 +74,11 @@ evaluation order rules above are normative.
   of the value.
 * **Identifier expressions** produce the current value of the resolved local
   variable or parameter. Top-level function names and builtin names are not
-  values (`E0316`).
+  values (`E0316`). A non-Copy struct/enum variable used in a consuming value
+  context is **moved** (the expression yields its value and the binding becomes
+  moved, §07.1); a Copy variable is copied. Reading a moved variable is
+  `E0401`; reading a variable currently mutably borrowed is `E0402`. Struct
+  field access and borrows read without moving the base variable.
 
 ## §04.3 Calls
 
@@ -60,13 +90,24 @@ restrictions beyond the runtime call-depth limit.
 
 * Arguments are checked against the callee's parameter types with no implicit
   conversion (§03.3). Argument count and types are fixed at compile time.
+  Struct/enum arguments are passed by value, moving the argument value from a
+  variable when the argument is a variable expression (§07.1). Reference
+  parameters (`&T`/`&mut T`) accept a borrow expression of the matching base
+  type and mutability, or a reference parameter variable reborrowed for the
+  call; mutability/base mismatches are `E0306` at the argument (`&` token for
+  borrow expressions). Borrow expressions passed as call arguments create a
+  temporary borrow that is active while evaluating all arguments of that call
+  and during the call itself, and ends when the call expression completes
+  (§07.2).
 * Calling a user function creates a new activation frame. Arguments are
-  passed by value. The maximum number of simultaneously active user-function
-  activations (including `main` as the first activation) is **1024**. A call
-  that would create activation 1025 MUST trap with `R0003` before entering the
-  callee and before executing any of its body. The failed call's arguments have
-  already been evaluated (left-to-right) per §04.1. Builtin calls do not create
-  user activations and do not count toward the limit.
+  passed by value (or by borrowed view for reference parameters). The maximum
+  number of simultaneously active user-function activations (including `main`
+  as the first activation) is **1024**. A call that would create activation
+  1025 MUST trap with `R0003` before entering the callee and before executing
+  any of its body. The failed call's arguments have already been evaluated
+  (left-to-right) per §04.1. Builtin calls do not create user activations and
+  do not count toward the limit. Returning a non-Copy struct/enum value moves
+  the value to the call result; the caller receives an owned temporary value.
 * Recursion and mutual recursion are allowed.
 * A call to a `void` function produces no value; it may only be used as the
   complete expression of an expression statement (§03.4). A call to a
@@ -110,9 +151,25 @@ normally or after a trap (§08).
     `i64`), the mathematical result is not representable and the operation
     traps with `R0002`. Otherwise the result is the exact negation.
   * Unary `-` on `u32`/`u64`/`bool`/`str`/`void` is a compile-time error
-    (`E0314`); unsigned negation does not wrap in M0.
-* **Unary `!`** applies only to `bool`: `!true` is `false`, `!false` is `true`.
-  It never traps. Any non-bool operand is `E0314`.
+    (`E0314`); unsigned negation does not wrap in M1.
+* **Unary `!`** applies only to `bool`: `!true` is `false`, `!false` is
+  `true`. It never traps. Any non-bool operand is `E0314`.
+* **Unary `*` (dereference):** the operand MUST be a local reference parameter
+  identifier (`&T` or `&mut T`); otherwise `E0329` at the `*` token (and
+  undeclared names are `E0301`/`E0316`). The result type is `T`; reading a
+  non-Copy `T` (struct/enum) by value is `E0407` at `*`. Reading through `&T`
+  and `&mut T` is allowed, and reading while the reference binding has an
+  active mutable borrow is `E0402`. `*r` in assignment-target position is
+  handled by §05.3 and may write through `&mut T` only.
+* **Unary `&` / `&mut` (borrow):** the operand MUST be exactly one local
+  variable identifier that is not itself a reference type and not moved;
+  otherwise `E0405` at the `&` token (or `E0401` if the target is moved;
+  undeclared/function targets use `E0301`/`E0316`). The result type is `&T`
+  (shared, read-only) or `&mut T` (unique, mutable) where `T` is the target's
+  type. Borrow creation checks conflicts per §07.2 (`E0402` at the `&` token)
+  and creates a temporary borrow (lifetime §07.2). `&T`/`&mut T` are valid only
+  where a reference type is expected (reference parameter arguments; other
+  contexts result in the normal type-mismatch diagnostics).
 
 ## §04.6 Arithmetic operators
 
@@ -210,20 +267,28 @@ Examples:
 * `!true || true` is `true` (`!` binds tighter than `||`).
 * `-7 / 2` is `-3` (`-` binds to the literal `7`, not the division result).
 * `1 - 2 - 3` is `-4`.
+* `p.x + 1` reads field `x` first (postfix binds tightest).
+* `-1 as u32` is `(-1) as u32` (unary binds tighter than `as`), yielding
+  `4294967295`; `x as i32 as i64` is `(x as i32) as i64`.
+* `*r.x` parses as `*(r.x)` and is rejected by sema (`E0329`) because `r.x` is
+  not a reference; `(*r).x` dereferences first and accesses a field.
 
 ## §04.10 Assignment and expression statements
 
-Assignment is a statement form (`ident = expression;`, §05.3), **not** an
+Assignment is a statement form (`lvalue = expression;`, §05.3), **not** an
 expression: it produces no value, cannot be chained (`x = y = 1;` is a syntax
 error), and cannot appear inside another expression or as a call argument.
-Compound assignment (`+=`, etc.) does not exist in M0.
+The lvalue forms are a local identifier, a field chain rooted at an identifier
+(`p.x = v;`), and a dereference of a reference parameter (`*r = v;`; requires
+`&mut`). Compound assignment (`+=`, etc.) does not exist in M1.
 
 An expression statement evaluates its expression and discards the result. A
 `void` call is allowed as an expression statement; a non-`void` call, literal
 expression, or operator expression is also allowed and its value is discarded.
-For an untyped integer expression with no expected type, `i32` is used and
-range-checked (§03.4), so `1 + 2;` is valid, `4294967295;` reports `E0317`,
-and `print_nl();` is valid.
+Discarding a non-Copy struct/enum variable expression moves (and drops) it
+from the binding (§07.1). For an untyped integer expression with no expected
+type, `i32` is used and range-checked (§03.4), so `1 + 2;` is valid,
+`4294967295;` reports `E0317`, and `print_nl();` is valid.
 
 ## §04.11 Runtime traps summary
 
@@ -241,3 +306,62 @@ can only come from defined checks in well-typed programs:
 Compile-time errors never produce a trap, and runtime traps never produce a
 compile-time diagnostic. `lang check` never executes code and therefore never
 traps.
+
+## §04.12 Cast semantics
+
+Given a source value `v` with integer or `bool` type `S` and target integer
+type `T`, `v as T` is defined exactly by bit extension/truncation:
+
+1. Obtain a 64-bit raw pattern `raw` from the source:
+   * `bool`: `1` for `true`, `0` for `false`;
+   * `i32` or `i64`: sign-extend the source two's-complement bit pattern to 64
+     bits (so `-1` yields `raw = 2^64 - 1`);
+   * `u32` or `u64`: zero-extend the source unsigned bit pattern to 64 bits.
+2. Produce the target:
+   * `i32` / `u32`: keep the low 32 bits of `raw`; `i32` interprets those bits
+     as two's-complement signed 32-bit (`0xFFFFFFFF` -> `-1`), `u32` as
+     unsigned 32-bit;
+   * `i64` / `u64`: keep all 64 bits of `raw`; `i64` interprets them as
+     two's-complement signed 64-bit, `u64` as unsigned 64-bit.
+
+Examples: `-1` (`i32`) `as u32` -> `4294967295`; `-1` (`i32`) `as u64` ->
+`18446744073709551615`; `4294967295u32 as i32` -> `-1`; `4294967296i64 as
+i32` -> `0`; `4294967295u32 as i64` -> `4294967295`; `true as i32` -> `1`;
+`false as u64` -> `0`. Casts never trap; there is no checked/cast-to-Option.
+
+## §04.13 Struct and enum values
+
+* A struct literal evaluates fields in source order (§04.1) and produces a
+  temporary struct value with all declared fields set. Reading a field
+  (`base.field`) returns the stored Copy scalar; assigning a field mutates the
+  struct value in place (only permitted on a mutable local or through `&mut`).
+* An enum constructor evaluates payload expressions left-to-right and produces
+  a temporary enum value with its variant tag and payload. Copying/moving an
+  enum value transfers the tag and all payload Copy values.
+* Struct and enum values are not comparable with `==`/`!=`, not usable in
+  arithmetic/logical/relational operators (`E0314`), not printable directly
+  (use fields/payloads with the print builtins), and not castable (`E0324`).
+
+## §04.14 Match execution
+
+Match is a statement (§05). It reads the scrutinee local once without moving
+it. Arms are checked in source order; at runtime the unique arm whose variant
+tag equals the scrutinee's variant is selected (duplicate arms are
+compile-time `E0326`, missing variants `E0325`). The matched arm's payload
+entries are bound left-to-right to fresh Copy local variables and the arm body
+statement executes. Control then continues after the match statement (or
+returns/breaks/continues as the arm body specifies). No arm fallthrough or
+implicit break value exists. Assigning to the scrutinee inside an arm is
+rejected statically (`E0403`) because it is shared-borrowed for the match.
+
+## §04.15 Reference evaluation and dereference
+
+A reference value is a non-owning view of a local variable created by a borrow
+expression and passed to a function parameter. Reading `*r` reads the current
+pointed-to Copy value; writing `*r = v` writes the pointed-to value (requires
+`&mut`). Field access on a reference to a struct auto-dereferences: `r.x`
+reads field `x` of the referenced struct and `r.x = v` mutates it (requires
+`&mut`; shared `&` mutation is `E0404`). References are never null, never
+outlive a call boundary, and cannot be stored, returned, or created to a
+non-local; therefore no dangling reference can be formed in a well-typed M1
+program.

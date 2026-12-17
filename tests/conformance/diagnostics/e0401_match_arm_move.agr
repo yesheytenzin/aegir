@@ -1,0 +1,15 @@
+// test: e0401_match_arm_move
+// expect-error: E0401
+// expect-error-span: 13:15-13:16
+struct P { i32 x; }
+enum E { A, B }
+i32 main() {
+    E e = E::A;
+    P p = P { x: 1 };
+    match (e) {
+        E::A => { P q = p; }
+        E::B => { }
+    }
+    print_i32(p.x);
+    return 0;
+}

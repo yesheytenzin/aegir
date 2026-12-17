@@ -25,12 +25,12 @@
 #define MAX_SOURCE_SIZE 16777216u
 #define MAX_SOURCE_READ (MAX_SOURCE_SIZE + 1u)
 
-static const char *const VERSION_LINE = "aegir 0.1.0-m0\n";
+static const char *const VERSION_LINE = "aegir 0.2.0-m1\n";
 static const char *const USAGE_LINE =
     "usage: lang run <file.agr> [-- args...] | lang check <file.agr> | "
     "lang version | lang --help\n";
 static const char *const HELP_TEXT =
-    "lang - Aegir compiler and VM (M0)\n"
+    "lang - Aegir compiler and VM (M1)\n"
     "\n"
     "usage:\n"
     "  lang run <file.agr> [-- args...]\n"

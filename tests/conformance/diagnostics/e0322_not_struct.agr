@@ -1,0 +1,7 @@
+// test: e0322_not_struct
+// expect-error: E0322
+// expect-error-span: 6:14-6:15
+i32 main() {
+    i32 x = 1;
+    return x.y;
+}

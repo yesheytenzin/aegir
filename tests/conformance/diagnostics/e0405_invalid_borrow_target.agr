@@ -1,0 +1,9 @@
+// test: e0405_invalid_borrow_target
+// expect-error: E0405
+// expect-error-span: 7:7-7:8
+void f(&i32 x) { }
+i32 main() {
+    i32 a = 1;
+    f(&(a));
+    return 0;
+}

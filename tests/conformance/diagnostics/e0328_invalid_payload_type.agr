@@ -1,0 +1,8 @@
+// test: e0328_invalid_payload_type
+// expect-error: E0328
+// expect-error-span: 5:12-5:13
+struct P { i32 x; }
+enum E { A(P) }
+i32 main() {
+    return 0;
+}

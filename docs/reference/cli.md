@@ -1,15 +1,15 @@
-# `lang` CLI reference (M0)
+# `lang` CLI reference (M1)
 
-This page documents the command-line interface of the Aegir `0.1.0-m0` (M0)
-compiler. The M0 compiler is invoked as `lang`. It has exactly four
+This page documents the command-line interface of the Aegir `0.2.0-m1` (M1)
+compiler. The M1 compiler is invoked as `lang`. It has exactly four
 operations: `run`, `check`, `version`, and `--help`. There are no other
-subcommands, flags, configuration files, or manifests in M0.
+subcommands, flags, configuration files, or manifests in M1.
 
 The normative specification fixes the four operations, streams, exit codes,
 and diagnostic/trap formats, but does not prescribe the exact `lang --help`
 text, the exact usage-error `<message>` wording, or how tokens after `--` are
-handled. This page records the M0 CLI contract for those details; tokens after
-the first `--` are accepted and ignored because M0 programs have no `argv`.
+handled. This page records the M1 CLI contract for those details; tokens after
+the first `--` are accepted and ignored because M1 programs have no `argv`.
 
 ## Synopsis
 
@@ -30,9 +30,9 @@ compiler, shell, or subprocess.
 
 * `<file.agr>` is required, must end with the exact lowercase extension
   `.agr`, and must be readable. It is the only source file compiled; there are
-  no imports or extra inputs in M0.
-* Everything after the first `--` is accepted and **ignored** in M0. Programs
-  have no `argv` or argument-reading builtin in M0; the tokens after `--` are
+  no imports or extra inputs in M1.
+* Everything after the first `--` is accepted and **ignored** in M1. Programs
+  have no `argv` or argument-reading builtin in M1; the tokens after `--` are
   reserved for future use and are not inspected (even if they look like
   options or `--help`).
 * If compilation produces a diagnostic (`E####`), the diagnostic is written to
@@ -41,7 +41,7 @@ compiler, shell, or subprocess.
   builtin writes. A runtime trap writes one `runtime error[R####]: ...` line
   to stderr and exits 101. Otherwise the exit code is `main`'s returned `i32`
   masked to its low 8 bits (`r & 0xFF`, 0..255).
-* There are no options before `<file.agr>` in M0 (other than the command
+* There are no options before `<file.agr>` in M1 (other than the command
   itself); any token starting with `-` in the file position is a usage error.
 
 ### `lang check <file.agr>`
@@ -60,7 +60,7 @@ that `main` exists with signature `i32 main()`.
 Prints exactly one line to stdout and exits 0:
 
 ```text
-aegir 0.1.0-m0
+aegir 0.2.0-m1
 ```
 
 No arguments are accepted.
@@ -70,7 +70,7 @@ No arguments are accepted.
 Prints the help text to stdout and exits 0. The exact text is:
 
 ```text
-lang - Aegir compiler and VM (M0)
+lang - Aegir compiler and VM (M1)
 
 usage:
   lang run <file.agr> [-- args...]
@@ -109,7 +109,7 @@ Conditions (all exit 2, stdout empty):
 | input path does not end in `.agr` | `input file must have .agr extension` |
 | input cannot be opened or read | `cannot read '<path>': <reason>` |
 
-In M0, the suggested `<message>` strings above are the canonical wording; the
+In M1, the suggested `<message>` strings above are the canonical wording; the
 `lang: error:` prefix and the usage line are fixed. Usage errors have no
 `E####` code and no source span. `<path>` is the file operand exactly as
 passed on the command line.
@@ -131,7 +131,7 @@ For `lang check`, `lang version`, and `lang --help`, any token starting with
 | Exit code | Meaning |
 |---|---|
 | `0` | `lang check` succeeded (no diagnostics); `lang version`/`lang --help` succeeded; `lang run` returned from `main` with low 8 bits equal to 0 |
-| `1` | Compile-time diagnostic (`E0101`–`E0319`) from `lang check` or `lang run`, or internal compiler error `E0000` (`lang: internal error[E0000]: <detail>`). No program code ran. |
+| `1` | Compile-time diagnostic (`E0101`–`E0407`) from `lang check` or `lang run`, or internal compiler error `E0000` (`lang: internal error[E0000]: <detail>`). No program code ran. |
 | `2` | CLI usage/environment error (table above); also unreadable file or wrong extension |
 | `101` | Runtime trap (`R0000`–`R0003`) from `lang run` |
 | any other `0..255` | Normal `lang run` completion: `main`'s returned `i32 & 0xFF`. Values 1, 2, and 101 can therefore also be normal program results; they are distinguishable because a normal result produces no diagnostic/trap line on stderr. |
@@ -203,7 +203,7 @@ exact. `lang check` never executes code and therefore never produces a trap.
 
 ## Deferred CLI features
 
-The following are **not** in M0 and are deferred to a later milestone:
+The following are **not** in M1 and remain deferred to a later milestone (M1 adds structs/enums, match, casts, moves, and parameter references only; they do not change the CLI):
 
 * `--json` diagnostics (not accepted; passing it exits 2 as an unknown
   option). A minimal JSON schema will be specified normatively when it is
@@ -213,7 +213,7 @@ The following are **not** in M0 and are deferred to a later milestone:
 * Additional commands: `build`, `test`, `run --release`, `verify`, `bench`,
   `fmt`, `doc`, `spec-check`, `lint`, `lsp`.
 * Reading program arguments after `--` (accepted syntactically and ignored in
-  M0).
+  M1).
 * Multiple input files, directories, packages, manifests, caching, and
   incremental builds.
 

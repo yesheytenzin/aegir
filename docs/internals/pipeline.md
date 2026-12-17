@@ -1,35 +1,40 @@
-# Aegir M0 compiler pipeline
+# Aegir M1 compiler pipeline
 
-This page explains how an M0 `.agr` source file becomes observable program
+This page explains how an M1 `.agr` source file becomes observable program
 behavior: the stages, their module boundaries, the diagnostic/trap model, the
-test gates, and what is deferred beyond M0.
+test gates, and what is deferred beyond M1. The normative specification is
+[`spec/`](../../spec/00-overview.md).
 
 ## Invariants
 
-The M0 implementation must preserve these properties on every input within the
+The M1 implementation preserves these properties on every input within the
 normative limits:
 
 - **Fixed phase order.** Driver/read → lex → parse → semantic check →
-  lower/encode/verify → VM execute (`lang run` only). See
+  lower/encode/decode/verify → VM execute (`lang run` only). See
   [`spec/00-overview.md` §00.4](../../spec/00-overview.md) and
   [`spec/08-errors.md` §08.1](../../spec/08-errors.md).
-- **At most one diagnostic per invocation.** A lexical error anywhere in the
-  file takes precedence over any syntax or semantic error; a syntax error takes
-  precedence over a semantic error. Each phase stops at its first error.
-- **Deterministic diagnostics.** The same input produces the same code, line,
-  byte column, and base message every time. Message wording starts with the
-  registered base message in [`spec/diagnostics.md`](../../spec/diagnostics.md).
+- **At most one diagnostic per invocation.** A lexical error anywhere takes
+  precedence over syntax, which takes precedence over semantic errors. Each
+  phase stops at its first error.
+- **Deterministic diagnostics.** Same input produces the same code, line,
+  byte column, and base message. Messages start with the registered base
+  message in [`spec/diagnostics.md`](../../spec/diagnostics.md).
 - **No safe-code undefined behavior.** A well-typed program either has a
   defined result or traps with a registered `R####` code; `lang check` never
-  executes code and never traps.
+  executes code and never traps. Moves/borrows prevent use-after-move,
+  dangling references, and mutable alias conflicts statically.
 - **Observable behavior is exactly stdout bytes, stderr bytes, and exit code.**
-  Internal IR, bytecode encoding, and memory layout are implementation details.
+  Internal IR, type-table/bytecode encoding, arena layout, and memory layout
+  are implementation details.
 - **Limits are enforced before they can exhaust the host.** File size (16 MiB),
-  identifier length (255 bytes), integer literal value (`0..2^64-1`), string
-  literal decoded length (65,535 bytes), block/statement/expression depth
-  (256), parameters (255), and runtime call depth (1024 active user
-  activations) are normative and fail with the specified `E0205`/`E0105`/
-  `E0106`/`E0107`/`R0003` code.
+  identifier/string/int limits, block/statement/expression depth (256),
+  parameters (255), struct fields (16), enum variants (64), payload entries
+  (16), and runtime call depth (1024 active user activations) fail with the
+  specified `E0205`/`E0105`/`E0106`/`E0107`/`R0003` codes.
+- **No hidden GC/RC/clone.** Moves, borrows, field access, and casts are O(1)
+  semantic operations (§07.4); the interpreter arena for aggregates is
+  reclaimed at VM exit.
 
 ## Design
 
@@ -42,167 +47,128 @@ normative limits:
   [driver] ── CLI args, .agr extension, read file, file-size limit (E0205)
       │
       ▼
-  [lexer] ── UTF-8/BOM/NUL, tokens, comments, literals, E01xx; whole file first
-      │  token stream (positions = 1-based line, 1-based byte column)
+  [lexer] ── UTF-8/BOM/NUL, tokens (. : :: => &, keywords), literals, E01xx
+      │  token stream (positions = 1-based line, byte column)
       ▼
   [parser] ── recursive descent + precedence climbing against grammar.ebnf
-      │  AST (spans) + parser limits E0205; syntax errors E02xx
+      │  AST (spans, struct/enum/match/cast/borrow forms); limits E0205; E02xx
       ▼
-  [sema] ── signature pass → main check → body pass
-      │  typed AST (real types; untyped integer literals resolved); E03xx
+  [sema] ── type declaration pass → signature pass → main check → body pass
+      │  typed AST: TypeIds, fields/variants, casts, local slots, call targets,
+      │  move states, borrow records; E03xx/E04xx
       ├── lang check stops here: success exit 0, stdout/stderr empty
       ▼
-  [ir] ── lower typed AST to typed IR
+  [ir/lower] ── lower typed AST + Program type table to BcModule (bytecode v2)
       │
       ▼
-  [bytecode] ── encode IR to bytecode; verify bytecode
-      │
+  [bytecode] ── encode module, decode untrusted bytes, verify type table +
+      │           CFG/abstract stack/operand types (internal E0000 if broken)
       ▼
-  [vm/runtime] ── stack-based execution from main
+  [vm/runtime] ── stack VM with aggregate arena and local/reference values
       │  print builtins → stdout; traps R0001/R0002/R0003 (or R0000) → stderr
       ▼
   exit code: main's i32 & 0xFF, or 101 on trap
 ```
 
 `lang run` is a compile-then-execute model: the VM executes bytecode produced
-in-process; `lang run` does not invoke an external compiler, shell, or
-subprocess. `lang check` runs only through the semantic checker.
+in-process; it does not invoke an external compiler, shell, or subprocess.
+`lang check` runs only through the semantic checker.
 
 ### Module boundaries
 
-The M0 compiler is organized by pipeline stage under `src/` (see the
-[repository layout](../../README.md#repository-layout)). Each stage has one
-responsibility and a narrow interface to its neighbours; later stages must not
-re-run earlier phases.
-
 | Module | Responsibility | May depend on |
 |---|---|---|
-| Driver / CLI | Parse the four M0 commands, validate `.agr` extension and operands, read source bytes, enforce file-size limit, own stdout/stderr and exit codes (`0`/`1`/`2`/`101`). | Common diagnostics, front end, VM |
-| Common | Source spans/positions (byte offset → line and byte column), diagnostic registry base messages, three-line caret rendering, internal error format `lang: internal error[E0000]: <detail>`. | Host C library only |
-| Lexer | Validate UTF-8/BOM/NUL and scan the whole file into tokens with spans; enforce identifier/int/string limits; emit `E01xx` and file-size/lexical `E0205` rules. | Common |
-| Parser / AST | Consume tokens with at most two-token lookahead; build spanned AST nodes matching `grammar/grammar.ebnf`; enforce nesting/depth/parameter limits; emit `E02xx`/`E0205`. | Lexer tokens, Common, AST |
-| Semantic checker (sema) | Collect top-level signatures, check `main`, resolve names in value/function/type namespaces, type expressions with contextual integer literals, check statements/returns, apply guaranteed-return analysis; emit `E03xx`. | AST, Common |
-| Typed IR | Lower the typed AST into a typed IR with explicit types on values and operations; no re-typechecking or source parsing. | Typed AST, Common |
-| Bytecode encoder/verifier | Encode typed IR to bytecode and verify structural invariants (stack effect, jump targets, operand types) before execution; malformed bytecode is an internal defect (`E0000`/`R0000`). | Typed IR, Common |
-| VM / runtime | Execute verified bytecode from `main`; implement the seven print builtins, signed/unsigned arithmetic semantics, call-depth tracking (1024), and traps `R0001`/`R0002`/`R0003`; flush stdout before exit/trap. | Bytecode, Common |
-| Reference interpreter (`tools/reference/`) | Independent executable semantics oracle for differential tests; not linked into the compiler binary and not part of the `lang` CLI. | Host runtime only |
-
-The compiler binary contains the driver and stages; `tools/reference` and the
-conformance runner are separate test-harness components. The M0 CLI does not
-expose internal stages, IR dumps, or `--json` diagnostics.
+| Driver / CLI | Parse the four CLI commands, validate `.agr` extension/operands, read source, enforce file-size limit, own stdout/stderr/exit codes (`0`/`1`/`2`/`101`). | Common, front end, VM |
+| Common | Source spans/positions (byte offset → line/byte column), diagnostic registry/base messages, three-line caret rendering, internal error format `lang: internal error[E0000]: <detail>`. | Host C library |
+| Lexer | Validate UTF-8/BOM/NUL; scan whole file into tokens; recognize 20 keywords and new punctuation; enforce lexical limits; emit `E01xx`/file-size `E0205`. | Common |
+| Parser / AST | Consume tokens with bounded lookahead; build spanned AST matching `grammar/grammar.ebnf` (top_decl, struct/enum, match, variant, struct literals, casts, borrow/deref, lvalue assignments); enforce section 02.6 limits (`E0205`, including 16/64/16 aggregate limits). | Lexer tokens, Common, AST |
+| Semantic checker (sema) | Type-declaration pass (collect/validate struct/enums, Copy scalar fields/payloads, duplicates), signature pass, main check, body pass: resolve TypeIds (including interned reference types), type expressions/literals/casts/match/constructors/fields, move-state tracking and merges, borrow conflict records, reference parameter rules, guaranteed return including match; emit `E03xx`/`E04xx`. | AST, Common |
+| Typed IR / lowering | Lower typed AST and full type table (builtins, structs, enums, reference types) into `BcModule` bytecode v2 with aggregate/field/enum/cast/reference ops; internal errors via `E0000`. | Typed AST, Common |
+| Bytecode encoder/decoder/verifier | Deterministic module encoding (magic `AGRM`, version 2, strings, type table, functions), bounds-checked decode of untrusted bytes, structural/type/CFG verifier including abstract stack types over TypeIds. | Typed IR, Common |
+| VM / runtime | Execute verified bytecode from `main`; aggregate arena, value/reference representation, print builtins, checked signed arithmetic/division, call-depth limit (1024), traps `R0001`–`R0003` (`R0000` internal); flush stdout before trap. | Bytecode, Common |
+| Reference interpreter (`tools/reference/`) | Independent executable semantics oracle for differential tests; not linked into compiler binary and not part of `lang` CLI. | Host runtime only |
+| Spec-check (`tools/spec-check/`) | Validate feature matrix, grammar production coverage, diagnostic registry/docs anchors, simplicity budgets, orphan tests, and deferred probes against a built compiler. | Python stdlib, spec/, grammar/, docs/, tests/ |
 
 ### Diagnostics and traps
 
-- Compile-time diagnostics (`E####`) are rendered by Common in the exact
-  three-line form:
-
-  ```text
-  <path>:<line>:<col>: error[E####]: <message>
-    <source line text>
-    <prefix>^
-  ```
-
-  `<path>` is the operand string unchanged; `<line>` and `<col>` are 1-based
-  with byte columns; TAB bytes in the prefix are preserved as TAB. `E0000` is
-  the exception: `lang: internal error[E0000]: <detail>` on stderr, exit 1,
-  no source span or caret.
-- Runtime traps (`R####`) have no source location and write exactly one line
-  `runtime error[R####]: <message>` to stderr, flush stdout first, and exit
-  101. `R0001` uses `division by zero` for `/` and `modulo by zero` for `%`;
-  `R0002` is `integer overflow`; `R0003` is `call depth limit exceeded`;
-  `R0000` is `internal VM error` with an optional `: <detail>`.
+- Compile-time diagnostics (`E####`) are three lines: header
+  `<path>:<line>:<col>: error[E####]: <message>`, source line, caret line
+  (byte columns; tabs preserved). `E0000` uses
+  `lang: internal error[E0000]: <detail>` with no caret block.
+- The registry has 49 compile-time codes and 4 traps: `E0000`,
+  `E0101`–`E0107` (lexical), `E0201`–`E0205` (syntax/limits),
+  `E0301`–`E0319` (M0 semantics), `E0320`–`E0329` (user types/match/casts/
+  reference placement/deref), `E0401`–`E0407` (moves and borrows), and
+  `R0000`–`R0003`.
+- Runtime traps write exactly `runtime error[R####]: <message>` to stderr,
+  flush stdout first, and exit 101. `R0001` distinguishes `division by zero`
+  vs `modulo by zero`; `R0002` is `integer overflow`; `R0003` is
+  `call depth limit exceeded`; `R0000` is `internal VM error` (verified
+  bytecode from a conforming compiler must not trigger it).
 - CLI usage/environment errors exit 2 with `lang: error: <message>` plus a
-  usage line on stderr; they carry no `E####` code.
-- Exit codes: `0` for `lang check` success, `lang version`/`--help` success,
-  or `lang run` with `main & 0xFF == 0`; `1` for compile diagnostics/`E0000`;
-  `2` for CLI usage/environment errors; `101` for runtime traps; otherwise
-  `lang run` exits with `main`'s returned `i32 & 0xFF` (`0..255`).
-
-See the [error reference](../reference/errors.md) for every code and a fix,
-and the [CLI reference](../reference/cli.md) for the exact command contract.
+  usage line; they carry no `E####` code.
 
 ## Failure modes and debugging
 
-- **Diagnostic points at the wrong column or caret is misaligned** — byte
-  columns count UTF-8 bytes and tabs as one column; the caret prefix preserves
-  TAB bytes. Check the driver passes the operand path unchanged and spans use
-  the first byte of the reported token/span.
-- **A lexical error did not take precedence** — the whole file must be lexed
-  before parsing, and the lexer must report the smallest byte offset. Do not
-  stop lexing at the first token or let the parser run first.
-- **Wrong phase/code for a malformed declaration** — the parser's lookahead
-  rules and `E0204` cases are fixed in `spec/02-grammar.md` §02.1/§02.7; for
-  example `i32 x = ;` is `E0203`, `i32 x;` is `E0202`, top-level
-  `i32 x = 1;` is `E0204`.
-- **Signed overflow wrapped instead of trapping** — check the VM uses checked
-  `i32`/`i64` add/sub/mul/unary minus and `min / -1` / `min % -1`; unsigned
-  `u32`/`u64` arithmetic must wrap modulo `2^N` and never trap `R0002`.
-- **Output lost on trap** — stdout must be flushed before writing the trap
-  line and exiting 101; no extra newline is added.
-- **`R0000` on valid input** — the bytecode encoder/verifier and VM have an
-  internal defect; a verified bytecode stream from a conforming compiler must
-  not trigger it.
+- **Wrong diagnostic phase/position** — lexical errors are found over the whole
+  file first; parser errors left-to-right; sema order is type declarations,
+  signatures, main, bodies. Check the byte column and caret byte rules.
+- **M0 regressions** — M1 preserves M0's observable behavior; run all M0 and
+  M1 conformance tests plus `--ref` differential against the Python oracle.
+- **Move/borrow divergence between C and Python** — update both
+  `src/sema/sema.c` and `tools/reference/refinterp.py` with a conformance test
+  (the differential runner compares diagnostic code/line/column and outputs).
+- **Signed overflow wrapped** — VM uses checked i32/i64 add/sub/mul/neg and
+  min/-1; unsigned wraps and never traps `R0002`.
+- **`R0000` on valid input** — bytecode encoder/verifier/VM defect; verified
+  modules from valid source must not trigger it.
 - **`E0000` on hostile input** — limits must be enforced before recursion or
-  unbounded allocation; host crashes/assertions on user input are defects.
+  unbounded allocation.
 
 ## Tests and gates
 
-The M0 verification gates are:
+- `make` builds the compiler (`build/release/lang`); `make CONFIG=debug` and
+  `make CONFIG=asan` build sanitizer/debug variants with `-Werror`.
+- `make test` depends on `spec-check` and runs `tests/run-tests.sh` over
+  `tests/conformance/`; `tests/run-tests.sh --ref build/release/lang` also runs
+  the Python reference interpreter and compares stdout/stderr/exit/diagnostics.
+- `make unit` builds and runs host unit tests (`tests/unit/test_core.c`,
+  including bytecode v2 encode/decode/verify and cast/ref/struct/enum VM ops).
+- `make spec-check` runs `tools/spec-check/check_spec.py --lang $(BIN)`:
+  checks accepted feature rows have spec sections/grammar rules/tests, every
+  grammar production is covered by an accepted row, every test path exists and
+  is referenced (no orphans), every registered diagnostic has a `diag.<CODE>`
+  row with tests matching its expected code/trap, every code has an anchor in
+  `docs/reference/errors.md`, deferred rows have no tests/grammar rules and
+  point to §00.6, simplicity budgets in `spec/budgets.toml` are respected, and
+  deferred-feature probes are rejected by the built compiler.
+- `tools/reference/refinterp.py` is the independent oracle for differential
+  tests.
 
-- `make` builds the compiler (`build/release/lang`).
-- `make test` invokes `tests/run-tests.sh`, which runs the self-describing
-  conformance suite under `tests/conformance/`. Each test uses the header
-  directives from `spec/00-overview.md` §00.8: `// expect:`, `// expect-exit:`,
-  `// expect-error:`, `// expect-error-span:`, and `// expect-stderr:`.
-- `make CONFIG=asan test` runs the same suite under AddressSanitizer to catch
-  host memory errors on valid and hostile inputs.
-- `spec/features.toml` is the coverage checklist: every accepted row names its
-  spec sections, grammar productions, and conformance test paths; every
-  grammar production appears in an accepted row; every registered diagnostic
-  and trap code has a `diag.<CODE>` row (except `E0000` and `R0000`, which are
-  covered by implementation unit tests because no source program triggers
-  them).
-- `tools/reference/` provides an independent reference interpreter for
-  differential checks of stdout, stderr, and exit codes against the bytecode
-  VM.
-- `docs/reference/errors.md` has an explicit `<a id="CODE"></a>` anchor and a
-  tested fix example for every registered `E####` and `R####` code (36 codes:
-  32 compile-time including `E0000`, plus 4 traps). The coverage map in
-  [`docs/reference/coverage.md`](../reference/coverage.md) tracks grammar,
-  keywords, builtins, CLI commands, and diagnostics.
+## Deferred beyond M1
 
-Deferred tooling (`lang test`, `lang verify`, `lang bench`, `lang fmt`,
-`lang doc`, `lang spec-check`, `--json` diagnostics, warnings `W####`) is not
-part of M0; do not add M0 CLI flags that claim to provide it.
-
-## Deferred beyond M0
-
-None of the following syntax or behavior is accepted in M0; their keywords are
-not reserved (only the 15 keywords in `spec/01-lexical.md` §01.5 are
-reserved), and using their syntax yields the ordinary M0 diagnostics
-(`E0101`/`E0201`/`E0202`/`E0303`, or identifier errors where tokens are valid
-identifiers). See [`spec/00-overview.md` §00.6](../../spec/00-overview.md) and
-the `status = "deferred"` rows in
-[`spec/features.toml`](../../spec/features.toml).
+None of the following is accepted by an M1 compiler; they are listed with
+`status = "deferred"` in `spec/features.toml` and in `spec/00-overview.md`
+§00.6.
 
 | Deferred area | Items |
 |---|---|
-| Control flow | `for`, `loop`, `do`/`while`, `match`, labeled `break`/`continue`, `goto`, `defer` |
-| Declarations | global variables, constants, function prototypes, function pointers, nested functions, overloading, default/variadic parameters, user-defined types, structs, enums, type aliases, imports/modules/packages |
-| Types | floats (`f32`/`f64`), `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, arrays, slices, pointers/references, `Option`/`Result`, user generics, generic instantiation/monomorphization, casts/conversions |
-| Expressions | assignment as an expression, compound assignment (`+=`, ...), increments (`++`/`--`), bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`), ternary `?:`, string operations/comparison/concatenation, indexing, field access, lambdas/closures |
-| Memory model | ownership/move checking, borrows/references, `mut`, RC, allocators, destructors, `unchecked`, explicit heap allocation, GC (never in the default model) |
-| Errors/verification | error values/`?`, exceptions, `assert`, contracts (`requires`/`ensures`/`invariant`/`decreases`), proof obligations, `lang verify` |
-| Tooling/backends | `lang build`/`test`/`bench`/`fmt`/`doc`/`spec-check`/`verify`, `--json` diagnostics, warnings (`W####`), native AOT/C-emitting release backend, optimizations, incremental/cache/package builds, LSP/editor tooling, concurrency, FFI, self-hosting, stdlib |
+| Control flow | `for`, `loop`, `do`/`while`, labeled `break`/`continue`, `goto`, `defer`, match expressions, wildcard/bool/integer patterns, match guards |
+| Declarations | globals, constants, prototypes, function pointers, nested functions/types, overloading, defaults/variadics, type aliases, imports/modules/packages, methods |
+| Types | floats, `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, arrays, slices, raw pointers, `Option`/`Result`, generics/monomorphization, nested aggregate fields, reference locals/fields/returns |
+| Expressions | assignment-as-expression, compound assignment, `++`/`--`, bitwise/shift, ternary `?:`, string ops, indexing, lambdas/closures |
+| Memory | RC/Arc, allocators, destructors, `unchecked`, explicit heap allocation, GC (never default), escaping/reference containers |
+| Errors/verification | error values/`?`, exceptions, `assert`, contracts, proof obligations, `lang verify` |
+| Tooling/backends | `lang build`/`test`/`bench`/`fmt`/`doc`/`verify`, `--json`, warnings `W####`, native AOT/C backend, optimizations, caches/package builds, LSP/editors, concurrency, FFI, self-hosting |
 
-The `spec/features.toml` deferred feature IDs are: `deferred.for_loop`,
-`deferred.match`, `deferred.structs_enums`, `deferred.generics`,
-`deferred.floats`, `deferred.casts`, `deferred.pointers_arrays`,
+The `spec/features.toml` deferred IDs are: `deferred.for_loop`,
+`deferred.match_extensions`, `deferred.option_result`,
+`deferred.nested_aggregates`, `deferred.generics`, `deferred.floats`,
+`deferred.arrays_slices_pointers`, `deferred.reference_storage`,
 `deferred.string_ops`, `deferred.modules`, `deferred.globals_consts`,
 `deferred.compound_assignment`, `deferred.bitwise`,
-`deferred.ownership_memory`, `deferred.contracts_verify`,
-`deferred.cli_json_warnings`, `deferred.native_backend`, and
-`deferred.tooling`.
+`deferred.contracts_verify`, `deferred.cli_json_warnings`,
+`deferred.native_backend`, and `deferred.tooling`.
 
 ## See also
 

@@ -92,6 +92,22 @@ static void patch(Lower *l, uint32_t idx, uint32_t target) {
     l->code.items[idx].operand = target;
 }
 
+static TypeKind lower_type_kind(const Lower *l, TypeId t) {
+    if ((size_t)t >= l->prog->ntypes) {
+        lower_fail("type id out of range during lowering");
+    }
+    return l->prog->types[t].kind;
+}
+
+static bool lower_type_is_ref(const Lower *l, TypeId t) {
+    TypeKind k = lower_type_kind(l, t);
+    return k == TY_REF_SHARED || k == TY_REF_MUT;
+}
+
+static TypeId lower_ref_inner(const Lower *l, TypeId t) {
+    return l->prog->types[t].base;
+}
+
 static uint32_t add_string(Lower *l, const uint8_t *data, size_t len) {
     BcModule *mod = l->mod;
     BcString *s;
@@ -165,12 +181,11 @@ static void emit_push_bool(Lower *l, bool value) {
     (void)emit(l, BC_PUSH_BOOL, 0, value ? 1u : 0u);
 }
 
-static void emit_int_const(Lower *l, Type t, bool neg, uint64_t mag) {
+static void emit_int_const(Lower *l, TypeId t, bool neg, uint64_t mag) {
     if (mag == 0) {
         neg = false;
     }
-    switch (t) {
-    case TY_I32: {
+    if (t == TID_I32) {
         int64_t v;
         if (neg) {
             if (mag > UINT64_C(2147483648)) {
@@ -186,7 +201,7 @@ static void emit_int_const(Lower *l, Type t, bool neg, uint64_t mag) {
         (void)emit(l, BC_PUSH_I32, 0, i64_to_bits(v));
         return;
     }
-    case TY_I64: {
+    if (t == TID_I64) {
         int64_t v;
         if (neg) {
             if (mag == UINT64_C(9223372036854775808)) {
@@ -206,117 +221,82 @@ static void emit_int_const(Lower *l, Type t, bool neg, uint64_t mag) {
         (void)emit(l, BC_PUSH_I64, 0, i64_to_bits(v));
         return;
     }
-    case TY_U32:
+    if (t == TID_U32) {
         if (neg || mag > UINT64_C(4294967295)) {
             lower_fail("u32 literal out of range during lowering");
         }
         (void)emit(l, BC_PUSH_U32, 0, mag);
         return;
-    case TY_U64:
+    }
+    if (t == TID_U64) {
         if (neg) {
             lower_fail("u64 literal out of range during lowering");
         }
         (void)emit(l, BC_PUSH_U64, 0, mag);
         return;
-    default:
-        lower_fail("integer constant with non-integer type");
     }
+    lower_fail("integer constant with non-integer type");
 }
 
-static BcOp arith_opcode(BinOp op, Type t) {
-    switch (op) {
-    case BIN_ADD:
-        switch (t) {
-        case TY_I32: return BC_ADD_I32;
-        case TY_I64: return BC_ADD_I64;
-        case TY_U32: return BC_ADD_U32;
-        case TY_U64: return BC_ADD_U64;
-        default: break;
-        }
-        break;
-    case BIN_SUB:
-        switch (t) {
-        case TY_I32: return BC_SUB_I32;
-        case TY_I64: return BC_SUB_I64;
-        case TY_U32: return BC_SUB_U32;
-        case TY_U64: return BC_SUB_U64;
-        default: break;
-        }
-        break;
-    case BIN_MUL:
-        switch (t) {
-        case TY_I32: return BC_MUL_I32;
-        case TY_I64: return BC_MUL_I64;
-        case TY_U32: return BC_MUL_U32;
-        case TY_U64: return BC_MUL_U64;
-        default: break;
-        }
-        break;
-    case BIN_DIV:
-        switch (t) {
-        case TY_I32: return BC_DIV_I32;
-        case TY_I64: return BC_DIV_I64;
-        case TY_U32: return BC_DIV_U32;
-        case TY_U64: return BC_DIV_U64;
-        default: break;
-        }
-        break;
-    case BIN_MOD:
-        switch (t) {
-        case TY_I32: return BC_MOD_I32;
-        case TY_I64: return BC_MOD_I64;
-        case TY_U32: return BC_MOD_U32;
-        case TY_U64: return BC_MOD_U64;
-        default: break;
-        }
-        break;
-    default:
-        break;
+static BcOp arith_opcode(BinOp op, TypeId t) {
+    if (op == BIN_ADD) {
+        if (t == TID_I32) return BC_ADD_I32;
+        if (t == TID_I64) return BC_ADD_I64;
+        if (t == TID_U32) return BC_ADD_U32;
+        if (t == TID_U64) return BC_ADD_U64;
+    } else if (op == BIN_SUB) {
+        if (t == TID_I32) return BC_SUB_I32;
+        if (t == TID_I64) return BC_SUB_I64;
+        if (t == TID_U32) return BC_SUB_U32;
+        if (t == TID_U64) return BC_SUB_U64;
+    } else if (op == BIN_MUL) {
+        if (t == TID_I32) return BC_MUL_I32;
+        if (t == TID_I64) return BC_MUL_I64;
+        if (t == TID_U32) return BC_MUL_U32;
+        if (t == TID_U64) return BC_MUL_U64;
+    } else if (op == BIN_DIV) {
+        if (t == TID_I32) return BC_DIV_I32;
+        if (t == TID_I64) return BC_DIV_I64;
+        if (t == TID_U32) return BC_DIV_U32;
+        if (t == TID_U64) return BC_DIV_U64;
+    } else if (op == BIN_MOD) {
+        if (t == TID_I32) return BC_MOD_I32;
+        if (t == TID_I64) return BC_MOD_I64;
+        if (t == TID_U32) return BC_MOD_U32;
+        if (t == TID_U64) return BC_MOD_U64;
     }
     lower_fail("invalid arithmetic operator");
 }
 
-static BcOp rel_opcode(BinOp op, Type t) {
-    bool is_signed = (t == TY_I32 || t == TY_I64);
-    bool is_32 = (t == TY_I32 || t == TY_U32);
-    switch (op) {
-    case BIN_LT:
-        if (is_signed) {
-            return is_32 ? BC_LT_I32 : BC_LT_I64;
-        }
+static BcOp rel_opcode(BinOp op, TypeId t) {
+    bool is_signed = (t == TID_I32 || t == TID_I64);
+    bool is_32 = (t == TID_I32 || t == TID_U32);
+    if (op == BIN_LT) {
+        if (is_signed) return is_32 ? BC_LT_I32 : BC_LT_I64;
         return is_32 ? BC_LT_U32 : BC_LT_U64;
-    case BIN_LE:
-        if (is_signed) {
-            return is_32 ? BC_LE_I32 : BC_LE_I64;
-        }
+    }
+    if (op == BIN_LE) {
+        if (is_signed) return is_32 ? BC_LE_I32 : BC_LE_I64;
         return is_32 ? BC_LE_U32 : BC_LE_U64;
-    case BIN_GT:
-        if (is_signed) {
-            return is_32 ? BC_GT_I32 : BC_GT_I64;
-        }
+    }
+    if (op == BIN_GT) {
+        if (is_signed) return is_32 ? BC_GT_I32 : BC_GT_I64;
         return is_32 ? BC_GT_U32 : BC_GT_U64;
-    case BIN_GE:
-        if (is_signed) {
-            return is_32 ? BC_GE_I32 : BC_GE_I64;
-        }
+    }
+    if (op == BIN_GE) {
+        if (is_signed) return is_32 ? BC_GE_I32 : BC_GE_I64;
         return is_32 ? BC_GE_U32 : BC_GE_U64;
-    default:
-        break;
     }
     lower_fail("invalid relational operator");
 }
 
-static BcOp eq_opcode(BinOp op, Type t) {
+static BcOp eq_opcode(BinOp op, TypeId t) {
     bool is_eq = (op == BIN_EQ);
-    switch (t) {
-    case TY_I32: return is_eq ? BC_EQ_I32 : BC_NE_I32;
-    case TY_I64: return is_eq ? BC_EQ_I64 : BC_NE_I64;
-    case TY_U32: return is_eq ? BC_EQ_U32 : BC_NE_U32;
-    case TY_U64: return is_eq ? BC_EQ_U64 : BC_NE_U64;
-    case TY_BOOL: return is_eq ? BC_EQ_BOOL : BC_NE_BOOL;
-    default:
-        break;
-    }
+    if (t == TID_I32) return is_eq ? BC_EQ_I32 : BC_NE_I32;
+    if (t == TID_I64) return is_eq ? BC_EQ_I64 : BC_NE_I64;
+    if (t == TID_U32) return is_eq ? BC_EQ_U32 : BC_NE_U32;
+    if (t == TID_U64) return is_eq ? BC_EQ_U64 : BC_NE_U64;
+    if (t == TID_BOOL) return is_eq ? BC_EQ_BOOL : BC_NE_BOOL;
     lower_fail("invalid equality operand type");
 }
 
@@ -328,10 +308,12 @@ static void lower_expr(Lower *l, Expr *e) {
         lower_fail("missing expression during lowering");
     }
     if (e->has_int_const) {
-        if (e->resolved_type == TY_UNKNOWN) {
+        if ((size_t)e->resolved_type >= l->prog->ntypes &&
+            e->resolved_type != TID_INVALID) {
             lower_fail("constant expression has no resolved type");
         }
-        emit_int_const(l, e->resolved_type, e->int_const_neg, e->int_const_mag);
+        emit_int_const(l, e->resolved_type, e->int_const_neg,
+                       e->int_const_mag);
         return;
     }
     switch (e->kind) {
@@ -361,12 +343,84 @@ static void lower_expr(Lower *l, Expr *e) {
         }
         break;
     }
+    case EX_FIELD: {
+        TypeId base_ty = e->u.field.base->resolved_type;
+        TypeId struct_id;
+        lower_expr(l, e->u.field.base);
+        if (lower_type_is_ref(l, base_ty)) {
+            (void)emit(l, BC_DEREF_LOAD, 0, 0);
+            struct_id = lower_ref_inner(l, base_ty);
+        } else {
+            struct_id = base_ty;
+        }
+        (void)emit(l, BC_FIELD_GET, (uint32_t)struct_id, e->field_index);
+        break;
+    }
+    case EX_BORROW: {
+        Expr *op = e->u.borrow.operand;
+        if (op == NULL || op->kind != EX_VAR) {
+            lower_fail("bad borrow expression during lowering");
+        }
+        (void)emit(l, BC_MAKE_REF, op->local_slot,
+                   e->u.borrow.is_mut ? 1u : 0u);
+        break;
+    }
+    case EX_VARIANT: {
+        size_t i;
+        for (i = 0; i < e->u.variant.nargs; i++) {
+            lower_expr(l, e->u.variant.args[i]);
+        }
+        (void)emit(l, BC_ENUM_NEW, (uint32_t)e->resolved_type,
+                   ((uint64_t)e->u.variant.nargs << 32) |
+                       (uint64_t)e->variant_index);
+        break;
+    }
+    case EX_STRUCT_LIT: {
+        TypeId st_id = e->u.struct_lit.struct_type;
+        const StructDecl *sd;
+        size_t i;
+        if ((size_t)st_id >= l->prog->ntypes ||
+            l->prog->types[st_id].kind != TY_STRUCT ||
+            l->prog->types[st_id].st == NULL) {
+            lower_fail("invalid struct literal during lowering");
+        }
+        sd = l->prog->types[st_id].st;
+        for (i = 0; i < e->u.struct_lit.nfields; i++) {
+            FieldInit *fi = &e->u.struct_lit.fields[i];
+            lower_expr(l, fi->value);
+            (void)emit(l, BC_STORE, fi->temp_slot, 0);
+        }
+        for (i = 0; i < sd->nfields; i++) {
+            size_t j;
+            bool found = false;
+            for (j = 0; j < e->u.struct_lit.nfields; j++) {
+                if (e->u.struct_lit.fields[j].field_index == (uint32_t)i) {
+                    (void)emit(l, BC_LOAD,
+                               e->u.struct_lit.fields[j].temp_slot, 0);
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                lower_fail("missing struct literal field during lowering");
+            }
+        }
+        (void)emit(l, BC_STRUCT_NEW, (uint32_t)st_id, 0);
+        break;
+    }
+    case EX_CAST:
+        lower_expr(l, e->u.cast.operand);
+        (void)emit(l, BC_CAST, e->cast_target, 0);
+        break;
     case EX_UNARY:
-        if (e->u.unary.op == UNARY_NEG) {
+        if (e->u.unary.op == UNARY_DEREF) {
             lower_expr(l, e->u.unary.operand);
-            if (e->resolved_type == TY_I32) {
+            (void)emit(l, BC_DEREF_LOAD, 0, 0);
+        } else if (e->u.unary.op == UNARY_NEG) {
+            lower_expr(l, e->u.unary.operand);
+            if (e->resolved_type == TID_I32) {
                 (void)emit(l, BC_NEG_I32, 0, 0);
-            } else if (e->resolved_type == TY_I64) {
+            } else if (e->resolved_type == TID_I64) {
                 (void)emit(l, BC_NEG_I64, 0, 0);
             } else {
                 lower_fail("unary minus with invalid resolved type");
@@ -383,7 +437,8 @@ static void lower_expr(Lower *l, Expr *e) {
         Expr *first = e->u.chain.first;
         size_t count = e->u.chain.count;
         BinOp op0;
-        if (count == 0 || e->u.chain.ops == NULL || e->u.chain.rest == NULL) {
+        if (count == 0 || e->u.chain.ops == NULL ||
+            e->u.chain.rest == NULL) {
             lower_fail("empty expression chain during lowering");
         }
         op0 = e->u.chain.ops[0].op;
@@ -419,52 +474,44 @@ static void lower_expr(Lower *l, Expr *e) {
             end_label = l->code.len;
             patch(l, jend, end_label);
         } else {
-            Type acc_ty = first->resolved_type;
+            TypeId acc_ty = first->resolved_type;
             size_t i;
-            if (acc_ty == TY_UNKNOWN) {
+            if ((size_t)acc_ty >= l->prog->ntypes) {
                 lower_fail("expression chain operand has no resolved type");
             }
             lower_expr(l, first);
             for (i = 0; i < count; i++) {
                 Expr *rhs = e->u.chain.rest[i];
                 BinOp op = e->u.chain.ops[i].op;
-                Type rhs_ty = rhs->resolved_type;
-                if (rhs_ty == TY_UNKNOWN) {
+                TypeId rhs_ty = rhs->resolved_type;
+                if ((size_t)rhs_ty >= l->prog->ntypes) {
                     lower_fail("chain operand has no resolved type");
                 }
                 lower_expr(l, rhs);
-                switch (op) {
-                case BIN_ADD:
-                case BIN_SUB:
-                case BIN_MUL:
-                case BIN_DIV:
-                case BIN_MOD:
-                    if (acc_ty != rhs_ty || !type_is_integer(acc_ty)) {
+                if (op == BIN_ADD || op == BIN_SUB || op == BIN_MUL ||
+                    op == BIN_DIV || op == BIN_MOD) {
+                    if (acc_ty != rhs_ty ||
+                        !typekind_is_integer(lower_type_kind(l, acc_ty))) {
                         lower_fail("arithmetic chain type mismatch");
                     }
                     (void)emit(l, arith_opcode(op, acc_ty), 0, 0);
-                    break;
-                case BIN_LT:
-                case BIN_LE:
-                case BIN_GT:
-                case BIN_GE:
-                    if (acc_ty != rhs_ty || !type_is_integer(acc_ty)) {
+                } else if (op == BIN_LT || op == BIN_LE || op == BIN_GT ||
+                           op == BIN_GE) {
+                    if (acc_ty != rhs_ty ||
+                        !typekind_is_integer(lower_type_kind(l, acc_ty))) {
                         lower_fail("relational chain type mismatch");
                     }
                     (void)emit(l, rel_opcode(op, acc_ty), 0, 0);
-                    acc_ty = TY_BOOL;
-                    break;
-                case BIN_EQ:
-                case BIN_NE:
+                    acc_ty = TID_BOOL;
+                } else if (op == BIN_EQ || op == BIN_NE) {
                     if (acc_ty != rhs_ty ||
-                        (!type_is_integer(acc_ty) && acc_ty != TY_BOOL)) {
+                        (!typekind_is_integer(lower_type_kind(l, acc_ty)) &&
+                         acc_ty != TID_BOOL)) {
                         lower_fail("equality chain type mismatch");
                     }
                     (void)emit(l, eq_opcode(op, acc_ty), 0, 0);
-                    acc_ty = TY_BOOL;
-                    break;
-                case BIN_AND:
-                case BIN_OR:
+                    acc_ty = TID_BOOL;
+                } else {
                     lower_fail("unexpected logical operator in value chain");
                 }
             }
@@ -479,6 +526,79 @@ static void lower_block_items(Lower *l, Stmt *block) {
     for (i = 0; i < block->u.block.count; i++) {
         lower_stmt(l, block->u.block.items[i]);
     }
+}
+
+static void lower_assign(Lower *l, Stmt *st) {
+    Expr *target = st->u.assign.target;
+    if (target->kind == EX_VAR) {
+        lower_expr(l, st->u.assign.value);
+        (void)emit(l, BC_STORE, target->local_slot, 0);
+    } else if (target->kind == EX_FIELD) {
+        Expr *base = target->u.field.base;
+        TypeId base_ty = base->resolved_type;
+        TypeId struct_id;
+        lower_expr(l, base);
+        if (lower_type_is_ref(l, base_ty)) {
+            (void)emit(l, BC_DEREF_LOAD, 0, 0);
+            struct_id = lower_ref_inner(l, base_ty);
+        } else {
+            struct_id = base_ty;
+        }
+        lower_expr(l, st->u.assign.value);
+        (void)emit(l, BC_FIELD_SET, (uint32_t)struct_id,
+                   target->field_index);
+    } else if (target->kind == EX_UNARY &&
+               target->u.unary.op == UNARY_DEREF) {
+        lower_expr(l, target->u.unary.operand);
+        lower_expr(l, st->u.assign.value);
+        (void)emit(l, BC_DEREF_STORE, 0, 0);
+    } else {
+        lower_fail("bad assignment target during lowering");
+    }
+}
+
+static void lower_match(Lower *l, Stmt *st) {
+    uint32_t slot = st->u.match_s.scrutinee_slot;
+    TypeId enum_tid = st->u.match_s.scrutinee->resolved_type;
+    size_t narms = st->u.match_s.narms;
+    uint32_t *end_jumps;
+    size_t end_count = 0;
+    size_t ai;
+    uint32_t end_label;
+    if (narms  == 0) {
+        lower_fail("match without arms during lowering");
+    }
+    end_jumps = (uint32_t *)malloc(narms * sizeof(uint32_t));
+    if (end_jumps == NULL) {
+        lower_fail("out of memory while lowering");
+    }
+    for (ai = 0; ai < narms; ai++) {
+        MatchArm *arm = &st->u.match_s.arms[ai];
+        uint32_t jfalse;
+        size_t bi;
+        uint32_t next_label;
+        (void)emit(l, BC_LOAD, slot, 0);
+        (void)emit(l, BC_ENUM_TAG, (uint32_t)enum_tid, 0);
+        (void)emit(l, BC_PUSH_U32, 0, arm->variant_index);
+        (void)emit(l, BC_EQ_U32, 0, 0);
+        jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
+        for (bi = 0; bi < arm->nbinds; bi++) {
+            (void)emit(l, BC_LOAD, slot, 0);
+            (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)enum_tid,
+                       ((uint64_t)bi << 32) |
+                           (uint64_t)arm->variant_index);
+            (void)emit(l, BC_STORE, arm->bind_slots[bi], 0);
+        }
+        lower_stmt(l, arm->body);
+        end_jumps[end_count++] = emit(l, BC_JMP, 0, 0);
+        next_label = l->code.len;
+        patch(l, jfalse, next_label);
+    }
+    end_label = l->code.len;
+    for (ai = 0; ai < end_count; ai++) {
+        patch(l, end_jumps[ai], end_label);
+    }
+    free(end_jumps);
 }
 
 static void lower_stmt(Lower *l, Stmt *st) {
@@ -559,21 +679,117 @@ static void lower_stmt(Lower *l, Stmt *st) {
         break;
     }
     case ST_ASSIGN:
-        lower_expr(l, st->u.assign.value);
-        (void)emit(l, BC_STORE, st->u.assign.slot, 0);
+        lower_assign(l, st);
         break;
     case ST_EXPR:
         lower_expr(l, st->u.expr_s.expr);
-        if (st->u.expr_s.expr->resolved_type == TY_UNKNOWN) {
+        if (st->u.expr_s.expr->resolved_type == TID_INVALID) {
             lower_fail("expression statement has no resolved type");
         }
-        if (st->u.expr_s.expr->resolved_type != TY_VOID) {
+        if (st->u.expr_s.expr->resolved_type != TID_VOID) {
             (void)emit(l, BC_POP, 0, 0);
         }
+        break;
+    case ST_MATCH:
+        lower_match(l, st);
         break;
     case ST_EMPTY:
         break;
     }
+}
+
+static bool copy_types(const Program *prog, BcModule *mod, const char **err) {
+    size_t i;
+    size_t bytes = 0;
+    if (prog->ntypes == 0 || prog->ntypes > (size_t)UINT32_MAX) {
+        *err = "missing program type table";
+        return false;
+    }
+    mod->ntypes = (uint32_t)prog->ntypes;
+    if (util_mul_overflow((size_t)mod->ntypes, sizeof(BcTypeDef), &bytes)) {
+        *err = "type table size overflow";
+        return false;
+    }
+    mod->types = (BcTypeDef *)calloc(1, bytes);
+    if (mod->types == NULL) {
+        *err = "out of memory while lowering";
+        return false;
+    }
+    for (i = 0; i < prog->ntypes; i++) {
+        const TypeDef *src = &prog->types[i];
+        BcTypeDef *dst = &mod->types[i];
+        dst->kind = (uint32_t)src->kind;
+        dst->base = src->base;
+        if (src->kind == TY_STRUCT) {
+            const StructDecl *sd = src->st;
+            size_t j;
+            size_t fbytes = 0;
+            if (sd == NULL || sd->nfields == 0 ||
+                sd->nfields > (size_t)UINT32_MAX) {
+                *err = "invalid struct type during lowering";
+                return false;
+            }
+            dst->nfields = (uint32_t)sd->nfields;
+            if (util_mul_overflow((size_t)dst->nfields, sizeof(TypeId),
+                                  &fbytes)) {
+                *err = "struct field table size overflow";
+                return false;
+            }
+            dst->field_types = (TypeId *)malloc(fbytes);
+            if (dst->field_types == NULL) {
+                *err = "out of memory while lowering";
+                return false;
+            }
+            for (j = 0; j < sd->nfields; j++) {
+                dst->field_types[j] = sd->fields[j].type.resolved;
+            }
+        } else if (src->kind == TY_ENUM) {
+            const EnumDecl *ed = src->en;
+            size_t j;
+            size_t vbytes = 0;
+            if (ed == NULL || ed->nvariants == 0 ||
+                ed->nvariants > (size_t)UINT32_MAX) {
+                *err = "invalid enum type during lowering";
+                return false;
+            }
+            dst->nvariants = (uint32_t)ed->nvariants;
+            if (util_mul_overflow((size_t)dst->nvariants,
+                                  sizeof(BcVariantDef), &vbytes)) {
+                *err = "enum variant table size overflow";
+                return false;
+            }
+            dst->variants = (BcVariantDef *)calloc(1, vbytes);
+            if (dst->variants == NULL) {
+                *err = "out of memory while lowering";
+                return false;
+            }
+            for (j = 0; j < ed->nvariants; j++) {
+                const VariantDecl *vd = &ed->variants[j];
+                size_t k;
+                size_t pbytes = 0;
+                dst->variants[j].nfields = (uint32_t)vd->npayload;
+                if (vd->npayload == 0) {
+                    continue;
+                }
+                if (util_mul_overflow(vd->npayload, sizeof(TypeId),
+                                      &pbytes)) {
+                    *err = "enum payload table size overflow";
+                    return false;
+                }
+                dst->variants[j].field_types =
+                    (TypeId *)malloc(pbytes);
+                if (dst->variants[j].field_types == NULL) {
+                    *err = "out of memory while lowering";
+                    return false;
+                }
+                for (k = 0; k < vd->npayload; k++) {
+                    dst->variants[j].field_types[k] =
+                        vd->payload[k].resolved;
+                }
+            }
+        }
+    }
+    return true;
 }
 
 bool ir_lower_program(const Program *prog, BcModule **out, const char **err) {
@@ -597,18 +813,25 @@ bool ir_lower_program(const Program *prog, BcModule **out, const char **err) {
         return false;
     }
     l.mod = mod;
+    if (!copy_types(prog, mod, err)) {
+        bc_module_destroy(mod);
+        free(mod);
+        return false;
+    }
     mod->main_index = prog->main_index;
     mod->nfuncs = (uint32_t)prog->nfuncs;
     {
         size_t bytes = 0;
         if (util_mul_overflow((size_t)mod->nfuncs, sizeof(BcFunction),
                               &bytes)) {
+            bc_module_destroy(mod);
             free(mod);
             *err = "function table size overflow";
             return false;
         }
         mod->funcs = (BcFunction *)calloc(1, bytes);
         if (mod->funcs == NULL) {
+            bc_module_destroy(mod);
             free(mod);
             *err = "out of memory while lowering";
             return false;
@@ -627,7 +850,7 @@ bool ir_lower_program(const Program *prog, BcModule **out, const char **err) {
         }
         bf->nparams = (uint32_t)fd->nparams;
         bf->local_count = fd->local_count;
-        bf->ret_type = fd->ret_type.type;
+        bf->ret_type = fd->ret_type_id;
         if (bf->nparams > bf->local_count) {
             bc_module_destroy(mod);
             free(mod);
@@ -637,14 +860,14 @@ bool ir_lower_program(const Program *prog, BcModule **out, const char **err) {
         if (bf->local_count > 0) {
             size_t bytes = 0;
             if (fd->local_types == NULL ||
-                util_mul_overflow((size_t)bf->local_count, sizeof(Type),
+                util_mul_overflow((size_t)bf->local_count, sizeof(TypeId),
                                   &bytes)) {
                 bc_module_destroy(mod);
                 free(mod);
                 *err = "invalid function local table";
                 return false;
             }
-            bf->local_types = (Type *)malloc(bytes);
+            bf->local_types = (TypeId *)malloc(bytes);
             if (bf->local_types == NULL) {
                 bc_module_destroy(mod);
                 free(mod);
@@ -661,7 +884,7 @@ bool ir_lower_program(const Program *prog, BcModule **out, const char **err) {
         l.code.cap = 0;
         l.loop_top = 0;
         lower_block_items(&l, fd->body);
-        if (bf->ret_type == TY_VOID) {
+        if (bf->ret_type == TID_VOID) {
             (void)emit(&l, BC_RETURN_VOID, 0, 0);
         } else {
             (void)emit(&l, BC_TRAP_INTERNAL, 0, 0);

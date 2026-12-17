@@ -1,0 +1,8 @@
+// test: e0323_invalid_variant
+// expect-error: E0323
+// expect-error-span: 6:14-6:15
+enum E { A, B }
+i32 main() {
+    E e = E::C;
+    return 0;
+}

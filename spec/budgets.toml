@@ -1,0 +1,9 @@
+# Aegir simplicity-guard budgets (checked by tools/spec-check/check_spec.py).
+# An increase requires an explicit RFC/complexity-report justification per
+# .agents/skills/simplicity-guard/SKILL.md.
+schema = 1
+max_keywords = 25
+max_grammar_productions = 80
+max_builtin_functions = 7
+max_compile_diagnostics = 49
+max_runtime_traps = 4

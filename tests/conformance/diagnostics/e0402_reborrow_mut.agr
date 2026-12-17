@@ -1,0 +1,10 @@
+// test: e0402_reborrow_mut
+// expect-error: E0402
+// expect-error-span: 6:10-6:11
+void f(&mut i32 a, &mut i32 b) { }
+void g(&mut i32 p) {
+    f(p, p);
+}
+i32 main() {
+    return 0;
+}

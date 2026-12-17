@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Aegir M1 spec/feature/grammar/diagnostic coverage and simplicity gate."""
+
+from __future__ import annotations
+
+import argparse
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+try:
+    import tomllib
+except Exception:  # pragma: no cover
+    tomllib = None
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
+def load_toml(path):
+    if tomllib is None:
+        raise SystemExit("python3.11+ tomllib is required for spec-check")
+    with path.open("rb") as f:
+        return tomllib.load(f)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--lang", default=None, help="compiler binary for deferred probes")
+    args = ap.parse_args()
+    errors = []
+
+    features_doc = load_toml(ROOT / "spec/features.toml")
+    budgets = load_toml(ROOT / "spec/budgets.toml")
+    features = features_doc.get("feature", [])
+    if features_doc.get("schema") != 1:
+        errors.append("spec/features.toml schema must be 1")
+    if budgets.get("schema") != 1:
+        errors.append("spec/budgets.toml schema must be 1")
+
+    # Grammar productions.
+    grammar_text = (ROOT / "grammar/grammar.ebnf").read_text()
+    productions = []
+    for line in grammar_text.splitlines():
+        m = re.match(r"^([a-z_][a-z0-9_]*)\s*=", line)
+        if m:
+            productions.append(m.group(1))
+    production_set = set(productions)
+    if len(production_set) != len(productions):
+        errors.append("duplicate grammar production definition")
+    if len(productions) > budgets["max_grammar_productions"]:
+        errors.append(
+            f"grammar production budget exceeded: {len(productions)} > "
+            f"{budgets['max_grammar_productions']}"
+        )
+
+    # Keywords from spec/01-lexical.md §01.5 table.
+    lex = (ROOT / "spec/01-lexical.md").read_text()
+    m = re.search(r"The following \*\*(\d+) keywords\*\*.*?\n\n(.*?)\n\nNotes:", lex, re.S)
+    keywords = []
+    if not m:
+        errors.append("could not locate keyword table in spec/01-lexical.md")
+    else:
+        declared = int(m.group(1))
+        for line in m.group(2).splitlines():
+            if line.startswith("|") and "---" not in line:
+                keywords.extend(re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", line))
+        keywords = sorted(set(keywords))
+        if declared != len(keywords):
+            errors.append(
+                f"keyword count mismatch: header says {declared}, table has {len(keywords)}"
+            )
+        if len(keywords) > budgets["max_keywords"]:
+            errors.append(
+                f"keyword budget exceeded: {len(keywords)} > {budgets['max_keywords']}"
+            )
+
+    # Spec section headings.
+    sections = set()
+    for sp in (ROOT / "spec").glob("*.md"):
+        for line in sp.read_text().splitlines():
+            sm = re.match(r"^#{2,3}\s+§(\d+)\.(\d+)", line)
+            if sm:
+                sections.add(f"{int(sm.group(1)):02d}.{int(sm.group(2))}")
+
+    # Diagnostics registry from spec/diagnostics.md table rows.
+    diag_md = (ROOT / "spec/diagnostics.md").read_text()
+    registry = {}
+    for line in diag_md.splitlines():
+        m = re.match(r"^\|\s*`([ER]\d{4})`\s*\|", line)
+        if m:
+            registry[m.group(1)] = line
+    compile_codes = sorted(c for c in registry if c.startswith("E"))
+    trap_codes = sorted(c for c in registry if c.startswith("R"))
+    if len(compile_codes) > budgets["max_compile_diagnostics"]:
+        errors.append(
+            f"compile diagnostic budget exceeded: {len(compile_codes)} > "
+            f"{budgets['max_compile_diagnostics']}"
+        )
+    if len(trap_codes) > budgets["max_runtime_traps"]:
+        errors.append(
+            f"runtime trap budget exceeded: {len(trap_codes)} > "
+            f"{budgets['max_runtime_traps']}"
+        )
+
+    # Error docs anchors.
+    errors_md = (ROOT / "docs/reference/errors.md").read_text()
+    anchors = set(re.findall(r'<a id="([ER]\d{4})"></a>', errors_md))
+    for code in sorted(registry):
+        if code not in anchors:
+            errors.append(f"missing docs/reference/errors.md anchor for {code}")
+    for code in sorted(anchors):
+        if code not in registry:
+            errors.append(f"docs/reference/errors.md has unregistered anchor {code}")
+
+    # Builtins table in spec/03-types.md.
+    types_md = (ROOT / "spec/03-types.md").read_text()
+    builtins = sorted(set(re.findall(r"^\|\s*`(print_[a-z0-9_]+)`\s*\|", types_md, re.M)))
+    if len(builtins) != 7:
+        errors.append(f"expected 7 builtins in spec/03-types.md, found {len(builtins)}")
+    if len(builtins) > budgets["max_builtin_functions"]:
+        errors.append("builtin budget exceeded")
+
+    # Feature rows.
+    accepted_ids = set()
+    deferred_ids = set()
+    grammar_covered = set()
+    diag_rows = {}
+    referenced_tests = set()
+    spec_required = {"id", "summary", "spec", "grammar_rules", "tests", "status"}
+    for row in features:
+        fid = row.get("id", "<missing id>")
+        for key in spec_required:
+            if key not in row:
+                errors.append(f"feature {fid}: missing key {key}")
+        status = row.get("status")
+        if status not in ("accepted", "deferred"):
+            errors.append(f"feature {fid}: invalid status {status!r}")
+        for sec in row.get("spec", []):
+            if sec not in sections:
+                errors.append(f"feature {fid}: unknown spec section {sec}")
+        for gr in row.get("grammar_rules", []):
+            if gr not in production_set:
+                errors.append(f"feature {fid}: unknown grammar rule {gr}")
+        tests = row.get("tests", [])
+        if status == "accepted":
+            accepted_ids.add(fid)
+            if fid.startswith("deferred."):
+                errors.append(f"accepted row has deferred id {fid}")
+            if not tests and not row.get("note"):
+                errors.append(f"accepted feature {fid}: empty tests without note")
+            grammar_covered.update(row.get("grammar_rules", []))
+            if fid.startswith("diag."):
+                code = fid.split(".", 1)[1]
+                diag_rows[code] = row
+                if code not in registry:
+                    errors.append(f"feature {fid}: code not in spec/diagnostics.md")
+                if code not in ("E0000", "R0000") and not tests:
+                    errors.append(f"feature {fid}: diagnostic has no conformance test")
+                for tp in tests:
+                    p = ROOT / tp
+                    if not p.is_file():
+                        errors.append(f"feature {fid}: missing test {tp}")
+                        continue
+                    text = p.read_text(errors="replace")
+                    if code.startswith("E"):
+                        if f"// expect-error: {code}" not in text:
+                            errors.append(f"feature {fid}: {tp} does not expect {code}")
+                    else:
+                        if (code not in text) or ("expect-exit: 101" not in text):
+                            errors.append(f"feature {fid}: {tp} is not a {code} trap test")
+        else:
+            deferred_ids.add(fid)
+            if tests:
+                errors.append(f"deferred feature {fid}: must not list tests")
+            if row.get("grammar_rules"):
+                errors.append(f"deferred feature {fid}: must not list grammar_rules")
+            if "00.6" not in row.get("spec", []):
+                errors.append(f"deferred feature {fid}: must point to spec 00.6")
+            if not fid.startswith("deferred."):
+                errors.append(f"deferred feature {fid}: id must start with deferred.")
+        for tp in tests:
+            referenced_tests.add(tp)
+            if not (ROOT / tp).is_file():
+                errors.append(f"feature {fid}: missing test {tp}")
+            if not tp.startswith("tests/conformance/") or not tp.endswith(".agr"):
+                errors.append(f"feature {fid}: test path must be tests/conformance/**/*.agr: {tp}")
+
+    if accepted_ids & deferred_ids:
+        errors.append("feature id appears as both accepted and deferred")
+
+    for prod in sorted(production_set - grammar_covered):
+        errors.append(f"grammar production not covered by any accepted feature: {prod}")
+
+    for code in compile_codes + trap_codes:
+        row = diag_rows.get(code)
+        if row is None:
+            errors.append(f"registered diagnostic {code} has no accepted diag row")
+        elif row.get("status") != "accepted":
+            errors.append(f"registered diagnostic {code} row is not accepted")
+
+    for code in sorted(diag_rows):
+        if code not in registry:
+            errors.append(f"diag row {code} not registered in spec/diagnostics.md")
+
+    # All conformance files should be referenced (no orphan fixtures).
+    for p in sorted((ROOT / "tests/conformance").rglob("*.agr")):
+        rel = str(p.relative_to(ROOT))
+        if rel not in referenced_tests:
+            errors.append(f"orphan conformance test not in spec/features.toml: {rel}")
+
+    # Deferred probes against the compiler when supplied.
+    probes = {
+        "for_loop": "i32 main() { for (i32 i = 0; i < 1; i = i + 1) { } return 0; }",
+        "match_expression": "enum E { A } i32 main() { E e = E::A; i32 x = match (e) { E::A => { 1 } }; return x; }",
+        "option": "i32 main() { Option[i32] x = Option[i32]::None; return 0; }",
+        "floats": "i32 main() { f32 x = 1; return 0; }",
+        "arrays": "i32 main() { i32[4] a = 0; return 0; }",
+        "bitwise": "i32 main() { i32 x = 1 & 2; return x; }",
+        "compound_assign": "i32 main() { i32 x = 1; x += 1; return x; }",
+        "global_var": "i32 g = 1; i32 main() { return 0; }",
+        "import": "import foo; i32 main() { return 0; }",
+        "reference_local": "i32 main() { i32 x = 1; &i32 r = &x; return 0; }",
+    }
+    if args.lang:
+        lang = pathlib.Path(args.lang)
+        if not lang.is_file():
+            errors.append(f"spec-check --lang binary not found: {lang}")
+        else:
+            with tempfile.TemporaryDirectory(prefix="aegir-spec-check-") as td:
+                for name, src in probes.items():
+                    probe = pathlib.Path(td) / f"{name}.agr"
+                    probe.write_text(src + "\n")
+                    r = subprocess.run(
+                        [str(lang), "check", str(probe)],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    if r.returncode == 0:
+                        errors.append(f"deferred probe unexpectedly accepted: {name}")
+
+    metrics = (
+        f"spec-check metrics: keywords={len(keywords)}/{budgets['max_keywords']} "
+        f"grammar_productions={len(productions)}/{budgets['max_grammar_productions']} "
+        f"builtins={len(builtins)}/{budgets['max_builtin_functions']} "
+        f"compile_diagnostics={len(compile_codes)}/{budgets['max_compile_diagnostics']} "
+        f"runtime_traps={len(trap_codes)}/{budgets['max_runtime_traps']} "
+        f"features={len(features)}"
+    )
+    print(metrics)
+    if errors:
+        for e in errors:
+            print(f"spec-check: FAIL: {e}", file=sys.stderr)
+        print(f"spec-check: {len(errors)} failure(s)", file=sys.stderr)
+        return 1
+    print("spec-check: OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

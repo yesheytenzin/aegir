@@ -1,4 +1,4 @@
-# Aegir M0 compiler build.
+# Aegir M1 compiler build.
 #
 # Common invocations:
 #   make                     # build build/release/lang (default)
@@ -12,6 +12,7 @@
 #   make help                # show targets
 
 CC ?= cc
+PYTHON ?= python3
 CONFIG ?= release
 
 CFLAGS ?= -std=c11
@@ -54,7 +55,7 @@ COMPILE = $(CC) $(CPPFLAGS) $(CFLAGS) $(CONFIG_CFLAGS) $(PROJECT_CFLAGS) \
 LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 
 .DELETE_ON_ERROR:
-.PHONY: all debug release asan run test unit clean distclean help
+.PHONY: all debug release asan run test unit spec-check clean distclean help
 
 all: $(BIN) ## Build the compiler binary for $(CONFIG)
 
@@ -78,7 +79,10 @@ asan: ## Build the ASan/UBSan configuration
 run: $(BIN) ## Build and run a file (default examples/hello.agr; override FILE=...)
 	"$(BIN)" run "$(if $(FILE),$(FILE),examples/hello.agr)"
 
-test: $(BIN) ## Build and run the conformance suite with the $(CONFIG) binary
+spec-check: $(BIN) ## Validate spec/feature/grammar/diagnostic/simplicity gates
+	"$(PYTHON)" tools/spec-check/check_spec.py --lang "$(BIN)"
+
+test: spec-check $(BIN) ## Build, run spec-check, and run conformance tests
 	tests/run-tests.sh "$(BIN)"
 
 unit: $(UNIT_BIN) ## Build and run host-side unit tests

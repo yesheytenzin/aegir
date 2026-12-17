@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference interpreter for Aegir M0 (spec version 0.1.0-m0).
+"""Reference interpreter for Aegir M1 (spec version 0.2.0-m1).
 
 This is a clean, single-file, stdlib-only semantic oracle implementing the
 normative specification in spec/00-overview.md .. spec/08-errors.md and
@@ -19,7 +19,7 @@ import sys
 
 sys.setrecursionlimit(60000)
 
-VERSION = "aegir 0.1.0-m0"
+VERSION = "aegir 0.2.0-m1"
 MAX_FILE_SIZE = 16_777_216
 MAX_IDENT = 255
 MAX_INT = 18_446_744_073_709_551_615
@@ -35,7 +35,7 @@ USAGE_LINE = (
     "lang version | lang --help"
 )
 
-HELP_TEXT = """lang - Aegir compiler and VM (M0)
+HELP_TEXT = """lang - Aegir compiler and VM (M1)
 
 usage:
   lang run <file.agr> [-- args...]
@@ -83,6 +83,23 @@ DIAG_BASE = {
     "E0317": "integer literal out of range for type",
     "E0318": "unknown function",
     "E0319": "void is only valid as a function return type",
+    "E0320": "unknown field",
+    "E0321": "missing field in struct literal",
+    "E0322": "not a struct",
+    "E0323": "invalid enum variant",
+    "E0324": "invalid cast",
+    "E0325": "non-exhaustive match",
+    "E0326": "invalid match",
+    "E0327": "reference type is only allowed as a parameter type",
+    "E0328": "invalid field or payload type",
+    "E0329": "invalid dereference",
+    "E0401": "use of moved value",
+    "E0402": "borrow conflict",
+    "E0403": "assignment to borrowed value",
+    "E0404": "mutation through immutable reference",
+    "E0405": "invalid borrow target",
+    "E0406": "cannot assign to reference",
+    "E0407": "cannot move out of borrowed content",
 }
 
 BUILTIN_SIGS = {
@@ -125,6 +142,11 @@ KEYWORDS = {
     "return": "KW",
     "break": "KW",
     "continue": "KW",
+    "struct": "KW",
+    "enum": "KW",
+    "match": "KW",
+    "mut": "KW",
+    "as": "KW",
 }
 
 BOM = b"\xef\xbb\xbf"
@@ -300,16 +322,14 @@ class Lexer:
                 continue
             # punctuation / operators
             two = data[self.i:self.i + 2]
-            if two in (b"==", b"!=", b"<=", b">=", b"&&", b"||"):
+            if two in (b"==", b"!=", b"<=", b">=", b"&&", b"||", b"::", b"=>"):
                 self.i += 2
                 self.col += 2
                 tokens.append(Token("PUNCT", two.decode(), None, line, col, off))
                 continue
-            if b == 0x26:  # '&' not followed by '&'
-                self.error("E0101")
             if b == 0x7C:  # '|' not followed by '|'
                 self.error("E0101")
-            if b in b"(){};,+*-%=!<>%":
+            if b in b"(){};,+*-%=!<>%.:&":
                 self.i += 1
                 self.col += 1
                 tokens.append(Token("PUNCT", chr(b), None, line, col, off))
@@ -467,12 +487,41 @@ class Lexer:
 
 
 class TypeRef:
-    __slots__ = ("name", "token", "is_builtin")
+    __slots__ = ("is_ref", "ref_mut", "is_builtin", "name", "token",
+                 "start_tok", "resolved")
 
-    def __init__(self, name, token, is_builtin):
-        self.name = name
-        self.token = token
+    def __init__(self, is_ref, ref_mut, is_builtin, name, token, start_tok):
+        self.is_ref = is_ref
+        self.ref_mut = ref_mut
         self.is_builtin = is_builtin
+        self.name = name
+        self.token = token          # base type token
+        self.start_tok = start_tok  # '&' token for refs, else base token
+        self.resolved = None
+
+
+def is_ref_type(t):
+    return isinstance(t, tuple) and t[0] in ("&", "&mut")
+
+
+def is_move_type(t):
+    return isinstance(t, tuple) and t[0] in ("struct", "enum")
+
+
+def is_struct_type(t):
+    return isinstance(t, tuple) and t[0] == "struct"
+
+
+def is_enum_type(t):
+    return isinstance(t, tuple) and t[0] == "enum"
+
+
+def ref_base(t):
+    return t[1]
+
+
+def is_scalar_type(t):
+    return t in ("bool", "i32", "i64", "u32", "u64", "str")
 
 
 class Param:
@@ -483,6 +532,40 @@ class Param:
         self.name_tok = name_tok
         self.resolved_type = None
         self.sym = None
+
+
+class FieldDecl:
+    __slots__ = ("type_ref", "name_tok")
+
+    def __init__(self, type_ref, name_tok):
+        self.type_ref = type_ref
+        self.name_tok = name_tok
+
+
+class VariantDecl:
+    __slots__ = ("name_tok", "payload")
+
+    def __init__(self, name_tok, payload):
+        self.name_tok = name_tok
+        self.payload = payload
+
+
+class StructDecl:
+    __slots__ = ("name_tok", "fields", "typ")
+
+    def __init__(self, name_tok, fields):
+        self.name_tok = name_tok
+        self.fields = fields
+        self.typ = ("struct", name_tok.text)
+
+
+class EnumDecl:
+    __slots__ = ("name_tok", "variants", "typ")
+
+    def __init__(self, name_tok, variants):
+        self.name_tok = name_tok
+        self.variants = variants
+        self.typ = ("enum", name_tok.text)
 
 
 class FunctionDecl:
@@ -497,10 +580,13 @@ class FunctionDecl:
 
 
 class Program:
-    __slots__ = ("funcs",)
+    __slots__ = ("funcs", "structs", "enums", "items")
 
-    def __init__(self, funcs):
+    def __init__(self, funcs, structs, enums, items):
         self.funcs = funcs
+        self.structs = structs
+        self.enums = enums
+        self.items = items
 
 
 class Block:
@@ -523,12 +609,11 @@ class LocalDecl:
 
 
 class AssignStmt:
-    __slots__ = ("target_tok", "rhs", "sym")
+    __slots__ = ("target", "rhs")
 
-    def __init__(self, target_tok, rhs):
-        self.target_tok = target_tok
+    def __init__(self, target, rhs):
+        self.target = target
         self.rhs = rhs
-        self.sym = None
 
 
 class ExprStmt:
@@ -584,12 +669,43 @@ class ContinueStmt:
         self.tok = tok
 
 
+class MatchArm:
+    __slots__ = ("enum_tok", "variant_tok", "bind_toks", "body",
+                 "variant_index", "bind_syms")
+
+    def __init__(self, enum_tok, variant_tok, bind_toks, body):
+        self.enum_tok = enum_tok
+        self.variant_tok = variant_tok
+        self.bind_toks = bind_toks
+        self.body = body
+        self.variant_index = None
+        self.bind_syms = []
+
+
+class MatchStmt:
+    __slots__ = ("kw_tok", "scrutinee", "arms", "close_tok")
+
+    def __init__(self, kw_tok, scrutinee, arms, close_tok):
+        self.kw_tok = kw_tok
+        self.scrutinee = scrutinee
+        self.arms = arms
+        self.close_tok = close_tok
+
+
+class FieldInit:
+    __slots__ = ("name_tok", "value", "field_index")
+
+    def __init__(self, name_tok, value):
+        self.name_tok = name_tok
+        self.value = value
+        self.field_index = None
+
+
 class Expr:
-    __slots__ = ("pos", "_synth", "typ")
+    __slots__ = ("pos", "typ")
 
     def __init__(self, pos):
         self.pos = pos
-        self._synth = None
         self.typ = None
 
 
@@ -641,7 +757,7 @@ class Call(Expr):
 
 
 class Unary(Expr):
-    __slots__ = ("op", "tok", "operand", "folded_int")
+    __slots__ = ("op", "tok", "operand", "folded_int", "sym")
 
     def __init__(self, op, tok, operand):
         super().__init__((tok.line, tok.col))
@@ -649,6 +765,7 @@ class Unary(Expr):
         self.tok = tok
         self.operand = operand
         self.folded_int = None
+        self.sym = None
 
 
 class Binary(Expr):
@@ -660,6 +777,70 @@ class Binary(Expr):
         self.tok = tok
         self.left = left
         self.right = right
+
+
+class Group(Expr):
+    __slots__ = ("tok", "inner")
+
+    def __init__(self, tok, inner):
+        super().__init__((tok.line, tok.col))
+        self.tok = tok
+        self.inner = inner
+
+
+class Field(Expr):
+    __slots__ = ("base", "field_tok", "dot_tok", "field_index", "sym")
+
+    def __init__(self, base, field_tok, dot_tok):
+        super().__init__(base.pos)
+        self.base = base
+        self.field_tok = field_tok
+        self.dot_tok = dot_tok
+        self.field_index = None
+        self.sym = None
+
+
+class Borrow(Expr):
+    __slots__ = ("is_mut", "amp_tok", "operand")
+
+    def __init__(self, is_mut, amp_tok, operand):
+        super().__init__((amp_tok.line, amp_tok.col))
+        self.is_mut = is_mut
+        self.amp_tok = amp_tok
+        self.operand = operand
+
+
+class Cast(Expr):
+    __slots__ = ("operand", "as_tok", "type_ref")
+
+    def __init__(self, operand, as_tok, type_ref):
+        super().__init__(operand.pos)
+        self.operand = operand
+        self.as_tok = as_tok
+        self.type_ref = type_ref
+
+
+class StructLit(Expr):
+    __slots__ = ("name_tok", "fields", "struct_type")
+
+    def __init__(self, name_tok, fields):
+        super().__init__((name_tok.line, name_tok.col))
+        self.name_tok = name_tok
+        self.fields = fields
+        self.struct_type = None
+
+
+class VariantCtor(Expr):
+    __slots__ = ("name_tok", "cc_tok", "variant_tok", "args",
+                 "variant_index")
+
+    def __init__(self, name_tok, cc_tok, variant_tok, args):
+        super().__init__((name_tok.line, name_tok.col))
+        self.name_tok = name_tok
+        self.cc_tok = cc_tok
+        self.variant_tok = variant_tok
+        self.args = args
+        self.variant_index = None
 
 
 # ---------------------------------------------------------------------------
@@ -708,30 +889,55 @@ class Parser:
         return self.advance()
 
     def parse_type(self):
+        start = self.cur
+        is_ref = False
+        ref_mut = False
+        if start.is_punct("&"):
+            is_ref = True
+            self.advance()
+            if self.cur.is_kw("mut"):
+                ref_mut = True
+                self.advance()
         tok = self.cur
         if tok.kind == "TYPE":
             self.advance()
-            return TypeRef(tok.text, tok, True)
+            return TypeRef(is_ref, ref_mut, True, tok.text, tok, start)
         if tok.kind == "IDENT":
             self.advance()
-            return TypeRef(tok.text, tok, False)
-        self.error("E0202", detail="expected type")
+            return TypeRef(is_ref, ref_mut, False, tok.text, tok, start)
+        self.error("E0202", tok, detail="expected type")
 
     def can_start_expr(self, tok):
         if tok.kind in ("INT", "STR", "BOOL", "IDENT"):
             return True
-        if tok.kind == "PUNCT" and tok.text in ("(", "-", "!"):
+        if tok.kind == "PUNCT" and tok.text in ("(", "-", "!", "*", "&"):
             return True
         return False
 
+    def is_type_start(self, tok):
+        return tok.kind in ("TYPE", "IDENT") or tok.is_punct("&")
+
     def parse_program(self):
         funcs = []
+        structs = []
+        enums = []
+        items = []
         while self.cur.kind != "EOF":
-            if self.cur.kind in ("TYPE", "IDENT"):
-                funcs.append(self.parse_function_decl())
+            if self.cur.is_kw("struct"):
+                sd = self.parse_struct()
+                structs.append(sd)
+                items.append(("struct", sd))
+            elif self.cur.is_kw("enum"):
+                ed = self.parse_enum()
+                enums.append(ed)
+                items.append(("enum", ed))
+            elif self.is_type_start(self.cur):
+                fn = self.parse_function_decl()
+                funcs.append(fn)
+                items.append(("function", fn))
             else:
                 self.error("E0201")
-        return Program(funcs)
+        return Program(funcs, structs, enums, items)
 
     def parse_function_decl(self):
         ret_type = self.parse_type()
@@ -755,7 +961,7 @@ class Parser:
             self.advance()
             return params
         while True:
-            if self.cur.kind not in ("TYPE", "IDENT"):
+            if not self.is_type_start(self.cur):
                 self.error("E0202", detail="expected type")
             if len(params) >= MAX_PARAMS:
                 self.error("E0205", self.cur, detail="too many parameters")
@@ -769,6 +975,83 @@ class Parser:
                 self.advance()
                 return params
             self.error("E0202", detail="expected ',' or ')'")
+
+    def parse_struct(self):
+        self.advance()  # struct
+        name_tok = self.cur
+        if name_tok.kind != "IDENT":
+            self.error("E0202", name_tok, detail="expected type name")
+        self.advance()
+        if not self.cur.is_punct("{"):
+            self.error("E0202", detail="expected '{'")
+        self.advance()
+        fields = []
+        while not self.cur.is_punct("}"):
+            if self.cur.kind == "EOF":
+                self.error("E0202", detail="expected '}'")
+            if len(fields) == 16:
+                self.error("E0205", self.cur, detail="too many struct fields")
+            tr = self.parse_type()
+            ftok = self.cur
+            if ftok.kind != "IDENT":
+                self.error("E0202", ftok, detail="expected field name")
+            self.advance()
+            self.expect_punct(";")
+            fields.append(FieldDecl(tr, ftok))
+        if not fields:
+            self.error("E0202", detail="expected field declaration")
+        self.advance()  # }
+        return StructDecl(name_tok, fields)
+
+    def parse_enum(self):
+        self.advance()  # enum
+        name_tok = self.cur
+        if name_tok.kind != "IDENT":
+            self.error("E0202", name_tok, detail="expected type name")
+        self.advance()
+        if not self.cur.is_punct("{"):
+            self.error("E0202", detail="expected '{'")
+        self.advance()
+        variants = []
+        while not self.cur.is_punct("}"):
+            if self.cur.kind == "EOF":
+                self.error("E0202", detail="expected '}'")
+            vtok = self.cur
+            if vtok.kind != "IDENT":
+                self.error("E0201", vtok, detail="expected variant name")
+            if len(variants) == 64:
+                self.error("E0205", vtok, detail="too many enum variants")
+            self.advance()
+            payload = []
+            if self.cur.is_punct("("):
+                self.advance()
+                if self.cur.is_punct(")"):
+                    self.error("E0202", self.cur, detail="expected payload type")
+                while True:
+                    if len(payload) == 16:
+                        self.error("E0205", self.cur,
+                                   detail="too many payload types")
+                    payload.append(self.parse_type())
+                    if self.cur.is_punct(","):
+                        self.advance()
+                        continue
+                    if self.cur.is_punct(")"):
+                        break
+                    self.error("E0202", detail="expected ',' or ')'")
+                self.advance()  # )
+            variants.append(VariantDecl(vtok, payload))
+            if self.cur.is_punct(","):
+                self.advance()
+                if self.cur.is_punct("}"):
+                    self.error("E0202", detail="expected variant name")
+                continue
+            if self.cur.is_punct("}"):
+                break
+            self.error("E0202", detail="expected ',' or '}'")
+        if not variants:
+            self.error("E0202", detail="expected variant declaration")
+        self.advance()  # }
+        return EnumDecl(name_tok, variants)
 
     def parse_block(self, block_depth, stmt_depth):
         open_tok = self.cur
@@ -786,6 +1069,22 @@ class Parser:
                 return Block(items, open_tok, close_tok)
             items.append(self.parse_block_item(stmt_depth, block_depth))
 
+    def looks_like_ref_local_decl(self):
+        i = self.idx
+        toks = self.tokens
+        n = len(toks)
+        if i >= n or not toks[i].is_punct("&"):
+            return False
+        i += 1
+        if i < n and toks[i].is_kw("mut"):
+            i += 1
+        if i >= n or (toks[i].kind != "TYPE" and toks[i].kind != "IDENT"):
+            return False
+        i += 1
+        if i + 1 >= n or toks[i].kind != "IDENT":
+            return False
+        return toks[i + 1].is_punct("=")
+
     def parse_block_item(self, stmt_depth, block_depth):
         if stmt_depth > MAX_STMT_DEPTH:
             self.error("E0205", detail="statement nesting depth exceeded")
@@ -793,7 +1092,7 @@ class Parser:
             return self.parse_statement(stmt_depth, block_depth)
         if self.cur.kind == "TYPE" or (
             self.cur.kind == "IDENT" and self.peek(1).kind == "IDENT"
-        ):
+        ) or self.looks_like_ref_local_decl():
             return self.parse_local_decl()
         return self.parse_statement(stmt_depth, block_depth)
 
@@ -815,7 +1114,7 @@ class Parser:
         tok = self.cur
         if tok.kind == "TYPE" or (
             tok.kind == "IDENT" and self.peek(1).kind == "IDENT"
-        ):
+        ) or self.looks_like_ref_local_decl() or tok.is_kw("struct") or tok.is_kw("enum"):
             self.error("E0204", tok)
         if tok.is_punct("{"):
             return self.parse_block(block_depth + 1, stmt_depth + 1)
@@ -834,21 +1133,38 @@ class Parser:
                 self.advance()
                 self.expect_punct(";")
                 return ContinueStmt(tok)
+            if tok.text == "match":
+                return self.parse_match(stmt_depth, block_depth)
             self.error("E0201")
         if tok.is_punct(";"):
             self.advance()
             return EmptyStmt(tok)
-        if tok.kind == "IDENT" and self.peek(1).is_punct("="):
-            self.advance()
+        if self.can_start_expr(tok):
+            return self.parse_expr_or_assign()
+        self.error("E0201")
+
+    def is_syntax_lvalue(self, e):
+        if isinstance(e, Var):
+            return True
+        if isinstance(e, Field):
+            return self.is_syntax_lvalue(e.base)
+        if isinstance(e, Unary) and e.op == "*":
+            return isinstance(e.operand, Var)
+        return False
+
+    def parse_expr_or_assign(self):
+        start = self.cur
+        e = self.parse_expression(0)
+        if self.cur.is_punct("="):
+            eq = self.cur
+            if not self.is_syntax_lvalue(e):
+                self.error("E0202", eq, detail="expected ';'")
             self.advance()
             rhs = self.parse_expression(0)
             self.expect_punct(";")
-            return AssignStmt(tok, rhs)
-        if self.can_start_expr(tok):
-            expr = self.parse_expression(0)
-            self.expect_punct(";")
-            return ExprStmt(expr)
-        self.error("E0201")
+            return AssignStmt(e, rhs)
+        self.expect_punct(";")
+        return ExprStmt(e)
 
     def parse_if(self, stmt_depth, block_depth):
         self.advance()  # if
@@ -878,6 +1194,48 @@ class Parser:
         expr = self.parse_expression(0)
         self.expect_punct(";")
         return ReturnStmt(tok, expr)
+
+    def parse_match(self, stmt_depth, block_depth):
+        kw = self.advance()  # match
+        self.expect_punct("(")
+        scrut = self.parse_expression(0)
+        self.expect_punct(")")
+        self.expect_punct("{")
+        arms = []
+        while True:
+            tok = self.cur
+            if tok.is_punct("}"):
+                close = self.advance()
+                break
+            if tok.kind == "EOF":
+                self.error("E0202", detail="expected '}'")
+            if tok.kind != "IDENT":
+                self.error("E0201", tok, detail="expected match arm")
+            enum_tok = self.advance()
+            self.expect_punct("::")
+            if self.cur.kind != "IDENT":
+                self.error("E0202", detail="expected variant name")
+            variant_tok = self.advance()
+            binds = []
+            if self.cur.is_punct("("):
+                self.advance()
+                if self.cur.is_punct(")"):
+                    self.error("E0202", self.cur, detail="expected binding name")
+                while True:
+                    if self.cur.kind != "IDENT":
+                        self.error("E0202", detail="expected binding name")
+                    binds.append(self.advance())
+                    if self.cur.is_punct(","):
+                        self.advance()
+                        continue
+                    if self.cur.is_punct(")"):
+                        break
+                    self.error("E0202", detail="expected ',' or ')'")
+                self.advance()  # )
+            self.expect_punct("=>")
+            body = self.parse_statement(stmt_depth + 1, block_depth)
+            arms.append(MatchArm(enum_tok, variant_tok, binds, body))
+        return MatchStmt(kw, scrut, arms, close)
 
     def parse_expression(self, depth):
         return self.parse_or(depth)
@@ -923,22 +1281,62 @@ class Parser:
         return left
 
     def parse_multiplicative(self, depth):
-        left = self.parse_unary(depth)
+        left = self.parse_cast(depth)
         while self.cur.kind == "PUNCT" and self.cur.text in ("*", "/", "%"):
             op_tok = self.advance()
-            right = self.parse_unary(depth)
+            right = self.parse_cast(depth)
             left = Binary(op_tok.text, op_tok, left, right)
         return left
 
+    def parse_cast(self, depth):
+        e = self.parse_unary(depth)
+        while self.cur.is_kw("as"):
+            as_tok = self.advance()
+            tr = self.parse_type()
+            e = Cast(e, as_tok, tr)
+        return e
+
     def parse_unary(self, depth):
         tok = self.cur
-        if tok.kind == "PUNCT" and tok.text in ("-", "!"):
+        if tok.kind == "PUNCT" and tok.text in ("-", "!", "*", "&"):
             if depth + 1 > MAX_EXPR_DEPTH:
                 self.error("E0205", tok, detail="expression nesting depth exceeded")
             self.advance()
+            is_mut = False
+            if tok.is_punct("&") and self.cur.is_kw("mut"):
+                is_mut = True
+                self.advance()
             operand = self.parse_unary(depth + 1)
+            if tok.is_punct("&"):
+                return Borrow(is_mut, tok, operand)
             return Unary(tok.text, tok, operand)
-        return self.parse_primary(depth)
+        return self.parse_postfix(depth)
+
+    def parse_postfix(self, depth):
+        e = self.parse_primary(depth)
+        while self.cur.is_punct("."):
+            dot = self.advance()
+            if self.cur.kind != "IDENT":
+                self.error("E0202", detail="expected field name")
+            ft = self.advance()
+            e = Field(e, ft, dot)
+        return e
+
+    def parse_arg_list(self, inner_depth):
+        self.advance()  # (
+        args = []
+        if self.cur.is_punct(")"):
+            self.advance()
+            return args
+        while True:
+            args.append(self.parse_expression(inner_depth))
+            if self.cur.is_punct(","):
+                self.advance()
+                continue
+            if self.cur.is_punct(")"):
+                self.advance()
+                return args
+            self.error("E0202", detail="expected ',' or ')'")
 
     def parse_primary(self, depth):
         tok = self.cur
@@ -952,24 +1350,53 @@ class Parser:
             self.advance()
             return StrLit(tok.value, tok)
         if tok.kind == "IDENT":
-            self.advance()
-            if self.cur.is_punct("("):
+            nxt = self.peek(1)
+            if nxt.is_punct("("):
                 if depth + 1 > MAX_EXPR_DEPTH:
-                    self.error("E0205", self.cur, detail="expression nesting depth exceeded")
+                    self.error("E0205", self.cur,
+                               detail="expression nesting depth exceeded")
                 self.advance()
+                args = self.parse_arg_list(depth + 1)
+                return Call(tok.text, tok, args)
+            if nxt.is_punct("::"):
+                self.advance()
+                cc = self.advance()
+                if self.cur.kind != "IDENT":
+                    self.error("E0202", detail="expected variant name")
+                vtok = self.advance()
                 args = []
-                if self.cur.is_punct(")"):
-                    self.advance()
-                    return Call(tok.text, tok, args)
-                while True:
-                    args.append(self.parse_expression(depth + 1))
-                    if self.cur.is_punct(","):
-                        self.advance()
-                        continue
-                    if self.cur.is_punct(")"):
-                        self.advance()
-                        return Call(tok.text, tok, args)
-                    self.error("E0202", detail="expected ',' or ')'")
+                if self.cur.is_punct("("):
+                    if depth + 1 > MAX_EXPR_DEPTH:
+                        self.error("E0205", self.cur,
+                                   detail="expression nesting depth exceeded")
+                    args = self.parse_arg_list(depth + 1)
+                return VariantCtor(tok, cc, vtok, args)
+            if nxt.is_punct("{"):
+                if depth + 1 > MAX_EXPR_DEPTH:
+                    self.error("E0205", self.peek(1),
+                               detail="expression nesting depth exceeded")
+                self.advance()
+                self.advance()  # {
+                fields = []
+                if not self.cur.is_punct("}"):
+                    while True:
+                        if self.cur.kind != "IDENT":
+                            self.error("E0202", detail="expected field name")
+                        ft = self.advance()
+                        self.expect_punct(":")
+                        val = self.parse_expression(depth + 1)
+                        fields.append(FieldInit(ft, val))
+                        if self.cur.is_punct(","):
+                            self.advance()
+                            continue
+                        if self.cur.is_punct("}"):
+                            break
+                        self.error("E0202", detail="expected ',' or '}'")
+                if not self.cur.is_punct("}"):
+                    self.error("E0202", detail="expected '}'")
+                self.advance()
+                return StructLit(tok, fields)
+            self.advance()
             return Var(tok.text, tok)
         if tok.is_punct("("):
             if depth + 1 > MAX_EXPR_DEPTH:
@@ -977,8 +1404,7 @@ class Parser:
             self.advance()
             inner = self.parse_expression(depth + 1)
             self.expect_punct(")")
-            # Parentheses group only; they have no AST node of their own.
-            return inner
+            return Group(tok, inner)
         self.error("E0203")
 
 
@@ -1007,12 +1433,23 @@ def range_ok(n, t):
     return lo <= n <= hi
 
 
+def ident_eq_tok(tok, name):
+    return tok is not None and tok.text == name
+
+
 class Sema:
     def __init__(self):
         self.funcs = {}
+        self.structs = {}
+        self.enums = {}
+        self.types = {}
         self.scopes = []
         self.current_fn = None
         self.loop_depth = 0
+        self.live = {}
+        self.borrow_s = {}
+        self.borrow_m = {}
+        self.marks = []
 
     def fail(self, code, line, col, detail=None):
         fail(code, line, col, detail)
@@ -1032,37 +1469,115 @@ class Sema:
                 return scope[name]
         return None
 
+    # -- types -------------------------------------------------------------
+
+    def resolve_type_ref(self, tr, allow_ref, allow_void, scalar_only):
+        if tr.is_ref and not allow_ref:
+            self.fail_tok("E0327", tr.start_tok)
+        if tr.is_builtin:
+            base = tr.name
+            if base == "void" and not allow_void:
+                self.fail_tok("E0319", tr.token)
+            if scalar_only:
+                if base == "void":
+                    self.fail_tok("E0319", tr.token)
+                if base not in ("bool", "i32", "i64", "u32", "u64", "str"):
+                    self.fail_tok("E0328", tr.token)
+        else:
+            if tr.name not in self.types:
+                self.fail_tok("E0303", tr.token)
+            base = self.types[tr.name]
+            if scalar_only:
+                self.fail_tok("E0328", tr.token)
+            if base == "void":
+                self.fail_tok("E0319", tr.token)
+        if tr.is_ref:
+            if base == "void":
+                self.fail_tok("E0319", tr.token)
+            tr.resolved = ("&mut", base) if tr.ref_mut else ("&", base)
+        else:
+            tr.resolved = base
+        return tr.resolved
+
+    # -- state helpers -----------------------------------------------------
+
+    def snap(self):
+        return dict(self.live)
+
+    def restore(self, snap):
+        self.live = dict(snap)
+
+    def mark_borrow(self, sid, is_mut):
+        if is_mut:
+            self.borrow_m[sid] = self.borrow_m.get(sid, 0) + 1
+        else:
+            self.borrow_s[sid] = self.borrow_s.get(sid, 0) + 1
+        self.marks.append((sid, is_mut))
+
+    def release_marks(self, n):
+        while len(self.marks) > n:
+            sid, is_mut = self.marks.pop()
+            if is_mut:
+                self.borrow_m[sid] -= 1
+            else:
+                self.borrow_s[sid] -= 1
+
+    # -- program checking --------------------------------------------------
+
     def check_program(self, program):
-        # Signature pass
+        self.program = program
+        seen_type_names = set()
+        for kind, decl in program.items:
+            if kind != "struct" and kind != "enum":
+                continue
+            if decl.name_tok.text in seen_type_names:
+                self.fail_tok("E0302", decl.name_tok)
+            seen_type_names.add(decl.name_tok.text)
+            self.types[decl.name_tok.text] = decl.typ
+            if kind == "struct":
+                self.structs[decl.name_tok.text] = decl
+            else:
+                self.enums[decl.name_tok.text] = decl
+        for kind, decl in program.items:
+            if kind == "struct":
+                seen_fields = set()
+                for fd in decl.fields:
+                    self.resolve_type_ref(fd.type_ref, False, False, True)
+                    if fd.name_tok.text in seen_fields:
+                        self.fail_tok("E0302", fd.name_tok)
+                    seen_fields.add(fd.name_tok.text)
+            elif kind == "enum":
+                seen_variants = set()
+                for vd in decl.variants:
+                    if vd.name_tok.text in seen_variants:
+                        self.fail_tok("E0302", vd.name_tok)
+                    seen_variants.add(vd.name_tok.text)
+                    for ptr in vd.payload:
+                        self.resolve_type_ref(ptr, False, False, True)
+
+        # Function signature pass
         for fn in program.funcs:
-            if not fn.ret_type.is_builtin:
-                self.fail_tok("E0303", fn.ret_type.token)
-            ret = fn.ret_type.name
+            self.resolve_type_ref(fn.ret_type, False, True, False)
             if fn.name_tok.text in BUILTIN_NAMES or fn.name_tok.text in self.funcs:
                 self.fail_tok("E0302", fn.name_tok)
             seen = set()
             for p in fn.params:
-                if not p.type_ref.is_builtin:
-                    self.fail_tok("E0303", p.type_ref.token)
-                ptyp = p.type_ref.name
-                if ptyp == "void":
-                    self.fail_tok("E0319", p.type_ref.token)
+                self.resolve_type_ref(p.type_ref, True, False, False)
+                ptyp = p.type_ref.resolved
                 if p.name_tok.text in seen:
                     self.fail_tok("E0313", p.name_tok)
                 seen.add(p.name_tok.text)
                 p.resolved_type = ptyp
                 p.sym = Symbol(p.name_tok.text, ptyp)
-            fn.resolved_ret = ret
+            fn.resolved_ret = fn.ret_type.resolved
             self.funcs[fn.name_tok.text] = fn
 
-        # Main check
         main_fn = self.funcs.get("main")
         if main_fn is None:
             self.fail("E0315", 1, 1)
         if main_fn.resolved_ret != "i32" or len(main_fn.params) != 0:
             self.fail_tok("E0315", main_fn.name_tok)
 
-        # Body pass
         for fn in program.funcs:
             self.check_function(fn)
 
@@ -1070,7 +1585,15 @@ class Sema:
         self.current_fn = fn
         self.loop_depth = 0
         self.scopes = [{}]
+        self.live = {}
+        self.borrow_s = {}
+        self.borrow_m = {}
+        self.marks = []
+        self.loop_limits = []
         for p in fn.params:
+            self.live[p.sym.id] = True
+            self.borrow_s[p.sym.id] = 0
+            self.borrow_m[p.sym.id] = 0
             self.scopes[0][p.name_tok.text] = p.sym
         for item in fn.body.items:
             self.check_block_item(item)
@@ -1085,20 +1608,41 @@ class Sema:
         self.scopes.pop()
 
     def check_block_item(self, item):
+        mark_n = len(self.marks)
+        self._check_block_item(item)
+        self.release_marks(mark_n)
+
+    def _check_block_item(self, item):
         if isinstance(item, LocalDecl):
             self.check_local_decl(item)
         elif isinstance(item, Block):
             self.check_block(item)
         elif isinstance(item, IfStmt):
+            mark_n = len(self.marks)
             self.check(item.cond, "bool", "E0307")
+            self.release_marks(mark_n)
+            pre = self.snap()
             self.check_stmt(item.then_stmt)
+            then_live = dict(self.live)
+            self.restore(pre)
             if item.else_stmt is not None:
                 self.check_stmt(item.else_stmt)
+            else_live = dict(self.live)
+            self.live = {
+                k: then_live.get(k, pre[k]) and else_live.get(k, pre[k])
+                for k in pre
+            }
         elif isinstance(item, WhileStmt):
+            pre = self.snap()
+            self.loop_limits.append(Symbol.next_id)
+            mark_n = len(self.marks)
             self.check(item.cond, "bool", "E0307")
+            self.release_marks(mark_n)
             self.loop_depth += 1
             self.check_stmt(item.body)
             self.loop_depth -= 1
+            self.loop_limits.pop()
+            self.live = dict(pre)
         elif isinstance(item, ReturnStmt):
             ret = self.current_fn.resolved_ret
             if item.expr is None:
@@ -1116,20 +1660,15 @@ class Sema:
             if self.loop_depth == 0:
                 self.fail_tok("E0309", item.tok)
         elif isinstance(item, AssignStmt):
-            name = item.target_tok.text
-            sym = self.lookup_value(name)
-            if sym is None:
-                if self.in_function_namespace(name):
-                    self.fail_tok("E0316", item.target_tok)
-                self.fail_tok("E0310", item.target_tok)
-            item.sym = sym
-            self.check(item.rhs, sym.typ, "E0311")
+            self.check_assign(item)
         elif isinstance(item, ExprStmt):
             r = self.synth(item.expr)
             if r[0] in ("lit", "untyped"):
                 self.check(item.expr, "i32", "E0304")
         elif isinstance(item, EmptyStmt):
             pass
+        elif isinstance(item, MatchStmt):
+            self.check_match(item)
         else:
             raise AssertionError("unknown statement node")
 
@@ -1137,37 +1676,179 @@ class Sema:
         if isinstance(stmt, Block):
             self.check_block(stmt)
         elif isinstance(stmt, LocalDecl):
-            # Parser prevents declarations here; defensive.
-            self.fail_tok("E0204", stmt.type_ref.token)
+            self.fail_tok("E0204", stmt.type_ref.start_tok)
         else:
             self.check_block_item(stmt)
 
     def check_local_decl(self, decl):
-        if not decl.type_ref.is_builtin:
-            self.fail_tok("E0303", decl.type_ref.token)
-        T = decl.type_ref.name
-        if T == "void":
-            self.fail_tok("E0319", decl.type_ref.token)
+        T = self.resolve_type_ref(decl.type_ref, False, False, False)
         scope = self.scopes[-1]
         name = decl.name_tok.text
         if name in scope:
             self.fail_tok("E0302", decl.name_tok)
-        # Variable is not in scope in its own initializer.
         self.check(decl.init, T, "E0304")
         sym = Symbol(name, T)
         decl.sym = sym
+        self.live[sym.id] = True
+        self.borrow_s[sym.id] = 0
+        self.borrow_m[sym.id] = 0
         scope[name] = sym
+
+    # -- assignments -------------------------------------------------------
+
+    def check_assign(self, stmt):
+        target = stmt.target
+        rhs = stmt.rhs
+        if isinstance(target, Var):
+            sym = self.lookup_value(target.name)
+            if sym is None:
+                if self.in_function_namespace(target.name):
+                    self.fail_tok("E0316", target.tok)
+                self.fail_tok("E0310", target.tok)
+            if is_ref_type(sym.typ):
+                self.fail_tok("E0406", target.tok)
+            if self.borrow_s.get(sym.id, 0) > 0 or self.borrow_m.get(sym.id, 0) > 0:
+                self.fail_tok("E0403", target.tok)
+            self.check(rhs, sym.typ, "E0311")
+            target.sym = sym
+            target.typ = sym.typ
+            self.live[sym.id] = True
+            return
+        if isinstance(target, Field):
+            base = target.base
+            while isinstance(base, Group):
+                base = base.inner
+            if not isinstance(base, Var):
+                self.fail_tok("E0322", target.field_tok)
+            root = self.lookup_value(base.name)
+            if root is None:
+                if self.in_function_namespace(base.name):
+                    self.fail_tok("E0316", base.tok)
+                self.fail_tok("E0310", base.tok)
+            rk = root.typ
+            if is_ref_type(rk) and rk[0] == "&":
+                self.fail_tok("E0404", target.base.tok)
+            if is_ref_type(rk) and rk[0] == "&mut":
+                if self.borrow_m.get(root.id, 0) > 0 or self.borrow_s.get(root.id, 0) > 0:
+                    self.fail_tok("E0402", target.base.tok)
+                struct_tid = rk[1]
+                if not is_struct_type(struct_tid):
+                    self.fail_tok("E0322", target.field_tok)
+            elif is_struct_type(rk):
+                if not self.live.get(root.id, True):
+                    self.fail_tok("E0401", target.base.tok)
+                if self.borrow_m.get(root.id, 0) > 0 or self.borrow_s.get(root.id, 0) > 0:
+                    self.fail_tok("E0403", target.base.tok)
+                struct_tid = rk
+            else:
+                self.fail_tok("E0322", target.field_tok)
+            sd = self.structs[struct_tid[1]]
+            idx = None
+            for i, fd in enumerate(sd.fields):
+                if fd.name_tok.text == target.field_tok.text:
+                    idx = i
+                    break
+            if idx is None:
+                self.fail_tok("E0320", target.field_tok)
+            ftype = sd.fields[idx].type_ref.resolved
+            self.check(rhs, ftype, "E0311")
+            target.sym = root
+            target.field_index = idx
+            target.typ = ftype
+            base.sym = root
+            base.typ = root.typ
+            return
+        if isinstance(target, Unary) and target.op == "*":
+            op = target.operand
+            if not isinstance(op, Var):
+                self.fail_tok("E0329", target.tok)
+            sym = self.lookup_value(op.name)
+            if sym is None:
+                if self.in_function_namespace(op.name):
+                    self.fail_tok("E0316", op.tok)
+                self.fail_tok("E0310", op.tok)
+            if not is_ref_type(sym.typ):
+                self.fail_tok("E0329", target.tok)
+            if sym.typ[0] == "&":
+                self.fail_tok("E0404", target.tok)
+            if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
+                self.fail_tok("E0402", target.tok)
+            base_t = sym.typ[1]
+            self.check(rhs, base_t, "E0311")
+            target.sym = sym
+            target.typ = base_t
+            op.sym = sym
+            op.typ = sym.typ
+            return
+        self.fail_tok("E0310", target.tok)
+
+    # -- match -------------------------------------------------------------
+
+    def check_match(self, stmt):
+        scr = stmt.scrutinee
+        if not isinstance(scr, Var):
+            self.fail_pos("E0326", scr.pos)
+        sym = self.lookup_value(scr.name)
+        if sym is None:
+            if self.in_function_namespace(scr.name):
+                self.fail_tok("E0316", scr.tok)
+            self.fail_tok("E0301", scr.tok)
+        if is_move_type(sym.typ) and not self.live.get(sym.id, True):
+            self.fail_tok("E0401", scr.tok)
+        if not is_enum_type(sym.typ):
+            self.fail_pos("E0326", scr.pos)
+        if self.borrow_m.get(sym.id, 0) > 0:
+            self.fail_tok("E0402", scr.tok)
+        scr.sym = sym
+        scr.typ = sym.typ
+        scrut_tid = sym.typ
+        ed = self.enums[scrut_tid[1]]
+        seen = [False] * len(ed.variants)
+        self.borrow_s[sym.id] = self.borrow_s.get(sym.id, 0) + 1
+        pre = self.snap()
+        accum = dict(pre)
+        for arm in stmt.arms:
+            self.restore(pre)
+            if arm.enum_tok.text != ed.name_tok.text:
+                self.fail_tok("E0323", arm.enum_tok)
+            vi = None
+            for j, vd in enumerate(ed.variants):
+                if vd.name_tok.text == arm.variant_tok.text:
+                    vi = j
+                    break
+            if vi is None:
+                self.fail_tok("E0323", arm.variant_tok)
+            if seen[vi]:
+                self.fail_tok("E0326", arm.variant_tok)
+            vd = ed.variants[vi]
+            if len(arm.bind_toks) != len(vd.payload):
+                self.fail_tok("E0326", arm.variant_tok)
+            seen[vi] = True
+            arm.variant_index = vi
+            self.scopes.append({})
+            arm.bind_syms = []
+            for bi, btok in enumerate(arm.bind_toks):
+                if btok.text in self.scopes[-1]:
+                    self.fail_tok("E0302", btok)
+                btyp = vd.payload[bi].resolved
+                bsym = Symbol(btok.text, btyp)
+                self.live[bsym.id] = True
+                self.borrow_s[bsym.id] = 0
+                self.borrow_m[bsym.id] = 0
+                self.scopes[-1][btok.text] = bsym
+                arm.bind_syms.append(bsym)
+            self.check_stmt(arm.body)
+            self.scopes.pop()
+            for k in pre:
+                accum[k] = accum[k] and self.live.get(k, pre[k])
+        self.borrow_s[sym.id] -= 1
+        if not all(seen):
+            self.fail_tok("E0325", stmt.kw_tok)
+        self.live = accum
 
     # -- expression typing -------------------------------------------------
 
     def synth(self, e):
-        if e._synth is not None:
-            return e._synth
-        r = self._synth(e)
-        e._synth = r
-        return r
-
-    def _synth(self, e):
         if isinstance(e, IntLit):
             return ("lit", e.value)
         if isinstance(e, BoolLit):
@@ -1178,36 +1859,33 @@ class Sema:
             return ("real", "str")
         if isinstance(e, Var):
             sym = self.lookup_value(e.name)
-            if sym is not None:
-                e.sym = sym
-                e.typ = sym.typ
-                return ("real", sym.typ)
-            if self.in_function_namespace(e.name):
-                self.fail_tok("E0316", e.tok)
-            self.fail_tok("E0301", e.tok)
+            if sym is None:
+                if self.in_function_namespace(e.name):
+                    self.fail_tok("E0316", e.tok)
+                self.fail_tok("E0301", e.tok)
+            ty = sym.typ
+            if self.borrow_m.get(sym.id, 0) > 0:
+                self.fail_tok("E0402", e.tok)
+            if not is_ref_type(ty) and is_move_type(ty):
+                if not self.live.get(sym.id, True):
+                    self.fail_tok("E0401", e.tok)
+                if self.loop_limits and sym.id < self.loop_limits[-1]:
+                    self.fail_tok("E0401", e.tok)
+                if self.borrow_s.get(sym.id, 0) > 0:
+                    self.fail_tok("E0402", e.tok)
+                self.live[sym.id] = False
+            e.sym = sym
+            e.typ = ty
+            return ("real", ty)
         if isinstance(e, Call):
-            if e.name in BUILTIN_SIGS:
-                param_types, ret_type = BUILTIN_SIGS[e.name]
-            elif e.name in self.funcs:
-                fn = self.funcs[e.name]
-                param_types = [p.resolved_type for p in fn.params]
-                ret_type = fn.resolved_ret
-            else:
-                self.fail_tok("E0318", e.tok)
-            if len(e.args) != len(param_types):
-                self.fail_tok("E0305", e.tok)
-            for arg, ptype in zip(e.args, param_types):
-                self.check(arg, ptype, "E0306")
-            e.typ = ret_type
-            return ("real", ret_type)
+            return self.synth_call(e)
         if isinstance(e, Unary):
+            if e.op == "*":
+                return self.synth_deref(e)
             if e.op == "!":
-                r = self.synth(e.operand)
-                if r != ("real", "bool"):
-                    self.fail_tok("E0314", e.tok)
+                self.check(e.operand, "bool", "E0314")
                 e.typ = "bool"
                 return ("real", "bool")
-            # unary '-'
             r = self.synth(e.operand)
             if r[0] == "lit":
                 e.folded_int = -r[1]
@@ -1221,12 +1899,8 @@ class Sema:
             self.fail_tok("E0314", e.tok)
         if isinstance(e, Binary):
             if e.op in ("&&", "||"):
-                lr = self.synth(e.left)
-                if lr != ("real", "bool"):
-                    self.fail_tok("E0314", e.tok)
-                rr = self.synth(e.right)
-                if rr != ("real", "bool"):
-                    self.fail_tok("E0314", e.tok)
+                self.check(e.left, "bool", "E0314")
+                self.check(e.right, "bool", "E0314")
                 e.typ = "bool"
                 return ("real", "bool")
             if e.op in ("+", "-", "*", "/", "%"):
@@ -1258,13 +1932,256 @@ class Sema:
                     self.check(e.right, "i32", "E0314")
                 e.typ = "bool"
                 return ("real", "bool")
+        if isinstance(e, Group):
+            r = self.synth(e.inner)
+            if r[0] == "real":
+                e.typ = r[1]
+            return r
+        if isinstance(e, Field):
+            return self.synth_field(e)
+        if isinstance(e, Borrow):
+            op = e.operand
+            if not isinstance(op, Var):
+                self.fail_tok("E0405", e.amp_tok)
+            sym = self.lookup_value(op.name)
+            if sym is None:
+                if self.in_function_namespace(op.name):
+                    self.fail_tok("E0316", op.tok)
+                self.fail_tok("E0301", op.tok)
+            if is_ref_type(sym.typ):
+                self.fail_tok("E0405", e.amp_tok)
+            if is_move_type(sym.typ) and not self.live.get(sym.id, True):
+                self.fail_tok("E0401", op.tok)
+            if e.is_mut:
+                if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
+                    self.fail_tok("E0402", e.amp_tok)
+            else:
+                if self.borrow_m.get(sym.id, 0) > 0:
+                    self.fail_tok("E0402", e.amp_tok)
+            self.mark_borrow(sym.id, e.is_mut)
+            op.sym = sym
+            op.typ = sym.typ
+            rtyp = ("&mut" if e.is_mut else "&", sym.typ)
+            e.typ = rtyp
+            return ("real", rtyp)
+        if isinstance(e, Cast):
+            return self.synth_cast(e)
+        if isinstance(e, StructLit):
+            return self.synth_struct_lit(e)
+        if isinstance(e, VariantCtor):
+            return self.synth_variant(e)
         raise AssertionError("unknown expression node")
+
+    def synth_deref(self, e):
+        op = e.operand
+        if not isinstance(op, Var):
+            self.fail_tok("E0329", e.tok)
+        sym = self.lookup_value(op.name)
+        if sym is None:
+            if self.in_function_namespace(op.name):
+                self.fail_tok("E0316", op.tok)
+            self.fail_tok("E0301", op.tok)
+        if not is_ref_type(sym.typ):
+            self.fail_tok("E0329", e.tok)
+        if self.borrow_m.get(sym.id, 0) > 0:
+            self.fail_tok("E0402", e.tok)
+        base = sym.typ[1]
+        if not is_scalar_type(base):
+            self.fail_tok("E0407", e.tok)
+        op.sym = sym
+        op.typ = sym.typ
+        e.sym = sym
+        e.typ = base
+        return ("real", base)
+
+    def synth_field(self, e):
+        base = e.base
+        bv = base
+        while isinstance(bv, Group):
+            bv = bv.inner
+        if isinstance(bv, Var):
+            sym = self.lookup_value(bv.name)
+            if sym is None:
+                if self.in_function_namespace(bv.name):
+                    self.fail_tok("E0316", bv.tok)
+                self.fail_tok("E0301", bv.tok)
+            vtype = sym.typ
+            if not self.live.get(sym.id, True):
+                self.fail_tok("E0401", bv.tok)
+            if self.borrow_m.get(sym.id, 0) > 0:
+                self.fail_tok("E0402", bv.tok)
+            if is_ref_type(vtype):
+                struct_tid = vtype[1]
+            else:
+                struct_tid = vtype
+            if not is_struct_type(struct_tid):
+                self.fail_tok("E0322", e.field_tok)
+            bv.sym = sym
+            bv.typ = vtype
+            base.typ = vtype
+        else:
+            bst = self.synth(base)
+            if bst[0] != "real":
+                self.fail_tok("E0322", e.field_tok)
+            struct_tid = bst[1]
+            if is_ref_type(struct_tid):
+                struct_tid = struct_tid[1]
+            if not is_struct_type(struct_tid):
+                self.fail_tok("E0322", e.field_tok)
+        sd = self.structs[struct_tid[1]]
+        idx = None
+        for i, fd in enumerate(sd.fields):
+            if fd.name_tok.text == e.field_tok.text:
+                idx = i
+                break
+        if idx is None:
+            self.fail_tok("E0320", e.field_tok)
+        ftype = sd.fields[idx].type_ref.resolved
+        e.field_index = idx
+        e.typ = ftype
+        return ("real", ftype)
+
+    def synth_cast(self, e):
+        r = self.synth(e.operand)
+        if r[0] in ("lit", "untyped"):
+            self.check(e.operand, "i32", "E0324")
+            src = "i32"
+        else:
+            src = r[1]
+            if not (is_int_type(src) or src == "bool"):
+                self.fail_tok("E0324", e.as_tok)
+        e.operand.typ = src
+        target = self.resolve_type_ref(e.type_ref, False, True, False)
+        if not is_int_type(target):
+            self.fail_tok("E0324", e.as_tok)
+        if not (is_int_type(src) or src == "bool"):
+            self.fail_tok("E0324", e.as_tok)
+        e.typ = target
+        return ("real", target)
+
+    def synth_struct_lit(self, e):
+        tid = self.types.get(e.name_tok.text)
+        if tid is None:
+            self.fail_tok("E0303", e.name_tok)
+        if not is_struct_type(tid):
+            self.fail_tok("E0322", e.name_tok)
+        sd = self.structs[tid[1]]
+        seen = [False] * len(sd.fields)
+        for fi in e.fields:
+            idx = None
+            for i, fd in enumerate(sd.fields):
+                if fd.name_tok.text == fi.name_tok.text:
+                    idx = i
+                    break
+            if idx is None:
+                self.fail_tok("E0320", fi.name_tok)
+            if seen[idx]:
+                self.fail_tok("E0302", fi.name_tok)
+            seen[idx] = True
+            ftype = sd.fields[idx].type_ref.resolved
+            self.check(fi.value, ftype, "E0304")
+            fi.field_index = idx
+        for seen_flag in seen:
+            if not seen_flag:
+                self.fail_tok("E0321", e.name_tok)
+        e.struct_type = tid
+        e.typ = tid
+        return ("real", tid)
+
+    def synth_variant(self, e):
+        tid = self.types.get(e.name_tok.text)
+        if tid is None:
+            self.fail_tok("E0303", e.name_tok)
+        if not is_enum_type(tid):
+            self.fail_tok("E0323", e.name_tok)
+        ed = self.enums[tid[1]]
+        vi = None
+        for i, vd in enumerate(ed.variants):
+            if vd.name_tok.text == e.variant_tok.text:
+                vi = i
+                break
+        if vi is None:
+            self.fail_tok("E0323", e.variant_tok)
+        vd = ed.variants[vi]
+        if len(e.args) != len(vd.payload):
+            self.fail_tok("E0305", e.variant_tok)
+        for arg, ptr in zip(e.args, vd.payload):
+            self.check(arg, ptr.resolved, "E0306")
+        e.variant_index = vi
+        e.typ = tid
+        return ("real", tid)
+
+    def check_ref_argument(self, arg, ptype):
+        want_mut = ptype[0] == "&mut"
+        base = ptype[1]
+        if isinstance(arg, Borrow):
+            op = arg.operand
+            if not isinstance(op, Var):
+                self.fail_tok("E0405", arg.amp_tok)
+            sym = self.lookup_value(op.name)
+            if sym is None:
+                if self.in_function_namespace(op.name):
+                    self.fail_tok("E0316", op.tok)
+                self.fail_tok("E0301", op.tok)
+            if is_ref_type(sym.typ):
+                self.fail_tok("E0405", arg.amp_tok)
+            if is_move_type(sym.typ) and not self.live.get(sym.id, True):
+                self.fail_tok("E0401", op.tok)
+            if arg.is_mut:
+                if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
+                    self.fail_tok("E0402", arg.amp_tok)
+            else:
+                if self.borrow_m.get(sym.id, 0) > 0:
+                    self.fail_tok("E0402", arg.amp_tok)
+            if arg.is_mut != want_mut or sym.typ != base:
+                self.fail_tok("E0306", arg.amp_tok)
+            self.mark_borrow(sym.id, arg.is_mut)
+            op.sym = sym
+            op.typ = sym.typ
+            arg.typ = ptype
+            return
+        if isinstance(arg, Var):
+            sym = self.lookup_value(arg.name)
+            if sym is not None and sym.typ == ptype and is_ref_type(sym.typ):
+                if want_mut:
+                    if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
+                        self.fail_tok("E0402", arg.tok)
+                    self.mark_borrow(sym.id, True)
+                else:
+                    if self.borrow_m.get(sym.id, 0) > 0:
+                        self.fail_tok("E0402", arg.tok)
+                    self.mark_borrow(sym.id, False)
+                arg.sym = sym
+                arg.typ = sym.typ
+                return
+        self.check(arg, ptype, "E0306")
+
+    def synth_call(self, e):
+        if e.name in BUILTIN_SIGS:
+            param_types, ret_type = BUILTIN_SIGS[e.name]
+        elif e.name in self.funcs:
+            fn = self.funcs[e.name]
+            param_types = [p.resolved_type for p in fn.params]
+            ret_type = fn.resolved_ret
+        else:
+            self.fail_tok("E0318", e.tok)
+        if len(e.args) != len(param_types):
+            self.fail_tok("E0305", e.tok)
+        mark_n = len(self.marks)
+        for arg, ptype in zip(e.args, param_types):
+            if is_ref_type(ptype):
+                self.check_ref_argument(arg, ptype)
+            else:
+                self.check(arg, ptype, "E0306")
+        self.release_marks(mark_n)
+        e.typ = ret_type
+        return ("real", ret_type)
 
     def unify_int(self, lhs, lr, rhs, rr, op_tok):
         def cat(r):
             if r[0] == "real":
                 return "int" if is_int_type(r[1]) else "other"
-            return r[0]  # 'lit' or 'untyped'
+            return r[0]
 
         lc = cat(lr)
         rc = cat(rr)
@@ -1295,7 +2212,6 @@ class Sema:
             T = rr[1]
             self.check(lhs, T, "E0314")
             return ("real", T)
-        # lit/untyped combinations
         return ("untyped",)
 
     def check(self, e, T, C):
@@ -1322,6 +2238,10 @@ class Sema:
         e.typ = T
 
     def check_untyped(self, e, T, C):
+        if isinstance(e, Group):
+            self.check(e.inner, T, C)
+            e.typ = T
+            return
         if isinstance(e, Binary) and e.op in ("+", "-", "*", "/", "%"):
             self.check(e.left, T, C)
             self.check(e.right, T, C)
@@ -1347,6 +2267,10 @@ def guarantees_return(stmt):
             and guarantees_return(stmt.then_stmt)
             and guarantees_return(stmt.else_stmt)
         )
+    if isinstance(stmt, MatchStmt):
+        return len(stmt.arms) > 0 and all(
+            guarantees_return(a.body) for a in stmt.arms
+        )
     if isinstance(stmt, WhileStmt):
         return False
     return False
@@ -1370,6 +2294,36 @@ class ContinueSignal(Exception):
     pass
 
 
+class Cell:
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+
+class Ref:
+    __slots__ = ("cell", "is_mut")
+
+    def __init__(self, cell, is_mut):
+        self.cell = cell
+        self.is_mut = is_mut
+
+
+class StructVal:
+    __slots__ = ("fields",)
+
+    def __init__(self, fields):
+        self.fields = fields
+
+
+class EnumVal:
+    __slots__ = ("tag", "payload")
+
+    def __init__(self, tag, payload):
+        self.tag = tag
+        self.payload = payload
+
+
 def trunc_div(a, b):
     q = abs(a) // abs(b)
     if (a < 0) != (b < 0):
@@ -1377,9 +2331,40 @@ def trunc_div(a, b):
     return q
 
 
+MASK64 = (1 << 64) - 1
+MASK32 = (1 << 32) - 1
+
+
+def cast_value(v, src_t, dst_t):
+    if src_t == "bool":
+        bits = 1 if v else 0
+    elif src_t == "i32":
+        bits = v & MASK64
+    elif src_t == "i64":
+        bits = v & MASK64
+    elif src_t == "u32":
+        bits = v & MASK32
+    elif src_t == "u64":
+        bits = v & MASK64
+    else:
+        raise AssertionError("bad cast source")
+    if dst_t == "i32":
+        x = bits & MASK32
+        return x - (1 << 32) if x >= (1 << 31) else x
+    if dst_t == "u32":
+        return bits & MASK32
+    if dst_t == "i64":
+        x = bits & MASK64
+        return x - (1 << 64) if x >= (1 << 63) else x
+    if dst_t == "u64":
+        return bits & MASK64
+    raise AssertionError("bad cast target")
+
+
 class Evaluator:
-    def __init__(self, funcs):
+    def __init__(self, funcs, structs):
         self.funcs = funcs
+        self.structs = {decl.typ: decl for decl in structs.values()}
         self.out = bytearray()
 
     def run(self, main_fn):
@@ -1411,15 +2396,19 @@ class Evaluator:
         for item in items:
             self.exec_stmt(item, env, depth)
 
+    def deref_value(self, v):
+        if isinstance(v, Ref):
+            return v.cell.value
+        return v
+
     def exec_stmt(self, stmt, env, depth):
         if isinstance(stmt, Block):
             self.exec_block(stmt.items, env, depth)
         elif isinstance(stmt, LocalDecl):
             v = self.eval_expr(stmt.init, env, depth)
-            env[stmt.sym.id] = v
+            env[stmt.sym.id] = Cell(v)
         elif isinstance(stmt, AssignStmt):
-            v = self.eval_expr(stmt.rhs, env, depth)
-            env[stmt.sym.id] = v
+            self.exec_assign(stmt, env, depth)
         elif isinstance(stmt, ExprStmt):
             self.eval_expr(stmt.expr, env, depth)
         elif isinstance(stmt, EmptyStmt):
@@ -1450,8 +2439,44 @@ class Evaluator:
             raise BreakSignal()
         elif isinstance(stmt, ContinueStmt):
             raise ContinueSignal()
+        elif isinstance(stmt, MatchStmt):
+            v = self.eval_expr(stmt.scrutinee, env, depth)
+            if isinstance(v, Ref):
+                v = v.cell.value
+            if not isinstance(v, EnumVal):
+                raise AssertionError("match scrutinee not enum")
+            arm = None
+            for a in stmt.arms:
+                if a.variant_index == v.tag:
+                    arm = a
+                    break
+            if arm is None:
+                raise AssertionError("exhaustive match arm missing")
+            for sym, pv in zip(arm.bind_syms, v.payload):
+                env[sym.id] = Cell(pv)
+            self.exec_stmt(arm.body, env, depth)
         else:
             raise AssertionError("unknown statement in evaluator")
+
+    def exec_assign(self, stmt, env, depth):
+        target = stmt.target
+        rhs = self.eval_expr(stmt.rhs, env, depth)
+        if isinstance(target, Var):
+            env[target.sym.id].value = rhs
+        elif isinstance(target, Field):
+            cell = env[target.sym.id]
+            root = cell.value
+            if isinstance(root, Ref):
+                root = root.cell.value
+            root.fields[target.field_index] = rhs
+        elif isinstance(target, Unary) and target.op == "*":
+            ref = env[target.sym.id].value
+            if isinstance(ref, Ref):
+                ref.cell.value = rhs
+            else:
+                raise AssertionError("deref assignment on non-reference")
+        else:
+            raise AssertionError("unknown assignment target")
 
     def eval_expr(self, e, env, depth):
         if isinstance(e, IntLit):
@@ -1461,11 +2486,41 @@ class Evaluator:
         if isinstance(e, StrLit):
             return e.value
         if isinstance(e, Var):
-            return env[e.sym.id]
+            return env[e.sym.id].value
+        if isinstance(e, Group):
+            return self.eval_expr(e.inner, env, depth)
+        if isinstance(e, Field):
+            base = self.eval_expr(e.base, env, depth)
+            if isinstance(base, Ref):
+                base = base.cell.value
+            if not isinstance(base, StructVal):
+                raise AssertionError("field access on non-struct")
+            return base.fields[e.field_index]
+        if isinstance(e, Borrow):
+            return Ref(env[e.operand.sym.id], e.is_mut)
+        if isinstance(e, Cast):
+            v = self.eval_expr(e.operand, env, depth)
+            return cast_value(v, e.operand.typ, e.typ)
+        if isinstance(e, StructLit):
+            sd = self.structs[e.struct_type]
+            fields = [None] * len(sd.fields)
+            vals = []
+            for fi in e.fields:
+                vals.append((fi.field_index, self.eval_expr(fi.value, env, depth)))
+            for idx, val in vals:
+                fields[idx] = val
+            return StructVal(fields)
+        if isinstance(e, VariantCtor):
+            payload = [self.eval_expr(a, env, depth) for a in e.args]
+            return EnumVal(e.variant_index, payload)
         if isinstance(e, Unary):
+            if e.op == "*":
+                ref = env[e.sym.id].value
+                if not isinstance(ref, Ref):
+                    raise AssertionError("deref on non-reference")
+                return ref.cell.value
             if e.op == "!":
                 return not self.eval_expr(e.operand, env, depth)
-            # unary '-'
             if e.folded_int is not None:
                 return e.folded_int
             v = self.eval_expr(e.operand, env, depth)
@@ -1531,7 +2586,7 @@ class Evaluator:
                     q = trunc_div(a, b)
                     return a - q * b
             else:
-                mask = (1 << 32) - 1 if T == "u32" else (1 << 64) - 1
+                mask = MASK32 if T == "u32" else MASK64
                 if e.op == "+":
                     return (a + b) & mask
                 if e.op == "-":
@@ -1557,7 +2612,7 @@ class Evaluator:
                 self.trap("R0003", "call depth limit exceeded")
             new_env = {}
             for p, v in zip(fn.params, vals):
-                new_env[p.sym.id] = v
+                new_env[p.sym.id] = Cell(v)
             try:
                 self.exec_block(fn.body.items, new_env, depth + 1)
             except ReturnSignal as r:
@@ -1566,9 +2621,7 @@ class Evaluator:
         raise AssertionError("unknown expression in evaluator")
 
     def call_builtin(self, name, vals):
-        if name == "print_i32" or name == "print_i64":
-            self.out.extend(str(vals[0]).encode("ascii"))
-        elif name == "print_u32" or name == "print_u64":
+        if name in ("print_i32", "print_i64", "print_u32", "print_u64"):
             self.out.extend(str(vals[0]).encode("ascii"))
         elif name == "print_bool":
             self.out.extend(b"true" if vals[0] else b"false")
@@ -1689,7 +2742,7 @@ def main(argv):
             sys.stderr.buffer.flush()
             return 1
         main_fn = sema.funcs["main"]
-        ev = Evaluator(sema.funcs)
+        ev = Evaluator(sema.funcs, sema.structs)
         try:
             rc = ev.run(main_fn)
         except Trap:

@@ -10,19 +10,29 @@
 /* Encoded module layout (all multi-byte values little-endian):
  *
  *   "AGRM"            4 bytes magic
- *   version           u32 (currently 1)
+ *   version           u32 (currently 2)
  *   nstrings          u32
  *   nfuncs            u32
  *   main_index        u32
+ *   ntypes            u32
  *   strings[nstrings]:
  *     len             u32 (<= 65535)
  *     bytes[len]
+ *   types[ntypes]:
+ *     kind            u32 (TypeKind)
+ *     base            u32 (TypeId for reference types, else 0)
+ *     nfields         u32 (struct field count, else 0)
+ *     nvariants       u32 (enum variant count, else 0)
+ *     if kind == TY_STRUCT: nfields * u32 TypeId
+ *     if kind == TY_ENUM: for each variant:
+ *       npayload      u32
+ *       npayload * u32 TypeId
  *   funcs[nfuncs]:
  *     nparams         u32
  *     local_count     u32
- *     ret_type        u32 (Type enum value)
+ *     ret_type        u32 (TypeId)
  *     code_len        u32 (instruction count)
- *     local_types[local_count]: u8 each (Type enum value)
+ *     local_types[local_count]: u32 TypeId each
  *     code[code_len]:
  *       opcode        u8
  *       padding       3 bytes (zero)
@@ -30,9 +40,9 @@
  *       imm           u64
  */
 
-#define BC_VERSION 1u
+#define BC_VERSION 2u
 #define BC_INSTR_SIZE 16u
-#define BC_HEADER_SIZE 20u
+#define BC_HEADER_SIZE 24u
 #define BC_MAX_STRING_LEN 65535u
 
 typedef enum BcOp {
@@ -103,6 +113,16 @@ typedef enum BcOp {
     BC_RETURN_VALUE,
     BC_RETURN_VOID,
     BC_TRAP_INTERNAL,
+    BC_STRUCT_NEW,
+    BC_ENUM_NEW,
+    BC_FIELD_GET,
+    BC_FIELD_SET,
+    BC_ENUM_TAG,
+    BC_ENUM_PAYLOAD,
+    BC_MAKE_REF,
+    BC_DEREF_LOAD,
+    BC_DEREF_STORE,
+    BC_CAST,
     BC_OP_COUNT
 } BcOp;
 
@@ -117,12 +137,26 @@ typedef struct BcString {
     uint32_t len;
 } BcString;
 
+typedef struct BcVariantDef {
+    uint32_t nfields;
+    TypeId *field_types;
+} BcVariantDef;
+
+typedef struct BcTypeDef {
+    uint32_t kind; /* TypeKind */
+    TypeId base;   /* reference target for TY_REF_SHARED/TY_REF_MUT */
+    uint32_t nfields;
+    TypeId *field_types;
+    uint32_t nvariants;
+    BcVariantDef *variants;
+} BcTypeDef;
+
 typedef struct BcFunction {
     uint32_t nparams;
     uint32_t local_count;
-    Type ret_type;
-    Type *local_types; /* owned; length == local_count */
-    BcInstr *code;     /* owned; length == code_len */
+    TypeId ret_type;
+    TypeId *local_types; /* owned; length == local_count */
+    BcInstr *code;       /* owned; length == code_len */
     uint32_t code_len;
 } BcFunction;
 
@@ -130,6 +164,8 @@ typedef struct BcModule {
     uint32_t main_index;
     BcString *strings; /* owned; length == nstrings */
     uint32_t nstrings;
+    BcTypeDef *types; /* owned; length == ntypes */
+    uint32_t ntypes;
     BcFunction *funcs; /* owned; length == nfuncs */
     uint32_t nfuncs;
 } BcModule;
@@ -154,9 +190,10 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err);
  * trailing bytes. Returns false with *err set on failure. */
 bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err);
 
-/* Structural and abstract-stack verifier. Rejects malformed modules,
- * out-of-range operands, invalid jump targets, stack underflow/overflow,
- * operand type mismatches, and fallthrough past the end of a function. */
+/* Structural and abstract-stack verifier. Rejects malformed modules, type
+ * table errors, out-of-range operands, invalid jump targets, stack
+ * underflow/overflow, operand type mismatches, and fallthrough past the end of
+ * a function. */
 bool bc_verify(const BcModule *mod, const char **err);
 
 void bc_buffer_free(BcBuffer *buf);

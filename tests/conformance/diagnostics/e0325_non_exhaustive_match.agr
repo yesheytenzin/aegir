@@ -1,0 +1,11 @@
+// test: e0325_non_exhaustive_match
+// expect-error: E0325
+// expect-error-span: 7:5-7:6
+enum E { A, B }
+i32 main() {
+    E e = E::A;
+    match (e) {
+        E::A => { }
+    }
+    return 0;
+}

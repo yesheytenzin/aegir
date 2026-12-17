@@ -86,6 +86,26 @@ Last updated: 2026-01-15
 - **Rule:** When a project's syntax/design family is not explicitly stated, confirm it with the user (or derive it from the project description) before writing normative design guidance; default systems-language projects to C-family syntax (braces, semicolons, explicit declarations, no ASI) unless told otherwise.
 - **Check:** Every custom skill/spec reference for syntax matches the confirmed direction; `grep` for `:=`/`Go-like`/ASI assumptions returns only intentional comparisons.
 
+### L009 — Keep the C compiler and Python oracle in lockstep
+- **Date:** 2026-12-17
+- **Phase:** test
+- **Scope:** Aegir language implementation
+- **Trigger:** Adding or changing types, ownership/borrow checks, match, casts, or diagnostics.
+- **Mistake:** Changed the C type checker first and only later found the Python reference interpreter differed on match scrutinee moves, bool casts, loop moves, borrow reborrows, and field-error spans.
+- **Root cause:** Treated the reference interpreter as an afterthought instead of an executable spec mirror.
+- **Rule:** Change `src/sema/sema.c` and `tools/reference/refinterp.py` together with conformance tests, and run `tests/run-tests.sh --ref build/release/lang` before declaring semantic work done.
+- **Check:** The `--ref` command exits 0 after the last edit; each new diagnostic/move/borrow case has a matching `tests/conformance/diagnostics/*.agr` expected code/span.
+
+### L010 — Run spec-check early and keep unit bytecode modules type-complete
+- **Date:** 2026-12-17
+- **Phase:** verify
+- **Scope:** Aegir spec/bytecode gates
+- **Trigger:** Finishing a milestone or adding bytecode ops/types/diagnostics.
+- **Mistake:** Left docs anchors and feature-row test references missing, and built hand-written `BcModule` unit fixtures without the mandatory builtin type table, so verification failed.
+- **Root cause:** Checked only the compiler happy path instead of the spec matrix/verifier contracts.
+- **Rule:** After editing spec/features/diagnostics/docs/bytecode, run `make spec-check` and `make CONFIG=asan unit`, and initialize valid `BcModule` fixtures with types 0..6 (`TY_VOID`..`TY_STR`) plus any struct/enum/ref defs the test uses.
+- **Check:** `make spec-check` prints metrics and `spec-check: OK`; `make CONFIG=asan unit` exits 0.
+
 ## retired
 
 _(none yet)_
