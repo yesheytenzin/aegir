@@ -1,6 +1,6 @@
 ---
 name: language-blueprint
-description: Design and build a new programming language with the safety and runtime speed of Rust/C, the compile speed and simple syntax of Go/C, a one-command build/run workflow, and a machine-checked proof/test gate that makes agent mistakes fail fast. Use when designing language semantics, choosing safety/ownership and compilation models, defining the CLI and grammar, specifying verification/proof obligations, or adding the verification gate that every change must pass.
+description: Design and build a new systems programming language in the C/Rust family with the safety of Rust, the runtime speed of C/Rust, the compile speed and compact syntax of C, a one-command build/run workflow, and a machine-checked proof/test gate that makes agent mistakes fail fast. Use when designing language semantics, choosing safety/ownership and compilation models, defining the CLI and grammar, specifying verification/proof obligations, or adding the verification gate that every change must pass.
 license: MIT
 ---
 
@@ -9,21 +9,20 @@ license: MIT
 Build the language around three constraints from day one, because retrofitting any of them is a rewrite:
 
 1. **Runtime speed like C and Rust, safety like Rust** — native ahead-of-time code on the release path (no interpreter or tracing-GC tax), memory safety and data-race freedom by construction, no undefined behavior in safe code, explicit cost for every allocation and copy, and benchmark gates that hold C/Rust parity.
-2. **Compile speed like C and Go, simplicity like Go** — a small orthogonal grammar, linear type checking, separate compilation with content-hash caches, fast single-pass release codegen, and a single `lang build` / `lang run` without project config files.
+2. **Compile speed and simplicity like C** — a small orthogonal grammar, linear type checking, separate compilation with content-hash caches, fast single-pass release codegen, and a single `lang build` / `lang run` without project config files.
 3. **A verification gate that catches agent mistakes** — the language carries contracts and an executable spec, and one command proves or tests every change; no claim of correctness exists without a machine-checked obligation passing.
 
 Read `references/design.md` before choosing feature semantics, `references/proof-gate.md` before designing the contract/proof system or test harness, and `references/cli-and-build.md` before defining commands and the module/build model. Every design decision must be backed by a test in `tests/conformance/` and, for semantic invariants, a proof obligation.
 
 ## Feature baseline (start here, adjust deliberately)
 
-**Syntax (Go-like minimalism):**
-- Newline-terminated statements, no semicolons; braces for blocks; no operator overloading in user code.
-- `package` at file top; `import` blocks; top-level declarations only (no nested functions except closures/lambdas if needed).
-- Single basic numeric tower for users (`int`, `uint`, `float`), explicit widths (`i8..i64`, `u8..u64`, `f32/f64`) only where FFI or memory layout requires.
-- Go-style `:=` local declaration with local-only type inference; **no return-type inference, no Hindley–Milner**. Explicit generic type parameters, compiled with **monomorphization cached per instantiation** in `--release` (for zero-cost generics) and **dictionary passing** in debug/dev builds (for compile speed); the two must be behaviorally identical and covered by differential tests.
-- No implicit numeric conversions, no truthiness, no `null`: `Option[T]`/`Result[T, E]` sugar (`T?`, `T!`) via sum types.
-- Errors are values, checked explicitly (`if err != nil`-like via `Err(e)`/`?` propagation).
-- No exceptions, no hidden control flow (no panics from index/overflow in safe code — they become explicit checks or checked operators; `unchecked` blocks opt out with documented proofs).
+**Syntax (C-like systems language, compact and orthogonal):**
+- Semicolon-terminated statements, braces for blocks, explicit types in C-family declaration style (`Type name = expr;`); no newline-sensitive statement parsing/ASI; no operator overloading in user code.
+- Modules/files at top level with explicit imports; top-level declarations; no nested functions except closures/lambdas if the spec needs them.
+- Explicit numeric types (`i8..i64`, `u8..u64`, `f32/f64`, `usize`/`size_t`) and C-compatible memory layout; no implicit numeric conversions, no truthiness, no `null` (`Option[T]`/`Result[T, E]` via sum types).
+- **Explicit types everywhere; no `:=`, no type inference beyond literal/constant typing; no Hindley–Milner.** Generic type parameters are explicit; generic bodies are checked once and **monomorphized with a cached instantiation table** in release for zero-cost generics (compact generic instantiation in debug is fine if behaviorally identical and differential-tested).
+- Pointers/slices/arrays explicit and C-ABI-friendly; `@repr(c)` for FFI; `unchecked` blocks for raw pointers/FFI with proof.
+- Errors are values, checked explicitly (`Result`/`Option` with `?` propagation); no exceptions, no hidden control flow. Panics/traps only from defined checks (bounds/overflow/division in safe code) or explicit `unreachable`; `unchecked` opts out with documented proofs.
 
 **Memory and concurrency (safe speed):**
 - Choose one ownership model and stay with it (see `references/design.md`):
@@ -34,13 +33,13 @@ Read `references/design.md` before choosing feature semantics, `references/proof
 - No data races: parallel execution only via explicit `spawn`/`chan`/`async` constructs that enforce `Send`-like transfer rules at compile time.
 - Zero-cost abstractions: monomorphized generics, static dispatch by default, inlined small functions across packages where the release backend allows, explicit `clone`/allocation, no hidden copies or boxing. When zero-cost and compile speed conflict, keep the *language semantics* zero-cost and defer optimization to the release backend; never insert hidden runtime overhead to simplify codegen.
 
-**Compilation model (C- and Go-fast compile, C/Rust-fast runtime):**
+**Compilation model (C-fast compile, C/Rust-fast runtime):**
 - Two backends, one semantics. **Dev backend** (bytecode VM or direct threaded interpreter) makes `lang run`/`lang test` instant, like `go run`. **Release backend** is native ahead-of-time — emit C and hand it to the system C compiler (`cc -O2`/`-O3`) first, because that buys C runtime performance and C compile speed immediately with a small compiler; add an LLVM or direct x86-64/ARM64 backend later behind the same IR and the same verification gate. Release output is a self-contained native binary.
-- Deterministic, separate compilation per package. Package cache keyed by content hash of sources, dependency interfaces, compiler version, and flags; incremental rebuilds touch only changed packages. Monomorphized generic instances are cached by instantiation key so compile time stays near C/Go even with full specialization.
+- Deterministic, separate compilation per package. Package cache keyed by content hash of sources, dependency interfaces, compiler version, and flags; incremental rebuilds touch only changed packages. Monomorphized generic instances are cached by instantiation key so compile time stays near C even with full specialization.
 - Single-pass or two-pass parsing with error recovery; AST → typed IR → target. Release codegen performs only the optimizations that pay for their compile time (inlining small functions, constant folding, bounds-check elision proved by range analysis, dead code); no expensive whole-program passes in the default release build. Staged/per-package parallel compilation keeps `-j` scaling like C.
 - No cross-package inlining or whole-program generic specialization required for *correctness*; those are release optimizations controlled by flags and covered by the differential/benchmark gates.
 - Compiler itself in C (matching the repo's other skills) with the checkable invariants from `c-best-practices`.
-- **Performance is a tested property:** `lang bench` runs benchmark programs and compares against checked-in C/Rust baseline numbers with a tolerance; CI fails on significant regressions. Runtime benchmarks cover arithmetic loops, struct/array access, string handling, generics/abstraction overhead, allocation/RC, and channel/thread throughput. Compile-time benchmarks cover cold stdlib build, incremental rebuild after one-file edit, and generic-heavy package build, with budgets in the same order as C/Go toolchains.
+- **Performance is a tested property:** `lang bench` runs benchmark programs and compares against checked-in C/Rust baseline numbers with a tolerance; CI fails on significant regressions. Runtime benchmarks cover arithmetic loops, struct/array access, string handling, generics/abstraction overhead, allocation/RC, and channel/thread throughput. Compile-time benchmarks cover cold stdlib build, incremental rebuild after one-file edit, and generic-heavy package build, with budgets in the same order as C toolchains.
 
 **One-command workflow:**
 - `lang run file.lang` compiles (cached) and runs, no config, no manifest required for single files.

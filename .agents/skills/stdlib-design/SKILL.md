@@ -23,7 +23,7 @@ stdlib/
   README.md              # module list, stability, dependency rules
 ```
 
-- **Prelude is minimal:** Option/Result + helpers, numeric primitives, string/print basics, assertions. If a function needs an import in Go/Rust, it needs an import here; prelude grows only by RFC.
+- **Prelude is minimal:** Option/Result + helpers, numeric primitives, string/print basics, assertions. If a function needs an import in C/Rust, it needs an import here; prelude grows only by RFC.
 - **Modules have a single responsibility and explicit dependencies** (DAG; stdlib module importing another must be allowed by `stdlib/README.md`; no cycles). No module reaches into compiler internals or `src/` internals; only documented runtime primitives (`runtime-and-ffi`).
 - **No hidden allocation, locking, or global mutable state** in stdlib APIs unless named (e.g. `os.args()` documented as process-lifetime). Functions that allocate or copy say so in doc cost line; borrowed vs owned params/returns follow `ownership-and-memory-model`.
 - **Error types are explicit per module** (`io.Error`, `parse.Error`, etc. as sum types with stable variants); no panics except documented programmer errors (`assert`, `unreachable`, index on proven range `unchecked` inside stdlib). Every fallible function returns `Result`/`Option`; panics section required in docs.

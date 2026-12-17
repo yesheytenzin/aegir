@@ -6,7 +6,7 @@ license: MIT
 
 # Optimizer and Benchmarks
 
-Runtime parity with C/Rust and compile parity with C/Go are tested properties, not aspirations. Optimize only what pays for its compile time; every optimization is verified against the unoptimized semantics; every performance claim is measured against a checked-in baseline.
+Runtime parity with C/Rust and compile parity with C are tested properties, not aspirations. Optimize only what pays for its compile time; every optimization is verified against the unoptimized semantics; every performance claim is measured against a checked-in baseline.
 
 ## Optimization policy
 
@@ -22,7 +22,7 @@ Runtime parity with C/Rust and compile parity with C/Go are tested properties, n
 
 - **Reference baselines in C and Rust** for the same programs: arithmetic loops, array/struct access + bounds-check elision, string processing/concat/format, generics/interface dispatch, allocation + RC/drop, threads/channels throughput, JSON-like parser/AST workload. Each benchmark directory: program in lang + C + Rust, input generator (fixed seed/size), expected output check (benchmarks verify result to avoid optimizing away work), timing script using `hyperfine`-style repeated warm runs (median/percentiles, pin CPU affinity if available, tiered sizes).
 - **Runner `lang bench [--check] [--compile]`:** builds release binaries, runs each benchmark against baselines, enforces tolerance (documented per benchmark; default fail >10% slower than C baseline / >15% vs Rust baseline, plus absolute floors to avoid noise at tiny times) and reports ratios; `--check` exits nonzero on breach; `--compile` reports compile-time budgets. Noise handling: multiple iterations, confidence check, compare against stored baseline numbers from the same CI hardware class; local runs opt-in warn-only unless `--check`. Results JSON under `benchmarks/results/` (summary committed per release, raw gitignored).
-- **Compile-time benchmarks:** cold stdlib build, one-file incremental rebuild (must be sub-second scale), generic-heavy package build, full `lang verify` on stdlib; budgets in the same order as C/Go (e.g., cold stdlib under a few seconds; `lang run` hello-world compile + start < 100ms after cache miss on dev backend; measured relative to `cc`/`go` baselines where possible). A change exceeding budget fails CI unless budget intentionally updated in the same change with justification.
+- **Compile-time benchmarks:** cold stdlib build, one-file incremental rebuild (must be sub-second scale), generic-heavy package build, full `lang verify` on stdlib; budgets in the same order as C (e.g., cold stdlib under a few seconds; `lang run` hello-world compile + start < 100ms after cache miss on dev backend; measured relative to `cc` baselines where possible). A change exceeding budget fails CI unless budget intentionally updated in the same change with justification.
 - **Startup/footprint:** hello-world binary startup and RSS vs C baseline; binary size sanity; no interpreter/GC init on release path.
 - **Zero-cost inspection tests** (with `native-codegen`/`ownership-and-memory-model`): emitted C for benchmark patterns has no bounds checks in `0..len(a)` loops, no RC ops around borrows, `Option[Int]` is tagged value (no heap), no hidden allocation in slices; assert via text checks + disassembly when toolchain available.
 

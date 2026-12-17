@@ -24,7 +24,7 @@ Each page is one kind. A reference page that reads like a tutorial is harder to 
 ## Documentation set a language needs
 
 - **`README.md`**: what the language is, a 10-line taste, why it exists (one paragraph), install, `lang run hello.lang`, links to guide/reference/internals, repo layout table, build/test commands, license. Keep it under ~200 lines.
-- **`docs/guide/`**: getting started (install → run → build), language tour by concept, one page per chapter (basics, types, functions, structs/enums, errors/options, generics, collections, modules, concurrency, FFI/unchecked), and a "coming from Go/Rust/C" page.
+- **`docs/guide/`**: getting started (install → run → build), language tour by concept, one page per chapter (basics, types, functions, structs/enums, errors/options, generics, collections, modules, concurrency, FFI/unchecked), and a "coming from C/C++/Rust" page.
 - **`docs/reference/`**: lexical rules (keywords, identifiers, literals, comments, newlines), grammar summary linking to `grammar/grammar.ebnf`, one page per feature covering syntax → typing rules → runtime behavior → cost model → diagnostics IDs → examples; compiler CLI reference (every `lang` subcommand and flag); grammar appendix.
 - **`stdlib/`**: every module has a `README.md` (or generated page) listing its public types/functions with signatures, semantics, cost, example, panics/errors; source files carry doc comments that `lang doc` compiles into the reference. Undocumented public stdlib symbols fail the docs check.
 - **`docs/internals/`**: pipeline (`source → tokens → AST → sema → IR → backend`), memory model, IR/bytecode reference, ABI/FFI contract, diagnostics system, trusted core, how to add a syntax construct/type rule/backend, debugging tips.

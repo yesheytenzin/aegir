@@ -54,10 +54,10 @@ func div(a: Int, b: Int) -> Int
 
 ## 5. Performance gate
 
-Runtime parity with C/Rust and compile time parity with C/Go are verified, not aspirational:
+Runtime parity with C/Rust and compile time parity with C are verified, not aspirational:
 
 - **Runtime benchmarks** (`benchmarks/`, with checked-in C and Rust baselines): arithmetic loops, struct/array access, bounds-check elision in hot loops, string processing, generics/dispatch overhead, allocation and RC, channel/thread throughput. `lang bench --check` runs the release binary, compares to baseline (ratio within tolerance, e.g. 1.10x, and absolute floors), and exits nonzero on regression. Results are stored per release under `benchmarks/results/` (summary tracked).
-- **Compile-time benchmarks**: cold stdlib build, one-file incremental rebuild, and a generic-heavy package, measured versus C/Go-scale budgets (seconds cold, sub-second incremental) and tracked over time. A feature that breaks the budget fails CI unless the budget is deliberately updated in the same change with justification.
+- **Compile-time benchmarks**: cold stdlib build, one-file incremental rebuild, and a generic-heavy package, measured versus C-scale budgets (seconds cold, sub-second incremental) and tracked over time. A feature that breaks the budget fails CI unless the budget is deliberately updated in the same change with justification.
 - **Zero-cost checks**: disassembly/size checks or benchmark micro-tests prove that borrowed values add no RC traffic, `Option[T]` for non-recursive T is a tagged value, `for i in 0..len(a)` has no bounds checks, and `unchecked`/`@inline` remove expected overhead. A safety check that cannot be elided when provably safe is a bug in the optimizer, not an accepted cost.
 - **Startup and footprint**: release binary startup and memory use measured against the C baseline for hello-world and the JSON-like parser benchmark; no VM/interpreter initialization on the release path.
 

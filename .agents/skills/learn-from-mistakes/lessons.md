@@ -76,6 +76,16 @@ Last updated: 2026-01-15
 - **Rule:** Read the command's exit status and the relevant portion of its output before concluding anything; if output is truncated, inspect the saved log or rerun filtered.
 - **Check:** The session shows an explicit exit code check (or the tool reported success) and the output was inspected.
 
+### L008 — Do not assume syntax/design family from another language; confirm the project's direction
+- **Date:** 2026-01-15
+- **Phase:** plan
+- **Scope:** Aegir language design / skills
+- **Trigger:** Writing design/spec guidance for a language project before the syntax family has been confirmed.
+- **Mistake:** Wrote the language blueprint and related skills assuming Go-like syntax (`:=`, newline-terminated statements, `package`/`import` blocks, dictionary-passing generics) when the project is a systems language in the C/Rust family and explicitly does not want Go-like syntax.
+- **Root cause:** Filled in an unspecified design dimension with the most familiar example instead of asking or choosing the C-family default for a systems language.
+- **Rule:** When a project's syntax/design family is not explicitly stated, confirm it with the user (or derive it from the project description) before writing normative design guidance; default systems-language projects to C-family syntax (braces, semicolons, explicit declarations, no ASI) unless told otherwise.
+- **Check:** Every custom skill/spec reference for syntax matches the confirmed direction; `grep` for `:=`/`Go-like`/ASI assumptions returns only intentional comparisons.
+
 ## retired
 
 _(none yet)_

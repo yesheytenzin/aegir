@@ -6,7 +6,7 @@ license: MIT
 
 # Native Code Generation
 
-The release binary must run at C/Rust speed while the default build stays C/Go-fast to compile. The pragmatic path is **emit plain C and let the system C compiler optimize it**, behind the same verifiable IR. LLVM or direct x86-64/ARM64 comes later without changing language semantics.
+The release binary must run at C/Rust speed while the default build stays C-fast to compile. The pragmatic path is **emit plain C and let the system C compiler optimize it**, behind the same verifiable IR. LLVM or direct x86-64/ARM64 comes later without changing language semantics.
 
 ## C emitter (`src/codegen/emit_c.c`)
 

@@ -1,12 +1,12 @@
 ---
 name: simplicity-guard
-description: Keep a new language Go-like simple and C/Go-fast to compile by reviewing every proposed syntax/semantic feature against a feature budget, grammar readability, compile-time cost, and "one way to do it" rules. Use when considering or reviewing any new syntax, keyword, type feature, special form, stdlib API, or CLI flag, or when the language starts accumulating overlapping features.
+description: Keep a new systems language C-like simple and C-fast to compile by reviewing every proposed syntax/semantic feature against a feature budget, grammar readability, compile-time cost, and "one way to do it" rules. Use when considering or reviewing any new syntax, keyword, type feature, special form, stdlib API, or CLI flag, or when the language starts accumulating overlapping features.
 license: MIT
 ---
 
 # Simplicity Guard
 
-Simplicity is a feature of the language and a prerequisite for compile speed and agent accuracy. This skill is the gate that says no: every addition must pay for its grammar complexity, compile-time cost, and cognitive load. Reference goals: Go's small orthogonal language, C's predictable compile time, Rust's safety with fewer concepts.
+Simplicity is a feature of the language and a prerequisite for compile speed and agent accuracy. This skill is the gate that says no: every addition must pay for its grammar complexity, compile-time cost, and cognitive load. Reference goals: C's small predictable grammar and compile time, Rust's safety with fewer concepts.
 
 ## Hard budgets (check before proposing, and in review)
 
@@ -16,9 +16,9 @@ Simplicity is a feature of the language and a prerequisite for compile speed and
 | Grammar productions | small, LL(1)-ish; no unbounded lookahead/backtracking | `grammar/grammar.ebnf` review + parser |
 | Ways to declare/write the same thing | one (one local declaration, one function syntax, one error-propagation operator, one generic syntax) | `simplicity-guard` review |
 | Special forms / magic builtins | explicit list in spec, each justified; prefer library functions | `spec/02-grammar.md` |
-| Inference scope | local `:=` only; no global/HM inference, no type classes, no overload by return type | `type-system` + spec |
+| Inference scope | explicit C-like declaration types; no `:=`, no global/HM inference, no type classes, no overload by return type | `type-system` + spec |
 | Metaprogramming | no macros in core; comptime limited to constant folding; no build scripts | spec |
-| Compile time | C/Go-scale budgets (`lang bench --compile`): cold stdlib seconds, incremental <1s, no superlinear generic explosion | CI |
+| Compile time | C-scale budgets (`lang bench --compile`): cold stdlib seconds, incremental <1s, no superlinear generic explosion | CI |
 | Feature overlap | every feature has a unique job; two features covering one use case → keep one | review/RFC |
 
 When a budget is hit, the proponent must **remove an existing feature** or get an explicit, documented exception approved by the maintainer(s) with rationale and a plan (usually a replacement/deprecation per `compatibility-and-migration`).

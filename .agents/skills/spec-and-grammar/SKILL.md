@@ -46,7 +46,7 @@ grammar/
 ## Rules for the grammar
 
 1. **`grammar.ebnf` is authoritative**; `spec/02-grammar.md` and `grammar/tree-sitter/` must match it. A grammar edit updates all three plus a grammar test (`grammar/syntax/`).
-2. **Keep it LL(1)-ish and small.** Newline-terminated statements, braces, no contextual keywords unless unavoidable. Add a production only after a `simplicity-guard` review: does it add a way to do the same thing, or force lookahead/backtracking?
+2. **Keep it LL(1)-ish and small, C-family style.** Semicolon-terminated statements, braces, explicit C-like declarations, newlines carry no semantic meaning (no ASI); no contextual keywords unless unavoidable. Add a production only after a `simplicity-guard` review: does it add a way to do the same thing, or force lookahead/backtracking?
 3. **Document precedence and associativity explicitly** in one precedence table; expressions use precedence climbing (Pratt) and the table is shared with the parser (prefer generating/checking parser against the table).
 4. **Every production has a name and an example**; names are stable (used in spec-check coverage and error references).
 5. **Reserve syntax deliberately:** list reserved keywords and future-reserved tokens in `spec/01-lexical.md`; do not silently repurpose an identifier form.

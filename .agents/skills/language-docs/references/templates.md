@@ -10,12 +10,12 @@ Copy and adapt. Every page starts with a one-line summary and ends with See also
 <One sentence: what it is and who it is for.>
 
 <Lang> is a statically typed language with Rust-level memory safety, C/Rust native speed,
-C/Go compile speed, and Go-like simplicity. It has a built-in proof/contract gate so
+C-level compile speed, and C-like systems syntax. It has a built-in proof/contract gate so
 programs and compiler changes are machine-checked.
 
 ```lang
 func main() {
-    println("hello, world")
+    println("hello, world");
 }
 ```
 
@@ -75,7 +75,7 @@ func main() {
 ```lang
 // examples/guide/<chapter>-<step>.lang
 func main() {
-    ...
+    ...;
 }
 ```
 
@@ -160,8 +160,8 @@ Doc comments attach to the declaration they document and use a fixed tag set; `l
 ///
 /// # Example
 /// ```lang
-/// let i = str_find("hello", "ll")
-/// assert i == Some(2)
+/// let i = str_find("hello", "ll");
+/// assert i == Some(2);
 /// ```
 ///
 /// # Panics

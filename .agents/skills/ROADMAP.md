@@ -6,7 +6,7 @@ All support skills from the original roadmap are created (33 custom skills), plu
 
 | Skill | Covers |
 |---|---|
-| `language-blueprint` | Design goals (Rust safety + C/Rust runtime + C/Go compile + Go syntax), CLI, proof/test/bench gates, definition of done |
+| `language-blueprint` | Design goals (Rust safety + C/Rust runtime + C compile speed + C-like systems syntax), CLI, proof/test/bench gates, definition of done |
 | `language-project-layout` | Repository tree: `src/` stages, stdlib, tools, tests, spec, grammar, docs, examples, benchmarks, editors |
 | `spec-and-grammar` | Normative `spec/`, EBNF/tree-sitter grammar, typing rules, feature matrix, diagnostics registry, RFC flow |
 | `language-docs` | Guide/reference/internals/RFCs, doc comments, doc tests, `lang doc`, docs CI |

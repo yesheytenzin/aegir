@@ -1,17 +1,17 @@
 ---
 name: type-system
-description: Design and implement the type checker for a new statically typed language — local type inference, generics via dictionary passing and cached monomorphization, sum types/Option/Result exhaustiveness, numeric rules, type diagnostics, and soundness tests. Use when writing or changing type rules, name resolution, generic instancing, coercion/conversion rules, or type-error messages.
+description: Design and implement the type checker for a new statically typed systems language — explicit declaration types, generics via cached monomorphization, sum types/Option/Result exhaustiveness, numeric rules, type diagnostics, and soundness tests. Use when writing or changing type rules, name resolution, generic instancing, coercion/conversion rules, or type-error messages.
 license: MIT
 ---
 
 # Type System and Type Checker
 
-Soundness is non-negotiable: a well-typed program must not get stuck, and every type rule in `spec/03-types.md` must map to one checker function and one or more tests. Keep the checker simple enough to run in linear time and to compile at C/Go speed.
+Soundness is non-negotiable: a well-typed program must not get stuck, and every type rule in `spec/03-types.md` must map to one checker function and one or more tests. Keep the checker simple enough to run in linear time and to compile at C speed.
 
 ## Rules
 
-1. **No global inference, no type classes, no overload resolution by return type.** Local `:=` declaration inference only; function signatures (params + return) are always explicit. Generic arguments may be inferred **only** at call sites from argument types and checked against the declared constraints; if inference is ambiguous, require explicit type arguments — do not search.
-2. **Two representations, one semantics.** Generic functions are checked once against type-parameter constraints (dictionary/interface passing in debug/dev builds) and instantiated with concrete types in release with **cached monomorphization** keyed by (generic symbol, type arguments). Both paths must accept/reject identical programs and behave identically — differential tests cover this.
+1. **No global inference, no type classes, no overload resolution by return type. Explicit C-like declarations (`Type name = expr;`) everywhere; no `:=`/auto inference beyond untyped literal/constant typing.** Function signatures (params + return) are always explicit. Generic arguments may be inferred **only** at call sites from argument types and checked against the declared constraints; if inference is ambiguous, require explicit type arguments — do not search.
+2. **Two representations, one semantics.** Generic functions are checked once against type-parameter constraints and instantiated with concrete types via **cached monomorphization** keyed by (generic symbol, type arguments). A compact debug instantiation is allowed only if it accepts/rejects identical programs and behaves identically — differential tests cover them.
 3. **Sum types and exhaustiveness:** `Option[T]` and `Result[T, E]` are tagged values with specified layout (`Option[T]` for non-recursive T is a tagged value, no pointer). `match`/`if let` exhaustiveness is computed and checked; non-exhaustive or unreachable arms are compile errors with spans and witness examples ("missing case: Some(0)").
 4. **No implicit numeric conversions, no truthiness.** Every conversion is explicit; narrowing requires a checked cast (`as` is total and defined, e.g. truncating; checked casts use a function returning Option/Result). Literals are contextually typed (untyped integer literal fits if in range; overflow is a compile error with span).
 5. **Mutability and ownership in types:** type checker records `mut`/borrow/ownership info for `ownership-and-memory-model`; it enforces aliasing rules and doesn't silently insert clones. Reference/RC insertion is a lowering/IR decision and must be visible in the cost model, with a debug pass asserting where RC ops land.
@@ -31,8 +31,8 @@ Soundness is non-negotiable: a well-typed program must not get stuck, and every 
 
 - `tests/unit/test_sema.c`: table-driven accept/reject cases, inference boundaries (no cross-function inference), literal range, generic ambiguity, exhaustiveness witnesses.
 - `tests/conformance/types/`: valid programs with expected output; `tests/conformance/diagnostics/`: invalid programs with `// expect-error: E####` and golden diagnostic text/spans.
-- Property tests: progress/preservation, generics dictionary vs monomorphized equivalence, unreachable/duplicate detection, determinism of error ordering.
-- Compile-time bench: generic-heavy package stays within C/Go scale (`optimizer-and-benchmarks`).
+- Property tests: progress/preservation, generic debug vs monomorphized equivalence, unreachable/duplicate detection, determinism of error ordering.
+- Compile-time bench: generic-heavy package stays within C scale (`optimizer-and-benchmarks`).
 
 ## Checklist
 
