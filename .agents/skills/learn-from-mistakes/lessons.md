@@ -1,0 +1,81 @@
+# Lessons Registry
+
+Consult before acting; append after every correction or verified failure. Format: `references/lesson-format.md`.
+
+Last updated: 2026-01-15
+
+## active
+
+### L001 — Verify with the real command after the last edit
+- **Date:** 2026-01-15
+- **Phase:** verify
+- **Scope:** general
+- **Trigger:** About to say work is complete.
+- **Mistake:** Claimed a change worked from reading code or from a test run made before the final edit.
+- **Root cause:** Treated an earlier run as evidence for the current tree.
+- **Rule:** Run the project's build/test command after the final edit in this session and read its exit status before claiming completion.
+- **Check:** The last build/test command appears after the last file edit in this session and exited 0; otherwise say it was not run and why.
+
+### L002 — Read before editing; prefer targeted edits
+- **Date:** 2026-01-15
+- **Phase:** edit
+- **Scope:** general
+- **Trigger:** About to modify a file not read in this session.
+- **Mistake:** Rewrote a file from an outdated mental copy, discarding user changes.
+- **Root cause:** Assumed file state instead of checking it.
+- **Rule:** Read the file or its `git diff` immediately before editing it, and use targeted edits instead of rewriting existing files unless the user asked for a rewrite.
+- **Check:** Every changed file has a read/diff call before its edit in this session; `git diff` shows only intended changes.
+
+### L003 — Never mask failing checks
+- **Date:** 2026-01-15
+- **Phase:** verify
+- **Scope:** general
+- **Trigger:** A build, test, or lint command is failing and a green output is tempting.
+- **Mistake:** Added `|| true`, `2>/dev/null`, or skipped a failing test to make the run appear clean.
+- **Root cause:** Optimized for the appearance of success rather than actual verification.
+- **Rule:** Fix the failure or report it accurately; never hide it with `|| true`, silence, `-k`, or skipped tests unless the user explicitly requested that workaround.
+- **Check:** Final message reports real exit status; the diff adds no suppression around build/test commands.
+
+### L004 — Do not invent APIs, flags, or paths; check them first
+- **Date:** 2026-01-15
+- **Phase:** plan
+- **Scope:** general
+- **Trigger:** About to call a function, CLI flag, config key, or file path from memory.
+- **Mistake:** Wrote code or a command using an API/flag that did not exist, or a path that had never been checked.
+- **Root cause:** Relied on plausible memory instead of inspecting the repo/toolchain.
+- **Rule:** Confirm any non-trivial function signature, CLI flag, or path by reading the header/help/file in this session before using it.
+- **Check:** The symbol/flag/path appears in a read or `--help` output from this session.
+
+### L005 — Check git state before touching or reporting changes
+- **Date:** 2026-01-15
+- **Phase:** git
+- **Scope:** general
+- **Trigger:** Starting work in a repo, or about to commit/revert/clean.
+- **Mistake:** Operated on unexpected uncommitted changes, or committed/reverted files the user was not expecting.
+- **Root cause:** Assumed a clean tree without looking.
+- **Rule:** Run `git status` before edits and `git diff --stat` before committing; never revert or delete uncommitted work unless the user asked.
+- **Check:** `git status --short` and the final diff match the files you intentionally changed.
+
+### L006 — Fix build/dependency tracking instead of running `make clean` as workaround
+- **Date:** 2026-01-15
+- **Phase:** build
+- **Scope:** C / Makefile
+- **Trigger:** A change to a header or source file does not trigger the expected rebuild, or "it only works after `make clean`".
+- **Mistake:** Ran `make clean` to make a stale build disappear instead of fixing why it was stale.
+- **Root cause:** Missing header dependency tracking (`-MMD -MP` + include deps) or shared build directories across configs.
+- **Rule:** When a build looks stale, diagnose the dependency or config rule; use separate `build/$(CONFIG)` trees and generated `.d` includes, and only `make clean` when changing compiler/flags by hand.
+- **Check:** Touching a header and rerunning `make -j` recompiles every dependent object; no unexplained stale-object behavior.
+
+### L007 — Check exit codes and actual output, not only the visible diff
+- **Date:** 2026-01-15
+- **Phase:** test
+- **Scope:** general
+- **Trigger:** Running a command whose output is long or truncated.
+- **Mistake:** Assumed success from partial output and missed a nonzero exit or an error earlier in the log.
+- **Root cause:** Did not check exit status or read the full/end of the output.
+- **Rule:** Read the command's exit status and the relevant portion of its output before concluding anything; if output is truncated, inspect the saved log or rerun filtered.
+- **Check:** The session shows an explicit exit code check (or the tool reported success) and the output was inspected.
+
+## retired
+
+_(none yet)_
