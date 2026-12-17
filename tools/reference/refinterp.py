@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference interpreter for Aegir M1 (spec version 0.2.0-m1).
+"""Reference interpreter for Aegir M2 (spec version 0.3.0-m2).
 
 This is a clean, single-file, stdlib-only semantic oracle implementing the
 normative specification in spec/00-overview.md .. spec/08-errors.md and
@@ -15,11 +15,14 @@ CLI (mirrors docs/reference/cli.md):
 
 from __future__ import annotations
 
+import os
 import sys
+import threading
+from collections import deque
 
 sys.setrecursionlimit(60000)
 
-VERSION = "aegir 0.2.0-m1"
+VERSION = "aegir 0.3.0-m2"
 MAX_FILE_SIZE = 16_777_216
 MAX_IDENT = 255
 MAX_INT = 18_446_744_073_709_551_615
@@ -35,7 +38,7 @@ USAGE_LINE = (
     "lang version | lang --help"
 )
 
-HELP_TEXT = """lang - Aegir compiler and VM (M1)
+HELP_TEXT = """lang - Aegir reference interpreter (M2; run/check/version/--help)
 
 usage:
   lang run <file.agr> [-- args...]
@@ -100,6 +103,9 @@ DIAG_BASE = {
     "E0405": "invalid borrow target",
     "E0406": "cannot assign to reference",
     "E0407": "cannot move out of borrowed content",
+    "E0330": "invalid extern declaration",
+    "E0331": "invalid spawn or thread operation",
+    "E0332": "value is not Send",
 }
 
 BUILTIN_SIGS = {
@@ -110,6 +116,20 @@ BUILTIN_SIGS = {
     "print_str": (["str"], "void"),
     "print_bool": (["bool"], "void"),
     "print_nl": ([], "void"),
+    "chan_create": (["i32"], "chan"),
+    "chan_send": (["chan", "i64"], "bool"),
+    "chan_recv": (["chan", ("&mut", "i64")], "bool"),
+    "chan_close": (["chan"], "void"),
+    "mutex_create": ([], "mutex"),
+    "mutex_lock": (["mutex"], "void"),
+    "mutex_unlock": (["mutex"], "void"),
+    "atomic_create": (["i64"], "atomic"),
+    "atomic_load": (["atomic"], "i64"),
+    "atomic_store": (["atomic", "i64"], "void"),
+    "atomic_add": (["atomic", "i64"], "i64"),
+    "atomic_cas": (["atomic", "i64", "i64"], "i64"),
+    "join": (["Thread"], "void"),
+    "detach": (["Thread"], "void"),
 }
 
 BUILTIN_NAMES = set(BUILTIN_SIGS)
@@ -117,7 +137,8 @@ BUILTIN_NAMES = set(BUILTIN_SIGS)
 INT_TYPES = ("i32", "i64", "u32", "u64")
 SIGNED_TYPES = ("i32", "i64")
 UNSIGNED_TYPES = ("u32", "u64")
-TYPE_NAMES = {"void", "bool", "i32", "i64", "u32", "u64", "str"}
+TYPE_NAMES = {"void", "bool", "i32", "i64", "u32", "u64", "str",
+              "chan", "mutex", "atomic"}
 
 TYPE_RANGES = {
     "i32": (-(1 << 31), (1 << 31) - 1),
@@ -147,6 +168,11 @@ KEYWORDS = {
     "match": "KW",
     "mut": "KW",
     "as": "KW",
+    "extern": "KW",
+    "spawn": "KW",
+    "chan": "TYPE",
+    "mutex": "TYPE",
+    "atomic": "TYPE",
 }
 
 BOM = b"\xef\xbb\xbf"
@@ -505,6 +531,8 @@ def is_ref_type(t):
 
 
 def is_move_type(t):
+    if t == "Thread":
+        return True
     return isinstance(t, tuple) and t[0] in ("struct", "enum")
 
 
@@ -522,6 +550,29 @@ def ref_base(t):
 
 def is_scalar_type(t):
     return t in ("bool", "i32", "i64", "u32", "u64", "str")
+
+
+def is_copy_value_type(t):
+    return t in ("bool", "i32", "i64", "u32", "u64", "str",
+                 "chan", "mutex", "atomic")
+
+
+def is_send_type(t):
+    if is_ref_type(t) or t == "Thread" or t == "void":
+        return False
+    return is_copy_value_type(t) or is_struct_type(t) or is_enum_type(t)
+
+
+def is_ffi_safe_type(t, structs):
+    if t in ("bool", "i32", "i64", "u32", "u64"):
+        return True
+    if is_struct_type(t):
+        sd = structs.get(t[1])
+        if sd is None:
+            return False
+        return all(is_ffi_safe_type(fd.type_ref.resolved, structs)
+                   for fd in sd.fields)
+    return False
 
 
 class Param:
@@ -569,14 +620,19 @@ class EnumDecl:
 
 
 class FunctionDecl:
-    __slots__ = ("ret_type", "name_tok", "params", "body", "resolved_ret")
+    __slots__ = ("ret_type", "name_tok", "params", "body", "resolved_ret",
+                 "is_extern", "abi", "abi_tok")
 
-    def __init__(self, ret_type, name_tok, params, body):
+    def __init__(self, ret_type, name_tok, params, body, is_extern=False,
+                 abi=None, abi_tok=None):
         self.ret_type = ret_type
         self.name_tok = name_tok
         self.params = params
         self.body = body
         self.resolved_ret = None
+        self.is_extern = is_extern
+        self.abi = abi
+        self.abi_tok = abi_tok
 
 
 class Program:
@@ -843,6 +899,15 @@ class VariantCtor(Expr):
         self.variant_index = None
 
 
+class Spawn(Expr):
+    __slots__ = ("name_tok", "args")
+
+    def __init__(self, kw_tok, name_tok, args):
+        super().__init__((kw_tok.line, kw_tok.col))
+        self.name_tok = name_tok
+        self.args = args
+
+
 # ---------------------------------------------------------------------------
 # Parser
 # ---------------------------------------------------------------------------
@@ -910,6 +975,8 @@ class Parser:
     def can_start_expr(self, tok):
         if tok.kind in ("INT", "STR", "BOOL", "IDENT"):
             return True
+        if tok.is_kw("spawn"):
+            return True
         if tok.kind == "PUNCT" and tok.text in ("(", "-", "!", "*", "&"):
             return True
         return False
@@ -931,6 +998,10 @@ class Parser:
                 ed = self.parse_enum()
                 enums.append(ed)
                 items.append(("enum", ed))
+            elif self.cur.is_kw("extern"):
+                fn = self.parse_extern_decl()
+                funcs.append(fn)
+                items.append(("function", fn))
             elif self.is_type_start(self.cur):
                 fn = self.parse_function_decl()
                 funcs.append(fn)
@@ -954,6 +1025,22 @@ class Parser:
             self.error("E0202", detail="expected '{'")
         body = self.parse_block(1, 1)
         return FunctionDecl(ret_type, name_tok, params, body)
+
+    def parse_extern_decl(self):
+        self.advance()  # extern
+        abi = self.cur
+        if abi.kind != "STR":
+            self.error("E0202", abi, detail="expected C ABI string literal")
+        self.advance()
+        ret_type = self.parse_type()
+        name_tok = self.expect_ident()
+        if not self.cur.is_punct("("):
+            self.error("E0202", detail="expected '('")
+        self.advance()
+        params = self.parse_params()
+        self.expect_punct(";")
+        return FunctionDecl(ret_type, name_tok, params, None,
+                            is_extern=True, abi=abi.value, abi_tok=abi)
 
     def parse_params(self):
         params = []
@@ -1114,7 +1201,7 @@ class Parser:
         tok = self.cur
         if tok.kind == "TYPE" or (
             tok.kind == "IDENT" and self.peek(1).kind == "IDENT"
-        ) or self.looks_like_ref_local_decl() or tok.is_kw("struct") or tok.is_kw("enum"):
+        ) or self.looks_like_ref_local_decl() or tok.is_kw("struct") or tok.is_kw("enum") or tok.is_kw("extern"):
             self.error("E0204", tok)
         if tok.is_punct("{"):
             return self.parse_block(block_depth + 1, stmt_depth + 1)
@@ -1135,6 +1222,8 @@ class Parser:
                 return ContinueStmt(tok)
             if tok.text == "match":
                 return self.parse_match(stmt_depth, block_depth)
+            if tok.text == "spawn":
+                return self.parse_expr_or_assign()
             self.error("E0201")
         if tok.is_punct(";"):
             self.advance()
@@ -1340,6 +1429,18 @@ class Parser:
 
     def parse_primary(self, depth):
         tok = self.cur
+        if tok.is_kw("spawn"):
+            self.advance()
+            name = self.cur
+            if name.kind != "IDENT":
+                self.error("E0202", name, detail="expected function name after spawn")
+            self.advance()
+            if not self.cur.is_punct("("):
+                self.error("E0202", detail="expected '('")
+            if depth + 1 > MAX_EXPR_DEPTH:
+                self.error("E0205", tok, detail="expression nesting depth exceeded")
+            args = self.parse_arg_list(depth + 1)
+            return Spawn(tok, name, args)
         if tok.kind == "INT":
             self.advance()
             return IntLit(tok.value, tok)
@@ -1484,9 +1585,12 @@ class Sema:
                 if base not in ("bool", "i32", "i64", "u32", "u64", "str"):
                     self.fail_tok("E0328", tr.token)
         else:
-            if tr.name not in self.types:
+            if tr.name == "Thread":
+                base = "Thread"
+            elif tr.name in self.types:
+                base = self.types[tr.name]
+            else:
                 self.fail_tok("E0303", tr.token)
-            base = self.types[tr.name]
             if scalar_only:
                 self.fail_tok("E0328", tr.token)
             if base == "void":
@@ -1530,6 +1634,8 @@ class Sema:
         for kind, decl in program.items:
             if kind != "struct" and kind != "enum":
                 continue
+            if decl.name_tok.text == "Thread":
+                self.fail_tok("E0302", decl.name_tok)
             if decl.name_tok.text in seen_type_names:
                 self.fail_tok("E0302", decl.name_tok)
             seen_type_names.add(decl.name_tok.text)
@@ -1557,6 +1663,33 @@ class Sema:
 
         # Function signature pass
         for fn in program.funcs:
+            if fn.is_extern:
+                if fn.abi != b"C":
+                    self.fail_tok("E0330", fn.abi_tok)
+                if fn.ret_type.is_ref:
+                    self.fail_tok("E0330", fn.ret_type.start_tok)
+                self.resolve_type_ref(fn.ret_type, False, True, False)
+                ret = fn.ret_type.resolved
+                if ret != "void" and not is_ffi_safe_type(ret, self.structs):
+                    self.fail_tok("E0330", fn.ret_type.token)
+                if fn.name_tok.text in BUILTIN_NAMES or fn.name_tok.text in self.funcs:
+                    self.fail_tok("E0302", fn.name_tok)
+                seen = set()
+                for p in fn.params:
+                    if p.type_ref.is_ref:
+                        self.fail_tok("E0330", p.type_ref.start_tok)
+                    self.resolve_type_ref(p.type_ref, False, False, False)
+                    ptyp = p.type_ref.resolved
+                    if ptyp == "void" or not is_ffi_safe_type(ptyp, self.structs):
+                        self.fail_tok("E0330", p.type_ref.token)
+                    if p.name_tok.text in seen:
+                        self.fail_tok("E0313", p.name_tok)
+                    seen.add(p.name_tok.text)
+                    p.resolved_type = ptyp
+                    p.sym = Symbol(p.name_tok.text, ptyp)
+                fn.resolved_ret = ret
+                self.funcs[fn.name_tok.text] = fn
+                continue
             self.resolve_type_ref(fn.ret_type, False, True, False)
             if fn.name_tok.text in BUILTIN_NAMES or fn.name_tok.text in self.funcs:
                 self.fail_tok("E0302", fn.name_tok)
@@ -1575,11 +1708,13 @@ class Sema:
         main_fn = self.funcs.get("main")
         if main_fn is None:
             self.fail("E0315", 1, 1)
-        if main_fn.resolved_ret != "i32" or len(main_fn.params) != 0:
+        if (main_fn.is_extern or main_fn.resolved_ret != "i32"
+                or len(main_fn.params) != 0):
             self.fail_tok("E0315", main_fn.name_tok)
 
         for fn in program.funcs:
-            self.check_function(fn)
+            if not fn.is_extern:
+                self.check_function(fn)
 
     def check_function(self, fn):
         self.current_fn = fn
@@ -1665,6 +1800,8 @@ class Sema:
             r = self.synth(item.expr)
             if r[0] in ("lit", "untyped"):
                 self.check(item.expr, "i32", "E0304")
+            elif item.expr.typ == "Thread":
+                self.fail_pos("E0331", item.expr.pos)
         elif isinstance(item, EmptyStmt):
             pass
         elif isinstance(item, MatchStmt):
@@ -1970,7 +2107,28 @@ class Sema:
             return self.synth_struct_lit(e)
         if isinstance(e, VariantCtor):
             return self.synth_variant(e)
+        if isinstance(e, Spawn):
+            return self.synth_spawn(e)
         raise AssertionError("unknown expression node")
+
+    def synth_spawn(self, e):
+        if e.name_tok.text in BUILTIN_NAMES:
+            self.fail_tok("E0331", e.name_tok)
+        fn = self.funcs.get(e.name_tok.text)
+        if fn is None:
+            self.fail_tok("E0318", e.name_tok)
+        if (fn.is_extern or fn.body is None or
+                fn.resolved_ret != "void"):
+            self.fail_tok("E0331", e.name_tok)
+        if len(e.args) != len(fn.params):
+            self.fail_tok("E0305", e.name_tok)
+        for arg, p in zip(e.args, fn.params):
+            want = p.resolved_type
+            if not is_send_type(want):
+                self.fail_pos("E0332", arg.pos)
+            self.check(arg, want, "E0306")
+        e.typ = "Thread"
+        return ("real", "Thread")
 
     def synth_deref(self, e):
         op = e.operand
@@ -1986,7 +2144,7 @@ class Sema:
         if self.borrow_m.get(sym.id, 0) > 0:
             self.fail_tok("E0402", e.tok)
         base = sym.typ[1]
-        if not is_scalar_type(base):
+        if not is_copy_value_type(base) and not is_ref_type(base):
             self.fail_tok("E0407", e.tok)
         op.sym = sym
         op.typ = sym.typ
@@ -2361,11 +2519,124 @@ def cast_value(v, src_t, dst_t):
     raise AssertionError("bad cast target")
 
 
+# ---------------------------------------------------------------------------
+# M2 runtime primitives (Python mirror of src/runtime/rt.c)
+# ---------------------------------------------------------------------------
+
+
+def wrap_i64(x):
+    x &= (1 << 64) - 1
+    return x - (1 << 64) if x >= (1 << 63) else x
+
+
+class RtChan:
+    def __init__(self, capacity):
+        self.lock = threading.Lock()
+        self.cond = threading.Condition(self.lock)
+        self.cap = capacity if capacity > 0 else 0
+        self.buf = deque()
+        self.closed = False
+
+    def send(self, value):
+        with self.cond:
+            while self.cap > 0 and len(self.buf) >= self.cap and not self.closed:
+                self.cond.wait()
+            if self.closed:
+                return False
+            self.buf.append(value)
+            self.cond.notify_all()
+            return True
+
+    def recv(self):
+        with self.cond:
+            while not self.buf and not self.closed:
+                self.cond.wait()
+            if self.buf:
+                value = self.buf.popleft()
+                self.cond.notify_all()
+                return True, value
+            return False, 0
+
+    def close(self):
+        with self.cond:
+            self.closed = True
+            self.cond.notify_all()
+
+
+class RtMutex:
+    def __init__(self):
+        self.lock = threading.Lock()
+
+    def acquire(self):
+        self.lock.acquire()
+
+    def release(self):
+        self.lock.release()
+
+
+class RtAtomic:
+    def __init__(self, initial):
+        self.lock = threading.Lock()
+        self.value = wrap_i64(initial)
+
+    def load(self):
+        with self.lock:
+            return self.value
+
+    def store(self, v):
+        with self.lock:
+            self.value = wrap_i64(v)
+
+    def add(self, delta):
+        with self.lock:
+            prev = self.value
+            self.value = wrap_i64(prev + delta)
+            return prev
+
+    def cas(self, expected, desired):
+        with self.lock:
+            prev = self.value
+            if prev == wrap_i64(expected):
+                self.value = wrap_i64(desired)
+            return prev
+
+
+class RtThreadHandle:
+    def __init__(self, target):
+        self.lock = threading.Lock()
+        self.joined = False
+        self.detached = False
+        self.thread = threading.Thread(target=target, daemon=True)
+        self.thread.start()
+
+    def join(self):
+        with self.lock:
+            if self.joined or self.detached:
+                raise AssertionError("invalid thread join")
+            self.joined = True
+        self.thread.join()
+
+    def detach(self):
+        with self.lock:
+            if self.joined or self.detached:
+                raise AssertionError("invalid thread detach")
+            self.detached = True
+
+
+def copy_value(v):
+    if isinstance(v, StructVal):
+        return StructVal([copy_value(x) for x in v.fields])
+    if isinstance(v, EnumVal):
+        return EnumVal(v.tag, [copy_value(x) for x in v.payload])
+    return v
+
+
 class Evaluator:
     def __init__(self, funcs, structs):
         self.funcs = funcs
         self.structs = {decl.typ: decl for decl in structs.values()}
         self.out = bytearray()
+        self.out_lock = threading.Lock()
 
     def run(self, main_fn):
         env = {}
@@ -2377,17 +2648,46 @@ class Evaluator:
             return v & 0xFF
         except Trap as t:
             self.flush_out()
+            with self.out_lock:
+                sys.stderr.buffer.write(
+                    f"runtime error[{t.code}]: {t.message}\n".encode("utf-8")
+                )
+                sys.stderr.buffer.flush()
+            raise
+
+    def flush_out(self):
+        with self.out_lock:
+            if self.out:
+                sys.stdout.buffer.write(self.out)
+                self.out.clear()
+            sys.stdout.buffer.flush()
+
+    def emit_out(self, data):
+        with self.out_lock:
+            self.out.extend(data)
+
+    def worker_trap(self, t):
+        self.flush_out()
+        with self.out_lock:
             sys.stderr.buffer.write(
                 f"runtime error[{t.code}]: {t.message}\n".encode("utf-8")
             )
             sys.stderr.buffer.flush()
-            raise
+        os._exit(101)
 
-    def flush_out(self):
-        if self.out:
-            sys.stdout.buffer.write(self.out)
-            self.out.clear()
-        sys.stdout.buffer.flush()
+    def invoke_function(self, fn, vals, caller_depth):
+        if fn.is_extern:
+            self.trap("R0005", "external call unavailable in VM")
+        if caller_depth >= MAX_CALL_DEPTH:
+            self.trap("R0003", "call depth limit exceeded")
+        new_env = {}
+        for p, v in zip(fn.params, vals):
+            new_env[p.sym.id] = Cell(v)
+        try:
+            self.exec_block(fn.body.items, new_env, caller_depth + 1)
+        except ReturnSignal as r:
+            return r.value
+        return None
 
     def trap(self, code, msg):
         raise Trap(code, msg)
@@ -2605,32 +2905,76 @@ class Evaluator:
         if isinstance(e, Call):
             vals = [self.eval_expr(arg, env, depth) for arg in e.args]
             if e.name in BUILTIN_SIGS:
-                self.call_builtin(e.name, vals)
-                return None
+                return self.call_builtin(e.name, vals)
             fn = self.funcs[e.name]
-            if depth >= MAX_CALL_DEPTH:
-                self.trap("R0003", "call depth limit exceeded")
-            new_env = {}
-            for p, v in zip(fn.params, vals):
-                new_env[p.sym.id] = Cell(v)
-            try:
-                self.exec_block(fn.body.items, new_env, depth + 1)
-            except ReturnSignal as r:
-                return r.value
-            return None
+            return self.invoke_function(fn, vals, depth)
+        if isinstance(e, Spawn):
+            fn = self.funcs[e.name_tok.text]
+            vals = [copy_value(self.eval_expr(arg, env, depth))
+                    for arg in e.args]
+
+            def worker():
+                try:
+                    self.invoke_function(fn, vals, 0)
+                except Trap as t:
+                    self.worker_trap(t)
+            return RtThreadHandle(worker)
         raise AssertionError("unknown expression in evaluator")
 
     def call_builtin(self, name, vals):
         if name in ("print_i32", "print_i64", "print_u32", "print_u64"):
-            self.out.extend(str(vals[0]).encode("ascii"))
-        elif name == "print_bool":
-            self.out.extend(b"true" if vals[0] else b"false")
-        elif name == "print_str":
-            self.out.extend(vals[0])
-        elif name == "print_nl":
-            self.out.extend(b"\n")
-        else:
-            raise AssertionError("unknown builtin")
+            self.emit_out(str(vals[0]).encode("ascii"))
+            return None
+        if name == "print_bool":
+            self.emit_out(b"true" if vals[0] else b"false")
+            return None
+        if name == "print_str":
+            self.emit_out(vals[0])
+            return None
+        if name == "print_nl":
+            self.emit_out(b"\n")
+            return None
+        if name == "chan_create":
+            return RtChan(vals[0])
+        if name == "chan_send":
+            return vals[0].send(vals[1])
+        if name == "chan_recv":
+            ok, v = vals[0].recv()
+            ref = vals[1]
+            if ok:
+                if not isinstance(ref, Ref):
+                    raise AssertionError("chan_recv out not reference")
+                ref.cell.value = v
+            return ok
+        if name == "chan_close":
+            vals[0].close()
+            return None
+        if name == "mutex_create":
+            return RtMutex()
+        if name == "mutex_lock":
+            vals[0].acquire()
+            return None
+        if name == "mutex_unlock":
+            vals[0].release()
+            return None
+        if name == "atomic_create":
+            return RtAtomic(vals[0])
+        if name == "atomic_load":
+            return vals[0].load()
+        if name == "atomic_store":
+            vals[0].store(vals[1])
+            return None
+        if name == "atomic_add":
+            return vals[0].add(vals[1])
+        if name == "atomic_cas":
+            return vals[0].cas(vals[1], vals[2])
+        if name == "join":
+            vals[0].join()
+            return None
+        if name == "detach":
+            vals[0].detach()
+            return None
+        raise AssertionError("unknown builtin")
 
 
 # ---------------------------------------------------------------------------

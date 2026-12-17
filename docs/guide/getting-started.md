@@ -1,10 +1,10 @@
-# Getting started with Aegir M1
+# Getting started with Aegir M2
 
-By the end of this guide you can build the M1 compiler, run and check `.agr`
+By the end of this guide you can build the M2 compiler, run and check `.agr`
 programs, and write small programs using variables, types, control flow,
 functions, and the built-in print functions.
 
-This guide applies to Aegir `0.2.0-m1` (M1). The [normative
+This guide applies to Aegir `0.3.0-m2` (M2). The [normative
 specification](../../spec/00-overview.md) is the source of truth; the
 [language reference](../reference/language.md) has the complete rules.
 
@@ -34,10 +34,10 @@ build/release/lang --help
 `lang version` prints:
 
 ```text
-aegir 0.2.0-m1
+aegir 0.3.0-m2
 ```
 
-M1 has exactly four CLI operations: `lang run <file.agr>`,
+M2 offers `lang run <file.agr>` (VM or `--release` native), `lang build <file.agr>`
 `lang check <file.agr>`, `lang version`, and `lang --help`. See the [CLI
 reference](../reference/cli.md).
 
@@ -80,7 +80,7 @@ On success `lang check` prints nothing and exits `0`.
 
 ## Variables and types
 
-M1 has seven built-in types (`void`, `bool`, `i32`, `i64`, `u32`, `u64`,
+M2 has built-in types (`void`, `bool`, `i32`, `i64`, `u32`, `u64`,
 `str`) plus user-defined structs and enums and parameter-only references.
 Every local declaration has the form `Type name = expression;`; the type is
 required and the initializer is mandatory.
@@ -123,10 +123,10 @@ Important type rules:
 - `-` directly applied to an integer literal folds into a negative literal, so
   `-2147483648` is a valid `i32` value.
 - There is no truthiness: conditions must have type `bool`.
-- `str` values are immutable byte sequences. M1 still has no string
+- `str` values are immutable byte sequences. M2 still has no string
   concatenation, comparison, indexing, or length operation.
 - Explicit casts use `value as Type` between integer types or from `bool` to an
-  integer; see the M1 tour below.
+  integer; see the M1/M2 tour below.
 - `void` is valid only as a function return type; a local, parameter, field,
   or payload cannot have type `void`.
 
@@ -173,7 +173,7 @@ sum is 12
 - `else` binds to the nearest unmatched `if`. Use braces when associating an
   `else` with an outer `if`.
 - Assignment is a statement (`x = expression;`), not an expression. There is
-  no `+=` or `++` in M1.
+  no `+=` or `++` in M2.
 
 ## Functions
 
@@ -219,7 +219,7 @@ true
 - Function names are not values: pass arguments and call the function instead
   of referring to its name as a variable.
 
-The seven built-in functions are predeclared in every file:
+The built-in functions (print and concurrency primitives) are predeclared in every file; the print builtins are:
 
 | Builtin | Signature | Output |
 |---|---|---|
@@ -385,8 +385,80 @@ Expected output:
   codes.
 - [Error reference](../reference/errors.md) — every diagnostic and trap with a
   fix.
-- [Compiler pipeline](../internals/pipeline.md) — how M1 compiles and runs a
+- [Compiler pipeline](../internals/pipeline.md) — how M2 compiles and runs a
   program.
 - [Migration notes](migration/0.2.0-m1.md) — M0 to M1 changes.
+- [Migration notes 0.3.0-m2](migration/0.3.0-m2.md) — M1 to M2 changes.
 - [Normative specification](../../spec/00-overview.md) — the authority for all
-  M1 behavior.
+  M2 behavior.
+
+## M2: native builds, FFI, and concurrency
+
+Build a native executable (plain C11 emitted from verified bytecode, compiled
+by `cc -O2` and linked with `librt`):
+
+```sh
+build/release/lang build hello.agr -o hello_native
+./hello_native
+build/release/lang run --release hello.agr
+```
+
+Inspect deterministic IR or generated C without invoking `cc`:
+
+```sh
+build/release/lang build --emit=ir hello.agr
+build/release/lang build --emit=c hello.agr
+```
+
+FFI uses value-only `extern "C"` declarations (native links the symbol; the VM
+and reference interpreter trap `R0005` if an extern call executes):
+
+```agr
+extern "C" i32 abs(i32 x);
+i32 main() {
+    print_i32(abs(-5));
+    print_nl();
+    return 0;
+}
+```
+
+Concurrency uses 1:1 OS threads, channels, mutexes, and sequential-consistency
+atomics. A typical producer/consumer pattern:
+
+```agr
+void producer(chan c, i32 n) {
+    i32 i = 1;
+    while (i <= n) {
+        chan_send(c, i as i64);
+        i = i + 1;
+    }
+    chan_close(c);
+}
+
+i32 main() {
+    chan c = chan_create(2);
+    Thread t = spawn producer(c, 100);
+    i64 sum = 0;
+    i64 v = 0;
+    while (chan_recv(c, &mut v)) {
+        sum = sum + v;
+    }
+    join(t);
+    print_i64(sum);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output: `5050`.
+
+Testing gates:
+
+```sh
+make spec-check
+make unit
+make test              # VM + reference + native parity, FFI, goldens, properties
+make fuzz              # libFuzzer smoke (clang)
+make tsan-test         # concurrency under ThreadSanitizer
+make bench             # release runtime vs C/Rust baselines + compile budgets
+```

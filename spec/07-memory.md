@@ -1,4 +1,4 @@
-# Aegir M1 — Ownership, Moves, References, and Memory Model
+# Aegir M2 — Ownership, Moves, References, and Memory Model
 
 This section is normative. M1 keeps M0's value model for scalars/strings and
 adds move-only struct/enum values, explicit shared/mutable references allowed
@@ -8,13 +8,17 @@ escape of references.
 
 ## §07.1 Value semantics, Copy types, and moves
 
-* **Copy types:** `bool`, `i32`, `i64`, `u32`, `u64`, and `str`. Copying a
-  scalar copies its value; copying a `str` copies/share the immutable
-  length-delimited byte sequence (sharing is unobservable because strings are
-  immutable). Reference view types (`&T`, `&mut T`) are non-owning views; they
-  are copied/reborrowed only for the duration of an argument call (§07.2) and
+* **Copy types:** `bool`, `i32`, `i64`, `u32`, `u64`, `str`, `chan`, `mutex`,
+  and `atomic`. Copying a scalar copies its value; copying a `str` copies/share
+  the immutable length-delimited byte sequence (sharing is unobservable
+  because strings are immutable). `chan`/`mutex`/`atomic` are Copy Send/Share
+  handles: copying the handle aliases one synchronized runtime object.
+  Reference view types (`&T`, `&mut T`) are non-owning Copy views; they are
+  copied/reborrowed only for the duration of an argument call (§07.2) and
   cannot be stored, assigned, returned, or placed in aggregates.
-* **Move-only (non-Copy) types:** every user `struct` and `enum` value. A
+* **Move-only (non-Copy) types:** every user `struct` and `enum` value, and
+  the `Thread` join handle. `Thread` moves behave like aggregate moves; it is
+  not Send and is consumed by `join`/`detach` (§10.1). A
   value is **moved** when used by value in a consuming context:
   * a local declaration initializer (`T x = v;` where `v` is a variable
     expression of non-Copy type),
@@ -161,12 +165,14 @@ conservative merge rules:
 These rules are sound (no use-after-move at runtime) and deterministic; they
 are intentionally conservative for loops and branches.
 
-## §07.4 Cost model (M1)
+## §07.4 Cost model (M2)
 
-Semantic costs (native release backend is deferred to a later milestone; the
-bytecode VM implements these semantics):
+Semantic costs (verified bytecode VM and the native C backend implement these
+semantics; `lang build` emits plain C11, links `librt`, and relies on the
+system C compiler for inlining/optimization; checked arithmetic helpers are
+inline and only trap on defined conditions):
 
-| Operation | M1 model |
+| Operation | M2 model |
 |---|---|
 | Copy scalar read/write/assign/pass (`bool`, integers) | O(1) value copy; no allocation |
 | `str` copy/pass/print | O(1) descriptor copy; `print_str` O(byte length) |
@@ -179,19 +185,29 @@ bytecode VM implements these semantics):
 | cast `as` | O(1) bit extend/truncate; no trap |
 | function call | O(1) frame setup plus O(locals) zero-init; max 1024 active frames (`R0003`) |
 | loop/branch move checks | compile-time O(1) per variable use; no runtime move checks in release semantics |
-| memory reclamation | no tracing GC, no RC; interpreter uses a per-run arena for aggregate values reclaimed on VM exit (unobservable, deterministic); native layout/stack frames deferred |
+| memory reclamation | no tracing GC, no RC; the VM uses a per-run arena for aggregate values reclaimed on VM exit (unobservable, deterministic); native uses value layout/stack frames per §12.4; concurrency handles stay reachable until process exit |
 
 There are no hidden allocations or copies on move/borrow/field access; the
 only aggregate storage creation is constructing a new struct/enum value (or
 an aggregate temporary), which is proportional to the number of fields and is
-not repeated by moves.
+not repeated by moves. `spawn` is the only normal-path operation that allocates
+a small argument record (explicit operation, freed by the thread trampoline),
+and creating a `chan`/`mutex`/`atomic` allocates its runtime object.
 
 ## §07.5 Deferred memory features
 
-Not in M1 (and not accepted by the compiler): arrays, slices, raw pointers,
-reference locals/fields/returns, reference containers, RC/Arc, allocators,
-explicit heap allocation, destructors/`drop`/`defer`, `unchecked` blocks,
-interior mutability, concurrency/shared state, FFI, and garbage collection
-(never in the default model; an opt-in library type would be named `Gc[T]` in
-a later milestone). See `spec/00-overview.md` §00.6 and the `deferred` rows in
-`spec/features.toml`.
+Not in M2 (and not accepted by the compiler): arrays, slices, raw pointers,
+reference locals/fields/returns, reference containers, RC/Arc, language-level
+allocators, explicit heap allocation, destructors/`drop`/`defer`, `unchecked`
+blocks, interior mutability, generic payload handles, pointer/string/callback
+FFI, and garbage collection (never in the default model; an opt-in library
+type would be named `Gc[T]` in a later milestone). M2 adds Copy/Send/Share
+concurrency handles and value-only `extern "C"` declarations (§10, §11). See
+`spec/00-overview.md` §00.6 and the `deferred` rows in `spec/features.toml`.
+
+## §07.6 Send/Share and memory layout
+
+Send types and Share semantics are defined in §10.1 and §03.13. The native
+memory layout (LP64 sizes/alignment for scalars, `str`, structs, enums,
+handles, and references) is normative in §12.4 and is asserted by generated C
+`_Static_assert`s and host unit tests.

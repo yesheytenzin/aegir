@@ -1,22 +1,28 @@
-# Aegir M1 compiler build.
+# Aegir M2 compiler, runtime, and verification build.
 #
 # Common invocations:
 #   make                     # build build/release/lang (default)
 #   make CONFIG=debug        # build build/debug/lang
 #   make CONFIG=asan         # build build/asan/lang (ASan + UBSan)
-#   make test                # build $(CONFIG) binary and run conformance suite
+#   make test                # spec-check + VM/ref/native conformance + FFI + goldens + properties
 #   make unit                # build and run host unit tests
+#   make fuzz                # build and smoke-run libFuzzer targets (clang)
+#   make property            # deterministic random-program property tests
+#   make bench               # release native benchmarks vs C/Rust + compile budgets
+#   make tsan-test           # concurrency suite under ThreadSanitizer
 #   make run FILE=examples/hello.agr
 #   make clean               # remove build/$(CONFIG)
 #   make distclean           # remove all build/
 #   make help                # show targets
 
 CC ?= cc
+AR ?= ar
 PYTHON ?= python3
 CONFIG ?= release
 
 CFLAGS ?= -std=c11
 CPPFLAGS += -Isrc -D_POSIX_C_SOURCE=200809L
+LDLIBS += -pthread
 
 PROJECT_CFLAGS := -Wall -Wextra -Wpedantic -Wshadow -Wconversion \
 	-Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Wvla \
@@ -30,15 +36,20 @@ CONFIG_CFLAGS := -O2 -g -DNDEBUG -fstack-protector-strong \
 	-D_FORTIFY_SOURCE=3 -ffile-prefix-map=$(CURDIR)=.
 CONFIG_LDFLAGS := -Wl,-z,relro,-z,now
 else ifeq ($(CONFIG),asan)
-CONFIG_CFLAGS := -O1 -g -DDEBUG -fno-omit-frame-pointer \
+CONFIG_CFLAGS := -O1 -g -DDEBUG -DAEGIR_CONFIG_ASAN=1 -fno-omit-frame-pointer \
 	-fsanitize=address,undefined -fno-sanitize-recover=all
 CONFIG_LDFLAGS := -fsanitize=address,undefined
+else ifeq ($(CONFIG),tsan)
+CONFIG_CFLAGS := -O1 -g -DDEBUG -DAEGIR_CONFIG_TSAN=1 -fno-omit-frame-pointer \
+	-fsanitize=thread
+CONFIG_LDFLAGS := -fsanitize=thread
 else
-$(error unknown CONFIG '$(CONFIG)' (expected debug, release, or asan))
+$(error unknown CONFIG '$(CONFIG)' (expected debug, release, asan, or tsan))
 endif
 
 OBJDIR := build/$(CONFIG)
 BIN := $(OBJDIR)/lang
+LIBRT := $(OBJDIR)/librt.a
 
 SRCS := $(sort $(wildcard src/*.c) $(wildcard src/*/*.c))
 OBJS := $(patsubst %.c,$(OBJDIR)/%.o,$(SRCS))
@@ -55,13 +66,18 @@ COMPILE = $(CC) $(CPPFLAGS) $(CFLAGS) $(CONFIG_CFLAGS) $(PROJECT_CFLAGS) \
 LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 
 .DELETE_ON_ERROR:
-.PHONY: all debug release asan run test unit spec-check clean distclean help
+.PHONY: all debug release asan tsan run test test-vm test-native unit spec-check \
+	fuzz property golden-check test-ffi bench bench-report tsan-test clean distclean help
 
-all: $(BIN) ## Build the compiler binary for $(CONFIG)
+all: $(BIN) $(LIBRT) ## Build the compiler binary and runtime library for $(CONFIG)
 
 $(BIN): $(OBJS)
 	@mkdir -p "$(dir $@)"
 	$(LINK) -o "$@" $(OBJS) $(LDLIBS)
+
+$(LIBRT): $(OBJDIR)/src/runtime/rt.o
+	@mkdir -p "$(dir $@)"
+	$(AR) rcs "$@" "$<"
 
 $(OBJDIR)/%.o: %.c
 	@mkdir -p "$(dir $@)"
@@ -76,17 +92,82 @@ release: ## Build the release configuration
 asan: ## Build the ASan/UBSan configuration
 	@$(MAKE) CONFIG=asan all
 
+tsan: ## Build the TSan configuration
+	@$(MAKE) CONFIG=tsan all
+
 run: $(BIN) ## Build and run a file (default examples/hello.agr; override FILE=...)
 	"$(BIN)" run "$(if $(FILE),$(FILE),examples/hello.agr)"
 
 spec-check: $(BIN) ## Validate spec/feature/grammar/diagnostic/simplicity gates
 	"$(PYTHON)" tools/spec-check/check_spec.py --lang "$(BIN)"
 
-test: spec-check $(BIN) ## Build, run spec-check, and run conformance tests
-	tests/run-tests.sh "$(BIN)"
+test: spec-check $(BIN) $(LIBRT) ## Run full M2 gates (VM/ref/native parity, FFI, goldens, properties)
+	tests/run-tests.sh --ref --native "$(BIN)"
+	tests/ffi/run-ffi-tests.sh "$(BIN)"
+	tests/golden/check-goldens.sh "$(BIN)"
+	tests/properties/run-properties.sh "$(BIN)"
+
+test-vm: $(BIN) ## Run VM conformance suite with reference differential
+	tests/run-tests.sh --ref "$(BIN)"
+
+test-native: $(BIN) $(LIBRT) ## Run native+VM+reference conformance differential
+	tests/run-tests.sh --ref --native "$(BIN)"
+
+test-ffi: $(BIN) $(LIBRT) ## Run native FFI interop tests
+	tests/ffi/run-ffi-tests.sh "$(BIN)"
+
+golden-check: $(BIN) ## Check deterministic IR/C golden snapshots
+	tests/golden/check-goldens.sh "$(BIN)"
+
+property: $(BIN) $(LIBRT) ## Run deterministic random-program property tests
+	tests/properties/run-properties.sh "$(BIN)"
 
 unit: $(UNIT_BIN) ## Build and run host-side unit tests
 	"$(UNIT_BIN)"
+
+# libFuzzer targets (clang -fsanitize=fuzzer,address,undefined).
+FUZZ_CC ?= clang
+FUZZ_DIR := build/fuzz
+FUZZ_SRCS := $(filter-out src/main.c,$(SRCS))
+FUZZ_OBJS := $(patsubst %.c,$(FUZZ_DIR)/obj/%.o,$(FUZZ_SRCS))
+FUZZ_DEPS := $(FUZZ_OBJS:.o=.d)
+FUZZ_FLAGS := -std=c11 -O1 -g -Isrc -D_POSIX_C_SOURCE=200809L \
+	-fno-omit-frame-pointer -fsanitize=fuzzer-no-link,address,undefined \
+	-fno-sanitize-recover=all -Wall -Wextra -Wpedantic -Wshadow \
+	-Wconversion -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes \
+	-Wno-unused-parameter -Werror
+FUZZ_LINK := -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -pthread
+FUZZ_TARGETS := fuzz_lexer fuzz_parser fuzz_typecheck fuzz_bytecode_load fuzz_verify_ir
+FUZZ_BINS := $(addprefix $(FUZZ_DIR)/,$(FUZZ_TARGETS))
+
+$(FUZZ_DIR)/obj/%.o: %.c
+	@mkdir -p "$(dir $@)"
+	$(FUZZ_CC) $(FUZZ_FLAGS) -MMD -MP -c "$<" -o "$@"
+
+$(FUZZ_DIR)/fuzz_%: $(FUZZ_DIR)/obj/tests/fuzz/fuzz_%.o $(FUZZ_OBJS)
+	@mkdir -p "$(dir $@)"
+	$(FUZZ_CC) $(FUZZ_LINK) -o "$@" $^
+
+fuzz: $(FUZZ_BINS) ## Build libFuzzer targets and run bounded smoke fuzzing
+	@set -e; for t in $(FUZZ_TARGETS); do \
+		echo "fuzz: $$t"; \
+		rm -rf "$(FUZZ_DIR)/corpus/$$t"; \
+		mkdir -p "$(FUZZ_DIR)/corpus"; \
+		cp -r "tests/fuzz/corpus/$$t" "$(FUZZ_DIR)/corpus/$$t"; \
+		"$(FUZZ_DIR)/$$t" -verbosity=0 -timeout=5 -max_len=4096 -runs=150 \
+			"$(FUZZ_DIR)/corpus/$$t"; \
+	done
+	@echo "fuzz: OK"
+
+bench: release ## Run release runtime benchmarks vs C/Rust and compile-time budgets
+	"$(PYTHON)" tools/bench/run_bench.py --lang build/release/lang --check --compile
+
+bench-report: release ## Report release benchmark timings without failing thresholds
+	"$(PYTHON)" tools/bench/run_bench.py --lang build/release/lang --compile
+
+tsan-test: ## Run concurrency conformance under ThreadSanitizer (VM and native)
+	@$(MAKE) CONFIG=tsan all
+	tests/run-tests.sh --native -run 'concurrency/' build/tsan/lang
 
 $(UNIT_BIN): $(UNIT_OBJS) $(LIB_OBJS)
 	@mkdir -p "$(dir $@)"
@@ -105,4 +186,4 @@ distclean: ## Remove all build artifacts
 help: ## Show this help text
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  %-12s %s\n", $$1, $$2 }' Makefile
 
--include $(DEPS) $(UNIT_DEPS)
+-include $(DEPS) $(UNIT_DEPS) $(FUZZ_DEPS)

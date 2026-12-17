@@ -1,0 +1,16 @@
+// expect: 42
+struct Job { i32 a; i32 b; }
+void worker(chan out, Job j) {
+    chan_send(out, (j.a + j.b) as i64);
+}
+i32 main() {
+    chan c = chan_create(1);
+    Job j = Job { a: 20, b: 22 };
+    Thread t = spawn worker(c, j);
+    i64 result = 0;
+    chan_recv(c, &mut result);
+    join(t);
+    print_i64(result);
+    print_nl();
+    return 0;
+}

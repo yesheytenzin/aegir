@@ -115,11 +115,17 @@ def main():
         if code not in registry:
             errors.append(f"docs/reference/errors.md has unregistered anchor {code}")
 
-    # Builtins table in spec/03-types.md.
+    # Builtins table in spec/03-types.md §03.2.
     types_md = (ROOT / "spec/03-types.md").read_text()
-    builtins = sorted(set(re.findall(r"^\|\s*`(print_[a-z0-9_]+)`\s*\|", types_md, re.M)))
-    if len(builtins) != 7:
-        errors.append(f"expected 7 builtins in spec/03-types.md, found {len(builtins)}")
+    bm = re.search(r"## §03\.2.*?\n(.*?)\n## §03\.3", types_md, re.S)
+    if not bm:
+        errors.append("could not locate §03.2 builtin table in spec/03-types.md")
+        builtins = []
+    else:
+        builtins = sorted(set(re.findall(
+            r"^\|\s*`([a-z][a-z0-9_]*)`\s*\|", bm.group(1), re.M)))
+    if len(builtins) != 21:
+        errors.append(f"expected 21 builtins in spec/03-types.md, found {len(builtins)}")
     if len(builtins) > budgets["max_builtin_functions"]:
         errors.append("builtin budget exceeded")
 
@@ -157,8 +163,10 @@ def main():
                 diag_rows[code] = row
                 if code not in registry:
                     errors.append(f"feature {fid}: code not in spec/diagnostics.md")
-                if code not in ("E0000", "R0000") and not tests:
+                if code not in ("E0000", "R0000", "R0004", "R0005") and not tests:
                     errors.append(f"feature {fid}: diagnostic has no conformance test")
+                if not tests and not row.get("note"):
+                    errors.append(f"feature {fid}: diagnostic without tests needs a note")
                 for tp in tests:
                     p = ROOT / tp
                     if not p.is_file():
@@ -223,6 +231,10 @@ def main():
         "global_var": "i32 g = 1; i32 main() { return 0; }",
         "import": "import foo; i32 main() { return 0; }",
         "reference_local": "i32 main() { i32 x = 1; &i32 r = &x; return 0; }",
+        "extern_str": 'extern "C" str f(); i32 main() { return 0; }',
+        "ffi_pointer": "extern \"C\" *u8 f(); i32 main() { return 0; }",
+        "spawn_nonvoid": "i32 f() { return 1; } i32 main() { Thread t = spawn f(); join(t); return 0; }",
+        "thread_field": "struct S { Thread t; } i32 main() { return 0; }",
     }
     if args.lang:
         lang = pathlib.Path(args.lang)

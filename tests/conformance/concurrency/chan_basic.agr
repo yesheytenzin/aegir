@@ -1,0 +1,30 @@
+// expect: true
+// expect: true
+// expect: true
+// expect: 10
+// expect: false
+// expect: true
+// expect: 20
+// expect: false
+i32 main() {
+    chan c = chan_create(2);
+    print_bool(chan_send(c, 10));
+    print_nl();
+    print_bool(chan_send(c, 20));
+    print_nl();
+    i64 out = 0;
+    print_bool(chan_recv(c, &mut out));
+    print_nl();
+    print_i64(out);
+    print_nl();
+    chan_close(c);
+    print_bool(chan_send(c, 30));
+    print_nl();
+    print_bool(chan_recv(c, &mut out));
+    print_nl();
+    print_i64(out);
+    print_nl();
+    print_bool(chan_recv(c, &mut out));
+    print_nl();
+    return 0;
+}

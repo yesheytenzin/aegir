@@ -2,7 +2,7 @@
 
 Consult before acting; append after every correction or verified failure. Format: `references/lesson-format.md`.
 
-Last updated: 2026-01-15
+Last updated: 2026-12-17
 
 ## active
 
@@ -105,6 +105,47 @@ Last updated: 2026-01-15
 - **Root cause:** Checked only the compiler happy path instead of the spec matrix/verifier contracts.
 - **Rule:** After editing spec/features/diagnostics/docs/bytecode, run `make spec-check` and `make CONFIG=asan unit`, and initialize valid `BcModule` fixtures with types 0..6 (`TY_VOID`..`TY_STR`) plus any struct/enum/ref defs the test uses.
 - **Check:** `make spec-check` prints metrics and `spec-check: OK`; `make CONFIG=asan unit` exits 0.
+
+
+### L011 — Distinguish TypeId from TypeKind in codegen and layout
+- **Date:** 2026-12-17
+- **Phase:** implement
+- **Scope:** Aegir M2 C emitter
+- **Trigger:** Emitting C types for user structs/enums while builtin TypeKinds are also small integers.
+- **Mistake:** Switched on `(TypeKind)type_id` instead of reading `mod->types[id].kind`, so user type IDs that numerically collided with builtin kinds (e.g. 13) emitted `void *` instead of the struct type.
+- **Root cause:** Assumed TypeId enum order equals TypeKind; after adding M2 builtin types, user IDs overlap kind numbers.
+- **Rule:** Always look up the type definition by TypeId before switching on kind; never cast a TypeId to TypeKind. Keep layout computation in `ir/layout.c` as the single source of truth.
+- **Check:** Generated C for struct/enum conformance tests compiles with `-Werror`; unit layout tests and `make test --native` pass.
+
+### L012 — Bytecode opcode groups are not contiguous by operand type
+- **Date:** 2026-12-17
+- **Phase:** implement
+- **Scope:** Aegir IR/bytecode emitter/verifier
+- **Trigger:** Classifying arithmetic/comparison opcodes with range checks.
+- **Mistake:** Used `op >= BC_ADD_I32 && op <= BC_GE_I32` assuming opcodes were grouped by type; they are grouped by operation (all i32/i64/u32/u64 add, then sub, ...), which misclassified unsigned ops and produced `rt_(null)_i32` and bad stack types.
+- **Root cause:** Inferred enum layout instead of checking `bytecode.h`.
+- **Rule:** Map opcodes with explicit `switch` tables in emitter/verifier/optimizer/VM; add a unit test that every opcode in `BC_OP_COUNT` is handled.
+- **Check:** `make test` native/VM/ref parity passes; arithmetic/unsigned/cast conformance tests pass under `-O2` and `-O0`.
+
+### L013 — Generated C must be warning-free under `-Wall -Wextra -Werror`
+- **Date:** 2026-12-17
+- **Phase:** verify
+- **Scope:** Aegir M2 C backend
+- **Trigger:** Building native executables for all conformance programs.
+- **Mistake:** `-Werror` failed on unused locals/stack/string tables and GCC's `-Winfinite-recursion` on legal user recursion; also `UINT32_C(0x...U)` doubled suffixes and `llabs` conflicted with libc headers.
+- **Root cause:** Generated code was only tested on a few happy-path examples, not the whole conformance corpus or strict flags.
+- **Rule:** Emit `(void)` references for possibly unused locals/stack/string tables, use runtime numeric byte arrays and correctly suffixed constants, pass `-Wno-infinite-recursion` only for user recursion, and test every conformance program via `tests/run-tests.sh --native`.
+- **Check:** `tests/run-tests.sh --ref --native` builds every valid test warning-free; FFI tests use only compatible C declarations.
+
+### L014 — Keep VM/reference/native and spec-check in lockstep for new diagnostics/keywords
+- **Date:** 2026-12-17
+- **Phase:** verify
+- **Scope:** Aegir M2 features
+- **Trigger:** Adding new diagnostics/traps/builtins/keywords.
+- **Mistake:** Forgot to add E0330-E0332 to `tests/run-tests.sh` base_message and Python Spawn diagnostic span, and miscounted builtins (21 not 22) until spec-check flagged it.
+- **Root cause:** New codes exist in multiple registries (C diag table, Python DIAG_BASE, spec/diagnostics.md, docs anchors, test runner base_message, features.toml).
+- **Rule:** Add a new diagnostic/trap/builtin/keyword everywhere in one pass and run `make spec-check`, `tests/run-tests.sh --ref`, and `make unit` immediately; let spec-check be the source of truth for counts.
+- **Check:** `spec-check: OK` metrics match budgets; `--ref --native` passes all conformance tests.
 
 ## retired
 

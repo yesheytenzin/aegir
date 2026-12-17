@@ -1,0 +1,22 @@
+// expect: 5050
+void producer(chan c, i32 n) {
+    i32 i = 1;
+    while (i <= n) {
+        chan_send(c, i as i64);
+        i = i + 1;
+    }
+    chan_close(c);
+}
+i32 main() {
+    chan c = chan_create(2);
+    Thread t = spawn producer(c, 100);
+    i64 sum = 0;
+    i64 v = 0;
+    while (chan_recv(c, &mut v)) {
+        sum = sum + v;
+    }
+    join(t);
+    print_i64(sum);
+    print_nl();
+    return 0;
+}

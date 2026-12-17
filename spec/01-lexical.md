@@ -1,4 +1,4 @@
-# Aegir M1 — Lexical Structure
+# Aegir M2 — Lexical Structure
 
 This section is normative. Tokens, positions, limits, and lexical error
 conditions are defined here. `grammar/grammar.ebnf` reproduces the token
@@ -7,8 +7,8 @@ grammar.
 ## §01.1 Source files and encoding
 
 1. An Aegir source file has extension `.agr` and is a finite sequence of bytes.
-   `lang run` and `lang check` MUST require the `.agr` extension (CLI usage
-   error otherwise, §08 and `docs/reference/cli.md`).
+   `lang run`, `lang build`, and `lang check` MUST require the `.agr` extension
+   (CLI usage error otherwise, §08 and `docs/reference/cli.md`).
 2. The byte sequence MUST be valid UTF-8, with one exception: a single UTF-8
    byte order mark `EF BB BF` at byte offset 0 MAY be present and MUST be
    ignored (it is not a token, not whitespace for column counting, and does not
@@ -102,30 +102,38 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier.
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **20 keywords** are reserved and MUST NOT be used as identifiers:
+The following **25 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
-| `void` `bool` `i32` `i64` `u32` `u64` `str` |
+| `void` `bool` `i32` `i64` `u32` `u64` `str` `chan` `mutex` `atomic` |
 | `true` `false` |
 | `if` `else` `while` `return` `break` `continue` |
 | `struct` `enum` `match` `mut` `as` |
+| `extern` `spawn` |
 
 Notes:
 
-* `void`, `bool`, `i32`, `i64`, `u32`, `u64`, and `str` are lexed as
-  **built-in type keywords** (they are the `builtin_type` production). They
-  cannot appear as variable, parameter, or function identifiers.
+* `void`, `bool`, `i32`, `i64`, `u32`, `u64`, `str`, `chan`, `mutex`, and
+  `atomic` are lexed as **built-in type keywords** (they are the
+  `builtin_type` production). They cannot appear as variable, parameter, or
+  function identifiers. `chan` (Copy handle of `i64` messages), `mutex`, and
+  `atomic` are the M2 concurrency handle types (§03.13, §10).
 * `true` and `false` are boolean literal keywords.
 * `struct` and `enum` begin type declarations. `match` begins a match
   statement, `as` is the explicit cast operator, and `mut` is used only inside
   reference types and borrow expressions (`&mut T`, `&mut x`); it is not a
-  declaration modifier in M1 (ordinary locals and parameters are mutable
-  bindings as in M0).
-* The seven builtin function names (`print_i32`, `print_i64`, `print_u32`,
-  `print_u64`, `print_str`, `print_bool`, `print_nl`) are ordinary
+  declaration modifier (ordinary locals and parameters are mutable bindings).
+* `extern` begins a top-level `extern "C"` FFI declaration (§11). `spawn`
+  begins a spawn expression `spawn name(args...)` (§10.1).
+* `Thread` is a **predeclared type name** (an identifier resolved in the type
+  namespace, not a keyword, §03.13). A user `struct`/`enum` named `Thread` is
+  `E0302`. `Thread` remains usable as a value/function/field identifier name
+  in positions other than type and declaration names where keywords are not
+  involved, although using it as a type name refers to the handle type.
+* The twenty-one builtin function names listed in §03.2 are ordinary
   identifiers, not keywords. They are predeclared function names (§06.6).
-* No other words are reserved in M1. Word-like tokens such as `for`, `loop`,
+* No other words are reserved in M2. Word-like tokens such as `for`, `loop`,
   `func`, `let`, `import`, `int`, `Option`, `result`, or `null` lex as
   identifiers and are rejected only by the grammar or type checker where they
   appear (for example `int x = 1;` parses with type identifier `int` and
@@ -281,3 +289,7 @@ any syntax or semantic error, even if an earlier parse error would exist.
 | `E0105` | identifier too long | identifier length > 255 bytes | first byte |
 | `E0106` | integer literal out of range | decimal value > 2^64-1 | first digit |
 | `E0107` | string literal too long | decoded length > 65,535 bytes | opening `"` |
+
+M2 adds no punctuation tokens and no lexical error codes; the new keywords
+`extern`, `spawn`, `chan`, `mutex`, and `atomic` are recognized by the lexer as
+keywords/type keywords per §01.5.

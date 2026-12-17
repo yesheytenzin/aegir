@@ -1,0 +1,18 @@
+struct Point { i32 x; i32 y; }
+void step(&mut Point p) {
+    p.x = p.x + 1;
+    p.y = p.y + 2;
+}
+i32 main() {
+    Point p = Point { x: 0, y: 0 };
+    i32 i = 0;
+    while (i < 2000000) {
+        step(&mut p);
+        i = i + 1;
+    }
+    print_i32(p.x);
+    print_nl();
+    print_i32(p.y);
+    print_nl();
+    return 0;
+}

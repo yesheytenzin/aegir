@@ -1,0 +1,25 @@
+// expect: true
+// expect: 0
+void waiter(chan wait, chan result) {
+    i64 v = 99;
+    bool ok = chan_recv(wait, &mut v);
+    if (ok) {
+        chan_send(result, 1);
+    } else {
+        chan_send(result, 0);
+    }
+}
+i32 main() {
+    chan wait = chan_create(1);
+    chan result = chan_create(1);
+    Thread t = spawn waiter(wait, result);
+    chan_close(wait);
+    i64 flag = 1;
+    bool ok = chan_recv(result, &mut flag);
+    print_bool(ok);
+    print_nl();
+    print_i64(flag);
+    print_nl();
+    join(t);
+    return 0;
+}

@@ -28,10 +28,13 @@
  *       npayload      u32
  *       npayload * u32 TypeId
  *   funcs[nfuncs]:
+ *     name_len        u32 (<= 255)
+ *     name[name_len]  bytes
  *     nparams         u32
  *     local_count     u32
  *     ret_type        u32 (TypeId)
- *     code_len        u32 (instruction count)
+ *     flags           u32 (BC_FUNC_EXTERN)
+ *     code_len        u32 (instruction count; 0 for extern)
  *     local_types[local_count]: u32 TypeId each
  *     code[code_len]:
  *       opcode        u8
@@ -40,7 +43,7 @@
  *       imm           u64
  */
 
-#define BC_VERSION 2u
+#define BC_VERSION 3u
 #define BC_INSTR_SIZE 16u
 #define BC_HEADER_SIZE 24u
 #define BC_MAX_STRING_LEN 65535u
@@ -123,6 +126,9 @@ typedef enum BcOp {
     BC_DEREF_LOAD,
     BC_DEREF_STORE,
     BC_CAST,
+    BC_FIELD_SET_LOCAL,
+    BC_FIELD_SET_REF,
+    BC_SPAWN,
     BC_OP_COUNT
 } BcOp;
 
@@ -151,12 +157,17 @@ typedef struct BcTypeDef {
     BcVariantDef *variants;
 } BcTypeDef;
 
+#define BC_FUNC_EXTERN 1u
+
 typedef struct BcFunction {
     uint32_t nparams;
     uint32_t local_count;
     TypeId ret_type;
+    uint32_t flags;       /* BC_FUNC_EXTERN for extern "C" declarations */
+    uint8_t *name;        /* owned; UTF-8/ASCII function name */
+    uint32_t name_len;
     TypeId *local_types; /* owned; length == local_count */
-    BcInstr *code;       /* owned; length == code_len */
+    BcInstr *code;       /* owned; length == code_len (0 for extern) */
     uint32_t code_len;
 } BcFunction;
 

@@ -127,6 +127,10 @@ static bool type_valid_value(const BcModule *mod, TypeId id, bool allow_ref) {
            td->kind == (uint32_t)TY_U32 ||
            td->kind == (uint32_t)TY_U64 ||
            td->kind == (uint32_t)TY_STR ||
+           td->kind == (uint32_t)TY_CHAN ||
+           td->kind == (uint32_t)TY_MUTEX ||
+           td->kind == (uint32_t)TY_ATOMIC ||
+           td->kind == (uint32_t)TY_THREAD ||
            td->kind == (uint32_t)TY_STRUCT ||
            td->kind == (uint32_t)TY_ENUM;
 }
@@ -144,10 +148,10 @@ static TypeId find_ref_type(const BcModule *mod, TypeId base, bool is_mut) {
 
 static bool validate_types(const BcModule *mod, const char **err) {
     uint32_t i;
-    if (mod->ntypes < 7 || mod->types == NULL) {
+    if (mod->ntypes < AEGIR_BUILTIN_TYPE_COUNT || mod->types == NULL) {
         return vfail(err, "missing builtin type table");
     }
-    for (i = 0; i < 7; i++) {
+    for (i = 0; i < AEGIR_BUILTIN_TYPE_COUNT; i++) {
         const BcTypeDef *td = &mod->types[i];
         if (td->kind != i || td->base != 0 || td->nfields != 0 ||
             td->nvariants != 0 || td->field_types != NULL ||
@@ -160,16 +164,10 @@ static bool validate_types(const BcModule *mod, const char **err) {
         if (td->kind > (uint32_t)TY_REF_MUT) {
             return vfail(err, "invalid type kind");
         }
-        if (i < 7) {
+        if (i < AEGIR_BUILTIN_TYPE_COUNT) {
             continue;
         }
-        if (td->kind == (uint32_t)TY_VOID ||
-            td->kind == (uint32_t)TY_BOOL ||
-            td->kind == (uint32_t)TY_I32 ||
-            td->kind == (uint32_t)TY_I64 ||
-            td->kind == (uint32_t)TY_U32 ||
-            td->kind == (uint32_t)TY_U64 ||
-            td->kind == (uint32_t)TY_STR) {
+        if (td->kind <= (uint32_t)TY_THREAD) {
             return vfail(err, "duplicate builtin type definition");
         }
         if (td->kind == (uint32_t)TY_STRUCT) {
@@ -225,10 +223,40 @@ static bool validate_types(const BcModule *mod, const char **err) {
     return true;
 }
 
+static bool is_ffi_safe_id(const BcModule *mod, TypeId id) {
+    TypeKind k = type_kind_of(mod, id);
+    if (k == TY_BOOL || typekind_is_integer(k)) {
+        return true;
+    }
+    if (k == TY_STRUCT) {
+        const BcTypeDef *td = bc_type(mod, id);
+        uint32_t j;
+        if (td == NULL) {
+            return false;
+        }
+        for (j = 0; j < td->nfields; j++) {
+            TypeKind fk = type_kind_of(mod, td->field_types[j]);
+            if (!(fk == TY_BOOL || typekind_is_integer(fk))) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
 static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                                     const char **err) {
     const BcFunction *fn = &mod->funcs[fi];
     uint32_t j;
+    bool is_extern;
+    if (fn->name_len == 0 || fn->name_len > 255u || fn->name == NULL) {
+        return vfail(err, "invalid function name");
+    }
+    if ((fn->flags & ~BC_FUNC_EXTERN) != 0) {
+        return vfail(err, "invalid function flags");
+    }
+    is_extern = (fn->flags & BC_FUNC_EXTERN) != 0;
     if (!type_id_valid(mod, fn->ret_type)) {
         return vfail(err, "return type out of range");
     }
@@ -246,7 +274,7 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
         return vfail(err, "missing local type table");
     }
     for (j = 0; j < fn->local_count; j++) {
-        bool allow_ref = j < fn->nparams;
+        bool allow_ref = j < fn->nparams && !is_extern;
         if (!type_valid_value(mod, fn->local_types[j], allow_ref)) {
             return vfail(err, "invalid local type");
         }
@@ -255,6 +283,23 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
              type_kind_of(mod, fn->local_types[j]) == TY_REF_MUT)) {
             return vfail(err, "reference local type");
         }
+    }
+    if (is_extern) {
+        if (fn->code_len != 0 || fn->code != NULL ||
+            fn->local_count != fn->nparams) {
+            return vfail(err, "invalid extern function shape");
+        }
+        if (type_kind_of(mod, fn->ret_type) != TY_VOID &&
+            !is_ffi_safe_id(mod, fn->ret_type)) {
+            return vfail(err, "invalid extern return type");
+        }
+        for (j = 0; j < fn->nparams; j++) {
+            TypeKind pk = type_kind_of(mod, fn->local_types[j]);
+            if (pk == TY_VOID || !is_ffi_safe_id(mod, fn->local_types[j])) {
+                return vfail(err, "invalid extern parameter type");
+            }
+        }
+        return true;
     }
     if (fn->code_len == 0 || fn->code == NULL) {
         return vfail(err, "missing function code");
@@ -400,6 +445,30 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                 !typekind_is_integer(
                     (TypeKind)mod->types[ins->operand].kind)) {
                 return vfail(err, "invalid cast target");
+            }
+            break;
+        case BC_FIELD_SET_LOCAL:
+            if (ins->operand >= mod->ntypes ||
+                mod->types[ins->operand].kind != (uint32_t)TY_STRUCT ||
+                (uint32_t)(ins->imm >> 32) >=
+                    mod->types[ins->operand].nfields ||
+                (ins->imm & UINT32_MAX) >= fn->local_count) {
+                return vfail(err, "invalid local field assignment");
+            }
+            if ((uint32_t)(ins->imm >> 32) >= 16u) {
+                return vfail(err, "invalid local field index");
+            }
+            break;
+        case BC_FIELD_SET_REF:
+            if (ins->operand >= mod->ntypes ||
+                mod->types[ins->operand].kind != (uint32_t)TY_STRUCT ||
+                ins->imm >= mod->types[ins->operand].nfields) {
+                return vfail(err, "invalid reference field assignment");
+            }
+            break;
+        case BC_SPAWN:
+            if (ins->operand >= mod->nfuncs || ins->imm > 255u) {
+                return vfail(err, "invalid spawn target");
             }
             break;
         case BC_NOP:
@@ -675,9 +744,18 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                 }
             } else if (op == BC_CALL_BUILTIN) {
                 const BuiltinSig *sig = &SEMA_BUILTINS[ins->operand];
-                if (sig->has_param) {
-                    if (!v_pop_expect(&v, &out_head, sig->param_type,
-                                      err)) {
+                uint32_t bi;
+                for (bi = sig->nparams; bi > 0; bi--) {
+                    const BuiltinParam *bp = &sig->params[bi - 1u];
+                    TypeId want = bp->type;
+                    if (bp->is_ref) {
+                        want = find_ref_type(mod, bp->type, bp->is_mut);
+                        if (want == TID_INVALID) {
+                            (void)vfail(err, "missing builtin reference type");
+                            goto cleanup;
+                        }
+                    }
+                    if (!v_pop_expect(&v, &out_head, want, err)) {
                         goto cleanup;
                     }
                 }
@@ -686,6 +764,37 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                         (void)vfail(err, "verifier node overflow");
                         goto cleanup;
                     }
+                }
+            } else if (op == BC_SPAWN) {
+                uint32_t ai;
+                const BcFunction *callee;
+                if (ins->operand >= mod->nfuncs) {
+                    (void)vfail(err, "spawn target out of range");
+                    goto cleanup;
+                }
+                callee = &mod->funcs[ins->operand];
+                if ((callee->flags & BC_FUNC_EXTERN) != 0 ||
+                    ins->imm != callee->nparams ||
+                    callee->ret_type != TID_VOID) {
+                    (void)vfail(err, "invalid spawn target");
+                    goto cleanup;
+                }
+                for (ai = callee->nparams; ai > 0; ai--) {
+                    TypeKind pk =
+                        type_kind_of(mod, callee->local_types[ai - 1u]);
+                    if (pk == TY_REF_SHARED || pk == TY_REF_MUT ||
+                        pk == TY_THREAD || pk == TY_VOID) {
+                        (void)vfail(err, "invalid spawn parameter type");
+                        goto cleanup;
+                    }
+                    if (!v_pop_expect(&v, &out_head,
+                                      callee->local_types[ai - 1u], err)) {
+                        goto cleanup;
+                    }
+                }
+                if (!v_push(&v, &out_head, TID_THREAD)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
                 }
             } else if (op == BC_STRUCT_NEW) {
                 const BcTypeDef *td = &mod->types[ins->operand];
@@ -734,6 +843,37 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                                   err)) {
                     goto cleanup;
                 }
+            } else if (op == BC_FIELD_SET_LOCAL) {
+                const BcTypeDef *td = &mod->types[ins->operand];
+                uint32_t field = (uint32_t)(ins->imm >> 32);
+                uint32_t slot = (uint32_t)(ins->imm & UINT32_MAX);
+                if (fn->local_types[slot] != (TypeId)ins->operand ||
+                    !v_pop_expect(&v, &out_head, td->field_types[field],
+                                  err)) {
+                    goto cleanup;
+                }
+            } else if (op == BC_FIELD_SET_REF) {
+                const BcTypeDef *td = &mod->types[ins->operand];
+                uint32_t field = (uint32_t)ins->imm;
+                TypeId ref_ty;
+                const BcTypeDef *rtd;
+                if (!v_pop_expect(&v, &out_head, td->field_types[field],
+                                  err)) {
+                    goto cleanup;
+                }
+                if (out_head < 0) {
+                    (void)vfail(err, "stack underflow");
+                    goto cleanup;
+                }
+                ref_ty = v.nodes[out_head].type;
+                rtd = bc_type(mod, ref_ty);
+                if (rtd == NULL || rtd->kind != (uint32_t)TY_REF_MUT ||
+                    rtd->base != (TypeId)ins->operand) {
+                    (void)vfail(err,
+                               "field write through non-mutable reference");
+                    goto cleanup;
+                }
+                out_head = v.nodes[out_head].next;
             } else if (op == BC_ENUM_TAG) {
                 if (!v_pop_expect(&v, &out_head, (TypeId)ins->operand,
                                   err)) {
@@ -941,11 +1081,15 @@ bool bc_verify(const BcModule *mod, const char **err) {
     }
     {
         const BcFunction *main_fn = &mod->funcs[mod->main_index];
-        if (main_fn->ret_type != TID_I32 || main_fn->nparams != 0) {
+        if ((main_fn->flags & BC_FUNC_EXTERN) != 0 ||
+            main_fn->ret_type != TID_I32 || main_fn->nparams != 0) {
             return vfail(err, "invalid main signature in module");
         }
     }
     for (i = 0; i < mod->nfuncs; i++) {
+        if ((mod->funcs[i].flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
         if (!verify_cfg(mod, &mod->funcs[i], err)) {
             return false;
         }

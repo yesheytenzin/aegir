@@ -198,6 +198,9 @@ static bool builtin_type_from_token(TokenKind kind, TypeKind *out) {
     case TK_KW_U32: *out = TY_U32; return true;
     case TK_KW_U64: *out = TY_U64; return true;
     case TK_KW_STR: *out = TY_STR; return true;
+    case TK_KW_CHAN: *out = TY_CHAN; return true;
+    case TK_KW_MUTEX: *out = TY_MUTEX; return true;
+    case TK_KW_ATOMIC: *out = TY_ATOMIC; return true;
     default: return false;
     }
 }
@@ -223,6 +226,7 @@ static bool is_expr_start_token(const Token *t) {
     case TK_BANG:
     case TK_STAR:
     case TK_AMP:
+    case TK_KW_SPAWN:
         return true;
     default:
         return false;
@@ -493,6 +497,39 @@ static Expr *parse_primary(Parser *p, size_t depth) {
         e->span = t->span;
         e->u.var.name = ident_from_token(p, t);
         return e;
+    case TK_KW_SPAWN: {
+        const Token *kw = advance(p);
+        const Token *name = peek(p);
+        Expr **args = NULL;
+        size_t nargs = 0;
+        const Token *rp = NULL;
+        if (name->kind != TK_IDENT) {
+            fail(p, E0202, name->span.offset, "expected function name after spawn");
+            return NULL;
+        }
+        advance(p);
+        if (peek(p)->kind != TK_LPAREN) {
+            fail(p, E0202, peek(p)->span.offset, "expected '('");
+            return NULL;
+        }
+        if (depth + 1 > AEGIR_MAX_EXPR_DEPTH) {
+            fail(p, E0205, kw->span.offset, "expression nesting limit exceeded");
+            return NULL;
+        }
+        if (!parse_argument_list(p, depth + 1, &args, &nargs, &rp)) {
+            return NULL;
+        }
+        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
+        memset(e, 0, sizeof(*e));
+        e->kind = EX_SPAWN;
+        e->span.offset = kw->span.offset;
+        e->span.len = (rp->span.offset + rp->span.len) - kw->span.offset;
+        e->u.spawn.callee = ident_from_token(p, name);
+        e->u.spawn.args = args;
+        e->u.spawn.nargs = nargs;
+        e->u.spawn.kw_offset = kw->span.offset;
+        return e;
+    }
     case TK_LPAREN: {
         Expr *inner;
         const Token *rp;
@@ -1178,7 +1215,7 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
         return NULL;
     }
     if (is_local_decl_start(p) || t->kind == TK_KW_STRUCT ||
-        t->kind == TK_KW_ENUM) {
+        t->kind == TK_KW_ENUM || t->kind == TK_KW_EXTERN) {
         fail(p, E0204, t->span.offset, "declaration not allowed here");
         return NULL;
     }
@@ -1317,6 +1354,94 @@ static FunctionDecl *parse_function(Parser *p) {
     fn->local_count = 0;
     fn->index = 0;
     fn->ret_type_id = TID_INVALID;
+    return fn;
+}
+
+static FunctionDecl *parse_extern(Parser *p) {
+    const Token *kw = peek(p);
+    const Token *abi;
+    TypeRef ret;
+    const Token *name_tok;
+    const Token *t;
+    Param params_buf[AEGIR_MAX_PARAMS];
+    size_t nparams = 0;
+    FunctionDecl *fn;
+
+    advance(p); /* extern */
+    abi = peek(p);
+    if (abi->kind != TK_STRING) {
+        fail(p, E0202, abi->span.offset, "expected C ABI string literal");
+        return NULL;
+    }
+    advance(p);
+    if (!parse_type(p, &ret)) {
+        return NULL;
+    }
+    name_tok = peek(p);
+    if (name_tok->kind != TK_IDENT) {
+        fail(p, E0202, name_tok->span.offset, "expected identifier");
+        return NULL;
+    }
+    advance(p);
+    if (!expect_kind(p, TK_LPAREN, "expected '('", NULL)) {
+        return NULL;
+    }
+    if (peek(p)->kind != TK_RPAREN) {
+        while (true) {
+            const Token *pt = peek(p);
+            Param param;
+            if (!is_type_start_token(pt)) {
+                fail(p, E0202, pt->span.offset, "expected parameter type");
+                return NULL;
+            }
+            if (nparams == AEGIR_MAX_PARAMS) {
+                fail(p, E0205, pt->span.offset, "too many parameters (max 255)");
+                return NULL;
+            }
+            if (!parse_param(p, &param)) {
+                return NULL;
+            }
+            params_buf[nparams++] = param;
+            t = peek(p);
+            if (t->kind == TK_COMMA) {
+                advance(p);
+                continue;
+            }
+            if (t->kind == TK_RPAREN) {
+                break;
+            }
+            fail(p, E0202, t->span.offset, "expected ',' or ')'");
+            return NULL;
+        }
+    }
+    if (!expect_kind(p, TK_RPAREN, "expected ')'", NULL)) {
+        return NULL;
+    }
+    if (!expect_kind(p, TK_SEMI, "expected ';'", NULL)) {
+        return NULL;
+    }
+    fn = (FunctionDecl *)arena_alloc(p->arena, sizeof(FunctionDecl));
+    memset(fn, 0, sizeof(*fn));
+    fn->ret_type = ret;
+    fn->name = ident_from_token(p, name_tok);
+    fn->name_offset = name_tok->span.offset;
+    fn->nparams = nparams;
+    if (nparams > 0) {
+        size_t bytes = nparams * sizeof(Param);
+        Param *copy = (Param *)arena_alloc(p->arena, bytes);
+        memcpy(copy, params_buf, bytes);
+        fn->params = copy;
+    }
+    fn->body = NULL;
+    fn->is_extern = true;
+    fn->abi_data = abi->str_data;
+    fn->abi_len = abi->str_len;
+    fn->abi_offset = abi->span.offset;
+    fn->local_types = NULL;
+    fn->local_count = 0;
+    fn->index = 0;
+    fn->ret_type_id = TID_INVALID;
+    (void)kw;
     return fn;
 }
 
@@ -1578,7 +1703,7 @@ static void program_push_item(Parser *p, Program *prog, TopItemKind kind,
 
 static void init_builtin_types(Parser *p, Program *prog) {
     TypeKind k;
-    for (k = TY_VOID; k <= TY_STR; k = (TypeKind)(k + 1)) {
+    for (k = TY_VOID; k <= TY_THREAD; k = (TypeKind)(k + 1)) {
         TypeId id = program_add_type(p, prog, k, NULL, NULL);
         if (id != (TypeId)k) {
             internal_error_fatal("builtin type table misordered");
@@ -1623,6 +1748,15 @@ bool parse_source(const SourceFile *src, const TokenList *tokens, Arena *arena,
             ed->type_id = program_add_type(&p, prog, TY_ENUM, NULL, ed);
             program_push_enum(&p, prog, ed);
             program_push_item(&p, prog, TOP_ENUM, ed);
+            continue;
+        }
+        if (t->kind == TK_KW_EXTERN) {
+            FunctionDecl *fn = parse_extern(&p);
+            if (fn == NULL) {
+                return false;
+            }
+            program_push(&p, prog, fn);
+            program_push_item(&p, prog, TOP_FUNCTION, fn);
             continue;
         }
         if (!is_type_start_token(t)) {

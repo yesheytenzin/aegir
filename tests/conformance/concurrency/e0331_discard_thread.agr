@@ -1,0 +1,6 @@
+// expect-error: E0331
+void worker() { }
+i32 main() {
+    spawn worker();
+    return 0;
+}

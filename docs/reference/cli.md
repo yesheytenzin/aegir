@@ -1,226 +1,134 @@
-# `lang` CLI reference (M1)
+# `lang` CLI reference (M2)
 
-This page documents the command-line interface of the Aegir `0.2.0-m1` (M1)
-compiler. The M1 compiler is invoked as `lang`. It has exactly four
-operations: `run`, `check`, `version`, and `--help`. There are no other
-subcommands, flags, configuration files, or manifests in M1.
-
-The normative specification fixes the four operations, streams, exit codes,
-and diagnostic/trap formats, but does not prescribe the exact `lang --help`
-text, the exact usage-error `<message>` wording, or how tokens after `--` are
-handled. This page records the M1 CLI contract for those details; tokens after
-the first `--` are accepted and ignored because M1 programs have no `argv`.
+This page documents the command-line interface of the Aegir `0.3.0-m2` (M2)
+compiler. The normative sources are [`spec/08-errors.md`](../../spec/08-errors.md),
+[`spec/runtime.md`](../../spec/runtime.md) §12.1, and
+[`spec/ffi.md`](../../spec/ffi.md). The compiler binary is `lang`.
 
 ## Synopsis
 
 ```text
-lang run <file.agr> [-- args...]
+lang run <file.agr> [--release] [-- args...]
+lang build <file.agr> [-o <path>] [--emit=c|ir] [-O0|-O1|-O2|-O3]
+           [--release] [--no-check-elision] [--backend=c] [--link <input>]...
 lang check <file.agr>
 lang version
 lang --help
 ```
 
-## Commands
+`lang version` prints exactly `aegir 0.3.0-m2\n` to stdout and exits 0.
+`lang --help` prints the help text to stdout and exits 0 (no extra arguments
+accepted).
 
-### `lang run <file.agr> [-- args...]`
+## `lang run`
 
-Compiles `<file.agr>` in-process and, if compilation succeeds, executes it in
-the bytecode VM in the same process. `lang run` never invokes an external
-compiler, shell, or subprocess.
+* Without `--release`, compiles `<file.agr>` in-process (lex → parse → sema →
+  lower/encode/decode/verify bytecode v3) and executes it in the dev VM.
+* `--release` (accepted before or after the file, before `--`) runs the native
+  C backend pipeline into a temporary directory, executes the resulting binary,
+  and forwards its exit status; temporary files are removed. The native path
+  requires `.agr` and uses the default `-O2` optimization and check elision.
+* Tokens after the first `--` are accepted; in VM mode they are ignored
+  (programs have no `argv`). Any other token starting with `-` before `--` is
+  an unknown option (exit 2); extra non-option tokens after the file are
+  `unexpected argument '<tok>'` (exit 2).
+* Compile diagnostics go to stderr (exit 1, nothing executed, stdout empty).
+  Runtime traps print the exact `runtime error[R####]: ...` line to stderr
+  and exit 101. Normal exit code is `main`'s returned `i32 & 0xFF`.
 
-* `<file.agr>` is required, must end with the exact lowercase extension
-  `.agr`, and must be readable. It is the only source file compiled; there are
-  no imports or extra inputs in M1.
-* Everything after the first `--` is accepted and **ignored** in M1. Programs
-  have no `argv` or argument-reading builtin in M1; the tokens after `--` are
-  reserved for future use and are not inspected (even if they look like
-  options or `--help`).
-* If compilation produces a diagnostic (`E####`), the diagnostic is written to
-  stderr, nothing is executed, stdout is empty, and the exit code is 1.
-* On success the program's stdout is the concatenation of its `print_*`
-  builtin writes. A runtime trap writes one `runtime error[R####]: ...` line
-  to stderr and exits 101. Otherwise the exit code is `main`'s returned `i32`
-  masked to its low 8 bits (`r & 0xFF`, 0..255).
-* There are no options before `<file.agr>` in M1 (other than the command
-  itself); any token starting with `-` in the file position is a usage error.
+## `lang build`
 
-### `lang check <file.agr>`
+Runs the same front end and semantic checks as `lang run`, then lowers to
+verified bytecode v3, optionally optimizes, emits deterministic C11, invokes
+the host C compiler (`cc`, or `$CC`) with an explicit argv and no shell, links
+`librt` (+ `-pthread`, plus any `--link` inputs), and atomically installs the
+executable.
 
-Parses and typechecks `<file.agr>` without executing it. It runs the same
-lexer, parser, and semantic checker as `lang run`, including the requirement
-that `main` exists with signature `i32 main()`.
+| Option | Meaning |
+|---|---|
+| `-o <path>` | Output executable path. Default: `build/debug/<stem>` for `-O0`, otherwise `build/release/<stem>`. |
+| `--emit=c` | Print generated C11 to stdout; do not invoke `cc`. Cannot combine with `-o`. |
+| `--emit=ir` | Print the deterministic textual IR disassembly to stdout; do not invoke `cc`. Cannot combine with `-o`. `--emit <mode>` is also accepted. |
+| `-O0` … `-O3` | Optimization level (default `-O2`). `-O0` disables front-end passes; `-O1`/`-O2` run the verified cheap optimizer and map to `cc -O1/-O2`; `-O3` runs the same verified front-end passes and maps to `cc -O3`. |
+| `--release` | Accepted synonym for the release pipeline; raises the level to at least `-O2`. |
+| `--no-check-elision` | Disable the proof-backed identity check elision subset of the optimizer (folding/DCE remain active at `-O>0`). |
+| `--backend=c` | Select the C backend (the only backend in M2; unknown `--backend=` is a usage error). |
+| `--link <input>` | Append a C object/static library path to the host `cc` link (repeatable, up to 16). Used for FFI interop tests. |
+| `-h` / `--help` | No: use `lang --help`; unknown options are usage errors. |
 
-* Success: exit 0, stdout empty, stderr empty.
-* Failure: exit 1, the first diagnostic (`E####`) on stderr, stdout empty.
-* `lang check` never executes code, so it never produces `R####` traps.
-* No extra arguments or options are accepted (no `--` either).
+On success `lang build` prints nothing and exits 0. Compile diagnostics are the
+same three-line renderings as `lang check` (exit 1). A host C compiler/link
+failure prints the compiler's diagnostics to stderr, then
+`lang: error: C compiler failed`, and exits 1 with no installed output.
 
-### `lang version`
+## `lang check`
 
-Prints exactly one line to stdout and exits 0:
-
-```text
-aegir 0.2.0-m1
-```
-
-No arguments are accepted.
-
-### `lang --help`
-
-Prints the help text to stdout and exits 0. The exact text is:
-
-```text
-lang - Aegir compiler and VM (M1)
-
-usage:
-  lang run <file.agr> [-- args...]
-  lang check <file.agr>
-  lang version
-  lang --help
-
-commands:
-  run      compile and execute a single .agr file in the bytecode VM
-  check    parse and typecheck a single .agr file without executing it
-  version  print the compiler version
-  --help   print this help text
-```
-
-No arguments are accepted after `--help`.
+Parses and typechecks `<file.agr>` without lowering, executing, or invoking a
+C compiler (including checking `extern` declarations, `spawn` Send rules, and
+`main` being defined `i32 main()`). Success: exit 0, stdout/stderr empty.
+Failure: exit 1 with one diagnostic; it never emits traps. No options/extra
+arguments are accepted.
 
 ## Argument and usage errors
 
-CLI usage and environment errors exit **2** and print to stderr:
-
-```text
-lang: error: <message>
-usage: lang run <file.agr> [-- args...] | lang check <file.agr> | lang version | lang --help
-```
-
-Conditions (all exit 2, stdout empty):
-
-| Condition | `<message>` (suggested exact text) |
-|---|---|
-| no command (`lang`) | `missing command` |
-| unknown command (`lang foo`) | `unknown command 'foo'` |
-| missing file operand (`lang run`, `lang check`) | `missing input file` |
-| option where file expected (`lang run -x`, `lang check --json`) | `unknown option '-x'` / `unknown option '--json'` (the token is quoted verbatim) |
-| extra argument (`lang run f.agr extra`, `lang check f.agr extra`, `lang version extra`) | `unexpected argument 'extra'` |
-| unknown option for a command (`lang run --json f.agr` before file, `lang check --json`) | `unknown option '--json'` |
-| input path does not end in `.agr` | `input file must have .agr extension` |
-| input cannot be opened or read | `cannot read '<path>': <reason>` |
-
-In M1, the suggested `<message>` strings above are the canonical wording; the
-`lang: error:` prefix and the usage line are fixed. Usage errors have no
-`E####` code and no source span. `<path>` is the file operand exactly as
-passed on the command line.
-
-Argument parsing rules for `lang run`:
-
-1. The first token after `run` must exist and must not start with `-`; it is
-   the input file.
-2. After the file, either there are no more tokens, or the next token is
-   exactly `--`, in which case all remaining tokens are ignored.
-3. Any other token after the file is `unexpected argument '<token>'`.
-
-For `lang check`, `lang version`, and `lang --help`, any token starting with
-`-` is `unknown option '<token>'`; any other extra token is
-`unexpected argument '<token>'`.
+CLI usage/environment errors exit **2**, print `lang: error: <message>` and the
+usage line to stderr, and leave stdout empty. Conditions include missing
+command/file, unknown command/option, missing option argument (e.g. `-o`,
+`--emit`, `--link`), unexpected extra operand, non-`.agr` file, unreadable
+input, unknown backend/emit mode, and `-o` combined with `--emit`.
 
 ## Exit codes
 
-| Exit code | Meaning |
+| Code | Meaning |
 |---|---|
-| `0` | `lang check` succeeded (no diagnostics); `lang version`/`lang --help` succeeded; `lang run` returned from `main` with low 8 bits equal to 0 |
-| `1` | Compile-time diagnostic (`E0101`–`E0407`) from `lang check` or `lang run`, or internal compiler error `E0000` (`lang: internal error[E0000]: <detail>`). No program code ran. |
-| `2` | CLI usage/environment error (table above); also unreadable file or wrong extension |
-| `101` | Runtime trap (`R0000`–`R0003`) from `lang run` |
-| any other `0..255` | Normal `lang run` completion: `main`'s returned `i32 & 0xFF`. Values 1, 2, and 101 can therefore also be normal program results; they are distinguishable because a normal result produces no diagnostic/trap line on stderr. |
+| `0` | `lang check`/`lang build` success; `lang version`/`--help`; `lang run` with `main & 0xFF == 0` |
+| `1` | Compile-time diagnostic `E####`, internal `E0000`, or native `cc`/link failure (`lang: error: C compiler failed`) |
+| `2` | CLI usage/environment error (including missing/unreadable/non-`.agr` input) |
+| `101` | Runtime trap `R0000`–`R0005` |
+| `0..255` | Normal `lang run` completion (`main`'s `i32 & 0xFF`); values 1/2/101 are distinguishable by absence of diagnostic/trap stderr |
 
-`lang check` can only exit 0, 1, or 2. `lang version` and `lang --help` exit 0
-on success and 2 on bad arguments.
+## Streams and diagnostics
 
-## Streams and output
+* Source diagnostics, trap lines, and usage errors go to **stderr**; program
+  output and `--emit=ir|c` / `version` / `--help` text go to **stdout**.
+* Compile diagnostic format is unchanged from M1:
+  `<path>:<line>:<col>: error[E####]: <message>` followed by the source line
+  and caret line (byte columns; tabs preserved in the caret prefix). The base
+  message is from [`spec/diagnostics.md`](../../spec/diagnostics.md).
+* Runtime traps print exactly one line `runtime error[R####]: <message>` and
+  exit 101; output written before a trap is flushed first. `R0000` may append
+  `: <detail>`.
+* `lang check` never executes code; `lang build --emit=c|ir` never invokes cc.
+* E0xx/M2 diagnostics include `E0330` (invalid extern declaration), `E0331`
+  (invalid spawn/thread operation), and `E0332` (value is not Send); traps
+  include `R0004` (thread creation failed) and `R0005` (external call
+  unavailable in VM).
 
-* Source diagnostics, runtime trap lines, and usage errors go to **stderr**.
-* Program stdout comes only from the `print_*` builtins (`lang run`) or from
-  `lang version` / `lang --help` text.
-* On a compile error, `lang run` executes nothing and writes nothing to
-  stdout. On a runtime trap, all stdout bytes written before the trap are
-  flushed and remain, then the trap line is written to stderr.
-* `lang check` prints nothing to stdout on success; on failure only the
-  diagnostic goes to stderr.
+## Environment
 
-## Source diagnostic format
+* `CC` — host C compiler executable for `lang build` (default `cc`).
+* `AEGIR_RUNTIME_DIR` — directory containing `rt.h` for native builds (default:
+  located relative to the `lang` binary or `src/runtime` in the repository).
+* `AEGIR_RT_LIB` — path to `librt.a`; if absent, `lang` looks next to the
+  binary and falls back to compiling `rt.c` from the runtime directory.
+* `TMPDIR` — directory for temporary generated C/output during builds/runs.
 
-```text
-<path>:<line>:<col>: error[E####]: <message>
-  <source line text>
-  <prefix>^
-```
+## Deferred CLI features (beyond M2)
 
-* `<path>` is the CLI file operand unchanged.
-* `<line>` and `<col>` are 1-based; `<col>` is a **UTF-8 byte column** (tabs
-  count as 1, multi-byte UTF-8 characters count as their byte length).
-* The second line is two spaces plus the source line verbatim (no trailing
-  LF/CR).
-* The third line is two spaces plus the first `col-1` bytes of that line
-  rendered as spaces, except TAB bytes are preserved as TAB, followed by `^`.
-* Compile diagnostics go to stderr and exit 1. Traps do **not** use this
-  format; they are exactly `runtime error[R####]: <message>` and exit 101.
-
-Example (`bad.agr`, line 2 is `i32 x = true;`, `true` starts at byte column
-9):
-
-```text
-$ lang check bad.agr
-bad.agr:2:9: error[E0304]: type mismatch in initializer
-  i32 x = true;
-          ^
-$ echo $?
-1
-```
-
-The base message after `error[E####]: ` is the registered base message from
-[`spec/diagnostics.md`](../../spec/diagnostics.md), optionally followed by
-`: <detail>`. Every code is documented at `docs/reference/errors.md#<CODE>`.
-
-## Runtime trap format
-
-Traps do not use the three-line diagnostic format and have no source
-location. A trap flushes stdout, writes exactly one line to stderr, and exits
-`101`:
-
-```text
-runtime error[R0000]: internal VM error
-runtime error[R0001]: division by zero
-runtime error[R0001]: modulo by zero
-runtime error[R0002]: integer overflow
-runtime error[R0003]: call depth limit exceeded
-```
-
-`R0000` may carry an optional `: <detail>` suffix; the other messages are
-exact. `lang check` never executes code and therefore never produces a trap.
-
-## Deferred CLI features
-
-The following are **not** in M1 and remain deferred to a later milestone (M1 adds structs/enums, match, casts, moves, and parameter references only; they do not change the CLI):
-
-* `--json` diagnostics (not accepted; passing it exits 2 as an unknown
-  option). A minimal JSON schema will be specified normatively when it is
-  added.
-* Warnings (`W####`), `--quiet`, `--color`, `--version` (use `lang version`),
-  `-h` (use `lang --help`).
-* Additional commands: `build`, `test`, `run --release`, `verify`, `bench`,
-  `fmt`, `doc`, `spec-check`, `lint`, `lsp`.
-* Reading program arguments after `--` (accepted syntactically and ignored in
-  M1).
-* Multiple input files, directories, packages, manifests, caching, and
-  incremental builds.
+`--json`/machine diagnostics, warnings (`W####`) and `--deny`/`--allow`,
+`--color`/`--no-color`, `-v`, `--no-cache`, `-jN`, `--root`, `--version`
+(use `lang version`), and the `test`, `bench`, `fmt`, `doc`, `verify`, `lint`,
+`lsp`, and `spec-check` subcommands remain deferred; test/bench are driven by
+`make test`/`make bench` in this repository. Reading `argv` in programs,
+multiple input files/directories, modules/packages/manifests, and incremental
+build caches are deferred.
 
 ## See also
 
-* [Normative specification: overview](../../spec/00-overview.md)
-* [Normative specification: errors and exit codes](../../spec/08-errors.md)
-* [Error reference](errors.md)
-* [Language reference](language.md)
-* [Getting started](../guide/getting-started.md)
+- [Normative specification: overview](../../spec/00-overview.md)
+- [Normative specification: errors and exit codes](../../spec/08-errors.md)
+- [Runtime/backend specification](../../spec/runtime.md)
+- [FFI specification](../../spec/ffi.md)
+- [Error reference](errors.md)
+- [Language reference](language.md)
+- [Coverage map](coverage.md)

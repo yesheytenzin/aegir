@@ -1,0 +1,25 @@
+// expect: 800
+void worker(mutex m, atomic a, i32 n) {
+    i32 i = 0;
+    while (i < n) {
+        mutex_lock(m);
+        atomic_add(a, 1);
+        mutex_unlock(m);
+        i = i + 1;
+    }
+}
+i32 main() {
+    mutex m = mutex_create();
+    atomic a = atomic_create(0);
+    Thread t1 = spawn worker(m, a, 200);
+    Thread t2 = spawn worker(m, a, 200);
+    Thread t3 = spawn worker(m, a, 200);
+    Thread t4 = spawn worker(m, a, 200);
+    join(t1);
+    join(t2);
+    join(t3);
+    join(t4);
+    print_i64(atomic_load(a));
+    print_nl();
+    return 0;
+}

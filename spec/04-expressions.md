@@ -1,4 +1,4 @@
-# Aegir M1 — Expressions and Evaluation
+# Aegir M2 — Expressions and Evaluation
 
 This section defines expression evaluation, operator semantics, traps, and the
 exact observable output of the builtins. Typing rules are in §03; syntax and
@@ -50,6 +50,11 @@ short-circuit operators `&&` and `||`:
 * **Dereference `*r`:** evaluate the reference expression `r`, then read the
   pointed-to Copy value; no user-visible side effect beyond evaluating `r`.
   Dereferencing a non-Copy value in value position is a compile-time `E0407`.
+* **Spawn expression:** evaluate argument expressions left-to-right exactly
+  like a call, then start the target function on a new OS thread with the
+  argument values moved into its parameters and produce a `Thread` handle.
+  A failed thread creation traps `R0004`; a non-Send argument is a compile-time
+  `E0332` (§10.1).
 * **Match statement:** evaluate the scrutinee local variable once (a read, not
   a move); choose the first arm whose variant matches the runtime tag (arms
   are mutually exclusive because duplicate variants are rejected), bind the
@@ -84,7 +89,7 @@ evaluation order rules above are normative.
 
 A call expression has the syntax `identifier ( [ expression { "," expression } ] )`.
 The callee is resolved statically in the function namespace (§03.6): a user
-function declared anywhere in the file, or one of the seven builtins. There
+function declared anywhere in the file, or one of the builtins. There
 are no indirect calls, function values, closures, or recursive syntax
 restrictions beyond the runtime call-depth limit.
 
@@ -119,7 +124,7 @@ restrictions beyond the runtime call-depth limit.
 
 ## §04.4 Builtin output
 
-The seven builtins write bytes to **standard output** in the following exact
+The seven print builtins write bytes to **standard output** in the following exact
 format. They never write to standard error, never add a trailing newline
 except `print_nl`, and return `void`.
 
@@ -286,7 +291,9 @@ An expression statement evaluates its expression and discards the result. A
 `void` call is allowed as an expression statement; a non-`void` call, literal
 expression, or operator expression is also allowed and its value is discarded.
 Discarding a non-Copy struct/enum variable expression moves (and drops) it
-from the binding (§07.1). For an untyped integer expression with no expected
+from the binding (§07.1). Discarding a `Thread` value (`spawn f();` or a bare
+`Thread` variable expression statement) is rejected with `E0331` at the
+expression start because the handle must be joined or detached (§10.1). For an untyped integer expression with no expected
 type, `i32` is used and range-checked (§03.4), so `1 + 2;` is valid,
 `4294967295;` reports `E0317`, and `print_nl();` is valid.
 
@@ -298,10 +305,12 @@ can only come from defined checks in well-typed programs:
 
 | Trap | Condition | Applies to |
 |---|---|---|
-| `R0000` | VM internal error (malformed bytecode or internal invariant violation) | any program |
+| `R0000` | internal VM/runtime error (malformed bytecode or invariant failure) | any program |
 | `R0001` | division by zero (`/`), modulo by zero (`%`) | all integer types |
 | `R0002` | signed overflow in `+`, `-`, `*`, unary `-`, or `min / -1`, `min % -1` | `i32`, `i64` only |
 | `R0003` | call would exceed 1024 active user-function activations | user calls |
+| `R0004` | OS thread creation failed | `spawn` expression |
+| `R0005` | execution reached an `extern "C"` call in the dev VM/reference interpreter | `extern` calls (native links the symbol) |
 
 Compile-time errors never produce a trap, and runtime traps never produce a
 compile-time diagnostic. `lang check` never executes code and therefore never
@@ -365,3 +374,19 @@ reads field `x` of the referenced struct and `r.x = v` mutates it (requires
 outlive a call boundary, and cannot be stored, returned, or created to a
 non-local; therefore no dangling reference can be formed in a well-typed M1
 program.
+
+## §04.16 Concurrency expressions and builtin results
+
+`spawn f(args...)` produces a move-only `Thread` value; its argument
+evaluation order is left-to-right and a trap during argument evaluation
+prevents thread creation. The spawned function's execution is concurrent with
+the caller; observable interleaving of prints from different threads is not
+deterministic beyond per-call atomic writes, while joins, channel
+synchronization, and sequential-consistency atomics provide defined ordering.
+
+The concurrency builtins (`chan_*`, `mutex_*`, `atomic_*`, `join`, `detach`)
+evaluate arguments left-to-right exactly like §04.1 calls and then perform
+their specified blocking/atomic operation (`spec/concurrency.md` §10.2–§10.3).
+`chan_recv` writes the received value through its `&mut i64` argument before
+returning `true`; when it returns `false` the out variable is unchanged. A
+worker-thread trap aborts the whole process with `R####`/exit 101 per §08.2.

@@ -1,0 +1,4 @@
+// expect-error: E0330
+struct Bad { str s; }
+extern "C" void use_bad(Bad b);
+i32 main() { return 0; }

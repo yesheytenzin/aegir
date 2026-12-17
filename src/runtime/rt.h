@@ -1,0 +1,259 @@
+#ifndef AEGIR_RUNTIME_RT_H
+#define AEGIR_RUNTIME_RT_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+/* Public runtime ABI (versioned). Generated release programs and the
+ * development VM both link this runtime. See docs/internals/abi.md. */
+#define AEGIR_RT_ABI_VERSION 1u
+
+typedef enum RtTrap {
+    RT_TRAP_R0000 = 0,
+    RT_TRAP_R0001_DIV,
+    RT_TRAP_R0001_MOD,
+    RT_TRAP_R0002,
+    RT_TRAP_R0003,
+    RT_TRAP_R0004,
+    RT_TRAP_R0005
+} RtTrap;
+
+const char *rt_trap_message(RtTrap trap);
+/* Print the exact trap line to stderr, flush stdout, and _Exit(101). */
+_Noreturn void rt_trap(RtTrap trap);
+_Noreturn void rt_trap_detail(RtTrap trap, const char *detail);
+
+/* Unbuffered, thread-safe stdout primitives. Return false on write error. */
+bool rt_write_stdout(const void *data, size_t len);
+bool rt_write_stderr(const void *data, size_t len);
+void rt_print_i32(int32_t v);
+void rt_print_i64(int64_t v);
+void rt_print_u32(uint32_t v);
+void rt_print_u64(uint64_t v);
+void rt_print_str(const uint8_t *data, uint32_t len);
+void rt_print_bool(bool v);
+void rt_print_nl(void);
+
+/* Allocator hooks (default malloc/free wrapper, thread-safe, overflow and
+ * NULL checked). rt_alloc(0) behaves as a non-NULL 0-byte allocation.
+ * rt_alloc_checked never returns NULL; it traps R0000 on failure. */
+typedef void *(*rt_alloc_fn)(size_t size, void *ctx);
+typedef void (*rt_free_fn)(void *ptr, void *ctx);
+void rt_set_allocator(rt_alloc_fn alloc_fn, rt_free_fn free_fn, void *ctx);
+void *rt_alloc(size_t size);
+void *rt_calloc(size_t count, size_t size);
+void rt_free(void *ptr);
+void *rt_alloc_checked(size_t size);
+uint64_t rt_alloc_count(void);
+uint64_t rt_free_count(void);
+uint64_t rt_alloc_bytes(void);
+
+/* Checked raw-memory/string helpers (never assume NUL termination). */
+typedef struct RtString {
+    const uint8_t *data;
+    uint32_t len;
+} RtString;
+
+/* Compute [lo, hi) bounds against len with overflow checks. Returns false if
+ * the slice is out of range. On success writes the bounds through out_lo and
+ * out_hi when non-NULL. */
+bool rt_slice_checked(uint64_t lo, uint64_t hi, uint64_t len, uint64_t *out_lo,
+                      uint64_t *out_hi);
+
+/* Copy a length-delimited byte string into dst and NUL-terminate it. Returns
+ * false if cap < len + 1 or if len does not fit in size_t. */
+bool rt_cstr(char *dst, size_t cap, const uint8_t *src, uint32_t len);
+
+/* Checked arithmetic and bit-conversion helpers used by generated C
+ * (static inline so the system C compiler can optimize them in place). */
+extern _Thread_local uint32_t rt_call_depth;
+
+static inline void rt_frame_enter(void) {
+    if (rt_call_depth >= 1024u) {
+        rt_trap(RT_TRAP_R0003);
+    }
+    rt_call_depth++;
+}
+
+static inline void rt_frame_leave(void) {
+    if (rt_call_depth > 0u) {
+        rt_call_depth--;
+    }
+}
+
+static inline int32_t rt_add_i32(int32_t a, int32_t b) {
+    int64_t r = (int64_t)a + (int64_t)b;
+    if (r < INT32_MIN || r > INT32_MAX) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return (int32_t)r;
+}
+
+static inline int32_t rt_sub_i32(int32_t a, int32_t b) {
+    int64_t r = (int64_t)a - (int64_t)b;
+    if (r < INT32_MIN || r > INT32_MAX) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return (int32_t)r;
+}
+
+static inline int32_t rt_mul_i32(int32_t a, int32_t b) {
+    int64_t r = (int64_t)a * (int64_t)b;
+    if (r < INT32_MIN || r > INT32_MAX) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return (int32_t)r;
+}
+
+static inline int32_t rt_div_i32(int32_t a, int32_t b) {
+    if (b == 0) {
+        rt_trap(RT_TRAP_R0001_DIV);
+    }
+    if (a == INT32_MIN && b == -1) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return a / b;
+}
+
+static inline int32_t rt_mod_i32(int32_t a, int32_t b) {
+    if (b == 0) {
+        rt_trap(RT_TRAP_R0001_MOD);
+    }
+    if (a == INT32_MIN && b == -1) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return a % b;
+}
+
+static inline int32_t rt_neg_i32(int32_t a) {
+    if (a == INT32_MIN) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return -a;
+}
+
+static inline int64_t rt_add_i64(int64_t a, int64_t b) {
+    int64_t r;
+    if (__builtin_add_overflow(a, b, &r)) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return r;
+}
+
+static inline int64_t rt_sub_i64(int64_t a, int64_t b) {
+    int64_t r;
+    if (__builtin_sub_overflow(a, b, &r)) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return r;
+}
+
+static inline int64_t rt_mul_i64(int64_t a, int64_t b) {
+    int64_t r;
+    if (__builtin_mul_overflow(a, b, &r)) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return r;
+}
+
+static inline int64_t rt_div_i64(int64_t a, int64_t b) {
+    if (b == 0) {
+        rt_trap(RT_TRAP_R0001_DIV);
+    }
+    if (a == INT64_MIN && b == -1) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return a / b;
+}
+
+static inline int64_t rt_mod_i64(int64_t a, int64_t b) {
+    if (b == 0) {
+        rt_trap(RT_TRAP_R0001_MOD);
+    }
+    if (a == INT64_MIN && b == -1) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return a % b;
+}
+
+static inline int64_t rt_neg_i64(int64_t a) {
+    if (a == INT64_MIN) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return -a;
+}
+
+static inline uint32_t rt_div_u32(uint32_t a, uint32_t b) {
+    if (b == 0u) {
+        rt_trap(RT_TRAP_R0001_DIV);
+    }
+    return a / b;
+}
+
+static inline uint32_t rt_mod_u32(uint32_t a, uint32_t b) {
+    if (b == 0u) {
+        rt_trap(RT_TRAP_R0001_MOD);
+    }
+    return a % b;
+}
+
+static inline uint64_t rt_div_u64(uint64_t a, uint64_t b) {
+    if (b == 0u) {
+        rt_trap(RT_TRAP_R0001_DIV);
+    }
+    return a / b;
+}
+
+static inline uint64_t rt_mod_u64(uint64_t a, uint64_t b) {
+    if (b == 0u) {
+        rt_trap(RT_TRAP_R0001_MOD);
+    }
+    return a % b;
+}
+
+static inline int32_t rt_bits_i32(uint32_t raw) {
+    int32_t v;
+    memcpy(&v, &raw, sizeof(v));
+    return v;
+}
+
+static inline int64_t rt_bits_i64(uint64_t raw) {
+    int64_t v;
+    memcpy(&v, &raw, sizeof(v));
+    return v;
+}
+
+/* Concurrency primitives (1:1 OS threads, C11 atomics, pthread mutex/cond). */
+typedef struct RtChan RtChan;
+typedef struct RtMutex RtMutex;
+typedef struct RtAtomic RtAtomic;
+typedef struct RtThread RtThread;
+typedef void (*rt_thread_entry)(void *arg);
+
+/* capacity <= 0 creates an unbounded channel; capacity > 0 creates a bounded
+ * channel holding up to capacity i64 messages. */
+RtChan *rt_chan_create(int32_t capacity);
+/* Blocks while full. Returns false immediately if the channel is closed. */
+bool rt_chan_send(RtChan *chan, int64_t value);
+/* Blocks while empty and open. Returns true and stores *out when a message is
+ * received; returns false once the channel is closed and drained. */
+bool rt_chan_recv(RtChan *chan, int64_t *out);
+void rt_chan_close(RtChan *chan);
+
+RtMutex *rt_mutex_create(void);
+void rt_mutex_lock(RtMutex *mutex);
+void rt_mutex_unlock(RtMutex *mutex);
+
+RtAtomic *rt_atomic_create(int64_t initial);
+int64_t rt_atomic_load(RtAtomic *atomic);
+void rt_atomic_store(RtAtomic *atomic, int64_t value);
+int64_t rt_atomic_add(RtAtomic *atomic, int64_t delta);
+int64_t rt_atomic_cas(RtAtomic *atomic, int64_t expected, int64_t desired);
+
+RtThread *rt_thread_spawn(rt_thread_entry entry, void *arg);
+void rt_thread_join(RtThread *thread);
+void rt_thread_detach(RtThread *thread);
+
+#endif

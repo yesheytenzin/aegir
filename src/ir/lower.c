@@ -412,6 +412,15 @@ static void lower_expr(Lower *l, Expr *e) {
         lower_expr(l, e->u.cast.operand);
         (void)emit(l, BC_CAST, e->cast_target, 0);
         break;
+    case EX_SPAWN: {
+        size_t i;
+        for (i = 0; i < e->u.spawn.nargs; i++) {
+            lower_expr(l, e->u.spawn.args[i]);
+        }
+        (void)emit(l, BC_SPAWN, e->call_target,
+                   (uint64_t)e->u.spawn.nargs);
+        break;
+    }
     case EX_UNARY:
         if (e->u.unary.op == UNARY_DEREF) {
             lower_expr(l, e->u.unary.operand);
@@ -537,16 +546,22 @@ static void lower_assign(Lower *l, Stmt *st) {
         Expr *base = target->u.field.base;
         TypeId base_ty = base->resolved_type;
         TypeId struct_id;
-        lower_expr(l, base);
+        if (base->kind != EX_VAR) {
+            lower_fail("field assignment base is not a variable");
+        }
         if (lower_type_is_ref(l, base_ty)) {
-            (void)emit(l, BC_DEREF_LOAD, 0, 0);
             struct_id = lower_ref_inner(l, base_ty);
+            lower_expr(l, base);
+            lower_expr(l, st->u.assign.value);
+            (void)emit(l, BC_FIELD_SET_REF, (uint32_t)struct_id,
+                       target->field_index);
         } else {
             struct_id = base_ty;
+            lower_expr(l, st->u.assign.value);
+            (void)emit(l, BC_FIELD_SET_LOCAL, (uint32_t)struct_id,
+                       ((uint64_t)target->field_index << 32) |
+                           (uint64_t)base->local_slot);
         }
-        lower_expr(l, st->u.assign.value);
-        (void)emit(l, BC_FIELD_SET, (uint32_t)struct_id,
-                   target->field_index);
     } else if (target->kind == EX_UNARY &&
                target->u.unary.op == UNARY_DEREF) {
         lower_expr(l, target->u.unary.operand);
@@ -842,15 +857,69 @@ bool ir_lower_program(const Program *prog, BcModule **out, const char **err) {
         FunctionDecl *fd = prog->funcs[fi];
         BcFunction *bf = &mod->funcs[fi];
         size_t li;
-        if (fd == NULL || fd->body == NULL) {
+        if (fd == NULL) {
+            bc_module_destroy(mod);
+            free(mod);
+            *err = "missing function during lowering";
+            return false;
+        }
+        if (fd->name.len > 255u || fd->name.data == NULL) {
+            bc_module_destroy(mod);
+            free(mod);
+            *err = "invalid function name during lowering";
+            return false;
+        }
+        bf->name_len = (uint32_t)fd->name.len;
+        bf->name = (uint8_t *)malloc(fd->name.len);
+        if (bf->name == NULL) {
+            bc_module_destroy(mod);
+            free(mod);
+            *err = "out of memory while lowering";
+            return false;
+        }
+        memcpy(bf->name, fd->name.data, fd->name.len);
+        bf->nparams = (uint32_t)fd->nparams;
+        bf->local_count = fd->local_count;
+        bf->ret_type = fd->ret_type_id;
+        bf->flags = fd->is_extern ? BC_FUNC_EXTERN : 0u;
+        if (fd->is_extern) {
+            if (fd->body != NULL || fd->local_count != fd->nparams) {
+                bc_module_destroy(mod);
+                free(mod);
+                *err = "malformed extern declaration during lowering";
+                return false;
+            }
+            bf->local_count = (uint32_t)fd->nparams;
+            if (bf->local_count > 0) {
+                size_t bytes = 0;
+                if (util_mul_overflow((size_t)bf->local_count,
+                                      sizeof(TypeId), &bytes)) {
+                    bc_module_destroy(mod);
+                    free(mod);
+                    *err = "extern parameter table overflow";
+                    return false;
+                }
+                bf->local_types = (TypeId *)malloc(bytes);
+                if (bf->local_types == NULL) {
+                    bc_module_destroy(mod);
+                    free(mod);
+                    *err = "out of memory while lowering";
+                    return false;
+                }
+                for (li = 0; li < (size_t)bf->local_count; li++) {
+                    bf->local_types[li] = fd->params[li].type.resolved;
+                }
+            }
+            bf->code = NULL;
+            bf->code_len = 0;
+            continue;
+        }
+        if (fd->body == NULL) {
             bc_module_destroy(mod);
             free(mod);
             *err = "missing function body during lowering";
             return false;
         }
-        bf->nparams = (uint32_t)fd->nparams;
-        bf->local_count = fd->local_count;
-        bf->ret_type = fd->ret_type_id;
         if (bf->nparams > bf->local_count) {
             bc_module_destroy(mod);
             free(mod);

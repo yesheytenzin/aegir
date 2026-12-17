@@ -1,0 +1,11 @@
+u32 fib(u32 n) {
+    if (n < 2) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+i32 main() {
+    print_u32(fib(30));
+    print_nl();
+    return 0;
+}

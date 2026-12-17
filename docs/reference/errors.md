@@ -1,4 +1,4 @@
-# Aegir M1 error reference
+# Aegir M2 error reference
 
 Every compile-time diagnostic (`E####`) and runtime trap (`R####`) in M1 is
 listed here with its meaning, when it fires, a trigger example, and a tested
@@ -45,7 +45,8 @@ explicitly.
 | Semantic (M0) | [E0301](#E0301) [E0302](#E0302) [E0303](#E0303) [E0304](#E0304) [E0305](#E0305) [E0306](#E0306) [E0307](#E0307) [E0308](#E0308) [E0309](#E0309) [E0310](#E0310) [E0311](#E0311) [E0312](#E0312) [E0313](#E0313) [E0314](#E0314) [E0315](#E0315) [E0316](#E0316) [E0317](#E0317) [E0318](#E0318) [E0319](#E0319) |
 | Semantic (M1 types/match/casts) | [E0320](#E0320) [E0321](#E0321) [E0322](#E0322) [E0323](#E0323) [E0324](#E0324) [E0325](#E0325) [E0326](#E0326) [E0327](#E0327) [E0328](#E0328) [E0329](#E0329) |
 | Semantic (M1 ownership/borrows) | [E0401](#E0401) [E0402](#E0402) [E0403](#E0403) [E0404](#E0404) [E0405](#E0405) [E0406](#E0406) [E0407](#E0407) |
-| Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) |
+| Semantic (M2 FFI/spawn/Send) | [E0330](#E0330) [E0331](#E0331) [E0332](#E0332) |
+| Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) |
 
 ## Internal
 
@@ -1167,7 +1168,7 @@ Spec: §03.3, §03.4.
 **Base message:** `unknown function`
 
 **Meaning:** the callee identifier of a call is not a declared top-level
-function or one of the seven builtins. Locals are not callable and do not
+function or one of the builtins. Locals are not callable and do not
 create functions. Reported at the callee identifier.
 
 **When it fires:** during expression checking when a call's callee is not in
@@ -1420,6 +1421,72 @@ Expected output:
 ```
 
 Spec: §04.3, §04.11, §08.2.
+
+
+### <a id="R0004"></a>R0004 — thread creation failed
+
+**Base message:** `thread creation failed`
+
+**Meaning:** a `spawn` expression could not create an OS thread (for example
+`pthread_create` failed due to resource exhaustion). Stderr is exactly
+`runtime error[R0004]: thread creation failed`, stdout is flushed, and the
+process exits 101.
+
+**When it fires:** at runtime in a `spawn` expression when the OS thread
+cannot be created; not triggerable by a normal source program under normal
+resource limits.
+
+**Trigger:** resource exhaustion only (implementation/runtime path).
+
+**Fix:** reduce concurrent thread creation or raise host resource limits;
+propagate the failure outside the program. See `spec/concurrency.md` §10.1.
+
+Spec: §08.2, §10.1.
+
+### <a id="R0005"></a>R0005 — external call unavailable in VM
+
+**Base message:** `external call unavailable in VM`
+
+**Meaning:** execution reached a call to an `extern "C"` function while
+running on the dev VM or reference interpreter, which do not link host C
+symbols. Stderr is exactly
+`runtime error[R0005]: external call unavailable in VM` and the process exits
+101.
+
+**When it fires:** at runtime in `lang run` (VM) or the reference interpreter
+when an `extern` function call is executed. `lang check` accepts the program
+and `lang build`/`lang run --release` link and call the C symbol.
+
+**Trigger:**
+
+```agr,expect_exit=101
+extern "C" i32 abs(i32 x);
+i32 main() {
+    return abs(-5);
+}
+```
+
+Expected stderr (VM):
+
+```text
+runtime error[R0005]: external call unavailable in VM
+```
+
+**Fix:** build/run natively with `lang build` or `lang run --release`, or
+avoid calling `extern` functions in VM-only execution.
+
+```agr
+extern "C" i32 abs(i32 x);
+i32 main() {
+    print_i32(abs(-5));
+    print_nl();
+    return 0;
+}
+```
+
+Expected native output (VM traps R0005): `5`.
+
+Spec: §08.2, §11.1.
 
 ## M1 types, enums, match, and casts
 
@@ -2158,6 +2225,135 @@ Expected output:
 ```text
 8
 ```
+
+
+### <a id="E0330"></a>E0330 — invalid extern declaration
+
+**Base message:** `invalid extern declaration`
+
+**Meaning:** an `extern` declaration has a non-`"C"` ABI string, a reference
+return/parameter, or a signature type that is not C-compatible (only
+`bool`/`i32`/`i64`/`u32`/`u64`, flat structs of those fields, and optional
+`void` return are accepted). Reported at the ABI string or offending type
+token. Spec: §03.14, §11.1, §11.2.
+
+**When it fires:** during the signature pass over top-level functions.
+
+**Trigger:**
+
+```agr,expect_error=E0330
+extern "Rust" i32 f(i32 x);
+i32 main() { return 0; }
+```
+
+**Fix:** use `extern "C"` and C-compatible value types.
+
+```agr
+extern "C" i32 abs(i32 x);
+i32 main() {
+    print_i32(abs(-5));
+    print_nl();
+    return 0;
+}
+```
+
+Expected native output: `5` (the VM/reference trap R0005 for the external
+call).
+
+Spec: §03.14, §06.11, §11.
+
+### <a id="E0331"></a>E0331 — invalid spawn or thread operation
+
+**Base message:** `invalid spawn or thread operation`
+
+**Meaning:** the callee of `spawn` is not a defined top-level Aegir function
+returning `void` (an unknown name is `E0318`), or a `Thread` value is
+discarded as an expression statement. Reported at the callee name or
+expression start. Spec: §10.1, §05.4.
+
+**When it fires:** during expression/statement checking of `spawn`.
+
+**Trigger:**
+
+```agr,expect_error=E0331
+void worker() { }
+i32 main() {
+    spawn worker();
+    return 0;
+}
+```
+
+**Fix:** bind the `Thread` and join or detach it.
+
+```agr
+void worker() {
+    print_str("done");
+    print_nl();
+}
+i32 main() {
+    Thread t = spawn worker();
+    join(t);
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+done
+```
+
+Spec: §10.1.
+
+### <a id="E0332"></a>E0332 — value is not Send
+
+**Base message:** `value is not Send`
+
+**Meaning:** a `spawn` argument would transfer a non-Send type (a reference
+`&T`/`&mut T` or a `Thread` handle) across a thread boundary. Reported at the
+argument start. Spec: §03.13, §10.1.
+
+**When it fires:** during checking of `spawn` arguments.
+
+**Trigger:**
+
+```agr,expect_error=E0332
+void worker(&i32 x) { }
+i32 main() {
+    i32 x = 1;
+    Thread t = spawn worker(&x);
+    join(t);
+    return 0;
+}
+```
+
+**Fix:** pass owned Send values (or a synchronized `chan`/`mutex`/`atomic`
+handle) instead of borrowing across threads.
+
+```agr
+void worker(chan c) {
+    chan_send(c, 9);
+}
+i32 main() {
+    chan c = chan_create(1);
+    Thread t = spawn worker(c);
+    join(t);
+    i64 v = 0;
+    if (chan_recv(c, &mut v)) {
+        print_i64(v);
+        print_nl();
+    }
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+9
+```
+
+Spec: §03.13, §10.1.
 
 ## See also
 

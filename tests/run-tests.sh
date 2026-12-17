@@ -26,6 +26,7 @@ PYTHON=${PYTHON:-python3}
 REF_CMD="$PYTHON $ROOT/tools/reference/refinterp.py"
 
 REF=${REF:-0}
+NATIVE=${NATIVE:-0}
 FILTER=""
 SINGLE=""
 CMD_PARTS=""
@@ -36,11 +37,13 @@ fi
 
 usage() {
     cat <<'EOF'
-usage: tests/run-tests.sh [--ref] [-run <regex>] [<test.agr>] [command...]
+usage: tests/run-tests.sh [--ref] [--native] [-run <regex>] [<test.agr>] [command...]
 
 Runs tests/conformance/**/*.agr against a lang-compatible command.
 Options:
   --ref          also run the Python reference interpreter and compare
+  --native       build and run native binaries (lang build) and compare all
+                 three: dev VM, native backend, and (with --ref) reference
   -run <regex>   run only tests whose path matches the extended regex
   <test.agr>     run a single test file (when no command is given)
   --             end option parsing
@@ -52,6 +55,10 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --ref)
             REF=1
+            shift
+            ;;
+        --native)
+            NATIVE=1
             shift
             ;;
         -run|--run)
@@ -186,6 +193,9 @@ base_message() {
         E0405) echo "invalid borrow target" ;;
         E0406) echo "cannot assign to reference" ;;
         E0407) echo "cannot move out of borrowed content" ;;
+        E0330) echo "invalid extern declaration" ;;
+        E0331) echo "invalid spawn or thread operation" ;;
+        E0332) echo "value is not Send" ;;
         *) echo "" ;;
     esac
 }
@@ -372,6 +382,8 @@ for TEST_FILE in $TEST_LIST; do
     ERR1="$TEST_DIR/err1"
     OUT2="$TEST_DIR/out2"
     ERR2="$TEST_DIR/err2"
+    OUT3="$TEST_DIR/out3"
+    ERR3="$TEST_DIR/err3"
     FAIL_REASON=""
 
     if [ -n "$EXP_ERROR" ]; then
@@ -395,6 +407,17 @@ for TEST_FILE in $TEST_LIST; do
                 FAIL_REASON="run diagnostic mismatch"
             elif ! cmp -s "$ERR1" "$ERR2"; then
                 FAIL_REASON="run diagnostic differs from check diagnostic"
+            fi
+            if [ -z "$FAIL_REASON" ] && [ "$NATIVE" = "1" ]; then
+                invoke "$CMD" "$OUT3" "$ERR3" build "$TEST_FILE" -o "$TEST_DIR/reject_prog"
+                RC3=$?
+                if [ "$RC3" != "1" ]; then
+                    FAIL_REASON="build exit $RC3 on compile error, expected 1"
+                elif [ -s "$OUT3" ]; then
+                    FAIL_REASON="build produced stdout on compile error"
+                elif ! cmp -s "$ERR1" "$ERR3"; then
+                    FAIL_REASON="build diagnostic differs from check diagnostic"
+                fi
             fi
         fi
 
@@ -434,26 +457,64 @@ for TEST_FILE in $TEST_LIST; do
         fi
     else
         # Valid program: run and compare stdout, stderr, exit code.
-        invoke "$CMD" "$OUT1" "$ERR1" run "$TEST_FILE"
-        RC=$?
-        if [ "$RC" = "124" ] || [ "$RC" = "137" ]; then
-            FAIL_REASON="timeout"
-        elif [ "$RC" != "$EXP_EXIT" ]; then
-            FAIL_REASON="exit $RC, expected $EXP_EXIT"
-        elif ! cmp -s "$EXP_OUT" "$OUT1"; then
-            FAIL_REASON="stdout mismatch"
-        elif ! cmp -s "$EXP_ERR" "$ERR1"; then
-            FAIL_REASON="stderr mismatch"
+        if [ "$NATIVE" = "1" ]; then
+            invoke "$CMD" "$OUT2" "$ERR2" build "$TEST_FILE" -o "$TEST_DIR/native_prog"
+            BRC=$?
+            if [ "$BRC" != "0" ]; then
+                FAIL_REASON="native build exit $BRC"
+                if [ -s "$ERR2" ]; then
+                    sed -n '1,8p' "$ERR2" | cut -c1-240 | sed 's/^/    /'
+                fi
+            elif [ -s "$OUT2" ]; then
+                FAIL_REASON="native build produced stdout"
+            else
+                invoke "$TEST_DIR/native_prog" "$OUT1" "$ERR1"
+            fi
+            RC=$?
+            if [ -z "$FAIL_REASON" ]; then
+                if [ "$RC" = "124" ] || [ "$RC" = "137" ]; then
+                    FAIL_REASON="timeout"
+                elif [ "$RC" != "$EXP_EXIT" ]; then
+                    FAIL_REASON="native exit $RC, expected $EXP_EXIT"
+                elif ! cmp -s "$EXP_OUT" "$OUT1"; then
+                    FAIL_REASON="stdout mismatch"
+                elif ! cmp -s "$EXP_ERR" "$ERR1"; then
+                    FAIL_REASON="stderr mismatch"
+                fi
+            fi
+            if [ -z "$FAIL_REASON" ]; then
+                invoke "$CMD" "$OUT2" "$ERR2" run "$TEST_FILE"
+                VRC=$?
+                if [ "$VRC" != "$RC" ]; then
+                    FAIL_REASON="VM exit $VRC differs from native $RC"
+                elif ! cmp -s "$OUT1" "$OUT2"; then
+                    FAIL_REASON="VM stdout differs from native"
+                elif ! cmp -s "$ERR1" "$ERR2"; then
+                    FAIL_REASON="VM stderr differs from native"
+                fi
+            fi
+        else
+            invoke "$CMD" "$OUT1" "$ERR1" run "$TEST_FILE"
+            RC=$?
+            if [ "$RC" = "124" ] || [ "$RC" = "137" ]; then
+                FAIL_REASON="timeout"
+            elif [ "$RC" != "$EXP_EXIT" ]; then
+                FAIL_REASON="exit $RC, expected $EXP_EXIT"
+            elif ! cmp -s "$EXP_OUT" "$OUT1"; then
+                FAIL_REASON="stdout mismatch"
+            elif ! cmp -s "$EXP_ERR" "$ERR1"; then
+                FAIL_REASON="stderr mismatch"
+            fi
         fi
 
         if [ -z "$FAIL_REASON" ] && [ "$REF" = "1" ]; then
-            invoke "$REF_CMD" "$OUT2" "$ERR2" run "$TEST_FILE"
+            invoke "$REF_CMD" "$OUT3" "$ERR3" run "$TEST_FILE"
             RRC=$?
             if [ "$RRC" != "$RC" ]; then
                 FAIL_REASON="reference exit $RRC differs from target $RC"
-            elif ! cmp -s "$OUT1" "$OUT2"; then
+            elif ! cmp -s "$OUT1" "$OUT3"; then
                 FAIL_REASON="reference stdout differs from target"
-            elif ! cmp -s "$ERR1" "$ERR2"; then
+            elif ! cmp -s "$ERR1" "$ERR3"; then
                 FAIL_REASON="reference stderr differs from target"
             fi
         fi
@@ -464,11 +525,13 @@ for TEST_FILE in $TEST_LIST; do
         else
             FAILED=$((FAILED + 1))
             echo "FAIL $REL: $FAIL_REASON"
-            if [ "$FAIL_REASON" = "stdout mismatch" ] || [ "$FAIL_REASON" = "reference stdout differs from target" ]; then
+            if [ "$FAIL_REASON" = "stdout mismatch" ] || [ "$FAIL_REASON" = "reference stdout differs from target" ] || [ "$FAIL_REASON" = "VM stdout differs from native" ]; then
                 if [ "$FAIL_REASON" = "stdout mismatch" ]; then
                     show_diff "stdout" "$EXP_OUT" "$OUT1"
+                elif [ "$FAIL_REASON" = "reference stdout differs from target" ]; then
+                    show_diff "reference-vs-target stdout" "$OUT1" "$OUT3"
                 else
-                    show_diff "reference-vs-target stdout" "$OUT1" "$OUT2"
+                    show_diff "VM-vs-native stdout" "$OUT1" "$OUT2"
                 fi
             fi
             if [ "$FAIL_REASON" = "stderr mismatch" ]; then
@@ -478,8 +541,8 @@ for TEST_FILE in $TEST_LIST; do
                 echo "  stderr:"
                 sed -n '1,3p' "$ERR1" | cut -c1-240 | sed 's/^/    /'
             fi
-            if [ "$REF" = "1" ] && [ -s "$ERR2" ] && [ "$FAIL_REASON" = "reference stderr differs from target" ]; then
-                show_diff "reference-vs-target stderr" "$ERR1" "$ERR2"
+            if [ "$REF" = "1" ] && [ -s "$ERR3" ] && [ "$FAIL_REASON" = "reference stderr differs from target" ]; then
+                show_diff "reference-vs-target stderr" "$ERR1" "$ERR3"
             fi
         fi
     fi

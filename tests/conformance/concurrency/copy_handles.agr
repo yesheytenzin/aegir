@@ -1,0 +1,11 @@
+// expect: 5
+i32 main() {
+    chan a = chan_create(1);
+    chan b = a;
+    chan_send(b, 5);
+    i64 v = 0;
+    chan_recv(a, &mut v);
+    print_i64(v);
+    print_nl();
+    return 0;
+}

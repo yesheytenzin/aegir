@@ -1,0 +1,34 @@
+#!/bin/sh
+# Verify deterministic IR/C golden snapshots.
+set -eu
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
+LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/lang}}
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/aegir-golden.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+failed=0
+check() {
+    name=$1; shift
+    out=$1; shift
+    if "$LANG_BIN" build "$@" > "$TMP/a" 2> "$TMP/err" && \
+       cmp -s "$TMP/a" "$out"; then
+        if ! "$LANG_BIN" build "$@" > "$TMP/b" 2>/dev/null || ! cmp -s "$TMP/a" "$TMP/b"; then
+            echo "FAIL golden/$name (nondeterministic output)"
+            failed=$((failed + 1))
+        else
+            echo "PASS golden/$name"
+        fi
+    else
+        echo "FAIL golden/$name"
+        diff -u "$out" "$TMP/a" | sed -n '1,30p' || true
+        failed=$((failed + 1))
+    fi
+}
+check ir/hello.ir "$SCRIPT_DIR/ir/hello.ir" --emit=ir "$ROOT/examples/hello.agr"
+check c/hello.c "$SCRIPT_DIR/c/hello.c" --emit=c "$ROOT/examples/hello.agr"
+check ir/arithmetic_o0.ir "$SCRIPT_DIR/ir/arithmetic_o0.ir" --emit=ir -O0 "$ROOT/examples/arithmetic.agr"
+check c/arithmetic_o0.c "$SCRIPT_DIR/c/arithmetic_o0.c" --emit=c -O0 "$ROOT/examples/arithmetic.agr"
+if [ "$failed" -eq 0 ]; then
+    exit 0
+fi
+exit 1

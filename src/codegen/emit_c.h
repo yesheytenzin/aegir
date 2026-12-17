@@ -1,0 +1,24 @@
+#ifndef AEGIR_CODEGEN_EMIT_C_H
+#define AEGIR_CODEGEN_EMIT_C_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "ir/bytecode.h"
+
+typedef struct EmitCOptions {
+    bool emit_line_comments;
+} EmitCOptions;
+
+/* Emit deterministic plain C11 for a verified bytecode module. Returns false
+ * with *err set (static message) on internal failure/unsupported IR. The caller
+ * owns *out_data (free with free()). */
+bool emit_c_module(const BcModule *mod, const EmitCOptions *opts,
+                   char **out_data, size_t *out_len, const char **err);
+
+/* Stable textual IR/bytecode disassembler used by `lang build --emit=ir` and
+ * golden tests. Returns false with *err on allocation failure. */
+bool bc_format_ir(const BcModule *mod, char **out_data, size_t *out_len,
+                  const char **err);
+
+#endif

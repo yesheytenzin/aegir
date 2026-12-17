@@ -1,0 +1,37 @@
+// expect: 10
+// expect: 10
+// expect: 15
+// expect: 15
+// expect: 20
+// expect: 4020
+void bump(atomic a, i32 n) {
+    i32 i = 0;
+    while (i < n) {
+        atomic_add(a, 1);
+        i = i + 1;
+    }
+}
+i32 main() {
+    atomic a = atomic_create(10);
+    print_i64(atomic_load(a));
+    print_nl();
+    print_i64(atomic_add(a, 5));
+    print_nl();
+    print_i64(atomic_cas(a, 0, 99));
+    print_nl();
+    print_i64(atomic_cas(a, 15, 20));
+    print_nl();
+    print_i64(atomic_load(a));
+    print_nl();
+    Thread t1 = spawn bump(a, 1000);
+    Thread t2 = spawn bump(a, 1000);
+    Thread t3 = spawn bump(a, 1000);
+    Thread t4 = spawn bump(a, 1000);
+    join(t1);
+    join(t2);
+    join(t3);
+    join(t4);
+    print_i64(atomic_load(a));
+    print_nl();
+    return 0;
+}

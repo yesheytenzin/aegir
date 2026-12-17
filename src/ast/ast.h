@@ -18,6 +18,10 @@ typedef enum TypeKind {
     TY_U32,
     TY_U64,
     TY_STR,
+    TY_CHAN,
+    TY_MUTEX,
+    TY_ATOMIC,
+    TY_THREAD,
     TY_STRUCT,
     TY_ENUM,
     TY_REF_SHARED,
@@ -33,7 +37,13 @@ typedef uint32_t TypeId;
 #define TID_U32 ((TypeId)TY_U32)
 #define TID_U64 ((TypeId)TY_U64)
 #define TID_STR ((TypeId)TY_STR)
+#define TID_CHAN ((TypeId)TY_CHAN)
+#define TID_MUTEX ((TypeId)TY_MUTEX)
+#define TID_ATOMIC ((TypeId)TY_ATOMIC)
+#define TID_THREAD ((TypeId)TY_THREAD)
 #define TID_INVALID UINT32_MAX
+
+#define AEGIR_BUILTIN_TYPE_COUNT 11u
 
 static inline bool typekind_is_integer(TypeKind k) {
     return k == TY_I32 || k == TY_I64 || k == TY_U32 || k == TY_U64;
@@ -41,6 +51,11 @@ static inline bool typekind_is_integer(TypeKind k) {
 
 static inline bool typekind_is_copy_scalar(TypeKind k) {
     return k == TY_BOOL || typekind_is_integer(k) || k == TY_STR;
+}
+
+static inline bool typekind_is_copy_value(TypeKind k) {
+    return typekind_is_copy_scalar(k) || k == TY_CHAN || k == TY_MUTEX ||
+           k == TY_ATOMIC;
 }
 
 typedef struct Ident {
@@ -109,7 +124,8 @@ typedef enum ExprKind {
     EX_BORROW,
     EX_CAST,
     EX_STRUCT_LIT,
-    EX_VARIANT
+    EX_VARIANT,
+    EX_SPAWN
 } ExprKind;
 
 struct Expr {
@@ -192,6 +208,12 @@ struct Expr {
             size_t nargs;
             uint32_t variant_index;
         } variant;
+        struct {
+            Ident callee;
+            Expr **args;
+            size_t nargs;
+            size_t kw_offset;
+        } spawn;
     } u;
 };
 
@@ -323,8 +345,12 @@ typedef struct FunctionDecl {
     Ident name;
     Param *params;
     size_t nparams;
-    Stmt *body; /* always a ST_BLOCK */
+    Stmt *body; /* ST_BLOCK for defined functions; NULL for extern declarations */
     size_t name_offset;
+    bool is_extern;
+    const uint8_t *abi_data;
+    size_t abi_len;
+    size_t abi_offset;
 
     /* Sema annotations. */
     uint32_t index;

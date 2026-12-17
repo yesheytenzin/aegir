@@ -1,9 +1,17 @@
-# Aegir simplicity-guard budgets (checked by tools/spec-check/check_spec.py).
+# Aegir simplicity-guard and compile-time budgets (checked by
+# tools/spec-check/check_spec.py and tools/bench/run_bench.py).
 # An increase requires an explicit RFC/complexity-report justification per
 # .agents/skills/simplicity-guard/SKILL.md.
+#
+# M2 update justification: +5 keywords (extern, spawn, chan, mutex, atomic)
+# stay exactly at the 25-keyword hard budget; builtins grew from 7 print
+# primitives to 21 with the concurrency primitives (M2 concurrency-model);
+# diagnostics +3 (E0330-E0332) and traps +2 (R0004-R0005) for FFI/spawn/thread.
 schema = 1
 max_keywords = 25
 max_grammar_productions = 80
-max_builtin_functions = 7
-max_compile_diagnostics = 49
-max_runtime_traps = 4
+max_builtin_functions = 21
+max_compile_diagnostics = 52
+max_runtime_traps = 6
+max_hello_build_ms = 5000
+max_hello_check_ms = 500

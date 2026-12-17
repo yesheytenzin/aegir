@@ -1,4 +1,4 @@
-# Aegir M1 — Types and Type Checking
+# Aegir M2 — Types and Type Checking
 
 This section defines the type universe, typing rules, literal contextual
 typing, scopes, and name resolution. All types are **explicit** in
@@ -21,6 +21,10 @@ with `E0302`).
 | `u32` | unsigned 32-bit integer | 0 .. 4,294,967,295; Copy |
 | `u64` | unsigned 64-bit integer | 0 .. 18,446,744,073,709,551,615; Copy |
 | `str` | immutable byte string | byte sequence of length 0 .. 65,535; Copy |
+| `chan` | channel handle | Copy Send/Share handle carrying `i64` messages (§10.2) |
+| `mutex` | mutex handle | Copy Send/Share OS mutex handle (§10.3) |
+| `atomic` | atomic i64 handle | Copy Send/Share sequentially consistent 64-bit atomic (§10.3) |
+| `Thread` | thread join handle | predeclared type name (not a keyword); move-only, not Send, consumed by `join`/`detach` (§10.1) |
 | `struct Name { ... }` | user-defined product type | fields are Copy scalar types; move-only (§07.1) |
 | `enum Name { ... }` | user-defined sum type | variants with zero or more Copy scalar payloads; move-only (§07.1) |
 | `&T` | shared reference | read-only view of a parameter target; allowed only as a parameter type; Copy view value, not storable |
@@ -29,14 +33,16 @@ with `E0302`).
 * All four integer types have two's-complement representation when stored and
   when passed to functions. Arithmetic semantics are defined in §04.6 (signed
   overflow traps; unsigned arithmetic wraps modulo `2^N`).
-* **Struct and enum field/payload restriction (M1):** every struct field and
+* **Struct and enum field/payload restriction:** every struct field and
   every enum payload entry MUST have one of the built-in Copy scalar types
   `bool`, `i32`, `i64`, `u32`, `u64`, or `str` (§03.9). `void` fields/payloads
   are `E0319`; user types, nested aggregates, and reference fields/payloads
   are `E0328`/`E0327`. Structs and enums themselves are move-only; arrays,
   slices, raw pointers, floats, `Option`/`Result`, and generics are deferred.
-* **Copy vs move types:** `bool`, all integer types, `str`, and reference view
-  types are Copy for ownership purposes. A `str` copy shares immutable bytes;
+* **Copy vs move types:** `bool`, all integer types, `str`, `chan`, `mutex`,
+  `atomic`, and reference view types are Copy for ownership purposes; `Thread`
+  is move-only like structs and enums (and is not storable in fields/payloads,
+  which remain Copy scalar-only). A `str` copy shares immutable bytes;
   a reference view is a temporary/borrowed view that cannot be stored in a
   local, field, payload, or returned (reference types outside parameters are
   `E0327`). Struct and enum values are non-Copy (move-only, §07.1).
@@ -52,7 +58,8 @@ with `E0302`).
 
 ## §03.2 Built-in function signatures
 
-Seven builtin functions are predeclared in the function namespace (§06.6):
+Twenty-one builtin functions are predeclared in the function namespace
+(§06.6):
 
 | Name | Parameters | Return |
 |---|---|---|
@@ -63,8 +70,24 @@ Seven builtin functions are predeclared in the function namespace (§06.6):
 | `print_str` | `str` | `void` |
 | `print_bool` | `bool` | `void` |
 | `print_nl` | none | `void` |
+| `chan_create` | `i32` | `chan` |
+| `chan_send` | `chan`, `i64` | `bool` |
+| `chan_recv` | `chan`, `&mut i64` | `bool` |
+| `chan_close` | `chan` | `void` |
+| `mutex_create` | none | `mutex` |
+| `mutex_lock` | `mutex` | `void` |
+| `mutex_unlock` | `mutex` | `void` |
+| `atomic_create` | `i64` | `atomic` |
+| `atomic_load` | `atomic` | `i64` |
+| `atomic_store` | `atomic`, `i64` | `void` |
+| `atomic_add` | `atomic`, `i64` | `i64` |
+| `atomic_cas` | `atomic`, `i64`, `i64` | `i64` |
+| `join` | `Thread` | `void` |
+| `detach` | `Thread` | `void` |
 
-Their observable behavior is in §04.4 and §04.10. Builtins are functions, not
+Their observable behavior is in §04.4, §04.10, and `spec/concurrency.md`;
+`join`/`detach` consume (move) their `Thread` argument and `chan_recv` borrows
+its `&mut i64` argument for the call (so `&mut` rules of §07.2 apply). Builtins are functions, not
 values: they cannot be assigned, passed, or used as expressions except as the
 callee of a `call_expr`.
 
@@ -233,7 +256,7 @@ For each `function_decl` in source order:
    (§06.5); returning a struct/enum value by value is allowed and moves the
    returned value (§07.1).
 2. Check the function name for duplicates against earlier top-level function
-   declarations and against the seven builtin names. A duplicate is `E0302` at
+   declarations and against the builtin names. A duplicate is `E0302` at
    the second function's name token.
 3. For each parameter left-to-right:
    * validate the parameter type: unknown type `E0303` at the type token;
@@ -285,7 +308,7 @@ lists.
    variable named `print_nl` or `add` does not change what `print_nl(...)` or
    `add(...)` calls. A name that is not in the function namespace is `E0318`
    even if a local with that name exists.
-7. **Types** live in a separate type namespace containing the seven built-in
+7. **Types** live in a separate type namespace containing the built-in
    type keywords plus top-level `struct` and `enum` declarations (which share
    one user-type namespace; duplicate type names report `E0302` at the second
    declaration, §03.9). Local variables/functions cannot shadow type names in
@@ -562,3 +585,53 @@ M1 adds:
 | `E0407` | cannot move out of borrowed content (deref of non-Copy value) | `*` token |
 
 Exact positions and messages are normative in `spec/diagnostics.md`.
+
+## §03.13 M2 handle types, Send/Share, and thread typing
+
+* `chan`, `mutex`, and `atomic` are built-in type keywords and Copy value
+  handles. Copying a handle shares the underlying runtime object; operations
+  on the object are synchronized. They are allowed as locals, parameters,
+  returns, and Copy scalar fields/payloads like `str` (subject to field scalar
+  restrictions), and as `spawn` arguments. They have no user-visible layout or
+  arithmetic/equality operators.
+* `Thread` is a predeclared type name in the type namespace. It is move-only,
+  may be used as a local, parameter, or return type (not a struct field/enum
+  payload, `E0328`), is consumed by `join`/`detach`, cannot be copied, cannot
+  be discarded as an expression statement (`E0331`), and is not Send.
+* **Send/Share rules:** Send types are `bool`, integers, `str`, `chan`,
+  `mutex`, `atomic`, and structs/enums (fields/payloads are Send Copy scalar).
+  `Thread` and reference types `&T`/`&mut T` are not Send. `chan`, `mutex`,
+  and `atomic` are Share; immutable scalars/`str` and moved values are safe to
+  transfer. A `spawn` argument whose parameter type is not Send (or a borrow
+  expression passed to a reference parameter) is `E0332` at the argument
+  start; sema checks each argument left-to-right after arity (`E0305`) and the
+  callee must be a defined Aegir function returning `void` (`E0331` at the
+  callee otherwise, `E0318` unknown).
+* `spawn f(args...)` evaluates arguments left-to-right exactly like a call
+  (each by-value non-Copy argument moves at the spawn site), checks `E0306`
+  for mismatch, and produces a move-only `Thread` value. Calling `join` or
+  `detach` on a moved handle is the ordinary `E0401` move diagnostic.
+* Builtins with a `&mut` parameter (`chan_recv`) use the §07.2 borrow rules
+  and `E0306`/`E0402`/`E0405` diagnostics exactly like user reference
+  parameters; the borrow ends when the call completes.
+* Trying to use `Thread` as a `extern` signature type is `E0330` (§11.2).
+
+## §03.14 M2 FFI signature typing
+
+An `extern_decl` is checked in the signature pass after type declarations:
+
+1. ABI string must be exactly `"C"`, else `E0330` at the string token.
+2. Duplicate function/builtin name is `E0302` at the name.
+3. Return type: unknown names are `E0303`; reference return is `E0330` at the
+   `&`/type start; `void` is allowed; any non-`void` type must be FFI-safe
+   (`bool`, integers, or a struct whose fields are all `bool`/integers),
+   otherwise `E0330` at the type token.
+4. Parameters left-to-right: unknown names `E0303`; reference types `E0330` at
+   the type start; `void`/non-FFI-safe types (including `str`, handles,
+   `Thread`, enums) `E0330` at the type token; duplicate parameter name
+   `E0313`; more than 255 parameters `E0205` at parse time.
+
+An `extern` function is callable with normal `call_expr` typing (arity
+`E0305`, argument types `E0306`, literal ranges `E0317`); its result type is
+its declared return type. `main` may not be `extern` (`E0315`). Detailed
+semantics are in `spec/ffi.md`.

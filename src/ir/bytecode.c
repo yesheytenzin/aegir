@@ -83,6 +83,9 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "deref_load",
     "deref_store",
     "cast",
+    "field_set_local",
+    "field_set_ref",
+    "spawn",
 };
 
 const char *bc_op_name(BcOp op) {
@@ -128,6 +131,7 @@ void bc_module_destroy(BcModule *mod) {
     free(mod->types);
     if (mod->funcs != NULL) {
         for (i = 0; i < mod->nfuncs; i++) {
+            free(mod->funcs[i].name);
             free(mod->funcs[i].local_types);
             free(mod->funcs[i].code);
         }
@@ -338,7 +342,9 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
         uint32_t j;
         if (fn->nparams > fn->local_count ||
             (fn->local_count > 0 && fn->local_types == NULL) ||
-            (fn->code_len > 0 && fn->code == NULL)) {
+            (fn->code_len > 0 && fn->code == NULL) ||
+            fn->name_len > 255u || (fn->name_len > 0 && fn->name == NULL) ||
+            (fn->flags & ~BC_FUNC_EXTERN) != 0) {
             *err = "invalid function record";
             goto fail;
         }
@@ -346,9 +352,16 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             *err = "invalid return type";
             goto fail;
         }
+        if (!enc_u32(&b, fn->name_len, err)) {
+            goto fail;
+        }
+        if (fn->name_len > 0 && !enc_bytes(&b, fn->name, fn->name_len, err)) {
+            goto fail;
+        }
         if (!enc_u32(&b, fn->nparams, err) ||
             !enc_u32(&b, fn->local_count, err) ||
             !enc_u32(&b, (uint32_t)fn->ret_type, err) ||
+            !enc_u32(&b, fn->flags, err) ||
             !enc_u32(&b, fn->code_len, err)) {
             goto fail;
         }
@@ -640,15 +653,43 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
         uint32_t ret_raw;
         uint32_t j;
         size_t bytes = 0;
+        const uint8_t *name_data = NULL;
+        if (!dec_u32(&b, &fn->name_len, err)) {
+            goto fail;
+        }
+        if (fn->name_len > 255u) {
+            *err = "function name exceeds limit";
+            goto fail;
+        }
+        if (fn->name_len > 0) {
+            if (!dec_bytes(&b, (size_t)fn->name_len, &name_data, err)) {
+                goto fail;
+            }
+            fn->name = (uint8_t *)malloc((size_t)fn->name_len);
+            if (fn->name == NULL) {
+                *err = "out of memory decoding function name";
+                goto fail;
+            }
+            memcpy(fn->name, name_data, (size_t)fn->name_len);
+        }
         if (!dec_u32(&b, &fn->nparams, err) ||
             !dec_u32(&b, &fn->local_count, err) ||
             !dec_u32(&b, &ret_raw, err) ||
+            !dec_u32(&b, &fn->flags, err) ||
             !dec_u32(&b, &fn->code_len, err)) {
             goto fail;
         }
         fn->ret_type = (TypeId)ret_raw;
         if (fn->nparams > fn->local_count) {
             *err = "parameter count exceeds local count";
+            goto fail;
+        }
+        if ((fn->flags & ~BC_FUNC_EXTERN) != 0) {
+            *err = "invalid function flags";
+            goto fail;
+        }
+        if ((fn->flags & BC_FUNC_EXTERN) != 0 && fn->code_len != 0) {
+            *err = "extern function has code";
             goto fail;
         }
         if ((size_t)fn->local_count > (b.len - b.off) / 4u) {

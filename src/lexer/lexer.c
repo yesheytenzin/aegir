@@ -56,6 +56,11 @@ static const char *keyword_for(const uint8_t *s, size_t len, TokenKind *out) {
         {"match", 5, TK_KW_MATCH},
         {"mut", 3, TK_KW_MUT},
         {"as", 2, TK_KW_AS},
+        {"extern", 6, TK_KW_EXTERN},
+        {"spawn", 5, TK_KW_SPAWN},
+        {"chan", 4, TK_KW_CHAN},
+        {"mutex", 5, TK_KW_MUTEX},
+        {"atomic", 6, TK_KW_ATOMIC},
     };
     size_t i;
     for (i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {

@@ -1,4 +1,4 @@
-# Aegir M1 — Declarations, Functions, and Entry Point
+# Aegir M2 — Declarations, Functions, and Entry Point
 
 This section defines the top-level program structure, function declarations,
 parameters, forward references, the entry point, and the predeclared builtins.
@@ -31,7 +31,7 @@ Syntax: `Type name ( [ Type param { , Type param } ] ) Block`
   type and no overloading.
 * A function body is a block `{ ... }`. The closing `}` is not followed by a
   semicolon. A bodyless function `i32 f();` is `E0204` at the `;`.
-* Function names share one namespace with the seven builtin names. A function
+* Function names share one namespace with the builtin names. A function
   declared with the name of an earlier top-level function or a builtin name is
   `E0302` at the second occurrence of the name (for a user declaration and a
   builtin, the user declaration is the second occurrence).
@@ -147,9 +147,11 @@ i32 main() { ... }
 
 Requirements:
 
-* A top-level function named `main` MUST exist. If absent (including an empty
-  file or a file defining only other functions), report `E0315` at line 1,
-  column 1, with a message indicating missing `main`.
+* A top-level defined function named `main` MUST exist. If absent (including
+  an empty file or a file defining only other functions), report `E0315` at
+  line 1, column 1, with a message indicating missing `main`. An `extern`
+  declaration named `main` is not a definition and reports `E0315` at the
+  `main` identifier.
 * `main` MUST return `i32` and MUST take **zero** parameters. Any other
   signature (return `void`/`bool`/`i64`/`u32`/`u64`/`str`, or any parameter
   list, or unknown return type that otherwise passes signature syntax) is
@@ -179,8 +181,9 @@ Requirements:
 
 ## §06.6 Builtin functions
 
-The runtime predeclares seven functions in the function namespace. Their
-signatures are in §03.2; their exact output semantics are in §04.4.
+The runtime predeclares twenty-one functions in the function namespace. Their
+signatures are in §03.2; print output semantics are in §04.4 and concurrency
+semantics in §10.
 
 | Builtin | Signature | Behavior |
 |---|---|---|
@@ -191,6 +194,20 @@ signatures are in §03.2; their exact output semantics are in §04.4.
 | `print_str` | `(str) -> void` | write exact bytes of the string to stdout |
 | `print_bool` | `(bool) -> void` | write `true` or `false` to stdout |
 | `print_nl` | `() -> void` | write one LF (`0x0A`) to stdout |
+| `chan_create` | `(i32) -> chan` | create bounded/unbounded `i64` channel |
+| `chan_send` | `(chan, i64) -> bool` | block/send; false if closed |
+| `chan_recv` | `(chan, &mut i64) -> bool` | block/receive; false when closed+drained |
+| `chan_close` | `(chan) -> void` | close channel and wake waiters |
+| `mutex_create` | `() -> mutex` | create unlocked OS mutex |
+| `mutex_lock` | `(mutex) -> void` | acquire mutex |
+| `mutex_unlock` | `(mutex) -> void` | release mutex |
+| `atomic_create` | `(i64) -> atomic` | create seq_cst atomic i64 |
+| `atomic_load` | `(atomic) -> i64` | seq_cst load |
+| `atomic_store` | `(atomic, i64) -> void` | seq_cst store |
+| `atomic_add` | `(atomic, i64) -> i64` | wrapping add; return previous value |
+| `atomic_cas` | `(atomic, i64, i64) -> i64` | compare-and-swap; return observed value |
+| `join` | `(Thread) -> void` | consume handle and wait for thread |
+| `detach` | `(Thread) -> void` | consume handle and detach thread |
 
 Rules:
 
@@ -208,6 +225,9 @@ Rules:
   in the function namespace (§03.6).
 * Builtins do not create user activation frames and do not count toward the
   call-depth limit `R0003`.
+* `join`/`detach` take a move-only `Thread` parameter: passing a `Thread`
+  variable moves it (`E0401` on reuse). `chan_recv` takes a `&mut i64`
+  parameter using the ordinary borrow rules (§07.2).
 
 ## §06.7 Declarations and diagnostics summary
 
@@ -285,3 +305,18 @@ following declaration-related conditions (full registry in
 | reference type outside a parameter type | `E0327` | `&`/type token |
 | field or enum payload type is not a Copy scalar built-in | `E0328` | type token |
 | struct/enum field/variant/payload limit exceeded | `E0205` | offending token |
+
+## §06.11 Extern declarations (M2)
+
+Syntax: `extern "C" Type name ( [ Type param { "," Type param } ] ) ;`
+(grammar `extern_decl`). Only the `"C"` ABI is accepted in M2; other strings
+are `E0330` at the string. The signature uses the same parameter-count limit
+(255, `E0205`) and duplicate-parameter rule (`E0313`) as defined functions.
+The return/parameter type restrictions, name namespace rules, `main`
+restriction, native-only execution, and safety contract are specified in
+`spec/ffi.md` §11. In summary: `extern` declarations share the top-level
+function namespace (duplicate/builtin name `E0302`), may be called like
+ordinary functions with `E0305`/`E0306` checking, are allowed only at top
+level (block `extern` is `E0204`), and reject non-C-compatible signature types
+(`str`, references, handles, `Thread`, enums, `void` parameters) with `E0330`.
+A bodyless non-extern prototype remains `E0204`.

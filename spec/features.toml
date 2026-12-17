@@ -1,5 +1,5 @@
-# Aegir M1 feature matrix and conformance-test index.
-# Version: 0.2.0-m1
+# Aegir M2 feature matrix and conformance-test index.
+# Version: 0.3.0-m2
 #
 # Schema per [[feature]] entry:
 #   id            stable feature identifier (area.name; diagnostics use diag.<CODE>)
@@ -12,15 +12,16 @@
 #   status        "accepted" (normative in M1) or "deferred" (not in M1)
 #   note          optional; required when tests is empty (why no conformance test)
 #
-# M1 status: structs/enums, match, casts, references/borrows, moves accepted;
-# deferred rows remain not accepted by the M1 compiler.
+# M2 status: M1 features plus native C backend/IR v3/runtime/optimizer,
+# value-only FFI, and OS-thread concurrency handles accepted; deferred rows
+# remain not accepted by the M2 compiler.
 #
 # Every grammar production in grammar/grammar.ebnf appears in at least one
 # accepted row's grammar_rules. Every registered diagnostic/trap code appears in
 # a diag.<CODE> row. Deferred rows point to spec section 00.6.
 
 schema = 1
-version = "0.2.0-m1"
+version = "0.3.0-m2"
 
 # ---------------------------------------------------------------------------
 # Lexical features
@@ -972,7 +973,7 @@ id = "diag.E0401"
 summary = "Use of moved value / outer value moved inside loop"
 spec = ["09.2", "07.1", "07.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0401_use_after_move.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr"]
+tests = ["tests/conformance/diagnostics/e0401_use_after_move.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr", "tests/conformance/concurrency/e0401_double_join.agr", "tests/conformance/concurrency/e0401_thread_move.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1055,6 +1056,171 @@ spec = ["09.3", "08.2"]
 grammar_rules = []
 tests = ["tests/conformance/runtime/trap_call_depth.agr"]
 status = "accepted"
+
+
+[[feature]]
+id = "diag.E0330"
+summary = "Invalid extern declaration (ABI/type not C-compatible)"
+spec = ["09.2", "03.14", "11.1", "11.2"]
+grammar_rules = []
+tests = ["tests/conformance/ffi/e0330_bad_abi.agr", "tests/conformance/ffi/e0330_str_param.agr", "tests/conformance/ffi/e0330_ref_param.agr", "tests/conformance/ffi/e0330_struct_with_str.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0331"
+summary = "Invalid spawn target or discarded Thread value"
+spec = ["09.2", "10.1", "05.4"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/e0331_spawn_nonvoid.agr", "tests/conformance/concurrency/e0331_spawn_builtin.agr", "tests/conformance/concurrency/e0331_discard_thread.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0332"
+summary = "Spawn argument is not Send (reference or Thread)"
+spec = ["09.2", "03.13", "10.1"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/e0332_spawn_ref.agr", "tests/conformance/concurrency/e0332_spawn_thread_arg.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.R0004"
+summary = "Thread creation failure trap"
+spec = ["09.3", "10.1", "08.2"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Thread creation failure requires OS resource exhaustion; runtime error path is unit-reviewed and shares the tested process-wide trap path."
+
+[[feature]]
+id = "diag.R0005"
+summary = "Extern call unavailable in dev VM/reference interpreter trap"
+spec = ["09.3", "11.1", "08.2"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered as a VM-vs-native capability test in tests/ffi/run-ffi-tests.sh (native calls the C symbol; VM traps R0005 exit 101)."
+
+
+# ---------------------------------------------------------------------------
+# M2: native backend, runtime, FFI, concurrency, optimizer, gates
+# ---------------------------------------------------------------------------
+
+[[feature]]
+id = "syntax.extern_decl"
+summary = "Top-level extern \"C\" function declaration with signature and semicolon"
+spec = ["02.2", "02.8", "06.11", "11.1"]
+grammar_rules = ["extern_decl"]
+tests = ["tests/conformance/ffi/extern_declare.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.spawn_expr"
+summary = "spawn identifier(args...) primary expression yielding a move-only Thread handle"
+spec = ["02.4", "02.8", "10.1", "04.16"]
+grammar_rules = ["spawn_expr", "primary_expr"]
+tests = ["tests/conformance/concurrency/spawn_join_order.agr", "tests/conformance/concurrency/spawn_move.agr", "tests/conformance/concurrency/detach_basic.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.concurrency_handles"
+summary = "Built-in Copy Send/Share chan/mutex/atomic handle types and move-only predeclared Thread type"
+spec = ["03.1", "03.13", "07.1", "10.1"]
+grammar_rules = ["builtin_type"]
+tests = ["tests/conformance/concurrency/copy_handles.agr", "tests/conformance/concurrency/atomic_ops.agr", "tests/conformance/concurrency/mutex_basic.agr"]
+status = "accepted"
+
+[[feature]]
+id = "concurrency.channels"
+summary = "Bounded/unbounded chan of i64: blocking send/recv, close and drain, wakeups"
+spec = ["10.2", "04.16", "11.1"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/chan_basic.agr", "tests/conformance/concurrency/chan_producer.agr", "tests/conformance/concurrency/chan_multiple.agr", "tests/conformance/concurrency/chan_close_worker.agr"]
+status = "accepted"
+
+[[feature]]
+id = "concurrency.mutex"
+summary = "OS mutex handle with mutex_create/lock/unlock primitives"
+spec = ["10.3", "04.16"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/mutex_basic.agr"]
+status = "accepted"
+
+[[feature]]
+id = "concurrency.atomic"
+summary = "Sequential-consistency i64 atomic handle: create/load/store/wrapping-add/cas"
+spec = ["10.3", "04.16"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/atomic_ops.agr"]
+status = "accepted"
+
+[[feature]]
+id = "concurrency.threads"
+summary = "OS-thread spawn/join/detach, move-only Thread handles, trap-in-thread process exit policy"
+spec = ["10.1", "10.4", "04.16"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/spawn_join_order.agr", "tests/conformance/concurrency/spawn_move.agr", "tests/conformance/concurrency/detach_basic.agr", "tests/conformance/concurrency/trap_in_thread.agr"]
+status = "accepted"
+
+[[feature]]
+id = "concurrency.send_share"
+summary = "Send rule for spawn arguments; Share handles; references and Thread are not Send (E0332)"
+spec = ["03.13", "10.1", "07.6"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/e0332_spawn_ref.agr", "tests/conformance/concurrency/e0332_spawn_thread_arg.agr", "tests/conformance/concurrency/spawn_move.agr"]
+status = "accepted"
+
+[[feature]]
+id = "ffi.extern_c"
+summary = "Value-only extern \"C\" FFI: bool/int/LP64 scalar and flat struct signatures, native-only calls, VM trap R0005"
+spec = ["03.14", "06.11", "11.1", "11.2", "11.3"]
+grammar_rules = []
+tests = ["tests/conformance/ffi/extern_declare.agr", "tests/conformance/ffi/e0330_bad_abi.agr", "tests/conformance/ffi/e0330_str_param.agr", "tests/conformance/ffi/e0330_ref_param.agr", "tests/conformance/ffi/e0330_struct_with_str.agr"]
+status = "accepted"
+
+[[feature]]
+id = "backend.native_aot"
+summary = "Verified IR/bytecode v3, deterministic C11 emission, cc -O2/-O3 native build, librt linking, --emit=c|ir, --link"
+spec = ["12.1", "12.2", "12.4"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/golden/{ir,c} snapshots, tests/ffi/run-ffi-tests.sh, host unit tests, and the --native conformance differential runner, not a direct language conformance file."
+
+[[feature]]
+id = "tooling.optimizer"
+summary = "Cheap verified optimizer: constant folding, DCE/push-pop removal, proof-backed identity check elision, --no-check-elision, verifier around passes"
+spec = ["12.3"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/unit/test_core.c (fold/elision/trap preservation), golden IR/C snapshots, and full conformance parity under -O2."
+
+[[feature]]
+id = "tooling.runtime"
+summary = "librt ABI: unbuffered thread-safe print, traps, allocator hooks/counters, checked slice/cstr helpers, inline checked arithmetic and frame depth"
+spec = ["12.4"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by host unit tests in tests/unit/test_core.c, conformance trap tests, and tests/ffi/run-ffi-tests.sh."
+
+[[feature]]
+id = "tooling.cli_build"
+summary = "CLI build/run --release/emit/optimization/check-elision/link flags and exit-code behavior"
+spec = ["12.1", "08.4"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/ffi/run-ffi-tests.sh, tests/golden/check-goldens.sh, and tests/run-tests.sh --native."
+
+[[feature]]
+id = "tooling.fuzz_property_bench"
+summary = "libFuzzer targets for lexer/parser/typecheck/bytecode/IR-verifier, random well-typed property tests, C/Rust benchmarks and compile-time budgets"
+spec = ["12.6"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by make fuzz, tests/properties/run-properties.sh, and make bench."
 
 # ---------------------------------------------------------------------------
 # Deferred features (not in M1; see spec/00.6)
@@ -1179,23 +1345,40 @@ status = "deferred"
 
 [[feature]]
 id = "deferred.cli_json_warnings"
-summary = "--json diagnostics, warnings W####, other CLI subcommands (build/test/bench/fmt/doc/verify)"
+summary = "--json diagnostics, warnings W####, other CLI subcommands (test/bench/fmt/doc/verify/lint/lsp)"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
 
-[[feature]]
-id = "deferred.native_backend"
-summary = "Native AOT/C-emitting release backend, optimizations, caches, package builds"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
 
 [[feature]]
 id = "deferred.tooling"
-summary = "Formatter, linter, LSP/editor tooling, self-hosting, concurrency, FFI"
+summary = "Formatter, linter, LSP/editor tooling, self-hosting, package/build caches"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.build_cache"
+summary = "Incremental/cache/package builds, manifests, parallel package compilation"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.ffi_pointers"
+summary = "Pointer/string/callback FFI, C calling back into Aegir, ownership transfer"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+
+[[feature]]
+id = "deferred.concurrency_ext"
+summary = "Generic payload handles, RAII mutex guards, non-seq_cst orderings, select, scoped threads, async/M:N scheduling, unsafe lock-free"
 spec = ["00.6"]
 grammar_rules = []
 tests = []

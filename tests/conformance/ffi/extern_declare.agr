@@ -1,0 +1,10 @@
+// expect: extern ok
+struct Point { i32 x; i32 y; }
+extern "C" i32 abs(i32 x);
+extern "C" i64 helper_add(i64 a, i64 b);
+extern "C" i32 point_sum(Point p);
+i32 main() {
+    print_str("extern ok");
+    print_nl();
+    return 0;
+}

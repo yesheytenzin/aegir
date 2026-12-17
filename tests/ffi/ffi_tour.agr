@@ -1,0 +1,20 @@
+struct Point { i32 x; i32 y; }
+extern "C" i32 ffi_add(i32 a, i32 b);
+extern "C" i64 ffi_mul64(i64 a, i64 b);
+extern "C" bool ffi_not(bool b);
+extern "C" Point ffi_shift(Point p);
+i32 main() {
+    print_i32(ffi_add(20, 22));
+    print_nl();
+    print_i64(ffi_mul64(1000000, 1000000));
+    print_nl();
+    print_bool(ffi_not(false));
+    print_nl();
+    Point p = Point { x: 5, y: 7 };
+    Point q = ffi_shift(p);
+    print_i32(q.x);
+    print_nl();
+    print_i32(q.y);
+    print_nl();
+    return 0;
+}

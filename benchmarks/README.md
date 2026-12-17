@@ -1,45 +1,49 @@
-# Aegir Benchmarks (M0 stub)
+# Aegir Benchmarks (M2)
 
-M0 defines the language core, reference interpreter, conformance corpus, and
-diagnostic/exit-code contract. It has no native release backend, optimization
-passes, or `lang bench` command yet (`spec/00-overview.md` §00.6), so this
-directory is a placeholder for the benchmark methodology required by the
-language blueprint. No benchmark suite is claimed to exist in M0.
+M2 adds a native C backend (`lang build`) and a small checked-in benchmark
+corpus with equivalent C and Rust baselines. Each benchmark directory contains
+`bench.agr`, `bench.c`, `bench.rs`, and `expected.txt`; every program prints
+the same result and the harness verifies stdout before timing.
 
-## Baseline methodology for later milestones
+## Running
 
-The benchmark gate compares release native code against checked-in C and Rust
-baselines on the same machine and compiler versions, with a fixed tolerance for
-noise. Every benchmark records its exact source, expected output, compiler
-flags, input size, and baseline source so results are reproducible.
+```sh
+make bench          # build release compiler/runtime, check runtime + compile budgets
+make bench-report   # report timings/ratios without failing on tolerance
+```
 
-### Runtime corpus (required coverage)
+The runner is `tools/bench/run_bench.py`. It builds each Aegir program through
+`lang build -O2`, compiles the C baseline with `cc -O2` and the Rust baseline
+with `rustc -O` (both `-pthread` where needed), runs warmup plus repeated timed
+runs (median), and records `benchmarks/results/summary.json`.
 
-| Area | What it measures | Baseline shape |
+## Gate rules
+
+- **Correctness first:** a wrong/missing stdout, stderr, or exit status fails
+  the benchmark and is never timed as a valid result.
+- **Runtime tolerance:** Aegir release binary must be within **10%** of the C
+  `-O2` baseline and within **15%** of the Rust `-O` baseline, with an absolute
+  floor of **10 ms** on the per-run comparison to avoid noise on tiny timings.
+- **Compile-time budgets** (read from `spec/budgets.toml`):
+  - cold `lang build` of `examples/hello.agr` to a native executable:
+    `max_hello_build_ms` (default 5000 ms);
+  - `lang check examples/hello.agr`: `max_hello_check_ms` (default 500 ms).
+- **Startup/footprint:** the hello-world native binary links only `librt` +
+  libc/pthread and contains no VM/compiler symbols (checked by
+  `tests/ffi/run-ffi-tests.sh`).
+- No network access and no wall-clock-dependent program output.
+
+## Runtime corpus
+
+| Area | Benchmark | Baseline shape |
 |---|---|---|
-| Arithmetic loops | integer add/mul/div/mod, checked arithmetic, branch-heavy loops | C `-O2` and Rust `-O` equivalents |
-| Struct/array access | value copies, indexing, bounds-check elision | C struct/array loops |
-| String handling | literal/byte-slice printing and copying | C byte-buffer loop |
-| Generics/abstraction | monomorphized generic functions vs dynamic dispatch | C macro/template and Rust generic equivalents |
-| Allocation/ownership | explicit allocations, moves/RC, cleanup cost | C malloc/free and Rust owned/RC equivalents |
-| Channels/threads | message throughput and shared-state synchronization | C pthread and Rust channel baselines |
+| Arithmetic loops | `benchmarks/arith` (u64 accumulation loop) | C `-O2`, Rust `-O` |
+| Function calls / recursion | `benchmarks/fib` (recursive `fib(30)`) | C `-O2`, Rust `-O` |
+| Struct/field access | `benchmarks/struct` (2M mutable field updates through `&mut`) | C `-O2`, Rust `-O` |
+| Atomics/threads | `benchmarks/threads` (4 threads, 800k seq_cst atomic adds) | C pthreads, Rust `std::thread` |
 
-### Compile-time corpus
-
-Compile time is a first-class budget, measured cold and incrementally:
-
-1. Cold build of a representative package and the standard library.
-2. Incremental rebuild after a one-file edit (must only rebuild dependents).
-3. Generic-heavy package build (cached monomorphization must keep compile time
-   near C, not exponential in instantiations).
-
-### Gate rules
-
-- `lang bench --check` (future command) runs the corpus and fails on runtime
-  regression beyond the documented tolerance or compile-time budget overrun.
-- Benchmarks verify output and checksum before timing; wrong output fails the
-  gate, never counts as a fast result.
-- Timing uses repeated warm runs with medians; correctness must never depend
-  on wall-clock timing. Results are recorded with host, compiler, and flags.
-- M0's reference interpreter is the semantic oracle for benchmark outputs; it
-  is not a performance baseline.
+Arrays/slices, generics/dispatch, string processing, allocation/RC, and JSON
+parsing remain deferred beyond M2 (`spec/00-overview.md` §00.6), so their
+benchmark rows are not claimed yet. Compile-time benchmarks cover the hello
+program; incremental/package/generic-heavy build caches are deferred with the
+package/build-cache milestone.

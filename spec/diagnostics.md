@@ -1,4 +1,4 @@
-# Aegir M1 — Diagnostic Registry
+# Aegir M2 — Diagnostic Registry
 
 This file is the normative registry of every compile-time diagnostic code
 (`E####`) and runtime trap code (`R####`) in M1. An implementation MUST NOT
@@ -98,6 +98,9 @@ Sections of this file are numbered §09.1–§09.5.
 | `E0405` | semantic | `invalid borrow target` | The operand of `&`/`&mut` is not exactly a local variable identifier, or the target variable itself has a reference type (reference-to-reference). | `&` token | borrow a non-reference local variable identifier directly (`&x`/`&mut x`) | §04.5, §07.2 |
 | `E0406` | semantic | `cannot assign to reference` | An assignment target is a reference parameter variable binding (`r = ...`) or another reference binding. | target identifier | do not assign reference bindings; write through `*r` or use `&mut` for a fresh borrow | §05.3, §07.2 |
 | `E0407` | semantic | `cannot move out of borrowed content` | Dereferencing a `&T`/`&mut T` reference parameter whose inner type is non-Copy (struct/enum) in value-reading position (e.g. `P q = *p;` or `*p` expression). | `*` token | copy a Copy scalar or read/mutate fields through the reference (`p.x`), or pass by value instead of borrowing | §04.5, §07.2 |
+| `E0330` | semantic | `invalid extern declaration` | An `extern` declaration has a non-`"C"` ABI string, a reference return/parameter, or a signature type that is not FFI-safe (`str`, handle, `Thread`, enum, `void` parameter; struct containing non-FFI field). | ABI string token, or offending type token | use `extern "C"` with only `bool`/`i32`/`i64`/`u32`/`u64`, flat structs of those fields, and optional `void` return | §03.14, §11.1, §11.2 |
+| `E0331` | semantic | `invalid spawn or thread operation` | A `spawn` target is unknown/non-void/extern/builtin (`E0318` if unknown), or a `Thread` value is discarded as an expression statement. | callee name token or expression start | spawn a defined top-level `void` function and bind/join/detach the `Thread` result | §10.1, §05.4 |
+| `E0332` | semantic | `value is not Send` | A `spawn` argument would transfer a non-Send value (`&T`/`&mut T` reference or `Thread`) to another thread. | argument expression start | pass owned Send values: scalars, `str`, structs/enums, or `chan`/`mutex`/`atomic` handles | §03.13, §10.1 |
 
 ## §09.3 Runtime traps (`R####`)
 
@@ -111,17 +114,21 @@ have no source location. Every `R` code has a documentation entry at
 | `R0001` | `division by zero` for `/`; `modulo by zero` for `%` | Integer `/` or `%` with divisor value 0, for any integer type (`i32`, `i64`, `u32`, `u64`). | check the divisor before dividing (`if (d != 0) { ... }`) or ensure it is nonzero by construction | §04.6, §04.11 |
 | `R0002` | `integer overflow` | Signed `i32`/`i64`: mathematical result of `+`, `-`, `*`, unary `-`, or `min / -1`, `min % -1` is not representable. Unsigned arithmetic wraps and never triggers this. | keep results in range, use wider type (`i64`/`u64`) or restructure arithmetic; note nested operations and negated minimum values | §04.5, §04.6, §04.11 |
 | `R0003` | `call depth limit exceeded` | A user-function call would create a 1025th simultaneously active activation (maximum 1024, with `main` as activation 1). Builtins do not count. | add/repair a base case so recursion terminates within 1024 active calls; convert deep recursion to a `while` loop | §04.3, §04.11, §08.2 |
+| `R0004` | `thread creation failed` | Spawning a thread fails (`pthread_create` failure or resource exhaustion). | reduce thread concurrency or system resource usage | §10.1, §08.2 |
+| `R0005` | `external call unavailable in VM` | Execution reaches a call to an `extern "C"` function in the dev VM or reference interpreter; use `lang build` or `lang run --release` (native links the C symbol). | build/run natively or avoid calling `extern` functions in VM-only programs | §11.1, §08.2 |
 
 ## §09.4 Code count and coverage
 
 * Compile-time codes: 1 internal (`E0000`) + 7 lexical (`E0101`–`E0107`) +
-  5 syntax (`E0201`–`E0205`) + 36 semantic (`E0301`–`E0319`,
-  `E0320`–`E0329`, `E0401`–`E0407`) = **49 codes**.
-* Runtime trap codes: **4 codes** (`R0000`–`R0003`).
-* Coverage: every non-internal `E` code and every `R` code has a conformance
-  test path in `spec/features.toml` and a fix example in
-  `docs/reference/errors.md`. `E0000` is an internal invariant not triggerable
-  by a source program; it is covered by implementation unit tests.
+  5 syntax (`E0201`–`E0205`) + 39 semantic (`E0301`–`E0319`,
+  `E0320`–`E0329`, `E0330`–`E0332`, `E0401`–`E0407`) = **52 codes**.
+* Runtime trap codes: **6 codes** (`R0000`–`R0005`).
+* Coverage: every non-internal `E` code and every source-triggerable `R` code
+  has a conformance test path in `spec/features.toml` and a fix example in
+  `docs/reference/errors.md`. `E0000`, `R0004`, and `R0005` are implementation/
+  environment/backend paths: `E0000` is covered by unit tests, `R0004` is a
+  runtime failure path covered by runtime tests/review, and `R0005` is covered
+  by the FFI interop test script `tests/ffi/run-ffi-tests.sh` (VM vs native).
 
 ## §09.5 Mapping to documentation
 
@@ -132,8 +139,9 @@ have no source location. Every `R` code has a documentation entry at
 | `docs/reference/errors.md#E0201` .. `#E0205` | syntax/limit errors |
 | `docs/reference/errors.md#E0301` .. `#E0319` | semantic errors (M0) |
 | `docs/reference/errors.md#E0320` .. `#E0329` | user-type, cast, match, reference-type errors (M1) |
+| `docs/reference/errors.md#E0330` .. `#E0332` | FFI/spawn/Send errors (M2) |
 | `docs/reference/errors.md#E0401` .. `#E0407` | move/borrow errors (M1) |
-| `docs/reference/errors.md#R0000` .. `#R0003` | runtime traps |
+| `docs/reference/errors.md#R0000` .. `#R0005` | runtime traps (R0004/R0005 added in M2) |
 
 Every entry in `docs/reference/errors.md` carries an explicit
 `<a id="CODE"></a>` anchor and at least one tested fix example (complete valid

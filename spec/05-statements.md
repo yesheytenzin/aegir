@@ -1,4 +1,4 @@
-# Aegir M1 — Statements and Control Flow
+# Aegir M2 — Statements and Control Flow
 
 This section defines statement execution, scoping effects, assignment,
 control-flow transfer, and the guaranteed-return rule. Typing is in §03.
@@ -114,6 +114,9 @@ with no observable change); `p.x = p.y;` is valid when the types match.
   `E0317`). For example `1 + 2;` is valid, `4294967295;` is `E0317`.
 * Discarding a non-Copy struct/enum value expression (e.g. a bare variable
   `p;`) consumes/moves it from its binding (§07.1).
+* A `Thread`-typed expression statement (for example `spawn worker();` or a
+  bare `Thread` variable) is rejected with `E0331` at the expression start:
+  bind the handle and call `join`/`detach` (§10.1).
 * Evaluation follows §04.1; a trap in the expression stops execution.
 
 ## §05.5 Empty statement

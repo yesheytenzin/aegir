@@ -1,5 +1,5 @@
-(* Aegir M1 — normative EBNF grammar.
-   Version: 0.2.0-m1
+(* Aegir M2 — normative EBNF grammar.
+   Version: 0.3.0-m2
    Authority: this file is authoritative for syntax; spec/02-grammar.md
    explains it and MUST agree with it. Terminal classes are defined in
    spec/01-lexical.md.
@@ -10,21 +10,25 @@
      "..."  literal token/keyword
 
    Lookahead: at most two tokens. At top level `struct` and `enum` start type
-   declarations, and a builtin type keyword, `&`, or `IDENT IDENT` starts a
-   function declaration. In a block item position a builtin type keyword, a
-   reference type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT`
-   starts local_decl; `IDENT "="` and lvalue assignments start assign_stmt;
-   other IDENT starts expr_stmt. In expression position `IDENT "("` is a call,
-   `IDENT "::"` is an enum variant constructor, and `IDENT "{"` is a struct
-   literal. Local declarations are not statements of their own: they are
-   block_items and are rejected as unbraced if/while bodies (E0204).
+   declarations, `extern` starts an extern_decl, and a builtin type keyword,
+   `&`, or `IDENT IDENT` starts a function declaration. In a block item position
+   a builtin type keyword, a reference type declaration shape
+   `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts local_decl; `IDENT "="`
+   and lvalue assignments start assign_stmt; other IDENT or `spawn` starts
+   expr_stmt. In expression position `IDENT "("` is a call, `IDENT "::"` is an
+   enum variant constructor, `IDENT "{"` is a struct literal, and `spawn`
+   starts a spawn_expr. Local declarations are not statements of their own:
+   they are block_items and are rejected as unbraced if/while bodies (E0204).
+   `Thread` is a predeclared type identifier (not a keyword).
    Limits (identifier length, literal size, nesting depth, parameter count,
    file size, aggregate/field/variant counts) are normative in spec/01.9 and
    spec/02.6; they are not expressible in plain EBNF. *)
 
 program            = { top_decl } , ? end of input (position per spec/01.2) ? ;
 
-top_decl           = function_decl | struct_decl | enum_decl ;
+top_decl           = function_decl | extern_decl | struct_decl | enum_decl ;
+extern_decl        = "extern" , string_literal , type , identifier ,
+                     "(" , [ param_list ] , ")" , ";" ;
 struct_decl        = "struct" , identifier , "{" , field_decl ,
                      { field_decl } , "}" ;
 field_decl         = type , identifier , ";" ;
@@ -37,7 +41,8 @@ function_decl      = type , identifier , "(" , [ param_list ] , ")" , block ;
 param_list         = param , { "," , param } ;
 param              = type , identifier ;
 type               = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ;
-builtin_type       = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str" ;
+builtin_type       = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str"
+                   | "chan" | "mutex" | "atomic" ;
 
 block              = "{" , { block_item } , "}" ;
 block_item         = statement | local_decl ;
@@ -90,11 +95,13 @@ primary_expr       = int_literal
                    | call_expr
                    | variant_expr
                    | struct_lit
+                   | spawn_expr
                    | identifier
                    | "(" , expression , ")" ;
 call_expr          = identifier , "(" , [ argument_list ] , ")" ;
 variant_expr       = identifier , "::" , identifier ,
                      [ "(" , [ argument_list ] , ")" ] ;
+spawn_expr         = "spawn" , identifier , "(" , [ argument_list ] , ")" ;
 struct_lit         = identifier , "{" ,
                      [ field_init , { "," , field_init } ] , "}" ;
 field_init         = identifier , ":" , expression ;

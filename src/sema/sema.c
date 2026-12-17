@@ -7,13 +7,33 @@
 #include "common/util.h"
 
 const BuiltinSig SEMA_BUILTINS[BI_COUNT] = {
-    {"print_i32", 9, true, TID_I32, TID_VOID},
-    {"print_i64", 9, true, TID_I64, TID_VOID},
-    {"print_u32", 9, true, TID_U32, TID_VOID},
-    {"print_u64", 9, true, TID_U64, TID_VOID},
-    {"print_str", 9, true, TID_STR, TID_VOID},
-    {"print_bool", 10, true, TID_BOOL, TID_VOID},
-    {"print_nl", 8, false, TID_VOID, TID_VOID},
+    {"print_i32", 9, 1, {{TID_I32, false, false}}, TID_VOID},
+    {"print_i64", 9, 1, {{TID_I64, false, false}}, TID_VOID},
+    {"print_u32", 9, 1, {{TID_U32, false, false}}, TID_VOID},
+    {"print_u64", 9, 1, {{TID_U64, false, false}}, TID_VOID},
+    {"print_str", 9, 1, {{TID_STR, false, false}}, TID_VOID},
+    {"print_bool", 10, 1, {{TID_BOOL, false, false}}, TID_VOID},
+    {"print_nl", 8, 0, {{0, false, false}}, TID_VOID},
+    {"chan_create", 11, 1, {{TID_I32, false, false}}, TID_CHAN},
+    {"chan_send", 9, 2, {{TID_CHAN, false, false},
+                         {TID_I64, false, false}}, TID_BOOL},
+    {"chan_recv", 9, 2, {{TID_CHAN, false, false},
+                         {TID_I64, true, true}}, TID_BOOL},
+    {"chan_close", 10, 1, {{TID_CHAN, false, false}}, TID_VOID},
+    {"mutex_create", 12, 0, {{0, false, false}}, TID_MUTEX},
+    {"mutex_lock", 10, 1, {{TID_MUTEX, false, false}}, TID_VOID},
+    {"mutex_unlock", 12, 1, {{TID_MUTEX, false, false}}, TID_VOID},
+    {"atomic_create", 13, 1, {{TID_I64, false, false}}, TID_ATOMIC},
+    {"atomic_load", 11, 1, {{TID_ATOMIC, false, false}}, TID_I64},
+    {"atomic_store", 12, 2, {{TID_ATOMIC, false, false},
+                             {TID_I64, false, false}}, TID_VOID},
+    {"atomic_add", 10, 2, {{TID_ATOMIC, false, false},
+                           {TID_I64, false, false}}, TID_I64},
+    {"atomic_cas", 10, 3, {{TID_ATOMIC, false, false},
+                           {TID_I64, false, false},
+                           {TID_I64, false, false}}, TID_I64},
+    {"join", 4, 1, {{TID_THREAD, false, false}}, TID_VOID},
+    {"detach", 6, 1, {{TID_THREAD, false, false}}, TID_VOID}
 };
 
 #define SEMA_MAX_SCOPES 260u
@@ -120,21 +140,26 @@ static bool type_is_ref_mut_id(const Sema *s, TypeId id) {
 
 static bool type_is_copy_id(const Sema *s, TypeId id) {
     TypeKind k = type_kind(s, id);
-    if (typekind_is_copy_scalar(k)) {
+    if (typekind_is_copy_value(k)) {
         return true;
     }
     return k == TY_REF_SHARED || k == TY_REF_MUT;
 }
 
-static bool type_is_scalar_copy_kind(TypeKind k) {
-    return typekind_is_copy_scalar(k);
+static bool type_is_send_id(const Sema *s, TypeId id) {
+    TypeKind k = type_kind(s, id);
+    if (k == TY_THREAD || k == TY_REF_SHARED || k == TY_REF_MUT ||
+        k == TY_VOID) {
+        return false;
+    }
+    return typekind_is_copy_value(k) || k == TY_STRUCT || k == TY_ENUM;
 }
 
 static TypeId intern_ref(Sema *s, TypeId inner, bool is_mut) {
     TypeKind want = is_mut ? TY_REF_MUT : TY_REF_SHARED;
     size_t i;
     TypeDef td;
-    for (i = TY_STR + 1u; i < s->prog->ntypes; i++) {
+    for (i = TY_THREAD + 1u; i < s->prog->ntypes; i++) {
         if (s->prog->types[i].kind == want &&
             s->prog->types[i].base == inner) {
             return (TypeId)i;
@@ -160,6 +185,14 @@ static TypeId intern_ref(Sema *s, TypeId inner, bool is_mut) {
 static bool lookup_named_type(const Sema *s, Ident name, TypeId *out,
                               TypeKind *out_kind) {
     size_t i;
+    if (ident_eq_cstr(name, SEMA_THREAD_TYPE_NAME,
+                      sizeof(SEMA_THREAD_TYPE_NAME) - 1u)) {
+        *out = TID_THREAD;
+        if (out_kind != NULL) {
+            *out_kind = TY_THREAD;
+        }
+        return true;
+    }
     for (i = 0; i < s->prog->nstructs; i++) {
         StructDecl *sd = s->prog->structs[i];
         if (ident_eq(sd->name, name)) {
@@ -189,6 +222,31 @@ static const StructDecl *struct_of_type(const Sema *s, TypeId id) {
         return NULL;
     }
     return td->st;
+}
+
+static bool type_is_ffi_safe(Sema *s, TypeId id) {
+    TypeKind k = type_kind(s, id);
+    if (k == TY_BOOL || typekind_is_integer(k)) {
+        return true;
+    }
+    if (k == TY_STRUCT) {
+        const StructDecl *sd = struct_of_type(s, id);
+        size_t i;
+        if (sd == NULL) {
+            return false;
+        }
+        for (i = 0; i < sd->nfields; i++) {
+            if (!type_is_ffi_safe(s, sd->fields[i].type.resolved)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+static bool type_is_scalar_copy_kind(TypeKind k) {
+    return typekind_is_copy_scalar(k);
 }
 
 static const EnumDecl *enum_of_type(const Sema *s, TypeId id) {
@@ -487,7 +545,7 @@ static bool report_mismatch(Sema *s, Expr *e, DiagCode mismatch,
 static bool resolve_base_type(Sema *s, const TypeRef *tr, TypeId *out) {
     if (!tr->is_named) {
         TypeId id = (TypeId)tr->builtin;
-        if ((size_t)id > (size_t)TID_STR) {
+        if ((size_t)id > (size_t)TID_THREAD) {
             internal_error_fatal("invalid builtin type kind");
         }
         *out = id;
@@ -873,7 +931,7 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
         }
     }
     if (is_builtin) {
-        nparams = SEMA_BUILTINS[bid].has_param ? 1u : 0u;
+        nparams = SEMA_BUILTINS[bid].nparams;
         ret = SEMA_BUILTINS[bid].return_type;
     } else {
         nparams = fn->nparams;
@@ -887,8 +945,17 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
         size_t borrow_mark = s->nborrows;
         for (i = 0; i < nparams; i++) {
             Expr *arg = e->u.call.args[i];
-            TypeId want = is_builtin ? SEMA_BUILTINS[bid].param_type
-                                     : fn->params[i].type.resolved;
+            TypeId want;
+            if (is_builtin) {
+                const BuiltinParam *bp = &SEMA_BUILTINS[bid].params[i];
+                if (bp->is_ref) {
+                    want = intern_ref(s, bp->type, bp->is_mut);
+                } else {
+                    want = bp->type;
+                }
+            } else {
+                want = fn->params[i].type.resolved;
+            }
             bool handled_ref = false;
             if (type_is_ref_id(s, want) && arg->kind == EX_VAR) {
                 TypeId local_ty;
@@ -1260,6 +1327,45 @@ static bool synth_chain(Sema *s, Expr *e, SType *out) {
     return false;
 }
 
+static bool synth_spawn(Sema *s, Expr *e, SType *out) {
+    BuiltinId bid;
+    FunctionDecl *fn;
+    size_t i;
+    if (builtin_lookup(e->u.spawn.callee, &bid)) {
+        (void)bid;
+        diag_set(s->diag, E0331, e->u.spawn.callee.offset, NULL);
+        return false;
+    }
+    fn = function_lookup(s, e->u.spawn.callee);
+    if (fn == NULL) {
+        diag_set(s->diag, E0318, e->u.spawn.callee.offset, NULL);
+        return false;
+    }
+    if (fn->is_extern || fn->body == NULL || fn->ret_type_id != TID_VOID) {
+        diag_set(s->diag, E0331, e->u.spawn.callee.offset, NULL);
+        return false;
+    }
+    if (e->u.spawn.nargs != fn->nparams) {
+        diag_set(s->diag, E0305, e->u.spawn.callee.offset, NULL);
+        return false;
+    }
+    for (i = 0; i < fn->nparams; i++) {
+        TypeId want = fn->params[i].type.resolved;
+        Expr *arg = e->u.spawn.args[i];
+        if (!type_is_send_id(s, want)) {
+            diag_set(s->diag, E0332, arg->span.offset, NULL);
+            return false;
+        }
+        if (!check_expr(s, arg, want, E0306, SIZE_MAX)) {
+            return false;
+        }
+    }
+    e->call_target = fn->index;
+    set_real(e, TID_THREAD);
+    *out = make_real(TID_THREAD);
+    return true;
+}
+
 static bool synth(Sema *s, Expr *e, SType *out) {
     switch (e->kind) {
     case EX_INT:
@@ -1316,6 +1422,8 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         return synth_unary(s, e, out);
     case EX_CHAIN:
         return synth_chain(s, e, out);
+    case EX_SPAWN:
+        return synth_spawn(s, e, out);
     case EX_GROUP: {
         SType in;
         if (!synth(s, e->u.group.inner, &in)) {
@@ -1828,7 +1936,14 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
             }
             return true;
         }
-        return consume_value(s, st->u.expr_s.expr);
+        if (!consume_value(s, st->u.expr_s.expr)) {
+            return false;
+        }
+        if (type_kind(s, st->u.expr_s.expr->resolved_type) == TY_THREAD) {
+            diag_set(s->diag, E0331, st->u.expr_s.expr->span.offset, NULL);
+            return false;
+        }
+        return true;
     }
     case ST_MATCH:
         return check_match(s, st);
@@ -1864,6 +1979,11 @@ static bool check_type_decls(Sema *s) {
             off = ed->name_offset;
         } else {
             continue;
+        }
+        if (ident_eq_cstr(name, SEMA_THREAD_TYPE_NAME,
+                          sizeof(SEMA_THREAD_TYPE_NAME) - 1u)) {
+            diag_set(s->diag, E0302, off, NULL);
+            return false;
         }
         for (j = 0; j < i; j++) {
             TopItem *prev = &s->prog->items[j];
@@ -1945,6 +2065,56 @@ static bool signature_pass(Sema *s) {
     for (i = 0; i < s->prog->nfuncs; i++) {
         FunctionDecl *fn = s->prog->funcs[i];
         size_t pi;
+        if (fn->is_extern) {
+            if (fn->abi_len != 1u || fn->abi_data == NULL ||
+                fn->abi_data[0] != (uint8_t)'C') {
+                diag_set(s->diag, E0330, fn->abi_offset, NULL);
+                return false;
+            }
+            if (fn->ret_type.is_ref) {
+                diag_set(s->diag, E0330, fn->ret_type.span.offset, NULL);
+                return false;
+            }
+            if (!resolve_type(s, &fn->ret_type, false)) {
+                return false;
+            }
+            fn->ret_type_id = fn->ret_type.resolved;
+            if (type_kind(s, fn->ret_type_id) != TY_VOID &&
+                !type_is_ffi_safe(s, fn->ret_type_id)) {
+                diag_set(s->diag, E0330, fn->ret_type.base_span.offset,
+                         NULL);
+                return false;
+            }
+            if (function_name_exists(s, fn->name, i)) {
+                diag_set(s->diag, E0302, fn->name_offset, NULL);
+                return false;
+            }
+            for (pi = 0; pi < fn->nparams; pi++) {
+                Param *pm = &fn->params[pi];
+                size_t pj;
+                if (pm->type.is_ref) {
+                    diag_set(s->diag, E0330, pm->type.span.offset, NULL);
+                    return false;
+                }
+                if (!resolve_type(s, &pm->type, false)) {
+                    return false;
+                }
+                if (type_kind(s, pm->type.resolved) == TY_VOID ||
+                    !type_is_ffi_safe(s, pm->type.resolved)) {
+                    diag_set(s->diag, E0330, pm->type.base_span.offset,
+                             NULL);
+                    return false;
+                }
+                for (pj = 0; pj < pi; pj++) {
+                    if (ident_eq(fn->params[pj].name, pm->name)) {
+                        diag_set(s->diag, E0313, pm->name.offset, NULL);
+                        return false;
+                    }
+                }
+            }
+            fn->local_count = (uint32_t)fn->nparams;
+            continue;
+        }
         if (!resolve_type(s, &fn->ret_type, false)) {
             return false;
         }
@@ -1989,7 +2159,8 @@ static bool main_check(Sema *s) {
         diag_set(s->diag, E0315, source_line1_offset(s->src), "missing main");
         return false;
     }
-    if (main_fn->ret_type_id != TID_I32 || main_fn->nparams != 0) {
+    if (main_fn->is_extern || main_fn->ret_type_id != TID_I32 ||
+        main_fn->nparams != 0) {
         diag_set(s->diag, E0315, main_fn->name_offset,
                  "main must be i32 main()");
         return false;
@@ -2003,6 +2174,9 @@ static bool body_pass(Sema *s) {
         FunctionDecl *fn = s->prog->funcs[fi];
         size_t pi;
         bool ok;
+        if (fn->is_extern) {
+            continue;
+        }
         s->cur_fn = fn;
         s->cur_ret = fn->ret_type_id;
         s->loop_depth = 0;

@@ -59,6 +59,9 @@ const char *diag_code_str(DiagCode code) {
     case E0405: return "E0405";
     case E0406: return "E0406";
     case E0407: return "E0407";
+    case E0330: return "E0330";
+    case E0331: return "E0331";
+    case E0332: return "E0332";
     }
     return "";
 }
@@ -115,6 +118,9 @@ const char *diag_base_message(DiagCode code) {
     case E0405: return "invalid borrow target";
     case E0406: return "cannot assign to reference";
     case E0407: return "cannot move out of borrowed content";
+    case E0330: return "invalid extern declaration";
+    case E0331: return "invalid spawn or thread operation";
+    case E0332: return "value is not Send";
     }
     return "";
 }

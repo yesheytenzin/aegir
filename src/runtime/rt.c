@@ -1,0 +1,670 @@
+#include "runtime/rt.h"
+
+#include <errno.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* ------------------------------------------------------------------ */
+/* Startup-independent thread-safe output and traps                    */
+/* ------------------------------------------------------------------ */
+
+static pthread_mutex_t rt_io_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static bool rt_write_all_fd(int fd, const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, p + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (n == 0) {
+            return false;
+        }
+        off += (size_t)n;
+    }
+    return true;
+}
+
+bool rt_write_stdout(const void *data, size_t len) {
+    bool ok;
+    if (len == 0) {
+        return true;
+    }
+    if (data == NULL) {
+        return false;
+    }
+    (void)pthread_mutex_lock(&rt_io_mu);
+    ok = rt_write_all_fd(1, data, len);
+    (void)pthread_mutex_unlock(&rt_io_mu);
+    return ok;
+}
+
+bool rt_write_stderr(const void *data, size_t len) {
+    bool ok;
+    if (len == 0) {
+        return true;
+    }
+    if (data == NULL) {
+        return false;
+    }
+    (void)pthread_mutex_lock(&rt_io_mu);
+    ok = rt_write_all_fd(2, data, len);
+    (void)pthread_mutex_unlock(&rt_io_mu);
+    return ok;
+}
+
+const char *rt_trap_message(RtTrap trap) {
+    switch (trap) {
+    case RT_TRAP_R0000: return "internal VM error";
+    case RT_TRAP_R0001_DIV: return "division by zero";
+    case RT_TRAP_R0001_MOD: return "modulo by zero";
+    case RT_TRAP_R0002: return "integer overflow";
+    case RT_TRAP_R0003: return "call depth limit exceeded";
+    case RT_TRAP_R0004: return "thread creation failed";
+    case RT_TRAP_R0005: return "external call unavailable in VM";
+    default: return "internal VM error";
+    }
+}
+
+static const char *rt_trap_code(RtTrap trap) {
+    switch (trap) {
+    case RT_TRAP_R0000: return "R0000";
+    case RT_TRAP_R0001_DIV:
+    case RT_TRAP_R0001_MOD: return "R0001";
+    case RT_TRAP_R0002: return "R0002";
+    case RT_TRAP_R0003: return "R0003";
+    case RT_TRAP_R0004: return "R0004";
+    case RT_TRAP_R0005: return "R0005";
+    default: return "R0000";
+    }
+}
+
+_Noreturn void rt_trap_detail(RtTrap trap, const char *detail) {
+    char line[256];
+    int n;
+    (void)pthread_mutex_lock(&rt_io_mu);
+    fflush(stdout);
+    if (detail != NULL && detail[0] != '\0' &&
+        trap == RT_TRAP_R0000) {
+        n = snprintf(line, sizeof(line), "runtime error[%s]: %s: %s\n",
+                     rt_trap_code(trap), rt_trap_message(trap), detail);
+    } else {
+        n = snprintf(line, sizeof(line), "runtime error[%s]: %s\n",
+                     rt_trap_code(trap), rt_trap_message(trap));
+    }
+    if (n > 0) {
+        size_t len = (size_t)n;
+        if (len >= sizeof(line)) {
+            len = sizeof(line) - 1u;
+        }
+        (void)rt_write_all_fd(2, line, len);
+    }
+    _Exit(101);
+}
+
+_Noreturn void rt_trap(RtTrap trap) {
+    rt_trap_detail(trap, NULL);
+}
+
+static void rt_write_or_trap(const char *data, size_t len) {
+    if (len > 0 && !rt_write_stdout(data, len)) {
+        rt_trap_detail(RT_TRAP_R0000, "stdout write failed");
+    }
+}
+
+void rt_print_i32(int32_t v) {
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%" PRId32, v);
+    if (n < 0 || (size_t)n >= sizeof(buf)) {
+        rt_trap_detail(RT_TRAP_R0000, "print formatting failed");
+    }
+    rt_write_or_trap(buf, (size_t)n);
+}
+
+void rt_print_i64(int64_t v) {
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%" PRId64, v);
+    if (n < 0 || (size_t)n >= sizeof(buf)) {
+        rt_trap_detail(RT_TRAP_R0000, "print formatting failed");
+    }
+    rt_write_or_trap(buf, (size_t)n);
+}
+
+void rt_print_u32(uint32_t v) {
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%" PRIu32, v);
+    if (n < 0 || (size_t)n >= sizeof(buf)) {
+        rt_trap_detail(RT_TRAP_R0000, "print formatting failed");
+    }
+    rt_write_or_trap(buf, (size_t)n);
+}
+
+void rt_print_u64(uint64_t v) {
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%" PRIu64, v);
+    if (n < 0 || (size_t)n >= sizeof(buf)) {
+        rt_trap_detail(RT_TRAP_R0000, "print formatting failed");
+    }
+    rt_write_or_trap(buf, (size_t)n);
+}
+
+void rt_print_str(const uint8_t *data, uint32_t len) {
+    if (len > 0 && data == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null string data");
+    }
+    rt_write_or_trap((const char *)data, (size_t)len);
+}
+
+void rt_print_bool(bool v) {
+    if (v) {
+        rt_write_or_trap("true", 4);
+    } else {
+        rt_write_or_trap("false", 5);
+    }
+}
+
+void rt_print_nl(void) {
+    rt_write_or_trap("\n", 1);
+}
+
+/* ------------------------------------------------------------------ */
+/* Allocator hooks                                                     */
+/* ------------------------------------------------------------------ */
+
+static pthread_mutex_t rt_alloc_mu = PTHREAD_MUTEX_INITIALIZER;
+static rt_alloc_fn rt_alloc_hook = NULL;
+static rt_free_fn rt_free_hook = NULL;
+static void *rt_alloc_ctx = NULL;
+static uint64_t rt_allocs = 0;
+static uint64_t rt_frees = 0;
+static uint64_t rt_bytes = 0;
+
+static void *rt_default_alloc(size_t size, void *ctx) {
+    (void)ctx;
+    if (size == 0) {
+        size = 1;
+    }
+    return malloc(size);
+}
+
+static void rt_default_free(void *ptr, void *ctx) {
+    (void)ctx;
+    free(ptr);
+}
+
+void rt_set_allocator(rt_alloc_fn alloc_fn, rt_free_fn free_fn, void *ctx) {
+    (void)pthread_mutex_lock(&rt_alloc_mu);
+    rt_alloc_hook = alloc_fn;
+    rt_free_hook = free_fn;
+    rt_alloc_ctx = ctx;
+    (void)pthread_mutex_unlock(&rt_alloc_mu);
+}
+
+void *rt_alloc(size_t size) {
+    rt_alloc_fn fn;
+    void *ctx;
+    void *p;
+    (void)pthread_mutex_lock(&rt_alloc_mu);
+    fn = rt_alloc_hook != NULL ? rt_alloc_hook : rt_default_alloc;
+    ctx = rt_alloc_ctx;
+    p = fn(size, ctx);
+    if (p != NULL) {
+        rt_allocs++;
+        rt_bytes += (uint64_t)(size == 0 ? 1u : size);
+    }
+    (void)pthread_mutex_unlock(&rt_alloc_mu);
+    return p;
+}
+
+void *rt_calloc(size_t count, size_t size) {
+    size_t total;
+    void *p;
+    if (count != 0 && size > SIZE_MAX / count) {
+        return NULL;
+    }
+    total = count * size;
+    p = rt_alloc(total);
+    if (p != NULL) {
+        memset(p, 0, total);
+    }
+    return p;
+}
+
+void rt_free(void *ptr) {
+    rt_free_fn fn;
+    void *ctx;
+    if (ptr == NULL) {
+        return;
+    }
+    (void)pthread_mutex_lock(&rt_alloc_mu);
+    fn = rt_free_hook != NULL ? rt_free_hook : rt_default_free;
+    ctx = rt_alloc_ctx;
+    fn(ptr, ctx);
+    rt_frees++;
+    (void)pthread_mutex_unlock(&rt_alloc_mu);
+}
+
+void *rt_alloc_checked(size_t size) {
+    void *p = rt_alloc(size);
+    if (p == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "out of memory");
+    }
+    return p;
+}
+
+uint64_t rt_alloc_count(void) {
+    uint64_t v;
+    (void)pthread_mutex_lock(&rt_alloc_mu);
+    v = rt_allocs;
+    (void)pthread_mutex_unlock(&rt_alloc_mu);
+    return v;
+}
+
+uint64_t rt_free_count(void) {
+    uint64_t v;
+    (void)pthread_mutex_lock(&rt_alloc_mu);
+    v = rt_frees;
+    (void)pthread_mutex_unlock(&rt_alloc_mu);
+    return v;
+}
+
+uint64_t rt_alloc_bytes(void) {
+    uint64_t v;
+    (void)pthread_mutex_lock(&rt_alloc_mu);
+    v = rt_bytes;
+    (void)pthread_mutex_unlock(&rt_alloc_mu);
+    return v;
+}
+
+/* ------------------------------------------------------------------ */
+/* Checked arithmetic and casts                                       */
+/* ------------------------------------------------------------------ */
+
+_Thread_local uint32_t rt_call_depth = 0;
+
+/* ------------------------------------------------------------------ */
+/* Checked byte helpers                                                */
+/* ------------------------------------------------------------------ */
+
+bool rt_slice_checked(uint64_t lo, uint64_t hi, uint64_t len, uint64_t *out_lo,
+                      uint64_t *out_hi) {
+    if (lo > hi || hi > len) {
+        return false;
+    }
+    if (out_lo != NULL) {
+        *out_lo = lo;
+    }
+    if (out_hi != NULL) {
+        *out_hi = hi;
+    }
+    return true;
+}
+
+bool rt_cstr(char *dst, size_t cap, const uint8_t *src, uint32_t len) {
+    if (dst == NULL) {
+        return false;
+    }
+    if ((uint64_t)cap < (uint64_t)len + 1u) {
+        return false;
+    }
+    if (len > 0) {
+        if (src == NULL) {
+            return false;
+        }
+        memcpy(dst, src, (size_t)len);
+    }
+    dst[len] = '\0';
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Concurrency primitives                                              */
+/* ------------------------------------------------------------------ */
+
+typedef struct RtNode {
+    struct RtNode *next;
+    void *ptr;
+} RtNode;
+
+static pthread_mutex_t rt_reg_mu = PTHREAD_MUTEX_INITIALIZER;
+static RtNode *rt_registry = NULL;
+
+/* Keep runtime objects reachable from a static root until process exit. Freeing
+ * shared handles is impossible without destructors; leaked-but-reachable
+ * objects are intentional and bounded by explicit program operations. */
+static void *rt_register(void *ptr) {
+    RtNode *n;
+    if (ptr == NULL) {
+        return NULL;
+    }
+    n = (RtNode *)malloc(sizeof(RtNode));
+    if (n == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "out of memory");
+    }
+    n->ptr = ptr;
+    (void)pthread_mutex_lock(&rt_reg_mu);
+    n->next = rt_registry;
+    rt_registry = n;
+    (void)pthread_mutex_unlock(&rt_reg_mu);
+    return ptr;
+}
+
+struct RtChan {
+    pthread_mutex_t mu;
+    pthread_cond_t not_empty;
+    pthread_cond_t not_full;
+    bool closed;
+    bool bounded;
+    size_t cap;
+    size_t head;
+    size_t count;
+    int64_t *ring;
+    struct RtChanNode *first;
+    struct RtChanNode *last;
+};
+
+typedef struct RtChanNode {
+    struct RtChanNode *next;
+    int64_t value;
+} RtChanNode;
+
+RtChan *rt_chan_create(int32_t capacity) {
+    RtChan *c = (RtChan *)calloc(1, sizeof(RtChan));
+    if (c == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "out of memory");
+    }
+    if (pthread_mutex_init(&c->mu, NULL) != 0 ||
+        pthread_cond_init(&c->not_empty, NULL) != 0 ||
+        pthread_cond_init(&c->not_full, NULL) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "channel init failed");
+    }
+    c->closed = false;
+    if (capacity > 0) {
+        size_t cap = (size_t)capacity;
+        c->bounded = true;
+        c->cap = cap;
+        c->ring = (int64_t *)calloc(cap, sizeof(int64_t));
+        if (c->ring == NULL) {
+            rt_trap_detail(RT_TRAP_R0000, "out of memory");
+        }
+    } else {
+        c->bounded = false;
+    }
+    return (RtChan *)rt_register(c);
+}
+
+bool rt_chan_send(RtChan *c, int64_t value) {
+    if (c == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null channel");
+    }
+    (void)pthread_mutex_lock(&c->mu);
+    if (c->closed) {
+        (void)pthread_mutex_unlock(&c->mu);
+        return false;
+    }
+    if (c->bounded) {
+        while (c->count == c->cap && !c->closed) {
+            (void)pthread_cond_wait(&c->not_full, &c->mu);
+        }
+        if (c->closed) {
+            (void)pthread_mutex_unlock(&c->mu);
+            return false;
+        }
+        {
+            size_t tail = (c->head + c->count) % c->cap;
+            c->ring[tail] = value;
+            c->count++;
+        }
+    } else {
+        RtChanNode *node = (RtChanNode *)malloc(sizeof(RtChanNode));
+        if (node == NULL) {
+            (void)pthread_mutex_unlock(&c->mu);
+            rt_trap_detail(RT_TRAP_R0000, "out of memory");
+        }
+        node->next = NULL;
+        node->value = value;
+        if (c->last == NULL) {
+            c->first = node;
+            c->last = node;
+        } else {
+            c->last->next = node;
+            c->last = node;
+        }
+        c->count++;
+    }
+    (void)pthread_cond_signal(&c->not_empty);
+    (void)pthread_mutex_unlock(&c->mu);
+    return true;
+}
+
+bool rt_chan_recv(RtChan *c, int64_t *out) {
+    if (c == NULL || out == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null channel receive");
+    }
+    (void)pthread_mutex_lock(&c->mu);
+    while (c->count == 0 && !c->closed) {
+        (void)pthread_cond_wait(&c->not_empty, &c->mu);
+    }
+    if (c->count == 0) {
+        bool closed = c->closed;
+        (void)pthread_mutex_unlock(&c->mu);
+        if (closed) {
+            return false;
+        }
+        rt_trap_detail(RT_TRAP_R0000, "channel state corrupt");
+    }
+    if (c->bounded) {
+        *out = c->ring[c->head];
+        c->head = (c->head + 1u) % c->cap;
+    } else {
+        RtChanNode *node = c->first;
+        *out = node->value;
+        c->first = node->next;
+        if (c->first == NULL) {
+            c->last = NULL;
+        }
+        free(node);
+    }
+    c->count--;
+    if (c->bounded) {
+        (void)pthread_cond_signal(&c->not_full);
+    }
+    (void)pthread_mutex_unlock(&c->mu);
+    return true;
+}
+
+void rt_chan_close(RtChan *c) {
+    if (c == NULL) {
+        return;
+    }
+    (void)pthread_mutex_lock(&c->mu);
+    c->closed = true;
+    (void)pthread_cond_broadcast(&c->not_empty);
+    (void)pthread_cond_broadcast(&c->not_full);
+    (void)pthread_mutex_unlock(&c->mu);
+}
+
+struct RtMutex {
+    pthread_mutex_t mu;
+};
+
+RtMutex *rt_mutex_create(void) {
+    RtMutex *m = (RtMutex *)calloc(1, sizeof(RtMutex));
+    if (m == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "out of memory");
+    }
+    if (pthread_mutex_init(&m->mu, NULL) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "mutex init failed");
+    }
+    return (RtMutex *)rt_register(m);
+}
+
+void rt_mutex_lock(RtMutex *m) {
+    int rc;
+    if (m == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null mutex");
+    }
+    rc = pthread_mutex_lock(&m->mu);
+    if (rc != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "mutex lock failed");
+    }
+}
+
+void rt_mutex_unlock(RtMutex *m) {
+    int rc;
+    if (m == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null mutex");
+    }
+    rc = pthread_mutex_unlock(&m->mu);
+    if (rc != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "mutex unlock failed");
+    }
+}
+
+struct RtAtomic {
+    _Atomic uint64_t v;
+};
+
+static uint64_t rt_i64_to_bits(int64_t v) {
+    uint64_t u;
+    memcpy(&u, &v, sizeof(u));
+    return u;
+}
+
+static int64_t rt_bits_to_i64(uint64_t u) {
+    int64_t v;
+    memcpy(&v, &u, sizeof(v));
+    return v;
+}
+
+RtAtomic *rt_atomic_create(int64_t initial) {
+    RtAtomic *a = (RtAtomic *)calloc(1, sizeof(RtAtomic));
+    if (a == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "out of memory");
+    }
+    atomic_init(&a->v, rt_i64_to_bits(initial));
+    return (RtAtomic *)rt_register(a);
+}
+
+int64_t rt_atomic_load(RtAtomic *a) {
+    if (a == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null atomic");
+    }
+    return rt_bits_to_i64(
+        atomic_load_explicit(&a->v, memory_order_seq_cst));
+}
+
+void rt_atomic_store(RtAtomic *a, int64_t value) {
+    if (a == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null atomic");
+    }
+    atomic_store_explicit(&a->v, rt_i64_to_bits(value),
+                          memory_order_seq_cst);
+}
+
+int64_t rt_atomic_add(RtAtomic *a, int64_t delta) {
+    uint64_t prev;
+    if (a == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null atomic");
+    }
+    prev = atomic_fetch_add_explicit(&a->v, rt_i64_to_bits(delta),
+                                     memory_order_seq_cst);
+    return rt_bits_to_i64(prev);
+}
+
+int64_t rt_atomic_cas(RtAtomic *a, int64_t expected, int64_t desired) {
+    uint64_t exp_bits;
+    if (a == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null atomic");
+    }
+    exp_bits = rt_i64_to_bits(expected);
+    (void)atomic_compare_exchange_strong_explicit(
+        &a->v, &exp_bits, rt_i64_to_bits(desired), memory_order_seq_cst,
+        memory_order_seq_cst);
+    return rt_bits_to_i64(exp_bits);
+}
+
+struct RtThread {
+    pthread_mutex_t mu;
+    pthread_t tid;
+    rt_thread_entry entry;
+    void *arg;
+    bool joined;
+    bool detached;
+    bool started;
+};
+
+static void *rt_thread_main(void *p) {
+    RtThread *t = (RtThread *)p;
+    t->entry(t->arg);
+    return NULL;
+}
+
+RtThread *rt_thread_spawn(rt_thread_entry entry, void *arg) {
+    RtThread *t;
+    int rc;
+    if (entry == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null thread entry");
+    }
+    t = (RtThread *)calloc(1, sizeof(RtThread));
+    if (t == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "out of memory");
+    }
+    if (pthread_mutex_init(&t->mu, NULL) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "thread state init failed");
+    }
+    t->entry = entry;
+    t->arg = arg;
+    t->started = false;
+    rc = pthread_create(&t->tid, NULL, rt_thread_main, t);
+    if (rc != 0) {
+        free(t);
+        rt_trap_detail(RT_TRAP_R0004, NULL);
+    }
+    t->started = true;
+    return (RtThread *)rt_register(t);
+}
+
+void rt_thread_join(RtThread *t) {
+    if (t == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null thread handle");
+    }
+    (void)pthread_mutex_lock(&t->mu);
+    if (t->joined || t->detached) {
+        (void)pthread_mutex_unlock(&t->mu);
+        rt_trap_detail(RT_TRAP_R0000, "invalid thread join");
+    }
+    (void)pthread_mutex_unlock(&t->mu);
+    if (pthread_join(t->tid, NULL) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "thread join failed");
+    }
+    (void)pthread_mutex_lock(&t->mu);
+    t->joined = true;
+    (void)pthread_mutex_unlock(&t->mu);
+}
+
+void rt_thread_detach(RtThread *t) {
+    if (t == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null thread handle");
+    }
+    (void)pthread_mutex_lock(&t->mu);
+    if (t->joined || t->detached) {
+        (void)pthread_mutex_unlock(&t->mu);
+        rt_trap_detail(RT_TRAP_R0000, "invalid thread detach");
+    }
+    t->detached = true;
+    (void)pthread_mutex_unlock(&t->mu);
+    if (pthread_detach(t->tid) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "thread detach failed");
+    }
+}

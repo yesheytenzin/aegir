@@ -1,0 +1,32 @@
+struct Point { i32 x; i32 y; }
+
+enum Shape {
+    Dot,
+    Line(i32),
+    Rect(i32, i32)
+}
+
+i32 area(Shape s) {
+    match (s) {
+        Shape::Dot => { return 0; }
+        Shape::Line(n) => { return n; }
+        Shape::Rect(w, h) => { return w * h; }
+    }
+}
+
+void bump(&mut Point p) {
+    p.x = p.x + 1;
+}
+
+i32 main() {
+    Point p = Point { y: 2, x: 40 };
+    bump(&mut p);
+    print_i32(p.x + p.y);
+    print_nl();
+    Shape s = Shape::Rect(6, 7);
+    print_i32(area(s));
+    print_nl();
+    print_u32(-1 as u32);
+    print_nl();
+    return 0;
+}

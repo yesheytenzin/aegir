@@ -1,11 +1,12 @@
-# Aegir M1 — Errors, Diagnostics, Traps, and Exit Codes
+# Aegir M2 — Errors, Diagnostics, Traps, and Exit Codes
 
 This section is normative. The registry of every diagnostic and trap code is
 `spec/diagnostics.md` (numbered `§09`).
 
 ## §08.1 Compilation phases and reporting order
 
-For both `lang check` and `lang run`, compilation runs in this order:
+For `lang check`, `lang run`, and `lang build`, compilation runs in this
+order:
 
 1. **Driver:** check CLI arguments and file extension, read the file (CLI usage
    errors exit 2, §08.4); check file-size limit (`E0205` at 1:1).
@@ -17,9 +18,12 @@ For both `lang check` and `lang run`, compilation runs in this order:
    (`E03xx`/`E04xx`, §03.7). On the first semantic error, emit it and stop with
    exit 1.
 5. **Lower/encode/verify** to the typed module with its type table and
-   bytecode version 2 (internal errors `E0000`).
-6. For **`lang run` only:** execute the bytecode VM. Runtime traps are
-   `R####` (§08.2).
+   bytecode version 3 (internal errors `E0000`); for native builds, optimize
+   (verified before/after passes) and emit C (`spec/runtime.md` §12).
+6. For **`lang run` (VM):** execute the bytecode VM. For **`lang build`** /
+   **`lang run --release`:** invoke the host C compiler with explicit argv and
+   link `librt`; a C compiler/link failure prints `lang: error: ...` and exits
+   1. Runtime traps are `R####` (§08.2).
 
 A conforming implementation MUST report **at most one diagnostic per
 invocation** and MUST use the phase order above. A lexical error anywhere in
@@ -46,6 +50,8 @@ line prefix). Trap messages are exact:
 | `R0001` | `division by zero` (for `/`); `modulo by zero` (for `%`) | integer `/` or `%` by zero |
 | `R0002` | `integer overflow` | signed `i32`/`i64` overflow in `+`, `-`, `*`, unary `-`, or `min / -1`, `min % -1` |
 | `R0003` | `call depth limit exceeded` | a user-function call would create active activation 1025 (max 1024) |
+| `R0004` | `thread creation failed` | `pthread_create` fails in a `spawn` |
+| `R0005` | `external call unavailable in VM` | VM/reference execution reaches an `extern "C"` call (native links it) |
 
 Exact stderr lines:
 
@@ -54,11 +60,14 @@ runtime error[R0001]: division by zero
 runtime error[R0001]: modulo by zero
 runtime error[R0002]: integer overflow
 runtime error[R0003]: call depth limit exceeded
+runtime error[R0004]: thread creation failed
+runtime error[R0005]: external call unavailable in VM
 runtime error[R0000]: internal VM error
 ```
 
 R0000 is the only trap whose message may carry an optional `: <detail>` suffix;
-the other messages MUST match exactly. Traps do not print a diagnostic block
+the other messages MUST match exactly. A trap in any thread (main or spawned)
+uses this same process-wide behavior and exit code 101 (§10.4). Traps do not print a diagnostic block
 with source line/caret. No value is returned to `main` on a trap; exit code is
 always 101.
 
@@ -113,7 +122,7 @@ bad.agr:2:9: error[E0304]: type mismatch in initializer
 | Exit code | Meaning |
 |---|---|
 | `0` | `lang check`: no diagnostics. `lang run`: program returned from `main` with low 8 bits equal to 0. `lang version` / `lang --help`: success. |
-| `1` | Compile-time diagnostic (`E01xx`/`E02xx`/`E03xx`) from `lang check` or `lang run`, or internal compiler error `E0000`. Nothing was executed. |
+| `1` | Compile-time diagnostic (`E01xx`/`E02xx`/`E03xx`/`E04xx`) from `lang check`/`lang run`/`lang build`, internal compiler error `E0000`, or native C compiler/link failure (`lang: error: ...`). Nothing was executed. |
 | `2` | CLI usage/environment error: unknown command or option, wrong number of operands, missing/extra argument, file extension not `.agr`, file cannot be opened/read. Printed as `lang: error: <message>` plus a usage line to stderr; no source diagnostic and no code. |
 | `101` | Runtime trap (`R####`) from `lang run`. |
 | `0..255` | Normal `lang run` completion: `main`'s returned `i32 & 0xFF` (so 1, 2, and 101 are also possible normal results; they are distinguishable by stderr and by the absence of compile diagnostic/trap output). |
@@ -122,6 +131,9 @@ Stream rules:
 
 * `lang check` prints **nothing** to stdout on success. On failure the
   diagnostic block (§08.3) goes to stderr; stdout remains empty.
+* `lang build` behaves like `lang check` for diagnostics; on success it prints
+  nothing (unless `--emit=c|ir` writes the generated C/IR to stdout) and exits
+  0 on successful native installation.
 * `lang run` compiles first; on compile failure the diagnostic goes to stderr
   (`stdout` empty) and exit is 1. On success only program output goes to stdout
   (from print builtins); a runtime trap prints its `runtime error[R####]` line
@@ -159,7 +171,9 @@ For a well-typed M1 program that stays within the documented limits:
   `R####` code.
 * There is no uninitialized read, no use-after-scope, no out-of-bounds access,
   no null dereference, no use-after-move, no dangling/aliasing mutable
-  reference, no data race, and no undefined numeric result.
+  reference, no data race in safe code (Send/Share + move semantics +
+  synchronized handle types, §10), and no undefined numeric result. FFI calls
+  use value-only C-compatible layouts (§11).
 * Memory exhaustion or host resource limits during compilation/execution are
   outside the language semantics; an implementation MUST reject inputs beyond
   the normative limits with the specified diagnostics (`E0205`, `R0003`) and
@@ -169,7 +183,7 @@ For a well-typed M1 program that stays within the documented limits:
 
 ## §08.8 Exit code summary for CLI operations
 
-| Invocation result | `lang check` | `lang run` |
+| Invocation result | `lang check` | `lang run` / `lang build` |
 |---|---|---|
 | success | 0 (stdout empty) | `main & 0xFF` (stdout = program output) |
 | lexical/syntax/semantic error | 1 (diagnostic to stderr) | 1 (diagnostic to stderr, no execution) |
@@ -178,4 +192,7 @@ For a well-typed M1 program that stays within the documented limits:
 | CLI usage/IO error | 2 (`lang: error: ...` to stderr) | 2 (same) |
 
 `lang version` and `lang --help` always exit 0 on success; extra/unknown
-arguments are usage errors exiting 2.
+arguments are usage errors exiting 2. `lang build` options (`-o`, `--emit=c|ir`,
+`-O0..-O3`, `--release`, `--no-check-elision`, `--backend=c`, `--link <input>`)
+and `lang run --release` are specified in §12.1 and
+`docs/reference/cli.md`.

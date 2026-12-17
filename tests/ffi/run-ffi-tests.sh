@@ -1,0 +1,77 @@
+#!/bin/sh
+# Native FFI interop tests. Usage: tests/ffi/run-ffi-tests.sh [lang-binary]
+set -eu
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
+LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/lang}}
+CC_BIN=${CC:-cc}
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/aegir-ffi.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+failed=0
+check() {
+    name=$1; shift
+    if "$@"; then
+        echo "PASS ffi/$name"
+    else
+        echo "FAIL ffi/$name"
+        failed=$((failed + 1))
+    fi
+}
+
+# 1. Check accepts extern declarations.
+check check "$LANG_BIN" check "$SCRIPT_DIR/ffi_tour.agr"
+
+# 2. Build helper object and link via lang build --link.
+"$CC_BIN" -std=c11 -O2 -Wall -Wextra -Werror -c "$SCRIPT_DIR/helper.c" -o "$TMP/helper.o"
+"$LANG_BIN" build "$SCRIPT_DIR/ffi_tour.agr" --link "$TMP/helper.o" -o "$TMP/ffi_tour"
+cat > "$TMP/expected" <<'EOT'
+42
+1000000000000
+true
+6
+9
+EOT
+if "$TMP/ffi_tour" > "$TMP/out" 2> "$TMP/err" && cmp -s "$TMP/out" "$TMP/expected" && [ ! -s "$TMP/err" ]; then
+    echo "PASS ffi/native_call"
+else
+    echo "FAIL ffi/native_call"
+    failed=$((failed + 1))
+fi
+
+# 3. VM reports R0005 for an extern call (native-only capability).
+set +e
+"$LANG_BIN" run "$SCRIPT_DIR/ffi_tour.agr" > "$TMP/vm_out" 2> "$TMP/vm_err"
+rc=$?
+set -e
+if [ "$rc" -eq 101 ] && [ ! -s "$TMP/vm_out" ] && [ "$(cat "$TMP/vm_err")" = "runtime error[R0005]: external call unavailable in VM" ]; then
+    echo "PASS ffi/vm_extern_trap"
+else
+    echo "FAIL ffi/vm_extern_trap (rc=$rc)"
+    failed=$((failed + 1))
+fi
+
+# 4. Release run path uses native backend and matches (libc symbol).
+printf '123\n' > "$TMP/libc_expected"
+if "$LANG_BIN" run --release "$SCRIPT_DIR/libc_tour.agr" > "$TMP/rel_out" 2> "$TMP/rel_err" && cmp -s "$TMP/rel_out" "$TMP/libc_expected" && [ ! -s "$TMP/rel_err" ]; then
+    echo "PASS ffi/run_release"
+else
+    echo "FAIL ffi/run_release"
+    failed=$((failed + 1))
+fi
+
+# 5. Release binary contains no compiler/VM symbols.
+if command -v nm >/dev/null 2>&1; then
+    if nm "$TMP/ffi_tour" 2>/dev/null | grep -Eq ' (vm_run|bc_decode|lex_source|parse_source|sema_check)$'; then
+        echo "FAIL ffi/no_vm_symbols"
+        failed=$((failed + 1))
+    else
+        echo "PASS ffi/no_vm_symbols"
+    fi
+else
+    echo "SKIP ffi/no_vm_symbols (nm unavailable)"
+fi
+
+if [ "$failed" -eq 0 ]; then
+    exit 0
+fi
+exit 1

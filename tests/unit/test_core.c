@@ -4,9 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "codegen/emit_c.h"
 #include "common/arena.h"
 #include "common/util.h"
 #include "ir/bytecode.h"
+#include "ir/layout.h"
+#include "ir/optimize.h"
+#include "runtime/rt.h"
 #include "vm/vm.h"
 
 static int failures = 0;
@@ -66,10 +70,11 @@ static void test_arena_and_bounds(void) {
 
 static void init_builtin_types(BcModule *m) {
     uint32_t i;
-    m->ntypes = 7;
-    m->types = (BcTypeDef *)calloc(7, sizeof(BcTypeDef));
+    m->ntypes = AEGIR_BUILTIN_TYPE_COUNT;
+    m->types = (BcTypeDef *)calloc(AEGIR_BUILTIN_TYPE_COUNT,
+                                   sizeof(BcTypeDef));
     CHECK(m->types != NULL);
-    for (i = 0; i < 7; i++) {
+    for (i = 0; i < AEGIR_BUILTIN_TYPE_COUNT; i++) {
         m->types[i].kind = i;
     }
 }
@@ -83,6 +88,10 @@ static BcModule make_minimal_module(int32_t value) {
     m.nfuncs = 1;
     m.funcs = (BcFunction *)calloc(1, sizeof(BcFunction));
     fn = &m.funcs[0];
+    fn->name = (uint8_t *)malloc(4);
+    CHECK(fn->name != NULL);
+    memcpy(fn->name, "main", 4);
+    fn->name_len = 4;
     fn->nparams = 0;
     fn->local_count = 0;
     fn->ret_type = TID_I32;
@@ -273,12 +282,13 @@ static void test_m1_cast_and_ref(void) {
     /* local i32; store 5; make_ref shared; deref_load; return */
     m = make_minimal_module(0);
     fn = &m.funcs[0];
-    m.ntypes = 8;
-    m.types = (BcTypeDef *)realloc(m.types, 8 * sizeof(BcTypeDef));
+    m.ntypes = AEGIR_BUILTIN_TYPE_COUNT + 1u;
+    m.types = (BcTypeDef *)realloc(
+        m.types, (AEGIR_BUILTIN_TYPE_COUNT + 1u) * sizeof(BcTypeDef));
     CHECK(m.types != NULL);
-    memset(&m.types[7], 0, sizeof(BcTypeDef));
-    m.types[7].kind = (uint32_t)TY_REF_SHARED;
-    m.types[7].base = TID_I32;
+    memset(&m.types[AEGIR_BUILTIN_TYPE_COUNT], 0, sizeof(BcTypeDef));
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].kind = (uint32_t)TY_REF_SHARED;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].base = TID_I32;
     fn->local_count = 1;
     fn->local_types = (TypeId *)calloc(1, sizeof(TypeId));
     fn->local_types[0] = TID_I32;
@@ -304,56 +314,354 @@ static void test_m1_struct_and_enum(void) {
     BcFunction *fn = &m.funcs[0];
 
     /* struct S { i32 a; i32 b; }: push 3; push 4; struct_new; field_get a */
-    m.ntypes = 8;
-    m.types = (BcTypeDef *)realloc(m.types, 8 * sizeof(BcTypeDef));
+    m.ntypes = AEGIR_BUILTIN_TYPE_COUNT + 1u;
+    m.types = (BcTypeDef *)realloc(
+        m.types, (AEGIR_BUILTIN_TYPE_COUNT + 1u) * sizeof(BcTypeDef));
     CHECK(m.types != NULL);
-    memset(&m.types[7], 0, sizeof(BcTypeDef));
-    m.types[7].kind = (uint32_t)TY_STRUCT;
-    m.types[7].nfields = 2;
-    m.types[7].field_types = (TypeId *)calloc(2, sizeof(TypeId));
-    m.types[7].field_types[0] = TID_I32;
-    m.types[7].field_types[1] = TID_I32;
+    memset(&m.types[AEGIR_BUILTIN_TYPE_COUNT], 0, sizeof(BcTypeDef));
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].kind = (uint32_t)TY_STRUCT;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].nfields = 2;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].field_types =
+        (TypeId *)calloc(2, sizeof(TypeId));
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].field_types[0] = TID_I32;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].field_types[1] = TID_I32;
     free(fn->code);
     fn->code_len = 5;
     fn->code = (BcInstr *)calloc(5, sizeof(BcInstr));
     set_ins(&fn->code[0], BC_PUSH_I32, 0, i64_bits(3));
     set_ins(&fn->code[1], BC_PUSH_I32, 0, i64_bits(4));
-    set_ins(&fn->code[2], BC_STRUCT_NEW, 7, 0);
-    set_ins(&fn->code[3], BC_FIELD_GET, 7, 0);
+    set_ins(&fn->code[2], BC_STRUCT_NEW, AEGIR_BUILTIN_TYPE_COUNT, 0);
+    set_ins(&fn->code[3], BC_FIELD_GET, AEGIR_BUILTIN_TYPE_COUNT, 0);
     set_ins(&fn->code[4], BC_RETURN_VALUE, 0, 0);
     CHECK(bc_verify(&m, &err));
     vr = vm_run(&m);
     CHECK(!vr.trapped);
     CHECK(vr.exit_value == 3);
-    set_ins(&fn->code[3], BC_FIELD_GET, 7, 2);
+    set_ins(&fn->code[3], BC_FIELD_GET, AEGIR_BUILTIN_TYPE_COUNT, 2);
     CHECK(!bc_verify(&m, &err));
     bc_module_destroy(&m);
 
     /* enum E { V(i32) }: push 7; enum_new; enum_payload; return */
     m = make_minimal_module(0);
     fn = &m.funcs[0];
-    m.ntypes = 8;
-    m.types = (BcTypeDef *)realloc(m.types, 8 * sizeof(BcTypeDef));
+    m.ntypes = AEGIR_BUILTIN_TYPE_COUNT + 1u;
+    m.types = (BcTypeDef *)realloc(
+        m.types, (AEGIR_BUILTIN_TYPE_COUNT + 1u) * sizeof(BcTypeDef));
     CHECK(m.types != NULL);
-    memset(&m.types[7], 0, sizeof(BcTypeDef));
-    m.types[7].kind = (uint32_t)TY_ENUM;
-    m.types[7].nvariants = 1;
-    m.types[7].variants = (BcVariantDef *)calloc(1, sizeof(BcVariantDef));
-    m.types[7].variants[0].nfields = 1;
-    m.types[7].variants[0].field_types =
+    memset(&m.types[AEGIR_BUILTIN_TYPE_COUNT], 0, sizeof(BcTypeDef));
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].kind = (uint32_t)TY_ENUM;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].nvariants = 1;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].variants =
+        (BcVariantDef *)calloc(1, sizeof(BcVariantDef));
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].variants[0].nfields = 1;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].variants[0].field_types =
         (TypeId *)calloc(1, sizeof(TypeId));
-    m.types[7].variants[0].field_types[0] = TID_I32;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].variants[0].field_types[0] = TID_I32;
     free(fn->code);
     fn->code_len = 4;
     fn->code = (BcInstr *)calloc(4, sizeof(BcInstr));
     set_ins(&fn->code[0], BC_PUSH_I32, 0, i64_bits(7));
-    set_ins(&fn->code[1], BC_ENUM_NEW, 7, ((uint64_t)1 << 32) | 0);
-    set_ins(&fn->code[2], BC_ENUM_PAYLOAD, 7, 0);
+    set_ins(&fn->code[1], BC_ENUM_NEW, AEGIR_BUILTIN_TYPE_COUNT,
+            ((uint64_t)1 << 32) | 0);
+    set_ins(&fn->code[2], BC_ENUM_PAYLOAD, AEGIR_BUILTIN_TYPE_COUNT, 0);
     set_ins(&fn->code[3], BC_RETURN_VALUE, 0, 0);
     CHECK(bc_verify(&m, &err));
     vr = vm_run(&m);
     CHECK(!vr.trapped);
     CHECK(vr.exit_value == 7);
+    bc_module_destroy(&m);
+}
+
+
+typedef struct HookStats {
+    int allocs;
+    int frees;
+} HookStats;
+
+static void *unit_alloc(size_t size, void *ctx) {
+    HookStats *hs = (HookStats *)ctx;
+    hs->allocs++;
+    return malloc(size == 0 ? 1 : size);
+}
+
+static void unit_free(void *ptr, void *ctx) {
+    HookStats *hs = (HookStats *)ctx;
+    hs->frees++;
+    free(ptr);
+}
+
+static void test_runtime_helpers(void) {
+    HookStats hs = {0, 0};
+    void *p;
+    char cbuf[4];
+    uint64_t lo = 0;
+    uint64_t hi = 0;
+    CHECK(rt_slice_checked(0, 0, 0, &lo, &hi));
+    CHECK(rt_slice_checked(1, 3, 3, &lo, &hi) && lo == 1 && hi == 3);
+    CHECK(!rt_slice_checked(2, 1, 3, &lo, &hi));
+    CHECK(!rt_slice_checked(0, 4, 3, &lo, &hi));
+    CHECK(rt_cstr(cbuf, sizeof(cbuf), (const uint8_t *)"abc", 3));
+    CHECK(cbuf[0] == 'a' && cbuf[2] == 'c' && cbuf[3] == '\0');
+    CHECK(!rt_cstr(cbuf, 3, (const uint8_t *)"abc", 3));
+    CHECK(rt_add_i32(2, 3) == 5);
+    CHECK(rt_sub_i32(2, 3) == -1);
+    CHECK(rt_mul_i32(-4, 5) == -20);
+    CHECK(rt_div_i32(-7, 2) == -3);
+    CHECK(rt_mod_i32(-7, 2) == -1);
+    CHECK(rt_neg_i32(7) == -7);
+    CHECK(rt_add_i64(10, 20) == 30);
+    CHECK(rt_sub_i64(10, 20) == -10);
+    CHECK(rt_mul_i64(-3, 7) == -21);
+    CHECK(rt_div_i64(-7, 2) == -3);
+    CHECK(rt_mod_i64(-7, 2) == -1);
+    CHECK(rt_neg_i64(9) == -9);
+    CHECK(rt_div_u32(9, 2) == 4 && rt_mod_u32(9, 2) == 1);
+    CHECK(rt_div_u64(9, 2) == 4 && rt_mod_u64(9, 2) == 1);
+    CHECK(rt_bits_i32(0xFFFFFFFFu) == -1);
+    CHECK(rt_bits_i64(UINT64_MAX) == -1);
+    rt_set_allocator(unit_alloc, unit_free, &hs);
+    p = rt_alloc(16);
+    CHECK(p != NULL);
+    rt_free(p);
+    p = rt_calloc(4, 8);
+    CHECK(p != NULL);
+    rt_free(p);
+    CHECK(hs.allocs == 2 && hs.frees == 2);
+    CHECK(rt_calloc(SIZE_MAX, 2) == NULL);
+    rt_set_allocator(NULL, NULL, NULL);
+    {
+        uint64_t a0 = rt_alloc_count();
+        uint64_t f0 = rt_free_count();
+        p = rt_alloc(0);
+        CHECK(p != NULL);
+        rt_free(p);
+        CHECK(rt_alloc_count() == a0 + 1u && rt_free_count() == f0 + 1u);
+    }
+    {
+        int i;
+        for (i = 0; i < 1024; i++) {
+            rt_frame_enter();
+        }
+        for (i = 0; i < 1024; i++) {
+            rt_frame_leave();
+        }
+    }
+}
+
+static void unit_thread_fn(void *arg) {
+    long *v = (long *)arg;
+    *v = *v + 1;
+}
+
+static void test_runtime_concurrency(void) {
+    RtChan *c = rt_chan_create(2);
+    RtMutex *m;
+    RtAtomic *a;
+    RtThread *t;
+    long counter = 0;
+    int64_t out = 0;
+    CHECK(rt_chan_send(c, 1));
+    CHECK(rt_chan_send(c, 2));
+    CHECK(rt_chan_recv(c, &out) && out == 1);
+    CHECK(rt_chan_send(c, 3));
+    rt_chan_close(c);
+    CHECK(!rt_chan_send(c, 4));
+    CHECK(rt_chan_recv(c, &out) && out == 2);
+    CHECK(rt_chan_recv(c, &out) && out == 3);
+    CHECK(!rt_chan_recv(c, &out));
+    m = rt_mutex_create();
+    rt_mutex_lock(m);
+    rt_mutex_unlock(m);
+    a = rt_atomic_create(10);
+    CHECK(rt_atomic_load(a) == 10);
+    rt_atomic_store(a, 12);
+    CHECK(rt_atomic_load(a) == 12);
+    CHECK(rt_atomic_add(a, 3) == 12);
+    CHECK(rt_atomic_load(a) == 15);
+    CHECK(rt_atomic_cas(a, 15, 20) == 15);
+    CHECK(rt_atomic_cas(a, 0, 99) == 20);
+    CHECK(rt_atomic_load(a) == 20);
+    t = rt_thread_spawn(unit_thread_fn, &counter);
+    rt_thread_join(t);
+    CHECK(counter == 1);
+}
+
+static void test_layout(void) {
+    BcModule m;
+    TypeLayout tl;
+    uint32_t off = 0;
+    bc_module_init(&m);
+    init_builtin_types(&m);
+    m.ntypes = AEGIR_BUILTIN_TYPE_COUNT + 2u;
+    m.types = (BcTypeDef *)realloc(
+        m.types, (AEGIR_BUILTIN_TYPE_COUNT + 2u) * sizeof(BcTypeDef));
+    memset(&m.types[AEGIR_BUILTIN_TYPE_COUNT], 0, sizeof(BcTypeDef));
+    memset(&m.types[AEGIR_BUILTIN_TYPE_COUNT + 1u], 0, sizeof(BcTypeDef));
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].kind = (uint32_t)TY_STRUCT;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].nfields = 3;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].field_types =
+        (TypeId *)calloc(3, sizeof(TypeId));
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].field_types[0] = TID_BOOL;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].field_types[1] = TID_I64;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT].field_types[2] = TID_I32;
+    CHECK(layout_type(&m, AEGIR_BUILTIN_TYPE_COUNT, &tl));
+    CHECK(tl.size == 24 && tl.align == 8);
+    CHECK(layout_struct_field(&m, AEGIR_BUILTIN_TYPE_COUNT, 0, &off, NULL)
+          && off == 0);
+    CHECK(layout_struct_field(&m, AEGIR_BUILTIN_TYPE_COUNT, 1, &off, NULL)
+          && off == 8);
+    CHECK(layout_struct_field(&m, AEGIR_BUILTIN_TYPE_COUNT, 2, &off, NULL)
+          && off == 16);
+    CHECK(layout_type(&m, TID_STR, &tl) && tl.size == 16 && tl.align == 8);
+    m.types[AEGIR_BUILTIN_TYPE_COUNT + 1u].kind = (uint32_t)TY_ENUM;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT + 1u].nvariants = 2;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT + 1u].variants =
+        (BcVariantDef *)calloc(2, sizeof(BcVariantDef));
+    m.types[AEGIR_BUILTIN_TYPE_COUNT + 1u].variants[0].nfields = 0;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT + 1u].variants[1].nfields = 1;
+    m.types[AEGIR_BUILTIN_TYPE_COUNT + 1u].variants[1].field_types =
+        (TypeId *)calloc(1, sizeof(TypeId));
+    m.types[AEGIR_BUILTIN_TYPE_COUNT + 1u].variants[1].field_types[0] =
+        TID_I32;
+    CHECK(layout_type(&m, AEGIR_BUILTIN_TYPE_COUNT + 1u, &tl));
+    CHECK(tl.size == 8 && tl.align == 4);
+    CHECK(layout_enum_variant(&m, AEGIR_BUILTIN_TYPE_COUNT + 1u, 1, &off,
+                              NULL) && off == 4);
+    bc_module_destroy(&m);
+}
+
+static void test_optimizer_and_emitter(void) {
+    BcModule m = make_minimal_module(0);
+    BcFunction *fn = &m.funcs[0];
+    OptStats stats;
+    const char *err = NULL;
+    char *c1 = NULL;
+    char *c2 = NULL;
+    char *ir1 = NULL;
+    char *ir2 = NULL;
+    size_t n1 = 0, n2 = 0, in1 = 0, in2 = 0;
+    EmitCOptions eo;
+    VmResult vr;
+    memset(&eo, 0, sizeof(eo));
+    free(fn->code);
+    fn->code_len = 6;
+    fn->code = (BcInstr *)calloc(6, sizeof(BcInstr));
+    set_ins(&fn->code[0], BC_PUSH_I32, 0, i64_bits(2));
+    set_ins(&fn->code[1], BC_PUSH_I32, 0, i64_bits(3));
+    set_ins(&fn->code[2], BC_ADD_I32, 0, 0);
+    set_ins(&fn->code[3], BC_PUSH_I32, 0, i64_bits(0));
+    set_ins(&fn->code[4], BC_ADD_I32, 0, 0);
+    set_ins(&fn->code[5], BC_RETURN_VALUE, 0, 0);
+    CHECK(optimize_module(&m, 2, true, &stats, &err));
+    CHECK(stats.folded >= 1);
+    CHECK(stats.elided >= 1);
+    CHECK(bc_verify(&m, &err));
+    vr = vm_run(&m);
+    CHECK(!vr.trapped && vr.exit_value == 5);
+    CHECK(emit_c_module(&m, &eo, &c1, &n1, &err));
+    CHECK(emit_c_module(&m, &eo, &c2, &n2, &err));
+    CHECK(n1 == n2 && memcmp(c1, c2, n1) == 0);
+    CHECK(strstr(c1, "rt_print") == NULL);
+    CHECK(strstr(c1, "ag_fn_0") != NULL);
+    CHECK(bc_format_ir(&m, &ir1, &in1, &err));
+    CHECK(bc_format_ir(&m, &ir2, &in2, &err));
+    CHECK(in1 == in2 && memcmp(ir1, ir2, in1) == 0);
+    CHECK(strstr(ir1, "ir version 3") != NULL);
+    free(c1);
+    free(c2);
+    free(ir1);
+    free(ir2);
+    bc_module_destroy(&m);
+
+    /* --no-check-elision disables identity elision while keeping semantics. */
+    m = make_minimal_module(0);
+    fn = &m.funcs[0];
+    fn->local_count = 1;
+    fn->local_types = (TypeId *)calloc(1, sizeof(TypeId));
+    fn->local_types[0] = TID_I32;
+    free(fn->code);
+    fn->code_len = 5;
+    fn->code = (BcInstr *)calloc(5, sizeof(BcInstr));
+    set_ins(&fn->code[0], BC_PUSH_I32, 0, i64_bits(7));
+    set_ins(&fn->code[1], BC_STORE, 0, 0);
+    set_ins(&fn->code[2], BC_LOAD, 0, 0);
+    set_ins(&fn->code[3], BC_PUSH_I32, 0, i64_bits(0));
+    set_ins(&fn->code[4], BC_ADD_I32, 0, 0);
+    /* add return terminator */
+    fn->code = (BcInstr *)realloc(fn->code, 6 * sizeof(BcInstr));
+    fn->code_len = 6;
+    set_ins(&fn->code[5], BC_RETURN_VALUE, 0, 0);
+    CHECK(optimize_module(&m, 2, false, &stats, &err));
+    CHECK(stats.elided == 0);
+    CHECK(bc_verify(&m, &err));
+    vr = vm_run(&m);
+    CHECK(!vr.trapped && vr.exit_value == 7);
+    bc_module_destroy(&m);
+
+    m = make_minimal_module(0);
+    fn = &m.funcs[0];
+    fn->local_count = 1;
+    fn->local_types = (TypeId *)calloc(1, sizeof(TypeId));
+    fn->local_types[0] = TID_I32;
+    free(fn->code);
+    fn->code_len = 6;
+    fn->code = (BcInstr *)calloc(6, sizeof(BcInstr));
+    set_ins(&fn->code[0], BC_PUSH_I32, 0, i64_bits(7));
+    set_ins(&fn->code[1], BC_STORE, 0, 0);
+    set_ins(&fn->code[2], BC_LOAD, 0, 0);
+    set_ins(&fn->code[3], BC_PUSH_I32, 0, i64_bits(0));
+    set_ins(&fn->code[4], BC_ADD_I32, 0, 0);
+    set_ins(&fn->code[5], BC_RETURN_VALUE, 0, 0);
+    CHECK(optimize_module(&m, 2, true, &stats, &err));
+    CHECK(stats.elided >= 1);
+    CHECK(bc_verify(&m, &err));
+    vr = vm_run(&m);
+    CHECK(!vr.trapped && vr.exit_value == 7);
+    bc_module_destroy(&m);
+
+    /* Trap preservation: 1 / 0 must not be folded away. */
+    m = make_minimal_module(0);
+    fn = &m.funcs[0];
+    free(fn->code);
+    fn->code_len = 4;
+    fn->code = (BcInstr *)calloc(4, sizeof(BcInstr));
+    set_ins(&fn->code[0], BC_PUSH_I32, 0, i64_bits(1));
+    set_ins(&fn->code[1], BC_PUSH_I32, 0, i64_bits(0));
+    set_ins(&fn->code[2], BC_DIV_I32, 0, 0);
+    set_ins(&fn->code[3], BC_RETURN_VALUE, 0, 0);
+    CHECK(optimize_module(&m, 2, true, &stats, &err));
+    CHECK(bc_verify(&m, &err));
+    vr = vm_run(&m);
+    CHECK(vr.trapped && vr.trap == VM_TRAP_R0001_DIV);
+    bc_module_destroy(&m);
+
+    /* Extern declaration survives v3 bytecode roundtrip. */
+    m = make_minimal_module(3);
+    m.nfuncs = 2;
+    m.funcs = (BcFunction *)realloc(m.funcs, 2 * sizeof(BcFunction));
+    memset(&m.funcs[1], 0, sizeof(BcFunction));
+    {
+        BcBuffer buf;
+        BcModule dec;
+        m.funcs[1].name = (uint8_t *)malloc(3);
+        memcpy(m.funcs[1].name, "ext", 3);
+        m.funcs[1].name_len = 3;
+        m.funcs[1].flags = BC_FUNC_EXTERN;
+        m.funcs[1].nparams = 1;
+        m.funcs[1].local_count = 1;
+        m.funcs[1].local_types = (TypeId *)calloc(1, sizeof(TypeId));
+        m.funcs[1].local_types[0] = TID_I32;
+        m.funcs[1].ret_type = TID_I32;
+        CHECK(bc_verify(&m, &err));
+        CHECK(bc_encode(&m, &buf, &err));
+        CHECK(bc_decode(buf.data, buf.len, &dec, &err));
+        CHECK(bc_verify(&dec, &err));
+        CHECK(dec.nfuncs == 2 && dec.funcs[1].flags == BC_FUNC_EXTERN);
+        CHECK(dec.funcs[1].name_len == 3 &&
+              memcmp(dec.funcs[1].name, "ext", 3) == 0);
+        bc_buffer_free(&buf);
+        bc_module_destroy(&dec);
+    }
     bc_module_destroy(&m);
 }
 
@@ -364,6 +672,10 @@ int main(void) {
     test_decoder_rejects();
     test_m1_cast_and_ref();
     test_m1_struct_and_enum();
+    test_runtime_helpers();
+    test_runtime_concurrency();
+    test_layout();
+    test_optimizer_and_emitter();
     if (failures != 0) {
         fprintf(stderr, "%d unit check(s) failed\n", failures);
         return 1;

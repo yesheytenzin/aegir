@@ -1,6 +1,6 @@
-# Aegir M1 language reference
+# Aegir M2 language reference
 
-This page is the user-friendly reference for Aegir `0.2.0-m1` (M1). The
+This page is the user-friendly reference for Aegir `0.3.0-m2` (M2). The
 normative specification is [`spec/`](../../spec/00-overview.md) and the
 normative grammar is [`grammar/grammar.ebnf`](../../grammar/grammar.ebnf); if
 this page and the specification disagree, the specification wins. Aegir is a
@@ -30,22 +30,24 @@ semicolon insertion, no `:=`, and no type-inference binding syntax.
 ### Identifiers and keywords
 
 Identifiers are ASCII `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, max **255**
-bytes (`E0105`). `_` alone is valid. The **20 reserved keywords** are:
+bytes (`E0105`). `_` alone is valid. The **25 reserved keywords** are:
 
 | Category | Keywords |
 |---|---|
-| Built-in type keywords | `void` `bool` `i32` `i64` `u32` `u64` `str` |
+| Built-in type keywords | `void` `bool` `i32` `i64` `u32` `u64` `str` `chan` `mutex` `atomic` |
 | Boolean literals | `true` `false` |
 | Control keywords | `if` `else` `while` `return` `break` `continue` |
 | M1 declarations/types/matching | `struct` `enum` `match` `mut` `as` |
+| M2 FFI/concurrency | `extern` `spawn` |
 
 `mut` appears only in `&mut T` / `&mut x`; ordinary locals and parameters are
 mutable bindings as in M0 (there is no `mut` declaration modifier). No other
 words are reserved: `for`, `loop`, `let`, `import`, `Option`, `null`, etc. are
 ordinary identifiers (and may produce syntax/type errors where unsupported).
-The seven builtin names (`print_i32`, `print_i64`, `print_u32`, `print_u64`,
-`print_str`, `print_bool`, `print_nl`) are ordinary identifiers predeclared in
-the function namespace.
+`Thread` is a predeclared type name (not a keyword); a user type named
+`Thread` is `E0302`. The 21 builtin names listed under
+[Builtin functions](language.md#builtin-functions) are ordinary identifiers
+predeclared in the function namespace.
 
 ### Literals
 
@@ -110,7 +112,9 @@ The authoritative grammar is [`grammar/grammar.ebnf`](../../grammar/grammar.ebnf
 
 ```ebnf
 program        = { top_decl } , eof ;
-top_decl       = function_decl | struct_decl | enum_decl ;
+top_decl       = function_decl | extern_decl | struct_decl | enum_decl ;
+extern_decl    = "extern" , string_literal , type , identifier ,
+                 "(" , [ param_list ] , ")" , ";" ;
 struct_decl    = "struct" , identifier , "{" , field_decl , { field_decl } , "}" ;
 field_decl     = type , identifier , ";" ;
 enum_decl      = "enum" , identifier , "{" , variant_decl ,
@@ -120,7 +124,8 @@ function_decl  = type , identifier , "(" , [ param_list ] , ")" , block ;
 param_list     = param , { "," , param } ;
 param          = type , identifier ;
 type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ;
-builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str" ;
+builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str"
+               | "chan" | "mutex" | "atomic" ;
 
 block          = "{" , { block_item } , "}" ;
 block_item     = statement | local_decl ;
@@ -148,11 +153,12 @@ unary_expr     = "-" , unary_expr | "!" , unary_expr
                | postfix_expr ;
 postfix_expr   = primary_expr , { "." , identifier } ;
 primary_expr   = int_literal | bool_literal | string_literal
-               | call_expr | variant_expr | struct_lit | identifier
-               | "(" , expression , ")" ;
+               | call_expr | variant_expr | struct_lit | spawn_expr
+               | identifier | "(" , expression , ")" ;
 call_expr      = identifier , "(" , [ argument_list ] , ")" ;
 variant_expr   = identifier , "::" , identifier ,
                  [ "(" , [ argument_list ] , ")" ] ;
+spawn_expr     = "spawn" , identifier , "(" , [ argument_list ] , ")" ;
 struct_lit     = identifier , "{" , [ field_init , { "," , field_init } ] , "}" ;
 field_init     = identifier , ":" , expression ;
 argument_list  = expression , { "," , expression } ;
@@ -160,9 +166,10 @@ argument_list  = expression , { "," , expression } ;
 
 ### Lookahead and structural rules
 
-- Top level: `struct`/`enum` start type declarations; a type-start token followed
-  by an identifier starts a function declaration; anything else is `E0201`
-  (with the `E0204` malformed-declaration cases).
+- Top level: `struct`/`enum` start type declarations; `extern` starts an
+  `extern_decl`; a type-start token followed by an identifier starts a function
+  declaration; anything else is `E0201` (with the `E0204` malformed-declaration
+  cases).
 - Block item: a builtin type, a reference local-declaration shape, or
   `IDENT IDENT` starts `local_decl`; `IDENT "="` and lvalues followed by `=`
   start assignment; other expression starts produce expression statements;
@@ -171,7 +178,8 @@ argument_list  = expression , { "," , expression } ;
 - Unbraced `if`/`else`/`while`/match-arm bodies cannot contain declarations
   (`E0204`).
 - Primary expressions: `IDENT "("` is a call; `IDENT "::"` is an enum
-  constructor; `IDENT "{"` is a struct literal; other `IDENT` is a variable.
+  constructor; `IDENT "{"` is a struct literal; `spawn IDENT "("` is a
+  `spawn_expr`; other `IDENT` is a variable.
 - Assignment is a statement parsed as expression `=` expression only if the
   left side is an lvalue (`identifier`, `identifier.identifier...`, or
   `*identifier`); otherwise `=` is `E0202` missing `;`. No chained/compound
@@ -225,6 +233,10 @@ M1 types:
 | `i32`, `i64` | signed two's-complement integer ranges; Copy |
 | `u32`, `u64` | unsigned integer ranges; Copy |
 | `str` | immutable byte string 0..65,535 bytes; Copy |
+| `chan` | Copy Send/Share handle carrying `i64` messages |
+| `mutex` | Copy Send/Share OS mutex handle |
+| `atomic` | Copy Send/Share sequentially consistent i64 atomic |
+| `Thread` | predeclared move-only join handle (not Send), consumed by `join`/`detach` |
 | `struct Name { ... }` | product type with 1..16 Copy scalar fields; **move-only** |
 | `enum Name { ... }` | sum type with 1..64 variants and 0..16 Copy scalar payloads each; **move-only** |
 | `&T`, `&mut T` | non-owning shared/mutable reference views; **only allowed as parameter types**; Copy view, not storable |
@@ -448,7 +460,7 @@ functions/types, methods, imports, packages, or manifests in M1.
   `void`, built-in scalar/str, or user struct/enum (returning struct/enum
   moves the value); reference return types are `E0327`. A bodyless function
   `i32 f();` is `E0204` at `;`.
-- Function names share one namespace with the seven builtins. Duplicate
+- Function names share one namespace with the builtins. Duplicate
   function names (`E0302`), function name as value (`E0316`), unknown callee
   (`E0318`), wrong arg count (`E0305`), wrong arg type (`E0306`), literal
   range (`E0317`). Functions are not values; calls only target identifiers.
@@ -484,6 +496,20 @@ functions/types, methods, imports, packages, or manifests in M1.
 | `print_str` | `(str) -> void` | exact bytes, no quotes/newline |
 | `print_bool` | `(bool) -> void` | `true` or `false` |
 | `print_nl` | `() -> void` | exactly one LF byte |
+| `chan_create` | `(i32) -> chan` | create bounded (>0) or unbounded (<=0) `i64` channel |
+| `chan_send` | `(chan, i64) -> bool` | block while full; `false` if closed |
+| `chan_recv` | `(chan, &mut i64) -> bool` | block while empty; `false` when closed+drained |
+| `chan_close` | `(chan) -> void` | close and wake waiters; buffered messages drain |
+| `mutex_create` | `() -> mutex` | create unlocked OS mutex |
+| `mutex_lock` | `(mutex) -> void` | acquire (blocking, non-reentrant) |
+| `mutex_unlock` | `(mutex) -> void` | release |
+| `atomic_create` | `(i64) -> atomic` | create seq_cst atomic |
+| `atomic_load` | `(atomic) -> i64` | seq_cst load |
+| `atomic_store` | `(atomic, i64) -> void` | seq_cst store |
+| `atomic_add` | `(atomic, i64) -> i64` | wrapping add; return previous value |
+| `atomic_cas` | `(atomic, i64, i64) -> i64` | compare-and-swap; return observed value |
+| `join` | `(Thread) -> void` | consume handle; wait for worker |
+| `detach` | `(Thread) -> void` | consume handle; detach worker |
 
 Builtins cannot be redeclared (`E0302`), used as values (`E0316`), or called
 with wrong count/type (`E0305`/`E0306`, literal range `E0317`). A local may
@@ -688,3 +714,88 @@ Key M1 codes:
 - [Coverage map](coverage.md)
 - [Getting started](../guide/getting-started.md)
 - [Migration 0.2.0-m1](../guide/migration/0.2.0-m1.md)
+
+## M2 additions
+
+### `extern "C"` FFI
+
+`extern "C" Type name(Type param, ...);` declares a host C function at top
+level. Only `"C"` is accepted (other ABI strings `E0330`). Signature types
+must be `void` (return only), `bool`, `i32`/`i64`/`u32`/`u64`, or a flat
+`struct` of those fields; `str`, references, `chan`/`mutex`/`atomic`, `Thread`,
+enums, and `void` parameters are `E0330`. Extern declarations share the
+function namespace (`E0302` duplicates), may be called like normal functions
+(`E0305`/`E0306`), and `main` must be defined (`E0315` for `extern main`).
+
+Native builds link and call the C symbol; the dev VM and reference interpreter
+trap `R0005` if an extern call executes. Ownership transfers are value-only
+(no pointers/strings/callbacks in M2). `lang build --link <obj>` links
+helpers. Full rules: [`spec/ffi.md`](../../spec/ffi.md).
+
+```agr
+extern "C" i32 abs(i32 x);
+i32 main() {
+    print_i32(abs(-5));
+    print_nl();
+    return 0;
+}
+```
+
+Native output `5`; VM exit 101 with `R0005`.
+
+### Threads, channels, mutexes, atomics
+
+`spawn worker(args...)` starts a defined top-level `void` function on a 1:1 OS
+thread and returns a move-only `Thread`. Arguments evaluate left-to-right and
+must be Send; references `&T`/`&mut T` and `Thread` are not Send (`E0332`).
+`join(t)` blocks; `detach(t)` detaches; both consume `t`, so reuse is `E0401`.
+Discarding a `Thread` value is `E0331`. Non-void/extern/builtin spawn targets
+are `E0331`; unknown targets `E0318`.
+
+`chan`, `mutex`, and `atomic` are Copy Send/Share handles. `chan` carries
+`i64` messages with bounded (`capacity > 0`) or unbounded (`capacity <= 0`)
+buffering; `chan_close` wakes waiters and `chan_recv` drains buffered messages
+before returning `false`. Atomics are sequentially consistent; `atomic_add`
+wraps modulo 2^64 and returns the previous value; `atomic_cas` returns the
+observed value. A trap in any thread flushes stdout, prints the trap line, and
+exits 101. Details: [`spec/concurrency.md`](../../spec/concurrency.md).
+
+```agr
+void worker(chan c) {
+    chan_send(c, 42);
+}
+i32 main() {
+    chan c = chan_create(1);
+    Thread t = spawn worker(c);
+    i64 v = 0;
+    if (chan_recv(c, &mut v)) {
+        print_i64(v);
+        print_nl();
+    }
+    join(t);
+    return 0;
+}
+```
+
+Expected output: `42`.
+
+### Native builds and `--emit`
+
+`lang build file.agr` lowers to verified bytecode v3, runs the cheap verified
+optimizer (`-O2`, `--no-check-elision` to disable identity check elision),
+emits deterministic C11, compiles with `cc -Wall -Wextra -Werror`, and links
+`librt`. `--emit=c`/`--emit=ir` print generated C/IR to stdout;
+`lang run --release` builds and runs natively. See
+[`docs/internals/abi.md`](../internals/abi.md),
+[`docs/internals/optimizer.md`](../internals/optimizer.md), and
+[`spec/runtime.md`](../../spec/runtime.md).
+
+### M2 diagnostics and traps
+
+| Code | Meaning |
+|---|---|
+| `E0330` | invalid extern declaration (ABI or FFI-unsafe signature type) |
+| `E0331` | invalid spawn target or discarded `Thread` expression |
+| `E0332` | spawn argument is not Send (reference or `Thread`) |
+| `R0004` | thread creation failed |
+| `R0005` | external call unavailable in VM/reference interpreter |

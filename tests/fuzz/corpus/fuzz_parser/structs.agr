@@ -1,0 +1,62 @@
+// test: structs
+// expect: 40
+// expect: 12
+// expect: 42
+// expect: 3
+// expect: 30
+// expect: 9
+// expect: 2
+// expect: 1
+// expect: 3
+struct Point { i32 x; i32 y; }
+struct Box { i32 v; }
+struct Pair { i32 a; i32 b; }
+
+i32 sum(Point p) {
+    return p.x + p.y;
+}
+
+Point make(i32 a, i32 b) {
+    return Point { x: a, y: b };
+}
+
+i32 emit(i32 v) {
+    print_i32(v);
+    print_nl();
+    return v;
+}
+
+Pair make_pair() {
+    return Pair { b: emit(2), a: emit(1) };
+}
+
+i32 main() {
+    Point p = Point { y: 2, x: 40 };
+    print_i32(p.x);
+    print_nl();
+    p.x = 10;
+    print_i32(p.x + p.y);
+    print_nl();
+    Point q = make(20, 22);
+    print_i32(sum(q));
+    print_nl();
+    Point r = Point { x: 1, y: 2 };
+    Point s = r;
+    print_i32(s.x + s.y);
+    print_nl();
+    r = Point { x: 5, y: 6 };
+    print_i32(r.x * r.y);
+    print_nl();
+    Box b = Box { v: 7 };
+    i32 k = 0;
+    while (k < 2) {
+        b.v = b.v + 1;
+        k = k + 1;
+    }
+    print_i32(b.v);
+    print_nl();
+    Pair pr = make_pair();
+    print_i32(pr.a + pr.b);
+    print_nl();
+    return 0;
+}

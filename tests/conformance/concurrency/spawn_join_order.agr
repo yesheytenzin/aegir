@@ -1,0 +1,15 @@
+// expect: 7
+void set(chan c, i64 v) {
+    chan_send(c, v);
+}
+i32 main() {
+    chan c = chan_create(1);
+    Thread t = spawn set(c, 7);
+    join(t);
+    i64 v = 0;
+    if (chan_recv(c, &mut v)) {
+        print_i64(v);
+        print_nl();
+    }
+    return 0;
+}

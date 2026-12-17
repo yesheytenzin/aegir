@@ -1,0 +1,8 @@
+// expect-error: E0401
+void worker() { }
+i32 main() {
+    Thread t = spawn worker();
+    join(t);
+    join(t);
+    return 0;
+}

@@ -17,18 +17,42 @@ typedef enum BuiltinId {
     BI_PRINT_STR,
     BI_PRINT_BOOL,
     BI_PRINT_NL,
+    BI_CHAN_CREATE,
+    BI_CHAN_SEND,
+    BI_CHAN_RECV,
+    BI_CHAN_CLOSE,
+    BI_MUTEX_CREATE,
+    BI_MUTEX_LOCK,
+    BI_MUTEX_UNLOCK,
+    BI_ATOMIC_CREATE,
+    BI_ATOMIC_LOAD,
+    BI_ATOMIC_STORE,
+    BI_ATOMIC_ADD,
+    BI_ATOMIC_CAS,
+    BI_JOIN,
+    BI_DETACH,
     BI_COUNT
 } BuiltinId;
+
+#define SEMA_MAX_BUILTIN_PARAMS 3u
+
+typedef struct BuiltinParam {
+    TypeId type;
+    bool is_ref;
+    bool is_mut;
+} BuiltinParam;
 
 typedef struct BuiltinSig {
     const char *name;
     size_t name_len;
-    bool has_param;
-    TypeId param_type;
+    uint32_t nparams;
+    BuiltinParam params[SEMA_MAX_BUILTIN_PARAMS];
     TypeId return_type;
 } BuiltinSig;
 
 extern const BuiltinSig SEMA_BUILTINS[BI_COUNT];
+
+#define SEMA_THREAD_TYPE_NAME "Thread"
 
 /* Typecheck the program, annotating AST nodes with resolved types, call
  * targets, local slots, function local-type tables, and Program.main_index.

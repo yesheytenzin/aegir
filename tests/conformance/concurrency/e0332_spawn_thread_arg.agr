@@ -1,0 +1,9 @@
+// expect-error: E0332
+void inner() { }
+void outer(Thread t) { join(t); }
+i32 main() {
+    Thread a = spawn inner();
+    Thread b = spawn outer(a);
+    join(b);
+    return 0;
+}

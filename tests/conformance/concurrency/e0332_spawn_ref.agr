@@ -1,0 +1,8 @@
+// expect-error: E0332
+void worker(&i32 x) { }
+i32 main() {
+    i32 x = 1;
+    Thread t = spawn worker(&x);
+    join(t);
+    return 0;
+}

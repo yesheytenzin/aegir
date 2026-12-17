@@ -1,4 +1,4 @@
-# Aegir M1 — Grammar
+# Aegir M2 — Grammar
 
 This section explains the normative grammar in `grammar/grammar.ebnf`. If this
 prose and `grammar/grammar.ebnf` ever disagree, `grammar/grammar.ebnf` is
@@ -15,7 +15,7 @@ authoritative and this file is defective. Terminal spellings are defined in
 
   | Context | Lookahead decision |
   |---|---|
-  | top-level item | `struct` starts `struct_decl`; `enum` starts `enum_decl`; `builtin_type`, `&`, `IDENT IDENT` or other type-start identifier shapes start `function_decl`; any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
+  | top-level item | `struct` starts `struct_decl`; `enum` starts `enum_decl`; `extern` starts `extern_decl`; `builtin_type`, `&`, `IDENT IDENT` or other type-start identifier shapes start `function_decl`; any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
   | block item | a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `match`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
   | statement (non-block body of `if`/`while`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204` |
   | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; other `IDENT` is an identifier expression; literals and `(` select themselves |
@@ -64,7 +64,9 @@ authoritative and this file is defective. Terminal spellings are defined in
 
 ```ebnf
 program        = { top_decl } , eof ;
-top_decl       = function_decl | struct_decl | enum_decl ;
+top_decl       = function_decl | extern_decl | struct_decl | enum_decl ;
+extern_decl    = "extern" , string_literal , type , identifier ,
+                 "(" , [ param_list ] , ")" , ";" ;
 struct_decl    = "struct" , identifier , "{" , field_decl , { field_decl } , "}" ;
 field_decl     = type , identifier , ";" ;
 enum_decl      = "enum" , identifier , "{" , variant_decl , { "," , variant_decl } , "}" ;
@@ -73,7 +75,8 @@ function_decl  = type , identifier , "(" , [ param_list ] , ")" , block ;
 param_list     = param , { "," , param } ;
 param          = type , identifier ;
 type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ;
-builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str" ;
+builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str"
+               | "chan" | "mutex" | "atomic" ;
 ```
 
 * A file is a single module consisting of zero or more top-level function and
@@ -87,8 +90,9 @@ builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str" ;
   (§03.9); unknown names are `E0303`. Reference types are permitted only as
   function parameter types; syntax parses them elsewhere and sema reports
   `E0327` (§06, §07).
-* Global variables, constants, prototypes, methods, and top-level statements
-  are not in M1 (`E0204`/`E0201`).
+* Global variables, constants, non-extern prototypes, methods, and top-level
+  statements are not in M2 (`E0204`/`E0201`). `extern "C" type name(params);`
+  is the only prototype form (§11).
 * Function bodies are blocks. No semicolon follows a function's closing `}`.
 * There are no explicit prototypes; forward references are resolved by
   collecting all type declarations and function signatures before checking
@@ -153,11 +157,12 @@ unary_expr     = "-" , unary_expr
                | postfix_expr ;
 postfix_expr   = primary_expr , { "." , identifier } ;
 primary_expr   = int_literal | bool_literal | string_literal
-               | call_expr | variant_expr | struct_lit
+               | call_expr | variant_expr | struct_lit | spawn_expr
                | identifier | "(" , expression , ")" ;
 call_expr      = identifier , "(" , [ argument_list ] , ")" ;
 variant_expr   = identifier , "::" , identifier ,
                  [ "(" , [ argument_list ] , ")" ] ;
+spawn_expr     = "spawn" , identifier , "(" , [ argument_list ] , ")" ;
 struct_lit     = identifier , "{" , [ field_init , { "," , field_init } ] , "}" ;
 field_init     = identifier , ":" , expression ;
 argument_list  = expression , { "," , expression } ;
@@ -204,10 +209,10 @@ The normative file `grammar/grammar.ebnf` contains exactly these productions:
 
 | Production | Section |
 |---|---|
-| `program`, `top_decl`, `struct_decl`, `field_decl`, `enum_decl`, `variant_decl`, `function_decl`, `param_list`, `param`, `type`, `builtin_type` | §02.2, §06 |
+| `program`, `top_decl`, `extern_decl`, `struct_decl`, `field_decl`, `enum_decl`, `variant_decl`, `function_decl`, `param_list`, `param`, `type`, `builtin_type` | §02.2, §06, §11 |
 | `block`, `block_item`, `statement` | §02.3 |
 | `local_decl`, `if_stmt`, `while_stmt`, `match_stmt`, `match_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `expr_stmt`, `empty_stmt` | §02.3, §05 |
-| `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `struct_lit`, `field_init`, `argument_list` | §02.4, §04 |
+| `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list` | §02.4, §04, §10 |
 | `int_literal`, `bool_literal`, `string_literal`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01 |
 
 ## §02.6 Parser limits
@@ -327,3 +332,21 @@ classified two ways, the classification is fixed by the lookahead rules in
 is present, initializer expression missing), `i32 x;` is `E0202` (missing `=`),
 `i32 x = 1;` at top level is `E0204` (global variable), and `i32 x = 1`
 inside a block missing `;` is `E0202` at EOF/`}`.
+
+## §02.8 M2 grammar additions
+
+M2 appends two productions without renaming or removing any M1 production:
+
+* `extern_decl` — `extern "C"` FFI declaration at top level (§11.1). The ABI
+  string is parsed as a `string_literal`; any string other than `"C"` is
+  `E0330` (sema), and a non-string token after `extern` is `E0202`. An `extern`
+  inside a block is `E0204`.
+* `spawn_expr` — `spawn identifier ( [argument_list] )` primary expression
+  (§10.1). `spawn` is an expression-start token; a `spawn` expression statement
+  is parsed normally and rejected by sema with `E0331` because a `Thread`
+  value must be bound and joined/detached.
+
+`builtin_type` gains `chan`, `mutex`, and `atomic`; `Thread` is a predeclared
+type identifier resolved by sema (not a keyword and not a new production). The
+precedence table is unchanged: `spawn` is a primary expression with highest
+binding power.

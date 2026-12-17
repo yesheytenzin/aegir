@@ -1,0 +1,6 @@
+// expect-error: E0331
+i32 main() {
+    Thread t = spawn print_nl();
+    join(t);
+    return 0;
+}
