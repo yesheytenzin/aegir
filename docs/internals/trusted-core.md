@@ -34,9 +34,10 @@ justified by tests, verification, or an explicit waiver.
   timeout-bounded; not trusted for built-in soundness; identity recorded.
 * **Linked FFI libraries** (`extern "C"`): native code outside Aegir's memory
   model; recorded as waivers, restricted to value-only ABI.
-* **Path dependencies / vendored code**: user/chosen local sources compiled by
-  the same compiler; hashes verified against lock/vendor checksums; no build
-  scripts or network fetch.
+* **Package sources / vendored code**: user/chosen path/git/registry sources
+  compiled by the same compiler; checksums and optional Ed25519 signatures
+  verified, archive extraction hardened, hashes checked against lock/vendor
+  checksums; no package build scripts or shell execution.
 * **`unchecked` / raw pointers**: absent in M5 (including stdlib).
 
 ## Changes to the TCB

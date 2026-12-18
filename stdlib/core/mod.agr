@@ -1,0 +1,163 @@
+/// @module core
+/// Integer bounds, absolute value, checked/truncating conversions, and checked
+/// addition over the built-in signed integer types.
+///
+/// All operations are pure and allocation-free. Signed overflow in `-` traps
+/// R0002 per the language semantics; checked helpers return `Option` instead.
+///
+/// Stability: stable.
+
+/// Return the smaller of two signed 64-bit integers.
+///
+/// Stability: stable.
+/// @param a first value
+/// @param b second value
+/// @returns `a` when `a <= b`, otherwise `b`
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_i64(core_min_i64(9, 4)); print_nl(); // expect: 4
+///     return 0;
+/// }
+/// ```
+i64 core_min_i64(i64 a, i64 b) {
+    if (a <= b) {
+        return a;
+    }
+    return b;
+}
+
+/// Return the larger of two signed 64-bit integers.
+///
+/// Stability: stable.
+/// @param a first value
+/// @param b second value
+/// @returns `a` when `a >= b`, otherwise `b`
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_i64(core_max_i64(9, 4)); print_nl(); // expect: 9
+///     return 0;
+/// }
+/// ```
+i64 core_max_i64(i64 a, i64 b) {
+    if (a >= b) {
+        return a;
+    }
+    return b;
+}
+
+/// Clamp a signed 64-bit integer to the inclusive range `[lo, hi]`.
+///
+/// Stability: stable.
+/// @param value value to clamp
+/// @param lo lower bound
+/// @param hi upper bound
+/// @returns `value` clamped to `[lo, hi]`
+/// @panics traps R0006 when `lo > hi`
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_i64(core_clamp_i64(12, 0, 9)); print_nl(); // expect: 9
+///     return 0;
+/// }
+/// ```
+i64 core_clamp_i64(i64 value, i64 lo, i64 hi) requires (lo <= hi);
+{
+    if (value < lo) {
+        return lo;
+    }
+    if (value > hi) {
+        return hi;
+    }
+    return value;
+}
+
+/// Absolute value of a signed 64-bit integer.
+///
+/// Stability: stable.
+/// @param value value to negate when negative
+/// @returns `-value` when negative, otherwise `value`
+/// @panics traps R0002 when `value` is the i64 minimum
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_i64(core_abs_i64(-7)); print_nl(); // expect: 7
+///     return 0;
+/// }
+/// ```
+i64 core_abs_i64(i64 value) {
+    if (value < 0) {
+        return -value;
+    }
+    return value;
+}
+
+/// Convert an `i64` to `i32` when the value fits.
+///
+/// Stability: stable.
+/// @param value value to convert
+/// @returns `Some(value as i32)` when representable, otherwise `None`
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     Option[i32] v = core_i64_to_i32(7);
+///     print_i32(option_unwrap_or[i32](v, 0)); print_nl(); // expect: 7
+///     return 0;
+/// }
+/// ```
+Option[i32] core_i64_to_i32(i64 value) {
+    i32 lo = -2147483648;
+    i32 hi = 2147483647;
+    if (value < (lo as i64) || value > (hi as i64)) {
+        return Option[i32]::None;
+    }
+    return Option[i32]::Some(value as i32);
+}
+
+/// Truncate an `i64` to the low 32 bits as `i32`.
+///
+/// Stability: stable.
+/// @param value value to truncate
+/// @returns the low 32 bits interpreted as `i32`
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_i32(core_i64_to_i32_trunc(4294967301)); print_nl(); // expect: 5
+///     return 0;
+/// }
+/// ```
+i32 core_i64_to_i32_trunc(i64 value) {
+    return value as i32;
+}
+
+/// Add two `i64` values, returning `None` on signed overflow.
+///
+/// Stability: stable.
+/// @param a left operand
+/// @param b right operand
+/// @returns `Some(a + b)` when representable, otherwise `None`
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_bool(option_is_none[i64](core_i64_checked_add(9223372036854775807, 1)));
+///     print_nl(); // expect: true
+///     return 0;
+/// }
+/// ```
+Option[i64] core_i64_checked_add(i64 a, i64 b) {
+    if (b > 0 && a > 9223372036854775807 - b) {
+        return Option[i64]::None;
+    }
+    if (b < 0 && a < -9223372036854775807 - 1 - b) {
+        return Option[i64]::None;
+    }
+    return Option[i64]::Some(a + b);
+}

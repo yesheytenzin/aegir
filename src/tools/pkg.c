@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "common/arena.h"
@@ -25,6 +26,11 @@
 #include "driver/frontend.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
+#include "tools/pkg_archive.h"
+#include "tools/pkg_artifact.h"
+#include "ir/bytecode.h"
+#include "runtime/rt.h"
+#include "tools/pkg_semver.h"
 
 #ifndef AEGIR_VERSION
 #define AEGIR_VERSION "0.6.0-m5"
@@ -65,6 +71,16 @@ static void pb_fmt(PBuf *b, const char *fmt, ...) {
     n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
     va_end(ap);
     if (n > 0 && (size_t)n < sizeof(tmp)) pb_add(b, tmp, (size_t)n);
+}
+
+static void p_copy_str(char *dst, size_t cap, const char *src) {
+    size_t n;
+    if (dst == NULL || cap == 0) return;
+    if (src == NULL) src = "";
+    n = strlen(src);
+    if (n >= cap) n = cap - 1u;
+    if (n > 0) memcpy(dst, src, n);
+    dst[n] = '\0';
 }
 
 static char *xdup_p(const char *s) {
@@ -235,6 +251,19 @@ static bool p_write_atomic(const char *path, const char *data, size_t len) {
     return true;
 }
 
+static void p_write_file_if_changed(const char *path, const char *data,
+                                    size_t len) {
+    char *existing = NULL;
+    size_t elen = 0;
+    if (p_read_file(path, &existing, &elen) && elen == len &&
+        (len == 0 || memcmp(existing, data, len) == 0)) {
+        free(existing);
+        return;
+    }
+    free(existing);
+    (void)p_write_atomic(path, data, len);
+}
+
 static bool hash_file_into(Sha256 *sh, const char *path) {
     FILE *f = fopen(path, "rb");
     char buf[8192];
@@ -306,6 +335,9 @@ static void collect_tree_files_rec(const char *dir, const char *rel,
              strcmp(de->d_name, ".git") == 0)) {
             continue;
         }
+        if (strcmp(de->d_name, "lang.lock") == 0) {
+            continue;
+        }
         if (snprintf(full, sizeof(full), "%s/%s", dir, de->d_name) >=
             (int)sizeof(full)) {
             continue;
@@ -363,143 +395,22 @@ static char *hash_tree(const char *dir) {
     return hex;
 }
 
-/* Interface hash: hash of declaration signatures across .agr files. */
-static void canon_type_ref(PBuf *b, const TypeRef *tr) {
-    if (tr->is_ref) {
-        pb_puts(b, "&");
-        if (tr->ref_mut) pb_puts(b, "mut ");
-    }
-    if (!tr->is_named) {
-        pb_fmt(b, "b%u", (unsigned)tr->builtin);
-    } else {
-        pb_add(b, tr->name.data, tr->name.len);
-        if (tr->ntype_args > 0) {
-            size_t i;
-            pb_puts(b, "[");
-            for (i = 0; i < tr->ntype_args; i++) {
-                if (i > 0) pb_puts(b, ",");
-                canon_type_ref(b, &tr->type_args[i]);
-            }
-            pb_puts(b, "]");
-        }
-    }
-    if (tr->is_array) pb_fmt(b, "[%u]", (unsigned)tr->array_len);
-}
-
-static char *interface_hash_tree(const char *dir) {
-    PathList files;
-    Sha256 sh;
-    uint8_t d[32];
-    char *hex = (char *)xmalloc_or_fatal(65);
-    size_t i;
-    memset(&files, 0, sizeof(files));
-    collect_tree_files_rec(dir, "", &files, true, true);
-    qsort(files.items, files.count, sizeof(char *), cmp_pstr);
-    sha256_init(&sh);
-    for (i = 0; i < files.count; i++) {
-        char *full = p_join(dir, files.items[i]);
-        uint8_t *data = NULL;
-        size_t len = 0;
-        SourceFile src;
-        Arena arena;
-        TokenList tokens;
-        Program *prog = NULL;
-        Diag diag;
-        if (!p_read_file(full, (char **)&data, &len)) {
-            free(full);
-            continue;
-        }
-        source_init_take(&src, data, len);
-        arena_init(&arena);
-        memset(&tokens, 0, sizeof(tokens));
-        memset(&diag, 0, sizeof(diag));
-        sha256_update(&sh, files.items[i], strlen(files.items[i]));
-        sha256_update(&sh, "\0", 1);
-        if (lex_source(&src, &arena, &tokens, &diag) &&
-            parse_source(&src, &tokens, &arena, &diag, &prog)) {
-            size_t fi;
-            PBuf sig;
-            memset(&sig, 0, sizeof(sig));
-            for (fi = 0; fi < prog->nstructs; fi++) {
-                StructDecl *sd = prog->structs[fi];
-                size_t k;
-                if (sd->origin != NULL) continue;
-                pb_puts(&sig, "struct ");
-                pb_add(&sig, sd->name.data, sd->name.len);
-                for (k = 0; k < sd->ntype_params; k++) {
-                    pb_puts(&sig, ",");
-                    pb_add(&sig, sd->type_params[k].data, sd->type_params[k].len);
-                }
-                for (k = 0; k < sd->nfields; k++) {
-                    pb_puts(&sig, ";");
-                    canon_type_ref(&sig, &sd->fields[k].type);
-                    pb_puts(&sig, " ");
-                    pb_add(&sig, sd->fields[k].name.data, sd->fields[k].name.len);
-                }
-                pb_puts(&sig, "\n");
-            }
-            for (fi = 0; fi < prog->nenums; fi++) {
-                EnumDecl *ed = prog->enums[fi];
-                size_t k;
-                if (ed->origin != NULL) continue;
-                pb_puts(&sig, "enum ");
-                pb_add(&sig, ed->name.data, ed->name.len);
-                for (k = 0; k < ed->ntype_params; k++) {
-                    pb_puts(&sig, ",");
-                    pb_add(&sig, ed->type_params[k].data, ed->type_params[k].len);
-                }
-                for (k = 0; k < ed->nvariants; k++) {
-                    size_t p;
-                    pb_puts(&sig, ";");
-                    pb_add(&sig, ed->variants[k].name.data,
-                           ed->variants[k].name.len);
-                    for (p = 0; p < ed->variants[k].npayload; p++) {
-                        pb_puts(&sig, ",");
-                        canon_type_ref(&sig, &ed->variants[k].payload[p]);
-                    }
-                }
-                pb_puts(&sig, "\n");
-            }
-            for (fi = 0; fi < prog->nfuncs; fi++) {
-                FunctionDecl *fn = prog->funcs[fi];
-                size_t k;
-                pb_puts(&sig, "fn ");
-                canon_type_ref(&sig, &fn->ret_type);
-                pb_puts(&sig, " ");
-                pb_add(&sig, fn->name.data, fn->name.len);
-                for (k = 0; k < fn->ntype_params; k++) {
-                    pb_puts(&sig, ",");
-                    pb_add(&sig, fn->type_params[k].data, fn->type_params[k].len);
-                }
-                for (k = 0; k < fn->nparams; k++) {
-                    pb_puts(&sig, ";");
-                    canon_type_ref(&sig, &fn->params[k].type);
-                    pb_puts(&sig, " ");
-                    pb_add(&sig, fn->params[k].name.data, fn->params[k].name.len);
-                }
-                pb_puts(&sig, "\n");
-            }
-            sha256_update(&sh, sig.data != NULL ? sig.data : "", sig.len);
-            free(sig.data);
-        }
-        token_list_free(&tokens);
-        arena_destroy(&arena);
-        source_destroy(&src);
-        free(full);
-    }
-    sha256_final(&sh, d);
-    sha256_hex(d, hex);
-    plist_free(&files);
-    return hex;
-}
-
 /* ------------------------------------------------------------------ */
 /* Manifest / lock                                                     */
 /* ------------------------------------------------------------------ */
 
+typedef enum DepSourceKind {
+    DEP_SRC_PATH = 0,
+    DEP_SRC_GIT,
+    DEP_SRC_REGISTRY
+} DepSourceKind;
+
 typedef struct DepSpec {
     char name[64];
-    char path[512];
+    DepSourceKind kind;
+    char path[512];    /* path, git URL, or registry base URL */
+    char version[128]; /* semver constraint (registry/path/git optional) */
+    char rev[128];     /* git revision (tag/branch/commit) */
     char features[256];
 } DepSpec;
 
@@ -510,6 +421,7 @@ typedef struct Manifest {
     char *description;
     char entry[512];
     char compiler[128];
+    char registry_key[512];
     char features[PKG_MAX_FEATURES][64];
     size_t nfeatures;
     DepSpec deps[PKG_MAX_DEPS];
@@ -773,7 +685,12 @@ static bool compiler_constraint_ok(const char *constraint, PkgErr *err) {
 static bool parse_dep_inline(const char *name, const char *val, DepSpec *ds,
                              PkgErr *err) {
     const char *p = val;
+    bool have_source = false;
+    bool have_version = false;
+    bool have_rev = false;
+    bool have_features = false;
     memset(ds, 0, sizeof(*ds));
+    ds->kind = DEP_SRC_PATH;
     snprintf(ds->name, sizeof(ds->name), "%s", name);
     if (!valid_pkg_name(name)) {
         pkg_err(err, "E0345", "invalid dependency name '%s'", name);
@@ -782,51 +699,160 @@ static bool parse_dep_inline(const char *name, const char *val, DepSpec *ds,
     while (*p == ' ') p++;
     if (*p != '{') {
         pkg_err(err, "E0345",
-                "dependency '%s' must be an inline table { path = \"...\" }",
-                name);
+                "dependency '%s' must be an inline table { ... }", name);
         return false;
     }
     p++;
-    while (*p != '\0') {
+    for (;;) {
         char key[64];
         size_t kl = 0;
-        while (*p == ' ' || *p == '\t' || *p == ',') p++;
-        if (*p == '}') return true;
-        while (*p != '\0' && *p != '=' && *p != ' ' && *p != '}') {
+        while (*p == ' ' || *p == '\t' || *p == ',' || *p == '\n') p++;
+        if (*p == '}') break;
+        if (*p == '\0') break;
+        while (*p != '\0' && *p != '=' && *p != ' ' && *p != '\t' &&
+               *p != '}' && *p != ',') {
             if (kl + 1 < sizeof(key)) key[kl++] = *p;
             p++;
         }
         key[kl] = '\0';
-        while (*p == ' ') p++;
+        while (*p == ' ' || *p == '\t') p++;
         if (*p != '=') {
             pkg_err(err, "E0345", "expected '=' in dependency '%s'", name);
             return false;
         }
         p++;
-        while (*p == ' ') p++;
-        if (strcmp(key, "path") == 0) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (strcmp(key, "path") == 0 || strcmp(key, "git") == 0 ||
+            strcmp(key, "registry") == 0) {
             const char *q = p;
             char valstr[512];
-            while (*q != '\0' && *q != ',' && *q != '}') q++;
-            while (q > p && q[-1] == ' ') q--;
-            {
-                size_t vl = (size_t)(q - p);
-                if (vl + 1 >= sizeof(valstr)) {
-                    pkg_err(err, "E0345", "path too long");
+            size_t vl;
+            if (*p != '"') {
+                pkg_err(err, "E0345", "dependency '%s': %s must be a string",
+                        name, key);
+                return false;
+            }
+            q++;
+            while (*q != '\0') {
+                if (*q == '\\' && q[1] != '\0') q += 2;
+                else if (*q == '"') break;
+                else if (*q == '}') break;
+                else q++;
+            }
+            if (*q != '"') {
+                pkg_err(err, "E0345", "dependency '%s': unterminated string",
+                        name);
+                return false;
+            }
+            q++;
+            vl = (size_t)(q - p);
+            if (vl + 1 >= sizeof(valstr)) {
+                pkg_err(err, "E0345", "dependency '%s': value too long", name);
+                return false;
+            }
+            memcpy(valstr, p, vl);
+            valstr[vl] = '\0';
+            if (strcmp(key, "path") == 0) {
+                if (have_source) {
+                    pkg_err(err, "E0345",
+                            "dependency '%s' specifies more than one source",
+                            name);
                     return false;
                 }
-                memcpy(valstr, p, vl);
-                valstr[vl] = '\0';
+                ds->kind = DEP_SRC_PATH;
+                have_source = true;
+                if (!parse_quoted(valstr, ds->path, sizeof(ds->path))) {
+                    pkg_err(err, "E0345", "dependency path must be a string");
+                    return false;
+                }
+            } else if (strcmp(key, "git") == 0) {
+                if (have_source) {
+                    pkg_err(err, "E0345",
+                            "dependency '%s' specifies more than one source",
+                            name);
+                    return false;
+                }
+                ds->kind = DEP_SRC_GIT;
+                have_source = true;
+                if (!parse_quoted(valstr, ds->path, sizeof(ds->path))) {
+                    pkg_err(err, "E0345", "dependency git value must be a string");
+                    return false;
+                }
+            } else {
+                if (have_source) {
+                    pkg_err(err, "E0345",
+                            "dependency '%s' specifies more than one source",
+                            name);
+                    return false;
+                }
+                ds->kind = DEP_SRC_REGISTRY;
+                have_source = true;
+                if (!parse_quoted(valstr, ds->path, sizeof(ds->path))) {
+                    pkg_err(err, "E0345",
+                            "dependency registry value must be a string");
+                    return false;
+                }
             }
-            if (!parse_quoted(valstr, ds->path, sizeof(ds->path))) {
-                pkg_err(err, "E0345", "dependency path must be a string");
+            p = q;
+        } else if (strcmp(key, "version") == 0 || strcmp(key, "rev") == 0) {
+            const char *q = p;
+            char valstr[512];
+            size_t vl;
+            if (*p != '"') {
+                pkg_err(err, "E0345", "dependency '%s': %s must be a string",
+                        name, key);
                 return false;
+            }
+            q = strchr(p + 1, '"');
+            if (q == NULL) {
+                pkg_err(err, "E0345", "dependency '%s': unterminated string",
+                        name);
+                return false;
+            }
+            q++;
+            vl = (size_t)(q - p);
+            if (vl + 1 >= sizeof(valstr)) {
+                pkg_err(err, "E0345", "dependency '%s': value too long", name);
+                return false;
+            }
+            memcpy(valstr, p, vl);
+            valstr[vl] = '\0';
+            if (strcmp(key, "version") == 0) {
+                if (have_version) {
+                    pkg_err(err, "E0345", "dependency '%s': duplicate version",
+                            name);
+                    return false;
+                }
+                have_version = true;
+                if (!parse_quoted(valstr, ds->version, sizeof(ds->version)) ||
+                    !pkg_semver_constraint_valid(ds->version)) {
+                    pkg_err(err, "E0345",
+                            "dependency '%s': invalid version constraint",
+                            name);
+                    return false;
+                }
+            } else {
+                if (have_rev) {
+                    pkg_err(err, "E0345", "dependency '%s': duplicate rev", name);
+                    return false;
+                }
+                have_rev = true;
+                if (!parse_quoted(valstr, ds->rev, sizeof(ds->rev))) {
+                    pkg_err(err, "E0345", "dependency '%s': invalid rev", name);
+                    return false;
+                }
             }
             p = q;
         } else if (strcmp(key, "features") == 0) {
             const char *q = p;
             char arr[256];
             int depth = 0;
+            if (have_features) {
+                pkg_err(err, "E0345", "dependency '%s': duplicate features",
+                        name);
+                return false;
+            }
+            have_features = true;
             while (*q != '\0') {
                 if (*q == '[') depth++;
                 else if (*q == ']') { depth--; if (depth <= 0) { q++; break; } }
@@ -845,38 +871,73 @@ static bool parse_dep_inline(const char *name, const char *val, DepSpec *ds,
             {
                 char tmp[PKG_MAX_FEATURES][64];
                 size_t tn = 0;
+                size_t k;
                 if (!parse_string_array(arr, tmp, PKG_MAX_FEATURES, &tn, err)) {
                     return false;
                 }
                 ds->features[0] = '\0';
-                {
-                    size_t k;
-                    for (k = 0; k < tn; k++) {
-                        size_t cur = strlen(ds->features);
-                        size_t need = strlen(tmp[k]) + (k > 0 ? 1u : 0u);
-                        if (cur + need >= sizeof(ds->features)) {
-                            pkg_err(err, "E0345", "dependency features too long");
-                            return false;
-                        }
-                        if (k > 0) ds->features[cur++] = ',';
-                        memcpy(ds->features + cur, tmp[k], strlen(tmp[k]) + 1u);
+                for (k = 0; k < tn; k++) {
+                    size_t cur = strlen(ds->features);
+                    size_t need = strlen(tmp[k]) + (k > 0 ? 1u : 0u);
+                    if (cur + need >= sizeof(ds->features)) {
+                        pkg_err(err, "E0345", "dependency features too long");
+                        return false;
                     }
+                    if (k > 0) ds->features[cur++] = ',';
+                    memcpy(ds->features + cur, tmp[k], strlen(tmp[k]) + 1u);
                 }
             }
             p = q;
-        } else if (strcmp(key, "git") == 0 || strcmp(key, "registry") == 0 ||
-                   strcmp(key, "version") == 0) {
-            pkg_err(err, "E0346",
-                    "dependency '%s': '%s' sources are deferred beyond M5 (only path dependencies are supported)",
-                    name, key);
+        } else if (strcmp(key, "build") == 0) {
+            pkg_err(err, "E0345",
+                    "build scripts are not allowed in Aegir manifests");
             return false;
         } else {
             pkg_err(err, "E0345", "unknown dependency field '%s'", key);
             return false;
         }
     }
-    pkg_err(err, "E0345", "unterminated dependency table for '%s'", name);
-    return false;
+    if (*p != '}') {
+        pkg_err(err, "E0345", "unterminated dependency table for '%s'", name);
+        return false;
+    }
+    if (!have_source) {
+        pkg_err(err, "E0345",
+                "dependency '%s' must specify path, git, or registry", name);
+        return false;
+    }
+    if (ds->kind == DEP_SRC_GIT) {
+        if (!pkg_url_allowed(ds->path, true)) {
+            pkg_err(err, "E0346",
+                    "dependency '%s': git URL must use https:// or file://",
+                    name);
+            return false;
+        }
+        if (have_rev && ds->rev[0] == '\0') {
+            pkg_err(err, "E0345", "dependency '%s': empty rev", name);
+            return false;
+        }
+    } else if (ds->kind == DEP_SRC_REGISTRY) {
+        if (!pkg_url_allowed(ds->path, true)) {
+            pkg_err(err, "E0346",
+                    "dependency '%s': registry URL must use https:// or file://",
+                    name);
+            return false;
+        }
+        if (!have_version) {
+            snprintf(ds->version, sizeof(ds->version), "*");
+        }
+        if (have_rev) {
+            pkg_err(err, "E0345",
+                    "dependency '%s': rev is only valid for git sources", name);
+            return false;
+        }
+    } else if (have_rev) {
+        pkg_err(err, "E0345",
+                "dependency '%s': rev is only valid for git sources", name);
+        return false;
+    }
+    return true;
 }
 
 static bool parse_manifest(const char *dir, Manifest *m, PkgErr *err) {
@@ -1019,6 +1080,14 @@ static bool parse_manifest(const char *dir, Manifest *m, PkgErr *err) {
                     free(data);
                     return false;
                 }
+            } else if (strcmp(key, "registry_key") == 0) {
+                if (!parse_quoted(val, m->registry_key,
+                                  sizeof(m->registry_key))) {
+                    pkg_err(err, "E0345", "registry_key must be a string");
+                    manifest_free(m);
+                    free(data);
+                    return false;
+                }
             } else if (strcmp(key, "features") == 0) {
                 if (!parse_string_array(val, m->features, PKG_MAX_FEATURES,
                                         &m->nfeatures, err)) {
@@ -1035,9 +1104,9 @@ static bool parse_manifest(const char *dir, Manifest *m, PkgErr *err) {
             } else {
                 static const char *const keys[] = {
                     "name", "version", "description", "entry", "compiler",
-                    "features"
+                    "registry_key", "features"
                 };
-                const char *sug = suggest_key(key, keys, 6);
+                const char *sug = suggest_key(key, keys, 7);
                 pkg_err(err, "E0345", "unknown manifest field '%s'%s%s%s",
                         key, sug ? " (did you mean '" : "", sug ? sug : "",
                         sug ? "'?)" : "");
@@ -1126,14 +1195,470 @@ bool pkg_manifest_check_path(const char *dir) {
 /* Resolver                                                            */
 /* ------------------------------------------------------------------ */
 
-typedef struct ResDep {
+/* ------------------------------------------------------------------ */
+/* Lockfile parsing                                                    */
+/* ------------------------------------------------------------------ */
+
+typedef struct LockEntry {
     char name[64];
     char version[64];
-    char path[512];      /* path as written in manifest */
-    char canon[1024];    /* resolved dir */
+    char source[32];
+    char path[512];
+    char git[512];
+    char rev[128];
+    char registry[512];
+    char checksum[65];
+    char signature[513];
     char hash[65];
     char iface[65];
     char features[256];
+} LockEntry;
+
+typedef struct LockData {
+    LockEntry *items;
+    size_t count;
+    size_t cap;
+} LockData;
+
+static void lock_data_free(LockData *l) {
+    free(l->items);
+    memset(l, 0, sizeof(*l));
+}
+
+static void lock_entry_set(LockEntry *e, const char *key, const char *val) {
+    size_t cap = 0;
+    char *dst = NULL;
+    if (strcmp(key, "name") == 0) { dst = e->name; cap = sizeof(e->name); }
+    else if (strcmp(key, "version") == 0) { dst = e->version; cap = sizeof(e->version); }
+    else if (strcmp(key, "source") == 0) { dst = e->source; cap = sizeof(e->source); }
+    else if (strcmp(key, "path") == 0) { dst = e->path; cap = sizeof(e->path); }
+    else if (strcmp(key, "git") == 0) { dst = e->git; cap = sizeof(e->git); }
+    else if (strcmp(key, "rev") == 0) { dst = e->rev; cap = sizeof(e->rev); }
+    else if (strcmp(key, "registry") == 0) { dst = e->registry; cap = sizeof(e->registry); }
+    else if (strcmp(key, "checksum") == 0) { dst = e->checksum; cap = sizeof(e->checksum); }
+    else if (strcmp(key, "signature") == 0) { dst = e->signature; cap = sizeof(e->signature); }
+    else if (strcmp(key, "hash") == 0) { dst = e->hash; cap = sizeof(e->hash); }
+    else if (strcmp(key, "interface") == 0) { dst = e->iface; cap = sizeof(e->iface); }
+    else if (strcmp(key, "features") == 0) { dst = e->features; cap = sizeof(e->features); }
+    if (dst != NULL && cap > 0) p_copy_str(dst, cap, val);
+}
+
+static bool lock_load_file(const char *path, LockData *out) {
+    char *data = NULL;
+    size_t len = 0;
+    char *line;
+    char *save = NULL;
+    LockEntry *cur = NULL;
+    memset(out, 0, sizeof(*out));
+    if (!p_is_file(path)) return true;
+    if (!p_read_file(path, &data, &len)) return false;
+    if (len > PKG_MAX_MANIFEST_SIZE || memchr(data, '\0', len) != NULL) {
+        free(data);
+        return false;
+    }
+    line = strtok_r(data, "\n", &save);
+    while (line != NULL) {
+        char buf[1024];
+        size_t ll = strlen(line);
+        char key[64];
+        char val[900];
+        char *eq;
+        if (ll >= sizeof(buf)) {
+            free(data);
+            lock_data_free(out);
+            return false;
+        }
+        memcpy(buf, line, ll + 1u);
+        strip_comment(buf);
+        trim_ws(buf);
+        if (buf[0] == '\0') {
+            line = strtok_r(NULL, "\n", &save);
+            continue;
+        }
+        if (strcmp(buf, "[[package]]") == 0) {
+            if (out->count == out->cap) {
+                size_t nc = out->cap == 0 ? 8 : out->cap * 2u;
+                out->items = (LockEntry *)xrealloc_or_fatal(
+                    out->items, nc * sizeof(LockEntry));
+                out->cap = nc;
+            }
+            cur = &out->items[out->count++];
+            memset(cur, 0, sizeof(*cur));
+            line = strtok_r(NULL, "\n", &save);
+            continue;
+        }
+        if (strcmp(buf, "version = 1") == 0 || strcmp(buf, "version = 2") == 0) {
+            line = strtok_r(NULL, "\n", &save);
+            continue;
+        }
+        eq = strchr(buf, '=');
+        if (eq == NULL || cur == NULL) {
+            line = strtok_r(NULL, "\n", &save);
+            continue;
+        }
+        {
+            size_t kl = (size_t)(eq - buf);
+            while (kl > 0 && (buf[kl - 1] == ' ' || buf[kl - 1] == '\t')) kl--;
+            if (kl == 0 || kl >= sizeof(key)) {
+                line = strtok_r(NULL, "\n", &save);
+                continue;
+            }
+            memcpy(key, buf, kl);
+            key[kl] = '\0';
+            {
+                char *rv = eq + 1;
+                while (*rv == ' ' || *rv == '\t') rv++;
+                if (!parse_quoted(rv, val, sizeof(val))) {
+                    line = strtok_r(NULL, "\n", &save);
+                    continue;
+                }
+            }
+            lock_entry_set(cur, key, val);
+        }
+        line = strtok_r(NULL, "\n", &save);
+    }
+    free(data);
+    return true;
+}
+
+static const LockEntry *lock_find(const LockData *l, const char *name) {
+    size_t i;
+    if (l == NULL) return NULL;
+    for (i = 0; i < l->count; i++) {
+        if (strcmp(l->items[i].name, name) == 0) return &l->items[i];
+    }
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Registry index and fetching                                         */
+/* ------------------------------------------------------------------ */
+
+typedef struct RegVersion {
+    char version[64];
+    char url[512];
+    char sha256[65];
+    char signature[513];
+    bool yanked;
+    PkgSemVer sem;
+} RegVersion;
+
+typedef struct RegIndex {
+    RegVersion *items;
+    size_t count;
+    size_t cap;
+} RegIndex;
+
+static void reg_index_free(RegIndex *idx) {
+    free(idx->items);
+    memset(idx, 0, sizeof(*idx));
+}
+
+static int cmp_reg_version(const void *a, const void *b) {
+    const RegVersion *x = (const RegVersion *)a;
+    const RegVersion *y = (const RegVersion *)b;
+    return pkg_semver_compare(&x->sem, &y->sem);
+}
+
+static bool valid_rel_url(const char *rel) {
+    const char *p = rel;
+    if (rel[0] == '\0') return false;
+    if (rel[0] == '/') return false;
+    if (strstr(rel, "://") != NULL) {
+        return pkg_url_allowed(rel, true);
+    }
+    while (*p != '\0') {
+        const char *slash = strchr(p, '/');
+        size_t seg = slash != NULL ? (size_t)(slash - p) : strlen(p);
+        if (seg == 0 || (seg == 2 && p[0] == '.' && p[1] == '.')) return false;
+        if (slash == NULL) break;
+        p = slash + 1;
+    }
+    return true;
+}
+
+static bool registry_url_join(const char *base, const char *rel, char *out,
+                              size_t cap) {
+    if (strstr(rel, "://") != NULL) {
+        if (!pkg_url_allowed(rel, true)) return false;
+        if (strlen(rel) >= cap) return false;
+        snprintf(out, cap, "%s", rel);
+        return true;
+    }
+    if (base[0] == '\0' || (!pkg_url_allowed(base, true))) return false;
+    if (!valid_rel_url(rel)) return false;
+    if (strncmp(base, "file://", 7) != 0) {
+        if (strchr(base, '?') != NULL || strchr(base, '#') != NULL) return false;
+    }
+    {
+        size_t bl = strlen(base);
+        size_t rl = strlen(rel);
+        bool slash = bl > 0 && base[bl - 1] == '/';
+        size_t pos = 0;
+        if (bl + (slash ? 0u : 1u) + rl + 1u > cap) return false;
+        memcpy(out, base, bl);
+        pos = bl;
+        if (!slash) out[pos++] = '/';
+        memcpy(out + pos, rel, rl);
+        out[pos + rl] = '\0';
+        return true;
+    }
+}
+
+static char *url_hash_hex(const char *url) {
+    Sha256 sh;
+    uint8_t d[32];
+    char *hex = (char *)xmalloc_or_fatal(65);
+    sha256_init(&sh);
+    sha256_update(&sh, url, strlen(url));
+    sha256_final(&sh, d);
+    sha256_hex(d, hex);
+    return hex;
+}
+
+static char *registry_rel_cache_path(const char *cache_root,
+                                     const char *registry_url,
+                                     const char *kind, const char *rel) {
+    char *uh = url_hash_hex(registry_url);
+    char *rh = url_hash_hex(rel);
+    size_t n = strlen(cache_root) + strlen("/registry/") + 16u + 1u +
+               strlen(kind) + 1u + 64u + 1u;
+    char *out = (char *)xmalloc_or_fatal(n);
+    snprintf(out, n, "%s/registry/%.16s/%s/%s", cache_root, uh, kind, rh);
+    free(uh);
+    free(rh);
+    return out;
+}
+
+static bool registry_get_file(const char *registry_url, const char *rel,
+                              const char *cache_root, bool offline,
+                              bool binary, char **out_path, char *err,
+                              size_t err_cap) {
+    char url[1024];
+    char *cached;
+    struct stat sb;
+    if (!registry_url_join(registry_url, rel, url, sizeof(url))) {
+        snprintf(err, err_cap, "invalid registry URL or relative path");
+        return false;
+    }
+    cached = registry_rel_cache_path(cache_root, registry_url,
+                                     binary ? "files" : "index", rel);
+    if (stat(cached, &sb) == 0 && S_ISREG(sb.st_mode)) {
+        *out_path = cached;
+        return true;
+    }
+    if (offline) {
+        free(cached);
+        snprintf(err, err_cap, "registry file not cached offline: %s", rel);
+        return false;
+    }
+    {
+        char *slash = strrchr(cached, '/');
+        if (slash != NULL) {
+            *slash = '\0';
+            if (!p_mkdir_p(cached)) {
+                free(cached);
+                snprintf(err, err_cap, "cannot create registry cache directory");
+                return false;
+            }
+            *slash = '/';
+        }
+    }
+    if (!pkg_fetch_url(url, cached, err, err_cap)) {
+        (void)unlink(cached);
+        free(cached);
+        return false;
+    }
+    {
+        struct stat sb2;
+        if (stat(cached, &sb2) != 0 || !S_ISREG(sb2.st_mode)) {
+            free(cached);
+            snprintf(err, err_cap, "registry fetch produced no file");
+            return false;
+        }
+    }
+    *out_path = cached;
+    return true;
+}
+
+static bool registry_index_load(const char *registry_url, const char *pkg_name,
+                                const char *cache_root, bool offline,
+                                RegIndex *out, char *err, size_t err_cap) {
+    char rel[256];
+    char *path = NULL;
+    char *data = NULL;
+    size_t len = 0;
+    char *line;
+    char *save = NULL;
+    RegVersion *cur = NULL;
+    bool seen_header = false;
+    memset(out, 0, sizeof(*out));
+    if (snprintf(rel, sizeof(rel), "index/%s.toml", pkg_name) >=
+        (int)sizeof(rel)) {
+        snprintf(err, err_cap, "registry package name too long");
+        return false;
+    }
+    if (!registry_get_file(registry_url, rel, cache_root, offline, false,
+                           &path, err, err_cap)) {
+        return false;
+    }
+    if (!p_read_file(path, &data, &len) || len > PKG_MAX_MANIFEST_SIZE ||
+        memchr(data, '\0', len) != NULL) {
+        free(path);
+        free(data);
+        snprintf(err, err_cap, "invalid registry index for '%s'", pkg_name);
+        return false;
+    }
+    free(path);
+    line = strtok_r(data, "\n", &save);
+    while (line != NULL) {
+        char buf[1024];
+        size_t ll = strlen(line);
+        if (ll >= sizeof(buf)) {
+            free(data);
+            reg_index_free(out);
+            snprintf(err, err_cap, "registry index line too long");
+            return false;
+        }
+        memcpy(buf, line, ll + 1u);
+        strip_comment(buf);
+        trim_ws(buf);
+        if (buf[0] == '\0') {
+            line = strtok_r(NULL, "\n", &save);
+            continue;
+        }
+        if (strcmp(buf, "[[version]]") == 0) {
+            if (out->count == out->cap) {
+                size_t nc = out->cap == 0 ? 8 : out->cap * 2u;
+                out->items = (RegVersion *)xrealloc_or_fatal(
+                    out->items, nc * sizeof(RegVersion));
+                out->cap = nc;
+            }
+            cur = &out->items[out->count++];
+            memset(cur, 0, sizeof(*cur));
+            seen_header = true;
+            line = strtok_r(NULL, "\n", &save);
+            continue;
+        }
+        if (cur != NULL) {
+            char *eq = strchr(buf, '=');
+            if (eq != NULL) {
+                char key[64];
+                char val[900];
+                size_t kl = (size_t)(eq - buf);
+                while (kl > 0 && (buf[kl - 1] == ' ' || buf[kl - 1] == '\t')) kl--;
+                if (kl > 0 && kl < sizeof(key)) {
+                    memcpy(key, buf, kl);
+                    key[kl] = '\0';
+                    trim_ws(eq + 1);
+                    if (strcmp(key, "yanked") == 0) {
+                        if (strcmp(eq + 1, "true") == 0 ||
+                            strcmp(eq + 1, "\"true\"") == 0) {
+                            cur->yanked = true;
+                        } else if (strcmp(eq + 1, "false") == 0 ||
+                                   strcmp(eq + 1, "\"false\"") == 0) {
+                            cur->yanked = false;
+                        } else {
+                            free(data);
+                            reg_index_free(out);
+                            snprintf(err, err_cap, "invalid yanked flag in registry index");
+                            return false;
+                        }
+                    } else if (parse_quoted(eq + 1, val, sizeof(val))) {
+                        if (strcmp(key, "version") == 0) {
+                            p_copy_str(cur->version, sizeof(cur->version), val);
+                        } else if (strcmp(key, "url") == 0) {
+                            p_copy_str(cur->url, sizeof(cur->url), val);
+                        } else if (strcmp(key, "sha256") == 0) {
+                            p_copy_str(cur->sha256, sizeof(cur->sha256), val);
+                        } else if (strcmp(key, "signature") == 0) {
+                            p_copy_str(cur->signature, sizeof(cur->signature), val);
+                        }
+                    }
+                }
+            }
+        }
+        line = strtok_r(NULL, "\n", &save);
+    }
+    free(data);
+    if (!seen_header || out->count == 0) {
+        reg_index_free(out);
+        snprintf(err, err_cap, "registry index for '%s' has no versions", pkg_name);
+        return false;
+    }
+    {
+        size_t i, j;
+        for (i = 0; i < out->count; i++) {
+            RegVersion *v = &out->items[i];
+            if (!pkg_semver_parse(v->version, &v->sem) ||
+                v->url[0] == '\0' || strlen(v->sha256) != 64 ||
+                !valid_rel_url(v->url)) {
+                reg_index_free(out);
+                snprintf(err, err_cap, "invalid registry index entry for '%s'", pkg_name);
+                return false;
+            }
+            for (j = 0; j < i; j++) {
+                if (strcmp(out->items[j].version, v->version) == 0) {
+                    reg_index_free(out);
+                    snprintf(err, err_cap, "duplicate version in registry index");
+                    return false;
+                }
+            }
+        }
+        qsort(out->items, out->count, sizeof(RegVersion), cmp_reg_version);
+    }
+    return true;
+}
+
+static const RegVersion *registry_pick(const RegIndex *idx,
+                                       const char *constraint, char *err,
+                                       size_t err_cap) {
+    size_t i = idx->count;
+    while (i > 0) {
+        const RegVersion *v = &idx->items[i - 1];
+        bool syn = false;
+        i--;
+        if (v->yanked) continue;
+        if (pkg_semver_satisfies(&v->sem, constraint, &syn) && !syn) {
+            return v;
+        }
+    }
+    snprintf(err, err_cap, "no registry version satisfies '%s'", constraint);
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Resolver                                                            */
+/* ------------------------------------------------------------------ */
+
+typedef struct RegConstraint {
+    char name[64];
+    char registry[512];
+    char constraint[256];
+} RegConstraint;
+
+typedef struct RegPick {
+    char name[64];
+    char version[64];
+} RegPick;
+
+typedef struct ResDep {
+    char name[64];
+    char version[64];
+    char source[16];      /* path | git | registry */
+    char path[512];       /* path as written or git/registry URL */
+    char canon[1024];     /* resolved source directory */
+    char hash[65];
+    char iface[65];
+    char layout[65];
+    char features[256];
+    char commit[80];
+    char checksum[65];
+    char signature[513];
+    char version_req[128];
+    char entry[1024];
+    char direct_deps[PKG_MAX_DEPS][64];
+    size_t ndirect_deps;
 } ResDep;
 
 typedef struct Resolver {
@@ -1141,8 +1666,23 @@ typedef struct Resolver {
     size_t count;
     size_t cap;
     const char *vendor_root;
+    const char *cache_root;
+    const char *root_dir;
+    const char *iface_cache_dir;
     bool offline;
     const Manifest *root_manifest;
+    const LockData *lock;
+    char registry_key_path[4096];
+    bool have_registry_key;
+    RegConstraint constraints[PKG_MAX_DEPS * 4];
+    size_t nconstraints;
+    RegPick picks[PKG_MAX_DEPS * 4];
+    size_t npicks;
+    bool retry;
+    bool saw_change;
+    char retry_name[64];
+    char retry_registry[512];
+    char retry_constraint[256];
 } Resolver;
 
 static ResDep *res_find(Resolver *r, const char *name) {
@@ -1151,6 +1691,32 @@ static ResDep *res_find(Resolver *r, const char *name) {
         if (strcmp(r->items[i].name, name) == 0) return &r->items[i];
     }
     return NULL;
+}
+
+static const RegPick *pick_find(const Resolver *r, const char *name) {
+    size_t i;
+    for (i = 0; i < r->npicks; i++) {
+        if (strcmp(r->picks[i].name, name) == 0) return &r->picks[i];
+    }
+    return NULL;
+}
+
+static void pick_set(Resolver *r, const char *name, const char *version) {
+    size_t i;
+    for (i = 0; i < r->npicks; i++) {
+        if (strcmp(r->picks[i].name, name) == 0) {
+            if (strcmp(r->picks[i].version, version) != 0) r->saw_change = true;
+            snprintf(r->picks[i].version, sizeof(r->picks[i].version), "%s",
+                     version);
+            return;
+        }
+    }
+    if (r->npicks < sizeof(r->picks) / sizeof(r->picks[0])) {
+        snprintf(r->picks[r->npicks].name, 64, "%s", name);
+        snprintf(r->picks[r->npicks].version, 64, "%s", version);
+        r->npicks++;
+        r->saw_change = true;
+    }
 }
 
 static bool dir_has_agr(const char *dir) {
@@ -1163,113 +1729,929 @@ static bool dir_has_agr(const char *dir) {
     return has;
 }
 
-static bool res_resolve_one(Resolver *r, const Manifest *owner,
-                            const DepSpec *spec, char stack[][1024],
-                            size_t depth, PkgErr *err) {
-    char *joined;
-    char *canon;
+static void resdep_manifest_entry(const Manifest *dm, const char *canon,
+                                  char *out, size_t cap) {
+    char *cand = NULL;
+    out[0] = '\0';
+    if (dm->entry[0] != '\0') {
+        cand = p_join(canon, dm->entry);
+        if (p_is_file(cand)) {
+            snprintf(out, cap, "%s", cand);
+            free(cand);
+            return;
+        }
+        free(cand);
+    }
+    cand = p_join(canon, "src/main.agr");
+    if (p_is_file(cand)) {
+        snprintf(out, cap, "%s", cand);
+        free(cand);
+        return;
+    }
+    free(cand);
+    cand = p_join(canon, "main.agr");
+    if (p_is_file(cand)) {
+        snprintf(out, cap, "%s", cand);
+        free(cand);
+        return;
+    }
+    free(cand);
+}
+
+static bool res_fill_interface(Resolver *r, ResDep *rd, const char *name,
+                               const char *version, const char *canon,
+                               PkgErr *err) {
+    char *text = NULL;
+    char *ihash = NULL;
+    char *layout = NULL;
+    char *shash = NULL;
+    char desc_err[256] = "";
+    if (!pkg_interface_describe(canon, name, version, r->iface_cache_dir,
+                                r->iface_cache_dir != NULL, &text, &ihash,
+                                &layout, &shash, desc_err, sizeof(desc_err))) {
+        pkg_err(err, "E0346", "cannot compute interface for '%s': %s", name,
+                desc_err);
+        return false;
+    }
+    snprintf(rd->iface, sizeof(rd->iface), "%s", ihash);
+    snprintf(rd->layout, sizeof(rd->layout), "%s", layout);
+    snprintf(rd->hash, sizeof(rd->hash), "%s", shash);
+    if (r->iface_cache_dir != NULL) {
+        char dir[4096];
+        char path[4096];
+        if (snprintf(dir, sizeof(dir), "%s/interfaces", r->iface_cache_dir) <
+                (int)sizeof(dir) && p_mkdir_p(dir) &&
+            snprintf(path, sizeof(path), "%s/%s.iface", dir, ihash) <
+                (int)sizeof(path)) {
+            p_write_file_if_changed(path, text, strlen(text));
+        }
+    }
+    free(text);
+    free(ihash);
+    free(layout);
+    free(shash);
+    return true;
+}
+
+static bool res_note_constraint(Resolver *r, const char *name,
+                                const char *registry, const char *constraint,
+                                PkgErr *err) {
+    size_t i;
+    char combined[256];
+    bool first = true;
+    combined[0] = '\0';
+    for (i = 0; i < r->nconstraints; i++) {
+        if (strcmp(r->constraints[i].name, name) == 0) {
+            if (strcmp(r->constraints[i].registry, registry) != 0) {
+                pkg_err(err, "E0346",
+                        "dependency name '%s' conflicts between registries",
+                        name);
+                return false;
+            }
+            if (strlen(combined) + strlen(r->constraints[i].constraint) + 4u >=
+                sizeof(combined)) {
+                pkg_err(err, "E0346", "version constraints too long for '%s'",
+                        name);
+                return false;
+            }
+        }
+    }
+    for (i = 0; i < r->nconstraints; i++) {
+        if (strcmp(r->constraints[i].name, name) == 0 &&
+            strcmp(r->constraints[i].registry, registry) == 0) {
+            if (!first) strncat(combined, ", ", sizeof(combined) - strlen(combined) - 1u);
+            strncat(combined, r->constraints[i].constraint,
+                    sizeof(combined) - strlen(combined) - 1u);
+            first = false;
+        }
+    }
+    if (!first) strncat(combined, ", ", sizeof(combined) - strlen(combined) - 1u);
+    strncat(combined, constraint[0] != '\0' ? constraint : "*",
+            sizeof(combined) - strlen(combined) - 1u);
+    if (r->nconstraints < sizeof(r->constraints) / sizeof(r->constraints[0])) {
+        snprintf(r->constraints[r->nconstraints].name, 64, "%s", name);
+        snprintf(r->constraints[r->nconstraints].registry, 512, "%s", registry);
+        snprintf(r->constraints[r->nconstraints].constraint, 256, "%s", combined);
+        r->nconstraints++;
+    }
+    return true;
+}
+
+static bool res_resolve_spec(Resolver *r, const Manifest *owner,
+                             const DepSpec *spec, char stack[][1024],
+                             size_t depth, PkgErr *err) {
+    char *canon = NULL;
     Manifest dm;
     ResDep *existing;
-    char *raw_hash;
-    char *iface_hash;
     size_t i;
+    char entry_path[1024];
+    char constraint[256];
     if (depth >= 32) {
         pkg_err(err, "E0346", "dependency nesting exceeded or cyclic");
         return false;
     }
     existing = res_find(r, spec->name);
     if (existing != NULL) {
-        /* verify same canonical source if already resolved */
-        char *j = p_join(owner->dir, spec->path);
-        char *cand = p_canon_dir(j);
-        free(j);
-        if (cand != NULL) {
+        const char *kind = spec->kind == DEP_SRC_PATH ? "path" :
+                           spec->kind == DEP_SRC_GIT ? "git" : "registry";
+        if (strcmp(existing->source, kind) != 0) {
+            pkg_err(err, "E0346",
+                    "dependency name '%s' conflicts between sources", spec->name);
+            return false;
+        }
+        if (spec->kind == DEP_SRC_GIT) {
+            if (strcmp(existing->path, spec->path) != 0) {
+                pkg_err(err, "E0346",
+                        "dependency name '%s' conflicts between git sources",
+                        spec->name);
+                return false;
+            }
+        } else if (spec->kind == DEP_SRC_REGISTRY) {
+            if (strcmp(existing->path, spec->path) != 0) {
+                pkg_err(err, "E0346",
+                        "dependency name '%s' conflicts between registries",
+                        spec->name);
+                return false;
+            }
+        } else {
+            char *j = p_join(owner->dir, spec->path);
+            char *cand = p_canon_dir(j);
+            free(j);
+            if (cand != NULL && strcmp(cand, existing->canon) != 0) {
+                pkg_err(err, "E0346",
+                        "dependency name '%s' conflicts: '%s' vs '%s'",
+                        spec->name, existing->path, spec->path);
+                free(cand);
+                return false;
+            }
+            free(cand);
+        }
+        {
+            const char *ecanon = existing->canon;
             for (i = 0; i < depth; i++) {
-                if (strcmp(stack[i], cand) == 0 &&
-                    strcmp(cand, existing->canon) == 0) {
+                if (stack[i][0] != '\0' && strcmp(stack[i], ecanon) == 0) {
                     pkg_err(err, "E0346",
                             "cyclic dependency involving '%s'", spec->name);
-                    free(cand);
                     return false;
                 }
             }
         }
-        if (cand != NULL && strcmp(cand, existing->canon) != 0) {
-            pkg_err(err, "E0346",
-                    "dependency name '%s' conflicts: '%s' vs '%s'",
-                    spec->name, existing->path, spec->path);
-            free(cand);
-            return false;
-        }
-        free(cand);
-        return true;
-    }
-    joined = p_join(owner->dir, spec->path);
-    canon = p_canon_dir(joined);
-    if (canon == NULL && r->offline && r->vendor_root != NULL) {
-        char *vp = p_join(r->vendor_root, spec->name);
-        canon = p_canon_dir(vp);
-        free(vp);
-    } else if (canon != NULL && r->offline && r->vendor_root != NULL) {
-        char *vp = p_join(r->vendor_root, spec->name);
-        char *manifest_v = p_join(vp, "lang.toml");
-        if (p_is_file(manifest_v) && !dir_has_agr(canon)) {
-            char *vc = p_canon_dir(vp);
-            if (vc != NULL) {
-                free(canon);
-                canon = vc;
+        if (spec->kind == DEP_SRC_REGISTRY) {
+            snprintf(constraint, sizeof(constraint), "%s",
+                     spec->version[0] != '\0' ? spec->version : "*");
+            if (!res_note_constraint(r, spec->name, spec->path, constraint, err)) {
+                return false;
+            }
+            {
+                PkgSemVer v, c;
+                bool syn = false;
+                if (pkg_semver_parse(existing->version, &v)) {
+                    const RegConstraint *last = NULL;
+                    for (i = r->nconstraints; i > 0; i--) {
+                        if (strcmp(r->constraints[i - 1].name, spec->name) == 0 &&
+                            strcmp(r->constraints[i - 1].registry, spec->path) == 0) {
+                            last = &r->constraints[i - 1];
+                            break;
+                        }
+                    }
+                    if (last != NULL && !pkg_semver_satisfies(&v, last->constraint, &syn)) {
+                        (void)c;
+                        if (r->offline) {
+                            pkg_err(err, "E0346", "version conflict for '%s': locked %s does not satisfy '%s'",
+                                    spec->name, existing->version,
+                                    last->constraint);
+                            return false;
+                        }
+                        r->retry = true;
+                        snprintf(r->retry_name, sizeof(r->retry_name), "%s",
+                                 spec->name);
+                        snprintf(r->retry_registry, sizeof(r->retry_registry),
+                                 "%s", spec->path);
+                        snprintf(r->retry_constraint,
+                                 sizeof(r->retry_constraint), "%s",
+                                 last->constraint);
+                        return false;
+                    }
+                }
+            }
+        } else if (spec->version[0] != '\0') {
+            PkgSemVer v;
+            bool syn = false;
+            if (!pkg_semver_parse(existing->version, &v) ||
+                !pkg_semver_satisfies(&v, spec->version, &syn) || syn) {
+                pkg_err(err, "E0346",
+                        "dependency '%s' version %s does not satisfy '%s'",
+                        spec->name, existing->version, spec->version);
+                return false;
             }
         }
-        free(manifest_v);
-        free(vp);
+        return true;
     }
-    free(joined);
-    if (canon == NULL) {
-        pkg_err(err, "E0346", "dependency '%s' not found at path '%s'",
-                spec->name, spec->path);
-        return false;
-    }
-    for (i = 0; i < depth; i++) {
-        if (strcmp(stack[i], canon) == 0) {
-            pkg_err(err, "E0346", "cyclic dependency involving '%s'",
-                    spec->name);
-            free(canon);
+    if (spec->kind == DEP_SRC_PATH) {
+        char *joined = p_join(owner->dir, spec->path);
+        canon = p_canon_dir(joined);
+        if (canon == NULL && r->offline && r->vendor_root != NULL) {
+            char *vp = p_join(r->vendor_root, spec->name);
+            canon = p_canon_dir(vp);
+            free(vp);
+        } else if (canon != NULL && r->offline && r->vendor_root != NULL) {
+            char *vp = p_join(r->vendor_root, spec->name);
+            char *manifest_v = p_join(vp, "lang.toml");
+            if (p_is_file(manifest_v) && !dir_has_agr(canon)) {
+                char *vc = p_canon_dir(vp);
+                if (vc != NULL) {
+                    free(canon);
+                    canon = vc;
+                }
+            }
+            free(manifest_v);
+            free(vp);
+        }
+        free(joined);
+        if (canon == NULL) {
+            pkg_err(err, "E0346", "dependency '%s' not found at path '%s'",
+                    spec->name, spec->path);
             return false;
         }
+    } else if (spec->kind == DEP_SRC_GIT) {
+        const LockEntry *le = lock_find(r->lock, spec->name);
+        char *dir = NULL;
+        char *commit = NULL;
+        char ge[512];
+        if (r->offline && r->vendor_root != NULL) {
+            char *vp = p_join(r->vendor_root, spec->name);
+            if (p_is_dir(vp)) {
+                canon = p_canon_dir(vp);
+                free(vp);
+                if (canon != NULL && le != NULL) {
+                    char *vh = hash_tree(canon);
+                    if (vh == NULL || strcmp(vh, le->hash) != 0) {
+                        free(vh);
+                        pkg_err(err, "E0346",
+                                "vendored dependency '%s' failed hash verification",
+                                spec->name);
+                        free(canon);
+                        return false;
+                    }
+                    free(vh);
+                }
+                if (le != NULL) {
+                    if (strcmp(le->source, "git") != 0 ||
+                        strcmp(le->git, spec->path) != 0) {
+                        pkg_err(err, "E0346",
+                                "lang.lock source for '%s' differs from manifest",
+                                spec->name);
+                        free(canon);
+                        return false;
+                    }
+                    entry_path[0] = '\0';
+                    {
+                        ResDep *rd;
+                        char direct[PKG_MAX_DEPS][64];
+                        size_t ndirect = 0;
+                        Manifest vdm;
+                        PkgErr derr;
+                        memset(&derr, 0, sizeof(derr));
+                        if (!parse_manifest(canon, &vdm, &derr)) {
+                            pkg_err(err, "E0346", "invalid vendored manifest for '%s'",
+                                    spec->name);
+                            free(canon);
+                            return false;
+                        }
+                        if (r->count == r->cap) {
+                            size_t nc = r->cap == 0 ? 8 : r->cap * 2u;
+                            r->items = (ResDep *)xrealloc_or_fatal(
+                                r->items, nc * sizeof(ResDep));
+                            r->cap = nc;
+                        }
+                        rd = &r->items[r->count++];
+                        memset(rd, 0, sizeof(*rd));
+                        snprintf(rd->name, sizeof(rd->name), "%s", spec->name);
+                        snprintf(rd->version, sizeof(rd->version), "%s", vdm.version);
+                        snprintf(rd->source, sizeof(rd->source), "git");
+                        snprintf(rd->path, sizeof(rd->path), "%s", spec->path);
+                        snprintf(rd->canon, sizeof(rd->canon), "%s", canon);
+                        snprintf(rd->features, sizeof(rd->features), "%s", spec->features);
+                        p_copy_str(rd->commit, sizeof(rd->commit), le->rev);
+                        rd->ndirect_deps = ndirect;
+                        for (i = 0; i < vdm.ndeps && i < PKG_MAX_DEPS; i++) {
+                            snprintf(rd->direct_deps[i], 64, "%s", vdm.deps[i].name);
+                            rd->ndirect_deps = i + 1;
+                        }
+                        if (!res_fill_interface(r, rd, rd->name, rd->version,
+                                                canon, err)) {
+                            manifest_free(&vdm);
+                            free(canon);
+                            return false;
+                        }
+                        if (spec->version[0] != '\0') {
+                            PkgSemVer v;
+                            bool syn = false;
+                            if (!pkg_semver_parse(rd->version, &v) ||
+                                !pkg_semver_satisfies(&v, spec->version, &syn) || syn) {
+                                pkg_err(err, "E0346",
+                                        "dependency '%s' version %s does not satisfy '%s'",
+                                        spec->name, rd->version, spec->version);
+                                manifest_free(&vdm);
+                                free(canon);
+                                return false;
+                            }
+                        }
+                        snprintf(stack[depth], 1024, "%s", canon);
+                        for (i = 0; i < vdm.ndeps; i++) {
+                            if (!res_resolve_spec(r, &vdm, &vdm.deps[i], stack,
+                                                  depth + 1, err)) {
+                                manifest_free(&vdm);
+                                free(canon);
+                                return false;
+                            }
+                        }
+                        (void)direct;
+                        manifest_free(&vdm);
+                        free(canon);
+                        return true;
+                    }
+                }
+            } else {
+                free(vp);
+            }
+        }
+        if (r->offline && le != NULL && strcmp(le->source, "git") == 0 &&
+            strcmp(le->git, spec->path) == 0) {
+            if (!pkg_git_materialize(spec->path, le->rev, true, r->cache_root,
+                                     &dir, &commit, ge, sizeof(ge))) {
+                pkg_err(err, "E0346", "git dependency '%s': %s", spec->name, ge);
+                return false;
+            }
+            canon = p_canon_dir(dir);
+            free(dir);
+            if (canon == NULL) {
+                free(commit);
+                pkg_err(err, "E0346", "git dependency '%s' checkout missing",
+                        spec->name);
+                return false;
+            }
+        } else if (r->offline) {
+            pkg_err(err, "E0346",
+                    "git dependency '%s' is not available offline (no vendor tree or lang.lock)",
+                    spec->name);
+            return false;
+        } else {
+            if (!pkg_git_materialize(spec->path, spec->rev, false,
+                                     r->cache_root, &dir, &commit, ge,
+                                     sizeof(ge))) {
+                pkg_err(err, "E0346", "git dependency '%s': %s", spec->name, ge);
+                return false;
+            }
+            canon = p_canon_dir(dir);
+            free(dir);
+            if (canon == NULL) {
+                free(commit);
+                pkg_err(err, "E0346", "git dependency '%s' checkout missing",
+                        spec->name);
+                return false;
+            }
+        }
+        if (!parse_manifest(canon, &dm, err)) {
+            free(canon);
+            free(commit);
+            return false;
+        }
+        if (le != NULL && strcmp(le->source, "git") == 0 &&
+            strcmp(le->git, spec->path) == 0 &&
+            strcmp(le->rev, commit != NULL ? commit : "") != 0) {
+            pkg_err(err, "E0346",
+                    "git dependency '%s' resolves to %s but lang.lock pins %s",
+                    spec->name, commit != NULL ? commit : "?", le->rev);
+            manifest_free(&dm);
+            free(canon);
+            free(commit);
+            return false;
+        }
+        if (spec->version[0] != '\0') {
+            PkgSemVer v;
+            bool syn = false;
+            if (!pkg_semver_parse(dm.version, &v) ||
+                !pkg_semver_satisfies(&v, spec->version, &syn) || syn) {
+                pkg_err(err, "E0346",
+                        "dependency '%s' version %s does not satisfy '%s'",
+                        spec->name, dm.version, spec->version);
+                manifest_free(&dm);
+                free(canon);
+                free(commit);
+                return false;
+            }
+        }
+        entry_path[0] = '\0';
+        resdep_manifest_entry(&dm, canon, entry_path, sizeof(entry_path));
+        for (i = 0; i < depth; i++) {
+            if (strcmp(stack[i], canon) == 0) {
+                pkg_err(err, "E0346", "cyclic dependency involving '%s'",
+                        spec->name);
+                manifest_free(&dm);
+                free(canon);
+                free(commit);
+                return false;
+            }
+        }
+        if (r->count == r->cap) {
+            size_t nc = r->cap == 0 ? 8 : r->cap * 2u;
+            r->items = (ResDep *)xrealloc_or_fatal(r->items, nc * sizeof(ResDep));
+            r->cap = nc;
+        }
+        {
+            ResDep *rd = &r->items[r->count++];
+            memset(rd, 0, sizeof(*rd));
+            snprintf(rd->name, sizeof(rd->name), "%s", spec->name);
+            snprintf(rd->version, sizeof(rd->version), "%s", dm.version);
+            snprintf(rd->source, sizeof(rd->source), "git");
+            snprintf(rd->path, sizeof(rd->path), "%s", spec->path);
+            snprintf(rd->canon, sizeof(rd->canon), "%s", canon);
+            snprintf(rd->features, sizeof(rd->features), "%s", spec->features);
+            snprintf(rd->commit, sizeof(rd->commit), "%s",
+                     commit != NULL ? commit : "");
+            snprintf(rd->entry, sizeof(rd->entry), "%s", entry_path);
+            for (i = 0; i < dm.ndeps && i < PKG_MAX_DEPS; i++) {
+                snprintf(rd->direct_deps[i], 64, "%s", dm.deps[i].name);
+                rd->ndirect_deps = i + 1;
+            }
+            if (!res_fill_interface(r, rd, rd->name, rd->version, canon, err)) {
+                manifest_free(&dm);
+                free(canon);
+                free(commit);
+                return false;
+            }
+            snprintf(stack[depth], 1024, "%s", canon);
+            for (i = 0; i < dm.ndeps; i++) {
+                if (!res_resolve_spec(r, &dm, &dm.deps[i], stack, depth + 1, err)) {
+                    manifest_free(&dm);
+                    free(canon);
+                    free(commit);
+                    return false;
+                }
+            }
+        }
+        manifest_free(&dm);
+        free(canon);
+        free(commit);
+        return true;
+    } else {
+        /* Registry source. */
+        const LockEntry *le = lock_find(r->lock, spec->name);
+        RegIndex idx;
+        const RegVersion *ver = NULL;
+        const RegPick *forced;
+        char constraint_buf[256];
+        char ge[512];
+        char *archive_path = NULL;
+        char *src_dir = NULL;
+        snprintf(constraint_buf, sizeof(constraint_buf), "%s",
+                 spec->version[0] != '\0' ? spec->version : "*");
+        if (!res_note_constraint(r, spec->name, spec->path, constraint_buf, err)) {
+            return false;
+        }
+        if (r->offline) {
+            if (le == NULL || strcmp(le->source, "registry") != 0 ||
+                strcmp(le->registry, spec->path) != 0) {
+                pkg_err(err, "E0346",
+                        "registry dependency '%s' is not available offline (no matching lang.lock entry)",
+                        spec->name);
+                return false;
+            }
+            if (r->vendor_root != NULL) {
+                char *vp = p_join(r->vendor_root, spec->name);
+                if (p_is_dir(vp)) {
+                    canon = p_canon_dir(vp);
+                    free(vp);
+                    if (canon != NULL) {
+                        char *vh = hash_tree(canon);
+                        if (vh == NULL || strcmp(vh, le->hash) != 0) {
+                            free(vh);
+                            pkg_err(err, "E0346",
+                                    "vendored dependency '%s' failed hash verification",
+                                    spec->name);
+                            free(canon);
+                            return false;
+                        }
+                        free(vh);
+                    }
+                } else {
+                    free(vp);
+                }
+            }
+            if (canon == NULL) {
+                char *uh = url_hash_hex(spec->path);
+                size_t n = strlen(r->cache_root) + 64u + strlen(spec->name) +
+                           strlen(le->version) + 64u;
+                src_dir = (char *)xmalloc_or_fatal(n);
+                snprintf(src_dir, n, "%s/registry/%.16s/src/%s-%s-%.16s",
+                         r->cache_root, uh, spec->name, le->version,
+                         le->checksum);
+                free(uh);
+                canon = p_canon_dir(src_dir);
+                if (canon == NULL) {
+                    pkg_err(err, "E0346",
+                            "registry source for '%s' is not cached offline",
+                            spec->name);
+                    free(src_dir);
+                    return false;
+                }
+                free(src_dir);
+            }
+            if (!parse_manifest(canon, &dm, err)) {
+                free(canon);
+                return false;
+            }
+            if (strcmp(dm.version, le->version) != 0) {
+                pkg_err(err, "E0346",
+                        "registry dependency '%s' version %s differs from lang.lock %s",
+                        spec->name, dm.version, le->version);
+                manifest_free(&dm);
+                free(canon);
+                return false;
+            }
+            if (spec->version[0] != '\0') {
+                PkgSemVer v;
+                bool syn = false;
+                if (!pkg_semver_parse(dm.version, &v) ||
+                    !pkg_semver_satisfies(&v, spec->version, &syn) || syn) {
+                    pkg_err(err, "E0346",
+                            "dependency '%s' version %s does not satisfy '%s'",
+                            spec->name, dm.version, spec->version);
+                    manifest_free(&dm);
+                    free(canon);
+                    return false;
+                }
+            }
+            entry_path[0] = '\0';
+            resdep_manifest_entry(&dm, canon, entry_path, sizeof(entry_path));
+            if (r->count == r->cap) {
+                size_t nc = r->cap == 0 ? 8 : r->cap * 2u;
+                r->items = (ResDep *)xrealloc_or_fatal(r->items,
+                                                       nc * sizeof(ResDep));
+                r->cap = nc;
+            }
+            {
+                ResDep *rd = &r->items[r->count++];
+                memset(rd, 0, sizeof(*rd));
+                snprintf(rd->name, sizeof(rd->name), "%s", spec->name);
+                snprintf(rd->version, sizeof(rd->version), "%s", dm.version);
+                snprintf(rd->source, sizeof(rd->source), "registry");
+                snprintf(rd->path, sizeof(rd->path), "%s", spec->path);
+                snprintf(rd->canon, sizeof(rd->canon), "%s", canon);
+                snprintf(rd->features, sizeof(rd->features), "%s", spec->features);
+                snprintf(rd->checksum, sizeof(rd->checksum), "%s", le->checksum);
+                snprintf(rd->signature, sizeof(rd->signature), "%s", le->signature);
+                snprintf(rd->entry, sizeof(rd->entry), "%s", entry_path);
+                for (i = 0; i < dm.ndeps && i < PKG_MAX_DEPS; i++) {
+                    snprintf(rd->direct_deps[i], 64, "%s", dm.deps[i].name);
+                    rd->ndirect_deps = i + 1;
+                }
+                if (!res_fill_interface(r, rd, rd->name, rd->version, canon, err)) {
+                    manifest_free(&dm);
+                    free(canon);
+                    return false;
+                }
+                snprintf(stack[depth], 1024, "%s", canon);
+                for (i = 0; i < dm.ndeps; i++) {
+                    if (!res_resolve_spec(r, &dm, &dm.deps[i], stack, depth + 1,
+                                          err)) {
+                        manifest_free(&dm);
+                        free(canon);
+                        return false;
+                    }
+                }
+            }
+            manifest_free(&dm);
+            free(canon);
+            return true;
+        }
+        /* Online registry resolution from cached/fetched index. */
+        if (!registry_index_load(spec->path, spec->name, r->cache_root, false,
+                                 &idx, ge, sizeof(ge))) {
+            pkg_err(err, "E0346", "dependency '%s': %s", spec->name, ge);
+            return false;
+        }
+        forced = pick_find(r, spec->name);
+        if (forced != NULL) {
+            size_t k;
+            ver = NULL;
+            for (k = 0; k < idx.count; k++) {
+                bool syn = false;
+                if (strcmp(idx.items[k].version, forced->version) == 0) {
+                    if (!pkg_semver_satisfies(&idx.items[k].sem, constraint_buf, &syn) ||
+                        syn) {
+                        r->retry = true;
+                        snprintf(r->retry_name, sizeof(r->retry_name), "%s",
+                                 spec->name);
+                        snprintf(r->retry_registry, sizeof(r->retry_registry),
+                                 "%s", spec->path);
+                        snprintf(r->retry_constraint,
+                                 sizeof(r->retry_constraint), "%s",
+                                 constraint_buf);
+                        reg_index_free(&idx);
+                        return false;
+                    }
+                    ver = &idx.items[k];
+                    break;
+                }
+            }
+            if (ver == NULL) {
+                r->retry = true;
+                snprintf(r->retry_name, sizeof(r->retry_name), "%s",
+                         spec->name);
+                snprintf(r->retry_registry, sizeof(r->retry_registry), "%s",
+                         spec->path);
+                snprintf(r->retry_constraint, sizeof(r->retry_constraint),
+                         "%s", constraint_buf);
+                reg_index_free(&idx);
+                return false;
+            }
+        } else {
+            ver = registry_pick(&idx, constraint_buf, ge, sizeof(ge));
+            if (ver == NULL) {
+                reg_index_free(&idx);
+                pkg_err(err, "E0346", "dependency '%s': %s", spec->name, ge);
+                return false;
+            }
+            pick_set(r, spec->name, ver->version);
+        }
+        {
+            char archive_url[1024];
+            char *uh = url_hash_hex(spec->path);
+            size_t n = strlen(r->cache_root) + 64u + strlen(spec->name) +
+                       strlen(ver->version) + 16u;
+            archive_path = (char *)xmalloc_or_fatal(n);
+            snprintf(archive_path, n, "%s/registry/%.16s/download/%s-%s.archive",
+                     r->cache_root, uh, spec->name, ver->version);
+            free(uh);
+            {
+                char *slash = strrchr(archive_path, '/');
+                if (slash != NULL) {
+                    *slash = '\0';
+                    (void)p_mkdir_p(archive_path);
+                    *slash = '/';
+                }
+            }
+            {
+                char *existing_hash = hash_file_hex(archive_path);
+                bool match = existing_hash != NULL &&
+                             strcmp(existing_hash, ver->sha256) == 0;
+                free(existing_hash);
+                if (!match) {
+                    if (!registry_url_join(spec->path, ver->url, archive_url,
+                                           sizeof(archive_url))) {
+                        pkg_err(err, "E0346", "invalid registry archive URL");
+                        free(archive_path);
+                        reg_index_free(&idx);
+                        return false;
+                    }
+                    if (!pkg_fetch_url(archive_url, archive_path, ge, sizeof(ge))) {
+                        pkg_err(err, "E0346", "dependency '%s': %s", spec->name, ge);
+                        free(archive_path);
+                        reg_index_free(&idx);
+                        return false;
+                    }
+                    existing_hash = hash_file_hex(archive_path);
+                    if (existing_hash == NULL ||
+                        strcmp(existing_hash, ver->sha256) != 0) {
+                        pkg_err(err, "E0346",
+                                "checksum mismatch for '%s' %s",
+                                spec->name, ver->version);
+                        free(existing_hash);
+                        unlink(archive_path);
+                        free(archive_path);
+                        reg_index_free(&idx);
+                        return false;
+                    }
+                    free(existing_hash);
+                }
+            }
+            if (r->have_registry_key) {
+                if (ver->signature[0] == '\0') {
+                    pkg_err(err, "E0346",
+                            "missing signature for '%s' %s (registry_key configured)",
+                            spec->name, ver->version);
+                    free(archive_path);
+                    reg_index_free(&idx);
+                    return false;
+                }
+                if (!pkg_verify_signature(archive_path, ver->signature,
+                                          r->registry_key_path, ge, sizeof(ge))) {
+                    pkg_err(err, "E0346",
+                            "signature verification failed for '%s' %s: %s",
+                            spec->name, ver->version, ge);
+                    free(archive_path);
+                    reg_index_free(&idx);
+                    return false;
+                }
+            }
+            {
+                char *uh2 = url_hash_hex(spec->path);
+                size_t n2 = strlen(r->cache_root) + 64u + strlen(spec->name) +
+                            strlen(ver->version) + 16u;
+                src_dir = (char *)xmalloc_or_fatal(n2);
+                snprintf(src_dir, n2, "%s/registry/%.16s/src/%s-%s-%.16s",
+                         r->cache_root, uh2, spec->name, ver->version,
+                         ver->sha256);
+                free(uh2);
+                if (!p_is_dir(src_dir)) {
+                    char ext[4200];
+                    char *root = NULL;
+                    char *slash;
+                    snprintf(ext, sizeof(ext), "%s.extract.%ld", src_dir,
+                             (long)getpid());
+                    if (!pkg_extract_archive(archive_path, ext, &root, ge,
+                                             sizeof(ge))) {
+                        pkg_err(err, "E0346", "archive extraction failed for '%s': %s",
+                                spec->name, ge);
+                        free(src_dir);
+                        free(archive_path);
+                        reg_index_free(&idx);
+                        return false;
+                    }
+                    slash = strrchr(src_dir, '/');
+                    if (slash != NULL) {
+                        *slash = '\0';
+                        (void)p_mkdir_p(src_dir);
+                        *slash = '/';
+                    }
+                    if (rename(root, src_dir) != 0) {
+                        pkg_err(err, "E0346", "cannot install extracted package '%s'",
+                                spec->name);
+                        free(root);
+                        free(src_dir);
+                        free(archive_path);
+                        reg_index_free(&idx);
+                        return false;
+                    }
+                    free(root);
+                    (void)rmdir(ext);
+                }
+                canon = p_canon_dir(src_dir);
+                free(src_dir);
+                if (canon == NULL) {
+                    pkg_err(err, "E0346", "extracted package '%s' missing",
+                            spec->name);
+                    free(archive_path);
+                    reg_index_free(&idx);
+                    return false;
+                }
+            }
+            free(archive_path);
+        }
+        if (!parse_manifest(canon, &dm, err)) {
+            free(canon);
+            reg_index_free(&idx);
+            return false;
+        }
+        if (strcmp(dm.version, ver->version) != 0) {
+            pkg_err(err, "E0346",
+                    "registry package '%s' manifest version %s does not match index %s",
+                    spec->name, dm.version, ver->version);
+            manifest_free(&dm);
+            free(canon);
+            reg_index_free(&idx);
+            return false;
+        }
+        if (le != NULL && strcmp(le->source, "registry") == 0 &&
+            strcmp(le->registry, spec->path) == 0 &&
+            strcmp(le->version, ver->version) == 0 &&
+            strcmp(le->checksum, ver->sha256) != 0) {
+            pkg_err(err, "E0346",
+                    "registry checksum for '%s' %s differs from lang.lock",
+                    spec->name, ver->version);
+            manifest_free(&dm);
+            free(canon);
+            reg_index_free(&idx);
+            return false;
+        }
+        entry_path[0] = '\0';
+        resdep_manifest_entry(&dm, canon, entry_path, sizeof(entry_path));
+        if (r->count == r->cap) {
+            size_t nc = r->cap == 0 ? 8 : r->cap * 2u;
+            r->items = (ResDep *)xrealloc_or_fatal(r->items, nc * sizeof(ResDep));
+            r->cap = nc;
+        }
+        {
+            ResDep *rd = &r->items[r->count++];
+            memset(rd, 0, sizeof(*rd));
+            snprintf(rd->name, sizeof(rd->name), "%s", spec->name);
+            snprintf(rd->version, sizeof(rd->version), "%s", dm.version);
+            snprintf(rd->source, sizeof(rd->source), "registry");
+            snprintf(rd->path, sizeof(rd->path), "%s", spec->path);
+            snprintf(rd->canon, sizeof(rd->canon), "%s", canon);
+            snprintf(rd->features, sizeof(rd->features), "%s", spec->features);
+            snprintf(rd->checksum, sizeof(rd->checksum), "%s", ver->sha256);
+            snprintf(rd->signature, sizeof(rd->signature), "%s", ver->signature);
+            snprintf(rd->entry, sizeof(rd->entry), "%s", entry_path);
+            for (i = 0; i < dm.ndeps && i < PKG_MAX_DEPS; i++) {
+                snprintf(rd->direct_deps[i], 64, "%s", dm.deps[i].name);
+                rd->ndirect_deps = i + 1;
+            }
+            if (!res_fill_interface(r, rd, rd->name, rd->version, canon, err)) {
+                manifest_free(&dm);
+                free(canon);
+                reg_index_free(&idx);
+                return false;
+            }
+            snprintf(stack[depth], 1024, "%s", canon);
+            for (i = 0; i < dm.ndeps; i++) {
+                if (!res_resolve_spec(r, &dm, &dm.deps[i], stack, depth + 1, err)) {
+                    manifest_free(&dm);
+                    free(canon);
+                    reg_index_free(&idx);
+                    return false;
+                }
+            }
+        }
+        manifest_free(&dm);
+        free(canon);
+        reg_index_free(&idx);
+        return true;
     }
+    /* Path source tail. */
     if (!parse_manifest(canon, &dm, err)) {
         free(canon);
         return false;
     }
-    if (r->count == r->cap) {
-        size_t nc = r->cap == 0 ? 8 : r->cap * 2;
-        r->items = (ResDep *)xrealloc_or_fatal(r->items,
-                                              nc * sizeof(ResDep));
-        r->cap = nc;
-    }
-    raw_hash = hash_tree(canon);
-    iface_hash = interface_hash_tree(canon);
-    {
-        ResDep *rd = &r->items[r->count++];
-        memset(rd, 0, sizeof(*rd));
-        snprintf(rd->name, sizeof(rd->name), "%s", spec->name);
-        snprintf(rd->version, sizeof(rd->version), "%s", dm.version);
-        snprintf(rd->path, sizeof(rd->path), "%s", spec->path);
-        snprintf(rd->canon, sizeof(rd->canon), "%s", canon);
-        snprintf(rd->hash, sizeof(rd->hash), "%s", raw_hash);
-        snprintf(rd->iface, sizeof(rd->iface), "%s", iface_hash);
-        snprintf(rd->features, sizeof(rd->features), "%s", spec->features);
-    }
-    free(raw_hash);
-    free(iface_hash);
-    if (depth < 32) {
-        snprintf(stack[depth], 1024, "%s", canon);
-    }
-    for (i = 0; i < dm.ndeps; i++) {
-        if (!res_resolve_one(r, &dm, &dm.deps[i], stack, depth + 1, err)) {
+    if (spec->version[0] != '\0') {
+        PkgSemVer v;
+        bool syn = false;
+        if (!pkg_semver_parse(dm.version, &v) ||
+            !pkg_semver_satisfies(&v, spec->version, &syn) || syn) {
+            pkg_err(err, "E0346",
+                    "dependency '%s' version %s does not satisfy '%s'",
+                    spec->name, dm.version, spec->version);
             manifest_free(&dm);
             free(canon);
             return false;
+        }
+    }
+    for (i = 0; i < depth; i++) {
+        if (strcmp(stack[i], canon) == 0) {
+            pkg_err(err, "E0346", "cyclic dependency involving '%s'", spec->name);
+            manifest_free(&dm);
+            free(canon);
+            return false;
+        }
+    }
+    {
+        char *raw_hash = hash_tree(canon);
+        char *iface_hash = NULL;
+        char *layout_hash = NULL;
+        char *source_hash = NULL;
+        char *text = NULL;
+        char desc_err[256] = "";
+        if (!pkg_interface_describe(canon, spec->name, dm.version,
+                                    r->iface_cache_dir,
+                                    r->iface_cache_dir != NULL, &text,
+                                    &iface_hash, &layout_hash, &source_hash,
+                                    desc_err, sizeof(desc_err))) {
+            pkg_err(err, "E0346", "cannot compute interface for '%s': %s",
+                    spec->name, desc_err);
+            free(raw_hash);
+            manifest_free(&dm);
+            free(canon);
+            return false;
+        }
+        free(text);
+        free(source_hash);
+        if (r->count == r->cap) {
+            size_t nc = r->cap == 0 ? 8 : r->cap * 2u;
+            r->items = (ResDep *)xrealloc_or_fatal(r->items, nc * sizeof(ResDep));
+            r->cap = nc;
+        }
+        {
+            ResDep *rd = &r->items[r->count++];
+            memset(rd, 0, sizeof(*rd));
+            snprintf(rd->name, sizeof(rd->name), "%s", spec->name);
+            snprintf(rd->version, sizeof(rd->version), "%s", dm.version);
+            snprintf(rd->source, sizeof(rd->source), "path");
+            snprintf(rd->path, sizeof(rd->path), "%s", spec->path);
+            snprintf(rd->canon, sizeof(rd->canon), "%s", canon);
+            snprintf(rd->hash, sizeof(rd->hash), "%s", raw_hash);
+            snprintf(rd->iface, sizeof(rd->iface), "%s", iface_hash);
+            snprintf(rd->layout, sizeof(rd->layout), "%s", layout_hash);
+            snprintf(rd->features, sizeof(rd->features), "%s", spec->features);
+            snprintf(rd->version_req, sizeof(rd->version_req), "%s", spec->version);
+            resdep_manifest_entry(&dm, canon, rd->entry, sizeof(rd->entry));
+            for (i = 0; i < dm.ndeps && i < PKG_MAX_DEPS; i++) {
+                snprintf(rd->direct_deps[i], 64, "%s", dm.deps[i].name);
+                rd->ndirect_deps = i + 1;
+            }
+            free(raw_hash);
+            free(iface_hash);
+            free(layout_hash);
+            snprintf(stack[depth], 1024, "%s", canon);
+            for (i = 0; i < dm.ndeps; i++) {
+                if (!res_resolve_spec(r, &dm, &dm.deps[i], stack, depth + 1,
+                                      err)) {
+                    manifest_free(&dm);
+                    free(canon);
+                    return false;
+                }
+            }
         }
     }
     manifest_free(&dm);
@@ -1281,24 +2663,193 @@ static int resdep_cmp(const void *a, const void *b) {
     return strcmp(((const ResDep *)a)->name, ((const ResDep *)b)->name);
 }
 
-static bool resolve_all(const Manifest *m, const Manifest *root, bool offline,
-                        const char *vendor_root, Resolver *r, PkgErr *err) {
+static void resolver_free(Resolver *r);
+
+static bool resolve_all_impl(const Manifest *m, bool offline,
+                             const char *vendor_root, const char *root_dir,
+                             const char *cache_root, const char *iface_cache_dir,
+                             bool have_registry_key,
+                             const char *registry_key_path,
+                             const LockData *lock, const RegPick *picks,
+                             size_t npicks, Resolver *out, PkgErr *err) {
     char stack[32][1024];
     size_t i;
-    memset(r, 0, sizeof(*r));
-    r->offline = offline;
-    r->vendor_root = vendor_root;
-    r->root_manifest = root;
+    memset(out, 0, sizeof(*out));
+    out->offline = offline;
+    out->vendor_root = vendor_root;
+    out->cache_root = cache_root;
+    out->root_dir = root_dir;
+    out->iface_cache_dir = iface_cache_dir;
+    out->root_manifest = m;
+    out->lock = lock;
+    out->have_registry_key = have_registry_key;
+    if (registry_key_path != NULL) {
+        snprintf(out->registry_key_path, sizeof(out->registry_key_path), "%s",
+                 registry_key_path);
+    }
+    for (i = 0; i < npicks && i < sizeof(out->picks) / sizeof(out->picks[0]); i++) {
+        out->picks[i] = picks[i];
+        out->npicks++;
+    }
     memset(stack, 0, sizeof(stack));
     for (i = 0; i < m->ndeps; i++) {
-        if (!res_resolve_one(r, m, &m->deps[i], stack, 0, err)) {
+        if (!res_resolve_spec(out, m, &m->deps[i], stack, 0, err)) {
             return false;
         }
     }
-    if (r->count > 1) {
-        qsort(r->items, r->count, sizeof(ResDep), resdep_cmp);
+    if (out->count > 1) {
+        qsort(out->items, out->count, sizeof(ResDep), resdep_cmp);
     }
     return true;
+}
+
+static bool resolve_all(const Manifest *m, bool offline,
+                        const char *vendor_root, const char *root_dir,
+                        const char *cache_root, const char *iface_cache_dir,
+                        const char *compiler_version, Resolver *out,
+                        PkgErr *err) {
+    char lock_path[4096];
+    LockData lock;
+    RegPick picks[PKG_MAX_DEPS * 4];
+    RegConstraint pcon[PKG_MAX_DEPS * 4];
+    size_t npicks = 0;
+    size_t npcon = 0;
+    Resolver r;
+    bool have_key = false;
+    char key_path[4096] = "";
+    int iter;
+    const char *env_key = getenv("AEGIR_REGISTRY_KEY");
+    (void)compiler_version;
+    memset(&lock, 0, sizeof(lock));
+    memset(&r, 0, sizeof(r));
+    memset(pcon, 0, sizeof(pcon));
+    if (root_dir != NULL) {
+        snprintf(lock_path, sizeof(lock_path), "%s/lang.lock", root_dir);
+        if (p_is_file(lock_path) && !lock_load_file(lock_path, &lock)) {
+            pkg_err(err, "E0346", "cannot parse lang.lock");
+            return false;
+        }
+    }
+    if (env_key != NULL && env_key[0] != '\0') {
+        snprintf(key_path, sizeof(key_path), "%s", env_key);
+        have_key = true;
+    } else if (m->registry_key[0] != '\0') {
+        char *joined = p_join(root_dir != NULL ? root_dir : m->dir,
+                              m->registry_key);
+        if (p_is_file(joined)) {
+            snprintf(key_path, sizeof(key_path), "%s", joined);
+            have_key = true;
+        } else if (p_is_file(m->registry_key)) {
+            snprintf(key_path, sizeof(key_path), "%s", m->registry_key);
+            have_key = true;
+        }
+        free(joined);
+        if (!have_key) {
+            pkg_err(err, "E0346", "registry_key file '%s' not found",
+                    m->registry_key);
+            lock_data_free(&lock);
+            return false;
+        }
+    }
+    for (iter = 0; iter < 16; iter++) {
+        resolver_free(&r);
+        if (!resolve_all_impl(m, offline, vendor_root, root_dir, cache_root,
+                              iface_cache_dir, have_key, key_path, &lock,
+                              picks, npicks, &r, err)) {
+            if (r.retry) {
+                RegIndex idx;
+                const RegVersion *ver;
+                char ge[512];
+                char retry_name[64], retry_reg[512], retry_con[256];
+                const RegPick *old;
+                size_t i;
+                snprintf(retry_name, sizeof(retry_name), "%s", r.retry_name);
+                snprintf(retry_reg, sizeof(retry_reg), "%s", r.retry_registry);
+                snprintf(retry_con, sizeof(retry_con), "%s", r.retry_constraint);
+                old = pick_find(&r, retry_name);
+                /* Merge every constraint observed in this pass into the
+                 * persistent constraint map so restarts converge on a choice
+                 * satisfying all dependents (simple deterministic solver). */
+                for (i = 0; i < r.nconstraints; i++) {
+                    size_t k;
+                    for (k = 0; k < npcon; k++) {
+                        if (strcmp(pcon[k].name, r.constraints[i].name) == 0 &&
+                            strcmp(pcon[k].registry, r.constraints[i].registry) == 0) {
+                            break;
+                        }
+                    }
+                    if (k == npcon && npcon < sizeof(pcon) / sizeof(pcon[0])) {
+                        pcon[npcon] = r.constraints[i];
+                        npcon++;
+                    } else if (k < npcon) {
+                        if (strstr(pcon[k].constraint,
+                                   r.constraints[i].constraint) == NULL) {
+                            size_t cur = strlen(pcon[k].constraint);
+                            size_t add = strlen(r.constraints[i].constraint);
+                            if (cur + add + 3u < sizeof(pcon[k].constraint)) {
+                                pcon[k].constraint[cur++] = ',';
+                                pcon[k].constraint[cur++] = ' ';
+                                memcpy(pcon[k].constraint + cur,
+                                       r.constraints[i].constraint, add + 1u);
+                            }
+                        }
+                    }
+                }
+                for (i = 0; i < npcon; i++) {
+                    if (strcmp(pcon[i].name, retry_name) == 0 &&
+                        strcmp(pcon[i].registry, retry_reg) == 0) {
+                        p_copy_str(retry_con, sizeof(retry_con), pcon[i].constraint);
+                        break;
+                    }
+                }
+                resolver_free(&r);
+                if (!registry_index_load(retry_reg, retry_name, cache_root,
+                                         offline, &idx, ge, sizeof(ge))) {
+                    pkg_err(err, "E0346", "dependency '%s': %s", retry_name, ge);
+                    lock_data_free(&lock);
+                    return false;
+                }
+                ver = registry_pick(&idx, retry_con, ge, sizeof(ge));
+                if (ver == NULL) {
+                    pkg_err(err, "E0346", "version conflict for '%s': %s",
+                            retry_name, ge);
+                    reg_index_free(&idx);
+                    lock_data_free(&lock);
+                    return false;
+                }
+                if (old != NULL && strcmp(old->version, ver->version) == 0) {
+                    pkg_err(err, "E0346", "version conflict for '%s'", retry_name);
+                    reg_index_free(&idx);
+                    lock_data_free(&lock);
+                    return false;
+                }
+                for (i = 0; i < npicks; i++) {
+                    if (strcmp(picks[i].name, retry_name) == 0) {
+                        snprintf(picks[i].version, sizeof(picks[i].version),
+                                 "%s", ver->version);
+                        break;
+                    }
+                }
+                if (i == npicks && npicks < sizeof(picks) / sizeof(picks[0])) {
+                    snprintf(picks[npicks].name, 64, "%s", retry_name);
+                    snprintf(picks[npicks].version, 64, "%s", ver->version);
+                    npicks++;
+                }
+                reg_index_free(&idx);
+                continue;
+            }
+            resolver_free(&r);
+            lock_data_free(&lock);
+            return false;
+        }
+        *out = r;
+        lock_data_free(&lock);
+        return true;
+    }
+    resolver_free(&r);
+    lock_data_free(&lock);
+    pkg_err(err, "E0346", "package version resolution did not converge");
+    return false;
 }
 
 static void resolver_free(Resolver *r) {
@@ -1317,8 +2868,21 @@ static char *lock_text(const Resolver *r) {
         pb_puts(&b, "\n[[package]]\n");
         pb_fmt(&b, "name = \"%s\"\n", d->name);
         pb_fmt(&b, "version = \"%s\"\n", d->version);
-        pb_puts(&b, "source = \"path\"\n");
-        pb_fmt(&b, "path = \"%s\"\n", d->path);
+        if (strcmp(d->source, "git") == 0) {
+            pb_puts(&b, "source = \"git\"\n");
+            pb_fmt(&b, "git = \"%s\"\n", d->path);
+            pb_fmt(&b, "rev = \"%s\"\n", d->commit);
+        } else if (strcmp(d->source, "registry") == 0) {
+            pb_puts(&b, "source = \"registry\"\n");
+            pb_fmt(&b, "registry = \"%s\"\n", d->path);
+            pb_fmt(&b, "checksum = \"%s\"\n", d->checksum);
+            if (d->signature[0] != '\0') {
+                pb_fmt(&b, "signature = \"%s\"\n", d->signature);
+            }
+        } else {
+            pb_puts(&b, "source = \"path\"\n");
+            pb_fmt(&b, "path = \"%s\"\n", d->path);
+        }
         pb_fmt(&b, "hash = \"%s\"\n", d->hash);
         pb_fmt(&b, "interface = \"%s\"\n", d->iface);
         pb_fmt(&b, "features = \"%s\"\n", d->features);
@@ -1327,6 +2891,8 @@ static char *lock_text(const Resolver *r) {
     return b.data;
 }
 
+/* ------------------------------------------------------------------ */
+/* Context / cache                                                     */
 /* ------------------------------------------------------------------ */
 /* Context / cache                                                     */
 /* ------------------------------------------------------------------ */
@@ -1362,6 +2928,39 @@ void pkg_context_free(PkgContext *ctx) {
     free(ctx->dep_versions);
     free(ctx->dep_hashes);
     free(ctx->dep_ifaces);
+    free(ctx->artifact_dir);
+    free(ctx->iface_hash);
+    free(ctx->layout_hash);
+    free(ctx->source_hash);
+    free(ctx->artifact_key);
+    free(ctx->deps_desc);
+    free(ctx->artifact_config);
+    for (i = 0; i < ctx->npkgs; i++) {
+        free(ctx->pkg_names[i]);
+        free(ctx->pkg_versions[i]);
+        free(ctx->pkg_dirs[i]);
+        free(ctx->pkg_sources[i]);
+        free(ctx->pkg_source_hashes[i]);
+        free(ctx->pkg_ifaces[i]);
+        free(ctx->pkg_layouts[i]);
+        free(ctx->pkg_keys[i]);
+        free(ctx->pkg_entries[i]);
+        free(ctx->pkg_features[i]);
+        free(ctx->pkg_deps_desc[i]);
+        free(ctx->pkg_dep_edges[i]);
+    }
+    free(ctx->pkg_names);
+    free(ctx->pkg_versions);
+    free(ctx->pkg_dirs);
+    free(ctx->pkg_sources);
+    free(ctx->pkg_source_hashes);
+    free(ctx->pkg_ifaces);
+    free(ctx->pkg_layouts);
+    free(ctx->pkg_keys);
+    free(ctx->pkg_entries);
+    free(ctx->pkg_features);
+    free(ctx->pkg_deps_desc);
+    free(ctx->pkg_dep_edges);
     memset(ctx, 0, sizeof(*ctx));
 }
 
@@ -1438,6 +3037,367 @@ static bool parse_feature_csv_validate(const Manifest *m, const char *req,
     return true;
 }
 
+static const char *pkg_target_name(void) {
+#if defined(__x86_64__) && defined(__linux__)
+    return "x86_64-linux";
+#elif defined(__aarch64__) && defined(__linux__)
+    return "aarch64-linux";
+#else
+    return "lp64-unknown";
+#endif
+}
+
+static int ctx_pkg_index(const PkgContext *ctx, const char *name) {
+    size_t i;
+    for (i = 0; i < ctx->npkgs; i++) {
+        if (strcmp(ctx->pkg_names[i], name) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static char *join_depspec_names(const DepSpec *deps, size_t count) {
+    PBuf b;
+    size_t i;
+    memset(&b, 0, sizeof(b));
+    for (i = 0; i < count; i++) {
+        if (i > 0) pb_puts(&b, ",");
+        pb_puts(&b, deps[i].name);
+    }
+    return b.data != NULL ? b.data : xdup_p("");
+}
+
+static char *join_resdep_names(ResDep *d) {
+    PBuf b;
+    size_t i;
+    memset(&b, 0, sizeof(b));
+    for (i = 0; i < d->ndirect_deps; i++) {
+        if (i > 0) pb_puts(&b, ",");
+        pb_puts(&b, d->direct_deps[i]);
+    }
+    return b.data != NULL ? b.data : xdup_p("");
+}
+
+static void ctx_compute_deps_desc(PkgContext *ctx, size_t idx) {
+    char *visited[PKG_MAX_DEPS * 4];
+    size_t nvisited = 0;
+    size_t queue[PKG_MAX_DEPS * 4];
+    size_t qhead = 0, qtail = 0;
+    char *edges = ctx->pkg_dep_edges[idx];
+    char *copy = xdup_p(edges != NULL ? edges : "");
+    char *tok;
+    char *save = NULL;
+    size_t i;
+    PBuf out;
+    memset(&out, 0, sizeof(out));
+    if (copy[0] != '\0') {
+        tok = strtok_r(copy, ",", &save);
+        while (tok != NULL) {
+            int j = ctx_pkg_index(ctx, tok);
+            if (j >= 0 && (size_t)j != idx) {
+                size_t k;
+                bool seen = false;
+                for (k = 0; k < nvisited; k++) {
+                    if (strcmp(visited[k], tok) == 0) { seen = true; break; }
+                }
+                if (!seen && nvisited < sizeof(visited) / sizeof(visited[0])) {
+                    visited[nvisited++] = xdup_p(tok);
+                    queue[qtail++] = (size_t)j;
+                }
+            }
+            tok = strtok_r(NULL, ",", &save);
+        }
+    }
+    while (qhead < qtail) {
+        size_t j = queue[qhead++];
+        char *e2 = xdup_p(ctx->pkg_dep_edges[j] != NULL
+                              ? ctx->pkg_dep_edges[j] : "");
+        char *save2 = NULL;
+        char *t2 = strtok_r(e2, ",", &save2);
+        while (t2 != NULL) {
+            int k = ctx_pkg_index(ctx, t2);
+            if (k >= 0 && (size_t)k != idx) {
+                size_t m;
+                bool seen = false;
+                for (m = 0; m < nvisited; m++) {
+                    if (strcmp(visited[m], t2) == 0) { seen = true; break; }
+                }
+                if (!seen && nvisited < sizeof(visited) / sizeof(visited[0])) {
+                    visited[nvisited++] = xdup_p(t2);
+                    queue[qtail++] = (size_t)k;
+                }
+            }
+            t2 = strtok_r(NULL, ",", &save2);
+        }
+        free(e2);
+    }
+    free(copy);
+    qsort(visited, nvisited, sizeof(char *), cmp_pstr);
+    for (i = 0; i < nvisited; i++) {
+        int j = ctx_pkg_index(ctx, visited[i]);
+        if (j >= 0) {
+            if (out.len > 0) pb_puts(&out, ",");
+            pb_fmt(&out, "%s=%s", visited[i], ctx->pkg_ifaces[j]);
+        }
+        free(visited[i]);
+    }
+    free(ctx->pkg_deps_desc[idx]);
+    ctx->pkg_deps_desc[idx] = out.data != NULL ? out.data : xdup_p("");
+}
+
+static bool pkg_fill_graph(PkgContext *ctx, const PkgOptions *opts,
+                           const Manifest *m, Resolver *res,
+                           const char *root_iface_text,
+                           const char *root_iface_hash,
+                           const char *root_layout,
+                           const char *root_source_hash,
+                           const char *config,
+                           PkgErr *err) {
+    size_t n = 1 + res->count;
+    size_t i;
+    bool check_elision = opts != NULL ? opts->check_elision : true;
+    int opt_level = opts != NULL ? opts->opt_level : 2;
+    bool trap_frames = opts != NULL && opts->trap_frames;
+    const char *features = ctx->features_csv != NULL ? ctx->features_csv : "";
+    const char *target = pkg_target_name();
+    ctx->npkgs = n;
+    ctx->pkg_names = (char **)calloc(n, sizeof(char *));
+    ctx->pkg_versions = (char **)calloc(n, sizeof(char *));
+    ctx->pkg_dirs = (char **)calloc(n, sizeof(char *));
+    ctx->pkg_sources = (char **)calloc(n, sizeof(char *));
+    ctx->pkg_source_hashes = (char **)calloc(n, sizeof(char *));
+    ctx->pkg_ifaces = (char **)calloc(n, sizeof(char *));
+    ctx->pkg_layouts = (char **)calloc(n, sizeof(char *));
+    ctx->pkg_keys = (char **)calloc(n, sizeof(char *));
+    ctx->pkg_entries = (char **)calloc(n, sizeof(char *));
+    ctx->pkg_features = (char **)calloc(n, sizeof(char *));
+    ctx->pkg_deps_desc = (char **)calloc(n, sizeof(char *));
+    ctx->pkg_dep_edges = (char **)calloc(n, sizeof(char *));
+    ctx->pkg_names[0] = xdup_p(m->name);
+    ctx->pkg_versions[0] = xdup_p(m->version);
+    ctx->pkg_dirs[0] = xdup_p(ctx->root);
+    ctx->pkg_sources[0] = xdup_p("path");
+    ctx->pkg_source_hashes[0] = xdup_p(root_source_hash);
+    ctx->pkg_ifaces[0] = xdup_p(root_iface_hash);
+    ctx->pkg_layouts[0] = xdup_p(root_layout != NULL ? root_layout : "");
+    ctx->pkg_entries[0] = xdup_p(ctx->entry);
+    ctx->pkg_features[0] = xdup_p(features);
+    ctx->pkg_dep_edges[0] = join_depspec_names(m->deps, m->ndeps);
+    for (i = 0; i < res->count; i++) {
+        ResDep *d = &res->items[i];
+        ctx->pkg_names[i + 1] = xdup_p(d->name);
+        ctx->pkg_versions[i + 1] = xdup_p(d->version);
+        ctx->pkg_dirs[i + 1] = xdup_p(d->canon);
+        ctx->pkg_sources[i + 1] = xdup_p(d->source);
+        ctx->pkg_source_hashes[i + 1] = xdup_p(d->hash);
+        ctx->pkg_ifaces[i + 1] = xdup_p(d->iface);
+        ctx->pkg_layouts[i + 1] = xdup_p(d->layout);
+        ctx->pkg_entries[i + 1] = xdup_p(d->entry);
+        ctx->pkg_features[i + 1] = xdup_p(d->features);
+        ctx->pkg_dep_edges[i + 1] = join_resdep_names(d);
+    }
+    for (i = 0; i < n; i++) {
+        ctx_compute_deps_desc(ctx, i);
+        ctx->pkg_keys[i] = pkg_artifact_key(
+            AEGIR_VERSION, target, opt_level, check_elision, trap_frames, "c",
+            config, ctx->pkg_features[i], ctx->pkg_source_hashes[i],
+            ctx->pkg_deps_desc[i]);
+    }
+    ctx->source_hash = xdup_p(root_source_hash);
+    ctx->iface_hash = xdup_p(root_iface_hash);
+    ctx->layout_hash = xdup_p(root_layout != NULL ? root_layout : "");
+    ctx->deps_desc = xdup_p(ctx->pkg_deps_desc[0]);
+    ctx->artifact_key = xdup_p(ctx->pkg_keys[0]);
+    ctx->artifact_opt_level = opt_level;
+    ctx->artifact_check_elision = check_elision;
+    ctx->artifact_trap_frames = trap_frames;
+    free(ctx->artifact_config);
+    ctx->artifact_config = xdup_p(config != NULL ? config : "release");
+    if (opts != NULL && opts->artifacts && !opts->no_cache &&
+        ctx->artifact_dir != NULL) {
+        char dir[4096];
+        char path[4096];
+        if (snprintf(dir, sizeof(dir), "%s/interfaces",
+                     ctx->artifact_dir) < (int)sizeof(dir) &&
+            p_mkdir_p(dir)) {
+            if (root_iface_text != NULL &&
+                snprintf(path, sizeof(path), "%s/%s.iface", dir,
+                         root_iface_hash) < (int)sizeof(path)) {
+                p_write_file_if_changed(path, root_iface_text,
+                                        strlen(root_iface_text));
+            }
+            for (i = 1; i < n; i++) {
+                if (snprintf(path, sizeof(path), "%s/%s.iface", dir,
+                             ctx->pkg_ifaces[i]) < (int)sizeof(path) &&
+                    !p_is_file(path)) {
+                    /* Interface file was written during resolution when cache
+                     * was enabled; with --no-cache this branch is skipped. */
+                }
+            }
+        }
+    }
+    (void)err;
+    return true;
+}
+
+static bool pkg_build_dep_artifacts(PkgContext *ctx, const PkgOptions *opts) {
+    size_t n;
+    bool *done = NULL;
+    bool *started = NULL;
+    pid_t *pids = NULL;
+    size_t active = 0;
+    size_t remaining = 0;
+    int jobs = opts != NULL && opts->jobs > 0 ? opts->jobs : 1;
+    PkgArtifactPkgInfo *infos = NULL;
+    const char *config = opts != NULL && opts->config != NULL ? opts->config
+                                                               : "release";
+    bool check_elision = opts != NULL ? opts->check_elision : true;
+    int opt_level = opts != NULL ? opts->opt_level : 2;
+    bool trap_frames = opts != NULL && opts->trap_frames;
+    const char *target = pkg_target_name();
+    size_t i;
+    bool ok = true;
+    if (ctx == NULL || opts == NULL || !opts->artifacts || opts->no_cache ||
+        ctx->artifact_dir == NULL || ctx->npkgs == 0) {
+        return true;
+    }
+    n = ctx->npkgs;
+    infos = (PkgArtifactPkgInfo *)calloc(n, sizeof(PkgArtifactPkgInfo));
+    done = (bool *)calloc(n, sizeof(bool));
+    started = (bool *)calloc(n, sizeof(bool));
+    pids = (pid_t *)calloc(n, sizeof(pid_t));
+    for (i = 0; i < n; i++) {
+        infos[i].dir = ctx->pkg_dirs[i];
+        infos[i].source_hash = ctx->pkg_source_hashes[i];
+    }
+    for (i = 1; i < n; i++) {
+        if (pkg_artifact_valid(ctx->artifact_dir, ctx->pkg_names[i],
+                               ctx->pkg_keys[i])) {
+            done[i] = true;
+        } else {
+            remaining++;
+        }
+    }
+    while (remaining > 0) {
+        bool spawned = false;
+        for (i = 1; i < n && active < (size_t)jobs; i++) {
+            if (done[i] || started[i]) continue;
+            {
+                char *edges = xdup_p(ctx->pkg_dep_edges[i] != NULL
+                                         ? ctx->pkg_dep_edges[i] : "");
+                char *save = NULL;
+                char *tok = strtok_r(edges, ",", &save);
+                bool ready = true;
+                while (tok != NULL) {
+                    int j = ctx_pkg_index(ctx, tok);
+                    if (j >= 0 && (size_t)j != i && !done[(size_t)j]) {
+                        ready = false;
+                        break;
+                    }
+                    tok = strtok_r(NULL, ",", &save);
+                }
+                free(edges);
+                if (!ready) continue;
+            }
+            {
+                pid_t pid = fork();
+                if (pid < 0) {
+                    ok = false;
+                    break;
+                }
+                if (pid == 0) {
+                    char errbuf[512];
+                    bool had_diag = false;
+                    int devnull = open("/dev/null", O_WRONLY);
+                    const char *entry = ctx->pkg_entries[i] != NULL &&
+                                        ctx->pkg_entries[i][0] != '\0'
+                                            ? ctx->pkg_entries[i] : NULL;
+                    if (devnull >= 0) {
+                        (void)dup2(devnull, 1);
+                        if (!getenv("AEGIR_PKG_DEBUG")) (void)dup2(devnull, 2);
+                        close(devnull);
+                    }
+                    memset(errbuf, 0, sizeof(errbuf));
+                    bool art_ok = pkg_compile_package_artifact(
+                            ctx->pkg_dirs[i], ctx->pkg_names[i],
+                            ctx->pkg_versions[i], entry,
+                            (const char *const *)ctx->dep_roots,
+                            ctx->ndep_roots, ctx->artifact_dir,
+                            ctx->pkg_keys[i], ctx->pkg_ifaces[i],
+                            ctx->pkg_layouts[i], ctx->pkg_source_hashes[i],
+                            ctx->pkg_deps_desc[i], ctx->pkg_features[i],
+                            AEGIR_VERSION, target, config, "c", opt_level,
+                            check_elision, trap_frames, infos, n, errbuf,
+                            sizeof(errbuf), &had_diag);
+                    if (art_ok) {
+                        _exit(0);
+                    }
+                    if (had_diag) _exit(0);
+                    if (getenv("AEGIR_PKG_DEBUG")) fprintf(stderr, "DBG failed %s: %s\n", ctx->pkg_names[i], errbuf);
+                    if (errbuf[0] != '\0') {
+                        size_t el = strlen(errbuf);
+                        ssize_t wr = write(2, errbuf, el);
+                        (void)wr;
+                    }
+                    _exit(2);
+                }
+                started[i] = true;
+                active++;
+                pids[i] = pid;
+                spawned = true;
+            }
+        }
+        if (!ok) break;
+        if (active == 0) {
+            if (!spawned) {
+                ok = false;
+                break;
+            }
+            continue;
+        }
+        {
+            int status = 0;
+            pid_t rid;
+            for (;;) {
+                rid = waitpid(-1, &status, 0);
+                if (rid < 0 && errno == EINTR) continue;
+                break;
+            }
+            if (rid <= 0) {
+                ok = false;
+                break;
+            }
+            for (i = 1; i < n; i++) {
+                if (started[i] && pids[i] == rid) {
+                    started[i] = false;
+                    active--;
+                    pids[i] = 0;
+                    done[i] = true;
+                    remaining--;
+                    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+                        ok = false;
+                    }
+                    break;
+                }
+            }
+            if (!ok) break;
+        }
+    }
+    if (!ok) {
+        /* Reap any still-running children. */
+        for (i = 1; i < n; i++) {
+            if (started[i] && pids[i] > 0) {
+                int st = 0;
+                (void)waitpid(pids[i], &st, 0);
+            }
+        }
+    }
+    free(infos);
+    free(done);
+    free(started);
+    free(pids);
+    return ok;
+}
+
 int pkg_prepare(const char *input, const PkgOptions *opts, PkgContext *ctx,
                 bool require_input_if_no_manifest) {
     PkgErr err;
@@ -1454,6 +3414,15 @@ int pkg_prepare(const char *input, const PkgOptions *opts, PkgContext *ctx,
     char *features_req = NULL;
     bool has_manifest = false;
     int rc = 0;
+    char *artifact_dir = NULL;
+    char *cache_root = NULL;
+    char *root_iface_text = NULL;
+    char *root_iface_hash = NULL;
+    char *root_layout = NULL;
+    char *root_source_hash = NULL;
+    const char *config = opts != NULL && opts->config != NULL ? opts->config
+                                                             : "release";
+    bool write_artifacts = opts != NULL && opts->artifacts && !opts->no_cache;
 
     memset(&err, 0, sizeof(err));
     pkg_context_init(ctx);
@@ -1582,18 +3551,25 @@ int pkg_prepare(const char *input, const PkgOptions *opts, PkgContext *ctx,
     }
     ctx->features_csv = xdup_p(features_csv);
     free(features_req);
-    /* Resolve dependencies (path deps only). */
+    /* Resolve dependencies (path, git, and registry sources). */
     {
+        PBuf adir;
         char *vendor_root = p_join(root_canon, "vendor");
         bool offline = opts != NULL && opts->offline;
-        if (!resolve_all(&m, &m, offline, vendor_root, &res, &err)) {
+        memset(&adir, 0, sizeof(adir));
+        pb_puts(&adir, root_canon);
+        pb_puts(&adir, "/build/");
+        pb_puts(&adir, config);
+        pb_puts(&adir, "/artifacts");
+        artifact_dir = adir.data;
+        ctx->artifact_dir = xdup_p(artifact_dir);
+        cache_root = p_join(root_canon, "build/deps");
+        if (!resolve_all(&m, offline, vendor_root, root_canon, cache_root,
+                         write_artifacts ? artifact_dir : NULL, AEGIR_VERSION,
+                         &res, &err)) {
             free(vendor_root);
-            manifest_free(&m);
-            free(root_canon);
-            free(manifest_dir);
-            pkg_err_print(&err, opts != NULL && opts->json);
-            pkg_context_free(ctx);
-            return 1;
+            rc = 1;
+            goto cleanup;
         }
         free(vendor_root);
     }
@@ -1655,13 +3631,24 @@ int pkg_prepare(const char *input, const PkgOptions *opts, PkgContext *ctx,
                     goto cleanup;
                 }
                 free(vh);
-            } else if (opts != NULL && opts->offline) {
-                /* offline path dependency works without vendor when file is
-                 * readable; resolver already verified directory exists */
             }
             free(vp);
         }
         free(vendor_root);
+    }
+    /* Root package interface descriptor and source hash. */
+    {
+        char desc_err[256] = "";
+        if (!pkg_interface_describe(root_canon, m.name, m.version,
+                                    artifact_dir, write_artifacts,
+                                    &root_iface_text, &root_iface_hash,
+                                    &root_layout, &root_source_hash, desc_err,
+                                    sizeof(desc_err))) {
+            pkg_err(&err, "E0346", "cannot compute root package interface: %s",
+                    desc_err);
+            rc = 1;
+            goto cleanup;
+        }
     }
     /* Populate context dependency info and module search roots. */
     {
@@ -1687,7 +3674,7 @@ int pkg_prepare(const char *input, const PkgOptions *opts, PkgContext *ctx,
                                    ctx->ndep_roots);
     }
     /* Hashes for cache key. */
-    ctx->input_hash = hash_tree(root_canon);
+    ctx->input_hash = xdup_p(root_source_hash);
     {
         Sha256 sh;
         uint8_t dig[32];
@@ -1715,12 +3702,29 @@ int pkg_prepare(const char *input, const PkgOptions *opts, PkgContext *ctx,
         ctx->lock_hash = (char *)xmalloc_or_fatal(65);
         sha256_hex(dig, ctx->lock_hash);
     }
+    /* Per-package interface/IR artifact graph and dependency artifact builds. */
+    if (!pkg_fill_graph(ctx, opts, &m, &res, root_iface_text, root_iface_hash,
+                        root_layout, root_source_hash, config, &err)) {
+        rc = 1;
+        goto cleanup;
+    }
+    if (write_artifacts && !pkg_build_dep_artifacts(ctx, opts)) {
+        pkg_err(&err, "E0346", "failed to build package artifacts");
+        rc = 1;
+        goto cleanup;
+    }
 
 cleanup:
+    free(root_iface_text);
+    free(root_iface_hash);
+    free(root_layout);
+    free(root_source_hash);
+    free(artifact_dir);
+    free(cache_root);
     free(lock_data);
     free(lock_path);
     free(expected_lock);
-    resolver_free(&res);
+    if (res.items != NULL) resolver_free(&res);
     manifest_free(&m);
     free(root_canon);
     free(manifest_dir);
@@ -1738,9 +3742,12 @@ bool pkg_compute_cache_key(PkgContext *ctx, const PkgOptions *opts,
     uint8_t d[32];
     const char *env_cache;
     memset(&b, 0, sizeof(b));
-    pb_fmt(&b, "version=%s\nbackend=c\nopt=%d\nnative=%d\ntrap_frames=%d\nconfig=%s\n",
-           compiler_version, opts != NULL ? opts->opt_level : 2,
+    pb_fmt(&b, "version=%s\nir=%u\nabi=%u\ntarget=%s\nbackend=c\nopt=%d\nnative=%d\ncheck_elision=%d\ntrap_frames=%d\nconfig=%s\n",
+           compiler_version, (unsigned)BC_VERSION,
+           (unsigned)AEGIR_RT_ABI_VERSION, pkg_target_name(),
+           opts != NULL ? opts->opt_level : 2,
            opts != NULL && opts->native ? 1 : 0,
+           opts != NULL && opts->check_elision ? 1 : 0,
            opts != NULL && opts->trap_frames ? 1 : 0,
            opts != NULL && opts->config != NULL ? opts->config : "release");
     pb_fmt(&b, "features=%s\ninput=%s\ndeps=%s\nlock=%s\n",
@@ -1875,6 +3882,43 @@ bool pkg_cache_store_file(PkgContext *ctx, const char *bin_path) {
     return true;
 }
 
+bool pkg_root_artifact_valid(const PkgContext *ctx) {
+    if (ctx == NULL || !ctx->active || ctx->artifact_key == NULL ||
+        ctx->artifact_dir == NULL) {
+        return true;
+    }
+    return pkg_artifact_valid(ctx->artifact_dir, ctx->name,
+                              ctx->artifact_key);
+}
+
+bool pkg_record_root_artifact(PkgContext *ctx, const void *compile,
+                              const void *mod) {
+    PkgArtifactPkgInfo *infos;
+    size_t i;
+    char errbuf[512];
+    bool ok;
+    if (ctx == NULL || !ctx->active || ctx->artifact_key == NULL ||
+        ctx->artifact_dir == NULL || ctx->npkgs == 0) {
+        return true;
+    }
+    infos = (PkgArtifactPkgInfo *)calloc(ctx->npkgs, sizeof(PkgArtifactPkgInfo));
+    for (i = 0; i < ctx->npkgs; i++) {
+        infos[i].dir = ctx->pkg_dirs[i];
+        infos[i].source_hash = ctx->pkg_source_hashes[i];
+    }
+    memset(errbuf, 0, sizeof(errbuf));
+    ok = pkg_record_package_artifact(
+        ctx->root, ctx->name, ctx->version, (const AegirCompile *)compile,
+        (const BcModule *)mod, ctx->artifact_dir, ctx->artifact_key,
+        ctx->iface_hash, ctx->layout_hash, ctx->source_hash, ctx->deps_desc,
+        ctx->features_csv, AEGIR_VERSION, pkg_target_name(),
+        ctx->artifact_config != NULL ? ctx->artifact_config : "release", "c",
+        ctx->artifact_opt_level, ctx->artifact_check_elision,
+        ctx->artifact_trap_frames, infos, ctx->npkgs, errbuf, sizeof(errbuf));
+    free(infos);
+    return ok;
+}
+
 /* ------------------------------------------------------------------ */
 /* CLI package commands                                                */
 /* ------------------------------------------------------------------ */
@@ -1888,6 +3932,9 @@ static char *manifest_text(const Manifest *m) {
     if (m->description != NULL) pb_fmt(&b, "description = \"%s\"\n", m->description);
     if (m->entry[0] != '\0') pb_fmt(&b, "entry = \"%s\"\n", m->entry);
     if (m->compiler[0] != '\0') pb_fmt(&b, "compiler = \"%s\"\n", m->compiler);
+    if (m->registry_key[0] != '\0') {
+        pb_fmt(&b, "registry_key = \"%s\"\n", m->registry_key);
+    }
     if (m->nfeatures > 0) {
         pb_puts(&b, "features = [");
         for (i = 0; i < m->nfeatures; i++) {
@@ -1899,10 +3946,23 @@ static char *manifest_text(const Manifest *m) {
     if (m->ndeps > 0) {
         pb_puts(&b, "\n[dependencies]\n");
         for (i = 0; i < m->ndeps; i++) {
-            pb_fmt(&b, "%s = { path = \"%s\"", m->deps[i].name,
-                   m->deps[i].path);
-            if (m->deps[i].features[0] != '\0') {
-                pb_fmt(&b, ", features = [\"%s\"]", m->deps[i].features);
+            const DepSpec *d = &m->deps[i];
+            if (d->kind == DEP_SRC_GIT) {
+                pb_fmt(&b, "%s = { git = \"%s\"", d->name, d->path);
+            } else if (d->kind == DEP_SRC_REGISTRY) {
+                pb_fmt(&b, "%s = { registry = \"%s\", version = \"%s\"",
+                       d->name, d->path, d->version);
+            } else {
+                pb_fmt(&b, "%s = { path = \"%s\"", d->name, d->path);
+            }
+            if (d->kind == DEP_SRC_PATH && d->version[0] != '\0') {
+                pb_fmt(&b, ", version = \"%s\"", d->version);
+            }
+            if (d->rev[0] != '\0') {
+                pb_fmt(&b, ", rev = \"%s\"", d->rev);
+            }
+            if (d->features[0] != '\0') {
+                pb_fmt(&b, ", features = [\"%s\"]", d->features);
             }
             pb_puts(&b, " }\n");
         }
@@ -1933,12 +3993,23 @@ static bool write_manifest(const char *dir, const Manifest *m) {
     return ok;
 }
 
+static bool resolve_at_root(const Manifest *m, const char *root, bool offline,
+                            Resolver *r, PkgErr *err) {
+    char *vendor = p_join(root, "vendor");
+    char *cache = p_join(root, "build/deps");
+    bool ok = resolve_all(m, offline, vendor, root, cache, NULL, AEGIR_VERSION,
+                          r, err);
+    free(vendor);
+    free(cache);
+    return ok;
+}
+
 static bool regenerate_lock(const Manifest *m, const char *root, PkgErr *err,
                             char **out_lock_text) {
     Resolver r;
     char *lock_path;
     char *text;
-    if (!resolve_all(m, m, false, NULL, &r, err)) {
+    if (!resolve_at_root(m, root, false, &r, err)) {
         return false;
     }
     text = lock_text(&r);
@@ -2039,17 +4110,30 @@ static void tree_print(Resolver *r, const Manifest *m, int depth) {
 static int cmd_pkg_add(int argc, char **argv) {
     const char *name = NULL;
     const char *path = NULL;
+    const char *git_url = NULL;
+    const char *reg_url = NULL;
+    const char *rev = NULL;
+    const char *ver = NULL;
     const char *feat = NULL;
     bool json = false;
     int i;
     Manifest m;
     Manifest m2;
     PkgErr err;
+    int nsrc = 0;
     for (i = 2; i < argc; i++) {
         const char *a = argv[i];
         if (strcmp(a, "--json") == 0) json = true;
         else if (strcmp(a, "--path") == 0 && i + 1 < argc) path = argv[++i];
         else if (strncmp(a, "--path=", 7) == 0) path = a + 7;
+        else if (strcmp(a, "--git") == 0 && i + 1 < argc) git_url = argv[++i];
+        else if (strncmp(a, "--git=", 6) == 0) git_url = a + 6;
+        else if (strcmp(a, "--registry") == 0 && i + 1 < argc) reg_url = argv[++i];
+        else if (strncmp(a, "--registry=", 11) == 0) reg_url = a + 11;
+        else if (strcmp(a, "--rev") == 0 && i + 1 < argc) rev = argv[++i];
+        else if (strncmp(a, "--rev=", 6) == 0) rev = a + 6;
+        else if (strcmp(a, "--version") == 0 && i + 1 < argc) ver = argv[++i];
+        else if (strncmp(a, "--version=", 10) == 0) ver = a + 10;
         else if (strcmp(a, "--features") == 0 && i + 1 < argc) feat = argv[++i];
         else if (strncmp(a, "--features=", 11) == 0) feat = a + 11;
         else if (a[0] == '-' && a[1] != '\0') {
@@ -2062,12 +4146,40 @@ static int cmd_pkg_add(int argc, char **argv) {
         }
     }
     memset(&err, 0, sizeof(err));
-    if (name == NULL || path == NULL) {
-        fprintf(stderr, "lang: error: usage: lang add <name> --path <dir> [--features a,b]\n");
+    if (path != NULL) nsrc++;
+    if (git_url != NULL) nsrc++;
+    if (reg_url != NULL) nsrc++;
+    if (name == NULL || nsrc != 1) {
+        fprintf(stderr, "lang: error: usage: lang add <name> --path <dir> | --git <url> [--rev r] | --registry <url> [--version v] [--features a,b]\n");
         return 2;
+    }
+    if (rev != NULL && git_url == NULL) {
+        pkg_err(&err, "E0345", "--rev requires --git");
+        pkg_err_print(&err, json);
+        return 1;
+    }
+    if (ver != NULL && path == NULL && git_url == NULL && reg_url == NULL) {
+        pkg_err(&err, "E0345", "--version requires a dependency source");
+        pkg_err_print(&err, json);
+        return 1;
     }
     if (!valid_pkg_name(name)) {
         pkg_err(&err, "E0345", "invalid package name '%s'", name);
+        pkg_err_print(&err, json);
+        return 1;
+    }
+    if (git_url != NULL && !pkg_url_allowed(git_url, true)) {
+        pkg_err(&err, "E0346", "git URL must use https:// or file://");
+        pkg_err_print(&err, json);
+        return 1;
+    }
+    if (reg_url != NULL && !pkg_url_allowed(reg_url, true)) {
+        pkg_err(&err, "E0346", "registry URL must use https:// or file://");
+        pkg_err_print(&err, json);
+        return 1;
+    }
+    if (ver != NULL && !pkg_semver_constraint_valid(ver)) {
+        pkg_err(&err, "E0345", "invalid version constraint '%s'", ver);
         pkg_err_print(&err, json);
         return 1;
     }
@@ -2075,7 +4187,7 @@ static int cmd_pkg_add(int argc, char **argv) {
         pkg_err_print(&err, json);
         return 1;
     }
-    {
+    if (path != NULL) {
         size_t k;
         char *joined = p_join(".", path);
         char *canon = p_canon_dir(joined);
@@ -2105,6 +4217,16 @@ static int cmd_pkg_add(int argc, char **argv) {
                 return 1;
             }
         }
+    } else {
+        size_t k;
+        for (k = 0; k < m.ndeps; k++) {
+            if (strcmp(m.deps[k].name, name) == 0) {
+                pkg_err(&err, "E0346", "dependency '%s' already exists", name);
+                manifest_free(&m);
+                pkg_err_print(&err, json);
+                return 1;
+            }
+        }
     }
     if (m.ndeps >= PKG_MAX_DEPS) {
         pkg_err(&err, "E0345", "too many dependencies");
@@ -2114,7 +4236,20 @@ static int cmd_pkg_add(int argc, char **argv) {
     }
     memset(&m.deps[m.ndeps], 0, sizeof(DepSpec));
     snprintf(m.deps[m.ndeps].name, sizeof(m.deps[m.ndeps].name), "%s", name);
-    snprintf(m.deps[m.ndeps].path, sizeof(m.deps[m.ndeps].path), "%s", path);
+    if (git_url != NULL) {
+        m.deps[m.ndeps].kind = DEP_SRC_GIT;
+        snprintf(m.deps[m.ndeps].path, sizeof(m.deps[m.ndeps].path), "%s", git_url);
+        if (rev != NULL) snprintf(m.deps[m.ndeps].rev, sizeof(m.deps[m.ndeps].rev), "%s", rev);
+    } else if (reg_url != NULL) {
+        m.deps[m.ndeps].kind = DEP_SRC_REGISTRY;
+        snprintf(m.deps[m.ndeps].path, sizeof(m.deps[m.ndeps].path), "%s", reg_url);
+        snprintf(m.deps[m.ndeps].version, sizeof(m.deps[m.ndeps].version), "%s",
+                 ver != NULL ? ver : "*");
+    } else {
+        m.deps[m.ndeps].kind = DEP_SRC_PATH;
+        snprintf(m.deps[m.ndeps].path, sizeof(m.deps[m.ndeps].path), "%s", path);
+        if (ver != NULL) snprintf(m.deps[m.ndeps].version, sizeof(m.deps[m.ndeps].version), "%s", ver);
+    }
     if (feat != NULL) snprintf(m.deps[m.ndeps].features, sizeof(m.deps[m.ndeps].features), "%s", feat);
     m.ndeps++;
     memcpy(&m2, &m, sizeof(m));
@@ -2135,6 +4270,10 @@ static int cmd_pkg_add(int argc, char **argv) {
         }
         if (json) {
             printf("{\"schema_version\":1,\"ok\":true,\"added\":\"%s\"}\n", name);
+        } else if (git_url != NULL) {
+            printf("added dependency %s (git %s)\n", name, git_url);
+        } else if (reg_url != NULL) {
+            printf("added dependency %s (registry %s)\n", name, reg_url);
         } else {
             printf("added dependency %s (%s)\n", name, path);
         }
@@ -2231,7 +4370,6 @@ static int cmd_pkg_update(int argc, char **argv) {
             return 2;
         }
     }
-    (void)offline;
     (void)locked;
     if (!parse_manifest(".", &m, &err)) {
         pkg_err_print(&err, json);
@@ -2244,7 +4382,30 @@ static int cmd_pkg_update(int argc, char **argv) {
         pkg_err_print(&err, json);
         return 1;
     }
-    if (!regenerate_lock(&m, root, &err, &lockt)) {
+    if (offline) {
+        Resolver rr;
+        if (!resolve_at_root(&m, root, true, &rr, &err)) {
+            free(root);
+            manifest_free(&m);
+            pkg_err_print(&err, json);
+            return 1;
+        }
+        lockt = lock_text(&rr);
+        resolver_free(&rr);
+        {
+            char *lp = p_join(root, "lang.lock");
+            if (!p_write_atomic(lp, lockt, strlen(lockt))) {
+                pkg_err(&err, "E0346", "cannot write lang.lock");
+                free(lp);
+                free(lockt);
+                free(root);
+                manifest_free(&m);
+                pkg_err_print(&err, json);
+                return 1;
+            }
+            free(lp);
+        }
+    } else if (!regenerate_lock(&m, root, &err, &lockt)) {
         free(root);
         manifest_free(&m);
         pkg_err_print(&err, json);
@@ -2284,7 +4445,7 @@ static int cmd_pkg_tree(int argc, char **argv) {
         pkg_err_print(&err, json);
         return 1;
     }
-    if (!resolve_all(&m, &m, offline, NULL, &r, &err)) {
+    if (!resolve_at_root(&m, ".", offline, &r, &err)) {
         manifest_free(&m);
         pkg_err_print(&err, json);
         return 1;
@@ -2335,7 +4496,7 @@ static int cmd_pkg_fetch(int argc, char **argv) {
         pkg_err_print(&err, json);
         return 1;
     }
-    if (!resolve_all(&m, &m, offline, NULL, &r, &err)) {
+    if (!resolve_at_root(&m, ".", offline, &r, &err)) {
         manifest_free(&m);
         pkg_err_print(&err, json);
         return 1;
@@ -2431,7 +4592,7 @@ static int cmd_pkg_vendor(int argc, char **argv) {
         return 1;
     }
     vendor_root = p_join(root, "vendor");
-    if (!resolve_all(&m, &m, offline, vendor_root, &r, &err)) {
+    if (!resolve_at_root(&m, root, offline, &r, &err)) {
         free(root);
         free(vendor_root);
         manifest_free(&m);
@@ -2475,7 +4636,10 @@ static int cmd_pkg_vendor(int argc, char **argv) {
         }
         for (k = 0; k < r.count; k++) {
             char *vp = p_join(vendor_root, r.items[k].name);
-            if (!copy_tree(r.items[k].canon, vp, &err)) {
+            char *vpc = p_canon_dir(vp);
+            bool same = vpc != NULL && strcmp(vpc, r.items[k].canon) == 0;
+            free(vpc);
+            if (!same && !copy_tree(r.items[k].canon, vp, &err)) {
                 free(vp);
                 free(sums.data);
                 goto fail;
@@ -2512,10 +4676,192 @@ fail:
     return 1;
 }
 
+static bool dir_has_symlink_rec(const char *dir) {
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    if (d == NULL) return true;
+    while ((de = readdir(d)) != NULL) {
+        char full[4096];
+        struct stat sb;
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) {
+            continue;
+        }
+        if (snprintf(full, sizeof(full), "%s/%s", dir, de->d_name) >=
+            (int)sizeof(full)) {
+            closedir(d);
+            return true;
+        }
+        if (lstat(full, &sb) != 0) {
+            closedir(d);
+            return true;
+        }
+        if (S_ISLNK(sb.st_mode)) {
+            closedir(d);
+            return true;
+        }
+        if (S_ISDIR(sb.st_mode) && dir_has_symlink_rec(full)) {
+            closedir(d);
+            return true;
+        }
+    }
+    closedir(d);
+    return false;
+}
+
+static int cmd_pkg_audit(int argc, char **argv) {
+    bool json = false;
+    bool offline = false;
+    int i;
+    Manifest m;
+    Resolver r;
+    PkgErr err;
+    char *root = NULL;
+    char *lock_path = NULL;
+    char *expected = NULL;
+    char *existing = NULL;
+    size_t elen = 0;
+    bool have_vendor = false;
+    memset(&err, 0, sizeof(err));
+    memset(&r, 0, sizeof(r));
+    for (i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) json = true;
+        else if (strcmp(argv[i], "--offline") == 0) offline = true;
+        else if (strcmp(argv[i], "--locked") == 0) offline = offline;
+        else if (argv[i][0] == '-' && argv[i][1] != '\0') {
+            fprintf(stderr, "lang: error: unknown audit option '%s'\n", argv[i]);
+            return 2;
+        } else {
+            fprintf(stderr, "lang: error: unexpected argument '%s'\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!parse_manifest(".", &m, &err)) {
+        pkg_err_print(&err, json);
+        return 1;
+    }
+    root = p_canon_dir(".");
+    if (root == NULL) {
+        pkg_err(&err, "E0346", "cannot resolve current directory");
+        manifest_free(&m);
+        pkg_err_print(&err, json);
+        return 1;
+    }
+    if (!resolve_at_root(&m, root, offline, &r, &err)) {
+        free(root);
+        manifest_free(&m);
+        pkg_err_print(&err, json);
+        return 1;
+    }
+    expected = lock_text(&r);
+    lock_path = p_join(root, "lang.lock");
+    if (!p_is_file(lock_path)) {
+        pkg_err(&err, "E0346", "lang.lock is missing");
+        goto fail;
+    }
+    if (!p_read_file(lock_path, &existing, &elen) ||
+        strcmp(existing, expected) != 0) {
+        pkg_err(&err, "E0346", "lang.lock is out of date");
+        goto fail;
+    }
+    {
+        char *vendor_root = p_join(root, "vendor");
+        if (p_is_dir(vendor_root)) {
+            have_vendor = true;
+            if (dir_has_symlink_rec(vendor_root)) {
+                free(vendor_root);
+                pkg_err(&err, "E0346", "audit: vendor tree contains a symlink");
+                goto fail;
+            }
+            {
+                char *sums = p_join(vendor_root, "checksums.txt");
+                if (p_is_file(sums)) {
+                    char *data = NULL;
+                    size_t len = 0;
+                    char *line;
+                    char *save = NULL;
+                    if (!p_read_file(sums, &data, &len)) {
+                        free(sums);
+                        free(vendor_root);
+                        pkg_err(&err, "E0346", "audit: cannot read vendor checksums");
+                        goto fail;
+                    }
+                    line = strtok_r(data, "\n", &save);
+                    while (line != NULL) {
+                        char name[64];
+                        char hash[96];
+                        if (sscanf(line, "%63s %95s", name, hash) == 2) {
+                            char *vp = p_join(vendor_root, name);
+                            char *vh = hash_tree(vp);
+                            if (vh == NULL || strcmp(vh, hash) != 0) {
+                                free(vh);
+                                free(vp);
+                                free(data);
+                                free(sums);
+                                free(vendor_root);
+                                pkg_err(&err, "E0346",
+                                        "audit: vendor checksum mismatch for '%s'",
+                                        name);
+                                goto fail;
+                            }
+                            free(vh);
+                            free(vp);
+                        }
+                        line = strtok_r(NULL, "\n", &save);
+                    }
+                    free(data);
+                }
+                free(sums);
+            }
+            for (i = 0; i < (int)r.count; i++) {
+                char *vp = p_join(vendor_root, r.items[i].name);
+                if (p_is_dir(vp)) {
+                    char *vh = hash_tree(vp);
+                    if (vh == NULL || strcmp(vh, r.items[i].hash) != 0) {
+                        free(vh);
+                        free(vp);
+                        free(vendor_root);
+                        pkg_err(&err, "E0346",
+                                "audit: vendored dependency '%s' hash mismatch",
+                                r.items[i].name);
+                        goto fail;
+                    }
+                    free(vh);
+                }
+                free(vp);
+            }
+        }
+        free(vendor_root);
+    }
+    if (json) {
+        printf("{\"schema_version\":1,\"ok\":true,\"checked\":%zu,\"lock\":true,\"vendor\":%s}\n",
+               r.count, have_vendor ? "true" : "false");
+    } else {
+        printf("audit: OK (%zu dependencies, lock verified%s)\n", r.count,
+               have_vendor ? ", vendor verified" : "");
+    }
+    free(existing);
+    free(lock_path);
+    free(expected);
+    free(root);
+    resolver_free(&r);
+    manifest_free(&m);
+    return 0;
+fail:
+    free(existing);
+    free(lock_path);
+    free(expected);
+    free(root);
+    resolver_free(&r);
+    manifest_free(&m);
+    pkg_err_print(&err, json);
+    return 1;
+}
+
 bool pkg_is_command(const char *cmd) {
     return strcmp(cmd, "add") == 0 || strcmp(cmd, "remove") == 0 ||
            strcmp(cmd, "update") == 0 || strcmp(cmd, "tree") == 0 ||
-           strcmp(cmd, "fetch") == 0 || strcmp(cmd, "vendor") == 0;
+           strcmp(cmd, "fetch") == 0 || strcmp(cmd, "vendor") == 0 ||
+           strcmp(cmd, "audit") == 0;
 }
 
 int cmd_pkg(int argc, char **argv) {
@@ -2529,6 +4875,7 @@ int cmd_pkg(int argc, char **argv) {
     if (strcmp(argv[1], "tree") == 0) return cmd_pkg_tree(argc, argv);
     if (strcmp(argv[1], "fetch") == 0) return cmd_pkg_fetch(argc, argv);
     if (strcmp(argv[1], "vendor") == 0) return cmd_pkg_vendor(argc, argv);
+    if (strcmp(argv[1], "audit") == 0) return cmd_pkg_audit(argc, argv);
     fprintf(stderr, "lang: error: unknown package command '%s'\n", argv[1]);
     return 2;
 }

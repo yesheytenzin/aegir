@@ -1,10 +1,12 @@
-# Aegir M5 — Packages, Manifests, and Build Cache
+# Aegir — Packages, Separate Compilation, and Build Cache
 
-M4 added an optional; M5 preserves it, deterministic package layer for projects that want
-multiple files, dependencies, a lockfile, and a content-addressed native build
-cache. Single-file programs require no manifest (`lang run foo.agr` works
-unchanged). The package layer never runs arbitrary build scripts or network
-fetches.
+The package layer is optional and deterministic for projects that want
+multiple files, dependencies, a lockfile, per-package build artifacts, and a
+content-addressed native build cache. Single-file programs require no manifest
+(`lang run foo.agr` works unchanged). The package layer never runs arbitrary
+build scripts. Path dependencies are local; git and registry dependencies are
+fetched only into an explicit cache/vendor tree and verified by checksum and
+optional Ed25519 signature.
 
 ## §15.1 Manifest (`lang.toml`)
 
@@ -22,101 +24,163 @@ Accepted top-level keys:
 | `description` | string | optional free text (< 512 bytes) |
 | `entry` | string | optional `.agr` path relative to package root; default tries `src/main.agr`, then `main.agr` |
 | `compiler` | string | optional constraint: `>=`, `>`, `<=`, `<`, `=`, or `^` followed by `MAJOR.MINOR.PATCH`; checked against the compiler version (failure is `E0346`) |
+| `registry_key` | string | optional path to a PEM Ed25519 public key (relative to the package root) used to verify signed registry index entries; `$AEGIR_REGISTRY_KEY` overrides it |
 | `features` | string array | optional feature names (<= 64, each < 64 bytes, valid package-name syntax) |
 | `build` | — | forbidden: "build scripts are not allowed in Aegir manifests" (`E0345`) |
 
 Tables:
 
-* `[dependencies]` and `[dev-dependencies]`: each row `name = { path = "...",
-  features = ["a", "b"] }`. Dependency names are valid package names and
-  unique (max 64 deps); `path` is required and relative to the manifest
-  directory (absolute paths are also resolved); `features` is optional. Only
-  path dependencies are implemented in M4/M5. The fields `git`, `registry`, and
-  `version` inside a dependency table are recognized but rejected as
-  deferred beyond M5 with `E0346` ("... sources are deferred beyond M5 (only
-  path dependencies are supported)"). Unknown dependency fields are `E0345`.
+* `[dependencies]` and `[dev-dependencies]`: each row `name = { ... }`.
+  Dependency names are valid package names and unique (max 64 deps). Exactly
+  one source field is required:
+  * `path = "..."` — path relative to the manifest directory (absolute paths
+    are also resolved);
+  * `git = "..."` — `https://` or `file://` git URL, with optional
+    `rev = "..."` (tag, branch, or commit-ish; default remote HEAD);
+  * `registry = "..."` — `https://` or `file://` static registry base URL,
+    with `version = "<semver constraint>"` (default `*`).
+  Optional `features = ["a", "b"]` requests manifest-declared features on the
+  dependency. `version` may also constrain a `path` or `git` dependency.
+  `rev` is only valid with `git`. `http://` and other insecure schemes are
+  rejected with `E0346`. Insecure/malformed/unknown fields and multiple
+  sources are `E0345`. Remote sources require HTTPS (or `file://` for local
+  fixtures/tests); fetches never execute package-provided code and no
+  package-provided build scripts exist.
 * `[features]` (and/or the top-level `features` array) declares feature
   names. Feature rows have `name = []` and add the name to the declared set.
   Requesting an undeclared feature with `--features` is `E0346`.
 
 Unknown tables/keys are `E0345` with a Levenshtein suggestion when a close
 known key exists (distance < 3). Missing `name`, missing `lang.toml`, bad
-syntax, duplicate keys/deps, invalid names/versions, oversized manifests/lines,
-and NUL bytes are all `E0345` ("invalid package manifest"). The manifest
-parser never executes code and never follows symlinks while reading itself.
+syntax, duplicate keys/deps, invalid names/versions/constraints, oversized
+manifests/lines, and NUL bytes are all `E0345` ("invalid package manifest").
+The manifest parser never executes code and never follows symlinks while
+reading itself.
 
-## §15.2 Resolution, lockfile, and vendor/offline behavior
+### Semver constraints
+
+Version constraints are deterministic and support comma-separated conjunctions
+of `*` (any), exact versions, `=`, `>=`, `>`, `<=`, `<`, `^` (compatible
+major/minor), and `~` (compatible minor). Precedence follows semver 2.0
+(numeric prerelease identifiers compare numerically and sort before
+alphanumeric identifiers; a release sorts after its prereleases). Prerelease
+versions only satisfy constraints that explicitly mention a prerelease with
+the same major/minor/patch. Duplicate versions in an index are rejected.
+
+### Registry index format
+
+A registry base URL contains `index/<name>.toml` and package archives:
+
+```toml
+[[version]]
+version = "1.2.0"
+url = "pkg/name-1.2.0.tar.gz"   # relative or https:// / file:// URL
+sha256 = "<64 lowercase hex>"    # required archive digest
+signature = "<hex>"              # optional Ed25519 signature over archive bytes
+yanked = false                   # optional; yanked versions are never selected
+```
+
+Archive URLs and `url` paths are validated to reject absolute/`..` escapes.
+Resolution selects the highest non-yanked version satisfying all transitive
+constraints; conflicts or unsatisfiable constraints are `E0346`.
+
+## §15.2 Resolution, lockfile, vendor/offline, fetch, and audit
 
 * Resolution starts from the package's dependencies and recursively resolves
-  transitive path dependencies relative to each owning manifest directory.
-  Canonical paths are used for cycle/conflict detection: cycles and nesting
-  >= 32 are `E0346`; a name resolved to two different canonical paths is a
-  conflict (`E0346`); the same name+canonical path is resolved once. Results
+  path, git, and registry dependencies. Path dependencies are canonicalized
+  (`realpath`) relative to each owning manifest. Git dependencies are
+  materialized at a pinned 40-hex commit under
+  `<root>/build/deps/git/<urlhash>/<commit>` (mirrors at
+  `<urlhash>/mirror`). Registry archives are cached under
+  `<root>/build/deps/registry/<urlhash>/{index,files,download,src}` and
+  extracted with the hardened archive reader (§15.7). Registry/git sources
   are sorted by package name for deterministic lock/tree output.
-* Each resolved package records: name, version, source (`path`), path as
-  written in the manifest, `hash` = SHA-256 tree hash of all package files
-  (relative paths sorted, excluding `build`, `vendor`, `.git`, and symlinks),
-  `interface` = SHA-256 over declaration signatures of all `.agr` files
-  (structs, enums, functions; field/parameter/return types and generic
-  parameters; no bodies), and requested features.
+* Cycles and nesting >= 32 are `E0346`; a name resolved to conflicting
+  sources/versions is `E0346`; the same name+canonical source+chosen version
+  is resolved once. For registry dependencies, constraints from all
+  dependents are combined deterministically (iterative fixed point, bounded),
+  choosing the highest satisfying non-yanked version.
+* Each resolved package records: name, version, source (`path`, `git`, or
+  `registry`), source locator (`path`, `git` URL, or `registry` URL), git
+  pinned `rev` or archive `checksum`/optional `signature`, `hash` = SHA-256
+  tree hash of all package files (relative paths sorted, excluding `build`,
+  `vendor`, `.git`, `lang.lock`, and symlinks), `interface` = SHA-256 of the
+  package interface descriptor (§15.5), and requested features.
 * `lang.lock` is generated deterministically with a header comment,
   `version = 1`, and sorted `[[package]]` entries carrying those fields.
-  If `lang.lock` exists and differs from the resolved lock text, `lang build`
-  / `lang run` / `lang check` and package commands fail with `E0346`
-  ("lang.lock is out of date (run 'lang update' or 'lang add')"). `--locked`
-  additionally requires the lockfile to exist and match; a missing lockfile
-  is `E0346` ("lang.lock is missing (--locked)"). `lang update` (and
-  `lang add`/`lang remove`/`lang fetch`/`lang vendor`) regenerate the lock.
+  Path-dependency entries preserve the original field set. If `lang.lock`
+  exists and differs from the resolved lock text, `lang build` / `lang run` /
+  `lang check` and package commands fail with `E0346` ("lang.lock is out of
+  date (run 'lang update' or 'lang add')"). `--locked` additionally requires
+  the lockfile to exist and match; a missing lockfile is `E0346`
+  ("lang.lock is missing (--locked)"). `lang update` (and `lang add`/`remove`/
+  `fetch`/`vendor`) regenerate the lock.
 * `lang vendor` copies each resolved dependency tree into `vendor/<name>`
   (excluding `build`, `vendor`, `.git`), refuses symlinks (`E0346`), writes
   `vendor/checksums.txt` (`name hash` lines) and regenerates `lang.lock`.
   `lang vendor --check` verifies every `vendor/<name>` tree hash against the
   resolved hash; missing or mismatched trees are `E0346`. With `--offline`,
-  resolution prefers `vendor/<name>` when it contains a manifest; path
-  dependencies remain usable offline without a vendor tree. Any vendored
-  dependency present during build/run has its tree hash verified against the
-  locked hash and fails with `E0346` if tampered with.
-* `lang fetch` resolves path dependencies and writes/validates the lockfile
-  (`--locked` errors on drift/missing lock); no network access occurs because
-  git/registry sources are deferred.
+  resolution prefers `vendor/<name>` when it contains a manifest; remote
+  sources require a matching lockfile entry. Any vendored dependency present
+  during build/run has its tree hash verified against the locked hash and
+  fails with `E0346` if tampered with.
+* `lang fetch` resolves all dependency sources (performing git/registry
+  fetches unless `--offline`) and writes/validates the lockfile (`--locked`
+  errors on drift/missing lock). Registry archives are verified against the
+  index `sha256`; when a `registry_key`/`$AEGIR_REGISTRY_KEY` is configured,
+  an Ed25519 signature is required and verified with `openssl pkeyutl
+  -verify -pubin -rawin` (hex signature over archive bytes). Checksum/
+  signature failures are `E0346`.
+* `lang audit [--json] [--offline]` verifies that `lang.lock` exists and
+  matches resolution, verifies every locked package's interface/source hashes
+  and, when `vendor/` exists, verifies `vendor/checksums.txt`, every vendored
+  tree hash, and rejects symlinks anywhere in the vendor tree. Success JSON is
+  `{"schema_version":1,"ok":true,"checked":N,"lock":true,"vendor":bool}`;
+  errors use the standard package JSON error object and `E0346`.
 * `lang tree [--json] [--offline]` prints the deterministic dependency tree or
   a JSON object `{"schema_version":1,"root":{...},"packages":[...]}`.
 * Package commands: `lang add <name> --path <dir> [--features a,b]`,
   `lang remove <name>`, `lang update [--json] [--offline] [--locked]`,
   `lang fetch [--json] [--offline] [--locked]`,
-  `lang vendor [--json] [--check] [--offline]`. Errors use `E0345` (manifest)
-  or `E0346` (resolution/lock/vendor/feature/compiler-constraint) and
-  support `--json` (`{"schema_version":1,"ok":false,"errors":[{"code":...,
+  `lang vendor [--json] [--check] [--offline]`,
+  `lang audit [--json] [--offline]`. Errors use `E0345` (manifest) or `E0346`
+  (resolution/lock/vendor/fetch/checksum/signature/feature/compiler-constraint)
+  and support `--json` (`{"schema_version":1,"ok":false,"errors":[{"code":...,
   "message":...}]}`). Success JSON objects include `schema_version`, `ok`,
   and command-specific counts/lists; human output is deterministic and
   written to stdout, errors to stderr (human) or stdout (`--json`).
 * `lang run`/`build`/`check` accept `--locked`, `--offline`,
-  `--features <csv>`, and (for build/run) `--no-cache`. Without a manifest
-  and with an input file, single-file mode is used with zero setup.
+  `--features <csv>`, and (for build/run) `--no-cache`, `-j N`. Without a
+  manifest and with an input file, single-file mode is used with zero setup.
 
 ## §15.3 Deferred package features
 
-Beyond M5 (recorded in `spec/features.toml` as `deferred.package_sources`):
-git and registry dependency fetching, version solving/registry protocol,
-checksums/signatures for remote artifacts, parallel per-package compilation,
-and incremental separate compilation. Only path dependencies, local vendor
-trees, lockfile verification, feature selection, and the content-addressed
-executable cache are implemented. No network access exists in the package
-implementation or tests.
+Beyond the production package layer (recorded in `spec/features.toml` as
+`deferred.package_sources` / `deferred.parallel_incremental`), the remaining
+deferred items are: module visibility/privacy modifiers, a hosted dynamic
+registry protocol beyond the static signed index, semver range unions `||`
+beyond comma-separated conjunctions, distributed/remote build caches, and
+arbitrary build scripts (explicitly forbidden rather than deferred). Packages
+support path, git, and registry sources, deterministic version solving,
+checksums/signatures, lock/vendor/offline/audit, archive hardening, separate
+per-package artifacts, monomorphization caching, incremental rebuilds, and
+parallel package scheduling.
 
 ## §15.4 Content-addressed build cache
 
 `lang build` and `lang run --release` use a content-addressed executable cache
-when building a single file or package (except `--emit=c|ir`, `--no-cache`,
-and output paths under `build/verify`):
+when building a package (except `--emit=c|ir`, `--no-cache`, and output paths
+under `build/verify`):
 
 * **Cache key:** SHA-256 hex of a deterministic record containing compiler
-  version, backend (`c`), optimization level, native flag, config
-  (`release`/`debug`), sorted requested features CSV, root package tree hash
-  (all non-symlink files excluding `build`, `vendor`, `.git`; for single-file
-  mode the single source file hash), dependency-interface hash (sorted
-  `name=interface` pairs), and lockfile hash. Every correctness-affecting
-  input (compiler/version/options/source tree/deps/lock/features) is included.
+  version, IR version, runtime ABI version, target identifier, backend (`c`),
+  optimization level, native flag, check-elision flag, trap-frames flag,
+  config (`release`/`debug`), sorted requested features CSV, root package tree
+  hash (all non-symlink files excluding `build`, `vendor`, `.git`, `lang.lock`;
+  for single-file mode the single source file hash), dependency-interface
+  hash (sorted `name=interface` pairs), and lockfile hash. Every
+  correctness-affecting input (compiler/IR/ABI/target/options/source
+  tree/deps/lock/features) is included.
 * **Location:** `<package-root>/build/<config>/cache/` by default, overridden
   by `$LANG_CACHE`. Files are `<key>.bin` (verified executable) and
   `<key>.meta` (`key`, `sha256`, `features`, `lock`). Writes use a temporary
@@ -127,13 +191,61 @@ and output paths under `build/verify`):
   fresh build would (same stdout/stderr/exit code); `--no-cache` neither reads
   nor writes the cache.
 * **Determinism:** cache keys and lockfiles are byte-identical across runs and
-  independent of `-j` parallelism; source maps use stable paths. Parallel
-  builds (`-j`) are accepted for compatibility with a future per-module
-  scheduler but M5 compilation itself is single-compilation-unit and
-  deterministic. Body-only changes to a package change the tree hash and
-  invalidate the key; dependency interface changes change the interface hash
-  (and body changes change the tree hash/lock) so stale binaries are never
-  reused.
+  independent of `-j` parallelism; source maps use stable paths. Body-only
+  changes to a dependency change its tree hash and lock, invalidating the
+  executable key, while dependency interface changes change the interface hash
+  and package artifact keys. Concurrent builds sharing a cache or artifact
+  directory use per-process temporary names and atomic renames so readers see
+  complete files; corruption tests recover by rebuilding.
+
+## §15.5 Separate compilation, interfaces, artifacts, and monomorphizations
+
+* **Stable interface descriptor:** every package (root and dependencies) has a
+  deterministic text descriptor
+  `<root>/build/<config>/artifacts/interfaces/<interface_hash>.iface`
+  (schema `aegir-interface 1`) containing package name/version, ABI hash,
+  layout hash, target (`lp64`), IR version, and sorted exports: structs/enums
+  with fields/variants and concrete layout sizes/alignments, generic
+  parameters, function signatures (params/return/type parameters, `extern "C"`),
+  and generic signatures. The interface hash is SHA-256 of the descriptor;
+  the layout hash covers all exported concrete type layouts plus the ABI
+  record. Descriptor generation is cached by package identity + source tree
+  hash so unchanged packages are not reparsed.
+* **Per-package IR artifacts:** each package produces a deterministic
+  normalized link-ready IR artifact at
+  `<root>/build/<config>/artifacts/packages/<name>/<key>.ir` with metadata
+  `<key>.meta`. The artifact key is SHA-256 over compiler/IR/ABI/target,
+  backend/config/optimization/check-elision/trap-frame flags, requested
+  features, package source tree hash, and sorted reachable dependency
+  interface hashes (`name=interface` pairs). Artifacts contain only the
+  package's own verified/optimized IR functions in canonical symbolic form
+  (structural type keys, callee signatures, literal strings, source
+  locations); `.meta` records the key, package identity, interface/layout/
+  source hashes, dependency interface descriptor, flags, and the artifact's
+  SHA-256. Dependency body-only changes therefore leave interface hashes and
+  dependent artifact keys/content unchanged; interface changes invalidate only
+  dependents. Corrupted or missing artifacts are rebuilt; writes are atomic
+  and skip identical content to keep timestamps stable.
+* **Monomorphization cache:** generic function instances are keyed by
+  SHA-256 over compiler/IR/ABI/target/flags, template source slice hash,
+  concrete instantiation signature, and concrete type arguments; entries live
+  at `<root>/build/<config>/artifacts/mono/<key>.mono` and contain the
+  normalized instance IR with a self-describing length header. Reused
+  instantiations do not re-emit IR; template body changes or new type
+  arguments produce new keys.
+* **Incremental and parallel builds:** dependency packages are compiled to
+  artifacts only when their key is missing/invalid; the package DAG is
+  scheduled in dependency order with up to `-j N` concurrent compilations
+  (`-j` defaults to 1). Independent packages may build in parallel while a
+  package waits for its dependencies' interfaces; results are deterministic
+  regardless of `-j`. Root package artifacts are recorded from the verified
+  optimized program restricted to root-owned functions. Native code emission
+  and linking remain whole-program deterministic C `-O2` (cross-package
+  inlining/LTO is optional, not required for correctness). Stdlib/runtime
+  interface descriptors and artifacts are cached by the same content-addressed
+  keys across builds, and repeated module loads within a compilation are
+  deduplicated by canonical path while stdlib/entry directories are resolved
+  once per compilation.
 
 ## §15.6 Compiler version constraint compatibility
 
@@ -142,3 +254,29 @@ preparation: a compatible compiler proceeds and an incompatible one exits with
 `E0346` naming the compiler version and constraint. The compatibility corpus
 (`tests/compat/run_compat_tests.sh`) tests both acceptance and rejection; M5
 policy is in `spec/compatibility.md` §20.
+
+## §15.7 Archive, fetch, and no-build-script hardening
+
+* Archives (`.tar` and `.tar.gz`) are extracted by a bounded built-in reader:
+  header checksums are verified; absolute paths, `..` components, empty
+  components, symlinks/hardlinks/devices, and unsupported entry types are
+  rejected (`E0346`) before writing outside the extraction directory; entry
+  count (10,000), per-entry (16 MiB), and total decompressed (64 MiB) limits
+  are enforced; a single top-level archive directory is stripped. Gzip
+  decompression uses argv-only `gzip -dc` with bounded streaming.
+* HTTPS registry fetches and git operations use argv-only `curl`/`git`
+  subprocesses (`curl --proto =https --tlsv1.2 --max-time 60`, no shell),
+  reject insecure schemes, and bound response/archive sizes (64 MiB). Local
+  `file://` fixtures exercise the same resolution/verification code without
+  network access.
+* Package manifests (including extracted dependency manifests) never allow
+  `build` keys or any script execution hook. No package-provided code is
+  executed during resolution, fetching, extraction, or auditing.
+
+## §15.8 Cache and artifact trust model
+
+Caches and artifacts are local optimization state, not trust boundaries for
+untrusted local attackers; executable cache hits are integrity-checked against
+their recorded SHA-256 and root artifact validity, and corrupted entries are
+rebuilt. Lockfiles, manifests, archives, and vendored trees are untrusted
+input and are parsed/extracted with the bounds and hardening rules above.

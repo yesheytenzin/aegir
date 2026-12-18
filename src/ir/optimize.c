@@ -713,8 +713,9 @@ fail:
     return false;
 }
 
-bool optimize_module(BcModule *mod, int opt_level, bool check_elision,
-                     OptStats *stats, const char **err) {
+static bool optimize_module_impl(BcModule *mod, int opt_level,
+                                 bool check_elision, OptStats *stats,
+                                 const char **err, bool require_main) {
     OptStats local;
     const char *dummy = NULL;
     uint32_t fi;
@@ -728,14 +729,15 @@ bool optimize_module(BcModule *mod, int opt_level, bool check_elision,
         *err = "null module";
         return false;
     }
+    if (!(require_main ? bc_verify(mod, err)
+                       : bc_verify_library(mod, err))) {
+        return false;
+    }
     if (opt_level <= 0) {
         if (stats != NULL) {
             *stats = local;
         }
         return true;
-    }
-    if (!bc_verify(mod, err)) {
-        return false;
     }
     for (fi = 0; fi < mod->nfuncs; fi++) {
         BcFunction *fn = &mod->funcs[fi];
@@ -748,13 +750,15 @@ bool optimize_module(BcModule *mod, int opt_level, bool check_elision,
             if (!pass_peephole(mod, fn, check_elision, &local, err)) {
                 return false;
             }
-            if (!bc_verify(mod, err)) {
+            if (!(require_main ? bc_verify(mod, err)
+                               : bc_verify_library(mod, err))) {
                 return false;
             }
             if (!pass_dce(mod, fn, &local, err)) {
                 return false;
             }
-            if (!bc_verify(mod, err)) {
+            if (!(require_main ? bc_verify(mod, err)
+                               : bc_verify_library(mod, err))) {
                 return false;
             }
             if (fn->code_len == before && local.removed == removed_before) {
@@ -762,11 +766,24 @@ bool optimize_module(BcModule *mod, int opt_level, bool check_elision,
             }
         }
     }
-    if (!bc_verify(mod, err)) {
+    if (!(require_main ? bc_verify(mod, err)
+                       : bc_verify_library(mod, err))) {
         return false;
     }
     if (stats != NULL) {
         *stats = local;
     }
     return true;
+}
+
+bool optimize_module(BcModule *mod, int opt_level, bool check_elision,
+                     OptStats *stats, const char **err) {
+    return optimize_module_impl(mod, opt_level, check_elision, stats, err,
+                                true);
+}
+
+bool optimize_module_library(BcModule *mod, int opt_level, bool check_elision,
+                             OptStats *stats, const char **err) {
+    return optimize_module_impl(mod, opt_level, check_elision, stats, err,
+                                false);
 }

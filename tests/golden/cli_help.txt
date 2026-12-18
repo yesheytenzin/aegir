@@ -18,11 +18,12 @@ usage:
   lang test [paths...] [-run <regex>] [--docs] [--native] [--json]
   lang lsp [--stdio]
   lang bench [--check] [--strict] [--compile] [--json] [--iterations N] [--out P]
-  lang add <name> --path <dir> [--features a,b] [--json]
+  lang add <name> --path <dir> | --git <url> [--rev r] | --registry <url> [--version v] [--features a,b] [--json]
   lang remove <name> [--json]
   lang update [--json] [--offline] [--locked]
   lang fetch [--json] [--offline] [--locked]
   lang vendor [--json] [--check] [--offline]
+  lang audit [--json] [--offline]
   lang tree [--json] [--offline]
   lang version
   lang --help
@@ -40,7 +41,7 @@ commands:
   test     run conformance/stdlib/example tests and doc examples
   lsp      JSON-RPC 2.0 language server over stdio
   bench    run Aegir/C/Rust benchmark corpus and compile budgets
-  add/remove/update/tree/fetch/vendor   manage path-dependency packages
+  add/remove/update/tree/fetch/vendor/audit   manage packages, lock/vendor integrity
   version  print the compiler version
   --help   print this help text
 

@@ -72,15 +72,28 @@ Prelude items are ordinary Aegir source declarations; they follow generic,
 move, and match rules. They are stable (§18.1); a missing stdlib directory
 simply disables the prelude (programs not using it still compile).
 
-## §14.3 Module compilation and cache keys
+## §14.3 Module compilation, package artifacts, and cache keys
 
-Modules are compiled together into one typed program, bytecode v6 module, and
-native C translation unit. There is no separate compilation or per-module
-object file in M4. Package builds hash the whole package tree for the cache
-key and hash dependency interfaces separately (§15.4); an interface change in
-a dependency changes the dependency-interface hash and therefore the cache
-key, while a body-only change changes the raw dependency hash/lock and also
-invalidates the key (conservative but correctness-preserving).
+Modules are compiled together into one typed program for a compilation unit
+(bytecode v6 module and native C translation unit). Within that unit every
+module file is lexed and parsed once, deduplicated by canonical path; the
+stdlib and entry directories are resolved once per compilation rather than
+per import. A lexical or syntax error in any module is reported with that
+module's path and local span; semantic checking runs once over the combined
+program.
+
+Package builds add separate per-package compilation artifacts (§15.5):
+stable interface descriptors (exports/types/generic signatures/ABI/layout
+hashes), content-addressed normalized IR per package keyed by
+compiler/IR/ABI/target/flags/features/source/dependency-interface hashes,
+and a monomorphization cache keyed by template source + concrete
+instantiation. Dependency packages compile independently and are scheduled in
+DAG order with `-j` parallelism; a body-only change to a dependency rebuilds
+that package and the final executable but leaves unchanged dependent package
+artifacts untouched, while interface changes invalidate dependents. The root
+executable cache key includes the full source/lock/interface hashes as in
+§15.4. Cross-package inlining/LTO is optional and not required for
+correctness; native emission currently stays whole-program deterministic C.
 
 Module and import limits are normative implementation limits; exceeding them
 produces diagnostics/traps listed in `spec/diagnostics.md` and never unbounded

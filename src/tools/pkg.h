@@ -15,6 +15,9 @@ typedef struct PkgOptions {
     int opt_level;
     bool native;
     bool trap_frames;
+    bool check_elision;
+    bool artifacts;
+    int jobs;
 } PkgOptions;
 
 typedef struct PkgContext {
@@ -39,6 +42,30 @@ typedef struct PkgContext {
     char **dep_versions;
     char **dep_hashes;
     char **dep_ifaces;
+    /* Per-package artifact graph (root at index 0 followed by sorted deps). */
+    char *artifact_dir;
+    char *iface_hash;
+    char *layout_hash;
+    char *source_hash;
+    char *artifact_key;
+    char *deps_desc;
+    int artifact_opt_level;
+    bool artifact_check_elision;
+    bool artifact_trap_frames;
+    char *artifact_config;
+    size_t npkgs;
+    char **pkg_names;
+    char **pkg_versions;
+    char **pkg_dirs;
+    char **pkg_sources;
+    char **pkg_source_hashes;
+    char **pkg_ifaces;
+    char **pkg_layouts;
+    char **pkg_keys;
+    char **pkg_entries;
+    char **pkg_features;
+    char **pkg_deps_desc;
+    char **pkg_dep_edges;
 } PkgContext;
 
 void pkg_context_init(PkgContext *ctx);
@@ -60,6 +87,11 @@ bool pkg_compute_cache_key(PkgContext *ctx, const PkgOptions *opts,
  * malloc'd path to a verified cached binary or NULL. */
 char *pkg_cache_try_load(PkgContext *ctx);
 bool pkg_cache_store_file(PkgContext *ctx, const char *bin_path);
+
+/* Record the root package's normalized IR artifact after a successful build. */
+bool pkg_record_root_artifact(PkgContext *ctx, const void *compile,
+                              const void *mod);
+bool pkg_root_artifact_valid(const PkgContext *ctx);
 
 /* CLI: lang add|remove|update|tree|fetch|vendor. */
 int cmd_pkg(int argc, char **argv);

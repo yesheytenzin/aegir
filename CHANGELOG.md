@@ -3,6 +3,50 @@
 All notable changes to Aegir are documented here. Versions use
 `MAJOR.MINOR.PATCH-mN` pre-1.0; see `docs/internals/release-process.md`.
 
+## [Unreleased] - 2026-12-19
+
+### Added
+
+- Phase 3 production package/compile architecture: stable per-package
+  interface descriptors (`aegir-interface 1`: exports, types, generic
+  signatures, ABI/layout hashes), content-addressed per-package normalized IR
+  artifacts keyed by compiler/IR/ABI/target/flags/features/source/dependency
+  interface hashes, monomorphization cache keyed by template source +
+  instantiation, DAG-scheduled `-j` parallel package artifact builds,
+  incremental invalidation (body-only dependency changes keep dependent
+  artifacts stable), deterministic artifact/cache tests, and corruption/
+  concurrency recovery. Spec/docs updated in `spec/packages.md` §15.4–§15.8
+  and `spec/modules.md` §14.3.
+- Production package manager: deterministic semver version solving across
+  registry constraints; git dependencies pinned to commits; static registry
+  HTTPS/`file://` fetches with SHA-256 checksums and optional Ed25519
+  signatures (`registry_key`/`$AEGIR_REGISTRY_KEY`); `lang audit`; hardened
+  tar/tar.gz archive extraction rejecting absolute/`..` paths, symlinks,
+  links/devices, and oversized entries; explicit no-build-script policy;
+  local-fixture tests with no external network (`tests/tools/run_pkg_phase3_tests.py`).
+- Restored the documented `stdlib/core` module (`core_min_i64`, `core_max_i64`,
+  `core_clamp_i64`, `core_abs_i64`, `core_i64_to_i32`,
+  `core_i64_to_i32_trunc`, `core_i64_checked_add`) with generated docs and
+  doc tests, required by `math` and the compile benchmark suite.
+- Frontend hot-path reduction: stdlib and entry directories resolved once per
+  compilation instead of per import, interface descriptor parse caching by
+  source hash, and cached dependency package artifacts.
+- `spec/budgets.toml` tightened to production compile targets (hello check
+  <10 ms, native hello build <100 ms, cold stdlib/medium/generic <1 s, cache
+  hit <100 ms, incremental edit <200 ms) with justification.
+
+### Changed
+
+- Package cache keys now include IR/ABI/target/check-elision hashes in
+  addition to compiler/flags/features/source/dependency-interface/lock hashes.
+- `lang.lock` gains `git`/`rev` and `registry`/`checksum`/`signature` fields
+  for remote sources; path-dependency lock entries remain compatible.
+- Package tree hashes exclude the generated `lang.lock` so lock refresh after
+  a dependency body change does not spuriously invalidate dependent package
+  artifacts while executable cache keys still include the lock hash.
+- Deferred `git`/`registry`/`version` manifest rejection replaced by the
+  production source/resolution implementation; old tests updated.
+
 ## [0.6.0-m5] - 2026-12-18
 
 ### Added

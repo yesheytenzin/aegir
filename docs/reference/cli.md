@@ -27,11 +27,12 @@ lang doc [check|build] [--check] [--build] [--json]
 lang test [paths...] [-run <regex>] [--docs] [--native] [--json]
 lang lsp [--stdio]
 lang bench [--check] [--compile] [--json] [--iterations N] [--out <path>]
-lang add <name> --path <dir> [--features a,b] [--json]
+lang add <name> --path <dir> | --git <url> [--rev r] | --registry <url> [--version v] [--features a,b] [--json]
 lang remove <name> [--json]
 lang update [--json] [--offline] [--locked]
 lang fetch [--json] [--offline] [--locked]
 lang vendor [--json] [--check] [--offline]
+lang audit [--json] [--offline]
 lang tree [--json] [--offline]
 lang version [--json]
 lang --help
@@ -101,7 +102,7 @@ backend (`cc`, or `$CC`, invoked with explicit argv, no shell). Options:
 | `--link <input>` | Append a C object/static library path to the host link (repeatable, up to 16; used by FFI tests). |
 | `--json` | Emit the versioned JSON diagnostics object on stdout on compile failure, or the empty diagnostics object on success. Cannot combine with `--emit`. |
 | `-v` | Stable-order stage timings to stderr; `--json -v` emits timings JSON on stderr. |
-| `--locked`, `--offline`, `--features a,b`, `--no-cache`, `-j N` | Package resolution/cache controls. `-j` accepts positive integers (compilation is one unit; keys/outputs remain deterministic). |
+| `--locked`, `--offline`, `--features a,b`, `--no-cache`, `-j N` | Package resolution/cache controls. `-j` schedules independent dependency package artifacts in parallel (default 1); keys/outputs remain deterministic across `-j` values. |
 
 On success `lang build` prints nothing (unless `--emit`/`--json`) and exits 0.
 Host `cc`/link failure prints compiler diagnostics then
@@ -245,11 +246,11 @@ table. Exit 0 pass/report, 1 failure/budget breach, 2 usage/missing tools.
 
 ## Package commands
 
-`add`, `remove`, `update`, `tree`, `fetch`, `vendor` operate on `lang.toml` in
-the current directory and path dependencies (see
+`add`, `remove`, `update`, `tree`, `fetch`, `vendor`, `audit` operate on `lang.toml` in
+the current directory and path/git/registry dependencies (see
 [`spec/packages.md`](../../spec/packages.md)):
 
-* `lang add <name> --path <dir> [--features a,b] [--json]` validates the
+* `lang add <name> --path <dir> | --git <url> [--rev r] | --registry <url> [--version v] [--features a,b] [--json]` validates the
   target manifest, appends `[dependencies]` entry, regenerates `lang.lock`.
 * `lang remove <name> [--json]` removes the dependency and regenerates lock.
 * `lang update [--json] [--offline] [--locked]` regenerates `lang.lock`.
@@ -258,13 +259,19 @@ the current directory and path dependencies (see
 * `lang vendor [--json] [--check] [--offline]` copies dependency trees into
   `vendor/` (refusing symlinks), writes `vendor/checksums.txt` and lock; with
   `--check` verifies vendor tree hashes.
+* `lang audit [--json] [--offline]` verifies the lockfile against resolution
+  and checks vendor checksums/symlinks; success JSON is
+  `{"schema_version":1,"ok":true,"checked":N,"lock":true,"vendor":bool}`.
 * `lang tree [--json] [--offline]` prints the sorted dependency tree or JSON.
 
-Errors are `E0345` (manifest) or `E0346` (resolution/lock/vendor/feature/
-compiler constraint), exit 1 on stderr (or versioned JSON
+Errors are `E0345` (manifest) or `E0346` (resolution/lock/vendor/fetch/
+checksum/signature/archive/feature/compiler constraint/artifact), exit 1 on
+stderr (or versioned JSON
 `{"schema_version":1,"ok":false,"errors":[{"code":...,"message":...}]}` on
 stdout with `--json`). Success JSON includes `schema_version: 1` and `ok:
-true`. No network access or build scripts are ever used.
+true`. Remote sources are fetched only through argv-only `git`/`curl` with
+`https://` or local `file://` URLs, checksum/optional Ed25519 signature
+verification, bounded hardened archives, and no package build scripts.
 
 ## Usage errors and exit codes
 
@@ -307,8 +314,8 @@ invalid `--max-errors`, invalid lint codes, bad regex, and `--json` with
   (`compiler`, `input`, `command`) and exit 1.
 * Environment: `CC`, `AEGIR_RUNTIME_DIR`, `AEGIR_RT_LIB`, `TMPDIR`,
   `AEGIR_STDLIB` (override stdlib root), `AEGIR_DOCS_DIR`, `AEGIR_LSP_LOG` /
-  `LANG_LSP_LOG`, `LANG_TEST_TIMEOUT_MS`, `LANG_CACHE`, `LANG_LSP_LOG`,
-  `PYTHON`, `NO_COLOR`.
+  `LANG_LSP_LOG`, `LANG_TEST_TIMEOUT_MS`, `LANG_CACHE`, `AEGIR_REGISTRY_KEY`
+  (override manifest `registry_key`), `LANG_LSP_LOG`, `PYTHON`, `NO_COLOR`.
 
 ## See also
 

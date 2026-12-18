@@ -292,6 +292,8 @@ void aegir_compile_destroy(AegirCompile *c) {
     arena_destroy(&c->arena);
     source_destroy(&c->src);
     free(c->entry_path_owned);
+    free(c->stdlib_dir_cache);
+    free(c->entry_dir_cache);
     memset(c, 0, sizeof(*c));
 }
 
@@ -430,15 +432,14 @@ static int fe_process_imports(AegirCompile *out, size_t mod_idx,
                               const char *entry_path, Diag *diag,
                               int depth) {
     AegirLoadedModule *mod = &out->mods[mod_idx];
-    char *stdlib = fe_locate_stdlib_dir();
-    char *entry_dir = fe_entry_dir(entry_path);
+    const char *stdlib = out->stdlib_dir_cache;
+    const char *entry_dir = out->entry_dir_cache;
     size_t i;
     size_t imp_start = mod->imp_start;
     size_t imp_end = mod->imp_end;
+    (void)entry_path;
     if (depth > 256) {
         (void)diag_set(diag, E0340, 0, "import nesting too deep");
-        free(entry_dir);
-        free(stdlib);
         return 1;
     }
     for (i = imp_start; i < imp_end; i++) {
@@ -455,8 +456,6 @@ static int fe_process_imports(AegirCompile *out, size_t mod_idx,
         if (file == NULL) {
             (void)diag_set(diag, E0341, imp->kw_offset, modname);
             free(modname);
-            free(entry_dir);
-            free(stdlib);
             return 1;
         }
         {
@@ -474,8 +473,6 @@ static int fe_process_imports(AegirCompile *out, size_t mod_idx,
                     free(modname);
                     free(canon);
                     free(file);
-                    free(entry_dir);
-                    free(stdlib);
                     return 1;
                 }
                 free(canon);
@@ -493,8 +490,6 @@ static int fe_process_imports(AegirCompile *out, size_t mod_idx,
                 free(file);
                 if (rc != 0) {
                     free(modname);
-                    free(entry_dir);
-                    free(stdlib);
                     return rc;
                 }
                 out->mods[new_idx].imp_start = import_start;
@@ -504,8 +499,6 @@ static int fe_process_imports(AegirCompile *out, size_t mod_idx,
                     int r2 = fe_process_imports(out, new_idx, entry_path,
                                                 diag, depth + 1);
                     if (r2 != 0) {
-                        free(entry_dir);
-                        free(stdlib);
                         return r2;
                     }
                 }
@@ -513,8 +506,6 @@ static int fe_process_imports(AegirCompile *out, size_t mod_idx,
             }
         }
     }
-    free(entry_dir);
-    free(stdlib);
     return 0;
 }
 
@@ -532,6 +523,8 @@ static int fe_compile_common(const char *path, const uint8_t *preloaded,
 
     aegir_compile_init(out);
     out->entry_path_owned = fe_xstrdup(entry);
+    out->stdlib_dir_cache = fe_locate_stdlib_dir();
+    out->entry_dir_cache = fe_entry_dir(entry);
     if (preloaded != NULL) {
         canon = fe_xstrdup(entry);
     } else {
@@ -547,7 +540,7 @@ static int fe_compile_common(const char *path, const uint8_t *preloaded,
         return rc;
     }
     if (with_prelude) {
-        stdlib = fe_locate_stdlib_dir();
+        stdlib = out->stdlib_dir_cache;
         if (stdlib != NULL) {
             size_t n = strlen(stdlib) + 1u + strlen("prelude.agr") + 1u;
             prelude_file = (char *)xmalloc_or_fatal(n);
@@ -569,7 +562,6 @@ static int fe_compile_common(const char *path, const uint8_t *preloaded,
                     if (rc != 0) {
                         free(pcanon);
                         free(prelude_file);
-                        free(stdlib);
                         return rc;
                     }
                     out->mods[prelude_idx].imp_start = pstart;
@@ -577,7 +569,6 @@ static int fe_compile_common(const char *path, const uint8_t *preloaded,
                 }
                 free(pcanon);
             }
-            free(stdlib);
         }
     }
     out->mods[entry_idx].imp_start = 0;

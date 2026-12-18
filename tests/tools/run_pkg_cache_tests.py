@@ -197,10 +197,10 @@ def main() -> int:
               and "build scripts" in r.stderr, r.stderr)
         write(mdir / "lang.toml",
               'name = "x"\nversion = "0.1.0"\nentry = "main.agr"\n\n'
-              '[dependencies]\nlib = { git = "https://example.invalid/x" }\n')
+              '[dependencies]\nlib = { git = "http://example.invalid/x" }\n')
         r = run([LANG, "build"], cwd=mdir)
-        check("manifest_git_deferred", r.returncode == 1 and "E0346" in r.stderr
-              and "deferred" in r.stderr, r.stderr)
+        check("manifest_git_insecure", r.returncode == 1 and "E0346" in r.stderr
+              and "https://" in r.stderr, r.stderr)
         write(mdir / "lang.toml", 'name = "x"\nversion = "0.1.0"\nentry = "main.agr"\ncompiler = ">=99.0.0"\n')
         r = run([LANG, "build"], cwd=mdir)
         check("manifest_compiler_constraint", r.returncode == 1 and "E0346" in r.stderr

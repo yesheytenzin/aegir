@@ -1464,8 +1464,8 @@ note = "Covered by make bench / make bench-report / make bench-strict, lang benc
 
 [[feature]]
 id = "packages.manifest_lock"
-summary = "Optional lang.toml manifest (path deps, features, compiler constraint), deterministic lang.lock, --locked/--offline, vendor/checksum verification"
-spec = ["15.1", "15.2", "15.3"]
+summary = "Optional lang.toml manifest (path/git/registry deps, features, compiler constraint, registry_key), deterministic lang.lock, semver resolution, --locked/--offline, vendor/checksum/audit verification"
+spec = ["15.1", "15.2", "15.3", "15.7"]
 grammar_rules = []
 tests = []
 status = "accepted"
@@ -1473,8 +1473,8 @@ note = "Covered by tests/tools/run-tool-tests.sh package tests (valid/invalid ma
 
 [[feature]]
 id = "packages.cache"
-summary = "Content-addressed native build cache keyed by compiler/options/source tree/dep interfaces/lock/features; atomic writes, corruption recovery, --no-cache"
-spec = ["15.4"]
+summary = "Content-addressed native build cache keyed by compiler/IR/ABI/target/options/source tree/dep interfaces/lock/features; atomic writes, corruption recovery, --no-cache, concurrent safety"
+spec = ["15.4", "15.8"]
 grammar_rules = []
 tests = []
 status = "accepted"
@@ -1820,13 +1820,13 @@ status = "deferred"
 note = "M4 provides str_len/str_byte/str_slice/str_concat/str_eq builtins; str ==/< operators remain E0314."
 
 [[feature]]
-id = "deferred.package_sources"
-summary = "Git/registry package fetching, version solving, remote checksums/signatures, module visibility, separate compilation"
-spec = ["00.6"]
+id = "packages.remote_sources"
+summary = "Git and signed registry HTTPS fetch with checksums/signatures, deterministic semver solving, vendor/offline/audit, archive path-escape hardening, no build scripts"
+spec = ["15.1", "15.2", "15.7"]
 grammar_rules = []
 tests = []
-status = "deferred"
-note = "M4 accepts imports, stdlib modules, path dependencies, lockfile, vendor/offline, and content-addressed build cache."
+status = "accepted"
+note = "Covered by tests/tools/run_pkg_phase3_tests.py local git/file-registry fixtures (version selection, checksum/signature, tar traversal/symlink rejection, offline vendor, audit) and E0345/E0346 package rows; no external network is used."
 
 [[feature]]
 id = "deferred.globals_consts"
@@ -1872,13 +1872,13 @@ status = "deferred"
 note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint and dual stdlib subset; full-language parity, tools/lsp/verify on stage1/2, host retirement, and LLVM/direct backends remain deferred (spec 19.5-19.6)."
 
 [[feature]]
-id = "deferred.parallel_incremental"
-summary = "Incremental separate compilation, parallel per-package builds, distributed cache"
-spec = ["00.6"]
+id = "packages.separate_compilation"
+summary = "Stable per-package interface descriptors, per-package normalized IR artifacts, monomorphization cache by instantiation, incremental invalidation, DAG -j parallel package builds, cached stdlib/frontend loading"
+spec = ["15.4", "15.5", "14.3"]
 grammar_rules = []
 tests = []
-status = "deferred"
-note = "M4 implements manifests, lockfile, path deps, vendor/offline, and a content-addressed executable cache; compilation remains one unit."
+status = "accepted"
+note = "Covered by tests/tools/run_pkg_phase3_tests.py deterministic artifact/interface/mono cache, body/interface/flags/features invalidation, corruption recovery, -j1/-j4 determinism and concurrent cache-build tests; E0346 artifact failures."
 
 [[feature]]
 id = "deferred.ffi_pointers"

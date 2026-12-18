@@ -6,6 +6,7 @@
 
 #include "ast/ast.h"
 #include "common/source.h"
+#include "ir/bytecode.h"
 
 typedef enum VerifyStatus {
     VERIFY_PROVED = 0,
@@ -84,5 +85,6 @@ void verify_print_json(const VerifyReport *report, const VerifyOptions *opts);
  * contract (used for waivers.json and unit tests). */
 bool verify_extern_waiver_justified(const Program *prog,
                                     const FunctionDecl *fn);
+
 
 #endif

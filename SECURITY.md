@@ -26,10 +26,13 @@ In scope:
 - `lang verify` soundness bugs: reporting `proved` for a violated contract,
   accepting unjustified waivers, unsafe solver invocation, or proof-cache
   poisoning/tampering/symlink traversal.
-- Package/manifest/lock/vendor/cache issues: path traversal, symlink escape,
-  oversized manifests/locks, manifest parser crashes, corrupt/wrong cache hits,
-  writing outside `vendor/`/cache directories, arbitrary build-script
-  execution, or network access (M5 has no network fetch).
+- Package/manifest/lock/vendor/cache issues: path traversal in manifests,
+  lockfiles, or tar/tar.gz archives, symlink escape, oversized
+  manifests/locks/archives, manifest/archive parser crashes, corrupt/wrong
+  cache or artifact hits, writing outside `vendor/`/cache/artifact
+  directories, arbitrary build-script execution, insecure URL schemes,
+  checksum/signature bypass, or shell interpolation in `git`/`curl`/`gzip`/
+  `openssl` subprocesses (argv-only exec is required).
 - Tool/LSP issues: LSP buffer/incremental-edit crashes, stdout protocol
   pollution, formatter corrupting programs/comments, lint/fix codemods
   producing invalid or non-idempotent code, preflight partial writes,

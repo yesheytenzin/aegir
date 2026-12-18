@@ -264,6 +264,11 @@ if "$PYTHON" tests/tools/run_pkg_cache_tests.py "$LANG_BIN" > "$TMP/pkg.log" 2>&
 else
     fail package-cache-suite; cat "$TMP/pkg.log"
 fi
+if "$PYTHON" tests/tools/run_pkg_phase3_tests.py "$LANG_BIN" > "$TMP/pkg3.log" 2>&1; then
+    pass package-phase3-suite
+else
+    fail package-phase3-suite; cat "$TMP/pkg3.log"
+fi
 if "$PYTHON" tools/docs/check_stdlib_dag.py > "$TMP/dag.log" 2>&1; then pass stdlib-dag; else fail stdlib-dag; cat "$TMP/dag.log"; fi
 if "$PYTHON" tests/tools/check_corpus.py "$LANG_BIN" > "$TMP/corpus.log" 2>&1; then
     pass corpus-and-treesitter
