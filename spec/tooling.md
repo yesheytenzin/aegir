@@ -166,7 +166,8 @@ in-memory front end (`aegir_compile_load_text`) and never shells out.
 runs the repository benchmark runner (`tools/bench/run_bench.py`) with the
 invoking `lang` binary. It builds each `benchmarks/<name>/bench.agr` at `-O2`,
 compiles the C and Rust baselines on runtime-opaque inputs, verifies expected
-stdout, and times medians plus per-run standard deviations. `--check` enforces
+stdout, and times interleaved rounds (medians plus per-run standard
+deviations). `--check` enforces
 transitional regression ceilings from `spec/budgets.toml` and reports remaining
 strict-target gaps; `--strict` enforces the production runtime targets (within
 10% of C and 15% of Rust with no absolute floor). `--compile` measures hello,

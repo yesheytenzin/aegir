@@ -255,7 +255,8 @@ unknown methods `-32601`, missing/invalid params `-32602`; logs go only to
 runs `tools/bench/run_bench.py` with the invoking `lang` binary. Builds each
 `benchmarks/<name>/bench.agr` at `-O2`, compiles C (`cc -O2`) and Rust
 (`rustc -O`) baselines on runtime-opaque inputs, verifies expected stdout, and
-times medians plus per-run standard deviations. `--check` enforces transitional
+times interleaved rounds (medians plus per-run standard deviations).
+`--check` enforces transitional
 regression ceilings from `spec/budgets.toml` and reports any remaining strict
 target gaps; `--strict` enforces the production runtime targets (within 10% of
 C and 15% of Rust with no absolute floor). `--compile` measures hello,

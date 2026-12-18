@@ -1,7 +1,7 @@
 import collections::vec;
 
 i32 main() {
-    i64 n = 2000000;
+    i64 n = 8000000;
     if (arg_count() < 0) {
         n = 0;
     }

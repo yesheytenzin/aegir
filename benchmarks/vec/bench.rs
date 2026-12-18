@@ -1,5 +1,5 @@
 fn main() {
-    let n = std::hint::black_box(2_000_000usize);
+    let n = std::hint::black_box(8_000_000usize);
     let mut v: Vec<i64> = Vec::with_capacity(n);
     for i in 0..n {
         v.push(i as i64);

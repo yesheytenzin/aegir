@@ -16,8 +16,9 @@ make bench-report   # report timings/ratios without failing thresholds
 
 `tools/bench/run_bench.py` builds each Aegir program with `lang build -O2`,
 compiles the C baseline with `cc -O2` and the Rust baseline with `rustc -O`
-(`-pthread` where needed), verifies stdout, runs warmup plus repeated timed
-runs (median), and records per-run standard deviation in
+(`-pthread` where needed), verifies stdout, runs a warmup per binary plus
+interleaved timed rounds (default 9, rotating binary order to cancel host
+drift; median), and records per-run standard deviation in
 `benchmarks/results/summary.json`. Workloads are scaled above process-startup
 noise, and baseline inputs are runtime-opaque (`volatile` in C,
 `std::hint::black_box` in Rust, and a non-foldable `arg_count()` guard in
@@ -51,7 +52,7 @@ Aegir) so compilers cannot constant-fold the benchmark loops away.
 | Function calls / recursion | `benchmarks/fib` | recursive `fib(36)` |
 | Struct/field access | `benchmarks/struct` | 20M mutable field updates through `&mut` with bounded state |
 | Atomics/threads | `benchmarks/threads` | 4 threads, 2M seq_cst atomic adds |
-| Stdlib Vec/collections | `benchmarks/vec` | 2M pre-sized `Vec[i64]` push/get/iterate operations |
+| Stdlib Vec/collections | `benchmarks/vec` | 8M pre-sized `Vec[i64]` push/get/iterate operations |
 | Strings | `benchmarks/strings` | 40M byte scans over a concatenated immutable `str` |
 | Generic dispatch | `benchmarks/generics` | 5M monomorphized generic struct/function operations |
 

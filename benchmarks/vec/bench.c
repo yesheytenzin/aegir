@@ -3,7 +3,7 @@
 #include <stdlib.h>
 
 int main(void) {
-    volatile size_t opaque_n = 2000000;
+    volatile size_t opaque_n = 8000000;
     size_t n = opaque_n;
     int64_t *v = (int64_t *)malloc(n * sizeof(int64_t));
     size_t len = 0;
