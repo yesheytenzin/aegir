@@ -1,0 +1,43 @@
+# Internals: memory, heap, and layout (M4)
+
+Normative rules are in `spec/07-memory.md` (§07) and `spec/03-types.md`
+(§03.15–§03.17). M4 has no tracing GC or RC; value semantics, moves, and
+explicit runtime primitives define the cost model.
+
+## Value layout
+
+* Built-in scalars are LP64-sized (`bool` 1 byte, `i32`/`u32` 4, `i64`/`u64` 8);
+  `str` is a `(ptr,len)` descriptor with immutable bytes (length ≤ 65,535);
+  handles (`chan`/`mutex`/`atomic`/`buf`) are pointer-sized Copy handles;
+  `Thread` is a move-only pointer-sized handle.
+* Fixed arrays `T[N]` are inline `N` elements; structs lay out fields in
+  declaration order with alignment; enums are tag + max-size payload storage.
+  Generated C asserts layout sizes/alignments (`layout.c` is the single source
+  of truth) and host unit tests verify them.
+* Nested aggregates are stored inline; moves are O(1) ownership transfers
+  (no deep copies or hidden allocations). By-value recursive aggregates are
+  rejected (`E0328`/`E0343`).
+
+## Runtime heap (`librt`, VM, reference)
+
+* `str_concat` allocates immutable string bytes tracked for the process/VM
+  arena lifetime; result length > 65,535 or allocation failure traps `R0013`.
+  `str_slice` returns a bounds-checked view (no allocation).
+* `buf_new`/`buf_reserve`/`buf_free` expose process-owned slot storage (8-byte
+  slots) used by `Vec`/`Map`/`Set`; negative capacities and out-of-range slot
+  indices trap `R0010`, overflow/OOM traps `R0013`. `buf_free` is idempotent;
+  the stdlib treats buffers as single-owner values and requires `*_free`.
+* Runtime allocation wrappers (`rt_alloc_checked`, `rt_calloc`,
+  `rt_track_alloc`) check size overflow; the runtime tracks allocations for
+  host unit tests and VM cleanup. No hidden allocation occurs on variable
+  copy/move/field/indexing of scalars.
+* Arena/sandboxing boundary: generated native binaries link only `librt`
+  (`src/runtime/rt.c`) plus libc/pthread; the VM uses Val/Calloc structures
+  for array/value slots and frees buffers on exit.
+
+## Untrusted input safety
+
+All bounds/length arithmetic in the compiler and runtime uses overflow-safe
+helpers (`util_add_overflow`/`util_mul_overflow`, checked casts); ASan/UBSan
+and the security suite exercise limit files, deep nesting, array/string traps,
+manifest limits, and invalid bytecode.

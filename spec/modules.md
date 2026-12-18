@@ -1,0 +1,87 @@
+# Aegir M4 — Modules and Imports
+
+This section defines the M4 module/import model, prelude auto-import, and
+generic monomorphization boundaries. Module loading is a front-end phase that
+runs before semantic analysis; all loaded modules are compiled as one program.
+
+## §14.1 Imports and module resolution
+
+A module is a single `.agr` file. An import is a top-level declaration:
+
+```agr
+import math;
+import collections::vec;
+```
+
+* Syntax: `import identifier { "::" identifier } ";"` (`import_decl`). An
+  import is allowed only at top level (among declarations), not inside a
+  block; a block `import` is `E0201` at `import`. Import path segments are
+  identifiers; at most 8 segments (`E0205` "import path too deep" at the
+  offending segment).
+* Resolution for import path `a::b` tries, in order, under each search root:
+  1. the directory containing the entry `.agr` file (for an in-memory/LSP
+     buffer, the directory of its display path);
+  2. the standard library root (`$AEGIR_STDLIB`, or `<dir-of-lang>/../../stdlib`,
+     `<dir-of-lang>/../stdlib`, `<dir-of-lang>/stdlib` — the first existing
+     directory);
+  3. each dependency package root supplied by the package manager, in
+     deterministic sorted dependency-name order.
+  The relative file path is `a/b.agr` or `a/b/mod.agr` (the `.agr` file wins
+  over `mod.agr` when both exist). A missing or unreadable module file is
+  `E0341` ("module not found") at the `import` keyword, with the module name
+  as detail.
+* Imports are not namespaced: every top-level declaration (`struct`, `enum`,
+  `function`, `extern`) from every loaded module is inserted into one program
+  namespace. Duplicate top-level names across modules are `E0302` at the
+  second declaration. There is no `pub`/visibility modifier; internal-only
+  items are a naming convention (prefix `_` or module prefix).
+* The same canonical file imported more than once is loaded once (dedup by
+  `realpath`); an explicit `import prelude;` when the prelude is already
+  auto-imported is a no-op. A module that (directly or transitively) imports
+  itself while still loading is a cyclic import: `E0340` ("cyclic import") at
+  the `import` keyword that closes the cycle. Import nesting deeper than 256
+  also reports `E0340` at offset 0.
+* Every module is lexed and parsed into the shared arena/AST; a lexical or
+  syntax error in any module is reported with that module's path and local
+  span. Semantic checking runs once over the combined program after all
+  imports are loaded and the source map is finalized.
+* Import paths are case-sensitive; `A::B` resolves `A/B.agr` or
+  `A/B/mod.agr`. Path traversal segments (`.`/`..`) cannot be written because
+  only identifiers are accepted. Imports never execute code; there are no
+  build scripts or module initializers.
+
+## §14.2 Prelude auto-import
+
+When the stdlib directory is available, every compilation (including `lang
+check`, `lang run`, `lang build`, `lang verify`, `lang lint`, and LSP analysis)
+auto-imports `stdlib/prelude.agr` before resolving entry imports, unless the
+entry itself is that file. The prelude declares:
+
+```agr
+enum Option[T] { None, Some(T) }
+enum Result[T, E] { Ok(T), Err(E) }
+bool option_is_some[T](Option[T] value)
+bool option_is_none[T](Option[T] value)
+T option_unwrap_or[T](Option[T] value, T default_value)
+bool result_is_ok[T, E](Result[T, E] value)
+bool result_is_err[T, E](Result[T, E] value)
+T result_unwrap_or[T, E](Result[T, E] value, T default_value)
+```
+
+Prelude items are ordinary Aegir source declarations; they follow generic,
+move, and match rules. They are stable (§18.1); a missing stdlib directory
+simply disables the prelude (programs not using it still compile).
+
+## §14.3 Module compilation and cache keys
+
+Modules are compiled together into one typed program, bytecode v5 module, and
+native C translation unit. There is no separate compilation or per-module
+object file in M4. Package builds hash the whole package tree for the cache
+key and hash dependency interfaces separately (§15.4); an interface change in
+a dependency changes the dependency-interface hash and therefore the cache
+key, while a body-only change changes the raw dependency hash/lock and also
+invalidates the key (conservative but correctness-preserving).
+
+Module and import limits are normative implementation limits; exceeding them
+produces diagnostics/traps listed in `spec/diagnostics.md` and never unbounded
+resource use.

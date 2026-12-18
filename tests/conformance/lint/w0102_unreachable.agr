@@ -1,0 +1,6 @@
+// test: lint W0102 unreachable
+// expect-lint: W0102
+i32 main() {
+    return 0;
+    i32 dead = 1;
+}

@@ -1,0 +1,8 @@
+// test: allocation failed trap
+// expect-exit: 101
+// expect-stderr: runtime error[R0013]: allocation failed
+i32 main() {
+    buf b = buf_new();
+    buf_reserve(b, 9223372036854775807);
+    return 0;
+}

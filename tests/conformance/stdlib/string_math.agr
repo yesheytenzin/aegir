@@ -1,0 +1,22 @@
+// test: stdlib text::string and math
+// expect: true
+// expect: ababab
+// expect: hi
+// expect: -123
+// expect: 6
+// expect: 5050
+import text::string;
+import math;
+i32 main() {
+    print_bool(str_starts_with("aegir", "ae")); print_nl();
+    print_str(str_repeat("ab", 3)); print_nl();
+    print_str(str_trim("  hi \n")); print_nl();
+    print_str(str_from_i64(option_unwrap_or[i64](str_parse_i64("-123"), 0))); print_nl();
+    print_u64(math_gcd_u64(48, 18)); print_nl();
+    u64 acc = 0;
+    for (u64 i = 1; i <= 100; i = i + 1) {
+        acc = acc + i;
+    }
+    print_u64(acc); print_nl();
+    return 0;
+}

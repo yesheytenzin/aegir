@@ -374,3 +374,53 @@ M3 appends two productions without renaming or removing any M2 production:
 `E0202` where a specific token is required. `result` and `old` are contextual
 names inside `ensures` only. The precedence table and all other productions
 are unchanged.
+
+## §02.10 M4 grammar additions
+
+M4 appends five productions without renaming or removing any M0–M3
+production (total 63 productions):
+
+* `import_decl` — `import identifier { "::" identifier } ";"` at top level
+  before/among declarations (§14.1). Imports are module-level declarations;
+  an `import` inside a block is `E0201`.
+* `generic_params` and `type_args` — `[` type/parameter identifier list `]`
+  after a `struct`/`enum`/function name (declaration parameters) or after a
+  type/callee/variant/struct-literal name (explicit type arguments)
+  (§03.16, §06.12). At most 8 generic parameters are allowed (`E0205`).
+* `for_stmt` — `for ( init ; condition ; step ) statement` (§05.13). `init`
+  is either a local declaration (including its terminating `;`) or an empty
+  `;`; `condition` is a required expression of type `bool`; `step` is optional
+  and is either an lvalue assignment (without trailing `;`) or an expression.
+  The loop body is a `statement` (use a block for multiple statements).
+* `array_literal` — `[ expression { "," expression } ]`, including an empty
+  `[]` which parses and is rejected by sema with `E0344` because an array type
+  has length 1..65536 (§03.15, §04.17).
+
+Other productions are extended in place:
+
+* `struct_decl`, `enum_decl`, and `function_decl` accept an optional
+  `generic_params` after the declared name.
+* `type` accepts optional `type_args` after a named type and an optional
+  `[ int_literal ]` array suffix after any base type, including named,
+  builtin, and generic-instantiated types (`Inner[4]`, `Option[i32][2]`).
+  References may not have an array base (`E0343`).
+* `postfix_expr` accepts both `. identifier` and `[ expression ]` (array
+  indexing), in any left-to-right chain.
+* `lvalue` accepts indexing through array bases (`a[i] = v`, `p.arr[i] = v`).
+* `call_expr`, `variant_expr`, and `struct_lit` accept optional `type_args`
+  after the identifier. A trailing `[` after an identifier is parsed as
+  generic type arguments only when the matching `]` is followed by `(`, `{`,
+  or `::` (two-token lookahead without ambiguity); otherwise it is indexing
+  or an array type suffix.
+* `pattern` remains `Enum::Variant[(bindings)]`; type arguments on enum
+  patterns are inferred from the scrutinee enum type (§03.16).
+* `primary_expr` includes `array_literal`; `statement` includes `for_stmt`.
+* `buf` and `Thread` are predeclared type identifiers; `Option`/`Result` are
+  defined by the prelude module, so no new builtin_type keywords are added
+  beyond M2's ten.
+
+Lookahead for `is_local_decl_start` skips balanced `[...]` type-argument and
+array-suffix token groups (`IDENT IDENT`, `Option[i32] x = ...`,
+`i32[4] a = ...`). `for` is recognized wherever a statement may begin, and a
+local declaration in a `for` initializer is allowed only in the initializer
+position (an unbraced `for` body declaration is still `E0204`).

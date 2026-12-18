@@ -1,4 +1,4 @@
-# Aegir M2 — Types and Type Checking
+# Aegir M4 — Types and Type Checking
 
 This section defines the type universe, typing rules, literal contextual
 typing, scopes, and name resolution. All types are **explicit** in
@@ -7,10 +7,11 @@ conversion anywhere.
 
 ## §03.1 Type universe
 
-M1 types are built-in scalar/string types, user-defined struct and enum types,
-and reference types. Every type has one identity (structural after declaration
-collection; two declarations with the same name in the type namespace collide
-with `E0302`).
+M4 types are built-in scalar/string/handle types, predeclared `buf`, user
+defined struct and enum types (including generic definitions and the prelude's
+`Option[T]`/`Result[T, E]`), fixed-length arrays, and reference types. Every
+type has one identity (structural after declaration collection; two
+declarations with the same name in the type namespace collide with `E0302`).
 
 | Type | Kind | Values / rules |
 |---|---|---|
@@ -20,45 +21,48 @@ with `E0302`).
 | `i64` | signed 64-bit integer | −9,223,372,036,854,775,808 .. 9,223,372,036,854,775,807; Copy |
 | `u32` | unsigned 32-bit integer | 0 .. 4,294,967,295; Copy |
 | `u64` | unsigned 64-bit integer | 0 .. 18,446,744,073,709,551,615; Copy |
-| `str` | immutable byte string | byte sequence of length 0 .. 65,535; Copy |
+| `str` | immutable byte string | byte sequence of length 0 .. 65,535; Copy; allocates only via `str_concat`/`str_slice` |
 | `chan` | channel handle | Copy Send/Share handle carrying `i64` messages (§10.2) |
 | `mutex` | mutex handle | Copy Send/Share OS mutex handle (§10.3) |
 | `atomic` | atomic i64 handle | Copy Send/Share sequentially consistent 64-bit atomic (§10.3) |
 | `Thread` | thread join handle | predeclared type name (not a keyword); move-only, not Send, consumed by `join`/`detach` (§10.1) |
-| `struct Name { ... }` | user-defined product type | fields are Copy scalar types; move-only (§07.1) |
-| `enum Name { ... }` | user-defined sum type | variants with zero or more Copy scalar payloads; move-only (§07.1) |
+| `buf` | runtime slot buffer handle | predeclared type name (not a keyword); Copy Send/Share handle created by `buf_new`, used by `collections` (§03.17, §07.7) |
+| `T[N]` | fixed-length array | N in 1..65,536; element type must be a Copy scalar (`bool`/integers/`str`), never `void`, arrays, references, `Thread`, or user aggregates (`E0343`); Copy value; §03.15 |
+| `struct Name { ... }` | user-defined product type | fields may be Copy scalars, nested structs/enums, and fixed arrays of those; move-only (§07.1); generic definitions §03.16 |
+| `enum Name { ... }` | user-defined sum type | variants with zero or more payload entries of any non-void value type except `Thread`; move-only (§07.1); generic definitions §03.16 |
+| `Option[T]`, `Result[T, E]` | prelude generic enums | defined in `stdlib/prelude.agr` and auto-imported (§14.2, §18.1) |
 | `&T` | shared reference | read-only view of a parameter target; allowed only as a parameter type; Copy view value, not storable |
 | `&mut T` | unique mutable reference | read-write view of a parameter target; allowed only as a parameter type; Copy view value, not storable |
 
 * All four integer types have two's-complement representation when stored and
   when passed to functions. Arithmetic semantics are defined in §04.6 (signed
   overflow traps; unsigned arithmetic wraps modulo `2^N`).
-* **Struct and enum field/payload restriction:** every struct field and
-  every enum payload entry MUST have one of the built-in Copy scalar types
-  `bool`, `i32`, `i64`, `u32`, `u64`, or `str` (§03.9). `void` fields/payloads
-  are `E0319`; user types, nested aggregates, and reference fields/payloads
-  are `E0328`/`E0327`. Structs and enums themselves are move-only; arrays,
-  slices, raw pointers, floats, `Option`/`Result`, and generics are deferred.
+* **Field and payload types:** M4 allows nested structs/enums, arrays, and
+  generic instantiations in fields and payloads (recursive-by-value
+  aggregates are rejected with `E0328`; `Thread` is rejected with `E0343`).
+  A field/payload cannot have type `void` (`E0319`) or be a reference
+  (`E0327`). Arrays may only have Copy scalar element types (§03.15).
 * **Copy vs move types:** `bool`, all integer types, `str`, `chan`, `mutex`,
-  `atomic`, and reference view types are Copy for ownership purposes; `Thread`
-  is move-only like structs and enums (and is not storable in fields/payloads,
-  which remain Copy scalar-only). A `str` copy shares immutable bytes;
-  a reference view is a temporary/borrowed view that cannot be stored in a
-  local, field, payload, or returned (reference types outside parameters are
-  `E0327`). Struct and enum values are non-Copy (move-only, §07.1).
-* **No implicit conversions** between any types remain in M1, including
-  integer widths/signedness, `bool`/integers, `str`, references, and user
-  types. Explicit `as` casts are defined only for integer/bool sources to
-  integer targets (§03.10). There is no truthiness: only `bool` is accepted
-  where a condition or logical operand is required.
+  `atomic`, `buf`, fixed arrays of Copy scalars, and reference view types are
+  Copy for ownership purposes; `Thread` is move-only, and structs and enums
+  are move-only regardless of field types. A `str` copy shares immutable
+  bytes; a reference view is a temporary/borrowed view that cannot be stored
+  in a local, field, payload, or returned (reference types outside parameters
+  are `E0327`).
+* **No implicit conversions** between any types, including integer
+  widths/signedness, `bool`/integers, `str`, references, and user types.
+  Explicit `as` casts are defined only for integer/bool sources to integer
+  targets (§03.10). There is no truthiness: only `bool` is accepted where a
+  condition or logical operand is required.
 * Unknown type names in any type position are `E0303` at the type token.
   Reference types outside function parameters are `E0327` at the `&` token
   (or type start). `void` in a local/parameter/field/payload position is
-  `E0319`.
+  `E0319`. Wrong generic argument count/kind is `E0342`; array type/length
+  violations are `E0343`.
 
 ## §03.2 Built-in function signatures
 
-Twenty-one builtin functions are predeclared in the function namespace
+Thirty-four builtin functions are predeclared in the function namespace
 (§06.6):
 
 | Name | Parameters | Return |
@@ -84,12 +88,26 @@ Twenty-one builtin functions are predeclared in the function namespace
 | `atomic_cas` | `atomic`, `i64`, `i64` | `i64` |
 | `join` | `Thread` | `void` |
 | `detach` | `Thread` | `void` |
+| `str_len` | `str` | `i64` |
+| `str_byte` | `str`, `i64` | `i32` |
+| `str_slice` | `str`, `i64`, `i64` | `str` |
+| `str_concat` | `str`, `str` | `str` |
+| `str_eq` | `str`, `str` | `bool` |
+| `assert` | `bool` | `void` |
+| `buf_new` | none | `buf` |
+| `buf_reserve` | `buf`, `i64` | `void` |
+| `buf_free` | `buf` | `void` |
+| `slot_load` | `buf`, `i64` (plus explicit type argument `[T]`) | `T` (T Copy scalar or `str`) |
+| `slot_store` | `buf`, `i64`, `T` (plus explicit type argument `[T]`) | `void` (T Copy scalar or `str`) |
+| `eprint_str` | `str` | `void` |
+| `eprint_nl` | none | `void` |
 
-Their observable behavior is in §04.4, §04.10, and `spec/concurrency.md`;
-`join`/`detach` consume (move) their `Thread` argument and `chan_recv` borrows
-its `&mut i64` argument for the call (so `&mut` rules of §07.2 apply). Builtins are functions, not
-values: they cannot be assigned, passed, or used as expressions except as the
-callee of a `call_expr`.
+Their observable behavior is in §04.4, §04.10, §04.18, §03.17,
+`spec/concurrency.md`, and `spec/stdlib.md`; `join`/`detach` consume (move)
+their `Thread` argument and `chan_recv` borrows its `&mut i64` argument for the
+call (so `&mut` rules of §07.2 apply). Builtins are functions, not values:
+they cannot be assigned, passed, or used as expressions except as the callee
+of a `call_expr`.
 
 ## §03.3 Typing rules and untyped integer literals
 
@@ -635,3 +653,103 @@ An `extern` function is callable with normal `call_expr` typing (arity
 `E0305`, argument types `E0306`, literal ranges `E0317`); its result type is
 its declared return type. `main` may not be `extern` (`E0315`). Detailed
 semantics are in `spec/ffi.md`.
+
+## §03.15 Arrays
+
+M4 adds fixed-length arrays `T[N]` where `N` is a decimal integer literal in
+`1..65,536` and `T` is a Copy scalar type (`bool`, `i32`, `i64`, `u32`,
+`u64`, or `str`). An array value stores exactly `N` elements contiguously.
+
+* Array types may appear as local/parameter/return/field/payload types and
+  as the element type's array suffix (`i32[4]`, `Inner[2]`). Arrays of
+  arrays, arrays of references, arrays of aggregates, and arrays of `void`
+  are rejected with `E0343` at the type token; `N = 0` or `N > 65536` is
+  `E0343` at the `[` token (parsed in `parse_type`).
+* Array values are Copy: assignment, argument passing, and return copy all
+  elements in order. There is no slice type in M4.
+* The array literal `[e0, e1, ...]` requires an expected array type of the
+  same length (`E0344` at `[` otherwise) and each element is checked against
+  the element type in source order.
+* Indexing `base[index]` requires an array `base` (`E0344` at `[` otherwise;
+  str indexing is not supported) and an `i64`-typed index (`E0344` at the
+  index expression otherwise). A negative index or index `>= N` traps
+  `R0010` in VM, reference, and native execution. Indexed assignment
+  `base[index] = value` requires the same types and mutability as a field
+  assignment; out-of-bounds is `R0010` before any store.
+* Element evaluation/read order is left-to-right: `base` is evaluated before
+  `index` (base is usually a simple local/field chain); the index is
+  evaluated once, then the bounds check and load/store occur.
+* `i64` is the only index type; other integer widths must be explicitly cast
+  with `as i64`.
+
+## §03.16 Generics (structs, enums, functions)
+
+M4 supports generic type and function definitions with **cached
+monomorphization**:
+
+* A `struct` or `enum` name may carry at most 8 type parameters (`E0205` at
+  the 9th), declared as `struct Box[T] { T value; }` or
+  `enum Option[T] { None, Some(T) }`. Type parameters are identifiers in scope
+  for that declaration's field/payload types only and shadow top-level types
+  within the definition. Duplicate type parameters are `E0302`.
+* A function may carry at most 8 type parameters (`T f[T](T x) { ... }`);
+  they are in scope for parameter types, return type, contracts, and the body.
+  Generic `extern` declarations are rejected at parse time (`E0202`).
+* A generic definition is a template; it is instantiated only through
+  explicit type arguments in a type position (`Option[i32]`), call
+  (`option_unwrap_or[i32](...)`), variant constructor (`Option[i32]::Some(v)`),
+  struct literal (`Box[i32] { ... }`), or generic argument of another
+  instantiation. Using a generic type without arguments, supplying the wrong
+  number of arguments, or supplying arguments to a non-generic type/function
+  is `E0342` at the type/callee name.
+* `Thread` and `buf` take no type arguments (`E0342` if given). Type
+  parameter names in a generic definition are ordinary identifiers in type
+  positions; an unmatched identifier is `E0303`.
+* Instantiation recursively substitutes type arguments and interns a unique
+  concrete `StructDecl`/`EnumDecl`/`FunctionDecl` per argument tuple.
+  Instances are cached by (template, resolved argument TypeIds) so repeated
+  uses share one definition. Recursive generic instantiation deeper than 32
+  or a by-value recursive aggregate cycle is rejected (`E0343` generic depth;
+  `E0328` self-recursive aggregate).
+* Type arguments may themselves be arrays, references only where references
+  are otherwise allowed (parameters), or instantiated user types, subject to
+  the same field/array restrictions. `Option[i32]` and `Result[i32, str]` are
+  ordinary prelude generic enums (§14.2).
+* Generic function bodies are typechecked once per concrete instance;
+  diagnostics inside a template are reported against the originating source
+  span. Generic monomorphization is deterministic and does not allocate
+  runtime metadata.
+
+## §03.17 String, assertion, builder, and stderr primitives
+
+The M4 builtin functions added in §03.2 have the following typing:
+
+* `str_len(str) -> i64`: byte length of the string (0..65,535).
+* `str_byte(str, i64) -> i32`: byte value `0..255` at the index; a negative
+  index or index `>= str_len` traps `R0011`.
+* `str_slice(str, i64, i64) -> str`: substring of `count` bytes starting at
+  byte offset `start` (i.e. `s[start .. start+count)`); `start < 0 ||
+  count < 0 || start > len || count > len - start` traps `R0011`. The result
+  is a view into the same immutable string bytes (no allocation).
+* `str_concat(str, str) -> str`: concatenation of two strings; if the total
+  byte length exceeds 65,535 or allocation fails, traps `R0013` (no silent
+  truncation).
+* `str_eq(str, str) -> bool`: byte-wise equality (the `==` operator remains
+  invalid on `str`, `E0314`).
+* `assert(bool) -> void`: if false, traps `R0012`; true has no effect.
+* `eprint_str(str)` / `eprint_nl()`: write bytes plus optional newline to
+  standard error; deterministic relative to `print_*` ordering within one
+  thread (both unbuffered).
+* `buf_new() -> buf`, `buf_reserve(buf, i64) -> void`, `buf_free(buf) -> void`,
+  `slot_load[T](buf, i64) -> T`, `slot_store[T](buf, i64, T) -> void`: runtime
+  slot-buffer handle used by the in-language collections. `slot_load` and
+  `slot_store` MUST be called with exactly one explicit type argument `T`
+  and `T` must be a Copy scalar type or `str` (`E0342` wrong type-argument
+  count; `E0343` non-Copy-scalar type). A missing type argument is `E0342` at
+  the callee. `buf_reserve` accepts a non-negative capacity (negative capacity
+  traps `R0010`; integer overflow/OOM traps `R0013`); `slot_load`/`slot_store`
+  trap `R0010` when the slot index is out of range; `buf_free` releases
+  storage (idempotent);
+  handles are Copy but freeing while another alias is alive is a
+  use-after-free in source and therefore the stdlib treats buffers as
+  single-owner values.

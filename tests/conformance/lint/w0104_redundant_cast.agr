@@ -1,0 +1,7 @@
+// test: lint W0104 redundant cast
+// expect-lint: W0104
+i32 main() {
+    i32 x = 3;
+    i32 y = x as i32;
+    return y - 3;
+}

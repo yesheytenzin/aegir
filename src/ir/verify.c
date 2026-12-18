@@ -92,6 +92,19 @@ static TypeKind type_kind_of(const BcModule *mod, TypeId id) {
     return (TypeKind)td->kind;
 }
 
+static bool is_aggregate_field_type(const BcModule *mod, TypeId id) {
+    TypeKind k;
+    if (!type_id_valid(mod, id)) {
+        return false;
+    }
+    k = type_kind_of(mod, id);
+    if (k == TY_VOID || k == TY_REF_SHARED || k == TY_REF_MUT ||
+        k == TY_THREAD) {
+        return false;
+    }
+    return true;
+}
+
 static bool type_valid_value(const BcModule *mod, TypeId id, bool allow_ref) {
     const BcTypeDef *td;
     if (!type_id_valid(mod, id)) {
@@ -131,8 +144,10 @@ static bool type_valid_value(const BcModule *mod, TypeId id, bool allow_ref) {
            td->kind == (uint32_t)TY_MUTEX ||
            td->kind == (uint32_t)TY_ATOMIC ||
            td->kind == (uint32_t)TY_THREAD ||
+           td->kind == (uint32_t)TY_BUF ||
            td->kind == (uint32_t)TY_STRUCT ||
-           td->kind == (uint32_t)TY_ENUM;
+           td->kind == (uint32_t)TY_ENUM ||
+           td->kind == (uint32_t)TY_ARRAY;
 }
 
 static TypeId find_ref_type(const BcModule *mod, TypeId base, bool is_mut) {
@@ -153,9 +168,9 @@ static bool validate_types(const BcModule *mod, const char **err) {
     }
     for (i = 0; i < AEGIR_BUILTIN_TYPE_COUNT; i++) {
         const BcTypeDef *td = &mod->types[i];
-        if (td->kind != i || td->base != 0 || td->nfields != 0 ||
-            td->nvariants != 0 || td->field_types != NULL ||
-            td->variants != NULL) {
+        if (td->kind != i || td->base != 0 || td->array_len != 0 ||
+            td->nfields != 0 || td->nvariants != 0 ||
+            td->field_types != NULL || td->variants != NULL) {
             return vfail(err, "invalid builtin type definition");
         }
     }
@@ -167,24 +182,24 @@ static bool validate_types(const BcModule *mod, const char **err) {
         if (i < AEGIR_BUILTIN_TYPE_COUNT) {
             continue;
         }
-        if (td->kind <= (uint32_t)TY_THREAD) {
+        if (td->kind < (uint32_t)TY_STRUCT) {
             return vfail(err, "duplicate builtin type definition");
         }
         if (td->kind == (uint32_t)TY_STRUCT) {
             uint32_t j;
-            if (td->base != 0 || td->nfields == 0 ||
+            if (td->base != 0 || td->array_len != 0 || td->nfields == 0 ||
                 td->nfields > 16 || td->nvariants != 0 ||
                 td->variants != NULL || td->field_types == NULL) {
                 return vfail(err, "invalid struct type definition");
             }
             for (j = 0; j < td->nfields; j++) {
-                if (!is_scalar_copy_id(td->field_types[j])) {
+                if (!is_aggregate_field_type(mod, td->field_types[j])) {
                     return vfail(err, "invalid struct field type");
                 }
             }
         } else if (td->kind == (uint32_t)TY_ENUM) {
             uint32_t j;
-            if (td->base != 0 || td->nfields != 0 ||
+            if (td->base != 0 || td->array_len != 0 || td->nfields != 0 ||
                 td->field_types != NULL || td->nvariants == 0 ||
                 td->nvariants > 64 || td->variants == NULL) {
                 return vfail(err, "invalid enum type definition");
@@ -197,16 +212,27 @@ static bool validate_types(const BcModule *mod, const char **err) {
                     return vfail(err, "invalid enum variant definition");
                 }
                 for (k = 0; k < vd->nfields; k++) {
-                    if (!is_scalar_copy_id(vd->field_types[k])) {
+                    if (!is_aggregate_field_type(mod, vd->field_types[k])) {
                         return vfail(err, "invalid enum payload type");
                     }
                 }
+            }
+        } else if (td->kind == (uint32_t)TY_ARRAY) {
+            if (td->nfields != 0 || td->nvariants != 0 ||
+                td->field_types != NULL || td->variants != NULL ||
+                td->array_len == 0 || td->array_len > AEGIR_MAX_ARRAY_LEN ||
+                !type_id_valid(mod, td->base)) {
+                return vfail(err, "invalid array type definition");
+            }
+            if (!is_scalar_copy_id(td->base)) {
+                return vfail(err, "invalid array element type");
             }
         } else if (td->kind == (uint32_t)TY_REF_SHARED ||
                    td->kind == (uint32_t)TY_REF_MUT) {
             TypeKind bk;
             if (td->nfields != 0 || td->nvariants != 0 ||
-                td->field_types != NULL || td->variants != NULL) {
+                td->array_len != 0 || td->field_types != NULL ||
+                td->variants != NULL) {
                 return vfail(err, "invalid reference type definition");
             }
             if (!type_id_valid(mod, td->base)) {
@@ -477,6 +503,40 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                 return vfail(err, "invalid contract check");
             }
             break;
+        case BC_EQ_STR:
+        case BC_NE_STR:
+            if (ins->operand != 0 || ins->imm != 0) {
+                return vfail(err, "unexpected instruction operand");
+            }
+            break;
+        case BC_ARRAY_NEW:
+            if (ins->operand >= mod->ntypes ||
+                mod->types[ins->operand].kind != (uint32_t)TY_ARRAY ||
+                ins->imm != mod->types[ins->operand].array_len) {
+                return vfail(err, "invalid array construction");
+            }
+            break;
+        case BC_ARRAY_GET:
+            if (ins->imm != 0 || ins->operand >= mod->ntypes ||
+                mod->types[ins->operand].kind != (uint32_t)TY_ARRAY) {
+                return vfail(err, "invalid array indexing");
+            }
+            break;
+        case BC_ARRAY_SET_LOCAL:
+            if (ins->operand >= mod->ntypes ||
+                mod->types[ins->operand].kind != (uint32_t)TY_ARRAY ||
+                ins->imm >= fn->local_count ||
+                fn->local_types[ins->imm] != (TypeId)ins->operand) {
+                return vfail(err, "invalid array index assignment");
+            }
+            break;
+        case BC_SLOT_LOAD:
+        case BC_SLOT_STORE:
+            if (ins->imm != 0 || ins->operand >= mod->ntypes ||
+                !is_scalar_copy_id((TypeId)ins->operand)) {
+                return vfail(err, "invalid slot access");
+            }
+            break;
         case BC_NOP:
         case BC_POP:
         case BC_NEG_I32:
@@ -722,6 +782,60 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                         (void)vfail(err, "verifier node overflow");
                         goto cleanup;
                     }
+                }
+            } else if (op == BC_EQ_STR || op == BC_NE_STR) {
+                if (!v_pop_expect(&v, &out_head, TID_STR, err) ||
+                    !v_pop_expect(&v, &out_head, TID_STR, err)) {
+                    goto cleanup;
+                }
+                if (!v_push(&v, &out_head, TID_BOOL)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_ARRAY_NEW) {
+                const BcTypeDef *td = &mod->types[ins->operand];
+                uint32_t ai;
+                for (ai = 0; ai < td->array_len; ai++) {
+                    if (!v_pop_expect(&v, &out_head, td->base, err)) {
+                        goto cleanup;
+                    }
+                }
+                if (!v_push(&v, &out_head, (TypeId)ins->operand)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_ARRAY_GET) {
+                const BcTypeDef *td = &mod->types[ins->operand];
+                if (!v_pop_expect(&v, &out_head, TID_I64, err) ||
+                    !v_pop_expect(&v, &out_head, (TypeId)ins->operand,
+                                  err)) {
+                    goto cleanup;
+                }
+                if (!v_push(&v, &out_head, td->base)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_ARRAY_SET_LOCAL) {
+                const BcTypeDef *td = &mod->types[ins->operand];
+                if (!v_pop_expect(&v, &out_head, td->base, err) ||
+                    !v_pop_expect(&v, &out_head, TID_I64, err)) {
+                    goto cleanup;
+                }
+            } else if (op == BC_SLOT_LOAD) {
+                if (!v_pop_expect(&v, &out_head, TID_I64, err) ||
+                    !v_pop_expect(&v, &out_head, TID_BUF, err)) {
+                    goto cleanup;
+                }
+                if (!v_push(&v, &out_head, (TypeId)ins->operand)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_SLOT_STORE) {
+                if (!v_pop_expect(&v, &out_head, (TypeId)ins->operand,
+                                  err) ||
+                    !v_pop_expect(&v, &out_head, TID_I64, err) ||
+                    !v_pop_expect(&v, &out_head, TID_BUF, err)) {
+                    goto cleanup;
                 }
             } else if (op == BC_CONTRACT_CHECK) {
                 if ((unsigned)ins->operand > (unsigned)CONTRACT_DECREASES ||

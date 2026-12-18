@@ -21,7 +21,11 @@ typedef enum RtTrap {
     RT_TRAP_R0006,
     RT_TRAP_R0007,
     RT_TRAP_R0008,
-    RT_TRAP_R0009
+    RT_TRAP_R0009,
+    RT_TRAP_R0010,
+    RT_TRAP_R0011,
+    RT_TRAP_R0012,
+    RT_TRAP_R0013
 } RtTrap;
 
 const char *rt_trap_message(RtTrap trap);
@@ -292,5 +296,30 @@ int64_t rt_atomic_cas(RtAtomic *atomic, int64_t expected, int64_t desired);
 RtThread *rt_thread_spawn(rt_thread_entry entry, void *arg);
 void rt_thread_join(RtThread *thread);
 void rt_thread_detach(RtThread *thread);
+
+/* Dynamic value-slot buffer used by stdlib collections (buf builtin type).
+ * Slots are 16 bytes (enough for bool/i32/i64/u32/u64/str view values) and
+ * are bounds-checked on access (R0010). Capacities are slot counts. Buffers
+ * and concatenated strings are tracked and released at process exit if the
+ * program did not free them explicitly. */
+typedef struct RtBuf RtBuf;
+RtBuf *rt_buf_new(void);
+void rt_buf_reserve(RtBuf *buf, int64_t capacity);
+void rt_buf_free(RtBuf *buf);
+void rt_buf_get(RtBuf *buf, int64_t index, void *dst, size_t size);
+void rt_buf_set(RtBuf *buf, int64_t index, const void *src, size_t size);
+
+/* String primitives (UTF-8 bytes; indexing is byte-based). */
+int64_t rt_str_len(const uint8_t *ptr, uint32_t len);
+int32_t rt_str_byte(const uint8_t *ptr, uint32_t len, int64_t index);
+void rt_str_slice(const uint8_t *ptr, uint32_t len, int64_t start,
+                  int64_t count, const uint8_t **out_ptr,
+                  uint32_t *out_len);
+void rt_str_concat(const uint8_t *a_ptr, uint32_t a_len,
+                   const uint8_t *b_ptr, uint32_t b_len,
+                   const uint8_t **out_ptr, uint32_t *out_len);
+bool rt_str_eq(const uint8_t *a_ptr, uint32_t a_len,
+               const uint8_t *b_ptr, uint32_t b_len);
+void rt_assert(bool cond);
 
 #endif

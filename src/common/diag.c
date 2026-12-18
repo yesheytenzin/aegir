@@ -5,9 +5,30 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "common/io.h"
 #include "common/source.h"
+
+static int g_diag_color_mode = 0;
+
+void diag_set_color_mode(int mode) {
+    g_diag_color_mode = mode;
+}
+
+bool diag_color_enabled(int fd) {
+    const char *no_color = getenv("NO_COLOR");
+    if (g_diag_color_mode == 1) {
+        return true;
+    }
+    if (g_diag_color_mode == 2) {
+        return false;
+    }
+    if (no_color != NULL && no_color[0] != '\0') {
+        return false;
+    }
+    return isatty(fd) == 1;
+}
 
 const char *diag_code_str(DiagCode code) {
     switch (code) {
@@ -65,6 +86,13 @@ const char *diag_code_str(DiagCode code) {
     case E0331: return "E0331";
     case E0332: return "E0332";
     case E0333: return "E0333";
+    case E0340: return "E0340";
+    case E0341: return "E0341";
+    case E0342: return "E0342";
+    case E0343: return "E0343";
+    case E0344: return "E0344";
+    case E0345: return "E0345";
+    case E0346: return "E0346";
     }
     return "";
 }
@@ -125,6 +153,13 @@ const char *diag_base_message(DiagCode code) {
     case E0331: return "invalid spawn or thread operation";
     case E0332: return "value is not Send";
     case E0333: return "invalid contract";
+    case E0340: return "cyclic import";
+    case E0341: return "module not found";
+    case E0342: return "generic argument mismatch";
+    case E0343: return "invalid array or aggregate type";
+    case E0344: return "invalid index or size";
+    case E0345: return "invalid package manifest";
+    case E0346: return "package resolution error";
     }
     return "";
 }
@@ -132,7 +167,7 @@ const char *diag_base_message(DiagCode code) {
 void diag_clear(Diag *diag) {
     diag->code = DIAG_NONE;
     diag->offset = 0;
-    diag->detail = NULL;
+    diag->detail[0] = '\0';
 }
 
 bool diag_set(Diag *diag, DiagCode code, size_t offset, const char *detail) {
@@ -141,7 +176,16 @@ bool diag_set(Diag *diag, DiagCode code, size_t offset, const char *detail) {
     }
     diag->code = code;
     diag->offset = offset;
-    diag->detail = detail;
+    if (detail == NULL) {
+        diag->detail[0] = '\0';
+    } else {
+        size_t n = strlen(detail);
+        if (n >= sizeof(diag->detail)) {
+            n = sizeof(diag->detail) - 1u;
+        }
+        memcpy(diag->detail, detail, n);
+        diag->detail[n] = '\0';
+    }
     return true;
 }
 
@@ -164,8 +208,8 @@ void diag_render(const char *path, const struct SourceFile *src, const Diag *dia
     source_line_bounds(src, line, &lstart, &lend);
     path_len = strlen(path);
     (void)io_write_all(2, path, path_len);
-    n = snprintf(numbuf, sizeof(numbuf), ":%zu:%zu: error[%s]: ",
-                 line, col, diag_code_str(diag->code));
+    n = snprintf(numbuf, sizeof(numbuf), ":%zu:%zu: ",
+                 line, col);
     if (n > 0) {
         size_t out_len = (size_t)n;
         if (out_len >= sizeof(numbuf)) {
@@ -173,11 +217,30 @@ void diag_render(const char *path, const struct SourceFile *src, const Diag *dia
         }
         (void)io_write_all(2, numbuf, out_len);
     }
-    (void)io_write_all(2, diag_base_message(diag->code),
-                       strlen(diag_base_message(diag->code)));
-    if (diag->detail != NULL && diag->detail[0] != '\0') {
-        (void)io_write_all(2, ": ", 2);
-        (void)io_write_all(2, diag->detail, strlen(diag->detail));
+    {
+        bool color = diag_color_enabled(2);
+        char hdr[96];
+        int hn = snprintf(hdr, sizeof(hdr), "error[%s]: ",
+                          diag_code_str(diag->code));
+        if (color) {
+            (void)io_write_all(2, "\x1b[31m", 5);
+        }
+        if (hn > 0) {
+            size_t hlen = (size_t)hn;
+            if (hlen >= sizeof(hdr)) {
+                hlen = sizeof(hdr) - 1;
+            }
+            (void)io_write_all(2, hdr, hlen);
+        }
+        (void)io_write_all(2, diag_base_message(diag->code),
+                           strlen(diag_base_message(diag->code)));
+        if (diag->detail[0] != '\0') {
+            (void)io_write_all(2, ": ", 2);
+            (void)io_write_all(2, diag->detail, strlen(diag->detail));
+        }
+        if (color) {
+            (void)io_write_all(2, "\x1b[0m", 4);
+        }
     }
     (void)io_write_all(2, "\n", 1);
 
@@ -383,7 +446,7 @@ void diag_render_json(const char *path, const struct SourceFile *src,
         const char *base = diag_base_message(diag->code);
         const char *code = diag_code_str(diag->code);
         size_t base_len = strlen(base);
-        size_t det_len = diag->detail != NULL ? strlen(diag->detail) : 0;
+        size_t det_len = strlen(diag->detail);
         char *msg = (char *)malloc(base_len + (det_len > 0 ? det_len + 2u : 0u) + 1u);
         if (msg == NULL) {
             internal_error_fatal("out of memory rendering JSON diagnostic");

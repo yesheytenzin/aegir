@@ -1,4 +1,4 @@
-# Aegir M3 — Errors, Diagnostics, Traps, and Exit Codes
+# Aegir M4 — Errors, Diagnostics, Traps, and Exit Codes
 
 This section is normative. The registry of every diagnostic and trap code is
 `spec/diagnostics.md` (numbered `§09`).
@@ -18,7 +18,7 @@ order:
    (`E03xx`/`E04xx`, §03.7). On the first semantic error, emit it and stop with
    exit 1.
 5. **Lower/encode/verify** to the typed module with its type table and
-   bytecode version 4 (internal errors `E0000`); for native builds, optimize
+   bytecode version 5 (internal errors `E0000`); for native builds, optimize
    (verified before/after passes) and emit C (`spec/runtime.md` §12).
 6. For **`lang run` (VM):** execute the bytecode VM. For **`lang build`** /
    **`lang run --release`:** invoke the host C compiler with explicit argv and
@@ -91,7 +91,7 @@ uses this same process-wide behavior and exit code 101 (§10.4), reporting the
 trapping thread's Aegir frames. Traps do not print a diagnostic block with
 source line/caret; source location is carried by the frame lines. No value is
 returned to `main` on a trap; exit code is always 101. VM bytecode carries a
-per-instruction source line/column table (version 4); native C emits `#line`
+per-instruction source line/column table (version 5); native C emits `#line`
 directives and updates the runtime frame location before trapping operations;
 the reference interpreter tracks equivalent locations.
 
@@ -235,8 +235,9 @@ and `lang run --release` are specified in §12.1 and
 
 ## §08.9 JSON diagnostics
 
-`--json` on `lang check`, `lang build`, `lang run`, and `lang verify`
-(compile errors) emits one deterministic JSON object on **stdout**:
+`--json` on `lang check`, `lang build`, `lang run`, `lang verify`,
+`lang lint`, `lang fmt`, `lang doc`, `lang test`, `lang bench`, and package
+commands (schemas in `spec/tooling.md`/`spec/packages.md`) emits one deterministic JSON object on **stdout**:
 
 ```json
 {
@@ -264,7 +265,7 @@ and `lang run --release` are specified in §12.1 and
 * `spans` contains the primary span with `start`/`end` byte offsets and
   1-based `line`/`col`/`endLine`/`endCol` byte positions; the current
   implementation uses a 1-byte token span at the reported position.
-* `notes` is an array of strings (empty in M3); `help` points to the error
+* `notes` is an array of strings (empty in M4); `help` points to the error
   reference anchor; an optional `fix` object may be added by future versions.
 * At most one diagnostic is present (the fixed single-error pipeline), and the
   object is emitted exactly once per invocation. CLI usage errors still use

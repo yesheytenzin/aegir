@@ -1,0 +1,16 @@
+import collections::vec;
+
+i32 main() {
+    Vec[i64] v = vec_new[i64]();
+    for (i64 i = 0; i < 20000; i = i + 1) {
+        vec_push[i64](&mut v, i);
+    }
+    i64 sum = 0;
+    for (i64 j = 0; j < vec_len[i64](&v); j = j + 1) {
+        sum = sum + option_unwrap_or[i64](vec_get[i64](&v, j), 0);
+    }
+    print_i64(sum);
+    print_nl();
+    vec_free[i64](&mut v);
+    return 0;
+}

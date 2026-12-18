@@ -1,6 +1,7 @@
-# Aegir M3 — Native Backend, Runtime ABI, and IR
+# Aegir M4 — Native Backend, Runtime ABI, and IR
 
-This section is normative for M3. It defines the release native pipeline, the
+This section is normative for M4 (superseding M3 additions; M4 bytecode v5 and
+ABI 3 extend the same contract). It defines the release native pipeline, the
 versioned IR/bytecode, the runtime library (`librt`) ABI, memory layout, the
 small verified optimizer, debug information, stage timing, and the M3
 verification/security gates.
@@ -11,7 +12,7 @@ verification/security gates.
 `lang run`/`lang check` (on the first diagnostic it exits 1 with no backend
 artifacts), then:
 
-1. **Lower** the typed AST to the typed module/bytecode version 4
+1. **Lower** the typed AST to the typed module/bytecode version 5
    (`ir_lower_program`).
 2. **Verify** the IR/bytecode (`bc_verify`); failure is internal `E0000`.
 3. **Optimize** when the optimization level is >= 1 (`-O1`/`-O2`/`-O3`,
@@ -44,9 +45,12 @@ and removes temporary files. Native and VM/ref observables (stdout bytes,
 stderr bytes, exit code) MUST agree for every conformance program; observance
 of `R0005` is the documented VM limitation for `extern` calls.
 
-## §12.2 IR / bytecode version 4
+## §12.2 IR / bytecode version 5
 
-Bytecode v4 uses magic `AGRM`, version `4`, and the same header layout as v3
+Bytecode v5 uses magic `AGRM`, version `5`, and extends the v4 header/layout
+with array/generic/monomorphized aggregate type descriptors, string/buffer/
+allocator runtime helpers, and M4 trap metadata; v4 modules are rejected by the
+decoder
 (`nstrings`, `nfuncs`, `main_index`, `ntypes`). Each instruction record is 24
 bytes: `op` u8, 3 zero padding bytes, `operand` u32, `imm` u64, `line` u32,
 `col` u32 (the source line and byte column for trap/debug reports; 0 means
@@ -71,7 +75,7 @@ builtin type table contains 11 entries:
 
 User struct/enum/reference types follow at IDs >= 11. M2 instructions are `field_set_local` (local struct field store without
 copying), `field_set_ref` (field store through `&mut` reference), and `spawn`
-(operand function index, imm argument count; pushes `Thread`). M3 adds
+(operand function index, imm argument count; pushes `Thread`). M3/M4 add
 `contract_check` (operand = contract kind 0=requires, 1=ensures, 2=invariant,
 3=decreases; imm = 0; pops a `bool` and traps `R0006`–`R0009` when false).
 All concurrency operations are lowered as `call_builtin` with the §03.2
@@ -91,7 +95,7 @@ values; hidden slots never appear in source syntax. The verifier validates:
 * decoder bounds/limits on arbitrary byte input (counts validated against
   remaining input, string/name limits, trailing-byte rejection).
 
-The disassembler format is `ir version 4 ...`, `type ...`, `string ...`,
+The disassembler format is `ir version 5 ...`, `type ...`, `string ...`,
 `func ...`, `local ...`, and `%04u: <op> <operand> <imm> @<line>:<col>`
 lines; it is deterministic and used for goldens (`tests/golden/ir/`).
 
@@ -245,7 +249,7 @@ remain bounded by §01.9 limits.
 
 ## §12.7 Debug information and source mapping
 
-Bytecode v4 instructions carry source line/column spans from lowering through
+Bytecode v5 instructions carry source line/column spans from lowering through
 verification, optimization, the VM, and the native emitter.
 
 * **C emitter:** emits `#line <line> "<source-path>"` directives before
@@ -261,7 +265,7 @@ verification, optimization, the VM, and the native emitter.
 * **VM/reference:** trap reports use the per-instruction line/col and logical
   activation stack; VM frames keep the call-site location for callers and the
   faulting instruction location for the innermost frame.
-* **Symbol map:** M3 does not require a separate `.sym` sidecar; DWARF line
+* **Symbol map:** M4 does not require a separate `.sym` sidecar; DWARF line
   tables from `-g`/`#line` and the runtime frame names provide symbolization.
   Stripped binaries retain the embedded function-name strings and source
   paths used in trap frames; line tables are unavailable if stripped.
@@ -284,7 +288,7 @@ bytes.
 
 ## §12.9 Resource bounds and security suite
 
-M3 keeps the normative input limits of §01.9/§02.6 (source 16 MiB,
+M4 keeps the normative input limits of §01.9/§02.6 (source 16 MiB,
 identifier 255 bytes, string 65,535 bytes, nesting/params/aggregate limits,
 bytecode decoder count bounds, solver formula/disjunct/constraint budgets).
 The compiler, runtime, and tools never invoke a shell (`system`/`popen` are

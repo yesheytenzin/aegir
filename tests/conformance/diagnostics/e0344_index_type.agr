@@ -1,0 +1,8 @@
+// test: e0344_index_type
+// expect-error: E0344
+// expect-error-span: 6:14-6:15
+i32 main() {
+    i32 x = 1;
+    i64 y = x[0] as i64;
+    return x;
+}

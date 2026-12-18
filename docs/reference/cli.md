@@ -1,203 +1,285 @@
-# `lang` CLI reference (M3)
+# `lang` CLI reference (M4)
 
-This page documents the command-line interface of the Aegir `0.4.0-m3` (M3)
-compiler. The normative sources are [`spec/08-errors.md`](../../spec/08-errors.md),
-[`spec/runtime.md`](../../spec/runtime.md) §12, and
-[`spec/contracts.md`](../../spec/contracts.md) §13. The compiler binary is
+This page documents the command-line interface of Aegir `0.5.0-m4` (M4). The
+normative sources are [`spec/08-errors.md`](../../spec/08-errors.md),
+[`spec/runtime.md`](../../spec/runtime.md) §12,
+[`spec/contracts.md`](../../spec/contracts.md) §13,
+[`spec/tooling.md`](../../spec/tooling.md) §17, and
+[`spec/packages.md`](../../spec/packages.md) §15. The compiler binary is
 `lang`.
 
 ## Synopsis
 
 ```text
-lang run <file.agr> [--release] [--json] [-v] [-- args...]
-lang build <file.agr> [-o <path>] [--emit=c|ir] [-O0|-O1|-O2|-O3]
+lang run [<file.agr>] [--release] [--json] [-v] [--locked] [--offline]
+         [--no-cache] [--features a,b] [-- args...]
+lang build [<file.agr>] [-o <path>] [--emit=c|ir] [-O0|-O1|-O2|-O3]
            [--release] [--no-check-elision] [--backend=c] [--link <input>]...
-           [--json] [-v]
-lang check <file.agr> [--json] [-v]
+           [--json] [-v] [--locked] [--offline] [--no-cache]
+           [--features a,b] [-j N]
+lang check [<file.agr>] [--json] [-v] [--locked] [--offline] [--features a,b]
 lang verify <file.agr> [--list] [--json] [--no-cache] [--timeout <ms>]
             [--solver <path>] [--allow-runtime] [-v]
+lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]
+lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]
+lang doc [check|build] [--check] [--build] [--json]
+lang test [paths...] [-run <regex>] [--docs] [--native] [--json]
+lang lsp [--stdio]
+lang bench [--check] [--compile] [--json] [--iterations N] [--out <path>]
+lang add <name> --path <dir> [--features a,b] [--json]
+lang remove <name> [--json]
+lang update [--json] [--offline] [--locked]
+lang fetch [--json] [--offline] [--locked]
+lang vendor [--json] [--check] [--offline]
+lang tree [--json] [--offline]
 lang version
 lang --help
 ```
 
-`lang version` prints exactly `aegir 0.4.0-m3\n` to stdout and exits 0 (the
-string is built from the single-source `VERSION` file). `lang --help` prints
-the help text to stdout and exits 0 (no extra arguments accepted).
+`lang version` prints exactly `aegir 0.5.0-m4\n` to stdout and exits 0 (built
+from `VERSION`). `lang --help` prints the help text to stdout and exits 0.
+Each subcommand accepts `-h`/`--help` and exits 0. `--version` is not a flag
+(use `lang version`; unknown commands/flags are usage errors, exit 2, with
+suggestions for near-miss command names).
+
+## Global options
+
+* `--color=auto|always|never`, `--color <mode>`, `--no-color`, and `NO_COLOR`
+  control ANSI coloring of human diagnostics. `auto` colors only when stderr
+  is a TTY and `NO_COLOR` is unset; `always` forces color; `never` disables.
+  JSON output is never colored.
+* `--max-errors <N>` / `--max-errors=<N>` requires a positive integer and is
+  accepted for forward compatibility; the compiler currently emits at most one
+  diagnostic per invocation.
+* Global options may appear before or after the command (but after `--` for
+  `lang run` they are forwarded/ignored).
 
 ## `lang run`
 
-* Without `--release`, compiles `<file.agr>` in-process (lex → parse → sema →
-  lower/encode/decode/verify bytecode v4) and executes it in the dev VM.
-* `--release` (accepted before or after the file, before `--`) runs the native
-  C backend pipeline into a temporary directory, executes the resulting binary,
-  and forwards its exit status; temporary files are removed. The native path
-  requires `.agr` and uses the default `-O2` optimization and check elision.
-* Tokens after the first `--` are accepted; in VM mode they are ignored
-  (programs have no `argv`). Any other token starting with `-` before `--`
-  other than `--release`, `--json`, and `-v` is an unknown option (exit 2);
-  extra non-option tokens after the file are `unexpected argument '<tok>'`
-  (exit 2).
-* Compile diagnostics go to stderr (human rendering, or the JSON diagnostics
-  schema on stdout with `--json`), exit 1, nothing is executed, and stdout is
-  empty of program output. Runtime traps print the §08.2 trap report (first
-  line plus source-located Aegir frames), flush stdout, exit 101, and are not
-  wrapped by JSON in M3. Normal exit code is `main`'s returned `i32 & 0xFF`.
-* `-v` writes stage timings to stderr (§12.8); with `--json -v` the timings
-  JSON object goes to stderr so program stdout is not corrupted.
+* Input: a `.agr` file, a package directory containing `lang.toml`, or (if omitted) the package in the current directory.
+  Without a manifest and with a file, single-file zero-setup mode is used.
+* Without `--release`, compiles in-process (modules/prelude → lex/parse/sema →
+  lower/encode/decode/verify bytecode v5) and runs in the dev VM.
+* `--release` runs the native C backend pipeline (`cc` via explicit argv) into
+  a temp directory, executes it, and forwards its exit status; package mode
+  uses the content-addressed cache unless `--no-cache`.
+* `--locked`, `--offline`, `--features <csv>`, `--no-cache` configure package
+  resolution (§15).
+* Tokens after the first `--` are accepted and ignored (programs have no
+  `argv`). Any other unknown option before `--` is exit 2; extra operands are
+  exit 2.
+* Compile diagnostics go to stderr (or versioned JSON diagnostics to stdout
+  with `--json`), exit 1, no program execution. Runtime traps print the trap
+  report to stderr, flush stdout, exit 101. Normal exit code is `main`'s
+  returned `i32 & 0xFF`.
+* `-v` writes stage timings to stderr (`lex`, `parse`, `sema`, `ir`, `lower`,
+  `opt`, `verify`, `emit`, `cc`, `link`); with `--json -v`, timings JSON goes to
+  stderr so stdout stays clean.
 
 ## `lang build`
 
-Runs the same front end and semantic checks as `lang run`, then lowers to
-verified bytecode v4, optionally optimizes, emits deterministic C11 with
-`#line` directives and runtime frame updates, compiles the generated C to an
-object with the host C compiler (`cc`, or `$CC`) using explicit argv and no
-shell (`-g`, `-c`), links the object with `librt` (+ `-pthread`, plus any
-`--link` inputs) in a second explicit-argv invocation, and atomically installs
-the executable. Both host compiler steps use `fork`/`execvp` with
-`-fdebug-prefix-map=<tmpdir>=aegir-build`.
+Compiles an `.agr` file or package to a native executable through the C11
+backend (`cc`, or `$CC`, invoked with explicit argv, no shell). Options:
 
 | Option | Meaning |
 |---|---|
-| `-o <path>` | Output executable path. Default: `build/debug/<stem>` for `-O0`, otherwise `build/release/<stem>`. |
-| `--emit=c` | Print generated C11 (including `#line` directives) to stdout; do not invoke `cc`. Cannot combine with `-o` or `--json`. |
-| `--emit=ir` | Print the deterministic textual IR disassembly (version 4, with `@line:col`) to stdout; do not invoke `cc`. Cannot combine with `-o` or `--json`. `--emit <mode>` is also accepted. |
-| `-O0` … `-O3` | Optimization level (default `-O2`). `-O0` disables front-end passes; `-O1`/`-O2` run the verified cheap optimizer and map to `cc -O1/-O2`; `-O3` runs the same verified front-end passes and maps to `cc -O3`. |
-| `--release` | Accepted synonym for the release pipeline; raises the level to at least `-O2`. |
-| `--no-check-elision` | Disable the proof-backed identity check elision subset of the optimizer (folding/DCE remain active at `-O>0`). |
-| `--backend=c` | Select the C backend (the only backend in M3; unknown `--backend=` is a usage error). |
-| `--link <input>` | Append a C object/static library path to the host link invocation (repeatable, up to 16). Used for FFI interop tests. |
-| `--json` | Emit the versioned JSON diagnostics object on stdout on compile failure, or `{"schema_version":1,"diagnostics":[]}` on success. Cannot combine with `--emit`. |
-| `-v` | Print stable-order stage timings to stderr (`lex`, `parse`, `sema`, `ir`, `lower`, `opt`, `verify`, `emit`, `cc`, `link`); `--json -v` prints the timings JSON object to stderr. Timings never alter artifacts. |
-| `-h` / `--help` | No: use `lang --help`; unknown options are usage errors. |
+| `-o <path>` | Output executable path. Default: `build/debug/<stem>` for `-O0`, otherwise `build/release/<stem>` (`<stem>` is the entry file's basename without `.agr`; pass `-o` for a fixed name). |
+| `--emit=c` | Print generated C11 with `#line` directives to stdout; no `cc` invocation; cannot combine with `-o`/`--json`. |
+| `--emit=ir` | Print deterministic IR disassembly (version 5 with `@line:col`) to stdout; no `cc`; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
+| `-O0` … `-O3` | Optimization level (default `-O2`). `-O0` disables front-end passes; `-O1`/`-O2` run the verified cheap optimizer and map to `cc -O1/-O2`; `-O3` maps to `cc -O3`. |
+| `--release` | Synonym for the release pipeline (level at least `-O2`). |
+| `--no-check-elision` | Disable proof-backed identity check elision (folding/DCE remain active at `-O>0`). |
+| `--backend=c` | Select the C backend (the only backend in M4; unknown backends are usage errors). |
+| `--link <input>` | Append a C object/static library path to the host link (repeatable, up to 16; used by FFI tests). |
+| `--json` | Emit the versioned JSON diagnostics object on stdout on compile failure, or the empty diagnostics object on success. Cannot combine with `--emit`. |
+| `-v` | Stable-order stage timings to stderr; `--json -v` emits timings JSON on stderr. |
+| `--locked`, `--offline`, `--features a,b`, `--no-cache`, `-j N` | Package resolution/cache controls. `-j` accepts positive integers (compilation is one unit; keys/outputs remain deterministic). |
 
-On success `lang build` prints nothing (unless `--emit` or `--json`) and exits
-0. Compile diagnostics are the same renderings as `lang check` (exit 1). A
-host C compiler/link failure prints the compiler's diagnostics to stderr, then
-`lang: error: C compiler failed`, and exits 1 with no installed output.
+On success `lang build` prints nothing (unless `--emit`/`--json`) and exits 0.
+Host `cc`/link failure prints compiler diagnostics then
+`lang: error: C compiler failed`, exit 1, with no partial output installed.
 
 ## `lang check`
 
-Parses and typechecks `<file.agr>` without lowering, executing, or invoking a
-C compiler (including checking `extern` declarations, `spawn` Send rules,
-contract clauses/`E0333`, and `main` being defined `i32 main()`). Success:
-exit 0, stdout/stderr empty (except with `--json`, which prints the empty
-diagnostics object on stdout, or `-v`, which prints timings to stderr).
-Failure: exit 1 with one diagnostic; it never emits traps. `--json` prints
-the versioned diagnostics object on stdout with stderr empty.
-`-v` prints stage timings (`lex`, `parse`, `sema` nonzero, remaining stages
-`0.000ms`) to stderr.
+Parses and typechecks (including module loading, prelude, generics, arrays,
+`for`, contracts `E0333`, `extern` FFI and `spawn` Send rules, `main` check)
+without lowering, executing, or invoking `cc`. Success: exit 0, stdout/stderr
+empty (except `--json` empty diagnostics object on stdout, `-v` timings on
+stderr). Failure: exit 1, one diagnostic; never traps. `lang check` stops
+after semantics.
 
 ## `lang verify`
 
-Runs the compile front end and discharges contract proof obligations per
-[`spec/contracts.md`](../../spec/contracts.md) §13.
+Discharges contract proof obligations per
+[`spec/contracts.md`](../../spec/contracts.md) §13. Options: `--list` (human
+obligation table + waivers + summary), `--json` (schema version 1 report on
+stdout; JSON diagnostics on compile errors), `--no-cache` (bypass/do not
+create `build/verify/cache`), `--timeout <ms>` (positive integer, default
+2000), `--solver <path>` (external SMT-LIB2 solver via explicit argv
+`[path, "-smt2", "-in"]`; `builtin` or default uses the internal
+linear/bool solver), `--allow-runtime` (unknown obligations become `runtime`
+and do not fail; failed obligations/unjustified waivers still fail), `-v`.
+Writes `build/verify/obligations.json` and `build/verify/waivers.json` relative
+to cwd; obligation IDs are `V<module>.<func>.<kind>.<n>` with content hashes.
+Exit 0 ok, 1 failed/unknown/unjustified waiver, 2 usage/IO/report errors.
+Proof-cache entries are keyed by obligation hash + solver identity + compiler
+version + axioms version + schema; corrupted/mismatched entries are re-solved
+and symlinks in cache/report paths are refused (`O_NOFOLLOW`).
 
-| Option | Meaning |
-|---|---|
-| `--list` | Print the deterministic human obligation table (ID, status, kind, location/function, callee, counterexample/note) plus waiver lines and summary. Without `--list`, human summary prints failed/unknown details and the final summary line. |
-| `--json` | Print one versioned verification JSON object on stdout (schema_version 1; see §13.9). On compile error, print the JSON diagnostics object instead (exit 1). |
-| `--no-cache` | Bypass proof-cache reads and writes (`build/verify/cache` is neither read nor created). |
-| `--timeout <ms>` | Per-obligation solver timeout in milliseconds (positive integer; default 2000). Used by external solvers; the built-in solver uses deterministic work budgets and reports `unknown` on blowup. |
-| `--solver <path>` | Use an external SMT-LIB2 solver executable (e.g. `z3`) via explicit argv `[path, "-smt2", "-in"]` on stdin, with timeout; parse `unsat`/`sat`/`unknown` and render counterexamples for `sat`. Default/builtin uses no external dependency. `--solver builtin` is equivalent to default. |
-| `--allow-runtime` | Runtime-fallback mode: `unknown` obligations are reported `runtime` and do not fail the command; `failed` obligations and unjustified waivers still fail. Default mode is static (unknown fails). |
-| `-v` | Print compile+verification stage timings to stderr (the `verify` stage measures obligation extraction/solving); `--json -v` prints timings JSON on stderr while verify JSON remains on stdout. |
+## `lang fmt`
 
-* Obligation IDs are `V<module>.<func>.<kind>.<n>` (`kind` is `requires`,
-  `ensures`, `invariant`, `decreases`); `<module>` is the sanitized basename
-  without `.agr`. Each obligation records a 16-hex content hash; changing a
-  contract or analyzed body changes the hash.
-* Writes `build/verify/obligations.json` and `build/verify/waivers.json`
-  relative to the current working directory (creating directories as needed);
-  never writes source files outside `build/`. `extern "C"` declarations are
-  recorded as waivers and re-checked for value-only FFI safety; unjustified
-  waivers fail verification. Standard library/source files are never modified.
-* Exit codes: `0` when `ok` (no failed/unknown obligations, all waivers
-  justified; with `--allow-runtime`, unknown is `runtime` and does not fail),
-  `1` when any failed/unknown obligation or unjustified waiver remains, `2`
-  for usage errors, invalid options/timeouts, unreadable inputs, or inability
-  to create/write the verify report directories/files.
-* Proof cache files live in `build/verify/cache/<key>.txt`, keyed by
-  obligation hash + solver identity + compiler version + axioms version +
-  cache schema. Corrupted/tampered/mismatched entries are ignored and
-  re-solved; symlinks in cache/report paths are refused (`O_NOFOLLOW`). Use
-  `--no-cache` in untrusted environments.
+Canonical formatter (`spec/style.md`), 4-space indentation, LF line endings,
+default width 100 (`--line-width=N`), comment-preserving, idempotent,
+parse-only. `--check` never writes and prints a unified diff for changed files
+(exit 1 on drift); `--stdin` reads stdin (without `--check`, writes formatted
+source to stdout; with `--check --json`, emits JSON and exits 1 on change);
+`--json` emits
+`{"schema_version":1,"files":[{"path":...,"changed":bool,"ok":bool}],"changed":bool,"ok":bool}`
+on success/check. Parse/lex errors write nothing and exit 1; with `--json`
+they emit the diagnostics JSON object. Unreadable files exit 2.
 
-## Argument and usage errors
+## `lang lint`
 
-CLI usage/environment errors exit **2**, print `lang: error: <message>` and the
-usage line to stderr, and leave stdout empty. Conditions include missing
-command/file, unknown command/option, missing option argument (e.g. `-o`,
-`--emit`, `--link`, `--timeout`, `--solver`), unexpected extra operand,
-non-`.agr` file, unreadable input, unknown backend/emit mode, `-o` combined
-with `--emit`, `--json` combined with `--emit`, and invalid `--timeout`.
+Runs typed-AST lint rules on one or more files (imports/prelude resolved; no
+`main` required for library files). Rules: `W0101` unused local, `W0102`
+unreachable statement, `W0103` ignored `Option`/`Result`, `W0104` redundant
+cast, `W0105` shadowing, `W0106` empty block, `W0199` invalid suppression.
+Human output is `path:line:col: warning[W####]: message` plus source/caret
+(severity `error[W####]` under `--deny`). `--allow W####` suppresses a code;
+`--deny W####` reports it as error severity; unknown codes/options are exit 2;
+`--fix` applies structured fixes atomically for files with fixable findings
+and exits 0. `--json` emits
+`{"schema_version":1,"diagnostics":[{"severity":"warning"|"error","code":
+"W####","message":...,"spans":[{"file":...,"start":N,"end":N,"line":N,
+"col":N}],"fix":{...}?}],"count":N,"ok":bool}` (sorted/deduplicated). Any
+unsuppressed finding exits 1.
 
-## Exit codes
+## `lang doc`
+
+`lang doc [check|build] [--check] [--build] [--json]` validates stdlib
+`///` doc comments and checks/generates `docs/reference/stdlib/*.md`
+(deterministic markdown; `::` maps to directories). Required tags: module doc
+`@module <id>` + summary; declarations summary + `@example` with a fenced
+`agr` block; `@param` for each parameter; `@returns` for non-void functions;
+optional `@panics`/`@cost`. Default action is `check`; stale/missing generated
+files or missing tags exit 1 with `path:line:col: doc error: ...` on stderr.
+`--json` emits `{"schema_version":1,"ok":bool,"modules":N,"errors":N,
+"files":[...]}` on stdout.
+
+## `lang test`
+
+`lang test [paths...] [-run <regex>] [--docs] [--native] [--json]` runs
+self-describing `.agr` tests. Default discovery: recursive `.agr` files under
+`tests/conformance`, `tests/stdlib`, `examples` (deterministic sort); explicit
+file/directory paths restrict discovery. Directives: `// test:`, `// expect:`,
+`// expect-exit: N`, `// expect-error: E####`,
+`// expect-error-span: L:C-C`, `// expect-stderr:`, `// expect-lint: W####`,
+`// no_run`, `// native-only`. Each test runs in an isolated temp directory
+with a per-test timeout (`LANG_TEST_TIMEOUT_MS`, default 20000 ms). `--docs`
+instead extracts fenced `agr` blocks from `docs/**/*.md` and `README.md`;
+fragments without `main(` become skipped `no_run` unless they contain
+expectations; adjacent `Expected output:` `text` blocks are converted to
+`// expect:` lines. `--native` builds/runs with native backend and compares
+too. Human output: `PASS/FAIL/SKIP <path>` and `N passed, M failed, K skipped`.
+`--json` emits `{"schema_version":1,"tests":[{"name":...,"status":"pass"|
+"fail"|"skip","reason":...}],"passed":N,"failed":M,"skipped":K,"ok":bool}`.
+Exit 0 all pass/skip, 1 any failure, 2 usage/regex error.
+
+## `lang lsp`
+
+`lang lsp [--stdio]` runs a JSON-RPC 2.0 language server over stdio with
+`Content-Length` framing. Supports initialize/shutdown/exit,
+`textDocument/didOpen`/`didChange` (full or range)/`didSave`/`didClose`
+(in-memory buffers), `publishDiagnostics` (parity with `lang check --json`
+using UTF-16 positions, 0-based lines), hover, definition/declaration,
+completion, documentSymbol/workspace symbol, formatting (shared formatter),
+and codeAction (structured lint fixes). Malformed JSON replies `-32700`,
+unknown methods `-32601`, missing/invalid params `-32602`; logs go only to
+`$LANG_LSP_LOG`; stdout carries protocol frames only. `shutdown` + `exit` exits
+0 (EOF without shutdown exits 1).
+
+## `lang bench`
+
+`lang bench [--check] [--compile] [--json] [--iterations N] [--out <path>]`
+runs `tools/bench/run_bench.py` with the invoking `lang` binary. Builds each
+`benchmarks/<name>/bench.agr` at `-O2`, compiles C (`cc -O2`) and Rust
+(`rustc -O`) baselines, verifies expected stdout, times medians, and with
+`--check` enforces runtime tolerance (within 10% of C and 15% of Rust, 10 ms
+floor) plus `--compile` budgets from `spec/budgets.toml` (hello check/build,
+native binary size, native startup). Writes
+`benchmarks/results/summary.json` and `summary.md`; `--json` prints the JSON
+summary to stdout instead of the human table. Exit 0 pass/report, 1
+failure/budget breach, 2 usage/missing tools.
+
+## Package commands
+
+`add`, `remove`, `update`, `tree`, `fetch`, `vendor` operate on `lang.toml` in
+the current directory and path dependencies (see
+[`spec/packages.md`](../../spec/packages.md)):
+
+* `lang add <name> --path <dir> [--features a,b] [--json]` validates the
+  target manifest, appends `[dependencies]` entry, regenerates `lang.lock`.
+* `lang remove <name> [--json]` removes the dependency and regenerates lock.
+* `lang update [--json] [--offline] [--locked]` regenerates `lang.lock`.
+* `lang fetch [--json] [--offline] [--locked]` verifies path dependencies and
+  writes/validates lock.
+* `lang vendor [--json] [--check] [--offline]` copies dependency trees into
+  `vendor/` (refusing symlinks), writes `vendor/checksums.txt` and lock; with
+  `--check` verifies vendor tree hashes.
+* `lang tree [--json] [--offline]` prints the sorted dependency tree or JSON.
+
+Errors are `E0345` (manifest) or `E0346` (resolution/lock/vendor/feature/
+compiler constraint), exit 1 on stderr (or versioned JSON
+`{"schema_version":1,"ok":false,"errors":[{"code":...,"message":...}]}` on
+stdout with `--json`). Success JSON includes `schema_version: 1` and `ok:
+true`. No network access or build scripts are ever used.
+
+## Usage errors and exit codes
+
+CLI usage/environment errors exit **2**, print `lang: error: <message>` and a
+usage line to stderr (or a subcommand usage), and leave stdout empty. This
+includes missing/unknown command or option, missing option arguments,
+unexpected operands, non-`.agr` input, unreadable inputs, invalid color mode,
+invalid `--max-errors`, invalid lint codes, bad regex, and `--json` with
+`--emit`.
 
 | Code | Meaning |
 |---|---|
-| `0` | `lang check`/`lang build`/`lang verify` success; `lang version`/`--help`; `lang run` with `main & 0xFF == 0` |
-| `1` | Compile-time diagnostic `E####`, internal `E0000`, native `cc`/link failure (`lang: error: C compiler failed`), or `lang verify` failed/unknown/unjustified result |
-| `2` | CLI usage/environment error (including missing/unreadable/non-`.agr` input, invalid timeout, verify report directory write failure) |
-| `101` | Runtime trap `R0000`–`R0009` |
-| `0..255` | Normal `lang run` completion (`main`'s `i32 & 0xFF`); values 1/2/101 are distinguishable by absence of diagnostic/trap stderr |
+| `0` | success (`check`/`build`/`verify`/tools with no findings/diffs/test failures, `version`/`--help`, `run` with `main & 0xFF == 0`) |
+| `1` | compile/lint/doc/fmt-check/test failure, verify failed/unknown/unjustified waiver, native `cc`/link failure, package manifest/resolution error |
+| `2` | CLI usage/environment error |
+| `101` | runtime trap `R0000`–`R0013` |
+| `0..255` | normal `lang run` completion (`main`'s `i32 & 0xFF`); distinguishable from errors by absence of diagnostic/trap stderr |
 
-## Streams and diagnostics
+## Streams, diagnostics, and environment
 
-* Source diagnostics, trap reports, and usage errors go to **stderr**;
-  program output, `--emit=ir|c`, `version`/`--help` text, successful
-  `--json` diagnostics/verify JSON, and `lang check --json` output go to
-  **stdout**. `-v` timing text always goes to **stderr**.
-* Human compile diagnostic format is unchanged from M1:
-  `<path>:<line>:<col>: error[E####]: <message>` followed by the source line
-  and caret line (byte columns; tabs preserved in the caret prefix; display is
-  capped at 512 bytes of a source line with `...`). The base message is from
-  [`spec/diagnostics.md`](../../spec/diagnostics.md).
-* `--json` compile diagnostics use schema version 1 on stdout:
-  `{"schema_version":1,"diagnostics":[{"severity":"error","code":"E####",
-  "message":"...","spans":[{"file":"...","start":0,"end":1,"line":L,"col":C,
-  "endLine":EL,"endCol":EC}],"notes":[],"help":"see docs/reference/errors.md#E####"}]}`
-  with deterministic field order and at most one diagnostic. `lang run --json`
-  emits this object only on compile failure; successful program output stays
-  on stdout. CLI usage errors do not emit JSON.
-* Runtime traps print the first line
+* Diagnostics, trap reports, human lint findings, usage errors, and `-v`
+  timings go to stderr. Program output, `--emit=ir|c`, `version`/`--help`,
+  successful JSON results/diagnostics, package/tool JSON, and `--json`
+  outputs go to stdout.
+* Human compile diagnostic format: `<path>:<line>:<col>: error[E####]:
+  <message>` plus source and caret lines (1-based byte columns; source lines
+  longer than 512 bytes are truncated with `...`). Trap first line is
   `runtime error[R####]: <message>` followed by deterministic source-located
-  frames `  at <file>:<line>:<col> in <func>` (innermost→outermost, capped at
-  32; then `  ... <N> more frames` if deeper), flush stdout, and exit 101.
-  R0000 may append `: <detail>`; all other messages are exact. Frame locations
-  come from the bytecode v4 line/column tables, `#line`/`rt_set_loc` in native
-  C, and equivalent positions in the reference interpreter. C/runtime frames
-  are filtered from reports; a thread's trap report contains its Aegir frames.
-* `lang check` never executes code; `lang build --emit=c|ir` never invokes cc.
-* Compiler internal errors print `lang: internal error[E0000]: <detail>` plus
-  context lines `  compiler: ...`, `  input: ...`, `  command: ...` and exit 1.
-
-## Environment
-
-* `CC` — host C compiler executable for `lang build` (default `cc`).
-* `AEGIR_RUNTIME_DIR` — directory containing `rt.h` for native builds (default:
-  located relative to the `lang` binary or `src/runtime` in the repository).
-* `AEGIR_RT_LIB` — path to `librt.a`; if absent, `lang` looks next to the
-  binary and falls back to compiling `rt.c` from the runtime directory.
-* `TMPDIR` — directory for temporary generated C/object/output during
-  builds/runs (created with `mkdtemp`).
-
-## Deferred CLI features (beyond M3)
-
-Warnings (`W####`) and `--deny`/`--allow`, `--color`/`--no-color`, `-jN`,
-`--root`, `--version` (use `lang version`), and the `test`, `bench`, `fmt`,
-`doc`, `lint`, and `lsp` subcommands remain deferred; test/bench are driven by
-`make test`/`make bench` in this repository. Reading `argv` in programs,
-multiple input files/directories, modules/packages/manifests, and incremental
-build caches remain deferred. The verify proof cache is the only cache in M3.
+  frames (`  at file:line:col in func`, innermost first, max 32).
+* `--json` compile diagnostics use schema version 1:
+  `{"schema_version":1,"diagnostics":[{"severity":"error","code":"E####",
+  "message":"...","spans":[{"file":...,"start":N,"end":N,"line":L,"col":C,
+  "endLine":EL,"endCol":EC}],"notes":[],"help":"see
+  docs/reference/errors.md#E####"}]}` with deterministic field order and at
+  most one diagnostic. CLI usage errors do not emit JSON.
+* Internal errors print `lang: internal error[E0000]: <detail>` plus context
+  (`compiler`, `input`, `command`) and exit 1.
+* Environment: `CC`, `AEGIR_RUNTIME_DIR`, `AEGIR_RT_LIB`, `TMPDIR`,
+  `AEGIR_STDLIB` (override stdlib root), `AEGIR_DOCS_DIR`, `AEGIR_LSP_LOG` /
+  `LANG_LSP_LOG`, `LANG_TEST_TIMEOUT_MS`, `LANG_CACHE`, `LANG_LSP_LOG`,
+  `PYTHON`, `NO_COLOR`.
 
 ## See also
 
 - [Normative specification: overview](../../spec/00-overview.md)
-- [Normative specification: errors and exit codes](../../spec/08-errors.md)
-- [Normative specification: contracts and verification](../../spec/contracts.md)
-- [Runtime/backend specification](../../spec/runtime.md)
-- [FFI specification](../../spec/ffi.md)
+- [Tooling contracts](../../spec/tooling.md)
+- [Packages](../../spec/packages.md)
+- [Formatting style](../../spec/style.md)
 - [Error reference](errors.md)
 - [Language reference](language.md)
-- [Coverage map](coverage.md)
-- [Debugging guide](../internals/debugging.md)

@@ -1,0 +1,28 @@
+// test: string builtins and text helpers
+// expect: abcdef
+// expect: 6
+// expect: 99
+// expect: true
+// expect: bcde
+// expect: 9
+// expect: 12
+import text::string;
+
+i32 main() {
+    str s = str_concat("abc", "def");
+    print_str(s);
+    print_nl();
+    print_i64(str_len(s));
+    print_nl();
+    print_i32(str_byte(s, 2));
+    print_nl();
+    print_bool(str_eq(str_slice(s, 0, 3), "abc"));
+    print_nl();
+    print_str(str_slice(s, 1, 4));
+    print_nl();
+    print_str(str_digit(9));
+    print_nl();
+    print_str(str_from_i64(12));
+    print_nl();
+    return 0;
+}

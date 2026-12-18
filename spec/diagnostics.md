@@ -1,13 +1,15 @@
-# Aegir M3 — Diagnostic Registry
+# Aegir M4 — Diagnostic Registry
 
 This file is the normative registry of every compile-time diagnostic code
-(`E####`) and runtime trap code (`R####`) in M3. An implementation MUST NOT
-emit a code that is not registered here, and every condition here MUST be
-emitted with the listed code and position. Message wording rules are in
-§08.3: the line `error[E####]: <message>` MUST begin with the **Base message**
-below, optionally followed by `: <detail>` (non-empty detail text).
+(`E####`), runtime trap code (`R####`), and lint warning code (`W####`) in
+M4. An implementation MUST NOT emit a code that is not registered here, and
+every condition here MUST be emitted with the listed code and position.
+Message wording rules are in §08.3: the line `error[E####]: <message>` MUST
+begin with the **Base message** below, optionally followed by `: <detail>`
+(non-empty detail text). Lint warnings use the same base message rule with
+`warning[W####]:` (or `error[W####]:` under `lang lint --deny`).
 
-Sections of this file are numbered §09.1–§09.5.
+Sections of this file are numbered §09.1–§09.6.
 
 ## §09.1 Registry rules
 
@@ -19,9 +21,17 @@ Sections of this file are numbered §09.1–§09.5.
   example `docs/reference/errors.md#E0102`). Anchors are `<a id="CODE"></a>`
   in that file.
 * Conformance tests for diagnostic codes live at
-  `tests/conformance/diagnostics/<code lowercase>_<slug>.agr` and are named in
-  `spec/features.toml`. Each such test is an invalid program with
-  `// expect-error: E####` (and optionally `// expect-error-span: L:C-L:C`).
+  `tests/conformance/diagnostics/<code lowercase>_<slug>.agr` (traps under
+  `tests/conformance/runtime/`, lint rules under `tests/conformance/lint/`)
+  and are named in `spec/features.toml`. Each error test is an invalid program
+  with `// expect-error: E####` (and optionally
+  `// expect-error-span: L:C-L:C`); trap tests include the exact
+  `// expect-stderr: runtime error[R####]: ...` line and
+  `// expect-exit: 101`; lint tests carry `// expect-lint: W####`.
+* Package manifest/resolution codes (`E0345`, `E0346`) are emitted by package
+  commands rather than `.agr` compilation and are covered by package CLI tests
+  (`tests/tools/`) rather than conformance fixtures; `E0000`, `R0004`, and
+  `R0005` similarly name implementation/environment/backend paths.
 * The **Position** column gives the token/span whose first byte is reported as
   `line:col` in the three-line diagnostic format (§08.3). Byte columns are
   defined in §01.2.
@@ -102,6 +112,13 @@ Sections of this file are numbered §09.1–§09.5.
 | `E0331` | semantic | `invalid spawn or thread operation` | A `spawn` target is unknown/non-void/extern/builtin (`E0318` if unknown), or a `Thread` value is discarded as an expression statement. | callee name token or expression start | spawn a defined top-level `void` function and bind/join/detach the `Thread` result | §10.1, §05.4 |
 | `E0332` | semantic | `value is not Send` | A `spawn` argument would transfer a non-Send value (`&T`/`&mut T` reference or `Thread`) to another thread. | argument expression start | pass owned Send values: scalars, `str`, structs/enums, or `chan`/`mutex`/`atomic` handles | §03.13, §10.1 |
 | `E0333` | semantic | `invalid contract` | A contract clause (`requires`/`ensures`/`invariant`/`decreases`) uses an unsupported expression fragment (calls other than `old(param)` in `ensures`, `spawn`, field/struct/enum/borrow/cast/deref/string, non-scalar variable types, unknown names), is in the wrong contract scope (`result` outside `ensures` or with non-scalar/`void` return; `old` outside `ensures` or not a parameter), has wrong clause type (non-`bool` `requires`/`ensures`/`invariant`, non-integer `decreases`), or has an out-of-range literal/mismatched operand inside a contract. | offending token/expression start | use only `bool`/integer parameters, locals in scope, `result`/`old(param)` where allowed, and pure linear boolean/integer operators; simplify the clause | §13.2, §13.3, §13.5 |
+| `E0340` | semantic/module | `cyclic import` | A module imports itself directly or transitively while still loading, or import nesting exceeds depth 256 (reported at offset 0 for depth). | `import` keyword that closes the cycle | remove one import edge so the module graph is acyclic | §14.1 |
+| `E0341` | semantic/module | `module not found` | An imported module cannot be found or read under any search root (entry directory, stdlib, dependency roots), or the module file is unreadable/too large. | `import` keyword (detail: module name) | fix the import path/spelling, add the module file, or declare the providing package dependency | §14.1 |
+| `E0342` | semantic/generic | `generic argument mismatch` | A generic struct/enum/function is used without type arguments or with the wrong count, type arguments are supplied to a non-generic type/function, `Thread`/`buf` are given type arguments, or `slot_load`/`slot_store` lack exactly one type argument. | type name or callee identifier | supply exactly the declared number of type arguments to generic declarations only; omit them on non-generic names | §03.16, §06.12 |
+| `E0343` | semantic/type | `invalid array or aggregate type` | An array element type is not a Copy scalar (`bool`/integers/`str`) or arrays are nested/reference/void, array length exceeds 65,536 or is zero, `Thread` is stored in an aggregate, a by-value recursive aggregate cycle is formed, or generic instantiation depth exceeds 32. | type token, `[` token, or generic instantiation site | use a fixed array of a Copy scalar type with length 1..65536; avoid recursive-by-value aggregates and unbounded generic recursion | §03.15, §03.16, §07.8 |
+| `E0344` | semantic/index | `invalid index or size` | An index expression's base is not an array, an array index is not `i64`, an array literal has no expected array type or its length differs from the expected array length, or an index assignment target is not an array. | `[` token or index expression | index only arrays with an `i64` (cast if needed), and match array literal length to the declared array type | §03.15, §04.17 |
+| `E0345` | package | `invalid package manifest` | `lang.toml` is missing, unreadable, >1 MiB, contains NUL bytes, has a line >1023 bytes, malformed table/key/value, unknown key/table (with suggestion), missing/invalid name, invalid version/compiler constraint/feature/dependency, duplicate dependency, `build` script key, unsupported array/string form, or invalid package name. | manifest path (package error line; not an `.agr` span) | fix `lang.toml` syntax/fields or the named package/dependency; see `spec/packages.md` §15.1 | §15.1 |
+| `E0346` | package | `package resolution error` | A path dependency does not exist/unreadable, dependency nesting exceeds 32 or cycles, duplicate dependency name resolves to different paths, a dependency uses deferred `git`/`registry`/`version` sources, `lang.lock` is missing (`--locked`) or out of date, vendored dependency hash verification fails, compiler constraint is unsatisfied, requested feature is undeclared, file copy/vendor fails (including symlink refusal), or cache/lock/report writes fail. | package command error output (not an `.agr` span) | resolve the dependency/lock/vendor/feature/compiler constraint issue and rerun the package command; use `lang update`/`lang vendor` to regenerate lock/vendor state | §15.2, §15.3 |
 
 ## §09.3 Runtime traps (`R####`)
 
@@ -121,20 +138,29 @@ have no source location. Every `R` code has a documentation entry at
 | `R0007` | `postcondition failed` | A function `ensures` clause evaluated `false` immediately before return (including implicit `void` fall-through). | fix the returned value/parameter state; remember parameters in `ensures` are their return-time values and `old(p)` is the entry value | §13.2, §13.4, §08.2 |
 | `R0008` | `loop invariant failed` | A loop `invariant` clause evaluated `false` on entry or after an iteration. | establish the invariant before the loop and preserve it on every body/continue path; fix the invariant if too strong | §13.3, §13.4, §08.2 |
 | `R0009` | `decreases violation` | A loop `decreases` measure was negative (`< 0`) or did not strictly decrease from the previous iteration. | use an integer measure that stays non-negative and strictly decreases each iteration (e.g. `n - i`) | §13.3, §13.4, §08.2 |
+| `R0010` | `array index out of bounds` | Fixed-array indexing (`a[i]`) or slot-buffer load/store (`slot_load`/`slot_store`) with index `< 0` or `>= length/capacity`, or `buf_reserve` with a negative capacity (including `buf_reserve`-declared capacity of `vec`/`map`/`set`). | check the index against the array/slot length before indexing; use `Option`/bounds-checked stdlib APIs (`vec_get`, `map_get`) when failure is possible | §03.15, §04.17, §07.7 |
+| `R0011` | `string index out of bounds` | `str_byte(s, i)` with `i < 0` or `i >= str_len(s)`, or `str_slice(s, start, count)` with `start < 0`, `count < 0`, `start > str_len(s)`, or `count > str_len(s) - start`. | check byte offsets/counts against `str_len(s)` before indexing/slicing | §03.17, §04.18 |
+| `R0012` | `assertion failed` | The `assert(condition)` builtin or a stdlib `testing_expect_*` check is called with `false`. | fix the failing condition or expected test value; use `assert` only for invariants that must hold | §03.17, §04.18 |
+| `R0013` | `allocation failed` | Runtime allocation/size failure: `buf_reserve` with overflowing/OOM size, `str_concat` exceeding 65,535 bytes or OOM, `str_repeat`/formatting/collection growth allocation failure, or other `rt_alloc_checked` failure. | bound sizes and check counts before growing/concatenating; free buffers and avoid unbounded string building | §03.17, §04.18, §07.7 |
 
 ## §09.4 Code count and coverage
 
 * Compile-time codes: 1 internal (`E0000`) + 7 lexical (`E0101`–`E0107`) +
   5 syntax (`E0201`–`E0205`) + 40 semantic (`E0301`–`E0319`,
-  `E0320`–`E0329`, `E0330`–`E0333`, `E0401`–`E0407`) = **53 codes**.
-* Runtime trap codes: **10 codes** (`R0000`–`R0009`).
+  `E0320`–`E0329`, `E0330`–`E0333`, `E0401`–`E0407`) + 7 M4 module/generic/
+  array/package codes (`E0340`–`E0346`) = **60 codes**.
+* Runtime trap codes: **14 codes** (`R0000`–`R0013`).
+* Lint warning codes: **7 codes** (`W0101`–`W0106`, `W0199`).
 * Runtime traps report source-located Aegir stack frames after the exact
   first line (`runtime error[R####]: <message>`); see §08.2. `R0006`–`R0009`
-  are source-triggerable contract traps covered by conformance tests.
+  are source-triggerable contract traps and `R0010`–`R0013` are M4 array/
+  string/assert/allocation traps, all covered by conformance tests.
 * Coverage: every non-internal `E` code and every source-triggerable `R` code
   has a conformance test path in `spec/features.toml` and a fix example in
-  `docs/reference/errors.md`. `E0000`, `R0004`, and `R0005` are implementation/
-  environment/backend paths: `E0000` is covered by unit tests, `R0004` is a
+  `docs/reference/errors.md`; every `W` code has a conformance lint test and a
+  docs anchor/explanation. `E0000`, `E0345`, `E0346`, `R0004`, and `R0005`
+  are implementation/environment/package/backend paths: `E0000` is covered by
+  unit tests, `E0345`/`E0346` by `tests/tools/` package tests, `R0004` is a
   runtime failure path covered by runtime tests/review, and `R0005` is covered
   by the FFI interop test script `tests/ffi/run-ffi-tests.sh` (VM vs native).
 
@@ -149,11 +175,40 @@ have no source location. Every `R` code has a documentation entry at
 | `docs/reference/errors.md#E0320` .. `#E0329` | user-type, cast, match, reference-type errors (M1) |
 | `docs/reference/errors.md#E0330` .. `#E0332` | FFI/spawn/Send errors (M2) |
 | `docs/reference/errors.md#E0333` | invalid contract expression/scope/type (M3) |
+| `docs/reference/errors.md#E0340` .. `#E0344` | module/generic/array errors (M4) |
+| `docs/reference/errors.md#E0345` .. `#E0346` | package manifest/resolution errors (M4) |
 | `docs/reference/errors.md#E0401` .. `#E0407` | move/borrow errors (M1) |
 | `docs/reference/errors.md#R0000` .. `#R0009` | runtime traps (R0004/R0005 M2; R0006–R0009 contracts M3) |
+| `docs/reference/errors.md#R0010` .. `#R0013` | M4 array/string/assert/allocation traps |
+| `docs/reference/errors.md#W0101` .. `#W0106`, `#W0199` | M4 lint warnings |
+
+## §09.6 Lint warnings (`W####`)
+
+Warning codes are emitted by `lang lint` (and by the LSP code-action/
+diagnostic integration where applicable). They are not compile errors: the
+compiler still produces code, and `lang build`/`run`/`check` never emit them.
+`lang lint` exits 1 when any unsuppressed warning remains (or any error is
+reported); `--allow W####` omits a code, `--deny W####` changes its reported
+severity to error. Suppressions are `// lint: allow(W####): <reason>` comments
+on the finding's line or the preceding line.
+
+| Code | Base message | Condition | Fix | Spec |
+|---|---|---|---|---|
+| `W0101` | `unused local variable` | A local variable (not starting with `_`) is declared and never read, assigned, borrowed, or used after its declaration. | delete the unused declaration or use it | §17.2 |
+| `W0102` | `unreachable statement after control transfer` | Statements follow a statement that always transfers control (`return`, `break`, `continue`, a block/if/match that always terminates) in the same block. | remove the unreachable statements (structured fix) | §17.2 |
+| `W0103` | `ignored Option/Result value` | An expression statement evaluates to an `Option` or `Result` enum value whose result is discarded. | inspect the value with `match` or a helper such as `option_unwrap_or` | §17.2 |
+| `W0104` | `redundant cast to the operand's own type` | A cast `x as T` has an operand whose resolved type is already `T`. | remove the cast (structured fix replaces the whole cast with the operand text) | §17.2 |
+| `W0105` | `local variable shadows a variable in an outer scope` | A local declaration or match binding reuses a name declared in an enclosing scope (including match bindings). | rename the inner binding | §17.2 |
+| `W0106` | `empty block` | A block statement or control-flow body (`if`/`while`/`for`/match-arm/while/if non-function body) is empty `{}`. | remove the empty block or add the intended statements | §17.2 |
+| `W0199` | `unknown or malformed lint code in suppression` / `suppression comment has invalid syntax` / `lint suppression requires a reason after ':'` | A `// lint: allow(...)` comment names an unknown code, is syntactically malformed, or omits the required `: reason` text. | use a known code and `// lint: allow(W####): reason` | §17.2 |
+
+Every lint code has a docs anchor/explanation at `docs/reference/errors.md`
+and a conformance lint test under `tests/conformance/lint/`.
 
 Every entry in `docs/reference/errors.md` carries an explicit
 `<a id="CODE"></a>` anchor and at least one tested fix example (complete valid
-M0 program with expected output, or an explanation for `E0000`/`R0000` that no
-source program can fix). The documentation summary is non-normative; where it
+program with expected output, or an explanation for `E0000`/`R0000` that no
+source program can fix). Lint warning anchors include the triggering and fixed
+example; trap anchors include the exact first-line trigger and fix; package
+code anchors include the manifest/command failure and corrected manifest. The documentation summary is non-normative; where it
 and this registry differ, this registry and `spec/01`–`08` win.

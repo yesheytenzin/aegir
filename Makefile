@@ -1,4 +1,4 @@
-# Aegir M3 compiler, runtime, verification, and release build.
+# Aegir M4 compiler, runtime, tooling, verification, and release build.
 #
 # Common invocations:
 #   make                     # build build/release/lang (default)
@@ -10,7 +10,7 @@
 #   make property            # deterministic random-program property tests
 #   make bench               # release native benchmarks vs C/Rust + compile budgets
 #   make tsan-test           # concurrency suite under ThreadSanitizer
-#   make run FILE=examples/hello.agr
+#   make run FILE=examples/tour/hello.agr
 #   make clean               # remove build/$(CONFIG)
 #   make distclean           # remove all build/
 #   make help                # show targets
@@ -70,7 +70,7 @@ LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 .DELETE_ON_ERROR:
 .PHONY: all debug release asan tsan run test test-vm test-native unit spec-check \
 	fuzz property golden-check test-ffi bench bench-report tsan-test clean distclean help \
-	verify security debug-test gate ci-local release-dry-run
+	verify security debug-test gate ci-local release-dry-run tools-test lsp-test docs-test
 
 all: $(BIN) $(LIBRT) ## Build the compiler binary and runtime library for $(CONFIG)
 
@@ -98,13 +98,13 @@ asan: ## Build the ASan/UBSan configuration
 tsan: ## Build the TSan configuration
 	@$(MAKE) CONFIG=tsan all
 
-run: $(BIN) ## Build and run a file (default examples/hello.agr; override FILE=...)
-	"$(BIN)" run "$(if $(FILE),$(FILE),examples/hello.agr)"
+run: $(BIN) ## Build and run a file (default examples/tour/hello.agr; override FILE=...)
+	"$(BIN)" run "$(if $(FILE),$(FILE),examples/tour/hello.agr)"
 
 spec-check: $(BIN) ## Validate spec/feature/grammar/diagnostic/simplicity gates
-	"$(PYTHON)" tools/spec-check/check_spec.py --lang "$(BIN)"
+	"$(PYTHON)" tools/spec-check/check_spec.py --lang "$(BIN)" --docs
 
-test: spec-check $(BIN) $(LIBRT) $(SECURITY_HARNESS) ## Run full M3 gates (VM/ref/native parity, FFI, goldens, properties, verify, security, debug)
+test: spec-check $(BIN) $(LIBRT) $(SECURITY_HARNESS) ## Run full M4 gates (parity, FFI, goldens, properties, verify, security, debug, examples, tools, LSP, docs)
 	tests/run-tests.sh --ref --native "$(BIN)"
 	tests/ffi/run-ffi-tests.sh "$(BIN)"
 	tests/golden/check-goldens.sh "$(BIN)"
@@ -114,6 +114,11 @@ test: spec-check $(BIN) $(LIBRT) $(SECURITY_HARNESS) ## Run full M3 gates (VM/re
 	tests/security/run-security-tests.sh "$(BIN)" "$(SECURITY_HARNESS)"
 	tests/debug/run-debug-tests.sh "$(BIN)"
 	tests/examples/run-examples.sh "$(BIN)"
+	tests/tools/run_tool_tests.sh "$(BIN)"
+	tests/lsp/run-lsp-tests.sh "$(BIN)"
+	"$(BIN)" test tests/stdlib tests/conformance/stdlib
+	"$(BIN)" test --docs
+	"$(BIN)" doc --check
 	scripts/check-docs.sh
 
 test-vm: $(BIN) ## Run VM conformance suite with reference differential
@@ -137,6 +142,7 @@ verify: $(BIN) ## Run lang verify contract/annotation/solver/cache tests
 security: $(BIN) $(SECURITY_HARNESS) ## Run adversarial/security regression suite and forbidden-call scan
 	scripts/check-forbidden.sh
 	tests/security/run-security-tests.sh "$(BIN)" "$(SECURITY_HARNESS)"
+	"$(PYTHON)" tools/docs/check_stdlib_dag.py
 
 debug-test: $(BIN) ## Run debug-info/gdb/timing/JSON-diagnostic tests
 	tests/debug/run-debug-tests.sh "$(BIN)"
@@ -146,6 +152,16 @@ examples: $(BIN) $(LIBRT) ## Run all example programs through the conformance ha
 
 docs-check: ## Check required docs and relative markdown links
 	scripts/check-docs.sh
+
+docs-test: $(BIN) ## Validate generated stdlib docs and execute doc examples
+	"$(BIN)" doc --check
+	"$(BIN)" test --docs
+
+tools-test: $(BIN) ## Run CLI/tool/package/cache/tree-sitter tests
+	tests/tools/run_tool_tests.sh "$(BIN)"
+
+lsp-test: $(BIN) ## Run LSP JSON-RPC/UTF-16/diagnostics tests
+	tests/lsp/run-lsp-tests.sh "$(BIN)"
 
 gate: ## Run the local CI gate mirror (debug/release/asan/tsan, unit, tests, verify, fuzz, bench)
 	scripts/ci-local.sh
@@ -170,7 +186,7 @@ FUZZ_FLAGS := -std=c11 -O1 -g -Isrc -D_POSIX_C_SOURCE=200809L \
 	-Wconversion -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes \
 	-Wno-unused-parameter -Werror
 FUZZ_LINK := -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -pthread
-FUZZ_TARGETS := fuzz_lexer fuzz_parser fuzz_typecheck fuzz_bytecode_load fuzz_verify_ir
+FUZZ_TARGETS := fuzz_lexer fuzz_parser fuzz_typecheck fuzz_bytecode_load fuzz_verify_ir fuzz_pkg_manifest
 FUZZ_BINS := $(addprefix $(FUZZ_DIR)/,$(FUZZ_TARGETS))
 
 $(FUZZ_DIR)/obj/%.o: %.c

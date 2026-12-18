@@ -1,0 +1,38 @@
+// test: Option and Result error handling pattern
+// expect: 7
+// expect: 0
+// expect: ok
+// expect: err
+import text::string;
+
+i32 main() {
+    Option[i64] parsed = str_parse_i64("7");
+    print_i64(option_unwrap_or[i64](parsed, 0));
+    print_nl();
+    Option[i64] bad = str_parse_i64("nope");
+    print_i64(option_unwrap_or[i64](bad, 0));
+    print_nl();
+    Result[i32, str] r = Result[i32, str]::Ok(1);
+    match (r) {
+        Result::Ok(_v) => {
+            print_str("ok");
+            print_nl();
+        }
+        Result::Err(_e) => {
+            print_str("err");
+            print_nl();
+        }
+    }
+    Result[i32, str] f = Result[i32, str]::Err("bad");
+    match (f) {
+        Result::Ok(_v) => {
+            print_str("ok");
+            print_nl();
+        }
+        Result::Err(_e) => {
+            print_str("err");
+            print_nl();
+        }
+    }
+    return 0;
+}

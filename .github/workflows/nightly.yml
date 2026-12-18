@@ -32,11 +32,11 @@ jobs:
       - name: Install clang
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang
       - name: Build fuzzers
-        run: make CONFIG=release build/fuzz/fuzz_lexer build/fuzz/fuzz_parser build/fuzz/fuzz_typecheck build/fuzz/fuzz_bytecode_load build/fuzz/fuzz_verify_ir
+        run: make CONFIG=release build/fuzz/fuzz_lexer build/fuzz/fuzz_parser build/fuzz/fuzz_typecheck build/fuzz/fuzz_bytecode_load build/fuzz/fuzz_verify_ir build/fuzz/fuzz_pkg_manifest
       - name: Extended nightly fuzzing
         run: |
           set -eu
-          for t in fuzz_lexer fuzz_parser fuzz_typecheck fuzz_bytecode_load fuzz_verify_ir; do
+          for t in fuzz_lexer fuzz_parser fuzz_typecheck fuzz_bytecode_load fuzz_verify_ir fuzz_pkg_manifest; do
             rm -rf "build/fuzz/corpus/$t"
             mkdir -p build/fuzz/corpus
             cp -r "tests/fuzz/corpus/$t" "build/fuzz/corpus/$t"

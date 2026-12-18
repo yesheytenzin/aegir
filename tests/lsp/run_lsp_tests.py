@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""LSP JSON-RPC transcript, UTF-16, diagnostics parity, and robustness tests."""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import select
+import subprocess
+import sys
+import tempfile
+
+LANG = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "build/release/lang").resolve())
+PASS = 0
+FAIL = 0
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"PASS lsp/{name}")
+    else:
+        FAIL += 1
+        print(f"FAIL lsp/{name}{': ' + detail if detail else ''}")
+
+
+class Client:
+    def __init__(self, lang: str, logpath: str):
+        env = os.environ.copy()
+        env["LANG_LSP_LOG"] = logpath
+        self.proc = subprocess.Popen(
+            [lang, "lsp", "--stdio"], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        self.buf = bytearray()
+        self.next_id = 1
+        self.notifications: list[dict] = []
+
+    def send_raw(self, data: bytes) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(data)
+        self.proc.stdin.flush()
+
+    def send(self, obj: dict) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_raw(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+
+    def _fill(self, timeout: float = 10.0) -> bool:
+        assert self.proc.stdout is not None
+        r, _, _ = select.select([self.proc.stdout], [], [], timeout)
+        if not r:
+            return False
+        chunk = os.read(self.proc.stdout.fileno(), 65536)
+        if not chunk:
+            return False
+        self.buf.extend(chunk)
+        return True
+
+    def read_message(self, timeout: float = 10.0) -> dict | None:
+        while True:
+            idx = self.buf.find(b"\r\n\r\n")
+            if idx >= 0:
+                header = bytes(self.buf[:idx]).decode("ascii", "replace")
+                length = None
+                for line in header.split("\r\n"):
+                    if line.lower().startswith("content-length:"):
+                        length = int(line.split(":", 1)[1].strip())
+                if length is None:
+                    raise RuntimeError(f"bad LSP header: {header!r}")
+                total = idx + 4 + length
+                while len(self.buf) < total:
+                    if not self._fill(timeout):
+                        return None
+                body = bytes(self.buf[idx + 4:total])
+                del self.buf[:total]
+                return json.loads(body.decode("utf-8"))
+            if not self._fill(timeout):
+                return None
+
+    def request(self, method: str, params=None, rid=None):
+        if rid is None:
+            rid = self.next_id
+            self.next_id += 1
+        msg = {"jsonrpc": "2.0", "id": rid, "method": method}
+        if params is not None:
+            msg["params"] = params
+        self.send(msg)
+        while True:
+            m = self.read_message()
+            if m is None:
+                raise RuntimeError(f"no response for {method}")
+            if "id" in m and m["id"] == rid:
+                return m
+            self.notifications.append(m)
+
+    def notify(self, method: str, params=None):
+        msg = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+        self.send(msg)
+
+    def wait_notification(self, method: str, pred=None):
+        for i, m in enumerate(self.notifications):
+            if m.get("method") == method and (pred is None or pred(m)):
+                return self.notifications.pop(i)
+        while True:
+            m = self.read_message()
+            if m is None:
+                return None
+            if m.get("method") == method and (pred is None or pred(m)):
+                return m
+            self.notifications.append(m)
+
+
+def utf16_col(text: str, byte_col_0: int) -> int:
+    pre = text.encode("utf-8")[:byte_col_0].decode("utf-8", "replace")
+    return len(pre.encode("utf-16-le")) // 2
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="aegir-lsp-") as tdname:
+        td = pathlib.Path(tdname)
+        log_path = td / "lsp.log"
+        c = Client(LANG, str(log_path))
+
+        # 1. initialize/shutdown lifecycle and capabilities.
+        resp = c.request("initialize", {"rootUri": f"file://{td}", "capabilities": {}})
+        caps = resp.get("result", {}).get("capabilities", {})
+        check("initialize-capabilities", all(k in caps for k in [
+            "textDocumentSync", "hoverProvider", "definitionProvider",
+            "declarationProvider", "completionProvider",
+            "documentSymbolProvider", "workspaceSymbolProvider",
+            "documentFormattingProvider", "codeActionProvider",
+        ]), repr(resp))
+        c.notify("initialized", {})
+
+        # 2. didOpen valid document -> empty publishDiagnostics.
+        valid_uri = f"file://{td}/valid.agr"
+        valid_text = (
+            "i32 add(i32 x, i32 y) {\n"
+            "    return x + y;\n"
+            "}\n"
+            "i32 main() {\n"
+            "    i32 r = add(2, 3);\n"
+            "    str s = \"😀😀\";\n"
+            "    i32 u = add(r, 1);\n"
+            "    print_i32(u);\n"
+            "    print_nl();\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": valid_uri, "languageId": "aegir", "version": 1,
+            "text": valid_text,
+        }})
+        note = c.wait_notification("textDocument/publishDiagnostics")
+        check("didopen-clean-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+
+        # 3. hover on call (signature/doc) and local; definition of call.
+        line5 = valid_text.splitlines()[4]
+        add_col = line5.index("add")  # ASCII prefix before call
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": valid_uri},
+            "position": {"line": 4, "character": add_col + 1},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-call-signature", "add" in hv and "i32" in hv, repr(r))
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": valid_uri},
+            "position": {"line": 4, "character": line5.index("r =")},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-local", "local `r`" in hv and "i32" in hv, repr(r))
+
+        # UTF-16 position: call `add` on line 6 after a line with emoji does
+        # not test same-line surrogate; test same-line by referencing r in a
+        # statement after the emoji string on line 5.
+        line6 = valid_text.splitlines()[6]
+        u_col = line6.index("u")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": valid_uri},
+            "position": {"line": 6, "character": u_col},
+        })
+        check("hover-after-unicode-line", (r.get("result") or {}).get("contents", {}).get("value", "").find("u") >= 0, repr(r))
+        line4 = valid_text.splitlines()[3]
+        # definition on `add` call.
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": valid_uri},
+            "position": {"line": 4, "character": add_col},
+        })
+        res = r.get("result")
+        check("definition-call", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line") == 0
+              and res.get("range", {}).get("start", {}).get("character") == 4,
+              repr(r))
+        r = c.request("textDocument/declaration", {
+            "textDocument": {"uri": valid_uri},
+            "position": {"line": 4, "character": add_col},
+        })
+        check("declaration-call", isinstance(r.get("result"), dict)
+              and r["result"]["range"]["start"]["line"] == 0, repr(r))
+
+        # 4. completion, documentSymbol, workspace/symbol.
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": valid_uri},
+            "position": {"line": 7, "character": 4},
+        })
+        items = (r.get("result") or {}).get("items", [])
+        labels = {it.get("label") for it in items}
+        check("completion-items", len(items) > 0 and
+              ("main" in labels or "print_i32" in labels or "if" in labels),
+              f"labels={sorted(labels)[:20]}")
+        r = c.request("textDocument/documentSymbol", {
+            "textDocument": {"uri": valid_uri}})
+        syms = r.get("result")
+        names = [s.get("name") for s in syms] if isinstance(syms, list) else []
+        check("document-symbols", {"add", "main"}.issubset(set(names)), repr(names))
+        r = c.request("workspace/symbol", {"query": "ad"})
+        ws = r.get("result")
+        wnames = [s.get("name") for s in ws] if isinstance(ws, list) else []
+        check("workspace-symbols", "add" in wnames, repr(wnames))
+
+        # 5. formatting: unformatted -> edit; formatted -> []; parse error -> [].
+        unfmt = "i32 main(){i32 x=1;return x;}\n"
+        fmt_uri = f"file://{td}/fmt.agr"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": fmt_uri, "languageId": "aegir", "version": 1, "text": unfmt}})
+        c.wait_notification("textDocument/publishDiagnostics")
+        r = c.request("textDocument/formatting", {
+            "textDocument": {"uri": fmt_uri},
+            "options": {"tabSize": 4, "insertSpaces": True}})
+        edits = r.get("result")
+        formatted = unfmt
+        if isinstance(edits, list) and len(edits) == 1:
+            ed = edits[0]
+            if (ed["range"]["start"]["line"] == 0
+                    and ed["range"]["end"]["line"] == 0):
+                formatted = (unfmt[:ed["range"]["start"]["character"]]
+                             + ed["newText"]
+                             + unfmt[ed["range"]["end"]["character"]:])
+        fmt_proc = subprocess.run([LANG, "fmt", "--stdin"], input=unfmt,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True)
+        check("formatting-edit", isinstance(edits, list) and len(edits) >= 1
+              and formatted == fmt_proc.stdout and "i32 main() {" in formatted,
+              f"edits={edits!r} formatted={formatted!r}")
+        c.notify("textDocument/didChange", {
+            "textDocument": {"uri": fmt_uri, "version": 2},
+            "contentChanges": [{"text": formatted}],
+        })
+        c.wait_notification("textDocument/publishDiagnostics")
+        r = c.request("textDocument/formatting", {
+            "textDocument": {"uri": fmt_uri},
+            "options": {"tabSize": 4, "insertSpaces": True}})
+        check("formatting-idempotent-empty", r.get("result") == [], repr(r))
+        badfmt = "i32 main() { i32 x = ; }\n"
+        bf_uri = f"file://{td}/badfmt.agr"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": bf_uri, "languageId": "aegir", "version": 1, "text": badfmt}})
+        c.wait_notification("textDocument/publishDiagnostics")
+        r = c.request("textDocument/formatting", {
+            "textDocument": {"uri": bf_uri},
+            "options": {"tabSize": 4, "insertSpaces": True}})
+        check("formatting-parse-error-empty", r.get("result") == [], repr(r))
+
+        # 6. diagnostics parity with lang check --json on invalid source and
+        #    UTF-16 positions with an astral character earlier on the line.
+        bad_text = 'i32 main() { str s = "😀"; i32 x = true; return 0; }\n'
+        bad_path = td / "bad.agr"
+        bad_path.write_text(bad_text, encoding="utf-8")
+        bad_uri = f"file://{bad_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": bad_uri, "languageId": "aegir", "version": 1,
+            "text": bad_text,
+        }})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == bad_uri)
+        diags = note["params"]["diagnostics"] if note else []
+        cp = subprocess.run([LANG, "check", str(bad_path), "--json"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True)
+        try:
+            cd = json.loads(cp.stdout)["diagnostics"][0]
+        except Exception:
+            cd = None
+        check("diagnostics-parity-code",
+              len(diags) == 1 and cd is not None and diags[0]["code"] == cd["code"]
+              and diags[0]["message"] == cd["message"], f"{diags} vs {cd}")
+        # E0304 span points at `true`; check UTF-16 character offset.
+        true_byte = len('i32 main() { str s = "😀"; i32 x = '.encode("utf-8"))
+        want_u16 = utf16_col(bad_text, true_byte)
+        check("diagnostics-utf16-range",
+              len(diags) == 1 and diags[0]["range"]["start"]["line"] == 0
+              and diags[0]["range"]["start"]["character"] == want_u16,
+              f"got={diags[0]['range'] if diags else None} want_char={want_u16}")
+
+        # 7. incremental didChange range fix -> empty diagnostics.
+        # replace `true` with `1` in line 0
+        start = len('i32 main() { str s = "😀"; i32 x = '.encode("utf-8"))
+        end = start + len("true")
+        line_text = bad_text.splitlines()[0]
+        c.notify("textDocument/didChange", {
+            "textDocument": {"uri": bad_uri, "version": 2},
+            "contentChanges": [{
+                "range": {"start": {"line": 0, "character": want_u16},
+                          "end": {"line": 0, "character": want_u16 + 4}},
+                "text": "1",
+            }],
+        })
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == bad_uri)
+        check("incremental-change-clean",
+              note is not None and note["params"]["diagnostics"] == [], repr(note))
+
+        # 8. codeAction exposes structured lint fix (redundant cast).
+        lint_text = "i32 main() {\n    i32 x = 3;\n    i32 y = x as i32;\n    return y;\n}\n"
+        lint_uri = f"file://{td}/lint.agr"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": lint_uri, "languageId": "aegir", "version": 1,
+            "text": lint_text}})
+        c.wait_notification("textDocument/publishDiagnostics",
+                            lambda m: m["params"]["uri"] == lint_uri)
+        r = c.request("textDocument/codeAction", {
+            "textDocument": {"uri": lint_uri},
+            "range": {"start": {"line": 2, "character": 0},
+                      "end": {"line": 2, "character": 10}},
+            "context": {"diagnostics": []},
+        })
+        acts = r.get("result")
+        check("code-action-lint-fix", isinstance(acts, list) and len(acts) >= 1
+              and "W0104" in acts[0].get("title", ""), repr(r))
+
+        # 9. didClose clears diagnostics; didSave re-analyzes.
+        c.notify("textDocument/didClose", {"textDocument": {"uri": lint_uri}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == lint_uri)
+        check("didclose-clears", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        c.notify("textDocument/didSave", {"textDocument": {"uri": valid_uri}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == valid_uri)
+        check("didsave-reanalyzes", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+
+        # 10. malformed/invalid requests do not crash or pollute stdout.
+        c.send_raw(b"Content-Length: 6\r\n\r\n{bad!!")
+        m = c.read_message()
+        check("malformed-json-parse-error", m is not None
+              and m.get("error", {}).get("code") == -32700, repr(m))
+        r = c.request("unknown/method", {})
+        check("unknown-method-error", r.get("error", {}).get("code") == -32601, repr(r))
+        r = c.request("textDocument/hover", {})
+        check("bad-params-error", r.get("error", {}).get("code") == -32602, repr(r))
+        c.notify("$/cancelRequest", {"id": 12345})
+
+        # 11. shutdown/exit clean exit code, log written, no leftover stdout.
+        r = c.request("shutdown")
+        check("shutdown-result", r.get("result") is None and "error" not in r, repr(r))
+        c.notify("exit")
+        try:
+            rc = c.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            c.proc.kill()
+            rc = -9
+        check("exit-code-0", rc == 0, f"rc={rc}")
+        leftover = c.proc.stdout.read() if c.proc.stdout else b""
+        check("no-stdout-pollution", leftover == b"", repr(leftover[:80]))
+        check("lsp-log-written", log_path.is_file() and log_path.stat().st_size > 0)
+
+    print(f"{PASS} passed, {FAIL} failed")
+    return 0 if FAIL == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

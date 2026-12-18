@@ -1,0 +1,7 @@
+// test: e0340_cyclic_import
+// expect-error: E0340
+// expect-error-span: 4:1-4:2
+import e0340_cyclic_import;
+i32 main() {
+    return 0;
+}

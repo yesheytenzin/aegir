@@ -1,0 +1,7 @@
+// test: lint W0106 empty block
+// expect-lint: W0106
+i32 main() {
+    if (true) {
+    }
+    return 0;
+}

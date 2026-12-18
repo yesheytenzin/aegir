@@ -1,0 +1,8 @@
+// test: array index out of bounds trap
+// expect-exit: 101
+// expect-stderr: runtime error[R0010]: array index out of bounds
+i32 main() {
+    i32[2] a = [1, 2];
+    i64 i = 2;
+    return a[i];
+}

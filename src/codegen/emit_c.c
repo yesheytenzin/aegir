@@ -142,8 +142,10 @@ static void emit_base_type(Buf *b, const BcModule *mod, TypeId id) {
     case TY_MUTEX: buf_str(b, "RtMutex *"); break;
     case TY_ATOMIC: buf_str(b, "RtAtomic *"); break;
     case TY_THREAD: buf_str(b, "RtThread *"); break;
+    case TY_BUF: buf_str(b, "RtBuf *"); break;
     case TY_STRUCT:
     case TY_ENUM:
+    case TY_ARRAY:
         buf_fmt(b, "ag_ty_%u", (unsigned)id);
         break;
     case TY_REF_SHARED:
@@ -184,7 +186,8 @@ static void emit_slot(Buf *b, uint32_t idx, const BcModule *mod, TypeId id) {
             return;
         }
         if (td->kind == (uint32_t)TY_STRUCT ||
-            td->kind == (uint32_t)TY_ENUM) {
+            td->kind == (uint32_t)TY_ENUM ||
+            td->kind == (uint32_t)TY_ARRAY) {
             buf_fmt(b, "a%u", (unsigned)id);
             return;
         }
@@ -200,6 +203,7 @@ static void emit_slot(Buf *b, uint32_t idx, const BcModule *mod, TypeId id) {
     case TY_MUTEX: buf_str(b, "mutex"); break;
     case TY_ATOMIC: buf_str(b, "atomic"); break;
     case TY_THREAD: buf_str(b, "thread"); break;
+    case TY_BUF: buf_str(b, "buf"); break;
     default: buf_str(b, "ptr"); break;
     }
 }
@@ -294,8 +298,19 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
         net = -1;
     } else if (op == BC_NEG_I32 || op == BC_NEG_I64 || op == BC_NOT_BOOL) {
         net = 0;
-    } else if (op == BC_EQ_BOOL || op == BC_NE_BOOL) {
+    } else if (op == BC_EQ_BOOL || op == BC_NE_BOOL ||
+               op == BC_EQ_STR || op == BC_NE_STR) {
         net = -1;
+    } else if (op == BC_ARRAY_NEW) {
+        net = 1 - (int32_t)mod->types[ins->operand].array_len;
+    } else if (op == BC_ARRAY_GET) {
+        net = -1;
+    } else if (op == BC_ARRAY_SET_LOCAL) {
+        net = -2;
+    } else if (op == BC_SLOT_LOAD) {
+        net = -1;
+    } else if (op == BC_SLOT_STORE) {
+        net = -3;
     } else {
         TypeId bt;
         bool is_cmp;
@@ -560,6 +575,43 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
                     analysis_free(out); *err = "type stack underflow";
                     return false; }
                 nd -= 2; scratch[nd++] = TID_BOOL;
+            } else if (op == BC_EQ_STR || op == BC_NE_STR) {
+                if (nd < 2) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                nd -= 2; scratch[nd++] = TID_BOOL;
+            } else if (op == BC_ARRAY_NEW) {
+                const BcTypeDef *td = &mod->types[ins.operand];
+                if (nd < (int32_t)td->array_len) { free(scratch);
+                    free(next); free(queue2); analysis_free(out);
+                    *err = "type stack underflow"; return false; }
+                nd -= (int32_t)td->array_len;
+                scratch[nd++] = (TypeId)ins.operand;
+            } else if (op == BC_ARRAY_GET) {
+                const BcTypeDef *td = &mod->types[ins.operand];
+                if (nd < 2) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                nd -= 2;
+                scratch[nd++] = td->base;
+            } else if (op == BC_ARRAY_SET_LOCAL) {
+                const BcTypeDef *td = &mod->types[ins.operand];
+                if (nd < 2) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                nd -= 2;
+                (void)td;
+            } else if (op == BC_SLOT_LOAD) {
+                if (nd < 2) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                nd -= 2;
+                scratch[nd++] = (TypeId)ins.operand;
+            } else if (op == BC_SLOT_STORE) {
+                if (nd < 3) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                nd -= 3;
             } else if (binary_type(op, &(TypeId){0}, &(bool){false})) {
                 TypeId bt;
                 bool is_cmp;
@@ -776,6 +828,8 @@ static bool op_may_trap(BcOp op) {
     case BC_DIV_U64: case BC_MOD_U64:
     case BC_CALL: case BC_CALL_BUILTIN: case BC_SPAWN:
     case BC_CONTRACT_CHECK: case BC_TRAP_INTERNAL:
+    case BC_ARRAY_GET: case BC_ARRAY_SET_LOCAL:
+    case BC_SLOT_LOAD: case BC_SLOT_STORE:
         return true;
     default:
         return false;
@@ -852,6 +906,14 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 buf_fmt(b, "_Static_assert(offsetof(ag_ty_%u, f%u) == %uu, \"field offset\");\n",
                         (unsigned)i, (unsigned)j, (unsigned)off);
             }
+        } else if (td->kind == (uint32_t)TY_ARRAY) {
+            buf_str(b, "typedef struct ag_ty_");
+            buf_fmt(b, "%u { ", (unsigned)i);
+            emit_value_type(b, mod, td->base);
+            buf_fmt(b, " d[%u]; } ag_ty_%u;\n", (unsigned)td->array_len,
+                    (unsigned)i);
+            buf_fmt(b, "_Static_assert(sizeof(ag_ty_%u) == %uu, \"array layout\");\n",
+                    (unsigned)i, (unsigned)tl.size);
         } else if (td->kind == (uint32_t)TY_ENUM) {
             uint32_t v;
             buf_fmt(b, "typedef struct ag_ty_%u {\n    uint32_t tag;\n    union {\n",
@@ -893,10 +955,12 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                "    RtChan *chan;\n"
                "    RtMutex *mutex;\n"
                "    RtAtomic *atomic;\n"
-               "    RtThread *thread;\n");
+               "    RtThread *thread;\n"
+               "    RtBuf *buf;\n");
     for (i = AEGIR_BUILTIN_TYPE_COUNT; i < mod->ntypes; i++) {
         if (mod->types[i].kind == (uint32_t)TY_STRUCT ||
-            mod->types[i].kind == (uint32_t)TY_ENUM) {
+            mod->types[i].kind == (uint32_t)TY_ENUM ||
+            mod->types[i].kind == (uint32_t)TY_ARRAY) {
             buf_fmt(b, "    ag_ty_%u a%u;\n", (unsigned)i, (unsigned)i);
         }
     }
@@ -1333,6 +1397,52 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 case BI_DETACH:
                     buf_fmt(b, "    rt_thread_detach(ag_s[%u].thread);\n", base);
                     break;
+                case BI_STR_LEN:
+                    buf_fmt(b, "    { ag_str ag_s0 = ag_s[%u].str; ag_s[%u].i64 = rt_str_len(ag_s0.ptr, ag_s0.len); }\n",
+                            base, base);
+                    break;
+                case BI_STR_BYTE:
+                    buf_fmt(b, "    { ag_str ag_s0 = ag_s[%u].str; int64_t ag_s1 = ag_s[%u].i64; ag_s[%u].i32 = rt_str_byte(ag_s0.ptr, ag_s0.len, ag_s1); }\n",
+                            base, base + 1u, base);
+                    break;
+                case BI_STR_SLICE:
+                    buf_fmt(b, "    { ag_str ag_s0 = ag_s[%u].str; int64_t ag_s1 = ag_s[%u].i64; int64_t ag_s2 = ag_s[%u].i64; const uint8_t *ag_p = NULL; uint32_t ag_n = 0; rt_str_slice(ag_s0.ptr, ag_s0.len, ag_s1, ag_s2, &ag_p, &ag_n); ag_s[%u].str.ptr = ag_p; ag_s[%u].str.len = ag_n; }\n",
+                            base, base + 1u, base + 2u, base, base);
+                    break;
+                case BI_STR_CONCAT:
+                    buf_fmt(b, "    { ag_str ag_s0 = ag_s[%u].str; ag_str ag_s1 = ag_s[%u].str; const uint8_t *ag_p = NULL; uint32_t ag_n = 0; rt_str_concat(ag_s0.ptr, ag_s0.len, ag_s1.ptr, ag_s1.len, &ag_p, &ag_n); ag_s[%u].str.ptr = ag_p; ag_s[%u].str.len = ag_n; }\n",
+                            base, base + 1u, base, base);
+                    break;
+                case BI_STR_EQ:
+                    buf_fmt(b, "    { ag_str ag_s0 = ag_s[%u].str; ag_str ag_s1 = ag_s[%u].str; ag_s[%u].b = rt_str_eq(ag_s0.ptr, ag_s0.len, ag_s1.ptr, ag_s1.len); }\n",
+                            base, base + 1u, base);
+                    break;
+                case BI_ASSERT:
+                    buf_fmt(b, "    rt_assert(ag_s[%u].b);\n", base);
+                    break;
+                case BI_BUF_NEW:
+                    buf_fmt(b, "    ag_s[%u].buf = rt_buf_new();\n", base);
+                    break;
+                case BI_BUF_RESERVE:
+                    buf_fmt(b, "    rt_buf_reserve(ag_s[%u].buf, ag_s[%u].i64);\n",
+                            base, base + 1u);
+                    break;
+                case BI_BUF_FREE:
+                    buf_fmt(b, "    rt_buf_free(ag_s[%u].buf); ag_s[%u].buf = NULL;\n",
+                            base, base);
+                    break;
+                case BI_SLOT_LOAD:
+                case BI_SLOT_STORE:
+                    analysis_free(&an);
+                    *err = "slot intrinsics must be lowered to slot ops";
+                    return false;
+                case BI_EPRINT_STR:
+                    buf_fmt(b, "    (void)rt_write_stderr(ag_s[%u].str.ptr, ag_s[%u].str.len);\n",
+                            base, base);
+                    break;
+                case BI_EPRINT_NL:
+                    buf_str(b, "    (void)rt_write_stderr(\"\\n\", 1);\n");
+                    break;
                 case BI_COUNT:
                 default:
                     analysis_free(&an);
@@ -1457,6 +1567,76 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                         (unsigned)field);
                 emit_slot(b, (uint32_t)(d - 1), mod, pt);
                 buf_str(b, " = ag_t; }\n");
+                break;
+            }
+            case BC_EQ_STR:
+            case BC_NE_STR: {
+                const char *neg = (op == BC_NE_STR) ? "!" : "";
+                buf_fmt(b, "    ag_s[%d].b = %srt_str_eq(ag_s[%d].str.ptr, ag_s[%d].str.len, ag_s[%d].str.ptr, ag_s[%d].str.len);\n",
+                        d - 2, neg, d - 2, d - 2, d - 1, d - 1);
+                break;
+            }
+            case BC_ARRAY_NEW: {
+                const BcTypeDef *td = &mod->types[ins.operand];
+                uint32_t k;
+                uint32_t base = (uint32_t)(d - (int32_t)td->array_len);
+                buf_fmt(b, "    { ag_ty_%u ag_t = {0};\n", (unsigned)ins.operand);
+                for (k = 0; k < td->array_len; k++) {
+                    buf_fmt(b, "      ag_t.d[%u] = ", (unsigned)k);
+                    emit_slot(b, base + k, mod, td->base);
+                    buf_str(b, ";\n");
+                }
+                buf_fmt(b, "      ag_s[%u].a%u = ag_t; }\n", base,
+                        (unsigned)ins.operand);
+                break;
+            }
+            case BC_ARRAY_GET: {
+                const BcTypeDef *td = &mod->types[ins.operand];
+                buf_fmt(b, "    { ag_ty_%u ag_t = ag_s[%d].a%u; int64_t ag_i = ag_s[%d].i64; if (ag_i < 0 || (uint64_t)ag_i >= %uu) rt_trap(RT_TRAP_R0010); ",
+                        (unsigned)ins.operand, d - 2, (unsigned)ins.operand,
+                        d - 1, (unsigned)td->array_len);
+                emit_slot(b, (uint32_t)(d - 2), mod, td->base);
+                buf_str(b, " = ag_t.d[ag_i]; }\n");
+                break;
+            }
+            case BC_ARRAY_SET_LOCAL: {
+                const BcTypeDef *td = &mod->types[ins.operand];
+                buf_fmt(b, "    { int64_t ag_i = ag_s[%d].i64; if (ag_i < 0 || (uint64_t)ag_i >= %uu) rt_trap(RT_TRAP_R0010); ag_l%u.d[ag_i] = ",
+                        d - 2, (unsigned)td->array_len, (unsigned)ins.imm);
+                emit_slot(b, (uint32_t)(d - 1), mod, td->base);
+                buf_str(b, "; }\n");
+                break;
+            }
+            case BC_SLOT_LOAD: {
+                TypeId st = (TypeId)ins.operand;
+                TypeLayout tl;
+                if (!layout_type(mod, st, &tl)) {
+                    analysis_free(&an);
+                    *err = "invalid slot type layout";
+                    return false;
+                }
+                buf_str(b, "    { ");
+                emit_value_type(b, mod, st);
+                buf_fmt(b, " ag_t; rt_buf_get(ag_s[%d].buf, ag_s[%d].i64, &ag_t, %uu); ",
+                        d - 2, d - 1, (unsigned)tl.size);
+                emit_slot(b, (uint32_t)(d - 2), mod, st);
+                buf_str(b, " = ag_t; }\n");
+                break;
+            }
+            case BC_SLOT_STORE: {
+                TypeId st = (TypeId)ins.operand;
+                TypeLayout tl;
+                if (!layout_type(mod, st, &tl)) {
+                    analysis_free(&an);
+                    *err = "invalid slot type layout";
+                    return false;
+                }
+                buf_str(b, "    { ");
+                emit_value_type(b, mod, st);
+                buf_fmt(b, " ag_t = ");
+                emit_slot(b, (uint32_t)(d - 1), mod, st);
+                buf_fmt(b, "; rt_buf_set(ag_s[%d].buf, ag_s[%d].i64, &ag_t, %uu); }\n",
+                        d - 3, d - 2, (unsigned)tl.size);
                 break;
             }
             case BC_MAKE_REF:

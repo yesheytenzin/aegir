@@ -1,0 +1,8 @@
+// test: e0343_array_type
+// expect-error: E0343
+// expect-error-span: 6:5-6:6
+struct P { i32 x; }
+i32 main() {
+    P[2] a = 0;
+    return 0;
+}

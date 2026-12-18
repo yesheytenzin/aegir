@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Aegir M3 runtime benchmark and compile-time budget runner."""
+"""Aegir M4 runtime benchmark and compile-time budget runner."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ except Exception:  # pragma: no cover
     tomllib = None
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-BENCHMARKS = ["arith", "fib", "struct", "threads"]
+BENCHMARKS = ["arith", "fib", "struct", "threads", "vec", "strings", "generics"]
 
 
 def run(cmd, timeout=60):
@@ -55,6 +55,8 @@ def main():
                     help="also measure and report compile-time budgets")
     ap.add_argument("--iterations", type=int, default=5)
     ap.add_argument("--out", default=str(ROOT / "benchmarks/results/summary.json"))
+    ap.add_argument("--json", action="store_true",
+                    help="print one JSON summary object on stdout")
     args = ap.parse_args()
 
     lang = str(pathlib.Path(args.lang).resolve())
@@ -72,12 +74,15 @@ def main():
             budgets = tomllib.load(f)
     max_build_ms = int(budgets.get("max_hello_build_ms", 5000))
     max_check_ms = int(budgets.get("max_hello_check_ms", 500))
+    max_startup_ms = int(budgets.get("max_native_startup_ms", 200))
+    max_binary_bytes = int(budgets.get("max_native_binary_bytes", 1000000))
 
     failures = []
-    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").exists() else "0.4.0-m3"
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").exists() else "0.5.0-m4"
     summary = {"version": version, "benchmarks": {}, "compile": {}}
-    print(f"{'benchmark':<10} {'lang ms':>10} {'C ms':>10} {'Rust ms':>10} "
-          f"{'L/C':>7} {'L/Rust':>7}")
+    if not args.json:
+        print(f"{'benchmark':<10} {'lang ms':>10} {'C ms':>10} "
+              f"{'Rust ms':>10} {'L/C':>7} {'L/Rust':>7}")
     with tempfile.TemporaryDirectory(prefix="aegir-bench-") as td:
         td_path = pathlib.Path(td)
         for name in BENCHMARKS:
@@ -126,8 +131,10 @@ def main():
             summary["benchmarks"][name] = row
             rs_disp = f"{rust_time * 1000:.2f}" if rust_time is not None else "n/a"
             rr_disp = f"{ratio_rust:.2f}" if rust_time is not None else "n/a"
-            print(f"{name:<10} {lang_t * 1000:>10.2f} {c_t * 1000:>10.2f} "
-                  f"{rs_disp:>10} {ratio_c:>7.2f} {rr_disp:>7}")
+            if not args.json:
+                print(f"{name:<10} {lang_t * 1000:>10.2f} "
+                      f"{c_t * 1000:>10.2f} {rs_disp:>10} "
+                      f"{ratio_c:>7.2f} {rr_disp:>7}")
             floor = 0.010
             if args.check:
                 if lang_t > max(c_t * 1.10, c_t + floor):
@@ -139,7 +146,7 @@ def main():
                         f"{name}: {ratio_rust:.2f}x Rust baseline exceeds 15% tolerance")
 
         if args.compile:
-            hello = ROOT / "examples/hello.agr"
+            hello = ROOT / "examples/tour/hello.agr"
             out_bin = td_path / "hello_native"
             t0 = time.perf_counter()
             r = run([lang, "check", str(hello)])
@@ -151,29 +158,98 @@ def main():
             build_ms = (time.perf_counter() - t0) * 1000.0
             if r.returncode != 0:
                 failures.append("compile: lang build hello failed")
+            binary_bytes = out_bin.stat().st_size if out_bin.exists() else 0
+            startup_ms = 0.0
+            if out_bin.exists():
+                try:
+                    startup_ms = timed_median(
+                        [str(out_bin)], b"hello, world!\n",
+                        iters=max(3, min(args.iterations, 5))) * 1000.0
+                except Exception as e:
+                    failures.append(f"compile: hello startup check failed: {e}")
             summary["compile"] = {
                 "hello_check_ms": check_ms,
                 "hello_build_ms": build_ms,
+                "hello_binary_bytes": binary_bytes,
+                "hello_startup_ms": startup_ms,
                 "max_hello_check_ms": max_check_ms,
                 "max_hello_build_ms": max_build_ms,
+                "max_native_binary_bytes": max_binary_bytes,
+                "max_native_startup_ms": max_startup_ms,
             }
-            print(f"compile: hello check {check_ms:.1f} ms (budget {max_check_ms} ms), "
-                  f"native build {build_ms:.1f} ms (budget {max_build_ms} ms)")
+            if not args.json:
+                print(f"compile: hello check {check_ms:.1f} ms "
+                      f"(budget {max_check_ms} ms), native build {build_ms:.1f} ms "
+                      f"(budget {max_build_ms} ms), binary {binary_bytes} bytes "
+                      f"(budget {max_binary_bytes}), startup {startup_ms:.1f} ms "
+                      f"(budget {max_startup_ms} ms)")
             if args.check:
                 if check_ms > max_check_ms:
                     failures.append("compile: hello check budget exceeded")
                 if build_ms > max_build_ms:
                     failures.append("compile: hello build budget exceeded")
+                if binary_bytes > max_binary_bytes:
+                    failures.append("compile: hello binary size budget exceeded")
+                if startup_ms > max_startup_ms:
+                    failures.append("compile: hello startup budget exceeded")
 
     out_path = pathlib.Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+    md_path = out_path.with_suffix(".md")
+    md = [
+        f"# Aegir benchmark summary ({version})",
+        "",
+        "Generated by `tools/bench/run_bench.py` / `lang bench`; times are",
+        "medians of repeated runs after a warmup on fixed deterministic inputs.",
+        "",
+        "## Runtime (release native vs C -O2 and Rust -O)",
+        "",
+        "| Benchmark | Aegir ms | C ms | Rust ms | L/C | L/Rust |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for name in BENCHMARKS:
+        row = summary["benchmarks"].get(name)
+        if row is None:
+            md.append(f"| {name} | - | - | - | - | - |")
+            continue
+        rs = f"{row['rust_s'] * 1000:.2f}" if row["rust_s"] is not None else "n/a"
+        rr = f"{row['ratio_rust']:.2f}" if row["rust_s"] is not None else "n/a"
+        md.append(
+            f"| {name} | {row['lang_s'] * 1000:.2f} | "
+            f"{row['c_s'] * 1000:.2f} | {rs} | {row['ratio_c']:.2f} | {rr} |"
+        )
+    comp = summary.get("compile", {})
+    if comp:
+        md += [
+            "",
+            "## Compile, startup, and footprint",
+            "",
+            "| Metric | Value | Budget |",
+            "|---|---:|---:|",
+            f"| `lang check` hello | {comp.get('hello_check_ms', 0):.2f} ms | {comp.get('max_hello_check_ms', 0)} ms |",
+            f"| `lang build` hello | {comp.get('hello_build_ms', 0):.2f} ms | {comp.get('max_hello_build_ms', 0)} ms |",
+            f"| hello native binary | {comp.get('hello_binary_bytes', 0)} bytes | {comp.get('max_native_binary_bytes', 0)} bytes |",
+            f"| hello native startup | {comp.get('hello_startup_ms', 0):.2f} ms | {comp.get('max_native_startup_ms', 0)} ms |",
+        ]
+    md += [
+        "",
+        "Tolerances (`--check`): within 10% of C (`cc -O2`) and 15% of Rust",
+        "(`rustc -O`), with a 10 ms absolute floor per run; compile/startup/",
+        "footprint budgets come from `spec/budgets.toml`. See `benchmarks/README.md`",
+        "for methodology and per-benchmark descriptions.",
+        "",
+    ]
+    md_path.write_text("\n".join(md))
     if failures:
         for f in failures:
             print(f"bench: FAIL: {f}", file=sys.stderr)
         print(f"bench: {len(failures)} failure(s)", file=sys.stderr)
         return 1
-    print("bench: OK")
+    if args.json:
+        print(json.dumps(summary, indent=2, sort_keys=True))
+    else:
+        print("bench: OK")
     return 0
 
 

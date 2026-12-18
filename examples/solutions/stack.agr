@@ -1,0 +1,23 @@
+// test: solution - Vec-backed stack
+// expect: 3
+// expect: 2
+// expect: 1
+// expect: true
+import collections::vec;
+
+i32 main() {
+    Vec[i32] stack = vec_new[i32]();
+    vec_push[i32](&mut stack, 1);
+    vec_push[i32](&mut stack, 2);
+    vec_push[i32](&mut stack, 3);
+    print_i32(option_unwrap_or[i32](vec_pop[i32](&mut stack), 0));
+    print_nl();
+    print_i32(option_unwrap_or[i32](vec_pop[i32](&mut stack), 0));
+    print_nl();
+    print_i32(option_unwrap_or[i32](vec_pop[i32](&mut stack), 0));
+    print_nl();
+    print_bool(vec_is_empty[i32](&stack));
+    print_nl();
+    vec_free[i32](&mut stack);
+    return 0;
+}

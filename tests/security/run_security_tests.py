@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adversarial/security regression suite for Aegir M3.
+"""Adversarial/security regression suite for Aegir M4.
 
 Runs under timeouts (and under the selected ASan/UBSan build when invoked via
 make security CONFIG=asan): huge/deeply nested inputs, malformed encodings,
@@ -259,7 +259,60 @@ def main():
             p.write_text(src_text + "\n")
             check_rejected(f"diag-{name}", p, code, work)
 
-        # 8. Output path: compiler leaves no temp files in source directory.
+        # 8. Package security: manifest limits, forbidden build scripts,
+        #    path/name validation, symlink refusal in vendor, no network.
+        pkg = work / "secpkg"
+        dep = work / "secdep"
+        dep.mkdir()
+        (dep / "lang.toml").write_text('name = "secdep"\nversion = "0.1.0"\n')
+        (dep / "lib.agr").write_text("i32 sec_value() {\n    return 1;\n}\n")
+        pkg.mkdir()
+        (pkg / "main.agr").write_text(
+            "import lib;\n\ni32 main() {\n    print_i32(sec_value());\n"
+            "    print_nl();\n    return 0;\n}\n")
+        (pkg / "lang.toml").write_text(
+            'name = "secpkg"\nversion = "0.1.0"\nentry = "main.agr"\n\n'
+            '[dependencies]\nlib = { path = "../secdep" }\n')
+        r = run([LANG, "build", pkg], work)
+        check("pkg-build-ok", r.returncode == 0, r.stderr[:160].decode(errors="replace"))
+        victim = work / "victim-secret.txt"
+        victim.write_text("SECRET\n")
+        os.symlink(victim, dep / "link.txt")
+        r = run([LANG, "vendor"], pkg, timeout=20)
+        check("pkg-vendor-symlink-refused",
+              r.returncode == 1 and b"E0346" in r.stderr
+              and victim.read_text() == "SECRET\n",
+              f"rc={r.returncode} stderr={r.stderr[:160]!r}")
+        (dep / "link.txt").unlink()
+        bad_manifest_cases = [
+            ("nul", b'name = "x"\n\x00\n', "E0345"),
+            ("oversize", b'name = "x"\n' + b'#' * (1024 * 1024 + 8), "E0345"),
+            ("line-limit", b'name = "x"\n' + b'a' * 1024 + b" = 1\n", "E0345"),
+            ("build-script", b'name = "x"\nbuild = "sh"\n', "E0345"),
+            ("bad-name", b'name = "../escape"\n', "E0345"),
+            ("git-source", b'name = "x"\n[dependencies]\nl = { git = "https://invalid" }\n', "E0346"),
+        ]
+        for name, content, code in bad_manifest_cases:
+            mdir = work / f"badman_{name}"
+            mdir.mkdir()
+            (mdir / "main.agr").write_text("i32 main() {\n    return 0;\n}\n")
+            (mdir / "lang.toml").write_bytes(content)
+            r = run([LANG, "build"], mdir, timeout=20)
+            check(f"pkg-manifest-{name}",
+                  r.returncode == 1 and code.encode() in r.stderr
+                  and not list(mdir.glob("evil*")),
+                  f"rc={r.returncode} stderr={r.stderr[:140]!r}")
+        missing = work / "missingpkg"
+        missing.mkdir()
+        (missing / "main.agr").write_text("i32 main() {\n    return 0;\n}\n")
+        (missing / "lang.toml").write_text(
+            'name = "missingpkg"\nversion = "0.1.0"\nentry = "main.agr"\n\n'
+            '[dependencies]\nx = { path = "../does-not-exist" }\n')
+        r = run([LANG, "build"], missing, timeout=20)
+        check("pkg-missing-dep", r.returncode == 1 and b"E0346" in r.stderr,
+              r.stderr[:140].decode(errors="replace"))
+
+        # 9. Output path: compiler leaves no temp files in source directory.
         p = work / "clean.agr"
         p.write_text("i32 main() { return 0; }\n")
         d2 = work / "clean_dir"

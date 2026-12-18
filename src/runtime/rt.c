@@ -76,6 +76,10 @@ const char *rt_trap_message(RtTrap trap) {
     case RT_TRAP_R0007: return "postcondition failed";
     case RT_TRAP_R0008: return "loop invariant failed";
     case RT_TRAP_R0009: return "decreases violation";
+    case RT_TRAP_R0010: return "array index out of bounds";
+    case RT_TRAP_R0011: return "string index out of bounds";
+    case RT_TRAP_R0012: return "assertion failed";
+    case RT_TRAP_R0013: return "allocation failed";
     default: return "internal VM error";
     }
 }
@@ -93,6 +97,10 @@ static const char *rt_trap_code(RtTrap trap) {
     case RT_TRAP_R0007: return "R0007";
     case RT_TRAP_R0008: return "R0008";
     case RT_TRAP_R0009: return "R0009";
+    case RT_TRAP_R0010: return "R0010";
+    case RT_TRAP_R0011: return "R0011";
+    case RT_TRAP_R0012: return "R0012";
+    case RT_TRAP_R0013: return "R0013";
     default: return "R0000";
     }
 }
@@ -737,5 +745,246 @@ void rt_thread_detach(RtThread *t) {
     (void)pthread_mutex_unlock(&t->mu);
     if (pthread_detach(t->tid) != 0) {
         rt_trap_detail(RT_TRAP_R0000, "thread detach failed");
+    }
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Tracked heap objects and buffers (stdlib collections/text support)  */
+/* ------------------------------------------------------------------ */
+
+#define RT_BUF_SLOT_SIZE 16u
+
+typedef struct RtTrackNode {
+    void *ptr;
+    struct RtTrackNode *next;
+} RtTrackNode;
+
+struct RtBuf {
+    uint8_t *slots;
+    uint64_t cap;
+};
+
+static pthread_mutex_t rt_track_mu = PTHREAD_MUTEX_INITIALIZER;
+static RtTrackNode *rt_track_head = NULL;
+static pthread_once_t rt_track_once = PTHREAD_ONCE_INIT;
+
+static void rt_track_cleanup(void) {
+    RtTrackNode *n;
+    (void)pthread_mutex_lock(&rt_track_mu);
+    n = rt_track_head;
+    rt_track_head = NULL;
+    (void)pthread_mutex_unlock(&rt_track_mu);
+    while (n != NULL) {
+        RtTrackNode *next = n->next;
+        free(n->ptr);
+        free(n);
+        n = next;
+    }
+}
+
+static void rt_track_register_atexit(void) {
+    (void)atexit(rt_track_cleanup);
+}
+
+static void *rt_track_alloc(size_t size) {
+    void *ptr;
+    RtTrackNode *node;
+    pthread_once(&rt_track_once, rt_track_register_atexit);
+    ptr = rt_alloc(size == 0 ? 1u : size);
+    if (ptr == NULL) {
+        return NULL;
+    }
+    node = (RtTrackNode *)malloc(sizeof(RtTrackNode));
+    if (node == NULL) {
+        free(ptr);
+        return NULL;
+    }
+    node->ptr = ptr;
+    (void)pthread_mutex_lock(&rt_track_mu);
+    node->next = rt_track_head;
+    rt_track_head = node;
+    (void)pthread_mutex_unlock(&rt_track_mu);
+    return ptr;
+}
+
+static void rt_track_free(void *ptr) {
+    RtTrackNode **pp;
+    if (ptr == NULL) {
+        return;
+    }
+    (void)pthread_mutex_lock(&rt_track_mu);
+    pp = &rt_track_head;
+    while (*pp != NULL) {
+        if ((*pp)->ptr == ptr) {
+            RtTrackNode *found = *pp;
+            *pp = found->next;
+            (void)pthread_mutex_unlock(&rt_track_mu);
+            free(found->ptr);
+            free(found);
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+    (void)pthread_mutex_unlock(&rt_track_mu);
+}
+
+RtBuf *rt_buf_new(void) {
+    RtBuf *buf = (RtBuf *)rt_track_alloc(sizeof(RtBuf));
+    if (buf == NULL) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    buf->slots = NULL;
+    buf->cap = 0;
+    return buf;
+}
+
+void rt_buf_reserve(RtBuf *buf, int64_t capacity) {
+    uint8_t *next;
+    uint64_t new_cap;
+    uint64_t old_cap;
+    if (buf == NULL) {
+        rt_trap(RT_TRAP_R0000);
+    }
+    if (capacity < 0) {
+        rt_trap(RT_TRAP_R0010);
+    }
+    new_cap = (uint64_t)capacity;
+    if (new_cap <= buf->cap) {
+        return;
+    }
+    if (new_cap > (uint64_t)(SIZE_MAX / RT_BUF_SLOT_SIZE)) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    next = (uint8_t *)rt_track_alloc((size_t)new_cap * RT_BUF_SLOT_SIZE);
+    if (next == NULL) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    memset(next, 0, (size_t)new_cap * RT_BUF_SLOT_SIZE);
+    old_cap = buf->cap;
+    if (buf->slots != NULL && old_cap > 0) {
+        size_t copy_cap = (size_t)(old_cap < new_cap ? old_cap : new_cap);
+        memcpy(next, buf->slots, copy_cap * RT_BUF_SLOT_SIZE);
+    }
+    if (buf->slots != NULL) {
+        rt_track_free(buf->slots);
+    }
+    buf->slots = next;
+    buf->cap = new_cap;
+}
+
+void rt_buf_free(RtBuf *buf) {
+    if (buf == NULL) {
+        return;
+    }
+    if (buf->slots != NULL) {
+        rt_track_free(buf->slots);
+        buf->slots = NULL;
+    }
+    buf->cap = 0;
+    rt_track_free(buf);
+}
+
+void rt_buf_get(RtBuf *buf, int64_t index, void *dst, size_t size) {
+    if (buf == NULL || dst == NULL || size == 0 || size > RT_BUF_SLOT_SIZE) {
+        rt_trap(RT_TRAP_R0000);
+    }
+    if (index < 0 || (uint64_t)index >= buf->cap || buf->slots == NULL) {
+        rt_trap(RT_TRAP_R0010);
+    }
+    memcpy(dst, buf->slots + (size_t)index * RT_BUF_SLOT_SIZE, size);
+}
+
+void rt_buf_set(RtBuf *buf, int64_t index, const void *src, size_t size) {
+    if (buf == NULL || src == NULL || size == 0 ||
+        size > RT_BUF_SLOT_SIZE) {
+        rt_trap(RT_TRAP_R0000);
+    }
+    if (index < 0 || (uint64_t)index >= buf->cap || buf->slots == NULL) {
+        rt_trap(RT_TRAP_R0010);
+    }
+    memcpy(buf->slots + (size_t)index * RT_BUF_SLOT_SIZE, src, size);
+}
+
+int64_t rt_str_len(const uint8_t *ptr, uint32_t len) {
+    (void)ptr;
+    return (int64_t)len;
+}
+
+int32_t rt_str_byte(const uint8_t *ptr, uint32_t len, int64_t index) {
+    if (index < 0 || (uint64_t)index >= (uint64_t)len || ptr == NULL) {
+        rt_trap(RT_TRAP_R0011);
+    }
+    return (int32_t)ptr[(size_t)index];
+}
+
+void rt_str_slice(const uint8_t *ptr, uint32_t len, int64_t start,
+                  int64_t count, const uint8_t **out_ptr,
+                  uint32_t *out_len) {
+    if (start < 0 || count < 0 ||
+        (uint64_t)start > (uint64_t)len ||
+        (uint64_t)count > (uint64_t)len - (uint64_t)start) {
+        rt_trap(RT_TRAP_R0011);
+    }
+    if (out_ptr != NULL) {
+        *out_ptr = (ptr == NULL) ? NULL : ptr + (size_t)start;
+    }
+    if (out_len != NULL) {
+        *out_len = (uint32_t)count;
+    }
+}
+
+void rt_str_concat(const uint8_t *a_ptr, uint32_t a_len,
+                   const uint8_t *b_ptr, uint32_t b_len,
+                   const uint8_t **out_ptr, uint32_t *out_len) {
+    uint64_t total = (uint64_t)a_len + (uint64_t)b_len;
+    uint8_t *buf;
+    if (total > 65535u) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    if (total == 0) {
+        if (out_ptr != NULL) {
+            *out_ptr = NULL;
+        }
+        if (out_len != NULL) {
+            *out_len = 0;
+        }
+        return;
+    }
+    buf = (uint8_t *)rt_track_alloc((size_t)total);
+    if (buf == NULL) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    if (a_len > 0) {
+        memcpy(buf, a_ptr, a_len);
+    }
+    if (b_len > 0) {
+        memcpy(buf + a_len, b_ptr, b_len);
+    }
+    if (out_ptr != NULL) {
+        *out_ptr = buf;
+    }
+    if (out_len != NULL) {
+        *out_len = (uint32_t)total;
+    }
+}
+
+bool rt_str_eq(const uint8_t *a_ptr, uint32_t a_len,
+               const uint8_t *b_ptr, uint32_t b_len) {
+    if (a_len != b_len) {
+        return false;
+    }
+    if (a_len == 0) {
+        return true;
+    }
+    if (a_ptr == NULL || b_ptr == NULL) {
+        return false;
+    }
+    return memcmp(a_ptr, b_ptr, a_len) == 0;
+}
+
+void rt_assert(bool cond) {
+    if (!cond) {
+        rt_trap(RT_TRAP_R0012);
     }
 }

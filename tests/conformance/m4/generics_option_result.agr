@@ -1,0 +1,25 @@
+// test: generic option/result and nested structs
+// expect: 41
+// expect: 9
+// expect: true
+// expect: 8
+struct Point { i32 x; i32 y; }
+struct Wrap { Point p; i32 z; }
+T get_or[T](Option[T] o, T dflt) {
+    match (o) {
+        Option::Some(v) => { return v; }
+        Option::None => { return dflt; }
+    }
+    return dflt;
+}
+i32 main() {
+    Option[i32] a = Option[i32]::Some(41);
+    print_i32(get_or[i32](a, 0)); print_nl();
+    Option[i32] b = Option[i32]::None;
+    print_i32(get_or[i32](b, 9)); print_nl();
+    Result[i32, str] r = Result[i32, str]::Ok(3);
+    print_bool(result_is_ok[i32, str](r)); print_nl();
+    Wrap w = Wrap { p: Point { x: 3, y: 4 }, z: 1 };
+    print_i32(w.p.x + w.p.y + w.z); print_nl();
+    return 0;
+}

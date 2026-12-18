@@ -390,3 +390,46 @@ their specified blocking/atomic operation (`spec/concurrency.md` §10.2–§10.3
 `chan_recv` writes the received value through its `&mut i64` argument before
 returning `true`; when it returns `false` the out variable is unchanged. A
 worker-thread trap aborts the whole process with `R####`/exit 101 per §08.2.
+
+## §04.17 Array literals and indexing
+
+An array literal `[e0, e1, ...]` is evaluated left-to-right into a temporary
+array value whose elements must match the expected array type's element type
+(§03.15); a missing expected array type or a length mismatch is `E0344` at
+the opening `[`. An empty literal `[]` is always `E0344` because array lengths
+are at least 1.
+
+`base[index]` evaluates `base`, then `index` (an `i64`), checks
+`0 <= index < len` (trapping `R0010` on failure), and loads the element.
+Indexed assignment `base[index] = rhs` evaluates `base`, `index`, then `rhs`
+left-to-right, performs the same bounds check (`R0010`), and stores the
+element; `base` must be assignable (a local or `&mut`-reachable aggregate, as
+for field assignment). Array values are Copy, so reading an array variable
+copies its elements; passing/returning an array copies it.
+
+## §04.18 String, assertion, eprint, and builder execution
+
+The string/assert/eprint/buf builtins (§03.17) evaluate arguments left-to-right
+before performing their operation:
+
+* `str_len`, `str_eq` are pure.
+* `str_byte` traps `R0011` on out-of-bounds; the trap report first line is
+  `runtime error[R0011]: string index out of bounds`.
+* `str_slice(s, start, count)` traps `R0011` on invalid bounds (`start < 0 ||
+  count < 0 || start > len || count > len - start`), then returns a `str`
+  view of `count` bytes beginning at `start` (no allocation; the bytes remain
+  valid for the lifetime of the source string/runtime arena).
+* `str_concat` computes `len(a)+len(b)`; if the result exceeds 65,535 bytes or
+  allocation fails it traps `R0013` (`runtime error[R0013]: allocation failed`).
+  Otherwise it returns a fresh `str` with `a` followed by `b`.
+* `assert(false)` traps `R0012` with `runtime error[R0012]: assertion failed`;
+  `assert(true)` produces no output.
+* `eprint_str`/`eprint_nl` write to stderr unbuffered; stdout/stderr ordering
+  matches the execution order of the calls in one thread.
+* `buf_new` creates an empty slot buffer; `buf_reserve` grows capacity to at
+  least the requested non-negative slot count (length stays capacity for
+  slot_load/store bounds; a negative capacity traps `R0010`, while overflow/
+  OOM traps `R0013`); `slot_load`/`slot_store` bounds-check against capacity (`R0010`);
+  `buf_free` releases storage and is safe on a zeroed/empty buffer. These
+  operations are the only language-level heap interface besides string
+  concatenation/slicing.

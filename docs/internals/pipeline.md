@@ -1,208 +1,136 @@
-# Aegir M3 compiler pipeline
+# Aegir M4 compiler pipeline
 
-This page explains how an M3 `.agr` source file becomes observable program
-behavior: the stages, module boundaries, IR/bytecode v4, native C backend,
-runtime, optimizer, diagnostics/traps, and test gates. The normative
-specification is [`spec/`](../../spec/00-overview.md).
+This page explains how an M4 `.agr` source file (or package) becomes observable
+program behavior: the stages, module boundaries, IR/bytecode v5, native C
+backend, runtime, toolkit, and caching. The normative details live in
+[`spec/runtime.md`](../../spec/runtime.md) §12,
+[`spec/modules.md`](../../spec/modules.md) §14,
+[`spec/packages.md`](../../spec/packages.md) §15,
+[`spec/tooling.md`](../../spec/tooling.md) §17, and
+[`spec/stdlib.md`](../../spec/stdlib.md) §18; this page explains how the
+implementation is organized.
 
 ## Invariants
 
-The M3 implementation preserves these properties on every input within the
-normative limits:
+* Deterministic diagnostics and output for a given input/version.
+* No undefined behavior in well-typed programs; runtime checks trap with
+  registered codes and source-located frames.
+* Well-typed programs agree across the dev VM, the Python reference
+  interpreter, and the native C backend (stdout, trap report, exit code).
+* Bytecode is decoded/verified before execution; untrusted source/bytecode/
+  manifest/lock parsing is bounded and total.
+* No shell invocation: subprocesses (`cc`, optional solver, bench tools) use
+  `fork`/`execvp` with explicit argv.
 
-- **Fixed phase order.** Driver/read → lex → parse → semantic check →
-  lower/verify/optimize (verified) → dev VM (`lang run`) or C emission → host
-  `cc` → link `librt` (`lang build`, `lang run --release`). `lang verify`
-  runs the front end, extracts contract obligations, solves/caches them, and
-  writes reports under `build/verify/`. See
-  [`spec/00-overview.md` §00.4](../../spec/00-overview.md) and
-  [`spec/08-errors.md` §08.1](../../spec/08-errors.md).
-- **At most one diagnostic per invocation.** Lexical errors take precedence
-  over syntax over semantic; each phase stops at its first error.
-- **Deterministic diagnostics and artifacts.** Same input/flags produce the
-  same diagnostic code/line/byte column and byte-identical IR, emitted C, and
-  installed native program (golden gate).
-- **No safe-code undefined behavior.** Well-typed programs either have a
-  defined result or trap with a registered `R####` code; moves/borrows forbid
-  use-after-move/dangling/exclusive mutable aliases, and Send/Share + moved
-  values + synchronized handles forbid data races in safe code. Generated C is
-  compiled with `-Wall -Wextra -Werror` and tested under ASan/UBSan/TSan.
-- **Observable behavior is exactly stdout bytes, stderr bytes, and exit code.**
-  VM, reference interpreter, and native backend agree for all conformance
-  programs (except documented `R0005` on VM `extern` calls).
-- **Limits enforced before host exhaustion.** Source/lexical/parameter/
-  aggregate/nesting/call-depth limits produce the specified diagnostics/traps;
-  decoder/verifier/fuzz harnesses are bounds-checked on untrusted data.
-- **No hidden GC/RC/clone/locks.** Moves, borrows, field access, casts are O(1)
-  semantic operations; runtime threads/locks initialize only on explicit
-  concurrency operations.
-
-## End-to-end flow
+## Frontend: package, modules, lex, parse, sema
 
 ```text
-  .agr bytes
-      │
-      ▼
-  [driver] ── CLI args, .agr extension, read file, file-size limit (E0205)
-      │
-      ▼
-  [lexer] ── UTF-8/BOM/NUL, 29 keywords, tokens/literals, E01xx
-      │  token stream (1-based line, byte column)
-      ▼
-  [parser] ── recursive descent + precedence climbing; struct/enum/match/cast/
-      │      borrow/extern/spawn AST; requires/ensures/invariant/decreases
-      │      contracts; limits E0205; E02xx
-      ▼
-  [sema] ── type decls → signatures (incl. extern FFI-safe, Thread, contract
-      │      clause types/purity E0333) → main check → body pass (types,
-      │      moves/borrows, Send/FFI rules, loop clauses); E03xx/E04xx;
-      │      lang check stops here
-      ▼
-  [ir/lower] ── BcModule v4 (type table incl. 11 builtins, function names/
-      │         flags, line/col tables, contract checks R0006-R0009,
-      │         aggregate/ref/cast/place-store/spawn ops)
-      ├── dev path (`lang run`): encode → bounds-checked decode → verify →
-      │      stack VM (aggregate arena, runtime concurrency/printing/traps
-      │      with source-located frames)
-      ├── verify path (`lang verify`): obligation extraction (requires/
-      │      ensures/loop invariants/decreases + callsite preconditions) →
-      │      built-in linear/bool solver or external `--solver` SMT-LIB2
-      │      (argv exec + timeout) → cache/waiver/report writes under
-      │      build/verify → exit status by default static policy
-      └── native path (`lang build`/`run --release`):
-             verify → cheap optimizer (verify before/after each pass) →
-             emit deterministic C11 with layout _Static_asserts, `#line`/
-             rt_set_loc/rt_frame_enter → fork/execvp cc -g -O2 -Wall
-             -Wextra -Werror + librt + -pthread → atomic rename → executable
-      ▼
-  exit code: main's i32 & 0xFF, or 101 on trap (with frame report)
+entry .agr or lang.toml
+  │  [driver/pkg] manifest/lock/resolver/features/vendor/cache key
+  ▼
+[driver/frontend] module loader
+  │  stdlib/prelude auto-import; entry-relative / stdlib / dependency roots
+  │  cycle detection (E0340), missing (E0341), per-module parse+sema into
+  │  one shared Program (single namespace; duplicates E0302)
+  ├─ [lexer/lexer] bytes → tokens (31 keywords, [ ] :: import for)
+  ├─ [parser/parser] tokens → AST (arrays, generics, for, strings, assert)
+  └─ [sema/sema] types/builtins (34), generics monomorphization (E0342),
+                 arrays (E0343/E0344), calls/control flow/contracts (E0333),
+                 FFI (E0330), Send/spawn (E0331/E0332), borrow/move rules,
+                 main check
 ```
 
-## Module boundaries
+The module loader runs before lowering and collects every declaration into a
+single `Program`; imports are resolved once per source identity and the
+prelude is loaded from `stdlib/prelude.agr` (or `$AEGIR_STDLIB`) unless it is
+already the entry. Packages configure include roots, compiler-version checks,
+features (`--features`), lock verification (`--locked`), vendor preference,
+and offline mode; no code is ever fetched or executed at build-script time.
 
-| Module | Responsibility | May depend on |
-|---|---|---|
-| Driver / CLI | `run` (VM or `--release`), `build` (emit C/IR, cc driver, temp/atomic install, `--link`), `check`, `verify` (options/JSON/exit policy/report paths), `version`, `--help`; `-v` timings, `--json` diagnostics, streams/exit codes, E0000 context. | Common, front end, IR, VM, Codegen, Verify, Runtime locating |
-| Common | Source spans/positions, diagnostic registry/base messages/render, internal error format, arenas, checked size arithmetic, I/O write-all. | Host C library |
-| Lexer | UTF-8/BOM/NUL validation; whole-file tokenization; 29 keywords and M2 punctuation; `E01xx`/file-size `E0205`. | Common |
-| Parser / AST | Recursive descent + precedence climbing against `grammar.ebnf`; struct/enum/match/cast/borrow/extern/spawn/contract AST; limits `E0205`. | Lexer tokens, Common, AST |
-| Semantic checker (sema) | Type/signature/main/body passes; TypeIds including chan/mutex/atomic/Thread and interned refs; moves/borrows; FFI-safe signature check (`E0330`); spawn/Send (`E0331`/`E0332`); contract clause checking/pure fragment (`E0333`) and `result`/`old` scoping; builtins/ref args. | AST, Common |
-| Typed IR / lowering | Lower typed AST to `BcModule` v3 with types, names/flags, aggregate/reference/cast/place-store/spawn ops; internal errors `E0000`. | Typed AST, Common |
-| Bytecode encoder/decoder/verifier | Deterministic v3 encoding (magic `AGRM`, version 4), bounds-checked total decode of untrusted bytes, structural/CFG/abstract-stack verifier including M2 ops/extern shapes/spawn. | Typed IR, Common |
-| Layout (`ir/layout.c`) | Shared LP64 sizes/alignments for builtins/strings/structs/enums/refs/handles; C emitter asserts them with `_Static_assert`; unit tests assert host C matches. | Bytecode types, Common |
-| Optimizer (`ir/optimize.c`) | Verified cheap passes: constant fold (trap-preserving), push/pop/NOP/DCE removal, identity check elision (`--no-check-elision`); jump-target remap; stats. | Bytecode, verifier, Common |
-| C emitter (`codegen/emit_c.c`) | Deterministic plain C11 from verified IR; stack-slot analysis/emitter, `_Static_assert` layouts/ABI v2, extern prototypes, spawn trampolines, `#line`/`rt_set_loc`/`rt_frame_enter`, runtime/trap calls; stable IR text dump with `@line:col` (`--emit=ir`). | Bytecode, layout, sema builtins |
-| Runtime (`src/runtime/rt.c`, `librt.a`) | Compiler-independent C11 runtime: print/IO, frame/trap reports (`R0000`–`R0009`), allocator hooks/counters, checked slice/cstr helpers, inline checked arithmetic/frame depth, pthread/C11-atomic concurrency primitives. | libc/pthreads only |
-| VM (`src/vm/`) | Execute verified bytecode; arena values/refs; line/col frame stack; runtime concurrency/printing/traps with source frames; interp parity with reference/native. | Bytecode, sema builtins, Runtime |
-| Verify (`src/verify/`) | Obligation extraction/hashes, built-in linear/bool solver, external SMT solver argv+timeout, waivers, cache, reports/JSON. | Front end/IR, Common, Runtime locating |
-| Reference interpreter (`tools/reference/refinterp.py`) | Independent executable semantics oracle including concurrency/FFI/type checks, contracts/traps/frames and `--verify` annotations; stdlib-only Python. | Python stdlib |
-| Spec-check (`tools/spec-check/`) | Validate feature matrix, grammar/diag coverage, docs anchors, budgets, orphan tests, deferred probes. | Python stdlib |
-| Bench/fuzz/property/security/debug tools | `tools/bench/run_bench.py`, `tests/fuzz/*`, `tests/properties/*`, `tests/ffi/*`, `tests/golden/*`, `tests/verify/*`, `tests/security/*`, `tests/debug/*`, `tests/examples/*`, `scripts/*`. | cc/rustc/clang/python/gdb |
+## IR, optimizer, bytecode v5
 
-## Diagnostics and traps
+```text
+typed AST
+  [ir/lower]   → BcModule v5 (type table incl. Option/Result/generic instances
+                 and array types, function name table, constants, globals,
+                 line/column tables, contract check descriptors, extern decls,
+                 string/buffer/array/layout metadata)
+  [ir/optimize] → verified identity passes (constant folding, simple DCE,
+                 check elision under proofs) when -O1+ and not disabled
+  [ir/verify]  → module invariants: function/type indices, CFG targets,
+                 abstract stack, local/field indices, string/type refs, call
+                 arity/type signatures, extern/contract shapes
+  [ir/bytecode] → deterministic encoder/decoder/disassembler (`AGRM`, v5);
+                 decode is bounds-checked/total; disassembly `ir version 5`
+```
 
-- Compile-time diagnostics (`E####`) use the M1 three-line format
-  `<path>:<line>:<col>: error[E####]: <message>` + source + caret (byte
-  columns; tabs preserved). `E0000` uses
-  `lang: internal error[E0000]: <detail>`.
-- Registry: 53 compile-time codes and 10 traps: `E0000`,
-  `E0101`–`E0107`, `E0201`–`E0205`, `E0301`–`E0333`,
-  `E0401`–`E0407`; `R0000`–`R0009`.
-- Runtime traps first write `runtime error[R####]: <message>` to stderr,
-  followed by `  at <file>:<line>:<col> in <func>` frames innermost→outermost
-  (cap 32, then `  ... N more frames`), flush stdout first, and exit 101.
-  `R0001` distinguishes `division by zero` vs `modulo by zero`; `R0002`
-  `integer overflow`; `R0003` `call depth limit exceeded`; `R0004` `thread
-  creation failed`; `R0005` `external call unavailable in VM`; `R0006`
-  `precondition failed`; `R0007` `postcondition failed`; `R0008` `loop
-  invariant failed`; `R0009` `decreases violation`; `R0000` `internal VM
-  error` (optional `: <detail>`). The VM, reference interpreter, and native
-  runtime share the same report format; a trap in any thread has the same
-  process-wide behavior.
-- `--json` compile/check/build/run/verify diagnostics use schema version 1 on
-  stdout; `-v` prints stable-order stage timings to stderr. Internal `E0000`
-  includes compiler/input/command context lines.
-- Native `cc`/link failures print cc diagnostics plus `lang: error: C compiler
-  failed` and exit 1.
+`lang check` stops after sema. `lang run` builds/verifies the module and runs
+the VM; `lang verify` extracts obligations from contracts before lowering
+(§13); `lang build` emits native C (or IR/C with `--emit`).
 
-## Failure modes and debugging
+## Native backend
 
-- **Wrong diagnostic phase/position** — lexer scans whole file first; parser
-  left-to-right; sema order is type decls, signatures, main, bodies. Check
-  byte columns and caret tabs.
-- **M0/M1 regressions** — run `tests/run-tests.sh --ref --native build/<config>/lang`;
-  every conformance program is compared across VM, reference, and native.
-- **C vs Python divergence** — update `src/sema/sema.c` and
-  `tools/reference/refinterp.py` together with a conformance test and run
-  `--ref --native` (lesson L009).
-- **Signed overflow wrapped / trap mismatch** — VM and runtime use checked
-  helpers for signed add/sub/mul/neg/div/mod; unsigned wraps; optimizer never
-  folds a trapping operation. Native `rt_*` helpers are inline in `rt.h`.
-- **Generated C compile warning** — generated C is expected warning-free with
-  `-Wall -Wextra -Werror` (only `-Wno-infinite-recursion` is suppressed for
-  user recursion). Unused locals/stack/string tables are `(void)`-referenced.
-  Malicious string bytes are emitted as numeric byte arrays (no C injection).
-- **R0000 on valid input** — bytecode verifier/VM/runtime defect; verified
-  modules must not trap R0000 (except internal OOM/detail paths).
-- **E0000 on hostile input** — limits and decoder bounds must reject inputs
-  before recursion/allocation overflow; fuzz with `make fuzz`.
+`[codegen/emit_c]` lowers verified IR to C11 with `#line` directives and
+runtime calls (`ag_fn_N`, `ag_ty_N`, `ag_lN`, literal byte arrays, `_Static_assert`
+layout checks). `[driver/driver]` invokes `cc`/`$CC` with explicit argv
+(`-std=c11 -Wall -Wextra -Werror`, `-g`, config sanitizer flags, `-fdebug-
+prefix-map`, link inputs) into an atomic temp output, then installs the
+binary. Runtime `[runtime/rt.c]` implements traps, printing, allocation/
+string/buffer primitives, threads/channels/mutex/atomics, and trap frames
+(ABI version 3).
+
+## Toolkit and verification
+
+| Component | Role |
+|---|---|
+| `src/tools/fmt.c` | Lexer-driven canonical formatter (comment/trivia preserving, idempotent, width-aware, LSP shared API). |
+| `src/tools/lint.c` | Typed-AST lint rules `W0101`–`W0106`, suppression `W0199`, structured fixes; shared with LSP code actions. |
+| `src/tools/doc.c` | Parses `///` doc comments, generates/checks `docs/reference/stdlib`, validates completeness/tags. |
+| `src/tools/testcmd.c` | Self-describing test runner, docs extraction (`--docs`), timeouts/isolation/JSON. |
+| `src/tools/lsp.c` | JSON-RPC 2.0 stdio server over public compiler APIs; in-memory buffers, UTF-16 diagnostics, hover/def/completion/symbols/format/fixes. |
+| `src/tools/pkg.c` | Manifest/lock/resolver/vendor/cache and package CLI commands. |
+| `src/common/sha256.c` | Self-contained SHA-256 for lock/vendor/cache integrity. |
+| `stdlib/` | In-language stdlib + prelude; compiled by the same frontend. |
+| `src/verify/` | Contract obligation extraction, built-in/external solver, waivers, proof cache/reports. |
+
+## Configuration, caching, and reproducibility
+
+* `lang.toml`/`lang.lock` (when present) define name/version/entry/dependencies/
+  features and highest-wins/path resolution; the lock records resolved paths,
+  versions, feature sets, and SHA-256 hashes of dependency contents.
+* Cache keys include compiler version, profile/optimization flags, target,
+  resolved source identity, and all transitive dependency hashes/features;
+  cache lookup verifies the stored metadata/hash and refuses symlinks;
+  writes are atomic (temp + rename). `--no-cache` bypasses read/write.
+* Tiered compilation is not implemented in M4: compilation is whole-program
+  per invocation (one frontend/IR/C emission unit); incremental reuse is at
+  the native-binary cache level (exact cache key, safety-preserving). This is
+  documented in `spec/packages.md` §15.9.
+* Emitted C/IR ordering is deterministic for identical options/inputs; native
+  binaries are reproducible with `-fdebug-prefix-map`.
 
 ## Tests and gates
 
-- `make` builds `build/$(CONFIG)/lang` and `librt.a`; configs: `release`,
-  `debug`, `asan` (`-fsanitize=address,undefined -fno-sanitize-recover=all`),
-  `tsan` (`-fsanitize=thread`). All C sources compile with warnings-as-errors.
-- `make spec-check` validates feature matrix/coverage/budgets/anchors/deferred
-  probes against the built compiler.
-- `make unit` builds and runs host unit tests (`tests/unit/test_core.c`):
-  arena/bounds, bytecode v4 encode/decode/verify, M1/M2 VM ops, layout,
-  optimizer fold/elision/trap-preservation, emitter/IR determinism, runtime
-  helpers/allocator hooks/concurrency primitives.
-- `make test` runs `spec-check`, `tests/run-tests.sh --ref --native` (triple
-  VM/ref/native parity on all conformance tests including contracts and
-  `// verify:` annotations), FFI interop (`tests/ffi/run-ffi-tests.sh`),
-  golden IR/C snapshots (`tests/golden/check-goldens.sh`), deterministic
-  property programs (`tests/properties/run-properties.sh`), verify suite
-  (`tests/verify/run-verify-tests.sh`), security suite
-  (`tests/security/run-security-tests.sh`), debug/gdb suite
-  (`tests/debug/run-debug-tests.sh`), examples check
-  (`tests/examples/run-examples.sh`), and `scripts/check-forbidden.sh`.
-- `make verify`, `make security`, `make debug-test`, `make examples`,
-  `make release-dry-run`, and `make gate`/`make ci-local` wrap the M3 gates;
-  `scripts/ci-local.sh` and `.github/workflows/ci.yml` run the same matrix.
-- `make unit` includes M3 solver/obligation, bytecode v4 line-table, trap
-  formatting, and JSON diagnostic tests.
-- `make fuzz` builds libFuzzer targets (lexer, parser, typechecker, bytecode
-  loader, IR verifier) with `-fsanitize=fuzzer,address,undefined` and runs
-  bounded smoke runs on checked-in seed corpora.
-- `make tsan-test` builds `CONFIG=tsan` and runs concurrency conformance on
-  VM and native backends with TSan.
-- `make bench`/`bench-report` runs the C/Rust runtime baseline corpus and
-  compile-time budgets (`benchmarks/README.md`).
+* `make unit` — host unit tests (including manifest/lock/SHA-256/LSP/frontend
+  helpers, bytecode v5, optimizer, solver).
+* `make spec-check` — feature/grammar/keyword/builtin/diagnostic/trap/warning
+  budgets, docs anchors, deferred probes, docs-mode check.
+* `make CONFIG=<cfg> test` — spec-check, VM/reference/native parity, FFI,
+  goldens, properties, verify, security, debug, examples, stdlib DAG,
+  `lang test` stdlib/conformance/`--docs`, `lang doc --check`, fmt/lint corpus,
+  tool/package/cache/LSP/tree-sitter suites.
+* `make CONFIG=tsan tsan-test`, `make CONFIG=release fuzz`, `make bench`,
+  `make gate`/`scripts/ci-local.sh`, and `scripts/release.sh --dry-run` cover
+  concurrency, fuzz smoke, benchmarks/compile budgets, the full mirror, and
+  release artifacts.
 
-## Deferred beyond M3
+## Deferred beyond M4
 
 See `spec/00-overview.md` §00.6 and the `deferred.*` rows in
-`spec/features.toml`: control-flow sugar (`for`/loop/match-expression/
-patterns), declarations (globals/consts/generics/modules/methods/callbacks),
-floats/arrays/slices/raw pointers/nested aggregates/RC/drop/unchecked,
-string operations/indexing, warnings (`W####`), CLI test/bench/fmt/doc/lsp
-subcommands, aggressive optimizers/LTO, incremental/package builds, pointer/
-string/callback FFI, generic concurrency payloads/RAII guards/relaxed
-orderings/select/async, LSP/editors, and self-hosting. Contracts and
-`lang verify` are accepted in M3.
-
-## See also
-
-- [Normative overview and execution model](../../spec/00-overview.md)
-- [Runtime/backend specification](../../spec/runtime.md)
-- [Concurrency specification](../../spec/concurrency.md)
-- [FFI specification](../../spec/ffi.md)
-- [ABI reference](abi.md)
-- [Optimizer notes](optimizer.md)
-- [Diagnostic registry](../../spec/diagnostics.md)
-- [Feature matrix](../../spec/features.toml)
-- [Language reference](../reference/language.md)
-- [CLI reference](../reference/cli.md)
-- [Error reference](../reference/errors.md)
-- [Coverage map](../reference/coverage.md)
+`spec/features.toml`: LLVM/direct-machine-code backend, slices/pointers/generic
+collections of non-Copy types, closures/iterators/operators, traits,
+destructors/allocator interfaces, async/M:N runtime, network registry/git
+package fetch, incremental/tiered compilation, external package code execution,
+and self-hosting beyond the M0 bootstrap lane. LSP features listed as
+deferred in `spec/tooling.md` (rename/refactor across workspace, semantic
+tokens push, code lenses) are not implemented.

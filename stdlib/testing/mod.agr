@@ -1,0 +1,113 @@
+/// @module testing
+/// Assertion helpers for tests. Not auto-imported into normal code; import
+/// `testing` explicitly when writing test programs.
+///
+/// Failed assertions trap R0012 ("assertion failed") with exit code 101.
+///
+/// Stability: stable.
+
+/// Fail with R0012 unless `condition` is true.
+///
+/// Stability: stable.
+/// @param condition value to require
+/// @panics traps R0012 when condition is false
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     testing_expect_true(true);
+///     return 0;
+/// }
+/// ```
+void testing_expect_true(bool condition) {
+    assert(condition);
+}
+
+/// Fail with R0012 unless `condition` is false.
+///
+/// Stability: stable.
+/// @param condition value to require false
+/// @panics traps R0012 when condition is true
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     testing_expect_false(false);
+///     return 0;
+/// }
+/// ```
+void testing_expect_false(bool condition) {
+    assert(!condition);
+}
+
+/// Fail with R0012 unless two i32 values are equal.
+///
+/// Stability: stable.
+/// @param actual observed value
+/// @param expected expected value
+/// @panics traps R0012 when actual != expected
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     testing_expect_eq_i32(2, 2);
+///     return 0;
+/// }
+/// ```
+void testing_expect_eq_i32(i32 actual, i32 expected) {
+    assert(actual == expected);
+}
+
+/// Fail with R0012 unless two i64 values are equal.
+///
+/// Stability: stable.
+/// @param actual observed value
+/// @param expected expected value
+/// @panics traps R0012 when actual != expected
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     testing_expect_eq_i64(3, 3);
+///     return 0;
+/// }
+/// ```
+void testing_expect_eq_i64(i64 actual, i64 expected) {
+    assert(actual == expected);
+}
+
+/// Fail with R0012 unless two bool values are equal.
+///
+/// Stability: stable.
+/// @param actual observed value
+/// @param expected expected value
+/// @panics traps R0012 when actual != expected
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     testing_expect_eq_bool(true, true);
+///     return 0;
+/// }
+/// ```
+void testing_expect_eq_bool(bool actual, bool expected) {
+    assert(actual == expected);
+}
+
+/// Fail with R0012 unless two strings are byte-identical.
+///
+/// Stability: stable.
+/// @param actual observed value
+/// @param expected expected value
+/// @panics traps R0012 when actual != expected
+/// @cost O(length) comparison
+/// @example
+/// ```agr
+/// i32 main() {
+///     testing_expect_eq_str("ok", "ok");
+///     return 0;
+/// }
+/// ```
+void testing_expect_eq_str(str actual, str expected) {
+    assert(str_eq(actual, expected));
+}

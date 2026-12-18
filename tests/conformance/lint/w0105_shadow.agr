@@ -1,0 +1,15 @@
+// test: lint W0105 shadow
+// expect-lint: W0105
+// expect: 2
+// expect: 1
+i32 main() {
+    i32 x = 1;
+    {
+        i32 x = 2;
+        print_i32(x);
+        print_nl();
+    }
+    print_i32(x);
+    print_nl();
+    return 0;
+}

@@ -1,0 +1,64 @@
+==================
+hello world
+==================
+i32 main() {
+    print_str("hi");
+    print_nl();
+    return 0;
+}
+
+---
+
+(source_file
+  (top_decl
+    (function_decl
+      (type
+        (builtin_type))
+      (identifier)
+      (block
+        (expr_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (additive_expr
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (call_expr
+                              (identifier)
+                              (argument_list
+                                (or_expr
+                                  (and_expr
+                                    (equality_expr
+                                      (relational_expr
+                                        (additive_expr
+                                          (multiplicative_expr
+                                            (cast_expr
+                                              (unary_expr
+                                                (postfix_expr
+                                                  (string_literal))))))))))))))))))))))
+        (expr_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (additive_expr
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (call_expr
+                              (identifier))))))))))))
+        (return_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (additive_expr
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (int_literal)))))))))))))))

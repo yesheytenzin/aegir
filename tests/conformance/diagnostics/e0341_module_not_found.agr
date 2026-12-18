@@ -1,0 +1,7 @@
+// test: e0341_module_not_found
+// expect-error: E0341
+// expect-error-span: 4:1-4:2
+import definitely_missing_module;
+i32 main() {
+    return 0;
+}

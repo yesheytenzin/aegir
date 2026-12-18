@@ -1,107 +1,57 @@
-# Documentation coverage map (M3)
+# Specification, grammar, diagnostics, and documentation coverage
 
-This page maps every documentation-relevant M3 construct to its documentation
-home so a missing entry is visible. The normative sources are
-[`spec/`](../../spec/00-overview.md) and
-[`grammar/grammar.ebnf`](../../grammar/grammar.ebnf); the user-facing
-reference is [language.md](language.md), [cli.md](cli.md), and
-[errors.md](errors.md). `make spec-check` enforces the machine-checkable parts
-(feature rows, grammar productions, diagnostics, anchors, simplicity and
-compile budgets).
+This map links normative surfaces to their implementation, tests, and user
+documentation. `make spec-check` enforces the machine-checkable portions
+(`spec/features.toml`, grammar production coverage, keyword/builtin/diagnostic/
+trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 
-## Grammar productions
+## Spec files
 
-Every production in `grammar/grammar.ebnf` is documented in
-[language.md](language.md) and specified in `spec/01`–`spec/08`,
-`spec/concurrency.md`, `spec/ffi.md`, and `spec/runtime.md`, with tests named
-in `spec/features.toml`.
-
-| Production group | Productions | Documentation |
+| Spec | Normative scope | Docs |
 |---|---|---|
-| Program/declarations | `program`, `top_decl`, `extern_decl`, `struct_decl`, `field_decl`, `enum_decl`, `variant_decl`, `function_decl`, `contract_clause`, `param_list`, `param`, `type`, `builtin_type` | [Grammar summary](language.md#grammar-summary), [Declarations and functions](language.md#declarations-and-functions), `spec/ffi.md`, `spec/contracts.md` |
-| Statements/blocks | `block`, `block_item`, `statement`, `local_decl`, `if_stmt`, `while_stmt`, `loop_clause`, `match_stmt`, `match_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `expr_stmt`, `empty_stmt` | [Grammar summary](language.md#grammar-summary), [Statements](language.md#statements), `spec/contracts.md` |
-| Expressions | `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list` | [Grammar summary](language.md#grammar-summary), [Expressions and evaluation](language.md#expressions-and-evaluation), `spec/concurrency.md` |
-| Lexical | `identifier`, `letter`, `digit`, `int_literal`, `bool_literal`, `string_literal`, `string_char`, `escape`, `whitespace`, `line_comment`, `block_comment` | [Lexical structure](language.md#lexical-structure), `spec/01-lexical.md` |
+| `spec/00-overview.md` | goals, M4 model, deferred §00.6, conformance | README, guide index |
+| `spec/01-lexical.md` | bytes, keywords (31), literals, punctuation, limits | language reference |
+| `spec/02-grammar.md` | grammar conventions, expressions, M2–M4 additions | language reference, `grammar.ebnf` |
+| `spec/03-types.md` | types, builtins (34), arrays, generics, casts, match, scopes | language reference, stdlib |
+| `spec/04-expressions.md` | evaluation, arithmetic/traps, aggregates, arrays, strings | language reference |
+| `spec/05-statements.md` | blocks, assignment, control flow, `for`, match | language reference |
+| `spec/06-declarations.md` | functions, structs, enums, generics, extern, main | language reference |
+| `spec/07-memory.md` | Copy/move, borrows, cost model, Send/Share, heap, aggregates | language reference, internals/memory |
+| `spec/08-errors.md` | phases, diagnostics, traps, exit codes, JSON | errors, CLI |
+| `spec/concurrency.md` §10 | threads/channels/mutex/atomics, Send/Share | language reference |
+| `spec/ffi.md` §11 | value-only `extern "C"`, ABI/layout/safety | language reference |
+| `spec/runtime.md` §12 | native pipeline, bytecode v5, optimizer, librt, timing, security | internals/pipeline, optimizer, abi |
+| `spec/contracts.md` §13 | contracts, obligations, solvers, waivers, verify, traps | guide/tooling, errors |
+| `spec/modules.md` §14 | imports/resolution, prelude, module limits | guide/modules, internals/modules |
+| `spec/packages.md` §15 | manifest, lock, resolver, vendor/offline, cache | guide/modules, internals/packages |
+| `spec/style.md` §16 | canonical formatter rules | guide/tooling |
+| `spec/tooling.md` §17 | fmt/lint/doc/test/lsp/bench/color CLI contracts | CLI reference, guide/tooling |
+| `spec/stdlib.md` §18 | stdlib modules, APIs, conventions | generated stdlib reference, guide/stdlib |
+| `spec/diagnostics.md` §09 | 60 E codes, 14 R traps, 7 W warnings | errors reference (anchors for every code) |
+| `spec/version.md` §V | version alignment, compatibility, history | CHANGELOG, migration notes |
+| `spec/features.toml` | accepted/deferred feature matrix + conformance paths | spec-check |
+| `spec/budgets.toml` | simplicity/compile budgets | spec-check, bench |
 
-Production names are stable and checked against `spec/features.toml`
-`grammar_rules` by `spec-check`.
+## Diagnostics, traps, and warnings
 
-## Keywords, literals, operators, and types
+* Every registered code has an `<a id="CODE"></a>` entry in
+  [`docs/reference/errors.md`](errors.md) with meaning, fix example, and spec
+  sections; `check_spec.py` verifies both directions of the registry/anchor
+  mapping.
+* Compile diagnostics have conformance fixtures (`tests/conformance/
+  diagnostics/` and `tests/conformance/runtime/`) or, for package codes
+  `E0345`/`E0346` and runtime paths `E0000`/`R0004`/`R0005`, targeted tests in
+  `tests/tools/`, unit tests, and `tests/ffi/`.
+* Lint warnings have fixtures under `tests/conformance/lint/` and rule/fix
+  tests in `tests/tools/run_tool_tests.sh`.
 
-| Item | Documentation |
-|---|---|
-| 29 keywords (`void` `bool` `i32` `i64` `u32` `u64` `str` `chan` `mutex` `atomic` `true` `false` `if` `else` `while` `return` `break` `continue` `struct` `enum` `match` `mut` `as` `extern` `spawn` `requires` `ensures` `invariant` `decreases`) | [Lexical structure](language.md#lexical-structure), `spec/01-lexical.md` §01.5 |
-| Predeclared `Thread` type name and handle types | [Types and typing](language.md#types-and-typing), `spec/03-types.md` §03.13, `spec/concurrency.md` §10.1 |
-| Integer literals (`[0-9](_?[0-9])*`, range, contextual typing) | [Lexical structure](language.md#lexical-structure), [Types and typing](language.md#types-and-typing) |
-| String literals and escapes (`\n` `\t` `\\` `\"` `\0`) | [Lexical structure](language.md#lexical-structure) |
-| Boolean literals (`true`, `false`) | [Lexical structure](language.md#lexical-structure) |
-| Operators/punctuation `( ) { } ; , . : :: = => + - * / % ! == != < <= > >= && \|\| &` | [Lexical structure](language.md#lexical-structure), [Precedence and associativity](language.md#precedence-and-associativity) |
-| Struct/enum/match/cast/reference constructs | [Structs and enums](language.md#structs-and-enums), [Casts](language.md#casts), [Ownership, moves, and references](language.md#ownership-moves-and-references) |
-| FFI `extern "C"` declarations and FFI-safe types | [M2 additions](language.md#m2-additions), `spec/ffi.md` |
-| `spawn`, `Thread`, `chan`, `mutex`, `atomic`, Send/Share | [M2 additions](language.md#m2-additions), `spec/concurrency.md` |
-| Contracts `requires`/`ensures`/`invariant`/`decreases`, `result`, `old` | [M3 additions](language.md#m3-additions), `spec/contracts.md` §13 |
-| Debug frames, `#line`/DWARF, JSON diagnostics, `-v` timing | [M3 additions](language.md#m3-additions), [Debugging](../internals/debugging.md), `spec/runtime.md` §12.7–§12.8, `spec/08-errors.md` §08.9 |
+## Standard library and tooling coverage
 
-## Builtin functions
-
-| Builtin | Signature | Documentation |
+| Surface | Generated docs / guide | Tests |
 |---|---|---|
-| `print_i32` | `(i32) -> void` | [Builtin functions](language.md#builtin-functions) |
-| `print_i64` | `(i64) -> void` | [Builtin functions](language.md#builtin-functions) |
-| `print_u32` | `(u32) -> void` | [Builtin functions](language.md#builtin-functions) |
-| `print_u64` | `(u64) -> void` | [Builtin functions](language.md#builtin-functions) |
-| `print_str` | `(str) -> void` | [Builtin functions](language.md#builtin-functions) |
-| `print_bool` | `(bool) -> void` | [Builtin functions](language.md#builtin-functions) |
-| `print_nl` | `() -> void` | [Builtin functions](language.md#builtin-functions) |
-| `chan_create` / `chan_send` / `chan_recv` / `chan_close` | channel primitives | [Builtin functions](language.md#builtin-functions), `spec/concurrency.md` §10.2 |
-| `mutex_create` / `mutex_lock` / `mutex_unlock` | mutex primitives | [Builtin functions](language.md#builtin-functions), `spec/concurrency.md` §10.3 |
-| `atomic_create` / `atomic_load` / `atomic_store` / `atomic_add` / `atomic_cas` | seq_cst atomic i64 primitives | [Builtin functions](language.md#builtin-functions), `spec/concurrency.md` §10.3 |
-| `join` / `detach` | consume `Thread` handle | [Builtin functions](language.md#builtin-functions), `spec/concurrency.md` §10.1 |
-
-## CLI commands, flags, and backends
-
-| CLI/backend surface | Documentation |
-|---|---|
-| `lang run <file.agr> [--release] [-- args...]` | [CLI reference](cli.md), `spec/runtime.md` §12.1 |
-| `lang build <file.agr> [-o] [--emit=c\|ir] [-O0..-O3] [--release] [--no-check-elision] [--backend=c] [--link <input>]` | [CLI reference](cli.md), `spec/runtime.md` §12.1 |
-| `lang check <file.agr> [--json] [-v]` | [CLI reference](cli.md) |
-| `lang verify <file.agr> [--list] [--json] [--no-cache] [--timeout <ms>] [--solver <path>] [--allow-runtime] [-v]` | [CLI reference](cli.md), `spec/contracts.md` §13.9 |
-| `lang version` / `lang --help` | [CLI reference](cli.md), `spec/version.md` |
-| Exit codes and diagnostic/trap formats | [CLI reference](cli.md), [Error reference](errors.md), `spec/08-errors.md` |
-| Native C backend, bytecode v4, optimizer, librt ABI/layout | [Backend internals](../internals/pipeline.md), [ABI](../internals/abi.md), [Optimizer](../internals/optimizer.md), `spec/runtime.md` §12 |
-| Test/verify/security/debug/fuzz/property/bench/gate targets | [Pipeline](../internals/pipeline.md), [Security](../internals/security.md), [Release process](../internals/release-process.md), [Benchmarks](../../benchmarks/README.md), `spec/runtime.md` §12.6 |
-
-## Diagnostic and trap codes
-
-Every code from `spec/diagnostics.md` has an explicit anchor and a tested fix
-example in [errors.md](errors.md). The registry contains 53 compile-time codes
-(`E0000`, `E0101`–`E0107`, `E0201`–`E0205`, `E0301`–`E0333`,
-`E0401`–`E0407`) and 10 runtime trap codes (`R0000`–`R0009`), for 63
-documented codes total.
-
-| Group | Anchors |
-|---|---|
-| Internal | [`E0000`](errors.md#E0000) |
-| Lexical | [`E0101`](errors.md#E0101) … [`E0107`](errors.md#E0107) |
-| Syntax/limits | [`E0201`](errors.md#E0201) … [`E0205`](errors.md#E0205) |
-| Semantic (M0/M1) | [`E0301`](errors.md#E0301) … [`E0329`](errors.md#E0329), [`E0401`](errors.md#E0401) … [`E0407`](errors.md#E0407) |
-| FFI/spawn/Send (M2) | [`E0330`](errors.md#E0330) [`E0331`](errors.md#E0331) [`E0332`](errors.md#E0332) |
-| Contracts (M3) | [`E0333`](errors.md#E0333) |
-| Runtime traps | [`R0000`](errors.md#R0000) … [`R0009`](errors.md#R0009) |
-
-## Simplicity and budgets
-
-`make spec-check` prints budgets from [`spec/budgets.toml`](../../spec/budgets.toml):
-keywords 29/29, grammar productions 58/80, builtins 21/21, compile-time
-diagnostics 53/53, runtime traps 10/10. Compile-time budgets
-`max_hello_build_ms` and `max_hello_check_ms` are enforced by `make bench`
-(`tools/bench/run_bench.py --check --compile`).
-
-## See also
-
-- [Normative feature matrix](../../spec/features.toml)
-- [Normative diagnostic registry](../../spec/diagnostics.md)
-- [Normative budgets](../../spec/budgets.toml)
-- [Language reference](language.md)
-- [CLI reference](cli.md)
-- [Error reference](errors.md)
+| `stdlib/**/*.agr` | `docs/reference/stdlib/` (must match `lang doc --check`) | `tests/conformance/stdlib`, `tests/stdlib`, `lang test --docs`, DAG checker |
+| `examples/` | `examples/README.md`, guide/reference references | `tests/examples/run-examples.sh`, `lang fmt --check`, `lang lint` |
+| `benchmarks/` | `benchmarks/README.md`, `benchmarks/results/summary.md` | `make bench`, `lang bench --check --compile` |
+| Tree-sitter/editors | `grammar/tree-sitter/`, `editors/README.md` | `tests/tools/check_corpus.py` (CLI when installed, structural fallback) |
+| Packages/cache | `docs/internals/packages.md`, guide/modules | `tests/tools/run_pkg_cache_tests.py`, `tests/security` |
+| LSP | `docs/internals/lsp.md`, editors | `tests/lsp/run_lsp_tests.py` |

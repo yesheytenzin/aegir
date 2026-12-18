@@ -1,6 +1,6 @@
-# Debugging Aegir programs and the compiler (M3)
+# Debugging Aegir programs and the compiler (M4)
 
-Aegir M3 maps runtime failures and native debugger locations back to the exact
+Aegir M4 maps runtime failures and native debugger locations back to the exact
 `.agr` source span. Normative behavior is in
 [`spec/runtime.md` §12.7–§12.8](../../spec/runtime.md) and
 [`spec/08-errors.md` §08.2](../../spec/08-errors.md).
@@ -21,11 +21,11 @@ The first line (`runtime error[R####]: <message>`) is exact per the registry in
 `  at <file>:<line>:<col> in <func>`. Output is capped at 32 frames; if deeper,
 a final line `  ... <N> more frames` appears. C/runtime frames are filtered out
 (`rt_frame_enter`/`rt_trap_report` only record Aegir functions). Threads that
-trap print their own Aegir frames; no thread id/name is printed in M3. There is
+trap print their own Aegir frames; no thread id/name is printed in M4. There is
 no C stack leak or allocation in the unwind path: the runtime writes a fixed
 thread-local frame array.
 
-* **Bytecode/VM and reference interpreter**: bytecode v4 carries a parallel
+* **Bytecode/VM and reference interpreter**: bytecode v5 carries a parallel
   line/column table for every instruction; the VM and
   `tools/reference/refinterp.py` maintain the same frame stack, so triple
   backend parity includes exact trap reports.
@@ -35,7 +35,7 @@ thread-local frame array.
   file names are encoded as C string literals; NUL bytes are escaped
   length-safely by the runtime writer.
 * **Release vs debug**: trap reports and frame locations are always enabled in
-  M3 (debugs builds include full DWARF from `cc -g`; release binaries also pass
+  M4 (debug builds include full DWARF from `cc -g`; release binaries also pass
   `-g` and include line tables by default). Stripped binaries lose DWARF but
   keep Aegir's own trap reports because frame data is compiled into `librt`
   structures and string literals, not read from symbols.
@@ -51,9 +51,9 @@ slots), generated functions `ag_fn_<index>`. C backend temporary variables are
 GDB example (`gdb` is installed in the development environment):
 
 ```sh
-build/debug/lang build examples/m3_tour.agr -o build/debug/m3_tour
+build/debug/lang build examples/tour/m3_tour.agr -o build/debug/m3_tour
 gdb -q build/debug/m3_tour
-(gdb) break examples/m3_tour.agr:6
+(gdb) break examples/tour/m3_tour.agr:7
 (gdb) run
 (gdb) bt
 (gdb) info locals
@@ -66,7 +66,7 @@ Limitations:
   can collapse frames; use `-O0` for source-line stepping and local inspection.
 * The VM (`lang run`) is not a native debugger target; use `--emit=ir` (with
   `@line:col` per instruction) or trap reports. There is no separate DWARF
-  emitter for bytecode in M3.
+  emitter for bytecode in M4.
 * The C backend prefixes function names for safety; break on `.agr` lines or
   `ag_fn_N`. Compiler-produced temporaries and `ag_val` unions are visible but
   not language-level names.
@@ -118,7 +118,7 @@ gdb work on them with the Aegir line table.
 `lang: internal error[E0000]: <detail>` includes context lines:
 
 ```text
-  compiler: aegir 0.4.0-m3
+  compiler: aegir 0.5.0-m4
   input: <path>
   command: <argv joined by spaces>
 ```

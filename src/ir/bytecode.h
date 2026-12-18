@@ -43,7 +43,7 @@
  *       imm           u64
  */
 
-#define BC_VERSION 4u
+#define BC_VERSION 5u
 #define BC_INSTR_SIZE 24u
 #define BC_HEADER_SIZE 24u
 #define BC_MAX_STRING_LEN 65535u
@@ -130,6 +130,13 @@ typedef enum BcOp {
     BC_FIELD_SET_REF,
     BC_SPAWN,
     BC_CONTRACT_CHECK,
+    BC_EQ_STR,
+    BC_NE_STR,
+    BC_ARRAY_NEW,
+    BC_ARRAY_GET,
+    BC_ARRAY_SET_LOCAL,
+    BC_SLOT_LOAD,
+    BC_SLOT_STORE,
     BC_OP_COUNT
 } BcOp;
 
@@ -153,7 +160,8 @@ typedef struct BcVariantDef {
 
 typedef struct BcTypeDef {
     uint32_t kind; /* TypeKind */
-    TypeId base;   /* reference target for TY_REF_SHARED/TY_REF_MUT */
+    TypeId base;   /* reference target or array element type */
+    uint32_t array_len; /* array length for TY_ARRAY */
     uint32_t nfields;
     TypeId *field_types;
     uint32_t nvariants;

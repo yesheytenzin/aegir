@@ -31,6 +31,19 @@ typedef enum BuiltinId {
     BI_ATOMIC_CAS,
     BI_JOIN,
     BI_DETACH,
+    BI_STR_LEN,
+    BI_STR_BYTE,
+    BI_STR_SLICE,
+    BI_STR_CONCAT,
+    BI_STR_EQ,
+    BI_ASSERT,
+    BI_BUF_NEW,
+    BI_BUF_RESERVE,
+    BI_BUF_FREE,
+    BI_SLOT_LOAD,
+    BI_SLOT_STORE,
+    BI_EPRINT_STR,
+    BI_EPRINT_NL,
     BI_COUNT
 } BuiltinId;
 
@@ -59,5 +72,10 @@ extern const BuiltinSig SEMA_BUILTINS[BI_COUNT];
  * Returns true on success; on the first semantic error sets diag and returns
  * false. */
 bool sema_check(Program *prog, const SourceFile *src, Arena *arena, Diag *diag);
+
+/* Typecheck a library/module source that need not define `main` (used by
+ * `lang lint` and tooling). If a `main` exists it is still validated. */
+bool sema_check_library(Program *prog, const SourceFile *src, Arena *arena,
+                        Diag *diag);
 
 #endif

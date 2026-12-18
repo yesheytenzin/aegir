@@ -1,5 +1,5 @@
-(* Aegir M3 — normative EBNF grammar.
-   Version: 0.4.0-m3
+(* Aegir M4 — normative EBNF grammar.
+   Version: 0.5.0-m4
    Authority: this file is authoritative for syntax; spec/02-grammar.md
    explains it and MUST agree with it. Terminal classes are defined in
    spec/01-lexical.md.
@@ -9,43 +9,54 @@
      ,      concatenation         |      alternation
      "..."  literal token/keyword
 
-   Lookahead: at most two tokens. At top level `struct` and `enum` start type
-   declarations, `extern` starts an extern_decl, and a builtin type keyword,
-   `&`, or `IDENT IDENT` starts a function declaration. After a function's
-   `)` or a while's `)` the clause keywords `requires`/`ensures` or
-   `invariant`/`decreases` start contract clauses (all clauses precede the
-   body/statement). In a block item position
+   Lookahead: at most two tokens. At top level `import` starts an import_decl,
+   `struct` and `enum` start type declarations, `extern` starts an extern_decl,
+   and a builtin type keyword, `&`, or `IDENT` starts a function declaration.
+   After a function's `)` or a while's `)` the clause keywords
+   `requires`/`ensures` or `invariant`/`decreases` start contract clauses
+   (all clauses precede the body/statement). In a block item position
    a builtin type keyword, a reference type declaration shape
    `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts local_decl; `IDENT "="`
-   and lvalue assignments start assign_stmt; other IDENT or `spawn` starts
-   expr_stmt. In expression position `IDENT "("` is a call, `IDENT "::"` is an
-   enum variant constructor, `IDENT "{"` is a struct literal, and `spawn`
-   starts a spawn_expr. Local declarations are not statements of their own:
-   they are block_items and are rejected as unbraced if/while bodies (E0204).
-   `Thread` is a predeclared type identifier (not a keyword).
+   and lvalue assignments start assign_stmt; other IDENT, `(` starts
+   expr_stmt; `[`, `if`, `while`, `for`, `match`, `return`, `break`,
+   `continue`, `;` select their productions. In expression position
+   `IDENT "("` is a call, `IDENT "::"` is an enum variant constructor,
+   `IDENT "{"` is a struct literal, `IDENT "[" TYPE... "]"` followed by
+   `(`, `{`, or `::` supplies explicit generic type arguments, `[` starts an
+   array literal, and `spawn` starts a spawn_expr. Local declarations are not
+   statements of their own: they are block_items and are rejected as unbraced
+   if/while/for bodies (E0204).
+   `buf` is a predeclared type identifier and `Thread` is a predeclared handle
+   type identifier (neither is a keyword). `Option`/`Result` come from the
+   auto-imported prelude module (spec/modules.md §14).
    Limits (identifier length, literal size, nesting depth, parameter count,
-   file size, aggregate/field/variant counts) are normative in spec/01.9 and
-   spec/02.6; they are not expressible in plain EBNF. *)
+   file size, aggregate/field/variant/generic/array limits) are normative in
+   spec/01.9 and spec/02.6; they are not expressible in plain EBNF. *)
 
-program            = { top_decl } , ? end of input (position per spec/01.2) ? ;
+program            = { import_decl | top_decl } , ? end of input (position per spec/01.2) ? ;
 
+import_decl        = "import" , identifier , { "::" , identifier } , ";" ;
 top_decl           = function_decl | extern_decl | struct_decl | enum_decl ;
 extern_decl        = "extern" , string_literal , type , identifier ,
                      "(" , [ param_list ] , ")" , ";" ;
-struct_decl        = "struct" , identifier , "{" , field_decl ,
-                     { field_decl } , "}" ;
+struct_decl        = "struct" , identifier , [ generic_params ] , "{" ,
+                     field_decl , { field_decl } , "}" ;
 field_decl         = type , identifier , ";" ;
-enum_decl          = "enum" , identifier , "{" , variant_decl ,
-                     { "," , variant_decl } , "}" ;
+enum_decl          = "enum" , identifier , [ generic_params ] , "{" ,
+                     variant_decl , { "," , variant_decl } , "}" ;
 variant_decl       = identifier ,
                      [ "(" , type , { "," , type } , ")" ] ;
 
-function_decl      = type , identifier , "(" , [ param_list ] , ")" ,
-                     { contract_clause } , block ;
+generic_params     = "[" , identifier , { "," , identifier } , "]" ;
+type_args          = "[" , type , { "," , type } , "]" ;
+
+function_decl      = type , identifier , [ generic_params ] , "(" ,
+                     [ param_list ] , ")" , { contract_clause } , block ;
 contract_clause    = ( "requires" | "ensures" ) , expression , ";" ;
 param_list         = param , { "," , param } ;
 param              = type , identifier ;
-type               = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ;
+type               = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ,
+                     [ type_args ] ) , [ "[" , int_literal , "]" ] ;
 builtin_type       = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str"
                    | "chan" | "mutex" | "atomic" ;
 
@@ -54,6 +65,7 @@ block_item         = statement | local_decl ;
 statement          = block
                    | if_stmt
                    | while_stmt
+                   | for_stmt
                    | match_stmt
                    | return_stmt
                    | break_stmt
@@ -68,6 +80,9 @@ if_stmt            = "if" , "(" , expression , ")" , statement ,
 while_stmt         = "while" , "(" , expression , ")" , { loop_clause } ,
                      statement ;
 loop_clause        = ( "invariant" | "decreases" ) , expression , ";" ;
+for_stmt           = "for" , "(" , ( local_decl | ";" ) , expression , ";" ,
+                     [ ( lvalue , "=" , expression ) | expression ] , ")" ,
+                     statement ;
 match_stmt         = "match" , "(" , expression , ")" , "{" ,
                      { match_arm } , "}" ;
 match_arm          = pattern , "=>" , statement ;
@@ -77,7 +92,7 @@ return_stmt        = "return" , [ expression ] , ";" ;
 break_stmt         = "break" , ";" ;
 continue_stmt      = "continue" , ";" ;
 assign_stmt        = lvalue , "=" , expression , ";" ;
-lvalue             = identifier , { "." , identifier }
+lvalue             = identifier , { "." , identifier | "[" , expression , "]" }
                    | "*" , identifier ;
 expr_stmt          = expression , ";" ;
 empty_stmt         = ";" ;
@@ -95,21 +110,24 @@ unary_expr         = "-" , unary_expr
                    | "*" , unary_expr
                    | "&" , [ "mut" ] , unary_expr
                    | postfix_expr ;
-postfix_expr       = primary_expr , { "." , identifier } ;
+postfix_expr       = primary_expr ,
+                     { "." , identifier | "[" , expression , "]" } ;
 primary_expr       = int_literal
                    | bool_literal
                    | string_literal
+                   | array_literal
                    | call_expr
                    | variant_expr
                    | struct_lit
                    | spawn_expr
                    | identifier
                    | "(" , expression , ")" ;
-call_expr          = identifier , "(" , [ argument_list ] , ")" ;
-variant_expr       = identifier , "::" , identifier ,
+array_literal      = "[" , [ expression , { "," , expression } ] , "]" ;
+call_expr          = identifier , [ type_args ] , "(" , [ argument_list ] , ")" ;
+variant_expr       = identifier , [ type_args ] , "::" , identifier ,
                      [ "(" , [ argument_list ] , ")" ] ;
 spawn_expr         = "spawn" , identifier , "(" , [ argument_list ] , ")" ;
-struct_lit         = identifier , "{" ,
+struct_lit         = identifier , [ type_args ] , "{" ,
                      [ field_init , { "," , field_init } ] , "}" ;
 field_init         = identifier , ":" , expression ;
 argument_list      = expression , { "," , expression } ;

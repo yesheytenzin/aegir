@@ -1,0 +1,392 @@
+==================
+imports, generics, arrays, for, contracts
+==================
+import collections::vec;
+
+struct Pair[T] {
+    T first;
+    T second;
+}
+
+enum Box[T] {
+    Empty,
+    Some(T)
+}
+
+T pick[T](Option[T] v) requires true;
+{
+    i32[3] a = [1, 2, 3];
+    i32 s = 0;
+    for (i64 i = 0; i < 3; i = i + 1) {
+        s = s + a[i];
+    }
+    return v.value;
+}
+
+---
+
+(source_file
+  (import_decl
+    (module_path
+      (identifier)
+      (identifier)))
+  (top_decl
+    (struct_decl
+      (identifier)
+      (generic_params
+        (identifier))
+      (field_decl
+        (type
+          (identifier))
+        (identifier))
+      (field_decl
+        (type
+          (identifier))
+        (identifier))))
+  (top_decl
+    (enum_decl
+      (identifier)
+      (generic_params
+        (identifier))
+      (variant_decl
+        (identifier))
+      (variant_decl
+        (identifier)
+        (type
+          (identifier)))))
+  (top_decl
+    (function_decl
+      (type
+        (identifier))
+      (identifier)
+      (generic_params
+        (identifier))
+      (param_list
+        (param
+          (type
+            (identifier)
+            (type_args
+              (type
+                (identifier))))
+          (identifier)))
+      (contract_clause
+        (or_expr
+          (and_expr
+            (equality_expr
+              (relational_expr
+                (additive_expr
+                  (multiplicative_expr
+                    (cast_expr
+                      (unary_expr
+                        (postfix_expr
+                          (bool_literal)))))))))))
+      (block
+        (local_decl
+          (type
+            (builtin_type)
+            (int_literal))
+          (identifier)
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (additive_expr
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (array_literal
+                              (or_expr
+                                (and_expr
+                                  (equality_expr
+                                    (relational_expr
+                                      (additive_expr
+                                        (multiplicative_expr
+                                          (cast_expr
+                                            (unary_expr
+                                              (postfix_expr
+                                                (int_literal))))))))))
+                              (or_expr
+                                (and_expr
+                                  (equality_expr
+                                    (relational_expr
+                                      (additive_expr
+                                        (multiplicative_expr
+                                          (cast_expr
+                                            (unary_expr
+                                              (postfix_expr
+                                                (int_literal))))))))))
+                              (or_expr
+                                (and_expr
+                                  (equality_expr
+                                    (relational_expr
+                                      (additive_expr
+                                        (multiplicative_expr
+                                          (cast_expr
+                                            (unary_expr
+                                              (postfix_expr
+                                                (int_literal)))))))))))))))))))))
+        (local_decl
+          (type
+            (builtin_type))
+          (identifier)
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (additive_expr
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (int_literal)))))))))))
+        (for_stmt
+          (local_decl
+            (type
+              (builtin_type))
+            (identifier)
+            (or_expr
+              (and_expr
+                (equality_expr
+                  (relational_expr
+                    (additive_expr
+                      (multiplicative_expr
+                        (cast_expr
+                          (unary_expr
+                            (postfix_expr
+                              (int_literal)))))))))))
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (additive_expr
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (identifier))))))
+                  (additive_expr
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (int_literal))))))))))
+          (lvalue
+            (identifier))
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (additive_expr
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (identifier)))))
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (int_literal))))))))))
+          (block
+            (assign_stmt
+              (lvalue
+                (identifier))
+              (or_expr
+                (and_expr
+                  (equality_expr
+                    (relational_expr
+                      (additive_expr
+                        (multiplicative_expr
+                          (cast_expr
+                            (unary_expr
+                              (postfix_expr
+                                (identifier)))))
+                        (multiplicative_expr
+                          (cast_expr
+                            (unary_expr
+                              (postfix_expr
+                                (identifier)
+                                (or_expr
+                                  (and_expr
+                                    (equality_expr
+                                      (relational_expr
+                                        (additive_expr
+                                          (multiplicative_expr
+                                            (cast_expr
+                                              (unary_expr
+                                                (postfix_expr
+                                                  (identifier))))))))))))))))))))))
+        (return_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (additive_expr
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (identifier)
+                            (identifier)))))))))))))))
+
+==================
+match and struct literal
+==================
+enum Option[T] { None, Some(T) }
+i32 main() {
+    Option[i32] o = Option[i32]::Some(1);
+    Point p = Point { x: 1, y: 2 };
+    match (o) {
+        Option::Some(v) => { return v; }
+        Option::None => { return 0; }
+    }
+    return 0;
+}
+---
+
+(source_file
+  (top_decl
+    (enum_decl
+      (identifier)
+      (generic_params
+        (identifier))
+      (variant_decl
+        (identifier))
+      (variant_decl
+        (identifier)
+        (type
+          (identifier)))))
+  (top_decl
+    (function_decl
+      (type
+        (builtin_type))
+      (identifier)
+      (block
+        (local_decl
+          (type
+            (identifier)
+            (type_args
+              (type
+                (builtin_type))))
+          (identifier)
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (additive_expr
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (variant_expr
+                              (identifier)
+                              (type_args
+                                (type
+                                  (builtin_type)))
+                              (identifier)
+                              (argument_list
+                                (or_expr
+                                  (and_expr
+                                    (equality_expr
+                                      (relational_expr
+                                        (additive_expr
+                                          (multiplicative_expr
+                                            (cast_expr
+                                              (unary_expr
+                                                (postfix_expr
+                                                  (int_literal))))))))))))))))))))))
+        (local_decl
+          (type
+            (identifier))
+          (identifier)
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (additive_expr
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (struct_lit
+                              (identifier)
+                              (field_init
+                                (identifier)
+                                (or_expr
+                                  (and_expr
+                                    (equality_expr
+                                      (relational_expr
+                                        (additive_expr
+                                          (multiplicative_expr
+                                            (cast_expr
+                                              (unary_expr
+                                                (postfix_expr
+                                                  (int_literal)))))))))))
+                              (field_init
+                                (identifier)
+                                (or_expr
+                                  (and_expr
+                                    (equality_expr
+                                      (relational_expr
+                                        (additive_expr
+                                          (multiplicative_expr
+                                            (cast_expr
+                                              (unary_expr
+                                                (postfix_expr
+                                                  (int_literal))))))))))))))))))))))
+        (match_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (additive_expr
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (identifier))))))))))
+          (match_arm
+            (pattern
+              (identifier)
+              (identifier)
+              (identifier))
+            (block
+              (return_stmt
+                (or_expr
+                  (and_expr
+                    (equality_expr
+                      (relational_expr
+                        (additive_expr
+                          (multiplicative_expr
+                            (cast_expr
+                              (unary_expr
+                                (postfix_expr
+                                  (identifier)))))))))))))
+          (match_arm
+            (pattern
+              (identifier)
+              (identifier))
+            (block
+              (return_stmt
+                (or_expr
+                  (and_expr
+                    (equality_expr
+                      (relational_expr
+                        (additive_expr
+                          (multiplicative_expr
+                            (cast_expr
+                              (unary_expr
+                                (postfix_expr
+                                  (int_literal))))))))))))))
+        (return_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (additive_expr
+                    (multiplicative_expr
+                      (cast_expr
+                        (unary_expr
+                          (postfix_expr
+                            (int_literal)))))))))))))))

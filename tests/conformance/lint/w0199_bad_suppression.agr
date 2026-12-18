@@ -1,0 +1,6 @@
+// test: lint W0199 invalid suppression
+// expect-lint: W0199
+// lint: allow(W9999): unknown rule
+i32 main() {
+    return 0;
+}

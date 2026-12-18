@@ -10,14 +10,20 @@ import pathlib, re, sys
 root = pathlib.Path('.').resolve()
 required = [
     'README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'VERSION',
-    'spec/contracts.md', 'spec/diagnostics.md', 'spec/version.md',
+    'spec/modules.md', 'spec/packages.md', 'spec/style.md', 'spec/tooling.md',
+    'spec/stdlib.md', 'spec/contracts.md', 'spec/diagnostics.md',
+    'spec/version.md', 'spec/features.toml', 'spec/budgets.toml',
     'docs/reference/cli.md', 'docs/reference/errors.md',
     'docs/reference/language.md', 'docs/reference/coverage.md',
+    'docs/reference/stdlib/index.md',
     'docs/internals/debugging.md', 'docs/internals/security.md',
     'docs/internals/trusted-core.md', 'docs/internals/release-process.md',
     'docs/internals/unsafe-audit.md', 'docs/internals/pipeline.md',
-    'docs/internals/abi.md', 'docs/guide/migration/0.4.0-m3.md',
-    'examples/m3_tour.agr',
+    'docs/internals/abi.md', 'docs/internals/tools.md',
+    'docs/internals/packages.md', 'docs/internals/lsp.md',
+    'docs/guide/migration/0.5.0-m4.md', 'docs/rfcs/README.md',
+    'examples/tour/m3_tour.agr', 'examples/README.md',
+    'grammar/tree-sitter/grammar.js', 'editors/README.md',
 ]
 missing = [p for p in required if not (root / p).is_file()]
 if missing:

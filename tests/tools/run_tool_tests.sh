@@ -1,0 +1,274 @@
+#!/bin/sh
+# Tool/CLI contract tests: CLI flags/help/JSON/colors, fmt, lint, doc, test
+# runner, package/cache, stdlib DAG, tree-sitter/editors, and docs checks.
+set -eu
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
+LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/lang}}
+PYTHON=${PYTHON:-python3}
+cd "$ROOT"
+LANG_BIN=$(CDPATH= cd -- "$(dirname -- "$LANG_BIN")" && pwd)/$(basename "$LANG_BIN")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/aegir-tools.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+PASS=0
+FAIL=0
+pass() { PASS=$((PASS + 1)); echo "PASS tools/$1"; }
+fail() { FAIL=$((FAIL + 1)); echo "FAIL tools/$1${2:+: $2}"; }
+check_rc() { # name expected_rc cmd...
+    name=$1; want=$2; shift 2
+    set +e
+    "$@" >"$TMP/out" 2>"$TMP/err"
+    rc=$?
+    set -e
+    if [ "$rc" = "$want" ]; then pass "$name"; else fail "$name" "rc=$rc want=$want out=$(head -c 200 "$TMP/out") err=$(head -c 300 "$TMP/err")"; fi
+}
+
+# ---------------- CLI contract ----------------
+check_rc version 0 "$LANG_BIN" version
+if [ "$(cat "$TMP/out")" = "aegir $(cat VERSION)" ]; then pass version-string; else fail version-string; fi
+check_rc help 0 "$LANG_BIN" --help
+if cmp -s "$TMP/out" tests/golden/cli_help.txt; then pass help-snapshot; else fail help-snapshot "help differs from tests/golden/cli_help.txt"; fi
+check_rc no-args 2 "$LANG_BIN"
+if grep -q "missing command" "$TMP/err"; then pass missing-command; else fail missing-command; fi
+check_rc unknown-cmd 2 "$LANG_BIN" chek
+if grep -q "did you mean 'check'" "$TMP/err"; then pass unknown-suggestion; else fail unknown-suggestion "$(cat "$TMP/err")"; fi
+check_rc version-extra 2 "$LANG_BIN" version extra
+for sub in fmt lint doc test bench lsp; do
+    check_rc "help-$sub" 0 "$LANG_BIN" "$sub" --help
+done
+for sub in fmt lint doc test; do
+    "$LANG_BIN" "$sub" --help > "$TMP/out" 2>/dev/null
+    if grep -q "usage: lang $sub" "$TMP/out"; then :; else fail "help-usage-$sub" "$(cat "$TMP/out")"; fi
+done
+
+cat > "$TMP/bad.agr" <<'AGR'
+i32 main() {
+    i32 x = true;
+    return 0;
+}
+AGR
+check_rc compile-error 1 "$LANG_BIN" check "$TMP/bad.agr"
+if grep -q "error\[E0304\]" "$TMP/err"; then pass compile-error-code; else fail compile-error-code; fi
+check_rc compile-json 1 "$LANG_BIN" check "$TMP/bad.agr" --json
+"$PYTHON" - "$TMP/out" <<'PY' && pass compile-json-schema || fail compile-json-schema
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["schema_version"]==1 and d["diagnostics"][0]["code"]=="E0304"
+assert d["diagnostics"][0]["severity"]=="error"
+PY
+check_rc color-always 1 "$LANG_BIN" --color=always check "$TMP/bad.agr"
+if grep -q "$(printf '\033')\[31m" "$TMP/err"; then pass color-always; else fail color-always; fi
+check_rc color-never 1 "$LANG_BIN" --color=never check "$TMP/bad.agr"
+if grep -q "$(printf '\033')" "$TMP/err"; then fail color-never; else pass color-never; fi
+check_rc no-color-flag 1 "$LANG_BIN" --no-color check "$TMP/bad.agr"
+if grep -q "$(printf '\033')" "$TMP/err"; then fail no-color-flag; else pass no-color-flag; fi
+set +e
+NO_COLOR=1 "$LANG_BIN" check "$TMP/bad.agr" 2>"$TMP/nc.err"
+set -e
+if grep -q "$(printf '\033')" "$TMP/nc.err"; then fail no-color-env; else pass no-color-env; fi
+check_rc color-invalid 2 "$LANG_BIN" --color=purple check "$TMP/bad.agr"
+check_rc max-errors-ok 1 "$LANG_BIN" --max-errors 1 check "$TMP/bad.agr"
+check_rc max-errors-bad 2 "$LANG_BIN" --max-errors 0 check "$TMP/bad.agr"
+
+# ---------------- fmt ----------------
+cat > "$TMP/raw.agr" <<'AGR'
+// header comment 😀
+i32 main(){i32 x=1;if(x>0){print_i32(x);print_nl();}/* inline */
+return 0;}
+AGR
+cp "$TMP/raw.agr" "$TMP/fmt.agr"
+check_rc fmt-run 0 "$LANG_BIN" fmt "$TMP/fmt.agr"
+cp "$TMP/fmt.agr" "$TMP/fmt1.agr"
+check_rc fmt-idempotent 0 "$LANG_BIN" fmt "$TMP/fmt.agr"
+if cmp -s "$TMP/fmt.agr" "$TMP/fmt1.agr"; then pass fmt-idempotent-same; else fail fmt-idempotent-same; fi
+if grep -q "header comment 😀" "$TMP/fmt.agr" && grep -q "inline" "$TMP/fmt.agr"; then pass fmt-comments; else fail fmt-comments; fi
+if grep -q "$(printf '\r')" "$TMP/fmt.agr"; then fail fmt-no-cr; else pass fmt-no-cr; fi
+check_rc fmt-check-clean 0 "$LANG_BIN" fmt --check "$TMP/fmt.agr"
+printf 'i32 main(){return 0;}\n' > "$TMP/unfmt.agr"
+cp "$TMP/unfmt.agr" "$TMP/unfmt.bak"
+check_rc fmt-check-dirty 1 "$LANG_BIN" fmt --check "$TMP/unfmt.agr"
+if cmp -s "$TMP/unfmt.agr" "$TMP/unfmt.bak" && grep -q '^--- ' "$TMP/out" && grep -q '^+++ ' "$TMP/out"; then pass fmt-check-diff; else fail fmt-check-diff; fi
+"$LANG_BIN" fmt --stdin < "$TMP/unfmt.agr" > "$TMP/stdin.out"
+if "$LANG_BIN" fmt --check --stdin < "$TMP/stdin.out" >/dev/null 2>&1 && grep -q "i32 main() {" "$TMP/stdin.out"; then pass fmt-stdin; else fail fmt-stdin; fi
+check_rc fmt-stdin-json-dirty 1 "$LANG_BIN" fmt --stdin --check --json < "$TMP/unfmt.agr"
+"$PYTHON" - "$TMP/out" <<'PY' && pass fmt-stdin-json-schema || fail fmt-stdin-json-schema
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["schema_version"]==1 and d["changed"] is True and d["ok"] is True
+PY
+check_rc fmt-stdin-json-clean 0 "$LANG_BIN" fmt --stdin --check --json < "$TMP/fmt.agr"
+check_rc fmt-stdin-check-dirty 1 "$LANG_BIN" fmt --stdin --check < "$TMP/unfmt.agr"
+check_rc fmt-stdin-check-clean 0 "$LANG_BIN" fmt --stdin --check < "$TMP/fmt.agr"
+printf 'i32 main() {\r\n    // héllo\r\n    print_str("héllo");\r\n    print_nl();\r\n    return 0;\r\n}\r\n' > "$TMP/crlf.agr"
+check_rc fmt-crlf 0 "$LANG_BIN" fmt "$TMP/crlf.agr"
+if grep -q "$(printf '\r')" "$TMP/crlf.agr"; then fail fmt-crlf-normalized; else pass fmt-crlf-normalized; fi
+if grep -q 'héllo' "$TMP/crlf.agr"; then pass fmt-unicode; else fail fmt-unicode; fi
+printf 'i32 main() { print_i64(1); print_i64(2); print_i64(3); print_i64(4); print_i64(5); print_nl(); return 0; }\n' > "$TMP/long.agr"
+check_rc fmt-width 0 "$LANG_BIN" fmt --line-width=40 "$TMP/long.agr"
+"$PYTHON" - "$TMP/long.agr" <<'PY' && pass fmt-width-wraps || fail fmt-width-wraps
+import sys
+lines=open(sys.argv[1]).read().splitlines()
+assert max(len(l) for l in lines) <= 48, lines
+PY
+printf 'i32 main() { i32 x = ; }\n' > "$TMP/parsebad.agr"
+cp "$TMP/parsebad.agr" "$TMP/parsebad.bak"
+check_rc fmt-parse-error 1 "$LANG_BIN" fmt "$TMP/parsebad.agr"
+if cmp -s "$TMP/parsebad.agr" "$TMP/parsebad.bak"; then pass fmt-parse-no-write; else fail fmt-parse-no-write; fi
+check_rc fmt-parse-json 1 "$LANG_BIN" fmt --json "$TMP/parsebad.agr"
+"$PYTHON" - "$TMP/out" <<'PY' && pass fmt-parse-json-schema || fail fmt-parse-json-schema
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["schema_version"]==1 and d["diagnostics"][0]["code"]=="E0203"
+PY
+for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
+    if ! "$LANG_BIN" fmt --check "$f" >/dev/null 2>&1; then fail fmt-corpus-clean "$f"; fi
+done
+pass fmt-corpus-clean
+
+# ---------------- lint ----------------
+for spec in "w0101_unused W0101" "w0102_unreachable W0102" "w0103_ignored_result W0103" "w0104_redundant_cast W0104" "w0105_shadow W0105" "w0106_empty_block W0106" "w0199_bad_suppression W0199"; do
+    set -- $spec
+    f="tests/conformance/lint/$1.agr"; code=$2
+    set +e
+    "$LANG_BIN" lint "$f" --json >"$TMP/lint.json" 2>"$TMP/lint.err"
+    rc=$?
+    set -e
+    if [ "$rc" = "1" ] && "$PYTHON" - "$TMP/lint.json" "$code" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["schema_version"]==1 and d["ok"] is False and d["count"]>=1
+assert any(x["code"]==sys.argv[2] for x in d["diagnostics"]), d
+PY
+    then pass "lint-$code"; else fail "lint-$code" "rc=$rc $(cat "$TMP/lint.err")"; fi
+done
+cat > "$TMP/suppressed.agr" <<'AGR'
+i32 main() {
+    // lint: allow(W0101): intentional unused sentinel for test
+    i32 unused = 1;
+    return 0;
+}
+AGR
+check_rc lint-suppressed 0 "$LANG_BIN" lint "$TMP/suppressed.agr"
+cat > "$TMP/badsupp.agr" <<'AGR'
+i32 main() {
+    // lint: allow(W0101)
+    i32 unused = 1;
+    return 0;
+}
+AGR
+check_rc lint-bad-suppression 1 "$LANG_BIN" lint "$TMP/badsupp.agr"
+if grep -q "W0199" "$TMP/err"; then pass lint-bad-suppression-code; else fail lint-bad-suppression-code; fi
+check_rc lint-allow 0 "$LANG_BIN" lint tests/conformance/lint/w0101_unused.agr --allow W0101
+check_rc lint-deny 1 "$LANG_BIN" lint tests/conformance/lint/w0101_unused.agr --deny W0101
+if grep -q "error\[W0101\]" "$TMP/err"; then pass lint-deny-severity; else fail lint-deny-severity "$(cat "$TMP/err")"; fi
+check_rc lint-unknown-rule 2 "$LANG_BIN" lint tests/conformance/lint/w0101_unused.agr --allow W9999
+cp tests/conformance/lint/w0104_redundant_cast.agr "$TMP/fix104.agr"
+check_rc lint-fix104 0 "$LANG_BIN" lint "$TMP/fix104.agr" --fix
+if "$LANG_BIN" lint "$TMP/fix104.agr" >/dev/null 2>&1 && "$LANG_BIN" run "$TMP/fix104.agr" >/dev/null 2>&1; then pass lint-fix104-compiles; else fail lint-fix104-compiles; fi
+cp tests/conformance/lint/w0102_unreachable.agr "$TMP/fix102.agr"
+check_rc lint-fix102 0 "$LANG_BIN" lint "$TMP/fix102.agr" --fix
+if "$LANG_BIN" lint "$TMP/fix102.agr" >/dev/null 2>&1 && "$LANG_BIN" check "$TMP/fix102.agr" >/dev/null 2>&1; then pass lint-fix102-compiles; else fail lint-fix102-compiles; fi
+for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
+    if [ ! -f "$f" ]; then continue; fi
+    if ! "$LANG_BIN" lint "$f" >/dev/null 2>&1; then fail lint-corpus-clean "$f="; fi
+done
+pass lint-corpus-clean
+
+# ---------------- doc ----------------
+check_rc doc-check 0 "$LANG_BIN" doc --check
+check_rc doc-json 0 "$LANG_BIN" doc --check --json
+"$PYTHON" - "$TMP/out" <<'PY' && pass doc-json-schema || fail doc-json-schema
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["schema_version"]==1 and d["ok"] is True and d["modules"]==10
+PY
+check_rc doc-build-tmp 0 env AEGIR_DOCS_DIR="$TMP/docs" "$LANG_BIN" doc build
+if diff -r "$TMP/docs" docs/reference/stdlib >/dev/null 2>&1; then pass doc-no-drift; else fail doc-no-drift; fi
+mkdir -p "$TMP/badstdlib/foo"
+cat > "$TMP/badstdlib/foo/mod.agr" <<'AGR'
+/// @module foo
+/// Missing example function.
+i32 foo_value() {
+    return 1;
+}
+AGR
+check_rc doc-missing-tags 1 env AEGIR_STDLIB="$TMP/badstdlib" AEGIR_DOCS_DIR="$TMP/baddocs" "$LANG_BIN" doc check
+if grep -q "missing @example" "$TMP/err"; then pass doc-missing-tags-msg; else fail doc-missing-tags-msg "$(cat "$TMP/err")"; fi
+
+# ---------------- test runner ----------------
+mkdir -p "$TMP/fixtures"
+cat > "$TMP/fixtures/pass.agr" <<'AGR'
+// expect: 7
+i32 main() {
+    print_i32(7); print_nl();
+    return 0;
+}
+AGR
+cat > "$TMP/fixtures/fail.agr" <<'AGR'
+// expect: 9
+i32 main() {
+    print_i32(7); print_nl();
+    return 0;
+}
+AGR
+cat > "$TMP/fixtures/err.agr" <<'AGR'
+// expect-error: E0304
+i32 main() {
+    i32 x = true;
+    return 0;
+}
+AGR
+cat > "$TMP/fixtures/lint.agr" <<'AGR'
+// expect-lint: W0101
+i32 main() {
+    i32 unused = 5;
+    return 0;
+}
+AGR
+check_rc test-pass 0 "$LANG_BIN" test "$TMP/fixtures/pass.agr"
+check_rc test-err 0 "$LANG_BIN" test "$TMP/fixtures/err.agr"
+check_rc test-lint 0 "$LANG_BIN" test "$TMP/fixtures/lint.agr"
+check_rc test-fail 1 "$LANG_BIN" test "$TMP/fixtures/fail.agr"
+set +e
+"$LANG_BIN" test "$TMP/fixtures" --json > "$TMP/tests.json" 2>/dev/null
+trc=$?
+set -e
+if [ "$trc" = "1" ] && "$PYTHON" - "$TMP/tests.json" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["schema_version"]==1 and d["failed"]==1 and d["passed"]==3
+assert {t["status"] for t in d["tests"]} == {"pass","fail"}
+PY
+then pass test-runner-json; else fail test-runner-json "rc=$trc $(cat "$TMP/tests.json")"; fi
+check_rc test-filter 0 "$LANG_BIN" test "$TMP/fixtures" -run 'pass\.agr'
+check_rc test-bad-regex 2 "$LANG_BIN" test "$TMP/fixtures" -run '['
+cat > "$TMP/fixtures/hang.agr" <<'AGR'
+i32 main() {
+    while (true) {
+        i32 x = 1;
+    }
+    return 0;
+}
+AGR
+set +e
+LANG_TEST_TIMEOUT_MS=100 "$LANG_BIN" test "$TMP/fixtures/hang.agr" --json > "$TMP/hang.json" 2>/dev/null
+hrc=$?
+set -e
+if [ "$hrc" = "1" ] && grep -q '"reason":"timeout"' "$TMP/hang.json"; then pass test-timeout; else fail test-timeout "$(cat "$TMP/hang.json")"; fi
+
+# ---------------- package/cache, stdlib DAG, docs ----------------
+if "$PYTHON" tests/tools/run_pkg_cache_tests.py "$LANG_BIN" > "$TMP/pkg.log" 2>&1; then
+    pass package-cache-suite
+else
+    fail package-cache-suite; cat "$TMP/pkg.log"
+fi
+if "$PYTHON" tools/docs/check_stdlib_dag.py > "$TMP/dag.log" 2>&1; then pass stdlib-dag; else fail stdlib-dag; cat "$TMP/dag.log"; fi
+if "$PYTHON" tests/tools/check_corpus.py "$LANG_BIN" > "$TMP/corpus.log" 2>&1; then
+    pass corpus-and-treesitter
+else
+    fail corpus-and-treesitter; cat "$TMP/corpus.log"
+fi
+scripts/check-docs.sh
+
+echo "tools: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

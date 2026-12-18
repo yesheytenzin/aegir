@@ -1,0 +1,41 @@
+// test: queue worker app using OS threads, channels, and atomics
+// expect: 5050
+// expect: 2000
+import io;
+import os;
+
+void producer(chan c, i32 n) {
+    i32 i = 1;
+    while (i <= n) {
+        os_channel_send(c, i as i64);
+        i = i + 1;
+    }
+    os_channel_close(c);
+}
+
+void bump(atomic a) {
+    i32 i = 0;
+    while (i < 1000) {
+        atomic_add(a, 1);
+        i = i + 1;
+    }
+}
+
+i32 main() {
+    chan c = os_channel_create(4);
+    Thread t = spawn producer(c, 100);
+    i64 sum = 0;
+    i64 v = 0;
+    while (os_channel_recv(c, &mut v)) {
+        sum = sum + v;
+    }
+    join(t);
+    io_print_i64_line(sum);
+    atomic counter = os_atomic_create(0);
+    Thread t1 = spawn bump(counter);
+    Thread t2 = spawn bump(counter);
+    join(t1);
+    join(t2);
+    io_print_i64_line(os_atomic_load(counter));
+    return 0;
+}

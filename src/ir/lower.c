@@ -6,6 +6,7 @@
 
 #include "common/diag.h"
 #include "common/util.h"
+#include "sema/sema.h"
 
 #define LOWER_MAX_LOOPS 300u
 
@@ -20,6 +21,9 @@ typedef struct LoopFrame {
     uint32_t *break_patches;
     size_t break_count;
     size_t break_cap;
+    uint32_t *continue_patches;
+    size_t continue_count;
+    size_t continue_cap;
 } LoopFrame;
 
 typedef struct Lower {
@@ -75,18 +79,22 @@ static void code_reserve(Lower *l, uint32_t need) {
 }
 
 static void set_loc(Lower *l, size_t offset) {
+    size_t line = 1;
+    size_t col = 1;
+    if (l->prog != NULL && l->prog->srcmap != NULL &&
+        source_map_lookup(l->prog->srcmap, offset, &line, &col, NULL)) {
+        l->cur_line = (uint32_t)line;
+        l->cur_col = (uint32_t)col;
+        return;
+    }
     if (l->src == NULL) {
         l->cur_line = 0u;
         l->cur_col = 0u;
         return;
     }
-    {
-        size_t line = 1;
-        size_t col = 1;
-        source_position(l->src, offset, &line, &col);
-        l->cur_line = (uint32_t)line;
-        l->cur_col = (uint32_t)col;
-    }
+    source_position(l->src, offset, &line, &col);
+    l->cur_line = (uint32_t)line;
+    l->cur_col = (uint32_t)col;
 }
 
 static uint32_t emit(Lower *l, BcOp op, uint32_t operand, uint64_t imm) {
@@ -318,6 +326,7 @@ static BcOp eq_opcode(BinOp op, TypeId t) {
     if (t == TID_U32) return is_eq ? BC_EQ_U32 : BC_NE_U32;
     if (t == TID_U64) return is_eq ? BC_EQ_U64 : BC_NE_U64;
     if (t == TID_BOOL) return is_eq ? BC_EQ_BOOL : BC_NE_BOOL;
+    if (t == TID_STR) return is_eq ? BC_EQ_STR : BC_NE_STR;
     lower_fail("invalid equality operand type");
 }
 
@@ -359,7 +368,15 @@ static void lower_expr(Lower *l, Expr *e) {
             lower_expr(l, e->u.call.args[i]);
         }
         set_loc(l, e->u.call.callee.offset);
-        if (e->call_is_builtin) {
+        if (e->call_is_builtin &&
+            (e->call_target == (uint32_t)BI_SLOT_LOAD ||
+             e->call_target == (uint32_t)BI_SLOT_STORE)) {
+            if (e->call_target == (uint32_t)BI_SLOT_LOAD) {
+                (void)emit(l, BC_SLOT_LOAD, e->call_type_id, 0);
+            } else {
+                (void)emit(l, BC_SLOT_STORE, e->call_type_id, 0);
+            }
+        } else if (e->call_is_builtin) {
             (void)emit(l, BC_CALL_BUILTIN, e->call_target, 0);
         } else {
             (void)emit(l, BC_CALL, e->call_target, 0);
@@ -550,7 +567,7 @@ static void lower_expr(Lower *l, Expr *e) {
                 } else if (op == BIN_EQ || op == BIN_NE) {
                     if (acc_ty != rhs_ty ||
                         (!typekind_is_integer(lower_type_kind(l, acc_ty)) &&
-                         acc_ty != TID_BOOL)) {
+                         acc_ty != TID_BOOL && acc_ty != TID_STR)) {
                         lower_fail("equality chain type mismatch");
                     }
                     (void)emit(l, eq_opcode(op, acc_ty), 0, 0);
@@ -560,6 +577,22 @@ static void lower_expr(Lower *l, Expr *e) {
                 }
             }
         }
+        break;
+    }
+    case EX_INDEX:
+        lower_expr(l, e->u.index.base);
+        lower_expr(l, e->u.index.index);
+        set_loc(l, e->u.index.bracket_offset);
+        (void)emit(l, BC_ARRAY_GET, e->array_type, 0);
+        break;
+    case EX_ARRAY_LIT: {
+        size_t i;
+        for (i = 0; i < e->u.array_lit.count; i++) {
+            lower_expr(l, e->u.array_lit.items[i]);
+        }
+        set_loc(l, e->u.array_lit.lbracket_offset);
+        (void)emit(l, BC_ARRAY_NEW, e->array_type,
+                   (uint64_t)e->u.array_lit.count);
         break;
     }
     }
@@ -597,6 +630,15 @@ static void lower_assign(Lower *l, Stmt *st) {
                        ((uint64_t)target->field_index << 32) |
                            (uint64_t)base->local_slot);
         }
+    } else if (target->kind == EX_INDEX) {
+        Expr *base = target->u.index.base;
+        if (base->kind != EX_VAR) {
+            lower_fail("array index assignment base is not a variable");
+        }
+        lower_expr(l, target->u.index.index);
+        lower_expr(l, st->u.assign.value);
+        (void)emit(l, BC_ARRAY_SET_LOCAL, target->array_type,
+                   (uint64_t)base->local_slot);
     } else if (target->kind == EX_UNARY &&
                target->u.unary.op == UNARY_DEREF) {
         lower_expr(l, target->u.unary.operand);
@@ -778,7 +820,13 @@ static void lower_stmt(Lower *l, Stmt *st) {
         lf->break_patches = NULL;
         lf->break_count = 0;
         lf->break_cap = 0;
+        lf->continue_patches = NULL;
+        lf->continue_count = 0;
+        lf->continue_cap = 0;
         lower_stmt(l, st->u.while_s.body);
+        for (i = 0; i < lf->continue_count; i++) {
+            patch(l, lf->continue_patches[i], continue_target);
+        }
         (void)emit(l, BC_JMP, continue_target, 0);
         loop_end = l->code.len;
         patch(l, jfalse, loop_end);
@@ -786,7 +834,52 @@ static void lower_stmt(Lower *l, Stmt *st) {
             patch(l, lf->break_patches[i], loop_end);
         }
         free(lf->break_patches);
+        free(lf->continue_patches);
         lf->break_patches = NULL;
+        lf->continue_patches = NULL;
+        l->loop_top--;
+        break;
+    }
+    case ST_FOR: {
+        uint32_t loop_start;
+        uint32_t jfalse;
+        uint32_t loop_end;
+        uint32_t step_label;
+        LoopFrame *lf;
+        size_t i;
+        if (l->loop_top >= LOWER_MAX_LOOPS) {
+            lower_fail("loop nesting overflow during lowering");
+        }
+        if (st->u.for_s.init != NULL) {
+            lower_stmt(l, st->u.for_s.init);
+        }
+        loop_start = l->code.len;
+        lower_expr(l, st->u.for_s.cond);
+        jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
+        lf = &l->loops[l->loop_top++];
+        lf->continue_target = 0;
+        lf->break_patches = NULL;
+        lf->break_count = 0;
+        lf->break_cap = 0;
+        lf->continue_patches = NULL;
+        lf->continue_count = 0;
+        lf->continue_cap = 0;
+        lower_stmt(l, st->u.for_s.body);
+        step_label = l->code.len;
+        for (i = 0; i < lf->continue_count; i++) {
+            patch(l, lf->continue_patches[i], step_label);
+        }
+        if (st->u.for_s.step != NULL) {
+            lower_stmt(l, st->u.for_s.step);
+        }
+        (void)emit(l, BC_JMP, loop_start, 0);
+        loop_end = l->code.len;
+        patch(l, jfalse, loop_end);
+        for (i = 0; i < lf->break_count; i++) {
+            patch(l, lf->break_patches[i], loop_end);
+        }
+        free(lf->break_patches);
+        free(lf->continue_patches);
         l->loop_top--;
         break;
     }
@@ -824,10 +917,24 @@ static void lower_stmt(Lower *l, Stmt *st) {
         break;
     }
     case ST_CONTINUE: {
+        LoopFrame *lf;
+        uint32_t j;
         if (l->loop_top == 0) {
             lower_fail("continue outside loop during lowering");
         }
-        (void)emit(l, BC_JMP, l->loops[l->loop_top - 1].continue_target, 0);
+        j = emit(l, BC_JMP, 0, 0);
+        lf = &l->loops[l->loop_top - 1];
+        if (lf->continue_count == lf->continue_cap) {
+            size_t new_cap = lf->continue_cap == 0 ? 8 : lf->continue_cap * 2;
+            uint32_t *tmp = (uint32_t *)realloc(
+                lf->continue_patches, new_cap * sizeof(uint32_t));
+            if (tmp == NULL) {
+                lower_fail("out of memory while lowering");
+            }
+            lf->continue_patches = tmp;
+            lf->continue_cap = new_cap;
+        }
+        lf->continue_patches[lf->continue_count++] = j;
         break;
     }
     case ST_ASSIGN:
@@ -872,7 +979,13 @@ static bool copy_types(const Program *prog, BcModule *mod, const char **err) {
         BcTypeDef *dst = &mod->types[i];
         dst->kind = (uint32_t)src->kind;
         dst->base = src->base;
-        if (src->kind == TY_STRUCT) {
+        dst->array_len = src->array_len;
+        if (src->kind == TY_ARRAY) {
+            if (src->array_len == 0 || src->base >= prog->ntypes) {
+                *err = "invalid array type during lowering";
+                return false;
+            }
+        } else if (src->kind == TY_STRUCT) {
             const StructDecl *sd = src->st;
             size_t j;
             size_t fbytes = 0;
@@ -1017,6 +1130,24 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
             return false;
         }
         memcpy(bf->name, fd->name.data, fd->name.len);
+        if (fd->is_template) {
+            /* Generic templates are instantiated on demand; emit an inert
+             * placeholder so function indices remain stable. */
+            bf->nparams = 0;
+            bf->local_count = 0;
+            bf->ret_type = TID_VOID;
+            bf->flags = 0;
+            bf->code_len = 1;
+            bf->code = (BcInstr *)calloc(1, sizeof(BcInstr));
+            if (bf->code == NULL) {
+                bc_module_destroy(mod);
+                free(mod);
+                *err = "out of memory while lowering";
+                return false;
+            }
+            bf->code[0].op = (uint8_t)BC_RETURN_VOID;
+            continue;
+        }
         bf->nparams = (uint32_t)fd->nparams;
         bf->local_count = fd->local_count;
         bf->ret_type = fd->ret_type_id;

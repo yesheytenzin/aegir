@@ -197,6 +197,17 @@ base_message() {
         E0331) echo "invalid spawn or thread operation" ;;
         E0332) echo "value is not Send" ;;
         E0333) echo "invalid contract" ;;
+        E0340) echo "cyclic import" ;;
+        E0341) echo "module not found" ;;
+        E0342) echo "generic argument mismatch" ;;
+        E0343) echo "invalid array or aggregate type" ;;
+        E0344) echo "invalid index or size" ;;
+        E0345) echo "invalid package manifest" ;;
+        E0346) echo "dependency resolution failed" ;;
+        R0010) echo "array index out of bounds" ;;
+        R0011) echo "string index out of bounds" ;;
+        R0012) echo "assertion failed" ;;
+        R0013) echo "allocation failed" ;;
         *) echo "" ;;
     esac
 }

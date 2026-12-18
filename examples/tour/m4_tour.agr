@@ -1,0 +1,46 @@
+// test: M4 tour of modules, arrays, for loops, generics, and Option/Result
+// expect: 6
+// expect: 15
+// expect: hihi
+// expect: some
+// expect: true
+import collections::vec;
+import text::string;
+
+i32 main() {
+    i32[3] nums = [1, 2, 3];
+    i64 total = 0;
+    for (i64 i = 0; i < 3; i = i + 1) {
+        total = total + (nums[i] as i64);
+    }
+    print_i64(total);
+    print_nl();
+    Vec[i32] v = vec_new[i32]();
+    for (i32 i = 1; i <= 5; i = i + 1) {
+        vec_push[i32](&mut v, i);
+    }
+    i64 acc = 0;
+    for (i64 j = 0; j < vec_len[i32](&v); j = j + 1) {
+        acc = acc + (option_unwrap_or[i32](vec_get[i32](&v, j), 0) as i64);
+    }
+    print_i64(acc);
+    print_nl();
+    print_str(str_concat("hi", "hi"));
+    print_nl();
+    Option[i32] o = Option[i32]::Some(42);
+    match (o) {
+        Option::Some(_val) => {
+            print_str("some");
+            print_nl();
+        }
+        Option::None => {
+            print_str("none");
+            print_nl();
+        }
+    }
+    Result[i32, str] r = Result[i32, str]::Ok(7);
+    print_bool(result_is_ok[i32, str](r));
+    print_nl();
+    vec_free[i32](&mut v);
+    return 0;
+}

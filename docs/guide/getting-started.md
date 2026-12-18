@@ -1,10 +1,10 @@
-# Getting started with Aegir M3
+# Getting started with Aegir M4
 
-By the end of this guide you can build the M2 compiler, run and check `.agr`
+By the end of this guide you can build the M4 compiler, run and check `.agr`
 programs, and write small programs using variables, types, control flow,
 functions, and the built-in print functions.
 
-This guide applies to Aegir `0.4.0-m3` (M3). The [normative
+This guide applies to Aegir `0.5.0-m4` (M4). The [normative
 specification](../../spec/00-overview.md) is the source of truth; the
 [language reference](../reference/language.md) has the complete rules.
 
@@ -34,10 +34,10 @@ build/release/lang --help
 `lang version` prints:
 
 ```text
-aegir 0.4.0-m3
+aegir 0.5.0-m4
 ```
 
-M2 offers `lang run <file.agr>` (VM or `--release` native), `lang build <file.agr>`
+M4 offers `lang run <file.agr>` (VM or `--release` native), `lang build <file.agr>`
 `lang check <file.agr>`, `lang version`, and `lang --help`. See the [CLI
 reference](../reference/cli.md).
 
@@ -49,6 +49,7 @@ Create a file named `hello.agr` containing one function, `main`:
 i32 main() {
     print_str("hello, world");
     print_nl();
+    // expect: hello, world
     return 0;
 }
 ```
@@ -388,7 +389,9 @@ Expected output:
 - [Compiler pipeline](../internals/pipeline.md) — how M2 compiles and runs a
   program.
 - [Migration notes](migration/0.2.0-m1.md) — M0 to M1 changes.
-- [Migration notes 0.4.0-m3](migration/0.4.0-m3.md) — M1 to M2 changes.
+- [Guide chapters](README.md) — modules, stdlib, collections/errors, and tools.
+- [Migration notes 0.5.0-m4](migration/0.5.0-m4.md) — M3 to M4 changes.
+- [Migration notes 0.4.0-m3](migration/0.4.0-m3.md) — M2 to M3 changes.
 - [Normative specification](../../spec/00-overview.md) — the authority for all
   M2 behavior.
 
@@ -418,6 +421,8 @@ extern "C" i32 abs(i32 x);
 i32 main() {
     print_i32(abs(-5));
     print_nl();
+    // expect-exit: 101
+    // expect-stderr: runtime error[R0005]: external call unavailable in VM
     return 0;
 }
 ```
@@ -446,6 +451,7 @@ i32 main() {
     join(t);
     print_i64(sum);
     print_nl();
+    // expect: 5050
     return 0;
 }
 ```
@@ -469,8 +475,8 @@ Attach pure contract clauses to functions and loops and run the verification
 gate:
 
 ```sh
-build/release/lang verify examples/m3_tour.agr --list
-build/release/lang run examples/m3_tour.agr
+build/release/lang verify examples/tour/m3_tour.agr --list
+build/release/lang run examples/tour/m3_tour.agr
 ```
 
 Runtime contract violations trap `R0006`–`R0009` with source-located stack

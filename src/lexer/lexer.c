@@ -15,6 +15,7 @@ typedef struct LexState {
     Diag *diag;
     TokenList *out;
     uint8_t *strbuf;
+    size_t base;
 } LexState;
 
 static bool is_ident_start(uint8_t c) {
@@ -65,6 +66,8 @@ static const char *keyword_for(const uint8_t *s, size_t len, TokenKind *out) {
         {"ensures", 7, TK_KW_ENSURES},
         {"invariant", 9, TK_KW_INVARIANT},
         {"decreases", 9, TK_KW_DECREASES},
+        {"import", 6, TK_KW_IMPORT},
+        {"for", 3, TK_KW_FOR},
     };
     size_t i;
     for (i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {
@@ -92,7 +95,7 @@ static bool push_token(LexState *ls, TokenKind kind, size_t offset, size_t len,
     }
     tok = &ls->out->items[ls->out->count++];
     tok->kind = kind;
-    tok->span.offset = offset;
+    tok->span.offset = offset + ls->base;
     tok->span.len = len;
     tok->int_value = int_value;
     tok->str_data = str_data;
@@ -405,6 +408,8 @@ static bool lex_simple(LexState *ls, size_t *pos) {
     case (uint8_t)')' : kind = TK_RPAREN; break;
     case (uint8_t)'{' : kind = TK_LBRACE; break;
     case (uint8_t)'}' : kind = TK_RBRACE; break;
+    case (uint8_t)'[' : kind = TK_LBRACKET; break;
+    case (uint8_t)']' : kind = TK_RBRACKET; break;
     case (uint8_t)';' : kind = TK_SEMI; break;
     case (uint8_t)',' : kind = TK_COMMA; break;
     case (uint8_t)'+' : kind = TK_PLUS; break;
@@ -449,7 +454,8 @@ static bool lex_simple(LexState *ls, size_t *pos) {
     return true;
 }
 
-bool lex_source(const SourceFile *src, Arena *arena, TokenList *out, Diag *diag) {
+bool lex_source_ex(const SourceFile *src, Arena *arena, TokenList *out, Diag *diag,
+                   size_t base_offset) {
     LexState ls;
     size_t pos = src->content_start;
     bool ok = false;
@@ -459,6 +465,7 @@ bool lex_source(const SourceFile *src, Arena *arena, TokenList *out, Diag *diag)
     ls.arena = arena;
     ls.diag = diag;
     ls.out = out;
+    ls.base = base_offset;
     ls.strbuf = (uint8_t *)xmalloc_or_fatal(AEGIR_STRING_BUF);
 
     while (pos < src->len) {
@@ -511,6 +518,10 @@ bool lex_source(const SourceFile *src, Arena *arena, TokenList *out, Diag *diag)
 done:
     free(ls.strbuf);
     return ok;
+}
+
+bool lex_source(const SourceFile *src, Arena *arena, TokenList *out, Diag *diag) {
+    return lex_source_ex(src, arena, out, diag, 0);
 }
 
 void token_list_free(TokenList *list) {

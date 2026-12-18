@@ -25,6 +25,17 @@ make CONFIG=tsan -j"$JOBS"
 echo "ci-local: spec-check"
 make spec-check
 
+echo "ci-local: fmt --check and lint corpus"
+for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
+    build/release/lang fmt --check "$f" >/dev/null
+    build/release/lang lint "$f" >/dev/null
+done
+
+echo "ci-local: docs test, tool/package/cache tests, LSP tests"
+make CONFIG=release docs-test
+make CONFIG=release tools-test
+make CONFIG=release lsp-test
+
 for cfg in debug release asan; do
     echo "ci-local: full test gate ($cfg)"
     make CONFIG="$cfg" test

@@ -1,0 +1,13 @@
+// test: value-only extern "C" FFI pattern (native backend only)
+// expect: 7
+// expect: 42
+// native-only
+extern "C" i32 abs(i32 x);
+
+i32 main() {
+    print_i32(abs(-7));
+    print_nl();
+    print_i32(abs(42));
+    print_nl();
+    return 0;
+}

@@ -22,8 +22,10 @@ typedef enum TypeKind {
     TY_MUTEX,
     TY_ATOMIC,
     TY_THREAD,
+    TY_BUF,
     TY_STRUCT,
     TY_ENUM,
+    TY_ARRAY,
     TY_REF_SHARED,
     TY_REF_MUT
 } TypeKind;
@@ -41,9 +43,12 @@ typedef uint32_t TypeId;
 #define TID_MUTEX ((TypeId)TY_MUTEX)
 #define TID_ATOMIC ((TypeId)TY_ATOMIC)
 #define TID_THREAD ((TypeId)TY_THREAD)
+#define TID_BUF ((TypeId)TY_BUF)
 #define TID_INVALID UINT32_MAX
 
-#define AEGIR_BUILTIN_TYPE_COUNT 11u
+#define AEGIR_BUILTIN_TYPE_COUNT 12u
+#define AEGIR_MAX_GENERIC_PARAMS 8u
+#define AEGIR_MAX_ARRAY_LEN 65536u
 
 static inline bool typekind_is_integer(TypeKind k) {
     return k == TY_I32 || k == TY_I64 || k == TY_U32 || k == TY_U64;
@@ -55,7 +60,7 @@ static inline bool typekind_is_copy_scalar(TypeKind k) {
 
 static inline bool typekind_is_copy_value(TypeKind k) {
     return typekind_is_copy_scalar(k) || k == TY_CHAN || k == TY_MUTEX ||
-           k == TY_ATOMIC;
+           k == TY_ATOMIC || k == TY_BUF;
 }
 
 typedef struct Ident {
@@ -64,16 +69,22 @@ typedef struct Ident {
     size_t offset; /* token start offset */
 } Ident;
 
-typedef struct TypeRef {
+typedef struct TypeRef TypeRef;
+
+struct TypeRef {
     bool is_ref;
     bool ref_mut;
     bool is_named;
+    bool is_array;
+    uint32_t array_len;
     TypeKind builtin;
     Ident name;
     Span span;      /* start token of the type spelling */
     Span base_span; /* token of the base type name/keyword */
+    TypeRef *type_args; /* generic arguments in [] (values) */
+    size_t ntype_args;
     TypeId resolved;
-} TypeRef;
+};
 
 typedef enum UnaryOp {
     UNARY_NEG = 0,
@@ -125,7 +136,9 @@ typedef enum ExprKind {
     EX_CAST,
     EX_STRUCT_LIT,
     EX_VARIANT,
-    EX_SPAWN
+    EX_SPAWN,
+    EX_INDEX,
+    EX_ARRAY_LIT
 } ExprKind;
 
 struct Expr {
@@ -143,6 +156,8 @@ struct Expr {
     uint32_t field_index;
     uint32_t cast_target;
     uint32_t variant_index;
+    uint32_t array_type;
+    uint32_t call_type_id;
 
     union {
         struct {
@@ -162,6 +177,8 @@ struct Expr {
             Ident callee;
             Expr **args;
             size_t nargs;
+            TypeRef *type_args;
+            size_t ntype_args;
         } call;
         struct {
             UnaryOp op;
@@ -197,6 +214,8 @@ struct Expr {
             size_t name_offset;
             FieldInit *fields;
             size_t nfields;
+            TypeRef *type_args;
+            size_t ntype_args;
             uint32_t struct_type;
         } struct_lit;
         struct {
@@ -206,6 +225,8 @@ struct Expr {
             size_t variant_offset;
             Expr **args;
             size_t nargs;
+            TypeRef *type_args;
+            size_t ntype_args;
             uint32_t variant_index;
         } variant;
         struct {
@@ -214,6 +235,16 @@ struct Expr {
             size_t nargs;
             size_t kw_offset;
         } spawn;
+        struct {
+            Expr *base;
+            Expr *index;
+            size_t bracket_offset;
+        } index;
+        struct {
+            Expr **items;
+            size_t count;
+            size_t lbracket_offset;
+        } array_lit;
     } u;
 };
 
@@ -249,13 +280,16 @@ typedef enum StmtKind {
     ST_ASSIGN,
     ST_EXPR,
     ST_EMPTY,
-    ST_MATCH
+    ST_MATCH,
+    ST_FOR
 } StmtKind;
 
 typedef struct MatchArm {
     Ident enum_name;
     Span enum_span;
     Ident variant;
+    TypeRef *type_args;
+    size_t ntype_args;
     Span variant_span;
     Ident *binds;
     size_t nbinds;
@@ -315,6 +349,13 @@ struct Stmt {
             size_t rbrace_offset;
             uint32_t scrutinee_slot;
         } match_s;
+        struct {
+            Stmt *init;
+            Expr *cond;
+            Stmt *step;
+            Stmt *body;
+            size_t kw_offset;
+        } for_s;
     } u;
 };
 
@@ -343,6 +384,11 @@ struct StructDecl {
     FieldDecl *fields;
     size_t nfields;
     TypeId type_id;
+    Ident *type_params;
+    size_t ntype_params;
+    TypeId *type_arg_ids;
+    size_t ntype_args;
+    StructDecl *origin; /* template declaration for instances */
 };
 
 struct EnumDecl {
@@ -351,11 +397,17 @@ struct EnumDecl {
     VariantDecl *variants;
     size_t nvariants;
     TypeId type_id;
+    Ident *type_params;
+    size_t ntype_params;
+    TypeId *type_arg_ids;
+    size_t ntype_args;
+    EnumDecl *origin;
 };
 
 typedef struct TypeDef {
     TypeKind kind;
-    TypeId base; /* for reference types */
+    TypeId base; /* for reference types and array element types */
+    uint32_t array_len;
     StructDecl *st;
     EnumDecl *en;
 } TypeDef;
@@ -375,6 +427,9 @@ typedef struct FunctionDecl {
     ContractClause *clauses;
     size_t nclauses;
 
+    Ident *type_params;
+    size_t ntype_params;
+
     /* Sema annotations. */
     uint32_t index;
     TypeId ret_type_id;
@@ -383,7 +438,19 @@ typedef struct FunctionDecl {
     uint32_t result_slot; /* hidden slot for ensures `result` or UINT32_MAX */
     uint32_t *old_slots;  /* nparams hidden old() slots or NULL */
     bool uses_result;
+    TypeId *type_arg_ids;    /* concrete type args for generic instances */
+    size_t ntype_args;
+    struct FunctionDecl *origin; /* template function for generic instances */
+    bool is_template;        /* true for generic source templates */
+    bool emitted;            /* sema has typechecked this function */
 } FunctionDecl;
+
+typedef struct ImportDecl {
+    Ident parts[AEGIR_MAX_GENERIC_PARAMS];
+    size_t nparts;
+    size_t kw_offset;
+    size_t end_offset;
+} ImportDecl;
 
 typedef enum TopItemKind {
     TOP_FUNCTION = 0,
@@ -413,6 +480,11 @@ typedef struct Program {
     size_t ntypes;
     size_t types_cap;
     uint32_t main_index;
+    ImportDecl *imports;
+    size_t nimports;
+    size_t imports_cap;
+    const struct SourceMap *srcmap;
+    const SourceFile *entry_src;
 } Program;
 
 #endif

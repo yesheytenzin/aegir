@@ -56,7 +56,7 @@ both workflows and `scripts/ci-local.sh`.
 - [ ] Security limits/fuzz/forbidden-call checks pass when touching parsers,
       IR/bytecode, runtime, FFI, verifier, CLI, or scripts.
 - [ ] New runtime/trap/JSON/timing behavior has exact output/schema tests.
-- [ ] No TODO/stub/placeholder; no stray generated files outside `build/`.
+- [ ] No unfinished markers, stubs, or placeholders; no stray generated files outside `build/`.
 
 ## Adding syntax, a diagnostic, or an obligation
 

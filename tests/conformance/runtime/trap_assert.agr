@@ -1,0 +1,7 @@
+// test: assertion failed trap
+// expect-exit: 101
+// expect-stderr: runtime error[R0012]: assertion failed
+i32 main() {
+    assert(1 == 2);
+    return 0;
+}

@@ -1,0 +1,22 @@
+// test: text and number reporting app
+// expect: true
+// expect: 1
+// expect: 42
+// expect: hi
+// expect: -7
+import io;
+import text::string;
+
+i32 main() {
+    print_bool(str_contains("aegir makes systems", "systems"));
+    print_nl();
+    print_i64(str_find_byte("abcabc", 98));
+    print_nl();
+    print_str(str_from_i64(42));
+    print_nl();
+    print_str(str_trim("  hi \n"));
+    print_nl();
+    print_i64(option_unwrap_or[i64](str_parse_i64("-7"), 0));
+    print_nl();
+    return 0;
+}

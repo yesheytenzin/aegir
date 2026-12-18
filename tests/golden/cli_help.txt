@@ -1,0 +1,47 @@
+lang - Aegir compiler, VM, native C backend, and toolchain (M4)
+
+usage:
+  lang run <file.agr> [--release] [--json] [-v] [--locked]
+           [--offline] [--no-cache] [--features a,b] [-- args...]
+  lang build [<file.agr>] [-o <path>] [--emit=c|ir] [-O0..-O3]
+             [--release] [--no-check-elision] [--backend=c]
+             [--link <obj-or-lib>] [--json] [-v] [--locked]
+             [--offline] [--no-cache] [--features a,b] [-j N]
+  lang check [<file.agr>] [--json] [-v] [--locked] [--offline]
+             [--features a,b]
+  lang verify <file.agr> [--list] [--json] [--no-cache]
+              [--timeout <ms>] [--solver <path>] [--allow-runtime] [-v]
+  lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]
+  lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]
+  lang doc [check|build] [--check] [--build] [--json]
+  lang test [paths...] [-run <regex>] [--docs] [--native] [--json]
+  lang lsp [--stdio]
+  lang bench [--check] [--compile] [--json] [--iterations N] [--out P]
+  lang add <name> --path <dir> [--features a,b] [--json]
+  lang remove <name> [--json]
+  lang update [--json] [--offline] [--locked]
+  lang fetch [--json] [--offline] [--locked]
+  lang vendor [--json] [--check] [--offline]
+  lang tree [--json] [--offline]
+  lang version
+  lang --help
+
+commands:
+  run      compile and execute an .agr file or package (VM by default;
+           --release builds and runs the native C backend)
+  build    compile an .agr file or package to a native executable
+  check    parse and typecheck without lowering or executing
+  verify   extract and discharge contract proof obligations
+  fmt      format sources to the canonical style (--check/--stdin)
+  lint     run typed-AST lint rules W0101-W0106/W0199 (--fix)
+  doc      validate/generate docs/reference/stdlib from doc comments
+  test     run conformance/stdlib/example tests and doc examples
+  lsp      JSON-RPC 2.0 language server over stdio
+  bench    run Aegir/C/Rust benchmark corpus and compile budgets
+  add/remove/update/tree/fetch/vendor   manage path-dependency packages
+  version  print the compiler version
+  --help   print this help text
+
+global options:
+  --color=auto|always|never, --no-color   color diagnostics (NO_COLOR)
+  --max-errors <N>                        accepted (single-diagnostic mode)

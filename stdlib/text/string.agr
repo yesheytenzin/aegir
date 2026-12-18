@@ -1,0 +1,321 @@
+/// @module text::string
+/// Byte-oriented utilities for `str`: prefix/suffix tests, substring search,
+/// repeat, trim, integer formatting/parsing, and repeat contracts.
+///
+/// Strings are immutable UTF-8 byte views. Indexing helpers operate on bytes;
+/// slicing returns a view into the original string (no copy). Concatenation
+/// (`str_concat`) allocates process-lifetime tracked storage.
+///
+/// Stability: stable.
+
+/// True when `text` begins with `prefix`.
+///
+/// Stability: stable.
+/// @param text string to inspect
+/// @param prefix candidate prefix
+/// @returns true when text starts with prefix
+/// @cost O(prefix length)
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_bool(str_starts_with("aegir", "ae")); print_nl(); // expect: true
+///     return 0;
+/// }
+/// ```
+bool str_starts_with(str text, str prefix) {
+    if (str_len(prefix) > str_len(text)) {
+        return false;
+    }
+    for (i64 i = 0; i < str_len(prefix); i = i + 1) {
+        if (str_byte(text, i) != str_byte(prefix, i)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// True when `text` ends with `suffix`.
+///
+/// Stability: stable.
+/// @param text string to inspect
+/// @param suffix candidate suffix
+/// @returns true when text ends with suffix
+/// @cost O(suffix length)
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_bool(str_ends_with("aegir", "ir")); print_nl(); // expect: true
+///     return 0;
+/// }
+/// ```
+bool str_ends_with(str text, str suffix) {
+    i64 n = str_len(text);
+    i64 m = str_len(suffix);
+    if (m > n) {
+        return false;
+    }
+    for (i64 i = 0; i < m; i = i + 1) {
+        if (str_byte(text, n - m + i) != str_byte(suffix, i)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Find the first byte index of `ch` in `text`, or -1.
+///
+/// Stability: stable.
+/// @param text string to search
+/// @param ch byte value 0..255
+/// @returns byte index or -1
+/// @cost O(text length)
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_i64(str_find_byte("aegir", 103)); print_nl(); // expect: 2
+///     return 0;
+/// }
+/// ```
+i64 str_find_byte(str text, i32 ch) {
+    for (i64 i = 0; i < str_len(text); i = i + 1) {
+        if (str_byte(text, i) == ch) {
+            return i;
+        }
+    }
+    return 0 - 1;
+}
+
+/// True when `needle` occurs anywhere in `haystack`.
+///
+/// Stability: stable.
+/// @param haystack string to search
+/// @param needle substring to find
+/// @returns true when found
+/// @cost O(haystack * needle)
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_bool(str_contains("aegir", "egi")); print_nl(); // expect: true
+///     return 0;
+/// }
+/// ```
+bool str_contains(str haystack, str needle) {
+    i64 n = str_len(haystack);
+    i64 m = str_len(needle);
+    if (m == 0) {
+        return true;
+    }
+    if (m > n) {
+        return false;
+    }
+    for (i64 i = 0; i <= n - m; i = i + 1) {
+        bool ok = true;
+        for (i64 j = 0; j < m; j = j + 1) {
+            if (str_byte(haystack, i + j) != str_byte(needle, j)) {
+                ok = false;
+            }
+        }
+        if (ok) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Repeat `text` `count` times. Requires `count >= 0` (contract R0006).
+///
+/// Stability: stable.
+/// @param text string to repeat
+/// @param count number of repetitions (must be non-negative)
+/// @returns concatenated repetitions
+/// @cost O(count * text length) allocation via concat
+/// @panics traps R0006 when count < 0
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_str(str_repeat("ab", 3)); print_nl(); // expect: ababab
+///     return 0;
+/// }
+/// ```
+str str_repeat(str text, i64 count) requires (count >= 0);
+{
+    str out = "";
+    for (i64 i = 0; i < count; i = i + 1) {
+        out = str_concat(out, text);
+    }
+    return out;
+}
+
+/// Remove leading and trailing ASCII space, tab, CR, and LF bytes.
+///
+/// Stability: stable.
+/// @param text string to trim
+/// @returns trimmed substring view
+/// @cost O(text length), no allocation
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_str(str_trim("  hi \n")); print_nl(); // expect: hi
+///     return 0;
+/// }
+/// ```
+str str_trim(str text) {
+    i64 start = 0;
+    i64 end = str_len(text);
+    while (start < end) {
+        i32 c = str_byte(text, start);
+        if (c == 32 || c == 9 || c == 10 || c == 13) {
+            start = start + 1;
+        } else {
+            break;
+        }
+    }
+    while (end > start) {
+        i32 c = str_byte(text, end - 1);
+        if (c == 32 || c == 9 || c == 10 || c == 13) {
+            end = end - 1;
+        } else {
+            break;
+        }
+    }
+    return str_slice(text, start, end - start);
+}
+
+/// Return the single-character ASCII decimal string for digit 0..9.
+///
+/// Stability: stable.
+/// @param digit digit value 0..9
+/// @returns one-byte string
+/// @cost O(1), no allocation
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_str(str_digit(7)); print_nl(); // expect: 7
+///     return 0;
+/// }
+/// ```
+str str_digit(i32 digit) {
+    if (digit == 0) {
+        return "0";
+    }
+    if (digit == 1) {
+        return "1";
+    }
+    if (digit == 2) {
+        return "2";
+    }
+    if (digit == 3) {
+        return "3";
+    }
+    if (digit == 4) {
+        return "4";
+    }
+    if (digit == 5) {
+        return "5";
+    }
+    if (digit == 6) {
+        return "6";
+    }
+    if (digit == 7) {
+        return "7";
+    }
+    if (digit == 8) {
+        return "8";
+    }
+    return "9";
+}
+
+/// Format a signed 64-bit integer in base 10.
+///
+/// Stability: stable.
+/// @param value integer to format
+/// @returns decimal string
+/// @cost O(digits^2) concat allocations (tracked until process exit)
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_str(str_from_i64(-42)); print_nl(); // expect: -42
+///     return 0;
+/// }
+/// ```
+str str_from_i64(i64 value) {
+    u64 mag = value as u64;
+    bool negative = value < 0;
+    if (negative) {
+        mag = 0 - mag;
+    }
+    str digits = "";
+    if (mag == 0) {
+        digits = "0";
+    }
+    while (mag > 0) {
+        i32 d = (mag % 10) as i32;
+        digits = str_concat(str_digit(d), digits);
+        mag = mag / 10;
+    }
+    if (negative) {
+        return str_concat("-", digits);
+    }
+    return digits;
+}
+
+/// Parse an optionally negative decimal i64. Returns None on empty input,
+/// invalid character, leading '+', or overflow.
+///
+/// Stability: stable.
+/// @param text decimal text
+/// @returns Some(value) on success, None on failure
+/// @cost O(text length), no allocation
+/// @error returns None for malformed or out-of-range input
+/// @example
+/// ```agr
+/// i32 main() {
+///     Option[i64] v = str_parse_i64("-123");
+///     print_i64(option_unwrap_or[i64](v, 0)); print_nl(); // expect: -123
+///     return 0;
+/// }
+/// ```
+Option[i64] str_parse_i64(str text) {
+    i64 n = str_len(text);
+    if (n == 0) {
+        return Option[i64]::None;
+    }
+    i64 pos = 0;
+    bool negative = false;
+    if (str_byte(text, 0) == 45) {
+        negative = true;
+        pos = 1;
+        if (n == 1) {
+            return Option[i64]::None;
+        }
+    }
+    u64 limit = 9223372036854775807;
+    if (negative) {
+        limit = 9223372036854775808;
+    }
+    u64 mag = 0;
+    while (pos < n) {
+        i32 c = str_byte(text, pos);
+        if (c < 48 || c > 57) {
+            return Option[i64]::None;
+        }
+        u64 digit = (c - 48) as u64;
+        if (mag > 922337203685477580) {
+            return Option[i64]::None;
+        }
+        mag = mag * 10 + digit;
+        if (mag > limit) {
+            return Option[i64]::None;
+        }
+        pos = pos + 1;
+    }
+    if (negative) {
+        if (mag == 9223372036854775808) {
+            i64 minv = -9223372036854775807 - 1;
+            return Option[i64]::Some(minv);
+        }
+        i64 v = (mag as i64);
+        return Option[i64]::Some(0 - v);
+    }
+    return Option[i64]::Some(mag as i64);
+}

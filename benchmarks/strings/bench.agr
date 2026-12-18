@@ -1,0 +1,17 @@
+i32 main() {
+    str s = "";
+    for (i32 i = 0; i < 100; i = i + 1) {
+        s = str_concat(s, "abcdefgh");
+    }
+    i64 checksum = 0;
+    for (i32 r = 0; r < 100; r = r + 1) {
+        for (i64 i = 0; i < str_len(s); i = i + 1) {
+            checksum = checksum + (str_byte(s, i) as i64);
+        }
+    }
+    print_i64(str_len(s));
+    print_nl();
+    print_i64(checksum);
+    print_nl();
+    return 0;
+}

@@ -309,3 +309,29 @@ checking/execution, so it cannot be assigned or mutably borrowed inside an
 arm. `break`/`continue` inside an arm apply to an enclosing `while`, if any;
 `return` returns from the function. Exhaustiveness is guaranteed statically so
 there is no runtime "no arm matched" trap.
+
+## §05.13 `for` statements
+
+`for (init; condition; step) body` executes as follows:
+
+1. `init` is either an empty `;` or a local declaration `Type name = expr;`
+   evaluated once in a fresh scope that encloses the condition, step, and
+   body. The declared variable is visible in all three and disappears after
+   the loop.
+2. Before each iteration, `condition` (required, type `bool`, else `E0307`)
+   is evaluated; `false` exits the loop normally.
+3. The body statement executes. `break` exits the loop; `continue` jumps to
+   the step (not the condition). `return` returns from the enclosing function.
+   `break`/`continue` inside a `for` are accepted exactly like inside
+   `while`; outside any loop they are `E0309`.
+4. `step`, when present, is either an lvalue assignment (`i = i + 1`, no
+   semicolon) or an expression statement expression (e.g. `f()`); it is
+   executed after each body/continue and before the next condition check.
+   Its moves/borrows follow ordinary assignment/expression rules.
+
+`for` does not support contracts (`invariant`/`decreases`) or label syntax in
+M4; use `while` with loop clauses when contracts are required. Move rules
+treat a `for` like a `while`: an outer non-Copy variable cannot be moved in
+the condition/step/body (`E0401`). Guaranteed-return analysis treats a `for`
+statement as never guaranteeing return (like `while`), even with a constant
+condition (`E0312` if it is the only statement in a non-void function).

@@ -1,6 +1,7 @@
-# Aegir M3 error reference
+# Aegir M4 error reference
 
-Every compile-time diagnostic (`E####`) and runtime trap (`R####`) in M3 is
+Every compile-time diagnostic (`E####`), runtime trap (`R####`), and lint
+warning (`W####`) in M4 is
 listed here with its meaning, when it fires, a trigger example, and a tested
 fix. The normative registry is [`spec/diagnostics.md`](../../spec/diagnostics.md);
 diagnostic rendering, streams, and exit codes are in
@@ -1485,6 +1486,8 @@ extern "C" i32 abs(i32 x);
 i32 main() {
     print_i32(abs(-5));
     print_nl();
+    // expect-exit: 101
+    // expect-stderr: runtime error[R0005]: external call unavailable in VM
     return 0;
 }
 ```
@@ -2258,6 +2261,8 @@ extern "C" i32 abs(i32 x);
 i32 main() {
     print_i32(abs(-5));
     print_nl();
+    // expect-exit: 101
+    // expect-stderr: runtime error[R0005]: external call unavailable in VM
     return 0;
 }
 ```
@@ -2431,6 +2436,8 @@ i32 f(i32 x) requires x > 0;
     return x;
 }
 i32 main() {
+    // expect-exit: 101
+    // expect-stderr: runtime error[R0006]: precondition failed
     return f(0);
 }
 ```
@@ -2473,6 +2480,8 @@ i32 f(i32 x) ensures result > x;
     return x;
 }
 i32 main() {
+    // expect-exit: 101
+    // expect-stderr: runtime error[R0007]: postcondition failed
     return f(1);
 }
 ```
@@ -2512,6 +2521,8 @@ after an iteration/`continue`, before the next condition test. Reported at the
 ```agr
 i32 main() {
     i32 k = 2;
+    // expect-exit: 101
+    // expect-stderr: runtime error[R0008]: loop invariant failed
     while (k > 0) invariant k < 2;
     {
         k = k - 1;
@@ -2547,6 +2558,8 @@ decrease from the previous iteration. Reported at the `decreases` keyword.
 ```agr
 i32 main() {
     i32 k = 3;
+    // expect-exit: 101
+    // expect-stderr: runtime error[R0009]: decreases violation
     while (k > 0) decreases k;
     {
         k = k;
@@ -2569,6 +2582,488 @@ i32 main() {
 ```
 
 Spec: §13.3, §13.4, §08.2.
+
+### <a id="E0340"></a>E0340 — cyclic import
+
+**Base message:** `cyclic import`
+
+**Meaning:** a module imports itself directly or transitively while still
+loading (or import nesting exceeds the 256-level limit). Reported at the
+`import` keyword that closes the cycle (offset 0 for depth overflow).
+
+**Fix:** remove one import edge so the module graph is acyclic (create a small
+shared module for common declarations).
+
+```agr
+// no_run: illustrative split-module fix (requires a second module file)
+// math_helper.agr: i32 double_it(i32 x) { return x * 2; }
+import math_helper;
+i32 main() {
+    print_i32(double_it(21)); print_nl(); // expect: 42
+    return 0;
+}
+```
+
+Expected output: `42`.
+
+Spec: §14.1.
+
+### <a id="E0341"></a>E0341 — module not found
+
+**Base message:** `module not found`
+
+**Meaning:** an imported module has no matching `.agr`/`mod.agr` under the
+entry directory, stdlib root, or dependency roots (or is unreadable/too
+large). Reported at the `import` keyword with the module name as detail.
+
+**Fix:** correct the import path or add the module file / package dependency.
+
+```agr
+import math;
+i32 main() {
+    print_u64(math_gcd_u64(48, 18)); print_nl(); // expect: 6
+    return 0;
+}
+```
+
+Expected output: `6`.
+
+Spec: §14.1.
+
+### <a id="E0342"></a>E0342 — generic argument mismatch
+
+**Base message:** `generic argument mismatch`
+
+**Meaning:** a generic type/function is used without type arguments or with
+the wrong number, type arguments are given to a non-generic name, `Thread`/
+`buf` take type arguments, or `slot_load`/`slot_store` lack exactly one type
+argument. Reported at the type name or callee.
+
+**Fix:** supply exactly the declared number of explicit type arguments to
+generic declarations.
+
+```agr
+enum Box[T] { A(T) }
+i32 main() {
+    Box[i32] x = Box[i32]::A(7);
+    match (x) {
+        Box::A(v) => { print_i32(v); print_nl(); } // expect: 7
+    }
+    return 0;
+}
+```
+
+Expected output: `7`.
+
+Spec: §03.16, §06.12.
+
+### <a id="E0343"></a>E0343 — invalid array or aggregate type
+
+**Base message:** `invalid array or aggregate type`
+
+**Meaning:** array length is 0 or > 65,536, element type is not a Copy scalar
+(`bool`/integers/`str`), arrays are nested/reference/void, `Thread` is stored
+in an aggregate, a by-value recursive aggregate cycle exists, or generic
+instantiation depth exceeds 32 always. Reported at the type/`[`/instantiation.
+
+**Fix:** use a fixed array of a Copy scalar with length 1..65536 and avoid
+recursive-by-value aggregates.
+
+```agr
+i32 main() {
+    i32[3] a = [1, 2, 3];
+    print_i32(a[0] + a[1] + a[2]); print_nl(); // expect: 6
+    return 0;
+}
+```
+
+Expected output: `6`.
+
+Spec: §03.15, §03.16, §07.8.
+
+### <a id="E0344"></a>E0344 — invalid index or size
+
+**Base message:** `invalid index or size`
+
+**Meaning:** indexing a non-array, an array index of a type other than `i64`,
+an array literal without expected array type or with the wrong length, or an
+index assignment target that is not an array. Reported at `[` or the index
+expression.
+
+**Fix:** index arrays with an `i64` and match array literal lengths to the
+declared array type.
+
+```agr
+i32 main() {
+    i32[2] a = [10, 20];
+    i64 i = 1;
+    print_i32(a[i]); print_nl(); // expect: 20
+    return 0;
+}
+```
+
+Expected output: `20`.
+
+Spec: §03.15, §04.17.
+
+### <a id="E0345"></a>E0345 — invalid package manifest
+
+**Base message:** `invalid package manifest`
+
+**Meaning:** `lang.toml` is missing/unreadable/oversized (>1 MiB or line
+>1023 bytes), contains NUL bytes, has malformed tables/keys/values, unknown
+fields/tables (with suggestions), missing/invalid `name`, invalid version or
+compiler constraint, duplicate dependency, a forbidden `build` script key, or
+an invalid feature/dependency name. Emitted by package commands.
+
+**Fix:** provide a valid manifest (see `spec/packages.md` §15.1).
+
+```toml
+name = "demo"
+version = "0.1.0"
+entry = "main.agr"
+```
+
+Then `lang build` in that directory succeeds when `main.agr` is valid:
+`name` is required; unknown fields produce suggestions.
+
+Spec: §15.1.
+
+### <a id="E0346"></a>E0346 — package resolution error
+
+**Base message:** `package resolution error`
+
+**Meaning:** missing path dependency, dependency cycle/nesting >=32, conflicting
+same-name paths, deferred `git`/`registry`/`version` dependency sources,
+missing (`--locked`) or out-of-date `lang.lock`, vendored hash mismatch,
+unsatisfied `compiler` constraint, undeclared requested feature, or failed
+lock/vendor/copy writes. Emitted by package commands.
+
+**Fix:** resolve the dependency/lock/vendor/feature/compiler issue and rerun;
+use `lang update`/`lang vendor` to regenerate lock/vendor state.
+
+```toml
+# lang.toml (fixed dependency path)
+name = "demo"
+version = "0.1.0"
+entry = "main.agr"
+
+[dependencies]
+lib = { path = "../lib" }
+```
+
+`lang update` then `lang build --locked --offline` verifies `lang.lock` and
+path/vendor trees.
+
+Spec: §15.2, §15.3.
+
+### <a id="R0010"></a>R0010 — array index out of bounds
+
+**Base message:** `array index out of bounds`
+
+**Meaning:** fixed-array indexing or `slot_load`/`slot_store` with a negative
+index or index >= length/capacity.
+
+**Trigger (`expect_exit=101`):**
+
+```agr
+i32 main() {
+    i32[2] a = [1, 2];
+    i64 i = 2;
+    // expect-exit: 101
+    // expect-stderr: runtime error[R0010]: array index out of bounds
+    return a[i];
+}
+```
+
+**Fix:** check the index or use a bounds-checked stdlib helper.
+
+```agr
+i32 main() {
+    i32[2] a = [1, 2];
+    i64 i = 1;
+    print_i32(a[i]); print_nl(); // expect: 2
+    return 0;
+}
+```
+
+Expected output: `2`.
+
+Spec: §03.15, §04.17.
+
+### <a id="R0011"></a>R0011 — string index out of bounds
+
+**Base message:** `string index out of bounds`
+
+**Meaning:** `str_byte` with index < 0 or >= length, or `str_slice` with
+invalid byte bounds/count (`start < 0`, `count < 0`, `start > len`,
+`count > len - start`).
+
+**Trigger (`expect_exit=101`):**
+
+```agr
+i32 main() {
+    str s = "abc";
+    // expect-exit: 101
+    // expect-stderr: runtime error[R0011]: string index out of bounds
+    return str_byte(s, 3);
+}
+```
+
+**Fix:** check against `str_len`.
+
+```agr
+i32 main() {
+    str s = "abc";
+    print_i32(str_byte(s, 2)); print_nl(); // expect: 99
+    return 0;
+}
+```
+
+Expected output: `99`.
+
+Spec: §03.17, §04.18.
+
+### <a id="R0012"></a>R0012 — assertion failed
+
+**Base message:** `assertion failed`
+
+**Meaning:** `assert(false)` or a failing stdlib `testing_expect_*` check.
+
+**Trigger (`expect_exit=101`):**
+
+```agr
+i32 main() {
+    // expect-exit: 101
+    // expect-stderr: runtime error[R0012]: assertion failed
+    assert(1 == 2);
+    return 0;
+}
+```
+
+**Fix:** make the condition true or handle the failing case explicitly.
+
+```agr
+i32 main() {
+    assert(1 == 1);
+    print_str("ok"); print_nl(); // expect: ok
+    return 0;
+}
+```
+
+Expected output: `ok`.
+
+Spec: §03.17, §04.18.
+
+### <a id="R0013"></a>R0013 — allocation failed
+
+**Base message:** `allocation failed`
+
+**Meaning:** runtime allocation/size failure (`buf_reserve` overflow/OOM,
+`str_concat` > 65,535 bytes or OOM, string/format/collection growth allocation,
+other `rt_alloc_checked` failure). A negative `buf_reserve` capacity is
+`R0010` instead.
+
+**Trigger (`expect_exit=101`):**
+
+```agr
+i32 main() {
+    buf b = buf_new();
+    // expect-exit: 101
+    // expect-stderr: runtime error[R0013]: allocation failed
+    buf_reserve(b, 9223372036854775807);
+    return 0;
+}
+```
+
+**Fix:** bound the requested size and free buffers when done.
+
+```agr
+i32 main() {
+    buf b = buf_new();
+    buf_reserve(b, 4);
+    slot_store[i64](b, 0, 9);
+    print_i64(slot_load[i64](b, 0)); print_nl(); // expect: 9
+    buf_free(b);
+    return 0;
+}
+```
+
+Expected output: `9`.
+
+Spec: §07.7, §04.18.
+
+### <a id="W0101"></a>W0101 — unused local variable
+
+**Base message:** `unused local variable`
+
+**Meaning:** `lang lint` found a local (not starting `_`) that is never read,
+assigned, borrowed, or otherwise used after its declaration.
+
+**Trigger:** `i32 unused = 5;` in `main`.
+
+**Fix:** delete the unused declaration (or name it `_unused` / use it).
+
+```agr
+i32 main() {
+    i32 used = 5;
+    print_i32(used); print_nl(); // expect: 5
+    return 0;
+}
+```
+
+Expected output: `5`.
+
+Spec: §17.2.
+
+### <a id="W0102"></a>W0102 — unreachable statement after control transfer
+
+**Base message:** `unreachable statement after control transfer`
+
+**Meaning:** statements follow a `return`/`break`/`continue` or terminating
+block/if/match in the same block. `lang lint --fix` removes them.
+
+**Trigger:** `return 0; i32 dead = 1;`.
+
+**Fix:** remove the unreachable statements (or move them before the transfer).
+
+```agr
+i32 main() {
+    i32 live = 1;
+    return live - 1;
+}
+```
+
+Spec: §17.2.
+
+### <a id="W0103"></a>W0103 — ignored Option/Result value
+
+**Base message:** `ignored Option/Result value`
+
+**Meaning:** an expression statement evaluates to an `Option` or `Result`
+value and discards it, hiding a fallible result.
+
+**Trigger:** `vec_get[i32](&v, 0);` as a statement.
+
+**Fix:** inspect the value with `match` or `option_unwrap_or`/`result_unwrap_or`.
+
+```agr
+import collections::vec;
+i32 main() {
+    Vec[i32] v = vec_new[i32]();
+    vec_push[i32](&mut v, 4);
+    Option[i32] got = vec_get[i32](&v, 0);
+    print_i32(option_unwrap_or[i32](got, 0)); print_nl(); // expect: 4
+    vec_free[i32](&mut v);
+    return 0;
+}
+```
+
+Expected output: `4`.
+
+Spec: §17.2.
+
+### <a id="W0104"></a>W0104 — redundant cast to the operand's own type
+
+**Base message:** `redundant cast to the operand's own type`
+
+**Meaning:** `x as T` where `x` already has type `T`. `lang lint --fix`
+replaces the whole cast with the operand text.
+
+**Trigger:** `i32 y = x as i32;` where `x: i32`.
+
+**Fix:** remove the cast.
+
+```agr
+i32 main() {
+    i32 x = 3;
+    i32 y = x;
+    print_i32(y); print_nl(); // expect: 3
+    return 0;
+}
+```
+
+Expected output: `3`.
+
+Spec: §17.2.
+
+### <a id="W0105"></a>W0105 — local variable shadows a variable in an outer scope
+
+**Base message:** `local variable shadows a variable in an outer scope`
+
+**Meaning:** a local declaration or match binding reuses a name from an
+enclosing scope.
+
+**Trigger:** inner block `i32 x = 2;` when outer `i32 x = 1;` exists.
+
+**Fix:** rename the inner binding.
+
+```agr
+i32 main() {
+    i32 x = 1;
+    {
+        i32 inner = 2;
+        print_i32(inner); print_nl(); // expect: 2
+    }
+    print_i32(x); print_nl(); // expect: 1
+    return 0;
+}
+```
+
+Expected output: `2`, then `1`.
+
+Spec: §17.2.
+
+### <a id="W0106"></a>W0106 — empty block
+
+**Base message:** `empty block`
+
+**Meaning:** an empty `{}` block used as a statement or control-flow body
+(an empty function body is exempt).
+
+**Trigger:** `if (true) { }`.
+
+**Fix:** remove the empty block or add the intended statements.
+
+```agr
+i32 main() {
+    if (true) {
+        i32 n = 1;
+        print_i32(n); print_nl(); // expect: 1
+    }
+    return 0;
+}
+```
+
+Expected output: `1`.
+
+Spec: §17.2.
+
+### <a id="W0199"></a>W0199 — invalid lint suppression
+
+**Base message:** `unknown or malformed lint code in suppression` (or
+`suppression comment has invalid syntax` / `lint suppression requires a reason
+after ':'`)
+
+**Meaning:** a `// lint: allow(...)` comment has an unknown code, malformed
+syntax, or no `: reason` text.
+
+**Trigger:** `// lint: allow(W9999): unknown rule`.
+
+**Fix:** use a known code and a non-empty reason.
+
+```agr
+i32 main() {
+    // lint: allow(W0106): intentional empty else branch in test
+    if (true) {
+    }
+    return 0;
+}
+```
+
+The suppression is valid (the empty block is intentionally suppressed).
+
+Spec: §17.2, §09.6.
 
 ## See also
 

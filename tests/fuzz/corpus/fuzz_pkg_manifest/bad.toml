@@ -1,0 +1,3 @@
+name = "x"
+[dependecies]
+b = { path = "../b" }

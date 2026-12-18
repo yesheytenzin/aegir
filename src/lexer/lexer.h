@@ -21,5 +21,7 @@ void token_list_free(TokenList *list);
  * src->len) and returns true. On the first lexical error sets diag and returns
  * false; the caller must still free list with token_list_free. */
 bool lex_source(const SourceFile *src, Arena *arena, TokenList *out, Diag *diag);
+bool lex_source_ex(const SourceFile *src, Arena *arena, TokenList *out, Diag *diag,
+                   size_t base_offset);
 
 #endif

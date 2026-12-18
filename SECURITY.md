@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| `0.4.0-m3` | Yes (current milestone) |
-| `0.3.0-m2` and earlier | No (pre-1.0 milestone snapshots) |
+| `0.5.0-m4` | Yes (current milestone) |
+| `0.4.0-m3` and earlier | No (pre-1.0 milestone snapshots) |
 
 Aegir is pre-1.0 research/systems toolchain software. Security fixes land on
 the current milestone line and are documented in `CHANGELOG.md` and
@@ -26,8 +26,17 @@ In scope:
 - `lang verify` soundness bugs: reporting `proved` for a violated contract,
   accepting unjustified waivers, unsafe solver invocation, or proof-cache
   poisoning/tampering/symlink traversal.
+- Package/manifest/lock/vendor/cache issues: path traversal, symlink escape,
+  oversized manifests/locks, manifest parser crashes, corrupt/wrong cache hits,
+  writing outside `vendor/`/cache directories, arbitrary build-script
+  execution, or network access (M4 has no network fetch).
+- Tool/LSP issues: LSP buffer/incremental-edit crashes, stdout protocol
+  pollution, formatter corrupting programs/comments, lint fixes producing
+  invalid code, doc-test escaping/exposure, or path injection in `fmt`/`lint`/
+  `doc`/`test`/`bench`/`lsp` and package commands.
 - Command/path injection in the CLI or scripts, cache/report writes outside
-  `build/verify`, or shell invocation where argv-only exec is required.
+  the documented cache/vendor/report directories, or shell invocation where
+  argv-only exec is required.
 - CI/release integrity issues (pinned actions, reproducibility, checksum,
   version consistency).
 
@@ -74,8 +83,14 @@ affected, we follow the rollback/yank policy in
 - `make security` runs `tests/security/run-security-tests.sh` under the chosen
   config (use `CONFIG=asan` for sanitizer coverage) with timeouts, plus
   `scripts/check-forbidden.sh`.
+- `tests/security/run-security-tests.sh` additionally covers manifest/lock
+  limits, forbidden `build =` scripts, dependency name/path validation
+  (`../`, absolute paths), vendor symlink refusal, corrupt cache hash hard
+  fail, and offline/`--locked` drift.
 - `make fuzz` runs libFuzzer targets for lexer, parser, typechecker, bytecode
-  decode/verify under ASan/UBSan.
+  decode/verify, and manifest/lock parsers under ASan/UBSan.
+- `make tools-test`, `make lsp-test`, `make docs-test` run CLI/tool/package/
+  cache, LSP JSON-RPC, and doc generation/test suites.
 - `make CONFIG=tsan tsan-test` runs the concurrency suite under TSan.
 - `make gate` / `scripts/ci-local.sh` runs the full matrix mirroring CI.
 - The threat model, trust boundaries, and TCB are in

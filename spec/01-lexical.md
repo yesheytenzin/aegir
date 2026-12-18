@@ -102,16 +102,17 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier.
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **29 keywords** are reserved and MUST NOT be used as identifiers:
+The following **31 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
 | `void` `bool` `i32` `i64` `u32` `u64` `str` `chan` `mutex` `atomic` |
 | `true` `false` |
-| `if` `else` `while` `return` `break` `continue` |
+| `if` `else` `while` `for` `return` `break` `continue` |
 | `struct` `enum` `match` `mut` `as` |
 | `extern` `spawn` |
 | `requires` `ensures` `invariant` `decreases` |
+| `import` |
 
 Notes:
 
@@ -133,18 +134,24 @@ Notes:
   keywords in all positions. `result` and `old` are *contextual* names inside
   `ensures` clauses, not keywords: `result` remains an ordinary identifier
   outside `ensures`, and `old` is recognized only as `old(param)`.
-* `Thread` is a **predeclared type name** (an identifier resolved in the type
-  namespace, not a keyword, §03.13). A user `struct`/`enum` named `Thread` is
-  `E0302`. `Thread` remains usable as a value/function/field identifier name
-  in positions other than type and declaration names where keywords are not
-  involved, although using it as a type name refers to the handle type.
-* The twenty-one builtin function names listed in §03.2 are ordinary
+* `for` introduces a C-style `for` statement `for (init; cond; step) body`
+  (§05.13); `import` begins a top-level module import `import a::b;`
+  (§14.1). Both are reserved in all positions.
+* `Thread` and `buf` are **predeclared type names** (identifiers resolved in
+  the type namespace, not keywords, §03.13, §03.17). A user `struct`/`enum`
+  named `Thread` or `buf` is `E0302`. They remain usable as value/function/
+  field identifier names in positions other than type and declaration names
+  where keywords are not involved, although using them as a type name refers
+  to the predeclared type.
+* The thirty-four builtin function names listed in §03.2 are ordinary
   identifiers, not keywords. They are predeclared function names (§06.6).
-* No other words are reserved in M3. Word-like tokens such as `for`, `loop`,
-  `func`, `let`, `import`, `int`, `Option`, or `null` lex as identifiers and
-  are rejected only by the grammar or type checker where they appear (for
-  example `int x = 1;` parses with type identifier `int` and reports `E0303`;
-  `let x = 1;` reports a syntax error).
+  `Option` and `Result` are generic enums provided in source form by the
+  auto-imported `prelude` module (§14.2, §18.1).
+* No other words are reserved in M4. Word-like tokens such as `loop`,
+  `func`, `let`, `int`, or `null` lex as identifiers and are rejected only by
+  the grammar or type checker where they appear (for example `int x = 1;`
+  parses with type identifier `int` and reports `E0303`; `let x = 1;`
+  reports a syntax error).
 
 ## §01.6 Integer literals
 
@@ -215,8 +222,10 @@ escape         = "\\" , ( "n" | "t" | "\\" | '"' | "0" ) ;
 * If EOF occurs before the closing `"` (and no earlier raw line terminator or
   invalid byte occurred), the literal is unterminated: `E0102` at the opening
   quote.
-* Type: `str` (§03.2). String literals are immutable values. M1 has no string
-  concatenation, indexing, length, or comparison operations.
+* Type: `str` (§03.2). String literals are immutable values. M4 string
+  operations are the builtins `str_len`, `str_byte`, `str_slice`,
+  `str_concat`, and `str_eq` (§04.18); the `str` indexing operator
+  `s[i]` and ordering comparison are not in M4.
 
 Examples of valid literals: `""`, `"hello"`, `"a\nb\tc"`, `"\\\""`, `"h\0i"`,
 `"héllo"` (decoded length 6 bytes for `héllo`).
@@ -232,7 +241,7 @@ and operator tokens in M1 is:
 | `.` | `:` | `::` | `=` | `=>` | `+` |
 | `-` | `*` | `/` | `%` | `!` | `==` |
 | `!=` | `<` | `<=` | `>` | `>=` | `&&` |
-| `\|\|` | `&` | | | | |
+| `\|\|` | `&` | `[` | `]` | | |
 
 Recognition rules:
 
@@ -250,10 +259,11 @@ Recognition rules:
   position a binary `&` is a syntax error (E0202), not a bitwise operator.
 * `||` is one token; a single `|` is not a token and is `E0101`.
 * There are no tokens for `++`, `--`, `->`, `:=`, `+=`, `-=`, `*=`, `/=`,
-  `%=`, `|`, `^`, `~`, `<<`, `>>`, `?`, `[`, `]`, `'`, `"`, `#`, `@`, `$`,
-  or backtick. Such bytes (other than the constituent tokens listed above) are
-  `E0101` at the byte. For example `+=` lexes as `+` then `=` and is rejected
-  by the parser (`E0202`); `[` and `]` are `E0101`.
+  `%=` , `|`, `^`, `~`, `<<`, `>>`, `?`, `'`, `#`, `@`, `$`, or backtick.
+  Such bytes (other than the constituent tokens listed above) are `E0101` at
+  the byte. For example `+=` lexes as `+` then `=` and is rejected by the
+  parser (`E0202`). `[` and `]` are punctuation tokens used for array types,
+  array literals, indexing, and generic type arguments/parameters.
 * Maximal munch never merges across a comment: `a/*x*/b` is two identifier
   tokens `a`, `b`.
 
@@ -278,6 +288,8 @@ Implementation limits (all normative):
 | struct fields per struct | 16 (§02.6) | `E0205` |
 | variants per enum | 64 (§02.6) | `E0205` |
 | payload types per variant | 16 (§02.6) | `E0205` |
+| generic type parameters per declaration | 8 (§02.6) | `E0205` |
+| array length (element count) | 1 .. 65,536 (§02.6) | `E0343`/`E0205` |
 | active runtime call depth | 1024 (§08) | `R0003` trap |
 
 ## §01.10 Lexical error order
@@ -289,7 +301,7 @@ any syntax or semantic error, even if an earlier parse error would exist.
 
 | Code | Name | Condition | Position |
 |---|---|---|---|
-| `E0101` | invalid character | byte/sequence not valid in context; raw NUL; single `|`; unknown punctuation such as `[`, `]`, `?`, substitute; non-ASCII outside string/comment; raw control in string; invalid UTF-8 | the offending byte |
+| `E0101` | invalid character | byte/sequence not valid in context; raw NUL; single `|`; unknown punctuation such as `?`, `@`, `$`, `#`, backtick, or `'`; non-ASCII outside string/comment; raw control in string; invalid UTF-8 | the offending byte |
 | `E0102` | unterminated string literal | EOF, raw LF/CR, or backslash+line-end/EOF before closing `"` | opening `"` |
 | `E0103` | unterminated block comment | EOF before `*/` | opening `/` of `/*` |
 | `E0104` | invalid escape sequence | `\` followed by a byte other than `n t \ " 0` | the `\` |
@@ -297,6 +309,7 @@ any syntax or semantic error, even if an earlier parse error would exist.
 | `E0106` | integer literal out of range | decimal value > 2^64-1 | first digit |
 | `E0107` | string literal too long | decoded length > 65,535 bytes | opening `"` |
 
-M2 adds no punctuation tokens and no lexical error codes; the new keywords
-`extern`, `spawn`, `chan`, `mutex`, and `atomic` are recognized by the lexer as
-keywords/type keywords per §01.5.
+M2 added `extern`, `spawn`, `chan`, `mutex`, and `atomic`; M3 added
+`requires`, `ensures`, `invariant`, and `decreases`; M4 adds `for` and
+`import` and the `[`/`]` punctuation tokens. No lexical error codes were added
+after M0; all new reserved words and tokens are listed in §01.5/§01.8.

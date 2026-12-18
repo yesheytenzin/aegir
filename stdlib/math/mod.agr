@@ -1,0 +1,189 @@
+/// @module math
+/// Integer math helpers and an explicit seedable linear-congruential RNG.
+///
+/// All operations are deterministic and use no global state. Unsigned
+/// arithmetic wraps; signed overflow traps per the language semantics.
+///
+/// Stability: stable.
+
+import core;
+
+/// Greatest common divisor of two unsigned 64-bit integers (gcd(0,0)=0).
+///
+/// Stability: stable.
+/// @param a first value
+/// @param b second value
+/// @returns greatest common divisor
+/// @cost O(log min(a,b))
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_u64(math_gcd_u64(48, 18)); print_nl(); // expect: 6
+///     return 0;
+/// }
+/// ```
+u64 math_gcd_u64(u64 a, u64 b) {
+    while (b != 0) {
+        u64 r = a % b;
+        a = b;
+        b = r;
+    }
+    return a;
+}
+
+/// Least common multiple of two unsigned integers (0 when either is 0).
+/// Result wraps modulo 2^64 if it does not fit.
+///
+/// Stability: stable.
+/// @param a first value
+/// @param b second value
+/// @returns least common multiple
+/// @cost O(log min(a,b))
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_u64(math_lcm_u64(4, 6)); print_nl(); // expect: 12
+///     return 0;
+/// }
+/// ```
+u64 math_lcm_u64(u64 a, u64 b) {
+    if (a == 0 || b == 0) {
+        return 0;
+    }
+    u64 g = math_gcd_u64(a, b);
+    return (a / g) * b;
+}
+
+/// Clamp an i64 value using core bounds.
+///
+/// Stability: stable.
+/// @param value value to clamp
+/// @param lo lower bound
+/// @param hi upper bound
+/// @returns value clamped to [lo, hi]
+/// @panics traps R0006 when lo > hi
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_i64(math_clamp_i64(-5, 0, 9)); print_nl(); // expect: 0
+///     return 0;
+/// }
+/// ```
+i64 math_clamp_i64(i64 value, i64 lo, i64 hi) requires (lo <= hi);
+{
+    if (value < lo) {
+        return core_min_i64(lo, hi);
+    }
+    if (value > hi) {
+        return core_max_i64(lo, hi);
+    }
+    return value;
+}
+
+/// Integer square root floor for u64 using binary search.
+///
+/// Stability: stable.
+/// @param value input value
+/// @returns floor(sqrt(value))
+/// @cost O(log value) iterations
+/// @example
+/// ```agr
+/// i32 main() {
+///     print_u64(math_isqrt_u64(99)); print_nl(); // expect: 9
+///     return 0;
+/// }
+/// ```
+u64 math_isqrt_u64(u64 value) {
+    u64 lo = 0;
+    u64 hi = 3037000500;
+    while (lo < hi) {
+        u64 mid = lo + (hi - lo + 1) / 2;
+        if (mid <= value / mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return lo;
+}
+
+/// Seedable linear-congruential random number generator state.
+///
+/// Stability: stable.
+/// @example
+/// ```agr
+/// i32 main() {
+///     Rng r = rng_new(7);
+///     print_bool(rng_next(&mut r) != rng_next(&mut r)); print_nl(); // expect: true
+///     return 0;
+/// }
+/// ```
+struct Rng {
+    u64 state;
+}
+
+/// Create an RNG from an explicit 64-bit seed.
+///
+/// Stability: stable.
+/// @param seed initial state
+/// @returns RNG state
+/// @cost no allocation
+/// @example
+/// ```agr
+/// i32 main() {
+///     Rng r = rng_new(1);
+///     print_u64(rng_next(&mut r)); print_nl(); // expect: 7806831264735756412
+///     return 0;
+/// }
+/// ```
+Rng rng_new(u64 seed) {
+    return Rng {
+        state: seed
+    };
+}
+
+/// Advance the RNG and return the next 64-bit value. Deterministic LCG
+/// (state = state * 6364136223846793005 + 1442695040888963407, wrapping u64).
+///
+/// Stability: stable.
+/// @param rng generator state
+/// @returns next pseudo-random u64
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     Rng r = rng_new(2);
+///     print_u64(rng_next(&mut r)); print_nl(); // expect: 14170967488582549417
+///     return 0;
+/// }
+/// ```
+u64 rng_next(&mut Rng rng) {
+    rng.state = rng.state * 6364136223846793005 + 1442695040888963407;
+    return rng.state;
+}
+
+/// Uniform value in inclusive range [lo, hi] using modulo reduction.
+/// Requires lo <= hi (contract R0006).
+///
+/// Stability: stable.
+/// @param rng generator state
+/// @param lo lower inclusive bound
+/// @param hi upper inclusive bound
+/// @returns value in [lo, hi]
+/// @panics traps R0006 when lo > hi
+/// @cost O(1)
+/// @example
+/// ```agr
+/// i32 main() {
+///     Rng r = rng_new(9);
+///     i64 v = rng_range_i64(&mut r, 0, 3);
+///     print_bool(v >= 0 && v <= 3); print_nl(); // expect: true
+///     return 0;
+/// }
+/// ```
+i64 rng_range_i64(&mut Rng rng, i64 lo, i64 hi) requires (lo <= hi);
+{
+    u64 span = (hi - lo) as u64 + 1;
+    u64 offset = rng_next(rng) % span;
+    return lo + (offset as i64);
+}

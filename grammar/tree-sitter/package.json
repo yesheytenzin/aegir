@@ -1,0 +1,17 @@
+{
+  "name": "tree-sitter-aegir",
+  "version": "0.5.0-m4",
+  "description": "Tree-sitter grammar for the Aegir M4 language",
+  "main": "bindings/node",
+  "scripts": {
+    "test": "tree-sitter test"
+  },
+  "tree-sitter": [
+    {
+      "scope": "source.aegir",
+      "file-types": ["agr"],
+      "highlights": "queries/highlights.scm",
+      "injection-regex": "^(aegir)$"
+    }
+  ]
+}

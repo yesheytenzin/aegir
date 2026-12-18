@@ -26,7 +26,7 @@ __extension__ typedef __int128 i128;
 __extension__ typedef unsigned __int128 u128;
 
 #ifndef AEGIR_VERSION
-#define AEGIR_VERSION "0.4.0-m3"
+#define AEGIR_VERSION "0.5.0-m4"
 #endif
 
 #define V_MAX_VARS 32u
@@ -2294,7 +2294,12 @@ static void add_obligation(ExtractCtx *x, const char *kind, const char *func,
     size_t nmodel = 0;
     bool cache_ok = false;
     memset(&ob, 0, sizeof(ob));
-    source_position(v->src, offset, &line, &col);
+    if (v->prog != NULL && v->prog->srcmap != NULL &&
+        source_map_lookup(v->prog->srcmap, offset, &line, &col, NULL)) {
+        /* mapped */
+    } else {
+        source_position(v->src, offset, &line, &col);
+    }
     ob.id = vstrdup(id);
     ob.kind = vstrdup(kind);
     ob.func = vstrdup(func);
@@ -3540,6 +3545,38 @@ static void collect_loops_stmt(ExtractCtx *x, FunctionDecl *fn,
         }
         return;
     }
+    case ST_FOR: {
+        OutcomeList nested;
+        i = 0;
+        (void)i;
+        olist_init(&nested);
+        {
+            Outcome s;
+            memset(&s, 0, sizeof(s));
+            s.env = nslots > 0 ? (SymVal *)arena_alloc(
+                                     &v->arena, nslots * sizeof(SymVal))
+                               : NULL;
+            s.path = f_true(v);
+            s.unsupported = true;
+            (void)olist_push(&nested, &s);
+        }
+        if (st->u.for_s.init != NULL) {
+            collect_loops_stmt(x, fn, ent, st->u.for_s.init, &nested);
+        }
+        collect_loops_stmt(x, fn, ent, st->u.for_s.body, &nested);
+        if (st->u.for_s.step != NULL) {
+            collect_loops_stmt(x, fn, ent, st->u.for_s.step, &nested);
+        }
+        olist_free(&nested);
+        for (i = 0; i < active->n; i++) {
+            Outcome s = active->items[i];
+            s.env = env_copy(v, active->items[i].env, nslots);
+            env_invalidate_all(s.env, nslots);
+            s.unsupported = true;
+            active->items[i] = s;
+        }
+        return;
+    }
     default:
         for (i = 0; i < active->n; i++) {
             active->items[i].unsupported = true;
@@ -4124,6 +4161,36 @@ static void walk_calls_stmt(ExtractCtx *x, FunctionDecl *caller,
         olist_free(&body);
         return;
     }
+    case ST_FOR: {
+        OutcomeList body;
+        olist_init(&body);
+        for (i = 0; i < active->n; i++) {
+            Outcome *s = &active->items[i];
+            Outcome b = *s;
+            SymVal cond;
+            b.env = env_copy(v, s->env, nslots);
+            state_invalidate_all(s, nslots);
+            weval_expr(x, caller, ent, s, st->u.for_s.cond, &cond);
+            b.unsupported = true;
+            if (!olist_push(&body, &b)) {
+                v->overflow = true;
+            }
+            s->unsupported = true;
+        }
+        if (!v->overflow) {
+            if (st->u.for_s.init != NULL) {
+                walk_calls_stmt(x, caller, ent, &body, st->u.for_s.init);
+            }
+            walk_calls_stmt(x, caller, ent, &body, st->u.for_s.body);
+            if (st->u.for_s.step != NULL) {
+                walk_calls_stmt(x, caller, ent, &body, st->u.for_s.step);
+            }
+        } else {
+            v->overflow = false;
+        }
+        olist_free(&body);
+        return;
+    }
     case ST_MATCH: {
         OutcomeList arm_a;
         OutcomeList arm_next;
@@ -4579,7 +4646,13 @@ int verify_run(const Program *prog, const SourceFile *src, const char *path,
             size_t col = 1;
             char *nm = fn_name_str(fn);
             memset(&w, 0, sizeof(w));
-            source_position(src, fn->name_offset, &line, &col);
+            if (prog != NULL && prog->srcmap != NULL &&
+                source_map_lookup(prog->srcmap, fn->name_offset, &line,
+                                  &col, NULL)) {
+                /* mapped */
+            } else {
+                source_position(src, fn->name_offset, &line, &col);
+            }
             w.kind = vstrdup("extern");
             w.name = nm;
             w.file = vstrdup(path);

@@ -1,4 +1,9 @@
 #include "driver/driver.h"
+#include "driver/frontend.h"
+
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
 
 #include <errno.h>
 #include <fcntl.h>
@@ -29,47 +34,72 @@
 #include "parser/parser.h"
 #include "sema/sema.h"
 #include "verify/verify.h"
+#include "tools/fmt.h"
+#include "tools/lint.h"
+#include "tools/doc.h"
+#include "tools/testcmd.h"
+#include "tools/lsp.h"
+#include "tools/pkg.h"
 #include "vm/vm.h"
 
-#define MAX_SOURCE_SIZE 16777216u
-#define MAX_SOURCE_READ (MAX_SOURCE_SIZE + 1u)
-
 #ifndef AEGIR_VERSION
-#define AEGIR_VERSION "0.4.0-m3"
+#define AEGIR_VERSION "0.5.0-m4"
 #endif
 static const char *const VERSION_LINE = "aegir " AEGIR_VERSION "\n";
 static const char *const USAGE_LINE =
-    "usage: lang run <file.agr> [--release] [-- args...] | "
-    "lang build <file.agr> [-o <path>] [--emit=c|ir] [-O0..-O3] "
-    "[--release] [--no-check-elision] [--backend=c] [--link <obj>] | "
-    "lang check <file.agr> | lang version | lang --help\n";
+    "usage: lang <command> [options] [args] (see 'lang --help')\n"
+    "commands: run build check verify fmt lint doc test lsp bench version "
+    "add remove update tree fetch vendor\n";
 static const char *const HELP_TEXT =
-    "lang - Aegir compiler, VM, and native C backend (M2)\n"
+    "lang - Aegir compiler, VM, native C backend, and toolchain (M4)\n"
     "\n"
     "usage:\n"
-    "  lang run <file.agr> [--release] [-- args...]\n"
-    "  lang build <file.agr> [-o <path>] [--emit=c|ir] [-O0..-O3]\n"
+    "  lang run <file.agr> [--release] [--json] [-v] [--locked]\n"
+    "           [--offline] [--no-cache] [--features a,b] [-- args...]\n"
+    "  lang build [<file.agr>] [-o <path>] [--emit=c|ir] [-O0..-O3]\n"
     "             [--release] [--no-check-elision] [--backend=c]\n"
-    "             [--link <obj-or-lib>]\n"
-    "  lang check <file.agr>\n"
+    "             [--link <obj-or-lib>] [--json] [-v] [--locked]\n"
+    "             [--offline] [--no-cache] [--features a,b] [-j N]\n"
+    "  lang check [<file.agr>] [--json] [-v] [--locked] [--offline]\n"
+    "             [--features a,b]\n"
+    "  lang verify <file.agr> [--list] [--json] [--no-cache]\n"
+    "              [--timeout <ms>] [--solver <path>] [--allow-runtime] [-v]\n"
+    "  lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]\n"
+    "  lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]\n"
+    "  lang doc [check|build] [--check] [--build] [--json]\n"
+    "  lang test [paths...] [-run <regex>] [--docs] [--native] [--json]\n"
+    "  lang lsp [--stdio]\n"
+    "  lang bench [--check] [--compile] [--json] [--iterations N] [--out P]\n"
+    "  lang add <name> --path <dir> [--features a,b] [--json]\n"
+    "  lang remove <name> [--json]\n"
+    "  lang update [--json] [--offline] [--locked]\n"
+    "  lang fetch [--json] [--offline] [--locked]\n"
+    "  lang vendor [--json] [--check] [--offline]\n"
+    "  lang tree [--json] [--offline]\n"
     "  lang version\n"
     "  lang --help\n"
     "\n"
     "commands:\n"
-    "  run      compile and execute a single .agr file (VM by default;\n"
+    "  run      compile and execute an .agr file or package (VM by default;\n"
     "           --release builds and runs the native C backend)\n"
-    "  build    compile a single .agr file to a native executable via C\n"
-    "  check    parse and typecheck a single .agr file without executing it\n"
+    "  build    compile an .agr file or package to a native executable\n"
+    "  check    parse and typecheck without lowering or executing\n"
+    "  verify   extract and discharge contract proof obligations\n"
+    "  fmt      format sources to the canonical style (--check/--stdin)\n"
+    "  lint     run typed-AST lint rules W0101-W0106/W0199 (--fix)\n"
+    "  doc      validate/generate docs/reference/stdlib from doc comments\n"
+    "  test     run conformance/stdlib/example tests and doc examples\n"
+    "  lsp      JSON-RPC 2.0 language server over stdio\n"
+    "  bench    run Aegir/C/Rust benchmark corpus and compile budgets\n"
+    "  add/remove/update/tree/fetch/vendor   manage path-dependency packages\n"
     "  version  print the compiler version\n"
-    "  --help   print this help text\n";
+    "  --help   print this help text\n"
+    "\n"
+    "global options:\n"
+    "  --color=auto|always|never, --no-color   color diagnostics (NO_COLOR)\n"
+    "  --max-errors <N>                        accepted (single-diagnostic mode)\n";
 
-typedef struct CompileResult {
-    SourceFile src;
-    Arena arena;
-    TokenList tokens;
-    Program *prog;
-    uint8_t *data;
-} CompileResult;
+typedef AegirCompile CompileResult;
 
 typedef enum StageId {
     STAGE_LEX = 0,
@@ -90,6 +120,9 @@ typedef struct StageTimes {
 } StageTimes;
 
 static void err_str(const char *s);
+static char *xstrdup(const char *s);
+static bool path_exists(const char *path);
+static char *self_dir(void);
 
 static const char *const STAGE_NAMES[STAGE_COUNT] = {
     "lex", "parse", "sema", "ir", "lower", "opt", "verify", "emit", "cc",
@@ -157,6 +190,51 @@ static int usage_error(const char *message) {
     return 2;
 }
 
+static unsigned levenshtein_ed(const char *a, const char *b) {
+    size_t la = strlen(a);
+    size_t lb = strlen(b);
+    unsigned prev[64];
+    unsigned cur[64];
+    size_t i;
+    size_t j;
+    if (la >= 64 || lb >= 64) {
+        return 99;
+    }
+    for (j = 0; j <= lb; j++) {
+        prev[j] = (unsigned)j;
+    }
+    for (i = 1; i <= la; i++) {
+        cur[0] = (unsigned)i;
+        for (j = 1; j <= lb; j++) {
+            unsigned c = a[i - 1] == b[j - 1] ? 0u : 1u;
+            unsigned x = prev[j] + 1u;
+            unsigned y = cur[j - 1] + 1u;
+            unsigned z = prev[j - 1] + c;
+            unsigned m = x < y ? x : y;
+            cur[j] = m < z ? m : z;
+        }
+        for (j = 0; j <= lb; j++) {
+            prev[j] = cur[j];
+        }
+    }
+    return prev[lb];
+}
+
+static const char *suggest_among(const char *tok, const char *const *opts,
+                                 size_t n) {
+    size_t i;
+    const char *best = NULL;
+    unsigned best_d = 3;
+    for (i = 0; i < n; i++) {
+        unsigned d = levenshtein_ed(tok, opts[i]);
+        if (d < best_d) {
+            best_d = d;
+            best = opts[i];
+        }
+    }
+    return best;
+}
+
 static int usage_error_quoted(const char *prefix, const char *tok,
                               const char *suffix) {
     err_str("lang: error: ");
@@ -184,162 +262,53 @@ static bool has_agr_extension(const char *path) {
     return n >= 4 && memcmp(path + n - 4, ".agr", 4) == 0;
 }
 
-static bool read_source_file(const char *path, uint8_t **out_data,
-                             size_t *out_len, bool *out_too_large,
-                             int *err_no) {
-    int fd = open(path, O_RDONLY);
-    size_t cap = 8192;
-    uint8_t *buf;
-    size_t len = 0;
-    bool too_large = false;
-
-    *out_data = NULL;
-    *out_len = 0;
-    *out_too_large = false;
-    *err_no = 0;
-    if (fd < 0) {
-        *err_no = errno;
-        return false;
-    }
-    buf = (uint8_t *)malloc(cap);
-    if (buf == NULL) {
-        (void)close(fd);
-        internal_error_fatal("out of memory reading source");
-    }
-    for (;;) {
-        ssize_t n;
-        if (len == cap) {
-            size_t new_cap;
-            uint8_t *tmp;
-            if (cap >= MAX_SOURCE_READ) {
-                too_large = true;
-                break;
-            }
-            new_cap = cap * 2u;
-            if (new_cap > MAX_SOURCE_READ) {
-                new_cap = MAX_SOURCE_READ;
-            }
-            tmp = (uint8_t *)realloc(buf, new_cap);
-            if (tmp == NULL) {
-                free(buf);
-                (void)close(fd);
-                internal_error_fatal("out of memory reading source");
-            }
-            buf = tmp;
-            cap = new_cap;
-        }
-        n = read(fd, buf + len, cap - len);
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            *err_no = errno;
-            free(buf);
-            (void)close(fd);
-            return false;
-        }
-        if (n == 0) {
-            break;
-        }
-        len += (size_t)n;
-        if (len > MAX_SOURCE_SIZE) {
-            too_large = true;
-            break;
-        }
-    }
-    (void)close(fd);
-    *out_data = buf;
-    *out_len = len;
-    *out_too_large = too_large;
-    return true;
-}
-
-static void report_too_large(const char *path, uint8_t *buf, size_t len) {
-    size_t content_start = 0;
-    size_t line_end;
-    SourceFile src;
-    Diag diag;
-    size_t *line_starts;
-
-    if (len >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF) {
-        content_start = 3;
-    }
-    line_end = content_start;
-    while (line_end < len && buf[line_end] != (uint8_t)'\n') {
-        line_end++;
-    }
-    memset(&src, 0, sizeof(src));
-    src.data = buf;
-    src.len = line_end;
-    src.content_start = content_start;
-    line_starts = (size_t *)xmalloc_or_fatal(sizeof(size_t));
-    line_starts[0] = content_start;
-    src.line_starts = line_starts;
-    src.line_count = 1;
-    src.line_cap = 1;
-    diag_clear(&diag);
-    (void)diag_set(&diag, E0205, content_start,
-                   "source file exceeds 16777216 bytes");
-    emit_source_diag(path, &src, &diag);
-    free(src.line_starts);
-}
-
 static void compile_result_destroy(CompileResult *c) {
-    token_list_free(&c->tokens);
-    arena_destroy(&c->arena);
-    source_destroy(&c->src);
-    memset(c, 0, sizeof(*c));
+    aegir_compile_destroy(c);
 }
 
 /* Returns 0 on success, 1 on diagnostic, 2 on usage error. */
 static int compile_source_path(const char *path, CompileResult *out,
                                StageTimes *st) {
-    uint8_t *data = NULL;
-    double t0;
-    diag_set_input_path(path);
-    size_t len = 0;
-    bool too_large = false;
-    int err_no = 0;
     Diag diag;
+    int err_no = 0;
+    int rc;
+    double t0;
 
     memset(out, 0, sizeof(*out));
     if (!has_agr_extension(path)) {
         return usage_error("input file must have .agr extension");
     }
-    if (!read_source_file(path, &data, &len, &too_large, &err_no)) {
+    diag_set_input_path(path);
+    memset(&diag, 0, sizeof(diag));
+    t0 = timing_now_ms();
+    rc = aegir_compile_load_path(path, out, &diag, &err_no, true);
+    timing_add(st, STAGE_LEX, t0);
+    timing_add(st, STAGE_PARSE, t0);
+    /* Replace the combined wall time with the loader's own stage split. */
+    if (st != NULL) {
+        st->ms[STAGE_LEX] = out->lex_ms;
+        st->ms[STAGE_PARSE] = out->parse_ms;
+    }
+    if (rc == 2) {
+        compile_result_destroy(out);
         return usage_error_read(path, err_no);
     }
-    if (too_large) {
-        report_too_large(path, data, len);
-        free(data);
-        return 1;
-    }
-    out->data = data;
-    source_init_take(&out->src, data, len);
-    arena_init(&out->arena);
-    diag_clear(&diag);
-    memset(&out->tokens, 0, sizeof(out->tokens));
-    t0 = timing_now_ms();
-    if (!lex_source(&out->src, &out->arena, &out->tokens, &diag)) {
-        timing_add(st, STAGE_LEX, t0);
-        emit_source_diag(path, &out->src, &diag);
+    if (rc == 1) {
+        if (out->map.nmods > 0) {
+            if (g_json_diags) {
+                diag_render_json(path, NULL, NULL);
+            }
+            aegir_compile_render_diag(out, path, &diag, false);
+        } else {
+            emit_source_diag(path, &out->src, &diag);
+        }
         compile_result_destroy(out);
         return 1;
     }
-    timing_add(st, STAGE_LEX, t0);
     t0 = timing_now_ms();
-    if (!parse_source(&out->src, &out->tokens, &out->arena, &diag,
-                      &out->prog)) {
-        timing_add(st, STAGE_PARSE, t0);
-        emit_source_diag(path, &out->src, &diag);
-        compile_result_destroy(out);
-        return 1;
-    }
-    timing_add(st, STAGE_PARSE, t0);
-    t0 = timing_now_ms();
-    if (!sema_check(out->prog, &out->src, &out->arena, &diag)) {
+    if (aegir_compile_check(out, &diag) != 0) {
         timing_add(st, STAGE_SEMA, t0);
-        emit_source_diag(path, &out->src, &diag);
+        aegir_compile_render_diag(out, path, &diag, g_json_diags);
         compile_result_destroy(out);
         return 1;
     }
@@ -418,7 +387,7 @@ static int run_vm_file(const char *path, StageTimes *st) {
     if (rc != 0) {
         return rc;
     }
-    rc = run_vm_program(c.prog, &c.src, path, st);
+    rc = run_vm_program(c.prog, c.vsrc != NULL ? c.vsrc : &c.src, path, st);
     compile_result_destroy(&c);
     return rc;
 }
@@ -438,6 +407,8 @@ typedef struct BuildOptions {
     bool json;
     const char *links[16];
     size_t nlinks;
+    bool no_cache;
+    PkgContext *pkg;
 } BuildOptions;
 
 static char *xstrdup(const char *s) {
@@ -569,16 +540,23 @@ static int wait_child(pid_t pid) {
     return 1;
 }
 
-static int run_process(char *const argv[]) {
+static int run_process_cwd(char *const argv[], const char *cwd) {
     pid_t pid = fork();
     if (pid < 0) {
         return -1;
     }
     if (pid == 0) {
+        if (cwd != NULL && chdir(cwd) != 0) {
+            _exit(126);
+        }
         execvp(argv[0], argv);
         _exit(127);
     }
     return wait_child(pid);
+}
+
+static int run_process(char *const argv[]) {
+    return run_process_cwd(argv, NULL);
 }
 
 static bool locate_runtime(const char *selfd, char **out_include_dir,
@@ -705,11 +683,27 @@ static int invoke_cc_compile(const char *gen_c, const char *obj_path,
     char *opt = xstrdup(opt_level <= 0 ? "-O0" :
                         opt_level == 1 ? "-O1" :
                         opt_level == 2 ? "-O2" : "-O3");
-    char *incflag = (char *)xmalloc_or_fatal(strlen(include_dir) + 3u);
+    char *abs_inc;
+    char *incflag;
     char *mapflag = (char *)xmalloc_or_fatal(strlen(tmpdir) + 64u);
+    const char *gen_name = strrchr(gen_c, '/');
+    const char *obj_name = strrchr(obj_path, '/');
     int rc;
-    sprintf(incflag, "-I%s", include_dir);
-    sprintf(mapflag, "-fdebug-prefix-map=%s=aegir-build", tmpdir);
+    if (include_dir[0] == '/') {
+        abs_inc = xstrdup(include_dir);
+    } else {
+        char cwd_buf[PATH_MAX];
+        if (getcwd(cwd_buf, sizeof(cwd_buf)) != NULL) {
+            abs_inc = path_join(cwd_buf, include_dir);
+        } else {
+            abs_inc = xstrdup(include_dir);
+        }
+    }
+    incflag = (char *)xmalloc_or_fatal(strlen(abs_inc) + 3u);
+    sprintf(incflag, "-I%s", abs_inc);
+    sprintf(mapflag, "-ffile-prefix-map=%s=aegir-build", tmpdir);
+    gen_name = gen_name != NULL ? gen_name + 1 : gen_c;
+    obj_name = obj_name != NULL ? obj_name + 1 : obj_path;
     argv[n++] = c_arg;
     argv[n++] = xstrdup("-std=c11");
     argv[n++] = opt;
@@ -730,11 +724,12 @@ static int invoke_cc_compile(const char *gen_c, const char *obj_path,
     argv[n++] = xstrdup("-fsanitize=thread");
 #endif
     argv[n++] = xstrdup("-c");
-    argv[n++] = xstrdup(gen_c);
+    argv[n++] = xstrdup(gen_name);
     argv[n++] = xstrdup("-o");
-    argv[n++] = xstrdup(obj_path);
+    argv[n++] = xstrdup(obj_name);
     argv[n] = NULL;
-    rc = run_process(argv);
+    rc = run_process_cwd(argv, tmpdir);
+    free(abs_inc);
     for (i = 0; i < n; i++) {
         free(argv[i]);
     }
@@ -805,6 +800,46 @@ static char *default_output_path(const char *input, int opt_level) {
     return path;
 }
 
+static bool copy_binary_atomic(const char *src, const char *dst) {
+    int in_fd = open(src, O_RDONLY);
+    int out_fd;
+    char buf[16384];
+    ssize_t n;
+    size_t plen = strlen(dst);
+    char *tmp = (char *)xmalloc_or_fatal(plen + 32u);
+    if (in_fd < 0) return false;
+    snprintf(tmp, plen + 32u, "%s.cache.tmp.%ld", dst, (long)getpid());
+    out_fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+    if (out_fd < 0) {
+        close(in_fd);
+        free(tmp);
+        return false;
+    }
+    while ((n = read(in_fd, buf, sizeof(buf))) > 0) {
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(out_fd, buf + off, (size_t)(n - off));
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                close(in_fd);
+                close(out_fd);
+                unlink(tmp);
+                free(tmp);
+                return false;
+            }
+            off += w;
+        }
+    }
+    close(in_fd);
+    if (close(out_fd) != 0 || rename(tmp, dst) != 0) {
+        unlink(tmp);
+        free(tmp);
+        return false;
+    }
+    free(tmp);
+    return n == 0;
+}
+
 static int build_native(const BuildOptions *bo, bool run_after,
                         StageTimes *st) {
     CompileResult c;
@@ -829,12 +864,46 @@ static int build_native(const BuildOptions *bo, bool run_after,
 
     memset(&decoded, 0, sizeof(decoded));
     bc_module_init(&decoded);
+    if (bo->pkg != NULL && !bo->no_cache && bo->emit == NULL &&
+        bo->pkg->cache_key != NULL) {
+        char *cached = pkg_cache_try_load(bo->pkg);
+        if (cached != NULL) {
+            if (run_after) {
+                char *child_argv[2];
+                child_argv[0] = cached;
+                child_argv[1] = NULL;
+                result = run_process(child_argv);
+                free(cached);
+                return result;
+            } else {
+                char *dest = bo->output != NULL
+                                 ? xstrdup(bo->output)
+                                 : default_output_path(bo->input,
+                                                       bo->opt_level);
+                bool ok;
+                if (!ensure_parent_dirs(dest)) {
+                    free(dest);
+                    free(cached);
+                    err_str("lang: error: cannot create output directory\n");
+                    return 1;
+                }
+                ok = copy_binary_atomic(cached, dest);
+                free(dest);
+                free(cached);
+                if (!ok) {
+                    err_str("lang: error: cannot install cached binary\n");
+                    return 1;
+                }
+                return 0;
+            }
+        }
+    }
     rc = compile_source_path(bo->input, &c, st);
     if (rc != 0) {
         return rc;
     }
     t0 = timing_now_ms();
-    if (!ir_lower_program(c.prog, &c.src, &mod, &err)) {
+    if (!ir_lower_program(c.prog, c.vsrc != NULL ? c.vsrc : &c.src, &mod, &err)) {
         timing_add(st, STAGE_IR, t0);
         internal_error_report(err != NULL ? err : "lowering failed");
         goto done;
@@ -965,6 +1034,10 @@ static int build_native(const BuildOptions *bo, bool run_after,
         err_str("lang: error: cannot write output executable\n");
         goto done;
     }
+    if (bo->pkg != NULL && !bo->no_cache && bo->emit == NULL &&
+        bo->pkg->cache_key != NULL) {
+        (void)pkg_cache_store_file(bo->pkg, out_path);
+    }
     if (run_after) {
         char *child_argv[2];
         child_argv[0] = out_path;
@@ -1008,8 +1081,12 @@ static int cmd_build(int argc, char **argv) {
     StageTimes st;
     int i = 2;
     int rc;
+    PkgOptions po;
+    PkgContext pkg;
     memset(&bo, 0, sizeof(bo));
     memset(&st, 0, sizeof(st));
+    memset(&po, 0, sizeof(po));
+    pkg_context_init(&pkg);
     bo.opt_level = 2;
     bo.check_elision = true;
     while (i < argc) {
@@ -1071,6 +1148,22 @@ static int cmd_build(int argc, char **argv) {
             }
             bo.links[bo.nlinks++] = argv[i + 1];
             i += 2;
+        } else if (strcmp(tok, "--locked") == 0) {
+            po.locked = true; i++;
+        } else if (strcmp(tok, "--offline") == 0) {
+            po.offline = true; i++;
+        } else if (strcmp(tok, "--no-cache") == 0) {
+            po.no_cache = true; i++;
+        } else if (strcmp(tok, "--features") == 0 && i + 1 < argc) {
+            po.features = argv[i + 1]; i += 2;
+        } else if (strncmp(tok, "--features=", 11) == 0) {
+            po.features = tok + 11; i++;
+        } else if (strncmp(tok, "-j", 2) == 0 && tok[2] != '\0') {
+            if (atoi(tok + 2) < 1) return usage_error("invalid -j value");
+            i++;
+        } else if (strcmp(tok, "-j") == 0 && i + 1 < argc) {
+            if (atoi(argv[i + 1]) < 1) return usage_error("invalid -j value");
+            i += 2;
         } else if (tok[0] == '-') {
             return usage_error_quoted("unknown option '", tok, "'");
         } else if (bo.input == NULL) {
@@ -1080,7 +1173,7 @@ static int cmd_build(int argc, char **argv) {
             return usage_error_quoted("unexpected argument '", tok, "'");
         }
     }
-    if (bo.input == NULL) {
+    if (bo.input == NULL && !path_exists("lang.toml")) {
         return usage_error("missing input file");
     }
     if (bo.emit != NULL && bo.output != NULL) {
@@ -1089,6 +1182,27 @@ static int cmd_build(int argc, char **argv) {
     if (bo.json && bo.emit != NULL) {
         return usage_error("--json cannot be combined with --emit");
     }
+    po.json = bo.json;
+    po.opt_level = bo.opt_level;
+    po.native = true;
+    po.no_cache = po.no_cache || (bo.emit != NULL);
+    po.config = (bo.release || bo.opt_level >= 2) ? "release"
+                 : (bo.opt_level == 0 ? "debug" : "release");
+    rc = pkg_prepare(bo.input, &po, &pkg, false);
+    if (rc != 0) {
+        pkg_context_free(&pkg);
+        return rc;
+    }
+    if (pkg.entry != NULL) {
+        bo.input = pkg.entry;
+    }
+    if (bo.emit == NULL && !po.no_cache && pkg.active) {
+        pkg_compute_cache_key(&pkg, &po, AEGIR_VERSION);
+        bo.pkg = &pkg;
+        bo.no_cache = false;
+    } else {
+        bo.no_cache = true;
+    }
     g_json_diags = bo.json;
     rc = build_native(&bo, false, &st);
     g_json_diags = false;
@@ -1096,6 +1210,7 @@ static int cmd_build(int argc, char **argv) {
         diag_render_json(bo.input, NULL, NULL);
     }
     timing_output(&st, bo.verbose, bo.json);
+    pkg_context_free(&pkg);
     return rc;
 }
 
@@ -1108,7 +1223,11 @@ static int cmd_run(int argc, char **argv) {
     int i = 2;
     int rc;
     bool saw_dashdash = false;
+    PkgOptions po;
+    PkgContext pkg;
     memset(&st, 0, sizeof(st));
+    memset(&po, 0, sizeof(po));
+    pkg_context_init(&pkg);
     while (i < argc) {
         const char *tok = argv[i];
         if (saw_dashdash) {
@@ -1133,6 +1252,11 @@ static int cmd_run(int argc, char **argv) {
             i++;
             continue;
         }
+        if (strcmp(tok, "--locked") == 0) { po.locked = true; i++; continue; }
+        if (strcmp(tok, "--offline") == 0) { po.offline = true; i++; continue; }
+        if (strcmp(tok, "--no-cache") == 0) { po.no_cache = true; i++; continue; }
+        if (strcmp(tok, "--features") == 0 && i + 1 < argc) { po.features = argv[i + 1]; i += 2; continue; }
+        if (strncmp(tok, "--features=", 11) == 0) { po.features = tok + 11; i++; continue; }
         if (tok[0] == '-') {
             return usage_error_quoted("unknown option '", tok, "'");
         }
@@ -1143,9 +1267,19 @@ static int cmd_run(int argc, char **argv) {
             return usage_error_quoted("unexpected argument '", tok, "'");
         }
     }
-    if (path == NULL) {
+    if (path == NULL && !path_exists("lang.toml")) {
         return usage_error("missing input file");
     }
+    po.json = json;
+    po.opt_level = release ? 2 : 0;
+    po.native = release;
+    po.config = release ? "release" : "debug";
+    rc = pkg_prepare(path, &po, &pkg, false);
+    if (rc != 0) {
+        pkg_context_free(&pkg);
+        return rc;
+    }
+    if (pkg.entry != NULL) path = pkg.entry;
     if (release) {
         BuildOptions bo;
         memset(&bo, 0, sizeof(bo));
@@ -1155,10 +1289,18 @@ static int cmd_run(int argc, char **argv) {
         bo.release = true;
         bo.verbose = verbose;
         bo.json = json;
+        if (!po.no_cache && pkg.active) {
+            pkg_compute_cache_key(&pkg, &po, AEGIR_VERSION);
+            bo.pkg = &pkg;
+            bo.no_cache = false;
+        } else {
+            bo.no_cache = true;
+        }
         g_json_diags = json;
         rc = build_native(&bo, true, &st);
         g_json_diags = false;
         timing_output(&st, verbose, json);
+        pkg_context_free(&pkg);
         return rc;
     }
     if (saw_dashdash) {
@@ -1168,6 +1310,7 @@ static int cmd_run(int argc, char **argv) {
     rc = run_vm_file(path, &st);
     g_json_diags = false;
     timing_output(&st, verbose, json);
+    pkg_context_free(&pkg);
     return rc;
 }
 
@@ -1178,7 +1321,11 @@ static int cmd_check(int argc, char **argv) {
     StageTimes st;
     int i = 2;
     int rc;
+    PkgOptions po;
+    PkgContext pkg;
     memset(&st, 0, sizeof(st));
+    memset(&po, 0, sizeof(po));
+    pkg_context_init(&pkg);
     while (i < argc) {
         const char *tok = argv[i];
         if (strcmp(tok, "--json") == 0) {
@@ -1187,6 +1334,10 @@ static int cmd_check(int argc, char **argv) {
         } else if (strcmp(tok, "-v") == 0) {
             verbose = true;
             i++;
+        } else if (strcmp(tok, "--locked") == 0) { po.locked = true; i++;
+        } else if (strcmp(tok, "--offline") == 0) { po.offline = true; i++;
+        } else if (strcmp(tok, "--features") == 0 && i + 1 < argc) { po.features = argv[i + 1]; i += 2;
+        } else if (strncmp(tok, "--features=", 11) == 0) { po.features = tok + 11; i++;
         } else if (tok[0] == '-') {
             return usage_error_quoted("unknown option '", tok, "'");
         } else if (path == NULL) {
@@ -1196,9 +1347,16 @@ static int cmd_check(int argc, char **argv) {
             return usage_error_quoted("unexpected argument '", tok, "'");
         }
     }
-    if (path == NULL) {
+    if (path == NULL && !path_exists("lang.toml")) {
         return usage_error("missing input file");
     }
+    po.json = json;
+    rc = pkg_prepare(path, &po, &pkg, false);
+    if (rc != 0) {
+        pkg_context_free(&pkg);
+        return rc;
+    }
+    if (pkg.entry != NULL) path = pkg.entry;
     g_json_diags = json;
     rc = compile_check_only(path, &st);
     g_json_diags = false;
@@ -1206,6 +1364,7 @@ static int cmd_check(int argc, char **argv) {
         diag_render_json(path, NULL, NULL);
     }
     timing_output(&st, verbose, json);
+    pkg_context_free(&pkg);
     return rc;
 }
 
@@ -1295,7 +1454,7 @@ static int cmd_verify(int argc, char **argv) {
     }
     g_json_diags = false;
     t0 = timing_now_ms();
-    rc = verify_run(c.prog, &c.src, path, &opts, &report);
+    rc = verify_run(c.prog, c.vsrc != NULL ? c.vsrc : &c.src, path, &opts, &report);
     timing_add(&st, STAGE_VERIFY, t0);
     if (report != NULL) {
         if (opts.json) {
@@ -1310,7 +1469,234 @@ static int cmd_verify(int argc, char **argv) {
     return rc;
 }
 
-int driver_main(int argc, char **argv) {
+static const char *C_BENCH_USAGE =
+    "usage: lang bench [--check] [--compile] [--json] [--iterations N] "
+    "[--out <path>]\n";
+
+static bool bench_script_path(char **out) {
+    const char *env = getenv("AEGIR_BENCH_SCRIPT");
+    char *selfd = self_dir();
+    char *cand;
+    *out = NULL;
+    if (env != NULL && env[0] != '\0' && path_exists(env)) {
+        *out = xstrdup(env);
+        free(selfd);
+        return true;
+    }
+    cand = xstrdup("tools/bench/run_bench.py");
+    if (path_exists(cand)) {
+        *out = cand;
+        free(selfd);
+        return true;
+    }
+    free(cand);
+    {
+        const char *const suffixes[] = {
+            "/../../tools/bench/run_bench.py",
+            "/../tools/bench/run_bench.py",
+            "/tools/bench/run_bench.py"
+        };
+        size_t i;
+        for (i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+            size_t n = strlen(selfd) + strlen(suffixes[i]) + 1u;
+            cand = (char *)xmalloc_or_fatal(n);
+            snprintf(cand, n, "%s%s", selfd, suffixes[i]);
+            if (path_exists(cand)) {
+                *out = cand;
+                free(selfd);
+                return true;
+            }
+            free(cand);
+        }
+    }
+    {
+        const char *stdlib = getenv("AEGIR_STDLIB");
+        if (stdlib != NULL && stdlib[0] != '\0') {
+            size_t n = strlen(stdlib) + strlen("/../tools/bench/run_bench.py") + 1u;
+            cand = (char *)xmalloc_or_fatal(n);
+            snprintf(cand, n, "%s/../tools/bench/run_bench.py", stdlib);
+            if (path_exists(cand)) {
+                *out = cand;
+                free(selfd);
+                return true;
+            }
+            free(cand);
+        }
+    }
+    free(selfd);
+    return false;
+}
+
+static int cmd_bench(int argc, char **argv) {
+    char *script = NULL;
+    const char *python_env = getenv("PYTHON");
+    char *python = NULL;
+    char *self_buf = NULL;
+    char *lang_path = NULL;
+    char *args[300];
+    size_t nargs = 0;
+    int i;
+    python = xstrdup((python_env != NULL && python_env[0] != '\0')
+                         ? python_env
+                         : "python3");
+    for (i = 2; i < argc; i++) {
+        const char *a = argv[i];
+        if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
+            (void)io_write_all(1, C_BENCH_USAGE, strlen(C_BENCH_USAGE));
+            free(python);
+            return 0;
+        }
+        if (strcmp(a, "--check") == 0 || strcmp(a, "--compile") == 0 ||
+            strcmp(a, "--json") == 0) {
+            continue;
+        }
+        if (strcmp(a, "--iterations") == 0 || strcmp(a, "--out") == 0) {
+            if (i + 1 >= argc) {
+                err_str("lang: error: missing argument for '");
+                err_str(a);
+                err_str("'\n");
+                err_str(C_BENCH_USAGE);
+                free(python);
+                return 2;
+            }
+            i++;
+            continue;
+        }
+        if (strncmp(a, "--iterations=", 13) == 0 ||
+            strncmp(a, "--out=", 6) == 0) {
+            continue;
+        }
+        if (a[0] == '-') {
+            err_str("lang: error: unknown bench option '");
+            err_str(a);
+            err_str("'\n");
+            err_str(C_BENCH_USAGE);
+            free(python);
+            return 2;
+        }
+        err_str("lang: error: unexpected argument '");
+        err_str(a);
+        err_str("'\n");
+        err_str(C_BENCH_USAGE);
+        free(python);
+        return 2;
+    }
+    if (!bench_script_path(&script) || script == NULL) {
+        err_str("lang: error: cannot locate tools/bench/run_bench.py "
+                "(set AEGIR_BENCH_SCRIPT)\n");
+        free(python);
+        return 2;
+    }
+    {
+        char buf[4096];
+        ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1u);
+        if (n > 0 && (size_t)n < sizeof(buf)) {
+            buf[n] = '\0';
+            self_buf = xstrdup(buf);
+        } else {
+            self_buf = xstrdup(argv[0]);
+        }
+        lang_path = self_buf;
+    }
+    args[nargs++] = python;
+    args[nargs++] = script;
+    args[nargs++] = (char *)"--lang";
+    args[nargs++] = lang_path;
+    for (i = 2; i < argc && nargs + 1 < sizeof(args) / sizeof(args[0]); i++) {
+        args[nargs++] = argv[i];
+    }
+    args[nargs] = NULL;
+    {
+        int rc = run_process(args);
+        free(script);
+        free(self_buf);
+        free(python);
+        if (rc < 0) {
+            err_str("lang: error: failed to run benchmark runner\n");
+            return 2;
+        }
+        return rc;
+    }
+}
+
+static int filter_global_options(int argc, char **argv, int *out_argc,
+                                 char ***out_argv) {
+    char **nargv = (char **)malloc((size_t)(argc + 1) * sizeof(char *));
+    int n = 0;
+    int i;
+    bool after_dd = false;
+    if (nargv == NULL) {
+        return 1;
+    }
+    nargv[n++] = argv[0];
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (!after_dd && strcmp(a, "--") == 0) {
+            after_dd = true;
+            nargv[n++] = argv[i];
+            continue;
+        }
+        if (!after_dd && strcmp(a, "--no-color") == 0) {
+            diag_set_color_mode(2);
+            continue;
+        }
+        if (!after_dd && strcmp(a, "--color") == 0) {
+            const char *v;
+            if (i + 1 >= argc) {
+                free(nargv);
+                return usage_error("missing argument for '--color'");
+            }
+            v = argv[++i];
+            if (strcmp(v, "auto") == 0) diag_set_color_mode(0);
+            else if (strcmp(v, "always") == 0) diag_set_color_mode(1);
+            else if (strcmp(v, "never") == 0) diag_set_color_mode(2);
+            else {
+                free(nargv);
+                return usage_error_quoted("invalid color mode '", v, "'");
+            }
+            continue;
+        }
+        if (!after_dd && strncmp(a, "--color=", 8) == 0) {
+            const char *v = a + 8;
+            if (strcmp(v, "auto") == 0) diag_set_color_mode(0);
+            else if (strcmp(v, "always") == 0) diag_set_color_mode(1);
+            else if (strcmp(v, "never") == 0) diag_set_color_mode(2);
+            else {
+                free(nargv);
+                return usage_error_quoted("invalid color mode '", v, "'");
+            }
+            continue;
+        }
+        if (!after_dd && (strcmp(a, "--max-errors") == 0 ||
+                          strncmp(a, "--max-errors=", 13) == 0)) {
+            const char *v;
+            char *end = NULL;
+            long val;
+            if (strcmp(a, "--max-errors") == 0) {
+                if (i + 1 >= argc) {
+                    free(nargv);
+                    return usage_error("missing argument for '--max-errors'");
+                }
+                v = argv[++i];
+            } else {
+                v = a + 13;
+            }
+            errno = 0;
+            val = strtol(v, &end, 10);
+            if (errno != 0 || end == v || *end != '\0' || val <= 0) {
+                free(nargv);
+                return usage_error_quoted("invalid --max-errors value '", v, "'");
+            }
+            continue;
+        }
+        nargv[n++] = argv[i];
+    }
+    *out_argc = n;
+    *out_argv = nargv;
+    return 0;
+}
+
+static int driver_dispatch(int argc, char **argv) {
     const char *cmd;
 
     diag_set_context(AEGIR_VERSION, argc, argv);
@@ -1357,5 +1743,60 @@ int driver_main(int argc, char **argv) {
     if (strcmp(cmd, "verify") == 0) {
         return cmd_verify(argc, argv);
     }
+    if (strcmp(cmd, "fmt") == 0) {
+        return cmd_fmt(argc, argv);
+    }
+    if (strcmp(cmd, "lint") == 0) {
+        return cmd_lint(argc, argv);
+    }
+    if (strcmp(cmd, "doc") == 0) {
+        return cmd_doc(argc, argv);
+    }
+    if (strcmp(cmd, "test") == 0) {
+        return cmd_test(argc, argv);
+    }
+    if (strcmp(cmd, "lsp") == 0) {
+        return cmd_lsp(argc, argv);
+    }
+    if (strcmp(cmd, "bench") == 0) {
+        return cmd_bench(argc, argv);
+    }
+    if (pkg_is_command(cmd)) {
+        return cmd_pkg(argc, argv);
+    }
+    {
+        static const char *const cmds[] = {
+            "run", "build", "check", "verify", "fmt", "lint", "doc", "test",
+            "lsp", "bench", "add", "remove", "update", "tree", "fetch",
+            "vendor", "version", "--help"
+        };
+        const char *sug = suggest_among(cmd, cmds,
+                                        sizeof(cmds) / sizeof(cmds[0]));
+        if (sug != NULL && strcmp(sug, "--help") == 0) {
+            return usage_error("unknown command (did you mean '--help'?)");
+        }
+        if (sug != NULL) {
+            err_str("lang: error: unknown command '");
+            err_str(cmd);
+            err_str("' (did you mean '");
+            err_str(sug);
+            err_str("'?)\n");
+            err_str(USAGE_LINE);
+            return 2;
+        }
+    }
     return usage_error_quoted("unknown command '", cmd, "'");
+}
+
+int driver_main(int argc, char **argv) {
+    int fargc = 0;
+    char **fargv = NULL;
+    int rc;
+    int fres = filter_global_options(argc, argv, &fargc, &fargv);
+    if (fres != 0) {
+        return fres == 1 ? 1 : fres;
+    }
+    rc = driver_dispatch(fargc, fargv);
+    free(fargv);
+    return rc;
 }

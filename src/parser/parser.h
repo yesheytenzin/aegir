@@ -15,4 +15,12 @@
 bool parse_source(const SourceFile *src, const TokenList *tokens, Arena *arena,
                   Diag *diag, Program **out);
 
+/* Parse a module into an existing Program (builtin type table already
+ * initialized). Tokens carry global offsets shifted by base_offset; ident
+ * text is resolved from src->data at (token_offset - base_offset). Imports are
+ * appended to prog->imports. */
+bool parse_program_into(const SourceFile *src, const TokenList *tokens,
+                        size_t base_offset, Arena *arena, Diag *diag,
+                        Program *prog);
+
 #endif

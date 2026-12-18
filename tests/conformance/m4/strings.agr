@@ -1,0 +1,14 @@
+// test: string primitives
+// expect: abcd
+// expect: 4
+// expect: true
+// expect: 98 99
+i32 main() {
+    str s = str_concat("ab", "cd");
+    print_str(s); print_nl();
+    print_i64(str_len(s)); print_nl();
+    print_bool(s == "abcd"); print_nl();
+    print_i32(str_byte(s, 1)); print_str(" "); print_i32(str_byte(s, 2)); print_nl();
+    assert(str_eq(s, "abcd"));
+    return 0;
+}

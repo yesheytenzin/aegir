@@ -1,0 +1,9 @@
+// test: lint W0103 ignored Option result
+// expect-lint: W0103
+import collections::vec;
+i32 main() {
+    Vec[i32] v = vec_new[i32]();
+    vec_get[i32](&v, 0);
+    vec_free[i32](&mut v);
+    return 0;
+}

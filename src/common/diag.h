@@ -14,17 +14,22 @@ typedef enum DiagCode {
     E0319,
     E0320, E0321, E0322, E0323, E0324, E0325, E0326, E0327, E0328, E0329,
     E0401, E0402, E0403, E0404, E0405, E0406, E0407,
-    E0330, E0331, E0332, E0333
+    E0330, E0331, E0332, E0333,
+    E0340, E0341, E0342, E0343, E0344, E0345, E0346
 } DiagCode;
 
 typedef struct Diag {
     DiagCode code;
     size_t offset;      /* byte offset of the reported span start */
-    const char *detail; /* optional static detail text, or NULL */
+    char detail[256];   /* optional copied detail text (empty = none) */
 } Diag;
 
 const char *diag_code_str(DiagCode code);
 const char *diag_base_message(DiagCode code);
+
+/* Color mode: 0 auto (TTY and NO_COLOR unset), 1 always, 2 never. */
+void diag_set_color_mode(int mode);
+bool diag_color_enabled(int fd);
 
 void diag_clear(Diag *diag);
 /* Set a diagnostic; ignored if one is already set. detail may be NULL. */

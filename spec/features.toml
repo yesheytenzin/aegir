@@ -1,5 +1,5 @@
 # Aegir M3 feature matrix and conformance-test index.
-# Version: 0.4.0-m3
+# Version: 0.5.0-m4
 #
 # Schema per [[feature]] entry:
 #   id            stable feature identifier (area.name; diagnostics use diag.<CODE>)
@@ -22,7 +22,7 @@
 # a diag.<CODE> row. Deferred rows point to spec section 00.6.
 
 schema = 1
-version = "0.4.0-m3"
+version = "0.5.0-m4"
 
 # ---------------------------------------------------------------------------
 # Lexical features
@@ -1325,17 +1325,337 @@ status = "accepted"
 note = "Covered by tests/security/run-security-tests.sh, scripts/check-forbidden.sh, fuzz targets, and sanitizer/CI gates."
 
 # ---------------------------------------------------------------------------
-# Deferred features (not in M3; see spec/00.6)
+# M4: modules, generics, arrays, for, strings, stdlib, tools, packages, cache
 # ---------------------------------------------------------------------------
 
 [[feature]]
-id = "deferred.for_loop"
-summary = "for loop and labeled break/continue"
+id = "syntax.import_decl"
+summary = "Top-level import a::b; with recursive module loading, dedup, and prelude auto-import"
+spec = ["14.1", "14.2", "02.10"]
+grammar_rules = ["import_decl"]
+tests = ["tests/conformance/stdlib/vec.agr", "tests/conformance/m4/generics_option_result.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.modules"
+summary = "Module resolution across entry/stdlib/dependency roots, single namespace, E0340/E0341 diagnostics"
+spec = ["14.1", "14.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0340_cyclic_import.agr", "tests/conformance/diagnostics/e0341_module_not_found.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.prelude"
+summary = "Auto-imported prelude Option[T]/Result[T,E] enums and predicate/unwrap helpers"
+spec = ["14.2", "18.2"]
+grammar_rules = []
+tests = ["tests/conformance/m4/generics_option_result.agr", "tests/conformance/stdlib/vec.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.generics"
+summary = "Generic structs/enums/functions with generic_params, explicit type_args, cached monomorphization"
+spec = ["03.16", "06.12", "02.10"]
+grammar_rules = ["generic_params", "type_args"]
+tests = ["tests/conformance/m4/generics_option_result.agr", "tests/conformance/diagnostics/e0342_generic_args.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.arrays"
+summary = "Fixed arrays T[N] of Copy scalars, array literals, indexing and bounds-checked element load/store"
+spec = ["03.15", "04.17", "02.10"]
+grammar_rules = ["array_literal"]
+tests = ["tests/conformance/m4/arrays_for.agr", "tests/conformance/diagnostics/e0343_array_type.agr", "tests/conformance/diagnostics/e0344_index_type.agr", "tests/conformance/runtime/trap_array_oob.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.for_loop"
+summary = "C-style for (init; cond; step) statement with break/continue and guaranteed-return rules"
+spec = ["05.13", "02.10"]
+grammar_rules = ["for_stmt"]
+tests = ["tests/conformance/m4/arrays_for.agr", "tests/conformance/stdlib/map_set.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.string_builtins"
+summary = "str_len/str_byte/str_slice/str_concat/str_eq builtins, assert, eprint_str/eprint_nl"
+spec = ["03.17", "04.18"]
+grammar_rules = []
+tests = ["tests/conformance/m4/strings.agr", "tests/conformance/stdlib/io_testing.agr", "tests/conformance/stdlib/string_math.agr", "tests/conformance/runtime/trap_string_oob.agr", "tests/conformance/runtime/trap_assert.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.nested_aggregates"
+summary = "Nested struct/enum fields and payloads, arrays in aggregates, generic instantiated fields"
+spec = ["03.1", "03.16", "07.8"]
+grammar_rules = []
+tests = ["tests/conformance/m4/struct_nested.agr", "tests/conformance/m4/generics_option_result.agr"]
+status = "accepted"
+
+[[feature]]
+id = "memory.heap_buf"
+summary = "Explicit runtime slot-buffer heap primitives (buf_new/reserve/free, generic slot_load/slot_store) and string allocation"
+spec = ["07.7", "03.17"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/trap_alloc.agr", "tests/conformance/stdlib/vec.agr"]
+status = "accepted"
+
+[[feature]]
+id = "stdlib.modules"
+summary = "In-language stdlib modules: core, io, math, os, testing, text::string, collections::{vec,map,set}"
+spec = ["18.1", "18.3", "18.4"]
+grammar_rules = []
+tests = ["tests/conformance/stdlib/vec.agr", "tests/conformance/stdlib/map_set.agr", "tests/conformance/stdlib/string_math.agr", "tests/conformance/stdlib/io_testing.agr", "tests/conformance/stdlib/os_channels.agr"]
+status = "accepted"
+note = "Also exercised by tests/stdlib/stdlib_test.agr, lang test --docs, and tools/docs/check_stdlib_dag.py."
+
+[[feature]]
+id = "tooling.fmt"
+summary = "lang fmt canonical formatter: comment-preserving, idempotent, width-aware, --check/--stdin/--json, shared with LSP"
+spec = ["16.1", "16.2", "17.1"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/tools/run-tool-tests.sh (fmt idempotence, comments, CRLF/unicode/long lines, parse-error no-write, --check/--stdin/--json, corpus clean) and tests/lsp."
+
+[[feature]]
+id = "tooling.lint"
+summary = "lang lint typed-AST rules W0101–W0106/W0199 with suppressions, structured fixes, --fix/--allow/--deny/--json"
+spec = ["17.2", "09.6"]
+grammar_rules = []
+tests = ["tests/conformance/lint/w0101_unused.agr", "tests/conformance/lint/w0102_unreachable.agr", "tests/conformance/lint/w0103_ignored_result.agr", "tests/conformance/lint/w0104_redundant_cast.agr", "tests/conformance/lint/w0105_shadow.agr", "tests/conformance/lint/w0106_empty_block.agr", "tests/conformance/lint/w0199_bad_suppression.agr"]
+status = "accepted"
+
+[[feature]]
+id = "tooling.doc"
+summary = "lang doc check/build generation of docs/reference/stdlib from doc comments; completeness and drift checks"
+spec = ["17.3", "18.5"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/tools/run-tool-tests.sh (doc check/build drift, missing tags) and lang test --docs / scripts/check-docs.sh."
+
+[[feature]]
+id = "tooling.test_runner"
+summary = "lang test conformance/stdlib/example runner with -run regex, --docs, --native, --json, timeouts and isolation"
+spec = ["17.4", "00.8"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/tools/run-tool-tests.sh runner fixtures and make test; tests/run-tests.sh remains the differential gate."
+
+[[feature]]
+id = "tooling.lsp"
+summary = "lang lsp JSON-RPC stdio server: diagnostics, hover, definition/declaration, completion, symbols, formatting, codeAction, UTF-16, unsaved buffers"
+spec = ["17.5"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/lsp/run-lsp-tests.sh JSON-RPC transcripts (UTF-16, malformed input, diagnostics parity, formatting, unsaved edits)."
+
+[[feature]]
+id = "tooling.bench"
+summary = "lang bench CLI integrating tools/bench/run_bench.py with runtime tolerance and compile-time budgets; Aegir/C/Rust corpus"
+spec = ["17.6"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by make bench / make bench-report, lang bench CLI tests, and benchmarks/results/summary.md."
+
+[[feature]]
+id = "packages.manifest_lock"
+summary = "Optional lang.toml manifest (path deps, features, compiler constraint), deterministic lang.lock, --locked/--offline, vendor/checksum verification"
+spec = ["15.1", "15.2", "15.3"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/tools/run-tool-tests.sh package tests (valid/invalid manifests, lock drift, cycles/conflicts, vendor/offline, features, path traversal/symlink) and E0345/E0346 rows."
+
+[[feature]]
+id = "packages.cache"
+summary = "Content-addressed native build cache keyed by compiler/options/source tree/dep interfaces/lock/features; atomic writes, corruption recovery, --no-cache"
+spec = ["15.4"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/tools/run-tool-tests.sh cache tests (hit/miss, corruption, --no-cache, body vs interface change, determinism)."
+
+[[feature]]
+id = "tooling.tree_sitter_editors"
+summary = "tree-sitter grammar/queries/corpus for the full M4 surface and minimal vim/helix/vscode/zed integrations wiring LSP"
+spec = ["16.1"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by grammar/tree-sitter validator (tree-sitter CLI if available, else structural smoke validator) and editors config checks in tests/tools."
+
+[[feature]]
+id = "examples.benchmarks"
+summary = "Reorganized examples corpus (tour/apps/patterns/solutions) and stdlib hot-path benchmarks with Aegir/C/Rust baselines and committed results"
+spec = ["17.6"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/examples/run-examples.sh and make bench; examples are also collected by lang test and docs."
+
+[[feature]]
+id = "diag.E0340"
+summary = "Cyclic import"
+spec = ["09.2", "14.1"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0340_cyclic_import.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0341"
+summary = "Module not found"
+spec = ["09.2", "14.1"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0341_module_not_found.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0342"
+summary = "Generic argument mismatch"
+spec = ["09.2", "03.16"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0342_generic_args.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0343"
+summary = "Invalid array or aggregate type"
+spec = ["09.2", "03.15", "07.8"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0343_array_type.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0344"
+summary = "Invalid index or size"
+spec = ["09.2", "04.17"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0344_index_type.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0345"
+summary = "Invalid package manifest"
+spec = ["09.2", "15.1"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Emitted by package commands (not .agr compilation); covered by tests/tools package manifest fixtures."
+
+[[feature]]
+id = "diag.E0346"
+summary = "Package resolution error"
+spec = ["09.2", "15.2"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Emitted by package commands (not .agr compilation); covered by tests/tools package resolution/lock/vendor/offline/cache fixtures."
+
+[[feature]]
+id = "diag.R0010"
+summary = "Array index out of bounds trap"
+spec = ["09.3", "04.17"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/trap_array_oob.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.R0011"
+summary = "String index out of bounds trap"
+spec = ["09.3", "04.18"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/trap_string_oob.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.R0012"
+summary = "Assertion failed trap"
+spec = ["09.3", "04.18"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/trap_assert.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.R0013"
+summary = "Allocation failed trap"
+spec = ["09.3", "07.7"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/trap_alloc.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.W0101"
+summary = "Lint warning: unused local variable"
+spec = ["09.6", "17.2"]
+grammar_rules = []
+tests = ["tests/conformance/lint/w0101_unused.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.W0102"
+summary = "Lint warning: unreachable statement after control transfer"
+spec = ["09.6", "17.2"]
+grammar_rules = []
+tests = ["tests/conformance/lint/w0102_unreachable.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.W0103"
+summary = "Lint warning: ignored Option/Result value"
+spec = ["09.6", "17.2"]
+grammar_rules = []
+tests = ["tests/conformance/lint/w0103_ignored_result.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.W0104"
+summary = "Lint warning: redundant cast to operand's own type"
+spec = ["09.6", "17.2"]
+grammar_rules = []
+tests = ["tests/conformance/lint/w0104_redundant_cast.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.W0105"
+summary = "Lint warning: local variable shadows outer scope"
+spec = ["09.6", "17.2"]
+grammar_rules = []
+tests = ["tests/conformance/lint/w0105_shadow.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.W0106"
+summary = "Lint warning: empty block"
+spec = ["09.6", "17.2"]
+grammar_rules = []
+tests = ["tests/conformance/lint/w0106_empty_block.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.W0199"
+summary = "Lint warning: invalid or malformed lint suppression"
+spec = ["09.6", "17.2"]
+grammar_rules = []
+tests = ["tests/conformance/lint/w0199_bad_suppression.agr"]
+status = "accepted"
+
+# ---------------------------------------------------------------------------
+# Deferred features (not in M4; see spec/00.6)
+# ---------------------------------------------------------------------------
+
+[[feature]]
+id = "deferred.loop_forms"
+summary = "loop/do-while, labeled break/continue, goto, defer, loop contracts on for"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M1 uses while only; no for syntax is accepted."
+note = "M4 supports C-style for without labels/contracts; while remains the only loop with invariant/decreases."
 
 [[feature]]
 id = "deferred.match_extensions"
@@ -1347,29 +1667,31 @@ status = "deferred"
 note = "M1 match is a statement on a local enum with exhaustive variant patterns only."
 
 [[feature]]
-id = "deferred.option_result"
-summary = "Built-in generic Option[T] and Result[T, E]"
+id = "deferred.error_values"
+summary = "Error values/`?`, exceptions, and extended Option/Result combinators (map/and_then)"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
+note = "Option[T]/Result[T,E] and basic predicate/unwrap helpers are accepted M4 prelude items."
 
 [[feature]]
-id = "deferred.nested_aggregates"
-summary = "Recursive/nested aggregate fields and payloads (structs/enums inside fields/payloads)"
+id = "deferred.recursive_aggregates"
+summary = "Recursive-by-value aggregate definitions and trait/interface bounds on aggregates"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M1 restricts struct fields and enum payloads to built-in Copy scalar types."
+note = "M4 supports nested (acyclic) aggregates; by-value recursion is rejected E0328/E0343."
 
 [[feature]]
-id = "deferred.generics"
-summary = "Generics with cached monomorphization"
+id = "deferred.generic_constraints"
+summary = "Trait/interface constraints, generic methods, associated types, higher-kinded generics"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
+note = "M4 generics support explicit unconstrained type parameters with cached monomorphization."
 
 [[feature]]
 id = "deferred.floats"
@@ -1380,13 +1702,13 @@ tests = []
 status = "deferred"
 
 [[feature]]
-id = "deferred.arrays_slices_pointers"
-summary = "Arrays, slices, raw pointers, indexing"
+id = "deferred.slices_pointers"
+summary = "Slices, raw pointers, dynamic-array literals, unsafe pointer arithmetic"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M1 supports parameter-only references; arrays/slices/raw pointers/indexing are not accepted."
+note = "M4 accepts fixed Copy-scalar arrays, array literals, and bounds-checked indexing only."
 
 [[feature]]
 id = "deferred.reference_storage"
@@ -1398,20 +1720,22 @@ status = "deferred"
 note = "M1 rejects these with E0327/E0405; references live only as parameter views."
 
 [[feature]]
-id = "deferred.string_ops"
-summary = "String concatenation, comparison, length, indexing"
+id = "deferred.string_index_ops"
+summary = "String indexing operator, ordering comparisons, interpolation/format macros"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
+note = "M4 provides str_len/str_byte/str_slice/str_concat/str_eq builtins; str ==/< operators remain E0314."
 
 [[feature]]
-id = "deferred.modules"
-summary = "Imports, modules, packages, manifests, standard library modules"
+id = "deferred.package_sources"
+summary = "Git/registry package fetching, version solving, remote checksums/signatures, module visibility, separate compilation"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
+note = "M4 accepts imports, stdlib modules, path dependencies, lockfile, vendor/offline, and content-addressed build cache."
 
 [[feature]]
 id = "deferred.globals_consts"
@@ -1438,30 +1762,32 @@ tests = []
 status = "deferred"
 
 [[feature]]
-id = "deferred.warnings_subcommands"
-summary = "Warnings W####, color flags, and CLI subcommands test/bench/fmt/doc/lint/lsp"
+id = "deferred.compat_tooling"
+summary = "Compatibility codemods (lang fix), formatter configuration files, deprecation warnings, additional editor packages"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "--json diagnostics and lang verify are accepted in M3; warnings and these subcommands remain deferred."
+note = "M4 accepts lint warnings W0101–W0106/W0199, color flags, and fmt/lint/doc/test/lsp/bench subcommands."
 
 
 [[feature]]
-id = "deferred.tooling"
-summary = "Formatter, linter, LSP/editor tooling, self-hosting, package builds"
+id = "deferred.self_hosting"
+summary = "Self-hosting bootstrap stages, LLVM/direct native backends, LTO/PGO"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
+note = "M4 provides fmt/lint/doc/test/lsp/bench and a tree-sitter grammar + minimal editor configs; the compiler remains C11-hosted with the C backend."
 
 [[feature]]
-id = "deferred.build_cache"
-summary = "Incremental/cache/package builds, manifests, parallel package compilation"
+id = "deferred.parallel_incremental"
+summary = "Incremental separate compilation, parallel per-package builds, distributed cache"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
+note = "M4 implements manifests, lockfile, path deps, vendor/offline, and a content-addressed executable cache; compilation remains one unit."
 
 [[feature]]
 id = "deferred.ffi_pointers"

@@ -1,0 +1,14 @@
+{
+  "name": "Aegir",
+  "scopeName": "source.aegir",
+  "fileTypes": ["agr"],
+  "patterns": [
+    { "name": "comment.line.double-slash.aegir", "match": "//.*$" },
+    { "name": "comment.block.aegir", "begin": "/\\*", "end": "\\*/" },
+    { "name": "string.quoted.double.aegir", "begin": "\"", "end": "\"", "patterns": [{"name": "constant.character.escape.aegir", "match": "\\\\."}] },
+    { "name": "constant.numeric.aegir", "match": "\\b[0-9][0-9_]*\\b" },
+    { "name": "keyword.control.aegir", "match": "\\b(import|if|else|while|for|match|return|break|continue|spawn|extern|struct|enum|requires|ensures|invariant|decreases|as|mut)\\b" },
+    { "name": "storage.type.aegir", "match": "\\b(void|bool|i32|i64|u32|u64|str|chan|mutex|atomic|Thread|buf|Option|Result)\\b" },
+    { "name": "constant.language.aegir", "match": "\\b(true|false)\\b" }
+  ]
+}

@@ -61,6 +61,17 @@ jobs:
         run: scripts/check-forbidden.sh
       - name: Docs check
         run: scripts/check-docs.sh
+      - name: Doc tests and tool/LSP tests
+        run: |
+          make CONFIG=release docs-test
+          make CONFIG=release tools-test
+          make CONFIG=release lsp-test
+      - name: Fmt and lint corpus
+        run: |
+          for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
+            build/release/lang fmt --check "$f" >/dev/null
+            build/release/lang lint "$f" >/dev/null
+          done
       - name: Release dry-run
         run: scripts/release.sh --dry-run
 

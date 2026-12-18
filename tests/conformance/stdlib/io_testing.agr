@@ -1,0 +1,15 @@
+// test: stdlib io and testing
+// expect: hello
+// expect: value: 42
+// expect-stderr: warn
+import io;
+import testing;
+i32 main() {
+    io_print_line("hello");
+    io_print_label_i64("value", 42);
+    io_eprint_line("warn");
+    testing_expect_eq_i32(2, 2);
+    testing_expect_eq_str("ok", "ok");
+    testing_expect_false(false);
+    return 0;
+}

@@ -1,0 +1,34 @@
+// test: inventory app using collections::map and io
+// expect: apples=5
+// expect: bread=2
+// expect: total: 7
+// expect: true
+// expect: false
+import collections::map;
+import io;
+
+i32 main() {
+    Map[str, i32] inv = map_new[str, i32]();
+    map_insert[str, i32](&mut inv, "apples", 3);
+    map_insert[str, i32](&mut inv, "bread", 2);
+    map_insert[str, i32](&mut inv, "apples", 5);
+    for (i64 i = 0; i < map_len[str, i32](&inv); i = i + 1) {
+        Option[str] k = map_key_at[str, i32](&inv, i);
+        Option[i32] v = map_value_at[str, i32](&inv, i);
+        print_str(option_unwrap_or[str](k, "?"));
+        print_str("=");
+        print_i32(option_unwrap_or[i32](v, 0));
+        print_nl();
+    }
+    i64 total = 0;
+    for (i64 i = 0; i < map_len[str, i32](&inv); i = i + 1) {
+        total = total + (option_unwrap_or[i32](map_value_at[str, i32](&inv, i), 0) as i64);
+    }
+    io_print_label_i64("total", total);
+    print_bool(map_contains[str, i32](&inv, "apples"));
+    print_nl();
+    print_bool(map_contains[str, i32](&inv, "missing"));
+    print_nl();
+    map_free[str, i32](&mut inv);
+    return 0;
+}

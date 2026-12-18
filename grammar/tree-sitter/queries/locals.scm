@@ -1,0 +1,10 @@
+(function_decl) @local.scope
+(block) @local.scope
+(for_stmt) @local.scope
+(while_stmt) @local.scope
+(match_arm) @local.scope
+
+(param (identifier) @local.definition)
+(local_decl (identifier) @local.definition)
+(pattern (identifier) @local.definition)
+(identifier) @local.reference

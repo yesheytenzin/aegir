@@ -1,0 +1,22 @@
+// test: solution - bubble sort a fixed array
+// expect: 1 2 3 5 8
+i32 main() {
+    i32[5] a = [5, 1, 8, 3, 2];
+    for (i64 i = 0; i < 5; i = i + 1) {
+        for (i64 j = 0; j + 1 < 5 - i; j = j + 1) {
+            if (a[j] > a[j + 1]) {
+                i32 tmp = a[j];
+                a[j] = a[j + 1];
+                a[j + 1] = tmp;
+            }
+        }
+    }
+    for (i64 i = 0; i < 5; i = i + 1) {
+        if (i > 0) {
+            print_str(" ");
+        }
+        print_i32(a[i]);
+    }
+    print_nl();
+    return 0;
+}

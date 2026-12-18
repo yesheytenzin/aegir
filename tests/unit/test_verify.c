@@ -151,7 +151,7 @@ static MemProgram compile_mem(const char *text) {
     if (!mp.ok) {
         fprintf(stderr, "internal unit test compile failed: %s %s\n",
                 diag_code_str(diag.code),
-                diag.detail != NULL ? diag.detail : "");
+                diag.detail);
     }
     return mp;
 }

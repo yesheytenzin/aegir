@@ -1,0 +1,21 @@
+# Copy into your Helix languages.toml (or merge into config/languages.toml).
+# Adjust the grammar path to your Aegir checkout.
+
+[[language]]
+name = "aegir"
+scope = "source.aegir"
+file-types = ["agr"]
+roots = ["lang.toml"]
+comment-token = "//"
+indent = { tab-width = 4, unit = "    " }
+grammar = "aegir"
+language-servers = ["aegir-lsp"]
+auto-format = true
+
+[language-server.aegir-lsp]
+command = "lang"
+args = ["lsp", "--stdio"]
+
+[[grammar]]
+name = "aegir"
+source = { path = "/path/to/aegir/grammar/tree-sitter" }

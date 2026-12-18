@@ -1,0 +1,20 @@
+// test: arrays and for loops
+// expect: 10
+// expect: 12
+// expect: 5
+i32 main() {
+    i32[4] a = [1, 2, 3, 4];
+    i64 sum = 0;
+    for (i64 i = 0; i < 4; i = i + 1) {
+        sum = sum + (a[i] as i64);
+    }
+    a[2] = 5;
+    i64 total = 0;
+    for (i64 i = 0; i < 4; i = i + 1) {
+        total = total + (a[i] as i64);
+    }
+    print_i64(sum); print_nl();
+    print_i64(total); print_nl();
+    print_i64(a[2] as i64); print_nl();
+    return 0;
+}

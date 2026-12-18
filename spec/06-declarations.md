@@ -320,3 +320,21 @@ ordinary functions with `E0305`/`E0306` checking, are allowed only at top
 level (block `extern` is `E0204`), and reject non-C-compatible signature types
 (`str`, references, handles, `Thread`, enums, `void` parameters) with `E0330`.
 A bodyless non-extern prototype remains `E0204`.
+
+## §06.12 Generic declarations and imports
+
+* `struct Name[P1, ...] { ... }`, `enum Name[P1, ...] { ... }`, and
+  `Type name[P1, ...](params) { ... }` declare templates with at most 8 type
+  parameters (`E0205` at the 9th name); duplicate type parameters are `E0302`.
+  Type parameter identifiers are in scope only in that declaration's types and
+  body. `extern` functions cannot be generic (`E0202` at `[`). Generic structs
+  and enums are instantiated at use sites with `Name[Arg1, ...]`; type
+  arguments must match the declared parameter count exactly (`E0342`).
+* Imports (`import a;`, `import a::b;`) are top-level declarations parsed
+  before/among declarations and resolved by the front end before semantic
+  analysis (§14.1). All declarations from imported modules share the single
+  program namespace; duplicate top-level names across modules are `E0302`.
+* The prelude module is auto-imported for every compilation when available
+  and provides `Option[T]`, `Result[T, E]`, and their predicate/unwrap helpers
+  (§14.2). An explicit `import prelude;` is harmless; importing the same
+  module twice loads it once.

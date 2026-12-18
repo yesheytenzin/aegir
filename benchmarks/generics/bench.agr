@@ -1,0 +1,18 @@
+struct Box[T] {
+    T value;
+}
+
+T bump[T](Box[T] b, T addend) {
+    return b.value + addend;
+}
+
+i32 main() {
+    i64 acc = 0;
+    for (i64 i = 0; i < 20000; i = i + 1) {
+        Box[i64] b = Box[i64] { value: i };
+        acc = acc + bump[i64](b, 1);
+    }
+    print_i64(acc);
+    print_nl();
+    return 0;
+}

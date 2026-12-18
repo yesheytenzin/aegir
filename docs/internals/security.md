@@ -1,21 +1,23 @@
-# Aegir security and threat model (M3)
+# Aegir security and threat model (M4)
 
-This document is normative for the M3 toolchain's security posture. It is
+This document is normative for the M4 toolchain's security posture. It is
 paired with [`spec/`](../../spec/00-overview.md), [`SECURITY.md`](../../SECURITY.md),
 and [`docs/internals/trusted-core.md`](trusted-core.md).
 
 ## Assets
 
-1. **User machine and processes** — compiler runs in-process on untrusted
-   `.agr` files and may invoke a host C compiler for native builds.
+1. **User machine and processes** — the compiler parses untrusted `.agr`
+   files, `lang.toml`/`lang.lock`, vendor trees, and LSP buffers, and may
+   invoke a host C compiler for native builds.
 2. **Compiler correctness** — silent miscompilation, accepting invalid
-   bytecode, or emitting injectable C is a security bug because it breaks
-   memory/concurrency safety guarantees.
-3. **Source privacy** — `.agr` contents, build paths, and proof cache/report
-   files remain under the user's control; nothing is exfiltrated.
+   bytecode, formatting/lint fixes that alter semantics, or LSP/editor actions
+   that corrupt files are security bugs.
+3. **Source privacy** — source, manifests, LSP buffers/logs, proof cache,
+   package cache, and reports remain under user control; nothing is sent to
+   the network (M4 has no network fetch/registry client).
 4. **Release artifacts and supply chain** — source tarballs, checksums,
-   version consistency, pinned CI actions; no unpinned third-party actions with
-   write access; no package/network fetch exists in M3.
+   version consistency, pinned CI actions, no unpinned third-party actions;
+   path dependencies are local and never execute build scripts.
 5. **Verifier trust** — `lang verify` results and proof cache/waivers must not
    report `proved` for violated obligations or accept unjustified waivers.
 
@@ -23,74 +25,66 @@ and [`docs/internals/trusted-core.md`](trusted-core.md).
 
 | Boundary | Untrusted input | Defenses |
 |---|---|---|
-| CLI / filesystem | argv, paths, source bytes, environment (`TMPDIR`, `CC`, runtime dirs), symlinks in build/verify paths | Explicit option parser; no shell; bounded reads (`16 MiB` source, path length checked); `mkdtemp` temp dirs; atomic output install; `O_NOFOLLOW` for verify cache/report writes; extension/readability checks; explicit exit codes/diagnostics. |
-| Lexer/parser/sema | Arbitrary UTF-8/invalid bytes, huge/deeply nested sources, adversarial literals | Whole-file validation, 256-identifier/string/int/aggregate/block/expression limits, 16 MiB file limit (`E0205`/`E01xx`), bounds-checked buffers, first-error diagnostics; ASan/UBSan + fuzzers. |
-| Bytecode decoder/verifier | Arbitrary bytes fed to `bc_decode`/`bc_verify` (including fuzz harness and future loaders) | Total bounds-checked decode; size/count limits; overflow-checked allocation; structural/CFG/abstract-stack verifier; ASan/UBSan fuzz targets. |
-| Optimizer / C emitter | Verified IR (possibly from hostile source) | Emitter mangles every language identifier (`ag_fn_N`, `ag_ty_N`, `ag_lN`, `fN`); strings emitted as numeric byte arrays; extern names only from FFI-validated declarations; generated C compiles with `-Wall -Wextra -Werror`; security injection tests. |
-| Contracts / verifier | Contract expressions, external solver binary, proof cache/waiver files, reports | `E0333` pure-fragment validation; built-in solver default; external solver invoked by `fork`/`execvp` argv `["-smt2","-in"]` with stdin pipe (no shell), timeout from `--timeout`; solver output parsed strictly (`sat`/`unsat`/`unknown`); counterexamples never claim proved; waiver registry re-constrained to value-only `extern "C"`; cache schema/version/hash checked, corrupted entries re-solved, symlinks refused with `O_NOFOLLOW`; writes only under `build/verify`. |
-| Runtime / FFI | C libraries linked by user; program input values | Value-only FFI ABI (`E0330`); no pointers/strings/callbacks; host library is trusted once linked. Runtime checks arithmetic/bounds/concurrency contracts, traps `R####` and exits 101, flushes stdout. |
-| CI / release | Contributions, workflow changes, release tags | Pinned actions/toolchains, minimal permissions (`contents: read`), no `continue-on-error` on gates, clean-tree/tag checks, reproducible tarballs + SHA-256, forbidden-symbol static check, nightly fuzz/security schedule. |
+| CLI / filesystem | argv, paths, source bytes, environment (`TMPDIR`, `CC`, runtime dirs), symlinks in build/verify/cache/vendor paths | Explicit option parser, no shell, bounded reads (source 16 MiB; manifest 1 MiB; lock 8 MiB; dependency tree caps), `mkdtemp` temp dirs, atomic temp+rename outputs, `O_NOFOLLOW` for cache/verify/report writes, symlink refusal in vendor/extraction, explicit exit codes/diagnostics. |
+| Lexer/parser/sema/frontend | Invalid UTF-8, huge/deeply nested sources, cyclic imports, generic instantiation bombs, hostile arrays/aggregates | Whole-file validation, 256-byte identifiers, 65,535-byte strings, 256 nesting, 8 generic params, depth-limited monomorphization (`E0343`), module cycle detection (`E0340`), module path/name validation and per-module size caps, error recovery bounds, ASan/UBSan/fuzz. |
+| Bytecode decoder/verifier | Arbitrary bytes fed to `bc_decode`/`bc_verify` | Total bounds-checked decode; size/count limits; overflow-checked allocation; structural/CFG/abstract-stack verifier; ASan/UBSan fuzz targets. |
+| Optimizer / C emitter | Verified IR (possibly from hostile source) | Identifier mangling (`ag_fn_N`, `ag_ty_N`, `ag_lN`, `fN`); strings as numeric byte arrays; extern names only from FFI-validated declarations; generated C compiled `-Wall -Wextra -Werror`; injection tests. |
+| Runtime / FFI | C libraries linked by user; program input values; allocation/size inputs | Value-only FFI ABI (`E0330`); no pointers/strings/callbacks; runtime bounds/overflow/allocation checks with traps `R0010`–`R0013` and frame reports; host library trusted once linked. |
+| Contracts / verifier | Contract expressions, external solver binary, proof cache/waiver files, reports | `E0333` pure-fragment validation; built-in solver default; external solver via `fork`/`execvp` argv `["-smt2","-in"]` with stdin pipe, timeout `--timeout`; strict output parsing; waiver registry restricted; cache schema/version/hash checked, corrupted entries re-solved, symlinks refused; writes under `build/verify`. |
+| Packages / cache | `lang.toml`, `lang.lock`, dependency directories, `vendor/`, `LANG_CACHE` | Bounded parsers (no recursion/alloc blowup; manifest 1 MiB, lock 8 MiB), duplicate/unknown-field diagnostics with suggestions (`E0345`), name/path validation (no `..`, absolute, empty, separators), path canonicalization inside dependency roots, vendor symlink refusal and tree copy limits, SHA-256 content/lock verification with hard fail on mismatch (`E0346`), no build scripts/network, atomic lock/vendor/cache writes, cache key includes all correctness inputs, corrupt cache rejected. |
+| Tools / LSP | Untrusted source, docs, markdown, LSP frames/URIs/incremental edits | `fmt`/`lint` parse-only bounded buffers; parse errors write nothing/atomic writes; LSP Content-Length/frame bounds, UTF-16 offset validation, malformed JSON `-32700`, unknown method `-32601`, no crash on incomplete input, stdout protocol-only (logs to `$LANG_LSP_LOG`), in-memory buffers, shared compiler APIs (no shell-out), incremental reparse equality tests. |
+| Doc/test/bench | Markdown/doc comments/test directives/arguments | Bounded extraction, no shell interpolation, temp-dir isolation and timeouts for tests, explicit argv for `cc`/`rustc`/Python harness, deterministic expected-output verification, no writes outside temp dirs/requested outputs. |
+| CI / release | Contributions, workflow changes, release tags | Pinned actions/toolchains, minimal permissions, no `continue-on-error` on gates, clean-tree/tag checks, reproducible tarballs + SHA-256, forbidden-symbol static check, nightly fuzz/security schedule. |
 
 ## Resource limits and clean failure
 
-* Source file size `<= 16,777,216` bytes; beyond → `E0205` at 1:1 with a
-  bounded diagnostic (line display capped at 512 bytes).
-* Identifiers `<= 255` bytes (`E0105`), strings `<= 65,535` bytes (`E0107`),
-  integer literals `<= 2^64-1` (`E0106`), block/expression nesting `<= 256`
-  (`E0205`), aggregate fields/variants/params bounded (`E0205`).
-* Runtime call depth `1024` → `R0003`; loop iterations are not time-limited
-  (user programs may run indefinitely; CI/security runners impose timeouts).
-* `lang verify`: built-in solver work budget proportional to obligation size;
-  external solver per-obligation `--timeout` milliseconds (default 2000,
-  positive integer; invalid values exit 2). Cache files are capped and
-  rejected if corrupted/oversized.
+* Source file `<= 16,777,216` bytes (`E0205`), identifiers `<= 255` (`E0105`),
+  strings `<= 65,535` (`E0107`), integer literals `<= 2^64-1` (`E0106`),
+  nesting `<= 256` (`E0205`), aggregate/generic limits (`E0205`/`E0343`),
+  module path depth/segments bounded (`E0205`/`E0341`), module files bounded
+  like source; diagnostic line display capped at 512 bytes.
+* Array length `1..65,536`; array/string/buffer bounds and allocation sizes
+  checked at runtime (`R0010`–`R0013`); call depth `1024` (`R0003`).
+* Manifest `<= 1,048,576` bytes, lock `<= 8,388,608` bytes, dependency name/
+  version/feature lengths bounded, dependency tree depth/entries/files/size
+  capped; oversized/invalid input is rejected (`E0345`/`E0346`) before
+  allocation/copy.
+* Proof cache files bounded and hash/schema-checked; external solver timeout
+  default 2000 ms (positive integer).
+* LSP frames bounded (Content-Length max 8 MiB, header lines bounded); test
+  timeout default 20 s (`LANG_TEST_TIMEOUT_MS`); benchmark subprocesses
+  timeout by harness.
 * The compiler never calls `system`, `popen`, `gets`, `strcpy`, `strcat`, or
   shell-interpolating exec functions; `scripts/check-forbidden.sh` scans
-  `src/` in the gate. Subprocesses use `fork` + `execvp` with explicit argv
-  (`cc`, optional solver).
+  `src/`. Subprocesses use `fork` + `execvp` with explicit argv (`cc`, optional
+  solver, `rustc`, `python3` bench harness, tests).
 
 ## Unsafe / FFI / trusted core
 
-The trusted computing base is listed in
-[`docs/internals/trusted-core.md`](trusted-core.md). M3 has no language-level
-`unchecked` blocks, raw pointers, or pointer/string FFI. Every `extern "C"`
-declaration is recorded as a waiver by `lang verify` with its signature and
-justification category; unsafe/deprecated FFI means are rejected at sema
-(`E0330`). The audit of runtime memory/concurrency/FFI behavior is in
+The TCB is in [`docs/internals/trusted-core.md`](trusted-core.md). M4 has no
+`unchecked` blocks/raw-pointer/pointer-string FFI; stdlib avoids `unchecked`
+entirely. The allocator/string/buffer primitives live in `librt` and are
+covered by ASan/UBSan and conformance/security tests. Every `extern "C"`
+declaration is recorded as a waiver by `lang verify`. The audit of memory/
+concurrency/FFI/input-boundary behavior is in
 [`unsafe-audit.md`](unsafe-audit.md).
 
 ## Verification and report
 
 * `tests/security/run-security-tests.sh` exercises huge/deep inputs, invalid
   bytes, invalid bytecode, emitted-C injection, path/module sanitization,
-  proof-cache symlink/tamper integrity, duplicate/move/borrow diagnostics, and
-  stray-file checks under ASan/UBSan with timeouts (`make security`).
+  proof-cache symlink/tamper integrity, duplicate/move/borrow diagnostics,
+  manifest/lock limits, forbidden build scripts, dependency path validation,
+  vendor symlink refusal, corrupt cache hashes, and stray-file checks under
+  timeouts (`make security`).
 * `make fuzz` runs libFuzzer targets for lexer, parser, typechecker, bytecode
-  loader, IR verifier; nightly CI runs longer fuzz/security jobs.
+  loader/verifier, and manifest/lock parsers; nightly CI runs longer jobs.
 * Release artifacts: `scripts/release.sh` checks version consistency, optional
-  tag, clean tree (non-dry-run), builds reproducible sorted tarballs with fixed
-  mtimes/ownership and SHA-256; dry-run is tested in CI and locally. See
-  [`release-process.md`](release-process.md).
+  tag, clean tree, reproducible sorted tarballs with fixed mtimes/ownership
+  and SHA-256; dry-run is tested in CI and locally.
 
 ## Reporting vulnerabilities
 
-Do not file public issues for suspected vulnerabilities; follow
-[`SECURITY.md`](../../SECURITY.md). Reports should include compiler version,
-command line, input, observed sanitizer/crash output, and whether a release
-artifact or CI secret could be affected.
-
-## Known limitations (M3)
-
-* `lang verify` proves only the documented pure linear-arithmetic/bool logic
-  fragment; anything else is `unknown` (fails static mode). Custom external
-  solvers are invoked as a separate process and trusted to implement
-  SMT-LIB2 correctly.
-* The proof cache is local under `build/verify` and assumes file ownership
-  permissions on the working directory; `--no-cache` is provided for untrusted
-  environments. Symlink targets are refused but directory permissions are the
-  OS user's responsibility.
-* No package manager, network fetch, plugin loader, or dynamically loaded user
-  code exists in M3. `extern "C"` linked libraries execute native code and are
-  outside the memory-safety guarantee once linked.
-* Native binaries are ordinary C11 executables; the system C compiler, libc,
-  and pthreads are part of the TCB.
+Follow [`SECURITY.md`](../../SECURITY.md). Include compiler version, command
+line, input, observed sanitizer/crash output, and whether a release artifact
+or CI secret could be affected.

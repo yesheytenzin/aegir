@@ -1,0 +1,31 @@
+{
+  "name": "aegir-language",
+  "displayName": "Aegir",
+  "description": "Language support for Aegir (tree-sitter grammar + lang lsp language-server)",
+  "version": "0.5.0-m4",
+  "publisher": "aegir",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages"],
+  "activationEvents": ["onLanguage:aegir"],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "aegir",
+        "aliases": ["Aegir", "aegir"],
+        "extensions": [".agr"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "aegir",
+        "scopeName": "source.aegir",
+        "path": "./syntaxes/aegir.tmLanguage.json"
+      }
+    ]
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

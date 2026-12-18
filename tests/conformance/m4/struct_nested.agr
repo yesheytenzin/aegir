@@ -1,0 +1,12 @@
+// test: nested aggregate fields
+// expect: 7
+// expect: 100
+struct Inner { i32 a; i32 b; }
+struct Outer { Inner inner; i32 c; }
+i32 main() {
+    Outer o = Outer { inner: Inner { a: 2, b: 3 }, c: 2 };
+    print_i32(o.inner.a + o.inner.b + o.c); print_nl();
+    o.c = 95;
+    print_i32(o.inner.a + o.inner.b + o.c); print_nl();
+    return 0;
+}

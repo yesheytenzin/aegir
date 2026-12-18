@@ -34,7 +34,27 @@ const BuiltinSig SEMA_BUILTINS[BI_COUNT] = {
                            {TID_I64, false, false},
                            {TID_I64, false, false}}, TID_I64},
     {"join", 4, 1, {{TID_THREAD, false, false}}, TID_VOID},
-    {"detach", 6, 1, {{TID_THREAD, false, false}}, TID_VOID}
+    {"detach", 6, 1, {{TID_THREAD, false, false}}, TID_VOID},
+    {"str_len", 7, 1, {{TID_STR, false, false}}, TID_I64},
+    {"str_byte", 8, 2, {{TID_STR, false, false}, {TID_I64, false, false}}, TID_I32},
+    {"str_slice", 9, 3, {{TID_STR, false, false}, {TID_I64, false, false},
+                         {TID_I64, false, false}}, TID_STR},
+    {"str_concat", 10, 2, {{TID_STR, false, false},
+                           {TID_STR, false, false}}, TID_STR},
+    {"str_eq", 6, 2, {{TID_STR, false, false},
+                      {TID_STR, false, false}}, TID_BOOL},
+    {"assert", 6, 1, {{TID_BOOL, false, false}}, TID_VOID},
+    {"buf_new", 7, 0, {{0, false, false}}, TID_BUF},
+    {"buf_reserve", 11, 2, {{TID_BUF, false, false},
+                            {TID_I64, false, false}}, TID_VOID},
+    {"buf_free", 8, 1, {{TID_BUF, false, false}}, TID_VOID},
+    {"slot_load", 9, 2, {{TID_BUF, false, false},
+                         {TID_I64, false, false}}, TID_I64},
+    {"slot_store", 10, 3, {{TID_BUF, false, false},
+                           {TID_I64, false, false},
+                           {TID_I64, false, false}}, TID_VOID},
+    {"eprint_str", 10, 1, {{TID_STR, false, false}}, TID_VOID},
+    {"eprint_nl", 9, 0, {{0, false, false}}, TID_VOID}
 };
 
 #define SEMA_MAX_SCOPES 260u
@@ -94,6 +114,13 @@ typedef struct Sema {
     bool contract_mode;
     bool contract_ensures;
     uint32_t contract_counts[4];
+    struct {
+        Ident *params;
+        TypeId *args;
+        size_t n;
+    } binds[32];
+    size_t nbind;
+    size_t inst_depth;
 } Sema;
 
 typedef enum STypeKind {
@@ -147,23 +174,408 @@ static bool type_is_copy_id(const Sema *s, TypeId id) {
     if (typekind_is_copy_value(k)) {
         return true;
     }
-    return k == TY_REF_SHARED || k == TY_REF_MUT;
+    if (k == TY_REF_SHARED || k == TY_REF_MUT) {
+        return true;
+    }
+    if (k == TY_ARRAY) {
+        TypeId elem = type_def(s, id)->base;
+        return typekind_is_copy_value(type_kind(s, elem));
+    }
+    return false;
 }
 
 static bool type_is_send_id(const Sema *s, TypeId id) {
     TypeKind k = type_kind(s, id);
     if (k == TY_THREAD || k == TY_REF_SHARED || k == TY_REF_MUT ||
-        k == TY_VOID) {
+        k == TY_VOID || k == TY_BUF) {
         return false;
     }
+    if (k == TY_ARRAY) {
+        TypeId elem = type_def(s, id)->base;
+        return typekind_is_copy_value(type_kind(s, elem));
+    }
     return typekind_is_copy_value(k) || k == TY_STRUCT || k == TY_ENUM;
+}
+
+static TypeId sema_add_type(Sema *s, TypeKind kind, TypeId base,
+                            uint32_t array_len, StructDecl *sd,
+                            EnumDecl *ed) {
+    if (s->prog->ntypes == s->prog->types_cap) {
+        size_t new_cap = s->prog->types_cap == 0 ? 16 : s->prog->types_cap * 2;
+        if (new_cap < s->prog->types_cap) {
+            internal_error_fatal("type table vector overflow");
+        }
+        s->prog->types = (TypeDef *)arena_grow(
+            s->arena, s->prog->types, s->prog->ntypes, new_cap,
+            sizeof(TypeDef));
+        s->prog->types_cap = new_cap;
+    }
+    {
+        TypeDef *td = &s->prog->types[s->prog->ntypes];
+        memset(td, 0, sizeof(*td));
+        td->kind = kind;
+        td->base = base;
+        td->array_len = array_len;
+        td->st = sd;
+        td->en = ed;
+        return (TypeId)s->prog->ntypes++;
+    }
+}
+
+static void sema_push_bind(Sema *s, Ident *params, TypeId *args, size_t n) {
+    if (s->nbind >= 32) {
+        internal_error_fatal("generic binding stack overflow");
+    }
+    s->binds[s->nbind].params = params;
+    s->binds[s->nbind].args = args;
+    s->binds[s->nbind].n = n;
+    s->nbind++;
+}
+
+static void sema_pop_bind(Sema *s) {
+    if (s->nbind == 0) {
+        internal_error_fatal("generic binding stack underflow");
+    }
+    s->nbind--;
+}
+
+static bool sema_type_param_lookup(const Sema *s, Ident name, TypeId *out) {
+    size_t bi;
+    for (bi = s->nbind; bi > 0; bi--) {
+        size_t i;
+        for (i = 0; i < s->binds[bi - 1].n; i++) {
+            if (ident_eq(s->binds[bi - 1].params[i], name)) {
+                *out = s->binds[bi - 1].args[i];
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static TypeRef clone_typeref(Sema *s, const TypeRef *in);
+static Expr *clone_expr(Sema *s, const Expr *in);
+static Stmt *clone_stmt(Sema *s, const Stmt *in);
+
+static TypeRef clone_typeref(Sema *s, const TypeRef *in) {
+    TypeRef out = *in;
+    out.resolved = TID_INVALID;
+    out.type_args = NULL;
+    out.ntype_args = 0;
+    if (in->ntype_args > 0 && in->type_args != NULL) {
+        size_t i;
+        out.type_args = (TypeRef *)arena_alloc(
+            s->arena, in->ntype_args * sizeof(TypeRef));
+        for (i = 0; i < in->ntype_args; i++) {
+            out.type_args[i] = clone_typeref(s, &in->type_args[i]);
+        }
+        out.ntype_args = in->ntype_args;
+    }
+    return out;
+}
+
+static ContractClause *clone_clauses(Sema *s, const ContractClause *in,
+                                     size_t n) {
+    ContractClause *out;
+    size_t i;
+    if (n == 0 || in == NULL) {
+        return NULL;
+    }
+    out = (ContractClause *)arena_alloc(s->arena, n * sizeof(ContractClause));
+    for (i = 0; i < n; i++) {
+        out[i] = in[i];
+        out[i].expr = clone_expr(s, in[i].expr);
+        out[i].slot = 0;
+        out[i].temp_slot = 0;
+        out[i].index = 0;
+    }
+    return out;
+}
+
+static Expr *clone_expr(Sema *s, const Expr *in) {
+    Expr *e;
+    if (in == NULL) {
+        return NULL;
+    }
+    e = (Expr *)arena_alloc(s->arena, sizeof(Expr));
+    memset(e, 0, sizeof(*e));
+    e->kind = in->kind;
+    e->span = in->span;
+    switch (in->kind) {
+    case EX_INT:
+        e->u.int_lit.value = in->u.int_lit.value;
+        break;
+    case EX_BOOL:
+        e->u.bool_lit.value = in->u.bool_lit.value;
+        break;
+    case EX_STR:
+        e->u.str_lit = in->u.str_lit;
+        break;
+    case EX_VAR:
+        e->u.var = in->u.var;
+        break;
+    case EX_CALL: {
+        size_t i;
+        e->u.call.callee = in->u.call.callee;
+        e->u.call.nargs = in->u.call.nargs;
+        e->u.call.args = NULL;
+        if (in->u.call.nargs > 0) {
+            e->u.call.args = (Expr **)arena_alloc(
+                s->arena, in->u.call.nargs * sizeof(Expr *));
+            for (i = 0; i < in->u.call.nargs; i++) {
+                e->u.call.args[i] = clone_expr(s, in->u.call.args[i]);
+            }
+        }
+        e->u.call.ntype_args = in->u.call.ntype_args;
+        if (in->u.call.ntype_args > 0 && in->u.call.type_args != NULL) {
+            e->u.call.type_args = (TypeRef *)arena_alloc(
+                s->arena, in->u.call.ntype_args * sizeof(TypeRef));
+            for (i = 0; i < in->u.call.ntype_args; i++) {
+                e->u.call.type_args[i] =
+                    clone_typeref(s, &in->u.call.type_args[i]);
+            }
+        }
+        break;
+    }
+    case EX_UNARY:
+        e->u.unary = in->u.unary;
+        e->u.unary.operand = clone_expr(s, in->u.unary.operand);
+        break;
+    case EX_CHAIN: {
+        size_t i;
+        e->u.chain.first = clone_expr(s, in->u.chain.first);
+        e->u.chain.count = in->u.chain.count;
+        if (in->u.chain.count > 0) {
+            e->u.chain.rest = (Expr **)arena_alloc(
+                s->arena, in->u.chain.count * sizeof(Expr *));
+            e->u.chain.ops = (ChainOp *)arena_alloc(
+                s->arena, in->u.chain.count * sizeof(ChainOp));
+            for (i = 0; i < in->u.chain.count; i++) {
+                e->u.chain.rest[i] = clone_expr(s, in->u.chain.rest[i]);
+                e->u.chain.ops[i] = in->u.chain.ops[i];
+            }
+        }
+        break;
+    }
+    case EX_GROUP:
+        e->u.group.inner = clone_expr(s, in->u.group.inner);
+        break;
+    case EX_FIELD:
+        e->u.field = in->u.field;
+        e->u.field.base = clone_expr(s, in->u.field.base);
+        break;
+    case EX_BORROW:
+        e->u.borrow = in->u.borrow;
+        e->u.borrow.operand = clone_expr(s, in->u.borrow.operand);
+        break;
+    case EX_CAST:
+        e->u.cast.operand = clone_expr(s, in->u.cast.operand);
+        e->u.cast.type = clone_typeref(s, &in->u.cast.type);
+        e->u.cast.as_offset = in->u.cast.as_offset;
+        break;
+    case EX_STRUCT_LIT: {
+        size_t i;
+        e->u.struct_lit.type_name = in->u.struct_lit.type_name;
+        e->u.struct_lit.name_offset = in->u.struct_lit.name_offset;
+        e->u.struct_lit.nfields = in->u.struct_lit.nfields;
+        e->u.struct_lit.struct_type = TID_INVALID;
+        if (in->u.struct_lit.nfields > 0) {
+            e->u.struct_lit.fields = (FieldInit *)arena_alloc(
+                s->arena, in->u.struct_lit.nfields * sizeof(FieldInit));
+            for (i = 0; i < in->u.struct_lit.nfields; i++) {
+                e->u.struct_lit.fields[i] = in->u.struct_lit.fields[i];
+                e->u.struct_lit.fields[i].value =
+                    clone_expr(s, in->u.struct_lit.fields[i].value);
+                e->u.struct_lit.fields[i].field_index = 0;
+                e->u.struct_lit.fields[i].temp_slot = 0;
+            }
+        }
+        e->u.struct_lit.ntype_args = in->u.struct_lit.ntype_args;
+        if (in->u.struct_lit.ntype_args > 0 &&
+            in->u.struct_lit.type_args != NULL) {
+            e->u.struct_lit.type_args = (TypeRef *)arena_alloc(
+                s->arena, in->u.struct_lit.ntype_args * sizeof(TypeRef));
+            for (i = 0; i < in->u.struct_lit.ntype_args; i++) {
+                e->u.struct_lit.type_args[i] = clone_typeref(
+                    s, &in->u.struct_lit.type_args[i]);
+            }
+        }
+        break;
+    }
+    case EX_VARIANT: {
+        size_t i;
+        e->u.variant.type_name = in->u.variant.type_name;
+        e->u.variant.name_offset = in->u.variant.name_offset;
+        e->u.variant.variant = in->u.variant.variant;
+        e->u.variant.variant_offset = in->u.variant.variant_offset;
+        e->u.variant.nargs = in->u.variant.nargs;
+        if (in->u.variant.nargs > 0) {
+            e->u.variant.args = (Expr **)arena_alloc(
+                s->arena, in->u.variant.nargs * sizeof(Expr *));
+            for (i = 0; i < in->u.variant.nargs; i++) {
+                e->u.variant.args[i] =
+                    clone_expr(s, in->u.variant.args[i]);
+            }
+        }
+        e->u.variant.ntype_args = in->u.variant.ntype_args;
+        if (in->u.variant.ntype_args > 0 &&
+            in->u.variant.type_args != NULL) {
+            e->u.variant.type_args = (TypeRef *)arena_alloc(
+                s->arena, in->u.variant.ntype_args * sizeof(TypeRef));
+            for (i = 0; i < in->u.variant.ntype_args; i++) {
+                e->u.variant.type_args[i] = clone_typeref(
+                    s, &in->u.variant.type_args[i]);
+            }
+        }
+        break;
+    }
+    case EX_SPAWN: {
+        size_t i;
+        e->u.spawn.callee = in->u.spawn.callee;
+        e->u.spawn.nargs = in->u.spawn.nargs;
+        e->u.spawn.kw_offset = in->u.spawn.kw_offset;
+        if (in->u.spawn.nargs > 0) {
+            e->u.spawn.args = (Expr **)arena_alloc(
+                s->arena, in->u.spawn.nargs * sizeof(Expr *));
+            for (i = 0; i < in->u.spawn.nargs; i++) {
+                e->u.spawn.args[i] = clone_expr(s, in->u.spawn.args[i]);
+            }
+        }
+        break;
+    }
+    case EX_INDEX:
+        e->u.index = in->u.index;
+        e->u.index.base = clone_expr(s, in->u.index.base);
+        e->u.index.index = clone_expr(s, in->u.index.index);
+        break;
+    case EX_ARRAY_LIT: {
+        size_t i;
+        e->u.array_lit.count = in->u.array_lit.count;
+        e->u.array_lit.lbracket_offset = in->u.array_lit.lbracket_offset;
+        if (in->u.array_lit.count > 0) {
+            e->u.array_lit.items = (Expr **)arena_alloc(
+                s->arena, in->u.array_lit.count * sizeof(Expr *));
+            for (i = 0; i < in->u.array_lit.count; i++) {
+                e->u.array_lit.items[i] =
+                    clone_expr(s, in->u.array_lit.items[i]);
+            }
+        }
+        break;
+    }
+    }
+    return e;
+}
+
+static Stmt *clone_stmt(Sema *s, const Stmt *in) {
+    Stmt *st;
+    size_t i;
+    if (in == NULL) {
+        return NULL;
+    }
+    st = (Stmt *)arena_alloc(s->arena, sizeof(Stmt));
+    memset(st, 0, sizeof(*st));
+    st->kind = in->kind;
+    st->span = in->span;
+    switch (in->kind) {
+    case ST_BLOCK:
+        st->u.block.count = in->u.block.count;
+        st->u.block.rbrace_offset = in->u.block.rbrace_offset;
+        if (in->u.block.count > 0) {
+            st->u.block.items = (Stmt **)arena_alloc(
+                s->arena, in->u.block.count * sizeof(Stmt *));
+            for (i = 0; i < in->u.block.count; i++) {
+                st->u.block.items[i] = clone_stmt(s, in->u.block.items[i]);
+            }
+        }
+        break;
+    case ST_LOCAL:
+        st->u.local.type = clone_typeref(s, &in->u.local.type);
+        st->u.local.name = in->u.local.name;
+        st->u.local.init = clone_expr(s, in->u.local.init);
+        break;
+    case ST_IF:
+        st->u.if_s.cond = clone_expr(s, in->u.if_s.cond);
+        st->u.if_s.then_stmt = clone_stmt(s, in->u.if_s.then_stmt);
+        st->u.if_s.else_stmt = clone_stmt(s, in->u.if_s.else_stmt);
+        break;
+    case ST_WHILE:
+        st->u.while_s.cond = clone_expr(s, in->u.while_s.cond);
+        st->u.while_s.body = clone_stmt(s, in->u.while_s.body);
+        st->u.while_s.nclauses = in->u.while_s.nclauses;
+        st->u.while_s.clauses = clone_clauses(
+            s, in->u.while_s.clauses, in->u.while_s.nclauses);
+        break;
+    case ST_RETURN:
+        st->u.return_s.value = clone_expr(s, in->u.return_s.value);
+        st->u.return_s.kw_offset = in->u.return_s.kw_offset;
+        break;
+    case ST_BREAK:
+    case ST_CONTINUE:
+        st->u.jump.kw_offset = in->u.jump.kw_offset;
+        break;
+    case ST_ASSIGN:
+        st->u.assign.target = clone_expr(s, in->u.assign.target);
+        st->u.assign.value = clone_expr(s, in->u.assign.value);
+        break;
+    case ST_EXPR:
+        st->u.expr_s.expr = clone_expr(s, in->u.expr_s.expr);
+        break;
+    case ST_EMPTY:
+        break;
+    case ST_MATCH:
+        st->u.match_s.scrutinee = clone_expr(s, in->u.match_s.scrutinee);
+        st->u.match_s.narms = in->u.match_s.narms;
+        st->u.match_s.kw_offset = in->u.match_s.kw_offset;
+        st->u.match_s.rbrace_offset = in->u.match_s.rbrace_offset;
+        if (in->u.match_s.narms > 0) {
+            st->u.match_s.arms = (MatchArm *)arena_alloc(
+                s->arena, in->u.match_s.narms * sizeof(MatchArm));
+            for (i = 0; i < in->u.match_s.narms; i++) {
+                const MatchArm *ia = &in->u.match_s.arms[i];
+                MatchArm *oa = &st->u.match_s.arms[i];
+                memset(oa, 0, sizeof(*oa));
+                oa->enum_name = ia->enum_name;
+                oa->enum_span = ia->enum_span;
+                oa->variant = ia->variant;
+                oa->variant_span = ia->variant_span;
+                oa->rparen_offset = ia->rparen_offset;
+                oa->nbinds = ia->nbinds;
+                if (ia->nbinds > 0) {
+                    oa->binds = (Ident *)arena_alloc(
+                        s->arena, ia->nbinds * sizeof(Ident));
+                    memcpy(oa->binds, ia->binds,
+                           ia->nbinds * sizeof(Ident));
+                }
+                oa->ntype_args = ia->ntype_args;
+                if (ia->ntype_args > 0 && ia->type_args != NULL) {
+                    size_t ti;
+                    oa->type_args = (TypeRef *)arena_alloc(
+                        s->arena, ia->ntype_args * sizeof(TypeRef));
+                    for (ti = 0; ti < ia->ntype_args; ti++) {
+                        oa->type_args[ti] =
+                            clone_typeref(s, &ia->type_args[ti]);
+                    }
+                }
+                oa->body = clone_stmt(s, ia->body);
+            }
+        }
+        break;
+    case ST_FOR:
+        st->u.for_s.init = clone_stmt(s, in->u.for_s.init);
+        st->u.for_s.cond = clone_expr(s, in->u.for_s.cond);
+        st->u.for_s.step = clone_stmt(s, in->u.for_s.step);
+        st->u.for_s.body = clone_stmt(s, in->u.for_s.body);
+        st->u.for_s.kw_offset = in->u.for_s.kw_offset;
+        break;
+    }
+    return st;
 }
 
 static TypeId intern_ref(Sema *s, TypeId inner, bool is_mut) {
     TypeKind want = is_mut ? TY_REF_MUT : TY_REF_SHARED;
     size_t i;
     TypeDef td;
-    for (i = TY_THREAD + 1u; i < s->prog->ntypes; i++) {
+    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
         if (s->prog->types[i].kind == want &&
             s->prog->types[i].base == inner) {
             return (TypeId)i;
@@ -186,38 +598,380 @@ static TypeId intern_ref(Sema *s, TypeId inner, bool is_mut) {
     return (TypeId)s->prog->ntypes++;
 }
 
-static bool lookup_named_type(const Sema *s, Ident name, TypeId *out,
-                              TypeKind *out_kind) {
+static bool resolve_type(Sema *s, TypeRef *tr, bool allow_ref);
+
+static bool type_decl_lookup(const Sema *s, Ident name, StructDecl **out_s,
+                             EnumDecl **out_e, bool *out_is_struct) {
     size_t i;
-    if (ident_eq_cstr(name, SEMA_THREAD_TYPE_NAME,
-                      sizeof(SEMA_THREAD_TYPE_NAME) - 1u)) {
-        *out = TID_THREAD;
-        if (out_kind != NULL) {
-            *out_kind = TY_THREAD;
-        }
-        return true;
-    }
     for (i = 0; i < s->prog->nstructs; i++) {
         StructDecl *sd = s->prog->structs[i];
-        if (ident_eq(sd->name, name)) {
-            *out = sd->type_id;
-            if (out_kind != NULL) {
-                *out_kind = TY_STRUCT;
+        if (sd->origin == NULL && ident_eq(sd->name, name)) {
+            if (out_s != NULL) {
+                *out_s = sd;
+            }
+            if (out_e != NULL) {
+                *out_e = NULL;
+            }
+            if (out_is_struct != NULL) {
+                *out_is_struct = true;
             }
             return true;
         }
     }
     for (i = 0; i < s->prog->nenums; i++) {
         EnumDecl *ed = s->prog->enums[i];
-        if (ident_eq(ed->name, name)) {
-            *out = ed->type_id;
-            if (out_kind != NULL) {
-                *out_kind = TY_ENUM;
+        if (ed->origin == NULL && ident_eq(ed->name, name)) {
+            if (out_s != NULL) {
+                *out_s = NULL;
+            }
+            if (out_e != NULL) {
+                *out_e = ed;
+            }
+            if (out_is_struct != NULL) {
+                *out_is_struct = false;
             }
             return true;
         }
     }
     return false;
+}
+
+static bool sema_push_struct(Sema *s, StructDecl *sd) {
+    if (s->prog->nstructs == s->prog->structs_cap) {
+        size_t new_cap = s->prog->structs_cap == 0 ? 8
+                                                   : s->prog->structs_cap * 2;
+        if (new_cap < s->prog->structs_cap) {
+            return false;
+        }
+        s->prog->structs = (StructDecl **)arena_grow(
+            s->arena, s->prog->structs, s->prog->nstructs, new_cap,
+            sizeof(StructDecl *));
+        s->prog->structs_cap = new_cap;
+    }
+    s->prog->structs[s->prog->nstructs++] = sd;
+    return true;
+}
+
+static bool sema_push_enum(Sema *s, EnumDecl *ed) {
+    if (s->prog->nenums == s->prog->enums_cap) {
+        size_t new_cap = s->prog->enums_cap == 0 ? 8
+                                                 : s->prog->enums_cap * 2;
+        if (new_cap < s->prog->enums_cap) {
+            return false;
+        }
+        s->prog->enums = (EnumDecl **)arena_grow(
+            s->arena, s->prog->enums, s->prog->nenums, new_cap,
+            sizeof(EnumDecl *));
+        s->prog->enums_cap = new_cap;
+    }
+    s->prog->enums[s->prog->nenums++] = ed;
+    return true;
+}
+
+static bool type_args_match(const TypeId *a, const TypeId *b, size_t n) {
+    size_t i;
+    for (i = 0; i < n; i++) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool instantiate_struct(Sema *s, StructDecl *tmpl, TypeId *args,
+                               size_t nargs, size_t off, TypeId *out);
+static bool instantiate_enum(Sema *s, EnumDecl *tmpl, TypeId *args,
+                             size_t nargs, size_t off, TypeId *out);
+static bool resolve_named_ref(Sema *s, Ident name, TypeRef *targs,
+                              size_t nargs, size_t off, TypeId *out,
+                              TypeKind *kind_out);
+
+static bool validate_field_type(Sema *s, TypeRef *tr, TypeId self_id,
+                                bool is_field) {
+    TypeId t;
+    TypeKind k;
+    if (!resolve_type(s, tr, false)) {
+        return false;
+    }
+    t = tr->resolved;
+    k = type_kind(s, t);
+    if (k == TY_VOID) {
+        diag_set(s->diag, E0319, tr->span.offset, NULL);
+        return false;
+    }
+    if (k == TY_THREAD) {
+        diag_set(s->diag, E0343, tr->span.offset,
+                 "Thread cannot be stored in an aggregate");
+        return false;
+    }
+    if (t == self_id) {
+        diag_set(s->diag, E0328, tr->span.offset,
+                 "recursive aggregate type has infinite size");
+        return false;
+    }
+    (void)is_field;
+    return true;
+}
+
+static bool instantiate_struct(Sema *s, StructDecl *tmpl, TypeId *args,
+                               size_t nargs, size_t off, TypeId *out) {
+    size_t i;
+    StructDecl *sd;
+    TypeId tid;
+    if (s->inst_depth > 32) {
+        diag_set(s->diag, E0343, off, "generic instantiation depth exceeded");
+        return false;
+    }
+    for (i = 0; i < s->prog->nstructs; i++) {
+        StructDecl *cand = s->prog->structs[i];
+        if (cand->origin == tmpl && cand->ntype_args == nargs &&
+            type_args_match(cand->type_arg_ids, args, nargs)) {
+            *out = cand->type_id;
+            return true;
+        }
+    }
+    sd = (StructDecl *)arena_alloc(s->arena, sizeof(StructDecl));
+    memset(sd, 0, sizeof(*sd));
+    sd->name = tmpl->name;
+    sd->name_offset = tmpl->name_offset;
+    sd->nfields = tmpl->nfields;
+    sd->type_params = tmpl->type_params;
+    sd->ntype_params = tmpl->ntype_params;
+    sd->origin = tmpl;
+    sd->ntype_args = nargs;
+    if (nargs > 0) {
+        sd->type_arg_ids = (TypeId *)arena_alloc(
+            s->arena, nargs * sizeof(TypeId));
+        memcpy(sd->type_arg_ids, args, nargs * sizeof(TypeId));
+    }
+    if (tmpl->nfields > 0) {
+        sd->fields = (FieldDecl *)arena_alloc(
+            s->arena, tmpl->nfields * sizeof(FieldDecl));
+        for (i = 0; i < tmpl->nfields; i++) {
+            sd->fields[i] = tmpl->fields[i];
+            sd->fields[i].type = clone_typeref(s, &tmpl->fields[i].type);
+        }
+    }
+    tid = sema_add_type(s, TY_STRUCT, 0, 0, sd, NULL);
+    sd->type_id = tid;
+    if (!sema_push_struct(s, sd)) {
+        internal_error_fatal("struct vector overflow");
+    }
+    sema_push_bind(s, tmpl->type_params, args, nargs);
+    s->inst_depth++;
+    for (i = 0; i < sd->nfields; i++) {
+        if (!validate_field_type(s, &sd->fields[i].type, tid, true)) {
+            s->inst_depth--;
+            sema_pop_bind(s);
+            return false;
+        }
+        {
+            size_t j;
+            for (j = 0; j < i; j++) {
+                if (ident_eq(sd->fields[j].name, sd->fields[i].name)) {
+                    s->inst_depth--;
+                    sema_pop_bind(s);
+                    diag_set(s->diag, E0302, sd->fields[i].name.offset,
+                             NULL);
+                    return false;
+                }
+            }
+        }
+    }
+    s->inst_depth--;
+    sema_pop_bind(s);
+    *out = tid;
+    return true;
+}
+
+static bool instantiate_enum(Sema *s, EnumDecl *tmpl, TypeId *args,
+                             size_t nargs, size_t off, TypeId *out) {
+    size_t i;
+    EnumDecl *ed;
+    TypeId tid;
+    if (s->inst_depth > 32) {
+        diag_set(s->diag, E0343, off, "generic instantiation depth exceeded");
+        return false;
+    }
+    for (i = 0; i < s->prog->nenums; i++) {
+        EnumDecl *cand = s->prog->enums[i];
+        if (cand->origin == tmpl && cand->ntype_args == nargs &&
+            type_args_match(cand->type_arg_ids, args, nargs)) {
+            *out = cand->type_id;
+            return true;
+        }
+    }
+    ed = (EnumDecl *)arena_alloc(s->arena, sizeof(EnumDecl));
+    memset(ed, 0, sizeof(*ed));
+    ed->name = tmpl->name;
+    ed->name_offset = tmpl->name_offset;
+    ed->nvariants = tmpl->nvariants;
+    ed->type_params = tmpl->type_params;
+    ed->ntype_params = tmpl->ntype_params;
+    ed->origin = tmpl;
+    ed->ntype_args = nargs;
+    if (nargs > 0) {
+        ed->type_arg_ids = (TypeId *)arena_alloc(
+            s->arena, nargs * sizeof(TypeId));
+        memcpy(ed->type_arg_ids, args, nargs * sizeof(TypeId));
+    }
+    if (tmpl->nvariants > 0) {
+        ed->variants = (VariantDecl *)arena_alloc(
+            s->arena, tmpl->nvariants * sizeof(VariantDecl));
+        for (i = 0; i < tmpl->nvariants; i++) {
+            size_t pi;
+            ed->variants[i] = tmpl->variants[i];
+            ed->variants[i].payload = NULL;
+            if (tmpl->variants[i].npayload > 0) {
+                ed->variants[i].payload = (TypeRef *)arena_alloc(
+                    s->arena, tmpl->variants[i].npayload * sizeof(TypeRef));
+                for (pi = 0; pi < tmpl->variants[i].npayload; pi++) {
+                    ed->variants[i].payload[pi] = clone_typeref(
+                        s, &tmpl->variants[i].payload[pi]);
+                }
+            }
+        }
+    }
+    tid = sema_add_type(s, TY_ENUM, 0, 0, NULL, ed);
+    ed->type_id = tid;
+    if (!sema_push_enum(s, ed)) {
+        internal_error_fatal("enum vector overflow");
+    }
+    sema_push_bind(s, tmpl->type_params, args, nargs);
+    s->inst_depth++;
+    for (i = 0; i < ed->nvariants; i++) {
+        size_t pi;
+        size_t vi;
+        for (vi = 0; vi < i; vi++) {
+            if (ident_eq(ed->variants[vi].name, ed->variants[i].name)) {
+                s->inst_depth--;
+                sema_pop_bind(s);
+                diag_set(s->diag, E0302, ed->variants[i].name.offset, NULL);
+                return false;
+            }
+        }
+        for (pi = 0; pi < ed->variants[i].npayload; pi++) {
+            if (!validate_field_type(s, &ed->variants[i].payload[pi], tid,
+                                     true)) {
+                s->inst_depth--;
+                sema_pop_bind(s);
+                return false;
+            }
+        }
+    }
+    s->inst_depth--;
+    sema_pop_bind(s);
+    *out = tid;
+    return true;
+}
+
+static bool resolve_named_ref(Sema *s, Ident name, TypeRef *targs,
+                              size_t nargs, size_t off, TypeId *out,
+                              TypeKind *kind_out) {
+    TypeId bound;
+    StructDecl *sd = NULL;
+    EnumDecl *ed = NULL;
+    bool is_struct = false;
+    if (ident_eq_cstr(name, SEMA_THREAD_TYPE_NAME,
+                      sizeof(SEMA_THREAD_TYPE_NAME) - 1u)) {
+        if (nargs != 0) {
+            diag_set(s->diag, E0342, off, "Thread takes no type arguments");
+            return false;
+        }
+        *out = TID_THREAD;
+        if (kind_out != NULL) {
+            *kind_out = TY_THREAD;
+        }
+        return true;
+    }
+    if (ident_eq_cstr(name, "buf", 3)) {
+        if (nargs != 0) {
+            diag_set(s->diag, E0342, off, "buf takes no type arguments");
+            return false;
+        }
+        *out = TID_BUF;
+        if (kind_out != NULL) {
+            *kind_out = TY_BUF;
+        }
+        return true;
+    }
+    if (sema_type_param_lookup(s, name, &bound)) {
+        if (nargs != 0) {
+            diag_set(s->diag, E0342, off,
+                     "type parameter takes no type arguments");
+            return false;
+        }
+        *out = bound;
+        if (kind_out != NULL) {
+            *kind_out = type_kind(s, bound);
+        }
+        return true;
+    }
+    if (!type_decl_lookup(s, name, &sd, &ed, &is_struct)) {
+        return false;
+    }
+    if (is_struct) {
+        if (sd->ntype_params > 0) {
+            TypeId args[AEGIR_MAX_GENERIC_PARAMS];
+            size_t i;
+            if (nargs != sd->ntype_params) {
+                diag_set(s->diag, E0342, off,
+                         "wrong number of type arguments");
+                return false;
+            }
+            for (i = 0; i < nargs; i++) {
+                if (!resolve_type(s, &targs[i], false)) {
+                    return false;
+                }
+                args[i] = targs[i].resolved;
+            }
+            if (!instantiate_struct(s, sd, args, nargs, off, out)) {
+                return false;
+            }
+        } else {
+            if (nargs != 0) {
+                diag_set(s->diag, E0342, off,
+                         "non-generic type takes no type arguments");
+                return false;
+            }
+            *out = sd->type_id;
+        }
+        if (kind_out != NULL) {
+            *kind_out = TY_STRUCT;
+        }
+        return true;
+    }
+    {
+        if (ed->ntype_params > 0) {
+            TypeId args[AEGIR_MAX_GENERIC_PARAMS];
+            size_t i;
+            if (nargs != ed->ntype_params) {
+                diag_set(s->diag, E0342, off,
+                         "wrong number of type arguments");
+                return false;
+            }
+            for (i = 0; i < nargs; i++) {
+                if (!resolve_type(s, &targs[i], false)) {
+                    return false;
+                }
+                args[i] = targs[i].resolved;
+            }
+            if (!instantiate_enum(s, ed, args, nargs, off, out)) {
+                return false;
+            }
+        } else {
+            if (nargs != 0) {
+                diag_set(s->diag, E0342, off,
+                         "non-generic type takes no type arguments");
+                return false;
+            }
+            *out = ed->type_id;
+        }
+        if (kind_out != NULL) {
+            *kind_out = TY_ENUM;
+        }
+        return true;
+    }
 }
 
 static const StructDecl *struct_of_type(const Sema *s, TypeId id) {
@@ -247,10 +1001,6 @@ static bool type_is_ffi_safe(Sema *s, TypeId id) {
         return true;
     }
     return false;
-}
-
-static bool type_is_scalar_copy_kind(TypeKind k) {
-    return typekind_is_copy_scalar(k);
 }
 
 static const EnumDecl *enum_of_type(const Sema *s, TypeId id) {
@@ -354,11 +1104,128 @@ static bool builtin_lookup(Ident name, BuiltinId *out_id) {
 static FunctionDecl *function_lookup(const Sema *s, Ident name) {
     size_t i;
     for (i = 0; i < s->prog->nfuncs; i++) {
-        if (ident_eq(s->prog->funcs[i]->name, name)) {
-            return s->prog->funcs[i];
+        FunctionDecl *fn = s->prog->funcs[i];
+        if (!fn->is_template && fn->origin == NULL &&
+            ident_eq(fn->name, name)) {
+            return fn;
         }
     }
     return NULL;
+}
+
+static FunctionDecl *function_template_lookup(const Sema *s, Ident name) {
+    size_t i;
+    for (i = 0; i < s->prog->nfuncs; i++) {
+        FunctionDecl *fn = s->prog->funcs[i];
+        if (fn->is_template && fn->origin == NULL &&
+            ident_eq(fn->name, name)) {
+            return fn;
+        }
+    }
+    return NULL;
+}
+
+static void sema_push_function(Sema *s, FunctionDecl *fn) {
+    if (s->prog->nfuncs == s->prog->funcs_cap) {
+        size_t new_cap = s->prog->funcs_cap == 0 ? 8 : s->prog->funcs_cap * 2;
+        if (new_cap < s->prog->funcs_cap) {
+            internal_error_fatal("function vector overflow");
+        }
+        s->prog->funcs = (FunctionDecl **)arena_grow(
+            s->arena, s->prog->funcs, s->prog->nfuncs, new_cap,
+            sizeof(FunctionDecl *));
+        s->prog->funcs_cap = new_cap;
+    }
+    fn->index = (uint32_t)s->prog->nfuncs;
+    s->prog->funcs[s->prog->nfuncs++] = fn;
+}
+
+static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
+                                 size_t nargs, size_t off,
+                                 FunctionDecl **out) {
+    size_t i;
+    FunctionDecl *fn;
+    if (s->inst_depth > 32) {
+        diag_set(s->diag, E0342, off,
+                 "generic instantiation depth exceeded");
+        return false;
+    }
+    for (i = 0; i < s->prog->nfuncs; i++) {
+        FunctionDecl *cand = s->prog->funcs[i];
+        if (cand->origin == tmpl && cand->ntype_args == nargs &&
+            type_args_match(cand->type_arg_ids, args, nargs)) {
+            *out = cand;
+            return true;
+        }
+    }
+    fn = (FunctionDecl *)arena_alloc(s->arena, sizeof(FunctionDecl));
+    memset(fn, 0, sizeof(*fn));
+    fn->ret_type = clone_typeref(s, &tmpl->ret_type);
+    fn->name = tmpl->name;
+    fn->name_offset = tmpl->name_offset;
+    fn->nparams = tmpl->nparams;
+    if (tmpl->nparams > 0) {
+        fn->params = (Param *)arena_alloc(
+            s->arena, tmpl->nparams * sizeof(Param));
+        for (i = 0; i < tmpl->nparams; i++) {
+            fn->params[i] = tmpl->params[i];
+            fn->params[i].type = clone_typeref(s, &tmpl->params[i].type);
+        }
+    }
+    fn->body = clone_stmt(s, tmpl->body);
+    fn->clauses = clone_clauses(s, tmpl->clauses, tmpl->nclauses);
+    fn->nclauses = tmpl->nclauses;
+    fn->type_params = tmpl->type_params;
+    fn->ntype_params = tmpl->ntype_params;
+    fn->origin = tmpl;
+    fn->ntype_args = nargs;
+    if (nargs > 0) {
+        fn->type_arg_ids = (TypeId *)arena_alloc(
+            s->arena, nargs * sizeof(TypeId));
+        memcpy(fn->type_arg_ids, args, nargs * sizeof(TypeId));
+    }
+    fn->is_template = false;
+    fn->is_extern = false;
+    fn->emitted = false;
+    fn->result_slot = UINT32_MAX;
+    fn->ret_type_id = TID_INVALID;
+    sema_push_function(s, fn);
+    sema_push_bind(s, tmpl->type_params, args, nargs);
+    s->inst_depth++;
+    if (!resolve_type(s, &fn->ret_type, false)) {
+        s->inst_depth--;
+        sema_pop_bind(s);
+        return false;
+    }
+    fn->ret_type_id = fn->ret_type.resolved;
+    for (i = 0; i < fn->nparams; i++) {
+        Param *pm = &fn->params[i];
+        size_t pj;
+        if (!resolve_type(s, &pm->type, true)) {
+            s->inst_depth--;
+            sema_pop_bind(s);
+            return false;
+        }
+        if (!pm->type.is_ref &&
+            type_kind(s, pm->type.resolved) == TY_VOID) {
+            s->inst_depth--;
+            sema_pop_bind(s);
+            diag_set(s->diag, E0319, pm->type.span.offset, NULL);
+            return false;
+        }
+        for (pj = 0; pj < i; pj++) {
+            if (ident_eq(fn->params[pj].name, pm->name)) {
+                s->inst_depth--;
+                sema_pop_bind(s);
+                diag_set(s->diag, E0313, pm->name.offset, NULL);
+                return false;
+            }
+        }
+    }
+    s->inst_depth--;
+    sema_pop_bind(s);
+    *out = fn;
+    return true;
 }
 
 static void push_scope(Sema *s) {
@@ -546,10 +1413,10 @@ static bool report_mismatch(Sema *s, Expr *e, DiagCode mismatch,
     return false;
 }
 
-static bool resolve_base_type(Sema *s, const TypeRef *tr, TypeId *out) {
+static bool resolve_base_type(Sema *s, TypeRef *tr, TypeId *out) {
     if (!tr->is_named) {
         TypeId id = (TypeId)tr->builtin;
-        if ((size_t)id > (size_t)TID_THREAD) {
+        if ((size_t)id > (size_t)TID_BUF) {
             internal_error_fatal("invalid builtin type kind");
         }
         *out = id;
@@ -558,8 +1425,11 @@ static bool resolve_base_type(Sema *s, const TypeRef *tr, TypeId *out) {
     {
         TypeId found = TID_INVALID;
         TypeKind kind = TY_VOID;
-        if (!lookup_named_type(s, tr->name, &found, &kind)) {
-            diag_set(s->diag, E0303, tr->base_span.offset, NULL);
+        if (!resolve_named_ref(s, tr->name, tr->type_args, tr->ntype_args,
+                               tr->base_span.offset, &found, &kind)) {
+            if (s->diag->code == DIAG_NONE) {
+                diag_set(s->diag, E0303, tr->base_span.offset, NULL);
+            }
             return false;
         }
         *out = found;
@@ -567,26 +1437,63 @@ static bool resolve_base_type(Sema *s, const TypeRef *tr, TypeId *out) {
     }
 }
 
+static TypeId intern_array(Sema *s, TypeId elem, uint32_t len) {
+    size_t i;
+    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
+        if (s->prog->types[i].kind == TY_ARRAY &&
+            s->prog->types[i].base == elem &&
+            s->prog->types[i].array_len == len) {
+            return (TypeId)i;
+        }
+    }
+    return sema_add_type(s, TY_ARRAY, elem, len, NULL, NULL);
+}
+
 static bool resolve_type(Sema *s, TypeRef *tr, bool allow_ref) {
+    TypeId base = TID_INVALID;
     if (tr->is_ref) {
-        TypeId inner;
         if (!allow_ref) {
             diag_set(s->diag, E0327, tr->span.offset, NULL);
             return false;
         }
-        if (!resolve_base_type(s, tr, &inner)) {
+        if (tr->is_array) {
+            diag_set(s->diag, E0343, tr->span.offset,
+                     "arrays cannot be the base of a reference type");
             return false;
         }
-        if (type_kind(s, inner) == TY_VOID) {
+        if (!resolve_base_type(s, tr, &base)) {
+            return false;
+        }
+        if (type_kind(s, base) == TY_VOID) {
             diag_set(s->diag, E0319, tr->base_span.offset, NULL);
             return false;
         }
-        tr->resolved = intern_ref(s, inner, tr->ref_mut);
+        tr->resolved = intern_ref(s, base, tr->ref_mut);
         return true;
     }
-    if (!resolve_base_type(s, tr, &tr->resolved)) {
+    if (!resolve_base_type(s, tr, &base)) {
         return false;
     }
+    if (tr->is_array) {
+        TypeKind ek = type_kind(s, base);
+        if (ek == TY_VOID) {
+            diag_set(s->diag, E0319, tr->base_span.offset, NULL);
+            return false;
+        }
+        if (!typekind_is_copy_scalar(ek)) {
+            diag_set(s->diag, E0343, tr->base_span.offset,
+                     "array element type must be Copy scalar or str");
+            return false;
+        }
+        if (tr->array_len == 0 || tr->array_len > AEGIR_MAX_ARRAY_LEN) {
+            diag_set(s->diag, E0343, tr->span.offset,
+                     "array length must be 1..65536");
+            return false;
+        }
+        tr->resolved = intern_array(s, base, tr->array_len);
+        return true;
+    }
+    tr->resolved = base;
     return true;
 }
 
@@ -690,9 +1597,46 @@ static bool check_untyped(Sema *s, Expr *e, TypeId want, DiagCode mismatch,
     }
 }
 
+static bool check_array_literal(Sema *s, Expr *e, TypeId want,
+                                DiagCode mismatch, size_t mismatch_pos) {
+    const TypeDef *td;
+    TypeId elem;
+    size_t i;
+    if (type_kind(s, want) != TY_ARRAY) {
+        return report_mismatch(s, e, mismatch, mismatch_pos);
+    }
+    td = type_def(s, want);
+    elem = td->base;
+    if (e->u.array_lit.count != td->array_len) {
+        diag_set(s->diag, E0344, e->u.array_lit.lbracket_offset,
+                 "array literal length does not match array type");
+        return false;
+    }
+    for (i = 0; i < e->u.array_lit.count; i++) {
+        if (!check_expr(s, e->u.array_lit.items[i], elem, mismatch,
+                        SIZE_MAX)) {
+            return false;
+        }
+    }
+    e->array_type = (uint32_t)want;
+    set_real(e, want);
+    return true;
+}
+
 static bool check_expr(Sema *s, Expr *e, TypeId want, DiagCode mismatch,
                        size_t mismatch_pos) {
     SType st;
+    if (e->kind == EX_ARRAY_LIT) {
+        return check_array_literal(s, e, want, mismatch, mismatch_pos);
+    }
+    if (e->kind == EX_GROUP && e->u.group.inner->kind == EX_ARRAY_LIT) {
+        if (!check_array_literal(s, e->u.group.inner, want, mismatch,
+                                 mismatch_pos)) {
+            return false;
+        }
+        set_real(e, want);
+        return true;
+    }
     if (!synth(s, e, &st)) {
         return false;
     }
@@ -851,6 +1795,9 @@ static bool synth_rel_eq_chain(Sema *s, Expr *e, bool is_equality,
             if (left.kind == SK_REAL && left.type == TID_BOOL &&
                 b.kind == SK_REAL && b.type == TID_BOOL) {
                 /* bool == bool */
+            } else if (left.kind == SK_REAL && left.type == TID_STR &&
+                       b.kind == SK_REAL && b.type == TID_STR) {
+                /* str == str */
             } else if (stype_is_intlike(s, &left) &&
                        stype_is_intlike(s, &b)) {
                 TypeId ty = TID_INVALID;
@@ -932,12 +1879,81 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                  "contract expressions are pure and cannot call functions");
         return false;
     }
-    is_builtin = builtin_lookup(e->u.call.callee, &bid);
-    if (!is_builtin) {
-        fn = function_lookup(s, e->u.call.callee);
-        if (fn == NULL) {
-            diag_set(s->diag, E0318, e->u.call.callee.offset, NULL);
+    if (ident_eq_cstr(e->u.call.callee, "slot_load", 9) ||
+        ident_eq_cstr(e->u.call.callee, "slot_store", 10)) {
+        bool is_load = ident_eq_cstr(e->u.call.callee, "slot_load", 9);
+        TypeId t;
+        TypeKind tk;
+        if (e->u.call.ntype_args != 1) {
+            diag_set(s->diag, E0342, e->u.call.callee.offset,
+                     "slot_load/slot_store require exactly one type argument");
             return false;
+        }
+        if (!resolve_type(s, &e->u.call.type_args[0], false)) {
+            return false;
+        }
+        t = e->u.call.type_args[0].resolved;
+        tk = type_kind(s, t);
+        if (!typekind_is_copy_scalar(tk)) {
+            diag_set(s->diag, E0343, e->u.call.callee.offset,
+                     "slot type must be a Copy scalar or str");
+            return false;
+        }
+        nparams = is_load ? 2u : 3u;
+        if (e->u.call.nargs != nparams) {
+            diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+            return false;
+        }
+        if (!check_expr(s, e->u.call.args[0], TID_BUF, E0306, SIZE_MAX) ||
+            !check_expr(s, e->u.call.args[1], TID_I64, E0306, SIZE_MAX)) {
+            return false;
+        }
+        if (!is_load) {
+            if (!check_expr(s, e->u.call.args[2], t, E0306, SIZE_MAX)) {
+                return false;
+            }
+        }
+        e->call_is_builtin = true;
+        e->call_target = (uint32_t)(is_load ? BI_SLOT_LOAD : BI_SLOT_STORE);
+        e->call_type_id = (uint32_t)t;
+        ret = is_load ? t : TID_VOID;
+        set_real(e, ret);
+        *out = make_real(ret);
+        return true;
+    }
+    {
+        FunctionDecl *tmpl = function_template_lookup(s, e->u.call.callee);
+        if (tmpl != NULL) {
+            TypeId args[AEGIR_MAX_GENERIC_PARAMS];
+            if (e->u.call.ntype_args != tmpl->ntype_params) {
+                diag_set(s->diag, E0342, e->u.call.callee.offset,
+                         "wrong number of type arguments");
+                return false;
+            }
+            for (i = 0; i < tmpl->ntype_params; i++) {
+                if (!resolve_type(s, &e->u.call.type_args[i], false)) {
+                    return false;
+                }
+                args[i] = e->u.call.type_args[i].resolved;
+            }
+            if (!instantiate_function(s, tmpl, args, tmpl->ntype_params,
+                                      e->u.call.callee.offset, &fn)) {
+                return false;
+            }
+            is_builtin = false;
+        } else if (e->u.call.ntype_args > 0) {
+            diag_set(s->diag, E0342, e->u.call.callee.offset,
+                     "function is not generic");
+            return false;
+        } else {
+            is_builtin = builtin_lookup(e->u.call.callee, &bid);
+            if (!is_builtin) {
+                fn = function_lookup(s, e->u.call.callee);
+                if (fn == NULL) {
+                    diag_set(s->diag, E0318, e->u.call.callee.offset, NULL);
+                    return false;
+                }
+            }
         }
     }
     if (is_builtin) {
@@ -1095,8 +2111,12 @@ static bool synth_variant(Sema *s, Expr *e, SType *out) {
     size_t vi;
     const VariantDecl *vd = NULL;
     size_t j;
-    if (!lookup_named_type(s, e->u.variant.type_name, &tid, &kind)) {
-        diag_set(s->diag, E0303, e->u.variant.name_offset, NULL);
+    if (!resolve_named_ref(s, e->u.variant.type_name, e->u.variant.type_args,
+                           e->u.variant.ntype_args,
+                           e->u.variant.name_offset, &tid, &kind)) {
+        if (s->diag->code == DIAG_NONE) {
+            diag_set(s->diag, E0303, e->u.variant.name_offset, NULL);
+        }
         return false;
     }
     if (kind != TY_ENUM) {
@@ -1140,8 +2160,13 @@ static bool synth_struct_lit(Sema *s, Expr *e, SType *out) {
     bool seen[SEMA_MAX_AGG];
     size_t i;
     memset(seen, 0, sizeof(seen));
-    if (!lookup_named_type(s, e->u.struct_lit.type_name, &tid, &kind)) {
-        diag_set(s->diag, E0303, e->u.struct_lit.name_offset, NULL);
+    if (!resolve_named_ref(s, e->u.struct_lit.type_name,
+                           e->u.struct_lit.type_args,
+                           e->u.struct_lit.ntype_args,
+                           e->u.struct_lit.name_offset, &tid, &kind)) {
+        if (s->diag->code == DIAG_NONE) {
+            diag_set(s->diag, E0303, e->u.struct_lit.name_offset, NULL);
+        }
         return false;
     }
     if (kind != TY_STRUCT) {
@@ -1205,7 +2230,29 @@ static bool synth_cast(Sema *s, Expr *e, SType *out) {
     if (!synth(s, e->u.cast.operand, &st)) {
         return false;
     }
-    if (st.kind == SK_INTLIT || st.kind == SK_UNTYPED) {
+    if (!resolve_type(s, &e->u.cast.type, false)) {
+        return false;
+    }
+    dst = e->u.cast.type.resolved;
+    if (!typekind_is_integer(type_kind(s, dst))) {
+        diag_set(s->diag, E0324, e->u.cast.as_offset, NULL);
+        return false;
+    }
+    if (st.kind == SK_INTLIT) {
+        /* An untyped literal cast is parsed as the target type when its
+         * value fits that type; otherwise preserve the M1 default (i32) so
+         * range diagnostics and casts such as `-1 as u32` remain defined. */
+        TypeId chosen = TID_I32;
+        if (type_is_integer_id(s, dst) &&
+            range_ok(dst, st.lit_neg, st.lit_mag)) {
+            chosen = dst;
+        }
+        if (!check_expr(s, e->u.cast.operand, chosen, E0324,
+                        e->u.cast.as_offset)) {
+            return false;
+        }
+        src = chosen;
+    } else if (st.kind == SK_UNTYPED) {
         if (!check_expr(s, e->u.cast.operand, TID_I32, E0324,
                         e->u.cast.as_offset)) {
             return false;
@@ -1223,10 +2270,6 @@ static bool synth_cast(Sema *s, Expr *e, SType *out) {
         diag_set(s->diag, E0324, e->u.cast.as_offset, NULL);
         return false;
     }
-    if (!resolve_type(s, &e->u.cast.type, false)) {
-        return false;
-    }
-    dst = e->u.cast.type.resolved;
     sk = type_kind(s, src);
     dk = type_kind(s, dst);
     if (!typekind_is_integer(dk)) {
@@ -1445,6 +2488,31 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         *out = in;
         return true;
     }
+    case EX_INDEX: {
+        SType base_st;
+        TypeId elem;
+        if (!synth(s, e->u.index.base, &base_st)) {
+            return false;
+        }
+        if (base_st.kind != SK_REAL ||
+            type_kind(s, base_st.type) != TY_ARRAY) {
+            diag_set(s->diag, E0344, e->u.index.bracket_offset,
+                     "indexing requires an array value");
+            return false;
+        }
+        if (!check_expr(s, e->u.index.index, TID_I64, E0344, SIZE_MAX)) {
+            return false;
+        }
+        elem = type_def(s, base_st.type)->base;
+        e->array_type = (uint32_t)base_st.type;
+        set_real(e, elem);
+        *out = make_real(elem);
+        return true;
+    }
+    case EX_ARRAY_LIT:
+        diag_set(s->diag, E0344, e->u.array_lit.lbracket_offset,
+                 "array literal requires an array type context");
+        return false;
     }
     internal_error_fatal("unknown expression kind");
     return false;
@@ -1725,7 +2793,8 @@ static bool check_contract_clause(Sema *s, ContractClause *cl,
     }
     if (!ok && s->diag->code != DIAG_NONE && s->diag->code != E0333) {
         s->diag->code = E0333;
-        s->diag->detail = "invalid contract expression";
+        snprintf(s->diag->detail, sizeof(s->diag->detail), "%s",
+                 "invalid contract expression");
     }
     s->contract_mode = false;
     if (function_clause) {
@@ -1878,6 +2947,38 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
             diag_set(s->diag, E0320, target->u.field.field.offset, NULL);
             return false;
         }
+        return true;
+    }
+    case EX_INDEX: {
+        Expr *base = target->u.index.base;
+        TypeId bty;
+        uint32_t bslot;
+        TypeId elem;
+        if (base->kind != EX_VAR) {
+            diag_set(s->diag, E0344, target->u.index.bracket_offset,
+                     "index assignment requires an array variable");
+            return false;
+        }
+        if (!check_var_for_target(s, base, &bty, &bslot)) {
+            return false;
+        }
+        if (type_kind(s, bty) != TY_ARRAY) {
+            diag_set(s->diag, E0344, target->u.index.bracket_offset,
+                     "index assignment requires an array variable");
+            return false;
+        }
+        if (has_borrow_any(s, bslot)) {
+            diag_set(s->diag, E0403, target->span.offset, NULL);
+            return false;
+        }
+        if (!check_expr(s, target->u.index.index, TID_I64, E0344,
+                        SIZE_MAX)) {
+            return false;
+        }
+        elem = type_def(s, bty)->base;
+        target->array_type = (uint32_t)bty;
+        set_real(target, elem);
+        *out_type = elem;
         return true;
     }
     case EX_UNARY: {
@@ -2130,6 +3231,57 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
         free(then_moved);
         return true;
     }
+    case ST_FOR: {
+        size_t pre_len;
+        uint8_t *pre_snap;
+        push_scope(s);
+        pre_len = s->local_types.len;
+        pre_snap = moved_snapshot(s, pre_len);
+        if (st->u.for_s.init != NULL) {
+            if (!check_stmt_inner(s, st->u.for_s.init)) {
+                pop_scope(s);
+                free(pre_snap);
+                return false;
+            }
+        }
+        if (s->loop_top >= SEMA_MAX_LOOPS) {
+            pop_scope(s);
+            free(pre_snap);
+            internal_error_fatal("loop stack overflow");
+        }
+        s->loop_limits[s->loop_top++] = pre_len;
+        s->loop_depth++;
+        if (!check_expr(s, st->u.for_s.cond, TID_BOOL, E0307, SIZE_MAX)) {
+            s->loop_top--;
+            s->loop_depth--;
+            pop_scope(s);
+            free(pre_snap);
+            return false;
+        }
+        clear_temp_borrows(s);
+        if (!check_stmt(s, st->u.for_s.body)) {
+            s->loop_top--;
+            s->loop_depth--;
+            pop_scope(s);
+            free(pre_snap);
+            return false;
+        }
+        if (st->u.for_s.step != NULL) {
+            if (!check_stmt(s, st->u.for_s.step)) {
+                s->loop_top--;
+                s->loop_depth--;
+                pop_scope(s);
+                free(pre_snap);
+                return false;
+            }
+        }
+        s->loop_top--;
+        s->loop_depth--;
+        pop_scope(s);
+        moved_restore(s, pre_len, pre_snap);
+        free(pre_snap);
+        return true;
+    }
     case ST_WHILE: {
         size_t pre_len;
         uint8_t *pre_snap;
@@ -2252,7 +3404,8 @@ static bool check_type_decls(Sema *s) {
             continue;
         }
         if (ident_eq_cstr(name, SEMA_THREAD_TYPE_NAME,
-                          sizeof(SEMA_THREAD_TYPE_NAME) - 1u)) {
+                          sizeof(SEMA_THREAD_TYPE_NAME) - 1u) ||
+            ident_eq_cstr(name, "buf", 3)) {
             diag_set(s->diag, E0302, off, NULL);
             return false;
         }
@@ -2277,18 +3430,13 @@ static bool check_type_decls(Sema *s) {
         if (it->kind == TOP_STRUCT) {
             StructDecl *sd = (StructDecl *)it->ptr;
             size_t fi;
+            if (sd->ntype_params > 0) {
+                continue;
+            }
             for (fi = 0; fi < sd->nfields; fi++) {
                 FieldDecl *fd = &sd->fields[fi];
                 size_t fj;
-                if (!resolve_type(s, &fd->type, false)) {
-                    return false;
-                }
-                if (type_kind(s, fd->type.resolved) == TY_VOID) {
-                    diag_set(s->diag, E0319, fd->type.span.offset, NULL);
-                    return false;
-                }
-                if (!type_is_scalar_copy_kind(type_kind(s, fd->type.resolved))) {
-                    diag_set(s->diag, E0328, fd->type.span.offset, NULL);
+                if (!validate_field_type(s, &fd->type, sd->type_id, true)) {
                     return false;
                 }
                 for (fj = 0; fj < fi; fj++) {
@@ -2301,6 +3449,9 @@ static bool check_type_decls(Sema *s) {
         } else if (it->kind == TOP_ENUM) {
             EnumDecl *ed = (EnumDecl *)it->ptr;
             size_t vi;
+            if (ed->ntype_params > 0) {
+                continue;
+            }
             for (vi = 0; vi < ed->nvariants; vi++) {
                 VariantDecl *vd = &ed->variants[vi];
                 size_t vj;
@@ -2313,15 +3464,7 @@ static bool check_type_decls(Sema *s) {
                 }
                 for (pi = 0; pi < vd->npayload; pi++) {
                     TypeRef *pr = &vd->payload[pi];
-                    if (!resolve_type(s, pr, false)) {
-                        return false;
-                    }
-                    if (type_kind(s, pr->resolved) == TY_VOID) {
-                        diag_set(s->diag, E0319, pr->span.offset, NULL);
-                        return false;
-                    }
-                    if (!type_is_scalar_copy_kind(type_kind(s, pr->resolved))) {
-                        diag_set(s->diag, E0328, pr->span.offset, NULL);
+                    if (!validate_field_type(s, pr, ed->type_id, true)) {
                         return false;
                     }
                 }
@@ -2336,6 +3479,26 @@ static bool signature_pass(Sema *s) {
     for (i = 0; i < s->prog->nfuncs; i++) {
         FunctionDecl *fn = s->prog->funcs[i];
         size_t pi;
+        if (fn->is_template) {
+            if (function_name_exists(s, fn->name, i)) {
+                diag_set(s->diag, E0302, fn->name_offset, NULL);
+                return false;
+            }
+            for (pi = 0; pi < fn->nparams; pi++) {
+                size_t pj;
+                for (pj = 0; pj < pi; pj++) {
+                    if (ident_eq(fn->params[pj].name, fn->params[pi].name)) {
+                        diag_set(s->diag, E0313, fn->params[pi].name.offset,
+                                 NULL);
+                        return false;
+                    }
+                }
+            }
+            continue;
+        }
+        if (fn->origin != NULL) {
+            continue;
+        }
         if (fn->is_extern) {
             if (fn->abi_len != 1u || fn->abi_data == NULL ||
                 fn->abi_data[0] != (uint8_t)'C') {
@@ -2416,10 +3579,14 @@ static bool signature_pass(Sema *s) {
     return true;
 }
 
-static bool main_check(Sema *s) {
+static bool main_check(Sema *s, bool require_main) {
     size_t i;
     FunctionDecl *main_fn = NULL;
     for (i = 0; i < s->prog->nfuncs; i++) {
+        if (s->prog->funcs[i]->is_template ||
+            s->prog->funcs[i]->origin != NULL) {
+            continue;
+        }
         if (ident_eq_cstr(s->prog->funcs[i]->name, "main", 4)) {
             main_fn = s->prog->funcs[i];
             s->prog->main_index = (uint32_t)i;
@@ -2427,6 +3594,9 @@ static bool main_check(Sema *s) {
         }
     }
     if (main_fn == NULL) {
+        if (!require_main) {
+            return true;
+        }
         diag_set(s->diag, E0315, source_line1_offset(s->src), "missing main");
         return false;
     }
@@ -2446,8 +3616,12 @@ static bool body_pass(Sema *s) {
         size_t pi;
         size_t ci;
         bool ok;
-        if (fn->is_extern) {
+        if (fn->is_extern || fn->is_template || fn->emitted) {
             continue;
+        }
+        if (fn->origin != NULL) {
+            sema_push_bind(s, fn->type_params, fn->type_arg_ids,
+                           fn->ntype_args);
         }
         s->cur_fn = fn;
         s->cur_ret = fn->ret_type_id;
@@ -2491,12 +3665,18 @@ static bool body_pass(Sema *s) {
             if (!check_contract_clause(s, cl, true,
                                        cl->kind == CONTRACT_ENSURES)) {
                 pop_scope(s);
+                if (fn->origin != NULL) {
+                    sema_pop_bind(s);
+                }
                 return false;
             }
             cl->index = s->contract_counts[cl->kind]++;
         }
         ok = check_block_items(s, fn->body);
         pop_scope(s);
+        if (fn->origin != NULL) {
+            sema_pop_bind(s);
+        }
         if (!ok) {
             return false;
         }
@@ -2512,11 +3692,13 @@ static bool body_pass(Sema *s) {
         }
         fn->local_count = (uint32_t)s->local_types.len;
         fn->local_types = s->local_types.items;
+        fn->emitted = true;
     }
     return true;
 }
 
-bool sema_check(Program *prog, const SourceFile *src, Arena *arena, Diag *diag) {
+static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
+                            Diag *diag, bool require_main) {
     Sema s;
     memset(&s, 0, sizeof(s));
     s.prog = prog;
@@ -2529,8 +3711,17 @@ bool sema_check(Program *prog, const SourceFile *src, Arena *arena, Diag *diag) 
     if (!signature_pass(&s)) {
         return false;
     }
-    if (!main_check(&s)) {
+    if (!main_check(&s, require_main)) {
         return false;
     }
     return body_pass(&s);
+}
+
+bool sema_check(Program *prog, const SourceFile *src, Arena *arena, Diag *diag) {
+    return sema_check_impl(prog, src, arena, diag, true);
+}
+
+bool sema_check_library(Program *prog, const SourceFile *src, Arena *arena,
+                        Diag *diag) {
+    return sema_check_impl(prog, src, arena, diag, false);
 }

@@ -1,0 +1,183 @@
+# Aegir M4 — Tooling Command Contracts
+
+This section defines the `lang` subcommands added in M4. All commands use the
+common CLI rules in §08.4/§08.8 and `docs/reference/cli.md`: stdout carries
+success/structured output, stderr carries human diagnostics, exit codes are
+0 success, 1 compile/lint/doc/test/format-check failure, 2 usage/environment
+error, and 101 is reserved for runtime traps in executed programs.
+
+## §17.1 `lang fmt`
+
+`lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]` formats
+source files to the canonical style of `spec/style.md`.
+
+* `--stdin` reads source from standard input; without `--stdin` at least one
+  file is required. Multiple file arguments are accepted; all are formatted in
+  argument order. `--check` never writes and prints a deterministic unified
+  diff (`--- path`, `+++ path`) for each changed file; exit 1 if any file
+  differs. Without `--check`, changed files are replaced atomically.
+* Parse/lex errors are reported with the normal diagnostic format (or JSON
+  diagnostics with `--json`), the file is not modified, and exit is 1.
+  Unreadable files are usage/environment errors (exit 2).
+* `--json` emits one line on stdout with schema version 1:
+  `{"schema_version":1,"files":[{"path":"...","changed":bool,"ok":bool}],
+  "changed":bool,"ok":bool}`. For `--stdin --json`, the single file path is
+  `"<stdin>"`; without `--check` and with `--stdin`, formatted source goes to
+  stdout instead of JSON (the JSON form reports `changed`).
+* The same `aegir_format_buffer` library API is used by the LSP
+  `textDocument/formatting` handler; no shelling to external formatters.
+
+## §17.2 `lang lint`
+
+`lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]`
+runs typed-AST lint rules on compiled programs (with imports/prelude checked
+and imports resolved the same way as `lang check`). A code that fails to load
+or check reports its compile diagnostic and exits 1; unreadable files exit 2.
+
+Rules (warning codes registered in §09.6 of `spec/diagnostics.md`):
+
+| Code | Condition | Fix |
+|---|---|---|
+| `W0101` | local variable declared and never read/assigned after declaration (names starting `_` exempt) | delete declaration or use it |
+| `W0102` | statement(s) after a statement that always transfers control (`return`/`break`/`continue`, terminating block/if/match) in the same block | remove unreachable statements (structured fix) |
+| `W0103` | expression statement whose value type is `Option` or `Result` (ignored fallible value) | inspect/match and handle explicitly |
+| `W0104` | cast `x as T` where operand already has type `T` | remove the cast (structured fix replacing the cast with its operand text) |
+| `W0105` | local or match binding shadows a variable declared in an outer scope | rename one (no auto-fix) |
+| `W0106` | empty block `{}` as a statement/body (excluding an empty function body) | remove or fill the block |
+| `W0199` | malformed/unknown lint suppression: unknown code, bad syntax, or missing reason after `:` | correct the suppression comment |
+
+* Suppression comments are line comments of the form
+  `// lint: allow(W0101): reason` on the same line as the finding or on the
+  preceding line. The reason (`:` followed by non-empty text) is required;
+  unknown codes or malformed suppressions produce `W0199`. Suppressed findings
+  are omitted from output (`--allow` additionally filters listed codes).
+* Human output: `path:line:col: warning[W####]: <message>` (severity becomes
+  `error[W####]` for codes passed to `--deny`), followed by the source line
+  and caret line. `--deny W####` marks that code as an error severity (still
+  exit 1); `--allow W####` suppresses the listed code entirely. Unknown
+  option arguments are usage errors (exit 2).
+* `--json` emits `{"schema_version":1,"diagnostics":[{"severity":"warning"|
+  "error","code":"W####","message":"...","spans":[{"file":...,"start":N,
+  "end":N,"line":N,"col":N}],"fix":{...}?}],"count":N,"ok":bool}` on stdout,
+  with findings sorted by (offset, code) and deduplicated.
+* `--fix` applies all structured fixes atomically to each file where
+  `has_fix` is true (fixes sorted by offset, non-overlapping), reports no
+  findings for fixed files and exits 0 when fixes succeed; fixed code must
+  still parse/check. Files without fixes are left unchanged.
+
+## §17.3 `lang doc`
+
+`lang doc [check|build] [--check] [--build] [--json]` reads all
+`stdlib/**/*.agr` sources, validates their doc comments, and generates
+`docs/reference/stdlib/*.md` (module ids map `::` to directory separators).
+
+* Every public declaration (function/struct/enum) must have a `///` doc block
+  with a non-empty summary and an `@example` containing a fenced `agr` block;
+  every parameter needs `@param <name> ...`; non-void functions need
+  `@returns ...`; other documented tags are `@panics`, `@cost`, `@module`
+  (module doc must start with `@module <id>` and have a summary). Violations
+  are reported as `path:line:col: doc error: <message>` on stderr and exit 1.
+* `check` (default) verifies generated files are byte-identical to what
+  `build` would write; missing/stale files are errors. `build` writes files
+  atomically with deterministic LF markdown. Without a mode, `check` runs.
+* `--json` prints `{"schema_version":1,"ok":bool,"modules":N,"errors":N,
+  "files":["module",...]}` on stdout; human success prints
+  `doc: OK (<N> modules)`.
+* Doc examples are executable: `lang test --docs` collects fenced `agr`
+  blocks from `docs/**/*.md` and `README.md` (and generated stdlib docs),
+  including `// expect:`/`// expect-error:` directives and adjacent
+  `Expected output:` fenced text blocks.
+
+## §17.4 `lang test`
+
+`lang test [paths...] [-run <regex>] [--docs] [--json] [--native]` runs
+self-describing `.agr` tests and doc examples.
+
+* With no paths, discovers `.agr` files recursively under `tests/conformance`,
+  `tests/stdlib`, and `examples` (sorted deterministically). With paths
+  (files or directories), all `.agr` files under them are collected; `-run
+  <regex>`/`--run` filters by path/name extended regex (invalid regex is usage
+  error 2). `--docs` instead collects fenced `agr` blocks from `docs/` and
+  `README.md` as synthetic tests (non-main illustrative fragments become
+  `no_run` and report skipped).
+* Each test runs in an isolated temporary directory (copying source as
+  `test.agr` so relative paths are deterministic), with `// expect`,
+  `// expect-exit`, `// expect-error`, `// expect-error-span`,
+  `// expect-stderr`, `// expect-lint`, and `// no_run` directives parsed as
+  in §00.8. Valid tests run via `lang run` and compare stdout, stderr, exit
+  code; invalid tests run `lang check` and compare the diagnostic code/span;
+  `expect-lint` tests are checked by running `lang lint`? (lint directive is
+  consumed by the lint suite; plain `lang test` treats them as normal tests).
+  `--native` additionally builds/runs `lang run --release` and compares
+  stdout/stderr/exit.
+* Per-test timeout defaults to 20,000 ms and is overridden by
+  `$LANG_TEST_TIMEOUT_MS`; timed-out tests fail deterministically. A test
+  failure does not stop subsequent tests; exit 1 if any failed, 0 if all
+  passed/skipped.
+* Human summary is `N passed, M failed, K skipped` on stdout after
+  `PASS/FAIL/SKIP <path>` lines. `--json` emits
+  `{"schema_version":1,"tests":[{"name":...,"status":"pass"|"fail"|"skip",
+  "reason":...}],"passed":N,"failed":M,"skipped":K,"ok":bool}`.
+
+## §17.5 `lang lsp`
+
+`lang lsp [--stdio]` implements the Language Server Protocol (JSON-RPC 2.0)
+over stdin/stdout with `Content-Length` framing. It uses the compiler's public
+in-memory front end (`aegir_compile_load_text`) and never shells out.
+
+* Lifecycle: `initialize` returns capabilities (`textDocumentSync` full
+  changes, `hoverProvider`, `definitionProvider`, `declarationProvider`,
+  `completionProvider`, `documentSymbolProvider`, `workspaceSymbolProvider`,
+  `documentFormattingProvider`, `codeActionProvider`), `shutdown` marks
+  shutdown, `exit` ends the process (exit 0 if shutdown was requested, 1
+  otherwise). Unknown requests return JSON-RPC `-32601`; malformed JSON returns
+  `-32700` parse error; unknown notifications are ignored. Logging goes only
+  to `$LANG_LSP_LOG` (never stdout).
+* Documents: `textDocument/didOpen` reads content from `textDocument.text`
+  (unsaved/in-memory), `didChange` applies full-document `contentChanges`
+  (the last change's text), `didClose` drops the buffer and publishes an
+  empty diagnostics array, `didSave` re-diagnoses. Diagnostics are published
+  on every open/change with `textDocument/publishDiagnostics` matching the
+  compiler diagnostic (code, base message + detail, severity 1) at UTF-16
+  line/character ranges (0-based), using `path`/`file://` URI normalization.
+  Incomplete/malformed source must never crash the server; it publishes the
+  compile diagnostic or an empty array.
+* Positions in all LSP requests/results are UTF-16 code-unit based (lines
+  0-based); the server converts to/from byte offsets with UTF-8 decoding and
+  handles surrogate pairs for astral code points. Out-of-range positions
+  clamp to the buffer.
+* Features: `textDocument/hover` returns the type and doc comment of the
+  identifier/declaration at the position (`contents: {kind:"markdown",
+  value:...}`), or null; `textDocument/definition`/`declaration` return the
+  declaration location across modules; `textDocument/completion` returns
+  locals, functions, structs/enums, and keywords; `textDocument/documentSymbol`
+  and `workspace/symbol` list declarations in the entry file/all open docs;
+  `textDocument/formatting` uses `aegir_format_buffer` (returns one edit whose
+  application yields the canonical formatted text, or `[]` when unchanged/
+  parse error);
+  `textDocument/codeAction` returns quick fixes derived from structured lint
+  diagnostics/fixes when available, or `[]`.
+* Requests/responses use deterministic compact JSON; cancellation and
+  malformed requests are handled without stdout pollution.
+
+## §17.6 `lang bench`
+
+`lang bench [--check] [--compile] [--iterations N] [--json] [--out <path>]`
+runs the repository benchmark runner (`tools/bench/run_bench.py`) with the
+invoking `lang` binary. It builds each `benchmarks/<name>/bench.agr` at `-O2`,
+compiles the C and Rust baselines, verifies expected stdout, times medians,
+checks runtime tolerances (`--check`: within 10% of C and 15% of Rust with a
+10 ms floor), and optionally checks compile-time budgets (`--compile`) from
+`spec/budgets.toml`. `--json` passes JSON-oriented output through (summary is
+written to `--out`, default `benchmarks/results/summary.json`). Exit codes:
+0 all pass (or report mode), 1 budget/tolerance/benchmark failure, 2 usage or
+missing tools. `make bench` invokes the same script plus `--lang`.
+
+`lang version` and `lang --help` are defined in §12.1/`docs/reference/cli.md`;
+`--version` remains a usage error (exit 2). Color handling: `--color=auto|
+always|never`, `--no-color`, and `NO_COLOR` are accepted globally; `auto`
+emits ANSI only when stderr/stdout is a TTY and `NO_COLOR` is unset; current
+diagnostics are already plain text and never fail under any color mode.
+`--max-errors <N>` is accepted globally for forward compatibility with the
+single-diagnostic pipeline (must be a positive integer; usage error otherwise;
+the compiler still emits at most one diagnostic per invocation).

@@ -1,0 +1,16 @@
+name = "Aegir"
+grammar = "aegir"
+path_suffixes = ["agr"]
+line_comments = ["// "]
+block_comment = ["/* ", " */"]
+autoclose_before = ";,)]}"
+brackets = [
+  { start = "{", end = "}", close = true, newline = true },
+  { start = "[", end = "]", close = true, newline = false },
+  { start = "(", end = ")", close = true, newline = false },
+  { start = "\"", end = "\"", close = true, newline = false, not_in_strings = true },
+]
+
+[language_server.aegir-lsp]
+command = "lang"
+args = ["lsp", "--stdio"]

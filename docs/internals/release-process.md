@@ -1,8 +1,8 @@
-# Aegir release process (M3)
+# Aegir release process (M4)
 
 Releases are cut from tagged, clean commits whose version is single-sourced in
-[`VERSION`](../../VERSION). The version string is `0.4.0-m3` for M3 and is
-compiled into `lang version` (`aegir 0.4.0-m3`) and referenced consistently in
+[`VERSION`](../../VERSION). The version string is `0.5.0-m4` for M4 and is
+compiled into `lang version` (`aegir 0.5.0-m4`) and referenced consistently in
 `spec/version.md`, `spec/features.toml`, `grammar/grammar.ebnf`, README, docs,
 and CHANGELOG.
 
@@ -11,29 +11,33 @@ and CHANGELOG.
 * Pre-1.0 versions use `MAJOR.MINOR.PATCH-mN` where `-mN` is the milestone
   lane. Every milestone bumps the version and adds a migration note under
   `docs/guide/migration/<version>.md`.
-* Source-incompatible changes or intentionally changed diagnostic/trap output
-  must update the spec, grammar, features, tests, docs, and migration note in
-  the same change. M3 intentionally changes runtime trap stderr to include
-  source-located frames while preserving the first line; see
-  [`docs/guide/migration/0.4.0-m3.md`](../guide/migration/0.4.0-m3.md).
+* Source-incompatible changes or intentionally changed diagnostic/trap/CLI
+  output must update the spec, grammar, features, tests, docs, and migration
+  note in the same change. M4 adds keywords (`import`, `for`), new diagnostics/
+  traps/warnings, bytecode v5/ABI 3, CLI/tool surfaces, package manifests, and
+  reorganized example paths; see
+  [`docs/guide/migration/0.5.0-m4.md`](../guide/migration/0.5.0-m4.md).
 * Tags are immutable: `v<version>` points at the release commit. A broken
   release is withdrawn by publishing a new patch/milestone; tags are never
-  force-moved. Docs deploy is versioned from the tag when a docs site exists;
-  in M3 docs are the repository files at the tag.
+  force-moved. Docs are versioned from the tag in the repository.
 
 ## Pre-release checklist
 
 1. `make distclean`, clean debug/release/asan/tsan builds with `-Werror`.
 2. `scripts/ci-local.sh` (or the equivalent CI matrix) passes completely:
    unit, spec-check, conformance/VM/ref/native under debug/release/asan,
-   concurrency under TSan, verify, security, debug/gdb, fuzz smoke, property,
-   FFI, goldens, benchmarks, release dry-run, forbidden-call check.
+   concurrency under TSan, verify, security, debug/gdb, examples, stdlib DAG,
+   `lang test` (stdlib/conformance/docs), `lang doc --check`, fmt/lint corpus,
+   tool/package/cache/LSP/tree-sitter tests, fuzz smoke, property checks, FFI,
+   goldens, benchmarks/compile budgets, release dry-run, forbidden-call check.
 3. `CHANGELOG.md` has a non-empty `## [<version>]` section with date.
 4. `README.md`, `spec/version.md`, `spec/features.toml`,
-   `grammar/grammar.ebnf` reference the version; `VERSION` matches.
+   `grammar/grammar.ebnf`, `docs/reference/stdlib/` reference the version and
+   are in sync (`lang doc --check`).
 5. Working tree is clean and tagged `v<version>` (checked by release script
    when `--check-tag` is used; clean-tree is enforced for real releases).
-6. `SECURITY.md`, threat model, and unsafe audit are current.
+6. `SECURITY.md`, threat model, TCB list, and unsafe audit are current for the
+   new subsystems (modules/packages/cache/tools/LSP/stdlib).
 
 ## Reproducible artifacts and checksums
 
@@ -53,8 +57,9 @@ The script:
   requires a clean working tree.
 * Builds `aegir-<version>.tar.gz` from a sorted file list (excluding `.git`,
   `build`, `dist`, `.pi`), with fixed `mtime=@0`, uid/gid 0, normalized pax
-  headers, `aegir-<version>/` prefix, and gzip `-n`. It builds the tarball
-  twice to confirm byte-identical SHA-256 before publishing/copying.
+  headers, `aegir-<version>/` prefix, and gzip `-n`, including `stdlib/`,
+  `grammar/tree-sitter/`, `editors/`, `benchmarks/`, and docs. It builds the
+  tarball twice to confirm byte-identical SHA-256 before publishing/copying.
 * Writes `aegir-<version>.tar.gz.sha256` alongside the tarball.
 
 Native compiler builds use `-fdebug-prefix-map=<tmpdir>=aegir-build` for
@@ -73,7 +78,9 @@ migration note. CI artifacts are retained per workflow retention policy.
 ## CI
 
 `.github/workflows/ci.yml` runs the same make/script gates on every push/PR
-with a `debug`/`release`/`asan` build matrix plus `tsan`, `spec-check/release
-dry-run`, and fuzz/bench jobs. `.github/workflows/nightly.yml` runs scheduled
-longer fuzz, security, property, and reproducibility/benchmark checks. Actions
-are pinned to immutable commits and default permissions are read-only.
+with a `debug`/`release`/`asan` build matrix plus `tsan`, spec/docs/tool/LSP
+gates, fuzz, benchmark, and release dry-run jobs. `.github/workflows/
+nightly.yml` runs scheduled longer fuzz, security, property, and
+reproducibility/benchmark checks. Actions are pinned to immutable commits and
+default permissions are read-only. `scripts/ci-local.sh` mirrors the full
+sequence locally including fmt/lint corpus checks.

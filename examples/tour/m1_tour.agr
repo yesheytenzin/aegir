@@ -1,7 +1,10 @@
 // expect: 43
 // expect: 42
 // expect: 4294967295
-struct Point { i32 x; i32 y; }
+struct Point {
+    i32 x;
+    i32 y;
+}
 
 enum Shape {
     Dot,
@@ -11,9 +14,15 @@ enum Shape {
 
 i32 area(Shape s) {
     match (s) {
-        Shape::Dot => { return 0; }
-        Shape::Line(n) => { return n; }
-        Shape::Rect(w, h) => { return w * h; }
+        Shape::Dot => {
+            return 0;
+        }
+        Shape::Line(n) => {
+            return n;
+        }
+        Shape::Rect(w, h) => {
+            return w * h;
+        }
     }
 }
 
@@ -22,7 +31,10 @@ void bump(&mut Point p) {
 }
 
 i32 main() {
-    Point p = Point { y: 2, x: 40 };
+    Point p = Point {
+        y: 2,
+        x: 40
+    };
     bump(&mut p);
     print_i32(p.x + p.y);
     print_nl();

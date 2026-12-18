@@ -52,11 +52,28 @@ bool layout_type(const BcModule *mod, TypeId id, TypeLayout *out) {
     case TY_MUTEX:
     case TY_ATOMIC:
     case TY_THREAD:
+    case TY_BUF:
     case TY_REF_SHARED:
     case TY_REF_MUT:
         out->size = AEGIR_LAYOUT_PTR_SIZE;
         out->align = AEGIR_LAYOUT_PTR_SIZE;
         return true;
+    case TY_ARRAY: {
+        TypeLayout el;
+        uint64_t total;
+        if (td->array_len == 0 ||
+            !layout_type(mod, td->base, &el) ||
+            el.size == 0) {
+            return false;
+        }
+        total = (uint64_t)el.size * (uint64_t)td->array_len;
+        if (total > UINT32_MAX) {
+            return false;
+        }
+        out->size = (uint32_t)total;
+        out->align = el.align;
+        return true;
+    }
     case TY_STRUCT: {
         uint64_t off = 0;
         uint64_t max_align = 1;

@@ -87,6 +87,13 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "field_set_ref",
     "spawn",
     "contract_check",
+    "eq_str",
+    "ne_str",
+    "array_new",
+    "array_get",
+    "array_set_local",
+    "slot_load",
+    "slot_store",
 };
 
 const char *bc_op_name(BcOp op) {
@@ -281,6 +288,7 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
         }
         if (!enc_u32(&b, td->kind, err) ||
             !enc_u32(&b, td->base, err) ||
+            !enc_u32(&b, td->array_len, err) ||
             !enc_u32(&b, td->nfields, err) ||
             !enc_u32(&b, td->nvariants, err)) {
             goto fail;
@@ -324,8 +332,18 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
                     }
                 }
             }
-        } else {
+        } else if (td->kind == (uint32_t)TY_ARRAY) {
             if (td->nfields != 0 || td->nvariants != 0) {
+                *err = "array type has fields";
+                goto fail;
+            }
+            if (td->base >= mod->ntypes || td->array_len == 0) {
+                *err = "invalid array type";
+                goto fail;
+            }
+        } else {
+            if (td->nfields != 0 || td->nvariants != 0 ||
+                td->array_len != 0) {
                 *err = "non-aggregate type has fields";
                 goto fail;
             }
@@ -552,12 +570,23 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
         uint32_t j;
         if (!dec_u32(&b, &td->kind, err) ||
             !dec_u32(&b, &td->base, err) ||
+            !dec_u32(&b, &td->array_len, err) ||
             !dec_u32(&b, &td->nfields, err) ||
             !dec_u32(&b, &td->nvariants, err)) {
             goto fail;
         }
         if (td->kind > (uint32_t)TY_REF_MUT) {
             *err = "invalid type kind";
+            goto fail;
+        }
+        if (td->kind == (uint32_t)TY_ARRAY) {
+            if (td->base >= out->ntypes || td->array_len == 0 ||
+                td->nfields != 0 || td->nvariants != 0) {
+                *err = "invalid array type";
+                goto fail;
+            }
+        } else if (td->array_len != 0) {
+            *err = "unexpected array length";
             goto fail;
         }
         if (td->kind == (uint32_t)TY_STRUCT) {

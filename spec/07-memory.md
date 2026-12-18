@@ -196,7 +196,9 @@ and creating a `chan`/`mutex`/`atomic` allocates its runtime object.
 
 ## §07.5 Deferred memory features
 
-Not in M2 (and not accepted by the compiler): arrays, slices, raw pointers,
+Superseded for fixed arrays in M4: arrays of Copy scalars and string/buffer/
+allocation primitives are accepted (§07.8, §03.1, §04.6, §14). Still not
+accepted by the M4 compiler: slices, raw pointers,
 reference locals/fields/returns, reference containers, RC/Arc, language-level
 allocators, explicit heap allocation, destructors/`drop`/`defer`, `unchecked`
 blocks, interior mutability, generic payload handles, pointer/string/callback
@@ -211,3 +213,44 @@ Send types and Share semantics are defined in §10.1 and §03.13. The native
 memory layout (LP64 sizes/alignment for scalars, `str`, structs, enums,
 handles, and references) is normative in §12.4 and is asserted by generated C
 `_Static_assert`s and host unit tests.
+
+## §07.7 Heap, allocation, and runtime resources
+
+M4 has no garbage collector and no language-level allocator syntax. Explicit
+allocation exists only through these documented runtime operations:
+
+* `str_concat` and `str_slice` allocate immutable string bytes tracked by the
+  runtime for the process lifetime (or freed with the runtime arena on VM
+  exit); allocation failure or a result longer than 65,535 bytes traps
+  `R0013`.
+* `buf_new`/`buf_reserve`/`buf_free` and `slot_load`/`slot_store` expose a
+  Copy handle to runtime-owned slot storage (each slot is an `i64`), used by
+  `collections::vec`, `collections::map`, and `collections::set`. The buffer
+  is not a reference-counted object: `buf_free` releases its storage and
+  users must not access it afterward (the stdlib provides `*_free` ownership
+  conventions). Negative capacity/index bounds trap `R0010`;
+  allocation/overflow traps `R0013`.
+* `spawn` allocates a thread handle and argument record; runtime handles
+  (`chan`, `mutex`, `atomic`, `buf`) and thread records are process-lifetime or
+  explicitly freed (`buf_free`, channel close) as documented in
+  `spec/concurrency.md` and `spec/stdlib.md`.
+* All allocation sizes and indices are checked with overflow-safe arithmetic;
+  no `size_t` overflow can produce an undersized allocation in well-typed
+  programs. Allocation failure is a defined trap (`R0013`), never silent
+  truncation or UB.
+
+## §07.8 Nested aggregates and arrays
+
+Struct fields and enum payloads may contain nested structs/enums and fixed
+arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
+
+* A struct/enum value containing nested aggregates is still one move-only
+  value: moving it transfers all fields including nested values in O(1);
+  field reads of nested values follow `.` chains with auto-deref through
+  references and work on Copy scalar leaves or array elements.
+* By-value recursive aggregate definitions (directly or indirectly containing
+  themselves) have infinite size and are rejected (`E0328`); generic
+  instantiation cycles are bounded (`E0343`).
+* Fixed arrays of Copy scalars are Copy values and may live in locals,
+  parameters, returns, and aggregate fields; copying an array copies its
+  elements. Arrays of move-only user types are not in M4 (`E0343`).

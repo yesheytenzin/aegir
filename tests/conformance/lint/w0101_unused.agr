@@ -1,0 +1,6 @@
+// test: lint W0101 unused local
+// expect-lint: W0101
+i32 main() {
+    i32 unused = 5;
+    return 0;
+}

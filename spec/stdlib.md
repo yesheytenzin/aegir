@@ -1,0 +1,111 @@
+# Aegir M4 — Standard Library
+
+The standard library lives in `stdlib/` and is written in Aegir source
+(`.agr`), compiled by the same compiler and prelude as user code. Only the
+documented runtime primitives (`librt` and the builtins in §03.2/§03.17) are
+implemented in C. Every public item carries a validated doc comment
+(`lang doc --check`), and the module import graph is an acyclic DAG enforced
+by CI (`tools/docs/check_stdlib_dag.py`).
+
+## §18.1 Module layout and stability
+
+| Module | File | Stability | Responsibility |
+|---|---|---|---|
+| `prelude` (auto-imported) | `prelude.agr` | stable | `Option[T]`, `Result[T, E]`, predicates/unwrap helpers |
+| `core` | `core/mod.agr` | stable | integer `min`, `max`, `clamp`, `abs`, checked/truncating conversions |
+| `collections::vec` | `collections/vec.agr` | stable | growable `Vec[T]` over explicit slot buffers |
+| `collections::map` | `collections/map.agr` | stable | insertion-ordered `Map[K, V]` (linear scan) |
+| `collections::set` | `collections/set.agr` | stable | `Set[T]` over explicit slot buffers |
+| `text::string` | `text/string.agr` | stable | prefix/suffix/find/contains, repeat, trim, digit/from_i64/parse_i64 |
+| `io` | `io/mod.agr` | stable | stdout/stderr line and label helpers |
+| `math` | `math/mod.agr` | stable | `gcd_u64`, `lcm_u64`, `clamp_i64`, `isqrt_u64`, seedable `Rng` |
+| `os` | `os/mod.agr` | stable | platform/path constants and channel/mutex/atomic wrappers |
+| `testing` | `testing/mod.agr` | stable | assertion helpers (`testing_expect_*`) |
+
+Dependency DAG: `prelude` has no imports; `math -> core`; all other modules
+have no stdlib module imports. Importing a module outside this graph or a
+non-existent module is `E0341`/`E0342` as appropriate; cycles are rejected by
+the front end (`E0340`). `lang doc --check` validates doc completeness and
+generated references; `tools/docs/check_stdlib_dag.py` checks edges.
+
+## §18.2 Prelude API
+
+`Option[T]` = `None | Some(T)` and `Result[T, E]` = `Ok(T) | Err(E)` are
+generic move-only enums (nested payloads allowed). Helpers consume their
+argument (move) and are generic over `T`/`E`:
+
+* `option_is_some[T](Option[T]) -> bool`, `option_is_none[T](Option[T]) -> bool`,
+  `option_unwrap_or[T](Option[T], T) -> T`.
+* `result_is_ok[T, E](Result[T, E]) -> bool`,
+  `result_is_err[T, E](Result[T, E]) -> bool`,
+  `result_unwrap_or[T, E](Result[T, E], T) -> T`.
+
+## §18.3 Collections
+
+Collections use explicit slot buffers (`buf_new`/`buf_reserve`/`slot_load`/
+`slot_store`/`buf_free`) to store `i64`-encoded values; elements/keys are Copy
+scalar types or `str`, and `Map`/`Set` keys must support `==` (bool,
+integers, `str`). All collection functions are generic and monomorphized by
+the compiler. Allocation is explicit: callers must call `vec_free`,
+`map_free`, or `set_free`; operations that could exceed capacity reallocate,
+and failures trap `R0013`; invalid indices/slots trap `R0010`.
+
+* `Vec[T]`: `vec_new[T]()`, `vec_with_capacity[T](i64)`, `vec_push[T](&mut
+  Vec[T], T)`, `vec_get[T](&Vec[T], i64) -> Option[T]`, `vec_set[T](&mut
+  Vec[T], i64, T) -> bool`, `vec_pop[T](&mut Vec[T]) -> Option[T]`,
+  `vec_clear[T](&mut Vec[T])`, `vec_len[T](&Vec[T]) -> i64`,
+  `vec_is_empty[T](&Vec[T]) -> bool`, `vec_free[T](&mut Vec[T])`.
+  `vec_get`/`vec_pop` return `None` for out-of-range; `vec_set` returns false
+  for out-of-range and true after storing.
+* `Map[K, V]`: `map_new[K, V]()`, `map_insert[K, V](&mut Map[K, V], K, V) ->
+  bool` (replaces the value in place and returns false when the key already
+  exists, preserving the original insertion position; returns true when a new
+  entry is added),
+  `map_get[K, V](&Map[K, V], K) -> Option[V]`,
+  `map_contains[K, V](&Map[K, V], K) -> bool`,
+  `map_remove[K, V](&mut Map[K, V], K) -> bool`,
+  `map_key_at`/`map_value_at` `(…, i64) -> Option[…]`, `map_len`,
+  `map_clear`, `map_free`, and `map_find_index` (public helper returning
+  slot index or -1).
+* `Set[T]`: `set_new[T]()`, `set_contains[T](&Set[T], T) -> bool`,
+  `set_insert[T](&mut Set[T], T) -> bool` (false if present),
+  `set_remove[T](&mut Set[T], T) -> bool`, `set_len`, `set_clear`,
+  `set_free`, and `set_find_index`.
+
+## §18.4 Text, math, I/O, OS, and testing APIs
+
+* `text::string`: `str_starts_with`, `str_ends_with`, `str_find_byte(str,
+  i32) -> i64` (-1 if absent), `str_contains(str, str)`, `str_repeat(str,
+  i64)` (negative count traps `R0013`), `str_trim(str)` (ASCII whitespace),
+  `str_digit(i32) -> str`, `str_from_i64(i64) -> str`, `str_parse_i64(str)
+  -> Option[i64]` (strict decimal with optional leading `-`, handles i64 min).
+  These build on the builtin string primitives and may trap `R0013` on
+  allocation/size overflow.
+* `math`: `math_gcd_u64`, `math_lcm_u64`, `math_clamp_i64(value, lo, hi)`
+  (requires `lo <= hi`, `R0006` otherwise), `math_isqrt_u64`, `struct Rng {
+  u64 state; }`, `rng_new(u64) -> Rng`, `rng_next(&mut Rng) -> u64` (LCG),
+  `rng_range_i64(&mut Rng, i64, i64) -> i64`.
+* `core`: `core_min_i64`, `core_max_i64`, `core_clamp_i64`, `core_abs_i64`,
+  `core_i64_to_i32(i64) -> Option[i32]`,
+  `core_i64_to_i32_trunc(i64) -> i32`, `core_i64_checked_add(i64, i64) ->
+  Option[i64]`.
+* `io`: `io_print_line(str)`, `io_print_i64_line(i64)`,
+  `io_print_i32_line(i32)`, `io_print_bool_line(bool)`,
+  `io_print_label_i64(str, i64)`, `io_eprint_line(str)`; all unbuffered.
+* `os`: `os_platform() -> str` (`"linux"`/`"macos"`/`"unix"`/`"unknown"` per
+  compile target), `os_path_separator() -> str`, channel wrappers
+  `os_channel_create/send/recv/close`, mutex wrappers
+  `os_mutex_create/lock/unlock`, atomic wrappers
+  `os_atomic_create/load/store/add/cas`, mirroring the builtins.
+* `testing`: `testing_expect_true(bool)`, `testing_expect_false(bool)`,
+  `testing_expect_eq_i32/i64/bool/str(actual, expected)`; failures trap via
+  `assert` (`R0012`) with no stdout output; pass silently.
+
+## §18.5 Tests and doc examples
+
+* Conformance: `tests/conformance/stdlib/*.agr` and `tests/stdlib/stdlib_test.agr`.
+* Doc tests: `lang test --docs` compiles and runs every `@example` in
+  generated `docs/reference/stdlib/*.md`; `lang doc --check` ensures generated
+  markdown matches source doc comments.
+* `lang lint` and `lang fmt --check` are clean on the stdlib (or contain an
+  explicit justified `// lint: allow(...): reason` suppression).
