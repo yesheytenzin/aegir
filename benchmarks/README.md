@@ -58,3 +58,16 @@ Aegir) so compilers cannot constant-fold the benchmark loops away.
 JSON parsing, RC/destructor benchmarks, and package-cache compile benchmarks
 remain future corpus additions. `benchmarks/results/summary.md` records the
 latest release summary.
+
+## Platform and release notes
+
+Committed benchmark numbers are measured on the Tier 1 reference platform
+(Linux x86-64, glibc, Ubuntu 24.04-class toolchain) using release artifacts
+built by `make bench`. The supported platform matrix and CI mapping are in
+[`docs/internals/platforms.md`](../docs/internals/platforms.md); ARM64 CI
+reports benchmarks from the `ubuntu-24.04-arm` job when run, and timings are
+not compared numerically across architectures. `make platform-test` checks the
+host platform/toolchain and VM/native parity; `make release-test` verifies that
+source tarballs/SBOM/provenance are reproducible and signed/verified with the
+release workflow documented in
+[`docs/internals/release-process.md`](../docs/internals/release-process.md).

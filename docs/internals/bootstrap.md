@@ -84,14 +84,37 @@ Debugging tips:
 The supported subset (`stdlib/io`, `stdlib/testing`, `stdlib/os`) is compiled
 through both host and stage1/stage2 via `tests/bootstrap/cases/stdlib_subset.agr`;
 host `lang fmt --check`, `lang lint`, and `lang doc --check` also cover those
-modules. Subset conformance cases (`hello`, arithmetic, arrays/for,
-strings, nested structs, structs, os channels, stdlib subset) must match host
-stdout and exit status, with stage1/stage2 C byte-identical. Self-hosted errors
-report `langc: error: <message>` (module:line when available) with identical
-accept/reject behavior; full host diagnostic codes/spans remain normative.
-Subset compile metrics are printed by the lane: generated C is ~27k lines,
-stage builds run offline in a few seconds on a developer machine; host
-`make bench` performs the measured compile budget gate.
+modules. Subset conformance cases (`hello`, arithmetic, arrays/for, strings,
+nested structs, structs, os channels, stdlib subset, enums/`match`, contracts,
+spawn, and native `extern "C"` interop through `extern_helper.c`) must match
+host stdout and exit status, with stage1/stage2 C byte-identical. Contract
+trap parity is checked for `R0006`–`R0009` against host exit status and the
+first stderr line; negative cases (`bad_type`, `bad_feature`, `bad_enum_match`,
+`bad_contract`, `bad_extern`, `bad_spawn`) must be rejected cleanly with no
+emitted C. Self-hosted errors report `langc: error: <message>` (module:line
+when available) with identical accept/reject behavior; full host diagnostic
+codes/spans remain normative. Subset compile metrics are printed by the lane:
+the bootstrap sources are ~6.2k lines, generated C is ~36k lines, and stage
+builds run offline in a few seconds on a developer machine; host `make bench`
+performs the measured compile budget gate.
+
+## Language coverage after Phase 4 bootstrap work
+
+`bootstrap/` now implements the following M5 surface with parity cases:
+
+| Feature | Support | Evidence |
+|---|---|---|
+| Contracts `requires`/`ensures`/`invariant`/`decreases`, `result`/`old(p)` | Runtime checks and trap codes `R0006`–`R0009`; pure-fragment validation; contract group/old snapshots per function and loop-step checks (`continue` included). | `tests/bootstrap/cases/contracts.agr`, `tests/conformance/contracts/*` trap matrix in `make selfhost-test`. |
+| Enums and `match` | Enum declarations with 0..16 Copy scalar payloads, constructors `E::V(...)`, exhaustive local-enum `match` with bindings, duplicate/non-exhaustive rejection. | `tests/bootstrap/cases/enums_match.agr`, `bad_enum_match.agr`. |
+| Value-only `extern "C"` | Scalar/flat-struct C ABI declarations and direct C calls; rejects `str`/handles/references/enums/void params. | `tests/bootstrap/cases/extern_interop.agr` + `extern_helper.c` host/stage parity. |
+| `spawn`/`Thread`/`join`/`detach` | Void defined callees, Send value arguments, per-target trampoline allocation/`rt_free`, join/detach builtins, Thread expression-statement rejection. | `tests/bootstrap/cases/spawn.agr`, `bad_spawn.agr`, concurrency conformance parity. |
+
+Remaining language gaps: generics/type parameters (and therefore prelude
+`Option`/`Result`, `stdlib/core`, `stdlib/math`, `stdlib/text::string`,
+`stdlib/collections`), scalar reference dereference `*p`/reference locals and
+returns, full diagnostic codes/spans, and move/borrow checking. Host tooling
+(`lang verify`, `fmt`, `lint`, `doc`, `test`, `lsp`, package commands) is not
+self-hosted.
 
 ## Host compiler retirement criteria (not yet met)
 
@@ -104,5 +127,12 @@ only by the self-hosted compiler; (5) documented rollback plan. Rollback:
 retain the previous pinned `stage0` binary/source tag and the last known-good
 host-built release; if a bootstrap issue arises, rebuild stage1/stage2 from the
 previous stage0 and publish a fixed milestone/version (tags are never moved).
-Until criteria are met, `bootstrap/` is a genuine subset compiler and the host
-compiler is the definition-of-done authority.
+
+Status against these criteria is recorded normatively in
+[`spec/bootstrap.md`](../../spec/bootstrap.md) §19.5: criteria (5) is met;
+criterion (3) is met only for the stage0→stage1→stage2→stage3 reproducible
+fixpoint while stage0 still requires the host compiler; criteria (1), (2), and
+(4) are unmet because generics/prelude/collections and host tooling remain
+host-only and no self-built release has shipped. Until then `bootstrap/` is a
+genuine subset compiler and the host compiler is the definition-of-done
+authority and part of the TCB.

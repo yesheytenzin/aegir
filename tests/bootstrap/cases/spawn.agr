@@ -1,0 +1,22 @@
+// expect: 7
+// expect: done
+void send_value(chan c, i64 v) {
+    chan_send(c, v);
+}
+void noop() {
+}
+i32 main() {
+    chan c = chan_create(1);
+    Thread t = spawn send_value(c, 7);
+    join(t);
+    i64 v = 0;
+    if (chan_recv(c, &mut v)) {
+        print_i64(v);
+        print_nl();
+    }
+    Thread z = spawn noop();
+    join(z);
+    print_str("done");
+    print_nl();
+    return 0;
+}

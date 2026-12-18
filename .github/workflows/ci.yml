@@ -80,8 +80,38 @@ jobs:
           make CONFIG=release onboarding-test
           python3 tools/complexity-report.py --check
           python3 tools/deprecations.py --json >/dev/null
+      - name: Platform and release artifact tests
+        run: |
+          make CONFIG=release platform-test
+          make CONFIG=release release-test
       - name: Release dry-run
         run: scripts/release.sh --dry-run
+
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install build/test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gdb clang python3 make ccache openssl
+      - name: Build release
+        run: make CONFIG=release -j"$(nproc)"
+      - name: Unit tests
+        run: make CONFIG=release unit
+      - name: Full test gate
+        run: make CONFIG=release test
+      - name: Spec, platform, and release artifact checks
+        run: |
+          make spec-check
+          make CONFIG=release platform-test
+          make CONFIG=release release-test
+          scripts/release.sh --dry-run
+      - name: Bootstrap stage0 -> stage1 -> stage2 -> fixpoint and selfhost parity
+        run: |
+          make CONFIG=release bootstrap
+          make CONFIG=release selfhost-test
 
   bootstrap:
     runs-on: ubuntu-24.04

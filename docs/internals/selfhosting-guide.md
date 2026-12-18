@@ -29,19 +29,23 @@ keeping spec, host, bootstrap, tests, and docs in lockstep.
 
 | Stage | File | Notes |
 |---|---|---|
-| shared tables/helpers | `bootstrap/common.agr` | Flat structs with `buf`/`str` fields (<=16 fields), node/type/string tables, `num_str`, builtin names |
-| lexer | `bootstrap/lexer.agr` | Keyword/operator/punctuation token kinds; identifiers and decoded string literals interned in `StrTab`; token arrays in `TokTab` |
-| parser | `bootstrap/parser.agr` | Recursive descent with `Cursor`; AST nodes as parallel columns in `AstTab`; child lists in `ListTab`; imports must precede declarations |
-| sema | `bootstrap/sema.agr` | Scopes/slots in `SemaCtx`; exact type checks, integer literal coercion, struct/field/ref/array/call resolution; unsupported constructs fail cleanly |
-| C backend | `bootstrap/codegen.agr` | Typed union temporaries (`ag_val ag_tN`), deterministic `if`/`goto` control flow (short-circuit, `for` continue/step), bounds checks, builtins via `librt` |
+| shared tables/helpers | `bootstrap/common.agr` | Flat structs with `buf`/`str` fields (<=16 fields), node/type/string tables, enum/variant tables, contract/old-snapshot ranges, `num_str`, builtin names |
+| lexer | `bootstrap/lexer.agr` | Keyword/operator/punctuation token kinds, predeclared `Thread`/`buf`; identifiers and decoded string literals interned in `StrTab`; token arrays in `TokTab` |
+| parser | `bootstrap/parser.agr` | Recursive descent with `Cursor`; AST nodes as parallel columns in `AstTab`; child/name/contract lists in `ListTab`; enums/match, contracts, `extern "C"`, `spawn`, and enum constructors; imports must precede declarations |
+| sema | `bootstrap/sema.agr` | Scopes/slots in `SemaCtx`; type checks, literal coercion, struct/enum/field/ref/array/call/spawn/extern/contract resolution, exhaustive match and Send checks; unsupported constructs fail cleanly |
+| C backend | `bootstrap/codegen.agr` | Typed union temporaries (`ag_val ag_tN`), deterministic `if`/`goto` control flow (short-circuit, `for`/`while` continue/step, contract checks and loop measures), enum tagged unions, extern prototypes/calls, spawn trampolines, bounds checks, builtins via `librt` |
 | CLI/loader | `bootstrap/main.agr` | `langc <entry.agr> [stdlib-root]`; module resolution/dedup; emits C to stdout |
 
 Constraints when editing `bootstrap/`:
 
-* The source itself must stay within the subset (no generics/enums/match/
-  contracts/extern/spawn/globals/compound op). Use `buf` buffers for dynamic
-  scratch, flat structs for state, `&mut` refs only as parameters, and explicit
-  types/initializers.
+* The source must stay within the bootstrap subset (`spec/bootstrap.md`
+  §19.1): no generics/type parameters, reference locals/scalar dereference,
+  globals/constants, compound assignment, bitwise/shift operators, floats, or
+  closures. Contracts, enums/`match`, value-only `extern "C"`, and
+  `spawn`/`Thread` are available to compiled programs and may be used by the
+  compiler source, although the current source stays conservative. Use `buf`
+  buffers for dynamic scratch, flat structs (<=16 fields) for state, `&mut`
+  refs only as parameters, and explicit types/initializers.
 * Keep the host compiler build warning-free and `lang fmt --check`/`lang lint`
   clean on `bootstrap/*.agr`; run those checks in `make gate`.
 * Do not add compiler-private C helpers: use documented builtins/librt. Any
@@ -54,8 +58,11 @@ Constraints when editing `bootstrap/`:
 
 `tests/bootstrap/cases/stdlib_subset.agr` imports the supported stdlib subset
 modules (`io`, `testing`, `os`). `make selfhost-test` compiles/runs it under
-stage1 and stage2, compares emitted C, and checks host fmt/lint/doc. To expand
-std support, first ensure the module uses only subset features, then add it to
-the dual compile/check matrix and update `spec/bootstrap.md` §19.4 and
-`docs/internals/bootstrap.md` (honestly noting unsupported modules such as
-generics-heavy collections/prelude helpers).
+stage1 and stage2, compares emitted C, and checks host fmt/lint/doc. Additional
+parity cases cover enums/match, contracts (including trap-code parity),
+`spawn`, native `extern "C"` interop, negative rejection, and deterministic C
+emission. To expand std support, first ensure the module uses only subset
+features, then add it to the dual compile/check matrix and update
+`spec/bootstrap.md` §19.4 and `docs/internals/bootstrap.md` (honestly noting
+unsupported modules such as generics-heavy `core`/prelude/collections and
+`math`/`text::string` that depend on generic `Option`).

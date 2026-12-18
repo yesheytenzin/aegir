@@ -84,14 +84,26 @@ Do not include secrets, private keys, or unrelated user data. If you need to
 share a hostile input, prefer a minimal reproducer; avoid attaching huge or
 malformed archives.
 
-## Disclosure policy
+## Disclosure policy and CVE process
 
-We aim to acknowledge reports within 5 business days and provide a remediation
-timeline after triage. Please allow a coordinated disclosure window (typically
-up to 90 days, shorter for simple issues) so a fix, regression test, and
-advisory can be prepared. Credit is given on request. If a release artifact is
-affected, we follow the rollback/yank policy in
-`docs/internals/release-process.md` (new version, no tag rewriting).
+We aim to acknowledge reports within 5 business days, triage within the
+priority targets in [`docs/internals/security-process.md`](docs/internals/security-process.md),
+and provide a remediation timeline after triage. Confirmed issues on a
+supported version are tracked in a private GitHub Security Advisory, and a
+CVE identifier is requested through the advisory workflow (or the maintainer
+CNA/MITRE route). Please allow a coordinated disclosure window (typically up
+to 90 days, shorter for simple issues) so a fix, regression test, signed
+replacement artifact, and advisory can be prepared. Credit is given on
+request.
+
+Severity and response targets, advisory contents, CVE assignment, embargo,
+rollback/yank, and signing-key rotation are documented in
+[`docs/internals/security-process.md`](docs/internals/security-process.md).
+If a release artifact is affected, we follow the rollback/yank policy in
+[`docs/internals/release-process.md`](docs/internals/release-process.md)
+(new version, no tag rewriting). Published artifacts are verified with
+`scripts/verify-release.sh <dir> --pubkey <release-key.pem>` (checksums,
+SBOM, provenance, tarball safety, and signature).
 
 ## Security testing in this repository
 
@@ -111,6 +123,12 @@ affected, we follow the rollback/yank policy in
 - `make bootstrap selfhost-test` verifies the pinned stage0, fixpoint equality,
   and subset parity offline; `make gate`/`scripts/ci-local.sh` runs the full
   matrix mirroring CI.
-- The threat model, trust boundaries, and TCB are in
-  `docs/internals/security.md`, `docs/internals/trusted-core.md`, and
-  `docs/internals/unsafe-audit.md`.
+- `make release-test` validates deterministic tarball/SBOM/provenance
+  generation, SHA-256 verification, OpenSSL signature policy and verification,
+  extraction-time stage0 pin checks, and tamper rejection; `make platform-test`
+  validates the supported Linux x86-64/ARM64 platform matrix and VM/native
+  parity on the current host.
+- The threat model, trust boundaries, disclosure/CVE process, supported
+  platforms, and TCB are in `docs/internals/security.md`,
+  `docs/internals/security-process.md`, `docs/internals/platforms.md`,
+  `docs/internals/trusted-core.md`, and `docs/internals/unsafe-audit.md`.

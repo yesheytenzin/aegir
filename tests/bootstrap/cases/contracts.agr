@@ -1,0 +1,54 @@
+// expect: 5
+// expect: 12
+// expect: 7
+i32 bump(i32 x) requires x >= 0;
+ensures result == old(x) + 1;
+{
+    i32 y = x;
+    x = x + 10;
+    return y + 1;
+}
+i32 loop_contracts(i32 n) requires n >= 0;
+ensures result >= 0;
+{
+    i32 i = 0;
+    i32 s = 0;
+    while (i < n) invariant i >= 0 && i <= n;
+    decreases n - i;
+    {
+        i = i + 1;
+        if (i == 3) {
+            continue;
+        }
+        s = s + i;
+    }
+    return s;
+}
+struct Acc {
+    i32 v;
+}
+void add(&mut Acc acc, i32 x) requires x >= 0;
+{
+    acc.v = acc.v + x;
+}
+void normalize(i32 x) requires x >= 0;
+ensures x > 0 || old(x) == 0;
+{
+    if (x == 0) {
+        x = 1;
+    }
+}
+i32 main() {
+    print_i32(bump(4));
+    print_nl();
+    print_i32(loop_contracts(5));
+    print_nl();
+    Acc acc = Acc {
+        v: 3
+    };
+    add(&mut acc, 4);
+    normalize(0);
+    print_i32(acc.v);
+    print_nl();
+    return 0;
+}

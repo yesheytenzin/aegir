@@ -35,6 +35,8 @@ build/release/lang check examples/tour/hello.agr --json
 make spec-check                      # spec/grammar/features/diagnostics/budget lockstep
 make test                            # full VM/ref/native/tools/compat/fix/agent gates
 make bootstrap selfhost-test         # stage0 -> stage1 -> stage2 -> fixpoint + parity
+make platform-test                   # supported platform matrix + VM/native parity
+make release-test                    # reproducible artifacts, SBOM/provenance, signing
 make gate                            # single definition-of-done gate (mirrors CI)
 ```
 
@@ -161,12 +163,22 @@ near matches. Common flags: `--color=auto|always|never`, `--no-color`,
   **subset** compiler (lexer/parser/sema/C backend) compiled by the pinned host
   `stage0` into `stage1`, then `stage2`, with `make fixpoint` enforcing
   byte-identical stage1/stage2/stage3 C emission and stage2/stage3 binaries.
-  `make selfhost-test` checks parity on subset conformance programs and dual
-  compilation of the supported stdlib subset (`io`, `testing`, `os`). See
+  `make selfhost-test` checks parity on subset conformance programs (including
+  contracts with `R0006`–`R0009` trap-code parity, enums/`match`, spawn/Thread,
+  and value-only `extern "C"` interop) and dual compilation of the supported
+  stdlib subset (`io`, `testing`, `os`). See
   [`docs/internals/bootstrap.md`](docs/internals/bootstrap.md) and
   [`docs/internals/selfhosting-guide.md`](docs/internals/selfhosting-guide.md);
-  the supported subset and deferred full-language items are normative in
+  the supported subset, host-retirement status/evidence, and deferred
+  full-language items are normative in
   [`spec/bootstrap.md`](spec/bootstrap.md) §19.
+* Supported platforms and release hardening: Tier 1 Linux x86-64 and Linux
+  ARM64 (see [`docs/internals/platforms.md`](docs/internals/platforms.md)),
+  reproducible source tarballs with deterministic CycloneDX SBOM and
+  SLSA-style provenance, fail-closed OpenSSL signatures verified by
+  `scripts/verify-release.sh`, and CVE/disclosure/rollback policy in
+  [`docs/internals/security-process.md`](docs/internals/security-process.md)
+  and [`docs/internals/release-process.md`](docs/internals/release-process.md).
 
 ## Packages and build cache
 
@@ -205,7 +217,7 @@ fast = []
 | `grammar/` | `grammar.ebnf` + `tree-sitter/` grammar, queries, corpus |
 | `docs/` | guide, reference (incl. generated stdlib), internals, RFCs, migrations |
 | `tools/` | spec-check, benchmark runner, complexity report, stdlib DAG checker, reference interpreter |
-| `tests/` | conformance, compat, bootstrap, agent, onboarding, stdlib, unit, fuzz, properties, verify, security, debug, tools, LSP, examples, golden |
+| `tests/` | conformance, compat, bootstrap, agent, onboarding, stdlib, unit, fuzz, properties, verify, security, debug, tools, LSP, examples, golden, platform, release |
 | `examples/` | runnable `tour/`, `apps/`, `patterns/`, `solutions/` corpus ([README](examples/README.md)) |
 | `benchmarks/` | Aegir/C/Rust benchmark pairs + committed results ([README](benchmarks/README.md)) |
 | `editors/` | minimal vim/helix/vscode/zed configs wiring tree-sitter + `lang lsp` |
@@ -220,7 +232,7 @@ fast = []
 * [Stability and compatibility policy](docs/reference/stability.md)
 * [Standard library reference](docs/reference/stdlib/index.md)
 * [Feature/coverage maps](docs/reference/coverage.md)
-* [Internals](docs/internals/pipeline.md) (pipeline, modules, memory, tools, LSP, packages/cache, security, TCB, debugging, release, **bootstrap**, **selfhosting guide**, **contributing guide**, **design review**, **agent evaluation**, **complexity**, **production plan**)
+* [Internals](docs/internals/pipeline.md) (pipeline, modules, memory, tools, LSP, packages/cache, security, security process/CVE, TCB, debugging, release, supported platforms, **bootstrap**, **selfhosting guide**, **contributing guide**, **design review**, **agent evaluation**, **complexity**, **production plan**)
 * [Production readiness plan](docs/internals/production-plan.md)
 * [Migration notes](docs/guide/migration/README.md)
 * [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md), [Security](SECURITY.md)
@@ -233,11 +245,11 @@ tests, `make spec-check`, fmt/lint corpus, docs/tools/LSP tests, full
 conformance (VM/reference/native), FFI, goldens, properties, verify, security,
 debug/gdb, examples, compatibility corpus, `lang fix`/deprecation tests, agent
 ergonomics harness, onboarding walkthrough on a clean temp copy, complexity
-report, TSan, fuzz smoke, benchmark/compile budgets, release dry-run, and the
-self-hosting bootstrap lane (`stage0 → stage1 → stage2 → fixpoint`,
-`selfhost-test`). Individual targets mirror each area (`make test`, `make
-compat-test`, `make agent-test`, `make onboarding-test`, `make bootstrap
-selfhost-test`).
+report, platform matrix tests, release artifact/signing tests, benchmark/compile
+budgets, release dry-run, and the self-hosting bootstrap lane (`stage0 →
+stage1 → stage2 → fixpoint`, `selfhost-test`). Individual targets mirror each
+area (`make test`, `make compat-test`, `make agent-test`, `make onboarding-test`,
+`make platform-test`, `make release-test`, `make bootstrap selfhost-test`).
 
 ## Deferred beyond M5
 

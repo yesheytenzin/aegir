@@ -59,6 +59,10 @@ make CONFIG=tsan tsan-test
 echo "ci-local: fuzz smoke"
 make CONFIG=release fuzz
 
+echo "ci-local: platform and release artifact tests"
+make CONFIG=release platform-test
+make CONFIG=release release-test
+
 echo "ci-local: benchmark gate"
 make CONFIG=release bench
 

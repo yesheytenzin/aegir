@@ -231,6 +231,34 @@ security tests pass; emitted artifacts are deterministic.
 
 ### Phase 4 — Full self-hosting, hardening, and 1.0 (M9)
 
+**Status (production-track slice, 2026-12-19):** partial progress landed
+without claiming completion:
+- Bootstrap compiler now implements runtime contracts (`requires`/`ensures`/
+  `invariant`/`decreases` with `result`/`old(p)` and trap codes `R0006`–`R0009`),
+  enums and exhaustive `match`, value-only `extern "C"`, and
+  `spawn`/`Thread`/`join`/`detach`; parity tests cover host output/exit status,
+  trap codes, extern C helper interop, negative rejection, determinism, and
+  stage1/stage2 byte-identical C; stage1/stage2/stage3 fixpoint and stage2/stage3
+  binary equality remain enforced. Host retirement criteria (1), (2), and (4)
+  remain unmet (generics/prelude/collections, reference scalar dereference,
+  full diagnostics/tool parity, no self-built releases); criterion (3) is
+  partial (pinned stage0→stage1→stage2→stage3 reproducible, stage0 still from
+  host compiler); criterion (5) rollback plan is documented. Exact evidence is
+  in `spec/bootstrap.md` §19.5 and `docs/internals/bootstrap.md`.
+- Release/platform hardening landed: Tier 1 Linux x86-64/ARM64 matrix doc and
+  CI job (`docs/internals/platforms.md`, `.github/workflows/ci.yml`
+  `linux-arm64`), deterministic CycloneDX 1.5 SBOM and SLSA-style provenance
+  (`scripts/release-metadata.py`), fail-closed OpenSSL signing of `SHA256SUMS`
+  in `scripts/release.sh`, verification/extraction/tarball-safety script
+  `scripts/verify-release.sh`, and tests (`tests/release/`,
+  `tests/platform/`). ARM64 CI has not been executed in this workspace.
+- Security process landed: CVE/CVD/severity/advisory/rollback/signing-key
+  policy in `docs/internals/security-process.md` and `SECURITY.md`.
+- Still open for Phase 4 exit: full-language self-hosting/tool parity and host
+  retirement, independent external audit, long-running dedicated fuzzing
+  campaigns, two clean release cycles with no P0/P1 issues, production pilot
+  evidence, and macOS/Windows support (explicitly not promised).
+
 Freeze the 1.0 language surface before porting the full compiler; otherwise
 every semantic change must be implemented twice.
 

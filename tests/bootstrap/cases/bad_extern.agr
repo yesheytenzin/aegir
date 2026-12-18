@@ -1,0 +1,4 @@
+extern "C" i32 bad_str(str s);
+i32 main() {
+    return 0;
+}

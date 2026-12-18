@@ -34,7 +34,7 @@ and [`docs/internals/trusted-core.md`](trusted-core.md).
 | Packages / cache | `lang.toml`, `lang.lock`, dependency directories, `vendor/`, `LANG_CACHE` | Bounded parsers (no recursion/alloc blowup; manifest 1 MiB, lock 8 MiB), duplicate/unknown-field diagnostics with suggestions (`E0345`), name/path validation (no `..`, absolute, empty, separators), path canonicalization inside dependency roots, vendor symlink refusal and tree copy limits, SHA-256 content/lock verification with hard fail on mismatch (`E0346`), no build scripts/network, atomic lock/vendor/cache writes, cache key includes all correctness inputs, corrupt cache rejected. |
 | Tools / LSP | Untrusted source, docs, markdown, LSP frames/URIs/incremental edits | `fmt`/`lint` parse-only bounded buffers; parse errors write nothing/atomic writes; LSP Content-Length/frame bounds, UTF-16 offset validation, malformed JSON `-32700`, unknown method `-32601`, no crash on incomplete input, stdout protocol-only (logs to `$LANG_LSP_LOG`), in-memory buffers, shared compiler APIs (no shell-out), incremental reparse equality tests. |
 | Doc/test/bench | Markdown/doc comments/test directives/arguments | Bounded extraction, no shell interpolation, temp-dir isolation and timeouts for tests, explicit argv for `cc`/`rustc`/Python harness, deterministic expected-output verification, no writes outside temp dirs/requested outputs. |
-| CI / release | Contributions, workflow changes, release tags | Pinned actions/toolchains, minimal permissions, no `continue-on-error` on gates, clean-tree/tag checks, reproducible tarballs + SHA-256, forbidden-symbol static check, nightly fuzz/security schedule. |
+| CI / release | Contributions, workflow changes, release tags, signing keys | Pinned actions/toolchains, minimal permissions, no `continue-on-error` on gates, clean-tree/tag checks, reproducible tarballs + SHA-256, deterministic CycloneDX SBOM/provenance, fail-closed OpenSSL signatures over `SHA256SUMS`, tarball path/symlink rejection in `verify-release.sh`, forbidden-symbol static check, nightly fuzz/security schedule, CVE/advisory/rollback process in `security-process.md`, platform matrix in `platforms.md`. |
 
 ## Resource limits and clean failure
 
@@ -81,13 +81,34 @@ concurrency/FFI/input-boundary behavior is in
   loader/verifier, and manifest/lock parsers; nightly CI runs longer jobs.
 * Release artifacts: `scripts/release.sh` checks version consistency, optional
   tag, clean tree, reproducible sorted tarballs with fixed mtimes/ownership
-  and SHA-256; dry-run is tested in CI and locally.
+  and SHA-256, and generates deterministic CycloneDX 1.5 SBOM and in-toto/
+  SLSA-style provenance (`scripts/release-metadata.py`) plus `SHA256SUMS` and
+  OpenSSL `SHA256SUMS.sig` (signing required by default for non-dry-run).
+  `scripts/verify-release.sh` verifies checksums, signature, SBOM/provenance
+  consistency and tarball member safety/extraction; `tests/release/run_release_tests.sh`
+  (`make release-test`) covers reproducibility, signing policy, tamper
+  rejection, and extraction; dry-run is tested in CI and locally.
 
 ## Reporting vulnerabilities
 
 Follow [`SECURITY.md`](../../SECURITY.md). Include compiler version, command
 line, input, observed sanitizer/crash output, and whether a release artifact
 or CI secret could be affected.
+
+## Release, platform, and disclosure additions (production track)
+
+* Platform support matrix (`docs/internals/platforms.md`): Tier 1 Linux
+  x86-64 and Linux ARM64, with CI definitions (`ubuntu-24.04-arm` job) and
+  `make platform-test` / `tests/platform/run_platform_tests.sh`; macOS/Windows
+  remain unsupported, other Linux architectures untested.
+* Security process (`docs/internals/security-process.md`, `SECURITY.md`):
+  private intake, P0–P3 severity targets, CVE assignment through advisories,
+  coordinated disclosure/embargo, advisory contents, signing-key rotation,
+  rollback/yank, and continuous fuzzing/sanitizer status; external audit and
+  long-running dedicated fuzzing remain open production-readiness items.
+* Bootstrap subset-compiler Phase 4 progress: runtime contracts, enums/`match`,
+  value-only `extern "C"`, and `spawn`/`Thread`/`join`/`detach` with parity
+  tests; host retirement criteria remain unmet per `spec/bootstrap.md` §19.5.
 
 ## M5 additions
 

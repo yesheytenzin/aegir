@@ -1,0 +1,10 @@
+i32 helper(i32 x) {
+    return x;
+}
+i32 f(i32 x) requires helper(x) >= 0;
+{
+    return x;
+}
+i32 main() {
+    return f(1);
+}

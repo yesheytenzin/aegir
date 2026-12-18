@@ -5,8 +5,8 @@ dist/
 *.d
 *.a
 *.so
-core
-core.*
+/core
+/core.*
 vgcore.*
 *.swp
 *.tmp

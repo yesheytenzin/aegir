@@ -3,6 +3,57 @@
 All notable changes to Aegir are documented here. Versions use
 `MAJOR.MINOR.PATCH-mN` pre-1.0; see `docs/internals/release-process.md`.
 
+## [Unreleased]
+
+### Added
+
+- Bootstrap compiler Phase 4 progress: runtime contracts `requires`/`ensures`
+  (with `result`/`old(param)`) and `while` `invariant`/`decreases` with
+  normative `R0006`–`R0009` traps and pure-contract checking; enums with Copy
+  scalar payloads, constructors, and exhaustive `match` with payload bindings;
+  value-only `extern "C"` declarations/calls (scalar and flat scalar structs)
+  with direct native C calls; and `spawn`/`Thread`/`join`/`detach` with Send
+  argument checks and per-callee trampolines. `make selfhost-test` adds parity
+  cases for all four areas, extern C helper interop, runtime trap-code parity,
+  negative rejection, and deterministic C emission, while `make fixpoint`
+  continues to enforce byte-identical stage1/stage2/stage3 C and stage2/stage3
+  binaries. `spec/bootstrap.md` §19.5 now records evidence against each host
+  retirement criterion; criteria 1, 2, and 4 remain unmet (generics/prelude/
+  collections, reference scalar dereference, full tooling/diagnostic parity,
+  no self-built releases), criterion 3 is partial because stage0 is still
+  built by the host compiler, and criterion 5 (rollback plan) is met.
+- Release hardening: `scripts/release.sh` now generates deterministic
+  CycloneDX 1.5 SBOM and in-toto/SLSA-style provenance metadata via
+  `scripts/release-metadata.py`, writes `SHA256SUMS`, and signs it with
+  OpenSSL (`SHA256SUMS.sig`, `--sign-key`/`AEGIR_SIGNING_KEY`; non-dry-run
+  signing required unless `--allow-unsigned`). New `scripts/verify-release.sh`
+  verifies checksums, signatures (fail-closed), SBOM/provenance consistency,
+  tarball path/symlink/hash safety, extraction-time version/stage0 pin, and
+  optional offline bootstrap (`--bootstrap`). New `tests/release/` +
+  `make release-test` cover reproducibility, signing policy, tamper rejection,
+  and extraction.
+- Platform hardening: `docs/internals/platforms.md` defines Tier 1 Linux
+  x86-64/ARM64 support, toolchain prerequisites, and unsupported/untested
+  platforms; `.github/workflows/ci.yml` adds an `ubuntu-24.04-arm` job and
+  platform/release tests; `tests/platform/run_platform_tests.sh` +
+  `make platform-test` check host OS/architecture/toolchain, docs/CI matrix,
+  and VM/native parity.
+- Security process: `docs/internals/security-process.md` and `SECURITY.md`
+  document private intake, P0–P3 severity/response targets, CVE assignment,
+  coordinated disclosure/embargo, advisory contents, signing-key rotation, and
+  rollback/yank policy; `docs/internals/security.md`,
+  `docs/internals/trusted-core.md`, `docs/internals/release-process.md`,
+  `docs/reference/stability.md`, `benchmarks/README.md`, README, and
+  `scripts/ci-local.sh`/CI are updated accordingly.
+
+### Fixed
+
+- `.gitignore` now anchors the `core`/`core.*` crash-dump patterns to the
+  repository root (`/core`, `/core.*`) so the `stdlib/core/` module is tracked;
+  added the missing `stdlib/core/mod.agr` and generated
+  `docs/reference/stdlib/core.md` so `lang doc --check` and `import core` work
+  from clean checkouts.
+
 ## [0.6.0-m5] - 2026-12-18
 
 ### Added

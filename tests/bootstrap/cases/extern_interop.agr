@@ -1,0 +1,19 @@
+// expect: 9
+// expect: 7
+struct Pair {
+    i32 a;
+    i32 b;
+}
+extern "C" i32 abs(i32 x);
+extern "C" i32 pair_sum(Pair p);
+i32 main() {
+    Pair p = Pair {
+        a: 3,
+        b: 4
+    };
+    print_i32(abs(-9));
+    print_nl();
+    print_i32(pair_sum(p));
+    print_nl();
+    return 0;
+}

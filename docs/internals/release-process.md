@@ -31,28 +31,35 @@ and CHANGELOG.
    tool/package/cache/LSP/tree-sitter tests, compatibility/fix/agent,
    onboarding, complexity, self-hosting bootstrap stage0->stage1->stage2 and
    fixpoint/selfhost tests, fuzz smoke, property checks, FFI, goldens,
-   benchmarks/compile budgets, release dry-run, forbidden-call check.
+   platform matrix tests, release artifact/signing tests, benchmarks/compile
+   budgets, release dry-run, forbidden-call check.
 3. `CHANGELOG.md` has a non-empty `## [<version>]` section with date.
 4. `README.md`, `spec/version.md`, `spec/features.toml`,
    `grammar/grammar.ebnf`, `docs/reference/stdlib/` reference the version and
    are in sync (`lang doc --check`).
 5. Working tree is clean and tagged `v<version>` (checked by release script
    when `--check-tag` is used; clean-tree is enforced for real releases).
-6. `SECURITY.md`, threat model, TCB list, and unsafe audit are current for the
-   new subsystems (modules/packages/cache/tools/LSP/stdlib/file-args/bootstrap
-   subset/`lang fix`).
+6. `SECURITY.md`, threat model, TCB list, security-process/CVE guidance,
+   supported platform matrix, and unsafe audit are current for the new
+   subsystems (modules/packages/cache/tools/LSP/stdlib/file-args/bootstrap
+   subset/`lang fix`/release verification).
 7. The stage0 source pin (`bootstrap/stage0/SOURCES.sha256`) matches `src/` and
    `make bootstrap fixpoint selfhost-test` passes; release artifacts include
    host source, `bootstrap/` source, and the stage0 pin.
+8. Verify a staged release artifact set with
+   `scripts/verify-release.sh <out-dir> --pubkey <release-key.pem> --extract <tmp>`
+   and, for final candidates, add `--bootstrap` to prove offline bootstrap
+   from the extracted tarball.
 
-## Reproducible artifacts and checksums
+## Reproducible artifacts, SBOM, provenance, and signatures
 
 `scripts/release.sh` supports:
 
 ```sh
-scripts/release.sh --dry-run          # version check + reproducible tarball check, no publish
-scripts/release.sh --check-tag        # enforce tag v<version> and clean tree
-scripts/release.sh --out-dir dist     # write tarball + .sha256 (default dist/)
+scripts/release.sh --dry-run                         # version/tarball/SBOM/provenance reproducibility, no publish
+scripts/release.sh --check-tag                       # enforce tag v<version> and clean tree
+scripts/release.sh --sign-key <pem> --out-dir dist   # signed release artifacts (default dist/)
+scripts/release.sh --allow-unsigned --out-dir dist   # explicit local unsigned artifacts only
 ```
 
 The script:
@@ -60,16 +67,32 @@ The script:
 * Verifies the single-source version against CHANGELOG, spec, grammar,
   features, README, and the built `build/release/lang version` output.
 * Optionally checks the exact git tag `v<version>` and, for non-dry-run,
-  requires a clean working tree.
+  requires a clean working tree. Non-dry-run artifacts require
+  `--sign-key`/`AEGIR_SIGNING_KEY` unless `--allow-unsigned` is explicitly
+  passed; signing uses `openssl dgst -sha256 -sign` over `SHA256SUMS`.
 * Builds `aegir-<version>.tar.gz` from a sorted file list (excluding `.git`,
   `build`, `dist`, `.pi`), with fixed `mtime=@0`, uid/gid 0, normalized pax
   headers, `aegir-<version>/` prefix, and gzip `-n`, including `stdlib/`,
   `grammar/tree-sitter/`, `editors/`, `benchmarks/`, and docs. It builds the
   tarball twice to confirm byte-identical SHA-256 before publishing/copying.
-* Writes `aegir-<version>.tar.gz.sha256` alongside the tarball.
+* Generates deterministic `aegir-<version>.sbom.cdx.json` (CycloneDX 1.5 with
+  per-file SHA-256 components, source-tree hash, stage0 pin, and tarball hash)
+  and `aegir-<version>.provenance.json` (in-toto/SLSA-style statement with
+  version, source commit, source-tree hash, tarball digest, build parameters,
+  and dirty-tree flag) via `scripts/release-metadata.py`; both are generated
+  twice and compared byte-for-byte. Timestamps derive from the source commit
+  epoch (`SOURCE_DATE_EPOCH`), not wall-clock time.
+* Writes `aegir-<version>.tar.gz.sha256`, a `SHA256SUMS` manifest covering the
+  tarball, SBOM, and provenance, and `SHA256SUMS.sig` when signing.
 * Includes `bootstrap/` source and `bootstrap/stage0/` pin metadata so the
   release can be bootstrapped offline from source (`make bootstrap
   selfhost-test`); no prebuilt stage binary is fetched.
+* `scripts/verify-release.sh <dir-or-tarball>` re-checks the checksums,
+  verifies the signature against `--pubkey` (fail-closed unless
+  `--allow-unsigned`), validates SBOM/provenance consistency and tarball
+  member safety (absolute/`..` paths, symlinks, duplicates, hash inventory),
+  and with `--extract` checks version/stage0 pin inside the extracted tree;
+  `--bootstrap` additionally runs the offline bootstrap lane from the tarball.
 
 Native compiler builds use `-fdebug-prefix-map=<tmpdir>=aegir-build` for
 generated C compilation; building from a relative source path yields
@@ -77,23 +100,36 @@ reproducible source paths in `#line` directives. Sanitizer/config differences
 are not expected to be byte-identical; release binaries built from the same
 toolchain and source path are deterministic.
 
+## Platforms
+
+Tier 1 supported platforms are Linux x86-64 and Linux ARM64 (glibc/Ubuntu
+24.04 reference environment); macOS and Windows are not supported, and other
+Linux architectures are untested. See [`platforms.md`](platforms.md) for the
+matrix, toolchain prerequisites, and CI job mapping.
+
 ## Rollback and yank
 
-If a released artifact is defective, do not delete or rewrite the tag. Add a
-CHANGELOG "yanked" note, remove the affected download checksum from the
-release page if applicable, and publish a fixed milestone/version with a
-migration note. CI artifacts are retained per workflow retention policy.
+If a released artifact is defective or vulnerable, do not delete or rewrite
+the tag. Mark the release yanked in the advisory (`docs/internals/security-process.md`)
+and `CHANGELOG.md`, remove the affected download/checksum from the release page
+if applicable, publish a fixed milestone/version with a migration note, and
+update `SECURITY.md`/advisory records. If a signing key is compromised, stop
+using it, publish a P0 advisory, rotate to a new key, and sign only a new
+version; never re-sign old tags. CI artifacts are retained per workflow
+retention policy. The full CVE/disclosure/advisory workflow is in
+[`security-process.md`](security-process.md).
 
 ## CI
 
 `.github/workflows/ci.yml` runs the same make/script gates plus a dedicated
-bootstrap/fixpoint/selfhost job on every push/PR
-with a `debug`/`release`/`asan` build matrix plus `tsan`, spec/docs/tool/LSP
-gates, fuzz, benchmark, and release dry-run jobs. `.github/workflows/
-nightly.yml` runs scheduled longer fuzz, security, property, and
-reproducibility/benchmark checks. Actions are pinned to immutable commits and
-default permissions are read-only. `scripts/ci-local.sh` mirrors the full
-sequence locally including fmt/lint corpus checks.
+bootstrap/fixpoint/selfhost job and a Linux ARM64 (`ubuntu-24.04-arm`) job on
+every push/PR with a `debug`/`release`/`asan` build matrix plus `tsan`,
+spec/docs/tool/LSP gates, platform/release artifact tests, fuzz, benchmark,
+and release dry-run jobs. `.github/workflows/nightly.yml` runs scheduled
+longer fuzz, security, property, and reproducibility/benchmark checks.
+Actions are pinned to immutable commits and default permissions are read-only.
+`scripts/ci-local.sh` mirrors the full sequence locally including fmt/lint
+corpus checks.
 
 ## Release communication
 

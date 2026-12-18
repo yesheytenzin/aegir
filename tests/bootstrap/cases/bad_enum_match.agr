@@ -1,0 +1,13 @@
+enum E {
+    A,
+    B
+}
+i32 main() {
+    E e = E::A;
+    match (e) {
+        E::A => {
+            return 0;
+        }
+    }
+    return 0;
+}

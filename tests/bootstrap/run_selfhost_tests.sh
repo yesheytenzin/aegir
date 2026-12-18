@@ -89,9 +89,78 @@ run_case struct_nested tests/conformance/m4/struct_nested.agr
 run_case structs tests/conformance/types/structs.agr
 run_case os_channels tests/conformance/stdlib/os_channels.agr
 run_case stdlib_subset tests/bootstrap/cases/stdlib_subset.agr
+run_case enums_match tests/bootstrap/cases/enums_match.agr
+run_case contracts tests/bootstrap/cases/contracts.agr
+run_case spawn tests/bootstrap/cases/spawn.agr
+
+# Native FFI parity: extern "C" calls through a C helper object. Host uses
+# `lang build --link`; stages emit C that links the same object.
+"$CC" -std=c11 -O2 -Wall -Wextra -Werror -c tests/bootstrap/cases/extern_helper.c -o "$TMP/extern_helper.o"
+emit_expected tests/bootstrap/cases/extern_interop.agr > "$TMP/extern.expected"
+if "$LANG_BIN" build tests/bootstrap/cases/extern_interop.agr --link "$TMP/extern_helper.o" -o "$TMP/extern.host.bin" >/dev/null 2>&1 && \
+   "$TMP/extern.host.bin" > "$TMP/extern.host" 2>/dev/null && cmp -s "$TMP/extern.expected" "$TMP/extern.host"; then
+    pass "extern_interop-host-native"
+else
+    fail "extern_interop-host-native" "host native build/run differs"
+fi
+for stage in 1 2; do
+    if [ "$stage" = "1" ]; then compiler="$STAGE1"; else compiler="$STAGE2"; fi
+    cfile="$TMP/extern.stage$stage.c"
+    if "$compiler" tests/bootstrap/cases/extern_interop.agr stdlib > "$cfile" 2> "$TMP/extern.stage$stage.err" && \
+       "$CC" -std=c11 -O0 -g -Wall -Wextra -Werror -Wno-infinite-recursion -I src/runtime \
+          "$cfile" "$LIBRT" "$TMP/extern_helper.o" -pthread -o "$TMP/extern.stage$stage.bin" >/dev/null 2>&1 && \
+       "$TMP/extern.stage$stage.bin" > "$TMP/extern.stage$stage.out" 2>/dev/null && \
+       cmp -s "$TMP/extern.expected" "$TMP/extern.stage$stage.out"; then
+        pass "extern_interop-stage$stage"
+    else
+        fail "extern_interop-stage$stage" "stage$stage compile/link/run differs"
+    fi
+done
+if cmp -s "$TMP/extern.stage1.c" "$TMP/extern.stage2.c"; then
+    pass "extern_interop-stage-parity-c"
+else
+    fail "extern_interop-stage-parity-c" "stage1/stage2 emitted C differs"
+fi
+
+# Runtime contract traps must match host exit status and trap code line.
+for spec in "requires_fail tests/conformance/contracts/requires_fail.agr R0006" \
+            "ensures_fail tests/conformance/contracts/ensures_fail.agr R0007" \
+            "ensures_param_mutated tests/conformance/contracts/ensures_param_mutated.agr R0007" \
+            "loop_invariant_fail tests/conformance/contracts/loop_invariant_fail.agr R0008" \
+            "loop_decreases_fail tests/conformance/contracts/loop_decreases_fail.agr R0009"; do
+    set -- $spec
+    name=$1; file=$2; code=$3
+    set +e
+    "$LANG_BIN" run "$file" > /dev/null 2> "$TMP/$name.host.err"
+    host_rc=$?
+    set -e
+    for stage in 1 2; do
+        if [ "$stage" = "1" ]; then compiler="$STAGE1"; else compiler="$STAGE2"; fi
+        if ! "$compiler" "$file" stdlib > "$TMP/$name.stage$stage.c" 2> "$TMP/$name.stage$stage.err"; then
+            fail "trap-$name-stage$stage-compile"
+            continue
+        fi
+        if ! "$CC" -std=c11 -O0 -g -Wall -Wextra -Werror -Wno-infinite-recursion \
+              -I src/runtime "$TMP/$name.stage$stage.c" "$LIBRT" -pthread -o "$TMP/$name.stage$stage.bin" \
+              >/dev/null 2>&1; then
+            fail "trap-$name-stage$stage-cc"
+            continue
+        fi
+        set +e
+        "$TMP/$name.stage$stage.bin" > /dev/null 2> "$TMP/$name.stage$stage.runerr"
+        rc=$?
+        set -e
+        if [ "$host_rc" -eq 101 ] && [ "$rc" -eq 101 ] && \
+           head -n1 "$TMP/$name.stage$stage.runerr" | grep -q "runtime error\[$code\]"; then
+            pass "trap-$name-stage$stage"
+        else
+            fail "trap-$name-stage$stage" "rc=$rc host_rc=$host_rc"
+        fi
+    done
+done
 
 # Negative subset behavior: both stages reject invalid input cleanly.
-for bad in bad_type bad_feature; do
+for bad in bad_type bad_feature bad_enum_match bad_contract bad_extern bad_spawn; do
     for stage in 1 2; do
         if [ "$stage" = "1" ]; then compiler="$STAGE1"; else compiler="$STAGE2"; fi
         set +e
@@ -125,9 +194,16 @@ fi
 # Determinism: repeated emission from the same compiler must be byte-identical.
 for stage in 1 2; do
     if [ "$stage" = "1" ]; then compiler="$STAGE1"; else compiler="$STAGE2"; fi
-    "$compiler" tests/bootstrap/cases/stdlib_subset.agr stdlib > "$TMP/det$stage.a"
-    "$compiler" tests/bootstrap/cases/stdlib_subset.agr stdlib > "$TMP/det$stage.b"
-    if cmp -s "$TMP/det$stage.a" "$TMP/det$stage.b"; then
+    det_ok=1
+    for detfile in tests/bootstrap/cases/stdlib_subset.agr tests/bootstrap/cases/enums_match.agr \
+                   tests/bootstrap/cases/contracts.agr tests/bootstrap/cases/spawn.agr; do
+        "$compiler" "$detfile" stdlib > "$TMP/det$stage.a"
+        "$compiler" "$detfile" stdlib > "$TMP/det$stage.b"
+        if ! cmp -s "$TMP/det$stage.a" "$TMP/det$stage.b"; then
+            det_ok=0
+        fi
+    done
+    if [ "$det_ok" -eq 1 ]; then
         pass "deterministic-stage$stage"
     else
         fail "deterministic-stage$stage"

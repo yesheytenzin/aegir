@@ -1,0 +1,55 @@
+// expect: g
+// expect: none
+// expect: small
+// expect: big
+// expect: hello
+enum Color {
+    Red,
+    Green,
+    Blue
+}
+enum Value {
+    Nothing,
+    Num(i64),
+    Text(str)
+}
+str show(Value v) {
+    match (v) {
+        Value::Nothing => {
+            return "none";
+        }
+        Value::Num(n) => {
+            if (n > 10) {
+                return "big";
+            }
+            return "small";
+        }
+        Value::Text(s) => {
+            return s;
+        }
+    }
+}
+i32 main() {
+    Color c = Color::Green;
+    match (c) {
+        Color::Red => {
+            print_str("r");
+        }
+        Color::Green => {
+            print_str("g");
+        }
+        Color::Blue => {
+            print_str("b");
+        }
+    }
+    print_nl();
+    print_str(show(Value::Nothing));
+    print_nl();
+    print_str(show(Value::Num(3)));
+    print_nl();
+    print_str(show(Value::Num(30)));
+    print_nl();
+    print_str(show(Value::Text("hello")));
+    print_nl();
+    return 0;
+}

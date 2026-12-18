@@ -121,6 +121,9 @@ i64 lex_keyword(str s) {
     if (str_eq(s, "buf")) {
         return 71;
     }
+    if (str_eq(s, "Thread")) {
+        return 72;
+    }
     return 1;
 }
 

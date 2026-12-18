@@ -73,7 +73,7 @@ LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 	fuzz property golden-check test-ffi bench bench-report bench-strict tsan-test clean distclean help \
 	verify security debug-test gate ci-local release-dry-run tools-test lsp-test docs-test \
 	stage0 stage1 stage2 fixpoint bootstrap selfhost-test stage0-update-pin \
-	compat-test fix-test agent-test onboarding-test lint-check
+	compat-test fix-test agent-test onboarding-test lint-check platform-test release-test
 
 all: $(BIN) $(LIBRT) ## Build the compiler binary and runtime library for $(CONFIG)
 
@@ -180,6 +180,14 @@ ci-local: gate ## Alias for gate
 
 release-dry-run: ## Validate release version/changelog and reproducible tarball/checksums
 	scripts/release.sh --dry-run
+
+platform-test: ## Run platform matrix/toolchain/VM-native parity checks
+	@$(MAKE) CONFIG=release all
+	tests/platform/run_platform_tests.sh
+
+release-test: ## Run reproducible release, SBOM/provenance, signing, and tamper tests
+	@$(MAKE) CONFIG=release all
+	tests/release/run_release_tests.sh
 
 unit: $(UNIT_BIN) ## Build and run host-side unit tests
 	"$(UNIT_BIN)"

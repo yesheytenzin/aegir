@@ -191,7 +191,14 @@ i32 main() {
         n: 0,
         fname: buf_new(),
         ftype: buf_new(),
-        nf: 0
+        nf: 0,
+        is_enum: buf_new(),
+        vname: buf_new(),
+        vargc: buf_new(),
+        vargoff: buf_new(),
+        vargs: buf_new(),
+        nv: 0,
+        na: 0
     };
     FuncTab ft = FuncTab {
         name: buf_new(),
@@ -199,15 +206,17 @@ i32 main() {
         pfirst: buf_new(),
         pn: buf_new(),
         body: buf_new(),
-        lstart: buf_new(),
         ln: buf_new(),
         n: 0,
         pname: buf_new(),
         ptype: buf_new(),
         np: 0,
-        ltypes: buf_new(),
-        nlt: 0,
-        main_idx: 0 - 1
+        contracts: buf_new(),
+        old_start: buf_new(),
+        old_count: buf_new(),
+        main_idx: 0 - 1,
+        is_extern: buf_new(),
+        is_spawned: buf_new()
     };
     ListTab lt = ListTab {
         items: buf_new(),

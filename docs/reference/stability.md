@@ -18,6 +18,7 @@ removals work, and how migrations are automated. The normative companion is
 | Bytecode/IR format (`BC_VERSION`) | **Versioned** | Modules from older versions are rejected with a clear decode error; recompile stale artifacts |
 | Compiler internals (`src/`, `bootstrap/` layout, helper names, generated C/IR text) | **Not stable** | May change in any release; golden snapshots exist to detect unintended drift, not as a compatibility promise |
 | Diagnostic wording, benchmark numbers, performance, `unchecked`/internal names, deferred features | **Not stable** | May change without notice; performance is gated, not guaranteed |
+| Release artifact set (`aegir-<version>.tar.gz`, `.sha256`, CycloneDX SBOM, provenance JSON, `SHA256SUMS`, `SHA256SUMS.sig`) | **Stable format** | Checksums/SBOM/provenance/signature formats and verification fail-closed policy follow `docs/internals/release-process.md`; signing keys rotate via a new version, never by re-signing old tags |
 
 ## Versioning
 
