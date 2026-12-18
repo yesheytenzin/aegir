@@ -1,0 +1,14 @@
+// expect: 9
+void worker(chan c) {
+    chan_send(c, 4);
+}
+
+i32 main() {
+    chan c = chan_create(1);
+    Thread t = spawn worker(c);
+    i64 v = 0;
+    chan_recv(c, &mut v);
+    join(t);
+    print_i64(v + 5); print_nl();
+    return 0;
+}

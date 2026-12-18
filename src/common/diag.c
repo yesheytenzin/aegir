@@ -93,6 +93,7 @@ const char *diag_code_str(DiagCode code) {
     case E0344: return "E0344";
     case E0345: return "E0345";
     case E0346: return "E0346";
+    case E0347: return "E0347";
     }
     return "";
 }
@@ -160,6 +161,7 @@ const char *diag_base_message(DiagCode code) {
     case E0344: return "invalid index or size";
     case E0345: return "invalid package manifest";
     case E0346: return "package resolution error";
+    case E0347: return "removed or changed syntax";
     }
     return "";
 }

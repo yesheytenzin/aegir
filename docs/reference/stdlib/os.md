@@ -5,8 +5,9 @@
 Portable OS-facing wrappers over runtime concurrency handles and static
 platform information.
 
-Process spawning, clocks, and filesystem/environment access are deferred
-beyond M4 (see spec/features.toml). No global mutable state is introduced.
+Process spawning, clocks, and full filesystem/environment access are deferred
+beyond M5 (bounded `fs_*` primitives live in core; see spec/features.toml).
+No global mutable state is introduced.
 
 Stability: stable.
 Return the target platform name for this build ("linux" on Linux targets).
@@ -48,6 +49,7 @@ i32 main() {
 Create a channel handle wrapping the runtime channel primitive.
 
 Stability: stable.
+@deprecated 0.6.0-m5 chan_create (use the chan_create builtin instead)
 - `capacity`: bounded capacity (> 0) or <= 0 for unbounded
 Returns: new channel handle
 Note: allocates runtime channel state
@@ -64,6 +66,7 @@ i32 main() {
 Send an i64 message on a channel.
 
 Stability: stable.
+@deprecated 0.6.0-m5 chan_send (use the chan_send builtin instead)
 - `c`: channel handle
 - `value`: message to send
 Returns: true when sent, false when the channel is closed
@@ -81,6 +84,7 @@ i32 main() {
 Receive an i64 message into `out`, returning false when closed/drained.
 
 Stability: stable.
+@deprecated 0.6.0-m5 chan_recv (use the chan_recv builtin instead)
 - `c`: channel handle
 - `out`: destination reference
 Returns: true when a message was received
@@ -100,6 +104,7 @@ i32 main() {
 Close a channel handle.
 
 Stability: stable.
+@deprecated 0.6.0-m5 chan_close (use the chan_close builtin instead)
 - `c`: channel handle
 Note: O(1)
 ```agr

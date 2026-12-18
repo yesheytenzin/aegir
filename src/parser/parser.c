@@ -1,6 +1,7 @@
 #include "parser/parser.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "common/util.h"
@@ -74,6 +75,26 @@ typedef struct ClauseVec {
 static bool fail(Parser *p, DiagCode code, size_t offset, const char *detail) {
     diag_set(p->diag, code, offset, detail);
     return false;
+}
+
+static bool fail_ident_expected(Parser *p, const Token *tok,
+                                const char *default_detail) {
+    if (tok->kind == TK_KW_FOR || tok->kind == TK_KW_IMPORT) {
+        size_t local = tok->span.offset - p->base;
+        size_t len = tok->span.len;
+        char detail[200];
+        if (local > p->src->len) {
+            local = p->src->len;
+        }
+        if (len > 32u) {
+            len = 32u;
+        }
+        snprintf(detail, sizeof(detail),
+                 "'%.*s' is a reserved keyword since 0.5.0-m4; rename the identifier (see docs/guide/migration/0.5.0-m4.md)",
+                 (int)len, (const char *)p->src->data + local);
+        return fail(p, E0347, tok->span.offset, detail);
+    }
+    return fail(p, E0202, tok->span.offset, default_detail);
 }
 
 static const Token *peek(const Parser *p) {
@@ -1059,7 +1080,9 @@ static bool is_local_decl_start(const Parser *p) {
     if (i + 1 >= count) {
         return false;
     }
-    if (p->tokens->items[i].kind != TK_IDENT) {
+    if (p->tokens->items[i].kind != TK_IDENT &&
+        p->tokens->items[i].kind != TK_KW_FOR &&
+        p->tokens->items[i].kind != TK_KW_IMPORT) {
         return false;
     }
     return p->tokens->items[i + 1].kind == TK_ASSIGN ||
@@ -1081,7 +1104,7 @@ static Stmt *parse_local_decl(Parser *p) {
     }
     name_tok = peek(p);
     if (name_tok->kind != TK_IDENT) {
-        fail(p, E0202, name_tok->span.offset, "expected identifier");
+        fail_ident_expected(p, name_tok, "expected identifier");
         return NULL;
     }
     advance(p);
@@ -1706,7 +1729,7 @@ static bool parse_param(Parser *p, Param *out) {
     }
     name_tok = peek(p);
     if (name_tok->kind != TK_IDENT) {
-        fail(p, E0202, name_tok->span.offset, "expected identifier");
+        fail_ident_expected(p, name_tok, "expected identifier");
         return false;
     }
     advance(p);
@@ -1730,7 +1753,7 @@ static FunctionDecl *parse_function(Parser *p) {
     }
     name_tok = peek(p);
     if (name_tok->kind != TK_IDENT) {
-        fail(p, E0202, name_tok->span.offset, "expected identifier");
+        fail_ident_expected(p, name_tok, "expected identifier");
         return NULL;
     }
     advance(p);
@@ -1880,7 +1903,7 @@ static FunctionDecl *parse_extern(Parser *p) {
     }
     name_tok = peek(p);
     if (name_tok->kind != TK_IDENT) {
-        fail(p, E0202, name_tok->span.offset, "expected identifier");
+        fail_ident_expected(p, name_tok, "expected identifier");
         return NULL;
     }
     advance(p);
@@ -1969,7 +1992,7 @@ static StructDecl *parse_struct(Parser *p) {
     advance(p); /* struct */
     name_tok = peek(p);
     if (name_tok->kind != TK_IDENT) {
-        fail(p, E0202, name_tok->span.offset, "expected type name");
+        fail_ident_expected(p, name_tok, "expected type name");
         return NULL;
     }
     advance(p);
@@ -1997,7 +2020,7 @@ static StructDecl *parse_struct(Parser *p) {
         }
         t = peek(p);
         if (t->kind != TK_IDENT) {
-            fail(p, E0202, t->span.offset, "expected field name");
+            fail_ident_expected(p, t, "expected field name");
             return NULL;
         }
         advance(p);
@@ -2039,7 +2062,7 @@ static EnumDecl *parse_enum(Parser *p) {
     advance(p); /* enum */
     name_tok = peek(p);
     if (name_tok->kind != TK_IDENT) {
-        fail(p, E0202, name_tok->span.offset, "expected type name");
+        fail_ident_expected(p, name_tok, "expected type name");
         return NULL;
     }
     advance(p);

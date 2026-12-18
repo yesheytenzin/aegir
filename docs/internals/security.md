@@ -1,6 +1,6 @@
-# Aegir security and threat model (M4)
+# Aegir security and threat model (M5)
 
-This document is normative for the M4 toolchain's security posture. It is
+This document is normative for the M5 toolchain's security posture. It is
 paired with [`spec/`](../../spec/00-overview.md), [`SECURITY.md`](../../SECURITY.md),
 and [`docs/internals/trusted-core.md`](trusted-core.md).
 
@@ -14,7 +14,7 @@ and [`docs/internals/trusted-core.md`](trusted-core.md).
    that corrupt files are security bugs.
 3. **Source privacy** — source, manifests, LSP buffers/logs, proof cache,
    package cache, and reports remain under user control; nothing is sent to
-   the network (M4 has no network fetch/registry client).
+   the network (M5 has no network fetch/registry client).
 4. **Release artifacts and supply chain** — source tarballs, checksums,
    version consistency, pinned CI actions, no unpinned third-party actions;
    path dependencies are local and never execute build scripts.
@@ -61,7 +61,7 @@ and [`docs/internals/trusted-core.md`](trusted-core.md).
 
 ## Unsafe / FFI / trusted core
 
-The TCB is in [`docs/internals/trusted-core.md`](trusted-core.md). M4 has no
+The TCB is in [`docs/internals/trusted-core.md`](trusted-core.md). M5 has no
 `unchecked` blocks/raw-pointer/pointer-string FFI; stdlib avoids `unchecked`
 entirely. The allocator/string/buffer primitives live in `librt` and are
 covered by ASan/UBSan and conformance/security tests. Every `extern "C"`
@@ -88,3 +88,20 @@ concurrency/FFI/input-boundary behavior is in
 Follow [`SECURITY.md`](../../SECURITY.md). Include compiler version, command
 line, input, observed sanitizer/crash output, and whether a release artifact
 or CI secret could be affected.
+
+## M5 additions
+
+* File/argument builtins are bounded: `fs_read_file` reads at most 4 MiB,
+  rejects embedded NUL bytes in paths and paths longer than the 4096-byte stack
+  buffer, and returns `false` on failure; `fs_write_file` uses explicit
+  `open`/`write` loops and `false` on failure; `arg_at` bounds-checks indices
+  and caps argument length at 65,535 bytes.
+* `lang fix` preflights every input before writing, applies fixes in
+  deterministic non-overlapping order, and uses temp+rename atomic writes;
+  parse/type errors never leave partial edits; `--check` never mutates.
+* The bootstrap subset compiler uses fixed buffers and explicit
+  bounds/length checks, rejects unsupported constructs cleanly, never executes
+  source or shells out, and its `stage0` pin is verified with SHA-256 before
+  building. `bootstrap/` source is treated as trusted repository code, but its
+  input (`.agr` source it compiles) follows the same untrusted-input discipline
+  as the host compiler (bounded tables, no implicit allocation).

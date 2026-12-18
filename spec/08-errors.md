@@ -1,4 +1,4 @@
-# Aegir M4 — Errors, Diagnostics, Traps, and Exit Codes
+# Aegir M5 — Errors, Diagnostics, Traps, and Exit Codes
 
 This section is normative. The registry of every diagnostic and trap code is
 `spec/diagnostics.md` (numbered `§09`).

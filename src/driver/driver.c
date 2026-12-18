@@ -34,6 +34,7 @@
 #include "parser/parser.h"
 #include "sema/sema.h"
 #include "verify/verify.h"
+#include "runtime/rt.h"
 #include "tools/fmt.h"
 #include "tools/lint.h"
 #include "tools/doc.h"
@@ -43,15 +44,15 @@
 #include "vm/vm.h"
 
 #ifndef AEGIR_VERSION
-#define AEGIR_VERSION "0.5.0-m4"
+#define AEGIR_VERSION "0.6.0-m5"
 #endif
 static const char *const VERSION_LINE = "aegir " AEGIR_VERSION "\n";
 static const char *const USAGE_LINE =
     "usage: lang <command> [options] [args] (see 'lang --help')\n"
-    "commands: run build check verify fmt lint doc test lsp bench version "
+    "commands: run build check verify fmt lint fix doc test lsp bench version "
     "add remove update tree fetch vendor\n";
 static const char *const HELP_TEXT =
-    "lang - Aegir compiler, VM, native C backend, and toolchain (M4)\n"
+    "lang - Aegir compiler, VM, native C backend, and toolchain (M5)\n"
     "\n"
     "usage:\n"
     "  lang run <file.agr> [--release] [--json] [-v] [--locked]\n"
@@ -66,6 +67,7 @@ static const char *const HELP_TEXT =
     "              [--timeout <ms>] [--solver <path>] [--allow-runtime] [-v]\n"
     "  lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]\n"
     "  lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]\n"
+    "  lang fix [files...] [--rule <name>] [--check] [--json] [--write]\n"
     "  lang doc [check|build] [--check] [--build] [--json]\n"
     "  lang test [paths...] [-run <regex>] [--docs] [--native] [--json]\n"
     "  lang lsp [--stdio]\n"
@@ -86,7 +88,8 @@ static const char *const HELP_TEXT =
     "  check    parse and typecheck without lowering or executing\n"
     "  verify   extract and discharge contract proof obligations\n"
     "  fmt      format sources to the canonical style (--check/--stdin)\n"
-    "  lint     run typed-AST lint rules W0101-W0106/W0199 (--fix)\n"
+    "  lint     run typed-AST lint/deprecation rules W0101-W0106/W0199/W0200 (--fix)\n"
+    "  fix      apply deterministic migration/codemod rules (--check/--json)\n"
     "  doc      validate/generate docs/reference/stdlib from doc comments\n"
     "  test     run conformance/stdlib/example tests and doc examples\n"
     "  lsp      JSON-RPC 2.0 language server over stdio\n"
@@ -237,10 +240,30 @@ static const char *suggest_among(const char *tok, const char *const *opts,
 
 static int usage_error_quoted(const char *prefix, const char *tok,
                               const char *suffix) {
+    static const char *const flags[] = {
+        "--release", "--json", "-v", "--locked", "--offline", "--no-cache",
+        "--features", "--emit", "--emit=c", "--emit=ir", "-o", "--link",
+        "--backend=c", "--no-check-elision", "--check", "--stdin",
+        "--line-width", "--fix", "--allow", "--deny", "--rule", "--write",
+        "--docs", "--native", "--run", "--list", "--timeout", "--solver",
+        "--allow-runtime", "--iterations", "--out", "--path", "--build",
+        "--stdio", "--compile", "--color", "--no-color", "--max-errors",
+        "-O0", "-O1", "-O2", "-O3", "-h", "--help"
+    };
     err_str("lang: error: ");
     err_str(prefix);
     err_str(tok);
     err_str(suffix);
+    if (strcmp(prefix, "unknown option '") == 0 &&
+        strcmp(suffix, "'") == 0) {
+        const char *sug = suggest_among(tok, flags,
+                                        sizeof(flags) / sizeof(flags[0]));
+        if (sug != NULL) {
+            err_str(" (did you mean '");
+            err_str(sug);
+            err_str("'?)");
+        }
+    }
     err_str("\n");
     err_str(USAGE_LINE);
     return 2;
@@ -409,6 +432,14 @@ typedef struct BuildOptions {
     size_t nlinks;
     bool no_cache;
     PkgContext *pkg;
+    char *const *prog_args;
+    size_t nprog_args;
+    bool capture;
+    bool ran;
+    char *cap_out;
+    size_t cap_out_len;
+    char *cap_err;
+    size_t cap_err_len;
 } BuildOptions;
 
 static char *xstrdup(const char *s) {
@@ -840,7 +871,248 @@ static bool copy_binary_atomic(const char *src, const char *dst) {
     return n == 0;
 }
 
-static int build_native(const BuildOptions *bo, bool run_after,
+static bool read_fd_all_buf(int fd, char **out, size_t *out_len) {
+    size_t cap = 4096;
+    size_t len = 0;
+    char *buf = (char *)malloc(cap);
+    if (buf == NULL) {
+        return false;
+    }
+    for (;;) {
+        ssize_t n;
+        if (len == cap) {
+            char *tmp;
+            if (cap > (1u << 26)) {
+                break;
+            }
+            cap *= 2u;
+            tmp = (char *)realloc(buf, cap);
+            if (tmp == NULL) {
+                free(buf);
+                return false;
+            }
+            buf = tmp;
+        }
+        n = read(fd, buf + len, cap - len);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            free(buf);
+            return false;
+        }
+        if (n == 0) {
+            break;
+        }
+        len += (size_t)n;
+    }
+    *out = buf;
+    *out_len = len;
+    return true;
+}
+
+static int open_capture_files(int *fd_out, int *fd_err, char **path_out,
+                              char **path_err) {
+    char tmpl_out[] = "/tmp/aegir-cap-o-XXXXXX";
+    char tmpl_err[] = "/tmp/aegir-cap-e-XXXXXX";
+    int fo = mkstemp(tmpl_out);
+    int fe;
+    if (fo < 0) {
+        return -1;
+    }
+    fe = mkstemp(tmpl_err);
+    if (fe < 0) {
+        close(fo);
+        unlink(tmpl_out);
+        return -1;
+    }
+    *fd_out = fo;
+    *fd_err = fe;
+    *path_out = xstrdup(tmpl_out);
+    *path_err = xstrdup(tmpl_err);
+    return 0;
+}
+
+static int run_process_capture(char *const argv[], char **out,
+                               size_t *out_len, char **err, size_t *err_len) {
+    int fo = -1;
+    int fe = -1;
+    char *po = NULL;
+    char *pe = NULL;
+    pid_t pid;
+    int status = 0;
+    int result;
+    int rfd;
+    *out = NULL;
+    *err = NULL;
+    *out_len = 0;
+    *err_len = 0;
+    if (open_capture_files(&fo, &fe, &po, &pe) != 0) {
+        return -1;
+    }
+    pid = fork();
+    if (pid < 0) {
+        close(fo);
+        close(fe);
+        unlink(po);
+        unlink(pe);
+        free(po);
+        free(pe);
+        return -1;
+    }
+    if (pid == 0) {
+        dup2(fo, 1);
+        dup2(fe, 2);
+        close(fo);
+        close(fe);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(fo);
+    close(fe);
+    for (;;) {
+        pid_t r = waitpid(pid, &status, 0);
+        if (r < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            result = -1;
+            goto done;
+        }
+        break;
+    }
+    if (WIFEXITED(status)) {
+        result = WEXITSTATUS(status);
+    } else if (WIFSIGNALED(status)) {
+        result = 128 + WTERMSIG(status);
+    } else {
+        result = 1;
+    }
+    rfd = open(po, O_RDONLY);
+    if (rfd >= 0) {
+        (void)read_fd_all_buf(rfd, out, out_len);
+        close(rfd);
+    }
+    rfd = open(pe, O_RDONLY);
+    if (rfd >= 0) {
+        (void)read_fd_all_buf(rfd, err, err_len);
+        close(rfd);
+    }
+done:
+    unlink(po);
+    unlink(pe);
+    free(po);
+    free(pe);
+    return result;
+}
+
+static void print_json_bytes(const char *data, size_t len) {
+    size_t i;
+    putchar('"');
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)data[i];
+        if (c == '"' || c == '\\') {
+            putchar('\\');
+            putchar((int)c);
+        } else if (c == '\n') {
+            fputs("\\n", stdout);
+        } else if (c == '\r') {
+            fputs("\\r", stdout);
+        } else if (c == '\t') {
+            fputs("\\t", stdout);
+        } else if (c < 0x20u) {
+            printf("\\u%04x", (unsigned)c);
+        } else {
+            putchar((int)c);
+        }
+    }
+    putchar('"');
+}
+
+static void print_run_json(int exit_code, bool trapped, const char *out,
+                           size_t out_len, const char *err, size_t err_len) {
+    printf("{\"schema_version\":1,\"diagnostics\":[],\"exit_code\":%d,"
+           "\"ok\":%s,\"trapped\":%s,\"stdout\":",
+           exit_code, (exit_code == 0 && !trapped) ? "true" : "false",
+           trapped ? "true" : "false");
+    print_json_bytes(out != NULL ? out : "", out_len);
+    printf(",\"stderr\":");
+    print_json_bytes(err != NULL ? err : "", err_len);
+    printf("}\n");
+    fflush(stdout);
+}
+
+static int run_vm_file_capture(const char *path, StageTimes *st, char **out,
+                               size_t *out_len, char **err, size_t *err_len,
+                               bool *ran) {
+    CompileResult c;
+    int rc;
+    int fo = -1;
+    int fe = -1;
+    int save_o = -1;
+    int save_e = -1;
+    char *po = NULL;
+    char *pe = NULL;
+    *out = NULL;
+    *err = NULL;
+    *out_len = 0;
+    *err_len = 0;
+    *ran = false;
+    rc = compile_source_path(path, &c, st);
+    if (rc != 0) {
+        return rc;
+    }
+    if (open_capture_files(&fo, &fe, &po, &pe) != 0) {
+        compile_result_destroy(&c);
+        return 1;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    save_o = dup(1);
+    save_e = dup(2);
+    if (save_o < 0 || save_e < 0 || dup2(fo, 1) < 0 || dup2(fe, 2) < 0) {
+        if (save_o >= 0) close(save_o);
+        if (save_e >= 0) close(save_e);
+        close(fo);
+        close(fe);
+        unlink(po);
+        unlink(pe);
+        free(po);
+        free(pe);
+        compile_result_destroy(&c);
+        return 1;
+    }
+    close(fo);
+    close(fe);
+    *ran = true;
+    rc = run_vm_program(c.prog, c.vsrc != NULL ? c.vsrc : &c.src, path, st);
+    fflush(stdout);
+    fflush(stderr);
+    dup2(save_o, 1);
+    dup2(save_e, 2);
+    close(save_o);
+    close(save_e);
+    {
+        int rfd = open(po, O_RDONLY);
+        if (rfd >= 0) {
+            (void)read_fd_all_buf(rfd, out, out_len);
+            close(rfd);
+        }
+        rfd = open(pe, O_RDONLY);
+        if (rfd >= 0) {
+            (void)read_fd_all_buf(rfd, err, err_len);
+            close(rfd);
+        }
+    }
+    unlink(po);
+    unlink(pe);
+    free(po);
+    free(pe);
+    compile_result_destroy(&c);
+    return rc;
+}
+
+static int build_native(BuildOptions *bo, bool run_after,
                         StageTimes *st) {
     CompileResult c;
     BcModule *mod = NULL;
@@ -1039,10 +1311,22 @@ static int build_native(const BuildOptions *bo, bool run_after,
         (void)pkg_cache_store_file(bo->pkg, out_path);
     }
     if (run_after) {
-        char *child_argv[2];
-        child_argv[0] = out_path;
-        child_argv[1] = NULL;
-        result = run_process(child_argv);
+        char *child_argv[260];
+        size_t ci = 0;
+        size_t pi;
+        child_argv[ci++] = out_path;
+        for (pi = 0; pi < bo->nprog_args && ci + 2u < sizeof(child_argv) / sizeof(child_argv[0]); pi++) {
+            child_argv[ci++] = bo->prog_args[pi];
+        }
+        child_argv[ci] = NULL;
+        if (bo->capture) {
+            result = run_process_capture(child_argv, &bo->cap_out,
+                                         &bo->cap_out_len, &bo->cap_err,
+                                         &bo->cap_err_len);
+        } else {
+            result = run_process(child_argv);
+        }
+        bo->ran = true;
     } else {
         result = 0;
     }
@@ -1223,6 +1507,8 @@ static int cmd_run(int argc, char **argv) {
     int i = 2;
     int rc;
     bool saw_dashdash = false;
+    char *prog_args[256];
+    size_t nprog_args = 0;
     PkgOptions po;
     PkgContext pkg;
     memset(&st, 0, sizeof(st));
@@ -1234,7 +1520,11 @@ static int cmd_run(int argc, char **argv) {
             break;
         }
         if (strcmp(tok, "--") == 0) {
+            int ai;
             saw_dashdash = true;
+            for (ai = i + 1; ai < argc && nprog_args < 256; ai++) {
+                prog_args[nprog_args++] = argv[ai];
+            }
             break;
         }
         if (strcmp(tok, "--release") == 0) {
@@ -1289,6 +1579,9 @@ static int cmd_run(int argc, char **argv) {
         bo.release = true;
         bo.verbose = verbose;
         bo.json = json;
+        bo.capture = json;
+        bo.prog_args = prog_args;
+        bo.nprog_args = nprog_args;
         if (!po.no_cache && pkg.active) {
             pkg_compute_cache_key(&pkg, &po, AEGIR_VERSION);
             bo.pkg = &pkg;
@@ -1299,17 +1592,52 @@ static int cmd_run(int argc, char **argv) {
         g_json_diags = json;
         rc = build_native(&bo, true, &st);
         g_json_diags = false;
-        timing_output(&st, verbose, json);
+        if (json && bo.ran) {
+            timing_output(&st, verbose, true);
+            print_run_json(rc, rc == 101, bo.cap_out, bo.cap_out_len,
+                           bo.cap_err, bo.cap_err_len);
+        } else {
+            timing_output(&st, verbose, json);
+        }
+        free(bo.cap_out);
+        free(bo.cap_err);
         pkg_context_free(&pkg);
         return rc;
     }
-    if (saw_dashdash) {
-        /* Remaining args are accepted and ignored (no argv builtin). */
+    {
+        char *vm_argv[257];
+        size_t ai;
+        vm_argv[0] = (char *)"aegir";
+        for (ai = 0; ai < nprog_args; ai++) {
+            vm_argv[ai + 1u] = prog_args[ai];
+        }
+        vm_argv[nprog_args + 1u] = NULL;
+        rt_set_program_args((int)(nprog_args + 1u), vm_argv);
     }
     g_json_diags = json;
-    rc = run_vm_file(path, &st);
-    g_json_diags = false;
-    timing_output(&st, verbose, json);
+    if (json) {
+        char *cap_out = NULL;
+        char *cap_err = NULL;
+        size_t cap_out_len = 0;
+        size_t cap_err_len = 0;
+        bool ran = false;
+        rc = run_vm_file_capture(path, &st, &cap_out, &cap_out_len, &cap_err,
+                                 &cap_err_len, &ran);
+        g_json_diags = false;
+        if (ran) {
+            timing_output(&st, verbose, true);
+            print_run_json(rc, rc == 101, cap_out, cap_out_len, cap_err,
+                           cap_err_len);
+        } else {
+            timing_output(&st, verbose, json);
+        }
+        free(cap_out);
+        free(cap_err);
+    } else {
+        rc = run_vm_file(path, &st);
+        g_json_diags = false;
+        timing_output(&st, verbose, json);
+    }
     pkg_context_free(&pkg);
     return rc;
 }
@@ -1708,6 +2036,17 @@ static int driver_dispatch(int argc, char **argv) {
     if (strcmp(cmd, "version") == 0) {
         if (argc > 2) {
             const char *tok = argv[2];
+            if (argc == 3 && strcmp(tok, "--json") == 0) {
+                char buf[256];
+                int n = snprintf(buf, sizeof(buf),
+                                 "{\"schema_version\":1,\"version\":\"%s\",\"compiler\":\"aegir %s\"}\n",
+                                 AEGIR_VERSION, AEGIR_VERSION);
+                if (n <= 0 || (size_t)n >= sizeof(buf) ||
+                    !io_write_all(1, buf, (size_t)n)) {
+                    return 1;
+                }
+                return 0;
+            }
             if (tok[0] == '-') {
                 return usage_error_quoted("unknown option '", tok, "'");
             }
@@ -1749,6 +2088,9 @@ static int driver_dispatch(int argc, char **argv) {
     if (strcmp(cmd, "lint") == 0) {
         return cmd_lint(argc, argv);
     }
+    if (strcmp(cmd, "fix") == 0) {
+        return cmd_fix(argc, argv);
+    }
     if (strcmp(cmd, "doc") == 0) {
         return cmd_doc(argc, argv);
     }
@@ -1766,8 +2108,8 @@ static int driver_dispatch(int argc, char **argv) {
     }
     {
         static const char *const cmds[] = {
-            "run", "build", "check", "verify", "fmt", "lint", "doc", "test",
-            "lsp", "bench", "add", "remove", "update", "tree", "fetch",
+            "run", "build", "check", "verify", "fmt", "lint", "fix", "doc",
+            "test", "lsp", "bench", "add", "remove", "update", "tree", "fetch",
             "vendor", "version", "--help"
         };
         const char *sug = suggest_among(cmd, cmds,

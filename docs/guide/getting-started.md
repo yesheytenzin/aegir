@@ -1,10 +1,10 @@
-# Getting started with Aegir M4
+# Getting started with Aegir M5
 
-By the end of this guide you can build the M4 compiler, run and check `.agr`
+By the end of this guide you can build the M5 compiler, run and check `.agr`
 programs, and write small programs using variables, types, control flow,
 functions, and the built-in print functions.
 
-This guide applies to Aegir `0.5.0-m4` (M4). The [normative
+This guide applies to Aegir `0.6.0-m5` (M5). The [normative
 specification](../../spec/00-overview.md) is the source of truth; the
 [language reference](../reference/language.md) has the complete rules.
 
@@ -34,10 +34,10 @@ build/release/lang --help
 `lang version` prints:
 
 ```text
-aegir 0.5.0-m4
+aegir 0.6.0-m5
 ```
 
-M4 offers `lang run <file.agr>` (VM or `--release` native), `lang build <file.agr>`
+M5 offers `lang run <file.agr>` (VM or `--release` native), `lang build <file.agr>`
 `lang check <file.agr>`, `lang version`, and `lang --help`. See the [CLI
 reference](../reference/cli.md).
 
@@ -391,6 +391,7 @@ Expected output:
 - [Migration notes](migration/0.2.0-m1.md) — M0 to M1 changes.
 - [Guide chapters](README.md) — modules, stdlib, collections/errors, and tools.
 - [Migration notes 0.5.0-m4](migration/0.5.0-m4.md) — M3 to M4 changes.
+- [Migration notes 0.6.0-m5](migration/0.6.0-m5.md) — M4 to M5 deprecations, fixes, and self-hosting.
 - [Migration notes 0.4.0-m3](migration/0.4.0-m3.md) — M2 to M3 changes.
 - [Normative specification](../../spec/00-overview.md) — the authority for all
   M2 behavior.

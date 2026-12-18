@@ -1,0 +1,10 @@
+// test: bootstrap file/arg builtins (conformance smoke)
+// expect: 0
+// expect: 
+// expect: true
+i32 main() {
+    print_i32(arg_count()); print_nl();
+    print_str(arg_at(0)); print_nl();
+    print_bool(fs_exists(".")); print_nl();
+    return 0;
+}

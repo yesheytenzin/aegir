@@ -1,6 +1,6 @@
-# Aegir M4 — Overview
+# Aegir M5 — Overview
 
-This document is the entry point of the normative Aegir M4 specification.
+This document is the entry point of the normative Aegir M5 specification.
 Aegir is a C-family systems programming language: braces delimit blocks,
 semicolons terminate statements, declarations are explicit and C-like, types are
 written before names, newlines are whitespace, and there is no automatic
@@ -8,12 +8,11 @@ semicolon insertion and no `:=` or type-inference binding syntax.
 
 ## §00.1 Status and scope
 
-**Status:** M4 (milestone 4, "usable language"), specification version
-`0.5.0-m4`.
+**Status:** M5 (milestone 5, "maturity"), specification version
+`0.6.0-m5`.
 
-M4 builds on M3's verified bytecode/IR/native pipeline, contracts/verification,
-debug info, concurrency, and FFI with the surfaces needed to write real
-programs: modules/imports and package loading, an in-language standard library
+M5 builds on M4's verified bytecode/IR/native pipeline, contracts/verification,
+debug info, concurrency, FFI, modules, stdlib and tooling with: modules/imports and package loading, an in-language standard library
 (`Option`/`Result` prelude, collections, strings, math, I/O, OS, testing),
 fixed-length arrays and indexing, C-style `for` loops, string builtins,
 `assert`, heap/slot-buffer primitives, generic structs/enums/functions with
@@ -26,8 +25,20 @@ server (`lang lsp`), benchmark CLI (`lang bench`), and package commands
 `lang.toml` manifests, `lang.lock`, vendoring/offline mode, and a
 content-addressed native build cache.
 
-The implementation is a C11 compiler with the M1–M3 front end extended for M4,
-a typed bytecode v5 VM (`lang run`), a native C emitter compiled by the system
+M5 builds on M4 with compatibility/migration tooling (`lang fix`, deprecation
+warning `W0200`, migration diagnostic `E0347`, stability policy and a versioned
+compatibility corpus), agent-ergonomics guarantees (uniform versioned JSON,
+determinism tests, single `make gate`, agent evaluation harness), community
+process/templates and a tested onboarding walkthrough, and a real self-hosting
+**subset** compiler under `bootstrap/` with pinned stage0, stage1/stage2/stage3
+fixpoint equality, dual stdlib subset compilation, and reproducible offline
+bootstrap (`spec/bootstrap.md` §19). Five bounded file/argument builtins are
+added for the bootstrap lane. Bytecode/IR is version 6 and runtime ABI is 4.
+Full-language self-hosting, LLVM/direct backends, and the previously deferred
+language features remain deferred.
+
+The implementation is a C11 compiler with the M1–M4 front end extended for M5,
+a typed bytecode v6 VM (`lang run`), a native C emitter compiled by the system
 `cc` (`lang build`), an independent Python reference interpreter, a `librt`
 runtime shared by the VM and native code, a verifier module (`src/verify`),
 tool modules (`src/tools`), an in-repo stdlib written in Aegir (`stdlib/`),
@@ -45,7 +56,7 @@ The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHALL**, **SHOULD**,
 **SHOULD NOT**, **MAY**, and **OPTIONAL** are to be interpreted as described
 in RFC 2119.
 
-* A **conforming M4 implementation** MUST accept every program that this
+* A **conforming M5 implementation** MUST accept every program that this
   specification and `grammar/grammar.ebnf` define as valid, MUST produce the
   observable behavior specified in `spec/04-expressions.md`,
   `spec/05-statements.md`, `spec/06-declarations.md`,
@@ -59,7 +70,7 @@ in RFC 2119.
   bytes, and the process exit code. Everything else (internal IR, bytecode
   encoding, memory layout of compiler data structures, buffering strategy) is
   an implementation detail unless a rule says otherwise.
-* A well-typed M4 program MUST NOT invoke undefined behavior in the language.
+* A well-typed M5 program MUST NOT invoke undefined behavior in the language.
   Every defined runtime failure is a **trap** with a registered `R####` code
   (`spec/08-errors.md`). Compiler bugs are internal errors (`E0000`).
 * Where a rule gives a diagnostic code, the implementation MUST emit that code
@@ -79,11 +90,11 @@ in RFC 2119.
    arithmetic either has a defined result or traps. There is no implicit
    numeric conversion, no truthiness, no `null`, no garbage collector, and no
    undefined behavior in well-typed programs.
-3. **Small, machine-checkable surface.** M4 has 31 keywords, 10 built-in type
+3. **Small, machine-checkable surface.** M5 has 31 keywords, 10 built-in type
    keywords (plus predeclared `Thread`/`buf` identifiers and prelude
    `Option`/`Result`), structs/enums (generic and nested), fixed arrays,
-   parameter-only references, 34 runtime builtins, 60 compile-time diagnostic
-   codes, 14 runtime trap codes, and 7 lint warning codes
+   parameter-only references, 39 runtime builtins, 61 compile-time diagnostic
+   codes, 14 runtime trap codes, and 8 lint warning codes
    (`spec/diagnostics.md`), governed by `spec/budgets.toml`.
 4. **Fast feedback for agents and tools.** Diagnostics are stable, code-tagged,
    single-line-header plus caret-rendered, and deterministic, with versioned
@@ -100,7 +111,7 @@ in RFC 2119.
    lockfile-pinned, offline/vendor-capable, and cache builds by content hash;
    nothing in the toolchain shells out to build scripts or runs network code.
 
-## §00.4 M4 execution model
+## §00.4 M5 execution model
 
 A program is compiled in-process as follows (normative details in §08.1,
 §12.1, §14.1, and §15.4):
@@ -123,7 +134,7 @@ A program is compiled in-process as follows (normative details in §08.1,
    version 5.
 6. **Verify** the module; run the cheap verified optimizer at `-O1` or above
    (default `-O2` for native builds, verifier around every pass).
-7. **Dev path (`lang run`):** encode the module to bytecode v5, decode it
+7. **Dev path (`lang run`):** encode the module to bytecode v6, decode it
    (bounds-checked), verify the decoded module, and execute it on the
    stack-based VM starting at `main`.
 8. **Native path (`lang build`, `lang run --release`):** emit deterministic
@@ -147,7 +158,7 @@ traps exit with code `101` (§08).
 
 ## §00.5 Standard library and builtins
 
-M4 provides both predeclared runtime builtins (documented in §03.2, §03.17,
+M5 provides both predeclared runtime builtins (documented in §03.2, §03.17,
 §04.4, §04.18, `spec/concurrency.md`, and `spec/stdlib.md`) and an in-language
 standard library under `stdlib/` (`spec/stdlib.md` §18):
 
@@ -179,28 +190,30 @@ files. `extern "C"` declarations call host C symbols under the native backend
 only (`spec/ffi.md`). Contract clauses are not builtins: they are syntax
 attached to function and loop declarations (`spec/contracts.md`).
 
-## §00.6 Deferred beyond M4
+## §00.6 Deferred beyond M5
 
-The following are explicitly **not** part of M4. They are listed in
+The following are explicitly **not** part of M5. They are listed in
 `spec/features.toml` with status `deferred`; none of their syntax or semantics
-is accepted in M4.
+is accepted in M5. M5 ships a real self-hosting subset compiler (`bootstrap/`,
+`spec/bootstrap.md` §19); full-language self-hosting and host-compiler removal
+remain deferred here.
 
 | Area | Deferred items |
 |---|---|
 | Control flow | `loop`, `do`/`while`, labeled `break`/`continue`, `goto`, `defer`, match as an expression, wildcard/bool/integer patterns, match guards, `for` contracts/labels |
-| Declarations | global variables, constants, non-extern function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, self-hosting |
+| Declarations | global variables, constants, non-extern function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal |
 | Types | floats (`f32`/`f64`), `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, string indexing/ordering comparisons, reference locals/fields/returns, generic channel/mutex/atomic payloads, recursive-by-value aggregates, trait/interface constraints on type parameters |
 | Expressions | assignment as an expression, compound assignment (`+=`, ...), increments (`++`/`--`), bitwise and shift operators, ternary `?:`, string operators outside the builtin primitives, lambdas/closures |
 | Memory/FFI | RC/Arc, allocators as language syntax, destructors/`drop`, `unchecked` blocks, GC (never in the default model), escaping references, pointer/string/callback FFI, ownership transfer across FFI |
 | Concurrency | Send/Share opt-out/impl traits, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, RAII mutex guards, non-seq_cst atomic orderings |
 | Errors/verification | error values/`?`, exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification |
-| Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, incremental separate compilation/parallel package compilation, self-hosting, remote/git/registry package fetching, version solving, release artifact signing |
+| Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, incremental separate compilation/parallel package compilation, full-language self-hosting/host-compiler removal, remote/git/registry package fetching, version solving, release artifact signing, formatter config files/additional editor packages |
 
-Reserved words for deferred features are not added in M4; only the 31 keywords
-in §01.5 are reserved. M4 appends `import` and `for`. New diagnostic codes
-append after M3's E0333 (M4 adds `E0340`–`E0346`), traps after R0009 (M4 adds
-`R0010`–`R0013`), and lint warnings `W0101`–`W0106`/`W0199`; existing codes
-keep their meaning.
+Reserved words for deferred features are not added in M5; only the 31 keywords
+in §01.5 are reserved (M4 appended `import` and `for`; M5 adds none). New
+diagnostic codes append after E0346 (M5 adds `E0347`), traps after R0013 (none
+in M5), and lint warnings after W0199 (M5 adds `W0200`); existing codes keep
+their meaning. M5 adds the five file/argument builtins listed in §03.2.
 
 ## §00.7 Document map
 
@@ -217,13 +230,15 @@ keep their meaning.
 | `spec/08-errors.md` | diagnostic rendering, streams, exit codes, traps, build/backend errors |
 | `spec/concurrency.md` | M2 threads, channels, mutexes, atomics, Send/Share, trap-in-thread policy (§10) |
 | `spec/ffi.md` | M2 `extern "C"` declarations, types, layout, ownership and safety (§11) |
-| `spec/runtime.md` | native pipeline, bytecode v5, optimizer, librt ABI, layout, debug info, timing, security/gates (§12) |
+| `spec/runtime.md` | native pipeline, bytecode v6, optimizer, librt ABI, layout, debug info, timing, security/gates (§12) |
 | `spec/contracts.md` | contracts, runtime enforcement, verification obligations, solvers, waivers, cache, `lang verify` (§13) |
 | `spec/modules.md` | modules/imports, resolver search order, prelude auto-import, module limits (§14) |
 | `spec/packages.md` | `lang.toml`, `lang.lock`, resolution/vendor/offline, package commands, build cache (§15) |
 | `spec/style.md` | canonical formatter style, spacing, line breaking, comment preservation (§16) |
 | `spec/tooling.md` | `lang fmt`/`lint`/`doc`/`test`/`lsp`/`bench` contracts and JSON schemas (§17) |
 | `spec/stdlib.md` | stdlib module layout, prelude/collection/text/math/io/os/testing APIs (§18) |
+| `spec/bootstrap.md` | M5 bootstrap subset, stage graph/pinning, fixpoint, dual stdlib, retirement criteria (§19) |
+| `spec/compatibility.md` | M5 stability tiers, deprecation cycle, `lang fix`, removed syntax, compat corpus (§20) |
 | `spec/diagnostics.md` | normative registry of `E####`, `R####`, and `W####` codes |
 | `spec/features.toml` | feature matrix and conformance test paths |
 | `spec/version.md` | version alignment and compatibility |
@@ -271,7 +286,12 @@ tests (`tests/ffi`), golden IR/C snapshots (`tests/golden`), property tests
 security regression suite (`tests/security`), the gdb line-mapping test
 (`tests/debug`), example tests, and docs checks. `make unit`, `make fuzz`,
 `make tsan-test`, `make security`, `make verify`, `make gate`/`make ci-local`,
-and `make bench` cover host unit tests, libFuzzer targets, ThreadSanitizer
-concurrency, adversarial/security checks, contract verification, the mirrored
-CI gate sequence, and Aegir/C/Rust runtime + compile-time budgets
-respectively.
+`make compat-test`, `make fix-test`, `make agent-test`,
+`make onboarding-test`, `make bootstrap selfhost-test`, and `make bench` cover
+host unit tests, libFuzzer targets, ThreadSanitizer concurrency,
+adversarial/security checks, contract verification, compatibility/migration
+checks, deterministic agent-workflow checks, the clean-copy onboarding
+walkthrough, the self-hosting subset fixpoint/parity lane, the mirrored CI gate
+sequence, and Aegir/C/Rust runtime + compile-time budgets respectively. M5
+makes `make gate` the single documented definition-of-done command mirrored in
+README, CONTRIBUTING, CI, and `scripts/ci-local.sh`.

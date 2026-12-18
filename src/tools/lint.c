@@ -16,7 +16,7 @@
 #include "common/util.h"
 
 static const char *const LINT_CODES[] = {
-    "W0101", "W0102", "W0103", "W0104", "W0105", "W0106", "W0199"
+    "W0101", "W0102", "W0103", "W0104", "W0105", "W0106", "W0199", "W0200"
 };
 
 static bool lint_code_known(const char *code) {
@@ -338,6 +338,89 @@ static void scope_add_l(LintCtx *x, Ident name) {
     x->scope_names[si][x->scope_lens[si]++] = name;
 }
 
+/* Extract `@deprecated <since> <replacement> ...` from the contiguous /// doc
+ * block immediately preceding a function declaration. */
+static bool func_deprecated(const AegirCompile *c, const FunctionDecl *fn,
+                            char *out, size_t cap) {
+    const char *path = NULL;
+    size_t line = 0;
+    size_t col = 0;
+    size_t local = 0;
+    const SourceModule *mod = NULL;
+    size_t i;
+    if (fn == NULL || cap == 0) {
+        return false;
+    }
+    if (!aegir_compile_locate(c, fn->name_offset, &path, &line, &col,
+                              &local)) {
+        return false;
+    }
+    for (i = 0; i < c->map.nmods; i++) {
+        if (strcmp(c->map.mods[i].path, path) == 0) {
+            mod = &c->map.mods[i];
+            break;
+        }
+    }
+    if (mod == NULL || line <= 1) {
+        return false;
+    }
+    {
+        size_t l = line - 1;
+        while (l >= 1) {
+            size_t ls = 0;
+            size_t le = 0;
+            const char *p;
+            const char *end;
+            const char *hit = NULL;
+            source_line_bounds(mod->src, l, &ls, &le);
+            p = (const char *)mod->src->data + ls;
+            end = (const char *)mod->src->data + le;
+            while (p < end && (*p == ' ' || *p == '\t')) {
+                p++;
+            }
+            if ((size_t)(end - p) < 3 || p[0] != '/' || p[1] != '/' ||
+                p[2] != '/') {
+                break;
+            }
+            {
+                const char *q = p;
+                while (q + 11 <= end) {
+                    if (memcmp(q, "@deprecated", 11) == 0) {
+                        hit = q + 11;
+                        break;
+                    }
+                    q++;
+                }
+            }
+            if (hit != NULL) {
+                const char *q = hit;
+                const char *rs;
+                size_t rn;
+                while (q < end && (*q == ' ' || *q == '\t')) q++;
+                while (q < end && *q != ' ' && *q != '\t') q++;
+                while (q < end && (*q == ' ' || *q == '\t')) q++;
+                rs = q;
+                while (q < end && (isalnum((unsigned char)*q) || *q == '_' ||
+                                   *q == ':')) {
+                    q++;
+                }
+                rn = (size_t)(q - rs);
+                if (rn > 0 && rn + 1u < cap) {
+                    memcpy(out, rs, rn);
+                    out[rn] = '\0';
+                    return true;
+                }
+                return false;
+            }
+            if (l == 1) {
+                break;
+            }
+            l--;
+        }
+    }
+    return false;
+}
+
 static void lint_expr(LintCtx *x, Expr *e);
 static void lint_stmt(LintCtx *x, Stmt *st, bool control_body);
 
@@ -386,6 +469,22 @@ static void lint_expr(LintCtx *x, Expr *e) {
     case EX_CALL:
         for (i = 0; i < e->u.call.nargs; i++) {
             lint_expr(x, e->u.call.args[i]);
+        }
+        if (!e->call_is_builtin && e->call_target < x->prog->nfuncs) {
+            char rep[128];
+            if (func_deprecated(x->c, x->prog->funcs[e->call_target], rep,
+                                sizeof(rep))) {
+                char msg[256];
+                snprintf(msg, sizeof(msg),
+                         "use of deprecated item: use '%s' instead", rep);
+                (void)lint_push(&x->raw, "W0200", msg,
+                                e->u.call.callee.offset,
+                                e->u.call.callee.len, true,
+                                e->u.call.callee.offset,
+                                e->u.call.callee.offset +
+                                    e->u.call.callee.len,
+                                rep);
+            }
         }
         break;
     case EX_UNARY:
@@ -925,25 +1024,54 @@ static bool has_rule(const char *const *rules, size_t n, const char *code) {
     return false;
 }
 
-static bool apply_fixes_file(const char *path, LintResult *all, size_t *fixed) {
+static bool fix_code_selected(const LintIssue *it,
+                              const char *const *codes, size_t ncodes) {
+    size_t i;
+    if (!it->has_fix) {
+        return false;
+    }
+    if (ncodes == 0) {
+        return true;
+    }
+    for (i = 0; i < ncodes; i++) {
+        if (strcmp(codes[i], it->code) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool apply_fixes_select(const char *path, LintResult *all,
+                               const char *const *codes, size_t ncodes,
+                               bool write, size_t *fixed, bool *changed) {
     uint8_t *data = NULL;
     size_t len = 0;
     size_t i;
     LintIssue **fixes = NULL;
     size_t nfix = 0;
     size_t cap = 0;
-    if (!read_file_all(path, &data, &len)) {
-        return false;
-    }
+    *fixed = 0;
+    *changed = false;
     for (i = 0; i < all->count; i++) {
-        if (!all->items[i].has_fix) {
+        if (!fix_code_selected(&all->items[i], codes, ncodes)) {
             continue;
         }
         if (nfix == cap) {
             cap = cap == 0 ? 8 : cap * 2;
             fixes = (LintIssue **)realloc(fixes, cap * sizeof(LintIssue *));
+            if (fixes == NULL) {
+                return false;
+            }
         }
         fixes[nfix++] = &all->items[i];
+    }
+    if (nfix == 0) {
+        free(fixes);
+        return true;
+    }
+    if (!read_file_all(path, &data, &len)) {
+        free(fixes);
+        return false;
     }
     {
         size_t a;
@@ -951,7 +1079,12 @@ static bool apply_fixes_file(const char *path, LintResult *all, size_t *fixed) {
         for (a = 1; a < nfix; a++) {
             LintIssue *key = fixes[a];
             b = a;
-            while (b > 0 && fixes[b - 1]->fix_start > key->fix_start) {
+            while (b > 0 &&
+                   (fixes[b - 1]->fix_start > key->fix_start ||
+                    (fixes[b - 1]->fix_start == key->fix_start &&
+                     (fixes[b - 1]->fix_end > key->fix_end ||
+                      (fixes[b - 1]->fix_end == key->fix_end &&
+                       strcmp(fixes[b - 1]->code, key->code) > 0))))) {
                 fixes[b] = fixes[b - 1];
                 b--;
             }
@@ -1011,17 +1144,25 @@ static bool apply_fixes_file(const char *path, LintResult *all, size_t *fixed) {
         }
         memcpy(buf + blen, data + pos, len - pos);
         blen += len - pos;
-        if (!write_file_replace(path, (const uint8_t *)buf, blen)) {
-            free(buf);
-            free(fixes);
-            free(data);
-            return false;
+        *changed = (blen != len || memcmp(buf, data, len) != 0);
+        if (*changed && write) {
+            if (!write_file_replace(path, (const uint8_t *)buf, blen)) {
+                free(buf);
+                free(fixes);
+                free(data);
+                return false;
+            }
         }
         free(buf);
     }
     free(fixes);
     free(data);
     return true;
+}
+
+static bool apply_fixes_file(const char *path, LintResult *all, size_t *fixed) {
+    bool changed = false;
+    return apply_fixes_select(path, all, NULL, 0, true, fixed, &changed);
 }
 
 int cmd_lint(int argc, char **argv) {
@@ -1092,6 +1233,37 @@ int cmd_lint(int argc, char **argv) {
         return 2;
     }
     if (json) {
+        /* Preflight compile errors so --json always emits one diagnostics
+         * object (never a partially written array). */
+        for (i = 0; i < (int)nfiles; i++) {
+            AegirCompile c;
+            Diag diag;
+            int err_no = 0;
+            int lrc;
+            memset(&diag, 0, sizeof(diag));
+            lrc = aegir_compile_load_path(files[i], &c, &diag, &err_no, true);
+            if (lrc == 2) {
+                fprintf(stderr, "lang: error: cannot read '%s': %s\n",
+                        files[i], strerror(err_no));
+                aegir_compile_destroy(&c);
+                return 2;
+            }
+            if (lrc == 1) {
+                if (c.map.nmods > 0) {
+                    aegir_compile_render_diag(&c, files[i], &diag, true);
+                } else {
+                    diag_render_json(files[i], &c.src, &diag);
+                }
+                aegir_compile_destroy(&c);
+                return 1;
+            }
+            if (aegir_compile_check_library(&c, &diag) != 0) {
+                aegir_compile_render_diag(&c, files[i], &diag, true);
+                aegir_compile_destroy(&c);
+                return 1;
+            }
+            aegir_compile_destroy(&c);
+        }
         printf("{\"schema_version\":1,\"diagnostics\":[");
     }
     {
@@ -1162,11 +1334,31 @@ int cmd_lint(int argc, char **argv) {
                         json_escape(it->code);
                         printf(",\"message\":");
                         json_escape(it->message);
+                        size_t end_line = line;
+                        size_t end_col = col + it->len;
+                        const SourceModule *lmod = NULL;
+                        size_t mi;
+                        for (mi = 0; mi < c.map.nmods; mi++) {
+                            if (path != NULL &&
+                                strcmp(c.map.mods[mi].path, path) == 0) {
+                                lmod = &c.map.mods[mi];
+                                break;
+                            }
+                        }
+                        if (lmod != NULL && local <= lmod->src->len) {
+                            size_t elocal = local + it->len;
+                            if (elocal > lmod->src->len) {
+                                elocal = lmod->src->len;
+                            }
+                            source_position(lmod->src, elocal, &end_line,
+                                            &end_col);
+                        }
                         printf(",\"spans\":[{\"file\":");
                         json_escape(path != NULL ? path : files[i]);
                         printf(",\"start\":%zu,\"end\":%zu,\"line\":%zu,"
-                               "\"col\":%zu}]",
-                               it->offset, it->offset + it->len, line, col);
+                               "\"col\":%zu,\"endLine\":%zu,\"endCol\":%zu}]",
+                               it->offset, it->offset + it->len, line, col,
+                               end_line, end_col);
                         if (it->has_fix) {
                             printf(",\"fix\":{\"start\":%zu,\"end\":%zu,"
                                    "\"text\":",
@@ -1175,6 +1367,14 @@ int cmd_lint(int argc, char **argv) {
                                             ? it->fix_text
                                             : "");
                             printf("}");
+                        }
+                        printf(",\"notes\":[],\"help\":");
+                        {
+                            char help[128];
+                            snprintf(help, sizeof(help),
+                                     "see docs/reference/errors.md#%s",
+                                     it->code);
+                            json_escape(help);
                         }
                         printf("}");
                     } else {
@@ -1193,5 +1393,222 @@ int cmd_lint(int argc, char **argv) {
     if (rc == 0 && any_issue) {
         rc = 1;
     }
+    return rc;
+}
+
+static bool fix_rule_code(const char *name, const char **out_code) {
+    if (strcmp(name, "deprecated-item") == 0) {
+        *out_code = "W0200";
+        return true;
+    }
+    if (strcmp(name, "redundant-cast") == 0) {
+        *out_code = "W0104";
+        return true;
+    }
+    if (strcmp(name, "unreachable-statement") == 0) {
+        *out_code = "W0102";
+        return true;
+    }
+    return false;
+}
+
+static int fix_preflight(const char *path, bool json) {
+    AegirCompile c;
+    Diag diag;
+    int err_no = 0;
+    int lrc;
+    memset(&diag, 0, sizeof(diag));
+    lrc = aegir_compile_load_path(path, &c, &diag, &err_no, true);
+    if (lrc == 2) {
+        fprintf(stderr, "lang: error: cannot read '%s': %s\n", path,
+                strerror(err_no));
+        aegir_compile_destroy(&c);
+        return 2;
+    }
+    if (lrc == 1) {
+        if (json) {
+            if (c.map.nmods > 0) {
+                aegir_compile_render_diag(&c, path, &diag, true);
+            } else {
+                diag_render_json(path, &c.src, &diag);
+            }
+        } else {
+            aegir_compile_render_diag(&c, path, &diag, false);
+        }
+        aegir_compile_destroy(&c);
+        return 1;
+    }
+    if (aegir_compile_check_library(&c, &diag) != 0) {
+        aegir_compile_render_diag(&c, path, &diag, json);
+        aegir_compile_destroy(&c);
+        return 1;
+    }
+    aegir_compile_destroy(&c);
+    return 0;
+}
+
+int cmd_fix(int argc, char **argv) {
+    static const char *const FIX_USAGE =
+        "usage: lang fix [files...] [--rule <name>] [--check] [--json] "
+        "[--write]\n"
+        "rules: deprecated-item, redundant-cast, unreachable-statement\n";
+    const char *files[256];
+    size_t nfiles = 0;
+    const char *rule_codes[16];
+    size_t nrules = 0;
+    bool check = false;
+    bool json = false;
+    bool write_flag = false;
+    int i = 2;
+    bool *changed_arr = NULL;
+    bool *ok_arr = NULL;
+    size_t *fixed_arr = NULL;
+    bool any_changed = false;
+    bool any_error = false;
+    int rc = 0;
+
+    for (; i < argc; i++) {
+        const char *a = argv[i];
+        if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
+            printf("%s", FIX_USAGE);
+            return 0;
+        } else if (strcmp(a, "--check") == 0) {
+            check = true;
+        } else if (strcmp(a, "--json") == 0) {
+            json = true;
+        } else if (strcmp(a, "--write") == 0) {
+            write_flag = true;
+        } else if (strcmp(a, "--rule") == 0 || strcmp(a, "--rule=") == 0 ||
+                   strncmp(a, "--rule=", 7) == 0) {
+            const char *name;
+            const char *code = NULL;
+            if (a[6] == '=') {
+                name = a + 7;
+            } else {
+                if (i + 1 >= argc) {
+                    fprintf(stderr, "lang: error: missing argument for "
+                                    "'--rule'\n%s", FIX_USAGE);
+                    return 2;
+                }
+                name = argv[++i];
+            }
+            if (!fix_rule_code(name, &code)) {
+                fprintf(stderr, "lang: error: unknown fix rule '%s'\n%s",
+                        name, FIX_USAGE);
+                return 2;
+            }
+            if (nrules < sizeof(rule_codes) / sizeof(rule_codes[0])) {
+                rule_codes[nrules++] = code;
+            }
+        } else if (a[0] == '-' && a[1] != '\0') {
+            fprintf(stderr, "lang: error: unknown option '%s'\n%s", a,
+                    FIX_USAGE);
+            return 2;
+        } else {
+            if (nfiles >= sizeof(files) / sizeof(files[0])) {
+                fprintf(stderr, "lang: error: too many files\n");
+                return 2;
+            }
+            files[nfiles++] = a;
+        }
+    }
+    if (nfiles == 0) {
+        fprintf(stderr, "lang: error: missing input file\n%s", FIX_USAGE);
+        return 2;
+    }
+    if (check && write_flag) {
+        fprintf(stderr, "lang: error: --check cannot be combined with --write\n%s",
+                FIX_USAGE);
+        return 2;
+    }
+    /* Preflight every file so parse/type errors never leave partial edits. */
+    for (i = 0; i < (int)nfiles; i++) {
+        int prc = fix_preflight(files[i], json);
+        if (prc != 0) {
+            return prc;
+        }
+    }
+    changed_arr = (bool *)calloc(nfiles, sizeof(bool));
+    ok_arr = (bool *)calloc(nfiles, sizeof(bool));
+    fixed_arr = (size_t *)calloc(nfiles, sizeof(size_t));
+    if (changed_arr == NULL || ok_arr == NULL || fixed_arr == NULL) {
+        free(changed_arr);
+        free(ok_arr);
+        free(fixed_arr);
+        fprintf(stderr, "lang: error: out of memory\n");
+        return 2;
+    }
+    for (i = 0; i < (int)nfiles; i++) {
+        AegirCompile c;
+        Diag diag;
+        int err_no = 0;
+        int lrc;
+        LintResult res;
+        size_t fixed = 0;
+        bool changed = false;
+        bool ok = true;
+        memset(&diag, 0, sizeof(diag));
+        lrc = aegir_compile_load_path(files[i], &c, &diag, &err_no, true);
+        if (lrc != 0) {
+            ok = false;
+        } else if (aegir_compile_check_library(&c, &diag) != 0) {
+            ok = false;
+        } else {
+            lint_result_init(&res);
+            if (!aegir_lint_analyze(&c, &res)) {
+                lint_result_destroy(&res);
+                ok = false;
+            } else {
+                ok = apply_fixes_select(files[i], &res, rule_codes, nrules,
+                                        !check, &fixed, &changed);
+                lint_result_destroy(&res);
+            }
+        }
+        aegir_compile_destroy(&c);
+        changed_arr[i] = changed;
+        ok_arr[i] = ok;
+        fixed_arr[i] = fixed;
+        if (changed) {
+            any_changed = true;
+        }
+        if (!ok) {
+            any_error = true;
+        }
+    }
+    if (json) {
+        printf("{\"schema_version\":1,\"files\":[");
+        for (i = 0; i < (int)nfiles; i++) {
+            printf("%s{\"path\":", i == 0 ? "" : ",");
+            json_escape(files[i]);
+            printf(",\"changed\":%s,\"ok\":%s,\"fixes\":%zu}",
+                   changed_arr[i] ? "true" : "false",
+                   ok_arr[i] ? "true" : "false", fixed_arr[i]);
+        }
+        printf("],\"changed\":%s,\"ok\":%s,\"diagnostics\":[]}\n",
+               any_changed ? "true" : "false",
+               any_error ? "false" : "true");
+    } else {
+        for (i = 0; i < (int)nfiles; i++) {
+            if (!ok_arr[i]) {
+                fprintf(stderr, "lang: error: cannot fix '%s'\n", files[i]);
+            } else if (changed_arr[i]) {
+                if (check) {
+                    printf("would fix %s (%zu replacement(s))\n", files[i],
+                           fixed_arr[i]);
+                } else {
+                    printf("fixed %s (%zu replacement(s))\n", files[i],
+                           fixed_arr[i]);
+                }
+            }
+        }
+    }
+    if (any_error) {
+        rc = 2;
+    } else if (check && any_changed) {
+        rc = 1;
+    }
+    free(changed_arr);
+    free(ok_arr);
+    free(fixed_arr);
     return rc;
 }

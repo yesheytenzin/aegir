@@ -1,6 +1,6 @@
-# `lang` CLI reference (M4)
+# `lang` CLI reference (M5)
 
-This page documents the command-line interface of Aegir `0.5.0-m4` (M4). The
+This page documents the command-line interface of Aegir `0.6.0-m5` (M5). The
 normative sources are [`spec/08-errors.md`](../../spec/08-errors.md),
 [`spec/runtime.md`](../../spec/runtime.md) §12,
 [`spec/contracts.md`](../../spec/contracts.md) §13,
@@ -22,6 +22,7 @@ lang verify <file.agr> [--list] [--json] [--no-cache] [--timeout <ms>]
             [--solver <path>] [--allow-runtime] [-v]
 lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]
 lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]
+lang fix [files...] [--rule <name>] [--check] [--json] [--write]
 lang doc [check|build] [--check] [--build] [--json]
 lang test [paths...] [-run <regex>] [--docs] [--native] [--json]
 lang lsp [--stdio]
@@ -32,11 +33,11 @@ lang update [--json] [--offline] [--locked]
 lang fetch [--json] [--offline] [--locked]
 lang vendor [--json] [--check] [--offline]
 lang tree [--json] [--offline]
-lang version
+lang version [--json]
 lang --help
 ```
 
-`lang version` prints exactly `aegir 0.5.0-m4\n` to stdout and exits 0 (built
+`lang version` prints exactly `aegir 0.6.0-m5\n` to stdout and exits 0 (built
 from `VERSION`). `lang --help` prints the help text to stdout and exits 0.
 Each subcommand accepts `-h`/`--help` and exits 0. `--version` is not a flag
 (use `lang version`; unknown commands/flags are usage errors, exit 2, with
@@ -59,7 +60,7 @@ suggestions for near-miss command names).
 * Input: a `.agr` file, a package directory containing `lang.toml`, or (if omitted) the package in the current directory.
   Without a manifest and with a file, single-file zero-setup mode is used.
 * Without `--release`, compiles in-process (modules/prelude → lex/parse/sema →
-  lower/encode/decode/verify bytecode v5) and runs in the dev VM.
+  lower/encode/decode/verify bytecode v6) and runs in the dev VM.
 * `--release` runs the native C backend pipeline (`cc` via explicit argv) into
   a temp directory, executes it, and forwards its exit status; package mode
   uses the content-addressed cache unless `--no-cache`.
@@ -75,6 +76,12 @@ suggestions for near-miss command names).
 * `-v` writes stage timings to stderr (`lex`, `parse`, `sema`, `ir`, `lower`,
   `opt`, `verify`, `emit`, `cc`, `link`); with `--json -v`, timings JSON goes to
   stderr so stdout stays clean.
+* `--json` captures program stdout/stderr into one deterministic result
+  envelope on stdout: `{"schema_version":1,"diagnostics":[],"exit_code":N,
+  "ok":bool,"trapped":bool,"stdout":"...","stderr":"..."}` (compile errors use
+  the standard diagnostics JSON object). Without `--json`, program output is
+  raw. Program arguments after `--` are passed to `arg_count`/`arg_at` for
+  both VM and native runs.
 
 ## `lang build`
 
@@ -85,11 +92,11 @@ backend (`cc`, or `$CC`, invoked with explicit argv, no shell). Options:
 |---|---|
 | `-o <path>` | Output executable path. Default: `build/debug/<stem>` for `-O0`, otherwise `build/release/<stem>` (`<stem>` is the entry file's basename without `.agr`; pass `-o` for a fixed name). |
 | `--emit=c` | Print generated C11 with `#line` directives to stdout; no `cc` invocation; cannot combine with `-o`/`--json`. |
-| `--emit=ir` | Print deterministic IR disassembly (version 5 with `@line:col`) to stdout; no `cc`; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
+| `--emit=ir` | Print deterministic IR disassembly (version 6 with `@line:col`) to stdout; no `cc`; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
 | `-O0` … `-O3` | Optimization level (default `-O2`). `-O0` disables front-end passes; `-O1`/`-O2` run the verified cheap optimizer and map to `cc -O1/-O2`; `-O3` maps to `cc -O3`. |
 | `--release` | Synonym for the release pipeline (level at least `-O2`). |
 | `--no-check-elision` | Disable proof-backed identity check elision (folding/DCE remain active at `-O>0`). |
-| `--backend=c` | Select the C backend (the only backend in M4; unknown backends are usage errors). |
+| `--backend=c` | Select the C backend (the only backend in M5; unknown backends are usage errors). |
 | `--link <input>` | Append a C object/static library path to the host link (repeatable, up to 16; used by FFI tests). |
 | `--json` | Emit the versioned JSON diagnostics object on stdout on compile failure, or the empty diagnostics object on success. Cannot combine with `--emit`. |
 | `-v` | Stable-order stage timings to stderr; `--json -v` emits timings JSON on stderr. |
@@ -151,8 +158,29 @@ Human output is `path:line:col: warning[W####]: message` plus source/caret
 and exits 0. `--json` emits
 `{"schema_version":1,"diagnostics":[{"severity":"warning"|"error","code":
 "W####","message":...,"spans":[{"file":...,"start":N,"end":N,"line":N,
-"col":N}],"fix":{...}?}],"count":N,"ok":bool}` (sorted/deduplicated). Any
-unsuppressed finding exits 1.
+"col":N,"endLine":N,"endCol":N}],"notes":[],"help":"see
+docs/reference/errors.md#W####","fix":{...}?}],"count":N,"ok":bool}`
+(sorted/deduplicated; `W0200` marks deprecated items and carries a structured
+fix). Any unsuppressed finding exits 1.
+
+## `lang fix`
+
+`lang fix [files...] [--rule <name>] [--check] [--json] [--write]` applies
+deterministic structured-fix rules shared with `lang lint --fix`. Rules:
+`deprecated-item` (`W0200`), `redundant-cast` (`W0104`), and
+`unreachable-statement` (`W0102`); `--rule`/`--rule=` may be repeated, and
+unknown rules/options exit 2. All files are preflighted (load + typecheck)
+before any write; parse/type errors emit the standard diagnostic (human stderr
+or diagnostics JSON) and exit 1 without modifying any file. `--check` is a
+non-mutating dry run (exit 1 when changes would be applied, 0 when clean);
+`--write` is the explicit default form and conflicts with `--check` (exit 2).
+Fixes apply sorted by `(fix_start, fix_end, code)`, skip overlapping later
+fixes, write atomically via temp+rename, and are idempotent. Human output
+prints `fixed <path> (<N> replacement(s))` or `would fix <path> (<N>
+replacement(s))`. `--json` emits deterministic
+`{"schema_version":1,"files":[{"path":"...","changed":bool,"ok":bool,
+"fixes":N}],"changed":bool,"ok":bool,"diagnostics":[]}`. See
+[`spec/compatibility.md`](../../spec/compatibility.md) §20.3.
 
 ## `lang doc`
 
@@ -283,3 +311,16 @@ invalid `--max-errors`, invalid lint codes, bad regex, and `--json` with
 - [Formatting style](../../spec/style.md)
 - [Error reference](errors.md)
 - [Language reference](language.md)
+
+## M5 compatibility, JSON, and self-hosting notes
+
+* `E0347` reports removed/changed prior-version syntax (reserved keywords used
+  as identifiers) with a migration hint; `W0200` reports deprecated items.
+* All `--json` outputs are deterministic and versioned (`schema_version: 1`);
+  unknown commands/options suggest near matches; check modes never mutate;
+  `lang fix` preflights and writes atomically. `make gate` is the single
+  definition-of-done command.
+* Self-hosting tools are separate binaries under
+  `build/<config>/stage{1,2}/langc` (`langc <entry.agr> [stdlib-root]` emits
+  C11 to stdout); see [`spec/bootstrap.md`](../../spec/bootstrap.md) and
+  [`docs/internals/bootstrap.md`](../internals/bootstrap.md).

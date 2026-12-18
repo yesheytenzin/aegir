@@ -1,0 +1,11 @@
+// expect: 5
+i32 inc(i32 x) requires (x >= 0);
+ensures (result == x + 1);
+{
+    return x + 1;
+}
+
+i32 main() {
+    print_i32(inc(4)); print_nl();
+    return 0;
+}

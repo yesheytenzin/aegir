@@ -1,0 +1,6 @@
+// expect: hello from M0
+i32 main() {
+    print_str("hello from M0");
+    print_nl();
+    return 0;
+}

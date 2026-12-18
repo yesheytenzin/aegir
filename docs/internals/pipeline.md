@@ -1,7 +1,7 @@
-# Aegir M4 compiler pipeline
+# Aegir M5 compiler pipeline
 
-This page explains how an M4 `.agr` source file (or package) becomes observable
-program behavior: the stages, module boundaries, IR/bytecode v5, native C
+This page explains how an M5 `.agr` source file (or package) becomes observable
+program behavior: the stages, module boundaries, IR/bytecode v6, native C
 backend, runtime, toolkit, and caching. The normative details live in
 [`spec/runtime.md`](../../spec/runtime.md) §12,
 [`spec/modules.md`](../../spec/modules.md) §14,
@@ -47,7 +47,7 @@ already the entry. Packages configure include roots, compiler-version checks,
 features (`--features`), lock verification (`--locked`), vendor preference,
 and offline mode; no code is ever fetched or executed at build-script time.
 
-## IR, optimizer, bytecode v5
+## IR, optimizer, bytecode v6
 
 ```text
 typed AST
@@ -77,14 +77,14 @@ layout checks). `[driver/driver]` invokes `cc`/`$CC` with explicit argv
 prefix-map`, link inputs) into an atomic temp output, then installs the
 binary. Runtime `[runtime/rt.c]` implements traps, printing, allocation/
 string/buffer primitives, threads/channels/mutex/atomics, and trap frames
-(ABI version 3).
+(ABI version 4).
 
 ## Toolkit and verification
 
 | Component | Role |
 |---|---|
 | `src/tools/fmt.c` | Lexer-driven canonical formatter (comment/trivia preserving, idempotent, width-aware, LSP shared API). |
-| `src/tools/lint.c` | Typed-AST lint rules `W0101`–`W0106`, suppression `W0199`, structured fixes; shared with LSP code actions. |
+| `src/tools/lint.c` | Typed-AST lint rules `W0101`–`W0106`, suppression `W0199`, deprecation `W0200`, structured fixes shared with `lang fix`/LSP code actions. |
 | `src/tools/doc.c` | Parses `///` doc comments, generates/checks `docs/reference/stdlib`, validates completeness/tags. |
 | `src/tools/testcmd.c` | Self-describing test runner, docs extraction (`--docs`), timeouts/isolation/JSON. |
 | `src/tools/lsp.c` | JSON-RPC 2.0 stdio server over public compiler APIs; in-memory buffers, UTF-16 diagnostics, hover/def/completion/symbols/format/fixes. |
@@ -102,7 +102,7 @@ string/buffer primitives, threads/channels/mutex/atomics, and trap frames
   resolved source identity, and all transitive dependency hashes/features;
   cache lookup verifies the stored metadata/hash and refuses symlinks;
   writes are atomic (temp + rename). `--no-cache` bypasses read/write.
-* Tiered compilation is not implemented in M4: compilation is whole-program
+* Tiered compilation is not implemented in M5: compilation is whole-program
   per invocation (one frontend/IR/C emission unit); incremental reuse is at
   the native-binary cache level (exact cache key, safety-preserving). This is
   documented in `spec/packages.md` §15.9.
@@ -112,7 +112,7 @@ string/buffer primitives, threads/channels/mutex/atomics, and trap frames
 ## Tests and gates
 
 * `make unit` — host unit tests (including manifest/lock/SHA-256/LSP/frontend
-  helpers, bytecode v5, optimizer, solver).
+  helpers, bytecode v6, optimizer, solver).
 * `make spec-check` — feature/grammar/keyword/builtin/diagnostic/trap/warning
   budgets, docs anchors, deferred probes, docs-mode check.
 * `make CONFIG=<cfg> test` — spec-check, VM/reference/native parity, FFI,
@@ -124,7 +124,7 @@ string/buffer primitives, threads/channels/mutex/atomics, and trap frames
   concurrency, fuzz smoke, benchmarks/compile budgets, the full mirror, and
   release artifacts.
 
-## Deferred beyond M4
+## Deferred beyond M5
 
 See `spec/00-overview.md` §00.6 and the `deferred.*` rows in
 `spec/features.toml`: LLVM/direct-machine-code backend, slices/pointers/generic

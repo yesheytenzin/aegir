@@ -1,0 +1,438 @@
+// Aegir self-hosting subset compiler: lexer.
+//
+// Token kinds (stable within the bootstrap subset):
+//   0 EOF, 1 IDENT, 2 INT, 3 STR
+//   10 ( 11 ) 12 { 13 } 14 [ 15 ] 16 ; 17 , 18 . 19 :
+//   20 = 21 == 22 != 23 < 24 <= 25 > 26 >= 27 + 28 - 29 * 30 / 31 %
+//   32 & 33 && 34 || 35 ! 36 :: 37 =>
+//   40 void 41 bool 42 i32 43 i64 44 u32 45 u64 46 str 47 chan 48 mutex
+//   49 atomic 50 true 51 false 52 if 53 else 54 while 55 for 56 return
+//   57 break 58 continue 59 struct 60 as 61 mut 62 import 63 requires
+//   64 ensures 65 enum 66 match 67 extern 68 spawn 69 invariant 70 decreases
+
+import common;
+
+bool lex_digit(i32 c) {
+    return c >= 48 && c <= 57;
+}
+
+bool lex_alpha(i32 c) {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+}
+
+bool lex_alnum(i32 c) {
+    return lex_alpha(c) || lex_digit(c);
+}
+
+i64 lex_keyword(str s) {
+    if (str_eq(s, "void")) {
+        return 40;
+    }
+    if (str_eq(s, "bool")) {
+        return 41;
+    }
+    if (str_eq(s, "i32")) {
+        return 42;
+    }
+    if (str_eq(s, "i64")) {
+        return 43;
+    }
+    if (str_eq(s, "u32")) {
+        return 44;
+    }
+    if (str_eq(s, "u64")) {
+        return 45;
+    }
+    if (str_eq(s, "str")) {
+        return 46;
+    }
+    if (str_eq(s, "chan")) {
+        return 47;
+    }
+    if (str_eq(s, "mutex")) {
+        return 48;
+    }
+    if (str_eq(s, "atomic")) {
+        return 49;
+    }
+    if (str_eq(s, "true")) {
+        return 50;
+    }
+    if (str_eq(s, "false")) {
+        return 51;
+    }
+    if (str_eq(s, "if")) {
+        return 52;
+    }
+    if (str_eq(s, "else")) {
+        return 53;
+    }
+    if (str_eq(s, "while")) {
+        return 54;
+    }
+    if (str_eq(s, "for")) {
+        return 55;
+    }
+    if (str_eq(s, "return")) {
+        return 56;
+    }
+    if (str_eq(s, "break")) {
+        return 57;
+    }
+    if (str_eq(s, "continue")) {
+        return 58;
+    }
+    if (str_eq(s, "struct")) {
+        return 59;
+    }
+    if (str_eq(s, "as")) {
+        return 60;
+    }
+    if (str_eq(s, "mut")) {
+        return 61;
+    }
+    if (str_eq(s, "import")) {
+        return 62;
+    }
+    if (str_eq(s, "requires")) {
+        return 63;
+    }
+    if (str_eq(s, "ensures")) {
+        return 64;
+    }
+    if (str_eq(s, "enum")) {
+        return 65;
+    }
+    if (str_eq(s, "match")) {
+        return 66;
+    }
+    if (str_eq(s, "extern")) {
+        return 67;
+    }
+    if (str_eq(s, "spawn")) {
+        return 68;
+    }
+    if (str_eq(s, "invariant")) {
+        return 69;
+    }
+    if (str_eq(s, "decreases")) {
+        return 70;
+    }
+    if (str_eq(s, "buf")) {
+        return 71;
+    }
+    return 1;
+}
+
+i64 tok_kind_at(&TokTab tt, i64 idx) {
+    if (idx < 0 || idx >= tt.n) {
+        return 0;
+    }
+    return slot_load[i64](tt.kind, idx);
+}
+
+i64 tok_sval_at(&TokTab tt, i64 idx) {
+    if (idx < 0 || idx >= tt.n) {
+        return 0;
+    }
+    return slot_load[i64](tt.sval, idx);
+}
+
+i64 tok_start_at(&TokTab tt, i64 idx) {
+    if (idx < 0 || idx >= tt.n) {
+        return 0;
+    }
+    return slot_load[i64](tt.start, idx);
+}
+
+i64 tok_ival_at(&TokTab tt, i64 idx) {
+    if (idx < 0 || idx >= tt.n) {
+        return 0;
+    }
+    return slot_load[i64](tt.ival, idx);
+}
+
+i64 tok_kind_m(&mut TokTab tt, i64 idx) {
+    if (idx < 0 || idx >= tt.n) {
+        return 0;
+    }
+    return slot_load[i64](tt.kind, idx);
+}
+
+i64 tok_sval_m(&mut TokTab tt, i64 idx) {
+    if (idx < 0 || idx >= tt.n) {
+        return 0;
+    }
+    return slot_load[i64](tt.sval, idx);
+}
+
+i64 tok_ival_at_m(&mut TokTab tt, i64 idx) {
+    if (idx < 0 || idx >= tt.n) {
+        return 0;
+    }
+    return slot_load[i64](tt.ival, idx);
+}
+
+i64 tok_start_m(&mut TokTab tt, i64 idx) {
+    if (idx < 0 || idx >= tt.n) {
+        return 0;
+    }
+    return slot_load[i64](tt.start, idx);
+}
+
+void tok_push(&mut TokTab tt, i64 k, i64 sval, i64 start, i64 len, i64 ival) {
+    i64 n = tt.n;
+    i64 slot = n + 1;
+    buf_reserve(tt.kind, slot);
+    buf_reserve(tt.sval, slot);
+    buf_reserve(tt.start, slot);
+    buf_reserve(tt.len, slot);
+    buf_reserve(tt.ival, slot);
+    slot_store[i64](tt.kind, n, k);
+    slot_store[i64](tt.sval, n, sval);
+    slot_store[i64](tt.start, n, start);
+    slot_store[i64](tt.len, n, len);
+    slot_store[i64](tt.ival, n, ival);
+    tt.n = n + 1;
+}
+
+// Lex one module source into tt. Returns 0 on success, -1 on lexical error.
+i64 lex_module(&mut StrTab ss, &mut TokTab tt, str src, str path) {
+    i64 len = str_len(src);
+    i64 i = 0;
+    tt.src = src;
+    tt.path = path;
+    tt.n = 0;
+    if (len >= 3 && str_byte(src, 0) == 239 && str_byte(src, 1) == 187 && str_byte(src, 2) == 191) {
+        i = 3;
+    }
+    while (i < len) {
+        i32 c = str_byte(src, i);
+        if (c == 32 || c == 9 || c == 13 || c == 10) {
+            i = i + 1;
+        } else if (c == 47 && i + 1 < len && str_byte(src, i + 1) == 47) {
+            i = i + 2;
+            while (i < len && str_byte(src, i) != 10) {
+                i = i + 1;
+            }
+        } else if (c == 47 && i + 1 < len && str_byte(src, i + 1) == 42) {
+            i64 start = i;
+            i = i + 2;
+            bool closed = false;
+            while (i + 1 < len) {
+                if (str_byte(src, i) == 42 && str_byte(src, i + 1) == 47) {
+                    i = i + 2;
+                    closed = true;
+                    break;
+                }
+                i = i + 1;
+            }
+            if (!closed) {
+                report_at(tt, start, "unterminated block comment");
+                return 0 - 1;
+            }
+        } else if (lex_alpha(c)) {
+            i64 start = i;
+            i = i + 1;
+            while (i < len && lex_alnum(str_byte(src, i))) {
+                i = i + 1;
+            }
+            if (i - start > 255) {
+                report_at(tt, start, "identifier exceeds 255 bytes");
+                return 0 - 1;
+            }
+            str word = str_slice(src, start, i - start);
+            i64 k = lex_keyword(word);
+            if (k == 1) {
+                i64 id = str_intern(ss, word);
+                tok_push(tt, 1, id, start, i - start, 0);
+            } else {
+                tok_push(tt, k, 0, start, i - start, 0);
+            }
+        } else if (lex_digit(c)) {
+            i64 start = i;
+            i64 val = 0;
+            bool prev_digit = true;
+            while (i < len && (lex_digit(str_byte(src, i)) || str_byte(src, i) == 95)) {
+                i32 b = str_byte(src, i);
+                if (b == 95) {
+                    if (!prev_digit) {
+                        report_at(tt, start, "invalid integer literal");
+                        return 0 - 1;
+                    }
+                    prev_digit = false;
+                } else {
+                    val = val * 10 + ((b - 48) as i64);
+                    prev_digit = true;
+                }
+                i = i + 1;
+            }
+            if (!prev_digit) {
+                report_at(tt, start, "invalid integer literal");
+                return 0 - 1;
+            }
+            tok_push(tt, 2, 0, start, i - start, val);
+        } else if (c == 34) {
+            i64 start = i;
+            i = i + 1;
+            str acc = "";
+            i64 seg = i;
+            bool any = false;
+            bool closed = false;
+            while (i < len) {
+                i32 b = str_byte(src, i);
+                if (b == 34) {
+                    if (!any) {
+                        acc = str_slice(src, seg, i - seg);
+                    } else {
+                        acc = str_concat(acc, str_slice(src, seg, i - seg));
+                    }
+                    i = i + 1;
+                    closed = true;
+                    break;
+                }
+                if (b == 10 || b == 13) {
+                    report_at(tt, start, "unterminated string literal");
+                    return 0 - 1;
+                }
+                if (b == 92) {
+                    if (i + 1 >= len) {
+                        report_at(tt, start, "unterminated string literal");
+                        return 0 - 1;
+                    }
+                    acc = str_concat(acc, str_slice(src, seg, i - seg));
+                    any = true;
+                    i32 e = str_byte(src, i + 1);
+                    if (e == 110) {
+                        acc = str_concat(acc, "\n");
+                    } else if (e == 116) {
+                        acc = str_concat(acc, "\t");
+                    } else if (e == 92) {
+                        acc = str_concat(acc, "\\");
+                    } else if (e == 34) {
+                        acc = str_concat(acc, "\"");
+                    } else if (e == 48) {
+                        acc = str_concat(acc, "\0");
+                    } else {
+                        report_at(tt, i, "invalid escape sequence");
+                        return 0 - 1;
+                    }
+                    i = i + 2;
+                    seg = i;
+                } else if (b < 32 || b == 127) {
+                    report_at(tt, i, "invalid character in string literal");
+                    return 0 - 1;
+                } else {
+                    i = i + 1;
+                }
+            }
+            if (!closed) {
+                report_at(tt, start, "unterminated string literal");
+                return 0 - 1;
+            }
+            if (str_len(acc) > 65535) {
+                report_at(tt, start, "string literal exceeds 65535 bytes");
+                return 0 - 1;
+            }
+            i64 sid = str_intern(ss, acc);
+            tok_push(tt, 3, sid, start, i - start, 0);
+        } else {
+            i64 start = i;
+            i64 k = 0;
+            i64 adv = 1;
+            i32 n1 = 0;
+            if (i + 1 < len) {
+                n1 = str_byte(src, i + 1);
+            }
+            if (c == 40) {
+                k = 10;
+            } else if (c == 41) {
+                k = 11;
+            } else if (c == 123) {
+                k = 12;
+            } else if (c == 125) {
+                k = 13;
+            } else if (c == 91) {
+                k = 14;
+            } else if (c == 93) {
+                k = 15;
+            } else if (c == 59) {
+                k = 16;
+            } else if (c == 44) {
+                k = 17;
+            } else if (c == 46) {
+                k = 18;
+            } else if (c == 58) {
+                if (n1 == 58) {
+                    k = 36;
+                    adv = 2;
+                } else {
+                    k = 19;
+                }
+            } else if (c == 61) {
+                if (n1 == 61) {
+                    k = 21;
+                    adv = 2;
+                } else if (n1 == 62) {
+                    k = 37;
+                    adv = 2;
+                } else {
+                    k = 20;
+                }
+            } else if (c == 33) {
+                if (n1 == 61) {
+                    k = 22;
+                    adv = 2;
+                } else {
+                    k = 35;
+                }
+            } else if (c == 60) {
+                if (n1 == 61) {
+                    k = 24;
+                    adv = 2;
+                } else {
+                    k = 23;
+                }
+            } else if (c == 62) {
+                if (n1 == 61) {
+                    k = 26;
+                    adv = 2;
+                } else {
+                    k = 25;
+                }
+            } else if (c == 43) {
+                k = 27;
+            } else if (c == 45) {
+                k = 28;
+            } else if (c == 42) {
+                k = 29;
+            } else if (c == 47) {
+                k = 30;
+            } else if (c == 37) {
+                k = 31;
+            } else if (c == 38) {
+                if (n1 == 38) {
+                    k = 33;
+                    adv = 2;
+                } else {
+                    k = 32;
+                }
+            } else if (c == 124) {
+                if (n1 == 124) {
+                    k = 34;
+                    adv = 2;
+                } else {
+                    report_at(tt, i, "invalid character");
+                    return 0 - 1;
+                }
+            } else {
+                report_at(tt, i, "invalid character");
+                return 0 - 1;
+            }
+            tok_push(tt, k, 0, start, adv, 0);
+            i = i + adv;
+        }
+    }
+    tok_push(tt, 0, 0, len, 0, 0);
+    return 0;
+}

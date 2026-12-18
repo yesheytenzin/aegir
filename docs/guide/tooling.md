@@ -1,6 +1,6 @@
 # Tooling guide
 
-All commands accept `--json` where documented, `--color=auto|always|never`
+M5 commands accept `--json` where documented, `--color=auto|always|never`
 (`--no-color`, `NO_COLOR`), and `--max-errors <N>`; see
 [`docs/reference/cli.md`](../reference/cli.md).
 
@@ -87,3 +87,19 @@ lang run --release --no-cache
 
 See [modules.md](modules.md), `spec/packages.md`, and
 [`docs/internals/packages.md`](../internals/packages.md).
+
+## M5 additions
+
+* `lang fix [files...] [--rule <name>] [--check] [--json] [--write]` applies
+  migration/codemod rules (`deprecated-item`, `redundant-cast`,
+  `unreachable-statement`) shared with `lang lint --fix`; `--check` is a
+  non-mutating dry run and parse/type errors skip all writes.
+* `lang version --json` prints a versioned object; `lang run --json` captures
+  program output in a deterministic JSON envelope (compile errors keep the
+  diagnostics JSON schema).
+* Lint JSON includes `endLine`/`endCol`, `notes`, `help`, and structured
+  `fix`; `W0200` flags deprecated items (the `os_channel_*` wrappers) and
+  `lang lint --fix`/`lang fix` replace them with `chan_*`.
+* `make gate` is the single definition-of-done command (mirrors CI and runs
+  compatibility/fix/agent/onboarding/complexity/bootstrap/selfhost checks);
+  `make bootstrap selfhost-test` runs the self-hosting subset lane.

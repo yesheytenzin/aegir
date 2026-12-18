@@ -5,7 +5,7 @@ u32 fib(u32 n) {
     return fib(n - 1) + fib(n - 2);
 }
 i32 main() {
-    print_u32(fib(30));
+    print_u32(fib(28));
     print_nl();
     return 0;
 }

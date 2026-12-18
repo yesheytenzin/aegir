@@ -1,0 +1,1129 @@
+// Aegir self-hosting subset compiler: semantic analysis.
+//
+// Resolves names, checks subset types, annotates AST nodes (resolved types,
+// call targets, field indices, local slots), and records per-function slot
+// counts for codegen. Unsupported constructs fail with a non-zero exit.
+
+import common;
+
+void sema_fail(&mut AstTab at, str msg) {
+    at.err = 1;
+    eprint_str("langc: error: ");
+    eprint_str(msg);
+    eprint_nl();
+}
+
+bool sema_int_fits(i64 val, i64 neg, i64 ty) {
+    if (ty == 2) {
+        if (neg != 0) {
+            return val <= 2147483648;
+        }
+        return val <= 2147483647;
+    }
+    if (ty == 3) {
+        if (neg != 0) {
+            return val <= 9223372036854775807;
+        }
+        return val <= 9223372036854775807;
+    }
+    if (ty == 4) {
+        if (neg != 0) {
+            return false;
+        }
+        return val <= 4294967295;
+    }
+    if (ty == 5) {
+        if (neg != 0) {
+            return false;
+        }
+        return val >= 0;
+    }
+    return false;
+}
+
+void sema_scope_enter(&mut SemaCtx sc) {
+    i64 d = sc.depth;
+    buf_reserve(sc.scopes, d + 1);
+    slot_store[i64](sc.scopes, d, sc.n);
+    sc.depth = d + 1;
+}
+
+void sema_scope_exit(&mut SemaCtx sc) {
+    i64 d = sc.depth - 1;
+    sc.depth = d;
+    sc.n = slot_load[i64](sc.scopes, d);
+}
+
+i64 sema_lookup(&mut SemaCtx sc, i64 name) {
+    i64 i = sc.n - 1;
+    while (i >= 0) {
+        if (slot_load[i64](sc.lname, i) == name) {
+            return i;
+        }
+        i = i - 1;
+    }
+    return 0 - 1;
+}
+
+i64 sema_lookup_current(&mut SemaCtx sc, i64 name) {
+    i64 start = 0;
+    if (sc.depth > 0) {
+        start = slot_load[i64](sc.scopes, sc.depth - 1);
+    }
+    i64 i = sc.n - 1;
+    while (i >= start) {
+        if (slot_load[i64](sc.lname, i) == name) {
+            return i;
+        }
+        i = i - 1;
+    }
+    return 0 - 1;
+}
+
+i64 sema_local_type(&mut SemaCtx sc, i64 slot) {
+    return slot_load[i64](sc.lty, slot);
+}
+
+i64 sema_add_local(&mut SemaCtx sc, i64 name, i64 ty) {
+    i64 slot = sc.n;
+    buf_reserve(sc.lname, slot + 1);
+    buf_reserve(sc.lty, slot + 1);
+    slot_store[i64](sc.lname, slot, name);
+    slot_store[i64](sc.lty, slot, ty);
+    sc.n = slot + 1;
+    if (slot + 1 > sc.maxslots) {
+        sc.maxslots = slot + 1;
+    }
+    return slot;
+}
+
+bool sema_type_ok_value(&mut TypeTab tyt, i64 ty, i64 allow_ref) {
+    i64 k = type_kind(tyt, ty);
+    if (k == 0) {
+        return false;
+    }
+    if (k == 13 || k == 14) {
+        if (allow_ref == 0) {
+            return false;
+        }
+        i64 base = type_base(tyt, ty);
+        i64 bk = type_kind(tyt, base);
+        return bk != 0 && bk != 13 && bk != 14;
+    }
+    return true;
+}
+
+bool sema_check_expr(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
+    ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 want) {
+    if (at.err != 0) {
+        return false;
+    }
+    i64 k = node_kind(at, node);
+    if (k == 13 && want >= 0 && type_kind(tyt, want) == 12) {
+        i64 alen = type_alen(tyt, want);
+        i64 count = node_b(at, node);
+        if (count != alen) {
+            sema_fail(at, "array literal length does not match expected type");
+            return false;
+        }
+        i64 elem = type_base(tyt, want);
+        i64 start = node_a(at, node);
+        i64 i = 0;
+        while (i < count) {
+            i64 item = list_get(lt, start + i);
+            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, item, elem)) {
+                return false;
+            }
+            i = i + 1;
+        }
+        node_set_ty(at, node, want);
+        return true;
+    }
+    if (k == 13) {
+        sema_fail(at, "array literal requires an expected array type");
+        return false;
+    }
+    i64 t = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, node);
+    if (at.err != 0) {
+        return false;
+    }
+    if (t < 0) {
+        if (want < 0) {
+            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, node, 2);
+            return at.err == 0;
+        }
+        if (!type_is_int(type_kind(tyt, want))) {
+            sema_fail(at, "type mismatch in integer literal context");
+            return false;
+        }
+        sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, node, want);
+        return at.err == 0;
+    }
+    if (want >= 0 && t != want) {
+        sema_fail(at, "type mismatch");
+        return false;
+    }
+    return true;
+}
+
+void sema_coerce(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
+    &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 target) {
+    i64 k = node_kind(at, node);
+    if (k == 1) {
+        i64 val = node_a(at, node);
+        if (!sema_int_fits(val, 0, target)) {
+            sema_fail(at, "integer literal out of range for type");
+            return;
+        }
+        node_set_ty(at, node, target);
+        return;
+    }
+    if (k == 6) {
+        if (node_b(at, node) == 1) {
+            i64 operand = node_a(at, node);
+            if (node_kind(at, operand) == 1) {
+                i64 val = node_a(at, operand);
+                if (!sema_int_fits(val, 1, target)) {
+                    sema_fail(at, "integer literal out of range for type");
+                    return;
+                }
+                node_set_ty(at, operand, target);
+            } else {
+                sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, operand, target);
+                if (at.err != 0) {
+                    return;
+                }
+            }
+            node_set_ty(at, node, target);
+            return;
+        }
+    }
+    if (k == 7) {
+        i64 op = node_c(at, node);
+        if (op >= 9 && op <= 13) {
+            i64 left = node_a(at, node);
+            i64 right = node_b(at, node);
+            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, left, target);
+            if (at.err != 0) {
+                return;
+            }
+            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, right, target);
+            if (at.err != 0) {
+                return;
+            }
+            node_set_ty(at, node, target);
+            return;
+        }
+    }
+    if (node_ty(at, node) != target) {
+        sema_fail(at, "cannot coerce expression to expected integer type");
+    }
+}
+
+bool sema_check_field_literal(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
+    FuncTab ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 tyid) {
+    i64 names_start = node_c(at, node);
+    i64 vals_start = node_a(at, node);
+    i64 count = node_b(at, node);
+    i64 si = struct_idx_by_ty(st, tyid);
+    if (si < 0) {
+        sema_fail(at, "invalid struct type");
+        return false;
+    }
+    i64 ffirst = slot_load[i64](st.ffirst, si);
+    i64 fcount = slot_load[i64](st.fcount, si);
+    i64 i = 0;
+    while (i < count) {
+        i64 fname = list_get(lt, names_start + i);
+        i64 j = 0;
+        while (j < i) {
+            if (list_get(lt, names_start + j) == fname) {
+                sema_fail(at, "duplicate field in struct literal");
+                return false;
+            }
+            j = j + 1;
+        }
+        i64 fidx = struct_field_idx(st, tyid, fname);
+        if (fidx < 0) {
+            sema_fail(at, "unknown field in struct literal");
+            return false;
+        }
+        i64 fty = slot_load[i64](st.ftype, ffirst + fidx);
+        i64 val = list_get(lt, vals_start + i);
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, val, fty)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    i64 f = 0;
+    while (f < fcount) {
+        i64 want_name = slot_load[i64](st.fname, ffirst + f);
+        bool found = false;
+        i64 q = 0;
+        while (q < count) {
+            if (list_get(lt, names_start + q) == want_name) {
+                found = true;
+            }
+            q = q + 1;
+        }
+        if (!found) {
+            sema_fail(at, "missing field in struct literal");
+            return false;
+        }
+        f = f + 1;
+    }
+    return true;
+}
+
+bool sema_check_builtin(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
+    FuncTab ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 bid) {
+    i64 start = node_a(at, node);
+    i64 nargs = node_b(at, node);
+    if (nargs < 0) {
+        sema_fail(at, "invalid call");
+        return false;
+    }
+    if (bid == 28 || bid == 29) {
+        i64 targ = node_e(at, node);
+        if (targ < 0) {
+            sema_fail(at, "slot_load/slot_store require one type argument");
+            return false;
+        }
+        i64 tk = type_kind(tyt, targ);
+        if (!type_is_scalar(tk)) {
+            sema_fail(at, "slot type must be a Copy scalar or str");
+            return false;
+        }
+        i64 want_n = 2;
+        if (bid == 29) {
+            want_n = 3;
+        }
+        if (nargs != want_n) {
+            sema_fail(at, "wrong number of arguments");
+            return false;
+        }
+        i64 a0 = list_get(lt, start);
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a0, 10)) {
+            return false;
+        }
+        i64 a1 = list_get(lt, start + 1);
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a1, 3)) {
+            return false;
+        }
+        if (bid == 29) {
+            i64 a2 = list_get(lt, start + 2);
+            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a2, targ)) {
+                return false;
+            }
+            node_set_c(at, node, 29);
+            node_set_d(at, node, 1);
+            node_set_ty(at, node, 0);
+            return true;
+        }
+        node_set_c(at, node, 28);
+        node_set_d(at, node, 1);
+        node_set_ty(at, node, targ);
+        return true;
+    }
+    i64 ret = 0;
+    i64 t0 = 0 - 1;
+    i64 t1 = 0 - 1;
+    i64 t2 = 0 - 1;
+    i64 want_n = 0;
+    bool has_t0 = false;
+    bool has_t1 = false;
+    bool has_t2 = false;
+    if (bid >= 0 && bid <= 3) {
+        want_n = 1;
+        t0 = bid + 2;
+        has_t0 = true;
+    } else if (bid == 4) {
+        want_n = 1;
+        t0 = 6;
+        has_t0 = true;
+    } else if (bid == 5) {
+        want_n = 1;
+        t0 = 1;
+        has_t0 = true;
+    } else if (bid == 6) {
+        want_n = 0;
+    } else if (bid == 7) {
+        want_n = 1;
+        t0 = 2;
+        has_t0 = true;
+        ret = 7;
+    } else if (bid == 8) {
+        want_n = 2;
+        t0 = 7;
+        t1 = 3;
+        has_t0 = true;
+        has_t1 = true;
+        ret = 1;
+    } else if (bid == 9) {
+        want_n = 2;
+        t0 = 7;
+        t1 = type_intern_ref(tyt, 3, 1);
+        has_t0 = true;
+        has_t1 = true;
+        ret = 1;
+    } else if (bid == 10) {
+        want_n = 1;
+        t0 = 7;
+        has_t0 = true;
+    } else if (bid == 11) {
+        want_n = 0;
+        ret = 8;
+    } else if (bid == 12 || bid == 13) {
+        want_n = 1;
+        t0 = 8;
+        has_t0 = true;
+    } else if (bid == 14) {
+        want_n = 1;
+        t0 = 3;
+        has_t0 = true;
+        ret = 9;
+    } else if (bid == 15) {
+        want_n = 1;
+        t0 = 9;
+        has_t0 = true;
+        ret = 3;
+    } else if (bid == 16) {
+        want_n = 2;
+        t0 = 9;
+        t1 = 3;
+        has_t0 = true;
+        has_t1 = true;
+    } else if (bid == 17) {
+        want_n = 2;
+        t0 = 9;
+        t1 = 3;
+        has_t0 = true;
+        has_t1 = true;
+        ret = 3;
+    } else if (bid == 18) {
+        want_n = 3;
+        t0 = 9;
+        t1 = 3;
+        t2 = 3;
+        has_t0 = true;
+        has_t1 = true;
+        has_t2 = true;
+        ret = 3;
+    } else if (bid == 19) {
+        want_n = 1;
+        t0 = 6;
+        has_t0 = true;
+        ret = 3;
+    } else if (bid == 20) {
+        want_n = 2;
+        t0 = 6;
+        t1 = 3;
+        has_t0 = true;
+        has_t1 = true;
+        ret = 2;
+    } else if (bid == 21) {
+        want_n = 3;
+        t0 = 6;
+        t1 = 3;
+        t2 = 3;
+        has_t0 = true;
+        has_t1 = true;
+        has_t2 = true;
+        ret = 6;
+    } else if (bid == 22) {
+        want_n = 2;
+        t0 = 6;
+        t1 = 6;
+        has_t0 = true;
+        has_t1 = true;
+        ret = 6;
+    } else if (bid == 23) {
+        want_n = 2;
+        t0 = 6;
+        t1 = 6;
+        has_t0 = true;
+        has_t1 = true;
+        ret = 1;
+    } else if (bid == 24) {
+        want_n = 1;
+        t0 = 1;
+        has_t0 = true;
+    } else if (bid == 25) {
+        want_n = 0;
+        ret = 10;
+    } else if (bid == 26) {
+        want_n = 2;
+        t0 = 10;
+        t1 = 3;
+        has_t0 = true;
+        has_t1 = true;
+    } else if (bid == 27) {
+        want_n = 1;
+        t0 = 10;
+        has_t0 = true;
+    } else if (bid == 30) {
+        want_n = 1;
+        t0 = 6;
+        has_t0 = true;
+    } else if (bid == 31) {
+        want_n = 0;
+    } else if (bid == 32) {
+        want_n = 2;
+        t0 = 6;
+        t1 = type_intern_ref(tyt, 6, 1);
+        has_t0 = true;
+        has_t1 = true;
+        ret = 1;
+    } else if (bid == 33) {
+        want_n = 2;
+        t0 = 6;
+        t1 = 6;
+        has_t0 = true;
+        has_t1 = true;
+        ret = 1;
+    } else if (bid == 34) {
+        want_n = 1;
+        t0 = 6;
+        has_t0 = true;
+        ret = 1;
+    } else if (bid == 35) {
+        want_n = 0;
+        ret = 2;
+    } else if (bid == 36) {
+        want_n = 1;
+        t0 = 2;
+        has_t0 = true;
+        ret = 6;
+    } else {
+        sema_fail(at, "unknown builtin in bootstrap subset");
+        return false;
+    }
+    if (nargs != want_n) {
+        sema_fail(at, "wrong number of arguments");
+        return false;
+    }
+    if (has_t0) {
+        i64 a0 = list_get(lt, start);
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a0, t0)) {
+            return false;
+        }
+    }
+    if (has_t1) {
+        i64 a1 = list_get(lt, start + 1);
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a1, t1)) {
+            return false;
+        }
+    }
+    if (has_t2) {
+        i64 a2 = list_get(lt, start + 2);
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a2, t2)) {
+            return false;
+        }
+    }
+    node_set_c(at, node, bid);
+    node_set_d(at, node, 1);
+    node_set_ty(at, node, ret);
+    return true;
+}
+
+i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
+    &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node) {
+    i64 k = node_kind(at, node);
+    if (k == 1) {
+        node_set_ty(at, node, 0 - 1);
+        return 0 - 1;
+    }
+    if (k == 2) {
+        node_set_ty(at, node, 1);
+        return 1;
+    }
+    if (k == 3) {
+        node_set_ty(at, node, 6);
+        return 6;
+    }
+    if (k == 4) {
+        i64 name = node_s1(at, node);
+        i64 slot = sema_lookup(sc, name);
+        if (slot < 0) {
+            sema_fail(at, "unknown variable");
+            return 0;
+        }
+        i64 ty = sema_local_type(sc, slot);
+        node_set_a(at, node, slot);
+        node_set_ty(at, node, ty);
+        return ty;
+    }
+    if (k == 5) {
+        i64 name = node_s1(at, node);
+        i64 fi = func_find(ft, name);
+        if (fi >= 0) {
+            if (node_e(at, node) >= 0) {
+                sema_fail(at, "type arguments on non-generic function");
+                return 0;
+            }
+            i64 start = node_a(at, node);
+            i64 nargs = node_b(at, node);
+            i64 pn = slot_load[i64](ft.pn, fi);
+            if (nargs != pn) {
+                sema_fail(at, "wrong number of arguments");
+                return 0;
+            }
+            i64 i = 0;
+            while (i < pn) {
+                i64 pty = func_param_type(ft, fi, i);
+                i64 pnode = list_get(lt, start + i);
+                if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, pnode, pty)) {
+                    return 0;
+                }
+                i = i + 1;
+            }
+            i64 ret = slot_load[i64](ft.ret, fi);
+            node_set_c(at, node, fi);
+            node_set_d(at, node, 0);
+            node_set_ty(at, node, ret);
+            return ret;
+        }
+        i64 bid = builtin_lookup(ss, name);
+        if (bid < 0) {
+            sema_fail(at, "unknown function");
+            return 0;
+        }
+        if (!sema_check_builtin(ss, tt, tyt, st, ft, lt, at, sc, node, bid)) {
+            return 0;
+        }
+        return node_ty(at, node);
+    }
+    if (k == 6) {
+        i64 op = node_b(at, node);
+        i64 operand = node_a(at, node);
+        if (op == 2) {
+            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, operand, 1)) {
+                return 0;
+            }
+            node_set_ty(at, node, 1);
+            return 1;
+        }
+        i64 t = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, operand);
+        if (at.err != 0) {
+            return 0;
+        }
+        if (t < 0) {
+            node_set_ty(at, node, 0 - 1);
+            return 0 - 1;
+        }
+        i64 tk = type_kind(tyt, t);
+        if (!type_is_signed(tk)) {
+            sema_fail(at, "unary minus requires a signed integer operand");
+            return 0;
+        }
+        node_set_ty(at, node, t);
+        return t;
+    }
+    if (k == 7) {
+        i64 op = node_c(at, node);
+        i64 left = node_a(at, node);
+        i64 right = node_b(at, node);
+        if (op == 1 || op == 2) {
+            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, left, 1)) {
+                return 0;
+            }
+            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, right, 1)) {
+                return 0;
+            }
+            node_set_ty(at, node, 1);
+            return 1;
+        }
+        i64 tl = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, left);
+        if (at.err != 0) {
+            return 0;
+        }
+        i64 tr = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, right);
+        if (at.err != 0) {
+            return 0;
+        }
+        if (tl < 0 && tr < 0) {
+            if (op == 3 || op == 4 || op == 5 || op == 6 || op == 7 || op == 8) {
+                sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, left, 2);
+                if (at.err != 0) {
+                    return 0;
+                }
+                sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, right, 2);
+                if (at.err != 0) {
+                    return 0;
+                }
+                node_set_ty(at, node, 1);
+                return 1;
+            }
+            node_set_ty(at, node, 0 - 1);
+            return 0 - 1;
+        }
+        if (tl < 0) {
+            if (!type_is_int(type_kind(tyt, tr))) {
+                sema_fail(at, "invalid operand type for operator");
+                return 0;
+            }
+            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, left, tr);
+            if (at.err != 0) {
+                return 0;
+            }
+            tl = tr;
+        } else if (tr < 0) {
+            if (!type_is_int(type_kind(tyt, tl))) {
+                sema_fail(at, "invalid operand type for operator");
+                return 0;
+            }
+            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, right, tl);
+            if (at.err != 0) {
+                return 0;
+            }
+            tr = tl;
+        }
+        if (tl != tr) {
+            sema_fail(at, "operand type mismatch");
+            return 0;
+        }
+        i64 tk = type_kind(tyt, tl);
+        if (op == 3 || op == 4) {
+            if (!type_is_int(tk) && tl != 1 && tl != 6) {
+                sema_fail(at, "invalid operand type for equality");
+                return 0;
+            }
+            node_set_ty(at, node, 1);
+            return 1;
+        }
+        if (op >= 5 && op <= 8) {
+            if (!type_is_int(tk)) {
+                sema_fail(at, "invalid operand type for relational operator");
+                return 0;
+            }
+            node_set_ty(at, node, 1);
+            return 1;
+        }
+        if (!type_is_int(tk)) {
+            sema_fail(at, "invalid operand type for arithmetic operator");
+            return 0;
+        }
+        node_set_ty(at, node, tl);
+        return tl;
+    }
+    if (k == 8) {
+        i64 base = node_a(at, node);
+        i64 bt = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, base);
+        if (at.err != 0) {
+            return 0;
+        }
+        if (bt < 0) {
+            sema_fail(at, "field access on untyped literal");
+            return 0;
+        }
+        i64 bk = type_kind(tyt, bt);
+        if (bk == 13 || bk == 14) {
+            bt = type_base(tyt, bt);
+            bk = type_kind(tyt, bt);
+        }
+        if (bk != 11) {
+            sema_fail(at, "field access on non-struct");
+            return 0;
+        }
+        i64 fname = node_s1(at, node);
+        i64 fidx = struct_field_idx(st, bt, fname);
+        if (fidx < 0) {
+            sema_fail(at, "unknown field");
+            return 0;
+        }
+        i64 fty = struct_field_type(st, bt, fidx);
+        node_set_b(at, node, fidx);
+        node_set_ty(at, node, fty);
+        return fty;
+    }
+    if (k == 9) {
+        i64 operand = node_a(at, node);
+        if (node_kind(at, operand) != 4) {
+            sema_fail(at, "borrow target must be a local variable");
+            return 0;
+        }
+        i64 name = node_s1(at, operand);
+        i64 slot = sema_lookup(sc, name);
+        if (slot < 0) {
+            sema_fail(at, "unknown borrow target");
+            return 0;
+        }
+        i64 oty = sema_local_type(sc, slot);
+        if (type_is_ref(type_kind(tyt, oty))) {
+            sema_fail(at, "cannot borrow a reference");
+            return 0;
+        }
+        node_set_a(at, operand, slot);
+        node_set_ty(at, operand, oty);
+        i64 rt = type_intern_ref(tyt, oty, node_b(at, node));
+        node_set_ty(at, node, rt);
+        return rt;
+    }
+    if (k == 10) {
+        i64 operand = node_a(at, node);
+        i64 target = node_b(at, node);
+        i64 tk = type_kind(tyt, target);
+        if (!type_is_int(tk)) {
+            sema_fail(at, "invalid cast target");
+            return 0;
+        }
+        i64 t = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, operand);
+        if (at.err != 0) {
+            return 0;
+        }
+        if (t < 0) {
+            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, operand, target);
+            if (at.err != 0) {
+                return 0;
+            }
+        } else {
+            i64 ok = type_kind(tyt, t);
+            if (!type_is_int(ok) && t != 1) {
+                sema_fail(at, "invalid cast operand");
+                return 0;
+            }
+        }
+        node_set_ty(at, node, target);
+        return target;
+    }
+    if (k == 11) {
+        i64 name = node_s1(at, node);
+        i64 si = struct_find(st, name);
+        if (si < 0) {
+            sema_fail(at, "unknown struct type in literal");
+            return 0;
+        }
+        i64 tyid = slot_load[i64](st.ty, si);
+        if (!sema_check_field_literal(ss, tt, tyt, st, ft, lt, at, sc, node, tyid)) {
+            return 0;
+        }
+        node_set_ty(at, node, tyid);
+        return tyid;
+    }
+    if (k == 12) {
+        i64 base = node_a(at, node);
+        i64 bt = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, base);
+        if (at.err != 0) {
+            return 0;
+        }
+        if (bt < 0 || type_kind(tyt, bt) != 12) {
+            sema_fail(at, "indexing requires an array");
+            return 0;
+        }
+        i64 idx = node_b(at, node);
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, idx, 3)) {
+            return 0;
+        }
+        i64 elem = type_base(tyt, bt);
+        node_set_ty(at, node, elem);
+        return elem;
+    }
+    sema_fail(at, "unsupported expression in bootstrap subset");
+    return 0;
+}
+
+bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
+    FuncTab ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 target) {
+    i64 k = node_kind(at, target);
+    if (k == 4) {
+        i64 name = node_s1(at, target);
+        i64 slot = sema_lookup(sc, name);
+        if (slot < 0) {
+            sema_fail(at, "assignment to undeclared variable");
+            return false;
+        }
+        i64 ty = sema_local_type(sc, slot);
+        if (type_is_ref(type_kind(tyt, ty))) {
+            sema_fail(at, "cannot assign to a reference binding");
+            return false;
+        }
+        node_set_a(at, target, slot);
+        node_set_ty(at, target, ty);
+        return true;
+    }
+    if (k == 8) {
+        i64 base = node_a(at, target);
+        if (node_kind(at, base) != 4) {
+            sema_fail(at, "field assignment base must be a variable");
+            return false;
+        }
+        i64 bt = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, base);
+        if (at.err != 0) {
+            return false;
+        }
+        i64 bk = type_kind(tyt, bt);
+        if (bk == 13) {
+            bt = type_base(tyt, bt);
+            bk = type_kind(tyt, bt);
+        } else if (bk == 14) {
+            sema_fail(at, "mutation through an immutable reference");
+            return false;
+        }
+        if (bk != 11) {
+            sema_fail(at, "field assignment on non-struct");
+            return false;
+        }
+        i64 fidx = struct_field_idx(st, bt, node_s1(at, target));
+        if (fidx < 0) {
+            sema_fail(at, "unknown field in assignment");
+            return false;
+        }
+        i64 fty = struct_field_type(st, bt, fidx);
+        node_set_b(at, target, fidx);
+        node_set_ty(at, target, fty);
+        return true;
+    }
+    if (k == 12) {
+        i64 base = node_a(at, target);
+        if (node_kind(at, base) != 4) {
+            sema_fail(at, "index assignment requires an array variable");
+            return false;
+        }
+        i64 bt = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, base);
+        if (at.err != 0) {
+            return false;
+        }
+        if (bt < 0 || type_kind(tyt, bt) != 12) {
+            sema_fail(at, "index assignment requires an array variable");
+            return false;
+        }
+        i64 tindex = node_b(at, target);
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, tindex, 3)) {
+            return false;
+        }
+        i64 elem = type_base(tyt, bt);
+        node_set_ty(at, target, elem);
+        return true;
+    }
+    sema_fail(at, "invalid assignment target");
+    return false;
+}
+
+bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
+    &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node) {
+    if (at.err != 0) {
+        return false;
+    }
+    i64 k = node_kind(at, node);
+    if (k == 20) {
+        sema_scope_enter(sc);
+        i64 start = node_a(at, node);
+        i64 count = node_b(at, node);
+        i64 i = 0;
+        while (i < count) {
+            i64 child = list_get(lt, start + i);
+            if (!sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, child)) {
+                sema_scope_exit(sc);
+                return false;
+            }
+            i = i + 1;
+        }
+        sema_scope_exit(sc);
+        return true;
+    }
+    if (k == 21) {
+        i64 ty = node_ty(at, node);
+        if (!sema_type_ok_value(tyt, ty, 0)) {
+            sema_fail(at, "invalid local variable type");
+            return false;
+        }
+        i64 name = node_s1(at, node);
+        if (sema_lookup_current(sc, name) >= 0) {
+            sema_fail(at, "duplicate local declaration");
+            return false;
+        }
+        i64 init = node_a(at, node);
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, init, ty)) {
+            return false;
+        }
+        i64 slot = sema_add_local(sc, name, ty);
+        node_set_b(at, node, slot);
+        return true;
+    }
+    if (k == 22) {
+        i64 cond = node_a(at, node);
+        i64 then_s = node_b(at, node);
+        i64 else_s = node_c(at, node);
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cond, 1)) {
+            return false;
+        }
+        if (!sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, then_s)) {
+            return false;
+        }
+        if (else_s >= 0) {
+            if (!sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, else_s)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (k == 23) {
+        i64 cond = node_a(at, node);
+        i64 body = node_b(at, node);
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cond, 1)) {
+            return false;
+        }
+        sc.loops = sc.loops + 1;
+        bool ok = sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, body);
+        sc.loops = sc.loops - 1;
+        return ok;
+    }
+    if (k == 24) {
+        i64 init = node_a(at, node);
+        i64 cond = node_b(at, node);
+        i64 step = node_c(at, node);
+        i64 body = node_d(at, node);
+        sema_scope_enter(sc);
+        if (init >= 0) {
+            if (!sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, init)) {
+                sema_scope_exit(sc);
+                return false;
+            }
+        }
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cond, 1)) {
+            sema_scope_exit(sc);
+            return false;
+        }
+        sc.loops = sc.loops + 1;
+        bool ok = sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, body);
+        sc.loops = sc.loops - 1;
+        if (ok && step >= 0) {
+            ok = sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, step);
+        }
+        sema_scope_exit(sc);
+        return ok;
+    }
+    if (k == 25) {
+        i64 expr = node_a(at, node);
+        if (sc.curret == 0) {
+            if (expr >= 0) {
+                sema_fail(at, "void function cannot return a value");
+                return false;
+            }
+            return true;
+        }
+        if (expr < 0) {
+            sema_fail(at, "non-void function must return a value");
+            return false;
+        }
+        i64 want = sc.curret;
+        return sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, expr, want);
+    }
+    if (k == 26 || k == 27) {
+        if (sc.loops == 0) {
+            sema_fail(at, "break or continue outside loop");
+            return false;
+        }
+        return true;
+    }
+    if (k == 28) {
+        i64 target = node_a(at, node);
+        if (!sema_assign_target(ss, tt, tyt, st, ft, lt, at, sc, target)) {
+            return false;
+        }
+        i64 ty = node_ty(at, target);
+        i64 rhs = node_b(at, node);
+        return sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, rhs, ty);
+    }
+    if (k == 29) {
+        i64 e = node_a(at, node);
+        sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, e, 0 - 1);
+        return at.err == 0;
+    }
+    if (k == 30) {
+        return true;
+    }
+    sema_fail(at, "unsupported statement in bootstrap subset");
+    return false;
+}
+
+bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
+    &mut ListTab lt, &mut AstTab at, i64 fi) {
+    i64 ret = slot_load[i64](ft.ret, fi);
+    if (ret != 0) {
+        if (!sema_type_ok_value(tyt, ret, 0)) {
+            sema_fail(at, "invalid function return type");
+            return false;
+        }
+    }
+    SemaCtx sc = SemaCtx {
+        lname: buf_new(),
+        lty: buf_new(),
+        scopes: buf_new(),
+        n: 0,
+        maxslots: 0,
+        depth: 0,
+        curfn: fi,
+        curret: ret,
+        loops: 0
+    };
+    i64 pn = slot_load[i64](ft.pn, fi);
+    i64 i = 0;
+    while (i < pn) {
+        i64 pname = func_param_name(ft, fi, i);
+        i64 pty = func_param_type(ft, fi, i);
+        if (!sema_type_ok_value(tyt, pty, 1)) {
+            sema_fail(at, "invalid parameter type");
+            return false;
+        }
+        sema_add_local(&mut sc, pname, pty);
+        i = i + 1;
+    }
+    i64 body = slot_load[i64](ft.body, fi);
+    bool ok = sema_stmt(ss, tt, tyt, st, ft, lt, at, &mut sc, body);
+    if (ok && at.err == 0) {
+        slot_store[i64](ft.lstart, fi, 0);
+        slot_store[i64](ft.ln, fi, sc.maxslots);
+    }
+    buf_free(sc.lname);
+    buf_free(sc.lty);
+    buf_free(sc.scopes);
+    return ok && at.err == 0;
+}
+
+i64 sema_program(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
+    &mut ListTab lt, &mut AstTab at) {
+    i64 si = 0;
+    while (si < st.n) {
+        i64 ffirst = slot_load[i64](st.ffirst, si);
+        i64 fcount = slot_load[i64](st.fcount, si);
+        i64 f = 0;
+        while (f < fcount) {
+            i64 fty = slot_load[i64](st.ftype, ffirst + f);
+            if (type_kind(tyt, fty) == 0) {
+                sema_fail(at, "void is not a valid struct field type");
+                return 0 - 1;
+            }
+            f = f + 1;
+        }
+        si = si + 1;
+    }
+    i64 fi = 0;
+    i64 main_idx = 0 - 1;
+    while (fi < ft.n) {
+        if (!sema_function(ss, tt, tyt, st, ft, lt, at, fi)) {
+            return 0 - 1;
+        }
+        i64 name = slot_load[i64](ft.name, fi);
+        if (str_id_is(ss, name, "main")) {
+            if (main_idx >= 0) {
+                sema_fail(at, "duplicate main function");
+                return 0 - 1;
+            }
+            i64 ret = slot_load[i64](ft.ret, fi);
+            i64 pn = slot_load[i64](ft.pn, fi);
+            if (ret != 2 || pn != 0) {
+                sema_fail(at, "main must be i32 main()");
+                return 0 - 1;
+            }
+            main_idx = fi;
+        }
+        fi = fi + 1;
+    }
+    if (main_idx < 0) {
+        sema_fail(at, "missing i32 main()");
+        return 0 - 1;
+    }
+    ft.main_idx = main_idx;
+    return 0;
+}

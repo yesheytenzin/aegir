@@ -856,7 +856,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     buf_str(b, "typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;\n");
     buf_fmt(b, "_Static_assert(sizeof(ag_str) == %uu, \"ag_str layout\");\n",
             (unsigned)AEGIR_LAYOUT_STR_SIZE);
-    buf_str(b, "_Static_assert(AEGIR_RT_ABI_VERSION == 2u, \"runtime ABI\");\n\n");
+    buf_str(b, "_Static_assert(AEGIR_RT_ABI_VERSION == 4u, \"runtime ABI\");\n\n");
 
     /* String table data. */
     for (i = 0; i < mod->nstrings; i++) {
@@ -878,10 +878,33 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         buf_str(b, "\n");
     }
 
+    /* Array typedefs first: struct/enum fields may contain array types whose
+     * TypeIds were created after the containing aggregate. */
+    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < mod->ntypes; i++) {
+        const BcTypeDef *td = &mod->types[i];
+        TypeLayout tl;
+        if (td->kind != (uint32_t)TY_ARRAY) {
+            continue;
+        }
+        if (!layout_type(mod, (TypeId)i, &tl)) {
+            *err = "invalid type layout";
+            return false;
+        }
+        buf_str(b, "typedef struct ag_ty_");
+        buf_fmt(b, "%u { ", (unsigned)i);
+        emit_value_type(b, mod, td->base);
+        buf_fmt(b, " d[%u]; } ag_ty_%u;\n", (unsigned)td->array_len,
+                (unsigned)i);
+        buf_fmt(b, "_Static_assert(sizeof(ag_ty_%u) == %uu, \"array layout\");\n",
+                (unsigned)i, (unsigned)tl.size);
+    }
     /* User struct/enum typedefs with layout assertions. */
     for (i = AEGIR_BUILTIN_TYPE_COUNT; i < mod->ntypes; i++) {
         const BcTypeDef *td = &mod->types[i];
         TypeLayout tl;
+        if (td->kind == (uint32_t)TY_ARRAY) {
+            continue;
+        }
         if (!layout_type(mod, (TypeId)i, &tl)) {
             *err = "invalid type layout";
             return false;
@@ -906,14 +929,6 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 buf_fmt(b, "_Static_assert(offsetof(ag_ty_%u, f%u) == %uu, \"field offset\");\n",
                         (unsigned)i, (unsigned)j, (unsigned)off);
             }
-        } else if (td->kind == (uint32_t)TY_ARRAY) {
-            buf_str(b, "typedef struct ag_ty_");
-            buf_fmt(b, "%u { ", (unsigned)i);
-            emit_value_type(b, mod, td->base);
-            buf_fmt(b, " d[%u]; } ag_ty_%u;\n", (unsigned)td->array_len,
-                    (unsigned)i);
-            buf_fmt(b, "_Static_assert(sizeof(ag_ty_%u) == %uu, \"array layout\");\n",
-                    (unsigned)i, (unsigned)tl.size);
         } else if (td->kind == (uint32_t)TY_ENUM) {
             uint32_t v;
             buf_fmt(b, "typedef struct ag_ty_%u {\n    uint32_t tag;\n    union {\n",
@@ -1443,6 +1458,25 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 case BI_EPRINT_NL:
                     buf_str(b, "    (void)rt_write_stderr(\"\\n\", 1);\n");
                     break;
+                case BI_FS_READ_FILE:
+                    buf_fmt(b, "    { ag_str ag_s0 = ag_s[%u].str; const uint8_t *ag_p = NULL; uint32_t ag_n = 0; bool ag_ok = rt_fs_read_file(ag_s0.ptr, ag_s0.len, &ag_p, &ag_n); if (ag_ok) { ag_str *ag_dst = (ag_str *)ag_s[%u].ptr; ag_dst->ptr = ag_p; ag_dst->len = ag_n; } ag_s[%u].b = ag_ok; }\n",
+                            base, base + 1u, base);
+                    break;
+                case BI_FS_WRITE_FILE:
+                    buf_fmt(b, "    { ag_str ag_s0 = ag_s[%u].str; ag_str ag_s1 = ag_s[%u].str; ag_s[%u].b = rt_fs_write_file(ag_s0.ptr, ag_s0.len, ag_s1.ptr, ag_s1.len); }\n",
+                            base, base + 1u, base);
+                    break;
+                case BI_FS_EXISTS:
+                    buf_fmt(b, "    { ag_str ag_s0 = ag_s[%u].str; ag_s[%u].b = rt_fs_exists(ag_s0.ptr, ag_s0.len); }\n",
+                            base, base);
+                    break;
+                case BI_ARG_COUNT:
+                    buf_fmt(b, "    ag_s[%u].i32 = rt_arg_count();\n", base);
+                    break;
+                case BI_ARG_AT:
+                    buf_fmt(b, "    { int32_t ag_a0 = ag_s[%u].i32; const uint8_t *ag_p = NULL; uint32_t ag_n = 0; rt_arg_at(ag_a0, &ag_p, &ag_n); ag_s[%u].str.ptr = ag_p; ag_s[%u].str.len = ag_n; }\n",
+                            base, base, base);
+                    break;
                 case BI_COUNT:
                 default:
                     analysis_free(&an);
@@ -1783,7 +1817,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
 
     /* Process entry wrapper. */
     buf_str(b, "int main(int argc, char **argv) {\n");
-    buf_str(b, "    (void)argc;\n    (void)argv;\n");
+    buf_str(b, "    rt_set_program_args(argc, argv);\n");
     for (i = 0; i < mod->nstrings; i++) {
         buf_fmt(b, "    (void)ag_strtab_%u;\n", (unsigned)i);
     }

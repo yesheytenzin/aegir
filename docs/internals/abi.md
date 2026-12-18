@@ -1,10 +1,10 @@
-# Aegir runtime and FFI ABI (M4)
+# Aegir runtime and FFI ABI (M5)
 
-This page describes the M4 native ABI. Normative rules are in
+This page describes the M5 native ABI. Normative rules are in
 [`spec/ffi.md`](../../spec/ffi.md) §11 and
 [`spec/runtime.md`](../../spec/runtime.md) §12.
 
-`AEGIR_RT_ABI_VERSION` is `3` in M4 (bumped from 2 in M3 for M4 runtime
+`AEGIR_RT_ABI_VERSION` is `4` in M5 (bumped from M4 for the M5 file/argument runtime
 entry points for strings/buffers/arrays/allocator hooks and expanded trap
 codes). The ABI version is compiled into `librt.a` and emitted C; mismatches
 are rejected at link time by a static assertion in generated C and at runtime
@@ -30,7 +30,7 @@ String bytes are stored in a process-lifetime/allocated buffer with explicit
 length; `str` values are immutable views. Arbitrary string bytes (including
 NUL) are valid; `str_eq` compares lengths+bytes; `str_byte` returns `0..255`.
 
-## Runtime symbols (ABI 3)
+## Runtime symbols (ABI 4)
 
 Stable exported `librt` entry points include checked arithmetic helpers
 (`rt_add_i32`, `rt_div_i64`, ...), casts, traps (`rt_trap`, `rt_trap_at`),
@@ -71,4 +71,4 @@ unbuffered before exiting 101.
 Pointers/strings/callbacks in FFI, C calling back into Aegir, ownership
 transfer across FFI, and custom calling conventions remain deferred
 (`spec/00-overview.md` §00.6). Slice/view types are represented only by
-runtime `str`/`buf` helpers in M4, not user-visible slice syntax.
+runtime `str`/`buf`/file/argument helpers in M5, not user-visible slice syntax.

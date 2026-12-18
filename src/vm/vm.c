@@ -632,6 +632,41 @@ static bool vm_do_builtin(VmState *vm, const Frame *fr, uint32_t bid,
     case BI_EPRINT_NL:
         (void)rt_write_stderr("\n", 1);
         return true;
+    case BI_FS_READ_FILE: {
+        const uint8_t *data = NULL;
+        uint32_t len = 0;
+        Value *ref = args[1].v.ref;
+        const BcTypeDef *td = vm_type(vm->mod, args[1].type);
+        bool ok;
+        if (td == NULL || td->base != TID_STR || ref == NULL ||
+            ref->type != TID_STR) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        ok = rt_fs_read_file(args[0].v.str.data, args[0].v.str.len,
+                             &data, &len);
+        if (ok) {
+            *ref = make_str(data, len);
+        }
+        return vm_push(vm, make_bool(ok), trap);
+    }
+    case BI_FS_WRITE_FILE: {
+        bool ok = rt_fs_write_file(args[0].v.str.data, args[0].v.str.len,
+                                   args[1].v.str.data, args[1].v.str.len);
+        return vm_push(vm, make_bool(ok), trap);
+    }
+    case BI_FS_EXISTS: {
+        bool ok = rt_fs_exists(args[0].v.str.data, args[0].v.str.len);
+        return vm_push(vm, make_bool(ok), trap);
+    }
+    case BI_ARG_COUNT:
+        return vm_push(vm, make_i32(rt_arg_count()), trap);
+    case BI_ARG_AT: {
+        const uint8_t *p = NULL;
+        uint32_t n = 0;
+        rt_arg_at(args[0].v.i32, &p, &n);
+        return vm_push(vm, make_str(p, n), trap);
+    }
     case BI_COUNT:
     default:
         *trap = VM_TRAP_R0000;

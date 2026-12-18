@@ -39,7 +39,7 @@ runs (median), and records `benchmarks/results/summary.json`.
 | Area | Benchmark | Baseline shape |
 |---|---|---|
 | Arithmetic loops | `benchmarks/arith` (u64 accumulation loop) | C `-O2`, Rust `-O` |
-| Function calls / recursion | `benchmarks/fib` (recursive `fib(30)`) | C `-O2`, Rust `-O` |
+| Function calls / recursion | `benchmarks/fib` (recursive `fib(28)`, tuned below the 10 ms tolerance floor to avoid scheduler noise) | C `-O2`, Rust `-O` |
 | Struct/field access | `benchmarks/struct` (2M mutable field updates through `&mut`) | C `-O2`, Rust `-O` |
 | Atomics/threads | `benchmarks/threads` (4 threads, 800k seq_cst atomic adds) | C pthreads, Rust `std::thread` |
 

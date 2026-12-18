@@ -30,6 +30,10 @@ for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
     build/release/lang fmt --check "$f" >/dev/null
     build/release/lang lint "$f" >/dev/null
 done
+for f in $(find bootstrap -maxdepth 1 -name '*.agr' | LC_ALL=C sort); do
+    build/release/lang fmt --check "$f" >/dev/null
+    build/release/lang lint "$f" >/dev/null
+done
 
 echo "ci-local: docs test, tool/package/cache tests, LSP tests"
 make CONFIG=release docs-test
@@ -40,6 +44,18 @@ for cfg in debug release asan; do
     echo "ci-local: full test gate ($cfg)"
     make CONFIG="$cfg" test
 done
+
+echo "ci-local: compatibility, fix, agent, onboarding, complexity"
+make CONFIG=release compat-test
+make CONFIG=release fix-test
+make CONFIG=release agent-test
+make CONFIG=release onboarding-test
+python3 tools/complexity-report.py --check
+python3 tools/deprecations.py --json >/dev/null
+
+echo "ci-local: bootstrap stage0 -> stage1 -> stage2 -> fixpoint + selfhost tests"
+make CONFIG=release bootstrap
+make CONFIG=release selfhost-test
 
 echo "ci-local: TSan concurrency"
 make CONFIG=tsan tsan-test

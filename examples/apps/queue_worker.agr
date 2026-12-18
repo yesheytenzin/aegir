@@ -7,10 +7,10 @@ import os;
 void producer(chan c, i32 n) {
     i32 i = 1;
     while (i <= n) {
-        os_channel_send(c, i as i64);
+        chan_send(c, i as i64);
         i = i + 1;
     }
-    os_channel_close(c);
+    chan_close(c);
 }
 
 void bump(atomic a) {
@@ -22,11 +22,11 @@ void bump(atomic a) {
 }
 
 i32 main() {
-    chan c = os_channel_create(4);
+    chan c = chan_create(4);
     Thread t = spawn producer(c, 100);
     i64 sum = 0;
     i64 v = 0;
-    while (os_channel_recv(c, &mut v)) {
+    while (chan_recv(c, &mut v)) {
         sum = sum + v;
     }
     join(t);

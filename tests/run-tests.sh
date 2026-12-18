@@ -204,6 +204,7 @@ base_message() {
         E0344) echo "invalid index or size" ;;
         E0345) echo "invalid package manifest" ;;
         E0346) echo "dependency resolution failed" ;;
+        E0347) echo "removed or changed syntax" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;

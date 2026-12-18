@@ -1,4 +1,4 @@
-# Aegir M4 — Types and Type Checking
+# Aegir M5 — Types and Type Checking
 
 This section defines the type universe, typing rules, literal contextual
 typing, scopes, and name resolution. All types are **explicit** in
@@ -62,7 +62,7 @@ declarations with the same name in the type namespace collide with `E0302`).
 
 ## §03.2 Built-in function signatures
 
-Thirty-four builtin functions are predeclared in the function namespace
+Thirty-nine builtin functions are predeclared in the function namespace
 (§06.6):
 
 | Name | Parameters | Return |
@@ -101,6 +101,11 @@ Thirty-four builtin functions are predeclared in the function namespace
 | `slot_store` | `buf`, `i64`, `T` (plus explicit type argument `[T]`) | `void` (T Copy scalar or `str`) |
 | `eprint_str` | `str` | `void` |
 | `eprint_nl` | none | `void` |
+| `fs_read_file` | `str`, `&mut str` | `bool` |
+| `fs_write_file` | `str`, `str` | `bool` |
+| `fs_exists` | `str` | `bool` |
+| `arg_count` | none | `i32` |
+| `arg_at` | `i32` | `str` |
 
 Their observable behavior is in §04.4, §04.10, §04.18, §03.17,
 `spec/concurrency.md`, and `spec/stdlib.md`; `join`/`detach` consume (move)

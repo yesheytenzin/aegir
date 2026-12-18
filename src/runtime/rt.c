@@ -1,6 +1,7 @@
 #include "runtime/rt.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <pthread.h>
@@ -8,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* ------------------------------------------------------------------ */
@@ -987,4 +989,209 @@ void rt_assert(bool cond) {
     if (!cond) {
         rt_trap(RT_TRAP_R0012);
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Program arguments and bounded file I/O                              */
+/* ------------------------------------------------------------------ */
+
+#define RT_FS_MAX_FILE 4194304u
+
+static pthread_mutex_t rt_args_mu = PTHREAD_MUTEX_INITIALIZER;
+static int rt_args_argc = 0;
+static char **rt_args_argv = NULL;
+
+void rt_set_program_args(int argc, char **argv) {
+    (void)pthread_mutex_lock(&rt_args_mu);
+    rt_args_argc = argc;
+    rt_args_argv = argv;
+    (void)pthread_mutex_unlock(&rt_args_mu);
+}
+
+int32_t rt_arg_count(void) {
+    int32_t n;
+    (void)pthread_mutex_lock(&rt_args_mu);
+    n = rt_args_argc > 0 ? (int32_t)(rt_args_argc - 1) : 0;
+    (void)pthread_mutex_unlock(&rt_args_mu);
+    return n;
+}
+
+void rt_arg_at(int32_t index, const uint8_t **data, uint32_t *len) {
+    const char *s = NULL;
+    if (data != NULL) {
+        *data = NULL;
+    }
+    if (len != NULL) {
+        *len = 0;
+    }
+    if (index < 0) {
+        return;
+    }
+    (void)pthread_mutex_lock(&rt_args_mu);
+    if (rt_args_argv != NULL && index + 1 < rt_args_argc) {
+        s = rt_args_argv[index + 1];
+    }
+    (void)pthread_mutex_unlock(&rt_args_mu);
+    if (s == NULL) {
+        return;
+    }
+    {
+        size_t n = strlen(s);
+        if (n > 65535u) {
+            n = 65535u;
+        }
+        if (data != NULL) {
+            *data = (const uint8_t *)s;
+        }
+        if (len != NULL) {
+            *len = (uint32_t)n;
+        }
+    }
+}
+
+static bool rt_path_buf(const uint8_t *path, uint32_t path_len, char *dst,
+                        size_t cap) {
+    if (path == NULL || (size_t)path_len + 1u > cap) {
+        return false;
+    }
+    if (path_len > 0 && memchr(path, 0, path_len) != NULL) {
+        return false;
+    }
+    memcpy(dst, path, (size_t)path_len);
+    dst[path_len] = '\0';
+    return true;
+}
+
+bool rt_fs_exists(const uint8_t *path, uint32_t path_len) {
+    char buf[4096];
+    struct stat sb;
+    if (!rt_path_buf(path, path_len, buf, sizeof(buf))) {
+        return false;
+    }
+    return stat(buf, &sb) == 0;
+}
+
+bool rt_fs_read_file(const uint8_t *path, uint32_t path_len,
+                     const uint8_t **out_data, uint32_t *out_len) {
+    char pbuf[4096];
+    int fd;
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    size_t cap = 8192;
+    if (out_data != NULL) {
+        *out_data = NULL;
+    }
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    if (!rt_path_buf(path, path_len, pbuf, sizeof(pbuf))) {
+        return false;
+    }
+    fd = open(pbuf, O_RDONLY);
+    if (fd < 0) {
+        return false;
+    }
+    buf = (uint8_t *)rt_track_alloc(cap);
+    if (buf == NULL) {
+        (void)close(fd);
+        return false;
+    }
+    for (;;) {
+        ssize_t n;
+        if (len == cap) {
+            size_t ncap;
+            uint8_t *tmp;
+            if (cap >= (size_t)RT_FS_MAX_FILE) {
+                (void)close(fd);
+                rt_track_free(buf);
+                return false;
+            }
+            ncap = cap * 2u;
+            if (ncap > (size_t)RT_FS_MAX_FILE) {
+                ncap = (size_t)RT_FS_MAX_FILE;
+            }
+            tmp = (uint8_t *)rt_track_alloc(ncap);
+            if (tmp == NULL) {
+                (void)close(fd);
+                rt_track_free(buf);
+                return false;
+            }
+            memcpy(tmp, buf, len);
+            rt_track_free(buf);
+            buf = tmp;
+            cap = ncap;
+        }
+        n = read(fd, buf + len, cap - len);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            (void)close(fd);
+            rt_track_free(buf);
+            return false;
+        }
+        if (n == 0) {
+            break;
+        }
+        len += (size_t)n;
+        if (len > (size_t)RT_FS_MAX_FILE) {
+            (void)close(fd);
+            rt_track_free(buf);
+            return false;
+        }
+    }
+    (void)close(fd);
+    if (len == 0) {
+        rt_track_free(buf);
+        if (out_data != NULL) {
+            *out_data = NULL;
+        }
+        if (out_len != NULL) {
+            *out_len = 0;
+        }
+        return true;
+    }
+    if (out_data != NULL) {
+        *out_data = buf;
+    }
+    if (out_len != NULL) {
+        *out_len = (uint32_t)len;
+    }
+    return true;
+}
+
+bool rt_fs_write_file(const uint8_t *path, uint32_t path_len,
+                      const uint8_t *data, uint32_t data_len) {
+    char pbuf[4096];
+    int fd;
+    size_t off = 0;
+    if (!rt_path_buf(path, path_len, pbuf, sizeof(pbuf))) {
+        return false;
+    }
+    if (data_len > 0 && data == NULL) {
+        return false;
+    }
+    fd = open(pbuf, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) {
+        return false;
+    }
+    while (off < (size_t)data_len) {
+        ssize_t n = write(fd, data + off, (size_t)data_len - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            (void)close(fd);
+            return false;
+        }
+        if (n == 0) {
+            (void)close(fd);
+            return false;
+        }
+        off += (size_t)n;
+    }
+    if (close(fd) != 0) {
+        return false;
+    }
+    return true;
 }

@@ -1,4 +1,4 @@
-# Aegir M4 — Canonical Style and Formatter
+# Aegir M5 — Canonical Style and Formatter
 
 M4 defines a single canonical source style implemented by `lang fmt` and the
 LSP formatter. Formatting is deterministic, idempotent, comment-preserving,

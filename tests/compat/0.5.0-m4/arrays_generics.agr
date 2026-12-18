@@ -1,0 +1,26 @@
+// expect: 6
+// expect: 7
+i32 sum3(i32[3] a) {
+    i32 s = 0;
+    for (i64 i = 0; i < 3; i = i + 1) {
+        s = s + a[i];
+    }
+    return s;
+}
+
+struct Pair[T] {
+    T first;
+    T second;
+}
+
+T first_of[T](Pair[T] p) {
+    return p.first;
+}
+
+i32 main() {
+    i32[3] arr = [1, 2, 3];
+    print_i32(sum3(arr)); print_nl();
+    Pair[i32] p = Pair[i32] { first: 7, second: 9 };
+    print_i32(first_of[i32](p)); print_nl();
+    return 0;
+}

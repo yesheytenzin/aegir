@@ -1,0 +1,6 @@
+// expect-error: E0347
+// expect-hint: reserved keyword since 0.5.0-m4
+i32 main() {
+    i32 for = 1;
+    return for;
+}

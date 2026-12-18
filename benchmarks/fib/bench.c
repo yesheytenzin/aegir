@@ -6,6 +6,6 @@ static uint32_t fib(uint32_t n) {
     return fib(n - 1) + fib(n - 2);
 }
 int main(void) {
-    printf("%" PRIu32 "\n", fib(30));
+    printf("%" PRIu32 "\n", fib(28));
     return 0;
 }

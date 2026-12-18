@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference interpreter for Aegir M4 (spec version 0.5.0-m4).
+"""Reference interpreter for Aegir M5 (spec version 0.6.0-m5).
 
 This is a clean, single-file, stdlib-only semantic oracle implementing the
 normative specification in spec/00-overview.md .. spec/08-errors.md and
@@ -24,7 +24,7 @@ from collections import deque
 
 sys.setrecursionlimit(60000)
 
-VERSION = "aegir 0.5.0-m4"
+VERSION = "aegir 0.6.0-m5"
 MAX_FILE_SIZE = 16_777_216
 MAX_IDENT = 255
 MAX_INT = 18_446_744_073_709_551_615
@@ -116,6 +116,7 @@ DIAG_BASE = {
     "E0344": "invalid index or size",
     "E0345": "invalid package manifest",
     "E0346": "package resolution error",
+    "E0347": "removed or changed syntax",
 }
 
 BUILTIN_SIGS = {
@@ -151,6 +152,11 @@ BUILTIN_SIGS = {
     "buf_free": (["buf"], "void"),
     "eprint_str": (["str"], "void"),
     "eprint_nl": ([], "void"),
+    "fs_read_file": (["str", ("&mut", "str")], "bool"),
+    "fs_write_file": (["str", "str"], "bool"),
+    "fs_exists": (["str"], "bool"),
+    "arg_count": ([], "i32"),
+    "arg_at": (["i32"], "str"),
 }
 
 BUILTIN_NAMES = set(BUILTIN_SIGS) | {"slot_load", "slot_store"}
@@ -1047,6 +1053,13 @@ class Parser:
 
     def expect_ident(self):
         if self.cur.kind != "IDENT":
+            if self.cur.is_kw("for") or self.cur.is_kw("import"):
+                self.error(
+                    "E0347", detail=(
+                        f"'{self.cur.text}' is a reserved keyword since 0.5.0-m4; "
+                        "rename the identifier (see docs/guide/migration/0.5.0-m4.md)"
+                    )
+                )
             self.error("E0202", detail="expected identifier")
         return self.advance()
 
@@ -1360,7 +1373,9 @@ class Parser:
                 elif toks[i].kind == "EOF":
                     return False
                 i += 1
-        if i + 1 >= n or toks[i].kind != "IDENT":
+        if i + 1 >= n:
+            return False
+        if toks[i].kind != "IDENT" and not (toks[i].is_kw("for") or toks[i].is_kw("import")):
             return False
         return toks[i + 1].is_punct("=") or toks[i + 1].is_punct("(")
 
@@ -3331,6 +3346,7 @@ def copy_value(v):
 
 class Evaluator:
     def __init__(self, funcs, structs, path=None):
+        self.program_args = []
         self.funcs = funcs
         self.structs = {decl.typ: decl for decl in structs.values()}
         self.out = bytearray()
@@ -3887,6 +3903,38 @@ class Evaluator:
             sys.stderr.buffer.write(b"\n")
             sys.stderr.buffer.flush()
             return None
+        if name == "fs_read_file":
+            ref = vals[1]
+            if not isinstance(ref, Ref):
+                raise AssertionError("fs_read_file out not reference")
+            try:
+                with open(vals[0].decode("utf-8", "surrogateescape"), "rb") as f:
+                    data = f.read(4194305)
+                if len(data) > 4194304:
+                    return False
+            except OSError:
+                return False
+            ref.cell.value = data
+            return True
+        if name == "fs_write_file":
+            try:
+                with open(vals[0].decode("utf-8", "surrogateescape"), "wb") as f:
+                    f.write(vals[1])
+                return True
+            except OSError:
+                return False
+        if name == "fs_exists":
+            try:
+                return os.path.exists(vals[0].decode("utf-8", "surrogateescape"))
+            except OSError:
+                return False
+        if name == "arg_count":
+            return self.program_args.__len__()
+        if name == "arg_at":
+            idx = vals[0]
+            if idx < 0 or idx >= len(self.program_args):
+                return b""
+            return self.program_args[idx]
         raise AssertionError("unknown builtin")
 
 
@@ -4062,9 +4110,10 @@ def main(argv):
         if rest[0].startswith("-"):
             return usage_error(f"unknown option '{rest[0]}'")
         path = rest[0]
+        prog_args = []
         if len(rest) > 1:
             if rest[1] == "--":
-                pass
+                prog_args = [a.encode("utf-8", "surrogateescape") for a in rest[2:]]
             else:
                 return usage_error(f"unexpected argument '{rest[1]}'")
         data, rc = read_source(path)
@@ -4078,6 +4127,7 @@ def main(argv):
             return 1
         main_fn = sema.funcs["main"]
         ev = Evaluator(sema.funcs, sema.structs, path)
+        ev.program_args = prog_args
         try:
             rc = ev.run(main_fn)
         except Trap:

@@ -54,7 +54,14 @@ const BuiltinSig SEMA_BUILTINS[BI_COUNT] = {
                            {TID_I64, false, false},
                            {TID_I64, false, false}}, TID_VOID},
     {"eprint_str", 10, 1, {{TID_STR, false, false}}, TID_VOID},
-    {"eprint_nl", 9, 0, {{0, false, false}}, TID_VOID}
+    {"eprint_nl", 9, 0, {{0, false, false}}, TID_VOID},
+    {"fs_read_file", 12, 2, {{TID_STR, false, false},
+                             {TID_STR, true, true}}, TID_BOOL},
+    {"fs_write_file", 13, 2, {{TID_STR, false, false},
+                              {TID_STR, false, false}}, TID_BOOL},
+    {"fs_exists", 9, 1, {{TID_STR, false, false}}, TID_BOOL},
+    {"arg_count", 9, 0, {{0, false, false}}, TID_I32},
+    {"arg_at", 6, 1, {{TID_I32, false, false}}, TID_STR}
 };
 
 #define SEMA_MAX_SCOPES 260u

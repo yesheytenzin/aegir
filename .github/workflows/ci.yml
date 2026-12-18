@@ -72,8 +72,37 @@ jobs:
             build/release/lang fmt --check "$f" >/dev/null
             build/release/lang lint "$f" >/dev/null
           done
+      - name: Compatibility, fix, agent, onboarding, complexity
+        run: |
+          make CONFIG=release compat-test
+          make CONFIG=release fix-test
+          make CONFIG=release agent-test
+          make CONFIG=release onboarding-test
+          python3 tools/complexity-report.py --check
+          python3 tools/deprecations.py --json >/dev/null
       - name: Release dry-run
         run: scripts/release.sh --dry-run
+
+  bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends make python3 ccache
+      - name: Stage0 pin, stage1, stage2, fixpoint, selfhost parity
+        run: |
+          make CONFIG=release bootstrap
+          make CONFIG=release selfhost-test
+      - name: Bootstrap fmt/lint and determinism
+        run: |
+          for f in $(find bootstrap -maxdepth 1 -name '*.agr' | LC_ALL=C sort); do
+            build/release/lang fmt --check "$f" >/dev/null
+            build/release/lang lint "$f" >/dev/null
+          done
+          scripts/release.sh --dry-run
 
   fuzz:
     runs-on: ubuntu-24.04

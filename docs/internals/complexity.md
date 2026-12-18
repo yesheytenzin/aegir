@@ -1,0 +1,44 @@
+# Complexity and feature inventory (M5)
+
+Aegir tracks surface complexity with explicit budgets enforced by
+`tools/spec-check/check_spec.py` and reported deterministically by
+`tools/complexity-report.py --json --check` (`make spec-check` and the agent
+harness run the checks). Budget increases require explicit justification in
+[`spec/budgets.toml`](../../spec/budgets.toml) and design review
+([`design-review.md`](design-review.md)).
+
+## Current inventory (0.6.0-m5)
+
+| Metric | M3 | M4 | M5 | Budget |
+|---|---|---|---|---|
+| Keywords | 29 | 31 | 31 | 31 |
+| Grammar productions | 61 | 63 | 63 | 80 |
+| Builtin functions | 22 | 34 | 39 | 39 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 61 |
+| Runtime traps (`R####`) | 10 | 14 | 14 | 14 |
+| Lint warnings (`W####`) | 0 | 7 | 8 | 8 |
+| Prelude stdlib items | 0 | 8 | 8 | 8 |
+| Stdlib declarations | 0 | 88 | 88 | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 (223 total) | tracked |
+
+M5 adds zero keywords and zero grammar productions: all M5 language additions
+are five runtime builtins (`fs_read_file`, `fs_write_file`, `fs_exists`,
+`arg_count`, `arg_at`) for the bootstrap lane, one compile diagnostic (`E0347`
+removed/changed syntax), and one lint warning (`W0200` use of deprecated item).
+The self-hosting subset compiler reuses the existing language surface inside
+`bootstrap/`. Full counts and versioned JSON are available from:
+
+```sh
+python3 tools/complexity-report.py --json --check
+python3 tools/complexity-report.py --markdown
+```
+
+## Trend notes
+
+* M2 added concurrency handles/builtins; M3 stayed additive for contracts/debug
+  without new keywords. M4 spent its budget on the minimum module/loop syntax
+  (`import`, `for`), array/generic/production extensions, and stdlib builtins.
+* M5 deliberately adds no syntax: compatibility tooling, agent-facing JSON, and
+  the bootstrap lane reuse existing language constructs. The warning and
+  diagnostic budgets grew by exactly one code each, and prelude items stay at
+  eight (Option, Result, and six helpers).

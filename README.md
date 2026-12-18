@@ -2,14 +2,14 @@
 
 Aegir is a C-family systems programming language with explicit types,
 deterministic semantics, and no undefined behavior in well-typed code.
-**M4 ("usable language", version `0.5.0-m4`)** builds on the verified
-bytecode/native pipeline, contracts/verification, debug info, concurrency, and
-FFI with modules, an in-language standard library, arrays and `for` loops,
-strings/assert/heap primitives, generics, nested aggregates, a complete tool
-chain (`fmt`, `lint`, `doc`, `test`, `lsp`, `bench`), packages with
-manifest/lock/vendor/offline and a content-addressed build cache, a
-tree-sitter grammar + editor configs, a reorganized example corpus, and
-expanded benchmarks.
+**M5 ("maturity", version `0.6.0-m5`)** builds on M4 with compatibility and
+migration tooling (`lang fix`, deprecation warning `W0200`, removed-syntax
+diagnostic `E0347`, a versioned compatibility corpus and stability policy),
+agent-ergonomics guarantees (uniform versioned JSON, deterministic outputs,
+single `make gate`), community/process documentation and a tested onboarding
+walkthrough, and a **real self-hosting subset compiler** in `bootstrap/` with
+pinned stage0, stage1/stage2/stage3 fixpoint equality, dual stdlib subset
+compilation, and reproducible offline bootstrap.
 
 The normative specification is [`spec/`](spec/00-overview.md) and the grammar
 is [`grammar/grammar.ebnf`](grammar/grammar.ebnf); this README is explanatory
@@ -19,22 +19,23 @@ and defers to the specification.
 
 ```sh
 make CONFIG=release -j"$(nproc)"     # builds build/release/lang and librt
-build/release/lang version           # aegir 0.5.0-m4
+build/release/lang version           # aegir 0.6.0-m5
+build/release/lang version --json    # {"schema_version":1,...}
 build/release/lang run examples/tour/hello.agr
+build/release/lang run --json examples/tour/hello.agr
 build/release/lang fmt --check examples/tour/hello.agr
 build/release/lang lint examples/tour/hello.agr
+build/release/lang fix --check --json examples/tour/hello.agr
 build/release/lang test tests/stdlib
 build/release/lang doc --check
 build/release/lang verify examples/tour/m3_tour.agr --list
 build/release/lang build examples/tour/hello.agr -o /tmp/hello_native
 build/release/lang build --emit=ir examples/tour/hello.agr
-build/release/lang build --emit=c examples/tour/hello.agr
-build/release/lang run --release examples/tour/hello.agr
-build/release/lang check examples/tour/hello.agr
+build/release/lang check examples/tour/hello.agr --json
 make spec-check                      # spec/grammar/features/diagnostics/budget lockstep
-make test                            # full VM/ref/native/tools/LSP/package/doc gates
-make bench                           # Aegir/C/Rust benchmarks + compile/startup/footprint budgets
-make gate                            # local CI mirror (debug/release/asan/tsan + all gates)
+make test                            # full VM/ref/native/tools/compat/fix/agent gates
+make bootstrap selfhost-test         # stage0 -> stage1 -> stage2 -> fixpoint + parity
+make gate                            # single definition-of-done gate (mirrors CI)
 ```
 
 Health output for the hello program:
@@ -84,8 +85,7 @@ i32 main() {
 }
 ```
 
-(Note: the prelude already provides `Option`/`Result`; defining them as above
-would be `E0302` in a real program. The runnable version is
+(The prelude provides `Option`/`Result`; the runnable version is
 [`examples/tour/m4_tour.agr`](examples/tour/m4_tour.agr).)
 
 Statements end with semicolons, declarations put the type before the name,
@@ -94,52 +94,78 @@ type and initializer. Structs/enums are move-only; `Thread` is move-only;
 `chan`/`mutex`/`atomic`/`buf` are Copy handles; fixed arrays of Copy scalars
 are Copy values; references `&T`/`&mut T` are parameter-only views.
 
-## Language surface (M4)
+## Language surface (M5 = M4 surface + M5 additions)
 
-* **Modules:** top-level `import a::b;` resolves under the entry directory,
-  stdlib root, then package dependency roots; cycles are `E0340`, missing
-  modules `E0341`. `stdlib/prelude.agr` is auto-imported and provides
-  `Option[T]`, `Result[T, E]`, and predicates/unwraps.
-* **Types:** `void`, `bool`, `i32`, `i64`, `u32`, `u64`, `str`, `chan`,
-  `mutex`, `atomic`, predeclared `Thread`/`buf`, generic nested structs/enums,
-  fixed arrays `T[N]` (1..65,536 Copy-scalar elements), and parameter-only
-  references.
-* **Expressions/statements:** `for (init; cond; step)`, `while`, `if`/`else`,
-  `match`, arrays/indexing (`a[i]`), string builtins (`str_len`, `str_byte`,
-  `str_slice`, `str_concat`, `str_eq`), `assert`, `eprint_*`, `buf_*`/`slot_*`
-  primitives, contracts (`requires`/`ensures`/`invariant`/`decreases`),
-  `spawn`/channels/mutex/atomics, and value-only `extern "C"` FFI.
+* **Modules and types:** `import a::b;` across entry/stdlib/dependency roots,
+  prelude `Option`/`Result`, `void`, `bool`, `i32`/`i64`/`u32`/`u64`, `str`,
+  `chan`/`mutex`/`atomic`/`atomic` handles, `Thread`/`buf`, fixed arrays
+  `T[N]`, parameter-only references, generic structs/enums/functions, nested
+  aggregates.
+* **Expressions/statements:** `for`, `while`, `if`/`else`, `match`, arrays and
+  indexing, string builtins, `assert`, `eprint_*`, `buf_*`/`slot_*`, contracts
+  (`requires`/`ensures`/`invariant`/`decreases`), concurrency, value-only
+  `extern "C"` FFI, plus M5 file/argument builtins (`fs_read_file`,
+  `fs_write_file`, `fs_exists`, `arg_count`, `arg_at`). Program arguments after
+  `--` are forwarded to `lang run` (VM and native).
 * **Standard library (in Aegir source):** `prelude`, `core`, `io`, `math`,
-  `os`, `testing`, `text::string`, `collections::{vec,map,set}` — validated
-  doc comments, generated references in
+  `os`, `testing`, `text::string`, `collections::{vec,map,set}` — validated doc
+  comments, generated references in
   [`docs/reference/stdlib/`](docs/reference/stdlib/index.md), and executable
-  doc examples.
-* **Diagnostics:** 60 compile codes (`E0000`–`E0346`), 14 traps
-  (`R0000`–`R0013`), 7 lint warnings (`W0101`–`W0106`, `W0199`), all
+  doc examples. `os_channel_*` wrappers are deprecated in favor of `chan_*`
+  (`W0200`, `lang fix --rule deprecated-item`) but remain accepted in M5.
+* **Diagnostics:** 61 compile codes (`E0000`–`E0347`), 14 traps
+  (`R0000`–`R0013`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
   registered in [`spec/diagnostics.md`](spec/diagnostics.md) with entries in
-  [`docs/reference/errors.md`](docs/reference/errors.md).
+  [`docs/reference/errors.md`](docs/reference/errors.md). Bytecode/IR version
+  is **6**; runtime ABI is **4**.
 
 ## Tooling
 
 | Command | Purpose |
 |---|---|
-| `lang run <file> [--release] [--json] [-v]` | compile/execute (VM default, native `--release`) |
+| `lang run <file> [--release] [--json] [-v] [-- args...]` | compile/execute (VM default, native `--release`); `--json` emits a deterministic result envelope with captured stdout/stderr |
 | `lang build [<file>] [-o P] [--emit=c\|ir] [-O0..-O3] ...` | native C backend build; package-aware cache |
 | `lang check [<file>] [--json] [-v]` | parse + typecheck only |
 | `lang verify <file> [--list] [--json] [--no-cache] [--solver P]` | contract proof obligations, waivers, proof cache |
 | `lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]` | canonical comment-preserving formatter |
-| `lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]` | typed-AST lint rules + structured fixes |
+| `lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]` | typed-AST lint + deprecation rules and structured fixes |
+| `lang fix [files...] [--rule <name>] [--check] [--json] [--write]` | deterministic migration/codemod rules (`deprecated-item`, `redundant-cast`, `unreachable-statement`) |
 | `lang doc [check\|build] [--check] [--json]` | validate/generate `docs/reference/stdlib/` |
 | `lang test [paths...] [-run <re>] [--docs] [--native] [--json]` | conformance/stdlib/example + doc-example runner |
-| `lang lsp [--stdio]` | JSON-RPC 2.0 language server (UTF-16 positions, diagnostics/hover/definition/completion/symbols/formatting/code actions) |
+| `lang lsp [--stdio]` | JSON-RPC 2.0 language server (diagnostics/hover/definition/completion/symbols/formatting/code actions) |
 | `lang bench [--check] [--compile] [--json]` | benchmark corpus + compile/startup/footprint budgets |
 | `lang add/remove/update/tree/fetch/vendor` | path-dependency package management, lockfile, vendor/offline |
-| `lang version`, `lang --help` | version and command help |
+| `lang version [--json]`, `lang --help` | version and command help |
 
-Common flags: `--color=auto|always|never`, `--no-color`, `NO_COLOR`,
-`--max-errors <N>` (single-diagnostic pipeline), and `--json` versioned
-(`schema_version: 1`) output for every tool. Run `lang <command> --help` for
-exact usage; see [`docs/reference/cli.md`](docs/reference/cli.md).
+All commands support deterministic `schema_version: 1` JSON output where
+documented; human diagnostics go to stderr, structured output to stdout, exit
+codes are `0/1/2` (and `101` for runtime traps). Unknown commands/flags suggest
+near matches. Common flags: `--color=auto|always|never`, `--no-color`,
+`NO_COLOR`, `--max-errors <N>`. See
+[`docs/reference/cli.md`](docs/reference/cli.md) and
+[`spec/tooling.md`](spec/tooling.md) §17.
+
+## Compatibility, migrations, and self-hosting
+
+* Stability tiers, semver rules, deprecation cycle, and `lang fix` contract:
+  [`docs/reference/stability.md`](docs/reference/stability.md) and
+  [`spec/compatibility.md`](spec/compatibility.md) §20.
+* Migration notes: [`docs/guide/migration/`](docs/guide/migration/README.md)
+  (including [0.6.0-m5](docs/guide/migration/0.6.0-m5.md) and
+  [0.5.0-m4](docs/guide/migration/0.5.0-m4.md)).
+* Compatibility corpus: [`tests/compat/`](tests/compat/README.md) (M0–M4
+  programs, migration diagnostics/hints, deprecation fix round-trips, manifest
+  `compiler` constraint checks) run by `make compat-test`/`make gate`.
+* Bootstrap lane: [`bootstrap/`](bootstrap/main.agr) is a genuine self-hosting
+  **subset** compiler (lexer/parser/sema/C backend) compiled by the pinned host
+  `stage0` into `stage1`, then `stage2`, with `make fixpoint` enforcing
+  byte-identical stage1/stage2/stage3 C emission and stage2/stage3 binaries.
+  `make selfhost-test` checks parity on subset conformance programs and dual
+  compilation of the supported stdlib subset (`io`, `testing`, `os`). See
+  [`docs/internals/bootstrap.md`](docs/internals/bootstrap.md) and
+  [`docs/internals/selfhosting-guide.md`](docs/internals/selfhosting-guide.md);
+  the supported subset and deferred full-language items are normative in
+  [`spec/bootstrap.md`](spec/bootstrap.md) §19.
 
 ## Packages and build cache
 
@@ -148,7 +174,7 @@ package with path dependencies, optional features, a `compiler` constraint, a
 deterministic `lang.lock`, `--locked`/`--offline`, `lang vendor`/`fetch`/`tree`,
 and a content-addressed native build cache under `build/<config>/cache`
 (override `LANG_CACHE`; bypass `--no-cache`). No build scripts, git/registry
-fetching, or network access exist in M4. See
+fetching, or network access exist in M5. See
 [`spec/packages.md`](spec/packages.md) and
 [`docs/internals/packages.md`](docs/internals/packages.md).
 
@@ -157,7 +183,7 @@ fetching, or network access exist in M4. See
 name = "myapp"
 version = "0.1.0"
 entry = "main.agr"
-compiler = ">=0.5.0"
+compiler = ">=0.6.0"
 features = ["fast"]
 
 [dependencies]
@@ -171,17 +197,18 @@ fast = []
 
 | Path | Contents |
 |---|---|
-| `src/` | C11 compiler (`lexer`, `parser`, `sema`, `ir`, `codegen`, `vm`, `runtime`, `verify`, `driver`, `tools`, `common`) |
+| `src/` | C11 compiler (`lexer`, `parser`, `sema`, `ir`, `codegen`, `vm`, `runtime`, `verify`, `driver`, `tools`, `common`); host stage0 source |
+| `bootstrap/` | Self-hosting subset compiler in Aegir (`main`, `common`, `lexer`, `parser`, `sema`, `codegen`) + pinned `stage0/` manifest |
 | `stdlib/` | in-language standard library + validated doc comments |
-| `spec/` | normative specification (`00`–`08`, `10`–`18`, diagnostics/features/version/budgets) |
+| `spec/` | normative specification (`00`–`08`, `10`–`20`, diagnostics/features/version/budgets) |
 | `grammar/` | `grammar.ebnf` + `tree-sitter/` grammar, queries, corpus |
 | `docs/` | guide, reference (incl. generated stdlib), internals, RFCs, migrations |
-| `tools/` | spec-check, benchmark runner, stdlib DAG checker |
-| `tests/` | conformance corpus, host unit tests, fuzz targets/corpus, properties, verify, security, debug, tools, LSP, examples, golden |
+| `tools/` | spec-check, benchmark runner, complexity report, stdlib DAG checker, reference interpreter |
+| `tests/` | conformance, compat, bootstrap, agent, onboarding, stdlib, unit, fuzz, properties, verify, security, debug, tools, LSP, examples, golden |
 | `examples/` | runnable `tour/`, `apps/`, `patterns/`, `solutions/` corpus ([README](examples/README.md)) |
 | `benchmarks/` | Aegir/C/Rust benchmark pairs + committed results ([README](benchmarks/README.md)) |
 | `editors/` | minimal vim/helix/vscode/zed configs wiring tree-sitter + `lang lsp` |
-| `scripts/` | CI/release/docs/forbidden-call gates |
+| `scripts/` | CI/release/docs/forbidden-call/stage0-hash/bootstrap-build gates |
 
 ## Documentation
 
@@ -189,31 +216,37 @@ fast = []
 * [Language reference](docs/reference/language.md)
 * [CLI reference](docs/reference/cli.md)
 * [Error and warning reference](docs/reference/errors.md)
+* [Stability and compatibility policy](docs/reference/stability.md)
 * [Standard library reference](docs/reference/stdlib/index.md)
 * [Feature/coverage maps](docs/reference/coverage.md)
-* [Internals](docs/internals/pipeline.md) (pipeline, modules, memory, tools, LSP, packages/cache, security, TCB, debugging, release)
-* [Migration notes](docs/guide/migration/README.md) (including [0.5.0-m4](docs/guide/migration/0.5.0-m4.md))
-* [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), [Security](SECURITY.md)
+* [Internals](docs/internals/pipeline.md) (pipeline, modules, memory, tools, LSP, packages/cache, security, TCB, debugging, release, **bootstrap**, **selfhosting guide**, **contributing guide**, **design review**, **agent evaluation**, **complexity**)
+* [Migration notes](docs/guide/migration/README.md)
+* [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md), [Security](SECURITY.md)
 
 ## Verification and gates
 
-`make spec-check` validates the feature matrix, grammar productions, keyword/
-builtin/diagnostic/trap/warning budgets, docs anchors, deferred probes, and
-`--docs` mode. `make test` runs conformance parity (VM/reference/native), FFI,
-goldens, properties, verify, security (including package manifest/vendor
-hardening), debug/gdb, examples, tool/package/cache tests, LSP transcripts,
-`lang test --docs`, `lang doc --check`, and docs link checks. `make unit`,
-`make fuzz`, `make tsan-test`, `make bench`, `make release-dry-run`, and
-`make gate`/`scripts/ci-local.sh` cover host tests, fuzzing, TSan, benchmark
-budgets, reproducible release artifacts, and the full CI mirror.
+`make gate` is the single definition-of-done command (mirrors CI through
+`scripts/ci-local.sh`): debug/release/asan/tsan builds with `-Werror`, unit
+tests, `make spec-check`, fmt/lint corpus, docs/tools/LSP tests, full
+conformance (VM/reference/native), FFI, goldens, properties, verify, security,
+debug/gdb, examples, compatibility corpus, `lang fix`/deprecation tests, agent
+ergonomics harness, onboarding walkthrough on a clean temp copy, complexity
+report, TSan, fuzz smoke, benchmark/compile budgets, release dry-run, and the
+self-hosting bootstrap lane (`stage0 → stage1 → stage2 → fixpoint`,
+`selfhost-test`). Individual targets mirror each area (`make test`, `make
+compat-test`, `make agent-test`, `make onboarding-test`, `make bootstrap
+selfhost-test`).
 
-## Deferred beyond M4
+## Deferred beyond M5
 
 Match expressions/wildcards/guards, floats, slices/raw pointers, string
 indexing/ordering operators, reference locals/fields, globals/constants,
 compound assignment, bitwise/shift operators, error values/`?`, exceptions,
 `unchecked`, refinement types, pointer/string/callback FFI, generic concurrency
 payloads/RAII/async/select, git/registry package sources/version solving,
-incremental separate compilation/parallel package builds, LLVM/direct
-backends/self-hosting, and compatibility codemods remain explicitly deferred
-in [`spec/features.toml`](spec/features.toml) and `spec/00-overview.md` §00.6.
+incremental separate compilation/parallel package builds, formatter config
+files/additional editors, **full-language self-hosting/host-compiler removal**
+(the M5 bootstrap subset compiler is real and fixpoint-verified; see
+`spec/bootstrap.md`), LLVM/direct native backends, and LTO/PGO remain explicitly
+deferred in [`spec/features.toml`](spec/features.toml) and
+`spec/00-overview.md` §00.6.

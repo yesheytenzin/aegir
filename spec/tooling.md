@@ -1,4 +1,4 @@
-# Aegir M4 — Tooling Command Contracts
+# Aegir M5 — Tooling Command Contracts
 
 This section defines the `lang` subcommands added in M4. All commands use the
 common CLI rules in §08.4/§08.8 and `docs/reference/cli.md`: stdout carries
@@ -181,3 +181,50 @@ diagnostics are already plain text and never fail under any color mode.
 `--max-errors <N>` is accepted globally for forward compatibility with the
 single-diagnostic pipeline (must be a positive integer; usage error otherwise;
 the compiler still emits at most one diagnostic per invocation).
+
+## §17.7 `lang fix`
+
+`lang fix [files...] [--rule <name>] [--check] [--json] [--write]` applies
+deterministic codemod/migration rules shared with `lang lint`'s structured
+fixes (registered warnings `W0102` unreachable statement, `W0104` redundant
+cast, and `W0200` deprecated item). Rules are selected by name
+(`unreachable-statement`, `redundant-cast`, `deprecated-item`) through
+`--rule <name>` or `--rule=<name>` (repeatable); unknown rules are usage errors
+(exit 2). Full preconditions and JSON schema are normative in
+`spec/compatibility.md` §20.3. Parse/type errors are reported (human stderr or
+standard JSON diagnostics) and all writes are skipped safely; `--check` is a
+non-mutating dry run exiting 1 when changes are pending; `--json` emits
+`{"schema_version":1,"files":[{"path":...,"changed":bool,"ok":bool,
+"fixes":N}],"changed":bool,"ok":bool,"diagnostics":[]}`; fixes apply in
+deterministic order and writes are atomic (temp+rename).
+
+## §17.8 Agent ergonomics and deterministic JSON
+
+* Every command accepting `--json` writes one deterministic JSON value to
+  stdout (`schema_version: 1`), never timestamps, absolute temporary names,
+  locale-dependent text, or random ids; human diagnostics/timings go to
+  stderr. Repeated runs, parallel invocations, clean caches, and
+  `--no-cache` produce identical bytes. Unknown commands and options exit 2
+  with a nearest-match suggestion when available.
+* Compile diagnostics use one JSON representation:
+  `{"severity":"error","code":"E####","message":"<base>[: <detail>]",
+  "spans":[{"file":...,"start":N,"end":N,"line":N,"col":N,"endLine":N,
+  "endCol":N}],"notes":[],"help":"see docs/reference/errors.md#<code>"}`
+  (byte offsets; 1-based line/column). Lint uses the same fields with
+  `severity: "warning"|"error"` for `W####`, plus `fix:{start,end,text}` where
+  safe; `--fix`/`lang fix` apply those fixes atomically. `lang version
+  --json` emits `{"schema_version":1,"version":"<version>",
+  "compiler":"aegir <version>"}`.
+* `lang run --json` captures program stdout/stderr into a deterministic
+  envelope on stdout: `{"schema_version":1,"diagnostics":[],"exit_code":N,
+  "ok":bool,"trapped":bool,"stdout":"...","stderr":"..."}` (compile errors use
+  the diagnostics object). `run` without `--json` keeps raw program output.
+* One definition-of-done gate command exists: `make gate` (mirrors CI via
+  `scripts/ci-local.sh`), documented in README/CONTRIBUTING and CI; all checks
+  are offline and deterministic. `--check`/dry-run modes never mutate source;
+  cache state never changes semantics (`--no-cache` equivalence); test
+  timeouts kill child processes and emit deterministic failure reasons.
+* The deterministic agent evaluation harness (`tests/agent/run_agent_tests.py`,
+  `make agent-test`) exercises gate/version/JSON diagnostics/fix/non-mutation/
+  suggestions/emission determinism/cache equivalence/timeouts and tracks
+  mistake categories from `.agents/skills/learn-from-mistakes/lessons.md`.

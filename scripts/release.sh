@@ -41,6 +41,11 @@ grep -q "$VERSION" spec/version.md || fail "spec/version.md does not mention $VE
 grep -q "version = \"$VERSION\"" spec/features.toml || fail "spec/features.toml version mismatch"
 grep -q "Version: $VERSION" grammar/grammar.ebnf || fail "grammar header version mismatch"
 grep -q "$VERSION" README.md || fail "README.md does not mention $VERSION"
+if [ -f "$ROOT/scripts/stage0-hash.sh" ]; then
+    "$ROOT/scripts/stage0-hash.sh" verify >/dev/null || fail "stage0 source pin mismatch (run scripts/stage0-hash.sh update deliberately)"
+fi
+[ -f "$ROOT/bootstrap/stage0/SOURCES.sha256" ] || fail "missing bootstrap/stage0/SOURCES.sha256"
+[ -f "$ROOT/bootstrap/stage0/VERSION" ] || fail "missing bootstrap/stage0/VERSION"
 if [ ! -x "$ROOT/build/release/lang" ]; then
     echo "release.sh: building release compiler for version check"
     make CONFIG=release -j"${JOBS:-2}" >/dev/null

@@ -2286,7 +2286,7 @@ static void handle_request(Lsp *l, const JVal *id, const char *method,
             "\"workspaceSymbolProvider\":true,"
             "\"documentFormattingProvider\":true,"
             "\"codeActionProvider\":true},"
-            "\"serverInfo\":{\"name\":\"aegir-lang\",\"version\":\"0.5.0-m4\"}}";
+            "\"serverInfo\":{\"name\":\"aegir-lang\",\"version\":\"0.6.0-m5\"}}";
         const JVal *root = jget(params, "rootUri");
         const char *ruri = jstr(root, NULL);
         if (ruri != NULL) {

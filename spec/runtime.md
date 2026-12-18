@@ -1,7 +1,7 @@
-# Aegir M4 — Native Backend, Runtime ABI, and IR
+# Aegir M5 — Native Backend, Runtime ABI, and IR
 
-This section is normative for M4 (superseding M3 additions; M4 bytecode v5 and
-ABI 3 extend the same contract). It defines the release native pipeline, the
+This section is normative for M5 (superseding M3/M4 additions; M5 bytecode v6
+and ABI 4 extend the same contract; M5 adds file/argument runtime helpers). It defines the release native pipeline, the
 versioned IR/bytecode, the runtime library (`librt`) ABI, memory layout, the
 small verified optimizer, debug information, stage timing, and the M3
 verification/security gates.
@@ -47,9 +47,9 @@ of `R0005` is the documented VM limitation for `extern` calls.
 
 ## §12.2 IR / bytecode version 5
 
-Bytecode v5 uses magic `AGRM`, version `5`, and extends the v4 header/layout
+Bytecode v6 uses magic `AGRM`, version `6`, and extends the v5 header/layout
 with array/generic/monomorphized aggregate type descriptors, string/buffer/
-allocator runtime helpers, and M4 trap metadata; v4 modules are rejected by the
+allocator/file/argument runtime helpers and M5 builtins; v5 modules are rejected by the
 decoder
 (`nstrings`, `nfuncs`, `main_index`, `ntypes`). Each instruction record is 24
 bytes: `op` u8, 3 zero padding bytes, `operand` u32, `imm` u64, `line` u32,
@@ -135,7 +135,7 @@ passes; generated C is still verified and layout-asserted.
 ## §12.4 Runtime (`librt`) ABI and memory layout
 
 The runtime is a compiler-independent C11 library (`src/runtime/rt.c`,
-installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 1`):
+installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 4`):
 
 * **Startup/exit:** generated C defines `int main(int argc, char **argv)` and
   calls the generated `i32 main` function; no interpreter/VM initialization,
@@ -249,7 +249,7 @@ remain bounded by §01.9 limits.
 
 ## §12.7 Debug information and source mapping
 
-Bytecode v5 instructions carry source line/column spans from lowering through
+Bytecode v6 instructions carry source line/column spans from lowering through
 verification, optimization, the VM, and the native emitter.
 
 * **C emitter:** emits `#line <line> "<source-path>"` directives before
@@ -265,7 +265,7 @@ verification, optimization, the VM, and the native emitter.
 * **VM/reference:** trap reports use the per-instruction line/col and logical
   activation stack; VM frames keep the call-site location for callers and the
   faulting instruction location for the innermost frame.
-* **Symbol map:** M4 does not require a separate `.sym` sidecar; DWARF line
+* **Symbol map:** M5 does not require a separate `.sym` sidecar; DWARF line
   tables from `-g`/`#line` and the runtime frame names provide symbolization.
   Stripped binaries retain the embedded function-name strings and source
   paths used in trap frames; line tables are unavailable if stripped.
@@ -288,7 +288,7 @@ bytes.
 
 ## §12.9 Resource bounds and security suite
 
-M4 keeps the normative input limits of §01.9/§02.6 (source 16 MiB,
+M5 keeps the normative input limits of §01.9/§02.6 (source 16 MiB,
 identifier 255 bytes, string 65,535 bytes, nesting/params/aggregate limits,
 bytecode decoder count bounds, solver formula/disjunct/constraint budgets).
 The compiler, runtime, and tools never invoke a shell (`system`/`popen` are

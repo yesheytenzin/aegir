@@ -1,4 +1,4 @@
-# Aegir M4 — Diagnostic Registry
+# Aegir M5 — Diagnostic Registry
 
 This file is the normative registry of every compile-time diagnostic code
 (`E####`), runtime trap code (`R####`), and lint warning code (`W####`) in
@@ -119,6 +119,7 @@ Sections of this file are numbered §09.1–§09.6.
 | `E0344` | semantic/index | `invalid index or size` | An index expression's base is not an array, an array index is not `i64`, an array literal has no expected array type or its length differs from the expected array length, or an index assignment target is not an array. | `[` token or index expression | index only arrays with an `i64` (cast if needed), and match array literal length to the declared array type | §03.15, §04.17 |
 | `E0345` | package | `invalid package manifest` | `lang.toml` is missing, unreadable, >1 MiB, contains NUL bytes, has a line >1023 bytes, malformed table/key/value, unknown key/table (with suggestion), missing/invalid name, invalid version/compiler constraint/feature/dependency, duplicate dependency, `build` script key, unsupported array/string form, or invalid package name. | manifest path (package error line; not an `.agr` span) | fix `lang.toml` syntax/fields or the named package/dependency; see `spec/packages.md` §15.1 | §15.1 |
 | `E0346` | package | `package resolution error` | A path dependency does not exist/unreadable, dependency nesting exceeds 32 or cycles, duplicate dependency name resolves to different paths, a dependency uses deferred `git`/`registry`/`version` sources, `lang.lock` is missing (`--locked`) or out of date, vendored dependency hash verification fails, compiler constraint is unsatisfied, requested feature is undeclared, file copy/vendor fails (including symlink refusal), or cache/lock/report writes fail. | package command error output (not an `.agr` span) | resolve the dependency/lock/vendor/feature/compiler constraint issue and rerun the package command; use `lang update`/`lang vendor` to regenerate lock/vendor state | §15.2, §15.3 |
+| `E0347` | semantic/syntax | `removed or changed syntax` | An identifier position contains a keyword reserved by a later milestone (`for` or `import` reserved in `0.5.0-m4`), e.g. an M0–M3 program declaring `i32 for = 1;`. Detail names the reserved keyword/version, tells the user to rename it, and links `docs/guide/migration/0.5.0-m4.md`. | keyword token | rename the identifier; no automatic rename is safe (`lang fix` refuses ambiguous renames) | §20.4 |
 
 ## §09.3 Runtime traps (`R####`)
 
@@ -148,9 +149,10 @@ have no source location. Every `R` code has a documentation entry at
 * Compile-time codes: 1 internal (`E0000`) + 7 lexical (`E0101`–`E0107`) +
   5 syntax (`E0201`–`E0205`) + 40 semantic (`E0301`–`E0319`,
   `E0320`–`E0329`, `E0330`–`E0333`, `E0401`–`E0407`) + 7 M4 module/generic/
-  array/package codes (`E0340`–`E0346`) = **60 codes**.
+  array/package codes (`E0340`–`E0346`) + 1 M5 migration code (`E0347`) =
+  **61 codes**.
 * Runtime trap codes: **14 codes** (`R0000`–`R0013`).
-* Lint warning codes: **7 codes** (`W0101`–`W0106`, `W0199`).
+* Lint warning codes: **8 codes** (`W0101`–`W0106`, `W0199`, `W0200`).
 * Runtime traps report source-located Aegir stack frames after the exact
   first line (`runtime error[R####]: <message>`); see §08.2. `R0006`–`R0009`
   are source-triggerable contract traps and `R0010`–`R0013` are M4 array/
@@ -180,7 +182,9 @@ have no source location. Every `R` code has a documentation entry at
 | `docs/reference/errors.md#E0401` .. `#E0407` | move/borrow errors (M1) |
 | `docs/reference/errors.md#R0000` .. `#R0009` | runtime traps (R0004/R0005 M2; R0006–R0009 contracts M3) |
 | `docs/reference/errors.md#R0010` .. `#R0013` | M4 array/string/assert/allocation traps |
+| `docs/reference/errors.md#E0347` | M5 removed/changed syntax |
 | `docs/reference/errors.md#W0101` .. `#W0106`, `#W0199` | M4 lint warnings |
+| `docs/reference/errors.md#W0200` | M5 deprecation warning |
 
 ## §09.6 Lint warnings (`W####`)
 
@@ -201,6 +205,7 @@ on the finding's line or the preceding line.
 | `W0105` | `local variable shadows a variable in an outer scope` | A local declaration or match binding reuses a name declared in an enclosing scope (including match bindings). | rename the inner binding | §17.2 |
 | `W0106` | `empty block` | A block statement or control-flow body (`if`/`while`/`for`/match-arm/while/if non-function body) is empty `{}`. | remove the empty block or add the intended statements | §17.2 |
 | `W0199` | `unknown or malformed lint code in suppression` / `suppression comment has invalid syntax` / `lint suppression requires a reason after ':'` | A `// lint: allow(...)` comment names an unknown code, is syntactically malformed, or omits the required `: reason` text. | use a known code and `// lint: allow(W####): reason` | §17.2 |
+| `W0200` | `use of deprecated item` | A call targets a declaration documented with `/// @deprecated <since> <replacement> ...` (M5: the `os_channel_*` wrappers, replaced by `chan_*` builtins). Detail names the replacement; structured fix replaces the callee when the replacement has an identical signature. | replace the call with the named replacement (or apply `lang fix --rule deprecated-item`) | §20.2, §17.2 |
 
 Every lint code has a docs anchor/explanation at `docs/reference/errors.md`
 and a conformance lint test under `tests/conformance/lint/`.

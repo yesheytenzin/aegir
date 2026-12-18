@@ -7,7 +7,7 @@
 
 typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;
 _Static_assert(sizeof(ag_str) == 16u, "ag_str layout");
-_Static_assert(AEGIR_RT_ABI_VERSION == 2u, "runtime ABI");
+_Static_assert(AEGIR_RT_ABI_VERSION == 4u, "runtime ABI");
 
 
 typedef union ag_val {
@@ -159,8 +159,7 @@ static void ag_fn_6(void) {
 }
 
 int main(int argc, char **argv) {
-    (void)argc;
-    (void)argv;
+    rt_set_program_args(argc, argv);
     (void)&ag_fn_0;
     (void)&ag_fn_1;
     (void)&ag_fn_2;

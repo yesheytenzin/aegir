@@ -44,6 +44,11 @@ typedef enum BuiltinId {
     BI_SLOT_STORE,
     BI_EPRINT_STR,
     BI_EPRINT_NL,
+    BI_FS_READ_FILE,
+    BI_FS_WRITE_FILE,
+    BI_FS_EXISTS,
+    BI_ARG_COUNT,
+    BI_ARG_AT,
     BI_COUNT
 } BuiltinId;
 

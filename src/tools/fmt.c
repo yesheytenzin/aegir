@@ -866,6 +866,29 @@ static bool write_file_atomic(const char *path, const char *data, size_t len) {
     return true;
 }
 
+static void fmt_json_escape(const char *s) {
+    size_t i;
+    putchar('"');
+    for (i = 0; s[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\') {
+            putchar('\\');
+            putchar((int)c);
+        } else if (c == '\n') {
+            fputs("\\n", stdout);
+        } else if (c == '\r') {
+            fputs("\\r", stdout);
+        } else if (c == '\t') {
+            fputs("\\t", stdout);
+        } else if (c < 0x20u) {
+            printf("\\u%04x", (unsigned)c);
+        } else {
+            putchar((int)c);
+        }
+    }
+    putchar('"');
+}
+
 static void print_simple_diff(const char *path, const char *old_text,
                               size_t old_len, const char *new_text,
                               size_t new_len) {
@@ -1091,8 +1114,9 @@ int cmd_fmt(int argc, char **argv) {
     if (json) {
         printf("{\"schema_version\":1,\"files\":[");
         for (i = 0; i < (int)nfiles; i++) {
-            printf("%s{\"path\":\"%s\",\"changed\":%s,\"ok\":%s}",
-                   i == 0 ? "" : ",", files[i],
+            printf("%s{\"path\":", i == 0 ? "" : ",");
+            fmt_json_escape(files[i]);
+            printf(",\"changed\":%s,\"ok\":%s}",
                    file_changed[i] ? "true" : "false",
                    file_ok[i] ? "true" : "false");
         }

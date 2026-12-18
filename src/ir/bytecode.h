@@ -43,7 +43,7 @@
  *       imm           u64
  */
 
-#define BC_VERSION 5u
+#define BC_VERSION 6u
 #define BC_INSTR_SIZE 24u
 #define BC_HEADER_SIZE 24u
 #define BC_MAX_STRING_LEN 65535u

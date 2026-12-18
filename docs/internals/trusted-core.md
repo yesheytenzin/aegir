@@ -1,4 +1,4 @@
-# Aegir trusted computing base (TCB) — M4
+# Aegir trusted computing base (TCB) — M5
 
 The TCB is the set of components whose correctness is assumed when trusting
 Aegir's safety and verification claims. Everything outside the TCB must be
@@ -12,7 +12,7 @@ justified by tests, verification, or an explicit waiver.
 | Compiler front end (`src/lexer`, `src/parser`, `src/ast`, `src/sema`, `src/driver/frontend.c`) | Defines syntax/semantics, modules/prelude resolution, generics/arrays/strings, and enforces type/move/borrow/Send/FFI/contract rules | Differential tests vs reference interpreter, unit tests, fuzzers, spec/features gate, module/cycle/path tests. |
 | IR lowering, optimizer, encoder/decoder/verifier (`src/ir`) | Defines executable semantics; verifier guards VM and untrusted bytecode | Unit tests, optimizer identity/verification checks, fuzz targets, golden tests, ASan/UBSan. |
 | C emitter and native codegen (`src/codegen`, `src/driver/driver.c`) | Turns verified IR into C; must not miscompile or inject code | Layout asserts, golden C/IR snapshots, injection tests, triple backend parity, `#line`/debug tests, forbidden-call check. |
-| Runtime (`src/runtime/rt.c`, `rt.h`, `librt.a`) | Implements checked arithmetic, traps, printing, allocation/string/buffer primitives, threads/channels/mutex/atomic, frame/trap reports (ABI 3) | Unit tests, conformance across VM/native/ref, TSan concurrency suite, ASan/UBSan, security suite, ABI version assert/audit. |
+| Runtime (`src/runtime/rt.c`, `rt.h`, `librt.a`) | Implements checked arithmetic, traps, printing, allocation/string/buffer primitives, threads/channels/mutex/atomic, frame/trap reports (ABI 4) | Unit tests, conformance across VM/native/ref, TSan concurrency suite, ASan/UBSan, security suite, ABI version assert/audit. |
 | VM (`src/vm`) | Executes verified bytecode for `lang run` | Bytecode verifier before execution, conformance parity, unit tests, UBSan/ASan builds. |
 | Contract verifier (`src/verify/verify.c`, `lang verify`) | Discharges obligations, computes waivers, writes reports/cache | Proof/mutation tests, soundness fixtures, unit solver tests, cache/symlink tests. |
 | Built-in solver | Sound simple decision procedure for supported linear/bool fragment | Unit tests for proved/failed/unknown and unsoundness guards; unknown on unsupported formulas. |
@@ -37,7 +37,7 @@ justified by tests, verification, or an explicit waiver.
 * **Path dependencies / vendored code**: user/chosen local sources compiled by
   the same compiler; hashes verified against lock/vendor checksums; no build
   scripts or network fetch.
-* **`unchecked` / raw pointers**: absent in M4 (including stdlib).
+* **`unchecked` / raw pointers**: absent in M5 (including stdlib).
 
 ## Changes to the TCB
 
@@ -52,3 +52,12 @@ Any change to a component above requires:
 3. An entry in [`docs/internals/unsafe-audit.md`](unsafe-audit.md) if the
    change touches untrusted input paths, FFI, runtime memory/concurrency,
    tooling transformations, package parsing, or verifier soundness.
+
+M5 adds trusted components: the pinned stage0 source hash
+(`scripts/stage0-hash.sh`, `bootstrap/stage0/SOURCES.sha256`), the
+`bootstrap/` self-hosting subset compiler (compiled by stage0 and itself, with
+fixpoint equality enforced), `lang fix`'s preflight/atomic write path sharing
+`src/tools/lint.c`, and the five file/argument runtime builtins in
+`src/runtime/rt.c` (bounded, checked). The bootstrap subset intentionally
+exposes less surface to reduce TCB in stage1/2; full-language self-hosting is
+deferred until the retirement criteria in `docs/internals/bootstrap.md` are met.

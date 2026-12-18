@@ -8,7 +8,7 @@
 
 /* Public runtime ABI (versioned). Generated release programs and the
  * development VM both link this runtime. See docs/internals/abi.md. */
-#define AEGIR_RT_ABI_VERSION 2u
+#define AEGIR_RT_ABI_VERSION 4u
 
 typedef enum RtTrap {
     RT_TRAP_R0000 = 0,
@@ -321,5 +321,17 @@ void rt_str_concat(const uint8_t *a_ptr, uint32_t a_len,
 bool rt_str_eq(const uint8_t *a_ptr, uint32_t a_len,
                const uint8_t *b_ptr, uint32_t b_len);
 void rt_assert(bool cond);
+
+/* Process arguments (program arguments exclude argv[0]) and bounded file
+ * primitives used by the self-hosting bootstrap lane. Paths and data are
+ * length-delimited byte spans; embedded NUL bytes in paths are rejected. */
+void rt_set_program_args(int argc, char **argv);
+int32_t rt_arg_count(void);
+void rt_arg_at(int32_t index, const uint8_t **data, uint32_t *len);
+bool rt_fs_read_file(const uint8_t *path, uint32_t path_len,
+                     const uint8_t **out_data, uint32_t *out_len);
+bool rt_fs_write_file(const uint8_t *path, uint32_t path_len,
+                      const uint8_t *data, uint32_t data_len);
+bool rt_fs_exists(const uint8_t *path, uint32_t path_len);
 
 #endif

@@ -1,0 +1,12 @@
+// expect: 42
+// expect-lint: W0200
+import os;
+i32 main() {
+    chan c = os_channel_create(1);
+    os_channel_send(c, 42);
+    i64 v = 0;
+    assert(os_channel_recv(c, &mut v));
+    print_i64(v); print_nl();
+    os_channel_close(c);
+    return 0;
+}

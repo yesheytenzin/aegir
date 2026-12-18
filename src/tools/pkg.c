@@ -28,7 +28,7 @@
 #include "parser/parser.h"
 
 #ifndef AEGIR_VERSION
-#define AEGIR_VERSION "0.5.0-m4"
+#define AEGIR_VERSION "0.6.0-m5"
 #endif
 
 #define PKG_MAX_DEPS 64
@@ -817,7 +817,7 @@ static bool parse_dep_inline(const char *name, const char *val, DepSpec *ds,
         } else if (strcmp(key, "git") == 0 || strcmp(key, "registry") == 0 ||
                    strcmp(key, "version") == 0) {
             pkg_err(err, "E0346",
-                    "dependency '%s': '%s' sources are deferred beyond M4 (only path dependencies are supported)",
+                    "dependency '%s': '%s' sources are deferred beyond M5 (only path dependencies are supported)",
                     name, key);
             return false;
         } else {

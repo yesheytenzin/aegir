@@ -1,6 +1,6 @@
-# Aegir M4 — Packages, Manifests, and Build Cache
+# Aegir M5 — Packages, Manifests, and Build Cache
 
-M4 adds an optional, deterministic package layer for projects that want
+M4 added an optional; M5 preserves it, deterministic package layer for projects that want
 multiple files, dependencies, a lockfile, and a content-addressed native build
 cache. Single-file programs require no manifest (`lang run foo.agr` works
 unchanged). The package layer never runs arbitrary build scripts or network
@@ -31,9 +31,9 @@ Tables:
   features = ["a", "b"] }`. Dependency names are valid package names and
   unique (max 64 deps); `path` is required and relative to the manifest
   directory (absolute paths are also resolved); `features` is optional. Only
-  path dependencies are implemented in M4. The fields `git`, `registry`, and
+  path dependencies are implemented in M4/M5. The fields `git`, `registry`, and
   `version` inside a dependency table are recognized but rejected as
-  deferred beyond M4 with `E0346` ("... sources are deferred beyond M4 (only
+  deferred beyond M5 with `E0346` ("... sources are deferred beyond M5 (only
   path dependencies are supported)"). Unknown dependency fields are `E0345`.
 * `[features]` (and/or the top-level `features` array) declares feature
   names. Feature rows have `name = []` and add the name to the declared set.
@@ -96,7 +96,7 @@ parser never executes code and never follows symlinks while reading itself.
 
 ## §15.3 Deferred package features
 
-Beyond M4 (recorded in `spec/features.toml` as `deferred.package_sources`):
+Beyond M5 (recorded in `spec/features.toml` as `deferred.package_sources`):
 git and registry dependency fetching, version solving/registry protocol,
 checksums/signatures for remote artifacts, parallel per-package compilation,
 and incremental separate compilation. Only path dependencies, local vendor
@@ -129,8 +129,16 @@ and output paths under `build/verify`):
 * **Determinism:** cache keys and lockfiles are byte-identical across runs and
   independent of `-j` parallelism; source maps use stable paths. Parallel
   builds (`-j`) are accepted for compatibility with a future per-module
-  scheduler but M4 compilation itself is single-compilation-unit and
+  scheduler but M5 compilation itself is single-compilation-unit and
   deterministic. Body-only changes to a package change the tree hash and
   invalidate the key; dependency interface changes change the interface hash
   (and body changes change the tree hash/lock) so stale binaries are never
   reused.
+
+## §15.6 Compiler version constraint compatibility
+
+`lang.toml` `compiler = ">=0.6.0"` constraints are enforced during package
+preparation: a compatible compiler proceeds and an incompatible one exits with
+`E0346` naming the compiler version and constraint. The compatibility corpus
+(`tests/compat/run_compat_tests.sh`) tests both acceptance and rejection; M5
+policy is in `spec/compatibility.md` §20.

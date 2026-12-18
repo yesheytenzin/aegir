@@ -1,9 +1,10 @@
 /// @module io
 /// Standard output and standard error helpers.
 ///
-/// Output is unbuffered in both the VM and native runtime. File and stdin
-/// I/O are deferred beyond M4 (see spec/features.toml); no implicit handles
-/// or global mutable state are exposed.
+/// Output is unbuffered in both the VM and native runtime. Bounded file read/
+/// write/exists builtins (`fs_read_file`, `fs_write_file`, `fs_exists`) are
+/// available in M5 for the bootstrap lane; stdin/file handle objects remain
+/// deferred. No implicit handles or global mutable state are exposed.
 ///
 /// Stability: stable.
 

@@ -1,6 +1,6 @@
-# Aegir M4 language reference
+# Aegir M5 language reference
 
-This is the user-friendly reference for Aegir `0.5.0-m4` (M4). The normative
+This is the user-friendly reference for Aegir `0.6.0-m5` (M5). The normative
 specification is [`spec/`](../../spec/00-overview.md) and the normative grammar
 is [`grammar/grammar.ebnf`](../../grammar/grammar.ebnf); if this page and the
 specification disagree, the specification wins.
@@ -61,7 +61,7 @@ for_stmt       = "for" , "(" , ( local_decl | ";" ) , expression , ";" ,
 ```
 
 The full authoritative grammar is [`grammar/grammar.ebnf`](../../grammar/grammar.ebnf);
-M4 additions are explained in `spec/02-grammar.md` §02.10.
+M4 additions (unchanged in M5) are explained in `spec/02-grammar.md` §02.10.
 
 ## Types
 
@@ -233,5 +233,16 @@ caret; at most one per invocation. `--json` emits schema version 1 on stdout.
 Runtime traps print `runtime error[R####]: message` plus source-located
 `  at file:line:col in func` frames and exit 101. All codes/traps/warnings are
 registered in [`spec/diagnostics.md`](../../spec/diagnostics.md) with fix
-examples in [errors.md](errors.md). Lint warnings `W0101`–`W0106`/`W0199` are
+examples in [errors.md](errors.md). Lint warnings `W0101`–`W0106`/`W0199`/`W0200` are
 emitted only by `lang lint`.
+
+## M5 additions
+
+M5 keeps the M4 language surface and adds bounded file/program-argument
+builtins: `fs_read_file(str, &mut str) -> bool`, `fs_write_file(str, str) ->
+bool`, `fs_exists(str) -> bool`, `arg_count() -> i32`, and `arg_at(i32) ->
+str` (program arguments after `--` in `lang run`). It also adds the `E0347`
+removed/changed syntax diagnostic and the `W0200` deprecation lint warning.
+See [`spec/03-types.md`](../../spec/03-types.md) §03.2,
+[`spec/compatibility.md`](../../spec/compatibility.md) §20, and
+[`spec/bootstrap.md`](../../spec/bootstrap.md) §19 for the self-hosting subset.

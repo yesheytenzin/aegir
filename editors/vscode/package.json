@@ -2,7 +2,7 @@
   "name": "aegir-language",
   "displayName": "Aegir",
   "description": "Language support for Aegir (tree-sitter grammar + lang lsp language-server)",
-  "version": "0.5.0-m4",
+  "version": "0.6.0-m5",
   "publisher": "aegir",
   "engines": { "vscode": "^1.80.0" },
   "categories": ["Programming Languages"],

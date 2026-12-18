@@ -26,7 +26,7 @@ __extension__ typedef __int128 i128;
 __extension__ typedef unsigned __int128 u128;
 
 #ifndef AEGIR_VERSION
-#define AEGIR_VERSION "0.5.0-m4"
+#define AEGIR_VERSION "0.6.0-m5"
 #endif
 
 #define V_MAX_VARS 32u

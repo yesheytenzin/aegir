@@ -1,4 +1,4 @@
-ir version 5 main=0 nfuncs=7 ntypes=12 nstrings=1
+ir version 6 main=0 nfuncs=7 ntypes=12 nstrings=1
 type 0 kind=0 base=0 fields=0 variants=0
 type 1 kind=1 base=0 fields=0 variants=0
 type 2 kind=2 base=0 fields=0 variants=0

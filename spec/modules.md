@@ -1,4 +1,4 @@
-# Aegir M4 — Modules and Imports
+# Aegir M5 — Modules and Imports
 
 This section defines the M4 module/import model, prelude auto-import, and
 generic monomorphization boundaries. Module loading is a front-end phase that
@@ -74,7 +74,7 @@ simply disables the prelude (programs not using it still compile).
 
 ## §14.3 Module compilation and cache keys
 
-Modules are compiled together into one typed program, bytecode v5 module, and
+Modules are compiled together into one typed program, bytecode v6 module, and
 native C translation unit. There is no separate compilation or per-module
 object file in M4. Package builds hash the whole package tree for the cache
 key and hash dependency interfaces separately (§15.4); an interface change in

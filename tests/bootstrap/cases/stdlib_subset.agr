@@ -1,0 +1,29 @@
+// test: bootstrap stdlib subset (io, testing, os)
+// expect: hello
+// expect: 12
+// expect: linux
+// expect: 9
+// expect: true
+import io;
+import testing;
+import os;
+
+i32 main() {
+    io_print_line("hello");
+    io_print_i64_line(12);
+    print_str(os_platform());
+    print_nl();
+    testing_expect_eq_i64(3, 3);
+    testing_expect_true(str_eq("aegir", "aegir"));
+    atomic a = os_atomic_create(4);
+    print_i64(os_atomic_load(a) + 5);
+    print_nl();
+    chan c = os_channel_create(1);
+    testing_expect_true(os_channel_send(c, 9));
+    i64 v = 0;
+    testing_expect_true(os_channel_recv(c, &mut v));
+    os_channel_close(c);
+    print_bool(v == 9);
+    print_nl();
+    return 0;
+}

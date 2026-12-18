@@ -1,5 +1,5 @@
-# Aegir M3 feature matrix and conformance-test index.
-# Version: 0.5.0-m4
+# Aegir M5 feature matrix and conformance-test index.
+# Version: 0.6.0-m5
 #
 # Schema per [[feature]] entry:
 #   id            stable feature identifier (area.name; diagnostics use diag.<CODE>)
@@ -9,20 +9,20 @@
 #   tests         array of conformance test paths under tests/conformance/
 #                 (self-describing .agr files with // expect / // expect-error /
 #                  // expect-exit / // expect-stderr directives; see spec/00.8)
-#   status        "accepted" (normative in M3) or "deferred" (not in M3)
+#   status        "accepted" (normative in M5) or "deferred" (not in M5)
 #   note          optional; required when tests is empty (why no conformance test)
 #
-# M3 status: M2 features plus contracts (requires/ensures/invariant/decreases),
-# runtime contract traps, lang verify obligations/solvers/waivers/cache, debug
-# info/trap stack frames, stage timing, JSON diagnostics, security/CI/release
-# tooling; deferred rows remain not accepted by the M3 compiler.
+# M5 status: M4 features plus compatibility/migration (lang fix, deprecation
+# W0200, E0347, stability policy/compat corpus), agent ergonomics, community
+# process/onboarding, and the self-hosting subset compiler/fixpoint lane;
+# deferred rows remain not accepted by the M5 compiler.
 #
 # Every grammar production in grammar/grammar.ebnf appears in at least one
 # accepted row's grammar_rules. Every registered diagnostic/trap code appears in
 # a diag.<CODE> row. Deferred rows point to spec section 00.6.
 
 schema = 1
-version = "0.5.0-m4"
+version = "0.6.0-m5"
 
 # ---------------------------------------------------------------------------
 # Lexical features
@@ -1645,6 +1645,97 @@ tests = ["tests/conformance/lint/w0199_bad_suppression.agr"]
 status = "accepted"
 
 # ---------------------------------------------------------------------------
+# M5: maturity, compatibility/migration, agent ergonomics, bootstrap subset
+# ---------------------------------------------------------------------------
+
+[[feature]]
+id = "compat.deprecation_fix"
+summary = "Deprecation marker/@deprecated warning W0200, lang fix codemods, stability policy"
+spec = ["20.1", "20.2", "20.3", "17.7"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/conformance/lint/w0200_deprecated.agr, tests/tools/run_fix_tests.sh, tests/compat/run_compat_tests.sh, and tests/agent/run_agent_tests.py."
+
+[[feature]]
+id = "compat.corpus"
+summary = "Compatibility corpus tests/compat/<version> for M0-M4, migration hints E0347, manifest compiler constraint checks"
+spec = ["20.4", "20.5"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/compat/run_compat_tests.sh (run by make compat-test/gate) and tests/conformance/migration/e0347_reserved_keyword.agr."
+
+[[feature]]
+id = "tooling.agent_ergonomics"
+summary = "Uniform versioned JSON output/run envelope, deterministic behavior, suggestions, gate command, deterministic agent evaluation harness"
+spec = ["17.8"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/agent/run_agent_tests.py (make agent-test), tools-test JSON checks, and scripts/ci-local.sh/make gate."
+
+[[feature]]
+id = "types.file_args_builtins"
+summary = "Bounded file and program-argument builtins (fs_read_file/fs_write_file/fs_exists/arg_count/arg_at) for the bootstrap lane"
+spec = ["03.2", "04.18", "12.4"]
+grammar_rules = []
+tests = ["tests/conformance/m5/file_args.agr"]
+status = "accepted"
+
+[[feature]]
+id = "bootstrap.subset_compiler"
+summary = "Self-hosting subset compiler in bootstrap/ (lexer/parser/sema/codegen/main) staged stage0->stage1->stage2 with pinned host stage0"
+spec = ["19.1", "19.2"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by make stage0/stage1/stage2/bootstrap and tests/bootstrap/run_selfhost_tests.sh; subset cases are under tests/bootstrap/cases."
+
+[[feature]]
+id = "bootstrap.fixpoint"
+summary = "Byte-identical stage1/stage2/stage3 C emission and stage2==stage3 binaries; reproducible offline from-source bootstrap"
+spec = ["19.3"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by make fixpoint (scripts/bootstrap-build.sh) and deterministic reruns in tests/bootstrap/run_selfhost_tests.sh."
+
+[[feature]]
+id = "bootstrap.dual_stdlib"
+summary = "Dual stdlib compilation of the supported subset (io/testing/os) by host and self-hosted compilers with parity tests"
+spec = ["19.4"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/bootstrap/cases/stdlib_subset.agr in tests/bootstrap/run_selfhost_tests.sh plus host fmt/lint/doc checks."
+
+[[feature]]
+id = "bootstrap.retirement_plan"
+summary = "Documented host compiler retirement criteria, rollback plan, and M5 subset scope in docs/internals/bootstrap.md"
+spec = ["19.5", "19.6"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Documentation/process feature verified by scripts/check-docs.sh and spec-check."
+
+[[feature]]
+id = "diag.E0347"
+summary = "Removed or changed syntax (keywords reserved by a later milestone used as identifiers) with migration hint"
+spec = ["09.2", "20.4", "20.5"]
+grammar_rules = []
+tests = ["tests/conformance/migration/e0347_reserved_keyword.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.W0200"
+summary = "Lint warning: use of deprecated item (driven by @deprecated doc marker) with structured fix"
+spec = ["09.6", "20.2", "17.2"]
+grammar_rules = []
+tests = ["tests/conformance/lint/w0200_deprecated.agr"]
+status = "accepted"
+
+# ---------------------------------------------------------------------------
 # Deferred features (not in M4; see spec/00.6)
 # ---------------------------------------------------------------------------
 
@@ -1763,22 +1854,22 @@ status = "deferred"
 
 [[feature]]
 id = "deferred.compat_tooling"
-summary = "Compatibility codemods (lang fix), formatter configuration files, deprecation warnings, additional editor packages"
+summary = "Formatter configuration files and additional editor packages beyond the M4/M5 configs"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M4 accepts lint warnings W0101–W0106/W0199, color flags, and fmt/lint/doc/test/lsp/bench subcommands."
+note = "M5 implements lang fix, deprecation warnings W0200, and the compat corpus; formatter config files and extra editors remain deferred."
 
 
 [[feature]]
 id = "deferred.self_hosting"
-summary = "Self-hosting bootstrap stages, LLVM/direct native backends, LTO/PGO"
+summary = "Full-language self-hosting, host C compiler removal, LLVM/direct native backends, LTO/PGO"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M4 provides fmt/lint/doc/test/lsp/bench and a tree-sitter grammar + minimal editor configs; the compiler remains C11-hosted with the C backend."
+note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint and dual stdlib subset; full-language parity, tools/lsp/verify on stage1/2, host retirement, and LLVM/direct backends remain deferred (spec 19.5-19.6)."
 
 [[feature]]
 id = "deferred.parallel_incremental"

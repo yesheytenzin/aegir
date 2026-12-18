@@ -126,7 +126,7 @@ done
 pass fmt-corpus-clean
 
 # ---------------- lint ----------------
-for spec in "w0101_unused W0101" "w0102_unreachable W0102" "w0103_ignored_result W0103" "w0104_redundant_cast W0104" "w0105_shadow W0105" "w0106_empty_block W0106" "w0199_bad_suppression W0199"; do
+for spec in "w0101_unused W0101" "w0102_unreachable W0102" "w0103_ignored_result W0103" "w0104_redundant_cast W0104" "w0105_shadow W0105" "w0106_empty_block W0106" "w0199_bad_suppression W0199" "w0200_deprecated W0200"; do
     set -- $spec
     f="tests/conformance/lint/$1.agr"; code=$2
     set +e

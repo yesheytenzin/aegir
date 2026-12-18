@@ -34,4 +34,7 @@ bool aegir_lint_analyze(const AegirCompile *c, LintResult *out);
 /* CLI: lang lint [files...] [--json] [--fix] [--deny W####] [--allow W####] */
 int cmd_lint(int argc, char **argv);
 
+/* CLI: lang fix [files...] [--rule <name>] [--check] [--json] [--write] */
+int cmd_fix(int argc, char **argv);
+
 #endif

@@ -1,5 +1,5 @@
 (* Aegir M4 — normative EBNF grammar.
-   Version: 0.5.0-m4
+   Version: 0.6.0-m5
    Authority: this file is authoritative for syntax; spec/02-grammar.md
    explains it and MUST agree with it. Terminal classes are defined in
    spec/01-lexical.md.

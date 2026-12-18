@@ -128,7 +128,7 @@ def main():
             f"runtime trap budget exceeded: {len(trap_codes)} > "
             f"{budgets['max_runtime_traps']}"
         )
-    max_warnings = budgets.get("max_lint_warnings", 7)
+    max_warnings = budgets.get("max_lint_warnings", 8)
     if len(warning_codes) > max_warnings:
         errors.append(
             f"lint warning budget exceeded: {len(warning_codes)} > {max_warnings}"
@@ -168,6 +168,21 @@ def main():
             "builtin list mismatch between spec/03-types.md and src/sema/sema.c: "
             f"only-in-spec={sorted(set(builtins) - set(sema_builtins))} "
             f"only-in-sema={sorted(set(sema_builtins) - set(builtins))}")
+
+    # Prelude surface budget: count top-level declarations in stdlib/prelude.agr.
+    prelude_text = (ROOT / "stdlib/prelude.agr").read_text()
+    prelude_items = []
+    for line in prelude_text.splitlines():
+        mm = re.match(r"^(?:enum|struct)\s+([A-Za-z_][A-Za-z0-9_]*)", line)
+        if mm:
+            prelude_items.append(mm.group(1))
+        mm = re.match(r"^[A-Za-z_][A-Za-z0-9_\[\], ]*?\s+([a-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\(", line)
+        if mm and not line.startswith("//"):
+            prelude_items.append(mm.group(1))
+    prelude_items = sorted(set(prelude_items))
+    max_prelude = budgets.get("max_prelude_items", 8)
+    if len(prelude_items) > max_prelude:
+        errors.append(f"prelude item budget exceeded: {len(prelude_items)} > {max_prelude}")
 
     # Feature rows.
     accepted_ids = set()
@@ -305,6 +320,18 @@ def main():
             "spec/modules.md", "spec/packages.md", "spec/style.md",
             "spec/tooling.md", "spec/stdlib.md",
             "docs/guide/migration/0.5.0-m4.md",
+            "docs/guide/migration/0.6.0-m5.md",
+            "docs/reference/stability.md",
+            "docs/internals/bootstrap.md",
+            "docs/internals/selfhosting-guide.md",
+            "docs/internals/contributing-guide.md",
+            "docs/internals/design-review.md",
+            "docs/internals/agent-evaluation.md",
+            "docs/internals/complexity.md", "bootstrap/main.agr",
+            "tests/compat/run_compat_tests.sh",
+            "tests/bootstrap/run_selfhost_tests.sh",
+            "tests/agent/run_agent_tests.py",
+            "tests/onboarding/run_onboarding_test.sh",
             "docs/reference/stdlib/index.md",
             "docs/internals/tools.md", "docs/internals/packages.md",
             "docs/internals/lsp.md", "docs/rfcs/README.md",
@@ -343,7 +370,8 @@ def main():
         f"builtins={len(builtins)}/{budgets['max_builtin_functions']} "
         f"compile_diagnostics={len(compile_codes)}/{budgets['max_compile_diagnostics']} "
         f"runtime_traps={len(trap_codes)}/{budgets['max_runtime_traps']} "
-        f"lint_warnings={len(warning_codes)}/{budgets.get('max_lint_warnings', 7)} "
+        f"lint_warnings={len(warning_codes)}/{budgets.get('max_lint_warnings', 8)} "
+        f"prelude_items={len(prelude_items)}/{max_prelude} "
         f"features={len(features)}"
     )
     print(metrics)

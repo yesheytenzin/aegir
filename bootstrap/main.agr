@@ -1,0 +1,259 @@
+// Aegir self-hosting subset compiler: CLI driver and module loader.
+//
+// Usage: langc <entry.agr> [stdlib-root]
+// Emits C11 source for the bootstrap subset to stdout. Imported modules are
+// resolved relative to the entry directory, then the stdlib root, matching the
+// host resolver. Imports must precede all declarations in a module.
+
+import common;
+import lexer;
+import parser;
+import sema;
+import codegen;
+
+str path_dir(str path) {
+    i64 n = str_len(path);
+    i64 i = n - 1;
+    while (i >= 0) {
+        if (str_byte(path, i) == 47) {
+            if (i == 0) {
+                return "/";
+            }
+            return str_slice(path, 0, i);
+        }
+        i = i - 1;
+    }
+    return ".";
+}
+
+str join_rel(str root, str rel) {
+    return str_concat(root, str_concat("/", rel));
+}
+
+str resolve_module(str entry_dir, str stdlib_root, str rel) {
+    str cand = str_concat(join_rel(entry_dir, rel), ".agr");
+    if (fs_exists(cand)) {
+        return cand;
+    }
+    cand = str_concat(join_rel(entry_dir, rel), "/mod.agr");
+    if (fs_exists(cand)) {
+        return cand;
+    }
+    cand = str_concat(join_rel(stdlib_root, rel), ".agr");
+    if (fs_exists(cand)) {
+        return cand;
+    }
+    cand = str_concat(join_rel(stdlib_root, rel), "/mod.agr");
+    if (fs_exists(cand)) {
+        return cand;
+    }
+    return "";
+}
+
+bool path_seen(&mut ModTab mt, str path) {
+    i64 i = 0;
+    while (i < mt.n) {
+        if (str_eq(slot_load[str](mt.paths, i), path)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+void path_add(&mut ModTab mt, str path) {
+    i64 n = mt.n;
+    buf_reserve(mt.paths, n + 1);
+    slot_store[str](mt.paths, n, path);
+    mt.n = n + 1;
+}
+
+void module_error(str path, str msg) {
+    eprint_str(path);
+    eprint_str(": error: ");
+    eprint_str(msg);
+    eprint_nl();
+}
+
+// Load, lex, resolve imports, and parse one module. Returns 0 or -1.
+i64 load_module(str path, str entry_dir, str stdlib_root, &mut ModTab mt, &mut StrTab ss, &mut
+    TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab
+    at) {
+    if (path_seen(mt, path)) {
+        return 0;
+    }
+    path_add(mt, path);
+    str src = "";
+    if (!fs_read_file(path, &mut src)) {
+        module_error(path, "cannot read source file");
+        return 0 - 1;
+    }
+    if (lex_module(ss, tt, src, path) < 0) {
+        return 0 - 1;
+    }
+    buf pending = buf_new();
+    i64 nimp = 0;
+    i64 scan = 0;
+    while (tok_kind_m(tt, scan) == 62) {
+        i64 p = scan + 1;
+        if (tok_kind_m(tt, p) != 1) {
+            i64 off = tok_start_m(tt, p);
+            report_path(tt.path, tt.src, off, "expected module name");
+            buf_free(pending);
+            return 0 - 1;
+        }
+        str rel = str_get(ss, tok_sval_m(tt, p));
+        p = p + 1;
+        while (tok_kind_m(tt, p) == 36) {
+            p = p + 1;
+            if (tok_kind_m(tt, p) != 1) {
+                i64 off = tok_start_m(tt, p);
+                report_path(tt.path, tt.src, off, "expected module path segment");
+                buf_free(pending);
+                return 0 - 1;
+            }
+            rel = str_concat(rel, str_concat("/", str_get(ss, tok_sval_m(tt, p))));
+            p = p + 1;
+        }
+        if (tok_kind_m(tt, p) != 16) {
+            i64 off = tok_start_m(tt, p);
+            report_path(tt.path, tt.src, off, "expected ';' after import");
+            buf_free(pending);
+            return 0 - 1;
+        }
+        p = p + 1;
+        str resolved = resolve_module(entry_dir, stdlib_root, rel);
+        if (str_eq(resolved, "")) {
+            i64 off = tok_start_m(tt, scan);
+            report_path(tt.path, tt.src, off, "module not found");
+            buf_free(pending);
+            return 0 - 1;
+        }
+        buf_reserve(pending, nimp + 1);
+        slot_store[str](pending, nimp, resolved);
+        nimp = nimp + 1;
+        scan = p;
+    }
+    i64 k = 0;
+    while (k < nimp) {
+        str imp = slot_load[str](pending, k);
+        i64 rc = load_module(imp, entry_dir, stdlib_root, mt, ss, tt, tyt, st, ft, lt, at);
+        if (rc < 0 || at.err != 0) {
+            buf_free(pending);
+            return 0 - 1;
+        }
+        k = k + 1;
+    }
+    buf_free(pending);
+    if (lex_module(ss, tt, src, path) < 0) {
+        return 0 - 1;
+    }
+    Cursor cur = Cursor {
+        pos: 0
+    };
+    if (parse_module(ss, tt, &mut cur, tyt, st, ft, lt, at) < 0) {
+        return 0 - 1;
+    }
+    if (at.err != 0) {
+        return 0 - 1;
+    }
+    return 0;
+}
+
+i32 main() {
+    StrTab ss = StrTab {
+        strs: buf_new(),
+        bid: buf_new(),
+        n: 0
+    };
+    TokTab tt = TokTab {
+        kind: buf_new(),
+        sval: buf_new(),
+        start: buf_new(),
+        len: buf_new(),
+        ival: buf_new(),
+        n: 0,
+        pos: 0,
+        src: "",
+        path: ""
+    };
+    TypeTab tyt = TypeTab {
+        kind: buf_new(),
+        base: buf_new(),
+        alen: buf_new(),
+        n: 0
+    };
+    StructTab st = StructTab {
+        name: buf_new(),
+        ty: buf_new(),
+        ffirst: buf_new(),
+        fcount: buf_new(),
+        n: 0,
+        fname: buf_new(),
+        ftype: buf_new(),
+        nf: 0
+    };
+    FuncTab ft = FuncTab {
+        name: buf_new(),
+        ret: buf_new(),
+        pfirst: buf_new(),
+        pn: buf_new(),
+        body: buf_new(),
+        lstart: buf_new(),
+        ln: buf_new(),
+        n: 0,
+        pname: buf_new(),
+        ptype: buf_new(),
+        np: 0,
+        ltypes: buf_new(),
+        nlt: 0,
+        main_idx: 0 - 1
+    };
+    ListTab lt = ListTab {
+        items: buf_new(),
+        n: 0
+    };
+    AstTab at = AstTab {
+        kind: buf_new(),
+        a: buf_new(),
+        b: buf_new(),
+        c: buf_new(),
+        d: buf_new(),
+        e: buf_new(),
+        f: buf_new(),
+        ty: buf_new(),
+        s1: buf_new(),
+        s2: buf_new(),
+        n: 0,
+        err: 0
+    };
+    ModTab mt = ModTab {
+        paths: buf_new(),
+        n: 0
+    };
+    type_init(&mut tyt);
+    builtin_init(&mut ss);
+    i32 nargs = arg_count();
+    if (nargs < 1) {
+        eprint_str("langc: error: usage: langc <entry.agr> [stdlib-root]");
+        eprint_nl();
+        return 2;
+    }
+    str entry = arg_at(0);
+    str stdlib_root = "stdlib";
+    if (nargs >= 2) {
+        stdlib_root = arg_at(1);
+    }
+    str entry_dir = path_dir(entry);
+    i64 rc = load_module(entry, entry_dir, stdlib_root, &mut mt, &mut ss, &mut tt, &mut tyt, &mut
+        st, &mut ft, &mut lt, &mut at);
+    if (rc < 0 || at.err != 0) {
+        return 1;
+    }
+    i64 sr = sema_program(&mut ss, &tt, &mut tyt, &mut st, &mut ft, &mut lt, &mut at);
+    if (sr < 0 || at.err != 0) {
+        return 1;
+    }
+    cg_program(&mut ss, &mut tyt, &mut st, &mut ft, &mut lt, &mut at);
+    return 0;
+}

@@ -1,0 +1,587 @@
+// Aegir self-hosting subset compiler: shared tables, type/string helpers, and
+// diagnostics. This source is compiled by both the host compiler (stage0) and
+// the self-hosted compiler (stage1+); it uses only the documented bootstrap
+// subset (structs with <=16 fields, buf slots, refs as parameters, while/for,
+// strings, and primitive/builtin operations).
+
+struct StrTab {
+    buf strs;
+    buf bid;
+    i64 n;
+}
+
+struct TokTab {
+    buf kind;
+    buf sval;
+    buf start;
+    buf len;
+    buf ival;
+    i64 n;
+    i64 pos;
+    str src;
+    str path;
+}
+
+struct TypeTab {
+    buf kind;
+    buf base;
+    buf alen;
+    i64 n;
+}
+
+struct StructTab {
+    buf name;
+    buf ty;
+    buf ffirst;
+    buf fcount;
+    i64 n;
+    buf fname;
+    buf ftype;
+    i64 nf;
+}
+
+struct FuncTab {
+    buf name;
+    buf ret;
+    buf pfirst;
+    buf pn;
+    buf body;
+    buf lstart;
+    buf ln;
+    i64 n;
+    buf pname;
+    buf ptype;
+    i64 np;
+    buf ltypes;
+    i64 nlt;
+    i64 main_idx;
+}
+
+struct ListTab {
+    buf items;
+    i64 n;
+}
+
+struct AstTab {
+    buf kind;
+    buf a;
+    buf b;
+    buf c;
+    buf d;
+    buf e;
+    buf f;
+    buf ty;
+    buf s1;
+    buf s2;
+    i64 n;
+    i64 err;
+}
+
+struct SemaCtx {
+    buf lname;
+    buf lty;
+    buf scopes;
+    i64 n;
+    i64 maxslots;
+    i64 depth;
+    i64 curfn;
+    i64 curret;
+    i64 loops;
+}
+
+struct CgCtx {
+    buf lend;
+    buf lstep;
+    i64 depth;
+    i64 temp;
+    i64 label;
+    i64 curret;
+}
+
+struct ModTab {
+    buf paths;
+    i64 n;
+}
+
+struct Cursor {
+    i64 pos;
+}
+
+// String table access and interning (strings is a buf of str slots).
+str str_get(&mut StrTab ss, i64 id) {
+    return slot_load[str](ss.strs, id);
+}
+
+i64 str_intern(&mut StrTab ss, str s) {
+    i64 n = ss.n;
+    i64 i = 0;
+    while (i < n) {
+        if (str_eq(slot_load[str](ss.strs, i), s)) {
+            return i;
+        }
+        i = i + 1;
+    }
+    buf_reserve(ss.strs, n + 1);
+    slot_store[str](ss.strs, n, s);
+    ss.n = n + 1;
+    return n;
+}
+
+bool str_id_is(&mut StrTab ss, i64 id, str lit) {
+    return str_eq(str_get(ss, id), lit);
+}
+
+// Decimal formatting for diagnostics; mirrors the reference semantics.
+str num_str(i64 v) {
+    if (v == 0) {
+        return "0";
+    }
+    bool neg = v < 0;
+    i64 mag = v;
+    if (neg) {
+        mag = 0 - mag;
+    }
+    str digits = "0123456789";
+    str out = "";
+    while (mag > 0) {
+        i64 d = mag % 10;
+        out = str_concat(str_slice(digits, d, 1), out);
+        mag = mag / 10;
+    }
+    if (neg) {
+        out = str_concat("-", out);
+    }
+    return out;
+}
+
+i64 src_line(str src, i64 offset) {
+    i64 line = 1;
+    i64 i = 0;
+    while (i < offset && i < str_len(src)) {
+        if (str_byte(src, i) == 10) {
+            line = line + 1;
+        }
+        i = i + 1;
+    }
+    return line;
+}
+
+void report_path(str path, str src, i64 offset, str msg) {
+    str line = num_str(src_line(src, offset));
+    str full = str_concat(path, str_concat(":", str_concat(line, str_concat(": error: ", msg))));
+    eprint_str(full);
+    eprint_nl();
+}
+
+void report_at(&mut TokTab tt, i64 offset, str msg) {
+    str p = tt.path;
+    str s = tt.src;
+    report_path(p, s, offset, msg);
+}
+
+void perr(&mut TokTab tt, &mut AstTab at, i64 offset, str msg) {
+    at.err = 1;
+    str p = tt.path;
+    str src = tt.src;
+    report_path(p, src, offset, msg);
+}
+
+// Type table. Builtin type ids 0..10 match the host's primitive order:
+// 0 void, 1 bool, 2 i32, 3 i64, 4 u32, 5 u64, 6 str, 7 chan, 8 mutex,
+// 9 atomic, 10 buf. User types start at 11. Kind codes: 11 struct,
+// 12 array, 13 &mut, 14 &.
+i64 type_add_raw(&mut TypeTab tyt, i64 k, i64 base, i64 alen) {
+    i64 idx = tyt.n;
+    buf_reserve(tyt.kind, idx + 1);
+    buf_reserve(tyt.base, idx + 1);
+    buf_reserve(tyt.alen, idx + 1);
+    slot_store[i64](tyt.kind, idx, k);
+    slot_store[i64](tyt.base, idx, base);
+    slot_store[i64](tyt.alen, idx, alen);
+    tyt.n = idx + 1;
+    return idx;
+}
+
+void type_init(&mut TypeTab tyt) {
+    i64 i = 0;
+    while (i <= 10) {
+        type_add_raw(tyt, i, 0, 0);
+        i = i + 1;
+    }
+}
+
+i64 type_kind(&mut TypeTab tyt, i64 ty) {
+    return slot_load[i64](tyt.kind, ty);
+}
+
+i64 type_base(&mut TypeTab tyt, i64 ty) {
+    return slot_load[i64](tyt.base, ty);
+}
+
+i64 type_alen(&mut TypeTab tyt, i64 ty) {
+    return slot_load[i64](tyt.alen, ty);
+}
+
+i64 type_intern_array(&mut TypeTab tyt, i64 base, i64 alen) {
+    i64 n = tyt.n;
+    i64 i = 0;
+    while (i < n) {
+        if (slot_load[i64](tyt.kind, i) == 12 && slot_load[i64](tyt.base, i) == base &&
+            slot_load[i64](tyt.alen, i) == alen) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return type_add_raw(tyt, 12, base, alen);
+}
+
+i64 type_intern_ref(&mut TypeTab tyt, i64 base, i64 is_mut) {
+    i64 k = 14;
+    if (is_mut != 0) {
+        k = 13;
+    }
+    i64 n = tyt.n;
+    i64 i = 0;
+    while (i < n) {
+        if (slot_load[i64](tyt.kind, i) == k && slot_load[i64](tyt.base, i) == base) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return type_add_raw(tyt, k, base, 0);
+}
+
+bool type_is_int(i64 k) {
+    return k >= 2 && k <= 5;
+}
+
+bool type_is_signed(i64 k) {
+    return k == 2 || k == 3;
+}
+
+bool type_is_scalar(i64 k) {
+    return k >= 1 && k <= 6;
+}
+
+bool type_is_ref(i64 k) {
+    return k == 13 || k == 14;
+}
+
+// Struct table.
+i64 struct_find(&mut StructTab st, i64 name_id) {
+    i64 n = st.n;
+    i64 i = 0;
+    while (i < n) {
+        if (slot_load[i64](st.name, i) == name_id) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+i64 struct_idx_by_ty(&mut StructTab st, i64 tyid) {
+    i64 n = st.n;
+    i64 i = 0;
+    while (i < n) {
+        if (slot_load[i64](st.ty, i) == tyid) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+i64 struct_add(&mut StructTab st, i64 name_id, i64 tyid) {
+    i64 idx = st.n;
+    buf_reserve(st.name, idx + 1);
+    buf_reserve(st.ty, idx + 1);
+    buf_reserve(st.ffirst, idx + 1);
+    buf_reserve(st.fcount, idx + 1);
+    slot_store[i64](st.name, idx, name_id);
+    slot_store[i64](st.ty, idx, tyid);
+    slot_store[i64](st.ffirst, idx, st.nf);
+    slot_store[i64](st.fcount, idx, 0);
+    st.n = idx + 1;
+    return idx;
+}
+
+void struct_add_field(&mut StructTab st, i64 fname_id, i64 ftype) {
+    i64 idx = st.nf;
+    buf_reserve(st.fname, idx + 1);
+    buf_reserve(st.ftype, idx + 1);
+    slot_store[i64](st.fname, idx, fname_id);
+    slot_store[i64](st.ftype, idx, ftype);
+    st.nf = idx + 1;
+}
+
+void struct_set_count(&mut StructTab st, i64 sidx, i64 count) {
+    slot_store[i64](st.fcount, sidx, count);
+}
+
+i64 struct_field_idx(&mut StructTab st, i64 tyid, i64 fname_id) {
+    i64 si = struct_idx_by_ty(st, tyid);
+    if (si < 0) {
+        return 0 - 1;
+    }
+    i64 first = slot_load[i64](st.ffirst, si);
+    i64 count = slot_load[i64](st.fcount, si);
+    i64 i = 0;
+    while (i < count) {
+        if (slot_load[i64](st.fname, first + i) == fname_id) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+i64 struct_field_type(&mut StructTab st, i64 tyid, i64 fidx) {
+    i64 si = struct_idx_by_ty(st, tyid);
+    if (si < 0) {
+        return 0;
+    }
+    i64 first = slot_load[i64](st.ffirst, si);
+    return slot_load[i64](st.ftype, first + fidx);
+}
+
+// Function table.
+i64 func_find(&mut FuncTab ft, i64 name_id) {
+    i64 n = ft.n;
+    i64 i = 0;
+    while (i < n) {
+        if (slot_load[i64](ft.name, i) == name_id) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+i64 func_add(&mut FuncTab ft, i64 name_id, i64 ret, i64 pfirst, i64 pn, i64 body) {
+    i64 idx = ft.n;
+    buf_reserve(ft.name, idx + 1);
+    buf_reserve(ft.ret, idx + 1);
+    buf_reserve(ft.pfirst, idx + 1);
+    buf_reserve(ft.pn, idx + 1);
+    buf_reserve(ft.body, idx + 1);
+    buf_reserve(ft.lstart, idx + 1);
+    buf_reserve(ft.ln, idx + 1);
+    slot_store[i64](ft.name, idx, name_id);
+    slot_store[i64](ft.ret, idx, ret);
+    slot_store[i64](ft.pfirst, idx, pfirst);
+    slot_store[i64](ft.pn, idx, pn);
+    slot_store[i64](ft.body, idx, body);
+    slot_store[i64](ft.lstart, idx, 0);
+    slot_store[i64](ft.ln, idx, 0);
+    ft.n = idx + 1;
+    return idx;
+}
+
+void func_add_param(&mut FuncTab ft, i64 name_id, i64 ty) {
+    i64 idx = ft.np;
+    buf_reserve(ft.pname, idx + 1);
+    buf_reserve(ft.ptype, idx + 1);
+    slot_store[i64](ft.pname, idx, name_id);
+    slot_store[i64](ft.ptype, idx, ty);
+    ft.np = idx + 1;
+}
+
+i64 func_param_name(&mut FuncTab ft, i64 fi, i64 pi) {
+    i64 first = slot_load[i64](ft.pfirst, fi);
+    return slot_load[i64](ft.pname, first + pi);
+}
+
+i64 func_param_type(&mut FuncTab ft, i64 fi, i64 pi) {
+    i64 first = slot_load[i64](ft.pfirst, fi);
+    return slot_load[i64](ft.ptype, first + pi);
+}
+
+i64 func_loc_append(&mut FuncTab ft, i64 ty) {
+    i64 idx = ft.nlt;
+    buf_reserve(ft.ltypes, idx + 1);
+    slot_store[i64](ft.ltypes, idx, ty);
+    ft.nlt = idx + 1;
+    return idx;
+}
+
+// List table (i64 item storage).
+i64 list_append_buf(&mut ListTab lt, buf items, i64 count) {
+    i64 start = lt.n;
+    if (count > 0) {
+        buf_reserve(lt.items, start + count);
+        i64 i = 0;
+        while (i < count) {
+            slot_store[i64](lt.items, start + i, slot_load[i64](items, i));
+            i = i + 1;
+        }
+        lt.n = start + count;
+    }
+    return start;
+}
+
+i64 list_get(&mut ListTab lt, i64 idx) {
+    return slot_load[i64](lt.items, idx);
+}
+
+// AST node storage.
+i64 ast_add(&mut AstTab at, i64 kind, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 ty, i64 s1, i64
+    s2) {
+    i64 idx = at.n;
+    i64 slot = idx + 1;
+    buf_reserve(at.kind, slot);
+    buf_reserve(at.a, slot);
+    buf_reserve(at.b, slot);
+    buf_reserve(at.c, slot);
+    buf_reserve(at.d, slot);
+    buf_reserve(at.e, slot);
+    buf_reserve(at.f, slot);
+    buf_reserve(at.ty, slot);
+    buf_reserve(at.s1, slot);
+    buf_reserve(at.s2, slot);
+    slot_store[i64](at.kind, idx, kind);
+    slot_store[i64](at.a, idx, a);
+    slot_store[i64](at.b, idx, b);
+    slot_store[i64](at.c, idx, c);
+    slot_store[i64](at.d, idx, d);
+    slot_store[i64](at.e, idx, e);
+    slot_store[i64](at.f, idx, f);
+    slot_store[i64](at.ty, idx, ty);
+    slot_store[i64](at.s1, idx, s1);
+    slot_store[i64](at.s2, idx, s2);
+    at.n = idx + 1;
+    return idx;
+}
+
+i64 node_kind(&mut AstTab at, i64 n) {
+    return slot_load[i64](at.kind, n);
+}
+
+i64 node_a(&mut AstTab at, i64 n) {
+    return slot_load[i64](at.a, n);
+}
+
+i64 node_b(&mut AstTab at, i64 n) {
+    return slot_load[i64](at.b, n);
+}
+
+i64 node_c(&mut AstTab at, i64 n) {
+    return slot_load[i64](at.c, n);
+}
+
+i64 node_d(&mut AstTab at, i64 n) {
+    return slot_load[i64](at.d, n);
+}
+
+i64 node_e(&mut AstTab at, i64 n) {
+    return slot_load[i64](at.e, n);
+}
+
+i64 node_f(&mut AstTab at, i64 n) {
+    return slot_load[i64](at.f, n);
+}
+
+i64 node_ty(&mut AstTab at, i64 n) {
+    return slot_load[i64](at.ty, n);
+}
+
+i64 node_s1(&mut AstTab at, i64 n) {
+    return slot_load[i64](at.s1, n);
+}
+
+i64 node_s2(&mut AstTab at, i64 n) {
+    return slot_load[i64](at.s2, n);
+}
+
+void node_set_a(&mut AstTab at, i64 n, i64 v) {
+    slot_store[i64](at.a, n, v);
+}
+
+void node_set_b(&mut AstTab at, i64 n, i64 v) {
+    slot_store[i64](at.b, n, v);
+}
+
+void node_set_c(&mut AstTab at, i64 n, i64 v) {
+    slot_store[i64](at.c, n, v);
+}
+
+void node_set_d(&mut AstTab at, i64 n, i64 v) {
+    slot_store[i64](at.d, n, v);
+}
+
+void node_set_e(&mut AstTab at, i64 n, i64 v) {
+    slot_store[i64](at.e, n, v);
+}
+
+void node_set_ty(&mut AstTab at, i64 n, i64 v) {
+    slot_store[i64](at.ty, n, v);
+}
+
+// Builtin name table shared by sema/codegen. Order is fixed and mirrored by
+// sema/codegen switches.
+void builtin_init(&mut StrTab ss) {
+    i64 i = 0;
+    while (i < 37) {
+        buf_reserve(ss.bid, i + 1);
+        i = i + 1;
+    }
+    slot_store[i64](ss.bid, 0, str_intern(ss, "print_i32"));
+    slot_store[i64](ss.bid, 1, str_intern(ss, "print_i64"));
+    slot_store[i64](ss.bid, 2, str_intern(ss, "print_u32"));
+    slot_store[i64](ss.bid, 3, str_intern(ss, "print_u64"));
+    slot_store[i64](ss.bid, 4, str_intern(ss, "print_str"));
+    slot_store[i64](ss.bid, 5, str_intern(ss, "print_bool"));
+    slot_store[i64](ss.bid, 6, str_intern(ss, "print_nl"));
+    slot_store[i64](ss.bid, 7, str_intern(ss, "chan_create"));
+    slot_store[i64](ss.bid, 8, str_intern(ss, "chan_send"));
+    slot_store[i64](ss.bid, 9, str_intern(ss, "chan_recv"));
+    slot_store[i64](ss.bid, 10, str_intern(ss, "chan_close"));
+    slot_store[i64](ss.bid, 11, str_intern(ss, "mutex_create"));
+    slot_store[i64](ss.bid, 12, str_intern(ss, "mutex_lock"));
+    slot_store[i64](ss.bid, 13, str_intern(ss, "mutex_unlock"));
+    slot_store[i64](ss.bid, 14, str_intern(ss, "atomic_create"));
+    slot_store[i64](ss.bid, 15, str_intern(ss, "atomic_load"));
+    slot_store[i64](ss.bid, 16, str_intern(ss, "atomic_store"));
+    slot_store[i64](ss.bid, 17, str_intern(ss, "atomic_add"));
+    slot_store[i64](ss.bid, 18, str_intern(ss, "atomic_cas"));
+    slot_store[i64](ss.bid, 19, str_intern(ss, "str_len"));
+    slot_store[i64](ss.bid, 20, str_intern(ss, "str_byte"));
+    slot_store[i64](ss.bid, 21, str_intern(ss, "str_slice"));
+    slot_store[i64](ss.bid, 22, str_intern(ss, "str_concat"));
+    slot_store[i64](ss.bid, 23, str_intern(ss, "str_eq"));
+    slot_store[i64](ss.bid, 24, str_intern(ss, "assert"));
+    slot_store[i64](ss.bid, 25, str_intern(ss, "buf_new"));
+    slot_store[i64](ss.bid, 26, str_intern(ss, "buf_reserve"));
+    slot_store[i64](ss.bid, 27, str_intern(ss, "buf_free"));
+    slot_store[i64](ss.bid, 28, str_intern(ss, "slot_load"));
+    slot_store[i64](ss.bid, 29, str_intern(ss, "slot_store"));
+    slot_store[i64](ss.bid, 30, str_intern(ss, "eprint_str"));
+    slot_store[i64](ss.bid, 31, str_intern(ss, "eprint_nl"));
+    slot_store[i64](ss.bid, 32, str_intern(ss, "fs_read_file"));
+    slot_store[i64](ss.bid, 33, str_intern(ss, "fs_write_file"));
+    slot_store[i64](ss.bid, 34, str_intern(ss, "fs_exists"));
+    slot_store[i64](ss.bid, 35, str_intern(ss, "arg_count"));
+    slot_store[i64](ss.bid, 36, str_intern(ss, "arg_at"));
+}
+
+i64 builtin_lookup(&mut StrTab ss, i64 name_id) {
+    i64 i = 0;
+    while (i < 37) {
+        if (slot_load[i64](ss.bid, i) == name_id) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+// Node kind constants (documented in spec/bootstrap.md).
+// Expressions: 1 int, 2 bool, 3 str, 4 var, 5 call, 6 unary, 7 binary,
+// 8 field, 9 borrow, 10 cast, 11 struct_lit, 12 index, 13 array_lit.
+// Statements: 20 block, 21 local, 22 if, 23 while, 24 for, 25 return,
+// 26 break, 27 continue, 28 assign, 29 expr_stmt, 30 empty.
+
+bool node_is_lvalue(&mut AstTab at, i64 n) {
+    i64 k = node_kind(at, n);
+    return k == 4 || k == 8 || k == 12;
+}

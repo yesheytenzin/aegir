@@ -1,0 +1,22 @@
+// expect: 7
+// expect: 42
+enum Value {
+    None,
+    Int(i32)
+}
+
+struct Point {
+    i32 x;
+    i32 y;
+}
+
+i32 main() {
+    Point p = Point { x: 3, y: 4 };
+    print_i32(p.x + p.y); print_nl();
+    Value v = Value::Int(42);
+    match (v) {
+        Value::None => { print_i32(0); print_nl(); }
+        Value::Int(n) => { print_i32(n); print_nl(); }
+    }
+    return 0;
+}

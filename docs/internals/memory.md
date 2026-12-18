@@ -1,7 +1,7 @@
-# Internals: memory, heap, and layout (M4)
+# Internals: memory, heap, and layout (M5)
 
 Normative rules are in `spec/07-memory.md` (§07) and `spec/03-types.md`
-(§03.15–§03.17). M4 has no tracing GC or RC; value semantics, moves, and
+(§03.15–§03.17). M5 has no tracing GC or RC; value semantics, moves, and
 explicit runtime primitives define the cost model.
 
 ## Value layout

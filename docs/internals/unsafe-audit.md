@@ -1,14 +1,14 @@
-# Aegir M4 unsafe / FFI / input-boundary audit
+# Aegir M5 unsafe / FFI / input-boundary audit
 
-Audit date: 2026-12-18 (M4). This audit covers the M4 toolchain extensions
+Audit date: 2026-12-18 (M5). This audit covers the M5 toolchain extensions
 (modules/prelude, arrays/strings/buffers/generics, in-language stdlib, fmt/
 lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
 (lexer/parser/sema, bytecode, runtime/FFI, verifier, benchmarks/queries).
 
 ## Scope and rules
 
-* No language-level `unchecked` blocks or raw pointer types exist in M4; the
-  M4 stdlib avoids `unchecked` entirely (verified by grep in tests).
+* No language-level `unchecked` blocks or raw pointer types exist in M5; the
+  M5 stdlib avoids `unchecked` entirely (verified by grep in tests).
 * All `unsafe` C surface is confined to `src/runtime/rt.c` (pthreads, atomics,
   allocation, string/buffer handles) and host subprocess calls (`fork`/
   `execvp` with explicit argv, never a shell).
@@ -18,7 +18,7 @@ lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
 * No network access: packages resolve path dependencies only; `fetch`/
   `update`/`vendor`/`tree` are local/offline-only (`E0346` otherwise).
 
-## M4 input boundaries and defenses
+## M5 input boundaries and defenses
 
 | Surface | Input | Defenses / tests |
 |---|---|---|
@@ -32,9 +32,9 @@ lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
 | Packages/cache (`src/tools/pkg.c`, `src/common/sha256.c`) | `lang.toml`, `lang.lock`, path deps, `vendor/`, cache dir/env | Bounded parsers, unknown/duplicate fields (`E0345`), path/name validation (no `..`/abs/separators/empty), cycle/conflict/determinism, features/compiler constraints, `--locked`/`--offline`, SHA-256 lock/vendor/cache verification hard-fail on mismatch/corruption, symlink refusal (`openat`/`O_NOFOLLOW`/lstat), copy size/file caps, atomic writes, no build scripts/network, cache key correctness, adversarial tests in `tests/security`. |
 | Security suite (`tests/security/run_security_tests.py`) | Malicious inputs across boundaries | Runs with timeouts under ASan/UBSan: limits, deep nesting, array/string traps, invalid bytecode, emitted-C injection, path/module sanitization, proof-cache tamper/symlink, manifest/lock limits, build-script rejection, dependency path validation, vendor symlink refusal, corrupt cache hash hard fail, stray-file checks. |
 
-## Findings (M4)
+## Findings (M5)
 
-* **Reviewed and fixed during M4:** JSON output fragment string literals had
+* **Reviewed and fixed during M5:** JSON output fragment string literals had
   hardcoded lengths prone to truncation; replaced with explicit `memcmp`/
   `strlen` based builders and covered by tool tests. Formatter CRLF and
   comment-preservation issues fixed (LF canonical output, trivia kept) with
@@ -43,13 +43,13 @@ lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
   with `lang check --json`. Package label/line handling and atomic lock/vendor
   writes hardened; vendor symlink escape and corrupt-cache hard fail tested.
 * No known unfixed memory-safety, injection, or input-boundary issues at the
-  M4 cut. The security suite requires ASan/UBSan-clean execution and no leaks
+  M5 cut. The security suite requires ASan/UBSan-clean execution and no leaks
   by default (`LANG_SECURITY_ALLOW_LEAKS=1` skips leak checking).
 
 ## Residual limitations / deferred
 
 * No network registry/git fetch, so transport/supply-chain authentication is
-  out of scope for M4; path/vendor integrity is SHA-256/local only.
+  out of scope for M5; path/vendor integrity is SHA-256/local only.
 * Tree-sitter CLI validation is optional (fallback structural validator when
   the CLI is not installed); the fallback is test infrastructure, not part of
   the compiled toolchain.
@@ -63,3 +63,21 @@ lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
 
 See [`SECURITY.md`](../../SECURITY.md) and
 [`docs/internals/security.md`](security.md).
+
+## M5 findings
+
+* **Reviewed:** `rt_fs_read_file`/`rt_fs_write_file`/`rt_fs_exists`/`rt_arg_at`
+  use length-delimited spans, reject embedded NUL/oversized paths, bound reads
+  to 4 MiB, check every open/read/write/close result, and route allocations
+  through tracked runtime allocation. `lang fix` preflights all files before
+  writes, uses atomic temp+rename with preserved mode, and bounds rule/file
+  counts; `--check` does not write. `lang run --json` captures child/VM output
+  into temp files with bounded reads and restores fds even on traps.
+* **Reviewed:** bootstrap `bootstrap/*.agr` uses only explicit fixed tables,
+  bounds-checked `buf` slots, and bounded `fs_read_file`; parser/sema/codegen
+  reject unsupported input with non-zero exit and no emitted C. Stage builds
+  invoke `cc` via explicit argv; no network or shell interpolation.
+* **Open/deferred:** full-language self-hosting, LLVM/direct backends, and
+  remaining deferred features in `spec/features.toml`; the bootstrap subset
+  limitations are documented in `spec/bootstrap.md` §19 rather than silently
+  accepted.

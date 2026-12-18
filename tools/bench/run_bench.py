@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Aegir M4 runtime benchmark and compile-time budget runner."""
+"""Aegir M5 runtime benchmark and compile-time budget runner."""
 
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ def main():
     max_binary_bytes = int(budgets.get("max_native_binary_bytes", 1000000))
 
     failures = []
-    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").exists() else "0.5.0-m4"
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").exists() else "0.6.0-m5"
     summary = {"version": version, "benchmarks": {}, "compile": {}}
     if not args.json:
         print(f"{'benchmark':<10} {'lang ms':>10} {'C ms':>10} "

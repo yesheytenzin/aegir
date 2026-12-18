@@ -1,0 +1,1370 @@
+// Aegir self-hosting subset compiler: C backend.
+//
+// Emits a self-contained C11 translation unit that uses librt for checked
+// arithmetic, strings, buffers, process arguments, and traps. Every expression
+// is lowered to a union temp (ag_val ag_tN) in a deterministic three-address
+// pattern, preserving Aegir's left-to-right argument evaluation.
+
+import common;
+
+void cg_member(&mut TypeTab tyt, i64 ty) {
+    if (ty == 1) {
+        print_str("b");
+    } else if (ty == 2) {
+        print_str("i32");
+    } else if (ty == 3) {
+        print_str("i64");
+    } else if (ty == 4) {
+        print_str("u32");
+    } else if (ty == 5) {
+        print_str("u64");
+    } else if (ty == 6) {
+        print_str("str");
+    } else if (ty == 7) {
+        print_str("chan");
+    } else if (ty == 8) {
+        print_str("mutex");
+    } else if (ty == 9) {
+        print_str("atomic");
+    } else if (ty == 10) {
+        print_str("buf");
+    } else {
+        i64 k = type_kind(tyt, ty);
+        if (k == 13 || k == 14) {
+            print_str("ptr");
+        } else {
+            print_str("s");
+            print_i64(ty);
+        }
+    }
+}
+
+void cg_ctype(&mut TypeTab tyt, i64 ty) {
+    if (ty == 0) {
+        print_str("void");
+    } else if (ty == 1) {
+        print_str("bool");
+    } else if (ty == 2) {
+        print_str("int32_t");
+    } else if (ty == 3) {
+        print_str("int64_t");
+    } else if (ty == 4) {
+        print_str("uint32_t");
+    } else if (ty == 5) {
+        print_str("uint64_t");
+    } else if (ty == 6) {
+        print_str("ag_str");
+    } else if (ty == 7) {
+        print_str("RtChan *");
+    } else if (ty == 8) {
+        print_str("RtMutex *");
+    } else if (ty == 9) {
+        print_str("RtAtomic *");
+    } else if (ty == 10) {
+        print_str("RtBuf *");
+    } else {
+        i64 k = type_kind(tyt, ty);
+        if (k == 13 || k == 14) {
+            i64 base = type_base(tyt, ty);
+            cg_ctype(tyt, base);
+            print_str(" *");
+        } else {
+            print_str("ag_ty_");
+            print_i64(ty);
+        }
+    }
+}
+
+void cg_print_octal(i32 b) {
+    i32 d0 = b / 64;
+    i32 rem = b - d0 * 64;
+    i32 d1 = rem / 8;
+    i32 d2 = rem - d1 * 8;
+    str digits = "01234567";
+    print_str(str_slice(digits, d0 as i64, 1));
+    print_str(str_slice(digits, d1 as i64, 1));
+    print_str(str_slice(digits, d2 as i64, 1));
+}
+
+void cg_c_string(str s) {
+    i64 n = str_len(s);
+    i64 i = 0;
+    print_str("\"");
+    while (i < n) {
+        i32 b = str_byte(s, i);
+        if (b == 34) {
+            print_str("\\\"");
+        } else if (b == 92) {
+            print_str("\\\\");
+        } else if (b == 10) {
+            print_str("\\n");
+        } else if (b == 13) {
+            print_str("\\r");
+        } else if (b == 9) {
+            print_str("\\t");
+        } else if (b >= 32 && b <= 126) {
+            print_str(str_slice(s, i, 1));
+        } else {
+            print_str("\\");
+            cg_print_octal(b);
+        }
+        i = i + 1;
+    }
+    print_str("\"");
+}
+
+i64 cg_new_temp(&mut CgCtx cg) {
+    i64 id = cg.temp;
+    cg.temp = id + 1;
+    print_str("    ag_val ag_t");
+    print_i64(id);
+    print_str(" = {0}; (void)ag_t");
+    print_i64(id);
+    print_str(";\n");
+    return id;
+}
+
+void cg_print_temp_member(&mut TypeTab tyt, i64 tid, i64 ty) {
+    print_str("ag_t");
+    print_i64(tid);
+    print_str(".");
+    cg_member(tyt, ty);
+}
+
+void cg_lvalue(&mut TypeTab tyt, &mut StructTab st, &mut AstTab at, i64 node) {
+    i64 k = node_kind(at, node);
+    if (k == 4) {
+        i64 slot = node_a(at, node);
+        i64 ty = node_ty(at, node);
+        print_str("ag_l");
+        print_i64(slot);
+        print_str(".");
+        cg_member(tyt, ty);
+        return;
+    }
+    i64 base = node_a(at, node);
+    i64 bty = node_ty(at, base);
+    i64 fidx = node_b(at, node);
+    i64 bk = type_kind(tyt, bty);
+    if (bk == 13 || bk == 14) {
+        i64 inner = type_base(tyt, bty);
+        print_str("((ag_ty_");
+        print_i64(inner);
+        print_str(" *)ag_l");
+        print_i64(node_a(at, base));
+        print_str(".ptr)->f");
+        print_i64(fidx);
+        return;
+    }
+    print_str("(");
+    cg_lvalue(tyt, st, at, base);
+    print_str(").f");
+    print_i64(fidx);
+}
+
+buf cg_eval_args(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab
+    lt, &mut AstTab at, &mut CgCtx cg, i64 node) {
+    i64 start = node_a(at, node);
+    i64 n = node_b(at, node);
+    buf ids = buf_new();
+    if (n > 0) {
+        buf_reserve(ids, n);
+    }
+    i64 i = 0;
+    while (i < n) {
+        i64 an = list_get(lt, start + i);
+        i64 tid = cg_expr(ss, tyt, st, ft, lt, at, cg, an);
+        slot_store[i64](ids, i, tid);
+        i = i + 1;
+    }
+    return ids;
+}
+
+void cg_print_arg_value(&mut TypeTab tyt, i64 tid, i64 ty) {
+    i64 k = type_kind(tyt, ty);
+    if (k == 13 || k == 14) {
+        print_str("ag_t");
+        print_i64(tid);
+        print_str(".ptr");
+        return;
+    }
+    cg_print_temp_member(tyt, tid, ty);
+}
+
+void cg_print_call_args(&mut TypeTab tyt, buf ids, i64 n) {
+    i64 i = 0;
+    while (i < n) {
+        if (i > 0) {
+            print_str(", ");
+        }
+        i64 tid = slot_load[i64](ids, i);
+        print_str("ag_t");
+        print_i64(tid);
+        i = i + 1;
+    }
+}
+
+i64 cg_builtin_call(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut
+    ListTab lt, &mut AstTab at, &mut CgCtx cg, i64 node) {
+    i64 bid = node_c(at, node);
+    i64 out = 0 - 1;
+    buf ids = cg_eval_args(ss, tyt, st, ft, lt, at, cg, node);
+    if (bid == 0) {
+        i64 t = slot_load[i64](ids, 0);
+        print_str("    rt_print_i32(ag_t");
+        print_i64(t);
+        print_str(".i32);\n");
+    } else if (bid == 1) {
+        i64 t = slot_load[i64](ids, 0);
+        print_str("    rt_print_i64(ag_t");
+        print_i64(t);
+        print_str(".i64);\n");
+    } else if (bid == 2) {
+        i64 t = slot_load[i64](ids, 0);
+        print_str("    rt_print_u32(ag_t");
+        print_i64(t);
+        print_str(".u32);\n");
+    } else if (bid == 3) {
+        i64 t = slot_load[i64](ids, 0);
+        print_str("    rt_print_u64(ag_t");
+        print_i64(t);
+        print_str(".u64);\n");
+    } else if (bid == 4) {
+        i64 t = slot_load[i64](ids, 0);
+        print_str("    rt_print_str(ag_t");
+        print_i64(t);
+        print_str(".str.ptr, ag_t");
+        print_i64(t);
+        print_str(".str.len);\n");
+    } else if (bid == 5) {
+        i64 t = slot_load[i64](ids, 0);
+        print_str("    rt_print_bool(ag_t");
+        print_i64(t);
+        print_str(".b);\n");
+    } else if (bid == 6) {
+        print_str("    rt_print_nl();\n");
+    } else if (bid == 7) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".chan = rt_chan_create(ag_t");
+        print_i64(a0);
+        print_str(".i32);\n");
+    } else if (bid == 8) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".b = rt_chan_send(ag_t");
+        print_i64(a0);
+        print_str(".chan, ag_t");
+        print_i64(a1);
+        print_str(".i64);\n");
+    } else if (bid == 9) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".b = rt_chan_recv(ag_t");
+        print_i64(a0);
+        print_str(".chan, (int64_t *)ag_t");
+        print_i64(a1);
+        print_str(".ptr);\n");
+    } else if (bid == 10) {
+        i64 a0 = slot_load[i64](ids, 0);
+        print_str("    rt_chan_close(ag_t");
+        print_i64(a0);
+        print_str(".chan);\n");
+    } else if (bid == 11) {
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".mutex = rt_mutex_create();\n");
+    } else if (bid == 12) {
+        i64 a0 = slot_load[i64](ids, 0);
+        print_str("    rt_mutex_lock(ag_t");
+        print_i64(a0);
+        print_str(".mutex);\n");
+    } else if (bid == 13) {
+        i64 a0 = slot_load[i64](ids, 0);
+        print_str("    rt_mutex_unlock(ag_t");
+        print_i64(a0);
+        print_str(".mutex);\n");
+    } else if (bid == 14) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".atomic = rt_atomic_create(ag_t");
+        print_i64(a0);
+        print_str(".i64);\n");
+    } else if (bid == 15) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".i64 = rt_atomic_load(ag_t");
+        print_i64(a0);
+        print_str(".atomic);\n");
+    } else if (bid == 16) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        print_str("    rt_atomic_store(ag_t");
+        print_i64(a0);
+        print_str(".atomic, ag_t");
+        print_i64(a1);
+        print_str(".i64);\n");
+    } else if (bid == 17) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".i64 = rt_atomic_add(ag_t");
+        print_i64(a0);
+        print_str(".atomic, ag_t");
+        print_i64(a1);
+        print_str(".i64);\n");
+    } else if (bid == 18) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 a2 = slot_load[i64](ids, 2);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".i64 = rt_atomic_cas(ag_t");
+        print_i64(a0);
+        print_str(".atomic, ag_t");
+        print_i64(a1);
+        print_str(".i64, ag_t");
+        print_i64(a2);
+        print_str(".i64);\n");
+    } else if (bid == 19) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".i64 = rt_str_len(ag_t");
+        print_i64(a0);
+        print_str(".str.ptr, ag_t");
+        print_i64(a0);
+        print_str(".str.len);\n");
+    } else if (bid == 20) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".i32 = rt_str_byte(ag_t");
+        print_i64(a0);
+        print_str(".str.ptr, ag_t");
+        print_i64(a0);
+        print_str(".str.len, ag_t");
+        print_i64(a1);
+        print_str(".i64);\n");
+    } else if (bid == 21) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 a2 = slot_load[i64](ids, 2);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    { const uint8_t *ag_p = NULL; uint32_t ag_n = 0; rt_str_slice(ag_t");
+        print_i64(a0);
+        print_str(".str.ptr, ag_t");
+        print_i64(a0);
+        print_str(".str.len, ag_t");
+        print_i64(a1);
+        print_str(".i64, ag_t");
+        print_i64(a2);
+        print_str(".i64, &ag_p, &ag_n); ag_t");
+        print_i64(r);
+        print_str(".str.ptr = ag_p; ag_t");
+        print_i64(r);
+        print_str(".str.len = ag_n; }\n");
+    } else if (bid == 22) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    { const uint8_t *ag_p = NULL; uint32_t ag_n = 0; rt_str_concat(ag_t");
+        print_i64(a0);
+        print_str(".str.ptr, ag_t");
+        print_i64(a0);
+        print_str(".str.len, ag_t");
+        print_i64(a1);
+        print_str(".str.ptr, ag_t");
+        print_i64(a1);
+        print_str(".str.len, &ag_p, &ag_n); ag_t");
+        print_i64(r);
+        print_str(".str.ptr = ag_p; ag_t");
+        print_i64(r);
+        print_str(".str.len = ag_n; }\n");
+    } else if (bid == 23) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".b = rt_str_eq(ag_t");
+        print_i64(a0);
+        print_str(".str.ptr, ag_t");
+        print_i64(a0);
+        print_str(".str.len, ag_t");
+        print_i64(a1);
+        print_str(".str.ptr, ag_t");
+        print_i64(a1);
+        print_str(".str.len);\n");
+    } else if (bid == 24) {
+        i64 a0 = slot_load[i64](ids, 0);
+        print_str("    rt_assert(ag_t");
+        print_i64(a0);
+        print_str(".b);\n");
+    } else if (bid == 25) {
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".buf = rt_buf_new();\n");
+    } else if (bid == 26) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        print_str("    rt_buf_reserve(ag_t");
+        print_i64(a0);
+        print_str(".buf, ag_t");
+        print_i64(a1);
+        print_str(".i64);\n");
+    } else if (bid == 27) {
+        i64 a0 = slot_load[i64](ids, 0);
+        print_str("    rt_buf_free(ag_t");
+        print_i64(a0);
+        print_str(".buf);\n");
+    } else if (bid == 28) {
+        i64 targ = node_e(at, node);
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    { ");
+        cg_ctype(tyt, targ);
+        print_str(" ag_sv = {0}; rt_buf_get(ag_t");
+        print_i64(a0);
+        print_str(".buf, ag_t");
+        print_i64(a1);
+        print_str(".i64, &ag_sv, sizeof(ag_sv)); ag_t");
+        print_i64(r);
+        print_str(".");
+        cg_member(tyt, targ);
+        print_str(" = ag_sv; }\n");
+    } else if (bid == 29) {
+        i64 targ = node_e(at, node);
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 a2 = slot_load[i64](ids, 2);
+        print_str("    { ");
+        cg_ctype(tyt, targ);
+        print_str(" ag_sv = ");
+        cg_print_temp_member(tyt, a2, targ);
+        print_str("; rt_buf_set(ag_t");
+        print_i64(a0);
+        print_str(".buf, ag_t");
+        print_i64(a1);
+        print_str(".i64, &ag_sv, sizeof(ag_sv)); }\n");
+    } else if (bid == 30) {
+        i64 a0 = slot_load[i64](ids, 0);
+        print_str("    (void)rt_write_stderr(ag_t");
+        print_i64(a0);
+        print_str(".str.ptr, ag_t");
+        print_i64(a0);
+        print_str(".str.len);\n");
+    } else if (bid == 31) {
+        print_str("    (void)rt_write_stderr(\"\\n\", 1);\n");
+    } else if (bid == 32) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    { const uint8_t *ag_p = NULL; uint32_t ag_n = 0; bool ag_ok = rt_fs_read_file(ag_t");
+        print_i64(a0);
+        print_str(".str.ptr, ag_t");
+        print_i64(a0);
+        print_str(".str.len, &ag_p, &ag_n); if (ag_ok) { ag_str *ag_dst = (ag_str *)ag_t");
+        print_i64(a1);
+        print_str(".ptr; ag_dst->ptr = ag_p; ag_dst->len = ag_n; } ag_t");
+        print_i64(r);
+        print_str(".b = ag_ok; }\n");
+    } else if (bid == 33) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".b = rt_fs_write_file(ag_t");
+        print_i64(a0);
+        print_str(".str.ptr, ag_t");
+        print_i64(a0);
+        print_str(".str.len, ag_t");
+        print_i64(a1);
+        print_str(".str.ptr, ag_t");
+        print_i64(a1);
+        print_str(".str.len);\n");
+    } else if (bid == 34) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".b = rt_fs_exists(ag_t");
+        print_i64(a0);
+        print_str(".str.ptr, ag_t");
+        print_i64(a0);
+        print_str(".str.len);\n");
+    } else if (bid == 35) {
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".i32 = rt_arg_count();\n");
+    } else if (bid == 36) {
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    { const uint8_t *ag_p = NULL; uint32_t ag_n = 0; rt_arg_at(ag_t");
+        print_i64(a0);
+        print_str(".i32, &ag_p, &ag_n); ag_t");
+        print_i64(r);
+        print_str(".str.ptr = ag_p; ag_t");
+        print_i64(r);
+        print_str(".str.len = ag_n; }\n");
+    }
+    buf_free(ids);
+    return out;
+}
+
+i64 cg_expr(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab lt,
+    &mut AstTab at, &mut CgCtx cg, i64 node) {
+    i64 k = node_kind(at, node);
+    if (k == 1) {
+        i64 val = node_a(at, node);
+        i64 ty = node_ty(at, node);
+        i64 r = cg_new_temp(cg);
+        print_str("    ag_t");
+        print_i64(r);
+        if (ty == 2) {
+            print_str(".i32 = INT32_C(");
+            print_i64(val);
+            print_str(");\n");
+        } else if (ty == 3) {
+            print_str(".i64 = INT64_C(");
+            print_i64(val);
+            print_str(");\n");
+        } else if (ty == 4) {
+            print_str(".u32 = UINT32_C(");
+            print_i64(val);
+            print_str(");\n");
+        } else if (ty == 5) {
+            print_str(".u64 = UINT64_C(");
+            print_i64(val);
+            print_str(");\n");
+        } else {
+            print_str(".i32 = 0;\n");
+        }
+        return r;
+    }
+    if (k == 2) {
+        i64 val = node_a(at, node);
+        i64 r = cg_new_temp(cg);
+        print_str("    ag_t");
+        print_i64(r);
+        if (val != 0) {
+            print_str(".b = true;\n");
+        } else {
+            print_str(".b = false;\n");
+        }
+        return r;
+    }
+    if (k == 3) {
+        i64 sid = node_s1(at, node);
+        str s = str_get(ss, sid);
+        i64 slen = str_len(s);
+        i64 r = cg_new_temp(cg);
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".str.ptr = (const uint8_t *)");
+        cg_c_string(s);
+        print_str(";\n");
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".str.len = ");
+        print_i64(slen);
+        print_str(";\n");
+        return r;
+    }
+    if (k == 4) {
+        i64 slot = node_a(at, node);
+        i64 ty = node_ty(at, node);
+        i64 r = cg_new_temp(cg);
+        i64 tk = type_kind(tyt, ty);
+        if (tk == 13 || tk == 14) {
+            print_str("    ag_t");
+            print_i64(r);
+            print_str(".ptr = ag_l");
+            print_i64(slot);
+            print_str(".ptr;\n");
+        } else {
+            print_str("    ag_t");
+            print_i64(r);
+            print_str(" = ag_l");
+            print_i64(slot);
+            print_str(";\n");
+        }
+        return r;
+    }
+    if (k == 5) {
+        i64 is_builtin = node_d(at, node);
+        if (is_builtin != 0) {
+            return cg_builtin_call(ss, tyt, st, ft, lt, at, cg, node);
+        }
+        i64 fi = node_c(at, node);
+        i64 nargs = node_b(at, node);
+        i64 firstp = slot_load[i64](ft.pfirst, fi);
+        i64 ret = slot_load[i64](ft.ret, fi);
+        buf ids = cg_eval_args(ss, tyt, st, ft, lt, at, cg, node);
+        i64 r = 0 - 1;
+        if (ret != 0) {
+            r = cg_new_temp(cg);
+            print_str("    ag_t");
+            print_i64(r);
+            print_str(".");
+            cg_member(tyt, ret);
+            print_str(" = ag_fn_");
+            print_i64(fi);
+            print_str("(");
+        } else {
+            print_str("    ag_fn_");
+            print_i64(fi);
+            print_str("(");
+        }
+        i64 i = 0;
+        while (i < nargs) {
+            if (i > 0) {
+                print_str(", ");
+            }
+            i64 pt = slot_load[i64](ft.ptype, firstp + i);
+            i64 tid = slot_load[i64](ids, i);
+            cg_print_arg_value(tyt, tid, pt);
+            i = i + 1;
+        }
+        print_str(");\n");
+        buf_free(ids);
+        return r;
+    }
+    if (k == 6) {
+        i64 op = node_b(at, node);
+        i64 operand = node_a(at, node);
+        i64 t = cg_expr(ss, tyt, st, ft, lt, at, cg, operand);
+        i64 ty = node_ty(at, node);
+        i64 r = cg_new_temp(cg);
+        if (op == 1) {
+            print_str("    ag_t");
+            print_i64(r);
+            if (ty == 2) {
+                print_str(".i32 = rt_neg_i32(ag_t");
+            } else {
+                print_str(".i64 = rt_neg_i64(ag_t");
+            }
+            print_i64(t);
+            if (ty == 2) {
+                print_str(".i32);\n");
+            } else {
+                print_str(".i64);\n");
+            }
+        } else {
+            print_str("    ag_t");
+            print_i64(r);
+            print_str(".b = !ag_t");
+            print_i64(t);
+            print_str(".b;\n");
+        }
+        return r;
+    }
+    if (k == 7) {
+        i64 op = node_c(at, node);
+        i64 left = node_a(at, node);
+        i64 right = node_b(at, node);
+        if (op == 1 || op == 2) {
+            i64 r = cg_new_temp(cg);
+            i64 tl = cg_expr(ss, tyt, st, ft, lt, at, cg, left);
+            print_str("    ag_t");
+            print_i64(r);
+            print_str(".b = ag_t");
+            print_i64(tl);
+            print_str(".b;\n");
+            print_str("    if (");
+            if (op == 2) {
+                print_str("ag_t");
+                print_i64(r);
+                print_str(".b");
+            } else {
+                print_str("!ag_t");
+                print_i64(r);
+                print_str(".b");
+            }
+            print_str(") {\n");
+            i64 tr = cg_expr(ss, tyt, st, ft, lt, at, cg, right);
+            print_str("      ag_t");
+            print_i64(r);
+            print_str(".b = ag_t");
+            print_i64(tr);
+            print_str(".b;\n    }\n");
+            return r;
+        }
+        i64 tl = cg_expr(ss, tyt, st, ft, lt, at, cg, left);
+        i64 tr = cg_expr(ss, tyt, st, ft, lt, at, cg, right);
+        i64 ty = node_ty(at, node);
+        if (op == 3 || op == 4 || op == 5 || op == 6 || op == 7 || op == 8) {
+            i64 lty = node_ty(at, left);
+            i64 r = cg_new_temp(cg);
+            print_str("    ag_t");
+            print_i64(r);
+            if (lty == 6) {
+                print_str(".b = ");
+                if (op == 4) {
+                    print_str("!");
+                }
+                print_str("rt_str_eq(ag_t");
+                print_i64(tl);
+                print_str(".str.ptr, ag_t");
+                print_i64(tl);
+                print_str(".str.len, ag_t");
+                print_i64(tr);
+                print_str(".str.ptr, ag_t");
+                print_i64(tr);
+                print_str(".str.len);\n");
+            } else {
+                print_str(".b = (ag_t");
+                print_i64(tl);
+                print_str(".");
+                cg_member(tyt, lty);
+                if (op == 3) {
+                    print_str(" == ");
+                } else if (op == 4) {
+                    print_str(" != ");
+                } else if (op == 5) {
+                    print_str(" < ");
+                } else if (op == 6) {
+                    print_str(" <= ");
+                } else if (op == 7) {
+                    print_str(" > ");
+                } else {
+                    print_str(" >= ");
+                }
+                print_str("ag_t");
+                print_i64(tr);
+                print_str(".");
+                cg_member(tyt, lty);
+                print_str(");\n");
+            }
+            return r;
+        }
+        i64 r = cg_new_temp(cg);
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".");
+        cg_member(tyt, ty);
+        print_str(" = ");
+        if (ty == 2 || ty == 3) {
+            if (op == 9) {
+                print_str("rt_add_");
+            } else if (op == 10) {
+                print_str("rt_sub_");
+            } else if (op == 11) {
+                print_str("rt_mul_");
+            } else if (op == 12) {
+                print_str("rt_div_");
+            } else {
+                print_str("rt_mod_");
+            }
+            if (ty == 2) {
+                print_str("i32(");
+            } else {
+                print_str("i64(");
+            }
+            print_str("ag_t");
+            print_i64(tl);
+            print_str(".");
+            cg_member(tyt, ty);
+            print_str(", ag_t");
+            print_i64(tr);
+            print_str(".");
+            cg_member(tyt, ty);
+            print_str(");\n");
+        } else {
+            print_str("(ag_t");
+            print_i64(tl);
+            print_str(".");
+            cg_member(tyt, ty);
+            if (op == 9) {
+                print_str(" + ");
+            } else if (op == 10) {
+                print_str(" - ");
+            } else if (op == 11) {
+                print_str(" * ");
+            } else if (op == 12) {
+                print_str(" / ");
+            } else {
+                print_str(" % ");
+            }
+            print_str("ag_t");
+            print_i64(tr);
+            print_str(".");
+            cg_member(tyt, ty);
+            print_str(");\n");
+        }
+        return r;
+    }
+    if (k == 8) {
+        i64 ty = node_ty(at, node);
+        i64 r = cg_new_temp(cg);
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".");
+        cg_member(tyt, ty);
+        print_str(" = ");
+        cg_lvalue(tyt, st, at, node);
+        print_str(";\n");
+        return r;
+    }
+    if (k == 9) {
+        i64 operand = node_a(at, node);
+        i64 oty = node_ty(at, operand);
+        i64 r = cg_new_temp(cg);
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".ptr = (void *)&");
+        print_str("ag_l");
+        print_i64(node_a(at, operand));
+        print_str(".");
+        cg_member(tyt, oty);
+        print_str(";\n");
+        return r;
+    }
+    if (k == 10) {
+        i64 operand = node_a(at, node);
+        i64 target = node_ty(at, node);
+        i64 ot = cg_expr(ss, tyt, st, ft, lt, at, cg, operand);
+        i64 oty = node_ty(at, operand);
+        i64 r = cg_new_temp(cg);
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".");
+        cg_member(tyt, target);
+        print_str(" = (");
+        cg_ctype(tyt, target);
+        print_str(")ag_t");
+        print_i64(ot);
+        print_str(".");
+        cg_member(tyt, oty);
+        print_str(";\n");
+        return r;
+    }
+    if (k == 11) {
+        i64 tyid = node_ty(at, node);
+        i64 vals = node_a(at, node);
+        i64 count = node_b(at, node);
+        i64 names = node_c(at, node);
+        i64 r = cg_new_temp(cg);
+        i64 i = 0;
+        while (i < count) {
+            i64 val = list_get(lt, vals + i);
+            i64 fname = list_get(lt, names + i);
+            i64 vt = cg_expr(ss, tyt, st, ft, lt, at, cg, val);
+            i64 fidx = struct_field_idx(st, tyid, fname);
+            i64 fty = struct_field_type(st, tyid, fidx);
+            print_str("    ag_t");
+            print_i64(r);
+            print_str(".s");
+            print_i64(tyid);
+            print_str(".f");
+            print_i64(fidx);
+            print_str(" = ag_t");
+            print_i64(vt);
+            print_str(".");
+            cg_member(tyt, fty);
+            print_str(";\n");
+            i = i + 1;
+        }
+        return r;
+    }
+    if (k == 12) {
+        i64 base = node_a(at, node);
+        i64 idx = node_b(at, node);
+        i64 bty = node_ty(at, base);
+        i64 elem = node_ty(at, node);
+        i64 alen = type_alen(tyt, bty);
+        i64 tb = cg_expr(ss, tyt, st, ft, lt, at, cg, base);
+        i64 ti = cg_expr(ss, tyt, st, ft, lt, at, cg, idx);
+        print_str("    if (ag_t");
+        print_i64(ti);
+        print_str(".i64 < 0 || ag_t");
+        print_i64(ti);
+        print_str(".i64 >= ");
+        print_i64(alen);
+        print_str(") rt_trap(RT_TRAP_R0010);\n");
+        i64 r = cg_new_temp(cg);
+        print_str("    ag_t");
+        print_i64(r);
+        print_str(".");
+        cg_member(tyt, elem);
+        print_str(" = ag_t");
+        print_i64(tb);
+        print_str(".s");
+        print_i64(bty);
+        print_str(".d[ag_t");
+        print_i64(ti);
+        print_str(".i64];\n");
+        return r;
+    }
+    if (k == 13) {
+        i64 ty = node_ty(at, node);
+        i64 elem = type_base(tyt, ty);
+        i64 start = node_a(at, node);
+        i64 count = node_b(at, node);
+        i64 r = cg_new_temp(cg);
+        i64 i = 0;
+        while (i < count) {
+            i64 item = list_get(lt, start + i);
+            i64 ti = cg_expr(ss, tyt, st, ft, lt, at, cg, item);
+            print_str("    ag_t");
+            print_i64(r);
+            print_str(".s");
+            print_i64(ty);
+            print_str(".d[");
+            print_i64(i);
+            print_str("] = ag_t");
+            print_i64(ti);
+            print_str(".");
+            cg_member(tyt, elem);
+            print_str(";\n");
+            i = i + 1;
+        }
+        return r;
+    }
+    return 0 - 1;
+}
+
+void cg_stmt(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab lt,
+    &mut AstTab at, &mut CgCtx cg, i64 node) {
+    i64 k = node_kind(at, node);
+    if (k == 20) {
+        i64 start = node_a(at, node);
+        i64 count = node_b(at, node);
+        i64 i = 0;
+        while (i < count) {
+            i64 child = list_get(lt, start + i);
+            cg_stmt(ss, tyt, st, ft, lt, at, cg, child);
+            i = i + 1;
+        }
+        return;
+    }
+    if (k == 21) {
+        i64 init = node_a(at, node);
+        i64 slot = node_b(at, node);
+        i64 tid = cg_expr(ss, tyt, st, ft, lt, at, cg, init);
+        print_str("    ag_l");
+        print_i64(slot);
+        print_str(" = ag_t");
+        print_i64(tid);
+        print_str(";\n");
+        return;
+    }
+    if (k == 22) {
+        i64 cond = node_a(at, node);
+        i64 then_s = node_b(at, node);
+        i64 else_s = node_c(at, node);
+        i64 tid = cg_expr(ss, tyt, st, ft, lt, at, cg, cond);
+        print_str("    if (ag_t");
+        print_i64(tid);
+        print_str(".b) {\n");
+        cg_stmt(ss, tyt, st, ft, lt, at, cg, then_s);
+        print_str("    }");
+        if (else_s >= 0) {
+            print_str(" else {\n");
+            cg_stmt(ss, tyt, st, ft, lt, at, cg, else_s);
+            print_str("    }");
+        }
+        print_str("\n");
+        return;
+    }
+    if (k == 23) {
+        i64 cond = node_a(at, node);
+        i64 body = node_b(at, node);
+        i64 clabel = cg.label;
+        i64 elabel = cg.label + 1;
+        cg.label = cg.label + 2;
+        i64 d = cg.depth;
+        buf_reserve(cg.lend, d + 1);
+        buf_reserve(cg.lstep, d + 1);
+        slot_store[i64](cg.lend, d, elabel);
+        slot_store[i64](cg.lstep, d, clabel);
+        cg.depth = d + 1;
+        print_str("L");
+        print_i64(clabel);
+        print_str(": ;\n");
+        i64 tid = cg_expr(ss, tyt, st, ft, lt, at, cg, cond);
+        print_str("    if (!ag_t");
+        print_i64(tid);
+        print_str(".b) goto L");
+        print_i64(elabel);
+        print_str(";\n");
+        cg_stmt(ss, tyt, st, ft, lt, at, cg, body);
+        print_str("    goto L");
+        print_i64(clabel);
+        print_str(";\nL");
+        print_i64(elabel);
+        print_str(": ;\n");
+        cg.depth = d;
+        return;
+    }
+    if (k == 24) {
+        i64 init = node_a(at, node);
+        i64 cond = node_b(at, node);
+        i64 step = node_c(at, node);
+        i64 body = node_d(at, node);
+        i64 clabel = cg.label;
+        i64 slabel = cg.label + 1;
+        i64 elabel = cg.label + 2;
+        cg.label = cg.label + 3;
+        print_str("    {\n");
+        if (init >= 0) {
+            cg_stmt(ss, tyt, st, ft, lt, at, cg, init);
+        }
+        print_str("L");
+        print_i64(clabel);
+        print_str(": ;\n");
+        i64 tid = cg_expr(ss, tyt, st, ft, lt, at, cg, cond);
+        i64 d = cg.depth;
+        buf_reserve(cg.lend, d + 1);
+        buf_reserve(cg.lstep, d + 1);
+        slot_store[i64](cg.lend, d, elabel);
+        slot_store[i64](cg.lstep, d, slabel);
+        cg.depth = d + 1;
+        print_str("    if (!ag_t");
+        print_i64(tid);
+        print_str(".b) goto L");
+        print_i64(elabel);
+        print_str(";\n");
+        cg_stmt(ss, tyt, st, ft, lt, at, cg, body);
+        cg.depth = d;
+        print_str("    if (0) goto L");
+        print_i64(slabel);
+        print_str(";\nL");
+        print_i64(slabel);
+        print_str(": ;\n");
+        if (step >= 0) {
+            cg_stmt(ss, tyt, st, ft, lt, at, cg, step);
+        }
+        print_str("    goto L");
+        print_i64(clabel);
+        print_str(";\nL");
+        print_i64(elabel);
+        print_str(": ;\n    }\n");
+        return;
+    }
+    if (k == 25) {
+        i64 expr = node_a(at, node);
+        if (expr >= 0) {
+            i64 tid = cg_expr(ss, tyt, st, ft, lt, at, cg, expr);
+            i64 ret = cg.curret;
+            print_str("    return ag_t");
+            print_i64(tid);
+            print_str(".");
+            cg_member(tyt, ret);
+            print_str(";\n");
+        } else {
+            print_str("    return;\n");
+        }
+        return;
+    }
+    if (k == 26) {
+        i64 d = cg.depth - 1;
+        i64 label = slot_load[i64](cg.lend, d);
+        print_str("    goto L");
+        print_i64(label);
+        print_str(";\n");
+        return;
+    }
+    if (k == 27) {
+        i64 d = cg.depth - 1;
+        i64 label = slot_load[i64](cg.lstep, d);
+        print_str("    goto L");
+        print_i64(label);
+        print_str(";\n");
+        return;
+    }
+    if (k == 28) {
+        i64 target = node_a(at, node);
+        i64 rhs = node_b(at, node);
+        i64 tk = node_kind(at, target);
+        i64 tid = cg_expr(ss, tyt, st, ft, lt, at, cg, rhs);
+        i64 tty = node_ty(at, target);
+        if (tk == 4) {
+            i64 slot = node_a(at, target);
+            print_str("    ag_l");
+            print_i64(slot);
+            print_str(" = ag_t");
+            print_i64(tid);
+            print_str(";\n");
+        } else if (tk == 8) {
+            print_str("    ");
+            cg_lvalue(tyt, st, at, target);
+            print_str(" = ag_t");
+            print_i64(tid);
+            print_str(".");
+            cg_member(tyt, tty);
+            print_str(";\n");
+        } else {
+            i64 base = node_a(at, target);
+            i64 slot = node_a(at, base);
+            i64 bty = node_ty(at, base);
+            i64 idx = node_b(at, target);
+            i64 alen = type_alen(tyt, bty);
+            i64 ti = cg_expr(ss, tyt, st, ft, lt, at, cg, idx);
+            print_str("    if (ag_t");
+            print_i64(ti);
+            print_str(".i64 < 0 || ag_t");
+            print_i64(ti);
+            print_str(".i64 >= ");
+            print_i64(alen);
+            print_str(") rt_trap(RT_TRAP_R0010);\n");
+            print_str("    ag_l");
+            print_i64(slot);
+            print_str(".s");
+            print_i64(bty);
+            print_str(".d[ag_t");
+            print_i64(ti);
+            print_str(".i64] = ag_t");
+            print_i64(tid);
+            print_str(".");
+            cg_member(tyt, tty);
+            print_str(";\n");
+        }
+        return;
+    }
+    if (k == 29) {
+        i64 e = node_a(at, node);
+        cg_expr(ss, tyt, st, ft, lt, at, cg, e);
+        return;
+    }
+}
+
+void cg_type_defs(&mut TypeTab tyt, &mut StructTab st) {
+    i64 i = 11;
+    while (i < tyt.n) {
+        i64 k = type_kind(tyt, i);
+        if (k == 12) {
+            i64 base = type_base(tyt, i);
+            i64 alen = type_alen(tyt, i);
+            print_str("typedef struct ag_ty_");
+            print_i64(i);
+            print_str(" { ");
+            cg_ctype(tyt, base);
+            print_str(" d[");
+            print_i64(alen);
+            print_str("]; } ag_ty_");
+            print_i64(i);
+            print_str(";\n");
+        }
+        i = i + 1;
+    }
+    i = 11;
+    while (i < tyt.n) {
+        i64 k = type_kind(tyt, i);
+        if (k == 11) {
+            i64 si = struct_idx_by_ty(st, i);
+            i64 ffirst = slot_load[i64](st.ffirst, si);
+            i64 fcount = slot_load[i64](st.fcount, si);
+            print_str("typedef struct ag_ty_");
+            print_i64(i);
+            print_str(" {\n");
+            i64 f = 0;
+            while (f < fcount) {
+                i64 fty = slot_load[i64](st.ftype, ffirst + f);
+                print_str("    ");
+                cg_ctype(tyt, fty);
+                print_str(" f");
+                print_i64(f);
+                print_str(";\n");
+                f = f + 1;
+            }
+            print_str("} ag_ty_");
+            print_i64(i);
+            print_str(";\n");
+        }
+        i = i + 1;
+    }
+}
+
+void cg_union(&mut TypeTab tyt) {
+    print_str("typedef union ag_val {\n    bool b;\n    int32_t i32;\n    int64_t i64;\n    uint32_t u32;\n    uint64_t u64;\n    ag_str str;\n    void *ptr;\n    RtChan *chan;\n    RtMutex *mutex;\n    RtAtomic *atomic;\n    RtBuf *buf;\n");
+    i64 i = 11;
+    while (i < tyt.n) {
+        i64 k = type_kind(tyt, i);
+        if (k == 11 || k == 12) {
+            print_str("    ag_ty_");
+            print_i64(i);
+            print_str(" s");
+            print_i64(i);
+            print_str(";\n");
+        }
+        i = i + 1;
+    }
+    print_str("} ag_val;\n\n");
+}
+
+void cg_signature(&mut TypeTab tyt, &mut FuncTab ft, i64 fi, i64 with_names) {
+    i64 ret = slot_load[i64](ft.ret, fi);
+    i64 pn = slot_load[i64](ft.pn, fi);
+    i64 pfirst = slot_load[i64](ft.pfirst, fi);
+    print_str("static ");
+    cg_ctype(tyt, ret);
+    print_str(" ag_fn_");
+    print_i64(fi);
+    print_str("(");
+    if (pn == 0) {
+        print_str("void");
+    } else {
+        i64 i = 0;
+        while (i < pn) {
+            if (i > 0) {
+                print_str(", ");
+            }
+            i64 pt = slot_load[i64](ft.ptype, pfirst + i);
+            i64 pk = type_kind(tyt, pt);
+            if (pk == 13 || pk == 14) {
+                i64 base = type_base(tyt, pt);
+                cg_ctype(tyt, base);
+                print_str(" *");
+            } else {
+                cg_ctype(tyt, pt);
+            }
+            if (with_names != 0) {
+                print_str(" ag_p");
+                print_i64(i);
+            }
+            i = i + 1;
+        }
+    }
+    print_str(")");
+}
+
+void cg_function(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab
+    lt, &mut AstTab at, &mut CgCtx cg, i64 fi) {
+    i64 ret = slot_load[i64](ft.ret, fi);
+    i64 pn = slot_load[i64](ft.pn, fi);
+    i64 pfirst = slot_load[i64](ft.pfirst, fi);
+    i64 loc_n = slot_load[i64](ft.ln, fi);
+    i64 body = slot_load[i64](ft.body, fi);
+    cg.temp = 0;
+    cg.label = 1;
+    cg.depth = 0;
+    cg.curret = ret;
+    cg_signature(tyt, ft, fi, 1);
+    print_str(" {\n");
+    i64 s = 0;
+    while (s < loc_n) {
+        print_str("    ag_val ag_l");
+        print_i64(s);
+        print_str(" = {0}; (void)ag_l");
+        print_i64(s);
+        print_str(";\n");
+        s = s + 1;
+    }
+    i64 i = 0;
+    while (i < pn) {
+        i64 pt = slot_load[i64](ft.ptype, pfirst + i);
+        i64 pk = type_kind(tyt, pt);
+        print_str("    ag_l");
+        print_i64(i);
+        if (pk == 13 || pk == 14) {
+            print_str(".ptr = (void *)ag_p");
+            print_i64(i);
+            print_str(";\n");
+        } else {
+            print_str(".");
+            cg_member(tyt, pt);
+            print_str(" = ag_p");
+            print_i64(i);
+            print_str(";\n");
+        }
+        i = i + 1;
+    }
+    cg_stmt(ss, tyt, st, ft, lt, at, cg, body);
+    if (ret == 0) {
+        print_str("    return;\n");
+    } else {
+        print_str("    { ");
+        cg_ctype(tyt, ret);
+        print_str(" ag_z = {0}; return ag_z; }\n");
+    }
+    print_str("}\n\n");
+}
+
+void cg_program(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab
+    lt, &mut AstTab at) {
+    CgCtx cg = CgCtx {
+        lend: buf_new(),
+        lstep: buf_new(),
+        depth: 0,
+        temp: 0,
+        label: 1,
+        curret: 0
+    };
+    print_str("/* Generated by the Aegir self-hosting subset compiler. */\n");
+    print_str("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n#include \"rt.h\"\n\n");
+    print_str("typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;\n\n");
+    cg_type_defs(tyt, st);
+    print_str("\n");
+    cg_union(tyt);
+    i64 fi = 0;
+    while (fi < ft.n) {
+        cg_signature(tyt, ft, fi, 0);
+        print_str(";\n");
+        fi = fi + 1;
+    }
+    print_str("\n");
+    fi = 0;
+    while (fi < ft.n) {
+        cg_function(ss, tyt, st, ft, lt, at, &mut cg, fi);
+        fi = fi + 1;
+    }
+    i64 main_idx = ft.main_idx;
+    print_str("int main(int argc, char **argv) {\n");
+    print_str("    rt_set_program_args(argc, argv);\n");
+    fi = 0;
+    while (fi < ft.n) {
+        print_str("    (void)&ag_fn_");
+        print_i64(fi);
+        print_str(";\n");
+        fi = fi + 1;
+    }
+    print_str("    ag_val ag_r = {0};\n");
+    print_str("    ag_r.i32 = ag_fn_");
+    print_i64(main_idx);
+    print_str("();\n");
+    print_str("    return (int)((uint32_t)ag_r.i32 & 0xFFu);\n}\n");
+}

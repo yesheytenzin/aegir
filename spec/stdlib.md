@@ -1,4 +1,4 @@
-# Aegir M4 — Standard Library
+# Aegir M5 — Standard Library
 
 The standard library lives in `stdlib/` and is written in Aegir source
 (`.agr`), compiled by the same compiler and prelude as user code. Only the
@@ -109,3 +109,14 @@ and failures trap `R0013`; invalid indices/slots trap `R0010`.
   markdown matches source doc comments.
 * `lang lint` and `lang fmt --check` are clean on the stdlib (or contain an
   explicit justified `// lint: allow(...): reason` suppression).
+
+
+## §18.9 Deprecations (M5)
+
+The `os_channel_create`, `os_channel_send`, `os_channel_recv`, and
+`os_channel_close` wrappers in `stdlib/os` are deprecated in M5 in favor of the
+existing `chan_create`, `chan_send`, `chan_recv`, and `chan_close` builtins.
+They remain stable-accepted during the deprecation window and carry
+`@deprecated 0.6.0-m5 <replacement>` doc markers, which drive lint warning
+`W0200` and the structured `lang fix --rule deprecated-item` rewrite
+(`spec/compatibility.md` §20.2).

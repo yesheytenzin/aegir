@@ -49,7 +49,7 @@ or if the graph has a cycle.
   Collection elements must be Copy scalar types or `str` (enforced by the
   compiler intrinsic used for slot storage); `Map`/`Set` keys must support
   `==` (`bool`, integer types, or `str`).
-- `unchecked` is not used in the M4 stdlib.
+- `unchecked` is not used in the M5 stdlib.
 
 ## Tests
 

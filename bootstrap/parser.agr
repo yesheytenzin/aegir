@@ -1,0 +1,967 @@
+// Aegir self-hosting subset compiler: recursive-descent parser.
+//
+// Node kinds and field layouts are documented in common.agr and
+// spec/bootstrap.md. Binary operator codes: 1 ||, 2 &&, 3 ==, 4 !=,
+// 5 <, 6 <=, 7 >, 8 >=, 9 +, 10 -, 11 *, 12 /, 13 %.
+// Unary codes: 1 neg, 2 not, 3 deref. Call: a=args start, b=nargs,
+// c=target, d=is_builtin, e=type_arg, s1=callee. Field: a=base, b=field idx,
+// s1=field name. Struct literal: a=values start, b=nfields, c=names start,
+// s1=type name. Index: a=base, b=index. Borrow: a=operand, b=is_mut.
+// Cast: a=operand, b=target type. Local: a=init, ty=type, s1=name, b=slot.
+// If: a=cond,b=then,c=else. While: a=cond,b=body. For: a=init,b=cond,
+// c=step,d=body. Return: a=expr. Assign: a=target,b=value. Expr: a=expr.
+
+import common;
+import lexer;
+
+i64 p_at(&mut TokTab tt, &mut Cursor cur, i64 ahead) {
+    i64 idx = cur.pos + ahead;
+    return tok_kind_m(tt, idx);
+}
+
+i64 p_kind(&mut TokTab tt, &mut Cursor cur) {
+    i64 idx = cur.pos;
+    return tok_kind_m(tt, idx);
+}
+
+i64 p_sval(&mut TokTab tt, &mut Cursor cur) {
+    i64 idx = cur.pos;
+    return tok_sval_m(tt, idx);
+}
+
+i64 p_start(&mut TokTab tt, &mut Cursor cur) {
+    i64 idx = cur.pos;
+    return tok_start_m(tt, idx);
+}
+
+i64 p_ival(&mut TokTab tt, &mut Cursor cur) {
+    i64 idx = cur.pos;
+    return tok_ival_at_m(tt, idx);
+}
+
+void p_adv(&mut TokTab tt, &mut Cursor cur) {
+    if (cur.pos + 1 < tt.n) {
+        cur.pos = cur.pos + 1;
+    }
+}
+
+bool expect_kind(&mut TokTab tt, &mut Cursor cur, &mut AstTab at, i64 k, str msg) {
+    i64 kk = p_kind(tt, cur);
+    if (kk != k) {
+        i64 off = p_start(tt, cur);
+        perr(tt, at, off, msg);
+        return false;
+    }
+    p_adv(tt, cur);
+    return true;
+}
+
+i64 expect_ident(&mut TokTab tt, &mut Cursor cur, &mut AstTab at, str msg) {
+    i64 kk = p_kind(tt, cur);
+    if (kk != 1) {
+        i64 off = p_start(tt, cur);
+        perr(tt, at, off, msg);
+        return 0 - 1;
+    }
+    i64 id = p_sval(tt, cur);
+    p_adv(tt, cur);
+    return id;
+}
+
+i64 parse_type(&mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st, &mut AstTab at,
+    i64 allow_ref) {
+    i64 is_ref = 0;
+    i64 ref_mut = 0;
+    if (p_kind(tt, cur) == 32) {
+        if (allow_ref == 0) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "reference types are only allowed as parameters");
+            return 0 - 1;
+        }
+        is_ref = 1;
+        p_adv(tt, cur);
+        if (p_kind(tt, cur) == 61) {
+            ref_mut = 1;
+            p_adv(tt, cur);
+        }
+    }
+    i64 base = 0 - 1;
+    i64 k = p_kind(tt, cur);
+    if (k == 40) {
+        base = 0;
+        p_adv(tt, cur);
+    } else if (k >= 41 && k <= 49) {
+        base = k - 40;
+        p_adv(tt, cur);
+    } else if (k == 71) {
+        base = 10;
+        p_adv(tt, cur);
+    } else if (k == 1) {
+        i64 name = p_sval(tt, cur);
+        p_adv(tt, cur);
+        i64 si = struct_find(st, name);
+        if (si < 0) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "unknown type");
+            return 0 - 1;
+        }
+        base = slot_load[i64](st.ty, si);
+    } else {
+        i64 off = p_start(tt, cur);
+        perr(tt, at, off, "expected type");
+        return 0 - 1;
+    }
+    if (is_ref != 0) {
+        if (p_kind(tt, cur) == 14) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "arrays cannot be the base of a reference type");
+            return 0 - 1;
+        }
+        return type_intern_ref(tyt, base, ref_mut);
+    }
+    if (p_kind(tt, cur) == 14) {
+        p_adv(tt, cur);
+        if (p_kind(tt, cur) != 2) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "expected array length");
+            return 0 - 1;
+        }
+        i64 alen = p_ival(tt, cur);
+        p_adv(tt, cur);
+        if (!expect_kind(tt, cur, at, 15, "expected ']'")) {
+            return 0 - 1;
+        }
+        if (alen < 1 || alen > 65536) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "array length must be 1..65536");
+            return 0 - 1;
+        }
+        i64 bk = type_kind(tyt, base);
+        if (!type_is_scalar(bk)) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "array element type must be a Copy scalar or str");
+            return 0 - 1;
+        }
+        return type_intern_array(tyt, base, alen);
+    }
+    return base;
+}
+
+i64 parse_or(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 left = parse_and(ss, tt, cur, tyt, st, ft, lt, at);
+    if (left < 0) {
+        return left;
+    }
+    while (p_kind(tt, cur) == 34) {
+        p_adv(tt, cur);
+        i64 right = parse_and(ss, tt, cur, tyt, st, ft, lt, at);
+        if (right < 0) {
+            return right;
+        }
+        left = ast_add(at, 7, left, right, 1, 0, 0, 0, 0 - 1, 0, 0);
+    }
+    return left;
+}
+
+i64 parse_and(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 left = parse_equality(ss, tt, cur, tyt, st, ft, lt, at);
+    if (left < 0) {
+        return left;
+    }
+    while (p_kind(tt, cur) == 33) {
+        p_adv(tt, cur);
+        i64 right = parse_equality(ss, tt, cur, tyt, st, ft, lt, at);
+        if (right < 0) {
+            return right;
+        }
+        left = ast_add(at, 7, left, right, 2, 0, 0, 0, 0 - 1, 0, 0);
+    }
+    return left;
+}
+
+i64 parse_equality(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+    st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 left = parse_rel(ss, tt, cur, tyt, st, ft, lt, at);
+    if (left < 0) {
+        return left;
+    }
+    while (p_kind(tt, cur) == 21 || p_kind(tt, cur) == 22) {
+        i64 op = 3;
+        if (p_kind(tt, cur) == 22) {
+            op = 4;
+        }
+        p_adv(tt, cur);
+        i64 right = parse_rel(ss, tt, cur, tyt, st, ft, lt, at);
+        if (right < 0) {
+            return right;
+        }
+        left = ast_add(at, 7, left, right, op, 0, 0, 0, 0 - 1, 0, 0);
+    }
+    return left;
+}
+
+i64 parse_rel(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 left = parse_add(ss, tt, cur, tyt, st, ft, lt, at);
+    if (left < 0) {
+        return left;
+    }
+    while (p_kind(tt, cur) == 23 || p_kind(tt, cur) == 24 || p_kind(tt, cur) == 25 || p_kind(tt,
+        cur) == 26) {
+        i64 k = p_kind(tt, cur);
+        i64 op = 5;
+        if (k == 24) {
+            op = 6;
+        }
+        if (k == 25) {
+            op = 7;
+        }
+        if (k == 26) {
+            op = 8;
+        }
+        p_adv(tt, cur);
+        i64 right = parse_add(ss, tt, cur, tyt, st, ft, lt, at);
+        if (right < 0) {
+            return right;
+        }
+        left = ast_add(at, 7, left, right, op, 0, 0, 0, 0 - 1, 0, 0);
+    }
+    return left;
+}
+
+i64 parse_add(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 left = parse_mul(ss, tt, cur, tyt, st, ft, lt, at);
+    if (left < 0) {
+        return left;
+    }
+    while (p_kind(tt, cur) == 27 || p_kind(tt, cur) == 28) {
+        i64 op = 9;
+        if (p_kind(tt, cur) == 28) {
+            op = 10;
+        }
+        p_adv(tt, cur);
+        i64 right = parse_mul(ss, tt, cur, tyt, st, ft, lt, at);
+        if (right < 0) {
+            return right;
+        }
+        left = ast_add(at, 7, left, right, op, 0, 0, 0, 0 - 1, 0, 0);
+    }
+    return left;
+}
+
+i64 parse_mul(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 left = parse_cast(ss, tt, cur, tyt, st, ft, lt, at);
+    if (left < 0) {
+        return left;
+    }
+    while (p_kind(tt, cur) == 29 || p_kind(tt, cur) == 30 || p_kind(tt, cur) == 31) {
+        i64 k = p_kind(tt, cur);
+        i64 op = 11;
+        if (k == 30) {
+            op = 12;
+        }
+        if (k == 31) {
+            op = 13;
+        }
+        p_adv(tt, cur);
+        i64 right = parse_cast(ss, tt, cur, tyt, st, ft, lt, at);
+        if (right < 0) {
+            return right;
+        }
+        left = ast_add(at, 7, left, right, op, 0, 0, 0, 0 - 1, 0, 0);
+    }
+    return left;
+}
+
+i64 parse_cast(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 node = parse_unary(ss, tt, cur, tyt, st, ft, lt, at);
+    if (node < 0) {
+        return node;
+    }
+    while (p_kind(tt, cur) == 60) {
+        p_adv(tt, cur);
+        i64 target = parse_type(tt, cur, tyt, st, at, 0);
+        if (target < 0) {
+            return target;
+        }
+        node = ast_add(at, 10, node, target, 0, 0, 0, 0, target, 0, 0);
+    }
+    return node;
+}
+
+i64 parse_unary(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+    st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 k = p_kind(tt, cur);
+    if (k == 28) {
+        p_adv(tt, cur);
+        i64 operand = parse_unary(ss, tt, cur, tyt, st, ft, lt, at);
+        if (operand < 0) {
+            return operand;
+        }
+        return ast_add(at, 6, operand, 1, 0, 0, 0, 0, 0 - 1, 0, 0);
+    }
+    if (k == 35) {
+        p_adv(tt, cur);
+        i64 operand = parse_unary(ss, tt, cur, tyt, st, ft, lt, at);
+        if (operand < 0) {
+            return operand;
+        }
+        return ast_add(at, 6, operand, 2, 0, 0, 0, 0, 0 - 1, 0, 0);
+    }
+    if (k == 32) {
+        p_adv(tt, cur);
+        i64 is_mut = 0;
+        if (p_kind(tt, cur) == 61) {
+            is_mut = 1;
+            p_adv(tt, cur);
+        }
+        i64 operand = parse_unary(ss, tt, cur, tyt, st, ft, lt, at);
+        if (operand < 0) {
+            return operand;
+        }
+        return ast_add(at, 9, operand, is_mut, 0, 0, 0, 0, 0 - 1, 0, 0);
+    }
+    if (k == 29) {
+        i64 off = p_start(tt, cur);
+        perr(tt, at, off, "dereference is not in the bootstrap subset");
+        return 0 - 1;
+    }
+    return parse_postfix(ss, tt, cur, tyt, st, ft, lt, at);
+}
+
+i64 parse_postfix(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+    st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 node = parse_primary(ss, tt, cur, tyt, st, ft, lt, at);
+    if (node < 0) {
+        return node;
+    }
+    while (p_kind(tt, cur) == 18 || p_kind(tt, cur) == 14) {
+        if (p_kind(tt, cur) == 18) {
+            p_adv(tt, cur);
+            i64 field = expect_ident(tt, cur, at, "expected field name");
+            if (field < 0) {
+                return field;
+            }
+            node = ast_add(at, 8, node, 0, 0, 0, 0, 0, 0 - 1, field, 0);
+        } else {
+            p_adv(tt, cur);
+            i64 idx = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+            if (idx < 0) {
+                return idx;
+            }
+            if (!expect_kind(tt, cur, at, 15, "expected ']'")) {
+                return 0 - 1;
+            }
+            node = ast_add(at, 12, node, idx, 0, 0, 0, 0, 0 - 1, 0, 0);
+        }
+    }
+    return node;
+}
+
+i64 parse_call_args(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut
+    StructTab st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 name_id, i64 type_arg) {
+    if (!expect_kind(tt, cur, at, 10, "expected '('")) {
+        return 0 - 1;
+    }
+    buf items = buf_new();
+    i64 count = 0;
+    if (p_kind(tt, cur) != 11) {
+        while (true) {
+            i64 arg = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+            if (arg < 0) {
+                buf_free(items);
+                return arg;
+            }
+            buf_reserve(items, count + 1);
+            slot_store[i64](items, count, arg);
+            count = count + 1;
+            if (p_kind(tt, cur) == 17) {
+                p_adv(tt, cur);
+            } else {
+                break;
+            }
+        }
+    }
+    if (!expect_kind(tt, cur, at, 11, "expected ')'")) {
+        buf_free(items);
+        return 0 - 1;
+    }
+    i64 start = list_append_buf(lt, items, count);
+    buf_free(items);
+    return ast_add(at, 5, start, count, 0, 0, type_arg, 0, 0 - 1, name_id, 0);
+}
+
+i64 parse_primary(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+    st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 k = p_kind(tt, cur);
+    if (k == 2) {
+        i64 val = p_ival(tt, cur);
+        p_adv(tt, cur);
+        return ast_add(at, 1, val, 0, 0, 0, 0, 0, 0 - 1, 0, 0);
+    }
+    if (k == 50 || k == 51) {
+        i64 val = 0;
+        if (k == 50) {
+            val = 1;
+        }
+        p_adv(tt, cur);
+        return ast_add(at, 2, val, 0, 0, 0, 0, 0, 1, 0, 0);
+    }
+    if (k == 3) {
+        i64 sid = p_sval(tt, cur);
+        p_adv(tt, cur);
+        return ast_add(at, 3, 0, 0, 0, 0, 0, 0, 6, sid, 0);
+    }
+    if (k == 10) {
+        p_adv(tt, cur);
+        i64 inner = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+        if (inner < 0) {
+            return inner;
+        }
+        if (!expect_kind(tt, cur, at, 11, "expected ')'")) {
+            return 0 - 1;
+        }
+        return inner;
+    }
+    if (k == 14) {
+        p_adv(tt, cur);
+        buf items = buf_new();
+        i64 count = 0;
+        if (p_kind(tt, cur) != 15) {
+            while (true) {
+                i64 item = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+                if (item < 0) {
+                    buf_free(items);
+                    return item;
+                }
+                buf_reserve(items, count + 1);
+                slot_store[i64](items, count, item);
+                count = count + 1;
+                if (p_kind(tt, cur) == 17) {
+                    p_adv(tt, cur);
+                } else {
+                    break;
+                }
+            }
+        }
+        if (!expect_kind(tt, cur, at, 15, "expected ']'")) {
+            buf_free(items);
+            return 0 - 1;
+        }
+        i64 start = list_append_buf(lt, items, count);
+        buf_free(items);
+        return ast_add(at, 13, start, count, 0, 0, 0, 0, 0 - 1, 0, 0);
+    }
+    if (k == 1) {
+        i64 name = p_sval(tt, cur);
+        p_adv(tt, cur);
+        i64 next = p_kind(tt, cur);
+        i64 type_arg = 0 - 1;
+        if (next == 14) {
+            i64 bid = builtin_lookup(ss, name);
+            if (bid == 28 || bid == 29) {
+                p_adv(tt, cur);
+                type_arg = parse_type(tt, cur, tyt, st, at, 0);
+                if (type_arg < 0) {
+                    return type_arg;
+                }
+                if (!expect_kind(tt, cur, at, 15, "expected ']'")) {
+                    return 0 - 1;
+                }
+                next = p_kind(tt, cur);
+            }
+        }
+        if (next == 10) {
+            return parse_call_args(ss, tt, cur, tyt, st, ft, lt, at, name, type_arg);
+        }
+        if (next == 12) {
+            p_adv(tt, cur);
+            buf names = buf_new();
+            buf values = buf_new();
+            i64 count = 0;
+            if (p_kind(tt, cur) != 13) {
+                while (true) {
+                    i64 fname = expect_ident(tt, cur, at, "expected field name");
+                    if (fname < 0) {
+                        buf_free(names);
+                        buf_free(values);
+                        return fname;
+                    }
+                    if (!expect_kind(tt, cur, at, 19, "expected ':'")) {
+                        buf_free(names);
+                        buf_free(values);
+                        return 0 - 1;
+                    }
+                    i64 val = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+                    if (val < 0) {
+                        buf_free(names);
+                        buf_free(values);
+                        return val;
+                    }
+                    buf_reserve(names, count + 1);
+                    buf_reserve(values, count + 1);
+                    slot_store[i64](names, count, fname);
+                    slot_store[i64](values, count, val);
+                    count = count + 1;
+                    if (p_kind(tt, cur) == 17) {
+                        p_adv(tt, cur);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if (!expect_kind(tt, cur, at, 13, "expected '}'")) {
+                buf_free(names);
+                buf_free(values);
+                return 0 - 1;
+            }
+            i64 vstart = list_append_buf(lt, values, count);
+            i64 nstart = list_append_buf(lt, names, count);
+            buf_free(names);
+            buf_free(values);
+            return ast_add(at, 11, vstart, count, nstart, 0, 0, 0, 0 - 1, name, 0);
+        }
+        return ast_add(at, 4, 0, 0, 0, 0, 0, 0, 0 - 1, name, 0);
+    }
+    i64 off = p_start(tt, cur);
+    perr(tt, at, off, "expected expression");
+    return 0 - 1;
+}
+
+bool looks_local(&mut TokTab tt, &mut Cursor cur) {
+    i64 k = p_kind(tt, cur);
+    if (k >= 41 && k <= 49) {
+        return true;
+    }
+    if (k == 71 || k == 40) {
+        return true;
+    }
+    if (k == 1 && p_at(tt, cur, 1) == 1) {
+        return true;
+    }
+    return false;
+}
+
+i64 parse_local_decl(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut
+    StructTab st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 ty = parse_type(tt, cur, tyt, st, at, 0);
+    if (ty < 0) {
+        return ty;
+    }
+    i64 name = expect_ident(tt, cur, at, "expected variable name");
+    if (name < 0) {
+        return name;
+    }
+    if (!expect_kind(tt, cur, at, 20, "expected '='")) {
+        return 0 - 1;
+    }
+    i64 init = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+    if (init < 0) {
+        return init;
+    }
+    if (!expect_kind(tt, cur, at, 16, "expected ';'")) {
+        return 0 - 1;
+    }
+    return ast_add(at, 21, init, 0, 0, 0, 0, 0, ty, name, 0);
+}
+
+i64 parse_block(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+    st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    if (!expect_kind(tt, cur, at, 12, "expected '{'")) {
+        return 0 - 1;
+    }
+    buf items = buf_new();
+    i64 count = 0;
+    while (p_kind(tt, cur) != 13 && p_kind(tt, cur) != 0) {
+        i64 s = parse_stmt(ss, tt, cur, tyt, st, ft, lt, at);
+        if (s < 0) {
+            buf_free(items);
+            return s;
+        }
+        buf_reserve(items, count + 1);
+        slot_store[i64](items, count, s);
+        count = count + 1;
+    }
+    if (!expect_kind(tt, cur, at, 13, "expected '}'")) {
+        buf_free(items);
+        return 0 - 1;
+    }
+    i64 start = list_append_buf(lt, items, count);
+    buf_free(items);
+    return ast_add(at, 20, start, count, 0, 0, 0, 0, 0, 0, 0);
+}
+
+i64 parse_step(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 e = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+    if (e < 0) {
+        return e;
+    }
+    if (p_kind(tt, cur) == 20) {
+        p_adv(tt, cur);
+        i64 rhs = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+        if (rhs < 0) {
+            return rhs;
+        }
+        if (!node_is_lvalue(at, e)) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "assignment target is not an lvalue");
+            return 0 - 1;
+        }
+        return ast_add(at, 28, e, rhs, 0, 0, 0, 0, 0, 0, 0);
+    }
+    return ast_add(at, 29, e, 0, 0, 0, 0, 0, 0, 0, 0);
+}
+
+i64 parse_stmt(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 k = p_kind(tt, cur);
+    if (k == 12) {
+        return parse_block(ss, tt, cur, tyt, st, ft, lt, at);
+    }
+    if (k == 52) {
+        p_adv(tt, cur);
+        if (!expect_kind(tt, cur, at, 10, "expected '('")) {
+            return 0 - 1;
+        }
+        i64 cond = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+        if (cond < 0) {
+            return cond;
+        }
+        if (!expect_kind(tt, cur, at, 11, "expected ')'")) {
+            return 0 - 1;
+        }
+        i64 then_s = parse_stmt(ss, tt, cur, tyt, st, ft, lt, at);
+        if (then_s < 0) {
+            return then_s;
+        }
+        i64 else_s = 0 - 1;
+        if (p_kind(tt, cur) == 53) {
+            p_adv(tt, cur);
+            else_s = parse_stmt(ss, tt, cur, tyt, st, ft, lt, at);
+            if (else_s < 0) {
+                return else_s;
+            }
+        }
+        return ast_add(at, 22, cond, then_s, else_s, 0, 0, 0, 0, 0, 0);
+    }
+    if (k == 54) {
+        p_adv(tt, cur);
+        if (!expect_kind(tt, cur, at, 10, "expected '('")) {
+            return 0 - 1;
+        }
+        i64 cond = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+        if (cond < 0) {
+            return cond;
+        }
+        if (!expect_kind(tt, cur, at, 11, "expected ')'")) {
+            return 0 - 1;
+        }
+        if (p_kind(tt, cur) == 63 || p_kind(tt, cur) == 64 || p_kind(tt, cur) == 69 || p_kind(tt,
+            cur) == 70) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "contracts are not in the bootstrap subset");
+            return 0 - 1;
+        }
+        i64 body = parse_stmt(ss, tt, cur, tyt, st, ft, lt, at);
+        if (body < 0) {
+            return body;
+        }
+        return ast_add(at, 23, cond, body, 0, 0, 0, 0, 0, 0, 0);
+    }
+    if (k == 55) {
+        p_adv(tt, cur);
+        if (!expect_kind(tt, cur, at, 10, "expected '('")) {
+            return 0 - 1;
+        }
+        i64 init = 0 - 1;
+        if (p_kind(tt, cur) == 16) {
+            p_adv(tt, cur);
+        } else if (looks_local(tt, cur)) {
+            init = parse_local_decl(ss, tt, cur, tyt, st, ft, lt, at);
+            if (init < 0) {
+                return init;
+            }
+        } else {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "expected for initializer");
+            return 0 - 1;
+        }
+        i64 cond = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+        if (cond < 0) {
+            return cond;
+        }
+        if (!expect_kind(tt, cur, at, 16, "expected ';'")) {
+            return 0 - 1;
+        }
+        i64 step = 0 - 1;
+        if (p_kind(tt, cur) != 11) {
+            step = parse_step(ss, tt, cur, tyt, st, ft, lt, at);
+            if (step < 0) {
+                return step;
+            }
+        }
+        if (!expect_kind(tt, cur, at, 11, "expected ')'")) {
+            return 0 - 1;
+        }
+        i64 body = parse_stmt(ss, tt, cur, tyt, st, ft, lt, at);
+        if (body < 0) {
+            return body;
+        }
+        return ast_add(at, 24, init, cond, step, body, 0, 0, 0, 0, 0);
+    }
+    if (k == 56) {
+        p_adv(tt, cur);
+        i64 expr = 0 - 1;
+        if (p_kind(tt, cur) != 16) {
+            expr = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+            if (expr < 0) {
+                return expr;
+            }
+        }
+        if (!expect_kind(tt, cur, at, 16, "expected ';'")) {
+            return 0 - 1;
+        }
+        return ast_add(at, 25, expr, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+    if (k == 57) {
+        p_adv(tt, cur);
+        if (!expect_kind(tt, cur, at, 16, "expected ';'")) {
+            return 0 - 1;
+        }
+        return ast_add(at, 26, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+    if (k == 58) {
+        p_adv(tt, cur);
+        if (!expect_kind(tt, cur, at, 16, "expected ';'")) {
+            return 0 - 1;
+        }
+        return ast_add(at, 27, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+    if (k == 16) {
+        p_adv(tt, cur);
+        return ast_add(at, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+    if (looks_local(tt, cur)) {
+        return parse_local_decl(ss, tt, cur, tyt, st, ft, lt, at);
+    }
+    if (k == 65 || k == 66) {
+        i64 off = p_start(tt, cur);
+        perr(tt, at, off, "enums and match are not in the bootstrap subset");
+        return 0 - 1;
+    }
+    i64 e = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+    if (e < 0) {
+        return e;
+    }
+    if (p_kind(tt, cur) == 20) {
+        if (!node_is_lvalue(at, e)) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "assignment target is not an lvalue");
+            return 0 - 1;
+        }
+        p_adv(tt, cur);
+        i64 rhs = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
+        if (rhs < 0) {
+            return rhs;
+        }
+        if (!expect_kind(tt, cur, at, 16, "expected ';'")) {
+            return 0 - 1;
+        }
+        return ast_add(at, 28, e, rhs, 0, 0, 0, 0, 0, 0, 0);
+    }
+    if (!expect_kind(tt, cur, at, 16, "expected ';'")) {
+        return 0 - 1;
+    }
+    return ast_add(at, 29, e, 0, 0, 0, 0, 0, 0, 0, 0);
+}
+
+i64 parse_struct(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+    st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    p_adv(tt, cur);
+    i64 name = expect_ident(tt, cur, at, "expected struct name");
+    if (name < 0) {
+        return 0 - 1;
+    }
+    if (struct_find(st, name) >= 0) {
+        i64 off = p_start(tt, cur);
+        perr(tt, at, off, "duplicate struct declaration");
+        return 0 - 1;
+    }
+    if (!expect_kind(tt, cur, at, 12, "expected '{'")) {
+        return 0 - 1;
+    }
+    i64 tyid = type_add_raw(tyt, 11, 0, 0);
+    i64 sidx = struct_add(st, name, tyid);
+    i64 ffirst = st.nf;
+    i64 count = 0;
+    while (p_kind(tt, cur) != 13 && p_kind(tt, cur) != 0) {
+        i64 fty = parse_type(tt, cur, tyt, st, at, 0);
+        if (fty < 0) {
+            return 0 - 1;
+        }
+        if (fty == tyid) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "recursive struct is not in the bootstrap subset");
+            return 0 - 1;
+        }
+        i64 fname = expect_ident(tt, cur, at, "expected field name");
+        if (fname < 0) {
+            return 0 - 1;
+        }
+        i64 j = ffirst;
+        while (j < st.nf) {
+            if (slot_load[i64](st.fname, j) == fname) {
+                i64 off = p_start(tt, cur);
+                perr(tt, at, off, "duplicate struct field");
+                return 0 - 1;
+            }
+            j = j + 1;
+        }
+        if (!expect_kind(tt, cur, at, 16, "expected ';'")) {
+            return 0 - 1;
+        }
+        struct_add_field(st, fname, fty);
+        count = count + 1;
+        if (count > 16) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "too many struct fields");
+            return 0 - 1;
+        }
+    }
+    if (!expect_kind(tt, cur, at, 13, "expected '}'")) {
+        return 0 - 1;
+    }
+    struct_set_count(st, sidx, count);
+    return 0;
+}
+
+i64 parse_function(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+    st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 ret = parse_type(tt, cur, tyt, st, at, 0);
+    if (ret < 0) {
+        return 0 - 1;
+    }
+    i64 name = expect_ident(tt, cur, at, "expected function name");
+    if (name < 0) {
+        return 0 - 1;
+    }
+    if (func_find(ft, name) >= 0) {
+        i64 off = p_start(tt, cur);
+        perr(tt, at, off, "duplicate function declaration");
+        return 0 - 1;
+    }
+    if (builtin_lookup(ss, name) >= 0) {
+        i64 off = p_start(tt, cur);
+        perr(tt, at, off, "function name collides with a builtin");
+        return 0 - 1;
+    }
+    if (!expect_kind(tt, cur, at, 10, "expected '('")) {
+        return 0 - 1;
+    }
+    i64 pfirst = ft.np;
+    i64 pn = 0;
+    if (p_kind(tt, cur) != 11) {
+        while (true) {
+            i64 pty = parse_type(tt, cur, tyt, st, at, 1);
+            if (pty < 0) {
+                return 0 - 1;
+            }
+            i64 pname = expect_ident(tt, cur, at, "expected parameter name");
+            if (pname < 0) {
+                return 0 - 1;
+            }
+            i64 j = pfirst;
+            while (j < ft.np) {
+                if (slot_load[i64](ft.pname, j) == pname) {
+                    i64 off = p_start(tt, cur);
+                    perr(tt, at, off, "duplicate parameter");
+                    return 0 - 1;
+                }
+                j = j + 1;
+            }
+            func_add_param(ft, pname, pty);
+            pn = pn + 1;
+            if (p_kind(tt, cur) == 17) {
+                p_adv(tt, cur);
+            } else {
+                break;
+            }
+        }
+    }
+    if (!expect_kind(tt, cur, at, 11, "expected ')'")) {
+        return 0 - 1;
+    }
+    if (p_kind(tt, cur) == 63 || p_kind(tt, cur) == 64) {
+        i64 off = p_start(tt, cur);
+        perr(tt, at, off, "contracts are not in the bootstrap subset");
+        return 0 - 1;
+    }
+    i64 body = parse_block(ss, tt, cur, tyt, st, ft, lt, at);
+    if (body < 0) {
+        return 0 - 1;
+    }
+    func_add(ft, name, ret, pfirst, pn, body);
+    return 0;
+}
+
+i64 parse_module(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+    st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    cur.pos = tok_first_non_import(tt);
+    while (p_kind(tt, cur) != 0) {
+        i64 k = p_kind(tt, cur);
+        if (k == 59) {
+            if (parse_struct(ss, tt, cur, tyt, st, ft, lt, at) < 0) {
+                return 0 - 1;
+            }
+        } else if (k == 65 || k == 66 || k == 67 || k == 68) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "unsupported top-level declaration in bootstrap subset");
+            return 0 - 1;
+        } else if (k == 40 || (k >= 41 && k <= 49) || k == 71 || k == 1 || k == 32) {
+            if (parse_function(ss, tt, cur, tyt, st, ft, lt, at) < 0) {
+                return 0 - 1;
+            }
+        } else {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "unexpected token at top level");
+            return 0 - 1;
+        }
+        if (at.err != 0) {
+            return 0 - 1;
+        }
+    }
+    return 0;
+}
+
+// Find the token index after leading import declarations.
+i64 parse_expr(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    return parse_or(ss, tt, cur, tyt, st, ft, lt, at);
+}
+
+i64 tok_first_non_import(&mut TokTab tt) {
+    i64 p = 0;
+    while (tok_kind_m(tt, p) == 62) {
+        p = p + 1;
+        while (tok_kind_m(tt, p) == 1) {
+            p = p + 1;
+            if (tok_kind_m(tt, p) == 36) {
+                p = p + 1;
+            } else {
+                break;
+            }
+        }
+        if (tok_kind_m(tt, p) == 16) {
+            p = p + 1;
+        } else {
+            break;
+        }
+    }
+    return p;
+}

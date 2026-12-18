@@ -1,0 +1,8 @@
+// test: deprecated stdlib item warning
+// expect-lint: W0200
+import os;
+i32 main() {
+    chan c = os_channel_create(1);
+    os_channel_close(c);
+    return 0;
+}

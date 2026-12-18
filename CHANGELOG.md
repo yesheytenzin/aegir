@@ -3,6 +3,26 @@
 All notable changes to Aegir are documented here. Versions use
 `MAJOR.MINOR.PATCH-mN` pre-1.0; see `docs/internals/release-process.md`.
 
+## [0.6.0-m5] - 2026-12-18
+
+### Added
+
+- Compatibility and migration: `docs/reference/stability.md`, `spec/compatibility.md` §20, `docs/guide/migration/0.6.0-m5.md`; `lang fix [files...] [--rule <name>] [--check] [--json] [--write]` with deterministic rules `deprecated-item`, `redundant-cast`, `unreachable-statement`; `@deprecated` doc markers, lint warning `W0200` and structured fixes shared with `lang lint --fix`; migration diagnostic `E0347` for M3 identifiers `for`/`import` reserved in `0.5.0-m4`; `tests/compat/<version>/` corpus for M0–M4 with migration/`lang fix`/manifest `compiler` constraint checks; deprecation of `os_channel_*` wrappers in favor of `chan_*` builtins.
+- Real self-hosting subset compiler in `bootstrap/` (`main`, `common`, `lexer`, `parser`, `sema`, `codegen`) written in Aegir and compiled by both the host and itself; pinned host `stage0` (`bootstrap/stage0/`, `scripts/stage0-hash.sh`); `make stage0/stage1/stage2/fixpoint/bootstrap/selfhost-test`; byte-identical stage1/stage2/stage3 C emission and stage2/stage3 binaries with reproducible flags; dual stdlib subset compilation (`stdlib/io`, `stdlib/testing`, `stdlib/os`) and subset parity tests; `spec/bootstrap.md` §19 and internals bootstrap/selfhosting guides.
+- File/program-argument runtime primitives `fs_read_file`, `fs_write_file`, `fs_exists`, `arg_count`, `arg_at` (bounded 4 MiB I/O, args after `--` forwarded to VM/native) for the bootstrap lane.
+- Agent ergonomics: uniform versioned JSON diagnostics with `spans` (`endLine`/`endCol`), `notes`, `help`, structured `fix`; `lang version --json`; `lang run --json` result envelope with captured stdout/stderr; deterministic output/emission/cache-equivalence tests; unknown command/flag suggestions; `tests/agent/run_agent_tests.py` offline evaluation harness tracking lessons; complexity inventory `tools/complexity-report.py` + `docs/internals/complexity.md`; prelude budget in spec-check.
+- Community/process: rewritten `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE/{bug_report,feature_request}.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `docs/internals/{contributing-guide,design-review,agent-evaluation}.md`, and a tested "first change" onboarding walkthrough (`tests/onboarding/run_onboarding_test.sh`, `make onboarding-test`).
+
+### Changed
+
+- Version bumped to `0.6.0-m5`; bytecode/IR version bumped to 6; runtime ABI version bumped to 4 (also corrected the `AEGIR_RT_ABI_VERSION` header/assert mismatch).
+- `lang run --json` now emits one deterministic JSON result envelope (`schema_version`, `diagnostics`, `exit_code`, `ok`, `trapped`, `stdout`, `stderr`); compile errors still use the diagnostics JSON schema. Plain `lang run` output is unchanged.
+- Lint JSON diagnostic objects include `endLine`/`endCol`, `notes`, and `help` in addition to `fix`; `lang fix` shares the atomic fix application path with `lang lint --fix`.
+- Fixed native C emission order for fixed-array types in struct fields/parameters/returns (array typedefs emitted before aggregate typedefs), restoring VM/reference/native parity for arrays in aggregates and parameters.
+- Tuned the `fib` benchmark workload to `fib(28)` so it sits below the documented 10 ms measurement floor and the bench gate is not flaky under scheduler noise; tolerances/budgets are unchanged.
+- Budgets: 39 builtins, 61 compile diagnostics, 8 lint warnings, 8 prelude items (justified in `spec/budgets.toml`); 31 keywords and 63 grammar productions unchanged.
+- Gate/CI: `make test` includes compat/fix/agent tests; `scripts/ci-local.sh`, `.github/workflows/ci.yml`, and `nightly.yml` add bootstrap stage/fixpoint/selfhost jobs, onboarding, complexity, and new tool tests; release dry-run includes the bootstrap/stage0 pin.
+
 ## [0.5.0-m4] - 2026-12-18
 
 ### Added

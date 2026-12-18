@@ -1,7 +1,9 @@
-# Aegir M4 error reference
+# Aegir M5 error and warning reference
+
+This reference documents Aegir `0.6.0-m5` (M5) diagnostic, trap, and warning codes.
 
 Every compile-time diagnostic (`E####`), runtime trap (`R####`), and lint
-warning (`W####`) in M4 is
+warning (`W####`) in M5 is
 listed here with its meaning, when it fires, a trigger example, and a tested
 fix. The normative registry is [`spec/diagnostics.md`](../../spec/diagnostics.md);
 diagnostic rendering, streams, and exit codes are in
@@ -3064,6 +3066,62 @@ i32 main() {
 The suppression is valid (the empty block is intentionally suppressed).
 
 Spec: §17.2, §09.6.
+
+### <a id="E0347"></a>E0347 — removed or changed syntax
+
+**Base message:** `removed or changed syntax`
+
+**Meaning:** an identifier position contains a keyword that was reserved by a
+later milestone. In M5 this detects M0–M3 source using `for` or `import` as a
+variable, parameter, field, or function name; those keywords were reserved in
+`0.5.0-m4`. The detail names the keyword, version, and migration guide.
+
+**Trigger:** `i32 for = 1;` (M3-valid identifier in M4+).
+
+**Fix:** rename the identifier. Renaming is ambiguous, so `lang fix` does not
+guess; follow [`docs/guide/migration/0.5.0-m4.md`](../guide/migration/0.5.0-m4.md).
+
+```agr
+i32 main() {
+    i32 for_count = 1;
+    print_i32(for_count); print_nl(); // expect: 1
+    return 0;
+}
+```
+
+Expected output: `1`.
+
+Spec: §20.4, §09.2.
+
+### <a id="W0200"></a>W0200 — use of deprecated item
+
+**Base message:** `use of deprecated item`
+
+**Meaning:** a call targets a declaration documented with `/// @deprecated
+<since> <replacement> ...` (M5: the `os_channel_*` wrappers, superseded by the
+`chan_*` builtins). The message detail names the replacement and the structured
+fix replaces the callee when the replacement has an identical signature.
+
+**Trigger:** calling `os_channel_create` from `import os;`.
+
+**Fix:** use the named replacement (`chan_create`, `chan_send`, `chan_recv`,
+`chan_close`) or run `lang fix --rule deprecated-item`.
+
+```agr
+i32 main() {
+    chan c = chan_create(1);
+    chan_send(c, 42);
+    i64 v = 0;
+    assert(chan_recv(c, &mut v));
+    print_i64(v); print_nl(); // expect: 42
+    chan_close(c);
+    return 0;
+}
+```
+
+Expected output: `42`.
+
+Spec: §20.2, §09.6, §17.2.
 
 ## See also
 

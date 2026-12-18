@@ -19,6 +19,7 @@ CC ?= cc
 AR ?= ar
 PYTHON ?= python3
 CONFIG ?= release
+ROOT := $(CURDIR)
 
 CFLAGS ?= -std=c11
 CPPFLAGS += -Isrc -D_POSIX_C_SOURCE=200809L \
@@ -70,7 +71,9 @@ LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 .DELETE_ON_ERROR:
 .PHONY: all debug release asan tsan run test test-vm test-native unit spec-check \
 	fuzz property golden-check test-ffi bench bench-report tsan-test clean distclean help \
-	verify security debug-test gate ci-local release-dry-run tools-test lsp-test docs-test
+	verify security debug-test gate ci-local release-dry-run tools-test lsp-test docs-test \
+	stage0 stage1 stage2 fixpoint bootstrap selfhost-test stage0-update-pin \
+	compat-test fix-test agent-test onboarding-test
 
 all: $(BIN) $(LIBRT) ## Build the compiler binary and runtime library for $(CONFIG)
 
@@ -103,8 +106,9 @@ run: $(BIN) ## Build and run a file (default examples/tour/hello.agr; override F
 
 spec-check: $(BIN) ## Validate spec/feature/grammar/diagnostic/simplicity gates
 	"$(PYTHON)" tools/spec-check/check_spec.py --lang "$(BIN)" --docs
+	"$(PYTHON)" tools/complexity-report.py --check
 
-test: spec-check $(BIN) $(LIBRT) $(SECURITY_HARNESS) ## Run full M4 gates (parity, FFI, goldens, properties, verify, security, debug, examples, tools, LSP, docs)
+test: spec-check $(BIN) $(LIBRT) $(SECURITY_HARNESS) ## Run full M5 gates (parity, FFI, goldens, properties, verify, security, debug, examples, tools, LSP, compat, fix, agent, docs)
 	tests/run-tests.sh --ref --native "$(BIN)"
 	tests/ffi/run-ffi-tests.sh "$(BIN)"
 	tests/golden/check-goldens.sh "$(BIN)"
@@ -116,6 +120,9 @@ test: spec-check $(BIN) $(LIBRT) $(SECURITY_HARNESS) ## Run full M4 gates (parit
 	tests/examples/run-examples.sh "$(BIN)"
 	tests/tools/run_tool_tests.sh "$(BIN)"
 	tests/lsp/run-lsp-tests.sh "$(BIN)"
+	tests/compat/run_compat_tests.sh "$(BIN)"
+	tests/tools/run_fix_tests.sh "$(BIN)"
+	"$(PYTHON)" tests/agent/run_agent_tests.py "$(BIN)"
 	"$(BIN)" test tests/stdlib tests/conformance/stdlib
 	"$(BIN)" test --docs
 	"$(BIN)" doc --check
@@ -233,6 +240,50 @@ $(SECURITY_HARNESS): $(OBJDIR)/tests/security/harness.o $(LIB_OBJS)
 $(OBJDIR)/tests/security/%.o: tests/security/%.c
 	@mkdir -p "$(dir $@)"
 	$(COMPILE) "$<" -o "$@"
+
+# Self-hosting bootstrap lane. stage0 = host compiler from src/, stage1 = host
+# compiles bootstrap/, stage2 = stage1 compiles bootstrap/ -> C -> cc, fixpoint
+# verifies stage1==stage2==stage3 C emission and stage2==stage3 binaries.
+BOOT_CONFIG ?= release
+BOOTDIR := build/$(BOOT_CONFIG)
+
+stage0: ## Build and pin stage0 (host compiler from src/) under build/$(BOOT_CONFIG)/stage0
+	$(MAKE) CONFIG=$(BOOT_CONFIG) all
+	scripts/stage0-hash.sh verify
+	mkdir -p "$(BOOTDIR)/stage0"
+	cp "$(BOOTDIR)/lang" "$(BOOTDIR)/stage0/lang"
+	cp "$(BOOTDIR)/librt.a" "$(BOOTDIR)/stage0/librt.a"
+
+stage0-update-pin: ## Deliberately update the pinned stage0 source hash
+	scripts/stage0-hash.sh update
+
+stage1: stage0 ## Build bootstrap/ with stage0 into build/$(BOOT_CONFIG)/stage1/langc
+	BOOT_CONFIG=$(BOOT_CONFIG) scripts/bootstrap-build.sh stage1
+
+stage2: stage1 ## Build bootstrap/ with stage1 into build/$(BOOT_CONFIG)/stage2/langc
+	BOOT_CONFIG=$(BOOT_CONFIG) scripts/bootstrap-build.sh stage2
+
+fixpoint: stage2 ## Verify stage1==stage2==stage3 C and byte-identical stage2/stage3 binaries
+	BOOT_CONFIG=$(BOOT_CONFIG) scripts/bootstrap-build.sh fixpoint
+
+bootstrap: ## Run the complete stage0 -> stage1 -> stage2 -> fixpoint lane
+	$(MAKE) BOOT_CONFIG=$(BOOT_CONFIG) stage0 stage1 stage2 fixpoint
+
+selfhost-test: stage1 stage2 fixpoint ## Run self-hosted subset/stdlib/parity/determinism tests
+	BOOT_CONFIG=$(BOOT_CONFIG) LANG_BIN="$(ROOT)/$(BOOTDIR)/lang" tests/bootstrap/run_selfhost_tests.sh --cfg "$(BOOT_CONFIG)"
+
+compat-test: $(BIN) ## Run compatibility corpus, deprecation/fix, and migration tests
+	tests/compat/run_compat_tests.sh "$(BIN)"
+	tests/tools/run_fix_tests.sh "$(BIN)"
+
+fix-test: $(BIN) ## Run lang fix + deprecation tests
+	tests/tools/run_fix_tests.sh "$(BIN)"
+
+agent-test: $(BIN) ## Run deterministic agent-ergonomics evaluation harness
+	"$(PYTHON)" tests/agent/run_agent_tests.py "$(BIN)"
+
+onboarding-test: ## Run the documented first-change walkthrough on a clean temp copy
+	tests/onboarding/run_onboarding_test.sh
 
 clean: ## Remove build artifacts for $(CONFIG)
 	rm -rf "$(OBJDIR)"
