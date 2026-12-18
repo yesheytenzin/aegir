@@ -1814,15 +1814,32 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             case BC_SLOT_LOAD: {
                 TypeId st = (TypeId)ins.operand;
                 TypeLayout tl;
+                const char *wrap = slot_wrapper_name(mod, st);
                 if (!layout_type(mod, st, &tl)) {
                     analysis_free(&an);
                     *err = "invalid slot type layout";
                     return false;
                 }
+                if (wrap == NULL) {
+                    buf_str(b, "    { ");
+                    emit_value_type(b, mod, st);
+                    buf_fmt(b, " ag_t; rt_buf_get_fast(ag_s[%d].buf, ag_s[%d].i64, &ag_t, %uu); ",
+                            d - 2, d - 1, (unsigned)tl.size);
+                    emit_slot(b, (uint32_t)(d - 2), mod, st);
+                    buf_str(b, " = ag_t; }\n");
+                    break;
+                }
+                /* Mirror rt_buf_get_fast's NULL (R0000) and bounds (R0010)
+                 * traps, then access the slot through its typed wrapper. */
                 buf_str(b, "    { ");
                 emit_value_type(b, mod, st);
-                buf_fmt(b, " ag_t; rt_buf_get_fast(ag_s[%d].buf, ag_s[%d].i64, &ag_t, %uu); ",
-                        d - 2, d - 1, (unsigned)tl.size);
+                buf_fmt(b, " ag_t; RtBuf *ag_b = ag_s[%d].buf;\n", d - 2);
+                buf_str(b, "      if (ag_b == NULL) rt_trap(RT_TRAP_R0000);\n");
+                buf_fmt(b, "      int64_t ag_i = ag_s[%d].i64;\n", d - 1);
+                buf_str(b, "      if ((uint64_t)ag_i >= ag_b->cap) rt_trap(RT_TRAP_R0010);\n");
+                buf_str(b, "      const uint8_t *restrict ag_slots = ag_b->slots;\n");
+                buf_fmt(b, "      ag_t = ((const %s *)(ag_slots + (size_t)ag_i * %uu))->v;\n",
+                        wrap, (unsigned)tl.size);
                 emit_slot(b, (uint32_t)(d - 2), mod, st);
                 buf_str(b, " = ag_t; }\n");
                 break;
@@ -1830,17 +1847,35 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             case BC_SLOT_STORE: {
                 TypeId st = (TypeId)ins.operand;
                 TypeLayout tl;
+                const char *wrap = slot_wrapper_name(mod, st);
                 if (!layout_type(mod, st, &tl)) {
                     analysis_free(&an);
                     *err = "invalid slot type layout";
                     return false;
                 }
+                if (wrap == NULL) {
+                    buf_str(b, "    { ");
+                    emit_value_type(b, mod, st);
+                    buf_fmt(b, " ag_t = ");
+                    emit_slot(b, (uint32_t)(d - 1), mod, st);
+                    buf_fmt(b, "; rt_buf_set_fast(ag_s[%d].buf, ag_s[%d].i64, &ag_t, %uu); }\n",
+                            d - 3, d - 2, (unsigned)tl.size);
+                    break;
+                }
+                /* Mirror rt_buf_set_fast's NULL (R0000) and bounds (R0010)
+                 * traps, then access the slot through its typed wrapper. */
                 buf_str(b, "    { ");
                 emit_value_type(b, mod, st);
-                buf_fmt(b, " ag_t = ");
+                buf_str(b, " ag_t = ");
                 emit_slot(b, (uint32_t)(d - 1), mod, st);
-                buf_fmt(b, "; rt_buf_set_fast(ag_s[%d].buf, ag_s[%d].i64, &ag_t, %uu); }\n",
-                        d - 3, d - 2, (unsigned)tl.size);
+                buf_str(b, ";\n");
+                buf_fmt(b, "      RtBuf *ag_b = ag_s[%d].buf;\n", d - 3);
+                buf_str(b, "      if (ag_b == NULL) rt_trap(RT_TRAP_R0000);\n");
+                buf_fmt(b, "      int64_t ag_i = ag_s[%d].i64;\n", d - 2);
+                buf_str(b, "      if ((uint64_t)ag_i >= ag_b->cap) rt_trap(RT_TRAP_R0010);\n");
+                buf_str(b, "      uint8_t *restrict ag_slots = ag_b->slots;\n");
+                buf_fmt(b, "      ((%s *)(ag_slots + (size_t)ag_i * %uu))->v = ag_t; }\n",
+                        wrap, (unsigned)tl.size);
                 break;
             }
             case BC_SLOT_TRY_PUSH: {
