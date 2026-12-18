@@ -40,8 +40,8 @@ Known production gaps from the M5 evaluation:
   `fib`, 3.6× for `struct`, 2.3× for `vec`, and 1.8× for `strings`, while
   compile-time measurement covered only hello-world. The Phase 0 baseline
   below now scales workloads, uses runtime-opaque inputs, removes the timing
-  floor from target checks, and adds compile benchmarks. Remaining strict-target
-  gaps are recorded honestly rather than hidden.
+  floor from target checks, and adds compile benchmarks. `make bench-strict`
+  now passes and is enforced by `make gate` and CI.
 
 ## Production contract
 
@@ -123,8 +123,7 @@ Exit gate: reproducible performance and compile-time baselines; ranked
 bottleneck list; accepted production-scope RFCs; benchmark gate cannot pass
 while a scaled workload misses its tolerance. Transitional `make bench`
 enforces regression ceilings and reports strict gaps; `make bench-strict`
-already fails on the known `struct` Rust and `vec` C/Rust gaps until Phase 2
-closes them.
+enforces the production targets and is wired into `make gate` and CI.
 
 ### Phase 1 — Complete the safety model (M6)
 

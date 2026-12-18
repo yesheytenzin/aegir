@@ -176,7 +176,8 @@ compile budgets from `spec/budgets.toml`. `--json` passes JSON-oriented output
 through (summary is written to `--out`, default
 `benchmarks/results/summary.json`). Exit codes: 0 all pass (or report mode), 1
 budget/tolerance/benchmark failure, 2 usage or missing tools. `make bench`
-invokes the same script plus `--lang`; `make bench-strict` passes `--strict`.
+invokes the same script plus `--lang --check --compile`; `make bench-strict`
+adds `--strict` and is run by `make gate` and CI.
 
 `lang version` and `lang --help` are defined in §12.1/`docs/reference/cli.md`;
 `--version` remains a usage error (exit 2). Color handling: `--color=auto|

@@ -8,7 +8,8 @@
 #   make unit                # build and run host unit tests
 #   make fuzz                # build and smoke-run libFuzzer targets (clang)
 #   make property            # deterministic random-program property tests
-#   make bench               # release native benchmarks vs C/Rust + compile budgets
+#   make bench               # transitional release benchmarks vs C/Rust + compile budgets
+#   make bench-strict        # enforce production runtime targets and compile budgets
 #   make tsan-test           # concurrency suite under ThreadSanitizer
 #   make run FILE=examples/tour/hello.agr
 #   make clean               # remove build/$(CONFIG)
@@ -173,7 +174,7 @@ tools-test: $(BIN) ## Run CLI/tool/package/cache/tree-sitter tests
 lsp-test: $(BIN) ## Run LSP JSON-RPC/UTF-16/diagnostics tests
 	tests/lsp/run-lsp-tests.sh "$(BIN)"
 
-gate: ## Run the local CI gate mirror (debug/release/asan/tsan, unit, tests, verify, fuzz, bench)
+gate: ## Run the local CI gate mirror (debug/release/asan/tsan, unit, tests, verify, fuzz, bench-strict)
 	scripts/ci-local.sh
 
 ci-local: gate ## Alias for gate

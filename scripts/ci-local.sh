@@ -63,8 +63,8 @@ echo "ci-local: platform and release artifact tests"
 make CONFIG=release platform-test
 make CONFIG=release release-test
 
-echo "ci-local: benchmark gate"
-make CONFIG=release bench
+echo "ci-local: strict benchmark gate"
+make CONFIG=release bench-strict
 
 echo "ci-local: release dry-run"
 scripts/release.sh --dry-run
