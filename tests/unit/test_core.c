@@ -897,6 +897,75 @@ static void test_optimizer_proofs_and_inlining(void) {
     }
 }
 
+static TypeId add_i64_option_enum(BcModule *m) {
+    TypeId id = m->ntypes;
+    m->ntypes = id + 1u;
+    m->types = (BcTypeDef *)xrealloc_or_fatal(
+        m->types, (size_t)m->ntypes * sizeof(BcTypeDef));
+    memset(&m->types[id], 0, sizeof(BcTypeDef));
+    m->types[id].kind = (uint32_t)TY_ENUM;
+    m->types[id].nvariants = 2u;
+    m->types[id].variants = (BcVariantDef *)calloc(2u, sizeof(BcVariantDef));
+    CHECK(m->types[id].variants != NULL);
+    m->types[id].variants[0].nfields = 0u;
+    m->types[id].variants[1].nfields = 1u;
+    m->types[id].variants[1].field_types =
+        (TypeId *)calloc(1u, sizeof(TypeId));
+    CHECK(m->types[id].variants[1].field_types != NULL);
+    m->types[id].variants[1].field_types[0] = TID_I64;
+    return id;
+}
+
+static void test_slot_get_opt_sentinel(void) {
+    const char *err = NULL;
+    EmitCOptions eo;
+    char *c = NULL;
+    size_t n = 0;
+    memset(&eo, 0, sizeof(eo));
+
+    {
+        BcModule m = make_minimal_module(0);
+        BcFunction *fn = &m.funcs[0];
+        TypeId opt = add_i64_option_enum(&m);
+        fn->local_count = 1u;
+        fn->local_types = (TypeId *)calloc(1u, sizeof(TypeId));
+        CHECK(fn->local_types != NULL);
+        fn->local_types[0] = TID_BUF;
+        free(fn->code);
+        fn->code_len = 7u;
+        fn->code = (BcInstr *)calloc(7u, sizeof(BcInstr));
+        set_ins(&fn->code[0], BC_LOAD, 0, 0);
+        set_ins(&fn->code[1], BC_PUSH_I64, 0, i64_bits(0));
+        set_ins(&fn->code[2], BC_PUSH_I64, 0, i64_bits(1));
+        set_ins(&fn->code[3], BC_SLOT_GET_OPT, TID_I64, opt);
+        set_ins(&fn->code[4], BC_POP, 0, 0);
+        set_ins(&fn->code[5], BC_PUSH_I32, 0, i64_bits(0));
+        set_ins(&fn->code[6], BC_RETURN_VALUE, 0, 0);
+        CHECK(emit_c_module(&m, &eo, &c, &n, &err));
+        CHECK(c != NULL &&
+              strstr(c, "static const RtBuf ag_buf_zero = { NULL, 0u };") !=
+                  NULL);
+        free(c);
+        bc_module_destroy(&m);
+    }
+    {
+        BcModule m = make_minimal_module(0);
+        BcFunction *fn = &m.funcs[0];
+        free(fn->code);
+        fn->code_len = 3u;
+        fn->code = (BcInstr *)calloc(3u, sizeof(BcInstr));
+        set_ins(&fn->code[0], BC_PUSH_I32, 0, i64_bits(0));
+        set_ins(&fn->code[1], BC_RETURN_VALUE, 0, 0);
+        set_ins(&fn->code[2], BC_SLOT_GET_OPT, TID_I64, 0);
+        c = NULL;
+        n = 0;
+        CHECK(emit_c_module(&m, &eo, &c, &n, &err));
+        CHECK(c != NULL && strstr(c, "ag_buf_zero") == NULL);
+        free(c);
+        bc_module_destroy(&m);
+    }
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -910,6 +979,7 @@ int main(void) {
     test_runtime_concurrency();
     test_layout();
     test_optimizer_and_emitter();
+    test_slot_get_opt_sentinel();
     test_optimizer_proofs_and_inlining();
     if (test_m3_verify_and_spans() != 0) {
         failures++;

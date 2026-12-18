@@ -901,6 +901,43 @@ static bool instr_may_trap(const BcInstr *ins) {
     }
 }
 
+static bool module_uses_slot_get_opt(const BcModule *mod) {
+    uint32_t fi;
+    for (fi = 0; fi < mod->nfuncs; fi++) {
+        const BcFunction *fn = &mod->funcs[fi];
+        uint32_t ci;
+        bool raw_hit = false;
+        FnAnalysis an;
+        const char *analysis_err = NULL;
+        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        for (ci = 0; ci < fn->code_len; ci++) {
+            if (fn->code[ci].op == (uint8_t)BC_SLOT_GET_OPT) {
+                raw_hit = true;
+                break;
+            }
+        }
+        if (!raw_hit) {
+            continue;
+        }
+        if (!analyze_function(mod, fn, &an, &analysis_err)) {
+            /* The function emitter reports the analysis error; keep the
+             * sentinel available in case emission still reaches a use. */
+            return true;
+        }
+        for (ci = 0; ci < fn->code_len; ci++) {
+            if (an.reachable[ci] &&
+                fn->code[ci].op == (uint8_t)BC_SLOT_GET_OPT) {
+                analysis_free(&an);
+                return true;
+            }
+        }
+        analysis_free(&an);
+    }
+    return false;
+}
+
 static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                              Buf *b, const char **err) {
     uint32_t i;
@@ -939,23 +976,9 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                "typedef struct ag_slot_u32 { uint32_t v; } ag_slot_u32;\n"
                "typedef struct ag_slot_u64 { uint64_t v; } ag_slot_u64;\n"
                "typedef struct ag_slot_str { ag_str v; } ag_slot_str;\n");
-    {
-        uint32_t fi;
-        bool uses_slot_get_opt = false;
-        for (fi = 0; fi < mod->nfuncs && !uses_slot_get_opt; fi++) {
-            const BcFunction *fn = &mod->funcs[fi];
-            uint32_t ci;
-            for (ci = 0; ci < fn->code_len; ci++) {
-                if (fn->code[ci].op == (uint8_t)BC_SLOT_GET_OPT) {
-                    uses_slot_get_opt = true;
-                    break;
-                }
-            }
-        }
-        if (uses_slot_get_opt) {
-            /* Empty-buffer sentinel for slot_get_opt's NULL handle path. */
-            buf_str(b, "static const RtBuf ag_buf_zero = { NULL, 0u };\n");
-        }
+    if (module_uses_slot_get_opt(mod)) {
+        /* Empty-buffer sentinel for slot_get_opt's NULL handle path. */
+        buf_str(b, "static const RtBuf ag_buf_zero = { NULL, 0u };\n");
     }
     buf_str(b, "\n");
 
