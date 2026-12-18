@@ -2173,6 +2173,14 @@ static void audit_json_string(const uint8_t *data, size_t len) {
 
 static int cmd_audit(int argc, char **argv) {
     AuditStrVec paths = {NULL, 0, 0};
+    size_t scan_i;
+    /* `lang audit --offline` is the package/vendor/lock integrity audit;
+     * other invocations are the unchecked-boundary site/waiver report. */
+    for (scan_i = 1; scan_i < (size_t)argc; scan_i++) {
+        if (strcmp(argv[scan_i], "--offline") == 0) {
+            return cmd_pkg(argc, argv);
+        }
+    }
     AuditStrVec files = {NULL, 0, 0};
     AuditWaivers waivers = {NULL, 0, 0};
     const char *waiver_path = NULL;
