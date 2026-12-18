@@ -219,7 +219,8 @@ fast = []
 * [Stability and compatibility policy](docs/reference/stability.md)
 * [Standard library reference](docs/reference/stdlib/index.md)
 * [Feature/coverage maps](docs/reference/coverage.md)
-* [Internals](docs/internals/pipeline.md) (pipeline, modules, memory, tools, LSP, packages/cache, security, TCB, debugging, release, **bootstrap**, **selfhosting guide**, **contributing guide**, **design review**, **agent evaluation**, **complexity**)
+* [Internals](docs/internals/pipeline.md) (pipeline, modules, memory, tools, LSP, packages/cache, security, TCB, debugging, release, **bootstrap**, **selfhosting guide**, **contributing guide**, **design review**, **agent evaluation**, **complexity**, **production plan**)
+* [Production readiness plan](docs/internals/production-plan.md)
 * [Migration notes](docs/guide/migration/README.md)
 * [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md), [Security](SECURITY.md)
 

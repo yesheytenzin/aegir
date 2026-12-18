@@ -1,0 +1,264 @@
+# Production readiness plan (post-M5)
+
+Status: **draft production-track plan**
+Last updated: 2026-12-18
+Starting point: `0.6.0-m5`
+
+This document defines the work required to move Aegir from a verified
+pre-1.0 milestone compiler to a production-grade systems language/compiler:
+**runtime speed comparable to C/Rust, compile speed comparable to C/Go, and
+memory/thread safety comparable to Rust.** It is a planning document; normative
+language changes still require RFCs and updates to `spec/`,
+`grammar/grammar.ebnf`, `spec/features.toml`, diagnostics, tests, and docs
+under the existing design-review process.
+
+## Current baseline
+
+Aegir M5 has a working lexer/parser/sema pipeline, typed IR and verifier,
+bytecode v6 VM, native C backend (`cc -O2`), runtime ABI v4, contracts and
+`lang verify`, deterministic formatting/linting/fix/LSP/tooling, path packages
+with vendor/offline/cache, a self-hosting subset compiler with a stage0→stage1→
+stage2/3 fixpoint, and a full local gate (`make gate` / `scripts/ci-local.sh`).
+
+Known production gaps from the M5 evaluation:
+
+- Version `0.6.0-m5` is pre-1.0 with no cross-milestone source guarantees.
+- Deferred language surface includes floats, bitwise/shift operators, compound
+  assignment, globals/constants, reference locals/fields, richer strings,
+  error values/`?`, `unchecked`, refinement types, generic concurrency payloads,
+  RAII guards, async/M:N, and traits/interfaces.
+- FFI is value-only `extern "C"`; pointer/string/callback FFI, C→Aegir exports,
+  and ownership transfer across the boundary are missing.
+- Packages support path dependencies only; no git/registry fetch, version
+  solver, build scripts, or separate/incremental compilation.
+- The bootstrap compiler covers a subset; full-language self-hosting, tools/LSP/
+  verify on stage1/stage2, and host-compiler retirement are deferred.
+- Verification is bounded to the supported linear/bool fragment; unsupported
+  formulas return `unknown`.
+- The benchmark gate currently has a 10 ms absolute floor that masks small-run
+  gaps: checked-in results show Aegir at roughly 6.1× C for `fib`, 3.6× for
+  `struct`, 2.3× for `vec`, and 1.8× for `strings`, while arith/generics/threads
+  are near C/Rust parity. Compile-time measurement covers only hello-world.
+
+## Production contract
+
+These are the acceptance targets for the production track. Targets are measured
+on the committed benchmark corpus on pinned runners and enforced by `make gate`
+and CI.
+
+### Runtime
+
+- Every scaled benchmark is within **10% of C `-O2`** and **15% of Rust `-O`**.
+- All safety checks remain enabled by default; check elision is allowed only
+  when range/flow analysis proves the check redundant, with verifier and
+  counterexample tests.
+- No benchmark result may be hidden by an absolute-time floor: workloads are
+  scaled or normalized so slow/fast differences are measurable.
+- VM, reference interpreter, and native output agree on stdout, stderr, traps,
+  exit codes, and contracts for every conformance test.
+- Startup and binary size stay within `spec/budgets.toml`; single-threaded
+  programs do not initialize heavy runtime state.
+
+### Compile speed
+
+The default build path must be C/Go-fast and must not invoke LLVM or expensive
+whole-program optimization. Initial budgets, calibrated after Phase 0:
+
+- Hello check stays well under 10 ms; native hello build under 100 ms.
+- Cold stdlib build under a few seconds on CI hardware.
+- A medium (~100-file) package checks/builds in single-digit seconds cold,
+  with near-linear per-core parallel speedup across independent packages.
+- Incremental single-file edit rebuild under 200 ms for a small/medium package.
+- Generic monomorphization/instantiation time is bounded and cached; no
+  superlinear generic explosion.
+- Emitted C, IR, bytecode, cache keys, and artifacts are deterministic and
+  reproducible.
+
+### Safety
+
+- Safe code has no undefined behavior and no data races; bounds, overflow,
+  division, null/deref, and ownership violations trap or are rejected with
+  registered diagnostics.
+- `unchecked` is a small, explicit, proof/waiver-gated boundary used by
+  runtime/stdlib/FFI only; every site is reported and audited.
+- FFI ownership, allocator, ABI, layout, callback, and thread-entry rules are
+  explicit and tested with C interop programs.
+- Every semantic rule has spec text, grammar/diagnostics, conformance tests,
+  negative tests, and where applicable proof obligations.
+- Sanitizers, TSan concurrency stress/litmus tests, fuzzing, property tests,
+  mutation tests, and soundness tests are part of the default gate or a
+  documented nightly gate with blocking regressions.
+
+## Phases
+
+### Phase 0 — Measurement, scope freeze, and profiling (first sprint)
+
+Do this before optimizing the emitter or adding the large safety surface.
+
+1. **Fix the benchmark gate.** Scale the runtime corpus above the timing floor
+   (or measure normalized CPU work/iterations); report median and variance;
+   fail on C/Rust tolerance regressions without a masking floor.
+2. **Add compile-time benchmarks.** Cold stdlib, medium multi-module package,
+   generic-heavy package, clean vs cached, incremental one-file edit, and
+   `-j1` vs `-jN` scaling. Record wall time and peak memory.
+3. **Profile current slow benchmarks.** Classify `fib`, `struct`, `vec`, and
+   `strings` overhead into checks, aggregate/tag lowering, runtime calls,
+   allocation/copy, generic specialization, or generated-C shape.
+4. **Freeze the production scope RFC set.** Decide and write RFCs for:
+   ownership/lifetimes/`Drop`, slices/pointers/`unchecked`, error values/`?`,
+   FFI, generic constraints/traits, concurrency payloads/guards, packages/
+   separate compilation, and backend strategy. Explicitly list post-1.0
+   deferrals (for example tracing GC, macros, and async/M:N core syntax).
+5. **Establish the safety baseline.** Inventory existing `unchecked` surfaces
+   (C runtime/stdlib/compiler), add progress/preservation property tests,
+   mutation-test the conformance corpus, and record sanitizer/fuzzer coverage.
+
+Exit gate: reproducible performance and compile-time baselines; ranked
+bottleneck list; accepted production-scope RFCs; benchmark gate cannot pass
+while a scaled workload misses its tolerance.
+
+### Phase 1 — Complete the safety model (M6)
+
+Goal: Rust-equivalent safety guarantees in safe code, with one explicit unsafe
+boundary. Do not add a second overlapping ownership or error mechanism.
+
+1. **Ownership and lifetimes.** Choose one model and specify it fully.
+   Recommended direction: value semantics plus explicit moves, deterministic
+   `Drop`/RAII, non-escaping references governed by lexical/lifetime borrow
+   checking, optional explicit `Rc`/`Arc` library types, no tracing GC.
+   References in locals, fields, and returns are accepted only where the rules
+   prove non-escaping/valid; unsafe escape requires `unchecked`.
+2. **Resource management and cost model.** Implement `Drop`/destructors,
+   move-out from aggregates and fields, non-Copy generic collections,
+   explicit allocator/arena interfaces, and documented copy/allocation costs.
+   Never introduce hidden boxing, copying, or GC.
+3. **Unsafe boundary.** Add `unchecked` blocks with required invariant/proof
+   annotations, a waiver registry, a complete site report, and tests showing
+   safe code cannot reach unchecked behavior without an explicit token.
+4. **Errors.** Add `Result`/`?` propagation for fallible production code; keep
+   exceptions out of the language.
+5. **Abstraction.** Add the minimal static-dispatch generic constraint/trait
+   mechanism needed for production stdlib and user libraries, monomorphized
+   through the cache. Reject HM inference, user operator overloading, macros,
+   and dynamic dispatch by default; respect `spec/budgets.toml`.
+6. **FFI contract.** Implement `@repr(c)` layout assertions, pointer/string/
+   slice mapping, callbacks, C→Aegir exports, explicit ownership/allocator
+   transfer, generated C headers, and compiled C interop tests. Keep raw calls
+   inside the unsafe boundary with safe stdlib wrappers.
+7. **Concurrency safety.** Complete generic `Send`/`Share` derivation and
+   opt-out rules, generic channel/mutex/atomic payloads, RAII guards, scoped
+   threads, documented channel close/order rules, and trap-in-thread behavior.
+   Default to 1:1 OS threads; async/M:N remains an opt-in library/feature.
+8. **Soundness gate.** Specify typing/borrow rules normatively; add progress/
+   preservation property tests, negative conformance diagnostics, fuzz targets,
+   mutation tests, ASan/UBSan/TSan runs, and translation validation of IR/optimizer
+   transformations. Document the trusted computing base and every waiver.
+
+Exit gate: no known safe-code UB or data race; all new rules have spec,
+diagnostics, conformance/negative tests, and docs; C interop/FFI suite passes;
+every `unchecked` site has a proof/invariant or approved waiver; full gate
+passes under debug/release/ASan/TSan.
+
+### Phase 2 — Runtime performance and codegen (M7)
+
+Start IR/codegen work once Phase 1's type/memory RFCs fix the IR shape; do not
+optimize the old emitter against a semantics that will change.
+
+1. **IR and analyses.** Move the typed IR to a verifier-checked SSA/CFG form
+   with spans. Add range/flow/escape analyses for proven bounds/overflow/
+   division check elision, small-function inlining, constant folding, DCE,
+   scalar replacement, and explicit copy/ownership lowering.
+2. **Optimizer invariants.** Verify the module before and after every pass;
+   preserve trap semantics; add optimizer equivalence goldens/property tests;
+   expose per-function check-elision statistics.
+3. **C emitter quality first.** Emit idiomatic C with typed locals, direct
+   calls, simple control flow, minimal tag unions/temporaries, and inline hot
+   runtime helpers. Fix the profiled `fib`/`struct`/`vec`/`strings` taxes
+   before introducing a heavier backend.
+4. **Runtime tuning.** Add allocator/arena fast paths, allocation-free slice/
+   string operations on hot paths, non-Copy collections, tuned channels/
+   mutexes, bounded startup, and small footprint. Keep runtime helpers
+   overflow-checked and sanitizer-clean.
+5. **Backend tiering.** Keep the C emitter + system `cc -O2` as the default
+   release backend for compile speed and C-level runtime. Add an optional LLVM
+   backend behind the same verified IR for peak hot-code/PGO/LTO workloads;
+   never make LLVM the default compile path. Add direct x86-64/ARM64 codegen
+   only if startup/compile-speed/self-hosting requirements require it.
+6. **Benchmark corpus.** Cover recursion/tail calls, structs/arrays, hashing,
+   strings, allocation/collections, generic code, threads/channels, FFI,
+   startup, and binary size, all scaled above the timing floor.
+
+Exit gate: all scaled runtime benchmarks meet the C/Rust tolerances with
+safety checks enabled; no regression in VM/ref/native parity; optimizer proofs
+and trap-preservation tests pass; check-elision reports account for removed
+checks.
+
+### Phase 3 — Fast compile and package architecture (M8)
+
+1. **Separate compilation.** Define stable per-package interface descriptors
+   (exports, types, generic signatures, ABI/layout hashes) and emit/cache
+   per-package IR/object artifacts. Cache monomorphizations by instantiation
+   key so generics do not force whole-program compilation.
+2. **Incremental and parallel builds.** Schedule the package DAG in parallel,
+   rebuild only changed packages and interface dependents, precompile stdlib/
+   runtime, and key caches by compiler/IR/ABI/target/flags/features/dependency
+   interface hashes. Cross-package inlining/LTO is optional, not required for
+   correctness.
+3. **Frontend speed.** Reduce redundant module loading/parsing/sema work,
+   interning/arena allocation churn, and generic instantiation cost; preserve
+   bounded error recovery and diagnostics. Measure per-LOC throughput and
+   scaling.
+4. **Packages for production.** Add deterministic version resolution and
+   git/registry HTTPS fetch with checksums/signatures, lock/vendor/offline/
+   audit, archive path-escape hardening, and no arbitrary build scripts.
+   Single-file `lang run` remains manifest-free.
+5. **Compile budgets in CI.** Encode the production compile budgets in the
+   benchmark gate and fail on regressions; test determinism/reproducibility
+   across clean caches and parallel jobs.
+
+Exit gate: medium-package cold/incremental/parallel budgets pass; dependency
+interface changes invalidate only dependents; cache corruption/offline/tarball
+security tests pass; emitted artifacts are deterministic.
+
+### Phase 4 — Full self-hosting, hardening, and 1.0 (M9)
+
+Freeze the 1.0 language surface before porting the full compiler; otherwise
+every semantic change must be implemented twice.
+
+1. **Full self-host or explicit host decision.** Bring `bootstrap/` to full-
+   language parity (compiler, optimizer, emitter, tools/LSP/verify as scoped),
+   enforce stage1/stage2/stage3 fixpoint, host-vs-self-hosted diagnostic and
+   behavior parity, and full gates. Retire the host compiler only after two
+   consecutive self-built releases and a tested rollback path; otherwise record
+   the host compiler as an intentional permanent part of the TCB.
+2. **Platforms and releases.** Support Linux x86-64/ARM64 first; add macOS/
+   Windows only with tested CI jobs. Harden release artifacts with checksums/
+   signatures, SBOM/provenance, reproducible builds, versioned docs, yank/
+   rollback policy, and debug/profiling workflows.
+3. **Security and reliability.** Run continuous fuzzing, long mutation/
+   sanitizer jobs, an external audit, and CVE/disclosure/response processes.
+   Publish a TCB and `unchecked` audit; enforce dependency/tarball integrity.
+4. **Real-world proof and 1.0.** Ship non-trivial applications and a public
+   library/benchmark corpus, maintain compatibility/migration corpora, and
+   require two clean release cycles with no P0/P1 known issues before declaring
+   1.0 and freezing semver/ABI guarantees.
+
+Exit gate: full language/tooling gate green on supported platforms; external
+audit and fuzzing/sanitizer campaigns clean; reproducible signed releases;
+production pilot evidence; 1.0 stability and compatibility contracts published.
+
+## Non-negotiables for every phase
+
+- **Safety first:** never disable checks for speed; prove elision. `unchecked`
+  requires a proof/invariant or approved waiver and is reported.
+- **One language surface:** no duplicate syntax/semantics, no hidden allocation/
+  copying/GC, no macro/build-script escape hatch in core; preserve simplicity
+  budgets and update complexity reports for every addition.
+- **Tiered speed:** dev VM/check fast; default release C backend fast; optional
+  LLVM/PGO/LTO only for peak workloads, never the default path.
+- **One gate:** every feature lands with spec/grammar/diagnostics/conformance/
+  property/benchmark impact and passes `make gate` (plus sanitizer/TSan/fuzz
+  jobs where relevant); CI must not use weaker checks than local `make gate`.
+- **Ordering:** measurement and scope freeze first; safety semantics before
+  final IR/codegen optimization; separate compilation before registry/ecosystem
+  scale; full self-hosting after the surface freeze.
