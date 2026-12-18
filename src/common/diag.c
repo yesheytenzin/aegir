@@ -94,6 +94,10 @@ const char *diag_code_str(DiagCode code) {
     case E0345: return "E0345";
     case E0346: return "E0346";
     case E0347: return "E0347";
+    case E0348: return "E0348";
+    case E0349: return "E0349";
+    case E0350: return "E0350";
+    case E0351: return "E0351";
     }
     return "";
 }
@@ -162,6 +166,10 @@ const char *diag_base_message(DiagCode code) {
     case E0345: return "invalid package manifest";
     case E0346: return "package resolution error";
     case E0347: return "removed or changed syntax";
+    case E0348: return "invalid error propagation";
+    case E0349: return "invalid drop declaration";
+    case E0350: return "invalid unchecked boundary";
+    case E0351: return "invalid attribute or layout";
     }
     return "";
 }

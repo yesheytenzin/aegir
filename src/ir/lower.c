@@ -9,6 +9,7 @@
 #include "sema/sema.h"
 
 #define LOWER_MAX_LOOPS 300u
+#define LOWER_MAX_DROP_SCOPES 300u
 
 typedef struct InsVec {
     BcInstr *items;
@@ -24,7 +25,14 @@ typedef struct LoopFrame {
     uint32_t *continue_patches;
     size_t continue_count;
     size_t continue_cap;
+    size_t drop_mark;
 } LoopFrame;
+
+typedef struct DropEntry {
+    uint32_t value_slot;
+    uint32_t flag_slot;
+    uint32_t drop_fn;
+} DropEntry;
 
 typedef struct Lower {
     const Program *prog;
@@ -38,6 +46,13 @@ typedef struct Lower {
     InsVec code;
     LoopFrame loops[LOWER_MAX_LOOPS];
     size_t loop_top;
+    DropEntry *drops;
+    size_t ndrops;
+    size_t drops_cap;
+    size_t drop_scope_marks[LOWER_MAX_DROP_SCOPES + 1u];
+    size_t drop_scope_top;
+    uint32_t *slot_flag;
+    size_t slot_flag_n;
 } Lower;
 
 AEGIR_NORETURN static void lower_fail(const char *detail) {
@@ -330,8 +345,87 @@ static BcOp eq_opcode(BinOp op, TypeId t) {
     lower_fail("invalid equality operand type");
 }
 
+static uint32_t lower_drop_fn_index(const Lower *l, TypeId t) {
+    const TypeDef *td;
+    if (l->prog == NULL || (size_t)t >= l->prog->ntypes) {
+        return UINT32_MAX;
+    }
+    td = &l->prog->types[t];
+    if (td->kind != TY_STRUCT || td->st == NULL ||
+        td->st->drop_fn == NULL) {
+        return UINT32_MAX;
+    }
+    return td->st->drop_fn->index;
+}
+
+static void drop_scope_push(Lower *l) {
+    if (l->drop_scope_top >= LOWER_MAX_DROP_SCOPES) {
+        lower_fail("drop scope nesting overflow during lowering");
+    }
+    l->drop_scope_marks[l->drop_scope_top++] = l->ndrops;
+}
+
+static void drop_add(Lower *l, uint32_t value_slot, uint32_t flag_slot,
+                     uint32_t drop_fn) {
+    if (l->ndrops == l->drops_cap) {
+        size_t new_cap = l->drops_cap == 0 ? 8u : l->drops_cap * 2u;
+        DropEntry *tmp;
+        if (new_cap < l->drops_cap ||
+            new_cap > SIZE_MAX / sizeof(DropEntry)) {
+            lower_fail("drop tracking table overflow");
+        }
+        tmp = (DropEntry *)realloc(l->drops, new_cap * sizeof(DropEntry));
+        if (tmp == NULL) {
+            lower_fail("out of memory tracking drops");
+        }
+        l->drops = tmp;
+        l->drops_cap = new_cap;
+    }
+    l->drops[l->ndrops].value_slot = value_slot;
+    l->drops[l->ndrops].flag_slot = flag_slot;
+    l->drops[l->ndrops].drop_fn = drop_fn;
+    l->ndrops++;
+}
+
+static void emit_drop_entry(Lower *l, const DropEntry *d) {
+    uint32_t jfalse;
+    uint32_t end_label;
+    (void)emit(l, BC_LOAD, d->flag_slot, 0);
+    jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
+    emit_push_bool(l, false);
+    (void)emit(l, BC_STORE, d->flag_slot, 0);
+    (void)emit(l, BC_LOAD, d->value_slot, 0);
+    (void)emit(l, BC_CALL, d->drop_fn, 0);
+    end_label = (uint32_t)l->code.len;
+    patch(l, jfalse, end_label);
+}
+
+static void emit_drops_to(Lower *l, size_t mark) {
+    size_t i = l->ndrops;
+    while (i > mark) {
+        i--;
+        emit_drop_entry(l, &l->drops[i]);
+    }
+}
+
+static void drop_scope_pop(Lower *l) {
+    size_t mark;
+    if (l->drop_scope_top == 0) {
+        lower_fail("drop scope underflow during lowering");
+    }
+    mark = l->drop_scope_marks[--l->drop_scope_top];
+    emit_drops_to(l, mark);
+    l->ndrops = mark;
+}
+
+static void emit_all_active_drops(Lower *l) {
+    emit_drops_to(l, 0);
+}
+
 static void lower_expr(Lower *l, Expr *e);
 static void lower_stmt(Lower *l, Stmt *st);
+static void emit_contract_clauses(Lower *l, ContractClause *clauses,
+                                  size_t nclauses, ContractKind kind);
 
 static void lower_expr(Lower *l, Expr *e) {
     if (e == NULL) {
@@ -360,6 +454,14 @@ static void lower_expr(Lower *l, Expr *e) {
     }
     case EX_VAR:
         (void)emit(l, BC_LOAD, e->local_slot, 0);
+        if (e->moved_out && l->slot_flag != NULL &&
+            (size_t)e->local_slot < l->slot_flag_n) {
+            uint32_t flag = l->slot_flag[e->local_slot];
+            if (flag != UINT32_MAX) {
+                emit_push_bool(l, false);
+                (void)emit(l, BC_STORE, flag, 0);
+            }
+        }
         break;
     case EX_CALL: {
         size_t i;
@@ -594,6 +696,45 @@ static void lower_expr(Lower *l, Expr *e) {
                    (uint64_t)e->u.array_lit.count);
         break;
     }
+    case EX_TRY: {
+        TypeId en_ty = (TypeId)e->try_enum_type;
+        TypeId ret_ty = (TypeId)e->try_ret_type;
+        uint32_t temp = e->try_temp_slot;
+        uint32_t jfalse;
+        uint32_t ok_label;
+        lower_expr(l, e->u.try_expr.operand);
+        set_loc(l, e->u.try_expr.q_offset);
+        (void)emit(l, BC_STORE, temp, 0);
+        (void)emit(l, BC_LOAD, temp, 0);
+        (void)emit(l, BC_ENUM_TAG, (uint32_t)en_ty, 0);
+        (void)emit(l, BC_PUSH_U32, 0, (uint64_t)e->try_err_variant);
+        (void)emit(l, BC_EQ_U32, 0, 0);
+        jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
+        (void)emit(l, BC_LOAD, temp, 0);
+        (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)en_ty,
+                   e->try_err_variant);
+        (void)emit(l, BC_ENUM_NEW, (uint32_t)ret_ty,
+                   ((uint64_t)1u << 32) | (uint64_t)e->try_err_variant);
+        if (l->cur_fd != NULL && l->cur_fd->result_slot != UINT32_MAX) {
+            (void)emit(l, BC_STORE, l->cur_fd->result_slot, 0);
+        }
+        if (l->cur_fd != NULL) {
+            emit_contract_clauses(l, l->cur_fd->clauses,
+                                  l->cur_fd->nclauses,
+                                  CONTRACT_ENSURES);
+        }
+        emit_all_active_drops(l);
+        if (l->cur_fd != NULL && l->cur_fd->result_slot != UINT32_MAX) {
+            (void)emit(l, BC_LOAD, l->cur_fd->result_slot, 0);
+        }
+        (void)emit(l, BC_RETURN_VALUE, 0, 0);
+        ok_label = (uint32_t)l->code.len;
+        patch(l, jfalse, ok_label);
+        (void)emit(l, BC_LOAD, temp, 0);
+        (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)en_ty,
+                   (uint64_t)e->try_ok_variant);
+        break;
+    }
     }
 }
 
@@ -607,8 +748,30 @@ static void lower_block_items(Lower *l, Stmt *block) {
 static void lower_assign(Lower *l, Stmt *st) {
     Expr *target = st->u.assign.target;
     if (target->kind == EX_VAR) {
+        uint32_t slot = target->local_slot;
+        uint32_t flag = UINT32_MAX;
+        uint32_t dfn = lower_drop_fn_index(l, target->resolved_type);
+        if (l->slot_flag != NULL && (size_t)slot < l->slot_flag_n) {
+            flag = l->slot_flag[slot];
+        }
         lower_expr(l, st->u.assign.value);
-        (void)emit(l, BC_STORE, target->local_slot, 0);
+        if (flag != UINT32_MAX && dfn != UINT32_MAX) {
+            uint32_t jfalse;
+            uint32_t end_label;
+            (void)emit(l, BC_LOAD, flag, 0);
+            jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
+            emit_push_bool(l, false);
+            (void)emit(l, BC_STORE, flag, 0);
+            (void)emit(l, BC_LOAD, slot, 0);
+            (void)emit(l, BC_CALL, dfn, 0);
+            end_label = (uint32_t)l->code.len;
+            patch(l, jfalse, end_label);
+            (void)emit(l, BC_STORE, slot, 0);
+            emit_push_bool(l, true);
+            (void)emit(l, BC_STORE, flag, 0);
+        } else {
+            (void)emit(l, BC_STORE, slot, 0);
+        }
     } else if (target->kind == EX_FIELD) {
         Expr *base = target->u.field.base;
         TypeId base_ty = base->resolved_type;
@@ -713,12 +876,30 @@ static void lower_stmt(Lower *l, Stmt *st) {
     set_loc(l, st->span.offset);
     switch (st->kind) {
     case ST_BLOCK:
+        drop_scope_push(l);
         lower_block_items(l, st);
+        drop_scope_pop(l);
         break;
-    case ST_LOCAL:
+    case ST_LOCAL: {
+        uint32_t slot = st->u.local.slot;
+        uint32_t flag = st->u.local.drop_flag_slot;
         lower_expr(l, st->u.local.init);
-        (void)emit(l, BC_STORE, st->u.local.slot, 0);
+        (void)emit(l, BC_STORE, slot, 0);
+        if (flag != UINT32_MAX) {
+            uint32_t dfn = lower_drop_fn_index(
+                l, st->u.local.type.resolved);
+            if (dfn == UINT32_MAX) {
+                lower_fail("missing drop function during lowering");
+            }
+            if (l->slot_flag != NULL && (size_t)slot < l->slot_flag_n) {
+                l->slot_flag[slot] = flag;
+            }
+            emit_push_bool(l, true);
+            (void)emit(l, BC_STORE, flag, 0);
+            drop_add(l, slot, flag, dfn);
+        }
         break;
+    }
     case ST_IF: {
         uint32_t jfalse;
         lower_expr(l, st->u.if_s.cond);
@@ -816,6 +997,7 @@ static void lower_stmt(Lower *l, Stmt *st) {
         }
         lf = &l->loops[l->loop_top++];
         lf->continue_target = continue_target;
+        lf->drop_mark = l->ndrops;
         lf->break_patches = NULL;
         lf->break_count = 0;
         lf->break_cap = 0;
@@ -849,6 +1031,7 @@ static void lower_stmt(Lower *l, Stmt *st) {
         if (l->loop_top >= LOWER_MAX_LOOPS) {
             lower_fail("loop nesting overflow during lowering");
         }
+        drop_scope_push(l);
         if (st->u.for_s.init != NULL) {
             lower_stmt(l, st->u.for_s.init);
         }
@@ -856,6 +1039,7 @@ static void lower_stmt(Lower *l, Stmt *st) {
         lower_expr(l, st->u.for_s.cond);
         jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
         lf = &l->loops[l->loop_top++];
+        lf->drop_mark = l->ndrops;
         lf->continue_target = 0;
         lf->break_patches = NULL;
         lf->break_count = 0;
@@ -880,6 +1064,7 @@ static void lower_stmt(Lower *l, Stmt *st) {
         free(lf->break_patches);
         free(lf->continue_patches);
         l->loop_top--;
+        drop_scope_pop(l);
         break;
     }
     case ST_RETURN:
@@ -893,6 +1078,7 @@ static void lower_stmt(Lower *l, Stmt *st) {
                                       l->cur_fd->nclauses,
                                       CONTRACT_ENSURES);
             }
+            emit_all_active_drops(l);
             if (l->cur_fd != NULL && l->cur_fd->result_slot != UINT32_MAX) {
                 (void)emit(l, BC_LOAD, l->cur_fd->result_slot, 0);
             }
@@ -903,6 +1089,7 @@ static void lower_stmt(Lower *l, Stmt *st) {
                                       l->cur_fd->nclauses,
                                       CONTRACT_ENSURES);
             }
+            emit_all_active_drops(l);
             (void)emit(l, BC_RETURN_VOID, 0, 0);
         }
         break;
@@ -911,6 +1098,7 @@ static void lower_stmt(Lower *l, Stmt *st) {
         if (l->loop_top == 0) {
             lower_fail("break outside loop during lowering");
         }
+        emit_drops_to(l, l->loops[l->loop_top - 1].drop_mark);
         j = emit(l, BC_JMP, 0, 0);
         loop_break_add(l, &l->loops[l->loop_top - 1], j);
         break;
@@ -921,6 +1109,7 @@ static void lower_stmt(Lower *l, Stmt *st) {
         if (l->loop_top == 0) {
             lower_fail("continue outside loop during lowering");
         }
+        emit_drops_to(l, l->loops[l->loop_top - 1].drop_mark);
         j = emit(l, BC_JMP, 0, 0);
         lf = &l->loops[l->loop_top - 1];
         if (lf->continue_count == lf->continue_cap) {
@@ -939,17 +1128,28 @@ static void lower_stmt(Lower *l, Stmt *st) {
     case ST_ASSIGN:
         lower_assign(l, st);
         break;
-    case ST_EXPR:
+    case ST_EXPR: {
+        TypeId ety;
         lower_expr(l, st->u.expr_s.expr);
-        if (st->u.expr_s.expr->resolved_type == TID_INVALID) {
+        ety = st->u.expr_s.expr->resolved_type;
+        if (ety == TID_INVALID) {
             lower_fail("expression statement has no resolved type");
         }
-        if (st->u.expr_s.expr->resolved_type != TID_VOID) {
-            (void)emit(l, BC_POP, 0, 0);
+        if (ety != TID_VOID) {
+            uint32_t dfn = lower_drop_fn_index(l, ety);
+            if (dfn != UINT32_MAX) {
+                (void)emit(l, BC_CALL, dfn, 0);
+            } else {
+                (void)emit(l, BC_POP, 0, 0);
+            }
         }
         break;
+    }
     case ST_MATCH:
         lower_match(l, st);
+        break;
+    case ST_UNCHECKED:
+        lower_stmt(l, st->u.unchecked_s.body);
         break;
     case ST_EMPTY:
         break;
@@ -1150,7 +1350,8 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
         bf->nparams = (uint32_t)fd->nparams;
         bf->local_count = fd->local_count;
         bf->ret_type = fd->ret_type_id;
-        bf->flags = fd->is_extern ? BC_FUNC_EXTERN : 0u;
+        bf->flags = fd->is_extern ? BC_FUNC_EXTERN :
+                    (fd->is_export ? BC_FUNC_EXPORT : 0u);
         if (fd->is_extern) {
             if (fd->body != NULL || fd->local_count != fd->nparams) {
                 bc_module_destroy(mod);
@@ -1224,6 +1425,43 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
         l.loop_top = 0;
         l.cur_line = 0;
         l.cur_col = 0;
+        l.ndrops = 0;
+        l.drop_scope_top = 0;
+        l.slot_flag_n = (size_t)bf->local_count;
+        l.slot_flag = NULL;
+        if (l.slot_flag_n > 0) {
+            size_t si;
+            l.slot_flag = (uint32_t *)malloc(l.slot_flag_n * sizeof(uint32_t));
+            if (l.slot_flag == NULL) {
+                bc_module_destroy(mod);
+                free(mod);
+                *err = "out of memory lowering drops";
+                return false;
+            }
+            for (si = 0; si < l.slot_flag_n; si++) {
+                l.slot_flag[si] = UINT32_MAX;
+            }
+        }
+        drop_scope_push(&l);
+        for (li = 0; li < (size_t)fd->nparams; li++) {
+            uint32_t flag = UINT32_MAX;
+            if (fd->param_drop_flags != NULL) {
+                flag = fd->param_drop_flags[li];
+            }
+            if (flag != UINT32_MAX) {
+                uint32_t dfn = lower_drop_fn_index(
+                    &l, fd->params[li].type.resolved);
+                if (dfn == UINT32_MAX) {
+                    lower_fail("missing parameter drop function");
+                }
+                if ((size_t)li < l.slot_flag_n) {
+                    l.slot_flag[li] = flag;
+                }
+                emit_push_bool(&l, true);
+                (void)emit(&l, BC_STORE, flag, 0);
+                drop_add(&l, (uint32_t)li, flag, dfn);
+            }
+        }
         set_loc(&l, fd->name_offset);
         if (fd->old_slots != NULL) {
             size_t oi;
@@ -1237,6 +1475,7 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
         emit_contract_clauses(&l, fd->clauses, fd->nclauses,
                               CONTRACT_REQUIRES);
         lower_block_items(&l, fd->body);
+        drop_scope_pop(&l);
         if (bf->ret_type == TID_VOID) {
             emit_contract_clauses(&l, fd->clauses, fd->nclauses,
                                   CONTRACT_ENSURES);
@@ -1244,6 +1483,13 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
         } else {
             (void)emit(&l, BC_TRAP_INTERNAL, 0, 0);
         }
+        free(l.slot_flag);
+        l.slot_flag = NULL;
+        l.slot_flag_n = 0;
+        free(l.drops);
+        l.drops = NULL;
+        l.ndrops = 0;
+        l.drops_cap = 0;
         bf->code = l.code.items;
         bf->code_len = l.code.len;
         if (bf->code_len == 0) {

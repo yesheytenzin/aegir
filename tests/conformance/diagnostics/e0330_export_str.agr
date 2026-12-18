@@ -1,0 +1,8 @@
+// test: exported extern "C" function signature must be FFI-safe
+// expect-error: E0330
+extern "C" i32 bad_export(str s) {
+    return 0;
+}
+i32 main() {
+    return 0;
+}

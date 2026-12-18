@@ -169,6 +169,7 @@ typedef struct BcTypeDef {
 } BcTypeDef;
 
 #define BC_FUNC_EXTERN 1u
+#define BC_FUNC_EXPORT 2u
 
 typedef struct BcFunction {
     uint32_t nparams;

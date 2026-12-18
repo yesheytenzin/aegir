@@ -74,6 +74,19 @@ All notable changes to Aegir are documented here. Versions use
   `docs/reference/stability.md`, `benchmarks/README.md`, README, and
   `scripts/ci-local.sh`/CI are updated accordingly.
 
+### Production-track Phase 1 safety model
+
+- `Result` error propagation postfix `?` (`E0348`) with type checking, VM/native/reference lowering/parity, early-return `ensures`+drop behavior, and conformance/negative tests.
+- Deterministic `drop Type { ... }` destructors/RAII (`E0349`): hidden drop flags, drop on scope exit/return/break/continue/`?`/reassignment/temporary discard/parameter exit, reverse declaration order, no double drops, no bytecode format change; move-out of non-Copy aggregate fields with conservative E0401 use-after-move.
+- Explicit `unchecked "annotation" { ... }` boundary blocks (`E0350`) with required non-empty invariant/proof or `waiver: <id>` annotations, `spec/unchecked-waivers.toml` registry, `lang audit [paths...] [--json] [--waivers <path>]` site report (text/JSON, exit codes), and a documented stdlib single-owner buffer-release waiver (`stdlib-vec-free-001` in `stdlib/collections/vec.agr`).
+- `@repr(c)` struct attributes (`E0351`), C-layout validation and `_Static_assert` assertions, `extern "C"` Aegir function definitions exported to C, and `lang build --emit=header` generated C headers; compiled C->Aegir interop tests in `tests/ffi/run-ffi-tests.sh`.
+- `stdlib/sync` RAII `MutexGuard` (`mutex_guard`) built on `drop`, with concurrency/TSan conformance coverage (`tests/conformance/concurrency/guard_sync.agr`).
+- New spec sections §03.18, §04.19, §05.14, §07.9–§07.11, §10.5, §11.4, §12.10, §17.9, §18.6; grammar productions `attribute`, `drop_decl`, `unchecked_stmt`; keywords `drop`/`unchecked`; diagnostics `E0348`–`E0351`; budgets updated to 33 keywords, 66 grammar productions, 65 compile diagnostics; migration guide `docs/guide/migration/0.6.0-m6.md` and compatibility §20.7; updated internals/complexity/security/unsafe-audit/trusted-core docs, reference docs, and CLI/help snapshot.
+
+### Remaining deferred
+
+- Trait/interface generic constraints and methods, non-Copy generic collections, raw pointer/string/slice/callback FFI and ownership transfer, reference locals/fields/returns and lifetimes beyond parameter views, generic concurrency payloads/scoped threads, and version lane bump remain deferred as listed in `spec/features.toml`/`spec/00-overview.md`.
+
 ### Changed
 
 - Package cache keys now include IR/ABI/target/check-elision hashes in

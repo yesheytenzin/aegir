@@ -18,6 +18,11 @@ typedef struct EmitCOptions {
 bool emit_c_module(const BcModule *mod, const EmitCOptions *opts,
                    char **out_data, size_t *out_len, const char **err);
 
+/* Emit a C header declaring exported extern "C" functions and @repr(c)
+ * struct types. The caller owns *out_data (free with free()). */
+bool emit_c_header(const Program *prog, const BcModule *mod,
+                   char **out_data, size_t *out_len, const char **err);
+
 /* Stable textual IR/bytecode disassembler used by `lang build --emit=ir` and
  * golden tests. Returns false with *err on allocation failure. */
 bool bc_format_ir(const BcModule *mod, char **out_data, size_t *out_len,

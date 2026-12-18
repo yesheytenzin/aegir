@@ -177,6 +177,14 @@ static void emit_param_type(Buf *b, const BcModule *mod, TypeId id) {
     emit_value_type(b, mod, id);
 }
 
+static void emit_fn_name(Buf *b, const BcFunction *fn, uint32_t idx) {
+    if ((fn->flags & (BC_FUNC_EXTERN | BC_FUNC_EXPORT)) != 0) {
+        buf_bytes(b, fn->name, fn->name_len);
+    } else {
+        buf_fmt(b, "ag_fn_%u", (unsigned)idx);
+    }
+}
+
 static void emit_slot(Buf *b, uint32_t idx, const BcModule *mod, TypeId id) {
     buf_fmt(b, "ag_s[%u].", (unsigned)idx);
     if ((size_t)id < (size_t)mod->ntypes) {
@@ -1014,9 +1022,13 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         if ((fn->flags & BC_FUNC_EXTERN) != 0) {
             continue;
         }
-        buf_fmt(b, "static ");
+        if ((fn->flags & BC_FUNC_EXPORT) == 0) {
+            buf_str(b, "static ");
+        }
         emit_value_type(b, mod, fn->ret_type);
-        buf_fmt(b, " ag_fn_%u(", (unsigned)i);
+        buf_str(b, " ");
+        emit_fn_name(b, fn, i);
+        buf_str(b, "(");
         if (fn->nparams == 0) {
             buf_str(b, "void");
         } else {
@@ -1072,7 +1084,9 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         buf_fmt(b, "static void ag_spawn_trampoline_%u(void *vp) {\n", (unsigned)i);
         buf_fmt(b, "    ag_spawn_args_%u *ag_a = (ag_spawn_args_%u *)vp;\n",
                 (unsigned)i, (unsigned)i);
-        buf_fmt(b, "    ag_fn_%u(", (unsigned)i);
+        buf_str(b, "    ");
+        emit_fn_name(b, fn, i);
+        buf_str(b, "(");
         if (fn->nparams == 0) {
             buf_str(b, "");
         } else {
@@ -1098,9 +1112,13 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         if (!analyze_function(mod, fn, &an, err)) {
             return false;
         }
-        buf_str(b, "static ");
+        if ((fn->flags & BC_FUNC_EXPORT) == 0) {
+            buf_str(b, "static ");
+        }
         emit_value_type(b, mod, fn->ret_type);
-        buf_fmt(b, " ag_fn_%u(", (unsigned)i);
+        buf_str(b, " ");
+        emit_fn_name(b, fn, i);
+        buf_str(b, "(");
         if (fn->nparams == 0) {
             buf_str(b, "void");
         } else {
@@ -1316,12 +1334,8 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                     emit_slot(b, base, mod, callee->ret_type);
                     buf_str(b, " = ");
                 }
-                if ((callee->flags & BC_FUNC_EXTERN) != 0) {
-                    buf_fmt(b, "%.*s(", (int)callee->name_len,
-                            (const char *)callee->name);
-                } else {
-                    buf_fmt(b, "ag_fn_%u(", (unsigned)ins.operand);
-                }
+                emit_fn_name(b, callee, ins.operand);
+                buf_str(b, "(");
                 for (k = 0; k < callee->nparams; k++) {
                     TypeId pt = callee->local_types[k];
                     if (k > 0) {
@@ -1837,12 +1851,251 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     }
     for (i = 0; i < mod->nfuncs; i++) {
         if ((mod->funcs[i].flags & BC_FUNC_EXTERN) == 0) {
-            buf_fmt(b, "    (void)&ag_fn_%u;\n", (unsigned)i);
+            buf_str(b, "    (void)&");
+            emit_fn_name(b, &mod->funcs[i], i);
+            buf_str(b, ";\n");
         }
     }
-    buf_fmt(b, "    int32_t ag_rc = ag_fn_%u();\n", (unsigned)mod->main_index);
+    buf_str(b, "    int32_t ag_rc = ");
+    emit_fn_name(b, &mod->funcs[mod->main_index], mod->main_index);
+    buf_str(b, "();\n");
     buf_str(b, "    return (int)((uint32_t)ag_rc & 0xFFu);\n}\n");
     return !b->failed;
+}
+
+
+static bool header_c_type(Buf *b, const Program *prog, TypeId id) {
+    const char *name = NULL;
+    if ((size_t)id >= prog->ntypes) {
+        return false;
+    }
+    switch (prog->types[id].kind) {
+    case TY_VOID: name = "void"; break;
+    case TY_BOOL: name = "bool"; break;
+    case TY_I32: name = "int32_t"; break;
+    case TY_I64: name = "int64_t"; break;
+    case TY_U32: name = "uint32_t"; break;
+    case TY_U64: name = "uint64_t"; break;
+    case TY_STRUCT: {
+        const StructDecl *sd = prog->types[id].st;
+        if (sd == NULL) {
+            return false;
+        }
+        if (b != NULL) {
+            buf_bytes(b, (const char *)sd->name.data, sd->name.len);
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+    if (b != NULL) {
+        buf_str(b, name);
+    }
+    return true;
+}
+
+static bool header_emit_struct(Buf *b, const Program *prog,
+                               const BcModule *mod, TypeId id, uint8_t *state,
+                               const char **err) {
+    const BcTypeDef *td;
+    const StructDecl *sd;
+    uint32_t fi;
+    TypeLayout tl;
+    if ((size_t)id >= prog->ntypes) {
+        *err = "header type out of range";
+        return false;
+    }
+    td = (const BcTypeDef *)&mod->types[id];
+    if ((TypeKind)td->kind != TY_STRUCT) {
+        return true;
+    }
+    if (state[id] == 2u) {
+        return true;
+    }
+    if (state[id] == 1u) {
+        *err = "recursive repr(c) struct in header";
+        return false;
+    }
+    state[id] = 1u;
+    sd = prog->types[id].st;
+    if (sd == NULL || sd->name.len == 0 || sd->nfields == 0) {
+        *err = "invalid exported struct";
+        return false;
+    }
+    for (fi = 0; fi < td->nfields; fi++) {
+        TypeId ft = td->field_types[fi];
+        if ((size_t)ft < prog->ntypes &&
+            prog->types[ft].kind == TY_STRUCT) {
+            if (!header_emit_struct(b, prog, mod, ft, state, err)) {
+                return false;
+            }
+        } else if (!header_c_type(NULL, prog, ft)) {
+            *err = "unsupported field type in exported struct";
+            return false;
+        }
+    }
+    buf_str(b, "typedef struct ");
+    buf_bytes(b, (const char *)sd->name.data, sd->name.len);
+    buf_str(b, " {\n");
+    for (fi = 0; fi < td->nfields; fi++) {
+        TypeId ft = td->field_types[fi];
+        buf_str(b, "    ");
+        if ((size_t)ft < prog->ntypes &&
+            prog->types[ft].kind == TY_STRUCT) {
+            const StructDecl *fsd = prog->types[ft].st;
+            buf_bytes(b, (const char *)fsd->name.data, fsd->name.len);
+        } else if (!header_c_type(b, prog, ft)) {
+            *err = "unsupported field type in exported struct";
+            return false;
+        }
+        buf_fmt(b, " %.*s;\n", (int)sd->fields[fi].name.len,
+                (const char *)sd->fields[fi].name.data);
+    }
+    buf_str(b, "} ");
+    buf_bytes(b, (const char *)sd->name.data, sd->name.len);
+    buf_str(b, ";\n");
+    if (layout_type(mod, id, &tl)) {
+        buf_str(b, "#if !defined(__cplusplus) && defined(__STDC_VERSION__) && "
+                   "__STDC_VERSION__ >= 201112L\n");
+        buf_fmt(b, "_Static_assert(sizeof(%.*s) == %uu, \"Aegir repr(c) "
+                   "layout: %.*s\");\n",
+                (int)sd->name.len, (const char *)sd->name.data,
+                (unsigned)tl.size, (int)sd->name.len,
+                (const char *)sd->name.data);
+        buf_fmt(b, "_Static_assert(_Alignof(%.*s) == %uu, \"Aegir repr(c) "
+                   "align: %.*s\");\n",
+                (int)sd->name.len, (const char *)sd->name.data,
+                (unsigned)tl.align, (int)sd->name.len,
+                (const char *)sd->name.data);
+        buf_str(b, "#endif\n");
+    }
+    state[id] = 2u;
+    return true;
+}
+
+bool emit_c_header(const Program *prog, const BcModule *mod,
+                   char **out_data, size_t *out_len, const char **err) {
+    Buf b;
+    uint8_t *state;
+    size_t i;
+    size_t ni;
+    *out_data = NULL;
+    *out_len = 0;
+    *err = NULL;
+    if (prog == NULL || mod == NULL || prog->ntypes != mod->ntypes) {
+        *err = "header emission requires a lowered module";
+        return false;
+    }
+    buf_init(&b);
+    buf_str(&b, "/* Generated by Aegir " AEGIR_VERSION
+                "; do not edit. */\n"
+                "#ifndef AEGIR_GENERATED_HEADER\n"
+                "#define AEGIR_GENERATED_HEADER\n"
+                "#include <stdbool.h>\n"
+                "#include <stddef.h>\n"
+                "#include <stdint.h>\n"
+                "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
+    state = (uint8_t *)calloc(prog->ntypes == 0 ? 1u : prog->ntypes, 1u);
+    if (state == NULL) {
+        *err = "out of memory emitting header";
+        buf_free(&b);
+        return false;
+    }
+    /* Emit struct types used by exported signatures first. */
+    for (i = 0; i < prog->nfuncs; i++) {
+        const FunctionDecl *fn = prog->funcs[i];
+        if (!fn->is_export) {
+            continue;
+        }
+        if (fn->ret_type_id != TID_VOID &&
+            (size_t)fn->ret_type_id < prog->ntypes &&
+            prog->types[fn->ret_type_id].kind == TY_STRUCT) {
+            if (!header_emit_struct(&b, prog, mod, fn->ret_type_id, state,
+                                    err)) {
+                free(state);
+                buf_free(&b);
+                return false;
+            }
+        }
+        for (ni = 0; ni < fn->nparams; ni++) {
+            TypeId pt = fn->params[ni].type.resolved;
+            if ((size_t)pt < prog->ntypes &&
+                prog->types[pt].kind == TY_STRUCT) {
+                if (!header_emit_struct(&b, prog, mod, pt, state, err)) {
+                    free(state);
+                    buf_free(&b);
+                    return false;
+                }
+            }
+        }
+    }
+    /* Also expose explicitly annotated @repr(c) structs. */
+    for (i = 0; i < prog->nitems; i++) {
+        if (prog->items[i].kind == TOP_STRUCT) {
+            const StructDecl *sd = (const StructDecl *)prog->items[i].ptr;
+            if (sd->repr_c && !sd->ntype_params && sd->type_id != TID_INVALID &&
+                (size_t)sd->type_id < prog->ntypes) {
+                if (!header_emit_struct(&b, prog, mod, sd->type_id, state,
+                                        err)) {
+                    free(state);
+                    buf_free(&b);
+                    return false;
+                }
+            }
+        }
+    }
+    if (b.len > 0 && b.data[b.len - 1u] != '\n') {
+        buf_str(&b, "\n");
+    }
+    if (b.len > 0 && b.data[b.len - 2u] != '\n') {
+        buf_str(&b, "\n");
+    }
+    for (i = 0; i < prog->nfuncs; i++) {
+        const FunctionDecl *fn = prog->funcs[i];
+        if (!fn->is_export) {
+            continue;
+        }
+        if (!header_c_type(&b, prog, fn->ret_type_id)) {
+            *err = "exported function has unsupported C return type";
+            free(state);
+            buf_free(&b);
+            return false;
+        }
+        buf_str(&b, " ");
+        buf_bytes(&b, (const char *)fn->name.data, fn->name.len);
+        buf_str(&b, "(");
+        if (fn->nparams == 0) {
+            buf_str(&b, "void");
+        } else {
+            for (ni = 0; ni < fn->nparams; ni++) {
+                TypeId pt = fn->params[ni].type.resolved;
+                if (ni > 0) {
+                    buf_str(&b, ", ");
+                }
+                if (!header_c_type(&b, prog, pt)) {
+                    *err = "exported function has unsupported C parameter type";
+                    free(state);
+                    buf_free(&b);
+                    return false;
+                }
+                buf_str(&b, " ");
+                buf_bytes(&b, (const char *)fn->params[ni].name.data,
+                          fn->params[ni].name.len);
+            }
+        }
+        buf_str(&b, ");\n");
+    }
+    buf_str(&b, "\n#ifdef __cplusplus\n}\n#endif\n#endif\n");
+    free(state);
+    if (b.failed) {
+        *err = "out of memory emitting header";
+        buf_free(&b);
+        return false;
+    }
+    *out_data = b.data;
+    *out_len = b.len;
+    return true;
 }
 
 bool emit_c_module(const BcModule *mod, const EmitCOptions *opts,

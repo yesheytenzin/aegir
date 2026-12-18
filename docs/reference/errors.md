@@ -83,7 +83,7 @@ and detail message; the implementation must be repaired. See
 **Base message:** `invalid character`
 
 **Meaning:** a byte or byte sequence is not valid in its context: an unknown
-punctuation character (e.g. `@`, `[`, `]`, `?`, backtick), a single `|`, a
+punctuation character (e.g. `$`, `#`, backtick), a single `|`, a
 non-ASCII byte outside a string/comment, invalid UTF-8, a raw NUL byte
 anywhere, or a raw C0 control byte inside a string literal. (In M1 `.`, `:`,
 `::`, `=>`, and single `&` are valid tokens.) Reported at the offending byte.
@@ -95,7 +95,7 @@ semantic errors).
 **Trigger:**
 
 ```agr,expect_error=E0101
-i32 main() { return 0; } @
+i32 main() { return 0; } $
 ```
 
 **Fix:** remove or replace the character; write strings with escapes (`\n`,
@@ -3074,6 +3074,139 @@ i32 main() {
 The suppression is valid (the empty block is intentionally suppressed).
 
 Spec: §17.2, §09.6.
+
+### <a id="E0348"></a>E0348 — invalid error propagation
+
+**Base message:** `invalid error propagation`
+
+**Meaning:** the postfix `?` operator was applied to a value whose type is not
+`Result[T, E]`, or inside a function whose declared return type is not the
+exact same `Result[T, E]` (same `T` and `E`; no implicit conversion or `From`
+trait exists). Reported at the `?` token.
+
+**Fix:** make the enclosing function return the matching `Result[T, E]`, or
+inspect the value with `match`/`result_is_ok`/`result_unwrap_or`.
+
+```agr
+Result[i32, str] parse_pos(i32 x) {
+    if (x < 0) {
+        return Result[i32, str]::Err("negative");
+    }
+    return Result[i32, str]::Ok(x + 1);
+}
+
+Result[i32, str] twice(i32 x) {
+    i32 a = parse_pos(x)?;
+    i32 b = parse_pos(a)?;
+    return Result[i32, str]::Ok(b);
+}
+
+i32 main() {
+    Result[i32, str] r = twice(2);
+    print_bool(result_is_ok[i32, str](r)); print_nl(); // expect: true
+    return 0;
+}
+```
+
+Expected output: `true`.
+
+Spec: §03.18, §04.19.
+
+### <a id="E0349"></a>E0349 — invalid drop declaration
+
+**Base message:** `invalid drop declaration`
+
+**Meaning:** a `drop Type { ... }` destructor names a type that is not a
+non-generic struct, duplicates an existing destructor for that type, moves
+`self` in its body, moves a field out of a drop-typed value, or a struct
+field/enum payload directly stores a type that has a destructor (drop-typed
+values live in locals, parameters, and returns in this model).
+
+**Fix:** declare one destructor per non-generic struct; in the destructor read
+fields through `self.field` and call helpers with Copy fields; keep drop-typed
+values out of aggregate fields/payloads.
+
+```agr
+struct Res { i32 id; }
+drop Res {
+    print_i32(self.id);
+    print_nl();
+}
+
+i32 main() {
+    Res r = Res { id: 4 };
+    print_str("body"); print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+body
+4
+```
+
+The destructor runs deterministically before the function returns.
+
+Spec: §07.9, §07.10.
+
+### <a id="E0350"></a>E0350 — invalid unchecked boundary
+
+**Base message:** `invalid unchecked boundary`
+
+**Meaning:** an `unchecked "<annotation>" { ... }` block has an empty
+annotation or an annotation containing a decoded NUL byte. Every unchecked
+site requires a non-empty invariant/proof annotation; `waiver: <id>`
+annotations are validated by `lang audit` against the waiver registry.
+
+**Fix:** write a non-empty proof/invariant or a waiver reference, e.g.
+`unchecked "proof: bounds checked by caller" { ... }` or
+`unchecked "waiver: stdlib-vec-free-001" { ... }`.
+
+```agr
+i32 main() {
+    i32 x = 0;
+    unchecked "invariant: x remains 0" {
+        x = 0;
+    }
+    print_i32(x); print_nl(); // expect: 0
+    return 0;
+}
+```
+
+Expected output: `0`.
+
+Spec: §05.14, §07.11.
+
+### <a id="E0351"></a>E0351 — invalid attribute or layout
+
+**Base message:** `invalid attribute or layout`
+
+**Meaning:** an `@` attribute is not exactly `@repr(c)`, does not precede a
+`struct` declaration, is applied to a generic struct, or a `@repr(c)` struct
+has a field that is not C-compatible (`bool`, integer, flat C struct, or
+array as permitted by the C layout rules). `@repr(c)` layout is asserted by
+generated C `_Static_assert`s and by `--emit=header`.
+
+**Fix:** write `@repr(c) struct Name { ... }` with C-compatible fields.
+
+```agr
+@repr(c) struct Pair {
+    i32 a;
+    i64 b;
+}
+
+i32 main() {
+    Pair p = Pair { a: 1, b: 2 };
+    print_i32(p.a); print_nl(); // expect: 1
+    return 0;
+}
+```
+
+Expected output: `1`.
+
+Spec: §11.4.
 
 ### <a id="E0347"></a>E0347 — removed or changed syntax
 

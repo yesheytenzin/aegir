@@ -39,7 +39,10 @@ justified by tests, verification, or an explicit waiver.
   compiled by the same compiler; checksums and optional Ed25519 signatures
   verified, archive extraction hardened, hashes checked against lock/vendor
   checksums; no package build scripts or shell execution.
-* **`unchecked` / raw pointers**: absent in M5 (including stdlib).
+* **`unchecked` blocks**: explicit, annotation-gated sites reported by
+  `lang audit` and validated against `spec/unchecked-waivers.toml`; the stdlib
+  uses a documented single-owner buffer-release waiver. Raw pointers, C string
+  callback FFI, and ownership transfer remain absent/deferred.
 
 ## Changes to the TCB
 

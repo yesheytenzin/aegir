@@ -42,6 +42,8 @@ typedef enum TokenKind {
     TK_KW_DECREASES,
     TK_KW_IMPORT,
     TK_KW_FOR,
+    TK_KW_DROP,
+    TK_KW_UNCHECKED,
     TK_LPAREN,
     TK_RPAREN,
     TK_LBRACE,
@@ -69,7 +71,9 @@ typedef enum TokenKind {
     TK_DOT,
     TK_COLON,
     TK_COLONCOLON,
-    TK_FATARROW
+    TK_FATARROW,
+    TK_QUESTION,
+    TK_AT
 } TokenKind;
 
 typedef struct Token {

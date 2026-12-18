@@ -21,9 +21,10 @@ blocks, and the reference pages under
 | `math` | `math_gcd_u64`, `math_lcm_u64`, `math_clamp_i64`, `math_isqrt_u64`, `Rng`/`rng_new`/`rng_next`/`rng_range_i64` |
 | `os` | platform/path helpers and channel/mutex/atomic wrappers |
 | `testing` | `testing_expect_true/false`, `testing_expect_eq_i32/i64/bool/str` |
+| `sync` | RAII `MutexGuard`/`mutex_guard` (unlocks on drop) |
 
 Dependencies form a DAG: `prelude` has none, `math` imports `core`, and all
-other modules are leaves. `tools/docs/check_stdlib_dag.py` enforces this.
+other modules are leaves (`sync` uses only builtins and `drop`). `tools/docs/check_stdlib_dag.py` enforces this.
 
 ## Example
 

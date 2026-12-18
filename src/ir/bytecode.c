@@ -363,7 +363,7 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             (fn->local_count > 0 && fn->local_types == NULL) ||
             (fn->code_len > 0 && fn->code == NULL) ||
             fn->name_len > 255u || (fn->name_len > 0 && fn->name == NULL) ||
-            (fn->flags & ~BC_FUNC_EXTERN) != 0) {
+            (fn->flags & ~(BC_FUNC_EXTERN | BC_FUNC_EXPORT)) != 0) {
             *err = "invalid function record";
             goto fail;
         }
@@ -716,7 +716,7 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             *err = "parameter count exceeds local count";
             goto fail;
         }
-        if ((fn->flags & ~BC_FUNC_EXTERN) != 0) {
+        if ((fn->flags & ~(BC_FUNC_EXTERN | BC_FUNC_EXPORT)) != 0) {
             *err = "invalid function flags";
             goto fail;
         }

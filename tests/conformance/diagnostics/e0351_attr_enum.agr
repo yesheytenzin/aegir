@@ -1,0 +1,6 @@
+// test: @repr(c) only applies to struct declarations
+// expect-error: E0351
+@repr(c) enum E { A }
+i32 main() {
+    return 0;
+}

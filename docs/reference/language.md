@@ -20,9 +20,9 @@ type-inference binding syntax.
   block comments (`E0103` if unterminated).
 * Identifiers are ASCII `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, max 255
   bytes (`E0105`); `_` alone is valid.
-* **31 reserved keywords:** `void bool i32 i64 u32 u64 str chan mutex atomic`,
+* **33 reserved keywords:** `void bool i32 i64 u32 u64 str chan mutex atomic`,
   `true false`, `if else while for return break continue`,
-  `struct enum match mut as`, `extern spawn`,
+  `struct enum match mut as`, `extern spawn`, `drop unchecked`,
   `requires ensures invariant decreases`, `import`.
   `Thread` and `buf` are predeclared type identifiers (not keywords);
   `Option`/`Result` come from the auto-imported prelude. Builtin function
@@ -33,9 +33,9 @@ type-inference binding syntax.
 * Boolean literals are `true`/`false`. String literals use double quotes with
   escapes `\n \t \\ \" \0`; max decoded length 65,535 bytes (`E0107`), raw
   newlines/controls or bad escapes are `E0102`/`E0104`/`E0101`.
-* Punctuation: `( ) { } [ ] ; , . : :: = => + - * / % ! == != < <= > >= && || &`.
-  No `++`, `--`, `->`, `:=`, compound assignment, bitwise/shift, `?`, `^`,
-  `~`, `|`, or float tokens.
+* Punctuation: `( ) { } [ ] ; , . : :: = => + - * / % ! == != < <= > >= && || & ? @`.
+  No `++`, `--`, `->`, `:=`, compound assignment, bitwise/shift, `^`, `~`,
+  `|`, or float tokens.
 * Limits: file 16 MiB, block/statement/expression depth 256, 255 parameters,
   16 struct fields, 64 enum variants, 16 payload entries, 8 generic parameters,
   array length 1..65,536, call depth 1024 (`R0003`).
@@ -246,3 +246,39 @@ removed/changed syntax diagnostic and the `W0200` deprecation lint warning.
 See [`spec/03-types.md`](../../spec/03-types.md) §03.2,
 [`spec/compatibility.md`](../../spec/compatibility.md) §20, and
 [`spec/bootstrap.md`](../../spec/bootstrap.md) §19 for the self-hosting subset.
+
+## Production safety additions
+
+These additions extend M5 without changing existing programs:
+
+* **Error propagation `?`:** `Result[T, E]` values can use postfix `?` inside
+  a function returning the exact same `Result[T, E]`. `Ok(v)` yields `v`;
+  `Err(e)` returns `Result[T, E]::Err(e)` early after `ensures` checks and
+  active destructor drops. Mismatches are `E0348`.
+* **Destructors `drop`:** `drop Type { ... }` declares deterministic RAII for
+  a non-generic struct; the implicit value parameter `self` is read as
+  `self.field` (moving `self` is `E0349`). Destructors run in reverse
+  declaration order on scope exit, `return`, `break`/`continue`, `?`, and
+  temporary discard; reassignment destroys the old live value and moves clear
+  the drop flag. Drop-managed types cannot be stored in aggregate fields or
+  payloads (`E0349`).
+* **Field move-out:** reading a non-Copy struct field as a value consumes the
+  root binding conservatively (`E0401` on reuse); moving a field out of a
+  `drop` type is `E0349`.
+* **Unchecked boundary:** `unchecked "annotation" { ... }` is an explicit
+  lexical block requiring a non-empty invariant/proof annotation (`E0350`);
+  `waiver: <id>` annotations are validated against
+  `spec/unchecked-waivers.toml` by `lang audit`. Checks are never disabled.
+* **C ABI:** `@repr(c)` marks a non-generic struct as C-layout (fields checked
+  with `E0351`, size/alignment/offset `_Static_assert`s emitted);
+  `extern "C" Ret name(params) { body }` exports an Aegir function under the
+  exact C symbol; `lang build --emit=header` prints the generated header.
+  Value-only ABI rules still apply (`E0330`); pointers/strings/callbacks and
+  ownership transfer remain deferred.
+* **RAII guard:** `import sync;` provides `MutexGuard`/`mutex_guard(mutex)`;
+  dropping the move-only guard unlocks the mutex (`stdlib/sync`).
+
+Still deferred: trait/interface constraints and methods, non-Copy generic
+collections, reference locals/fields/returns beyond parameter views, raw
+pointer/string/slice/callback FFI, ownership transfer, generic concurrency
+payloads, and scoped threads.

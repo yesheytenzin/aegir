@@ -1,0 +1,25 @@
+// test: explicit unchecked boundary with proof/invariant annotations and lexical scope
+// expect: 5
+// expect: 12
+i32 f(i32 x) {
+    unchecked "invariant: x is in 0..100" {
+        i32 y = x + 1;
+        unchecked "proof: y <= 101 by construction" {
+            return y;
+        }
+    }
+}
+
+i32 main() {
+    print_i32(f(4));
+    print_nl();
+    i32 z = 0;
+    {
+        unchecked "invariant: z stays non-negative" {
+            z = z + 12;
+        }
+    }
+    print_i32(z);
+    print_nl();
+    return 0;
+}

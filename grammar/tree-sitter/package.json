@@ -1,7 +1,7 @@
 {
   "name": "tree-sitter-aegir",
   "version": "0.6.0-m5",
-  "description": "Tree-sitter grammar for the Aegir M5 language",
+  "description": "Tree-sitter grammar for Aegir M5 plus production safety syntax",
   "main": "bindings/node",
   "scripts": {
     "test": "tree-sitter test"

@@ -61,7 +61,34 @@ else
     failed=$((failed + 1))
 fi
 
-# 5. Release binary contains no compiler/VM symbols.
+# 5. C->Aegir exports: generated header, @repr(c) struct ABI, and callbacks.
+"$LANG_BIN" build "$SCRIPT_DIR/export_tour.agr" --emit=header > "$TMP/export_tour.h"
+if grep -q "Point add_point(Point a, Point b);" "$TMP/export_tour.h" && \
+   grep -q "_Static_assert(sizeof(Point) == 8u" "$TMP/export_tour.h"; then
+    echo "PASS ffi/header_generate"
+else
+    echo "FAIL ffi/header_generate"
+    failed=$((failed + 1))
+fi
+if "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Werror -I"$TMP" -c "$SCRIPT_DIR/export_helper.c" -o "$TMP/export_helper.o" && \
+   "$LANG_BIN" build "$SCRIPT_DIR/export_tour.agr" --link "$TMP/export_helper.o" -o "$TMP/export_tour"; then
+    cat > "$TMP/export_expected" <<'EOT'
+17
+10
+EOT
+    if "$TMP/export_tour" > "$TMP/export_out" 2> "$TMP/export_err" && \
+       cmp -s "$TMP/export_out" "$TMP/export_expected" && [ ! -s "$TMP/export_err" ]; then
+        echo "PASS ffi/c_to_aegir_export"
+    else
+        echo "FAIL ffi/c_to_aegir_export"
+        failed=$((failed + 1))
+    fi
+else
+    echo "FAIL ffi/c_to_aegir_export_build"
+    failed=$((failed + 1))
+fi
+
+# 6. Release binary contains no compiler/VM symbols.
 if command -v nm >/dev/null 2>&1; then
     if nm "$TMP/ffi_tour" 2>/dev/null | grep -Eq ' (vm_run|bc_decode|lex_source|parse_source|sema_check)$'; then
         echo "FAIL ffi/no_vm_symbols"

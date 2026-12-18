@@ -15,3 +15,8 @@ vgcore.*
 *.tmp
 .DS_Store
 __pycache__/
+
+# stdlib core module is source, not a crash core dump
+!stdlib/core/
+!stdlib/core/mod.agr
+!docs/reference/stdlib/core.md

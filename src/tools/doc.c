@@ -423,6 +423,11 @@ static void type_to_str(StrBuf *b, const TypeRef *tr) {
 
 static void fn_signature(StrBuf *b, const FunctionDecl *fn) {
     size_t i;
+    if (fn->is_drop) {
+        sb_puts(b, "drop ");
+        sb_putn(b, fn->drop_type_name.data, fn->drop_type_name.len);
+        return;
+    }
     type_to_str(b, &fn->ret_type);
     sb_putc(b, ' ');
     sb_putn(b, fn->name.data, fn->name.len);
@@ -552,6 +557,9 @@ static void validate_function_doc(RenderCtx *x, const FunctionDecl *fn,
     if (!dt->present || info->summary[0] == '\0') {
         docerr_add(x->errs, x->path, dt->present ? dt->line : 1, 1,
                    "public function missing doc comment summary");
+        return;
+    }
+    if (fn->is_drop) {
         return;
     }
     for (i = 0; i < fn->nparams; i++) {

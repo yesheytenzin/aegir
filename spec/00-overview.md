@@ -204,10 +204,10 @@ remain deferred here.
 | Declarations | global variables, constants, non-extern function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal |
 | Types | floats (`f32`/`f64`), `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, string indexing/ordering comparisons, reference locals/fields/returns, generic channel/mutex/atomic payloads, recursive-by-value aggregates, trait/interface constraints on type parameters |
 | Expressions | assignment as an expression, compound assignment (`+=`, ...), increments (`++`/`--`), bitwise and shift operators, ternary `?:`, string operators outside the builtin primitives, lambdas/closures |
-| Memory/FFI | RC/Arc, allocators as language syntax, destructors/`drop`, `unchecked` blocks, GC (never in the default model), escaping references, pointer/string/callback FFI, ownership transfer across FFI |
-| Concurrency | Send/Share opt-out/impl traits, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, RAII mutex guards, non-seq_cst atomic orderings |
-| Errors/verification | error values/`?`, exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification |
-| Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, distributed/remote caches, full-language self-hosting/host-compiler removal, hosted registry protocol/module privacy, release artifact signing, formatter config files/additional editor packages |
+| Memory/FFI | RC/Arc, allocators as language syntax, `defer`, GC (never in the default model), escaping references, reference locals/fields/returns, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors and annotation-gated `unchecked` blocks are accepted in production-track Phase 1) |
+| Concurrency | Send/Share opt-out/impl traits, generic payload handles, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, non-seq_cst atomic orderings (RAII `MutexGuard` is accepted via `stdlib/sync`) |
+| Errors/verification | exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification (`Result` `?` propagation is accepted) |
+| Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, distributed/remote caches/full-language self-hosting/host-compiler removal, hosted registry protocol/module privacy, formatter config files/additional editor packages (separate per-package artifacts, monomorphization cache, git/registry source fetch, semver solving, and signed release metadata are accepted in production-track Phase 3) |
 
 Reserved words for deferred features are not added in M5; only the 31 keywords
 in §01.5 are reserved (M4 appended `import` and `for`; M5 adds none). New

@@ -13,7 +13,7 @@ normative sources are [`spec/08-errors.md`](../../spec/08-errors.md),
 ```text
 lang run [<file.agr>] [--release] [--json] [-v] [--locked] [--offline]
          [--no-cache] [--features a,b] [-- args...]
-lang build [<file.agr>] [-o <path>] [--emit=c|ir] [-O0|-O1|-O2|-O3]
+lang build [<file.agr>] [-o <path>] [--emit=c|ir|header] [-O0|-O1|-O2|-O3]
            [--release] [--trap-frames] [--no-check-elision] [--backend=c] [--link <input>]...
            [--json] [-v] [--locked] [--offline] [--no-cache]
            [--features a,b] [-j N]
@@ -23,6 +23,7 @@ lang verify <file.agr> [--list] [--json] [--no-cache] [--timeout <ms>]
 lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]
 lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]
 lang fix [files...] [--rule <name>] [--check] [--json] [--write]
+lang audit [paths...] [--json] [--waivers <path>]
 lang doc [check|build] [--check] [--build] [--json]
 lang test [paths...] [-run <regex>] [--docs] [--native] [--json]
 lang lsp [--stdio]
@@ -94,6 +95,7 @@ backend (`cc`, or `$CC`, invoked with explicit argv, no shell). Options:
 | `-o <path>` | Output executable path. Default: `build/debug/<stem>` for `-O0`, otherwise `build/release/<stem>` (`<stem>` is the entry file's basename without `.agr`; pass `-o` for a fixed name). |
 | `--emit=c` | Print generated C11 with `#line` directives to stdout; no `cc` invocation; cannot combine with `-o`/`--json`. |
 | `--emit=ir` | Print deterministic IR disassembly (version 6 with `@line:col`) to stdout; no `cc`; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
+| `--emit=header` | Print the deterministic generated C header declaring exported `extern "C"` functions and `@repr(c)` structs (with layout `_Static_assert`s) to stdout; no `cc`; cannot combine with `-o`/`--json`. |
 | `-O0` … `-O3` | Optimization level (default `-O2`). `-O0` disables front-end passes; `-O1`/`-O2` run the verified cheap optimizer and map to `cc -O1/-O2`; `-O3` maps to `cc -O3`. |
 | `--release` | Synonym for the release pipeline (level at least `-O2`). |
 | `--trap-frames` | Emit native trap-frame tracking (`rt_frame_enter`/`rt_frame_leave`/`rt_set_loc`) in optimized builds. Frames are enabled by default at `-O0`; optimized native builds default to fast trap reports with only the exact first line, while the VM and reference interpreter always keep frames. |
@@ -183,6 +185,23 @@ replacement(s))`. `--json` emits deterministic
 `{"schema_version":1,"files":[{"path":"...","changed":bool,"ok":bool,
 "fixes":N}],"changed":bool,"ok":bool,"diagnostics":[]}`. See
 [`spec/compatibility.md`](../../spec/compatibility.md) §20.3.
+
+## `lang audit`
+
+`lang audit [paths...] [--json] [--waivers <path>]` scans `.agr` files or
+directories recursively (deterministic sort; default path `.`) and reports
+every `unchecked "annotation"` boundary site. It validates annotations
+(non-empty, no decoded NUL) and `waiver: <id>` references against
+`spec/unchecked-waivers.toml` (or `--waivers <path>`): the waiver entry must
+exist and its `path` must equal or component-suffix-match the site file.
+Text output lines are
+`<path>:<line>:<col>: unchecked [<kind>] "<annotation>"` followed by
+`unchecked report: sites=N annotated=A waived=W invalid=I ok=bool`.
+`--json` prints one deterministic object
+`{"schema_version":1,"sites":[{"path":...,"line":N,"col":N,"kind":"annotation"|"waiver"|"missing-waiver"|"invalid","annotation":...,"waiver":<id>|null,"ok":bool}],"count":N,"annotated":A,"waived":W,"invalid":I,"ok":bool}`.
+Exit 0 when all sites are annotated/approved, 1 when any site is invalid or
+missing an approved waiver, 2 for usage/read/registry errors. `--help` prints
+the usage line and exits 0.
 
 ## `lang doc`
 
@@ -285,7 +304,7 @@ invalid `--max-errors`, invalid lint codes, bad regex, and `--json` with
 | Code | Meaning |
 |---|---|
 | `0` | success (`check`/`build`/`verify`/tools with no findings/diffs/test failures, `version`/`--help`, `run` with `main & 0xFF == 0`) |
-| `1` | compile/lint/doc/fmt-check/test failure, verify failed/unknown/unjustified waiver, native `cc`/link failure, package manifest/resolution error |
+| `1` | compile/lint/doc/fmt-check/test failure, verify failed/unknown/unjustified waiver, audit invalid/missing-waiver site, native `cc`/link failure, package manifest/resolution error |
 | `2` | CLI usage/environment error |
 | `101` | runtime trap `R0000`–`R0013` |
 | `0..255` | normal `lang run` completion (`main`'s `i32 & 0xFF`); distinguishable from errors by absence of diagnostic/trap stderr |

@@ -1,0 +1,34 @@
+// test: move-out of non-Copy struct fields and conservative use-after-move
+// expect: 7
+// expect: 9
+struct Inner {
+    i32 a;
+}
+struct Outer {
+    Inner inner;
+    i32 tag;
+}
+
+i32 take(Inner v) {
+    return v.a;
+}
+
+i32 main() {
+    Outer o = Outer {
+        inner: Inner {
+            a: 7
+        }, tag: 2
+    };
+    print_i32(take(o.inner));
+    print_nl();
+    Inner copy = Inner {
+        a: 9
+    };
+    Outer p = Outer {
+        inner: copy,
+        tag: 1
+    };
+    print_i32(take(p.inner));
+    print_nl();
+    return 0;
+}

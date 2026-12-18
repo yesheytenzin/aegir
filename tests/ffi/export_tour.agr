@@ -1,0 +1,30 @@
+@repr(c) struct Point {
+    i32 x;
+    i32 y;
+}
+
+extern "C" Point add_point(Point a, Point b) {
+    return Point {
+        x: a.x + b.x,
+        y: a.y + b.y
+    };
+}
+
+extern "C" i32 c_bridge(i32 v);
+
+i32 main() {
+    Point a = Point {
+        x: 2,
+        y: 3
+    };
+    Point b = Point {
+        x: 5,
+        y: 7
+    };
+    Point c = add_point(a, b);
+    print_i32(c.x + c.y);
+    print_nl();
+    print_i32(c_bridge(4));
+    print_nl();
+    return 0;
+}

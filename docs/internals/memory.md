@@ -1,8 +1,9 @@
-# Internals: memory, heap, and layout (M5)
+# Internals: memory, heap, and layout (M5 + production safety)
 
 Normative rules are in `spec/07-memory.md` (§07) and `spec/03-types.md`
-(§03.15–§03.17). M5 has no tracing GC or RC; value semantics, moves, and
-explicit runtime primitives define the cost model.
+(§03.15–§03.17). There is no tracing GC or RC; value semantics, explicit moves,
+deterministic `drop` destructors (production safety), and explicit runtime
+primitives define the cost model.
 
 ## Value layout
 
@@ -17,6 +18,24 @@ explicit runtime primitives define the cost model.
 * Nested aggregates are stored inline; moves are O(1) ownership transfers
   (no deep copies or hidden allocations). By-value recursive aggregates are
   rejected (`E0328`/`E0343`).
+
+## Destructors (`drop`) and moves (production safety)
+
+* `drop Type { ... }` declares one deterministic destructor per non-generic
+  struct. Drop-managed values live in locals, parameters, and returns, not in
+  aggregate fields/payloads (`E0349`), so no recursive drop glue is generated.
+* Lowering allocates a hidden `bool` flag local per drop-managed local/param;
+  moves clear it, reassignment drops the old live value first, and scope
+  exit/return/`break`/`continue`/`?` emit guarded `CALL` to the destructor in
+  reverse declaration order (innermost scope first, parameters after body
+  locals). No new opcode or bytecode format is introduced; cost is O(1) plus
+  the destructor body and no allocation.
+* Non-Copy field move-out marks the root local moved conservatively (`E0401`
+  on reuse); moving out of a Drop type is `E0349`. Copy-scalar fields never
+  move the aggregate.
+* `unchecked "annotation" { ... }` is lexical and annotation-gated; it does
+  not disable runtime checks. `lang audit` reports every site and validates
+  `waiver: <id>` entries in `spec/unchecked-waivers.toml`.
 
 ## Runtime heap (`librt`, VM, reference)
 

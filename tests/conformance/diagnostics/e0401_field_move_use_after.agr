@@ -1,0 +1,15 @@
+// test: field move marks source moved conservatively
+// expect-error: E0401
+struct Inner { i32 a; }
+struct Outer { Inner inner; i32 tag; }
+i32 take(Inner v) {
+    return v.a;
+}
+i32 main() {
+    Outer o = Outer { inner: Inner { a: 1 }, tag: 2 };
+    i32 x = take(o.inner);
+    i32 y = take(o.inner);
+    print_i32(x + y);
+    print_nl();
+    return 0;
+}

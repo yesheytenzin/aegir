@@ -1,4 +1,4 @@
-# Complexity and feature inventory (M5)
+# Complexity and feature inventory (M5 + production safety)
 
 Aegir tracks surface complexity with explicit budgets enforced by
 `tools/spec-check/check_spec.py` and reported deterministically by
@@ -9,17 +9,23 @@ harness run the checks). Budget increases require explicit justification in
 
 ## Current inventory (0.6.0-m5)
 
-| Metric | M3 | M4 | M5 | Budget |
-|---|---|---|---|---|
-| Keywords | 29 | 31 | 31 | 31 |
-| Grammar productions | 61 | 63 | 63 | 80 |
-| Builtin functions | 22 | 34 | 39 | 39 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 61 |
-| Runtime traps (`R####`) | 10 | 14 | 14 | 14 |
-| Lint warnings (`W####`) | 0 | 7 | 8 | 8 |
-| Prelude stdlib items | 0 | 8 | 8 | 8 |
-| Stdlib declarations | 0 | 88 | 88 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 (223 total) | tracked |
+| Metric | M3 | M4 | M5 | Safety track | Budget |
+|---|---|---|---|---|---|
+| Keywords | 29 | 31 | 31 | 33 | 33 |
+| Grammar productions | 61 | 63 | 63 | 66 | 80 |
+| Builtin functions | 22 | 34 | 39 | 39 | 39 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 65 | 65 |
+| Runtime traps (`R####`) | 10 | 14 | 14 | 14 | 14 |
+| Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
+| Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
+| Stdlib declarations | 0 | 88 | 88 | 83 | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 217 / 18 (235 total) | tracked |
+
+Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
+three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
+compile diagnostics (`E0348`–`E0351`), and the `sync` stdlib module; `?` and
+`@repr(c)` reuse existing/member syntax and no builtins, traps, warnings, or
+prelude items are added. Justification is recorded in `spec/budgets.toml`.
 
 M5 adds zero keywords and zero grammar productions: all M5 language additions
 are five runtime builtins (`fs_read_file`, `fs_write_file`, `fs_exists`,

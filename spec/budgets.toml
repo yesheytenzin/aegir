@@ -3,6 +3,19 @@
 # An increase requires an explicit RFC/complexity-report justification per
 # .agents/skills/simplicity-guard/SKILL.md.
 #
+# Production-track Phase 1 (M6 safety) update justification
+# (ownership-and-memory-model, security-and-threat-model, simplicity-guard):
+#   - +2 reserved keywords (`drop`, `unchecked`) => 33. They introduce the
+#     canonical destructor declaration (`drop Type { ... }`) and the explicit
+#     audit-gated boundary (`unchecked "invariant/proof" { ... }`); `?` and
+#     `@repr(c)` reuse punctuation/attribute syntax.
+#   - +3 grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`) => 66
+#     (budget 80). `?` extends `postfix_expr`; exported `extern "C"` adds an
+#     optional block body on `extern_decl`.
+#   - +4 compile diagnostics (`E0348` invalid `?`, `E0349` invalid drop,
+#     `E0350` invalid unchecked boundary, `E0351` invalid attribute/layout)
+#     => 65. Builtins stay 39, traps 14, warnings 8, prelude 8.
+#
 # Phase 3 update justification (production compile/package architecture):
 #   - Tightened compile budgets to production targets measured on the
 #     reference workstation (hello check <10 ms, native hello build <100 ms,
@@ -54,10 +67,10 @@
 #     package hashing/caching outside the cold hello path; `lang check` still
 #     stays well under 500 ms and native hello build under 5000 ms.
 schema = 1
-max_keywords = 31
+max_keywords = 33
 max_grammar_productions = 80
 max_builtin_functions = 39
-max_compile_diagnostics = 61
+max_compile_diagnostics = 65
 max_runtime_traps = 14
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,

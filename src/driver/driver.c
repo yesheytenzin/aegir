@@ -1,6 +1,7 @@
 #include "driver/driver.h"
 #include "driver/frontend.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -53,7 +54,7 @@ static const char *const HELP_TEXT =
     "usage:\n"
     "  lang run <file.agr> [--release] [--json] [-v] [--locked]\n"
     "           [--offline] [--no-cache] [--features a,b] [-- args...]\n"
-    "  lang build [<file.agr>] [-o <path>] [--emit=c|ir] [-O0..-O3]\n"
+    "  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header] [-O0..-O3]\n"
     "             [--release] [--trap-frames] [--no-check-elision] [--backend=c]\n"
     "             [--link <obj-or-lib>] [--json] [-v] [--locked]\n"
     "             [--offline] [--no-cache] [--features a,b] [-j N]\n"
@@ -64,6 +65,7 @@ static const char *const HELP_TEXT =
     "  lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]\n"
     "  lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]\n"
     "  lang fix [files...] [--rule <name>] [--check] [--json] [--write]\n"
+    "  lang audit [paths...] [--json] [--waivers <path>]\n"
     "  lang doc [check|build] [--check] [--build] [--json]\n"
     "  lang test [paths...] [-run <regex>] [--docs] [--native] [--json]\n"
     "  lang lsp [--stdio]\n"
@@ -87,6 +89,7 @@ static const char *const HELP_TEXT =
     "  fmt      format sources to the canonical style (--check/--stdin)\n"
     "  lint     run typed-AST lint/deprecation rules W0101-W0106/W0199/W0200 (--fix)\n"
     "  fix      apply deterministic migration/codemod rules (--check/--json)\n"
+    "  audit    report unchecked boundary sites and validate waiver registry\n"
     "  doc      validate/generate docs/reference/stdlib from doc comments\n"
     "  test     run conformance/stdlib/example tests and doc examples\n"
     "  lsp      JSON-RPC 2.0 language server over stdio\n"
@@ -1239,6 +1242,20 @@ static int build_native(BuildOptions *bo, bool run_after,
         result = 0;
         goto done;
     }
+    if (bo->emit != NULL && strcmp(bo->emit, "header") == 0) {
+        if (!emit_c_header(c.prog, mod, &c_text, &c_len, &err)) {
+            timing_add(st, STAGE_EMIT, t0);
+            internal_error_report(err != NULL ? err : "header emission failed");
+            goto done;
+        }
+        timing_add(st, STAGE_EMIT, t0);
+        if (!io_write_all(1, c_text, c_len)) {
+            result = 1;
+            goto done;
+        }
+        result = 0;
+        goto done;
+    }
     {
         EmitCOptions eo;
         memset(&eo, 0, sizeof(eo));
@@ -1428,6 +1445,9 @@ static int cmd_build(int argc, char **argv) {
         } else if (strcmp(tok, "--emit=ir") == 0) {
             bo.emit = "ir";
             i++;
+        } else if (strcmp(tok, "--emit=header") == 0) {
+            bo.emit = "header";
+            i++;
         } else if (strcmp(tok, "--emit") == 0) {
             if (i + 1 >= argc) {
                 return usage_error("missing argument for '--emit'");
@@ -1436,6 +1456,8 @@ static int cmd_build(int argc, char **argv) {
                 bo.emit = "c";
             } else if (strcmp(argv[i + 1], "ir") == 0) {
                 bo.emit = "ir";
+            } else if (strcmp(argv[i + 1], "header") == 0) {
+                bo.emit = "header";
             } else {
                 return usage_error_quoted("unknown emit mode '", argv[i + 1],
                                           "'");
@@ -1729,6 +1751,715 @@ static int cmd_check(int argc, char **argv) {
     timing_output(&st, verbose, json);
     pkg_context_free(&pkg);
     return rc;
+}
+
+
+/* ------------------------------------------------------------------ */
+/* lang audit: unchecked boundary site report and waiver registry      */
+/* ------------------------------------------------------------------ */
+
+#define AUDIT_MAX_FILE (16u * 1024u * 1024u)
+#define AUDIT_MAX_WAIVERS_FILE (1024u * 1024u)
+#define AUDIT_MAX_ENTRIES 100000u
+
+typedef struct AuditStrVec {
+    char **items;
+    size_t len;
+    size_t cap;
+} AuditStrVec;
+
+typedef struct AuditWaiver {
+    char *id;
+    char *path;
+    char *reason;
+} AuditWaiver;
+
+typedef struct AuditWaivers {
+    AuditWaiver *items;
+    size_t len;
+    size_t cap;
+} AuditWaivers;
+
+static void audit_strvec_free(AuditStrVec *v) {
+    size_t i;
+    for (i = 0; i < v->len; i++) {
+        free(v->items[i]);
+    }
+    free(v->items);
+    memset(v, 0, sizeof(*v));
+}
+
+static bool audit_strvec_push(AuditStrVec *v, const char *s) {
+    if (v->len == v->cap) {
+        size_t nc = v->cap == 0 ? 16 : v->cap * 2;
+        char **tmp;
+        if (nc < v->cap || nc > SIZE_MAX / sizeof(char *)) {
+            return false;
+        }
+        tmp = (char **)realloc(v->items, nc * sizeof(char *));
+        if (tmp == NULL) {
+            return false;
+        }
+        v->items = tmp;
+        v->cap = nc;
+    }
+    {
+        size_t n = strlen(s) + 1u;
+        char *copy = (char *)malloc(n);
+        if (copy == NULL) {
+            return false;
+        }
+        memcpy(copy, s, n);
+        v->items[v->len++] = copy;
+    }
+    return true;
+}
+
+static int audit_cmp_str(const void *a, const void *b) {
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return strcmp(sa, sb);
+}
+
+static bool audit_collect(const char *path, AuditStrVec *out) {
+    struct stat sb;
+    if (lstat(path, &sb) != 0) {
+        return false;
+    }
+    if (S_ISDIR(sb.st_mode)) {
+        DIR *d = opendir(path);
+        struct dirent *ent;
+        if (d == NULL) {
+            return false;
+        }
+        while ((ent = readdir(d)) != NULL) {
+            char *child;
+            size_t plen;
+            size_t nlen;
+            bool ok;
+            if (strcmp(ent->d_name, ".") == 0 ||
+                strcmp(ent->d_name, "..") == 0) {
+                continue;
+            }
+            if (out->len >= AUDIT_MAX_ENTRIES) {
+                closedir(d);
+                return false;
+            }
+            plen = strlen(path);
+            nlen = strlen(ent->d_name);
+            child = (char *)malloc(plen + nlen + 2u);
+            if (child == NULL) {
+                closedir(d);
+                return false;
+            }
+            memcpy(child, path, plen);
+            child[plen] = '/';
+            memcpy(child + plen + 1u, ent->d_name, nlen + 1u);
+            ok = audit_collect(child, out);
+            free(child);
+            if (!ok) {
+                closedir(d);
+                return false;
+            }
+        }
+        closedir(d);
+        return true;
+    }
+    if (!S_ISREG(sb.st_mode)) {
+        return true;
+    }
+    {
+        size_t n = strlen(path);
+        if (n >= 4u && memcmp(path + n - 4u, ".agr", 4u) == 0) {
+            if (!audit_strvec_push(out, path)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool audit_read_file(const char *path, size_t limit, uint8_t **out,
+                            size_t *out_len, int *err_no) {
+    int fd;
+    struct stat sb;
+    uint8_t *buf;
+    size_t len = 0;
+    *out = NULL;
+    *out_len = 0;
+    *err_no = 0;
+    fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        *err_no = errno;
+        return false;
+    }
+    if (fstat(fd, &sb) != 0) {
+        *err_no = errno;
+        (void)close(fd);
+        return false;
+    }
+    if (sb.st_size < 0 || (uint64_t)sb.st_size > (uint64_t)limit) {
+        *err_no = EFBIG;
+        (void)close(fd);
+        return false;
+    }
+    buf = (uint8_t *)malloc(sb.st_size > 0 ? (size_t)sb.st_size : 1u);
+    if (buf == NULL) {
+        *err_no = ENOMEM;
+        (void)close(fd);
+        return false;
+    }
+    while (len < (size_t)sb.st_size) {
+        ssize_t n = read(fd, buf + len, (size_t)sb.st_size - len);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            *err_no = errno;
+            free(buf);
+            (void)close(fd);
+            return false;
+        }
+        if (n == 0) {
+            break;
+        }
+        len += (size_t)n;
+    }
+    (void)close(fd);
+    *out = buf;
+    *out_len = len;
+    return true;
+}
+
+static char *audit_trim(char *s) {
+    char *e;
+    while (*s == ' ' || *s == '\t' || *s == '\r') {
+        s++;
+    }
+    e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) {
+        e--;
+    }
+    *e = '\0';
+    return s;
+}
+
+static bool audit_parse_quoted(const char *s, char *out, size_t out_cap) {
+    size_t oi = 0;
+    if (*s != '"') {
+        return false;
+    }
+    s++;
+    while (*s != '\0' && *s != '"') {
+        char c = *s++;
+        if (c == '\\') {
+            char n = *s++;
+            if (n == '\0') {
+                return false;
+            }
+            if (n == 'n') {
+                c = '\n';
+            } else if (n == 't') {
+                c = '\t';
+            } else if (n == '\\' || n == '"') {
+                c = n;
+            } else {
+                return false;
+            }
+        }
+        if (oi + 1u >= out_cap) {
+            return false;
+        }
+        out[oi++] = c;
+    }
+    if (*s != '"') {
+        return false;
+    }
+    s++;
+    while (*s == ' ' || *s == '\t' || *s == '\r') {
+        s++;
+    }
+    if (*s != '\0') {
+        return false;
+    }
+    out[oi] = '\0';
+    return true;
+}
+
+static void audit_waivers_free(AuditWaivers *ws) {
+    size_t i;
+    for (i = 0; i < ws->len; i++) {
+        free(ws->items[i].id);
+        free(ws->items[i].path);
+        free(ws->items[i].reason);
+    }
+    free(ws->items);
+    memset(ws, 0, sizeof(*ws));
+}
+
+static AuditWaiver *audit_waiver_new(AuditWaivers *ws) {
+    AuditWaiver *w;
+    if (ws->len == ws->cap) {
+        size_t nc = ws->cap == 0 ? 8 : ws->cap * 2;
+        AuditWaiver *tmp;
+        if (nc < ws->cap || nc > SIZE_MAX / sizeof(AuditWaiver)) {
+            return NULL;
+        }
+        tmp = (AuditWaiver *)realloc(ws->items, nc * sizeof(AuditWaiver));
+        if (tmp == NULL) {
+            return NULL;
+        }
+        ws->items = tmp;
+        ws->cap = nc;
+    }
+    w = &ws->items[ws->len++];
+    memset(w, 0, sizeof(*w));
+    return w;
+}
+
+static char *audit_dup(const char *s) {
+    size_t n = strlen(s) + 1u;
+    char *p = (char *)malloc(n);
+    if (p != NULL) {
+        memcpy(p, s, n);
+    }
+    return p;
+}
+
+static bool audit_load_waivers(const char *path, AuditWaivers *ws) {
+    uint8_t *data = NULL;
+    size_t len = 0;
+    int err_no = 0;
+    char *text;
+    char *line;
+    char *cursor;
+    AuditWaiver *cur = NULL;
+    if (!audit_read_file(path, AUDIT_MAX_WAIVERS_FILE, &data, &len, &err_no)) {
+        return false;
+    }
+    if (memchr(data, 0, len) != NULL) {
+        free(data);
+        return false;
+    }
+    text = (char *)malloc(len + 1u);
+    if (text == NULL) {
+        free(data);
+        return false;
+    }
+    if (len > 0) {
+        memcpy(text, data, len);
+    }
+    text[len] = '\0';
+    free(data);
+    line = text;
+    while (line != NULL) {
+        char *nl = strchr(line, '\n');
+        char *trimmed;
+        if (nl != NULL) {
+            *nl = '\0';
+            cursor = nl + 1;
+        } else {
+            cursor = NULL;
+        }
+        trimmed = audit_trim(line);
+        if (*trimmed != '\0' && *trimmed != '#') {
+            if (strcmp(trimmed, "[[waiver]]") == 0) {
+                cur = audit_waiver_new(ws);
+                if (cur == NULL) {
+                    free(text);
+                    return false;
+                }
+            } else {
+                char *eq = strchr(trimmed, '=');
+                if (eq != NULL && cur == NULL) {
+                    char *key;
+                    char *val;
+                    *eq = '\0';
+                    key = audit_trim(trimmed);
+                    val = audit_trim(eq + 1);
+                    if (strcmp(key, "schema") != 0 && strcmp(key, "version") != 0) {
+                        free(text);
+                        return false;
+                    }
+                    if (*val == '\0') {
+                        free(text);
+                        return false;
+                    }
+                } else if (eq != NULL && cur != NULL) {
+                    char *key;
+                    char *val;
+                    char buf[512];
+                    *eq = '\0';
+                    key = audit_trim(trimmed);
+                    val = audit_trim(eq + 1);
+                    if (strcmp(key, "schema") == 0) {
+                        /* metadata key accepted inside/after entries */
+                    } else if (!audit_parse_quoted(val, buf, sizeof(buf))) {
+                        free(text);
+                        return false;
+                    }
+                    if (strcmp(key, "id") == 0 && cur->id == NULL) {
+                        cur->id = audit_dup(buf);
+                    } else if (strcmp(key, "path") == 0 && cur->path == NULL) {
+                        cur->path = audit_dup(buf);
+                    } else if (strcmp(key, "reason") == 0 && cur->reason == NULL) {
+                        cur->reason = audit_dup(buf);
+                    } else if (strcmp(key, "schema") == 0 ||
+                               strcmp(key, "owner") == 0) {
+                        /* metadata keys accepted */
+                    } else {
+                        free(text);
+                        return false;
+                    }
+                } else if (*trimmed != '\0' && trimmed[0] != '[') {
+                    free(text);
+                    return false;
+                }
+            }
+        }
+        line = cursor;
+    }
+    free(text);
+    for (len = 0; len < ws->len; len++) {
+        if (ws->items[len].id == NULL) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool audit_path_matches(const char *reg_path, const char *file_path) {
+    size_t rl = strlen(reg_path);
+    size_t fl = strlen(file_path);
+    if (rl == 0 || fl < rl) {
+        return false;
+    }
+    if (strcmp(reg_path, file_path) == 0) {
+        return true;
+    }
+    if (fl > rl && file_path[fl - rl - 1u] == '/' &&
+        strcmp(file_path + (fl - rl), reg_path) == 0) {
+        return true;
+    }
+    return false;
+}
+
+static bool audit_is_waiver_prefix(const uint8_t *data, size_t len) {
+    return len >= 7u && memcmp(data, "waiver:", 7u) == 0;
+}
+
+static void audit_json_string(const uint8_t *data, size_t len) {
+    size_t i;
+    putchar('"');
+    for (i = 0; i < len; i++) {
+        unsigned char c = data[i];
+        if (c == '"' || c == '\\') {
+            putchar('\\');
+            putchar((int)c);
+        } else if (c == '\n') {
+            fputs("\\n", stdout);
+        } else if (c == '\r') {
+            fputs("\\r", stdout);
+        } else if (c == '\t') {
+            fputs("\\t", stdout);
+        } else if (c < 0x20u || c == 0x7Fu) {
+            printf("\\u%04x", (unsigned)c);
+        } else {
+            putchar((int)c);
+        }
+    }
+    putchar('"');
+}
+
+static int cmd_audit(int argc, char **argv) {
+    AuditStrVec paths = {NULL, 0, 0};
+    AuditStrVec files = {NULL, 0, 0};
+    AuditWaivers waivers = {NULL, 0, 0};
+    const char *waiver_path = NULL;
+    bool json = false;
+    bool ok = true;
+    size_t i;
+    int argi = 2;
+    size_t total = 0;
+    size_t annotated = 0;
+    size_t waived = 0;
+    size_t invalid = 0;
+    bool first_json = true;
+
+    for (i = 0; i < (size_t)argc && i < 2u; i++) {
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            static const char help[] =
+                "usage: lang audit [paths...] [--json] [--waivers <path>]\n"
+                "Report every unchecked boundary site and validate waiver\n"
+                "references against the waiver registry (default\n"
+                "spec/unchecked-waivers.toml when present).\n";
+            (void)io_write_all(1, help, sizeof(help) - 1u);
+            return 0;
+        }
+    }
+    if (argc >= 2 && (strcmp(argv[1], "--help") == 0 ||
+                      strcmp(argv[1], "-h") == 0)) {
+        return 0;
+    }
+    while (argi < argc) {
+        const char *tok = argv[argi];
+        if (strcmp(tok, "--help") == 0 || strcmp(tok, "-h") == 0) {
+            static const char help[] =
+                "usage: lang audit [paths...] [--json] [--waivers <path>]\n"
+                "Report every unchecked boundary site and validate waiver\n"
+                "references against the waiver registry (default\n"
+                "spec/unchecked-waivers.toml when present).\n";
+            (void)io_write_all(1, help, sizeof(help) - 1u);
+            return 0;
+        } else if (strcmp(tok, "--json") == 0) {
+            json = true;
+            argi++;
+        } else if (strcmp(tok, "--waivers") == 0) {
+            if (argi + 1 >= argc) {
+                audit_strvec_free(&paths);
+                return usage_error("missing argument for '--waivers'");
+            }
+            waiver_path = argv[argi + 1];
+            argi += 2;
+        } else if (strncmp(tok, "--waivers=", 10) == 0) {
+            waiver_path = tok + 10;
+            argi++;
+        } else if (tok[0] == '-') {
+            audit_strvec_free(&paths);
+            return usage_error_quoted("unknown option '", tok, "'");
+        } else {
+            if (!audit_strvec_push(&paths, tok)) {
+                audit_strvec_free(&paths);
+                return usage_error("out of memory");
+            }
+            argi++;
+        }
+    }
+    if (paths.len == 0) {
+        if (!audit_strvec_push(&paths, ".")) {
+            audit_strvec_free(&paths);
+            return usage_error("out of memory");
+        }
+    }
+    if (waiver_path != NULL) {
+        if (!audit_load_waivers(waiver_path, &waivers)) {
+            audit_strvec_free(&paths);
+            audit_waivers_free(&waivers);
+            err_str("lang: error: cannot load waiver registry '");
+            err_str(waiver_path);
+            err_str("'\n");
+            return 2;
+        }
+    } else if (path_exists("spec/unchecked-waivers.toml")) {
+        if (!audit_load_waivers("spec/unchecked-waivers.toml", &waivers)) {
+            audit_strvec_free(&paths);
+            audit_waivers_free(&waivers);
+            err_str("lang: error: cannot load waiver registry "
+                    "'spec/unchecked-waivers.toml'\n");
+            return 2;
+        }
+    }
+    for (i = 0; i < paths.len; i++) {
+        if (!audit_collect(paths.items[i], &files)) {
+            err_str("lang: error: cannot scan '");
+            err_str(paths.items[i]);
+            err_str("'\n");
+            audit_strvec_free(&paths);
+            audit_strvec_free(&files);
+            audit_waivers_free(&waivers);
+            return 1;
+        }
+    }
+    audit_strvec_free(&paths);
+    if (files.len > 1) {
+        qsort(files.items, files.len, sizeof(char *), audit_cmp_str);
+    }
+    if (json) {
+        fputs("{\"schema_version\":1,\"sites\":[", stdout);
+    }
+    for (i = 0; i < files.len; i++) {
+        uint8_t *data = NULL;
+        size_t len = 0;
+        int err_no = 0;
+        SourceFile src;
+        Arena arena;
+        TokenList toks;
+        Diag diag;
+        size_t ti;
+        if (!audit_read_file(files.items[i], AUDIT_MAX_FILE, &data, &len,
+                             &err_no)) {
+            err_str("lang: error: cannot read '");
+            err_str(files.items[i]);
+            err_str("'\n");
+            ok = false;
+            invalid++;
+            continue;
+        }
+        source_init_take(&src, data, len);
+        arena_init(&arena);
+        memset(&toks, 0, sizeof(toks));
+        memset(&diag, 0, sizeof(diag));
+        if (!lex_source(&src, &arena, &toks, &diag)) {
+            diag_render(files.items[i], &src, &diag);
+            ok = false;
+            invalid++;
+            token_list_free(&toks);
+            arena_destroy(&arena);
+            source_destroy(&src);
+            continue;
+        }
+        for (ti = 0; ti < toks.count; ti++) {
+            const Token *tk = &toks.items[ti];
+            const Token *proof_tok;
+            const uint8_t *proof;
+            size_t proof_len;
+            size_t line = 0;
+            size_t col = 0;
+            const char *kind = "annotation";
+            const char *waiver_id = NULL;
+            bool site_ok = true;
+            bool is_waiver = false;
+            if (tk->kind != TK_KW_UNCHECKED) {
+                continue;
+            }
+            total++;
+            proof_tok = (ti + 1u < toks.count) ? &toks.items[ti + 1u] : NULL;
+            if (proof_tok == NULL || proof_tok->kind != TK_STRING) {
+                proof = (const uint8_t *)"";
+                proof_len = 0;
+                kind = "invalid";
+                site_ok = false;
+            } else {
+                proof = proof_tok->str_data;
+                proof_len = proof_tok->str_len;
+            }
+            source_position(&src, tk->span.offset, &line, &col);
+            if (site_ok && (proof == NULL || proof_len == 0u ||
+                            memchr(proof, 0, proof_len) != NULL)) {
+                kind = "invalid";
+                site_ok = false;
+            } else if (site_ok && audit_is_waiver_prefix(proof, proof_len)) {
+                char idbuf[256];
+                size_t id_start = 7u;
+                size_t id_len;
+                size_t wi;
+                while (id_start < proof_len &&
+                       (proof[id_start] == ' ' || proof[id_start] == '\t')) {
+                    id_start++;
+                }
+                id_len = proof_len - id_start;
+                while (id_len > 0 &&
+                       (proof[id_start + id_len - 1u] == ' ' ||
+                        proof[id_start + id_len - 1u] == '\t')) {
+                    id_len--;
+                }
+                kind = "waiver";
+                is_waiver = true;
+                if (id_len == 0 || id_len >= sizeof(idbuf)) {
+                    kind = "invalid";
+                    site_ok = false;
+                } else {
+                    memcpy(idbuf, proof + id_start, id_len);
+                    idbuf[id_len] = '\0';
+                    waiver_id = idbuf;
+                    site_ok = false;
+                    for (wi = 0; wi < waivers.len; wi++) {
+                        if (waivers.items[wi].id != NULL &&
+                            strcmp(waivers.items[wi].id, idbuf) == 0 &&
+                            waivers.items[wi].path != NULL &&
+                            audit_path_matches(waivers.items[wi].path,
+                                               files.items[i])) {
+                            site_ok = true;
+                            break;
+                        }
+                    }
+                    if (!site_ok) {
+                        kind = "missing-waiver";
+                    }
+                }
+            }
+            if (!site_ok) {
+                invalid++;
+                ok = false;
+            } else if (is_waiver) {
+                waived++;
+            } else {
+                annotated++;
+            }
+            if (json) {
+                if (!first_json) {
+                    putchar(',');
+                }
+                first_json = false;
+                fputs("{\"path\":", stdout);
+                audit_json_string((const uint8_t *)files.items[i],
+                                  strlen(files.items[i]));
+                printf(",\"line\":%zu,\"col\":%zu,\"kind\":", line, col);
+                audit_json_string((const uint8_t *)kind, strlen(kind));
+                fputs(",\"annotation\":", stdout);
+                if (proof == NULL && proof_len == 0u) {
+                    audit_json_string((const uint8_t *)"", 0);
+                } else {
+                    audit_json_string(proof != NULL ? proof
+                                                    : (const uint8_t *)"",
+                                      proof_len);
+                }
+                fputs(",\"waiver\":", stdout);
+                if (waiver_id != NULL) {
+                    audit_json_string((const uint8_t *)waiver_id,
+                                      strlen(waiver_id));
+                } else {
+                    fputs("null", stdout);
+                }
+                printf(",\"ok\":%s}", site_ok ? "true" : "false");
+            } else {
+                printf("%s:%zu:%zu: unchecked [%s] ", files.items[i], line,
+                       col, kind);
+                if (proof != NULL && proof_len > 0u) {
+                    size_t pi;
+                    putchar('"');
+                    for (pi = 0; pi < proof_len; pi++) {
+                        unsigned char pc = proof[pi];
+                        if (pc == '"' || pc == '\\') {
+                            putchar('\\');
+                            putchar((int)pc);
+                        } else if (pc == '\n') {
+                            fputs("\\n", stdout);
+                        } else if (pc == '\t') {
+                            fputs("\\t", stdout);
+                        } else if (pc >= 0x20u && pc != 0x7Fu) {
+                            putchar((int)pc);
+                        }
+                    }
+                    putchar('"');
+                } else {
+                    fputs("\"\"", stdout);
+                }
+                putchar('\n');
+            }
+        }
+        token_list_free(&toks);
+        arena_destroy(&arena);
+        source_destroy(&src);
+    }
+    if (json) {
+        printf("],\"count\":%zu,\"annotated\":%zu,\"waived\":%zu,"
+               "\"invalid\":%zu,\"ok\":%s}\n",
+               total, annotated, waived, invalid, ok ? "true" : "false");
+    } else {
+        printf("unchecked report: sites=%zu annotated=%zu waived=%zu "
+               "invalid=%zu ok=%s\n",
+               total, annotated, waived, invalid, ok ? "true" : "false");
+    }
+    {
+        bool flush_ok = fflush(stdout) == 0;
+        if (!flush_ok) {
+            ok = false;
+        }
+    }
+    audit_strvec_free(&files);
+    audit_waivers_free(&waivers);
+    return ok ? 0 : 1;
 }
 
 static int cmd_verify(int argc, char **argv) {
@@ -2126,6 +2857,9 @@ static int driver_dispatch(int argc, char **argv) {
     if (strcmp(cmd, "fix") == 0) {
         return cmd_fix(argc, argv);
     }
+    if (strcmp(cmd, "audit") == 0) {
+        return cmd_audit(argc, argv);
+    }
     if (strcmp(cmd, "doc") == 0) {
         return cmd_doc(argc, argv);
     }
@@ -2144,8 +2878,8 @@ static int driver_dispatch(int argc, char **argv) {
     {
         static const char *const cmds[] = {
             "run", "build", "check", "verify", "fmt", "lint", "fix", "doc",
-            "test", "lsp", "bench", "add", "remove", "update", "tree", "fetch",
-            "vendor", "version", "--help"
+            "audit", "test", "lsp", "bench", "add", "remove", "update", "tree",
+            "fetch", "vendor", "version", "--help"
         };
         const char *sug = suggest_among(cmd, cmds,
                                         sizeof(cmds) / sizeof(cmds[0]));

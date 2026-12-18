@@ -64,7 +64,7 @@ implicit synchronization in safe code.
 | Builtin | Signature | Semantics |
 |---|---|---|
 | `mutex_create` | `() -> mutex` | Create an unlocked OS mutex. |
-| `mutex_lock` | `(mutex) -> void` | Block until the mutex is acquired; unlock with `mutex_unlock`. Locks are not reentrant and there is no RAII guard in M2. |
+| `mutex_lock` | `(mutex) -> void` | Block until the mutex is acquired; unlock with `mutex_unlock`. Locks are not reentrant. M2 had no RAII guard; §10.5 provides `stdlib/sync` `MutexGuard` built on `drop`. |
 | `mutex_unlock` | `(mutex) -> void` | Release a held mutex. |
 | `atomic_create` | `(i64) -> atomic` | Create a sequentially consistent 64-bit atomic initialized to the argument. |
 | `atomic_load` | `(atomic) -> i64` | Sequentially consistent load. |
@@ -72,9 +72,10 @@ implicit synchronization in safe code.
 | `atomic_add` | `(atomic, i64) -> i64` | Atomically add `delta` and return the **previous** value. Addition wraps modulo 2^64 (two's-complement); it never traps `R0002`. |
 | `atomic_cas` | `(atomic, i64 expected, i64 desired) -> i64` | Sequentially consistent compare-and-swap. If the current value equals `expected`, replace it with `desired`; return the value observed (equal to `expected` on success, otherwise the current value). |
 
-Only sequential consistency is exposed in M2; relaxed/acquire/release
-orderings, RAII guards, generic payloads, channel select, and a thread-local
-allocator are deferred.
+Sequential consistency is the only atomic ordering exposed; relaxed/acquire/
+release orderings, generic payloads, channel select, and a thread-local
+allocator remain deferred. RAII mutex guards are provided by `stdlib/sync`
+(§10.5).
 
 ## §10.4 Traps and process behavior in threads
 
@@ -93,5 +94,25 @@ Concurrency conformance programs are run under VM, reference interpreter, and
 native backends and are exercised under ThreadSanitizer by `make tsan-test`.
 
 Runtime resource objects (`chan`, `mutex`, `atomic`, `Thread`) remain live
-until process exit in M2 because the language has no destructors yet; this is
-intentional, reachable, and bounded by explicit program operations.
+until process exit (the runtime has no internal reference counting); user
+RAII guards such as `sync::MutexGuard` release locks deterministically via
+`drop` while the handle object stays reachable.
+
+## §10.5 RAII synchronization guards (`stdlib/sync`)
+
+`stdlib/sync` defines `struct MutexGuard { mutex m; }`, a `drop MutexGuard`
+destructor that calls `mutex_unlock(self.m)`, and
+`MutexGuard mutex_guard(mutex m) -> MutexGuard` which calls `mutex_lock(m)`
+and returns the guard (§18.6). `MutexGuard` is a move-only value with a single
+owned lock:
+
+* the guard unlocks deterministically when its binding leaves scope, on an
+  early `return` or `?` early return, when it is moved into another binding
+  (which then owns the unlock), or when a discarded guard temporary ends;
+* moving a guard clears the source drop flag, so unlocking happens exactly
+  once (comparable to an explicit `mutex_unlock` paired with the lock);
+* a guard is a move-only struct; if passed to a spawned worker, ownership
+  moves into the thread's parameter and unlocking occurs at the worker's
+  function exit;
+* trap-in-thread and channel close/drain behavior is unchanged from §10.4;
+  generic channel/mutex/atomic payloads and scoped threads remain deferred.

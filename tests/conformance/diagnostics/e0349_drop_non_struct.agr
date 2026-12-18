@@ -1,0 +1,9 @@
+// test: drop target must be a struct
+// expect-error: E0349
+enum E { A }
+drop E {
+    print_str("no");
+}
+i32 main() {
+    return 0;
+}

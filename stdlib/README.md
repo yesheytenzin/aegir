@@ -19,6 +19,7 @@ module graph is acyclic and checked in CI (`tools/docs/check_stdlib_dag.py`).
 | `math` | `math/mod.agr` | stable | unsigned gcd/lcm/isqrt, clamp, seedable LCG `Rng` |
 | `os` | `os/mod.agr` | stable | platform constants, channel/mutex/atomic wrappers |
 | `testing` | `testing/mod.agr` | stable | assertion helpers (explicit import) |
+| `sync` | `sync.agr` | stable | RAII `MutexGuard` over `mutex` handles |
 
 ## Dependency graph (enforced)
 
@@ -27,6 +28,7 @@ Declared imports between stdlib modules must match this DAG:
 ```text
 prelude      (no imports; auto-imported by every compilation)
 math     -> core
+sync     (builtins + drop only; no stdlib imports)
 all other modules: no stdlib module imports
 ```
 
@@ -49,7 +51,10 @@ or if the graph has a cycle.
   Collection elements must be Copy scalar types or `str` (enforced by the
   compiler intrinsic used for slot storage); `Map`/`Set` keys must support
   `==` (`bool`, integer types, or `str`).
-- `unchecked` is not used in the M5 stdlib.
+- The stdlib uses one explicit documented `unchecked` site (the single-owner
+  buffer release in `collections::vec`, waived as `stdlib-vec-free-001` in
+  `spec/unchecked-waivers.toml`); `lang audit` reports it and all other
+  stdlib source avoids `unchecked`.
 
 ## Tests
 

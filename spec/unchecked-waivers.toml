@@ -1,0 +1,15 @@
+# Approved unchecked-boundary waivers (Phase 1 / M6 safety model).
+# Schema: 1. Every waiver has a unique id, the repository-relative source
+# path it authorizes, and a documented reason. `lang audit` reports every
+# unchecked site and fails when a `waiver: <id>` annotation has no matching
+# entry (or the path does not match).
+#
+# Inline `unchecked "proof: ..."` / `unchecked "invariant: ..."` sites are
+# annotated by proof/invariant and do not require an entry here.
+schema = 1
+
+[[waiver]]
+id = "stdlib-vec-free-001"
+path = "stdlib/collections/vec.agr"
+owner = "stdlib"
+reason = "Single-owner Vec buffer release: vec_free is the documented ownership boundary for the runtime slot buffer; the buffer is replaced with a fresh handle before returning and no safe wrapper can observe the freed slots."

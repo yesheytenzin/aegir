@@ -68,6 +68,8 @@ static const char *keyword_for(const uint8_t *s, size_t len, TokenKind *out) {
         {"decreases", 9, TK_KW_DECREASES},
         {"import", 6, TK_KW_IMPORT},
         {"for", 3, TK_KW_FOR},
+        {"drop", 4, TK_KW_DROP},
+        {"unchecked", 9, TK_KW_UNCHECKED},
     };
     size_t i;
     for (i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {
@@ -445,6 +447,8 @@ static bool lex_simple(LexState *ls, size_t *pos) {
             return false;
         }
         break;
+    case (uint8_t)'?': kind = TK_QUESTION; break;
+    case (uint8_t)'@': kind = TK_AT; break;
     default:
         diag_set(ls->diag, E0101, p, NULL);
         return false;

@@ -24,12 +24,16 @@ module.exports = grammar({
     module_path: $ => seq($.identifier, repeat(seq("::", $.identifier))),
 
     top_decl: $ => choice($.function_decl, $.extern_decl,
-                         $.struct_decl, $.enum_decl),
+                         $.struct_decl, $.enum_decl, $.drop_decl),
 
     extern_decl: $ => seq("extern", $.string_literal, $.type, $.identifier,
-                          "(", optional($.param_list), ")", ";"),
+                          "(", optional($.param_list), ")",
+                          choice(";", $.block)),
+    attribute: $ => seq("@", $.identifier, "(", $.identifier, ")"),
+    drop_decl: $ => seq("drop", $.identifier, $.block),
 
-    struct_decl: $ => seq("struct", $.identifier, optional($.generic_params),
+    struct_decl: $ => seq(optional($.attribute), "struct",
+                          $.identifier, optional($.generic_params),
                           "{", repeat1($.field_decl), "}"),
     field_decl: $ => seq($.type, $.identifier, ";"),
 
@@ -63,9 +67,9 @@ module.exports = grammar({
     _block_item: $ => choice($._statement, $.local_decl),
 
     _statement: $ => choice($.block, $.if_stmt, $.while_stmt, $.for_stmt,
-                            $.match_stmt, $.return_stmt, $.break_stmt,
-                            $.continue_stmt, $.assign_stmt, $.expr_stmt,
-                            $.empty_stmt),
+                            $.match_stmt, $.unchecked_stmt, $.return_stmt,
+                            $.break_stmt, $.continue_stmt, $.assign_stmt,
+                            $.expr_stmt, $.empty_stmt),
 
     local_decl: $ => seq($.type, $.identifier, "=", $._expression, ";"),
 
@@ -76,6 +80,8 @@ module.exports = grammar({
                          repeat($.loop_clause), $._statement),
     loop_clause: $ => seq(choice("invariant", "decreases"),
                           $._expression, ";"),
+
+    unchecked_stmt: $ => seq("unchecked", $.string_literal, $.block),
 
     for_stmt: $ => seq("for", "(", choice($.local_decl, ";"),
                        $._expression, ";",
@@ -127,7 +133,8 @@ module.exports = grammar({
 
     postfix_expr: $ => prec.left(seq($._primary_expr,
                                      repeat(choice(seq(".", $.identifier),
-                                                   seq("[", $._expression, "]"))))),
+                                                   seq("[", $._expression, "]"),
+                                                   "?")))),
     _primary_expr: $ => choice($.int_literal, $.bool_literal,
                                $.string_literal, $.array_literal, $.call_expr,
                                $.variant_expr, $.struct_lit, $.spawn_expr,
