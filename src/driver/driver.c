@@ -2325,6 +2325,7 @@ static int cmd_audit(int argc, char **argv) {
             size_t col = 0;
             const char *kind = "annotation";
             const char *waiver_id = NULL;
+            char idbuf[256];
             bool site_ok = true;
             bool is_waiver = false;
             if (tk->kind != TK_KW_UNCHECKED) {
@@ -2347,7 +2348,6 @@ static int cmd_audit(int argc, char **argv) {
                 kind = "invalid";
                 site_ok = false;
             } else if (site_ok && audit_is_waiver_prefix(proof, proof_len)) {
-                char idbuf[256];
                 size_t id_start = 7u;
                 size_t id_len;
                 size_t wi;
