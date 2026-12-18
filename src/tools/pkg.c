@@ -4727,7 +4727,9 @@ static int cmd_pkg_audit(int argc, char **argv) {
     for (i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--json") == 0) json = true;
         else if (strcmp(argv[i], "--offline") == 0) offline = true;
-        else if (strcmp(argv[i], "--locked") == 0) offline = offline;
+        else if (strcmp(argv[i], "--locked") == 0) {
+            /* audit always verifies the lock */
+        }
         else if (argv[i][0] == '-' && argv[i][1] != '\0') {
             fprintf(stderr, "lang: error: unknown audit option '%s'\n", argv[i]);
             return 2;

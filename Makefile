@@ -199,7 +199,7 @@ FUZZ_SRCS := $(filter-out src/main.c,$(SRCS))
 FUZZ_OBJS := $(patsubst %.c,$(FUZZ_DIR)/obj/%.o,$(FUZZ_SRCS))
 FUZZ_DEPS := $(FUZZ_OBJS:.o=.d)
 FUZZ_FLAGS := -std=c11 -O1 -g -Isrc -D_POSIX_C_SOURCE=200809L \
-	-D_DEFAULT_SOURCE=1 \
+	-D_DEFAULT_SOURCE=1 -DAEGIR_VERSION='"$(shell cat VERSION)"' \
 	-fno-omit-frame-pointer -fsanitize=fuzzer-no-link,address,undefined \
 	-fno-sanitize-recover=all -Wall -Wextra -Wpedantic -Wshadow \
 	-Wconversion -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes \
