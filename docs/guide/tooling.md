@@ -65,9 +65,11 @@ actions. See editor configs under [`editors/`](../../editors/README.md) and
 ## Benchmarks
 
 ```sh
-lang bench --compile --check      # runtime tolerance + compile/startup/footprint budgets
+lang bench --compile --check      # regression ceilings + compile/startup/footprint budgets
+lang bench --compile --strict     # production runtime targets (C/Rust parity)
 lang bench --json                 # JSON summary on stdout
 make bench                        # release build + tools/bench/run_bench.py --check --compile
+make bench-strict                 # enforce production runtime targets
 ```
 
 Results are written to `benchmarks/results/summary.json` and `summary.md`; see

@@ -310,16 +310,55 @@ void rt_thread_detach(RtThread *thread);
  * are bounds-checked on access (R0010). Capacities are slot counts. Buffers
  * and concatenated strings are tracked and released at process exit if the
  * program did not free them explicitly. */
-typedef struct RtBuf RtBuf;
+#define RT_BUF_SLOT_SIZE 16u
+typedef struct RtBuf {
+    uint8_t *slots;
+    uint64_t cap;
+} RtBuf;
 RtBuf *rt_buf_new(void);
 void rt_buf_reserve(RtBuf *buf, int64_t capacity);
 void rt_buf_free(RtBuf *buf);
 void rt_buf_get(RtBuf *buf, int64_t index, void *dst, size_t size);
 void rt_buf_set(RtBuf *buf, int64_t index, const void *src, size_t size);
 
+/* Inline fast paths used by generated C. The exported functions above remain
+ * the stable ABI entry points. */
+static inline void rt_buf_get_fast(RtBuf *buf, int64_t index, void *dst,
+                                   size_t size) {
+    if (buf == NULL || dst == NULL || size == 0 || size > RT_BUF_SLOT_SIZE) {
+        rt_trap(RT_TRAP_R0000);
+    }
+    if (index < 0 || (uint64_t)index >= buf->cap || buf->slots == NULL) {
+        rt_trap(RT_TRAP_R0010);
+    }
+    memcpy(dst, buf->slots + (size_t)index * RT_BUF_SLOT_SIZE, size);
+}
+
+static inline void rt_buf_set_fast(RtBuf *buf, int64_t index, const void *src,
+                                   size_t size) {
+    if (buf == NULL || src == NULL || size == 0 || size > RT_BUF_SLOT_SIZE) {
+        rt_trap(RT_TRAP_R0000);
+    }
+    if (index < 0 || (uint64_t)index >= buf->cap || buf->slots == NULL) {
+        rt_trap(RT_TRAP_R0010);
+    }
+    memcpy(buf->slots + (size_t)index * RT_BUF_SLOT_SIZE, src, size);
+}
+
 /* String primitives (UTF-8 bytes; indexing is byte-based). */
 int64_t rt_str_len(const uint8_t *ptr, uint32_t len);
 int32_t rt_str_byte(const uint8_t *ptr, uint32_t len, int64_t index);
+static inline int64_t rt_str_len_fast(const uint8_t *ptr, uint32_t len) {
+    (void)ptr;
+    return (int64_t)len;
+}
+static inline int32_t rt_str_byte_fast(const uint8_t *ptr, uint32_t len,
+                                       int64_t index) {
+    if (index < 0 || (uint64_t)index >= (uint64_t)len || ptr == NULL) {
+        rt_trap(RT_TRAP_R0011);
+    }
+    return (int32_t)ptr[(size_t)index];
+}
 void rt_str_slice(const uint8_t *ptr, uint32_t len, int64_t start,
                   int64_t count, const uint8_t **out_ptr,
                   uint32_t *out_len);

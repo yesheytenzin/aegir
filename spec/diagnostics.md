@@ -154,7 +154,8 @@ have no source location. Every `R` code has a documentation entry at
 * Runtime trap codes: **14 codes** (`R0000`–`R0013`).
 * Lint warning codes: **8 codes** (`W0101`–`W0106`, `W0199`, `W0200`).
 * Runtime traps report source-located Aegir stack frames after the exact
-  first line (`runtime error[R####]: <message>`); see §08.2. `R0006`–`R0009`
+  first line when frame tracking is active (VM/reference and native `-O0` or
+  `--trap-frames`) (`runtime error[R####]: <message>`); see §08.2. `R0006`–`R0009`
   are source-triggerable contract traps and `R0010`–`R0013` are M4 array/
   string/assert/allocation traps, all covered by conformance tests.
 * Coverage: every non-internal `E` code and every source-triggerable `R` code

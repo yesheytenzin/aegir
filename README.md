@@ -50,7 +50,8 @@ i32 main() {
 ```
 
 Parse/typecheck with `lang check` (exit 0, no output) or inspect the JSON
-diagnostics schema with `--json`. Runtime traps exit 101 with source frames.
+diagnostics schema with `--json`. Runtime traps exit 101; the VM/reference and
+debug (`-O0`) or `--trap-frames` native builds include source-located frames.
 
 ## A taste of Aegir
 
@@ -133,7 +134,7 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
 | `lang doc [check\|build] [--check] [--json]` | validate/generate `docs/reference/stdlib/` |
 | `lang test [paths...] [-run <re>] [--docs] [--native] [--json]` | conformance/stdlib/example + doc-example runner |
 | `lang lsp [--stdio]` | JSON-RPC 2.0 language server (diagnostics/hover/definition/completion/symbols/formatting/code actions) |
-| `lang bench [--check] [--compile] [--json]` | benchmark corpus + compile/startup/footprint budgets |
+| `lang bench [--check] [--strict] [--compile] [--json]` | benchmark corpus + compile/startup/footprint budgets (`make bench-strict` enforces production targets) |
 | `lang add/remove/update/tree/fetch/vendor` | path-dependency package management, lockfile, vendor/offline |
 | `lang version [--json]`, `lang --help` | version and command help |
 

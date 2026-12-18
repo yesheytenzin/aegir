@@ -1,7 +1,7 @@
 # Production readiness plan (post-M5)
 
-Status: **draft production-track plan**
-Last updated: 2026-12-18
+Status: **Phase 0 measurement baseline + initial runtime-cost slice landed; Phase 1 safety work next**
+Last updated: 2026-12-19
 Starting point: `0.6.0-m5`
 
 This document defines the work required to move Aegir from a verified
@@ -35,10 +35,13 @@ Known production gaps from the M5 evaluation:
   verify on stage1/stage2, and host-compiler retirement are deferred.
 - Verification is bounded to the supported linear/bool fragment; unsupported
   formulas return `unknown`.
-- The benchmark gate currently has a 10 ms absolute floor that masks small-run
-  gaps: checked-in results show Aegir at roughly 6.1× C for `fib`, 3.6× for
-  `struct`, 2.3× for `vec`, and 1.8× for `strings`, while arith/generics/threads
-  are near C/Rust parity. Compile-time measurement covers only hello-world.
+- The original benchmark gate used a 10 ms absolute floor and tiny workloads
+  that masked overhead/startup: it reported Aegir at roughly 6.1× C for
+  `fib`, 3.6× for `struct`, 2.3× for `vec`, and 1.8× for `strings`, while
+  compile-time measurement covered only hello-world. The Phase 0 baseline
+  below now scales workloads, uses runtime-opaque inputs, removes the timing
+  floor from target checks, and adds compile benchmarks. Remaining strict-target
+  gaps are recorded honestly rather than hidden.
 
 ## Production contract
 
@@ -93,6 +96,9 @@ whole-program optimization. Initial budgets, calibrated after Phase 0:
 
 ### Phase 0 — Measurement, scope freeze, and profiling (first sprint)
 
+**Status:** measurement/benchmark implementation and profiling slice landed
+(see "Phase 0 status and measured baseline" above); production-scope RFC
+approval and the expanded safety baseline/mutation campaign remain open.
 Do this before optimizing the emitter or adding the large safety surface.
 
 1. **Fix the benchmark gate.** Scale the runtime corpus above the timing floor
@@ -115,7 +121,10 @@ Do this before optimizing the emitter or adding the large safety surface.
 
 Exit gate: reproducible performance and compile-time baselines; ranked
 bottleneck list; accepted production-scope RFCs; benchmark gate cannot pass
-while a scaled workload misses its tolerance.
+while a scaled workload misses its tolerance. Transitional `make bench`
+enforces regression ceilings and reports strict gaps; `make bench-strict`
+already fails on the known `struct` Rust and `vec` C/Rust gaps until Phase 2
+closes them.
 
 ### Phase 1 — Complete the safety model (M6)
 

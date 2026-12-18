@@ -521,7 +521,7 @@ for TEST_FILE in $TEST_LIST; do
                 FAIL_REASON="run diagnostic differs from check diagnostic"
             fi
             if [ -z "$FAIL_REASON" ] && [ "$NATIVE" = "1" ]; then
-                invoke "$CMD" "$OUT3" "$ERR3" build "$TEST_FILE" -o "$TEST_DIR/reject_prog"
+                invoke "$CMD" "$OUT3" "$ERR3" build --trap-frames "$TEST_FILE" -o "$TEST_DIR/reject_prog"
                 RC3=$?
                 if [ "$RC3" != "1" ]; then
                     FAIL_REASON="build exit $RC3 on compile error, expected 1"
@@ -570,7 +570,7 @@ for TEST_FILE in $TEST_LIST; do
     else
         # Valid program: run and compare stdout, stderr, exit code.
         if [ "$NATIVE" = "1" ]; then
-            invoke "$CMD" "$OUT2" "$ERR2" build "$TEST_FILE" -o "$TEST_DIR/native_prog"
+            invoke "$CMD" "$OUT2" "$ERR2" build --trap-frames "$TEST_FILE" -o "$TEST_DIR/native_prog"
             BRC=$?
             if [ "$BRC" != "0" ]; then
                 FAIL_REASON="native build exit $BRC"

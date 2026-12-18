@@ -88,12 +88,14 @@ runtime error[R0000]: internal VM error
 R0000 is the only trap whose message may carry an optional `: <detail>` suffix;
 the other messages MUST match exactly. A trap in any thread (main or spawned)
 uses this same process-wide behavior and exit code 101 (§10.4), reporting the
-trapping thread's Aegir frames. Traps do not print a diagnostic block with
-source line/caret; source location is carried by the frame lines. No value is
-returned to `main` on a trap; exit code is always 101. VM bytecode carries a
-per-instruction source line/column table (version 5); native C emits `#line`
-directives and updates the runtime frame location before trapping operations;
-the reference interpreter tracks equivalent locations.
+trapping thread's Aegir frames when frame tracking is active. Traps do not
+print a diagnostic block with source line/caret; source location is carried by
+the frame lines. No value is returned to `main` on a trap; exit code is always
+101. VM bytecode carries a per-instruction source line/column table (version 6);
+the VM and reference interpreter always track equivalent frames. Native C
+emits `#line` directives and frame/location calls at `-O0` or with
+`--trap-frames`; optimized native builds without that flag omit frame lines
+and print only the exact first line.
 
 ## §08.3 Compile-time diagnostic rendering
 

@@ -6,6 +6,8 @@ static uint32_t fib(uint32_t n) {
     return fib(n - 1) + fib(n - 2);
 }
 int main(void) {
-    printf("%" PRIu32 "\n", fib(28));
+    volatile uint32_t opaque_n = 36u;
+    uint32_t n = opaque_n;
+    printf("%" PRIu32 "\n", fib(n));
     return 0;
 }

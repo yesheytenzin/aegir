@@ -8,6 +8,7 @@
 
 typedef struct EmitCOptions {
     bool emit_line_comments;
+    bool trap_frames; /* emit rt_frame_enter/leave and rt_set_loc calls */
     const char *source_path; /* source path used in #line and trap frames */
 } EmitCOptions;
 

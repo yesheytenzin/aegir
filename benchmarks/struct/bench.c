@@ -1,18 +1,22 @@
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
-typedef struct { int32_t x; int32_t y; } Point;
+typedef struct { uint32_t x; uint32_t y; } Point;
 static void step(Point *p) {
-    p->x = p->x + 1;
-    p->y = p->y + 2;
+    uint32_t nx = p->x + p->y;
+    if (nx > 1000) nx = nx - 1000;
+    p->y = p->x;
+    p->x = nx;
 }
 int main(void) {
-    Point p = {0, 0};
-    int32_t i = 0;
-    while (i < 2000000) {
+    volatile uint32_t opaque_limit = 20000000u;
+    uint32_t limit = opaque_limit;
+    Point p = {0, 1};
+    uint32_t i = 0;
+    while (i < limit) {
         step(&p);
-        i = i + 1;
+        i += 1;
     }
-    printf("%" PRId32 "\n%" PRId32 "\n", p.x, p.y);
+    printf("%" PRIu32 "\n%" PRIu32 "\n", p.x, p.y);
     return 0;
 }

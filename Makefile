@@ -70,7 +70,7 @@ LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 
 .DELETE_ON_ERROR:
 .PHONY: all debug release asan tsan run test test-vm test-native unit spec-check \
-	fuzz property golden-check test-ffi bench bench-report tsan-test clean distclean help \
+	fuzz property golden-check test-ffi bench bench-report bench-strict tsan-test clean distclean help \
 	verify security debug-test gate ci-local release-dry-run tools-test lsp-test docs-test \
 	stage0 stage1 stage2 fixpoint bootstrap selfhost-test stage0-update-pin \
 	compat-test fix-test agent-test onboarding-test lint-check
@@ -224,6 +224,9 @@ bench: release ## Run release runtime benchmarks vs C/Rust and compile-time budg
 
 bench-report: release ## Report release benchmark timings without failing thresholds
 	"$(PYTHON)" tools/bench/run_bench.py --lang build/release/lang --compile
+
+bench-strict: release ## Enforce production C/Rust runtime targets and compile budgets
+	"$(PYTHON)" tools/bench/run_bench.py --lang build/release/lang --strict --compile
 
 tsan-test: ## Run concurrency conformance under ThreadSanitizer (VM and native)
 	@$(MAKE) CONFIG=tsan all

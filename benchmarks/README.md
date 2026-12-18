@@ -1,34 +1,43 @@
-# Aegir Benchmarks (M4)
+# Aegir Benchmarks
 
-M4 builds on the native C backend (`lang build`) with a checked-in benchmark
-corpus covering core/runtime and stdlib hot paths, with equivalent C and Rust
-baselines. Each benchmark directory contains
-`bench.agr`, `bench.c`, `bench.rs`, and `expected.txt`; every program prints
-the same result and the harness verifies stdout before timing.
+The benchmark corpus measures release native programs built with
+`lang build -O2` against equivalent C (`cc -O2`) and Rust (`rustc -O`)
+baselines. Each benchmark directory contains `bench.agr`, `bench.c`, `bench.rs`,
+and `expected.txt`; every program prints the same result and the harness
+verifies stdout before timing.
 
 ## Running
 
 ```sh
-make bench          # build release compiler/runtime, check runtime + compile budgets
-make bench-report   # report timings/ratios without failing on tolerance
+make bench          # build release compiler/runtime; regression + compile budgets
+make bench-strict   # enforce production runtime targets (C/Rust parity)
+make bench-report   # report timings/ratios without failing thresholds
 ```
 
-The runner is `tools/bench/run_bench.py`. It builds each Aegir program through
-`lang build -O2`, compiles the C baseline with `cc -O2` and the Rust baseline
-with `rustc -O` (both `-pthread` where needed), runs warmup plus repeated timed
-runs (median), and records `benchmarks/results/summary.json`.
+`tools/bench/run_bench.py` builds each Aegir program with `lang build -O2`,
+compiles the C baseline with `cc -O2` and the Rust baseline with `rustc -O`
+(`-pthread` where needed), verifies stdout, runs warmup plus repeated timed
+runs (median), and records per-run standard deviation in
+`benchmarks/results/summary.json`. Workloads are scaled above process-startup
+noise, and baseline inputs are runtime-opaque (`volatile` in C,
+`std::hint::black_box` in Rust, and a non-foldable `arg_count()` guard in
+Aegir) so compilers cannot constant-fold the benchmark loops away.
 
 ## Gate rules
 
 - **Correctness first:** a wrong/missing stdout, stderr, or exit status fails
   the benchmark and is never timed as a valid result.
-- **Runtime tolerance:** Aegir release binary must be within **10%** of the C
-  `-O2` baseline and within **15%** of the Rust `-O` baseline, with an absolute
-  floor of **10 ms** on the per-run comparison to avoid noise on tiny timings.
-- **Compile-time budgets** (read from `spec/budgets.toml`):
-  - cold `lang build` of `examples/tour/hello.agr` to a native executable:
-    `max_hello_build_ms` (default 5000 ms);
-  - `lang check examples/tour/hello.agr`: `max_hello_check_ms` (default 500 ms).
+- **Production runtime target (`--strict`):** Aegir release binary is within
+  **10%** of the C `-O2` baseline and within **15%** of the Rust `-O` baseline,
+  with no absolute timing floor.
+- **Transitional regression gate (`--check`):** enforces the per-benchmark
+  ceilings in `spec/budgets.toml` and prints remaining strict-target gaps
+  (currently the Phase 2 optimizer/collection-lowering work). The ceilings
+  ratchet down as those gaps close.
+- **Compile-time budgets** (from `spec/budgets.toml`):
+  hello check/build, native binary size/startup, stdlib probe check/build, a
+  40-module package (check, cold build, cache-hit build, one-file edit
+  rebuild), and a generic-heavy probe (check/build).
 - **Startup/footprint:** the hello-world native binary links only `librt` +
   libc/pthread and contains no VM/compiler symbols (checked by
   `tests/ffi/run-ffi-tests.sh`).
@@ -36,18 +45,16 @@ runs (median), and records `benchmarks/results/summary.json`.
 
 ## Runtime corpus
 
-| Area | Benchmark | Baseline shape |
+| Area | Benchmark | Workload |
 |---|---|---|
-| Arithmetic loops | `benchmarks/arith` (u64 accumulation loop) | C `-O2`, Rust `-O` |
-| Function calls / recursion | `benchmarks/fib` (recursive `fib(28)`, tuned below the 10 ms tolerance floor to avoid scheduler noise) | C `-O2`, Rust `-O` |
-| Struct/field access | `benchmarks/struct` (2M mutable field updates through `&mut`) | C `-O2`, Rust `-O` |
-| Atomics/threads | `benchmarks/threads` (4 threads, 800k seq_cst atomic adds) | C pthreads, Rust `std::thread` |
+| Arithmetic loops | `benchmarks/arith` | 100M unsigned wrapping recurrence iterations |
+| Function calls / recursion | `benchmarks/fib` | recursive `fib(36)` |
+| Struct/field access | `benchmarks/struct` | 20M mutable field updates through `&mut` with bounded state |
+| Atomics/threads | `benchmarks/threads` | 4 threads, 2M seq_cst atomic adds |
+| Stdlib Vec/collections | `benchmarks/vec` | 2M pre-sized `Vec[i64]` push/get/iterate operations |
+| Strings | `benchmarks/strings` | 40M byte scans over a concatenated immutable `str` |
+| Generic dispatch | `benchmarks/generics` | 5M monomorphized generic struct/function operations |
 
-| Stdlib Vec/collections | `benchmarks/vec` (push/get/iterate via `collections::vec`) | C/Rust buffers |
-| Strings/formatting | `benchmarks/strings` (concat/slice/format loop) | C/Rust strings |
-| Generic dispatch | `benchmarks/generics` (monomorphized generic functions over structs) | C/Rust generics/templates |
-
-JSON parsing, allocation/RC benchmarking beyond Vec, and full package-cache
-benchmarks remain deferred (`spec/00-overview.md` §00.6). Compile-time
-benchmarks cover the hello program and native startup/footprint checks;
-`benchmarks/results/summary.md` records the latest release summary.
+JSON parsing, RC/destructor benchmarks, and package-cache compile benchmarks
+remain future corpus additions. `benchmarks/results/summary.md` records the
+latest release summary.

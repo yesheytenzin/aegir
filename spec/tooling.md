@@ -162,16 +162,20 @@ in-memory front end (`aegir_compile_load_text`) and never shells out.
 
 ## §17.6 `lang bench`
 
-`lang bench [--check] [--compile] [--iterations N] [--json] [--out <path>]`
+`lang bench [--check] [--strict] [--compile] [--iterations N] [--json] [--out <path>]`
 runs the repository benchmark runner (`tools/bench/run_bench.py`) with the
 invoking `lang` binary. It builds each `benchmarks/<name>/bench.agr` at `-O2`,
-compiles the C and Rust baselines, verifies expected stdout, times medians,
-checks runtime tolerances (`--check`: within 10% of C and 15% of Rust with a
-10 ms floor), and optionally checks compile-time budgets (`--compile`) from
-`spec/budgets.toml`. `--json` passes JSON-oriented output through (summary is
-written to `--out`, default `benchmarks/results/summary.json`). Exit codes:
-0 all pass (or report mode), 1 budget/tolerance/benchmark failure, 2 usage or
-missing tools. `make bench` invokes the same script plus `--lang`.
+compiles the C and Rust baselines on runtime-opaque inputs, verifies expected
+stdout, and times medians plus per-run standard deviations. `--check` enforces
+transitional regression ceilings from `spec/budgets.toml` and reports remaining
+strict-target gaps; `--strict` enforces the production runtime targets (within
+10% of C and 15% of Rust with no absolute floor). `--compile` measures hello,
+stdlib, 40-module package (cold/cache-hit/one-file edit), and generic-heavy
+compile budgets from `spec/budgets.toml`. `--json` passes JSON-oriented output
+through (summary is written to `--out`, default
+`benchmarks/results/summary.json`). Exit codes: 0 all pass (or report mode), 1
+budget/tolerance/benchmark failure, 2 usage or missing tools. `make bench`
+invokes the same script plus `--lang`; `make bench-strict` passes `--strict`.
 
 `lang version` and `lang --help` are defined in §12.1/`docs/reference/cli.md`;
 `--version` remains a usage error (exit 2). Color handling: `--color=auto|

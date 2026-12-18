@@ -54,7 +54,7 @@ static const char *const HELP_TEXT =
     "  lang run <file.agr> [--release] [--json] [-v] [--locked]\n"
     "           [--offline] [--no-cache] [--features a,b] [-- args...]\n"
     "  lang build [<file.agr>] [-o <path>] [--emit=c|ir] [-O0..-O3]\n"
-    "             [--release] [--no-check-elision] [--backend=c]\n"
+    "             [--release] [--trap-frames] [--no-check-elision] [--backend=c]\n"
     "             [--link <obj-or-lib>] [--json] [-v] [--locked]\n"
     "             [--offline] [--no-cache] [--features a,b] [-j N]\n"
     "  lang check [<file.agr>] [--json] [-v] [--locked] [--offline]\n"
@@ -67,7 +67,7 @@ static const char *const HELP_TEXT =
     "  lang doc [check|build] [--check] [--build] [--json]\n"
     "  lang test [paths...] [-run <regex>] [--docs] [--native] [--json]\n"
     "  lang lsp [--stdio]\n"
-    "  lang bench [--check] [--compile] [--json] [--iterations N] [--out P]\n"
+    "  lang bench [--check] [--strict] [--compile] [--json] [--iterations N] [--out P]\n"
     "  lang add <name> --path <dir> [--features a,b] [--json]\n"
     "  lang remove <name> [--json]\n"
     "  lang update [--json] [--offline] [--locked]\n"
@@ -255,11 +255,11 @@ static int usage_error_quoted(const char *prefix, const char *tok,
     static const char *const flags[] = {
         "--release", "--json", "-v", "--locked", "--offline", "--no-cache",
         "--features", "--emit", "--emit=c", "--emit=ir", "-o", "--link",
-        "--backend=c", "--no-check-elision", "--check", "--stdin",
+        "--backend=c", "--trap-frames", "--no-check-elision", "--check", "--stdin",
         "--line-width", "--fix", "--allow", "--deny", "--rule", "--write",
         "--docs", "--native", "--run", "--list", "--timeout", "--solver",
         "--allow-runtime", "--iterations", "--out", "--path", "--build",
-        "--stdio", "--compile", "--color", "--no-color", "--max-errors",
+        "--stdio", "--compile", "--strict", "--color", "--no-color", "--max-errors",
         "-O0", "-O1", "-O2", "-O3", "-h", "--help"
     };
     err_str("lang: error: ");
@@ -437,6 +437,7 @@ typedef struct BuildOptions {
     const char *emit; /* "c", "ir", or NULL */
     int opt_level;
     bool check_elision;
+    bool trap_frames;
     bool release;
     bool verbose;
     bool json;
@@ -1234,6 +1235,7 @@ static int build_native(BuildOptions *bo, bool run_after,
     {
         EmitCOptions eo;
         memset(&eo, 0, sizeof(eo));
+        eo.trap_frames = bo->trap_frames;
         eo.source_path = bo->input;
         if (!emit_c_module(mod, &eo, &c_text, &c_len, &err)) {
             timing_add(st, STAGE_EMIT, t0);
@@ -1402,6 +1404,9 @@ static int cmd_build(int argc, char **argv) {
                    tok[3] == '\0' && tok[2] >= '0' && tok[2] <= '3') {
             bo.opt_level = tok[2] - '0';
             i++;
+        } else if (strcmp(tok, "--trap-frames") == 0) {
+            bo.trap_frames = true;
+            i++;
         } else if (strcmp(tok, "--no-check-elision") == 0) {
             bo.check_elision = false;
             i++;
@@ -1483,9 +1488,13 @@ static int cmd_build(int argc, char **argv) {
     if (bo.json && bo.emit != NULL) {
         return usage_error("--json cannot be combined with --emit");
     }
+    if (bo.opt_level == 0) {
+        bo.trap_frames = true;
+    }
     po.json = bo.json;
     po.opt_level = bo.opt_level;
     po.native = true;
+    po.trap_frames = bo.trap_frames;
     po.no_cache = po.no_cache || (bo.emit != NULL);
     po.config = (bo.release || bo.opt_level >= 2) ? "release"
                  : (bo.opt_level == 0 ? "debug" : "release");
@@ -1575,6 +1584,7 @@ static int cmd_run(int argc, char **argv) {
     po.json = json;
     po.opt_level = release ? 2 : 0;
     po.native = release;
+    po.trap_frames = false;
     po.config = release ? "release" : "debug";
     rc = pkg_prepare(path, &po, &pkg, false);
     if (rc != 0) {
@@ -1588,6 +1598,7 @@ static int cmd_run(int argc, char **argv) {
         bo.input = path;
         bo.opt_level = 2;
         bo.check_elision = true;
+        bo.trap_frames = false;
         bo.release = true;
         bo.verbose = verbose;
         bo.json = json;
@@ -1810,7 +1821,7 @@ static int cmd_verify(int argc, char **argv) {
 }
 
 static const char *C_BENCH_USAGE =
-    "usage: lang bench [--check] [--compile] [--json] [--iterations N] "
+    "usage: lang bench [--check] [--strict] [--compile] [--json] [--iterations N] "
     "[--out <path>]\n";
 
 static bool bench_script_path(char **out) {
@@ -1886,8 +1897,8 @@ static int cmd_bench(int argc, char **argv) {
             free(python);
             return 0;
         }
-        if (strcmp(a, "--check") == 0 || strcmp(a, "--compile") == 0 ||
-            strcmp(a, "--json") == 0) {
+        if (strcmp(a, "--check") == 0 || strcmp(a, "--strict") == 0 ||
+            strcmp(a, "--compile") == 0 || strcmp(a, "--json") == 0) {
             continue;
         }
         if (strcmp(a, "--iterations") == 0 || strcmp(a, "--out") == 0) {

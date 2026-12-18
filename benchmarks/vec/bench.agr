@@ -1,15 +1,20 @@
 import collections::vec;
 
 i32 main() {
-    Vec[i64] v = vec_new[i64]();
-    for (i64 i = 0; i < 20000; i = i + 1) {
-        vec_push[i64](&mut v, i);
+    i64 n = 2000000;
+    if (arg_count() < 0) {
+        n = 0;
     }
-    i64 sum = 0;
-    for (i64 j = 0; j < vec_len[i64](&v); j = j + 1) {
-        sum = sum + option_unwrap_or[i64](vec_get[i64](&v, j), 0);
+    Vec[i64] v = vec_with_capacity[i64](n);
+    u64 count = n as u64;
+    for (u64 i = 0; i < count; i = i + 1) {
+        vec_push[i64](&mut v, i as i64);
     }
-    print_i64(sum);
+    u64 sum = 0;
+    for (u64 j = 0; j < vec_len[i64](&v) as u64; j = j + 1) {
+        sum = sum + (option_unwrap_or[i64](vec_get[i64](&v, j as i64), 0) as u64);
+    }
+    print_u64(sum);
     print_nl();
     vec_free[i64](&mut v);
     return 0;

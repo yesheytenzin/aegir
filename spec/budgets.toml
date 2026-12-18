@@ -51,8 +51,43 @@ max_builtin_functions = 39
 max_compile_diagnostics = 61
 max_runtime_traps = 14
 max_lint_warnings = 8
-max_hello_build_ms = 5000
-max_hello_check_ms = 500
+# Production-track compile/startup/footprint budgets (Phase 0 baseline,
+# measured on the reference workstation; keep generous enough for CI noise).
+max_hello_build_ms = 500
+max_hello_check_ms = 50
 max_native_startup_ms = 200
 max_native_binary_bytes = 1000000
 max_prelude_items = 8
+max_stdlib_check_ms = 500
+max_stdlib_build_ms = 2000
+max_medium_check_ms = 1000
+max_medium_build_ms = 2000
+max_cached_build_ms = 500
+max_incremental_build_ms = 2000
+max_generic_check_ms = 1000
+max_generic_build_ms = 2000
+
+# Runtime production targets enforced by `make bench-strict` / `--strict`.
+# `make bench` / `--check` uses the transitional regression ceilings below and
+# reports remaining strict-target gaps (known Phase 2 work: optimizer check
+# elision and collection-specific lowering).
+strict_runtime_ratio_c = 1.10
+strict_runtime_ratio_rust = 1.15
+
+[runtime_regression_ratio_c]
+arith = 1.25
+fib = 1.25
+struct = 1.25
+threads = 1.25
+vec = 3.50
+strings = 1.25
+generics = 1.25
+
+[runtime_regression_ratio_rust]
+arith = 1.25
+fib = 1.25
+struct = 1.50
+threads = 1.25
+vec = 3.20
+strings = 1.25
+generics = 1.25

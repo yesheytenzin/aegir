@@ -51,12 +51,19 @@ PY
 then pass timing-json; else fail timing-json; fi
 
 # 2. Timings never alter emitted artifacts.
-"$LANG_BIN" build --emit=c "$TMP/dbg.agr" > "$TMP/c1" 2>/dev/null
-"$LANG_BIN" build --emit=c "$TMP/dbg.agr" -v > "$TMP/c2" 2> "$TMP/vc.err"
+"$LANG_BIN" build --emit=c --trap-frames "$TMP/dbg.agr" > "$TMP/c1" 2>/dev/null
+"$LANG_BIN" build --emit=c --trap-frames "$TMP/dbg.agr" -v > "$TMP/c2" 2> "$TMP/vc.err"
 if cmp -s "$TMP/c1" "$TMP/c2" && grep -q '#line' "$TMP/c1" && grep -q 'rt_set_loc' "$TMP/c1"; then
     pass emit-line-directives
 else
     fail emit-line-directives
+fi
+# Optimized default omits frame-store calls for runtime speed.
+"$LANG_BIN" build --emit=c -O2 "$TMP/dbg.agr" > "$TMP/cfast" 2>/dev/null
+if grep -q '#line' "$TMP/cfast" && ! grep -q 'rt_set_loc' "$TMP/cfast" && ! grep -q 'rt_frame_enter' "$TMP/cfast"; then
+    pass emit-fast-no-frames
+else
+    fail emit-fast-no-frames
 fi
 
 # 3. JSON diagnostics on compile error (schema, fields, ordering, stdout only).

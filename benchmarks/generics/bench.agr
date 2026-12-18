@@ -2,17 +2,21 @@ struct Box[T] {
     T value;
 }
 
-T bump[T](Box[T] b, T addend) {
-    return b.value + addend;
+T combine[T](Box[T] b, T acc) {
+    return acc * 3 + b.value;
 }
 
 i32 main() {
-    i64 acc = 0;
-    for (i64 i = 0; i < 20000; i = i + 1) {
-        Box[i64] b = Box[i64] { value: i };
-        acc = acc + bump[i64](b, 1);
+    u64 n = 5000000;
+    if (arg_count() < 0) {
+        n = 0;
     }
-    print_i64(acc);
+    u64 acc = 0;
+    for (u64 i = 0; i < n; i = i + 1) {
+        Box[u64] b = Box[u64] { value: i };
+        acc = combine[u64](b, acc);
+    }
+    print_u64(acc);
     print_nl();
     return 0;
 }

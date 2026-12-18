@@ -87,5 +87,6 @@ proof elision, and aggressive `-O3` passes are deferred.
 * Golden IR/C snapshots in `tests/golden/`.
 * Full conformance suite runs under VM, reference interpreter, and native
   `-O2` (with elision) and native `-O0` parity through `make test`/unit tests.
-* Benchmarks (`make bench --check --compile`) enforce runtime tolerance and
-  compile-time budgets.
+* Benchmarks (`make bench --check --compile`) enforce transitional runtime
+  regression ceilings and compile-time budgets, report remaining strict-target
+  gaps, and `make bench-strict` enforces the production C/Rust runtime targets.

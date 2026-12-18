@@ -2,20 +2,22 @@
 #include <stdio.h>
 
 typedef struct {
-    int64_t value;
+    uint64_t value;
 } Box;
 
-static int64_t bump(Box b, int64_t addend) {
-    return b.value + addend;
+static uint64_t combine(Box b, uint64_t acc) {
+    return acc * 3u + b.value;
 }
 
 int main(void) {
-    int64_t acc = 0;
-    for (int64_t i = 0; i < 20000; i++) {
+    volatile uint64_t opaque_n = 5000000u;
+    uint64_t n = opaque_n;
+    uint64_t acc = 0;
+    for (uint64_t i = 0; i < n; i++) {
         Box b;
         b.value = i;
-        acc += bump(b, 1);
+        acc = combine(b, acc);
     }
-    printf("%lld\n", (long long)acc);
+    printf("%llu\n", (unsigned long long)acc);
     return 0;
 }

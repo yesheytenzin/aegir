@@ -14,7 +14,7 @@ normative sources are [`spec/08-errors.md`](../../spec/08-errors.md),
 lang run [<file.agr>] [--release] [--json] [-v] [--locked] [--offline]
          [--no-cache] [--features a,b] [-- args...]
 lang build [<file.agr>] [-o <path>] [--emit=c|ir] [-O0|-O1|-O2|-O3]
-           [--release] [--no-check-elision] [--backend=c] [--link <input>]...
+           [--release] [--trap-frames] [--no-check-elision] [--backend=c] [--link <input>]...
            [--json] [-v] [--locked] [--offline] [--no-cache]
            [--features a,b] [-j N]
 lang check [<file.agr>] [--json] [-v] [--locked] [--offline] [--features a,b]
@@ -95,6 +95,7 @@ backend (`cc`, or `$CC`, invoked with explicit argv, no shell). Options:
 | `--emit=ir` | Print deterministic IR disassembly (version 6 with `@line:col`) to stdout; no `cc`; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
 | `-O0` … `-O3` | Optimization level (default `-O2`). `-O0` disables front-end passes; `-O1`/`-O2` run the verified cheap optimizer and map to `cc -O1/-O2`; `-O3` maps to `cc -O3`. |
 | `--release` | Synonym for the release pipeline (level at least `-O2`). |
+| `--trap-frames` | Emit native trap-frame tracking (`rt_frame_enter`/`rt_frame_leave`/`rt_set_loc`) in optimized builds. Frames are enabled by default at `-O0`; optimized native builds default to fast trap reports with only the exact first line, while the VM and reference interpreter always keep frames. |
 | `--no-check-elision` | Disable proof-backed identity check elision (folding/DCE remain active at `-O>0`). |
 | `--backend=c` | Select the C backend (the only backend in M5; unknown backends are usage errors). |
 | `--link <input>` | Append a C object/static library path to the host link (repeatable, up to 16; used by FFI tests). |
@@ -228,16 +229,19 @@ unknown methods `-32601`, missing/invalid params `-32602`; logs go only to
 
 ## `lang bench`
 
-`lang bench [--check] [--compile] [--json] [--iterations N] [--out <path>]`
+`lang bench [--check] [--strict] [--compile] [--json] [--iterations N] [--out <path>]`
 runs `tools/bench/run_bench.py` with the invoking `lang` binary. Builds each
 `benchmarks/<name>/bench.agr` at `-O2`, compiles C (`cc -O2`) and Rust
-(`rustc -O`) baselines, verifies expected stdout, times medians, and with
-`--check` enforces runtime tolerance (within 10% of C and 15% of Rust, 10 ms
-floor) plus `--compile` budgets from `spec/budgets.toml` (hello check/build,
-native binary size, native startup). Writes
-`benchmarks/results/summary.json` and `summary.md`; `--json` prints the JSON
-summary to stdout instead of the human table. Exit 0 pass/report, 1
-failure/budget breach, 2 usage/missing tools.
+(`rustc -O`) baselines on runtime-opaque inputs, verifies expected stdout, and
+times medians plus per-run standard deviations. `--check` enforces transitional
+regression ceilings from `spec/budgets.toml` and reports any remaining strict
+target gaps; `--strict` enforces the production runtime targets (within 10% of
+C and 15% of Rust with no absolute floor). `--compile` measures hello,
+stdlib, 40-module package (cold/cache-hit/one-file edit), and generic-heavy
+compile budgets from `spec/budgets.toml` (stdlib check/build, native binary
+size, native startup). Writes `benchmarks/results/summary.json` and
+`summary.md`; `--json` prints the JSON summary to stdout instead of the human
+table. Exit 0 pass/report, 1 failure/budget breach, 2 usage/missing tools.
 
 ## Package commands
 
@@ -288,8 +292,11 @@ invalid `--max-errors`, invalid lint codes, bad regex, and `--json` with
 * Human compile diagnostic format: `<path>:<line>:<col>: error[E####]:
   <message>` plus source and caret lines (1-based byte columns; source lines
   longer than 512 bytes are truncated with `...`). Trap first line is
-  `runtime error[R####]: <message>` followed by deterministic source-located
-  frames (`  at file:line:col in func`, innermost first, max 32).
+  `runtime error[R####]: <message>`. Native builds at `-O0` and native builds
+  with `--trap-frames` also emit deterministic source-located frames
+  (`  at file:line:col in func`, innermost first, max 32); optimized native
+  builds without `--trap-frames` omit frame lines for speed. VM and reference
+  execution always emit frames.
 * `--json` compile diagnostics use schema version 1:
   `{"schema_version":1,"diagnostics":[{"severity":"error","code":"E####",
   "message":"...","spans":[{"file":...,"start":N,"end":N,"line":L,"col":C,

@@ -3,18 +3,15 @@
 #include <string.h>
 
 int main(void) {
-    char buf[900];
-    size_t len = 0;
-    for (int i = 0; i < 100; i++) {
-        memcpy(buf + len, "abcdefgh", 8);
-        len += 8;
-    }
-    int64_t checksum = 0;
-    for (int r = 0; r < 100; r++) {
-        for (size_t i = 0; i < len; i++) {
-            checksum += (unsigned char)buf[i];
+    volatile uint64_t opaque_n = 5000000u;
+    uint64_t n = opaque_n;
+    char s[9] = "abcdefgh";
+    uint64_t checksum = 0;
+    for (uint64_t r = 0; r < n; r++) {
+        for (size_t i = 0; i < strlen(s); i++) {
+            checksum = checksum * 3u + (unsigned char)s[i];
         }
     }
-    printf("%zu\n%lld\n", len, (long long)checksum);
+    printf("%zu\n%llu\n", strlen(s), (unsigned long long)checksum);
     return 0;
 }

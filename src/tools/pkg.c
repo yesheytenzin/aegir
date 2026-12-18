@@ -1738,9 +1738,10 @@ bool pkg_compute_cache_key(PkgContext *ctx, const PkgOptions *opts,
     uint8_t d[32];
     const char *env_cache;
     memset(&b, 0, sizeof(b));
-    pb_fmt(&b, "version=%s\nbackend=c\nopt=%d\nnative=%d\nconfig=%s\n",
+    pb_fmt(&b, "version=%s\nbackend=c\nopt=%d\nnative=%d\ntrap_frames=%d\nconfig=%s\n",
            compiler_version, opts != NULL ? opts->opt_level : 2,
            opts != NULL && opts->native ? 1 : 0,
+           opts != NULL && opts->trap_frames ? 1 : 0,
            opts != NULL && opts->config != NULL ? opts->config : "release");
     pb_fmt(&b, "features=%s\ninput=%s\ndeps=%s\nlock=%s\n",
            ctx->features_csv != NULL ? ctx->features_csv : "",

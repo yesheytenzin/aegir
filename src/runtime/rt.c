@@ -752,17 +752,10 @@ void rt_thread_detach(RtThread *t) {
 /* Tracked heap objects and buffers (stdlib collections/text support)  */
 /* ------------------------------------------------------------------ */
 
-#define RT_BUF_SLOT_SIZE 16u
-
 typedef struct RtTrackNode {
     void *ptr;
     struct RtTrackNode *next;
 } RtTrackNode;
-
-struct RtBuf {
-    uint8_t *slots;
-    uint64_t cap;
-};
 
 static pthread_mutex_t rt_track_mu = PTHREAD_MUTEX_INITIALIZER;
 static RtTrackNode *rt_track_head = NULL;
@@ -859,11 +852,14 @@ void rt_buf_reserve(RtBuf *buf, int64_t capacity) {
     if (next == NULL) {
         rt_trap(RT_TRAP_R0013);
     }
-    memset(next, 0, (size_t)new_cap * RT_BUF_SLOT_SIZE);
     old_cap = buf->cap;
     if (buf->slots != NULL && old_cap > 0) {
         size_t copy_cap = (size_t)(old_cap < new_cap ? old_cap : new_cap);
         memcpy(next, buf->slots, copy_cap * RT_BUF_SLOT_SIZE);
+        memset(next + copy_cap * RT_BUF_SLOT_SIZE, 0,
+               ((size_t)new_cap - copy_cap) * RT_BUF_SLOT_SIZE);
+    } else {
+        memset(next, 0, (size_t)new_cap * RT_BUF_SLOT_SIZE);
     }
     if (buf->slots != NULL) {
         rt_track_free(buf->slots);
@@ -885,36 +881,19 @@ void rt_buf_free(RtBuf *buf) {
 }
 
 void rt_buf_get(RtBuf *buf, int64_t index, void *dst, size_t size) {
-    if (buf == NULL || dst == NULL || size == 0 || size > RT_BUF_SLOT_SIZE) {
-        rt_trap(RT_TRAP_R0000);
-    }
-    if (index < 0 || (uint64_t)index >= buf->cap || buf->slots == NULL) {
-        rt_trap(RT_TRAP_R0010);
-    }
-    memcpy(dst, buf->slots + (size_t)index * RT_BUF_SLOT_SIZE, size);
+    rt_buf_get_fast(buf, index, dst, size);
 }
 
 void rt_buf_set(RtBuf *buf, int64_t index, const void *src, size_t size) {
-    if (buf == NULL || src == NULL || size == 0 ||
-        size > RT_BUF_SLOT_SIZE) {
-        rt_trap(RT_TRAP_R0000);
-    }
-    if (index < 0 || (uint64_t)index >= buf->cap || buf->slots == NULL) {
-        rt_trap(RT_TRAP_R0010);
-    }
-    memcpy(buf->slots + (size_t)index * RT_BUF_SLOT_SIZE, src, size);
+    rt_buf_set_fast(buf, index, src, size);
 }
 
 int64_t rt_str_len(const uint8_t *ptr, uint32_t len) {
-    (void)ptr;
-    return (int64_t)len;
+    return rt_str_len_fast(ptr, len);
 }
 
 int32_t rt_str_byte(const uint8_t *ptr, uint32_t len, int64_t index) {
-    if (index < 0 || (uint64_t)index >= (uint64_t)len || ptr == NULL) {
-        rt_trap(RT_TRAP_R0011);
-    }
-    return (int32_t)ptr[(size_t)index];
+    return rt_str_byte_fast(ptr, len, index);
 }
 
 void rt_str_slice(const uint8_t *ptr, uint32_t len, int64_t start,

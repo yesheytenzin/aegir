@@ -1304,7 +1304,7 @@ spec = ["12.7", "13.10", "08.2"]
 grammar_rules = []
 tests = ["tests/conformance/runtime/trap_span_nested.agr", "tests/conformance/runtime/trap_span_match.agr"]
 status = "accepted"
-note = "Covered by tests/debug/run-debug-tests.sh (gdb .agr line breakpoint), conformance trap location/frame directives, and unit span tests."
+note = "Covered by tests/debug/run-debug-tests.sh (gdb .agr line breakpoint), conformance trap location/frame directives, and unit span tests. Native trap-frame tracking is emitted at -O0 and with --trap-frames; optimized native builds omit frame-store calls for speed."
 
 [[feature]]
 id = "tooling.timing_json"
@@ -1455,12 +1455,12 @@ note = "Covered by tests/lsp/run-lsp-tests.sh JSON-RPC transcripts (UTF-16, malf
 
 [[feature]]
 id = "tooling.bench"
-summary = "lang bench CLI integrating tools/bench/run_bench.py with runtime tolerance and compile-time budgets; Aegir/C/Rust corpus"
+summary = "lang bench CLI integrating tools/bench/run_bench.py with runtime regression/strict targets and compile-time budgets; Aegir/C/Rust corpus"
 spec = ["17.6"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by make bench / make bench-report, lang bench CLI tests, and benchmarks/results/summary.md."
+note = "Covered by make bench / make bench-report / make bench-strict, lang bench CLI tests, and benchmarks/results/summary.md; --check checks transitional regression ceilings while --strict enforces 10% C / 15% Rust targets."
 
 [[feature]]
 id = "packages.manifest_lock"

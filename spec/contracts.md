@@ -294,7 +294,9 @@ lang verify <file.agr> [--list] [--json] [--no-cache]
 ## §13.10 Runtime trap report and source-location requirement
 
 Because contracts and arithmetic traps can fail in any function, M3 runtime
-trap reports include the source location and deterministic stack frames.
+trap reports include the source location and deterministic stack frames when
+native trap-frame tracking is enabled (`-O0` or `--trap-frames`); optimized
+native builds without it report the exact trap code/message.
 The normative format is in §08.2:
 
 ```text

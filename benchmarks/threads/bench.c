@@ -14,12 +14,14 @@ static void *bump(void *arg) {
     return NULL;
 }
 int main(void) {
+    volatile int32_t opaque_n = 500000;
+    int32_t n = opaque_n;
     _Atomic int64_t a = 0;
     pthread_t ts[4];
     Work ws[4];
     for (int k = 0; k < 4; k++) {
         ws[k].a = &a;
-        ws[k].n = 200000;
+        ws[k].n = n;
         pthread_create(&ts[k], NULL, bump, &ws[k]);
     }
     for (int k = 0; k < 4; k++) pthread_join(ts[k], NULL);

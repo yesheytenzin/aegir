@@ -37,73 +37,58 @@ static void ag_fn_5(void);
 static void ag_fn_6(void);
 
 static int32_t ag_fn_0(void) {
-    rt_frame_enter("main", "examples/tour/hello.agr");
     ag_val ag_s[1] = {0};
     (void)ag_s;
 #line 4 "examples/tour/hello.agr"
     ag_s[0].str.ptr = ag_strtab_0;
     ag_s[0].str.len = UINT32_C(13);
-    rt_set_loc(4, 5);
     rt_print_str(ag_s[0].str.ptr, ag_s[0].str.len);
 #line 5 "examples/tour/hello.agr"
-    rt_set_loc(5, 5);
     rt_print_nl();
 #line 6 "examples/tour/hello.agr"
     ag_s[0].i32 = rt_bits_i32(0x00000000U);
-    { rt_frame_leave(); return ag_s[0].i32; }
+    return ag_s[0].i32;
     rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_1(void) {
-    rt_frame_enter("option_is_some", "examples/tour/hello.agr");
     ag_val ag_s[1] = {0};
     (void)ag_s;
-    rt_frame_leave();
     return;
     rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_2(void) {
-    rt_frame_enter("option_is_none", "examples/tour/hello.agr");
     ag_val ag_s[1] = {0};
     (void)ag_s;
-    rt_frame_leave();
     return;
     rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_3(void) {
-    rt_frame_enter("option_unwrap_or", "examples/tour/hello.agr");
     ag_val ag_s[1] = {0};
     (void)ag_s;
-    rt_frame_leave();
     return;
     rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_4(void) {
-    rt_frame_enter("result_is_ok", "examples/tour/hello.agr");
     ag_val ag_s[1] = {0};
     (void)ag_s;
-    rt_frame_leave();
     return;
     rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_5(void) {
-    rt_frame_enter("result_is_err", "examples/tour/hello.agr");
     ag_val ag_s[1] = {0};
     (void)ag_s;
-    rt_frame_leave();
     return;
     rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_6(void) {
-    rt_frame_enter("result_unwrap_or", "examples/tour/hello.agr");
     ag_val ag_s[1] = {0};
     (void)ag_s;
-    rt_frame_leave();
     return;
     rt_trap(RT_TRAP_R0000);
 }

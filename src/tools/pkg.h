@@ -14,6 +14,7 @@ typedef struct PkgOptions {
     const char *config;   /* cache config name, e.g. release/debug */
     int opt_level;
     bool native;
+    bool trap_frames;
 } PkgOptions;
 
 typedef struct PkgContext {

@@ -29,16 +29,19 @@ thread-local frame array.
   line/column table for every instruction; the VM and
   `tools/reference/refinterp.py` maintain the same frame stack, so triple
   backend parity includes exact trap reports.
-* **Native C**: emitted functions are named `ag_fn_<index>` and call
-  `rt_set_loc(file, line, col)` before each source-located instruction and
-  `rt_frame_enter(name, file)` / `rt_frame_leave()` around the body. Source
-  file names are encoded as C string literals; NUL bytes are escaped
-  length-safely by the runtime writer.
-* **Release vs debug**: trap reports and frame locations are always enabled in
-  M5 (debug builds include full DWARF from `cc -g`; release binaries also pass
-  `-g` and include line tables by default). Stripped binaries lose DWARF but
-  keep Aegir's own trap reports because frame data is compiled into `librt`
-  structures and string literals, not read from symbols.
+* **Native C**: emitted functions are named `ag_fn_<index>`. With trap-frame
+  tracking enabled (`-O0` by default or `--trap-frames`), each function calls
+  `rt_frame_enter(name, file)` / `rt_frame_leave()` around its body and calls
+  `rt_set_loc(line, col)` before source-located potentially trapping
+  instructions. Source file names are encoded as C string literals; NUL bytes
+  are escaped length-safely by the runtime writer.
+* **Release vs debug**: native builds default to fast trap reports (first line
+  only) at `-O1` and above; pass `--trap-frames` to keep source-located frames,
+  or build at `-O0` where frames are on by default. Debug and frame-enabled
+  builds include full DWARF from `cc -g`; release binaries also pass `-g` and
+  include line tables by default. Stripped binaries lose DWARF but retain the
+  exact trap first line, and frame-enabled builds retain frame data in
+  `librt` structures and string literals rather than reading symbols.
 
 ## Line information and gdb/lldb workflow
 

@@ -151,21 +151,29 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 4`):
   `R0004 thread creation failed`, `R0005 external call unavailable in VM`,
   `R0006 precondition failed`, `R0007 postcondition failed`,
   `R0008 loop invariant failed`, `R0009 decreases violation`. Generated C
-  calls `rt_frame_enter(func, file)` on activation entry, `rt_set_loc(line,
+  emits trap-frame tracking when `-O0` is selected or `--trap-frames` is
+  passed: `rt_frame_enter(func, file)` on activation entry, `rt_set_loc(line,
   col)` before potentially trapping instructions/calls, and
-  `rt_frame_leave()` on return; each thread has its own TLS frame stack
-  (`rt_call_depth`, max 1024) and reports its innermost 32 frames, with a
-  `... N more frames` truncation marker when deeper.
+  `rt_frame_leave()` on return. Optimized native builds omit those calls by
+  default (trap reports retain the exact first line); the VM and reference
+  interpreter always keep full frames. With tracking enabled, each thread has
+  its own TLS frame stack (`rt_call_depth`, max 1024) and reports its
+  innermost 32 frames, with a `... N more frames` truncation marker when
+  deeper.
 * **Checked arithmetic:** generated C calls inline `rt_add_i32`, `rt_sub_i32`,
   `rt_mul_i32`, `rt_div_i32`, `rt_mod_i32`, `rt_neg_i32` and 64-bit variants,
   unsigned `rt_div_*`/`rt_mod_*`, and bit-preserving cast helpers
   `rt_bits_i32`/`rt_bits_i64`. Unsigned `+ - *` are emitted as C unsigned
   wrapping arithmetic. Division/modulo by zero and signed `min / -1` /
   `min % -1` trap `R0001`/`R0002`; unsigned arithmetic never traps `R0002`.
-  `rt_frame_enter`/`rt_frame_leave` maintain a `_Thread_local` activation
-  depth (max 1024, trap `R0003`); every generated Aegir function (including
-  `main` and spawned workers) enters/leaves, while `extern` C calls do not
-  count as user activations.
+  When trap-frame tracking is enabled, `rt_frame_enter`/`rt_frame_leave`
+  maintain a `_Thread_local` activation depth (max 1024, trap `R0003`); every
+  generated Aegir function (including `main` and spawned workers) enters/leaves,
+  while `extern` C calls do not count as user activations. Optimized native
+  builds without tracking use the host stack directly: the deterministic
+  1024-frame limit and `R0003` trap apply only when tracking is enabled
+  (`--trap-frames` or `-O0`); deeper recursion without tracking is bounded by
+  the operating-system stack.
 * **Allocator hooks:** `rt_set_allocator(alloc_fn, free_fn, ctx)` installs
   thread-safe hooks; default wrappers check NULL and size overflow; `rt_alloc(0)`
   returns a non-NULL allocation; `rt_calloc` detects multiplication overflow;
@@ -253,8 +261,10 @@ Bytecode v6 instructions carry source line/column spans from lowering through
 verification, optimization, the VM, and the native emitter.
 
 * **C emitter:** emits `#line <line> "<source-path>"` directives before
-  generated statements whenever the source line changes and before each
-  potentially trapping instruction emits `rt_set_loc(line, col)`. Generated C
+  generated statements whenever the source line changes; when trap-frame
+  tracking is enabled (`-O0` default or `--trap-frames`), each potentially
+  trapping instruction also emits `rt_set_loc(line, col)` and functions emit
+  frame enter/leave calls. Generated C
   is compiled with `-g` (line tables/full debug info); the generated-C
   temporary directory is remapped with `-fdebug-prefix-map` so artifacts do not
   embed temporary paths. `#line` maps debugger breakpoints and host-compiler

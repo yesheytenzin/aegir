@@ -6,11 +6,15 @@ void bump(atomic a, i32 n) {
     }
 }
 i32 main() {
+    i32 n = 500000;
+    if (arg_count() < 0) {
+        n = 0;
+    }
     atomic a = atomic_create(0);
-    Thread t1 = spawn bump(a, 200000);
-    Thread t2 = spawn bump(a, 200000);
-    Thread t3 = spawn bump(a, 200000);
-    Thread t4 = spawn bump(a, 200000);
+    Thread t1 = spawn bump(a, n);
+    Thread t2 = spawn bump(a, n);
+    Thread t3 = spawn bump(a, n);
+    Thread t4 = spawn bump(a, n);
     join(t1);
     join(t2);
     join(t3);
