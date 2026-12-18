@@ -1,0 +1,12 @@
+i64 bounded_inc(i64 len, i64 cap) {
+    if (len < cap) {
+        return len + 1;
+    }
+    return 0;
+}
+i32 main() {
+    i32[4] a = [1, 2, 3, 4];
+    i64 i = 2;
+    print_i64(bounded_inc(a[i] as i64, 9)); print_nl();
+    return 0;
+}

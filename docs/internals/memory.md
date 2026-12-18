@@ -42,8 +42,10 @@ primitives define the cost model.
 * `str_concat` allocates immutable string bytes tracked for the process/VM
   arena lifetime; result length > 65,535 or allocation failure traps `R0013`.
   `str_slice` returns a bounds-checked view (no allocation).
-* `buf_new`/`buf_reserve`/`buf_free` expose process-owned slot storage (8-byte
-  slots) used by `Vec`/`Map`/`Set`; negative capacities and out-of-range slot
+* `buf_new`/`buf_reserve`/`buf_free` expose process-owned slot storage used by
+  `Vec`/`Map`/`Set`; capacity reserves 16 bytes per slot while scalar slot
+  accesses use the scalar width as stride (`8` bytes for `i64`, etc.) and
+  `str` uses a 16-byte descriptor. Negative capacities and out-of-range slot
   indices trap `R0010`, overflow/OOM traps `R0013`. `buf_free` is idempotent;
   the stdlib treats buffers as single-owner values and requires `*_free`.
 * Runtime allocation wrappers (`rt_alloc_checked`, `rt_calloc`,

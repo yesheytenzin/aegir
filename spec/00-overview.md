@@ -182,6 +182,8 @@ str_eq(str, str) -> bool    assert(bool) -> void
 buf_new() -> buf            buf_reserve(buf, i64) -> void
 buf_free(buf) -> void       slot_load[T](buf, i64) -> T
 slot_store[T](buf, i64, T) -> void
+slot_get_opt[T](buf, i64, i64) -> Option[T]
+slot_try_push[T](buf, i64, i64, T) -> i64
 eprint_str(str) -> void     eprint_nl() -> void
 ```
 

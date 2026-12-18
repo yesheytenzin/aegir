@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include <string.h>
 #include "rt.h"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize ("no-if-conversion")
+#endif
 
 typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;
 _Static_assert(sizeof(ag_str) == 16u, "ag_str layout");

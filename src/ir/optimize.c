@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "common/util.h"
+#include "ir/analyze.h"
 
 typedef struct CodeVec {
     BcInstr *items;
@@ -713,13 +714,642 @@ fail:
     return false;
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Small-function inlining                                             */
+/* ------------------------------------------------------------------ */
+
+#define INLINE_MAX_CODE 64u
+#define INLINE_MAX_CALLEE_LOCALS 32u
+#define INLINE_MAX_TOTAL_LOCALS 512u
+#define INLINE_MAX_CALLER_CODE 4096u
+#define INLINE_MAX_ROUNDS 3
+
+typedef struct JumpPatch {
+    uint32_t out_pc;
+    uint32_t target_old;
+} JumpPatch;
+
+static bool is_call_op(BcOp op) {
+    return op == BC_CALL;
+}
+
+/* Return true when `start` can reach itself through direct calls. */
+static bool func_reaches_itself(const BcModule *mod, uint32_t start) {
+    uint8_t *vis = (uint8_t *)calloc(mod->nfuncs == 0 ? 1u : mod->nfuncs, 1u);
+    uint32_t *stack = (uint32_t *)malloc((mod->nfuncs == 0 ? 1u : mod->nfuncs) *
+                                         sizeof(uint32_t));
+    uint32_t sp = 0;
+    bool result = false;
+    if (vis == NULL || stack == NULL) {
+        free(vis);
+        free(stack);
+        return true; /* conservative */
+    }
+    {
+        const BcFunction *sf = &mod->funcs[start];
+        uint32_t pc;
+        if ((sf->flags & BC_FUNC_EXTERN) != 0) {
+            free(vis);
+            free(stack);
+            return true;
+        }
+        for (pc = 0; pc < sf->code_len; pc++) {
+            if (is_call_op((BcOp)sf->code[pc].op)) {
+                uint32_t callee = sf->code[pc].operand;
+                if (callee == start) {
+                    result = true;
+                    break;
+                }
+                if (callee < mod->nfuncs && !vis[callee]) {
+                    vis[callee] = 1;
+                    stack[sp++] = callee;
+                }
+            }
+        }
+    }
+    while (!result && sp > 0) {
+        uint32_t cur = stack[--sp];
+        const BcFunction *cf;
+        uint32_t pc;
+        if (cur >= mod->nfuncs) {
+            continue;
+        }
+        cf = &mod->funcs[cur];
+        if ((cf->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        for (pc = 0; pc < cf->code_len; pc++) {
+            if (!is_call_op((BcOp)cf->code[pc].op)) {
+                continue;
+            }
+            if (cf->code[pc].operand == start) {
+                result = true;
+                break;
+            }
+            if (cf->code[pc].operand < mod->nfuncs &&
+                !vis[cf->code[pc].operand]) {
+                vis[cf->code[pc].operand] = 1;
+                stack[sp++] = cf->code[pc].operand;
+            }
+        }
+    }
+    free(vis);
+    free(stack);
+    return result;
+}
+
+/* Inline eligible BC_CALL sites in one function. Returns true if the code
+ * changed. The caller is left verified-consistent for the pipeline's
+ * bc_verify step. */
+static bool inline_pass_function(const BcModule *mod, uint32_t caller_idx,
+                                 OptStats *stats, const char **err) {
+    BcFunction *caller = &mod->funcs[caller_idx];
+    uint32_t old_len = caller->code_len;
+    uint32_t *map;
+    JumpPatch *patches;
+    uint32_t npatch = 0;
+    CodeVec out;
+    uint32_t pc;
+    bool changed = false;
+    uint8_t *rec_cache = NULL;
+    memset(&out, 0, sizeof(out));
+    map = (uint32_t *)malloc((size_t)old_len * sizeof(uint32_t));
+    patches = (JumpPatch *)malloc((size_t)old_len * sizeof(JumpPatch));
+    rec_cache = (uint8_t *)calloc(mod->nfuncs == 0 ? 1u : mod->nfuncs, 1u);
+    if (map == NULL || patches == NULL || rec_cache == NULL) {
+        free(map);
+        free(patches);
+        free(rec_cache);
+        *err = "out of memory in inliner";
+        return false;
+    }
+    for (pc = 0; pc < old_len; pc++) {
+        map[pc] = UINT32_MAX;
+    }
+    for (pc = 0; pc < old_len; pc++) {
+        BcInstr ins = caller->code[pc];
+        BcOp op = (BcOp)ins.op;
+        bool did_inline = false;
+        if (is_call_op(op) && ins.operand < mod->nfuncs &&
+            ins.operand != caller_idx) {
+            uint32_t ci = ins.operand;
+            const BcFunction *callee = &mod->funcs[ci];
+            if ((callee->flags & BC_FUNC_EXTERN) == 0 &&
+                callee->code_len > 0 &&
+                callee->code_len <= INLINE_MAX_CODE &&
+                callee->local_count <= INLINE_MAX_CALLEE_LOCALS &&
+                caller->local_count + callee->local_count <=
+                    INLINE_MAX_TOTAL_LOCALS &&
+                old_len + out.len <= INLINE_MAX_CALLER_CODE) {
+                bool cyclic;
+                if (rec_cache[ci] == 0u) {
+                    cyclic = func_reaches_itself(mod, ci);
+                    rec_cache[ci] = cyclic ? 2u : 1u;
+                } else {
+                    cyclic = rec_cache[ci] == 2u;
+                }
+                if (!cyclic) {
+                    uint32_t base = caller->local_count;
+                    uint32_t new_count = caller->local_count + callee->local_count;
+                    TypeId *new_types;
+                    uint32_t k;
+                    uint32_t body_start;
+                    uint32_t end_pc;
+                    if (new_count > 0) {
+                        new_types = (TypeId *)realloc(
+                            caller->local_types,
+                            (size_t)new_count * sizeof(TypeId));
+                        if (new_types == NULL) {
+                            free(map); free(patches); free(rec_cache);
+                            free(out.items);
+                            *err = "out of memory in inliner";
+                            return false;
+                        }
+                        caller->local_types = new_types;
+                        if (callee->local_count > 0) {
+                            memcpy(caller->local_types + base,
+                                   callee->local_types,
+                                   (size_t)callee->local_count * sizeof(TypeId));
+                        }
+                        caller->local_count = new_count;
+                    }
+                    map[pc] = out.len;
+                    /* Store arguments from the stack into the copied parameter
+                     * locals (top of stack is the last argument). */
+                    for (k = callee->nparams; k > 0; k--) {
+                        if (!cv_push(&out, BC_STORE, base + (k - 1u), 0,
+                                     ins.line, ins.col, err)) {
+                            goto fail;
+                        }
+                    }
+                    body_start = out.len;
+                    end_pc = body_start + callee->code_len;
+                    for (k = 0; k < callee->code_len; k++) {
+                        BcInstr ci_ins = callee->code[k];
+                        BcOp cop = (BcOp)ci_ins.op;
+                        if (cop == BC_RETURN_VALUE || cop == BC_RETURN_VOID) {
+                            ci_ins.op = (uint8_t)BC_JMP;
+                            ci_ins.operand = end_pc;
+                            ci_ins.imm = 0;
+                        } else if (is_jump(cop)) {
+                            if (ci_ins.operand >= callee->code_len) {
+                                *err = "invalid jump in inlined callee";
+                                goto fail;
+                            }
+                            ci_ins.operand = body_start + ci_ins.operand;
+                        } else if (cop == BC_LOAD || cop == BC_STORE ||
+                                   cop == BC_MAKE_REF) {
+                            if (ci_ins.operand + base < ci_ins.operand) {
+                                *err = "local index overflow in inliner";
+                                goto fail;
+                            }
+                            ci_ins.operand += base;
+                        } else if (cop == BC_FIELD_SET_LOCAL) {
+                            uint32_t field = (uint32_t)(ci_ins.imm >> 32);
+                            uint32_t slot = (uint32_t)(ci_ins.imm & UINT32_MAX);
+                            ci_ins.imm = ((uint64_t)field << 32) |
+                                         (uint64_t)(slot + base);
+                        } else if (cop == BC_ARRAY_SET_LOCAL ||
+                                   cop == BC_ARRAY_SET_LOCAL_NC) {
+                            ci_ins.imm += (uint64_t)base;
+                        }
+                        if (!cv_push(&out, (BcOp)ci_ins.op, ci_ins.operand,
+                                     ci_ins.imm, ci_ins.line, ci_ins.col,
+                                     err)) {
+                            goto fail;
+                        }
+                    }
+                    stats->inlined++;
+                    caller->opt_inlined++;
+                    did_inline = true;
+                    changed = true;
+                }
+            }
+        }
+        if (!did_inline) {
+            map[pc] = out.len;
+            if (is_jump(op)) {
+                if (npatch >= old_len) {
+                    *err = "inliner patch overflow";
+                    goto fail;
+                }
+                patches[npatch].out_pc = out.len;
+                patches[npatch].target_old = ins.operand;
+                npatch++;
+            }
+            if (!cv_push(&out, op, ins.operand, ins.imm, ins.line, ins.col,
+                         err)) {
+                goto fail;
+            }
+        }
+    }
+    if (changed) {
+        uint32_t i;
+        for (i = 0; i < npatch; i++) {
+            uint32_t target = patches[i].target_old;
+            if (target >= old_len || map[target] == UINT32_MAX) {
+                *err = "invalid inliner jump target";
+                goto fail;
+            }
+            out.items[patches[i].out_pc].operand = map[target];
+        }
+        if (out.len > INLINE_MAX_CALLER_CODE) {
+            *err = "inlined function exceeds code limit";
+            goto fail;
+        }
+        free(caller->code);
+        caller->code = out.items;
+        caller->code_len = out.len;
+    } else {
+        free(out.items);
+    }
+    free(map);
+    free(patches);
+    free(rec_cache);
+    return changed;
+fail:
+    free(map);
+    free(patches);
+    free(rec_cache);
+    free(out.items);
+    return false;
+}
+
+static bool inline_module_round(BcModule *mod, OptStats *stats,
+                                bool *changed, const char **err) {
+    uint32_t i;
+    *changed = false;
+    for (i = 0; i < mod->nfuncs; i++) {
+        if ((mod->funcs[i].flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        {
+            bool c = inline_pass_function(mod, i, stats, err);
+            if (c) {
+                *changed = true;
+            } else if (*err != NULL) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Local constant/copy forwarding and scalar replacement               */
+/* ------------------------------------------------------------------ */
+
+static bool is_push_const(BcOp op) {
+    return op == BC_PUSH_I32 || op == BC_PUSH_I64 || op == BC_PUSH_U32 ||
+           op == BC_PUSH_U64 || op == BC_PUSH_BOOL || op == BC_PUSH_STR;
+}
+
+static bool local_type_matches_push(const BcFunction *fn, uint32_t slot,
+                                    BcOp op) {
+    TypeId t = fn->local_types[slot];
+    if (op == BC_PUSH_I32) return t == (TypeId)TID_I32;
+    if (op == BC_PUSH_I64) return t == (TypeId)TID_I64;
+    if (op == BC_PUSH_U32) return t == (TypeId)TID_U32;
+    if (op == BC_PUSH_U64) return t == (TypeId)TID_U64;
+    if (op == BC_PUSH_BOOL) return t == (TypeId)TID_BOOL;
+    if (op == BC_PUSH_STR) return t == (TypeId)TID_STR;
+    return false;
+}
+
+typedef struct LocalInfo {
+    uint8_t kind; /* 0 none, 1 const, 2 copy */
+    BcOp push_op;
+    uint32_t push_operand;
+    uint64_t push_imm;
+    uint32_t copy_src;
+    uint32_t copy_src_ver;
+} LocalInfo;
+
+static bool pass_local_copy(const BcModule *mod, BcFunction *fn,
+                            OptStats *stats, const char **err) {
+    uint32_t n = fn->code_len;
+    uint32_t nl = fn->local_count;
+    uint8_t *target = (uint8_t *)calloc(n == 0 ? 1u : n, 1u);
+    uint8_t *escaped = (uint8_t *)calloc(nl == 0 ? 1u : nl, 1u);
+    LocalInfo *info = (LocalInfo *)calloc(nl == 0 ? 1u : nl,
+                                          sizeof(LocalInfo));
+    uint32_t *ver = (uint32_t *)calloc(nl == 0 ? 1u : nl, sizeof(uint32_t));
+    uint32_t *map = (uint32_t *)malloc((n == 0 ? 1u : n) * sizeof(uint32_t));
+    JumpPatch *patches = (JumpPatch *)malloc((n == 0 ? 1u : n) *
+                                             sizeof(JumpPatch));
+    uint32_t npatch = 0;
+    CodeVec out;
+    uint32_t i;
+    bool changed = false;
+    memset(&out, 0, sizeof(out));
+    if (target == NULL || escaped == NULL || info == NULL || ver == NULL ||
+        map == NULL || patches == NULL) {
+        free(target); free(escaped); free(info); free(ver);
+        free(map); free(patches);
+        *err = "out of memory in local copy pass";
+        return false;
+    }
+    for (i = 0; i < n; i++) {
+        BcOp op = (BcOp)fn->code[i].op;
+        map[i] = UINT32_MAX;
+        if (is_jump(op) && fn->code[i].operand < n) {
+            target[fn->code[i].operand] = 1;
+        }
+        if (op == BC_MAKE_REF && fn->code[i].operand < nl) {
+            escaped[fn->code[i].operand] = 1;
+        }
+    }
+    for (i = 0; i < nl; i++) {
+        TypeKind lk = TY_VOID;
+        if ((size_t)fn->local_types[i] < (size_t)mod->ntypes) {
+            lk = (TypeKind)mod->types[fn->local_types[i]].kind;
+        }
+        if (lk == TY_REF_SHARED || lk == TY_REF_MUT) {
+            escaped[i] = 1;
+        }
+    }
+    i = 0;
+    while (i < n) {
+        BcInstr ins = fn->code[i];
+        BcOp op = (BcOp)ins.op;
+        if (target[i]) {
+            memset(info, 0, (size_t)(nl == 0 ? 1u : nl) * sizeof(LocalInfo));
+        }
+        if (op == BC_LOAD && i + 1u < n && !target[i + 1u]) {
+            BcInstr next = fn->code[i + 1u];
+            BcOp nop = (BcOp)next.op;
+            if (nop == BC_POP) {
+                map[i] = out.len;
+                map[i + 1u] = out.len;
+                changed = true;
+                i += 2u;
+                continue;
+            }
+            if (nop == BC_STORE && next.operand < nl) {
+                uint32_t x = ins.operand;
+                uint32_t y = next.operand;
+                if (x < nl) {
+                    if (x == y) {
+                        map[i] = out.len;
+                        map[i + 1u] = out.len;
+                        stats->copies_removed++;
+                        changed = true;
+                        i += 2u;
+                        continue;
+                    }
+                    map[i] = out.len;
+                    if (!cv_push(&out, BC_LOAD, x, 0, ins.line, ins.col,
+                                 err)) {
+                        goto fail;
+                    }
+                    map[i + 1u] = out.len;
+                    if (!cv_push(&out, BC_STORE, y, 0, next.line, next.col,
+                                 err)) {
+                        goto fail;
+                    }
+                    if (ver[y] == UINT32_MAX) ver[y] = 0;
+                    ver[y]++;
+                    memset(&info[y], 0, sizeof(LocalInfo));
+                    if (!escaped[x] && !escaped[y]) {
+                        info[y].kind = 2;
+                        info[y].copy_src = x;
+                        info[y].copy_src_ver = ver[x];
+                    }
+                    i += 2u;
+                    continue;
+                }
+            }
+        }
+        if (is_push_const(op) && i + 1u < n && !target[i + 1u] &&
+            (BcOp)fn->code[i + 1u].op == BC_STORE) {
+            uint32_t y = fn->code[i + 1u].operand;
+            if (y < nl && !escaped[y] &&
+                local_type_matches_push(fn, y, op)) {
+                BcInstr next = fn->code[i + 1u];
+                map[i] = out.len;
+                if (!cv_push(&out, op, ins.operand, ins.imm, ins.line,
+                             ins.col, err)) {
+                    goto fail;
+                }
+                map[i + 1u] = out.len;
+                if (!cv_push(&out, BC_STORE, y, 0, next.line, next.col,
+                             err)) {
+                    goto fail;
+                }
+                if (ver[y] == UINT32_MAX) ver[y] = 0;
+                ver[y]++;
+                memset(&info[y], 0, sizeof(LocalInfo));
+                info[y].kind = 1;
+                info[y].push_op = op;
+                info[y].push_operand = ins.operand;
+                info[y].push_imm = ins.imm;
+                i += 2u;
+                continue;
+            }
+        }
+        if (op == BC_LOAD && ins.operand < nl && !escaped[ins.operand]) {
+            uint32_t y = ins.operand;
+            if (info[y].kind == 1) {
+                map[i] = out.len;
+                if (!cv_push(&out, info[y].push_op, info[y].push_operand,
+                             info[y].push_imm, ins.line, ins.col, err)) {
+                    goto fail;
+                }
+                stats->scalar_replaced++;
+                changed = true;
+                i++;
+                continue;
+            }
+            if (info[y].kind == 2 && info[y].copy_src < nl &&
+                ver[info[y].copy_src] == info[y].copy_src_ver) {
+                map[i] = out.len;
+                if (!cv_push(&out, BC_LOAD, info[y].copy_src, 0, ins.line,
+                             ins.col, err)) {
+                    goto fail;
+                }
+                stats->copies_removed++;
+                changed = true;
+                i++;
+                continue;
+            }
+        }
+        map[i] = out.len;
+        if (is_jump(op)) {
+            if (npatch >= n) {
+                *err = "local copy patch overflow";
+                goto fail;
+            }
+            patches[npatch].out_pc = out.len;
+            patches[npatch].target_old = ins.operand;
+            npatch++;
+        }
+        if (!cv_push(&out, op, ins.operand, ins.imm, ins.line, ins.col,
+                     err)) {
+            goto fail;
+        }
+        if (op == BC_STORE && ins.operand < nl) {
+            uint32_t y = ins.operand;
+            if (ver[y] == UINT32_MAX) ver[y] = 0;
+            ver[y]++;
+            memset(&info[y], 0, sizeof(LocalInfo));
+        }
+        if (op == BC_CALL || op == BC_CALL_BUILTIN || op == BC_SPAWN ||
+            op == BC_MAKE_REF || op == BC_DEREF_STORE ||
+            op == BC_FIELD_SET_REF || is_jump(op) ||
+            op == BC_RETURN_VALUE || op == BC_RETURN_VOID ||
+            op == BC_TRAP_INTERNAL) {
+            memset(info, 0, (size_t)(nl == 0 ? 1u : nl) * sizeof(LocalInfo));
+        }
+        i++;
+    }
+    if (changed) {
+        for (i = 0; i < npatch; i++) {
+            uint32_t tgt = patches[i].target_old;
+            if (tgt >= n || map[tgt] == UINT32_MAX) {
+                *err = "invalid local copy jump target";
+                goto fail;
+            }
+            out.items[patches[i].out_pc].operand = map[tgt];
+        }
+        stats->removed += n - out.len;
+        free(fn->code);
+        fn->code = out.items;
+        fn->code_len = out.len;
+    } else {
+        free(out.items);
+    }
+    free(target); free(escaped); free(info); free(ver);
+    free(map); free(patches);
+    return true;
+fail:
+    free(target); free(escaped); free(info); free(ver);
+    free(map); free(patches); free(out.items);
+    return false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Proof-backed check elision                                          */
+/* ------------------------------------------------------------------ */
+
+static bool op_flag_eligible(BcOp op) {
+    switch (op) {
+    case BC_NEG_I32: case BC_NEG_I64:
+    case BC_ADD_I32: case BC_SUB_I32: case BC_MUL_I32:
+    case BC_DIV_I32: case BC_MOD_I32:
+    case BC_ADD_I64: case BC_SUB_I64: case BC_MUL_I64:
+    case BC_DIV_I64: case BC_MOD_I64:
+    case BC_DIV_U32: case BC_MOD_U32:
+    case BC_DIV_U64: case BC_MOD_U64:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool op_is_overflow_check(BcOp op) {
+    switch (op) {
+    case BC_NEG_I32: case BC_NEG_I64:
+    case BC_ADD_I32: case BC_SUB_I32: case BC_MUL_I32:
+    case BC_ADD_I64: case BC_SUB_I64: case BC_MUL_I64:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool pass_check_elision(const BcModule *mod, BcFunction *fn,
+                               OptStats *stats, bool *out_changed,
+                               const char **err) {
+    uint8_t *flags = NULL;
+    uint32_t pc;
+    bool changed = false;
+    *out_changed = false;
+    if (!bc_analyze_checks(mod, fn, &flags, err)) {
+        return false;
+    }
+    if (flags == NULL) {
+        return true;
+    }
+    for (pc = 0; pc < fn->code_len; pc++) {
+        BcInstr *ins = &fn->code[pc];
+        BcOp op = (BcOp)ins->op;
+        if (op == BC_ARRAY_GET && (flags[pc] & BC_PROOF_BOUNDS) != 0) {
+            ins->op = (uint8_t)BC_ARRAY_GET_NC;
+            stats->bounds_elided++;
+            changed = true;
+        } else if (op == BC_ARRAY_SET_LOCAL &&
+                   (flags[pc] & BC_PROOF_BOUNDS) != 0) {
+            ins->op = (uint8_t)BC_ARRAY_SET_LOCAL_NC;
+            stats->bounds_elided++;
+            changed = true;
+        } else if (op_flag_eligible(op) &&
+                   (ins->operand & BC_OPF_NOCHECK) == 0) {
+            if (op_is_overflow_check(op) &&
+                (flags[pc] & BC_PROOF_OVERFLOW) != 0) {
+                ins->operand |= BC_OPF_NOCHECK;
+                stats->overflow_elided++;
+                changed = true;
+            } else if (!op_is_overflow_check(op) &&
+                       (flags[pc] & BC_PROOF_DIV) != 0) {
+                ins->operand |= BC_OPF_NOCHECK;
+                stats->div_elided++;
+                changed = true;
+            }
+        }
+    }
+    free(flags);
+    *out_changed = changed;
+    return true;
+}
+
+static void add_round_stats(BcFunction *fn, const OptStats *delta) {
+    fn->opt_folded += delta->folded;
+    fn->opt_elided += delta->elided;
+    fn->opt_removed += delta->removed;
+    fn->opt_overflow_elided += delta->overflow_elided;
+    fn->opt_div_elided += delta->div_elided;
+    fn->opt_bounds_elided += delta->bounds_elided;
+    fn->opt_copies_removed += delta->copies_removed;
+    fn->opt_scalar_replaced += delta->scalar_replaced;
+}
+
+static OptStats stats_delta(const OptStats *after, const OptStats *before) {
+    OptStats d;
+    memset(&d, 0, sizeof(d));
+    d.folded = after->folded - before->folded;
+    d.elided = after->elided - before->elided;
+    d.removed = after->removed - before->removed;
+    d.inlined = after->inlined - before->inlined;
+    d.overflow_elided = after->overflow_elided - before->overflow_elided;
+    d.div_elided = after->div_elided - before->div_elided;
+    d.bounds_elided = after->bounds_elided - before->bounds_elided;
+    d.copies_removed = after->copies_removed - before->copies_removed;
+    d.scalar_replaced = after->scalar_replaced - before->scalar_replaced;
+    return d;
+}
+
+static bool stats_nonzero(const OptStats *d) {
+    return d->folded != 0 || d->elided != 0 || d->removed != 0 ||
+           d->inlined != 0 || d->overflow_elided != 0 ||
+           d->div_elided != 0 || d->bounds_elided != 0 ||
+           d->copies_removed != 0 || d->scalar_replaced != 0;
+}
+
+static bool verify_opt(const BcModule *mod, bool require_main,
+                       const char **err) {
+    return require_main ? bc_verify(mod, err) : bc_verify_library(mod, err);
+}
+
 static bool optimize_module_impl(BcModule *mod, int opt_level,
-                                 bool check_elision, OptStats *stats,
-                                 const char **err, bool require_main) {
+                                 bool check_elision, bool enable_inlining,
+                                 OptStats *stats, const char **err,
+                                 bool require_main) {
     OptStats local;
     const char *dummy = NULL;
     uint32_t fi;
     int round;
+    int inround;
     if (err == NULL) {
         err = &dummy;
     }
@@ -729,15 +1359,49 @@ static bool optimize_module_impl(BcModule *mod, int opt_level,
         *err = "null module";
         return false;
     }
-    if (!(require_main ? bc_verify(mod, err)
-                       : bc_verify_library(mod, err))) {
-        return false;
-    }
     if (opt_level <= 0) {
         if (stats != NULL) {
             *stats = local;
         }
         return true;
+    }
+    if (!verify_opt(mod, require_main, err)) {
+        return false;
+    }
+    /* Remove unreachable instructions before inlining so copied callee
+     * bodies contain only reachable CFG blocks (unreachable blocks in a
+     * callee would otherwise be seeded with an empty stack on inline and
+     * could disagree with the caller's stack at joins). */
+    for (fi = 0; fi < mod->nfuncs; fi++) {
+        BcFunction *fn = &mod->funcs[fi];
+        OptStats before;
+        OptStats delta;
+        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        before = local;
+        if (!pass_dce(mod, fn, &local, err)) {
+            return false;
+        }
+        delta = stats_delta(&local, &before);
+        add_round_stats(fn, &delta);
+    }
+    if (!verify_opt(mod, require_main, err)) {
+        return false;
+    }
+    /* Inlining is a module-level pass; verify after every round. */
+    for (inround = 0; enable_inlining && inround < INLINE_MAX_ROUNDS;
+         inround++) {
+        bool inchanged = false;
+        if (!inline_module_round(mod, &local, &inchanged, err)) {
+            return false;
+        }
+        if (!verify_opt(mod, require_main, err)) {
+            return false;
+        }
+        if (!inchanged) {
+            break;
+        }
     }
     for (fi = 0; fi < mod->nfuncs; fi++) {
         BcFunction *fn = &mod->funcs[fi];
@@ -745,29 +1409,47 @@ static bool optimize_module_impl(BcModule *mod, int opt_level,
             continue;
         }
         for (round = 0; round < 8; round++) {
-            uint32_t before = fn->code_len;
-            uint32_t removed_before = local.removed;
+            OptStats before = local;
+            uint32_t before_len = fn->code_len;
             if (!pass_peephole(mod, fn, check_elision, &local, err)) {
                 return false;
             }
-            if (!(require_main ? bc_verify(mod, err)
-                               : bc_verify_library(mod, err))) {
+            if (!verify_opt(mod, require_main, err)) {
                 return false;
             }
             if (!pass_dce(mod, fn, &local, err)) {
                 return false;
             }
-            if (!(require_main ? bc_verify(mod, err)
-                               : bc_verify_library(mod, err))) {
+            if (!verify_opt(mod, require_main, err)) {
                 return false;
             }
-            if (fn->code_len == before && local.removed == removed_before) {
-                break;
+            if (!pass_local_copy(mod, fn, &local, err)) {
+                return false;
+            }
+            if (!verify_opt(mod, require_main, err)) {
+                return false;
+            }
+            if (check_elision) {
+                bool elided_changed = false;
+                if (!pass_check_elision(mod, fn, &local, &elided_changed,
+                                        err)) {
+                    return false;
+                }
+                (void)elided_changed;
+                if (!verify_opt(mod, require_main, err)) {
+                    return false;
+                }
+            }
+            {
+                OptStats delta = stats_delta(&local, &before);
+                add_round_stats(fn, &delta);
+                if (fn->code_len == before_len && !stats_nonzero(&delta)) {
+                    break;
+                }
             }
         }
     }
-    if (!(require_main ? bc_verify(mod, err)
-                       : bc_verify_library(mod, err))) {
+    if (!verify_opt(mod, require_main, err)) {
         return false;
     }
     if (stats != NULL) {
@@ -778,12 +1460,19 @@ static bool optimize_module_impl(BcModule *mod, int opt_level,
 
 bool optimize_module(BcModule *mod, int opt_level, bool check_elision,
                      OptStats *stats, const char **err) {
-    return optimize_module_impl(mod, opt_level, check_elision, stats, err,
+    return optimize_module_impl(mod, opt_level, check_elision, true, stats, err,
                                 true);
+}
+
+bool optimize_module_ex(BcModule *mod, int opt_level, bool check_elision,
+                        bool enable_inlining, OptStats *stats,
+                        const char **err) {
+    return optimize_module_impl(mod, opt_level, check_elision,
+                                enable_inlining, stats, err, true);
 }
 
 bool optimize_module_library(BcModule *mod, int opt_level, bool check_elision,
                              OptStats *stats, const char **err) {
-    return optimize_module_impl(mod, opt_level, check_elision, stats, err,
+    return optimize_module_impl(mod, opt_level, check_elision, true, stats, err,
                                 false);
 }

@@ -226,8 +226,11 @@ allocation exists only through these documented runtime operations:
   exit); allocation failure or a result longer than 65,535 bytes traps
   `R0013`.
 * `buf_new`/`buf_reserve`/`buf_free` and `slot_load`/`slot_store` expose a
-  Copy handle to runtime-owned slot storage (each slot is an `i64`), used by
-  `collections::vec`, `collections::map`, and `collections::set`. The buffer
+  Copy handle to runtime-owned slot storage (each slot reserves 16 bytes;
+  scalar accesses use the scalar width as stride and `str` uses a 16-byte
+  descriptor), used by `collections::vec`, `collections::map`, and
+  `collections::set`. A buffer is intended for one element width at a time.
+  The buffer
   is not a reference-counted object: `buf_free` releases its storage and
   users must not access it afterward (the stdlib provides `*_free` ownership
   conventions). Negative capacity/index bounds trap `R0010`;

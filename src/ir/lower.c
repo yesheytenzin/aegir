@@ -477,6 +477,13 @@ static void lower_expr(Lower *l, Expr *e) {
             } else {
                 (void)emit(l, BC_SLOT_STORE, e->call_type_id, 0);
             }
+        } else if (e->call_is_builtin &&
+                   e->call_target == (uint32_t)BI_SLOT_GET_OPT) {
+            (void)emit(l, BC_SLOT_GET_OPT, e->call_type_id,
+                       e->call_aux_type_id);
+        } else if (e->call_is_builtin &&
+                   e->call_target == (uint32_t)BI_SLOT_TRY_PUSH) {
+            (void)emit(l, BC_SLOT_TRY_PUSH, e->call_type_id, 0);
         } else if (e->call_is_builtin) {
             (void)emit(l, BC_CALL_BUILTIN, e->call_target, 0);
         } else {

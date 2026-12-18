@@ -69,7 +69,7 @@
 schema = 1
 max_keywords = 33
 max_grammar_productions = 80
-max_builtin_functions = 39
+max_builtin_functions = 41
 max_compile_diagnostics = 65
 max_runtime_traps = 14
 max_lint_warnings = 8

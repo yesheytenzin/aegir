@@ -28,6 +28,8 @@ check ir/hello.ir "$SCRIPT_DIR/ir/hello.ir" --emit=ir examples/tour/hello.agr
 check c/hello.c "$SCRIPT_DIR/c/hello.c" --emit=c examples/tour/hello.agr
 check ir/arithmetic_o0.ir "$SCRIPT_DIR/ir/arithmetic_o0.ir" --emit=ir -O0 examples/tour/arithmetic.agr
 check c/arithmetic_o0.c "$SCRIPT_DIR/c/arithmetic_o0.c" --emit=c -O0 examples/tour/arithmetic.agr
+check ir/optimizer_checks.ir "$SCRIPT_DIR/ir/optimizer_checks.ir" --emit=ir -O2 tests/golden/inputs/optimizer_checks.agr
+check c/optimizer_checks.c "$SCRIPT_DIR/c/optimizer_checks.c" --emit=c -O2 tests/golden/inputs/optimizer_checks.agr
 if [ "$failed" -eq 0 ]; then
     exit 0
 fi
