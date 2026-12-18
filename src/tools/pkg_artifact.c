@@ -221,7 +221,8 @@ static void collect_files_rec(const char *dir, const char *rel, bool agr_only,
             strcmp(de->d_name, ".git") == 0) {
             continue;
         }
-        if (strcmp(de->d_name, "lang.lock") == 0) {
+        if (strcmp(de->d_name, "lang.lock") == 0 ||
+            strncmp(de->d_name, "lang.lock.tmp.", 14) == 0) {
             continue;
         }
         if (snprintf(full, sizeof(full), "%s/%s", dir, de->d_name) >=
