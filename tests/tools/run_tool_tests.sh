@@ -1,6 +1,7 @@
 #!/bin/sh
 # Tool/CLI contract tests: CLI flags/help/JSON/colors, fmt, lint, doc, test
-# runner, package/cache, stdlib DAG, tree-sitter/editors, and docs checks.
+# runner, package/cache, single-file native cache, stdlib DAG,
+# tree-sitter/editors, and docs checks.
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
@@ -394,7 +395,12 @@ hrc=$?
 set -e
 if [ "$hrc" = "1" ] && grep -q '"reason":"timeout"' "$TMP/hang.json"; then pass test-timeout; else fail test-timeout "$(cat "$TMP/hang.json")"; fi
 
-# ---------------- package/cache, stdlib DAG, docs ----------------
+# ---------------- package/cache, native cache, stdlib DAG, docs ----------------
+if "$PYTHON" tests/tools/run_native_cache_tests.py "$LANG_BIN" > "$TMP/native_cache.log" 2>&1; then
+    pass native-cache-suite
+else
+    fail native-cache-suite; cat "$TMP/native_cache.log"
+fi
 if "$PYTHON" tests/tools/run_pkg_cache_tests.py "$LANG_BIN" > "$TMP/pkg.log" 2>&1; then
     pass package-cache-suite
 else

@@ -65,7 +65,8 @@ suggestions for near-miss command names).
   lower/encode/decode/verify bytecode v6) and runs in the dev VM.
 * `--release` runs the native C backend pipeline (`cc` via explicit argv) into
   a temp directory, executes it, and forwards its exit status; package mode
-  uses the content-addressed cache unless `--no-cache`.
+  uses the content-addressed executable cache and single-file mode uses the
+  content-addressed object cache unless `--no-cache`.
 * `--locked`, `--offline`, `--features <csv>`, `--no-cache` configure package
   resolution (§15).
 * Tokens after the first `--` are accepted and ignored (programs have no
@@ -107,7 +108,48 @@ backend (`cc`, or `$CC`, invoked with explicit argv, no shell). Options:
 | `--link <input>` | Append a C object/static library path to the host link (repeatable, up to 16; used by FFI tests). |
 | `--json` | Emit the versioned JSON diagnostics object on stdout on compile failure, or the empty diagnostics object on success. Cannot combine with `--emit`. |
 | `-v` | Stable-order stage timings to stderr; `--json -v` emits timings JSON on stderr. |
-| `--locked`, `--offline`, `--features a,b`, `--no-cache`, `-j N` | Package resolution/cache controls. `-j` schedules independent dependency package artifacts in parallel (default 1); keys/outputs remain deterministic across `-j` values. |
+| `--locked`, `--offline`, `--features a,b`, `-j N` | Package resolution controls. `-j` schedules independent dependency package artifacts in parallel (default 1); keys/outputs remain deterministic across `-j` values. |
+| `--no-cache` | Bypass reads and writes of the package executable cache (`spec/packages.md` §15.4) and the single-file native object cache (below); the build still compiles and links normally. |
+
+### Single-file native object cache
+
+For non-package builds (a `.agr` input with no `lang.toml`) without `--emit`
+or `--no-cache`, `lang build` and `lang run --release` use a content-addressed
+object cache so repeat builds with unchanged inputs skip C code generation and
+host `cc` compilation, then perform a fresh link and atomic install:
+
+* **Location and layout:** `<cwd>/build/<config>/cache/<key>.o` (verified
+  object file) and `<key>.meta` (`schema=1`, `key`, `sha256`, `size`);
+  `<config>` is `debug` for `-O0` builds unless `--release` is also set, and
+  `release` otherwise. `LANG_CACHE` overrides the cache directory for both
+  single-file and package builds.
+* **Key:** SHA-256 of a domain-separated record containing the normalized
+  encoded optimized module (`bc_encode`, including instruction line/column
+  spans), the source path used in `#line`/trap frames, optimization level,
+  check-elision and trap-frames flags, config, compiler version/IR
+  version/runtime ABI/target, the compiler executable's content identity (ELF
+  GNU build-id, falling back to a SHA-256 of the executable), the host `$CC`
+  identity plus `--version` output, all `cc` compile flags (including
+  sanitizer configuration and the normalized temporary-directory
+  `-ffile-prefix-map` to `aegir-build`), the absolute runtime include
+  directory, and the SHA-256 of `rt.h`. Output paths and `--link` inputs are
+  not part of the key because linking is always performed fresh.
+* **Validation and fallback:** reads use `O_NOFOLLOW`; metadata must name the
+  requested key and match the object's SHA-256 and size. Corrupted, truncated,
+  mismatched, symlinked, missing, or unreadable entries are deleted when
+  possible and treated as misses; cache directory creation/write failures are
+  non-fatal and the build falls back to fresh compilation. Writes use a unique
+  temporary file in the cache directory plus `rename` (atomic), so concurrent
+  builds sharing a cache observe only complete entries.
+* **Output and debug semantics:** cache hits link the verified cached object
+  with current runtime/link inputs to the normal `-o`/default output path via a
+  temporary sibling and atomic `rename`, preserving overwrite and executable
+  permission behavior. `-ffile-prefix-map` removes temporary compile paths from
+  debug info, and the source path is part of the key, so cached objects keep
+  valid `.agr` line mappings and trap frames. Cached and `--no-cache` builds
+  produce identical binaries for identical inputs.
+* **Emit modes:** `--emit=c|ir|header|proof` never read or write the cache
+  (and never invoke `cc`).
 
 On success `lang build` prints nothing (unless `--emit`/`--json`) and exits 0.
 Host `cc`/link failure prints compiler diagnostics then
@@ -337,8 +379,10 @@ invalid `--max-errors`, invalid lint codes, bad regex, and `--json` with
   (`compiler`, `input`, `command`) and exit 1.
 * Environment: `CC`, `AEGIR_RUNTIME_DIR`, `AEGIR_RT_LIB`, `TMPDIR`,
   `AEGIR_STDLIB` (override stdlib root), `AEGIR_DOCS_DIR`, `AEGIR_LSP_LOG` /
-  `LANG_LSP_LOG`, `LANG_TEST_TIMEOUT_MS`, `LANG_CACHE`, `AEGIR_REGISTRY_KEY`
-  (override manifest `registry_key`), `LANG_LSP_LOG`, `PYTHON`, `NO_COLOR`.
+  `LANG_LSP_LOG`, `LANG_TEST_TIMEOUT_MS`, `LANG_CACHE` (override the build
+  cache directory for package executable entries and single-file objects),
+  `AEGIR_REGISTRY_KEY` (override manifest `registry_key`), `LANG_LSP_LOG`,
+  `PYTHON`, `NO_COLOR`.
 
 ## See also
 

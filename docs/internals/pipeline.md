@@ -73,11 +73,15 @@ the VM; `lang verify` extracts obligations from contracts before lowering
 `[codegen/emit_c]` lowers verified IR to C11 with `#line` directives and
 runtime calls (`ag_fn_N`, `ag_ty_N`, `ag_lN`, literal byte arrays, `_Static_assert`
 layout checks). `[driver/driver]` invokes `cc`/`$CC` with explicit argv
-(`-std=c11 -Wall -Wextra -Werror`, `-g`, config sanitizer flags, `-fdebug-
-prefix-map`, link inputs) into an atomic temp output, then installs the
-binary. Runtime `[runtime/rt.c]` implements traps, printing, allocation/
-string/buffer primitives, threads/channels/mutex/atomics, and trap frames
-(ABI version 4).
+(`-std=c11 -Wall -Wextra -Werror`, `-g`, normalized `-ffile-prefix-map`,
+config sanitizer flags, link inputs) into an atomic temp output, then installs
+the binary. For non-package builds, verified/optimized encoded IR plus
+compiler/toolchain/flags/runtime-header hashes key a content-addressed object
+cache (`<cwd>/build/<config>/cache/<key>.{o,meta}`, override `LANG_CACHE`):
+hits skip C emission and `cc -c`, then link the verified object fresh and
+atomically install it; misses compile and store atomically. Runtime
+`[runtime/rt.c]` implements traps, printing, allocation/string/buffer
+primitives, threads/channels/mutex/atomics, and trap frames (ABI version 4).
 
 ## Toolkit and verification
 
@@ -98,13 +102,19 @@ string/buffer primitives, threads/channels/mutex/atomics, and trap frames
 * `lang.toml`/`lang.lock` (when present) define name/version/entry/dependencies/
   features and highest-wins/path resolution; the lock records resolved paths,
   versions, feature sets, and SHA-256 hashes of dependency contents.
-* Cache keys include compiler version, profile/optimization flags, target,
-  resolved source identity, and all transitive dependency hashes/features;
-  cache lookup verifies the stored metadata/hash and refuses symlinks;
-  writes are atomic (temp + rename). `--no-cache` bypasses read/write.
+* Package cache keys include compiler version, profile/optimization flags,
+  target, resolved source identity, and all transitive dependency hashes/
+  features; single-file object keys include encoded optimized IR + source
+  location data, compiler executable identity/build-id/version/IR/ABI/target,
+  host `$CC` identity/version and compile flags, runtime include path, and
+  `rt.h` content. Lookup verifies stored metadata/SHA-256 with `O_NOFOLLOW`,
+  refuses
+  symlinks, and deletes corrupt entries; writes are atomic (unique temp +
+  rename). `--no-cache` bypasses reads/writes and `--emit` never caches.
 * Tiered compilation is not implemented in M5: compilation is whole-program
   per invocation (one frontend/IR/C emission unit); incremental reuse is at
-  the native-binary cache level (exact cache key, safety-preserving). This is
+  the cache level: package executable cache (`spec/packages.md` §15.4) and
+  single-file object cache with fresh link (`spec/tooling.md` §17.11). This is
   documented in `spec/packages.md` §15.9.
 * Emitted C/IR ordering is deterministic for identical options/inputs; native
   binaries are reproducible with `-fdebug-prefix-map`.
@@ -118,7 +128,7 @@ string/buffer primitives, threads/channels/mutex/atomics, and trap frames
 * `make CONFIG=<cfg> test` — spec-check, VM/reference/native parity, FFI,
   goldens, properties, verify, security, debug, examples, stdlib DAG,
   `lang test` stdlib/conformance/`--docs`, `lang doc --check`, fmt/lint corpus,
-  tool/package/cache/LSP/tree-sitter suites.
+  tool/package/native-cache/LSP/tree-sitter suites.
 * `make CONFIG=tsan tsan-test`, `make CONFIG=release fuzz`, `make bench`,
   `make gate`/`scripts/ci-local.sh`, and `scripts/release.sh --dry-run` cover
   concurrency, fuzz smoke, benchmarks/compile budgets, the full mirror, and

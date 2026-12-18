@@ -127,7 +127,7 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
 | Command | Purpose |
 |---|---|
 | `lang run <file> [--release] [--json] [-v] [-- args...]` | compile/execute (VM default, native `--release`); `--json` emits a deterministic result envelope with captured stdout/stderr |
-| `lang build [<file>] [-o P] [--emit=c\|ir] [-O0..-O3] ...` | native C backend build; package-aware cache |
+| `lang build [<file>] [-o P] [--emit=c\|ir] [-O0..-O3] ...` | native C backend build; package executable cache and single-file object cache |
 | `lang check [<file>] [--json] [-v]` | parse + typecheck only |
 | `lang verify <file> [--list] [--json] [--no-cache] [--solver P]` | contract proof obligations, waivers, proof cache |
 | `lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]` | canonical comment-preserving formatter |
@@ -187,8 +187,9 @@ package with path, git, and signed static-registry dependencies, deterministic
 semver resolution, optional features, a `compiler` constraint, a deterministic
 `lang.lock`, `--locked`/`--offline`, `lang vendor`/`fetch`/`tree`/`audit`,
 per-package interface descriptors and IR artifacts, cached monomorphizations,
-`-j` parallel package builds, and a content-addressed native build cache under
-`build/<config>/cache` (override `LANG_CACHE`; bypass `--no-cache`). Remote
+`-j` parallel package builds, and a content-addressed native build cache
+(package executables and single-file objects under `build/<config>/cache`;
+override `LANG_CACHE`; bypass `--no-cache`). Remote
 sources require HTTPS (or local `file://` fixtures), checksum and optional
 Ed25519 signature verification, and hardened archive extraction; package build
 scripts are never allowed. See [`spec/packages.md`](spec/packages.md) and

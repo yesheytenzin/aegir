@@ -9,8 +9,10 @@ boundaries.
 
 1. `pkg_prepare(input, opts, ctx, ...)` locates `lang.toml` in the input's
    directory or the current directory. Without a manifest it enters
-   **single-file mode** (no cache, no dependency roots) so `lang run file.agr`
-   remains zero-setup.
+   **single-file mode** (no package cache, no dependency roots) so
+   `lang run file.agr` remains zero-setup; native single-file builds use the
+   separate content-addressed object cache in the driver
+   (`docs/internals/pipeline.md`, `spec/tooling.md` §17.11).
 2. Manifest parsing is a strict bounded TOML-subset parser (1 MiB file, 1023
    byte lines, 64 deps, 64 features, NUL rejection, unknown-key Levenshtein
    suggestions). It never executes anything. `build` keys are rejected in both
@@ -93,6 +95,24 @@ be valid (a corrupted artifact forces recompilation to repair it); corrupted
 cache entries are deleted and rebuilt. Concurrent builds sharing cache or
 artifact directories rely on unique per-process temporary names and atomic
 renames. `--no-cache` bypasses reads/writes; `--emit` never caches.
+
+## Single-file native object cache
+
+Non-package builds (no `lang.toml`) cache compiled objects rather than final
+executables in `src/driver/driver.c`:
+`<cwd>/build/<config>/cache/<key>.{o,meta}` (override `LANG_CACHE`). The key
+hashes the canonical encoded optimized module plus line/column spans, source
+path used for `#line`/trap frames, optimization/check-elision/trap-frames/
+config flags, compiler version/IR version/runtime ABI/target, the compiler
+executable's identity (ELF build-id, falling back to SHA-256), host `$CC`
+identity and `--version` output, `cc` compile flags (including sanitizer and
+normalized temp-prefix mapping), absolute runtime include directory, and
+`rt.h` SHA-256. A hit verifies regular
+non-symlink metadata and object SHA-256/size (`O_NOFOLLOW`), skips C emission
+and `cc -c`, links the cached object with fresh runtime/link inputs, and
+atomically installs the result. Misses and corrupt/unreadable/symlinked cache
+entries recompile; writes use unique temp files plus `rename`. `--no-cache`
+bypasses the cache and `--emit` modes never consult it.
 
 Trust boundaries: manifests, lockfiles, archives, registry indexes, and
 vendored files are untrusted input. The manifest/archive parsers accept no

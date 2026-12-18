@@ -297,3 +297,45 @@ and `--emit proof` is accepted.
   `--no-check-elision`, or when no check was proven, `functions` is `[]` and
   the summary counts are zero. Fields are ordered deterministically and no
   timestamps, temporary paths, or random identifiers are emitted.
+
+## §17.11 Native build cache (single-file object cache)
+
+Non-package `lang build`/`lang run --release` invocations (an `.agr` input
+with no `lang.toml`) use a content-addressed native **object** cache when
+`--emit` is unset and `--no-cache` is not given. Package builds continue to
+use the executable cache in §15.4 of `spec/packages.md`.
+
+* **Key:** SHA-256 hex of a domain-separated, length-prefixed record covering:
+  the canonical encoded optimized module (`bc_encode`, including line/column
+  spans), the source path used for `#line`/trap frames, optimization level,
+  check-elision and trap-frames flags, config (`debug`/`release`), compiler
+  version, IR version, runtime ABI version, target identifier, content
+  identity of the running compiler executable (ELF GNU build-id, falling back
+  to its SHA-256), host `$CC` identity and `--version` output,
+  `cc` compile flags (sanitizer configuration and the normalized
+  `-ffile-prefix-map=<tmpdir>=aegir-build` mapping), absolute runtime include
+  directory, and SHA-256 of the runtime `rt.h`. Output paths, `--link` inputs,
+  and run/build mode are excluded because linking and installation always run
+  fresh.
+* **Location and layout:** `<cwd>/build/<config>/cache/<key>.o` and
+  `<key>.meta` (`schema=1`, `key`, `sha256`, `size`); `$LANG_CACHE` overrides
+  the cache directory. `--emit=c|ir|header|proof` neither reads nor writes the
+  cache and invokes no C compiler. `--no-cache` bypasses all cache reads and
+  writes and leaves the cache directory untouched.
+* **Hit/miss semantics:** a hit requires readable regular (non-symlink) files,
+  metadata naming the requested key, and matching SHA-256 and byte size for
+  the object. Hits skip C emission and `cc` compilation and link the cached
+  object with current runtime/link inputs into a temporary sibling of the
+  output path, then `rename` it into place. Misses, corrupt/truncated/missing/
+  symlinked/unreadable entries, and cache I/O failures fall back to a fresh
+  compile; corrupt entries are removed when possible. Cache directories are
+  created on demand and cache failures never change build success or
+  diagnostics.
+* **Atomicity and determinism:** cache writes use a unique temporary name in
+  the cache directory plus `rename`. Concurrent builds sharing a cache may
+  duplicate compilation work but only publish complete entries. Cached and
+  fresh (`--no-cache`) builds produce byte-identical executables for identical
+  inputs; default/`-o` output paths, overwrite behavior, and executable
+  permissions are preserved. Debug info remains valid because temporary
+  compile directories are normalized by the prefix map and the source path is
+  part of the key, so cached objects never embed stale temporary paths.

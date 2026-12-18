@@ -170,17 +170,17 @@ parallel package scheduling.
 
 `lang build` and `lang run --release` use a content-addressed executable cache
 when building a package (except `--emit=c|ir|header|proof`, `--no-cache`, and
-output paths under `build/verify`):
+output paths under `build/verify`). Single-file (non-package) native builds
+use the separate object cache in `spec/tooling.md` §17.11:
 
 * **Cache key:** SHA-256 hex of a deterministic record containing compiler
   version, IR version, runtime ABI version, target identifier, backend (`c`),
   optimization level, native flag, check-elision flag, trap-frames flag,
   config (`release`/`debug`), sorted requested features CSV, root package tree
-  hash (all non-symlink files excluding `build`, `vendor`, `.git`, `lang.lock`;
-  for single-file mode the single source file hash), dependency-interface
-  hash (sorted `name=interface` pairs), and lockfile hash. Every
-  correctness-affecting input (compiler/IR/ABI/target/options/source
-  tree/deps/lock/features) is included.
+  hash (all non-symlink files excluding `build`, `vendor`, `.git`, `lang.lock`),
+  dependency-interface hash (sorted `name=interface` pairs), and lockfile
+  hash. Every correctness-affecting input (compiler/IR/ABI/target/options/
+  source tree/deps/lock/features) is included.
 * **Location:** `<package-root>/build/<config>/cache/` by default, overridden
   by `$LANG_CACHE`. Files are `<key>.bin` (verified executable) and
   `<key>.meta` (`key`, `sha256`, `features`, `lock`). Writes use a temporary

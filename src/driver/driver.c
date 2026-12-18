@@ -17,11 +17,16 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+
 #include "ast/ast.h"
 #include "codegen/emit_c.h"
 #include "common/arena.h"
 #include "common/diag.h"
 #include "common/io.h"
+#include "common/sha256.h"
 #include "common/source.h"
 #include "common/util.h"
 #include "ir/bytecode.h"
@@ -497,6 +502,7 @@ typedef struct BuildOptions {
     const char *links[16];
     size_t nlinks;
     bool no_cache;
+    const char *config; /* release/debug cache namespace */
     PkgContext *pkg;
     char *const *prog_args;
     size_t nprog_args;
@@ -769,6 +775,25 @@ static void remove_temp_dir3(const char *dir, const char *f1,
     }
 }
 
+static const char *cc_opt_flag(int opt_level) {
+    return opt_level <= 0 ? "-O0" :
+           opt_level == 1 ? "-O1" :
+           opt_level == 2 ? "-O2" : "-O3";
+}
+
+static char *cc_include_dir_arg(const char *include_dir) {
+    if (include_dir[0] == '/') {
+        return xstrdup(include_dir);
+    }
+    {
+        char cwd_buf[PATH_MAX];
+        if (getcwd(cwd_buf, sizeof(cwd_buf)) != NULL) {
+            return path_join(cwd_buf, include_dir);
+        }
+    }
+    return xstrdup(include_dir);
+}
+
 static int invoke_cc_compile(const char *gen_c, const char *obj_path,
                              int opt_level, const char *include_dir,
                              const char *tmpdir) {
@@ -778,25 +803,13 @@ static int invoke_cc_compile(const char *gen_c, const char *obj_path,
     int i;
     char *cc_env = getenv("CC");
     char *c_arg = xstrdup(cc_env != NULL && cc_env[0] != '\0' ? cc_env : "cc");
-    char *opt = xstrdup(opt_level <= 0 ? "-O0" :
-                        opt_level == 1 ? "-O1" :
-                        opt_level == 2 ? "-O2" : "-O3");
-    char *abs_inc;
+    char *opt = xstrdup(cc_opt_flag(opt_level));
+    char *abs_inc = cc_include_dir_arg(include_dir);
     char *incflag;
     char *mapflag = (char *)xmalloc_or_fatal(strlen(tmpdir) + 64u);
     const char *gen_name = strrchr(gen_c, '/');
     const char *obj_name = strrchr(obj_path, '/');
     int rc;
-    if (include_dir[0] == '/') {
-        abs_inc = xstrdup(include_dir);
-    } else {
-        char cwd_buf[PATH_MAX];
-        if (getcwd(cwd_buf, sizeof(cwd_buf)) != NULL) {
-            abs_inc = path_join(cwd_buf, include_dir);
-        } else {
-            abs_inc = xstrdup(include_dir);
-        }
-    }
     incflag = (char *)xmalloc_or_fatal(strlen(abs_inc) + 3u);
     sprintf(incflag, "-I%s", abs_inc);
     sprintf(mapflag, "-ffile-prefix-map=%s=aegir-build", tmpdir);
@@ -1073,6 +1086,624 @@ done:
     return result;
 }
 
+/* ------------------------------------------------------------------ */
+/* Single-file native object cache                                     */
+/* ------------------------------------------------------------------ */
+
+#define NATIVE_CACHE_SCHEMA "aegir-native-object-cache-v1"
+#define NATIVE_CACHE_MAX_META 4096u
+#define NATIVE_CACHE_MAX_OBJ (128u * 1024u * 1024u)
+
+static const char *driver_target_name(void) {
+#if defined(__x86_64__) && defined(__linux__)
+    return "x86_64-linux";
+#elif defined(__aarch64__) && defined(__linux__)
+    return "aarch64-linux";
+#else
+    return "lp64-unknown";
+#endif
+}
+
+static void hash_field_bytes(Sha256 *sh, const void *data, size_t len) {
+    uint8_t hdr[8];
+    uint64_t v = (uint64_t)len;
+    unsigned i;
+    for (i = 0; i < 8u; i++) {
+        hdr[i] = (uint8_t)(v >> (8u * i));
+    }
+    sha256_update(sh, hdr, sizeof(hdr));
+    if (len > 0) {
+        sha256_update(sh, data, len);
+    }
+}
+
+static void hash_field_str(Sha256 *sh, const char *s) {
+    if (s == NULL) {
+        s = "";
+    }
+    hash_field_bytes(sh, s, strlen(s));
+}
+
+static void hash_field_u32(Sha256 *sh, uint32_t v) {
+    uint8_t b[4];
+    b[0] = (uint8_t)(v & 0xffu);
+    b[1] = (uint8_t)((v >> 8u) & 0xffu);
+    b[2] = (uint8_t)((v >> 16u) & 0xffu);
+    b[3] = (uint8_t)((v >> 24u) & 0xffu);
+    sha256_update(sh, b, sizeof(b));
+}
+
+static bool hash_fd_sha256(int fd, uint8_t out[32], uint64_t *size_out) {
+    Sha256 sh;
+    uint8_t buf[8192];
+    uint64_t total = 0;
+    sha256_init(&sh);
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (n == 0) {
+            break;
+        }
+        sha256_update(&sh, buf, (size_t)n);
+        total += (uint64_t)n;
+    }
+    sha256_final(&sh, out);
+    if (size_out != NULL) {
+        *size_out = total;
+    }
+    return true;
+}
+
+static bool hash_file_path(const char *path, uint8_t out[32]) {
+    int fd = open(path, O_RDONLY);
+    bool ok;
+    if (fd < 0) {
+        return false;
+    }
+    ok = hash_fd_sha256(fd, out, NULL);
+    (void)close(fd);
+    return ok;
+}
+
+static bool hash_file_nofollow(const char *path, uint8_t out[32],
+                               uint64_t *size_out) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    struct stat sb;
+    bool ok;
+    uint64_t size = 0;
+    if (fd < 0) {
+        return false;
+    }
+    if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) || sb.st_size < 0) {
+        (void)close(fd);
+        return false;
+    }
+    ok = hash_fd_sha256(fd, out, &size);
+    (void)close(fd);
+    if (ok && size_out != NULL) {
+        *size_out = size;
+    }
+    return ok;
+}
+
+static bool read_file_bounded(const char *path, bool no_follow, size_t max,
+                              char **out, size_t *out_len) {
+    int flags = O_RDONLY | (no_follow ? O_NOFOLLOW : 0);
+    int fd = open(path, flags);
+    struct stat sb;
+    char *buf;
+    size_t want;
+    size_t off = 0;
+    if (fd < 0) {
+        return false;
+    }
+    if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) || sb.st_size < 0 ||
+        (uint64_t)sb.st_size > (uint64_t)max) {
+        (void)close(fd);
+        return false;
+    }
+    want = (size_t)sb.st_size;
+    buf = (char *)xmalloc_or_fatal(want + 1u);
+    while (off < want) {
+        ssize_t n = read(fd, buf + off, want - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            free(buf);
+            (void)close(fd);
+            return false;
+        }
+        if (n == 0) {
+            break;
+        }
+        off += (size_t)n;
+    }
+    if (close(fd) != 0 || off != want) {
+        free(buf);
+        return false;
+    }
+    buf[off] = '\0';
+    *out = buf;
+    if (out_len != NULL) {
+        *out_len = off;
+    }
+    return true;
+}
+
+static bool cache_mkdir_p(const char *path) {
+    size_t len = strlen(path);
+    char *tmp;
+    size_t i;
+    struct stat sb;
+    if (len == 0) {
+        return false;
+    }
+    tmp = (char *)xmalloc_or_fatal(len + 1u);
+    memcpy(tmp, path, len + 1u);
+    while (len > 1u && tmp[len - 1u] == '/') {
+        tmp[len - 1u] = '\0';
+        len--;
+    }
+    for (i = 1u; i < len; i++) {
+        if (tmp[i] == '/') {
+            tmp[i] = '\0';
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+                free(tmp);
+                return false;
+            }
+            tmp[i] = '/';
+        }
+    }
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+        free(tmp);
+        return false;
+    }
+    if (stat(tmp, &sb) != 0 || !S_ISDIR(sb.st_mode)) {
+        free(tmp);
+        return false;
+    }
+    free(tmp);
+    return true;
+}
+
+static bool cache_write_atomic(const char *path, const void *data, size_t len,
+                               mode_t mode) {
+    size_t plen = strlen(path);
+    char *tmp = (char *)xmalloc_or_fatal(plen + 48u);
+    int fd = -1;
+    unsigned attempt;
+    bool ok;
+    for (attempt = 0; attempt < 16u; attempt++) {
+        snprintf(tmp, plen + 48u, "%s.tmp.%ld.%u", path, (long)getpid(),
+                 attempt);
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode);
+        if (fd >= 0) {
+            break;
+        }
+        if (errno != EEXIST) {
+            free(tmp);
+            return false;
+        }
+    }
+    if (fd < 0) {
+        free(tmp);
+        return false;
+    }
+    ok = io_write_all(fd, data, len);
+    if (close(fd) != 0) {
+        ok = false;
+    }
+    if (ok && rename(tmp, path) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        (void)unlink(tmp);
+    }
+    free(tmp);
+    return ok;
+}
+
+static char *native_cache_file(const char *dir, const char *key,
+                               const char *ext) {
+    size_t n = strlen(dir) + strlen(key) + strlen(ext) + 2u;
+    char *p = (char *)xmalloc_or_fatal(n);
+    snprintf(p, n, "%s/%s%s", dir, key, ext);
+    return p;
+}
+
+static char *native_cache_dir(const char *config) {
+    const char *env_cache = getenv("LANG_CACHE");
+    char *cfg;
+    char *dir;
+    if (env_cache != NULL && env_cache[0] != '\0') {
+        return xstrdup(env_cache);
+    }
+    cfg = path_join("build", (config != NULL && config[0] != '\0')
+                                ? config : "release");
+    dir = path_join(cfg, "cache");
+    free(cfg);
+    return dir;
+}
+
+static void native_cache_invalidate(const char *cache_dir, const char *key) {
+    char *obj;
+    char *meta;
+    if (cache_dir == NULL || key == NULL) {
+        return;
+    }
+    obj = native_cache_file(cache_dir, key, ".o");
+    meta = native_cache_file(cache_dir, key, ".meta");
+    (void)unlink(obj);
+    (void)unlink(meta);
+    free(obj);
+    free(meta);
+}
+
+static char *native_cache_lookup(const char *cache_dir, const char *key) {
+    char *meta_path;
+    char *obj_path;
+    char *meta = NULL;
+    char *obj_ret = NULL;
+    size_t mlen = 0;
+    char *line;
+    char *save = NULL;
+    char expect_hex[65];
+    uint64_t want_size = 0;
+    uint64_t got_size = 0;
+    bool saw_schema = false;
+    bool saw_key = false;
+    bool saw_sha = false;
+    bool saw_size = false;
+    bool bad = false;
+    uint8_t digest[32];
+    char got_hex[65];
+    if (cache_dir == NULL || key == NULL) {
+        return NULL;
+    }
+    meta_path = native_cache_file(cache_dir, key, ".meta");
+    obj_path = native_cache_file(cache_dir, key, ".o");
+    if (!read_file_bounded(meta_path, true, NATIVE_CACHE_MAX_META, &meta,
+                           &mlen)) {
+        free(meta_path);
+        free(obj_path);
+        return NULL;
+    }
+    if (memchr(meta, '\0', mlen) != NULL) {
+        bad = true;
+    }
+    memset(expect_hex, 0, sizeof(expect_hex));
+    line = strtok_r(meta, "\n", &save);
+    while (line != NULL && !bad) {
+        if (strncmp(line, "schema=", 7) == 0) {
+            if (saw_schema || strcmp(line + 7, "1") != 0) {
+                bad = true;
+            }
+            saw_schema = true;
+        } else if (strncmp(line, "key=", 4) == 0) {
+            if (saw_key || strcmp(line + 4, key) != 0) {
+                bad = true;
+            }
+            saw_key = true;
+        } else if (strncmp(line, "sha256=", 7) == 0) {
+            if (saw_sha || strlen(line + 7) != 64u) {
+                bad = true;
+            } else {
+                memcpy(expect_hex, line + 7, 65u);
+            }
+            saw_sha = true;
+        } else if (strncmp(line, "size=", 5) == 0) {
+            char *end = NULL;
+            unsigned long long sv;
+            if (saw_size) {
+                bad = true;
+            } else {
+                errno = 0;
+                sv = strtoull(line + 5, &end, 10);
+                if (errno != 0 || end == line + 5 || *end != '\0') {
+                    bad = true;
+                } else {
+                    want_size = (uint64_t)sv;
+                }
+            }
+            saw_size = true;
+        } else {
+            bad = true;
+        }
+        line = strtok_r(NULL, "\n", &save);
+    }
+    if (bad || !saw_schema || !saw_key || !saw_sha || !saw_size) {
+        free(meta);
+        free(meta_path);
+        free(obj_path);
+        native_cache_invalidate(cache_dir, key);
+        return NULL;
+    }
+    free(meta);
+    if (!hash_file_nofollow(obj_path, digest, &got_size)) {
+        free(meta_path);
+        free(obj_path);
+        native_cache_invalidate(cache_dir, key);
+        return NULL;
+    }
+    sha256_hex(digest, got_hex);
+    if (strcmp(got_hex, expect_hex) != 0 || got_size != want_size) {
+        free(meta_path);
+        free(obj_path);
+        native_cache_invalidate(cache_dir, key);
+        return NULL;
+    }
+    free(meta_path);
+    obj_ret = obj_path;
+    return obj_ret;
+}
+
+static bool native_cache_store(const char *cache_dir, const char *key,
+                               const char *obj_path) {
+    char *obj_data = NULL;
+    size_t obj_len = 0;
+    char *obj_dest = NULL;
+    char *meta_dest = NULL;
+    char *meta = NULL;
+    uint8_t digest[32];
+    char hex[65];
+    Sha256 sh;
+    size_t mcap;
+    bool ok = false;
+    if (cache_dir == NULL || key == NULL || obj_path == NULL) {
+        return false;
+    }
+    if (!read_file_bounded(obj_path, false, NATIVE_CACHE_MAX_OBJ, &obj_data,
+                           &obj_len)) {
+        return false;
+    }
+    sha256_init(&sh);
+    sha256_update(&sh, obj_data, obj_len);
+    sha256_final(&sh, digest);
+    sha256_hex(digest, hex);
+    if (!cache_mkdir_p(cache_dir)) {
+        free(obj_data);
+        return false;
+    }
+    obj_dest = native_cache_file(cache_dir, key, ".o");
+    meta_dest = native_cache_file(cache_dir, key, ".meta");
+    if (!cache_write_atomic(obj_dest, obj_data, obj_len, 0644)) {
+        goto done;
+    }
+    mcap = strlen(key) + strlen(hex) + 160u;
+    meta = (char *)xmalloc_or_fatal(mcap);
+    snprintf(meta, mcap, "schema=1\nkey=%s\nsha256=%s\nsize=%llu\n", key, hex,
+             (unsigned long long)obj_len);
+    if (!cache_write_atomic(meta_dest, meta, strlen(meta), 0644)) {
+        (void)unlink(obj_dest);
+        goto done;
+    }
+    ok = true;
+done:
+    free(meta);
+    free(obj_dest);
+    free(meta_dest);
+    free(obj_data);
+    return ok;
+}
+
+static uint32_t cache_le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8u) |
+           ((uint32_t)p[2] << 16u) | ((uint32_t)p[3] << 24u);
+}
+
+static uint64_t cache_le64(const uint8_t *p) {
+    return (uint64_t)cache_le32(p) | ((uint64_t)cache_le32(p + 4) << 32u);
+}
+
+/* Read the ELF64 GNU build-id note from /proc/self/exe. The linker-derived
+ * build id changes whenever the linked compiler content changes, giving a
+ * cheap content identity without hashing the whole binary every build. */
+static bool self_build_id(uint8_t id_out[64], size_t *id_len) {
+    int fd = open("/proc/self/exe", O_RDONLY);
+    uint8_t eh[64];
+    uint64_t phoff;
+    uint16_t phentsize;
+    uint16_t phnum;
+    uint16_t i;
+    bool found = false;
+    if (fd < 0) {
+        return false;
+    }
+    if (pread(fd, eh, sizeof(eh), 0) != (ssize_t)sizeof(eh) ||
+        eh[0] != 0x7f || eh[1] != 'E' || eh[2] != 'L' || eh[3] != 'F' ||
+        eh[4] != 2u || eh[5] != 1u) {
+        (void)close(fd);
+        return false;
+    }
+    phoff = cache_le64(eh + 32);
+    phentsize = (uint16_t)((uint16_t)eh[54] | ((uint16_t)eh[55] << 8u));
+    phnum = (uint16_t)((uint16_t)eh[56] | ((uint16_t)eh[57] << 8u));
+    if (phentsize < 56u || phnum == 0 || phnum > 1024u) {
+        (void)close(fd);
+        return false;
+    }
+    for (i = 0; i < phnum && !found; i++) {
+        uint8_t ph[56];
+        uint64_t p_offset;
+        uint64_t p_filesz;
+        uint8_t *note = NULL;
+        size_t noff = 0;
+        size_t nsize;
+        uint64_t ph_at = phoff + (uint64_t)i * (uint64_t)phentsize;
+        if (pread(fd, ph, sizeof(ph), (off_t)ph_at) != (ssize_t)sizeof(ph)) {
+            break;
+        }
+        if (cache_le32(ph) != 4u) {
+            continue;
+        }
+        p_offset = cache_le64(ph + 8);
+        p_filesz = cache_le64(ph + 32);
+        if (p_filesz == 0 || p_filesz > 1024u * 1024u) {
+            continue;
+        }
+        nsize = (size_t)p_filesz;
+        note = (uint8_t *)malloc(nsize);
+        if (note == NULL) {
+            continue;
+        }
+        if (pread(fd, note, nsize, (off_t)p_offset) != (ssize_t)nsize) {
+            free(note);
+            continue;
+        }
+        while (noff + 12u <= nsize) {
+            uint32_t namesz = cache_le32(note + noff);
+            uint32_t descsz = cache_le32(note + noff + 4u);
+            uint32_t ntype = cache_le32(note + noff + 8u);
+            size_t name_pad;
+            size_t desc_pad;
+            noff += 12u;
+            if ((uint64_t)namesz + 3u > (uint64_t)nsize ||
+                (uint64_t)descsz + 3u > (uint64_t)nsize) {
+                break;
+            }
+            name_pad = ((size_t)namesz + 3u) & ~(size_t)3u;
+            desc_pad = ((size_t)descsz + 3u) & ~(size_t)3u;
+            if (name_pad > nsize - noff ||
+                desc_pad > nsize - noff - name_pad) {
+                break;
+            }
+            if (ntype == 3u && namesz == 4u && descsz > 0 && descsz <= 64u &&
+                memcmp(note + noff, "GNU", 4u) == 0) {
+                memcpy(id_out, note + noff + name_pad, (size_t)descsz);
+                *id_len = (size_t)descsz;
+                found = true;
+                break;
+            }
+            noff += name_pad + desc_pad;
+        }
+        free(note);
+    }
+    (void)close(fd);
+    return found;
+}
+
+static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
+                                   const char *include_dir, char key_hex[65]) {
+    Sha256 sh;
+    uint8_t digest[32];
+    uint8_t exe_digest[32];
+    uint8_t build_id[64];
+    size_t build_id_len = 0;
+    bool have_build_id = false;
+    uint8_t rt_digest[32];
+    BcBuffer ir;
+    char *cc_inc = NULL;
+    char *rt_h = NULL;
+    const char *cc_env;
+    char *cc_argv[3];
+    char *cc_arg = NULL;
+    char *cc_out = NULL;
+    char *cc_err = NULL;
+    size_t cc_out_len = 0;
+    size_t cc_err_len = 0;
+    int cc_rc;
+    unsigned opt;
+    bool ok = false;
+
+    memset(&ir, 0, sizeof(ir));
+    if (mod == NULL || bo == NULL || include_dir == NULL) {
+        return false;
+    }
+    have_build_id = self_build_id(build_id, &build_id_len);
+    if (!have_build_id && !hash_file_path("/proc/self/exe", exe_digest)) {
+        return false;
+    }
+    if (!bc_encode(mod, &ir, NULL)) {
+        return false;
+    }
+    rt_h = path_join(include_dir, "rt.h");
+    if (!hash_file_path(rt_h, rt_digest)) {
+        goto done;
+    }
+    cc_inc = cc_include_dir_arg(include_dir);
+    cc_env = getenv("CC");
+    if (cc_env == NULL || cc_env[0] == '\0') {
+        cc_env = "cc";
+    }
+    cc_arg = xstrdup(cc_env);
+    cc_argv[0] = cc_arg;
+    cc_argv[1] = (char *)"--version";
+    cc_argv[2] = NULL;
+    cc_rc = run_process_capture(cc_argv, &cc_out, &cc_out_len, &cc_err,
+                                &cc_err_len);
+    opt = bo->opt_level < 0 ? 0u : (unsigned)bo->opt_level;
+    sha256_init(&sh);
+    hash_field_str(&sh, NATIVE_CACHE_SCHEMA);
+    hash_field_str(&sh, "compiler_version");
+    hash_field_str(&sh, AEGIR_VERSION);
+    hash_field_u32(&sh, (uint32_t)BC_VERSION);
+    hash_field_u32(&sh, (uint32_t)AEGIR_RT_ABI_VERSION);
+    hash_field_str(&sh, driver_target_name());
+    hash_field_str(&sh, "config");
+    hash_field_str(&sh, (bo->config != NULL && bo->config[0] != '\0')
+                            ? bo->config : "release");
+    hash_field_u32(&sh, (uint32_t)opt);
+    hash_field_u32(&sh, bo->check_elision ? 1u : 0u);
+    hash_field_u32(&sh, bo->trap_frames ? 1u : 0u);
+    hash_field_str(&sh, "source_path");
+    hash_field_str(&sh, bo->input != NULL ? bo->input : "");
+    if (have_build_id) {
+        hash_field_str(&sh, "compiler_exe_build_id");
+        hash_field_bytes(&sh, build_id, build_id_len);
+    } else {
+        hash_field_str(&sh, "compiler_exe_sha256");
+        hash_field_bytes(&sh, exe_digest, sizeof(exe_digest));
+    }
+    hash_field_str(&sh, "cc");
+    hash_field_str(&sh, cc_env);
+    hash_field_u32(&sh, (uint32_t)cc_rc);
+    hash_field_bytes(&sh, cc_out != NULL ? (const void *)cc_out : "",
+                     cc_out_len);
+    hash_field_bytes(&sh, cc_err != NULL ? (const void *)cc_err : "",
+                     cc_err_len);
+    hash_field_str(&sh, "cc_flags");
+    hash_field_str(&sh, "-std=c11");
+    hash_field_str(&sh, cc_opt_flag(bo->opt_level));
+    hash_field_str(&sh, "-Wall");
+    hash_field_str(&sh, "-Wextra");
+    hash_field_str(&sh, "-Werror");
+    hash_field_str(&sh, "-Wno-infinite-recursion");
+    hash_field_str(&sh, "-D_POSIX_C_SOURCE=200809L");
+    hash_field_str(&sh, "-g");
+    hash_field_str(&sh, "-ffile-prefix-map=<tmpdir>=aegir-build");
+#ifdef AEGIR_CONFIG_ASAN
+    hash_field_str(&sh, "-fsanitize=address,undefined");
+    hash_field_str(&sh, "-fno-sanitize-recover=all");
+    hash_field_str(&sh, "-fno-omit-frame-pointer");
+#endif
+#ifdef AEGIR_CONFIG_TSAN
+    hash_field_str(&sh, "-fsanitize=thread");
+#endif
+    hash_field_str(&sh, "include_dir");
+    hash_field_str(&sh, cc_inc != NULL ? cc_inc : include_dir);
+    hash_field_str(&sh, "rt_h_sha256");
+    hash_field_bytes(&sh, rt_digest, sizeof(rt_digest));
+    hash_field_str(&sh, "ir_bytes");
+    hash_field_bytes(&sh, ir.data != NULL ? (const void *)ir.data : "", ir.len);
+    sha256_final(&sh, digest);
+    sha256_hex(digest, key_hex);
+    ok = true;
+done:
+    free(cc_arg);
+    free(cc_out);
+    free(cc_err);
+    free(cc_inc);
+    free(rt_h);
+    bc_buffer_free(&ir);
+    return ok;
+}
+
 static void print_json_bytes(const char *data, size_t len) {
     size_t i;
     putchar('"');
@@ -1199,6 +1830,10 @@ static int build_native(BuildOptions *bo, bool run_after,
     char *rt_lib = NULL;
     char *rt_src = NULL;
     char *out_tmp = NULL;
+    char *cache_dir = NULL;
+    char *cache_obj = NULL;
+    char cache_key[65] = {0};
+    bool cache_hit = false;
     int result = 1;
 
     memset(&decoded, 0, sizeof(decoded));
@@ -1326,43 +1961,71 @@ static int build_native(BuildOptions *bo, bool run_after,
         result = 0;
         goto done;
     }
-    {
+    if (bo->emit == NULL) {
+        selfd = self_dir();
+        if (!locate_runtime(selfd, &inc_dir, &rt_lib, &rt_src)) {
+            err_str("lang: error: cannot locate Aegir runtime (librt.a/rt.h)\n");
+            goto done;
+        }
+        if (bo->pkg == NULL && !bo->no_cache) {
+            if (native_cache_key_build(mod, bo, inc_dir, cache_key)) {
+                cache_dir = native_cache_dir(bo->config);
+                cache_obj = native_cache_lookup(cache_dir, cache_key);
+                if (cache_obj != NULL) {
+                    cache_hit = true;
+                }
+            }
+        }
+    }
+    if (!cache_hit) {
         EmitCOptions eo;
         memset(&eo, 0, sizeof(eo));
         eo.trap_frames = bo->trap_frames;
         eo.source_path = bo->input;
+        t0 = timing_now_ms();
         if (!emit_c_module(mod, &eo, &c_text, &c_len, &err)) {
             timing_add(st, STAGE_EMIT, t0);
             internal_error_report(err != NULL ? err : "C emission failed");
             goto done;
         }
-    }
-    timing_add(st, STAGE_EMIT, t0);
-    if (bo->emit != NULL && strcmp(bo->emit, "c") == 0) {
-        if (!io_write_all(1, c_text, c_len)) {
-            result = 1;
+        timing_add(st, STAGE_EMIT, t0);
+        if (bo->emit != NULL && strcmp(bo->emit, "c") == 0) {
+            if (!io_write_all(1, c_text, c_len)) {
+                result = 1;
+                goto done;
+            }
+            result = 0;
             goto done;
         }
-        result = 0;
-        goto done;
     }
-    tmpdir = make_temp_dir();
-    if (tmpdir == NULL) {
-        err_str("lang: error: cannot create temporary directory\n");
-        goto done;
-    }
-    gen_c = path_join(tmpdir, "gen.c");
-    gen_obj = path_join(tmpdir, "gen.o");
-    if (!write_file(gen_c, c_text, c_len)) {
-        err_str("lang: error: cannot write generated C\n");
-        goto done;
-    }
-    selfd = self_dir();
-    if (!locate_runtime(selfd, &inc_dir, &rt_lib, &rt_src)) {
-        err_str("lang: error: cannot locate Aegir runtime (librt.a/rt.h)\n");
-        goto done;
+    if (!cache_hit) {
+        tmpdir = make_temp_dir();
+        if (tmpdir == NULL) {
+            err_str("lang: error: cannot create temporary directory\n");
+            goto done;
+        }
+        gen_c = path_join(tmpdir, "gen.c");
+        gen_obj = path_join(tmpdir, "gen.o");
+        if (!write_file(gen_c, c_text, c_len)) {
+            err_str("lang: error: cannot write generated C\n");
+            goto done;
+        }
+        t0 = timing_now_ms();
+        rc = invoke_cc_compile(gen_c, gen_obj, bo->opt_level, inc_dir, tmpdir);
+        timing_add(st, STAGE_CC, t0);
+        if (rc != 0) {
+            err_str("lang: error: C compiler failed\n");
+            goto done;
+        }
     }
     if (run_after) {
+        if (tmpdir == NULL) {
+            tmpdir = make_temp_dir();
+            if (tmpdir == NULL) {
+                err_str("lang: error: cannot create temporary directory\n");
+                goto done;
+            }
+        }
         out_path = path_join(tmpdir, "aegir_prog");
         out_tmp = path_join(tmpdir, "aegir_prog.tmp");
     } else {
@@ -1395,15 +2058,8 @@ static int build_native(BuildOptions *bo, bool run_after,
         }
     }
     t0 = timing_now_ms();
-    rc = invoke_cc_compile(gen_c, gen_obj, bo->opt_level, inc_dir, tmpdir);
-    timing_add(st, STAGE_CC, t0);
-    if (rc != 0) {
-        err_str("lang: error: C compiler failed\n");
-        goto done;
-    }
-    t0 = timing_now_ms();
-    rc = invoke_cc_link(gen_obj, out_tmp, rt_lib, rt_src, bo->links,
-                        bo->nlinks);
+    rc = invoke_cc_link(cache_hit ? cache_obj : gen_obj, out_tmp, rt_lib,
+                        rt_src, bo->links, bo->nlinks);
     timing_add(st, STAGE_LINK, t0);
     if (rc != 0) {
         err_str("lang: error: C compiler failed\n");
@@ -1412,6 +2068,9 @@ static int build_native(BuildOptions *bo, bool run_after,
     if (rename(out_tmp, out_path) != 0) {
         err_str("lang: error: cannot write output executable\n");
         goto done;
+    }
+    if (!cache_hit && cache_dir != NULL && cache_key[0] != '\0') {
+        (void)native_cache_store(cache_dir, cache_key, gen_obj);
     }
     if (bo->pkg != NULL && !bo->no_cache && bo->emit == NULL &&
         bo->pkg->cache_key != NULL) {
@@ -1459,6 +2118,8 @@ done:
     free(inc_dir);
     free(rt_lib);
     free(rt_src);
+    free(cache_obj);
+    free(cache_dir);
     compile_result_destroy(&c);
     return result;
 }
@@ -1604,6 +2265,7 @@ static int cmd_build(int argc, char **argv) {
     po.no_cache = po.no_cache || (bo.emit != NULL);
     po.config = (bo.release || bo.opt_level >= 2) ? "release"
                  : (bo.opt_level == 0 ? "debug" : "release");
+    bo.config = po.config;
     rc = pkg_prepare(bo.input, &po, &pkg, false);
     if (rc != 0) {
         pkg_context_free(&pkg);
@@ -1612,9 +2274,11 @@ static int cmd_build(int argc, char **argv) {
     if (pkg.entry != NULL) {
         bo.input = pkg.entry;
     }
-    if (bo.emit == NULL && !po.no_cache && pkg.active) {
-        pkg_compute_cache_key(&pkg, &po, AEGIR_VERSION);
-        bo.pkg = &pkg;
+    if (bo.emit == NULL && !po.no_cache) {
+        if (pkg.active) {
+            pkg_compute_cache_key(&pkg, &po, AEGIR_VERSION);
+            bo.pkg = &pkg;
+        }
         bo.no_cache = false;
     } else {
         bo.no_cache = true;
@@ -1714,9 +2378,12 @@ static int cmd_run(int argc, char **argv) {
         bo.capture = json;
         bo.prog_args = prog_args;
         bo.nprog_args = nprog_args;
-        if (!po.no_cache && pkg.active) {
-            pkg_compute_cache_key(&pkg, &po, AEGIR_VERSION);
-            bo.pkg = &pkg;
+        bo.config = po.config;
+        if (!po.no_cache) {
+            if (pkg.active) {
+                pkg_compute_cache_key(&pkg, &po, AEGIR_VERSION);
+                bo.pkg = &pkg;
+            }
             bo.no_cache = false;
         } else {
             bo.no_cache = true;

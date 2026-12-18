@@ -142,7 +142,7 @@ A program is compiled in-process as follows (normative details in §08.1,
    locations included), invoke the system C compiler with explicit argv,
    link `librt`, atomically install/run the executable, and (for package/single
    file without `--emit`/`--no-cache`) consult/populate the content-addressed
-   build cache (§15.4).
+   build cache (§15.4, §17.11).
 9. **`lang check`** stops after step 4. **`lang verify`** stops after sema and
    discharges contract obligations (`spec/contracts.md` §13). **Tool commands**
    (`fmt`, `lint`, `doc`, `test`, `lsp`, `bench`, package commands) use the
