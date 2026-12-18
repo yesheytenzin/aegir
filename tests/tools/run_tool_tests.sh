@@ -41,6 +41,62 @@ for sub in fmt lint doc test; do
     if grep -q "usage: lang $sub" "$TMP/out"; then :; else fail "help-usage-$sub" "$(cat "$TMP/out")"; fi
 done
 
+check_rc audit-help 0 "$LANG_BIN" audit --help
+if grep -q "usage: lang audit" "$TMP/out"; then pass audit-help-usage; else fail audit-help-usage "$(cat "$TMP/out")"; fi
+check_rc audit-stdlib 0 "$LANG_BIN" audit stdlib/collections/vec.agr --json
+"$PYTHON" - "$TMP/out" <<'PY' && pass audit-stdlib-json || fail audit-stdlib-json "$(cat "$TMP/out")"
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["schema_version"]==1 and d["count"]==1 and d["waived"]==1
+assert d["ok"] is True
+assert d["sites"][0]["kind"]=="waiver"
+assert d["sites"][0]["waiver"]=="stdlib-vec-free-001"
+assert d["sites"][0]["path"].endswith("stdlib/collections/vec.agr")
+PY
+cat > "$TMP/audit_ok.agr" <<'AGR'
+i32 main() {
+    unchecked "proof: explicit audit test boundary" {
+        return 0;
+    }
+}
+AGR
+check_rc audit-ok 0 "$LANG_BIN" audit "$TMP/audit_ok.agr" --json
+"$PYTHON" - "$TMP/out" <<'PY' && pass audit-ok-json || fail audit-ok-json "$(cat "$TMP/out")"
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["ok"] is True and d["count"]==1 and d["annotated"]==1 and d["invalid"]==0
+assert d["sites"][0]["kind"]=="annotation"
+PY
+check_rc audit-ok-text 0 "$LANG_BIN" audit "$TMP/audit_ok.agr"
+if grep -q "unchecked report: sites=1 annotated=1 waived=0 invalid=0 ok=true" "$TMP/out"; then pass audit-ok-text-report; else fail audit-ok-text-report "$(cat "$TMP/out")"; fi
+cat > "$TMP/audit_bad.agr" <<'AGR'
+i32 main() {
+    unchecked "waiver: missing-test-001" {
+        return 0;
+    }
+}
+AGR
+check_rc audit-missing-waiver 1 "$LANG_BIN" audit "$TMP/audit_bad.agr" --json
+"$PYTHON" - "$TMP/out" <<'PY' && pass audit-missing-waiver-json || fail audit-missing-waiver-json "$(cat "$TMP/out")"
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["ok"] is False and d["invalid"]==1 and d["sites"][0]["kind"]=="missing-waiver"
+PY
+cat > "$TMP/waivers.toml" <<EOF
+schema = 1
+[[waiver]]
+id = "missing-test-001"
+path = "$TMP/audit_bad.agr"
+reason = "test waiver"
+EOF
+check_rc audit-waiver-approved 0 "$LANG_BIN" audit "$TMP/audit_bad.agr" --waivers "$TMP/waivers.toml" --json
+"$PYTHON" - "$TMP/out" <<'PY' && pass audit-waiver-approved-json || fail audit-waiver-approved-json "$(cat "$TMP/out")"
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["ok"] is True and d["waived"]==1 and d["sites"][0]["kind"]=="waiver"
+PY
+check_rc audit-bad-registry 2 "$LANG_BIN" audit "$TMP/audit_bad.agr" --waivers "$TMP/no-such-registry.toml"
+
 cat > "$TMP/bad.agr" <<'AGR'
 i32 main() {
     i32 x = true;
@@ -180,7 +236,7 @@ check_rc doc-json 0 "$LANG_BIN" doc --check --json
 "$PYTHON" - "$TMP/out" <<'PY' && pass doc-json-schema || fail doc-json-schema
 import json,sys
 d=json.load(open(sys.argv[1]))
-assert d["schema_version"]==1 and d["ok"] is True and d["modules"]==10
+assert d["schema_version"]==1 and d["ok"] is True and d["modules"]==11
 PY
 check_rc doc-build-tmp 0 env AEGIR_DOCS_DIR="$TMP/docs" "$LANG_BIN" doc build
 if diff -r "$TMP/docs" docs/reference/stdlib >/dev/null 2>&1; then pass doc-no-drift; else fail doc-no-drift; fi

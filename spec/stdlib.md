@@ -21,9 +21,10 @@ by CI (`tools/docs/check_stdlib_dag.py`).
 | `math` | `math/mod.agr` | stable | `gcd_u64`, `lcm_u64`, `clamp_i64`, `isqrt_u64`, seedable `Rng` |
 | `os` | `os/mod.agr` | stable | platform/path constants and channel/mutex/atomic wrappers |
 | `testing` | `testing/mod.agr` | stable | assertion helpers (`testing_expect_*`) |
+| `sync` | `sync.agr` | stable | RAII `MutexGuard` over `mutex` handles (`mutex_guard`) |
 
 Dependency DAG: `prelude` has no imports; `math -> core`; all other modules
-have no stdlib module imports. Importing a module outside this graph or a
+have no stdlib module imports (`sync` uses only builtins and `drop`). Importing a module outside this graph or a
 non-existent module is `E0341`/`E0342` as appropriate; cycles are rejected by
 the front end (`E0340`). `lang doc --check` validates doc completeness and
 generated references; `tools/docs/check_stdlib_dag.py` checks edges.
@@ -120,3 +121,21 @@ They remain stable-accepted during the deprecation window and carry
 `@deprecated 0.6.0-m5 <replacement>` doc markers, which drive lint warning
 `W0200` and the structured `lang fix --rule deprecated-item` rewrite
 (`spec/compatibility.md` §20.2).
+
+## §18.6 Synchronization (`sync`)
+
+`import sync;` exposes:
+
+* `struct MutexGuard { mutex m; }` — move-only RAII guard for one held
+  `mutex` (field `m` public, Copy; no interior mutability or hidden threads).
+* `drop MutexGuard` — calls `mutex_unlock(self.m)`; runs deterministically at
+  scope exit/early return/`?` early return/temporary discard (§07.9).
+* `MutexGuard mutex_guard(mutex m)` — `mutex_lock(m)` then returns
+  `MutexGuard { m: m }`; `m` must not already be held by the calling thread
+  (non-reentrant per §10.3), and the returned guard owns the unlock.
+
+Example (doc-tested by `lang doc --check`/`lang test --docs`):
+`import sync; { MutexGuard g = mutex_guard(m); ... } mutex_lock(m);
+mutex_unlock(m);` demonstrates deterministic release. `sync` is independent
+of the bootstrap subset dual-stdlib trio (`io`/`testing`/`os`) and does not
+use `unchecked`.

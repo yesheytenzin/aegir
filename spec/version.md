@@ -96,6 +96,17 @@ Versions use `MAJOR.MINOR.PATCH-mN` for pre-1.0 milestone builds:
   fix` semantics, compatibility corpus, and stability tiers are normative in
   `spec/compatibility.md` §20 and `docs/reference/stability.md`.
 
+Production-track Phase 1 (M6 safety model) is implemented on top of the
+`0.6.0-m5` language lane in this branch: it adds `?` error propagation, `drop`
+destructors/RAII, move-out of aggregate fields, annotated `unchecked` blocks
+with `lang audit`/waivers, `@repr(c)` layout attributes, exported `extern "C"`
+definitions with generated C headers, and `stdlib/sync` RAII guards. The
+version string remains `0.6.0-m5` until the milestone integration bumps the
+lane; diagnostics `E0348`–`E0351`, keywords `drop`/`unchecked`, and grammar
+productions `attribute`/`drop_decl`/`unchecked_stmt` are recorded in
+`spec/diagnostics.md`, `spec/01-lexical.md`, and
+`grammar/grammar.ebnf`.
+
 ## §V.4 Change history
 
 | Version | Date | Change |

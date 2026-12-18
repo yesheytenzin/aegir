@@ -549,6 +549,9 @@ static void lint_expr(LintCtx *x, Expr *e) {
             lint_expr(x, e->u.array_lit.items[i]);
         }
         break;
+    case EX_TRY:
+        lint_expr(x, e->u.try_expr.operand);
+        break;
     case EX_INT:
     case EX_BOOL:
     case EX_STR:
@@ -566,6 +569,8 @@ static bool stmt_terminates(const Stmt *st) {
     case ST_BREAK:
     case ST_CONTINUE:
         return true;
+    case ST_UNCHECKED:
+        return stmt_terminates(st->u.unchecked_s.body);
     case ST_BLOCK:
         for (i = 0; i < st->u.block.count; i++) {
             if (stmt_terminates(st->u.block.items[i])) {
@@ -646,6 +651,14 @@ static void lint_stmt(LintCtx *x, Stmt *st, bool control_body) {
     switch (st->kind) {
     case ST_BLOCK:
         lint_block(x, st, false);
+        break;
+    case ST_UNCHECKED:
+        if (st->u.unchecked_s.body != NULL &&
+            st->u.unchecked_s.body->kind == ST_BLOCK) {
+            lint_block(x, st->u.unchecked_s.body, false);
+        } else {
+            lint_stmt(x, st->u.unchecked_s.body, false);
+        }
         break;
     case ST_LOCAL: {
         Ident name = st->u.local.name;

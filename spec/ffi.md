@@ -8,11 +8,14 @@ ownership transfer cross the boundary.
 
 ```ebnf
 extern_decl = "extern" , string_literal , type , identifier ,
-              "(" , [ param_list ] , ")" , ";" ;
+              "(" , [ param_list ] , ")" , ( ";" | block ) ;
 ```
 
-* `extern_decl` is a top-level declaration. The string literal MUST decode to
-  exactly `C` (the C ABI); any other ABI string is `E0330` at the string.
+* `extern_decl` is a top-level declaration. A trailing `;` declares an
+  external C function (no body); a trailing block defines a C-ABI-exported
+  Aegir function (the same call syntax and ABI restrictions). The string
+  literal MUST decode to exactly `C` (the C ABI); any other ABI string is
+  `E0330` at the string.
 * The declaration name shares the top-level function namespace with Aegir
   functions and builtins: a duplicate is `E0302`. `main` MUST be a defined
   Aegir function (not an `extern` declaration), otherwise `E0315`.
@@ -65,3 +68,43 @@ are explicitly deferred beyond M2; no such syntax is accepted.
 spawns the host C compiler with `fork`/`execvp` and an explicit argument vector
 (no shell interpolation). The generated program links only `librt`, libc, and
 pthreads and contains no compiler/VM symbols.
+
+## §11.4 Exported functions, `@repr(c)`, and generated C headers
+
+* **Exports.** `extern "C" Ret name(params) { body }` is a defined Aegir
+  function exported with the exact C symbol `name` (no Aegir name mangling).
+  Its return/parameter types MUST satisfy §11.2; violations are `E0330` at the
+  offending type (or return type), reference parameters are `E0330`, duplicate
+  names/builtins are `E0302`; generic export declarations are syntactically
+  rejected (`E0202` on `[`); `main` cannot be exported (`E0315`). Empty
+  parameter lists use C `(void)`. Exported functions are ordinary callable
+  Aegir functions inside the program and execute identically in VM,
+  reference, and native execution; in native output they are emitted with
+  external linkage under the exact C name while other functions remain
+  `static ag_fn_N`. Exported calls still use value-only ownership: scalars and
+  flat structs are copied by value, with no pointer/allocator ownership
+  transfer in this model.
+* **`@repr(c)`.** `@repr(c) struct Name { ... }` is the only accepted
+  declaration attribute (`attribute` grammar; `@repr(c)` is spelled with
+  identifier tokens `repr` and `c`). It is valid only on non-generic structs;
+  invalid placement/name/arguments or a field type outside the C-compatible
+  value predicate (`bool`, integer scalars, nested flat structs) is `E0351`.
+  Struct layout is already declaration-order LP64 C layout (§12.4); the
+  attribute makes the C-layout promise explicit and the compiler emits
+  `_Static_assert` checks for size, alignment, and field offsets in generated
+  C. Layout assertions must hold for every `@repr(c)` struct and flat struct
+  passed by value in FFI tests.
+* **Generated headers.** `lang build <file.agr> --emit=header` prints a
+  deterministic, include-guarded C/C++-compatible header to stdout containing:
+  `stdbool.h`/`stdint.h`/`stddef.h`, typedefs for all `@repr(c)` structs and
+  FFI-referenced flat structs (with `_Static_assert` size/alignment checks
+  under C11), and one prototype per exported function using the exact C types
+  and parameter names. `--emit=header` does not invoke the C compiler and
+  cannot be combined with `-o`/`--json` (same rule as `--emit=c|ir`). Compiled
+  C interop tests (`tests/ffi/run-ffi-tests.sh`) generate the header, compile a
+  C helper that includes it, link the helper with `--link`, and verify C
+  calling into exported Aegir functions with `@repr(c)` structs by value.
+* **Deferred FFI surface.** Raw pointer types, C string/`str` marshalling
+  helpers, slices, function-pointer callbacks, and allocator/ownership
+  transfer remain deferred (`deferred.ffi_pointers`); when added they must
+  require the `unchecked` boundary (§07.11).

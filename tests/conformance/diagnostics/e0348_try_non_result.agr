@@ -1,0 +1,7 @@
+// test: ? requires a Result operand
+// expect-error: E0348
+i32 main() {
+    i32 x = 1;
+    i32 y = x?;
+    return 0;
+}

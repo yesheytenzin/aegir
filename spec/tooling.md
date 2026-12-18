@@ -232,3 +232,31 @@ deterministic order and writes are atomic (temp+rename).
   `make agent-test`) exercises gate/version/JSON diagnostics/fix/non-mutation/
   suggestions/emission determinism/cache equivalence/timeouts and tracks
   mistake categories from `.agents/skills/learn-from-mistakes/lessons.md`.
+
+## §17.9 `lang audit` (unchecked site report and waiver validation)
+
+`lang audit [paths...] [--json] [--waivers <path>]` scans `.agr` files under
+each path (recursively for directories, sorted deterministically; default
+path is the current directory) using the lexer, and reports every
+`unchecked "annotation"` boundary site. It does not require a `main` function
+and does not modify files.
+
+* **Registry:** with `--waivers <path>` (or default
+  `spec/unchecked-waivers.toml` when present in the current directory), the
+  file is parsed as a bounded TOML-like registry (schema 1): each
+  `[[waiver]]` entry has `id` and `path` (required), plus optional `reason`
+  and `owner`. Malformed or missing explicit registry files are exit 2.
+* **Classification:** each site's annotation is `annotation` when non-empty
+  and not starting with `waiver:`; `waiver` when `waiver: <id>` matches a
+  registry entry whose path equals or is a path suffix (component boundary) of
+  the site file; `missing-waiver` when a waiver id/path does not match or the
+  registry is absent; `invalid` when the annotation is missing/empty or
+  contains NUL. `missing-waiver` and `invalid` sites make the command exit 1;
+  all valid sites exit 0.
+* **Text output:** one line per site:
+  `<path>:<line>:<col>: unchecked [<kind>] "<escaped annotation>"`, followed
+  by `unchecked report: sites=N annotated=A waived=W invalid=I ok=bool`.
+* **JSON output:** one deterministic line on stdout:
+  `{"schema_version":1,"sites":[{"path":"...","line":N,"col":N,"kind":"annotation"|"waiver"|"missing-waiver"|"invalid","annotation":"...","waiver":"<id>"|null,"ok":bool},...],"count":N,"annotated":A,"waived":W,"invalid":I,"ok":bool}`.
+  `lang audit --help` prints its usage line and exits 0; unknown options are
+  usage errors (exit 2).

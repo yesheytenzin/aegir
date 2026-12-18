@@ -52,8 +52,10 @@ escape of references.
 
 ## §07.2 Mutability and references
 
-M1 preserves M0's rule that local variables and parameters are mutable
-bindings; there is no `mut` declaration modifier. The keyword `mut` appears
+M1 preserved M0's rule that local variables and parameters are mutable
+bindings; there is no `mut` declaration modifier. Production-track Phase 1
+adds deterministic destructors/RAII (§07.9), move-out of aggregate fields
+(§07.10), and the explicit `unchecked` boundary (§07.11). The keyword `mut` appears
 only in mutable reference types `&mut T` and mutable borrow expressions
 `&mut x`.
 
@@ -198,11 +200,11 @@ and creating a `chan`/`mutex`/`atomic` allocates its runtime object.
 
 Superseded for fixed arrays in M4: arrays of Copy scalars and string/buffer/
 allocation primitives are accepted (§07.8, §03.1, §04.6, §14). Still not
-accepted by the M4 compiler: slices, raw pointers,
-reference locals/fields/returns, reference containers, RC/Arc, language-level
-allocators, explicit heap allocation, destructors/`drop`/`defer`, `unchecked`
-blocks, interior mutability, generic payload handles, pointer/string/callback
-FFI, and garbage collection (never in the default model; an opt-in library
+accepted in this model: slices, raw pointers, reference locals/fields/returns,
+reference containers, RC/Arc, language-level allocators, explicit heap
+allocation, `defer`, interior mutability, generic payload handles,
+pointer/string/callback FFI, and garbage collection (destructors/`drop` and
+annotated `unchecked` blocks are now accepted: §07.9–§07.11) (never in the default model; an opt-in library
 type would be named `Gc[T]` in a later milestone). M2 adds Copy/Send/Share
 concurrency handles and value-only `extern "C"` declarations (§10, §11). See
 `spec/00-overview.md` §00.6 and the `deferred` rows in `spec/features.toml`.
@@ -254,3 +256,87 @@ arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
 * Fixed arrays of Copy scalars are Copy values and may live in locals,
   parameters, returns, and aggregate fields; copying an array copies its
   elements. Arrays of move-only user types are not in M4 (`E0343`).
+
+## §07.9 Destructors (`drop`) and deterministic RAII
+
+* **Declaration.** A top-level `drop Type { ... }` declares the destructor for
+  a non-generic user struct `Type` (`drop_decl`; §07.9). At most one `drop`
+  declaration per type exists; duplicates, non-struct targets, and generic
+  targets are `E0349` at the target type token. The body is typechecked as a
+  `void` function with one implicit value parameter `self: Type`; fields are
+  read as `self.field`, staying within the function is allowed, and moving
+  `self` (passing it by value or returning it) is `E0349`. Destructor bodies
+  may call ordinary functions, builtins, and contract clauses; they may not be
+  generic and cannot be called explicitly from source.
+* **Drop-managed types.** A struct with a `drop` declaration is drop-managed.
+  Drop-managed values may be locals, parameters, and return values, but are
+  rejected as direct struct field/enum payload types (`E0349`) so no implicit
+  recursive drop glue allocates or hides work. A moved-out field of a
+  drop-managed value is likewise rejected (`E0349`).
+* **Destruction points (source-level semantics).** Destruction is
+  deterministic and happens exactly once for every still-live owned value:
+  * on normal scope exit (block end, `unchecked` block end, function return,
+    loop iteration end) in reverse declaration order, innermost scope first;
+  * parameters are destroyed after the body's top-level locals, in reverse
+    parameter order (the destructor's own `self` is exempt to avoid recursion);
+  * on `return`, on `break`/`continue` leaving scopes, and on `?` early
+    return, all active destructors are run after `ensures` checks and before
+    the value is returned (in reverse declaration order);
+  * reassigning a destination binding with `=` destroys its previously live
+    value before storing the new value (self-assignment `x = x` moves first,
+    so the old value is not destroyed twice and the binding stays live);
+  * moving a value out of a binding clears its liveness: a moved binding is
+    not destroyed at scope exit;
+  * temporary values of a drop-managed type produced by a discarded
+    expression statement are destroyed at the end of that statement;
+  * a move into a parameter transfers ownership; the callee destroys the
+    parameter, never the caller.
+* **Implementation/cost model.** Lowering allocates one hidden `bool` drop
+  flag local per drop-managed local/parameter (zero-initialized stack slot)
+  and emits guarded destructor calls at the destruction points above using
+  ordinary `CALL`/conditional-branch bytecode (no new opcode or bytecode
+  format change). Each destruction is O(1) plus the destructor body; no
+  allocation, boxing, reference counting, or tracing GC is introduced.
+* **No field drop glue.** Because drop-managed values are excluded from
+  aggregate fields/payloads, aggregate destruction never recurses; users
+  release handle fields (`buf_free`, `mutex_unlock`, etc.) explicitly in their
+  destructor body. `stdlib/sync`'s `MutexGuard` demonstrates RAII for a Copy
+  mutex handle.
+
+## §07.10 Move-out of aggregate fields
+
+Reading a non-Copy struct field in a value-consuming context (`T x = p.f;`,
+argument, return, assignment RHS, or discarded expression) moves the field
+out of the aggregate. For soundness and deterministic drop semantics the
+current model is intentionally conservative: moving out a field of a local
+variable marks the whole root binding moved (so any later use of the root or
+its fields is `E0401`, and it cannot be moved inside a loop per §07.3).
+Moving a field out of a reference (`&T`/`&mut T`) is `E0407`; moving a field
+out of a drop-managed struct is `E0349`; nested/indirect field roots other
+than a local variable identifier are `E0407`. Copy-scalar fields (`bool`,
+integers, `str`, handles, arrays of Copy scalars) never move the aggregate.
+The reference interpreter applies the same compile-time checks.
+
+## §07.11 Unchecked boundary, waivers, and audit
+
+* `unchecked "annotation" { ... }` is the only explicit unsafe-boundary token
+  (`unchecked_stmt`, §05.14). It is lexically scoped, requires a non-empty
+  printable annotation (`E0350`), and does not silently disable checks: all
+  bounds/overflow/contract/trap checks remain active. It marks a site for
+  audit and documents why the code is justified.
+* An annotation starting with `waiver:` names an approved waiver id in
+  `spec/unchecked-waivers.toml` (`id`, `path`, `reason`, optional `owner`;
+  schema 1). Inline `proof:`/`invariant:` annotations are self-contained
+  proofs/invariants; `lang audit` reports every site with its location,
+  annotation, classification (`annotation` vs `waiver` vs `missing-waiver`),
+  and validity.
+* `lang audit [paths...] [--json] [--waivers <path>]` scans `.agr` files or
+  directories deterministically, reports all `unchecked` sites, and exits 1
+  when any site has an empty/invalid annotation or a `waiver:` id missing
+  from the registry or whose registered path does not match the file
+  (`§17.9`). The repository registry is checked in gate/CI tests and records
+  the stdlib single-owner buffer release boundary
+  (`stdlib-vec-free-001` for `stdlib/collections/vec.agr`).
+* New/special code must not bypass this boundary with a second mechanism:
+  raw pointer/FFI/allocator surfaces added later must require `unchecked`
+  with an annotation or approved waiver.

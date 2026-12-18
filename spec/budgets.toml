@@ -3,6 +3,22 @@
 # An increase requires an explicit RFC/complexity-report justification per
 # .agents/skills/simplicity-guard/SKILL.md.
 #
+# Production-track Phase 1 (M6 safety) update justification
+# (ownership-and-memory-model, security-and-threat-model, simplicity-guard):
+#   - +2 reserved keywords (`drop`, `unchecked`) => 33. They introduce the
+#     canonical destructor declaration (`drop Type { ... }`) and the explicit
+#     audit-gated boundary (`unchecked "invariant/proof" { ... }`); no other
+#     new keywords are added (`?` and `@repr(c)` are punctuation/attribute
+#     syntax reusing identifier spellings).
+#   - +3 grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`) => 66
+#     (budget 80). `?` extends `postfix_expr` in place; exported `extern "C"` is
+#     an optional block body on the existing `extern_decl` production.
+#   - +4 compile diagnostics (`E0348` invalid `?`, `E0349` invalid drop,
+#     `E0350` invalid unchecked boundary, `E0351` invalid attribute/layout)
+#     => 65. Existing `E0330`, `E0401`, and `R0005` semantics extend without
+#     new trap/warning/builtin codes; builtins stay 39, traps 14, warnings 8,
+#     prelude items 8. `lang audit` is a CLI/tooling report, not a builtin.
+#
 # M5 update justification (bootstrap-and-self-hosting, compatibility-and-migration,
 # agent-ergonomics, simplicity-guard):
 #   - +5 builtin functions (fs_read_file, fs_write_file, fs_exists, arg_count,
@@ -45,10 +61,10 @@
 #     package hashing/caching outside the cold hello path; `lang check` still
 #     stays well under 500 ms and native hello build under 5000 ms.
 schema = 1
-max_keywords = 31
+max_keywords = 33
 max_grammar_productions = 80
 max_builtin_functions = 39
-max_compile_diagnostics = 61
+max_compile_diagnostics = 65
 max_runtime_traps = 14
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,

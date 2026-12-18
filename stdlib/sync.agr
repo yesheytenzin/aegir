@@ -1,0 +1,62 @@
+/// @module sync
+/// Deterministic synchronization helpers built on the runtime concurrency
+/// handles: an RAII mutex guard whose destructor unlocks the mutex when the
+/// guard binding leaves scope or is moved out of.
+///
+/// No global state and no hidden threads are introduced.
+///
+/// Stability: stable.
+
+/// Exclusive lock guard for a `mutex`.
+///
+/// The guard is move-only and owns one held lock. Dropping it (normally at
+/// scope exit or on an early `return`/`?`) unlocks the mutex deterministically.
+///
+/// Stability: stable.
+/// @example
+/// ```agr
+/// import sync;
+/// i32 main() {
+///     mutex m = mutex_create();
+///     {
+///         MutexGuard g = mutex_guard(m);
+///     }
+///     mutex_lock(m);
+///     mutex_unlock(m);
+///     print_bool(true); print_nl(); // expect: true
+///     return 0;
+/// }
+/// ```
+struct MutexGuard {
+    mutex m;
+}
+
+/// Unlock the guarded mutex when the guard is dropped.
+///
+/// Stability: stable.
+drop MutexGuard {
+    mutex_unlock(self.m);
+}
+
+/// Acquire `m` and return an RAII `MutexGuard`.
+///
+/// Stability: stable.
+/// @param m mutex handle to lock (must not already be held by this thread)
+/// @returns a guard whose drop unlocks `m`
+/// @cost may block until the mutex is acquired; O(1) after acquisition
+/// @example
+/// ```agr
+/// import sync;
+/// i32 main() {
+///     mutex m = mutex_create();
+///     MutexGuard g = mutex_guard(m);
+///     print_str("locked"); print_nl(); // expect: locked
+///     return 0;
+/// }
+/// ```
+MutexGuard mutex_guard(mutex m) {
+    mutex_lock(m);
+    return MutexGuard {
+        m: m
+    };
+}

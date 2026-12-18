@@ -22,7 +22,10 @@ authoritative and this file is defective. Terminal spellings are defined in
   | statement (non-block body of `if`/`while`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204` |
   | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; other `IDENT` is an identifier expression; literals and `(` select themselves |
   | unary expression | leading `-`, `!`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
-  | postfix expression | an expression followed by `.` and an identifier is field access, repeatedly |
+  | postfix expression | an expression followed by `.` and an identifier is field access, `[` starts indexing, and `?` is error propagation, repeatedly |
+  | top-level `@` | `@` starts the declaration attribute `@repr(c)` before `struct` (§11.4); any other attribute is `E0351` |
+  | top-level `drop` | `drop` starts `drop_decl` (`drop Type { ... }`, §07.9) |
+  | statement `unchecked` | `unchecked` starts `unchecked_stmt` (`unchecked "annotation" block`, §05.14) |
 
 * Function calls are syntactically `IDENT "(" ... ")"` only. There are no
   first-class functions, method calls, indexing, or general callable
@@ -424,3 +427,36 @@ array-suffix token groups (`IDENT IDENT`, `Option[i32] x = ...`,
 `i32[4] a = ...`). `for` is recognized wherever a statement may begin, and a
 local declaration in a `for` initializer is allowed only in the initializer
 position (an unbraced `for` body declaration is still `E0204`).
+
+## §02.8 Production safety grammar additions (M6)
+
+The authoritative `grammar/grammar.ebnf` is updated in lockstep with these
+production additions:
+
+```ebnf
+top_decl       = function_decl | extern_decl | struct_decl | enum_decl
+               | drop_decl ;
+extern_decl    = "extern" , string_literal , type , identifier ,
+                 "(" , [ param_list ] , ")" , ( ";" | block ) ;
+attribute      = "@" , identifier , "(" , identifier , ")" ;
+struct_decl    = [ attribute ] , "struct" , identifier ,
+                 [ generic_params ] , "{" , field_decl ,
+                 { field_decl } , "}" ;
+drop_decl      = "drop" , identifier , block ;
+unchecked_stmt = "unchecked" , string_literal , block ;
+postfix_expr   = primary_expr ,
+                 { "." , identifier | "[" , expression , "]" | "?" } ;
+```
+
+* `extern_decl` with a trailing `;` remains an external declaration (§11.1);
+  with a `block` body it is an exported C-ABI Aegir function (§11.4).
+* `attribute` is syntactically generic (`@name(arg)`) and semantically only
+  `@repr(c)` is accepted; invalid names, arguments, placement, or generic
+  `@repr(c)` structs report `E0351` (§11.4).
+* `drop_decl` declares at most one destructor per non-generic struct
+  (§07.9); `drop` is reserved in all positions.
+* `unchecked_stmt` requires a string literal annotation token immediately after
+  `unchecked`; an empty or NUL-containing annotation is `E0350` (§05.14).
+* `?` is a postfix operator binding at postfix precedence, after primary and
+  interleaved with `.`/`[`; `x?` and `f()?` are valid, `?` alone is not an
+  expression (§04.19).

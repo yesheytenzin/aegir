@@ -1,0 +1,12 @@
+// test: duplicate drop declaration
+// expect-error: E0349
+struct R { i32 x; }
+drop R {
+    print_i32(self.x);
+}
+drop R {
+    print_i32(self.x + 1);
+}
+i32 main() {
+    return 0;
+}

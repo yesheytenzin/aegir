@@ -25,6 +25,18 @@ server (`lang lsp`), benchmark CLI (`lang bench`), and package commands
 `lang.toml` manifests, `lang.lock`, vendoring/offline mode, and a
 content-addressed native build cache.
 
+Production-track Phase 1 (M6 safety) additions accepted on top of M5:
+explicit `Result` error propagation `?` (`E0348`), deterministic `drop Type`
+destructors/RAII (`E0349`), move-out of non-Copy aggregate fields, the
+audit-gated `unchecked "annotation" { ... }` boundary (`E0350`) with the
+`lang audit` site report and `spec/unchecked-waivers.toml` registry, `@repr(c)`
+layout attributes (`E0351`), `extern "C"` Aegir exports with generated C
+headers (`lang build --emit=header`), and the `sync` stdlib RAII mutex guard.
+These extend §03.18, §04.19, §05.14, §07.9–§07.11, §10.5, §11.4, §12.10,
+§17.9, and §18.6. Generic payload handles, scoped threads, raw pointer/
+callback/ownership-transfer FFI, trait/interface constraints, non-Copy
+generic collections, and reference locals/fields/returns remain deferred.
+
 M5 builds on M4 with compatibility/migration tooling (`lang fix`, deprecation
 warning `W0200`, migration diagnostic `E0347`, stability policy and a versioned
 compatibility corpus), agent-ergonomics guarantees (uniform versioned JSON,
@@ -201,19 +213,17 @@ remain deferred here.
 | Area | Deferred items |
 |---|---|
 | Control flow | `loop`, `do`/`while`, labeled `break`/`continue`, `goto`, `defer`, match as an expression, wildcard/bool/integer patterns, match guards, `for` contracts/labels |
-| Declarations | global variables, constants, non-extern function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal |
+| Declarations | global variables, constants, non-extern function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callback function pointers, full-language self-hosting/host removal (value-only `extern "C"` export definitions are accepted) |
 | Types | floats (`f32`/`f64`), `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, string indexing/ordering comparisons, reference locals/fields/returns, generic channel/mutex/atomic payloads, recursive-by-value aggregates, trait/interface constraints on type parameters |
 | Expressions | assignment as an expression, compound assignment (`+=`, ...), increments (`++`/`--`), bitwise and shift operators, ternary `?:`, string operators outside the builtin primitives, lambdas/closures |
-| Memory/FFI | RC/Arc, allocators as language syntax, destructors/`drop`, `unchecked` blocks, GC (never in the default model), escaping references, pointer/string/callback FFI, ownership transfer across FFI |
-| Concurrency | Send/Share opt-out/impl traits, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, RAII mutex guards, non-seq_cst atomic orderings |
-| Errors/verification | error values/`?`, exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification |
+| Memory/FFI | RC/Arc, allocators as language syntax, `defer`, GC (never in the default model), escaping references, reference locals/fields/returns, pointer/string/callback FFI, ownership transfer across FFI (destructors/`drop` and `unchecked` blocks are accepted in production-track Phase 1) |
+| Concurrency | Send/Share opt-out/impl traits, generic payload handles, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, non-seq_cst atomic orderings (RAII mutex guards are accepted via `stdlib/sync`) |
+| Errors/verification | exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification (Result `?` propagation is accepted) |
 | Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, incremental separate compilation/parallel package compilation, full-language self-hosting/host-compiler removal, remote/git/registry package fetching, version solving, release artifact signing, formatter config files/additional editor packages |
 
-Reserved words for deferred features are not added in M5; only the 31 keywords
-in §01.5 are reserved (M4 appended `import` and `for`; M5 adds none). New
-diagnostic codes append after E0346 (M5 adds `E0347`), traps after R0013 (none
-in M5), and lint warnings after W0199 (M5 adds `W0200`); existing codes keep
-their meaning. M5 adds the five file/argument builtins listed in §03.2.
+The production-track Phase 1 additions reserve `drop` and `unchecked`
+(33 keywords in §01.5) and add `E0348`–`E0351` after `E0347`; no new traps,
+builtins, or lint warnings are added. All earlier codes keep their meaning.
 
 ## §00.7 Document map
 

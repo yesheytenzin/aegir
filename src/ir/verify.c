@@ -279,7 +279,7 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
     if (fn->name_len == 0 || fn->name_len > 255u || fn->name == NULL) {
         return vfail(err, "invalid function name");
     }
-    if ((fn->flags & ~BC_FUNC_EXTERN) != 0) {
+    if ((fn->flags & ~(BC_FUNC_EXTERN | BC_FUNC_EXPORT)) != 0) {
         return vfail(err, "invalid function flags");
     }
     is_extern = (fn->flags & BC_FUNC_EXTERN) != 0;
@@ -1213,7 +1213,7 @@ bool bc_verify(const BcModule *mod, const char **err) {
     }
     {
         const BcFunction *main_fn = &mod->funcs[mod->main_index];
-        if ((main_fn->flags & BC_FUNC_EXTERN) != 0 ||
+        if ((main_fn->flags & (BC_FUNC_EXTERN | BC_FUNC_EXPORT)) != 0 ||
             main_fn->ret_type != TID_I32 || main_fn->nparams != 0) {
             return vfail(err, "invalid main signature in module");
         }

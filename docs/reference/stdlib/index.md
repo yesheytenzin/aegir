@@ -12,5 +12,6 @@
 | `math` | [math](math.md) |
 | `os` | [os](os.md) |
 | `prelude` | [prelude](prelude.md) |
+| `sync` | [sync](sync.md) |
 | `testing` | [testing](testing.md) |
 | `text::string` | [text::string](text/string.md) |

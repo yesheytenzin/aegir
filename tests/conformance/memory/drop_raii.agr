@@ -1,0 +1,64 @@
+// test: deterministic Drop/RAII destruction on scope exit, assignment, moves, params, and ?
+// expect: 3
+// expect: 3
+// expect: 2
+// expect: 1
+// expect: 1
+// expect: 4
+// expect: 60
+// expect: err
+// expect: end
+// expect: 5
+struct Res {
+    i32 id;
+}
+
+drop Res {
+    print_i32(self.id);
+    print_nl();
+}
+
+Res make(i32 id) {
+    return Res {
+        id: id
+    };
+}
+
+i32 consume(Res r) {
+    return r.id;
+}
+
+Result[i32, str] fail_after() {
+    Res _keep = make(60);
+    Result[i32, str] bad = Result[i32, str]::Err("x");
+    i32 v = bad?;
+    return Result[i32, str]::Ok(v);
+}
+
+i32 main() {
+    Res a = make(1);
+    {
+        Res _b = make(2);
+        print_i32(consume(make(3)));
+        print_nl();
+    }
+    Res c = a;
+    print_i32(consume(c));
+    print_nl();
+    Res d = make(4);
+    d = make(5);
+    Result[i32, str] fr = fail_after();
+    match (fr) {
+        Result::Ok(v) => {
+            print_i32(v);
+            print_nl();
+        }
+        Result::Err(_e) => {
+            print_str("err");
+            print_nl();
+        }
+    }
+    print_str("end");
+    print_nl();
+    return 0;
+}

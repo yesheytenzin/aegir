@@ -33,8 +33,9 @@ artifacts), then:
 
 The default output path is `build/<config>/<stem>` (`config` is `debug` for
 `-O0`, otherwise `release`); `-o <path>` overrides it. `--emit=c` prints the
-generated C to stdout and `--emit=ir` prints the stable textual IR
-disassembly; both do not invoke the C compiler. `--backend=c` is the only
+generated C to stdout, `--emit=ir` prints the stable textual IR disassembly,
+and `--emit=header` prints the generated C header (§11.4); all three do not
+invoke the C compiler. `--backend=c` is the only
 backend in M2 (other backend names are usage errors, exit 2). `--link` may be
 repeated up to 16 times.
 
@@ -55,8 +56,9 @@ decoder
 bytes: `op` u8, 3 zero padding bytes, `operand` u32, `imm` u64, `line` u32,
 `col` u32 (the source line and byte column for trap/debug reports; 0 means
 unknown). Function records carry name (`name_len` u32 <= 255 followed by
-bytes), flags (`u32`; bit 0 `BC_FUNC_EXTERN`), and local types; an extern
-function has `code_len = 0` and no code. The
+bytes), flags (`u32`; bit 0 `BC_FUNC_EXTERN`, bit 1 `BC_FUNC_EXPORT` for
+exported `extern "C"` definitions), and local types; an extern function has
+`code_len = 0` and no code, while an export function has normal code. The
 builtin type table contains 11 entries:
 
 | ID | Kind | Size/align (bytes) |
@@ -309,3 +311,27 @@ timeouts; emitted C uses mangled identifiers and byte-array string payloads so
 adversarial strings/identifiers cannot inject C code. See
 `docs/internals/security.md` and `docs/internals/trusted-core.md` for the threat
 model, TCB, and audit scope.
+
+## §12.10 Production safety extensions
+
+* **Bytecode/IR:** `?` propagation and `drop` destruction lower entirely to
+  existing verified opcodes (`BC_ENUM_TAG`/`BC_ENUM_PAYLOAD`/`BC_ENUM_NEW`/
+  `BC_JMP_IF_*`/`BC_RETURN_VALUE` and guarded `BC_CALL` drops with hidden
+  `bool` locals); there is no bytecode version bump and the verifier/optimizer
+  treat the lowered code as ordinary verified code. Exported functions are
+  ordinary defined functions with `BC_FUNC_EXPORT` affecting only C emission
+  (external linkage/exact symbol); VM/reference execution ignores the flag.
+* **Unsafe boundary and audit:** `unchecked` is an explicit annotated
+  statement with no hidden runtime disable; `lang audit` reports every site
+  and validates `waiver:` ids/paths against `spec/unchecked-waivers.toml`.
+  Gate/CI keeps the stdlib waiver list authoritative; a missing/duplicate/
+  mismatched waiver fails the audit tool test.
+* **Header emission:** `lang build --emit=header` and native exports are
+  deterministic (no timestamps/random names) and generated C keeps
+  `_Static_assert` layout checks for all structs and `@repr(c)` types; C
+  interop tests compile against the generated header under `-Wall -Wextra
+  -Werror`.
+* **Reference parity:** the Python reference interpreter implements `?`,
+  moves/drop flags, field move-out, `drop` declarations, `@repr(c)` field
+  validation, `unchecked` annotations, and exported function bodies so VM,
+  reference, and native outputs agree for all new conformance tests.

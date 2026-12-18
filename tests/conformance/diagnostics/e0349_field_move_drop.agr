@@ -1,0 +1,20 @@
+// test: cannot move a field out of a type with a destructor
+// expect-error: E0349
+struct Inner { i32 a; }
+struct Res {
+    Inner inner;
+    i32 id;
+}
+drop Res {
+    print_i32(self.id);
+}
+i32 take(Inner v) {
+    return v.a;
+}
+i32 main() {
+    Res r = Res { inner: Inner { a: 1 }, id: 2 };
+    i32 x = take(r.inner);
+    print_i32(x);
+    print_nl();
+    return 0;
+}

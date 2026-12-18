@@ -1,0 +1,52 @@
+// test: Result ? propagation
+// expect: 9
+// expect: -1
+// expect: 5
+// expect: -1
+Result[i32, str] half(i32 x) {
+    if (x % 2 != 0) {
+        return Result[i32, str]::Err("odd");
+    }
+    return Result[i32, str]::Ok(x / 2);
+}
+
+Result[i32, str] twice_plus(i32 x) {
+    i32 a = half(x)?;
+    i32 b = half(a)?;
+    return Result[i32, str]::Ok(b + 1);
+}
+
+Result[i32, str] with_var(i32 x) {
+    Result[i32, str] r = half(x);
+    i32 y = r?;
+    return Result[i32, str]::Ok(y + 3);
+}
+
+Result[i32, str] err_var() {
+    Result[i32, str] r = Result[i32, str]::Err("no");
+    i32 y = r?;
+    return Result[i32, str]::Ok(y);
+}
+
+i32 show(Result[i32, str] r) {
+    match (r) {
+        Result::Ok(v) => {
+            return v;
+        }
+        Result::Err(_e) => {
+            return 0 - 1;
+        }
+    }
+}
+
+i32 main() {
+    print_i32(show(twice_plus(32)));
+    print_nl();
+    print_i32(show(twice_plus(7)));
+    print_nl();
+    print_i32(show(with_var(4)));
+    print_nl();
+    print_i32(show(err_var()));
+    print_nl();
+    return 0;
+}

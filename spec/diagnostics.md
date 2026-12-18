@@ -119,7 +119,11 @@ Sections of this file are numbered §09.1–§09.6.
 | `E0344` | semantic/index | `invalid index or size` | An index expression's base is not an array, an array index is not `i64`, an array literal has no expected array type or its length differs from the expected array length, or an index assignment target is not an array. | `[` token or index expression | index only arrays with an `i64` (cast if needed), and match array literal length to the declared array type | §03.15, §04.17 |
 | `E0345` | package | `invalid package manifest` | `lang.toml` is missing, unreadable, >1 MiB, contains NUL bytes, has a line >1023 bytes, malformed table/key/value, unknown key/table (with suggestion), missing/invalid name, invalid version/compiler constraint/feature/dependency, duplicate dependency, `build` script key, unsupported array/string form, or invalid package name. | manifest path (package error line; not an `.agr` span) | fix `lang.toml` syntax/fields or the named package/dependency; see `spec/packages.md` §15.1 | §15.1 |
 | `E0346` | package | `package resolution error` | A path dependency does not exist/unreadable, dependency nesting exceeds 32 or cycles, duplicate dependency name resolves to different paths, a dependency uses deferred `git`/`registry`/`version` sources, `lang.lock` is missing (`--locked`) or out of date, vendored dependency hash verification fails, compiler constraint is unsatisfied, requested feature is undeclared, file copy/vendor fails (including symlink refusal), or cache/lock/report writes fail. | package command error output (not an `.agr` span) | resolve the dependency/lock/vendor/feature/compiler constraint issue and rerun the package command; use `lang update`/`lang vendor` to regenerate lock/vendor state | §15.2, §15.3 |
-| `E0347` | semantic/syntax | `removed or changed syntax` | An identifier position contains a keyword reserved by a later milestone (`for` or `import` reserved in `0.5.0-m4`), e.g. an M0–M3 program declaring `i32 for = 1;`. Detail names the reserved keyword/version, tells the user to rename it, and links `docs/guide/migration/0.5.0-m4.md`. | keyword token | rename the identifier; no automatic rename is safe (`lang fix` refuses ambiguous renames) | §20.4 |
+| `E0347` | semantic/syntax | `removed or changed syntax` | An identifier position contains a keyword reserved by a later milestone (`for` or `import` reserved in `0.5.0-m4`, `drop`/`unchecked` reserved in the M6 safety track), e.g. an M0–M3 program declaring `i32 for = 1;` or an M5 identifier named `drop`. Detail names the reserved keyword/version, tells the user to rename it, and links the matching migration guide. | keyword token | rename the identifier; no automatic rename is safe (`lang fix` refuses ambiguous renames) | §20.4 |
+| `E0348` | semantic/error | `invalid error propagation` | A `?` expression's operand does not have type `Result[T, E]`, or the enclosing function does not return `Result[T, E]` with the exact same `T` and `E`. | `?` token | use `?` only on `Result[T, E]` values inside a function returning the same `Result[T, E]`, or match/inspect the Result explicitly | §03.18, §04.19 |
+| `E0349` | semantic/memory | `invalid drop declaration` | A `drop Type` declaration names a non-struct/unknown/generic type, duplicates an existing `drop` for the type, moves `self` in the destructor body, moves a field out of a type with a destructor, or stores a drop-typed value directly in a struct field/enum payload. | target type token, `self` use token, field use token, or field/payload type token | declare `drop` only once for a non-generic struct; treat `self` by field reads; keep drop-typed values in locals/parameters/returns rather than aggregate fields | §07.9, §07.10 |
+| `E0350` | semantic/safety | `invalid unchecked boundary` | An `unchecked` block annotation string is empty or contains a NUL byte. | annotation string literal | provide a non-empty printable invariant/proof annotation (or `waiver: <id>` matching `spec/unchecked-waivers.toml`) | §05.14, §07.11 |
+| `E0351` | semantic/attribute | `invalid attribute or layout` | An `@` attribute is not exactly `@repr(c)`, does not precede a `struct`, annotates a generic struct, or a `@repr(c)` struct has a non-C-compatible field type. | attribute or offending field type token | write `@repr(c) struct Name { ... }` with only `bool`, integer, flat struct, or array-of-scalar fields | §11.4 |
 
 ## §09.3 Runtime traps (`R####`)
 
@@ -149,8 +153,8 @@ have no source location. Every `R` code has a documentation entry at
 * Compile-time codes: 1 internal (`E0000`) + 7 lexical (`E0101`–`E0107`) +
   5 syntax (`E0201`–`E0205`) + 40 semantic (`E0301`–`E0319`,
   `E0320`–`E0329`, `E0330`–`E0333`, `E0401`–`E0407`) + 7 M4 module/generic/
-  array/package codes (`E0340`–`E0346`) + 1 M5 migration code (`E0347`) =
-  **61 codes**.
+  array/package codes (`E0340`–`E0346`) + 1 M5 migration code (`E0347`) +
+  4 production-safety codes (`E0348`–`E0351`) = **65 codes**.
 * Runtime trap codes: **14 codes** (`R0000`–`R0013`).
 * Lint warning codes: **8 codes** (`W0101`–`W0106`, `W0199`, `W0200`).
 * Runtime traps report source-located Aegir stack frames after the exact
@@ -184,6 +188,10 @@ have no source location. Every `R` code has a documentation entry at
 | `docs/reference/errors.md#R0000` .. `#R0009` | runtime traps (R0004/R0005 M2; R0006–R0009 contracts M3) |
 | `docs/reference/errors.md#R0010` .. `#R0013` | M4 array/string/assert/allocation traps |
 | `docs/reference/errors.md#E0347` | M5 removed/changed syntax |
+| `docs/reference/errors.md#E0348` | invalid `?` error propagation (M6 safety) |
+| `docs/reference/errors.md#E0349` | invalid `drop` declaration (M6 safety) |
+| `docs/reference/errors.md#E0350` | invalid `unchecked` boundary annotation (M6 safety) |
+| `docs/reference/errors.md#E0351` | invalid attribute / `@repr(c)` layout (M6 safety) |
 | `docs/reference/errors.md#W0101` .. `#W0106`, `#W0199` | M4 lint warnings |
 | `docs/reference/errors.md#W0200` | M5 deprecation warning |
 

@@ -974,7 +974,7 @@ id = "diag.E0401"
 summary = "Use of moved value / outer value moved inside loop"
 spec = ["09.2", "07.1", "07.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0401_use_after_move.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr", "tests/conformance/concurrency/e0401_double_join.agr", "tests/conformance/concurrency/e0401_thread_move.agr"]
+tests = ["tests/conformance/diagnostics/e0401_use_after_move.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr", "tests/conformance/diagnostics/e0401_field_move_use_after.agr", "tests/conformance/concurrency/e0401_double_join.agr", "tests/conformance/concurrency/e0401_thread_move.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1064,7 +1064,7 @@ id = "diag.E0330"
 summary = "Invalid extern declaration (ABI/type not C-compatible)"
 spec = ["09.2", "03.14", "11.1", "11.2"]
 grammar_rules = []
-tests = ["tests/conformance/ffi/e0330_bad_abi.agr", "tests/conformance/ffi/e0330_str_param.agr", "tests/conformance/ffi/e0330_ref_param.agr", "tests/conformance/ffi/e0330_struct_with_str.agr"]
+tests = ["tests/conformance/ffi/e0330_bad_abi.agr", "tests/conformance/ffi/e0330_str_param.agr", "tests/conformance/ffi/e0330_ref_param.agr", "tests/conformance/ffi/e0330_struct_with_str.agr", "tests/conformance/diagnostics/e0330_export_str.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1736,6 +1736,109 @@ tests = ["tests/conformance/lint/w0200_deprecated.agr"]
 status = "accepted"
 
 # ---------------------------------------------------------------------------
+# Production-track Phase 1 (M6 safety) additions
+# ---------------------------------------------------------------------------
+
+[[feature]]
+id = "errors.try_propagation"
+summary = "Result error propagation ?: operand must be Result[T,E] matching enclosing function return; Err returns early; Ok unwraps; type-checked and lowered for VM/native/reference parity"
+spec = ["03.18", "04.19", "07.1"]
+grammar_rules = ["postfix_expr"]
+tests = ["tests/conformance/errors/try_operator.agr", "tests/conformance/diagnostics/e0348_try_non_result.agr", "tests/conformance/diagnostics/e0348_try_return_mismatch.agr", "tests/conformance/diagnostics/e0348_try_void.agr"]
+status = "accepted"
+
+[[feature]]
+id = "memory.drop_raii"
+summary = "Deterministic drop Type destructors: reverse declaration order on scope exit, early return/?, reassignment drops old value, moves clear drop flags, parameters dropped, temporary expression values dropped; no double drops"
+spec = ["07.9", "07.1", "07.4", "03.18"]
+grammar_rules = ["drop_decl"]
+tests = ["tests/conformance/memory/drop_raii.agr", "tests/conformance/diagnostics/e0349_drop_non_struct.agr", "tests/conformance/diagnostics/e0349_drop_duplicate.agr", "tests/conformance/diagnostics/e0349_drop_in_aggregate.agr", "tests/conformance/diagnostics/e0349_field_move_drop.agr"]
+status = "accepted"
+
+[[feature]]
+id = "memory.field_move"
+summary = "Move-out of non-Copy aggregate fields consumes the root conservatively (E0401 on reuse); moving a field out of a Drop type is rejected (E0349)"
+spec = ["07.10", "07.1"]
+grammar_rules = []
+tests = ["tests/conformance/memory/field_move.agr", "tests/conformance/diagnostics/e0401_field_move_use_after.agr", "tests/conformance/diagnostics/e0349_field_move_drop.agr"]
+status = "accepted"
+
+[[feature]]
+id = "safety.unchecked_boundary"
+summary = "Explicit unchecked \"annotation\" { ... } blocks: non-empty invariant/proof required, lexically scoped, reportable via lang audit; no implicit access from safe syntax"
+spec = ["07.11", "05.14", "09.2"]
+grammar_rules = ["unchecked_stmt"]
+tests = ["tests/conformance/safety/unchecked_block.agr", "tests/conformance/diagnostics/e0350_unchecked_empty.agr", "tests/conformance/diagnostics/e0350_unchecked_nul.agr"]
+status = "accepted"
+
+[[feature]]
+id = "safety.unchecked_report"
+summary = "Waiver registry spec/unchecked-waivers.toml (id/path/reason), lang audit site report (text/JSON, exit status) validating waiver annotations and paths; stdlib ownership boundary documented with a waiver"
+spec = ["07.11", "17.9", "12.10"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by lang audit tests in tests/tools/run_tool_tests.sh and the checked-in spec/unchecked-waivers.toml entry for stdlib/collections/vec.agr."
+
+[[feature]]
+id = "ffi.repr_c"
+summary = "@repr(c) struct attribute: restricts fields to C-compatible bool/integer/flat struct layout, asserts size/alignment and field offsets in generated C, and emits matching C struct definitions in generated headers"
+spec = ["11.4", "03.18", "06.8"]
+grammar_rules = ["attribute"]
+tests = ["tests/conformance/ffi/repr_c.agr", "tests/conformance/diagnostics/e0351_repr_bad_field.agr", "tests/conformance/diagnostics/e0351_attr_enum.agr"]
+status = "accepted"
+
+[[feature]]
+id = "ffi.export_header"
+summary = "extern \"C\" Aegir function definitions exported to C (callable from Aegir and linked C), generated C headers via lang build --emit=header, and compiled C->Aegir interop tests"
+spec = ["11.4", "06.11", "12.1"]
+grammar_rules = ["extern_decl"]
+tests = ["tests/conformance/ffi/export_define.agr", "tests/conformance/diagnostics/e0330_export_str.agr"]
+status = "accepted"
+note = "Also covered by tests/ffi/run-ffi-tests.sh compiled C interop (generated header, @repr(c) struct ABI, C helper calling exported Aegir function)."
+
+[[feature]]
+id = "concurrency.raii_guard"
+summary = "stdlib/sync MutexGuard RAII guard built on Drop: mutex_guard locks, drop unlocks deterministically on scope exit/return; move-only guard; TSan/conformance covered"
+spec = ["10.5", "18.6", "07.9"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/guard_sync.agr"]
+status = "accepted"
+note = "Generic channel/mutex/atomic payloads and scoped threads remain deferred; see deferred.concurrency_ext."
+
+[[feature]]
+id = "diag.E0348"
+summary = "Invalid ? error propagation"
+spec = ["09.2", "03.18", "04.19"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0348_try_non_result.agr", "tests/conformance/diagnostics/e0348_try_return_mismatch.agr", "tests/conformance/diagnostics/e0348_try_void.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0349"
+summary = "Invalid drop declaration/destructor restriction"
+spec = ["09.2", "07.9", "07.10"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0349_drop_non_struct.agr", "tests/conformance/diagnostics/e0349_drop_duplicate.agr", "tests/conformance/diagnostics/e0349_drop_in_aggregate.agr", "tests/conformance/diagnostics/e0349_field_move_drop.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0350"
+summary = "Invalid unchecked boundary annotation"
+spec = ["09.2", "05.14", "07.11"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0350_unchecked_empty.agr", "tests/conformance/diagnostics/e0350_unchecked_nul.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0351"
+summary = "Invalid attribute or @repr(c) layout"
+spec = ["09.2", "11.4"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0351_repr_bad_field.agr", "tests/conformance/diagnostics/e0351_attr_enum.agr"]
+status = "accepted"
+
+# ---------------------------------------------------------------------------
 # Deferred features (not in M4; see spec/00.6)
 # ---------------------------------------------------------------------------
 
@@ -1759,12 +1862,12 @@ note = "M1 match is a statement on a local enum with exhaustive variant patterns
 
 [[feature]]
 id = "deferred.error_values"
-summary = "Error values/`?`, exceptions, and extended Option/Result combinators (map/and_then)"
+summary = "Exceptions and extended Option/Result combinators (map/and_then); Result ? propagation is accepted as errors.try_propagation"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "Option[T]/Result[T,E] and basic predicate/unwrap helpers are accepted M4 prelude items."
+note = "Option[T]/Result[T,E], basic prelude helpers, and Result ? propagation are accepted; exceptions and richer combinators remain deferred."
 
 [[feature]]
 id = "deferred.recursive_aggregates"
@@ -1882,16 +1985,18 @@ note = "M4 implements manifests, lockfile, path deps, vendor/offline, and a cont
 
 [[feature]]
 id = "deferred.ffi_pointers"
-summary = "Pointer/string/callback FFI, C calling back into Aegir, ownership transfer"
+summary = "Pointer/string/slice-mapped FFI and raw ownership/allocator transfer (C->Aegir exports, @repr(c), and generated headers are accepted)"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
+note = "Value-only extern calls plus extern C definitions/headers/repr(c) are accepted; pointer/string/slice mapping, function-pointer callbacks, and raw ownership transfer remain deferred."
 
 [[feature]]
 id = "deferred.concurrency_ext"
-summary = "Generic payload handles, RAII mutex guards, non-seq_cst orderings, select, scoped threads, async/M:N scheduling, unsafe lock-free"
+summary = "Generic channel/mutex/atomic payloads, non-seq_cst orderings, select, scoped threads, async/M:N scheduling, unsafe lock-free (RAII MutexGuard is accepted)"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
+note = "stdlib/sync MutexGuard RAII guarding is accepted via Drop; generic payload handles, scoped threads, select, non-seq_cst orderings, async/M:N, and unsafe lock-free remain deferred."

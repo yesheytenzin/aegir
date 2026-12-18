@@ -2695,6 +2695,10 @@ static void exec_ensures_stmt(Verifier *v, FunctionDecl *fn, Stmt *st,
                               done);
         }
         return;
+    case ST_UNCHECKED:
+        exec_ensures_stmt(v, fn, st->u.unchecked_s.body, nslots, active,
+                          done);
+        return;
     case ST_EMPTY:
         return;
     case ST_LOCAL:
@@ -3016,6 +3020,10 @@ static void exec_loop_body_stmt(Verifier *v, FunctionDecl *fn, Stmt *st,
             exec_loop_body_stmt(v, fn, st->u.block.items[i], nslots, active,
                                 cont);
         }
+        return;
+    case ST_UNCHECKED:
+        exec_loop_body_stmt(v, fn, st->u.unchecked_s.body, nslots, active,
+                            cont);
         return;
     case ST_EMPTY:
         return;
@@ -3362,6 +3370,9 @@ static void collect_loops_stmt(ExtractCtx *x, FunctionDecl *fn,
         for (i = 0; i < st->u.block.count && active->n > 0; i++) {
             collect_loops_stmt(x, fn, ent, st->u.block.items[i], active);
         }
+        return;
+    case ST_UNCHECKED:
+        collect_loops_stmt(x, fn, ent, st->u.unchecked_s.body, active);
         return;
     case ST_EMPTY:
         return;
@@ -4010,6 +4021,9 @@ static void walk_calls_stmt(ExtractCtx *x, FunctionDecl *caller,
     switch (st->kind) {
     case ST_BLOCK:
         walk_calls_block(x, caller, ent, active, st);
+        return;
+    case ST_UNCHECKED:
+        walk_calls_stmt(x, caller, ent, active, st->u.unchecked_s.body);
         return;
     case ST_EMPTY:
         return;

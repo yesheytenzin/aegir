@@ -138,7 +138,8 @@ typedef enum ExprKind {
     EX_VARIANT,
     EX_SPAWN,
     EX_INDEX,
-    EX_ARRAY_LIT
+    EX_ARRAY_LIT,
+    EX_TRY
 } ExprKind;
 
 struct Expr {
@@ -158,6 +159,12 @@ struct Expr {
     uint32_t variant_index;
     uint32_t array_type;
     uint32_t call_type_id;
+    uint32_t try_temp_slot;
+    uint32_t try_enum_type;
+    uint32_t try_ret_type;
+    uint32_t try_ok_variant;
+    uint32_t try_err_variant;
+    bool moved_out;
 
     union {
         struct {
@@ -245,6 +252,10 @@ struct Expr {
             size_t count;
             size_t lbracket_offset;
         } array_lit;
+        struct {
+            Expr *operand;
+            size_t q_offset;
+        } try_expr;
     } u;
 };
 
@@ -281,7 +292,8 @@ typedef enum StmtKind {
     ST_EXPR,
     ST_EMPTY,
     ST_MATCH,
-    ST_FOR
+    ST_FOR,
+    ST_UNCHECKED
 } StmtKind;
 
 typedef struct MatchArm {
@@ -315,6 +327,7 @@ struct Stmt {
             Ident name;
             Expr *init;
             uint32_t slot;
+            uint32_t drop_flag_slot;
         } local;
         struct {
             Expr *cond;
@@ -356,6 +369,13 @@ struct Stmt {
             Stmt *body;
             size_t kw_offset;
         } for_s;
+        struct {
+            const uint8_t *proof;
+            size_t proof_len;
+            size_t kw_offset;
+            size_t proof_offset;
+            Stmt *body;
+        } unchecked_s;
     } u;
 };
 
@@ -377,6 +397,7 @@ typedef struct VariantDecl {
 
 typedef struct StructDecl StructDecl;
 typedef struct EnumDecl EnumDecl;
+struct FunctionDecl;
 
 struct StructDecl {
     Ident name;
@@ -389,6 +410,8 @@ struct StructDecl {
     TypeId *type_arg_ids;
     size_t ntype_args;
     StructDecl *origin; /* template declaration for instances */
+    struct FunctionDecl *drop_fn;
+    bool repr_c;         /* @repr(c) explicit C layout attribute */
 };
 
 struct EnumDecl {
@@ -443,6 +466,11 @@ typedef struct FunctionDecl {
     struct FunctionDecl *origin; /* template function for generic instances */
     bool is_template;        /* true for generic source templates */
     bool emitted;            /* sema has typechecked this function */
+    bool is_drop;            /* drop Type { ... } destructor */
+    bool is_export;          /* extern "C" definition exported to C */
+    Ident drop_type_name;
+    size_t drop_type_offset;
+    uint32_t *param_drop_flags; /* hidden drop flag slots per param */
 } FunctionDecl;
 
 typedef struct ImportDecl {

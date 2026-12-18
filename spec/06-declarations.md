@@ -309,6 +309,8 @@ following declaration-related conditions (full registry in
 ## §06.11 Extern declarations (M2)
 
 Syntax: `extern "C" Type name ( [ Type param { "," Type param } ] ) ;`
+(an `extern "C"` declaration with a `{ ... }` body defines an exported
+function, §11.4; the C ABI signature rules apply to both forms).
 (grammar `extern_decl`). Only the `"C"` ABI is accepted in M2; other strings
 are `E0330` at the string. The signature uses the same parameter-count limit
 (255, `E0205`) and duplicate-parameter rule (`E0313`) as defined functions.

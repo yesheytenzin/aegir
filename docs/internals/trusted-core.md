@@ -17,7 +17,7 @@ justified by tests, verification, or an explicit waiver.
 | Contract verifier (`src/verify/verify.c`, `lang verify`) | Discharges obligations, computes waivers, writes reports/cache | Proof/mutation tests, soundness fixtures, unit solver tests, cache/symlink tests. |
 | Built-in solver | Sound simple decision procedure for supported linear/bool fragment | Unit tests for proved/failed/unknown and unsoundness guards; unknown on unsupported formulas. |
 | Package/cache engine (`src/tools/pkg.c`, `src/common/sha256.c`) | Resolves manifests/locks/features/vendor, computes content hashes/cache keys, writes lock/vendor/cache atomically | Manifest/lock parser fuzz + ASan/UBSan, resolver/cycle/conflict/determinism tests, `--locked` drift, vendor symlink/limits tests, corrupt cache rejection, security tests. |
-| Tooling frontends (`src/tools/{fmt,lint,doc,testcmd,lsp}.c`) | Transform/analyze source and LSP buffers; must preserve semantics and never corrupt user files | Idempotence/AST-equivalence/comment preservation tests, lint rule/fix compile tests, doc generation/check/doc-test parity, runner timeout/isolation tests, LSP JSON-RPC/UTF-16/diagnostic parity/malformed-input tests. |
+| Tooling frontends (`src/tools/{fmt,lint,doc,testcmd,lsp,pkg}.c`, `lang audit` in `src/driver/driver.c`) | Transform/analyze source and LSP buffers; must preserve semantics and never corrupt user files; audit reports unchecked sites and validates waiver registry | Idempotence/AST-equivalence/comment preservation tests, lint rule/fix compile tests, doc generation/check/doc-test parity, runner timeout/isolation tests, LSP JSON-RPC/UTF-16/diagnostic parity/malformed-input tests, audit text/JSON/waiver tests. |
 | Stdlib (`stdlib/**/*.agr`) | Shipped library compiled from source with the same semantics | Conformance + stdlib tests, DAG check, doc comments checked, fmt/lint clean, fuzz/property exposure via programs. |
 | System tools in gates (`make`, `python3`, `tar`, `gzip`, `sha256sum`, optional tree-sitter CLI) | Build/test/release/tree-sitter validation orchestration | CI pinning; release reproducibility checked by deterministic tarball/dry-run; tree-sitter CLI optional with documented fallback validator. |
 
@@ -37,7 +37,7 @@ justified by tests, verification, or an explicit waiver.
 * **Path dependencies / vendored code**: user/chosen local sources compiled by
   the same compiler; hashes verified against lock/vendor checksums; no build
   scripts or network fetch.
-* **`unchecked` / raw pointers**: absent in M5 (including stdlib).
+* **`unchecked` blocks**: explicit, annotation-gated sites reported by `lang audit` and validated against `spec/unchecked-waivers.toml`; the stdlib uses a documented single-owner buffer-release waiver. Raw pointers, C string callback FFI, and ownership transfer remain absent/deferred.
 
 ## Changes to the TCB
 
@@ -52,6 +52,11 @@ Any change to a component above requires:
 3. An entry in [`docs/internals/unsafe-audit.md`](unsafe-audit.md) if the
    change touches untrusted input paths, FFI, runtime memory/concurrency,
    tooling transformations, package parsing, or verifier soundness.
+
+Production-track Phase 1 adds trusted validation for `drop` lowering, `?`
+propagation, `@repr(c)`/exported-function header emission, and `lang audit`
+(unchecked site/waiver registry report); these are covered by conformance,
+C interop, tool, and reference-parity tests.
 
 M5 adds trusted components: the pinned stage0 source hash
 (`scripts/stage0-hash.sh`, `bootstrap/stage0/SOURCES.sha256`), the

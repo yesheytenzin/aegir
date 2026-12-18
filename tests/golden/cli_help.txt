@@ -3,7 +3,7 @@ lang - Aegir compiler, VM, native C backend, and toolchain (M5)
 usage:
   lang run <file.agr> [--release] [--json] [-v] [--locked]
            [--offline] [--no-cache] [--features a,b] [-- args...]
-  lang build [<file.agr>] [-o <path>] [--emit=c|ir] [-O0..-O3]
+  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header] [-O0..-O3]
              [--release] [--trap-frames] [--no-check-elision] [--backend=c]
              [--link <obj-or-lib>] [--json] [-v] [--locked]
              [--offline] [--no-cache] [--features a,b] [-j N]
@@ -14,6 +14,7 @@ usage:
   lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]
   lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]
   lang fix [files...] [--rule <name>] [--check] [--json] [--write]
+  lang audit [paths...] [--json] [--waivers <path>]
   lang doc [check|build] [--check] [--build] [--json]
   lang test [paths...] [-run <regex>] [--docs] [--native] [--json]
   lang lsp [--stdio]
@@ -36,6 +37,7 @@ commands:
   fmt      format sources to the canonical style (--check/--stdin)
   lint     run typed-AST lint/deprecation rules W0101-W0106/W0199/W0200 (--fix)
   fix      apply deterministic migration/codemod rules (--check/--json)
+  audit    report unchecked boundary sites and validate waiver registry
   doc      validate/generate docs/reference/stdlib from doc comments
   test     run conformance/stdlib/example tests and doc examples
   lsp      JSON-RPC 2.0 language server over stdio

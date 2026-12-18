@@ -805,8 +805,19 @@ static Expr *parse_postfix(Parser *p, size_t depth) {
         return NULL;
     }
     while (peek(p)->kind == TK_DOT ||
-           peek(p)->kind == TK_LBRACKET) {
-        if (peek(p)->kind == TK_DOT) {
+           peek(p)->kind == TK_LBRACKET ||
+           peek(p)->kind == TK_QUESTION) {
+        if (peek(p)->kind == TK_QUESTION) {
+            const Token *q = advance(p);
+            Expr *tr = (Expr *)arena_alloc(p->arena, sizeof(Expr));
+            memset(tr, 0, sizeof(*tr));
+            tr->kind = EX_TRY;
+            tr->span.offset = e->span.offset;
+            tr->span.len = (q->span.offset + q->span.len) - e->span.offset;
+            tr->u.try_expr.operand = e;
+            tr->u.try_expr.q_offset = q->span.offset;
+            e = tr;
+        } else if (peek(p)->kind == TK_DOT) {
             const Token *dot = advance(p);
             const Token *ft = peek(p);
             Expr *f;
@@ -1137,6 +1148,7 @@ static Stmt *parse_local_decl(Parser *p) {
     s->u.local.name = name;
     s->u.local.init = init;
     s->u.local.slot = 0;
+    s->u.local.drop_flag_slot = UINT32_MAX;
     return s;
 }
 
@@ -1678,6 +1690,34 @@ static Stmt *parse_for(Parser *p, size_t depth) {
     return s;
 }
 
+static Stmt *parse_unchecked(Parser *p, size_t depth) {
+    const Token *kw = advance(p);
+    const Token *proof = peek(p);
+    Stmt *body;
+    Stmt *s;
+    if (proof->kind != TK_STRING) {
+        fail(p, E0202, proof->span.offset,
+             "expected invariant/proof string literal after unchecked");
+        return NULL;
+    }
+    advance(p);
+    body = parse_block(p, p->block_depth + 1, depth + 1);
+    if (body == NULL) {
+        return NULL;
+    }
+    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+    memset(s, 0, sizeof(*s));
+    s->kind = ST_UNCHECKED;
+    s->span.offset = kw->span.offset;
+    s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
+    s->u.unchecked_s.proof = proof->str_data;
+    s->u.unchecked_s.proof_len = proof->str_len;
+    s->u.unchecked_s.kw_offset = kw->span.offset;
+    s->u.unchecked_s.proof_offset = proof->span.offset;
+    s->u.unchecked_s.body = body;
+    return s;
+}
+
 static Stmt *parse_statement(Parser *p, size_t depth) {
     const Token *t = peek(p);
     Stmt *s;
@@ -1707,6 +1747,8 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
         return parse_jump(p, ST_CONTINUE);
     case TK_KW_MATCH:
         return parse_match(p, depth);
+    case TK_KW_UNCHECKED:
+        return parse_unchecked(p, depth);
     case TK_SEMI:
         advance(p);
         s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
@@ -1946,23 +1988,34 @@ static FunctionDecl *parse_extern(Parser *p) {
     if (!expect_kind(p, TK_RPAREN, "expected ')'", NULL)) {
         return NULL;
     }
-    if (!expect_kind(p, TK_SEMI, "expected ';'", NULL)) {
-        return NULL;
+    {
+        Stmt *export_body = NULL;
+        bool is_export = false;
+        if (peek(p)->kind == TK_LBRACE) {
+            export_body = parse_block(p, 1, 1);
+            if (export_body == NULL) {
+                return NULL;
+            }
+            is_export = true;
+        } else if (!expect_kind(p, TK_SEMI, "expected ';'", NULL)) {
+            return NULL;
+        }
+        fn = (FunctionDecl *)arena_alloc(p->arena, sizeof(FunctionDecl));
+        memset(fn, 0, sizeof(*fn));
+        fn->ret_type = ret;
+        fn->name = ident_from_token(p, name_tok);
+        fn->name_offset = name_tok->span.offset;
+        fn->nparams = nparams;
+        if (nparams > 0) {
+            size_t bytes = nparams * sizeof(Param);
+            Param *copy = (Param *)arena_alloc(p->arena, bytes);
+            memcpy(copy, params_buf, bytes);
+            fn->params = copy;
+        }
+        fn->body = export_body;
+        fn->is_export = is_export;
+        fn->is_extern = !is_export;
     }
-    fn = (FunctionDecl *)arena_alloc(p->arena, sizeof(FunctionDecl));
-    memset(fn, 0, sizeof(*fn));
-    fn->ret_type = ret;
-    fn->name = ident_from_token(p, name_tok);
-    fn->name_offset = name_tok->span.offset;
-    fn->nparams = nparams;
-    if (nparams > 0) {
-        size_t bytes = nparams * sizeof(Param);
-        Param *copy = (Param *)arena_alloc(p->arena, bytes);
-        memcpy(copy, params_buf, bytes);
-        fn->params = copy;
-    }
-    fn->body = NULL;
-    fn->is_extern = true;
     fn->abi_data = abi->str_data;
     fn->abi_len = abi->str_len;
     fn->abi_offset = abi->span.offset;
@@ -1975,6 +2028,79 @@ static FunctionDecl *parse_extern(Parser *p) {
     fn->nclauses = 0;
     fn->old_slots = NULL;
     fn->uses_result = false;
+    (void)kw;
+    return fn;
+}
+
+static FunctionDecl *parse_drop(Parser *p) {
+    const Token *kw = advance(p); /* drop */
+    const Token *type_tok = peek(p);
+    Ident tname;
+    Stmt *body;
+    FunctionDecl *fn;
+    TypeRef ret;
+    TypeRef self_ty;
+    Param *params;
+    Ident synth_name;
+    if (type_tok->kind != TK_IDENT) {
+        fail_ident_expected(p, type_tok, "expected type name after drop");
+        return NULL;
+    }
+    advance(p);
+    tname = ident_from_token(p, type_tok);
+    if (peek(p)->kind != TK_LBRACE) {
+        fail(p, E0202, peek(p)->span.offset, "expected '{'");
+        return NULL;
+    }
+    body = parse_block(p, 1, 1);
+    if (body == NULL) {
+        return NULL;
+    }
+    fn = (FunctionDecl *)arena_alloc(p->arena, sizeof(FunctionDecl));
+    memset(fn, 0, sizeof(*fn));
+    /* Synthetic internal name: drop$<Type> (cannot be spelled in source). */
+    synth_name.len = tname.len + 5u;
+    {
+        char *nb = (char *)arena_alloc(p->arena, synth_name.len);
+        memcpy(nb, "drop$", 5u);
+        memcpy(nb + 5u, tname.data, tname.len);
+        synth_name.data = nb;
+        synth_name.offset = type_tok->span.offset;
+    }
+    memset(&ret, 0, sizeof(ret));
+    ret.builtin = TY_VOID;
+    ret.is_named = false;
+    ret.span = type_tok->span;
+    ret.base_span = type_tok->span;
+    ret.resolved = TID_INVALID;
+    memset(&self_ty, 0, sizeof(self_ty));
+    self_ty.is_named = true;
+    self_ty.name = tname;
+    self_ty.span = type_tok->span;
+    self_ty.base_span = type_tok->span;
+    self_ty.resolved = TID_INVALID;
+    params = (Param *)arena_alloc(p->arena, sizeof(Param));
+    params[0].type = self_ty;
+    {
+        static const char self_name[] = "self";
+        params[0].name.data = self_name;
+        params[0].name.len = 4u;
+        params[0].name.offset = type_tok->span.offset;
+    }
+    fn->ret_type = ret;
+    fn->name = synth_name;
+    fn->name_offset = type_tok->span.offset;
+    fn->params = params;
+    fn->nparams = 1u;
+    fn->body = body;
+    fn->is_drop = true;
+    fn->drop_type_name = tname;
+    fn->drop_type_offset = type_tok->span.offset;
+    fn->result_slot = UINT32_MAX;
+    fn->ret_type_id = TID_INVALID;
+    fn->index = 0;
+    fn->type_params = NULL;
+    fn->ntype_params = 0;
     (void)kw;
     return fn;
 }
@@ -2333,6 +2459,66 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
             if (!parse_import(&p, prog)) {
                 return false;
             }
+            continue;
+        }
+        if (t->kind == TK_AT) {
+            const Token *at = advance(&p);
+            const Token *an;
+            StructDecl *sd;
+            if (peek(&p)->kind != TK_IDENT) {
+                fail(&p, E0351, at->span.offset, "expected attribute name");
+                return false;
+            }
+            an = advance(&p);
+            if (!(an->span.len == 4u &&
+                  memcmp(p.src->data + (an->span.offset - p.base),
+                         "repr", 4) == 0)) {
+                fail(&p, E0351, an->span.offset, "unknown attribute");
+                return false;
+            }
+            if (!expect_kind(&p, TK_LPAREN, "expected '('", NULL)) {
+                return false;
+            }
+            {
+                const Token *ct = peek(&p);
+                if (ct->kind != TK_IDENT || ct->span.len != 1u ||
+                    p.src->data[ct->span.offset - p.base] != (uint8_t)'c') {
+                    fail(&p, E0351, ct->span.offset,
+                         "expected @repr(c)");
+                    return false;
+                }
+                advance(&p);
+            }
+            if (!expect_kind(&p, TK_RPAREN, "expected ')'", NULL)) {
+                return false;
+            }
+            if (peek(&p)->kind != TK_KW_STRUCT) {
+                fail(&p, E0351, at->span.offset,
+                     "attribute only applies to struct declarations");
+                return false;
+            }
+            sd = parse_struct(&p);
+            if (sd == NULL) {
+                return false;
+            }
+            sd->repr_c = true;
+            if (sd->ntype_params > 0) {
+                fail(&p, E0351, at->span.offset,
+                     "@repr(c) structs cannot be generic");
+                return false;
+            }
+            sd->type_id = program_add_type(&p, prog, TY_STRUCT, sd, NULL);
+            program_push_struct(&p, prog, sd);
+            program_push_item(&p, prog, TOP_STRUCT, sd);
+            continue;
+        }
+        if (t->kind == TK_KW_DROP) {
+            FunctionDecl *fn = parse_drop(&p);
+            if (fn == NULL) {
+                return false;
+            }
+            program_push(&p, prog, fn);
+            program_push_item(&p, prog, TOP_FUNCTION, fn);
             continue;
         }
         if (t->kind == TK_KW_STRUCT) {

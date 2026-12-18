@@ -49,6 +49,13 @@ declarations with the same name in the type namespace collide with `E0302`).
   bytes; a reference view is a temporary/borrowed view that cannot be stored
   in a local, field, payload, or returned (reference types outside parameters
   are `E0327`).
+* **Production safety typing (M6):** a non-Copy struct may declare one
+  `drop Type { ... }` destructor (the type becomes drop-managed, §07.9); the
+  destructor body treats `self` as the moved-in value of `Type` (fields read
+  through `self.field`, moving `self` is `E0349`). A value of a drop-managed
+  type may be used as a local, parameter, or return type, but not directly as
+  a struct field or enum payload type (`E0349`). `@repr(c)` applies only to
+  non-generic structs whose fields are C-compatible (`E0351`, §11.4).
 * **No implicit conversions** between any types, including integer
   widths/signedness, `bool`/integers, `str`, references, and user types.
   Explicit `as` casts are defined only for integer/bool sources to integer
@@ -758,3 +765,38 @@ The M4 builtin functions added in §03.2 have the following typing:
   handles are Copy but freeing while another alias is alive is a
   use-after-free in source and therefore the stdlib treats buffers as
   single-owner values.
+
+## §03.18 Production safety typing (`?`, `drop`, attributes, exports)
+
+* **Error propagation (`?`).** In expression position `operand?` requires
+  `operand` to have an instantiated `Result[T, E]` enum type (origin prelude
+  `Result` with exactly two type arguments and variants `Ok`, `Err` in that
+  order). The enclosing function's declared return type MUST be
+  `Result[T, E]` with the exact same `T` and `E` (no implicit conversion and no
+  `From` trait); otherwise `E0348` at the `?` token. The expression result type
+  is `T`. Evaluating `operand?` consumes/moves `operand` (moves apply the
+  `E0401`/`E0402` rules and clear any drop flag); `Ok(v)` yields `v`; `Err(e)`
+  constructs `Result[T, E]::Err(e)` and returns it from the enclosing function
+  after running any `ensures` clauses and destructor drops (§07.9, §04.19).
+* **`drop` declarations.** Top-level `drop Type { ... }` resolves `Type` to a
+  non-generic struct declaration and declares its destructor; the synthetic
+  function has one parameter `self: Type` (accessed as `self.field`), return
+  `void`, and is not callable from source. Unknown/non-struct/generic targets
+  or duplicate `drop` declarations are `E0349` at the target type token.
+  `drop` target association happens after all type/function signatures are
+  collected; `drop` bodies are typechecked like ordinary functions, except
+  moving `self` (`E0349`) and nested drop-managed fields are rejected.
+* **`@repr(c)`.** `@name(arg)` is accepted only as exactly `@repr(c)` before
+  a non-generic `struct` declaration; any other spelling/placement is `E0351`.
+  Every field of a `@repr(c)` struct must satisfy the value-only C-compatible
+  field predicate (`bool`, integer scalar, or a struct whose fields recursively
+  satisfy it; arrays of Copy scalars where allowed); otherwise `E0351` at the
+  field type. All structs in the native backend already use declaration-order
+  LP64 C layout; `@repr(c)` additionally promises that layout to C consumers
+  and is emitted in generated headers (§11.4).
+* **Exports.** An `extern "C"` declaration with a body is a defined Aegir
+  function exported with its exact C symbol name. Its signature is checked by
+  the same §11.2 FFI restrictions as an external declaration (`E0330`);
+  `main` cannot be exported (`E0315`); generic exports are syntactically
+  rejected. Inside Aegir an exported function is callable like any defined
+  function; in generated C it is non-`static` with the exact name.

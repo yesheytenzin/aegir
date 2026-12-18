@@ -29,7 +29,7 @@ and [`docs/internals/trusted-core.md`](trusted-core.md).
 | Lexer/parser/sema/frontend | Invalid UTF-8, huge/deeply nested sources, cyclic imports, generic instantiation bombs, hostile arrays/aggregates | Whole-file validation, 256-byte identifiers, 65,535-byte strings, 256 nesting, 8 generic params, depth-limited monomorphization (`E0343`), module cycle detection (`E0340`), module path/name validation and per-module size caps, error recovery bounds, ASan/UBSan/fuzz. |
 | Bytecode decoder/verifier | Arbitrary bytes fed to `bc_decode`/`bc_verify` | Total bounds-checked decode; size/count limits; overflow-checked allocation; structural/CFG/abstract-stack verifier; ASan/UBSan fuzz targets. |
 | Optimizer / C emitter | Verified IR (possibly from hostile source) | Identifier mangling (`ag_fn_N`, `ag_ty_N`, `ag_lN`, `fN`); strings as numeric byte arrays; extern names only from FFI-validated declarations; generated C compiled `-Wall -Wextra -Werror`; injection tests. |
-| Runtime / FFI | C libraries linked by user; program input values; allocation/size inputs | Value-only FFI ABI (`E0330`); no pointers/strings/callbacks; runtime bounds/overflow/allocation checks with traps `R0010`–`R0013` and frame reports; host library trusted once linked. |
+| Runtime / FFI | C libraries linked by user; program input values; allocation/size inputs; exported C entry points | Value-only FFI ABI (`E0330`) for extern declarations and exported definitions; no pointers/strings/callbacks in the model; runtime bounds/overflow/allocation checks with traps `R0010`–`R0013` and frame reports; host library trusted once linked. |
 | Contracts / verifier | Contract expressions, external solver binary, proof cache/waiver files, reports | `E0333` pure-fragment validation; built-in solver default; external solver via `fork`/`execvp` argv `["-smt2","-in"]` with stdin pipe, timeout `--timeout`; strict output parsing; waiver registry restricted; cache schema/version/hash checked, corrupted entries re-solved, symlinks refused; writes under `build/verify`. |
 | Packages / cache | `lang.toml`, `lang.lock`, dependency directories, `vendor/`, `LANG_CACHE` | Bounded parsers (no recursion/alloc blowup; manifest 1 MiB, lock 8 MiB), duplicate/unknown-field diagnostics with suggestions (`E0345`), name/path validation (no `..`, absolute, empty, separators), path canonicalization inside dependency roots, vendor symlink refusal and tree copy limits, SHA-256 content/lock verification with hard fail on mismatch (`E0346`), no build scripts/network, atomic lock/vendor/cache writes, cache key includes all correctness inputs, corrupt cache rejected. |
 | Tools / LSP | Untrusted source, docs, markdown, LSP frames/URIs/incremental edits | `fmt`/`lint` parse-only bounded buffers; parse errors write nothing/atomic writes; LSP Content-Length/frame bounds, UTF-16 offset validation, malformed JSON `-32700`, unknown method `-32601`, no crash on incomplete input, stdout protocol-only (logs to `$LANG_LSP_LOG`), in-memory buffers, shared compiler APIs (no shell-out), incremental reparse equality tests. |
@@ -61,10 +61,15 @@ and [`docs/internals/trusted-core.md`](trusted-core.md).
 
 ## Unsafe / FFI / trusted core
 
-The TCB is in [`docs/internals/trusted-core.md`](trusted-core.md). M5 has no
-`unchecked` blocks/raw-pointer/pointer-string FFI; stdlib avoids `unchecked`
-entirely. The allocator/string/buffer primitives live in `librt` and are
-covered by ASan/UBSan and conformance/security tests. Every `extern "C"`
+The TCB is in [`docs/internals/trusted-core.md`](trusted-core.md).
+Production-track Phase 1 adds explicit annotated `unchecked "..." { ... }`
+sites (`E0350`): safe code cannot enter unchecked behavior implicitly, every
+site is reported by `lang audit`, and `waiver: <id>` references must match
+`spec/unchecked-waivers.toml`. The stdlib has one documented waiver site
+(single-owner buffer release); raw pointers/pointer-string/callback FFI remain
+absent. `drop`/`?`/`@repr(c)`/exports are verified by conformance, C interop,
+and tool tests. The allocator/string/buffer primitives live in `librt` and
+are covered by ASan/UBSan and conformance/security tests. Every `extern "C"`
 declaration is recorded as a waiver by `lang verify`. The audit of memory/
 concurrency/FFI/input-boundary behavior is in
 [`unsafe-audit.md`](unsafe-audit.md).

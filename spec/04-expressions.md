@@ -433,3 +433,24 @@ before performing their operation:
   `buf_free` releases storage and is safe on a zeroed/empty buffer. These
   operations are the only language-level heap interface besides string
   concatenation/slicing.
+
+## §04.19 Error propagation (`?`)
+
+`operand?` is a postfix expression (same precedence level as field access and
+indexing, left-to-right; `#`/`§02.4` updated with `postfix_expr`). Evaluation:
+
+1. Evaluate `operand` once, left-to-right, yielding a `Result[T, E]` value
+   (a move if the operand is a local variable; borrow/move rules apply).
+2. If the enum tag is `Ok`, yield its payload `T` as the expression value.
+3. If the enum tag is `Err`, take the error payload `E`, construct
+   `Result[T, E]::Err(payload)` for the enclosing function's return type,
+   run the function's `ensures` clauses with that result, drop all active
+   local/parameter destructors in reverse declaration order (innermost scope
+   outward), and return the constructed value from the enclosing function.
+
+`?` is rejected with `E0348` (at the `?` token) when the operand is not
+`Result[T, E]`, the enclosing function does not return `Result[T, E]`, or the
+`T`/`E` types differ. `?` is not allowed in a contract clause (`E0333`). The
+VM, native backend, and reference interpreter execute this identical
+observable behavior: no exceptions, no hidden allocation, and Err propagates
+only through explicit return/drop/ensures steps.

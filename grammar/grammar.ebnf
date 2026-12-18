@@ -36,11 +36,15 @@
 program            = { import_decl | top_decl } , ? end of input (position per spec/01.2) ? ;
 
 import_decl        = "import" , identifier , { "::" , identifier } , ";" ;
-top_decl           = function_decl | extern_decl | struct_decl | enum_decl ;
+top_decl           = function_decl | extern_decl | struct_decl | enum_decl
+                   | drop_decl ;
 extern_decl        = "extern" , string_literal , type , identifier ,
-                     "(" , [ param_list ] , ")" , ";" ;
-struct_decl        = "struct" , identifier , [ generic_params ] , "{" ,
+                     "(" , [ param_list ] , ")" , ( ";" | block ) ;
+attribute          = "@" , identifier , "(" , identifier , ")" ;
+struct_decl        = [ attribute ] , "struct" , identifier ,
+                     [ generic_params ] , "{" ,
                      field_decl , { field_decl } , "}" ;
+drop_decl          = "drop" , identifier , block ;
 field_decl         = type , identifier , ";" ;
 enum_decl          = "enum" , identifier , [ generic_params ] , "{" ,
                      variant_decl , { "," , variant_decl } , "}" ;
@@ -67,6 +71,7 @@ statement          = block
                    | while_stmt
                    | for_stmt
                    | match_stmt
+                   | unchecked_stmt
                    | return_stmt
                    | break_stmt
                    | continue_stmt
@@ -85,6 +90,7 @@ for_stmt           = "for" , "(" , ( local_decl | ";" ) , expression , ";" ,
                      statement ;
 match_stmt         = "match" , "(" , expression , ")" , "{" ,
                      { match_arm } , "}" ;
+unchecked_stmt     = "unchecked" , string_literal , block ;
 match_arm          = pattern , "=>" , statement ;
 pattern            = identifier , "::" , identifier ,
                      [ "(" , identifier , { "," , identifier } , ")" ] ;
@@ -111,7 +117,8 @@ unary_expr         = "-" , unary_expr
                    | "&" , [ "mut" ] , unary_expr
                    | postfix_expr ;
 postfix_expr       = primary_expr ,
-                     { "." , identifier | "[" , expression , "]" } ;
+                     { "." , identifier | "[" , expression , "]"
+                     | "?" } ;
 primary_expr       = int_literal
                    | bool_literal
                    | string_literal

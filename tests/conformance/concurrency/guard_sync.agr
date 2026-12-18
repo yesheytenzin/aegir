@@ -1,0 +1,36 @@
+// test: RAII mutex guard and move-only guard semantics
+// expect: 4
+// expect: locked
+// expect: unlocked
+import sync;
+
+void bump(mutex m, atomic a) {
+    MutexGuard _g = mutex_guard(m);
+    i64 v = atomic_load(a);
+    atomic_store(a, v + 1);
+}
+
+i32 main() {
+    mutex m = mutex_create();
+    atomic a = atomic_create(0);
+    Thread t1 = spawn bump(m, a);
+    Thread t2 = spawn bump(m, a);
+    Thread t3 = spawn bump(m, a);
+    Thread t4 = spawn bump(m, a);
+    join(t1);
+    join(t2);
+    join(t3);
+    join(t4);
+    print_i64(atomic_load(a));
+    print_nl();
+    {
+        MutexGuard _g = mutex_guard(m);
+        print_str("locked");
+        print_nl();
+    }
+    mutex_lock(m);
+    mutex_unlock(m);
+    print_str("unlocked");
+    print_nl();
+    return 0;
+}

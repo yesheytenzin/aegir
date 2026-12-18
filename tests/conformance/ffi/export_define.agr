@@ -1,0 +1,11 @@
+// test: extern "C" function definition exported to C and callable from Aegir
+// expect: 5
+extern "C" i32 export_add(i32 a, i32 b) {
+    return a + b;
+}
+
+i32 main() {
+    print_i32(export_add(2, 3));
+    print_nl();
+    return 0;
+}

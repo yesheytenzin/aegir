@@ -83,6 +83,18 @@ run with identical output, and lint clean afterwards. The script also checks
 manifest compiler-constraint acceptance and rejection. Tests are offline and
 deterministic.
 
+## §20.7 Production-track safety additions (M5 -> M6 work)
+
+The production-track Phase 1 safety additions append syntax and diagnostics
+without changing existing programs: new keywords `drop` and `unchecked`
+(reserved in all positions; migration guide
+`docs/guide/migration/0.6.0-m6.md`), postfix `?`, attribute `@repr(c)`,
+`extern "C"` definitions, and new diagnostics `E0348`–`E0351`. `E0330`,
+`E0401`, `E0347` keep their codes; new CLI surfaces are `lang audit` and
+`lang build --emit=header`. Existing identifiers named `drop` or `unchecked`
+must be renamed when migrating (no automatic rename). The M5 compatibility
+corpus remains valid; `spec/version.md` records the lane.
+
 ## §20.6 Spec versioning and editions
 
 `spec/version.md` aligns spec, grammar, language, compiler, bytecode, and

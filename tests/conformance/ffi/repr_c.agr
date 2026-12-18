@@ -1,0 +1,30 @@
+// test: @repr(c) layout-annotated struct usable by value
+// expect: 3
+// expect: 30
+@repr(c) struct Pair {
+    i32 a;
+    i64 b;
+    bool c;
+}
+
+@repr(c) struct Wrap {
+    Pair p;
+    i32 extra;
+}
+
+i32 main() {
+    Pair p = Pair {
+        a: 1,
+        b: 20,
+        c: true
+    };
+    Wrap w = Wrap {
+        p: p,
+        extra: 3
+    };
+    print_i32(w.extra);
+    print_nl();
+    print_i64(w.p.b + 10);
+    print_nl();
+    return 0;
+}

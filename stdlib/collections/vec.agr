@@ -255,7 +255,9 @@ bool vec_is_empty[T](&Vec[T] self) {
 /// }
 /// ```
 void vec_free[T](&mut Vec[T] self) {
-    buf_free(self.data);
+    unchecked "waiver: stdlib-vec-free-001" {
+        buf_free(self.data);
+    }
     self.len = 0;
     self.cap = 0;
 }

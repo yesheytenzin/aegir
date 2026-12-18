@@ -20,6 +20,7 @@ EXPECTED = {
     "math": {"core"},
     "os": set(),
     "testing": set(),
+    "sync": set(),
 }
 IMPORT_RE = re.compile(
     r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*;",

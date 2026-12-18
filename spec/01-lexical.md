@@ -102,7 +102,7 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier.
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **31 keywords** are reserved and MUST NOT be used as identifiers:
+The following **33 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
@@ -113,6 +113,7 @@ The following **31 keywords** are reserved and MUST NOT be used as identifiers:
 | `extern` `spawn` |
 | `requires` `ensures` `invariant` `decreases` |
 | `import` |
+| `drop` `unchecked` |
 
 Notes:
 
@@ -137,6 +138,11 @@ Notes:
 * `for` introduces a C-style `for` statement `for (init; cond; step) body`
   (§05.13); `import` begins a top-level module import `import a::b;`
   (§14.1). Both are reserved in all positions.
+* `drop` begins a top-level destructor declaration `drop Type { ... }`
+  (§07.9); `unchecked` begins a proof/invariant-annotated safety-boundary
+  block `unchecked "annotation" { ... }` (§05.14, §07.11). Both are reserved
+  in all positions; identifiers named `drop` or `unchecked` from earlier
+  milestones are renamed (see `docs/guide/migration/0.6.0-m6.md`).
 * `Thread` and `buf` are **predeclared type names** (identifiers resolved in
   the type namespace, not keywords, §03.13, §03.17). A user `struct`/`enum`
   named `Thread` or `buf` is `E0302`. They remain usable as value/function/
@@ -241,7 +247,7 @@ and operator tokens in M1 is:
 | `.` | `:` | `::` | `=` | `=>` | `+` |
 | `-` | `*` | `/` | `%` | `!` | `==` |
 | `!=` | `<` | `<=` | `>` | `>=` | `&&` |
-| `\|\|` | `&` | `[` | `]` | | |
+| `\|\|` | `&` | `[` | `]` | `?` | `@` |
 
 Recognition rules:
 
@@ -258,8 +264,10 @@ Recognition rules:
   `&` (and the prefix of `&mut`). Bitwise AND is not in M1: in expression
   position a binary `&` is a syntax error (E0202), not a bitwise operator.
 * `||` is one token; a single `|` is not a token and is `E0101`.
+* `?` is the postfix error-propagation operator token (§04.19); `@` begins a
+  declaration attribute `@repr(c)` (§11.4).
 * There are no tokens for `++`, `--`, `->`, `:=`, `+=`, `-=`, `*=`, `/=`,
-  `%=` , `|`, `^`, `~`, `<<`, `>>`, `?`, `'`, `#`, `@`, `$`, or backtick.
+  `%=` , `|`, `^`, `~`, `<<`, `>>`, `'`, `#`, `$`, or backtick.
   Such bytes (other than the constituent tokens listed above) are `E0101` at
   the byte. For example `+=` lexes as `+` then `=` and is rejected by the
   parser (`E0202`). `[` and `]` are punctuation tokens used for array types,
@@ -301,7 +309,7 @@ any syntax or semantic error, even if an earlier parse error would exist.
 
 | Code | Name | Condition | Position |
 |---|---|---|---|
-| `E0101` | invalid character | byte/sequence not valid in context; raw NUL; single `|`; unknown punctuation such as `?`, `@`, `$`, `#`, backtick, or `'`; non-ASCII outside string/comment; raw control in string; invalid UTF-8 | the offending byte |
+| `E0101` | invalid character | byte/sequence not valid in context; raw NUL; single `|`; unknown punctuation such as `$`, `#`, backtick, or `'`; non-ASCII outside string/comment; raw control in string; invalid UTF-8 | the offending byte |
 | `E0102` | unterminated string literal | EOF, raw LF/CR, or backslash+line-end/EOF before closing `"` | opening `"` |
 | `E0103` | unterminated block comment | EOF before `*/` | opening `/` of `/*` |
 | `E0104` | invalid escape sequence | `\` followed by a byte other than `n t \ " 0` | the `\` |

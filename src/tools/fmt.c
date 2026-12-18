@@ -632,6 +632,9 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
         } else if (t->kind == FK_PUNCT && tok_text_is(t, "::")) {
             oline_push(&line, t->s, t->len, false);
             at_line_start = false;
+        } else if (t->kind == FK_PUNCT && tok_text_is(t, "?")) {
+            oline_push(&line, t->s, t->len, false);
+            at_line_start = false;
         } else if (t->kind == FK_PUNCT && tok_text_is(t, ":")) {
             oline_push(&line, t->s, t->len, false);
             at_line_start = false;
@@ -683,7 +686,8 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                 } else if (lp->kind == FK_PUNCT &&
                            (tok_text_is(lp, "(") || tok_text_is(lp, "[") ||
                             tok_text_is(lp, ".") || tok_text_is(lp, "::") ||
-                            tok_text_is(lp, "&") || tok_text_is(lp, "!"))) {
+                            tok_text_is(lp, "&") || tok_text_is(lp, "!") ||
+                            tok_text_is(lp, "@"))) {
                     sep = false;
                 } else if (lp->kind == FK_PUNCT && tok_text_is(lp, ",")) {
                     sep = true;

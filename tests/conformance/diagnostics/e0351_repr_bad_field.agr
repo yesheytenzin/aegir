@@ -1,0 +1,8 @@
+// test: @repr(c) fields must be C-compatible
+// expect-error: E0351
+@repr(c) struct S {
+    str name;
+}
+i32 main() {
+    return 0;
+}

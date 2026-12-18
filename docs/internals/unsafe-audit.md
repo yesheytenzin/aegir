@@ -7,8 +7,19 @@ lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
 
 ## Scope and rules
 
-* No language-level `unchecked` blocks or raw pointer types exist in M5; the
-  M5 stdlib avoids `unchecked` entirely (verified by grep in tests).
+* Production-track Phase 1 adds the explicit `unchecked "annotation" {
+  ... }` boundary (`E0350`) with required non-empty invariant/proof or
+  `waiver: <id>` annotation. Every site is reported by `lang audit` and
+  validated against `spec/unchecked-waivers.toml`. The stdlib uses one
+  documented waiver site (`stdlib-vec-free-001` in
+  `stdlib/collections/vec.agr`, the single-owner buffer release); raw pointers
+  and pointer/string/callback FFI remain absent, so unchecked blocks do not
+  disable runtime checks. Safe code cannot enter unchecked behavior without
+  the explicit keyword and annotation; no implicit unsafe surface exists.
+* `drop` destructors and `Result` `?` propagation are checked/type-safe
+  memory operations with hidden boolean drop flags (no new raw operations);
+  `@repr(c)`/exported functions remain value-only C ABI with `_Static_assert`
+  layout checks and generated headers.
 * All `unsafe` C surface is confined to `src/runtime/rt.c` (pthreads, atomics,
   allocation, string/buffer handles) and host subprocess calls (`fork`/
   `execvp` with explicit argv, never a shell).
@@ -77,7 +88,11 @@ See [`SECURITY.md`](../../SECURITY.md) and
   bounds-checked `buf` slots, and bounded `fs_read_file`; parser/sema/codegen
   reject unsupported input with non-zero exit and no emitted C. Stage builds
   invoke `cc` via explicit argv; no network or shell interpolation.
-* **Open/deferred:** full-language self-hosting, LLVM/direct backends, and
-  remaining deferred features in `spec/features.toml`; the bootstrap subset
-  limitations are documented in `spec/bootstrap.md` §19 rather than silently
-  accepted.
+* **Open/deferred:** full-language self-hosting, LLVM/direct backends, raw
+  pointer/string/callback/ownership-transfer FFI, non-Copy generic
+  collections, trait/interface constraints, reference locals/fields/returns,
+  generic concurrency payloads/scoped threads, and remaining deferred features
+  in `spec/features.toml`; the bootstrap subset limitations are documented in
+  `spec/bootstrap.md` §19 rather than silently accepted. `lang audit` reports
+  all unchecked sites and the checked-in waiver registry is validated by tool
+  tests.

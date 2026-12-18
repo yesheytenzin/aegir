@@ -1,0 +1,10 @@
+// test: drop types cannot be stored in aggregates
+// expect-error: E0349
+struct R { i32 x; }
+drop R {
+    print_i32(self.x);
+}
+struct Holder { R r; }
+i32 main() {
+    return 0;
+}
