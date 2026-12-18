@@ -64,7 +64,7 @@ void *arena_alloc(Arena *arena, size_t size) {
         return c->data + offset;
     }
     {
-        const size_t min_chunk = 64u * 1024u;
+        const size_t min_chunk = (size_t)64u * 1024u;
         size_t cap = aligned > min_chunk ? aligned : min_chunk;
         size_t total = 0;
         if (util_add_overflow(sizeof(ArenaChunk), cap, &total)) {

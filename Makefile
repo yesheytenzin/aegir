@@ -73,7 +73,7 @@ LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 	fuzz property golden-check test-ffi bench bench-report tsan-test clean distclean help \
 	verify security debug-test gate ci-local release-dry-run tools-test lsp-test docs-test \
 	stage0 stage1 stage2 fixpoint bootstrap selfhost-test stage0-update-pin \
-	compat-test fix-test agent-test onboarding-test
+	compat-test fix-test agent-test onboarding-test lint-check
 
 all: $(BIN) $(LIBRT) ## Build the compiler binary and runtime library for $(CONFIG)
 
@@ -159,6 +159,9 @@ examples: $(BIN) $(LIBRT) ## Run all example programs through the conformance ha
 
 docs-check: ## Check required docs and relative markdown links
 	scripts/check-docs.sh
+
+lint-check: $(BIN) ## Lint every valid Aegir source in the repository
+	scripts/check-lint.sh "$(BIN)"
 
 docs-test: $(BIN) ## Validate generated stdlib docs and execute doc examples
 	"$(BIN)" doc --check

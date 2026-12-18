@@ -18,11 +18,11 @@ i32 main() {
     atomic a = os_atomic_create(4);
     print_i64(os_atomic_load(a) + 5);
     print_nl();
-    chan c = os_channel_create(1);
-    testing_expect_true(os_channel_send(c, 9));
+    chan c = chan_create(1);
+    testing_expect_true(chan_send(c, 9));
     i64 v = 0;
-    testing_expect_true(os_channel_recv(c, &mut v));
-    os_channel_close(c);
+    testing_expect_true(chan_recv(c, &mut v));
+    chan_close(c);
     print_bool(v == 9);
     print_nl();
     return 0;

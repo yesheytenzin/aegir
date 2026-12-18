@@ -1235,7 +1235,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                     const char *f = (bt == TID_I32) ? "i32" :
                                     (bt == TID_I64) ? "i64" :
                                     (bt == TID_U32) ? "u32" : "u64";
-                    const char *cmpo = "";
+                    const char *cmpo;
                     bool is_signed = (bt == TID_I32 || bt == TID_I64);
                     switch (op) {
                     case BC_EQ_I32: case BC_EQ_I64:

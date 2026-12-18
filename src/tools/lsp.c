@@ -35,7 +35,7 @@ static void sb_add(StrBuf *b, const char *s, size_t n) {
     if (b->len + n + 1u > b->cap) {
         size_t nc = b->cap == 0 ? 256 : b->cap;
         while (nc < b->len + n + 1u) nc *= 2;
-        b->data = (char *)realloc(b->data, nc);
+        b->data = (char *)xrealloc_or_fatal(b->data, nc);
         b->cap = nc;
     }
     if (n > 0) memcpy(b->data + b->len, s, n);
@@ -244,7 +244,8 @@ static JVal *jp_value(JParser *p) {
             JVal *item;
             if (v->n == cap) {
                 size_t nc = cap == 0 ? 8 : cap * 2;
-                v->items = (JVal **)realloc(v->items, nc * sizeof(JVal *));
+                v->items = (JVal **)xrealloc_or_fatal(v->items,
+                                                      nc * sizeof(JVal *));
                 cap = nc;
             }
             item = jp_value(p);
@@ -290,8 +291,10 @@ static JVal *jp_value(JParser *p) {
             if (val == NULL) { free(key); jval_free(v); return NULL; }
             if (v->n == cap) {
                 size_t nc = cap == 0 ? 8 : cap * 2;
-                v->items = (JVal **)realloc(v->items, nc * sizeof(JVal *));
-                v->keys = (char **)realloc(v->keys, nc * sizeof(char *));
+                v->items = (JVal **)xrealloc_or_fatal(v->items,
+                                                      nc * sizeof(JVal *));
+                v->keys = (char **)xrealloc_or_fatal(v->keys,
+                                                     nc * sizeof(char *));
                 cap = nc;
             }
             v->keys[v->n] = key;
@@ -882,7 +885,7 @@ static void doc_comment_for_offset(const AegirCompile *c, size_t offset,
         const char *lines[64];
         size_t lens[64];
         size_t count = 0;
-        size_t cur = local;
+        size_t cur;
         size_t start_line = 0;
         /* compute byte offset of start of declaration line */
         {

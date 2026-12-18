@@ -45,7 +45,7 @@ static void pb_add(PBuf *b, const char *s, size_t n) {
     if (b->len + n + 1u > b->cap) {
         size_t nc = b->cap == 0 ? 512 : b->cap;
         while (nc < b->len + n + 1u) nc *= 2;
-        b->data = (char *)realloc(b->data, nc);
+        b->data = (char *)xrealloc_or_fatal(b->data, nc);
         b->cap = nc;
     }
     if (n > 0) memcpy(b->data + b->len, s, n);
@@ -260,7 +260,7 @@ typedef struct PathList {
 static void plist_add(PathList *l, const char *p) {
     if (l->count == l->cap) {
         size_t nc = l->cap == 0 ? 32 : l->cap * 2;
-        l->items = (char **)realloc(l->items, nc * sizeof(char *));
+        l->items = (char **)xrealloc_or_fatal(l->items, nc * sizeof(char *));
         l->cap = nc;
     }
     l->items[l->count++] = xdup_p(p);
@@ -1193,7 +1193,8 @@ static bool res_resolve_one(Resolver *r, const Manifest *owner,
     }
     if (r->count == r->cap) {
         size_t nc = r->cap == 0 ? 8 : r->cap * 2;
-        r->items = (ResDep *)realloc(r->items, nc * sizeof(ResDep));
+        r->items = (ResDep *)xrealloc_or_fatal(r->items,
+                                              nc * sizeof(ResDep));
         r->cap = nc;
     }
     raw_hash = hash_tree(canon);
@@ -1317,8 +1318,8 @@ void pkg_context_free(PkgContext *ctx) {
 static void ctx_add_dep_root(PkgContext *ctx, const char *root) {
     if (ctx->ndep_roots == ctx->ndep_roots_cap) {
         size_t nc = ctx->ndep_roots_cap == 0 ? 8 : ctx->ndep_roots_cap * 2;
-        ctx->dep_roots = (char **)realloc(ctx->dep_roots,
-                                          nc * sizeof(char *));
+        ctx->dep_roots = (char **)xrealloc_or_fatal(ctx->dep_roots,
+                                                    nc * sizeof(char *));
         ctx->ndep_roots_cap = nc;
     }
     ctx->dep_roots[ctx->ndep_roots++] = xdup_p(root);

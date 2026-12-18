@@ -26,14 +26,10 @@ echo "ci-local: spec-check"
 make spec-check
 
 echo "ci-local: fmt --check and lint corpus"
-for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
+for f in $(find stdlib examples bootstrap -name '*.agr' | LC_ALL=C sort); do
     build/release/lang fmt --check "$f" >/dev/null
-    build/release/lang lint "$f" >/dev/null
 done
-for f in $(find bootstrap -maxdepth 1 -name '*.agr' | LC_ALL=C sort); do
-    build/release/lang fmt --check "$f" >/dev/null
-    build/release/lang lint "$f" >/dev/null
-done
+scripts/check-lint.sh build/release/lang
 
 echo "ci-local: docs test, tool/package/cache tests, LSP tests"
 make CONFIG=release docs-test

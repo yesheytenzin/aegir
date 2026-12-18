@@ -1,10 +1,6 @@
 #include "driver/driver.h"
 #include "driver/frontend.h"
 
-#ifndef _DEFAULT_SOURCE
-#define _DEFAULT_SOURCE 1
-#endif
-
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -183,6 +179,22 @@ static void emit_source_diag(const char *path, const SourceFile *src,
     } else {
         diag_render(path, src, diag);
     }
+}
+
+static bool parse_positive_int(const char *s, int *out) {
+    char *end = NULL;
+    long v;
+    if (s == NULL || s[0] == '\0') {
+        return false;
+    }
+    errno = 0;
+    v = strtol(s, &end, 10);
+    if (errno != 0 || end == s || *end != '\0' || v < 1 ||
+        v > (long)INT_MAX) {
+        return false;
+    }
+    *out = (int)v;
+    return true;
 }
 
 static int usage_error(const char *message) {
@@ -1443,10 +1455,16 @@ static int cmd_build(int argc, char **argv) {
         } else if (strncmp(tok, "--features=", 11) == 0) {
             po.features = tok + 11; i++;
         } else if (strncmp(tok, "-j", 2) == 0 && tok[2] != '\0') {
-            if (atoi(tok + 2) < 1) return usage_error("invalid -j value");
+            int jobs = 0;
+            if (!parse_positive_int(tok + 2, &jobs)) {
+                return usage_error("invalid -j value");
+            }
             i++;
         } else if (strcmp(tok, "-j") == 0 && i + 1 < argc) {
-            if (atoi(argv[i + 1]) < 1) return usage_error("invalid -j value");
+            int jobs = 0;
+            if (!parse_positive_int(argv[i + 1], &jobs)) {
+                return usage_error("invalid -j value");
+            }
             i += 2;
         } else if (tok[0] == '-') {
             return usage_error_quoted("unknown option '", tok, "'");
@@ -1506,7 +1524,6 @@ static int cmd_run(int argc, char **argv) {
     StageTimes st;
     int i = 2;
     int rc;
-    bool saw_dashdash = false;
     char *prog_args[256];
     size_t nprog_args = 0;
     PkgOptions po;
@@ -1516,12 +1533,8 @@ static int cmd_run(int argc, char **argv) {
     pkg_context_init(&pkg);
     while (i < argc) {
         const char *tok = argv[i];
-        if (saw_dashdash) {
-            break;
-        }
         if (strcmp(tok, "--") == 0) {
             int ai;
-            saw_dashdash = true;
             for (ai = i + 1; ai < argc && nprog_args < 256; ai++) {
                 prog_args[nprog_args++] = argv[ai];
             }

@@ -52,9 +52,9 @@ static void sb_reserve(StrBuf *b, size_t extra) {
 }
 
 static void sb_putn(StrBuf *b, const char *s, size_t n) {
-    if (n == 0) return;
+    if (n == 0 || s == NULL) return;
     sb_reserve(b, n);
-    if (b->failed) return;
+    if (b->failed || b->data == NULL) return;
     memcpy(b->data + b->len, s, n);
     b->len += n;
     b->data[b->len] = '\0';
@@ -145,7 +145,7 @@ typedef struct FileList {
 static void filelist_add(FileList *l, const char *path) {
     if (l->count == l->cap) {
         size_t nc = l->cap == 0 ? 16 : l->cap * 2;
-        l->items = (char **)realloc(l->items, nc * sizeof(char *));
+        l->items = (char **)xrealloc_or_fatal(l->items, nc * sizeof(char *));
         l->cap = nc;
     }
     l->items[l->count++] = xdup(path);
@@ -270,7 +270,7 @@ static bool extract_doc_text(const SourceFile *src, size_t decl_line,
         }
         if (count == cap) {
             cap = cap == 0 ? 8 : cap * 2;
-            nums = (size_t *)realloc(nums, cap * sizeof(size_t));
+            nums = (size_t *)xrealloc_or_fatal(nums, cap * sizeof(size_t));
         }
         nums[count++] = line;
         /* We build in reverse below; store string temporarily at end of lines. */
@@ -346,8 +346,8 @@ static void docinfo_parse(const char *raw, DocInfo *info) {
             }
             if (info->ntags == info->tags_cap) {
                 size_t nc = info->tags_cap == 0 ? 8 : info->tags_cap * 2;
-                info->tags = (DocTag *)realloc(info->tags,
-                                               nc * sizeof(DocTag));
+                info->tags = (DocTag *)xrealloc_or_fatal(info->tags,
+                                                        nc * sizeof(DocTag));
                 info->tags_cap = nc;
             }
             info->tags[info->ntags].name = name;
@@ -463,7 +463,8 @@ static void docerr_add(DocErrs *e, const char *path, size_t line, size_t col,
                        const char *msg) {
     if (e->count == e->cap) {
         size_t nc = e->cap == 0 ? 16 : e->cap * 2;
-        e->items = (DocErr *)realloc(e->items, nc * sizeof(DocErr));
+        e->items = (DocErr *)xrealloc_or_fatal(e->items,
+                                               nc * sizeof(DocErr));
         e->cap = nc;
     }
     if (e->count < e->cap) {
@@ -487,7 +488,7 @@ typedef struct RenderCtx {
 
 static void render_doc_markdown(StrBuf *b, const DocText *dt,
                                 const DocInfo *info) {
-    const char *raw = dt->raw;
+    const char *raw = dt->raw != NULL ? dt->raw : "";
     const char *p = raw;
     bool first_para = true;
     (void)first_para;
@@ -580,7 +581,7 @@ static void validate_function_doc(RenderCtx *x, const FunctionDecl *fn,
         docerr_add(x->errs, x->path, dt->line, 1,
                    "doc comment missing @example block");
     } else {
-        const char *raw = dt->raw;
+        const char *raw = dt->raw != NULL ? dt->raw : "";
         bool has_fence = strstr(raw, "```agr") != NULL;
         bool has_expect = strstr(raw, "// expect:") != NULL ||
                           strstr(raw, "// expect-error:") != NULL ||
@@ -607,7 +608,7 @@ static void validate_type_doc(RenderCtx *x, const char *kind,
     if (tag_get(info, "@example") == NULL) {
         docerr_add(x->errs, x->path, dt->line, 1,
                    "public type doc comment missing @example block");
-    } else if (strstr(dt->raw, "```agr") == NULL) {
+    } else if (dt->raw == NULL || strstr(dt->raw, "```agr") == NULL) {
         docerr_add(x->errs, x->path, dt->line, 1,
                    "public type @example must contain a ```agr fence");
     }
@@ -675,7 +676,8 @@ static void moduledoc_add(ModuleDocs *md, char *module, char *markdown,
                           size_t len) {
     if (md->count == md->cap) {
         size_t nc = md->cap == 0 ? 8 : md->cap * 2;
-        md->items = (ModuleDoc *)realloc(md->items, nc * sizeof(ModuleDoc));
+        md->items = (ModuleDoc *)xrealloc_or_fatal(md->items,
+                                                   nc * sizeof(ModuleDoc));
         md->cap = nc;
     }
     md->items[md->count].module = module;
@@ -708,7 +710,7 @@ static bool process_file(RenderCtx *x, StrBuf *out_md) {
             ssize_t n;
             if (len == cap) {
                 cap *= 2;
-                data = (uint8_t *)realloc(data, cap);
+                data = (uint8_t *)xrealloc_or_fatal(data, cap);
             }
             n = read(fd, data + len, cap - len);
             if (n <= 0) break;
@@ -826,21 +828,21 @@ static bool process_file(RenderCtx *x, StrBuf *out_md) {
         size_t nents = 0;
         size_t cap = 0;
         for (i = 0; i < prog->nstructs; i++) {
-            if (nents == cap) { cap = cap == 0 ? 16 : cap * 2; ents = (DeclEnt *)realloc(ents, cap * sizeof(DeclEnt)); }
+            if (nents == cap) { cap = cap == 0 ? 16 : cap * 2; ents = (DeclEnt *)xrealloc_or_fatal(ents, cap * sizeof(DeclEnt)); }
             ents[nents].offset = prog->structs[i]->name_offset;
             ents[nents].kind = 0;
             ents[nents].ptr = prog->structs[i];
             nents++;
         }
         for (i = 0; i < prog->nenums; i++) {
-            if (nents == cap) { cap = cap == 0 ? 16 : cap * 2; ents = (DeclEnt *)realloc(ents, cap * sizeof(DeclEnt)); }
+            if (nents == cap) { cap = cap == 0 ? 16 : cap * 2; ents = (DeclEnt *)xrealloc_or_fatal(ents, cap * sizeof(DeclEnt)); }
             ents[nents].offset = prog->enums[i]->name_offset;
             ents[nents].kind = 1;
             ents[nents].ptr = prog->enums[i];
             nents++;
         }
         for (i = 0; i < prog->nfuncs; i++) {
-            if (nents == cap) { cap = cap == 0 ? 16 : cap * 2; ents = (DeclEnt *)realloc(ents, cap * sizeof(DeclEnt)); }
+            if (nents == cap) { cap = cap == 0 ? 16 : cap * 2; ents = (DeclEnt *)xrealloc_or_fatal(ents, cap * sizeof(DeclEnt)); }
             ents[nents].offset = prog->funcs[i]->name_offset;
             ents[nents].kind = 2;
             ents[nents].ptr = prog->funcs[i];
@@ -1126,9 +1128,15 @@ int cmd_doc(int argc, char **argv) {
                     while (buf != NULL) {
                         size_t n;
                         if (blen == cap) {
+                            uint8_t *tmp;
                             cap *= 2;
-                            buf = (uint8_t *)realloc(buf, cap);
-                            if (buf == NULL) break;
+                            tmp = (uint8_t *)realloc(buf, cap);
+                            if (tmp == NULL) {
+                                free(buf);
+                                buf = NULL;
+                                break;
+                            }
+                            buf = tmp;
                         }
                         n = fread(buf + blen, 1, cap - blen, f);
                         if (n == 0) break;

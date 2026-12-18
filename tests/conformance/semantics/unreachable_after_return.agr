@@ -4,6 +4,7 @@
 // expect: 3
 i32 f() {
     return 42;
+    // lint: allow(W0102): semantics test for unreachable code
     print_str("never\n");
 }
 
@@ -14,16 +15,19 @@ i32 main() {
         i = i + 1;
         if (i == 2) {
             continue;
+            // lint: allow(W0102): semantics test for unreachable code
             print_str("never-continue\n");
         }
         print_i32(i);
         print_nl();
         if (i == 3) {
             break;
+            // lint: allow(W0102): semantics test for unreachable code
             print_str("never-break\n");
         }
     }
     return 0;
+    // lint: allow(W0102): semantics test for unreachable code
     print_str("never-after-return\n");
     i32 x = 1 + 2;
     if (x > 0) { print_str("never-if\n"); }

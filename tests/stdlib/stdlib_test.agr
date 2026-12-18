@@ -3,7 +3,6 @@ import collections::map;
 import collections::set;
 import text::string;
 import math;
-import os;
 import testing;
 
 i32 main() {
@@ -50,13 +49,13 @@ i32 main() {
     testing_expect_eq_i64(math_isqrt_u64(99) as i64, 9);
     testing_expect_eq_i64(math_clamp_i64(10, 0, 5), 5);
     Rng r = rng_new(1);
-    testing_expect_eq_i64(rng_next(&mut r) as i64, 7806831264735756412 as i64);
+    testing_expect_eq_i64(rng_next(&mut r) as i64, 7806831264735756412);
 
-    chan c = os_channel_create(1);
-    testing_expect_true(os_channel_send(c, 42));
+    chan c = chan_create(1);
+    testing_expect_true(chan_send(c, 42));
     i64 v2 = 0;
-    testing_expect_true(os_channel_recv(c, &mut v2));
+    testing_expect_true(chan_recv(c, &mut v2));
     testing_expect_eq_i64(v2, 42);
-    os_channel_close(c);
+    chan_close(c);
     return 0;
 }

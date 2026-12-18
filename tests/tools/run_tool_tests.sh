@@ -168,11 +168,11 @@ if "$LANG_BIN" lint "$TMP/fix104.agr" >/dev/null 2>&1 && "$LANG_BIN" run "$TMP/f
 cp tests/conformance/lint/w0102_unreachable.agr "$TMP/fix102.agr"
 check_rc lint-fix102 0 "$LANG_BIN" lint "$TMP/fix102.agr" --fix
 if "$LANG_BIN" lint "$TMP/fix102.agr" >/dev/null 2>&1 && "$LANG_BIN" check "$TMP/fix102.agr" >/dev/null 2>&1; then pass lint-fix102-compiles; else fail lint-fix102-compiles; fi
-for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
-    if [ ! -f "$f" ]; then continue; fi
-    if ! "$LANG_BIN" lint "$f" >/dev/null 2>&1; then fail lint-corpus-clean "$f="; fi
-done
-pass lint-corpus-clean
+if scripts/check-lint.sh "$LANG_BIN" >"$TMP/lint-corpus.log" 2>&1; then
+    pass lint-corpus-clean
+else
+    fail lint-corpus-clean "$(cat "$TMP/lint-corpus.log")"
+fi
 
 # ---------------- doc ----------------
 check_rc doc-check 0 "$LANG_BIN" doc --check

@@ -10,6 +10,7 @@ T get_or[T](Option[T] o, T dflt) {
         Option::Some(v) => { return v; }
         Option::None => { return dflt; }
     }
+    // lint: allow(W0102): structural return after exhaustive match is required
     return dflt;
 }
 i32 main() {

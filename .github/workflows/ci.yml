@@ -68,10 +68,10 @@ jobs:
           make CONFIG=release lsp-test
       - name: Fmt and lint corpus
         run: |
-          for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
+          for f in $(find stdlib examples bootstrap -name '*.agr' | LC_ALL=C sort); do
             build/release/lang fmt --check "$f" >/dev/null
-            build/release/lang lint "$f" >/dev/null
           done
+          scripts/check-lint.sh build/release/lang
       - name: Compatibility, fix, agent, onboarding, complexity
         run: |
           make CONFIG=release compat-test

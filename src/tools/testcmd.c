@@ -33,7 +33,7 @@ static void sb_add(StrBuf *b, const char *s, size_t n) {
     if (b->len + n + 1u > b->cap) {
         size_t nc = b->cap == 0 ? 256 : b->cap;
         while (nc < b->len + n + 1u) nc *= 2;
-        b->data = (char *)realloc(b->data, nc);
+        b->data = (char *)xrealloc_or_fatal(b->data, nc);
         b->cap = nc;
     }
     memcpy(b->data + b->len, s, n);
@@ -62,7 +62,8 @@ static void testlist_add(TestList *l, const char *path, const char *name,
                          const char *src, size_t len) {
     if (l->count == l->cap) {
         size_t nc = l->cap == 0 ? 32 : l->cap * 2;
-        l->items = (TestFile *)realloc(l->items, nc * sizeof(TestFile));
+        l->items = (TestFile *)xrealloc_or_fatal(l->items,
+                                                 nc * sizeof(TestFile));
         l->cap = nc;
     }
     l->items[l->count].path = strdup(path);

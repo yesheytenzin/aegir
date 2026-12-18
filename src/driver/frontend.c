@@ -439,8 +439,7 @@ static int fe_process_imports(AegirCompile *out, size_t mod_idx,
     size_t imp_start = mod->imp_start;
     size_t imp_end = mod->imp_end;
     if (depth > 256) {
-        (void)diag_set(diag, E0340, entry_path != NULL ? 0 : 0,
-                       "import nesting too deep");
+        (void)diag_set(diag, E0340, 0, "import nesting too deep");
         free(entry_dir);
         free(stdlib);
         return 1;
@@ -491,7 +490,6 @@ static int fe_process_imports(AegirCompile *out, size_t mod_idx,
                 size_t new_idx = 0;
                 size_t import_start = out->prog->nimports;
                 int rc;
-                mod = &out->mods[mod_idx];
                 rc = fe_load_module(out, file, canon, false, NULL, 0,
                                     &new_idx, diag, true, imp->kw_offset);
                 free(canon);

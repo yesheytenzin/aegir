@@ -406,27 +406,30 @@ static void jb_str(JsonBuf *b, const char *s) {
 }
 
 static void jb_json_string(JsonBuf *b, const char *s) {
-    const unsigned char *p = (const unsigned char *)(s != NULL ? s : "");
+    const unsigned char *p;
     jb_str(b, "\"");
-    while (*p != 0) {
-        unsigned char c = *p++;
-        if (c == '"' || c == '\\') {
-            char esc[2];
-            esc[0] = '\\';
-            esc[1] = (char)c;
-            jb_bytes(b, esc, 2);
-        } else if (c == '\n') {
-            jb_str(b, "\\n");
-        } else if (c == '\r') {
-            jb_str(b, "\\r");
-        } else if (c == '\t') {
-            jb_str(b, "\\t");
-        } else if (c < 0x20u) {
-            char hex[8];
-            snprintf(hex, sizeof(hex), "\\u%04x", (unsigned)c);
-            jb_str(b, hex);
-        } else {
-            jb_bytes(b, (const char *)&c, 1);
+    if (s != NULL) {
+        p = (const unsigned char *)s;
+        while (*p != 0) {
+            unsigned char c = *p++;
+            if (c == '"' || c == '\\') {
+                char esc[2];
+                esc[0] = '\\';
+                esc[1] = (char)c;
+                jb_bytes(b, esc, 2);
+            } else if (c == '\n') {
+                jb_str(b, "\\n");
+            } else if (c == '\r') {
+                jb_str(b, "\\r");
+            } else if (c == '\t') {
+                jb_str(b, "\\t");
+            } else if (c < 0x20u) {
+                char hex[8];
+                snprintf(hex, sizeof(hex), "\\u%04x", (unsigned)c);
+                jb_str(b, hex);
+            } else {
+                jb_bytes(b, (const char *)&c, 1);
+            }
         }
     }
     jb_str(b, "\"");

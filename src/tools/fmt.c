@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -457,7 +458,6 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
     bool at_line_start = true;
     bool pending_close = false;
     bool prev_unary = false;
-    bool prev_blank_line = false;
     size_t last_end_line = 0;
     bool have_prev = false;
     const FTok *prev = NULL;
@@ -491,7 +491,6 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                 prev_unary = false;
                 last_end_line = t->end_line;
                 have_prev = true;
-                prev_blank_line = false;
                 continue;
             }
             if (cont) {
@@ -509,7 +508,6 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                     paren_depth == 0 && bracket_depth == 0) {
                     fmt_emit_line(&b, &line, indent, width);
                     at_line_start = true;
-                    prev_blank_line = false;
                 }
                 prev = t;
                 prev_unary = false;
@@ -520,24 +518,21 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
             fmt_emit_line(&b, &line, indent, width);
             pending_close = false;
             at_line_start = true;
-            prev_blank_line = false;
         }
         /* Blank line policy: preserve at most one blank line between
          * statements/items, never immediately after '{' or before '}'. */
-        if (have_prev && at_line_start && !prev_blank_line &&
+        if (have_prev && at_line_start &&
             t->line > last_end_line + 1 && b.len > 0 &&
             !(prev != NULL && prev->kind == FK_PUNCT &&
               tok_text_is(prev, "{")) &&
             !(t->kind == FK_PUNCT && tok_text_is(t, "}"))) {
             sb_putc(&b, '\n');
-            prev_blank_line = true;
         }
         if (t->kind == FK_LINE_COMMENT) {
             bool sep = line.n > 0;
             oline_push(&line, t->s, t->len, sep);
             fmt_emit_line(&b, &line, indent, width);
             at_line_start = true;
-            prev_blank_line = false;
             prev = t;
             prev_unary = false;
             last_end_line = t->end_line;
@@ -555,7 +550,6 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
             prev_unary = false;
             last_end_line = t->end_line;
             have_prev = true;
-            prev_blank_line = false;
             continue;
         }
         if (t->kind == FK_PUNCT && tok_text_is(t, "{")) {
@@ -567,7 +561,6 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                 stack[sp++] = '{';
             }
             at_line_start = true;
-            prev_blank_line = false;
             prev = t;
             prev_unary = false;
             last_end_line = t->end_line;
@@ -592,7 +585,6 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
             prev_unary = false;
             last_end_line = t->end_line;
             have_prev = true;
-            prev_blank_line = false;
             continue;
         }
         if (t->kind == FK_PUNCT && tok_text_is(t, "(")) {
@@ -622,7 +614,6 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
             if (paren_depth == 0) {
                 fmt_emit_line(&b, &line, indent, width);
                 at_line_start = true;
-                prev_blank_line = false;
             } else {
                 at_line_start = false;
             }
@@ -632,7 +623,6 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                 paren_depth == 0 && bracket_depth == 0) {
                 fmt_emit_line(&b, &line, indent, width);
                 at_line_start = true;
-                prev_blank_line = false;
             } else {
                 at_line_start = false;
             }
@@ -704,13 +694,7 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                 } else {
                     sep = true;
                 }
-                if (sep) {
-                    char a = lp->s[lp->len - 1];
-                    char bb = t->s[0];
-                    if (can_merge_chars(a, bb)) {
-                        sep = true;
-                    }
-                } else {
+                if (lp != NULL) {
                     char a = lp->s[lp->len - 1];
                     char bb = t->s[0];
                     if (can_merge_chars(a, bb)) {
@@ -725,7 +709,6 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
         prev_unary = cur_unary;
         last_end_line = t->end_line;
         have_prev = true;
-        prev_blank_line = false;
         (void)cur_indent;
     }
     if (line.n > 0) {
@@ -948,11 +931,16 @@ int cmd_fmt(int argc, char **argv) {
         } else if (strcmp(a, "--stdin") == 0) {
             use_stdin = true;
         } else if (strncmp(a, "--line-width=", 13) == 0) {
-            width = atoi(a + 13);
-            if (width <= 0) {
+            char *end = NULL;
+            long v;
+            errno = 0;
+            v = strtol(a + 13, &end, 10);
+            if (errno != 0 || end == a + 13 || *end != '\0' || v < 1 ||
+                v > (long)INT_MAX) {
                 fprintf(stderr, "lang: error: invalid --line-width\n");
                 return 2;
             }
+            width = (int)v;
         } else if (a[0] == '-' && a[1] != '\0') {
             fprintf(stderr, "lang: error: unknown option '%s'\n", a);
             return 2;

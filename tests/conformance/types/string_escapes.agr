@@ -4,7 +4,7 @@
 // expect: héllo
 // expect: ok
 i32 main() {
-    str nul = "h\0i";
+    str _nul = "h\0i";
     str empty = "";
     print_str("a\nb\tc\\d\"e");
     print_nl();

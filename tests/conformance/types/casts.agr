@@ -41,6 +41,7 @@ i32 main() {
     u64 z = fl as u64;
     print_u64(z);
     print_nl();
+    // lint: allow(W0104): tests literal contextual typing with a cast
     i64 lit = 42 as i64;
     print_i64(lit);
     print_nl();

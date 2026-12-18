@@ -1247,6 +1247,9 @@ static void vm_thread_entry(void *p) {
     }
     vm->stack_cap = VM_INITIAL_STACK;
     fn = &ctx->mod->funcs[ctx->func_idx];
+    if (fn->nparams > fn->local_count) {
+        rt_trap(RT_TRAP_R0000);
+    }
     if (fn->local_count > 0) {
         size_t bytes = 0;
         if (util_mul_overflow((size_t)fn->local_count, sizeof(Value),
@@ -2258,8 +2261,10 @@ VmResult vm_run_ex(const BcModule *module, const char *source_path) {
 setup_fail:
     {
         vm_module_release(vm.mod_ref);
-        for (i = 0; i < vm.depth; i++) {
-            free(vm.frames[i].locals);
+        if (vm.frames != NULL) {
+            for (i = 0; i < vm.depth; i++) {
+                free(vm.frames[i].locals);
+            }
         }
         free(vm.frames);
         free(vm.stack);

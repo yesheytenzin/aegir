@@ -103,6 +103,9 @@ static void i128_to_str(i128 x, char *buf, size_t cap) {
 static uint64_t fnv1a_bytes(uint64_t h, const void *data, size_t len) {
     const uint8_t *p = (const uint8_t *)data;
     size_t i;
+    if (p == NULL) {
+        return h;
+    }
     for (i = 0; i < len; i++) {
         h ^= (uint64_t)p[i];
         h *= UINT64_C(1099511628211);
@@ -1341,11 +1344,9 @@ static SolveStatus fm_solve_conj(Verifier *v, const AtomList *atoms,
                 out_model->has = true;
                 memcpy(out_model->vals, vals, sizeof(vals));
                 status = SOLVE_SAT;
-                ok = false;
             } else {
                 vunsup(v, "integer model reconstruction failed");
                 status = SOLVE_UNKNOWN;
-                ok = false;
             }
         }
     }
@@ -1548,7 +1549,7 @@ static void sb_smt_formula(StrBuf *b, const FNode *f, const Verifier *v) {
         sb_str(b, ")");
         break;
     case F_CMP: {
-        const char *op = "=";
+        const char *op;
         bool neg = false;
         switch (f->op) {
         case FCMP_EQ: op = "="; break;
@@ -1557,6 +1558,7 @@ static void sb_smt_formula(StrBuf *b, const FNode *f, const Verifier *v) {
         case FCMP_LE: op = "<="; break;
         case FCMP_GT: op = ">"; break;
         case FCMP_GE: op = ">="; break;
+        default: op = "="; break;
         }
         if (neg) {
             sb_str(b, "(not ");
@@ -2959,11 +2961,6 @@ static bool extract_ensures_obligation(ExtractCtx *x, FunctionDecl *fn,
                                      : "ensures expression outside verified fragment";
             v->unsup = NULL;
             formula_ok = false;
-        }
-        if (!formula_ok) {
-            unsupported = true;
-        } else {
-            unsupported = false;
         }
     } else {
         formula = f_and(v, ent->pre, f_not(v, goal_all));

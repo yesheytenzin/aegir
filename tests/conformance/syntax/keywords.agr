@@ -34,9 +34,9 @@ i32 main() {
     }
     print_bool(b);
     print_nl();
-    i64 v64 = 1;
-    u32 v32 = 2;
-    u64 vu64 = 3;
+    i64 _v64 = 1;
+    u32 _v32 = 2;
+    u64 _vu64 = 3;
     str s = "done";
     noop();
     print_str(s);

@@ -8,6 +8,7 @@ i32 main() {
         print_i32(x);
         print_nl();
     }
+    // lint: allow(W0106): syntax test for an empty block statement
     { }
     i32 y = 2;
     if (true) {

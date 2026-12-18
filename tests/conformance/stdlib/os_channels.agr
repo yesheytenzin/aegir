@@ -2,11 +2,15 @@
 // expect: 42
 import os;
 i32 main() {
+    // lint: allow(W0200): tests deprecated os_channel_* compatibility wrappers
     chan c = os_channel_create(1);
+    // lint: allow(W0200): tests deprecated os_channel_* compatibility wrappers
     os_channel_send(c, 42);
     i64 v = 0;
+    // lint: allow(W0200): tests deprecated os_channel_* compatibility wrappers
     assert(os_channel_recv(c, &mut v));
     print_i64(v); print_nl();
+    // lint: allow(W0200): tests deprecated os_channel_* compatibility wrappers
     os_channel_close(c);
     return 0;
 }

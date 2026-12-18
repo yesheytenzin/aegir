@@ -1057,11 +1057,14 @@ static bool apply_fixes_select(const char *path, LintResult *all,
             continue;
         }
         if (nfix == cap) {
+            LintIssue **tmp;
             cap = cap == 0 ? 8 : cap * 2;
-            fixes = (LintIssue **)realloc(fixes, cap * sizeof(LintIssue *));
-            if (fixes == NULL) {
+            tmp = (LintIssue **)realloc(fixes, cap * sizeof(LintIssue *));
+            if (tmp == NULL) {
+                free(fixes);
                 return false;
             }
+            fixes = tmp;
         }
         fixes[nfix++] = &all->items[i];
     }

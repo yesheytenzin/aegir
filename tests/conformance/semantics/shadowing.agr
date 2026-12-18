@@ -8,6 +8,7 @@
 // expect: 5
 i32 f(i32 x) {
     {
+        // lint: allow(W0105): semantics test for shadowing
         i32 x = x + 1;
         print_i32(x); print_nl();
     }
@@ -19,9 +20,11 @@ i32 main() {
     i32 x = 1;
     print_i32(x); print_nl();
     {
+        // lint: allow(W0105): semantics test for shadowing
         i32 x = 2;
         print_i32(x); print_nl();
         {
+            // lint: allow(W0105): semantics test for shadowing
             i32 x = 3;
             print_i32(x); print_nl();
         }
