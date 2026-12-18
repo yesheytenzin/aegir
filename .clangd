@@ -1,0 +1,32 @@
+# clangd configuration for Neovim/LSP users.
+# Mirror the Makefile's compile flags and include root so headers resolve
+# without requiring a generated compile_commands.json.
+CompileFlags:
+  Add:
+    - -std=c11
+    - -D_POSIX_C_SOURCE=200809L
+    - -D_DEFAULT_SOURCE=1
+    - -Wall
+    - -Wextra
+    - -Wpedantic
+    - -Wshadow
+    - -Wconversion
+    - -Wcast-qual
+    - -Wstrict-prototypes
+    - -Wmissing-prototypes
+    - -Wvla
+    - -Wformat=2
+    - -fno-common
+    - -I../../src
+---
+If:
+  PathMatch: src/main.c
+CompileFlags:
+  Add:
+    - -I.
+---
+If:
+  PathMatch: tests/golden/c/**
+CompileFlags:
+  Add:
+    - -I../../../src/runtime
