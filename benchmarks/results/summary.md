@@ -10,30 +10,30 @@ workloads away.
 
 | Benchmark | Aegir ms | C ms | Rust ms | L/C | L/Rust |
 |---|---:|---:|---:|---:|---:|
-| arith | 48.65 | 47.35 | 51.36 | 1.03 | 0.95 |
-| fib | 17.16 | 17.58 | 32.91 | 0.98 | 0.52 |
-| struct | 19.46 | 19.98 | 16.62 | 0.97 | 1.17 |
-| threads | 22.90 | 22.35 | 24.83 | 1.02 | 0.92 |
-| vec | 17.95 | 6.47 | 6.95 | 2.77 | 2.58 |
-| strings | 20.15 | 19.91 | 19.82 | 1.01 | 1.02 |
-| generics | 3.00 | 2.83 | 2.99 | 1.06 | 1.00 |
+| arith | 49.12 | 48.66 | 51.79 | 1.01 | 0.95 |
+| fib | 17.07 | 17.92 | 32.99 | 0.95 | 0.52 |
+| struct | 19.61 | 19.38 | 16.82 | 1.01 | 1.17 |
+| threads | 23.28 | 22.08 | 23.90 | 1.05 | 0.97 |
+| vec | 17.28 | 6.19 | 6.45 | 2.79 | 2.68 |
+| strings | 20.03 | 19.33 | 19.35 | 1.04 | 1.04 |
+| generics | 2.82 | 2.78 | 2.93 | 1.01 | 0.96 |
 
 ## Compile, startup, and footprint
 
 | Metric | Value | Budget |
 |---|---:|---:|
-| `lang check` hello | 0.58 ms | 50 ms |
-| `lang build` hello | 31.83 ms | 500 ms |
-| hello native binary | 91992 bytes | 1000000 bytes |
-| hello native startup | 0.39 ms | 200 ms |
-| stdlib probe check | 1.19 ms | 500 ms |
-| stdlib probe build | 40.75 ms | 2000 ms |
-| 40-module package check | 1.21 ms | 1000 ms |
-| 40-module package cold build | 49.40 ms | 2000 ms |
-| package cache hit build | 1.13 ms | 500 ms |
-| one-file edit rebuild | 52.34 ms | 2000 ms |
-| generic-heavy check | 1.54 ms | 1000 ms |
-| generic-heavy build | 154.02 ms | 2000 ms |
+| `lang check` hello | 0.50 ms | 10 ms |
+| `lang build` hello | 31.29 ms | 100 ms |
+| hello native binary | 92008 bytes | 1000000 bytes |
+| hello native startup | 0.32 ms | 50 ms |
+| stdlib probe check | 1.09 ms | 100 ms |
+| stdlib probe build | 39.56 ms | 1000 ms |
+| 40-module package check | 1.73 ms | 250 ms |
+| 40-module package cold build | 50.15 ms | 1000 ms |
+| package cache hit build | 1.42 ms | 100 ms |
+| one-file edit rebuild | 50.20 ms | 200 ms |
+| generic-heavy check | 1.44 ms | 250 ms |
+| generic-heavy build | 155.93 ms | 1000 ms |
 
 Runtime target (`--strict`): within 10% of C (`cc -O2`) and 15% of Rust
 (`rustc -O`) with no absolute timing floor. `--check` enforces the

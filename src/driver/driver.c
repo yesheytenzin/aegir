@@ -46,7 +46,7 @@ static const char *const VERSION_LINE = "aegir " AEGIR_VERSION "\n";
 static const char *const USAGE_LINE =
     "usage: lang <command> [options] [args] (see 'lang --help')\n"
     "commands: run build check verify fmt lint fix doc test lsp bench version "
-    "add remove update tree fetch vendor\n";
+    "add remove update tree fetch vendor audit\n";
 static const char *const HELP_TEXT =
     "lang - Aegir compiler, VM, native C backend, and toolchain (M5)\n"
     "\n"
@@ -68,11 +68,12 @@ static const char *const HELP_TEXT =
     "  lang test [paths...] [-run <regex>] [--docs] [--native] [--json]\n"
     "  lang lsp [--stdio]\n"
     "  lang bench [--check] [--strict] [--compile] [--json] [--iterations N] [--out P]\n"
-    "  lang add <name> --path <dir> [--features a,b] [--json]\n"
+    "  lang add <name> --path <dir> | --git <url> [--rev r] | --registry <url> [--version v] [--features a,b] [--json]\n"
     "  lang remove <name> [--json]\n"
     "  lang update [--json] [--offline] [--locked]\n"
     "  lang fetch [--json] [--offline] [--locked]\n"
     "  lang vendor [--json] [--check] [--offline]\n"
+    "  lang audit [--json] [--offline]\n"
     "  lang tree [--json] [--offline]\n"
     "  lang version\n"
     "  lang --help\n"
@@ -90,7 +91,7 @@ static const char *const HELP_TEXT =
     "  test     run conformance/stdlib/example tests and doc examples\n"
     "  lsp      JSON-RPC 2.0 language server over stdio\n"
     "  bench    run Aegir/C/Rust benchmark corpus and compile budgets\n"
-    "  add/remove/update/tree/fetch/vendor   manage path-dependency packages\n"
+    "  add/remove/update/tree/fetch/vendor/audit   manage packages, lock/vendor integrity\n"
     "  version  print the compiler version\n"
     "  --help   print this help text\n"
     "\n"
@@ -1151,7 +1152,7 @@ static int build_native(BuildOptions *bo, bool run_after,
     memset(&decoded, 0, sizeof(decoded));
     bc_module_init(&decoded);
     if (bo->pkg != NULL && !bo->no_cache && bo->emit == NULL &&
-        bo->pkg->cache_key != NULL) {
+        bo->pkg->cache_key != NULL && pkg_root_artifact_valid(bo->pkg)) {
         char *cached = pkg_cache_try_load(bo->pkg);
         if (cached != NULL) {
             if (run_after) {
@@ -1217,6 +1218,12 @@ static int build_native(BuildOptions *bo, bool run_after,
         goto done;
     }
     timing_add(st, STAGE_VERIFY, t0);
+    if (bo->pkg != NULL && bo->pkg->active && bo->emit == NULL &&
+        bo->pkg->artifact_key != NULL) {
+        if (!pkg_record_root_artifact(bo->pkg, &c, mod) && bo->verbose) {
+            err_str("lang: warning: failed to record package IR artifact\n");
+        }
+    }
     t0 = timing_now_ms();
     if (bo->emit != NULL && strcmp(bo->emit, "ir") == 0) {
         if (!bc_format_ir(mod, &c_text, &c_len, &err)) {
@@ -1378,6 +1385,7 @@ static int cmd_build(int argc, char **argv) {
     StageTimes st;
     int i = 2;
     int rc;
+    int jobs = 0;
     PkgOptions po;
     PkgContext pkg;
     memset(&bo, 0, sizeof(bo));
@@ -1459,13 +1467,11 @@ static int cmd_build(int argc, char **argv) {
         } else if (strncmp(tok, "--features=", 11) == 0) {
             po.features = tok + 11; i++;
         } else if (strncmp(tok, "-j", 2) == 0 && tok[2] != '\0') {
-            int jobs = 0;
             if (!parse_positive_int(tok + 2, &jobs)) {
                 return usage_error("invalid -j value");
             }
             i++;
         } else if (strcmp(tok, "-j") == 0 && i + 1 < argc) {
-            int jobs = 0;
             if (!parse_positive_int(argv[i + 1], &jobs)) {
                 return usage_error("invalid -j value");
             }
@@ -1495,6 +1501,9 @@ static int cmd_build(int argc, char **argv) {
     po.opt_level = bo.opt_level;
     po.native = true;
     po.trap_frames = bo.trap_frames;
+    po.check_elision = bo.check_elision;
+    po.jobs = jobs;
+    po.artifacts = bo.emit == NULL;
     po.no_cache = po.no_cache || (bo.emit != NULL);
     po.config = (bo.release || bo.opt_level >= 2) ? "release"
                  : (bo.opt_level == 0 ? "debug" : "release");
@@ -1585,6 +1594,9 @@ static int cmd_run(int argc, char **argv) {
     po.opt_level = release ? 2 : 0;
     po.native = release;
     po.trap_frames = false;
+    po.check_elision = true;
+    po.artifacts = release;
+    po.jobs = 1;
     po.config = release ? "release" : "debug";
     rc = pkg_prepare(path, &po, &pkg, false);
     if (rc != 0) {

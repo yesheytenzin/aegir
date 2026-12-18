@@ -217,6 +217,7 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
  * underflow/overflow, operand type mismatches, and fallthrough past the end of
  * a function. */
 bool bc_verify(const BcModule *mod, const char **err);
+bool bc_verify_library(const BcModule *mod, const char **err);
 
 void bc_buffer_free(BcBuffer *buf);
 

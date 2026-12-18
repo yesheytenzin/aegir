@@ -14,7 +14,10 @@ and [`docs/internals/trusted-core.md`](trusted-core.md).
    that corrupt files are security bugs.
 3. **Source privacy** — source, manifests, LSP buffers/logs, proof cache,
    package cache, and reports remain under user control; nothing is sent to
-   the network (M5 has no network fetch/registry client).
+   the network except explicit git/registry fetching through argv-only
+   `git`/`curl` over `https://` (or local `file://` fixtures), with bounded
+   responses, hardened tar extraction, checksum verification, and optional
+   Ed25519 signatures pinned by `registry_key`/`$AEGIR_REGISTRY_KEY`.
 4. **Release artifacts and supply chain** — source tarballs, checksums,
    version consistency, pinned CI actions, no unpinned third-party actions;
    path dependencies are local and never execute build scripts.

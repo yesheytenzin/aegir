@@ -290,7 +290,7 @@ def main():
             ("line-limit", b'name = "x"\n' + b'a' * 1024 + b" = 1\n", "E0345"),
             ("build-script", b'name = "x"\nbuild = "sh"\n', "E0345"),
             ("bad-name", b'name = "../escape"\n', "E0345"),
-            ("git-source", b'name = "x"\n[dependencies]\nl = { git = "https://invalid" }\n', "E0346"),
+            ("git-source", b'name = "x"\n[dependencies]\nl = { git = "http://invalid" }\n', "E0346"),
         ]
         for name, content, code in bad_manifest_cases:
             mdir = work / f"badman_{name}"

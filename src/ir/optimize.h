@@ -19,4 +19,8 @@ typedef struct OptStats {
 bool optimize_module(BcModule *mod, int opt_level, bool check_elision,
                      OptStats *stats, const char **err);
 
+/* Same optimizer pipeline for library modules without a required main. */
+bool optimize_module_library(BcModule *mod, int opt_level, bool check_elision,
+                             OptStats *stats, const char **err);
+
 #endif

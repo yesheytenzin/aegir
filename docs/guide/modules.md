@@ -63,14 +63,30 @@ commands: `lang add util --path ../util`, `lang remove util`, `lang update`,
 `lang tree --json`, `lang fetch --locked`, `lang vendor`, `lang vendor
 --check`, `lang build --locked --offline --no-cache`.
 
-`lang.lock` pins dependency names, versions, paths, raw tree hashes, interface
-signature hashes, and features. Editing a dependency tree or manifest makes
-the lock out of date (`E0346`) until `lang update` (or `add`/`remove`/`fetch`/
-`vendor`) regenerates it. `--locked` refuses missing or stale locks; `--offline`
-uses `vendor/<name>` when source paths are unavailable and verifies vendored
-tree hashes. Manifests reject build scripts and deferred remote sources
-(`git`/`registry`/`version`) with `E0345`/`E0346`; no network access is
-performed.
+Dependencies can be local `path`s, `git = "https://..."` (with optional
+`rev`), or static `registry = "https://..."` (with a semver `version`
+constraint); local `file://` fixtures exercise the same fetch/verification
+code in tests. Registry indexes provide per-version archive URLs, `sha256`
+digests, optional Ed25519 `signature`s verified through `registry_key` (PEM),
+and `yanked` flags; version resolution is deterministic and picks the highest
+non-yanked version satisfying all transitive constraints.
+
+`lang.lock` pins dependency names, versions, sources, pinned git commits or
+archive checksums/signatures, tree hashes, interface hashes, and features.
+Editing a dependency tree or manifest makes the lock out of date (`E0346`)
+until `lang update` (or `add`/`remove`/`fetch`/`vendor`) regenerates it.
+`--locked` refuses missing or stale locks; `--offline` uses the local source
+cache or `vendor/<name>` with lock verification. `lang audit` verifies the
+lock and vendor checksums/symlinks. Manifests never allow build scripts; git
+and registry fetches require HTTPS (or `file://` local fixtures), checksums,
+and optional signatures, and archives are hardened against path escapes and
+symlinks.
+
+Package builds emit deterministic per-package interface descriptors and IR
+artifacts, cache generic monomorphizations by instantiation key, and schedule
+independent dependency packages in parallel with `-j N`; changing a dependency
+body rebuilds that package and the final executable without invalidating
+unchanged dependent artifacts, while interface changes invalidate dependents.
 
 See [`spec/modules.md`](../../spec/modules.md),
 [`spec/packages.md`](../../spec/packages.md), and

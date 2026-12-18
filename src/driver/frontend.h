@@ -48,6 +48,8 @@ typedef struct AegirCompile {
     double lex_ms;
     double parse_ms;
     char *entry_path_owned;
+    char *stdlib_dir_cache;
+    char *entry_dir_cache;
     bool checked;
 } AegirCompile;
 

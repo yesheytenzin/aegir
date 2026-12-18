@@ -1176,7 +1176,8 @@ cleanup:
     return ok;
 }
 
-bool bc_verify(const BcModule *mod, const char **err) {
+static bool bc_verify_impl(const BcModule *mod, bool require_main,
+                           const char **err) {
     uint32_t i;
     const char *dummy = NULL;
     if (err == NULL) {
@@ -1187,6 +1188,9 @@ bool bc_verify(const BcModule *mod, const char **err) {
         return vfail(err, "null module");
     }
     if (mod->nfuncs == 0 || mod->funcs == NULL) {
+        if (!require_main && mod != NULL && mod->nfuncs == 0) {
+            return true;
+        }
         return vfail(err, "module has no functions");
     }
     if (mod->main_index >= mod->nfuncs) {
@@ -1211,7 +1215,7 @@ bool bc_verify(const BcModule *mod, const char **err) {
             return false;
         }
     }
-    {
+    if (require_main) {
         const BcFunction *main_fn = &mod->funcs[mod->main_index];
         if ((main_fn->flags & BC_FUNC_EXTERN) != 0 ||
             main_fn->ret_type != TID_I32 || main_fn->nparams != 0) {
@@ -1227,4 +1231,12 @@ bool bc_verify(const BcModule *mod, const char **err) {
         }
     }
     return true;
+}
+
+bool bc_verify(const BcModule *mod, const char **err) {
+    return bc_verify_impl(mod, true, err);
+}
+
+bool bc_verify_library(const BcModule *mod, const char **err) {
+    return bc_verify_impl(mod, false, err);
 }

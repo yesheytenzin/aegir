@@ -2712,11 +2712,13 @@ Spec: §03.15, §04.17.
 
 **Base message:** `invalid package manifest`
 
-**Meaning:** `lang.toml` is missing/unreadable/oversized (>1 MiB or line
->1023 bytes), contains NUL bytes, has malformed tables/keys/values, unknown
-fields/tables (with suggestions), missing/invalid `name`, invalid version or
-compiler constraint, duplicate dependency, a forbidden `build` script key, or
-an invalid feature/dependency name. Emitted by package commands.
+**Meaning:** `lang.toml` (root or dependency/archive manifest) is
+missing/unreadable/oversized (>1 MiB or line >1023 bytes), contains NUL bytes,
+has malformed tables/keys/values, unknown fields/tables (with suggestions),
+missing/invalid `name`, invalid version/compiler constraint/semver constraint,
+multiple or malformed dependency sources, duplicate dependency, a forbidden
+`build` script key, or an invalid feature/dependency name. Emitted by package
+commands and package preparation.
 
 **Fix:** provide a valid manifest (see `spec/packages.md` §15.1).
 
@@ -2735,14 +2737,20 @@ Spec: §15.1.
 
 **Base message:** `package resolution error`
 
-**Meaning:** missing path dependency, dependency cycle/nesting >=32, conflicting
-same-name paths, deferred `git`/`registry`/`version` dependency sources,
-missing (`--locked`) or out-of-date `lang.lock`, vendored hash mismatch,
-unsatisfied `compiler` constraint, undeclared requested feature, or failed
-lock/vendor/copy writes. Emitted by package commands.
+**Meaning:** missing/unavailable path, git, or registry dependency (including
+offline resolution without matching lock/vendor/cache), insecure or malformed
+source URL, dependency cycle/nesting >=32, conflicting same-name
+sources/versions, unsatisfiable semver constraints, failed git/curl fetch,
+archive checksum or Ed25519 signature mismatch, unsafe archive path/symlink or
+oversized archive, missing (`--locked`) or out-of-date `lang.lock`, audit
+lock/vendor mismatch, vendored hash mismatch, unsatisfied `compiler`
+constraint, undeclared requested feature, failed package artifact build, or
+failed lock/vendor/copy writes. Emitted by package commands and package
+preparation.
 
-**Fix:** resolve the dependency/lock/vendor/feature/compiler issue and rerun;
-use `lang update`/`lang vendor` to regenerate lock/vendor state.
+**Fix:** resolve the dependency/version/lock/signature/vendor/feature/
+compiler/artifact issue and rerun; use `lang update`/`lang fetch`/
+`lang vendor`/`lang audit` to repair resolution, lock, and vendor state.
 
 ```toml
 # lang.toml (fixed dependency path)
@@ -2757,7 +2765,7 @@ lib = { path = "../lib" }
 `lang update` then `lang build --locked --offline` verifies `lang.lock` and
 path/vendor trees.
 
-Spec: §15.2, §15.3.
+Spec: §15.2, §15.3, §15.5, §15.7.
 
 ### <a id="R0010"></a>R0010 — array index out of bounds
 

@@ -15,8 +15,11 @@ lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
 * All external input paths are bounded: source 16 MiB, manifests 1 MiB, locks
   8 MiB, dependency trees (depth/entries/files/bytes), LSP frames 8 MiB,
   doc/test/bench inputs, and bytecode decode limits.
-* No network access: packages resolve path dependencies only; `fetch`/
-  `update`/`vendor`/`tree` are local/offline-only (`E0346` otherwise).
+* Package fetching: path dependencies remain local; git and static registry
+  sources are fetched only through argv-only `git`/`curl` over `https://` or
+  local `file://` fixtures, with bounded downloads, hardened tar/tar.gz
+  extraction, SHA-256 checksums, and optional Ed25519 signatures pinned by
+  `registry_key`/`$AEGIR_REGISTRY_KEY`. No package build scripts exist.
 
 ## M5 input boundaries and defenses
 
@@ -29,7 +32,7 @@ lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
 | Linter (`src/tools/lint.c`) | Source files + fix edits | Typed AST only; suppressions require reason; rule codes validated (`W0199`, unknown `--allow/deny` usage exit 2); structured fixes tested to compile; atomic `--fix`; JSON schema deterministic. |
 | Doc tool/tests (`src/tools/doc.c`, `testcmd.c`) | Stdlib doc comments, markdown, test directives, regex | Bounded markdown/code extraction, no shell interpolation, expected-output parsing, temp-dir isolation, per-test timeout, regex compile checked, JSON schema, doc drift check (`lang doc --check`), `--docs` only reads docs/README. |
 | LSP (`src/tools/lsp.c`) | JSON-RPC frames, URIs, edit ranges, in-memory buffers | Content-Length/header/frame bounds (8 MiB), malformed JSON `-32700`, unknown method `-32601`, bad params `-32602`, UTF-16 validation/clamping, incomplete input safe, per-request diagnostics parity with `lang check --json`, stdout protocol-only, logs `$LANG_LSP_LOG`, shared compiler/formatter/lint APIs (no shelling), incremental reparse equality tests. |
-| Packages/cache (`src/tools/pkg.c`, `src/common/sha256.c`) | `lang.toml`, `lang.lock`, path deps, `vendor/`, cache dir/env | Bounded parsers, unknown/duplicate fields (`E0345`), path/name validation (no `..`/abs/separators/empty), cycle/conflict/determinism, features/compiler constraints, `--locked`/`--offline`, SHA-256 lock/vendor/cache verification hard-fail on mismatch/corruption, symlink refusal (`openat`/`O_NOFOLLOW`/lstat), copy size/file caps, atomic writes, no build scripts/network, cache key correctness, adversarial tests in `tests/security`. |
+| Packages/cache (`src/tools/pkg.c`, `pkg_artifact.c`, `pkg_archive.c`, `pkg_semver.c`) | `lang.toml`, `lang.lock`, path/git/registry deps, archives, registry indexes, `vendor/`, artifacts/cache dir/env | Bounded parsers (1 MiB manifests/indexes, 64 MiB archives/downloads, 10k entries, 16 MiB entries), unknown/duplicate fields (`E0345`), path/name validation, deterministic semver, cycle/conflict handling, `--locked`/`--offline`, SHA-256 checksum + optional Ed25519 signature verification, tar path-escape/symlink/device rejection, symlink refusal in vendor, atomic concurrent-safe writes, artifact/executable corruption recovery, no build scripts, argv-only `git`/`curl`/`gzip`/`openssl`, adversarial/local-fixture tests in `tests/security` and `tests/tools/run_pkg_phase3_tests.py`. |
 | Security suite (`tests/security/run_security_tests.py`) | Malicious inputs across boundaries | Runs with timeouts under ASan/UBSan: limits, deep nesting, array/string traps, invalid bytecode, emitted-C injection, path/module sanitization, proof-cache tamper/symlink, manifest/lock limits, build-script rejection, dependency path validation, vendor symlink refusal, corrupt cache hash hard fail, stray-file checks. |
 
 ## Findings (M5)
@@ -48,16 +51,19 @@ lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
 
 ## Residual limitations / deferred
 
-* No network registry/git fetch, so transport/supply-chain authentication is
-  out of scope for M5; path/vendor integrity is SHA-256/local only.
+* Static signed registry index only (no hosted registry API/transparency log);
+  registry signature verification requires a pinned `registry_key` and uses
+  the host `openssl` binary for Ed25519 verification.
 * Tree-sitter CLI validation is optional (fallback structural validator when
   the CLI is not installed); the fallback is test infrastructure, not part of
   the compiled toolchain.
 * Host C compiler, libc/pthreads, linked FFI libraries, and optional external
   SMT solver remain trusted/out of scope per [`trusted-core.md`](trusted-core.md).
-* Incremental/tiered compilation is not implemented; cache hits are whole-
-  binary reuse keyed on all correctness inputs, with corrupt/wrong entries
-  rejected rather than trusted.
+* Package-level interface descriptors, per-package IR artifacts, and
+  monomorphization caching are implemented; native code emission and linking
+  remain whole-program C (cross-package inlining/LTO and LLVM/direct backends
+  remain deferred). Cache/artifact hits are content-hash verified and corrupt
+  entries rebuild.
 
 ## Reporting
 

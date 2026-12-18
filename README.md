@@ -183,12 +183,15 @@ near matches. Common flags: `--color=auto|always|never`, `--no-color`,
 ## Packages and build cache
 
 Single-file programs need no manifest. A directory with `lang.toml` forms a
-package with path dependencies, optional features, a `compiler` constraint, a
-deterministic `lang.lock`, `--locked`/`--offline`, `lang vendor`/`fetch`/`tree`,
-and a content-addressed native build cache under `build/<config>/cache`
-(override `LANG_CACHE`; bypass `--no-cache`). No build scripts, git/registry
-fetching, or network access exist in M5. See
-[`spec/packages.md`](spec/packages.md) and
+package with path, git, and signed static-registry dependencies, deterministic
+semver resolution, optional features, a `compiler` constraint, a deterministic
+`lang.lock`, `--locked`/`--offline`, `lang vendor`/`fetch`/`tree`/`audit`,
+per-package interface descriptors and IR artifacts, cached monomorphizations,
+`-j` parallel package builds, and a content-addressed native build cache under
+`build/<config>/cache` (override `LANG_CACHE`; bypass `--no-cache`). Remote
+sources require HTTPS (or local `file://` fixtures), checksum and optional
+Ed25519 signature verification, and hardened archive extraction; package build
+scripts are never allowed. See [`spec/packages.md`](spec/packages.md) and
 [`docs/internals/packages.md`](docs/internals/packages.md).
 
 ```toml
@@ -257,9 +260,9 @@ Match expressions/wildcards/guards, floats, slices/raw pointers, string
 indexing/ordering operators, reference locals/fields, globals/constants,
 compound assignment, bitwise/shift operators, error values/`?`, exceptions,
 `unchecked`, refinement types, pointer/string/callback FFI, generic concurrency
-payloads/RAII/async/select, git/registry package sources/version solving,
-incremental separate compilation/parallel package builds, formatter config
-files/additional editors, **full-language self-hosting/host-compiler removal**
+payloads/RAII/async/select, hosted registry protocol/module privacy/module
+LTO, formatter config files/additional editors,
+**full-language self-hosting/host-compiler removal**
 (the M5 bootstrap subset compiler is real and fixpoint-verified; see
 `spec/bootstrap.md`), LLVM/direct native backends, and LTO/PGO remain explicitly
 deferred in [`spec/features.toml`](spec/features.toml) and

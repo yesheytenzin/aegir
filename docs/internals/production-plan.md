@@ -1,6 +1,6 @@
 # Production readiness plan (post-M5)
 
-Status: **Phase 0 measurement baseline + initial runtime-cost slice landed; Phase 1 safety work next**
+Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety work next**
 Last updated: 2026-12-19
 Starting point: `0.6.0-m5`
 

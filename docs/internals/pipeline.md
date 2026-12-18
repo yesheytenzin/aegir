@@ -129,8 +129,8 @@ string/buffer primitives, threads/channels/mutex/atomics, and trap frames
 See `spec/00-overview.md` §00.6 and the `deferred.*` rows in
 `spec/features.toml`: LLVM/direct-machine-code backend, slices/pointers/generic
 collections of non-Copy types, closures/iterators/operators, traits,
-destructors/allocator interfaces, async/M:N runtime, network registry/git
-package fetch, incremental/tiered compilation, external package code execution,
-and self-hosting beyond the M0 bootstrap lane. LSP features listed as
+destructors/allocator interfaces, async/M:N runtime, hosted registry protocol
+and module privacy, distributed caches, external package code execution, and
+self-hosting beyond the M0 bootstrap lane. LSP features listed as
 deferred in `spec/tooling.md` (rename/refactor across workspace, semantic
 tokens push, code lenses) are not implemented.

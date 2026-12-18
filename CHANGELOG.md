@@ -3,9 +3,37 @@
 All notable changes to Aegir are documented here. Versions use
 `MAJOR.MINOR.PATCH-mN` pre-1.0; see `docs/internals/release-process.md`.
 
-## [Unreleased]
+## [Unreleased] - 2026-12-19
 
 ### Added
+
+- Phase 3 production package/compile architecture: stable per-package
+  interface descriptors (`aegir-interface 1`: exports, types, generic
+  signatures, ABI/layout hashes), content-addressed per-package normalized IR
+  artifacts keyed by compiler/IR/ABI/target/flags/features/source/dependency
+  interface hashes, monomorphization cache keyed by template source +
+  instantiation, DAG-scheduled `-j` parallel package artifact builds,
+  incremental invalidation (body-only dependency changes keep dependent
+  artifacts stable), deterministic artifact/cache tests, and corruption/
+  concurrency recovery. Spec/docs updated in `spec/packages.md` §15.4–§15.8
+  and `spec/modules.md` §14.3.
+- Production package manager: deterministic semver version solving across
+  registry constraints; git dependencies pinned to commits; static registry
+  HTTPS/`file://` fetches with SHA-256 checksums and optional Ed25519
+  signatures (`registry_key`/`$AEGIR_REGISTRY_KEY`); `lang audit`; hardened
+  tar/tar.gz archive extraction rejecting absolute/`..` paths, symlinks,
+  links/devices, and oversized entries; explicit no-build-script policy;
+  local-fixture tests with no external network (`tests/tools/run_pkg_phase3_tests.py`).
+- Restored the documented `stdlib/core` module (`core_min_i64`, `core_max_i64`,
+  `core_clamp_i64`, `core_abs_i64`, `core_i64_to_i32`,
+  `core_i64_to_i32_trunc`, `core_i64_checked_add`) with generated docs and
+  doc tests, required by `math` and the compile benchmark suite.
+- Frontend hot-path reduction: stdlib and entry directories resolved once per
+  compilation instead of per import, interface descriptor parse caching by
+  source hash, and cached dependency package artifacts.
+- `spec/budgets.toml` tightened to production compile targets (hello check
+  <10 ms, native hello build <100 ms, cold stdlib/medium/generic <1 s, cache
+  hit <100 ms, incremental edit <200 ms) with justification.
 
 - Bootstrap compiler Phase 4 progress: runtime contracts `requires`/`ensures`
   (with `result`/`old(param)`) and `while` `invariant`/`decreases` with
@@ -45,6 +73,18 @@ All notable changes to Aegir are documented here. Versions use
   `docs/internals/trusted-core.md`, `docs/internals/release-process.md`,
   `docs/reference/stability.md`, `benchmarks/README.md`, README, and
   `scripts/ci-local.sh`/CI are updated accordingly.
+
+### Changed
+
+- Package cache keys now include IR/ABI/target/check-elision hashes in
+  addition to compiler/flags/features/source/dependency-interface/lock hashes.
+- `lang.lock` gains `git`/`rev` and `registry`/`checksum`/`signature` fields
+  for remote sources; path-dependency lock entries remain compatible.
+- Package tree hashes exclude the generated `lang.lock` so lock refresh after
+  a dependency body change does not spuriously invalidate dependent package
+  artifacts while executable cache keys still include the lock hash.
+- Deferred `git`/`registry`/`version` manifest rejection replaced by the
+  production source/resolution implementation; old tests updated.
 
 ### Fixed
 
@@ -113,57 +153,3 @@ All notable changes to Aegir are documented here. Versions use
 - Debug info and tooling: bytecode v4 line/column tables, native `#line`
   directives with `cc -g`, source-located trap frames (innermost→outermost,
   capped), `rt_set_loc`/`rt_frame_enter` runtime support, stable-order stage
-  timings (`-v`/`--json -v`), versioned `--json` diagnostics schema, internal
-  error context lines, and `docs/internals/debugging.md`.
-- Security and CI/release engineering: `docs/internals/security.md`,
-  `trusted-core.md`, `release-process.md`, updated `unsafe-audit.md`,
-  `SECURITY.md`, `CONTRIBUTING.md`, `scripts/ci-local.sh`, `scripts/release.sh`
-  (reproducible tarballs + SHA-256 + `--dry-run`), forbidden-call static
-  check, security regression suite (`tests/security/`), debug/gdb suite
-  (`tests/debug/`), verify suite (`tests/verify/`), examples check, GitHub
-  CI and nightly workflows, and `make gate`/`ci-local`.
-- New example `examples/m3_tour.agr`; new reference interpreter contract,
-  frame, and verification-aware execution support.
-- 4 new keywords (`requires`, `ensures`, `invariant`, `decreases`; 29 total),
-  2 new grammar productions, 1 new compile diagnostic (`E0333`), 4 new runtime
-  traps (`R0006`–`R0009`), 3 new conformance areas, new unit/security/verify/
-  debug/golden tests; budgets updated and justified in `spec/budgets.toml`.
-
-### Changed
-
-- Version bumped to `0.4.0-m3`; bytecode/IR version bumped to 4; runtime ABI
-  version bumped to 2.
-- Trap stderr now includes source-located Aegir frames after the unchanged
-  first `runtime error[R####]: <message>` line.
-- Diagnostics render source lines longer than 512 bytes with `...` (headers,
-  columns, and JSON spans unaffected).
-- `lang verify` cache/report I/O uses `O_NOFOLLOW`, bounded reads, and ignores
-  tampered/corrupt cache entries.
-- `--json` is supported on `check`, `build`, `run`, and `verify`; `--json`
-  with `--emit` is a usage error.
-- Existing M2 behavior preserved: conformance (VM/ref/native), FFI, goldens,
-  properties, fuzz, TSan, and benchmarks remain green.
-
-### Fixed
-
-- Oversized-file `E0205` path no longer double-frees input bytes and no longer
-  writes unbounded source lines to stderr.
-- `spec-check` and feature matrix updated for M3: removed
-  `deferred.contracts_verify`, added accepted contract/verify/debug/security
-  rows, and kept deferred probes rejecting unimplemented features.
-
-## [0.3.0-m2] - 2026-12-17
-
-- M2: native C backend, bytecode IR v3, runtime/FFI (value-only `extern "C"`),
-  OS-thread concurrency (spawn/channels/mutex/atomics), optimizer, fuzz/
-  property/golden/benchmark/TSan gates, spec/grammar/features/docs updates.
-
-## [0.2.0-m1] - 2026-12-17
-
-- M1: user structs/enums, match, casts, ownership/moves/references, reference
-  checking and diagnostic registry expansion.
-
-## [0.1.0-m0] - 2026-12-17
-
-- M0: initial compiler, lexer/parser/typechecker, bytecode VM, conformance
-  suite, normative spec/grammar, docs, fuzz/verification scaffolding.

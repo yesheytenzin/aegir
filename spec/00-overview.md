@@ -207,7 +207,7 @@ remain deferred here.
 | Memory/FFI | RC/Arc, allocators as language syntax, destructors/`drop`, `unchecked` blocks, GC (never in the default model), escaping references, pointer/string/callback FFI, ownership transfer across FFI |
 | Concurrency | Send/Share opt-out/impl traits, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, RAII mutex guards, non-seq_cst atomic orderings |
 | Errors/verification | error values/`?`, exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification |
-| Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, incremental separate compilation/parallel package compilation, full-language self-hosting/host-compiler removal, remote/git/registry package fetching, version solving, release artifact signing, formatter config files/additional editor packages |
+| Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, distributed/remote caches, full-language self-hosting/host-compiler removal, hosted registry protocol/module privacy, release artifact signing, formatter config files/additional editor packages |
 
 Reserved words for deferred features are not added in M5; only the 31 keywords
 in §01.5 are reserved (M4 appended `import` and `for`; M5 adds none). New
