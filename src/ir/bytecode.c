@@ -94,6 +94,10 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "array_set_local",
     "slot_load",
     "slot_store",
+    "array_get_nc",
+    "array_set_local_nc",
+    "slot_get_opt",
+    "slot_try_push",
 };
 
 const char *bc_op_name(BcOp op) {

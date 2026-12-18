@@ -99,6 +99,8 @@ Thirty-nine builtin functions are predeclared in the function namespace
 | `buf_free` | `buf` | `void` |
 | `slot_load` | `buf`, `i64` (plus explicit type argument `[T]`) | `T` (T Copy scalar or `str`) |
 | `slot_store` | `buf`, `i64`, `T` (plus explicit type argument `[T]`) | `void` (T Copy scalar or `str`) |
+| `slot_get_opt` | `buf`, `i64` index, `i64` length (plus explicit `[T]`) | `Option[T]` (`None` if index is outside `0..min(length, capacity)`) |
+| `slot_try_push` | `buf`, `i64` index, `i64` cap, `T` (plus explicit `[T]`) | `i64` (`index + 1` after storing when `index < min(cap, capacity)`, else `-1`) |
 | `eprint_str` | `str` | `void` |
 | `eprint_nl` | none | `void` |
 | `fs_read_file` | `str`, `&mut str` | `bool` |
@@ -746,9 +748,16 @@ The M4 builtin functions added in §03.2 have the following typing:
   standard error; deterministic relative to `print_*` ordering within one
   thread (both unbuffered).
 * `buf_new() -> buf`, `buf_reserve(buf, i64) -> void`, `buf_free(buf) -> void`,
-  `slot_load[T](buf, i64) -> T`, `slot_store[T](buf, i64, T) -> void`: runtime
-  slot-buffer handle used by the in-language collections. `slot_load` and
-  `slot_store` MUST be called with exactly one explicit type argument `T`
+  `slot_load[T](buf, i64) -> T`, `slot_store[T](buf, i64, T) -> void`,
+  `slot_get_opt[T](buf, i64, i64) -> Option[T]`, and
+  `slot_try_push[T](buf, i64, i64, T) -> i64`: runtime slot-buffer handle used
+  by the in-language collections. The `slot_get_opt` helper returns `None`
+  when `index < 0`, `length <= 0`, `index >= length`, or `index` is beyond the
+  runtime buffer capacity; otherwise it returns `Some(slot_load[T](buf, index))`.
+  The `slot_try_push` helper stores `value` at `index` and returns `index + 1`
+  only when `0 <= index < cap` and `0 <= index < buffer capacity`; otherwise it
+  changes nothing and returns `-1`. Both are memory-safe checked operations
+  with no unchecked access. All four MUST be called with exactly one explicit type argument `T`
   and `T` must be a Copy scalar type or `str` (`E0342` wrong type-argument
   count; `E0343` non-Copy-scalar type). A missing type argument is `E0342` at
   the callee. `buf_reserve` accepts a non-negative capacity (negative capacity

@@ -1,0 +1,29 @@
+// test: optimizer inlining and proof-backed check elision
+// expect: 31
+// expect: 7
+// expect: 5
+// expect: 40
+i32 inc(i32 x) {
+    return x + 1;
+}
+i64 div_pos(i64 a, i64 b) {
+    if (b > 0) {
+        return a / b;
+    }
+    return 0;
+}
+i64 bounded_inc(i64 len, i64 cap) {
+    if (len < cap) {
+        return len + 1;
+    }
+    return 0;
+}
+i32 main() {
+    i32[4] a = [10, 20, 30, 40];
+    i64 i = 2;
+    print_i32(inc(a[i])); print_nl();
+    print_i64(div_pos(14, 2)); print_nl();
+    print_i64(bounded_inc(4, 5)); print_nl();
+    print_i32(a[3]); print_nl();
+    return 0;
+}

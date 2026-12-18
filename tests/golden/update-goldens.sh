@@ -9,4 +9,6 @@ cd "$ROOT"
 "$LANG_BIN" build --emit=c examples/tour/hello.agr > tests/golden/c/hello.c
 "$LANG_BIN" build --emit=ir -O0 examples/tour/arithmetic.agr > tests/golden/ir/arithmetic_o0.ir
 "$LANG_BIN" build --emit=c -O0 examples/tour/arithmetic.agr > tests/golden/c/arithmetic_o0.c
+"$LANG_BIN" build --emit=ir -O2 tests/golden/inputs/optimizer_checks.agr > tests/golden/ir/optimizer_checks.ir
+"$LANG_BIN" build --emit=c -O2 tests/golden/inputs/optimizer_checks.agr > tests/golden/c/optimizer_checks.c
 echo "goldens: updated"

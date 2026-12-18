@@ -779,17 +779,41 @@ static void rt_track_register_atexit(void) {
     (void)atexit(rt_track_cleanup);
 }
 
-static void *rt_track_alloc(size_t size) {
+static void *rt_alloc_zeroed(size_t size) {
+    size_t bytes = size == 0 ? 1u : size;
+    rt_alloc_fn fn;
+    void *ctx;
+    void *ptr;
+    (void)pthread_mutex_lock(&rt_alloc_mu);
+    fn = rt_alloc_hook;
+    ctx = rt_alloc_ctx;
+    if (fn != NULL) {
+        ptr = fn(bytes, ctx);
+        if (ptr != NULL) {
+            memset(ptr, 0, bytes);
+        }
+    } else {
+        ptr = calloc(1u, bytes);
+    }
+    if (ptr != NULL) {
+        rt_allocs++;
+        rt_bytes += (uint64_t)bytes;
+    }
+    (void)pthread_mutex_unlock(&rt_alloc_mu);
+    return ptr;
+}
+
+static void *rt_track_alloc_raw(size_t size, bool zeroed) {
     void *ptr;
     RtTrackNode *node;
     pthread_once(&rt_track_once, rt_track_register_atexit);
-    ptr = rt_alloc(size == 0 ? 1u : size);
+    ptr = zeroed ? rt_alloc_zeroed(size) : rt_alloc(size == 0 ? 1u : size);
     if (ptr == NULL) {
         return NULL;
     }
     node = (RtTrackNode *)malloc(sizeof(RtTrackNode));
     if (node == NULL) {
-        free(ptr);
+        rt_free(ptr);
         return NULL;
     }
     node->ptr = ptr;
@@ -798,6 +822,14 @@ static void *rt_track_alloc(size_t size) {
     rt_track_head = node;
     (void)pthread_mutex_unlock(&rt_track_mu);
     return ptr;
+}
+
+static void *rt_track_alloc(size_t size) {
+    return rt_track_alloc_raw(size, false);
+}
+
+static void *rt_track_alloc_zeroed(size_t size) {
+    return rt_track_alloc_raw(size, true);
 }
 
 static void rt_track_free(void *ptr) {
@@ -848,7 +880,8 @@ void rt_buf_reserve(RtBuf *buf, int64_t capacity) {
     if (new_cap > (uint64_t)(SIZE_MAX / RT_BUF_SLOT_SIZE)) {
         rt_trap(RT_TRAP_R0013);
     }
-    next = (uint8_t *)rt_track_alloc((size_t)new_cap * RT_BUF_SLOT_SIZE);
+    next = (uint8_t *)rt_track_alloc_zeroed((size_t)new_cap *
+                                             RT_BUF_SLOT_SIZE);
     if (next == NULL) {
         rt_trap(RT_TRAP_R0013);
     }
@@ -856,10 +889,6 @@ void rt_buf_reserve(RtBuf *buf, int64_t capacity) {
     if (buf->slots != NULL && old_cap > 0) {
         size_t copy_cap = (size_t)(old_cap < new_cap ? old_cap : new_cap);
         memcpy(next, buf->slots, copy_cap * RT_BUF_SLOT_SIZE);
-        memset(next + copy_cap * RT_BUF_SLOT_SIZE, 0,
-               ((size_t)new_cap - copy_cap) * RT_BUF_SLOT_SIZE);
-    } else {
-        memset(next, 0, (size_t)new_cap * RT_BUF_SLOT_SIZE);
     }
     if (buf->slots != NULL) {
         rt_track_free(buf->slots);

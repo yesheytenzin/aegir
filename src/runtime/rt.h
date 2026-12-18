@@ -306,10 +306,14 @@ void rt_thread_join(RtThread *thread);
 void rt_thread_detach(RtThread *thread);
 
 /* Dynamic value-slot buffer used by stdlib collections (buf builtin type).
- * Slots are 16 bytes (enough for bool/i32/i64/u32/u64/str view values) and
- * are bounds-checked on access (R0010). Capacities are slot counts. Buffers
- * and concatenated strings are tracked and released at process exit if the
- * program did not free them explicitly. */
+ * Capacities are slot counts; storage reserves RT_BUF_SLOT_SIZE (16) bytes
+ * per slot, enough for any Copy scalar (bool/i32/i64/u32/u64) or a 16-byte
+ * str view. Accesses use the element width of T as their slot stride
+ * (stride = sizeof(T), <= 16), so scalar collections stay compact while str
+ * views fit in a single slot. A buffer is intended for one element width at a
+ * time (as guaranteed by Vec/Map/Set). Slots are bounds-checked on access
+ * (R0010). Buffers and concatenated strings are tracked and released at
+ * process exit if the program did not free them explicitly. */
 #define RT_BUF_SLOT_SIZE 16u
 typedef struct RtBuf {
     uint8_t *slots;
@@ -328,10 +332,12 @@ static inline void rt_buf_get_fast(RtBuf *buf, int64_t index, void *dst,
     if (buf == NULL || dst == NULL || size == 0 || size > RT_BUF_SLOT_SIZE) {
         rt_trap(RT_TRAP_R0000);
     }
-    if (index < 0 || (uint64_t)index >= buf->cap || buf->slots == NULL) {
+    /* A single unsigned compare rejects negative indices and >= capacity. */
+    if ((uint64_t)index >= buf->cap) {
         rt_trap(RT_TRAP_R0010);
     }
-    memcpy(dst, buf->slots + (size_t)index * RT_BUF_SLOT_SIZE, size);
+    /* cap > 0 implies buf->slots != NULL (maintained by reserve/free). */
+    memcpy(dst, buf->slots + (size_t)index * size, size);
 }
 
 static inline void rt_buf_set_fast(RtBuf *buf, int64_t index, const void *src,
@@ -339,10 +345,10 @@ static inline void rt_buf_set_fast(RtBuf *buf, int64_t index, const void *src,
     if (buf == NULL || src == NULL || size == 0 || size > RT_BUF_SLOT_SIZE) {
         rt_trap(RT_TRAP_R0000);
     }
-    if (index < 0 || (uint64_t)index >= buf->cap || buf->slots == NULL) {
+    if ((uint64_t)index >= buf->cap) {
         rt_trap(RT_TRAP_R0010);
     }
-    memcpy(buf->slots + (size_t)index * RT_BUF_SLOT_SIZE, src, size);
+    memcpy(buf->slots + (size_t)index * size, src, size);
 }
 
 /* String primitives (UTF-8 bytes; indexing is byte-based). */

@@ -144,6 +144,7 @@ i32 main() {
 * `eprint_str(str)`/`eprint_nl()` write to stderr unbuffered.
 * `buf_new()->buf`, `buf_reserve(buf,i64)->void` (negative `R0010`,
   overflow/OOM `R0013`), `buf_free(buf)->void`,
+  `slot_get_opt[T](buf,i64,i64)->Option[T]`, `slot_try_push[T](buf,i64,i64,T)->i64`,
   `slot_load[T](buf,i64)->T`, `slot_store[T](buf,i64,T)->void` (T Copy scalar
   or `str`; out-of-range slot `R0010`).
 

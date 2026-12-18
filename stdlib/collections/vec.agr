@@ -95,19 +95,29 @@ Vec[T] vec_with_capacity[T](i64 capacity) {
 /// }
 /// ```
 void vec_push[T](&mut Vec[T] self, T value) {
-    if (self.len == self.cap) {
-        if (self.cap > 1073741824) {
+    i64 len = self.len;
+    i64 cap = self.cap;
+    i64 next_len = slot_try_push[T](self.data, len, cap, value);
+    if (next_len >= 0) {
+        self.len = next_len;
+        return;
+    }
+    if (len == cap) {
+        if (cap > 1073741824) {
             assert(false);
         }
-        i64 next_cap = self.cap * 2;
+        i64 next_cap = cap * 2;
         if (next_cap < 4) {
             next_cap = 4;
         }
         buf_reserve(self.data, next_cap);
         self.cap = next_cap;
+        slot_store[T](self.data, len, value);
+        self.len = len + 1;
+        return;
     }
-    slot_store[T](self.data, self.len, value);
-    self.len = self.len + 1;
+    slot_store[T](self.data, len, value);
+    self.len = len + 1;
 }
 
 /// Return a copy of the element at `index`, or None when out of range.
@@ -128,10 +138,7 @@ void vec_push[T](&mut Vec[T] self, T value) {
 /// }
 /// ```
 Option[T] vec_get[T](&Vec[T] self, i64 index) {
-    if (index < 0 || index >= self.len) {
-        return Option[T]::None;
-    }
-    return Option[T]::Some(slot_load[T](self.data, index));
+    return slot_get_opt[T](self.data, index, self.len);
 }
 
 /// Replace the element at `index`. Returns false when out of range.

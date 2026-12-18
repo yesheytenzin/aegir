@@ -101,36 +101,71 @@ lines; it is deterministic and used for goldens (`tests/golden/ir/`).
 
 ## §12.3 Optimizer (`-O1`/`-O2`, default `-O2`)
 
-The default release pipeline runs only cheap, deterministic passes over the
-verified module:
+The default release pipeline runs deterministic passes over the verified
+typed bytecode/CFG module. `-O0` disables all front-end passes; `-O1`/`-O2`
+run the pipeline below; `-O3` runs the same verified passes and maps only the
+host C compiler flag to `-O3`. The verifier runs before the pipeline, before
+and after every pass, and after the pipeline; any failure is internal `E0000`.
 
-1. **Constant folding:** adjacent constant pushes followed by unary, binary,
-   or cast instructions whose operation does not trap are folded to a single
-   constant push. Operations that would trap (`R0001`/`R0002`) are preserved.
-   Both operands must be non-jump-target instructions; branch targets are
-   remapped after rewrites.
-2. **Dead-code/NOP removal:** unreachable instructions after terminators and
-   `BC_NOP` instructions are removed and jump targets remapped.
-3. **Push/pop elimination** for adjacent constant pushes followed by `pop`.
-4. **Proof-backed identity check elision** (disabled by
-   `--no-check-elision`): each of the following is semantics-preserving
-   because the constant identity/annihilator cannot overflow, divide by zero,
-   or trap on `min / -1`/`min % -1`:
-   * `x + 0`, `x - 0`, `x * 1`, `x / 1` -> `x`;
-   * `x * 0` and `x % 1` -> `pop x; push 0` of the same integer type.
+1. **Reachability cleanup:** unreachable instructions and `BC_NOP`s are
+   removed and jump targets remapped (DCE), after which the module is verified.
+2. **Small-function inlining:** direct calls to non-extern, non-recursive
+   callees with at most 64 instructions and 32 locals are inlined when the
+   caller remains within 4096 instructions and 512 locals. Callee locals are
+   appended/remapped, jumps patched, and returns converted to jumps to the
+   continuation. Inlining preserves traps and contracts and never crosses
+   recursive cycles. `--trap-frames` builds disable inlining so native trap
+   reports keep the exact VM/reference call frames and source locations.
+3. **Peephole constant folding and copy reduction:** constants are folded for
+   unary, binary, cast, and compare operations only when the operation cannot
+   trap; signed overflow and div/mod traps (`R0001`/`R0002`) are preserved.
+   Identity/annihilator elision (when check elision is enabled) removes
+   `x + 0`, `x - 0`, `x * 1`, `x / 1`, and replaces `x * 0`/`x % 1` with
+   `pop x; push 0` of the same integer type; `x / 0`, `x % 0`, `x / -1`,
+   `x % -1` may trap and are never elided. Local constant/copy forwarding and
+   scalar replacement eliminate redundant `load; pop`, self-copies,
+   self-stores, and scalar local copy/constant chains within straight-line
+   regions; state resets at branches, joins, calls, references, and stores.
+   Adjacent constant `push; pop` and dead `NOP`s are removed.
+4. **Dead-code removal:** unreachable instructions after terminators and
+   branches are removed and jump targets remapped.
+5. **Proof-backed check elision** (disabled by `--no-check-elision`): the
+   range/flow analysis in `src/ir/analyze.c` tracks signed/unsigned integer
+   intervals through locals, stack values, casts, arithmetic, comparisons,
+   branch refinements, and fixed-array accesses. It marks proven-safe sites:
+   * signed `neg`/`add`/`sub`/`mul` whose operand intervals prove the result
+     fits the type (`BC_PROOF_OVERFLOW`);
+   * `div`/`mod` whose divisor interval excludes zero and, for signed
+     operations, cannot be `min / -1` or `min % -1` (`BC_PROOF_DIV`);
+   * `array_get`/`array_set_local` whose index interval proves
+     `0 <= i < array_len` (`BC_PROOF_BOUNDS`).
 
-   `x / 0`, `x % 0`, signed `x / -1`, and `x % -1` are never elided (they may
-   trap) and remain in the IR. Elisions are counted in optimizer stats and
-   exercised by unit/conformance tests; flipping the constant (non-identity)
-   restores the operation.
+   Only these proven sites are rewritten: checked arithmetic/division uses
+   the `BC_OPF_NOCHECK` operand flag (`BC_OPF_NOCHECK = 1`), and proven array
+   accesses become `BC_ARRAY_GET_NC`/`BC_ARRAY_SET_LOCAL_NC`. The verifier
+   does not trust these encodings: if a function contains any flagged or
+   `*_NC` instruction, `bc_verify` re-runs `bc_analyze_checks` and rejects the
+   module unless the matching proof bit is present at that instruction
+   (`unproven check elision`). Unproven operations keep checked runtime
+   helpers and traps. Analysis capacity is bounded (128 locals, 64 stack
+   slots, 2,000,000 state cells, bounded fixpoint iterations); functions over
+   the limits keep all checks. Optimized C emits signed elided operations as
+   defined unsigned wrapping bit operations and direct division/modulo only
+   after the verifier accepted the proof; the VM continues to execute the
+   checked operation as defense in depth.
 
-The verifier runs before the pipeline, after each peephole pass, and after
-each DCE pass; any failure is internal `E0000`. `-O3` maps to the same
-verified front-end passes with `cc -O3`; no unverified/unsafe front-end
-optimization is performed, and there is no fast-math. Expensive front-end
-passes (whole-program inlining, LICM, auto-vectorization) are deferred; the
-system C compiler provides most optimization. `-O0` disables all front-end
-passes; generated C is still verified and layout-asserted.
+   Elisions, inlining, folding, copy reduction, and removed instructions are
+   counted in `OptStats` totals and per-function `BcFunction.opt_*` counters;
+   `lang build -v` prints per-function optimizer statistics to stderr.
+
+Contracts remain runtime-checked in all engines; proof-backed elision above
+does not remove `BC_CONTRACT_CHECK`. Expensive passes such as loop-invariant
+code motion, cross-function inlining beyond the small-function threshold,
+SSA-based global value numbering, auto-vectorization, and slot-capacity
+elision across aggregate alias state are deferred; the host C compiler
+performs the remaining local optimization. Backend tiering (optional
+LLVM/PGO/LTO for peak hot code) is documented in
+`docs/internals/backend-tiering.md` and never replaces the default C path.
 
 ## §12.4 Runtime (`librt`) ABI and memory layout
 
@@ -213,6 +248,18 @@ offset `align_up(4, union_align)`, and total size padded to
 `offsetof` assertions matching this module. Struct field and enum payload
 types remain restricted to `bool`/`i32`/`i64`/`u32`/`u64`/`str` (E0328); FFI
 structs additionally exclude `str` (§11.2).
+
+**Slot buffers (`buf`):** `buf_new` creates a zeroed empty handle;
+`buf_reserve(buf, capacity)` reserves `capacity` slots of
+`RT_BUF_SLOT_SIZE` (16) bytes each, overlapping with growth copies and lazy
+zeroing on the default allocator path; negative capacity traps `R0010` and
+overflow/out-of-memory traps `R0013`. `slot_load[T]`/`slot_store[T]` access
+each slot at stride `sizeof(T)` for Copy scalars (`bool`/`i32`/`i64`/`u32`/
+`u64`) or 16 bytes for `str`, and bounds-check against the buffer capacity
+(`R0010`); capacity greater than zero implies storage is allocated. Buffers
+are intended for a single element width (as guaranteed by `Vec`/`Map`/`Set`),
+and `buf_free` releases storage idempotently. These layouts are internal to
+generated C and `librt` (runtime ABI 4).
 
 ## §12.5 Security, determinism, and resource bounds
 

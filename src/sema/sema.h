@@ -49,10 +49,12 @@ typedef enum BuiltinId {
     BI_FS_EXISTS,
     BI_ARG_COUNT,
     BI_ARG_AT,
+    BI_SLOT_GET_OPT,
+    BI_SLOT_TRY_PUSH,
     BI_COUNT
 } BuiltinId;
 
-#define SEMA_MAX_BUILTIN_PARAMS 3u
+#define SEMA_MAX_BUILTIN_PARAMS 4u
 
 typedef struct BuiltinParam {
     TypeId type;

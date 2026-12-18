@@ -10,6 +10,12 @@
 #     for the bootstrap compiler's file/argument access; no compiler-private C
 #     helpers are added. Channel/mutex/atomic operations reuse existing
 #     builtins. No new keywords or grammar productions are added in M5.
+#   - Phase 2 production optimizer/collections update: +2 safe slot helpers
+#     (`slot_get_opt[T]` combines length/capacity bounds into one checked
+#     Option lookup; `slot_try_push[T]` performs a checked capped-slot store
+#     returning the new length or -1) => 41. Both are fully bounds-checked
+#     and avoid duplicate checks in hot stdlib collections without adding
+#     unchecked access or language syntax.
 #   - +1 compile diagnostic (`E0347` removed or changed syntax) => 61, with a
 #     migration hint for prior-milestone identifiers that became reserved.
 #   - +1 lint warning (`W0200` use of deprecated item) => 8 (tracked in
@@ -47,7 +53,7 @@
 schema = 1
 max_keywords = 31
 max_grammar_productions = 80
-max_builtin_functions = 39
+max_builtin_functions = 41
 max_compile_diagnostics = 61
 max_runtime_traps = 14
 max_lint_warnings = 8

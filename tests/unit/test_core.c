@@ -6,9 +6,12 @@
 
 #include "codegen/emit_c.h"
 #include "common/arena.h"
+#include "common/diag.h"
 #include "common/util.h"
 #include "ir/bytecode.h"
+#include "driver/frontend.h"
 #include "ir/layout.h"
+#include "ir/lower.h"
 #include "ir/optimize.h"
 #include "runtime/rt.h"
 #include "vm/vm.h"
@@ -667,6 +670,233 @@ static void test_optimizer_and_emitter(void) {
     bc_module_destroy(&m);
 }
 
+static BcModule *compile_text_module(const char *text, const char *name) {
+    AegirCompile c;
+    Diag diag;
+    int err_no = 0;
+    const char *err = NULL;
+    BcModule *mod = NULL;
+    aegir_compile_init(&c);
+    diag_clear(&diag);
+    if (aegir_compile_load_text(name, (const uint8_t *)text,
+                                strlen(text), &c, &diag, &err_no, true) != 0) {
+        aegir_compile_destroy(&c);
+        return NULL;
+    }
+    if (aegir_compile_check(&c, &diag) != 0) {
+        aegir_compile_destroy(&c);
+        return NULL;
+    }
+    if (!ir_lower_program(c.prog, c.vsrc != NULL ? c.vsrc : &c.src, &mod,
+                          &err)) {
+        aegir_compile_destroy(&c);
+        return NULL;
+    }
+    aegir_compile_destroy(&c);
+    return mod;
+}
+
+static void destroy_text_module(BcModule *mod) {
+    if (mod != NULL) {
+        bc_module_destroy(mod);
+        free(mod);
+    }
+}
+
+static bool module_has_call_to(const BcModule *mod, const char *name) {
+    uint32_t fi;
+    for (fi = 0; fi < mod->nfuncs; fi++) {
+        const BcFunction *fn = &mod->funcs[fi];
+        uint32_t pc;
+        if (fn->name_len != strlen(name) ||
+            memcmp(fn->name, name, fn->name_len) != 0) {
+            continue;
+        }
+        {
+            uint32_t caller;
+            for (caller = 0; caller < mod->nfuncs; caller++) {
+                const BcFunction *cf = &mod->funcs[caller];
+                for (pc = 0; pc < cf->code_len; pc++) {
+                    if ((BcOp)cf->code[pc].op == BC_CALL &&
+                        cf->code[pc].operand == fi) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+static void test_optimizer_proofs_and_inlining(void) {
+    const char *err = NULL;
+    OptStats stats;
+    BcModule *m;
+    VmResult vr;
+
+    /* Small functions are inlined and bounded branch arithmetic is elided. */
+    m = compile_text_module(
+        "i64 bump(i64 len, i64 cap) {\n"
+        "    if (len < cap) {\n"
+        "        return len + 1;\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n"
+        "i32 main() {\n"
+        "    return bump(1, 2) as i32;\n"
+        "}\n",
+        "unit_inline.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.inlined >= 1u);
+        CHECK(stats.overflow_elided >= 1u);
+        CHECK(!module_has_call_to(m, "bump"));
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 2);
+        destroy_text_module(m);
+    }
+
+    /* --no-check-elision keeps the runtime overflow check. */
+    m = compile_text_module(
+        "i64 bump(i64 len, i64 cap) {\n"
+        "    if (len < cap) {\n"
+        "        return len + 1;\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n"
+        "i32 main() {\n"
+        "    return bump(1, 2) as i32;\n"
+        "}\n",
+        "unit_noelide.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, false, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.overflow_elided == 0u);
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 2);
+        destroy_text_module(m);
+    }
+
+    /* Unsound overflow elision is impossible (analysis leaves overflow ops
+     * checked and runtime still traps R0002). */
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    i64 x = 9223372036854775807;\n"
+        "    return (x + 1) as i32;\n"
+        "}\n",
+        "unit_overflow_trap.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.overflow_elided == 0u);
+        vr = vm_run(m);
+        CHECK(vr.trapped && vr.trap == VM_TRAP_R0002);
+        destroy_text_module(m);
+    }
+
+    /* Positive divisor proof elides division checks. */
+    m = compile_text_module(
+        "i64 divpos(i64 a, i64 b) {\n"
+        "    if (b > 0) {\n"
+        "        return a / b;\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n"
+        "i32 main() {\n"
+        "    return divpos(6, 3) as i32;\n"
+        "}\n",
+        "unit_div.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.div_elided >= 1u);
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 2);
+        destroy_text_module(m);
+    }
+
+    /* Division by a possibly-zero value is never elided and still traps. */
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    i64 a = 6;\n"
+        "    i64 b = 0;\n"
+        "    return (a / b) as i32;\n"
+        "}\n",
+        "unit_div_trap.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.div_elided == 0u);
+        vr = vm_run(m);
+        CHECK(vr.trapped && vr.trap == VM_TRAP_R0001_DIV);
+        destroy_text_module(m);
+    }
+
+    /* Constant indices into fixed arrays are proven in range. */
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    i32[4] a = [10, 20, 30, 40];\n"
+        "    i64 i = 2;\n"
+        "    return a[i];\n"
+        "}\n",
+        "unit_bounds.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.bounds_elided >= 1u);
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 30);
+        destroy_text_module(m);
+    }
+
+    /* Out-of-range fixed array access is never elided and still traps. */
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    i32[4] a = [10, 20, 30, 40];\n"
+        "    i64 i = 5;\n"
+        "    return a[i];\n"
+        "}\n",
+        "unit_bounds_trap.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.bounds_elided == 0u);
+        vr = vm_run(m);
+        CHECK(vr.trapped && vr.trap == VM_TRAP_R0010);
+        destroy_text_module(m);
+    }
+
+    /* The verifier rejects an unproven check-elision flag. */
+    {
+        BcModule mm = make_minimal_module(0);
+        BcFunction *f = &mm.funcs[0];
+        free(f->code);
+        f->local_count = 1;
+        f->local_types = (TypeId *)calloc(1, sizeof(TypeId));
+        f->local_types[0] = TID_I64;
+        f->code_len = 5;
+        f->code = (BcInstr *)calloc(5, sizeof(BcInstr));
+        set_ins(&f->code[0], BC_LOAD, 0, 0);
+        set_ins(&f->code[1], BC_PUSH_I64, 0, i64_bits(1));
+        set_ins(&f->code[2], BC_ADD_I64, BC_OPF_NOCHECK, 0);
+        set_ins(&f->code[3], BC_CAST, TID_I32, 0);
+        set_ins(&f->code[4], BC_RETURN_VALUE, 0, 0);
+        err = NULL;
+        CHECK(!bc_verify(&mm, &err));
+        CHECK(err != NULL && strstr(err, "unproven") != NULL);
+        destroy_heap_module(&mm);
+    }
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -680,6 +910,7 @@ int main(void) {
     test_runtime_concurrency();
     test_layout();
     test_optimizer_and_emitter();
+    test_optimizer_proofs_and_inlining();
     if (test_m3_verify_and_spans() != 0) {
         failures++;
     }

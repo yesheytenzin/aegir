@@ -137,8 +137,17 @@ typedef enum BcOp {
     BC_ARRAY_SET_LOCAL,
     BC_SLOT_LOAD,
     BC_SLOT_STORE,
+    BC_ARRAY_GET_NC,
+    BC_ARRAY_SET_LOCAL_NC,
+    BC_SLOT_GET_OPT,
+    BC_SLOT_TRY_PUSH,
     BC_OP_COUNT
 } BcOp;
+
+/* Instruction operand bit used by proof-backed check elision for checked
+ * arithmetic and division instructions; the verifier requires the analysis
+ * proof bit before accepting it. */
+#define BC_OPF_NOCHECK 1u
 
 typedef struct BcInstr {
     uint8_t op;
@@ -180,6 +189,16 @@ typedef struct BcFunction {
     TypeId *local_types; /* owned; length == local_count */
     BcInstr *code;       /* owned; length == code_len (0 for extern) */
     uint32_t code_len;
+    /* Optimizer accounting for this function (not serialized). */
+    uint32_t opt_folded;
+    uint32_t opt_elided;
+    uint32_t opt_removed;
+    uint32_t opt_inlined;
+    uint32_t opt_overflow_elided;
+    uint32_t opt_div_elided;
+    uint32_t opt_bounds_elided;
+    uint32_t opt_copies_removed;
+    uint32_t opt_scalar_replaced;
 } BcFunction;
 
 typedef struct BcModule {

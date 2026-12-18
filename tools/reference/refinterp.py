@@ -159,7 +159,9 @@ BUILTIN_SIGS = {
     "arg_at": (["i32"], "str"),
 }
 
-BUILTIN_NAMES = set(BUILTIN_SIGS) | {"slot_load", "slot_store"}
+BUILTIN_NAMES = set(BUILTIN_SIGS) | {
+    "slot_load", "slot_store", "slot_get_opt", "slot_try_push",
+}
 
 INT_TYPES = ("i32", "i64", "u32", "u64")
 SIGNED_TYPES = ("i32", "i64")
@@ -2982,6 +2984,41 @@ class Sema:
             e.resolved_name = e.name
             e.typ = T if is_load else "void"
             return ("real", e.typ)
+        if e.name == "slot_get_opt":
+            if len(e.type_args) != 1:
+                self.fail_tok("E0342", e.tok,
+                              detail="slot_get_opt requires exactly one type argument")
+            T = self.resolve_type_ref(e.type_args[0], False, False, False)
+            if not self.is_slot_scalar(T):
+                self.fail_tok("E0343", e.tok,
+                              detail="slot type must be a Copy scalar or str")
+            if len(e.args) != 3:
+                self.fail_tok("E0305", e.tok)
+            for arg, want in zip(e.args, ("buf", "i64", "i64")):
+                self.check(arg, want, "E0306")
+            opt_ty = self.instantiate_type("Option", [T], e.tok)
+            e.intrinsic_type = T
+            e.resolved_name = e.name
+            e.typ = opt_ty
+            return ("real", e.typ)
+        if e.name == "slot_try_push":
+            if len(e.type_args) != 1:
+                self.fail_tok("E0342", e.tok,
+                              detail="slot_try_push requires exactly one type argument")
+            T = self.resolve_type_ref(e.type_args[0], False, False, False)
+            if not self.is_slot_scalar(T):
+                self.fail_tok("E0343", e.tok,
+                              detail="slot type must be a Copy scalar or str")
+            if len(e.args) != 4:
+                self.fail_tok("E0305", e.tok)
+            self.check(e.args[0], "buf", "E0306")
+            self.check(e.args[1], "i64", "E0306")
+            self.check(e.args[2], "i64", "E0306")
+            self.check(e.args[3], T, "E0306")
+            e.intrinsic_type = T
+            e.resolved_name = e.name
+            e.typ = "i64"
+            return ("real", e.typ)
         if e.name in self.func_templates:
             tmpl = self.func_templates[e.name]
             if len(e.type_args) != len(tmpl.type_params):
@@ -3785,6 +3822,30 @@ class Evaluator:
                     return b.slots[idx]
                 b.slots[idx] = vals[2]
                 return None
+            if e.name == "slot_get_opt":
+                b = vals[0]
+                idx = vals[1]
+                lim = vals[2]
+                if not isinstance(b, BufVal):
+                    raise AssertionError("slot op on non-buf")
+                if lim <= 0 or idx < 0 or idx >= lim or idx >= b.cap:
+                    return EnumVal(0, [])
+                if b.slots[idx] is None:
+                    self.trap("R0000", "internal VM error")
+                return EnumVal(1, [b.slots[idx]])
+            if e.name == "slot_try_push":
+                b = vals[0]
+                idx = vals[1]
+                cap = vals[2]
+                if not isinstance(b, BufVal):
+                    raise AssertionError("slot op on non-buf")
+                lim = cap if cap > 0 else 0
+                if b.cap < lim:
+                    lim = b.cap
+                if idx < 0 or idx >= lim:
+                    return -1
+                b.slots[idx] = vals[3]
+                return idx + 1
             cname = e.resolved_name if e.resolved_name is not None else e.name
             if cname in BUILTIN_SIGS:
                 return self.call_builtin(cname, vals)
@@ -3890,6 +3951,26 @@ class Evaluator:
                 buf.slots.extend([None] * (cap - buf.cap))
                 buf.cap = cap
             return None
+        if name == "slot_get_opt":
+            b = vals[0]
+            idx = vals[1]
+            lim = vals[2]
+            if lim <= 0 or idx < 0 or idx >= lim or idx >= b.cap:
+                return EnumVal(0, [])
+            if b.slots[idx] is None:
+                self.trap("R0000", "internal VM error")
+            return EnumVal(1, [b.slots[idx]])
+        if name == "slot_try_push":
+            b = vals[0]
+            idx = vals[1]
+            cap = vals[2]
+            lim = cap if cap > 0 else 0
+            if b.cap < lim:
+                lim = b.cap
+            if idx < 0 or idx >= lim:
+                return -1
+            b.slots[idx] = vals[3]
+            return idx + 1
         if name == "buf_free":
             buf = vals[0]
             buf.slots = []

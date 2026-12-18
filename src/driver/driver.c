@@ -166,6 +166,53 @@ static void timing_output(const StageTimes *st, bool verbose, bool json) {
     }
 }
 
+static void optimizer_stats_output(const BcModule *mod, const OptStats *stats,
+                                   bool verbose, bool json) {
+    char line[768];
+    uint32_t fi;
+    int n;
+    if (!verbose || json || mod == NULL || stats == NULL) {
+        return;
+    }
+    n = snprintf(line, sizeof(line),
+                 "optimizer: total inlined=%u folded=%u identity_elided=%u "
+                 "removed=%u overflow_elided=%u div_elided=%u "
+                 "bounds_elided=%u copies_removed=%u scalar_replaced=%u\n",
+                 (unsigned)stats->inlined, (unsigned)stats->folded,
+                 (unsigned)stats->elided, (unsigned)stats->removed,
+                 (unsigned)stats->overflow_elided,
+                 (unsigned)stats->div_elided,
+                 (unsigned)stats->bounds_elided,
+                 (unsigned)stats->copies_removed,
+                 (unsigned)stats->scalar_replaced);
+    if (n > 0 && (size_t)n < sizeof(line)) {
+        err_str(line);
+    }
+    for (fi = 0; fi < mod->nfuncs; fi++) {
+        const BcFunction *fn = &mod->funcs[fi];
+        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        n = snprintf(line, sizeof(line),
+                     "optimizer: fn=%.*s inlined=%u folded=%u "
+                     "identity_elided=%u removed=%u overflow_elided=%u "
+                     "div_elided=%u bounds_elided=%u copies_removed=%u "
+                     "scalar_replaced=%u\n",
+                     (int)fn->name_len,
+                     fn->name != NULL ? (const char *)fn->name : "",
+                     (unsigned)fn->opt_inlined, (unsigned)fn->opt_folded,
+                     (unsigned)fn->opt_elided, (unsigned)fn->opt_removed,
+                     (unsigned)fn->opt_overflow_elided,
+                     (unsigned)fn->opt_div_elided,
+                     (unsigned)fn->opt_bounds_elided,
+                     (unsigned)fn->opt_copies_removed,
+                     (unsigned)fn->opt_scalar_replaced);
+        if (n > 0 && (size_t)n < sizeof(line)) {
+            err_str(line);
+        }
+    }
+}
+
 static bool g_json_diags = false;
 
 static void err_str(const char *s) {
@@ -1203,13 +1250,14 @@ static int build_native(BuildOptions *bo, bool run_after,
     }
     timing_add(st, STAGE_VERIFY, t0);
     t0 = timing_now_ms();
-    if (!optimize_module(mod, bo->opt_level, bo->check_elision, &stats,
-                         &err)) {
+    if (!optimize_module_ex(mod, bo->opt_level, bo->check_elision,
+                            !bo->trap_frames, &stats, &err)) {
         timing_add(st, STAGE_OPT, t0);
         internal_error_report(err != NULL ? err : "optimizer failed");
         goto done;
     }
     timing_add(st, STAGE_OPT, t0);
+    optimizer_stats_output(mod, &stats, bo->verbose, bo->json);
     t0 = timing_now_ms();
     if (!bc_verify(mod, &err)) {
         timing_add(st, STAGE_VERIFY, t0);

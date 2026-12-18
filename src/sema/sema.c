@@ -61,7 +61,14 @@ const BuiltinSig SEMA_BUILTINS[BI_COUNT] = {
                               {TID_STR, false, false}}, TID_BOOL},
     {"fs_exists", 9, 1, {{TID_STR, false, false}}, TID_BOOL},
     {"arg_count", 9, 0, {{0, false, false}}, TID_I32},
-    {"arg_at", 6, 1, {{TID_I32, false, false}}, TID_STR}
+    {"arg_at", 6, 1, {{TID_I32, false, false}}, TID_STR},
+    {"slot_get_opt", 12, 3, {{TID_BUF, false, false},
+                             {TID_I64, false, false},
+                             {TID_I64, false, false}}, TID_I64},
+    {"slot_try_push", 13, 4, {{TID_BUF, false, false},
+                              {TID_I64, false, false},
+                              {TID_I64, false, false},
+                              {TID_I64, false, false}}, TID_I64}
 };
 
 #define SEMA_MAX_SCOPES 260u
@@ -1924,6 +1931,98 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
         e->call_target = (uint32_t)(is_load ? BI_SLOT_LOAD : BI_SLOT_STORE);
         e->call_type_id = (uint32_t)t;
         ret = is_load ? t : TID_VOID;
+        set_real(e, ret);
+        *out = make_real(ret);
+        return true;
+    }
+    if (ident_eq_cstr(e->u.call.callee, "slot_get_opt", 12)) {
+        TypeId t;
+        TypeKind tk;
+        StructDecl *osd = NULL;
+        EnumDecl *oed = NULL;
+        bool os_struct = false;
+        Ident opt_name;
+        TypeId opt_arg;
+        TypeId opt_tid = TID_INVALID;
+        if (e->u.call.ntype_args != 1) {
+            diag_set(s->diag, E0342, e->u.call.callee.offset,
+                     "slot_get_opt requires exactly one type argument");
+            return false;
+        }
+        if (!resolve_type(s, &e->u.call.type_args[0], false)) {
+            return false;
+        }
+        t = e->u.call.type_args[0].resolved;
+        tk = type_kind(s, t);
+        if (!typekind_is_copy_scalar(tk)) {
+            diag_set(s->diag, E0343, e->u.call.callee.offset,
+                     "slot type must be a Copy scalar or str");
+            return false;
+        }
+        if (e->u.call.nargs != 3u) {
+            diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+            return false;
+        }
+        if (!check_expr(s, e->u.call.args[0], TID_BUF, E0306, SIZE_MAX) ||
+            !check_expr(s, e->u.call.args[1], TID_I64, E0306, SIZE_MAX) ||
+            !check_expr(s, e->u.call.args[2], TID_I64, E0306, SIZE_MAX)) {
+            return false;
+        }
+        opt_name.data = "Option";
+        opt_name.len = 6u;
+        opt_name.offset = e->u.call.callee.offset;
+        if (!type_decl_lookup(s, opt_name, &osd, &oed, &os_struct) ||
+            os_struct || oed == NULL || oed->ntype_params != 1u) {
+            diag_set(s->diag, E0343, e->u.call.callee.offset,
+                     "slot_get_opt requires prelude Option[T]");
+            return false;
+        }
+        opt_arg = t;
+        if (!instantiate_enum(s, oed, &opt_arg, 1u,
+                              e->u.call.callee.offset, &opt_tid)) {
+            return false;
+        }
+        e->call_is_builtin = true;
+        e->call_target = (uint32_t)BI_SLOT_GET_OPT;
+        e->call_type_id = (uint32_t)t;
+        e->call_aux_type_id = (uint32_t)opt_tid;
+        ret = opt_tid;
+        set_real(e, ret);
+        *out = make_real(ret);
+        return true;
+    }
+    if (ident_eq_cstr(e->u.call.callee, "slot_try_push", 13)) {
+        TypeId t;
+        TypeKind tk;
+        if (e->u.call.ntype_args != 1) {
+            diag_set(s->diag, E0342, e->u.call.callee.offset,
+                     "slot_try_push requires exactly one type argument");
+            return false;
+        }
+        if (!resolve_type(s, &e->u.call.type_args[0], false)) {
+            return false;
+        }
+        t = e->u.call.type_args[0].resolved;
+        tk = type_kind(s, t);
+        if (!typekind_is_copy_scalar(tk)) {
+            diag_set(s->diag, E0343, e->u.call.callee.offset,
+                     "slot type must be a Copy scalar or str");
+            return false;
+        }
+        if (e->u.call.nargs != 4u) {
+            diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+            return false;
+        }
+        if (!check_expr(s, e->u.call.args[0], TID_BUF, E0306, SIZE_MAX) ||
+            !check_expr(s, e->u.call.args[1], TID_I64, E0306, SIZE_MAX) ||
+            !check_expr(s, e->u.call.args[2], TID_I64, E0306, SIZE_MAX) ||
+            !check_expr(s, e->u.call.args[3], t, E0306, SIZE_MAX)) {
+            return false;
+        }
+        e->call_is_builtin = true;
+        e->call_target = (uint32_t)BI_SLOT_TRY_PUSH;
+        e->call_type_id = (uint32_t)t;
+        ret = TID_I64;
         set_real(e, ret);
         *out = make_real(ret);
         return true;

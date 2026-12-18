@@ -158,6 +158,7 @@ struct Expr {
     uint32_t variant_index;
     uint32_t array_type;
     uint32_t call_type_id;
+    uint32_t call_aux_type_id;
 
     union {
         struct {

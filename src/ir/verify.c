@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "common/util.h"
+#include "ir/analyze.h"
 #include "sema/sema.h"
 
 typedef struct VNode {
@@ -300,14 +301,12 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
         return vfail(err, "missing local type table");
     }
     for (j = 0; j < fn->local_count; j++) {
-        bool allow_ref = j < fn->nparams && !is_extern;
+        /* Source sema restricts reference types to parameters (E0327), but
+         * the optimizer's inliner introduces temporary reference locals for
+         * inlined reference parameters; the verifier accepts them here. */
+        bool allow_ref = !is_extern;
         if (!type_valid_value(mod, fn->local_types[j], allow_ref)) {
             return vfail(err, "invalid local type");
-        }
-        if (!allow_ref &&
-            (type_kind_of(mod, fn->local_types[j]) == TY_REF_SHARED ||
-             type_kind_of(mod, fn->local_types[j]) == TY_REF_MUT)) {
-            return vfail(err, "reference local type");
         }
     }
     if (is_extern) {
@@ -517,12 +516,14 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
             }
             break;
         case BC_ARRAY_GET:
+        case BC_ARRAY_GET_NC:
             if (ins->imm != 0 || ins->operand >= mod->ntypes ||
                 mod->types[ins->operand].kind != (uint32_t)TY_ARRAY) {
                 return vfail(err, "invalid array indexing");
             }
             break;
         case BC_ARRAY_SET_LOCAL:
+        case BC_ARRAY_SET_LOCAL_NC:
             if (ins->operand >= mod->ntypes ||
                 mod->types[ins->operand].kind != (uint32_t)TY_ARRAY ||
                 ins->imm >= fn->local_count ||
@@ -537,10 +538,36 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                 return vfail(err, "invalid slot access");
             }
             break;
+        case BC_SLOT_GET_OPT: {
+            TypeId opt;
+            const BcTypeDef *otd;
+            if (ins->operand >= mod->ntypes ||
+                !is_scalar_copy_id((TypeId)ins->operand) ||
+                ins->imm > UINT32_MAX) {
+                return vfail(err, "invalid slot_get_opt access");
+            }
+            opt = (TypeId)ins->imm;
+            if (opt >= mod->ntypes) {
+                return vfail(err, "invalid slot_get_opt option type");
+            }
+            otd = &mod->types[opt];
+            if (otd->kind != (uint32_t)TY_ENUM || otd->nvariants != 2u ||
+                otd->variants[0].nfields != 0u ||
+                otd->variants[1].nfields != 1u ||
+                otd->variants[1].field_types[0] !=
+                    (TypeId)ins->operand) {
+                return vfail(err, "invalid slot_get_opt option type");
+            }
+            break;
+        }
+        case BC_SLOT_TRY_PUSH:
+            if (ins->imm != 0 || ins->operand >= mod->ntypes ||
+                !is_scalar_copy_id((TypeId)ins->operand)) {
+                return vfail(err, "invalid slot_try_push access");
+            }
+            break;
         case BC_NOP:
         case BC_POP:
-        case BC_NEG_I32:
-        case BC_NEG_I64:
         case BC_NOT_BOOL:
         case BC_EQ_BOOL:
         case BC_NE_BOOL:
@@ -548,6 +575,21 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
         case BC_RETURN_VOID:
         case BC_TRAP_INTERNAL:
             if (ins->operand != 0 || ins->imm != 0) {
+                return vfail(err, "unexpected instruction operand");
+            }
+            break;
+        case BC_NEG_I32:
+        case BC_NEG_I64:
+        case BC_ADD_I32: case BC_SUB_I32: case BC_MUL_I32:
+        case BC_DIV_I32: case BC_MOD_I32:
+        case BC_ADD_I64: case BC_SUB_I64: case BC_MUL_I64:
+        case BC_DIV_I64: case BC_MOD_I64:
+        case BC_ADD_U32: case BC_SUB_U32: case BC_MUL_U32:
+        case BC_DIV_U32: case BC_MOD_U32:
+        case BC_ADD_U64: case BC_SUB_U64: case BC_MUL_U64:
+        case BC_DIV_U64: case BC_MOD_U64:
+            if (ins->imm != 0 ||
+                (ins->operand != 0 && ins->operand != BC_OPF_NOCHECK)) {
                 return vfail(err, "unexpected instruction operand");
             }
             break;
@@ -807,7 +849,7 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                     (void)vfail(err, "verifier node overflow");
                     goto cleanup;
                 }
-            } else if (op == BC_ARRAY_GET) {
+            } else if (op == BC_ARRAY_GET || op == BC_ARRAY_GET_NC) {
                 const BcTypeDef *td = &mod->types[ins->operand];
                 if (!v_pop_expect(&v, &out_head, TID_I64, err) ||
                     !v_pop_expect(&v, &out_head, (TypeId)ins->operand,
@@ -818,7 +860,8 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                     (void)vfail(err, "verifier node overflow");
                     goto cleanup;
                 }
-            } else if (op == BC_ARRAY_SET_LOCAL) {
+            } else if (op == BC_ARRAY_SET_LOCAL ||
+                       op == BC_ARRAY_SET_LOCAL_NC) {
                 const BcTypeDef *td = &mod->types[ins->operand];
                 if (!v_pop_expect(&v, &out_head, td->base, err) ||
                     !v_pop_expect(&v, &out_head, TID_I64, err)) {
@@ -838,6 +881,28 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                                   err) ||
                     !v_pop_expect(&v, &out_head, TID_I64, err) ||
                     !v_pop_expect(&v, &out_head, TID_BUF, err)) {
+                    goto cleanup;
+                }
+            } else if (op == BC_SLOT_GET_OPT) {
+                if (!v_pop_expect(&v, &out_head, TID_I64, err) ||
+                    !v_pop_expect(&v, &out_head, TID_I64, err) ||
+                    !v_pop_expect(&v, &out_head, TID_BUF, err)) {
+                    goto cleanup;
+                }
+                if (!v_push(&v, &out_head, (TypeId)ins->imm)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_SLOT_TRY_PUSH) {
+                if (!v_pop_expect(&v, &out_head, (TypeId)ins->operand,
+                                  err) ||
+                    !v_pop_expect(&v, &out_head, TID_I64, err) ||
+                    !v_pop_expect(&v, &out_head, TID_I64, err) ||
+                    !v_pop_expect(&v, &out_head, TID_BUF, err)) {
+                    goto cleanup;
+                }
+                if (!v_push(&v, &out_head, TID_I64)) {
+                    (void)vfail(err, "verifier node overflow");
                     goto cleanup;
                 }
             } else if (op == BC_CONTRACT_CHECK) {
@@ -1125,10 +1190,8 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                 }
                 fallthrough = false;
             } else if (op == BC_TRAP_INTERNAL) {
-                if (out_head != -1) {
-                    (void)vfail(err, "stack not empty at trap");
-                    goto cleanup;
-                }
+                /* Traps discard the operand stack; inlined callees may trap
+                 * with caller temporaries still below the inlined frame. */
                 fallthrough = false;
             } else {
                 (void)vfail(err, "unknown opcode");
@@ -1174,6 +1237,62 @@ cleanup:
     free(ss.visited);
     free(ss.work);
     return ok;
+}
+
+static uint8_t op_required_proof(BcOp op) {
+    switch (op) {
+    case BC_NEG_I32: case BC_NEG_I64:
+    case BC_ADD_I32: case BC_SUB_I32: case BC_MUL_I32:
+    case BC_ADD_I64: case BC_SUB_I64: case BC_MUL_I64:
+        return BC_PROOF_OVERFLOW;
+    case BC_DIV_I32: case BC_MOD_I32:
+    case BC_DIV_I64: case BC_MOD_I64:
+    case BC_DIV_U32: case BC_MOD_U32:
+    case BC_DIV_U64: case BC_MOD_U64:
+        return BC_PROOF_DIV;
+    default:
+        return 0u;
+    }
+}
+
+static bool verify_proofs(const BcModule *mod, const BcFunction *fn,
+                          const char **err) {
+    uint32_t pc;
+    bool needed = false;
+    uint8_t *flags = NULL;
+    for (pc = 0; pc < fn->code_len; pc++) {
+        const BcInstr *ins = &fn->code[pc];
+        BcOp op = (BcOp)ins->op;
+        if (op == BC_ARRAY_GET_NC || op == BC_ARRAY_SET_LOCAL_NC ||
+            (op_required_proof(op) != 0u &&
+             (ins->operand & BC_OPF_NOCHECK) != 0)) {
+            needed = true;
+            break;
+        }
+    }
+    if (!needed) {
+        return true;
+    }
+    if (!bc_analyze_checks(mod, fn, &flags, err)) {
+        return false;
+    }
+    for (pc = 0; pc < fn->code_len; pc++) {
+        const BcInstr *ins = &fn->code[pc];
+        BcOp op = (BcOp)ins->op;
+        uint8_t need = 0u;
+        if (op == BC_ARRAY_GET_NC || op == BC_ARRAY_SET_LOCAL_NC) {
+            need = BC_PROOF_BOUNDS;
+        } else if (op_required_proof(op) != 0u &&
+                   (ins->operand & BC_OPF_NOCHECK) != 0) {
+            need = op_required_proof(op);
+        }
+        if (need != 0u && (flags == NULL || (flags[pc] & need) == 0u)) {
+            free(flags);
+            return vfail(err, "unproven check elision");
+        }
+    }
+    free(flags);
+    return true;
 }
 
 bool bc_verify(const BcModule *mod, const char **err) {
@@ -1223,6 +1342,9 @@ bool bc_verify(const BcModule *mod, const char **err) {
             continue;
         }
         if (!verify_cfg(mod, &mod->funcs[i], err)) {
+            return false;
+        }
+        if (!verify_proofs(mod, &mod->funcs[i], err)) {
             return false;
         }
     }
