@@ -1,0 +1,19 @@
+// test: trap_span_match
+// expect-exit: 101
+// expect-stderr: runtime error[R0001]: division by zero
+// expect-trap-location: 16:22 main
+// expect-trap-frames: 1
+enum E {
+    A,
+    B
+}
+i32 main() {
+    E e = E::B;
+    match (e) {
+        E::A => { return 0; }
+        E::B => {
+            i32 z = 0;
+            return 1 / z;
+        }
+    }
+}

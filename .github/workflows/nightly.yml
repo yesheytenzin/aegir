@@ -1,0 +1,82 @@
+name: Nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  security-asan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gdb clang python3
+      - name: Build ASan/UBSan
+        run: make CONFIG=asan -j"$(nproc)"
+      - name: Unit tests under ASan/UBSan
+        run: make CONFIG=asan unit
+      - name: Security suite under ASan/UBSan
+        run: make CONFIG=asan security
+      - name: Full ASan/UBSan gate
+        run: make CONFIG=asan test
+
+  fuzz-nightly:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang
+      - name: Build fuzzers
+        run: make CONFIG=release build/fuzz/fuzz_lexer build/fuzz/fuzz_parser build/fuzz/fuzz_typecheck build/fuzz/fuzz_bytecode_load build/fuzz/fuzz_verify_ir
+      - name: Extended nightly fuzzing
+        run: |
+          set -eu
+          for t in fuzz_lexer fuzz_parser fuzz_typecheck fuzz_bytecode_load fuzz_verify_ir; do
+            rm -rf "build/fuzz/corpus/$t"
+            mkdir -p build/fuzz/corpus
+            cp -r "tests/fuzz/corpus/$t" "build/fuzz/corpus/$t"
+            "build/fuzz/$t" -verbosity=0 -timeout=5 -max_len=8192 -runs=5000 "build/fuzz/corpus/$t"
+          done
+
+  properties-nightly:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build release
+        run: make CONFIG=release -j"$(nproc)"
+      - name: Property tests (extended seed range)
+        run: PROP_SEEDS=50 tests/properties/run-properties.sh build/release/lang
+
+  release-repro:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build release
+        run: make CONFIG=release -j"$(nproc)"
+      - name: Release reproducibility double-check
+        run: |
+          set -eu
+          scripts/release.sh --dry-run > /tmp/r1.txt
+          scripts/release.sh --dry-run > /tmp/r2.txt
+          SHA1=$(sed -n 's/.*sha256=//p' /tmp/r1.txt | head -n1)
+          SHA2=$(sed -n 's/.*sha256=//p' /tmp/r2.txt | head -n1)
+          test -n "$SHA1"
+          test "$SHA1" = "$SHA2"
+          echo "reproducible sha256=$SHA1"
+
+  bench-nightly:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build release
+        run: make CONFIG=release -j"$(nproc)"
+      - name: Benchmark report
+        run: make CONFIG=release bench-report

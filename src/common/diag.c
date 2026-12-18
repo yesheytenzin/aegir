@@ -1,6 +1,8 @@
 #include "common/diag.h"
 
 #include <stdio.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -62,6 +64,7 @@ const char *diag_code_str(DiagCode code) {
     case E0330: return "E0330";
     case E0331: return "E0331";
     case E0332: return "E0332";
+    case E0333: return "E0333";
     }
     return "";
 }
@@ -121,6 +124,7 @@ const char *diag_base_message(DiagCode code) {
     case E0330: return "invalid extern declaration";
     case E0331: return "invalid spawn or thread operation";
     case E0332: return "value is not Send";
+    case E0333: return "invalid contract";
     }
     return "";
 }
@@ -179,7 +183,14 @@ void diag_render(const char *path, const struct SourceFile *src, const Diag *dia
 
     (void)io_write_all(2, "  ", 2);
     if (lend > lstart) {
-        (void)io_write_all(2, src->data + lstart, lend - lstart);
+        size_t show = lend - lstart;
+        if (show > 512u) {
+            show = 512u;
+        }
+        (void)io_write_all(2, src->data + lstart, show);
+        if (lend - lstart > 512u) {
+            (void)io_write_all(2, "...", 3);
+        }
     }
     (void)io_write_all(2, "\n", 1);
 
@@ -187,6 +198,9 @@ void diag_render(const char *path, const struct SourceFile *src, const Diag *dia
     {
         size_t prefix = col > 0 ? col - 1 : 0;
         size_t line_len = lend > lstart ? lend - lstart : 0;
+        if (line_len > 512u) {
+            line_len = 515u;
+        }
         if (prefix > line_len) {
             prefix = line_len;
         }
@@ -205,6 +219,42 @@ void diag_render(const char *path, const struct SourceFile *src, const Diag *dia
     (void)io_write_all(2, "^\n", 2);
 }
 
+static char diag_ctx_version[128];
+static char diag_ctx_command[1024];
+static char diag_ctx_input[1024];
+
+void diag_set_context(const char *version, int argc, char **argv) {
+    size_t off = 0;
+    int i;
+    diag_ctx_version[0] = '\0';
+    diag_ctx_command[0] = '\0';
+    if (version != NULL) {
+        snprintf(diag_ctx_version, sizeof(diag_ctx_version), "%s", version);
+    }
+    for (i = 0; i < argc && off + 2u < sizeof(diag_ctx_command); i++) {
+        const char *a = argv[i] != NULL ? argv[i] : "";
+        size_t n = strlen(a);
+        size_t room = sizeof(diag_ctx_command) - off - 2u;
+        if (i > 0) {
+            diag_ctx_command[off++] = ' ';
+        }
+        if (n > room) {
+            n = room;
+        }
+        memcpy(diag_ctx_command + off, a, n);
+        off += n;
+        diag_ctx_command[off] = '\0';
+    }
+}
+
+void diag_set_input_path(const char *path) {
+    if (path != NULL) {
+        snprintf(diag_ctx_input, sizeof(diag_ctx_input), "%s", path);
+    } else {
+        diag_ctx_input[0] = '\0';
+    }
+}
+
 void internal_error_report(const char *detail) {
     const char *msg = (detail != NULL && detail[0] != '\0') ? detail
                                                              : "internal compiler error";
@@ -212,9 +262,188 @@ void internal_error_report(const char *detail) {
                        strlen("lang: internal error[E0000]: "));
     (void)io_write_all(2, msg, strlen(msg));
     (void)io_write_all(2, "\n", 1);
+    if (diag_ctx_version[0] != '\0') {
+        (void)io_write_all(2, "  compiler: aegir ", strlen("  compiler: aegir "));
+        (void)io_write_all(2, diag_ctx_version, strlen(diag_ctx_version));
+        (void)io_write_all(2, "\n", 1);
+    }
+    if (diag_ctx_input[0] != '\0') {
+        (void)io_write_all(2, "  input: ", strlen("  input: "));
+        (void)io_write_all(2, diag_ctx_input, strlen(diag_ctx_input));
+        (void)io_write_all(2, "\n", 1);
+    }
+    if (diag_ctx_command[0] != '\0') {
+        (void)io_write_all(2, "  command: ", strlen("  command: "));
+        (void)io_write_all(2, diag_ctx_command, strlen(diag_ctx_command));
+        (void)io_write_all(2, "\n", 1);
+    }
 }
 
 void internal_error_fatal(const char *detail) {
     internal_error_report(detail);
     exit(1);
+}
+
+/* ------------------------------------------------------------------ */
+/* Versioned JSON diagnostic rendering (schema_version 1)              */
+/* ------------------------------------------------------------------ */
+
+typedef struct JsonBuf {
+    char *data;
+    size_t len;
+    size_t cap;
+    bool failed;
+} JsonBuf;
+
+static void jb_reserve(JsonBuf *b, size_t extra) {
+    size_t need;
+    size_t new_cap;
+    char *tmp;
+    if (b->failed) {
+        return;
+    }
+    if (extra > SIZE_MAX - b->len - 1u) {
+        b->failed = true;
+        return;
+    }
+    need = b->len + extra + 1u;
+    if (need <= b->cap) {
+        return;
+    }
+    new_cap = b->cap == 0 ? 512u : b->cap;
+    while (new_cap < need) {
+        new_cap *= 2u;
+    }
+    tmp = (char *)realloc(b->data, new_cap);
+    if (tmp == NULL) {
+        b->failed = true;
+        return;
+    }
+    b->data = tmp;
+    b->cap = new_cap;
+}
+
+static void jb_bytes(JsonBuf *b, const char *s, size_t n) {
+    if (b->failed || n == 0) {
+        return;
+    }
+    jb_reserve(b, n);
+    if (b->failed) {
+        return;
+    }
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+static void jb_str(JsonBuf *b, const char *s) {
+    jb_bytes(b, s, strlen(s));
+}
+
+static void jb_json_string(JsonBuf *b, const char *s) {
+    const unsigned char *p = (const unsigned char *)(s != NULL ? s : "");
+    jb_str(b, "\"");
+    while (*p != 0) {
+        unsigned char c = *p++;
+        if (c == '"' || c == '\\') {
+            char esc[2];
+            esc[0] = '\\';
+            esc[1] = (char)c;
+            jb_bytes(b, esc, 2);
+        } else if (c == '\n') {
+            jb_str(b, "\\n");
+        } else if (c == '\r') {
+            jb_str(b, "\\r");
+        } else if (c == '\t') {
+            jb_str(b, "\\t");
+        } else if (c < 0x20u) {
+            char hex[8];
+            snprintf(hex, sizeof(hex), "\\u%04x", (unsigned)c);
+            jb_str(b, hex);
+        } else {
+            jb_bytes(b, (const char *)&c, 1);
+        }
+    }
+    jb_str(b, "\"");
+}
+
+void diag_render_json(const char *path, const struct SourceFile *src,
+                      const Diag *diag) {
+    JsonBuf b;
+    char num[64];
+    memset(&b, 0, sizeof(b));
+    jb_str(&b, "{\"schema_version\":1,\"diagnostics\":[");
+    if (diag != NULL && diag->code != DIAG_NONE) {
+        size_t line = 1;
+        size_t col = 1;
+        size_t end_line = 1;
+        size_t end_col = 1;
+        size_t start = diag->offset;
+        size_t end = start + 1u;
+        const char *base = diag_base_message(diag->code);
+        const char *code = diag_code_str(diag->code);
+        size_t base_len = strlen(base);
+        size_t det_len = diag->detail != NULL ? strlen(diag->detail) : 0;
+        char *msg = (char *)malloc(base_len + (det_len > 0 ? det_len + 2u : 0u) + 1u);
+        if (msg == NULL) {
+            internal_error_fatal("out of memory rendering JSON diagnostic");
+        }
+        memcpy(msg, base, base_len);
+        if (det_len > 0) {
+            msg[base_len] = ':';
+            msg[base_len + 1u] = ' ';
+            memcpy(msg + base_len + 2u, diag->detail, det_len);
+            msg[base_len + 2u + det_len] = '\0';
+        } else {
+            msg[base_len] = '\0';
+        }
+        if (src != NULL) {
+            if (start > src->len) {
+                start = src->len;
+            }
+            if (end > src->len) {
+                end = src->len;
+            }
+            source_position(src, start, &line, &col);
+            source_position(src, end, &end_line, &end_col);
+        }
+        jb_str(&b, "{\"severity\":\"error\",\"code\":");
+        jb_json_string(&b, code);
+        jb_str(&b, ",\"message\":");
+        jb_json_string(&b, msg);
+        jb_str(&b, ",\"spans\":[{\"file\":");
+        jb_json_string(&b, path);
+        jb_str(&b, ",\"start\":");
+        snprintf(num, sizeof(num), "%zu", start);
+        jb_str(&b, num);
+        jb_str(&b, ",\"end\":");
+        snprintf(num, sizeof(num), "%zu", end);
+        jb_str(&b, num);
+        jb_str(&b, ",\"line\":");
+        snprintf(num, sizeof(num), "%zu", line);
+        jb_str(&b, num);
+        jb_str(&b, ",\"col\":");
+        snprintf(num, sizeof(num), "%zu", col);
+        jb_str(&b, num);
+        jb_str(&b, ",\"endLine\":");
+        snprintf(num, sizeof(num), "%zu", end_line);
+        jb_str(&b, num);
+        jb_str(&b, ",\"endCol\":");
+        snprintf(num, sizeof(num), "%zu", end_col);
+        jb_str(&b, num);
+        jb_str(&b, "}],\"notes\":[],\"help\":");
+        {
+            char help[128];
+            snprintf(help, sizeof(help),
+                     "see docs/reference/errors.md#%s", code);
+            jb_json_string(&b, help);
+        }
+        jb_str(&b, "}");
+        free(msg);
+    }
+    jb_str(&b, "]}\n");
+    if (!b.failed) {
+        (void)io_write_all(1, b.data, b.len);
+    }
+    free(b.data);
 }

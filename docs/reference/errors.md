@@ -1,6 +1,6 @@
-# Aegir M2 error reference
+# Aegir M3 error reference
 
-Every compile-time diagnostic (`E####`) and runtime trap (`R####`) in M1 is
+Every compile-time diagnostic (`E####`) and runtime trap (`R####`) in M3 is
 listed here with its meaning, when it fires, a trigger example, and a tested
 fix. The normative registry is [`spec/diagnostics.md`](../../spec/diagnostics.md);
 diagnostic rendering, streams, and exit codes are in
@@ -21,8 +21,12 @@ Diagnostic format:
   `<message>`; the compiler may append `: <detail>` where the spec allows it.
 - Compile errors go to stderr and exit **1**; `lang check` stops after
   semantic checking and never executes code.
-- Traps print exactly `runtime error[R####]: <message>` to stderr (no caret
-  block), flush stdout, and exit **101**.
+- Traps print `runtime error[R####]: <message>` as the first stderr line,
+  followed by deterministic source-located Aegir stack frames
+  (`  at <file>:<line>:<col> in <func>`, innermost to outermost, capped at 32,
+  then `  ... <N> more frames` if deeper); they flush stdout and exit **101**.
+  The first-line message remains exact and may carry `: <detail>` only for
+  `R0000`.
 - CLI usage/environment errors exit **2** and print `lang: error: <message>`
   plus a usage line to stderr.
 - At most one diagnostic is reported per invocation: a lexical error anywhere
@@ -46,7 +50,8 @@ explicitly.
 | Semantic (M1 types/match/casts) | [E0320](#E0320) [E0321](#E0321) [E0322](#E0322) [E0323](#E0323) [E0324](#E0324) [E0325](#E0325) [E0326](#E0326) [E0327](#E0327) [E0328](#E0328) [E0329](#E0329) |
 | Semantic (M1 ownership/borrows) | [E0401](#E0401) [E0402](#E0402) [E0403](#E0403) [E0404](#E0404) [E0405](#E0405) [E0406](#E0406) [E0407](#E0407) |
 | Semantic (M2 FFI/spawn/Send) | [E0330](#E0330) [E0331](#E0331) [E0332](#E0332) |
-| Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) |
+| Semantic (M3 contracts) | [E0333](#E0333) |
+| Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) |
 
 ## Internal
 
@@ -2354,6 +2359,216 @@ Expected output:
 ```
 
 Spec: §03.13, §10.1.
+
+### <a id="E0333"></a>E0333 — invalid contract
+
+**Base message:** `invalid contract`
+
+**Meaning:** a `requires`/`ensures`/`invariant`/`decreases` clause uses an
+unsupported expression fragment, wrong type, or out-of-scope name, or has a
+wrong clause type (`requires`/`ensures`/`invariant` must be `bool`;
+`decreases` must be an integer). Disallowed fragments include function calls
+(other than `old(param)` in `ensures`), `spawn`, field/struct/enum/borrow/cast/
+dereference/string expressions, non-`bool`/non-integer variables, `result`
+outside `ensures` or with a non-scalar/`void` return type, `old` outside
+`ensures` or of a non-parameter, and out-of-range literals/mismatched operands
+inside a contract. Reported at the offending token/expression start. Spec:
+§13.2, §13.3, §13.5.
+
+**When it fires:** during semantic checking of function and loop contract
+clauses, before the function body is checked.
+
+**Trigger:**
+
+```agr,expect_error=E0333
+i32 f(i32 x) requires print_bool(true);
+{
+    return x;
+}
+i32 main() {
+    return 0;
+}
+```
+
+**Fix:** use a pure `bool`/integer expression over parameters/locals (and
+`result`/`old(param)` where allowed).
+
+```agr
+i32 f(i32 x) requires x > 0;
+{
+    return x;
+}
+i32 main() {
+    print_i32(f(3));
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+3
+```
+
+Spec: §13.5.
+
+## Runtime traps (continued)
+
+### <a id="R0006"></a>R0006 — precondition failed
+
+**Base message:** `precondition failed`
+
+**Meaning:** a function `requires` clause evaluated to `false` on entry.
+Reported at the `requires` clause keyword in the frame location. Fix callers
+or adjust the contract; violations exit 101 and print source-located frames.
+
+**Trigger (`expect_exit=101`):**
+
+```agr
+i32 f(i32 x) requires x > 0;
+{
+    return x;
+}
+i32 main() {
+    return f(0);
+}
+```
+
+**Fix:** satisfy the precondition at every call site.
+
+```agr
+i32 f(i32 x) requires x > 0;
+{
+    return x;
+}
+i32 main() {
+    print_i32(f(2));
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+2
+```
+
+Spec: §13.2, §13.4, §08.2.
+
+### <a id="R0007"></a>R0007 — postcondition failed
+
+**Base message:** `postcondition failed`
+
+**Meaning:** an `ensures` clause evaluated to `false` immediately before
+return. Parameters in `ensures` refer to return-time values; `old(p)` is the
+entry value; `result` is the returned value. Reported at the `ensures` keyword.
+
+**Trigger (`expect_exit=101`):**
+
+```agr
+i32 f(i32 x) ensures result > x;
+{
+    return x;
+}
+i32 main() {
+    return f(1);
+}
+```
+
+**Fix:** make the return value/state satisfy the postcondition.
+
+```agr
+i32 f(i32 x) ensures result > x;
+{
+    return x + 1;
+}
+i32 main() {
+    print_i32(f(1));
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+2
+```
+
+Spec: §13.2, §13.4, §08.2.
+
+### <a id="R0008"></a>R0008 — loop invariant failed
+
+**Base message:** `loop invariant failed`
+
+**Meaning:** a loop `invariant` clause evaluated to `false` at loop entry or
+after an iteration/`continue`, before the next condition test. Reported at the
+`invariant` keyword.
+
+**Trigger (`expect_exit=101`):**
+
+```agr
+i32 main() {
+    i32 k = 2;
+    while (k > 0) invariant k < 2;
+    {
+        k = k - 1;
+    }
+    return 0;
+}
+```
+
+**Fix:** establish the invariant before entering and preserve it in the body.
+
+```agr
+i32 main() {
+    i32 k = 2;
+    while (k > 0) invariant k >= 0 && k <= 2;
+    {
+        k = k - 1;
+    }
+    return 0;
+}
+```
+
+Spec: §13.3, §13.4, §08.2.
+
+### <a id="R0009"></a>R0009 — decreases violation
+
+**Base message:** `decreases violation`
+
+**Meaning:** a loop `decreases` measure was negative, or did not strictly
+decrease from the previous iteration. Reported at the `decreases` keyword.
+
+**Trigger (`expect_exit=101`):**
+
+```agr
+i32 main() {
+    i32 k = 3;
+    while (k > 0) decreases k;
+    {
+        k = k;
+    }
+    return 0;
+}
+```
+
+**Fix:** decrease a non-negative integer measure on every iteration.
+
+```agr
+i32 main() {
+    i32 k = 3;
+    while (k > 0) decreases k;
+    {
+        k = k - 1;
+    }
+    return 0;
+}
+```
+
+Spec: §13.3, §13.4, §08.2.
 
 ## See also
 

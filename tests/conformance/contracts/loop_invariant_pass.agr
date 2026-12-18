@@ -1,0 +1,21 @@
+// test: loop_invariant_pass
+// expect: 10
+// verify: proved
+// expect-verify: Vloop_invariant_pass.sum_to.invariant.0=proved
+// expect-verify: Vloop_invariant_pass.sum_to.decreases.0=proved
+i32 sum_to(i32 n) requires n >= 0;
+{
+    i32 i = 0;
+    i32 s = 0;
+    while (i < n) invariant i >= 0 && i <= n; decreases n - i;
+    {
+        s = s + i;
+        i = i + 1;
+    }
+    return s;
+}
+i32 main() {
+    print_i32(sum_to(5));
+    print_nl();
+    return 0;
+}

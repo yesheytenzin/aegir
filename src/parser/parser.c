@@ -64,6 +64,12 @@ typedef struct TypeRefVec {
     size_t cap;
 } TypeRefVec;
 
+typedef struct ClauseVec {
+    ContractClause *items;
+    size_t len;
+    size_t cap;
+} ClauseVec;
+
 static bool fail(Parser *p, DiagCode code, size_t offset, const char *detail) {
     diag_set(p->diag, code, offset, detail);
     return false;
@@ -184,6 +190,19 @@ static void typerefvec_push(Parser *p, TypeRefVec *v, TypeRef item) {
         }
         v->items = (TypeRef *)arena_grow(p->arena, v->items, v->len, new_cap,
                                          sizeof(TypeRef));
+        v->cap = new_cap;
+    }
+    v->items[v->len++] = item;
+}
+
+static void clausevec_push(Parser *p, ClauseVec *v, ContractClause item) {
+    if (v->len == v->cap) {
+        size_t new_cap = v->cap == 0 ? 4 : v->cap * 2;
+        if (new_cap < v->cap) {
+            internal_error_fatal("parser clause vector overflow");
+        }
+        v->items = (ContractClause *)arena_grow(
+            p->arena, v->items, v->len, new_cap, sizeof(ContractClause));
         v->cap = new_cap;
     }
     v->items[v->len++] = item;
@@ -958,6 +977,7 @@ static Stmt *parse_while(Parser *p, size_t depth) {
     Expr *cond;
     Stmt *body;
     Stmt *s;
+    ClauseVec clauses = {NULL, 0, 0};
     advance(p);
     if (!expect_kind(p, TK_LPAREN, "expected '('", NULL)) {
         return NULL;
@@ -969,6 +989,34 @@ static Stmt *parse_while(Parser *p, size_t depth) {
     if (!expect_kind(p, TK_RPAREN, "expected ')'", NULL)) {
         return NULL;
     }
+    while (peek(p)->kind == TK_KW_INVARIANT ||
+           peek(p)->kind == TK_KW_DECREASES) {
+        const Token *ckw = peek(p);
+        ContractClause cl;
+        Expr *expr;
+        const Token *semi;
+        memset(&cl, 0, sizeof(cl));
+        cl.kind = ckw->kind == TK_KW_INVARIANT ? CONTRACT_INVARIANT
+                                               : CONTRACT_DECREASES;
+        cl.kw_offset = ckw->span.offset;
+        advance(p);
+        expr = parse_expression(p, 0);
+        if (expr == NULL) {
+            return NULL;
+        }
+        semi = peek(p);
+        if (semi->kind != TK_SEMI) {
+            fail(p, E0202, semi->span.offset, "expected ';'");
+            return NULL;
+        }
+        advance(p);
+        cl.expr = expr;
+        cl.expr_offset = expr->span.offset;
+        cl.span.offset = ckw->span.offset;
+        cl.span.len = (semi->span.offset + semi->span.len) -
+                      ckw->span.offset;
+        clausevec_push(p, &clauses, cl);
+    }
     body = parse_statement(p, depth + 1);
     if (body == NULL) {
         return NULL;
@@ -979,6 +1027,17 @@ static Stmt *parse_while(Parser *p, size_t depth) {
     s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
     s->u.while_s.cond = cond;
     s->u.while_s.body = body;
+    if (clauses.len > 0) {
+        size_t bytes = clauses.len * sizeof(ContractClause);
+        ContractClause *copy =
+            (ContractClause *)arena_alloc(p->arena, bytes);
+        memcpy(copy, clauses.items, bytes);
+        s->u.while_s.clauses = copy;
+        s->u.while_s.nclauses = clauses.len;
+    } else {
+        s->u.while_s.clauses = NULL;
+        s->u.while_s.nclauses = 0;
+    }
     return s;
 }
 
@@ -1322,21 +1381,61 @@ static FunctionDecl *parse_function(Parser *p) {
     if (!expect_kind(p, TK_RPAREN, "expected ')'", NULL)) {
         return NULL;
     }
-    t = peek(p);
-    if (t->kind == TK_SEMI) {
-        fail(p, E0204, t->span.offset, "function prototype not allowed");
-        return NULL;
+    {
+        ClauseVec clauses = {NULL, 0, 0};
+        while (peek(p)->kind == TK_KW_REQUIRES ||
+               peek(p)->kind == TK_KW_ENSURES) {
+            const Token *ckw = peek(p);
+            ContractClause cl;
+            Expr *expr;
+            const Token *semi;
+            memset(&cl, 0, sizeof(cl));
+            cl.kind = ckw->kind == TK_KW_REQUIRES ? CONTRACT_REQUIRES
+                                                  : CONTRACT_ENSURES;
+            cl.kw_offset = ckw->span.offset;
+            advance(p);
+            expr = parse_expression(p, 0);
+            if (expr == NULL) {
+                return NULL;
+            }
+            semi = peek(p);
+            if (semi->kind != TK_SEMI) {
+                fail(p, E0202, semi->span.offset, "expected ';'");
+                return NULL;
+            }
+            advance(p);
+            cl.expr = expr;
+            cl.expr_offset = expr->span.offset;
+            cl.span.offset = ckw->span.offset;
+            cl.span.len = (semi->span.offset + semi->span.len) -
+                          ckw->span.offset;
+            clausevec_push(p, &clauses, cl);
+        }
+        t = peek(p);
+        if (t->kind == TK_SEMI) {
+            fail(p, E0204, t->span.offset, "function prototype not allowed");
+            return NULL;
+        }
+        if (t->kind != TK_LBRACE) {
+            fail(p, E0202, t->span.offset, "expected '{'");
+            return NULL;
+        }
+        body = parse_block(p, 1, 1);
+        if (body == NULL) {
+            return NULL;
+        }
+        fn = (FunctionDecl *)arena_alloc(p->arena, sizeof(FunctionDecl));
+        memset(fn, 0, sizeof(*fn));
+        if (clauses.len > 0) {
+            size_t bytes = clauses.len * sizeof(ContractClause);
+            ContractClause *copy =
+                (ContractClause *)arena_alloc(p->arena, bytes);
+            memcpy(copy, clauses.items, bytes);
+            fn->clauses = copy;
+            fn->nclauses = clauses.len;
+        }
+        fn->result_slot = UINT32_MAX;
     }
-    if (t->kind != TK_LBRACE) {
-        fail(p, E0202, t->span.offset, "expected '{'");
-        return NULL;
-    }
-    body = parse_block(p, 1, 1);
-    if (body == NULL) {
-        return NULL;
-    }
-    fn = (FunctionDecl *)arena_alloc(p->arena, sizeof(FunctionDecl));
-    memset(fn, 0, sizeof(*fn));
     fn->ret_type = ret;
     fn->name = ident_from_token(p, name_tok);
     fn->name_offset = name_tok->span.offset;
@@ -1354,6 +1453,9 @@ static FunctionDecl *parse_function(Parser *p) {
     fn->local_count = 0;
     fn->index = 0;
     fn->ret_type_id = TID_INVALID;
+    fn->result_slot = UINT32_MAX;
+    fn->old_slots = NULL;
+    fn->uses_result = false;
     return fn;
 }
 
@@ -1441,6 +1543,11 @@ static FunctionDecl *parse_extern(Parser *p) {
     fn->local_count = 0;
     fn->index = 0;
     fn->ret_type_id = TID_INVALID;
+    fn->result_slot = UINT32_MAX;
+    fn->clauses = NULL;
+    fn->nclauses = 0;
+    fn->old_slots = NULL;
+    fn->uses_result = false;
     (void)kw;
     return fn;
 }

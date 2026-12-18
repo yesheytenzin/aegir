@@ -1,0 +1,16 @@
+// test: trap_span_nested
+// expect-exit: 101
+// expect-stderr: runtime error[R0001]: division by zero
+// expect-trap-location: 9:15 inner
+// expect-trap-location: 12:12 outer
+// expect-trap-location: 15:12 main
+// expect-trap-frames: 3
+i32 inner(i32 z) {
+    return 10 / z;
+}
+i32 outer(i32 z) {
+    return inner(z);
+}
+i32 main() {
+    return outer(0);
+}

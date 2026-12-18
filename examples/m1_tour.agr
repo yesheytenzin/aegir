@@ -1,3 +1,6 @@
+// expect: 43
+// expect: 42
+// expect: 4294967295
 struct Point { i32 x; i32 y; }
 
 enum Shape {

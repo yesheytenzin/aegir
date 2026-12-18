@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Aegir M1 spec/feature/grammar/diagnostic coverage and simplicity gate."""
+"""Aegir M3 spec/feature/grammar/diagnostic/version coverage and simplicity gate."""
 
 from __future__ import annotations
 
@@ -37,6 +37,27 @@ def main():
     features = features_doc.get("feature", [])
     if features_doc.get("schema") != 1:
         errors.append("spec/features.toml schema must be 1")
+    version_file = ROOT / "VERSION"
+    if not version_file.is_file():
+        errors.append("missing VERSION file")
+        version = None
+    else:
+        version = version_file.read_text().strip()
+        if not re.match(r"^\d+\.\d+\.\d+-m\d+$", version):
+            errors.append(f"VERSION has invalid format: {version!r}")
+        if features_doc.get("version") != version:
+            errors.append(
+                f"spec/features.toml version {features_doc.get('version')!r} != VERSION {version!r}"
+            )
+        version_md = (ROOT / "spec/version.md").read_text()
+        if version not in version_md:
+            errors.append("spec/version.md does not mention VERSION")
+        grammar_header = (ROOT / "grammar/grammar.ebnf").read_text()
+        if f"Version: {version}" not in grammar_header:
+            errors.append("grammar/grammar.ebnf header version does not match VERSION")
+        readme = (ROOT / "README.md").read_text()
+        if version not in readme:
+            errors.append("README.md does not mention VERSION")
     if budgets.get("schema") != 1:
         errors.append("spec/budgets.toml schema must be 1")
 
@@ -235,6 +256,8 @@ def main():
         "ffi_pointer": "extern \"C\" *u8 f(); i32 main() { return 0; }",
         "spawn_nonvoid": "i32 f() { return 1; } i32 main() { Thread t = spawn f(); join(t); return 0; }",
         "thread_field": "struct S { Thread t; } i32 main() { return 0; }",
+        "unchecked_block": "i32 main() { unchecked { return 0; } }",
+        "refinement_type": "i32 main() { NonZero x = 1; return 0; }",
     }
     if args.lang:
         lang = pathlib.Path(args.lang)

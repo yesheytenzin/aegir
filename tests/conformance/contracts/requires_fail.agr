@@ -1,0 +1,14 @@
+// test: requires_fail
+// expect-exit: 101
+// expect-stderr: runtime error[R0006]: precondition failed
+// expect-trap-location: 8:14 f
+// expect-trap-location: 13:12 main
+// expect-trap-frames: 2
+// verify: failed
+i32 f(i32 x) requires x > 5;
+{
+    return x;
+}
+i32 main() {
+    return f(2);
+}

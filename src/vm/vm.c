@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "common/io.h"
 #include "common/util.h"
@@ -64,6 +65,8 @@ typedef struct VmModuleRef {
 typedef struct VmState {
     const BcModule *mod;
     VmModuleRef *mod_ref;
+    const char *source_path;
+    uint32_t cur_pc;
     Value *stack;
     size_t sp;
     size_t stack_cap;
@@ -88,6 +91,14 @@ const char *vm_trap_line(TrapCode trap) {
         return "runtime error[R0004]: thread creation failed";
     case VM_TRAP_R0005:
         return "runtime error[R0005]: external call unavailable in VM";
+    case VM_TRAP_R0006:
+        return "runtime error[R0006]: precondition failed";
+    case VM_TRAP_R0007:
+        return "runtime error[R0007]: postcondition failed";
+    case VM_TRAP_R0008:
+        return "runtime error[R0008]: loop invariant failed";
+    case VM_TRAP_R0009:
+        return "runtime error[R0009]: decreases violation";
     case VM_TRAP_NONE:
     default:
         return "";
@@ -1017,6 +1028,7 @@ static bool vm_clone_value(VmState *vm, const Value *src, Value *out,
 typedef struct VmSpawnCtx {
     const BcModule *mod;
     VmModuleRef *ref;
+    const char *source_path;
     uint32_t func_idx;
     uint32_t nargs;
     Value args[];
@@ -1030,6 +1042,10 @@ static RtTrap vm_rt_trap(TrapCode trap) {
     case VM_TRAP_R0003: return RT_TRAP_R0003;
     case VM_TRAP_R0004: return RT_TRAP_R0004;
     case VM_TRAP_R0005: return RT_TRAP_R0005;
+    case VM_TRAP_R0006: return RT_TRAP_R0006;
+    case VM_TRAP_R0007: return RT_TRAP_R0007;
+    case VM_TRAP_R0008: return RT_TRAP_R0008;
+    case VM_TRAP_R0009: return RT_TRAP_R0009;
     case VM_TRAP_R0000:
     case VM_TRAP_NONE:
     default:
@@ -1050,6 +1066,7 @@ static void vm_thread_entry(void *p) {
     }
     vm->mod = ctx->mod;
     vm->mod_ref = ctx->ref;
+    vm->source_path = ctx->source_path;
     vm->frames = (Frame *)calloc(VM_MAX_CALL_DEPTH, sizeof(Frame));
     vm->stack = (Value *)calloc(VM_INITIAL_STACK, sizeof(Value));
     if (vm->frames == NULL || vm->stack == NULL) {
@@ -1098,7 +1115,7 @@ static void vm_thread_entry(void *p) {
     vm_module_release(ctx->ref);
     free(ctx);
     if (r.trapped) {
-        rt_trap(vm_rt_trap(r.trap));
+        _Exit(101);
     }
 }
 
@@ -1144,6 +1161,7 @@ static bool vm_do_spawn(VmState *vm, const Frame *fr, const BcInstr *ins,
     }
     ctx->mod = vm->mod;
     ctx->ref = vm_module_retain(vm->mod_ref);
+    ctx->source_path = vm->source_path;
     ctx->func_idx = ins->operand;
     ctx->nargs = nargs;
     for (k = 0; k < nargs; k++) {
@@ -1217,6 +1235,7 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
         }
         pc = fr->pc;
         fr->pc = pc + 1u;
+        vm.cur_pc = pc;
         ins = fn->code[pc];
         op = (BcOp)ins.op;
 
@@ -1745,6 +1764,34 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
             }
             break;
         }
+        case BC_CONTRACT_CHECK: {
+            if (ins.operand > (uint32_t)CONTRACT_DECREASES ||
+                ins.imm != 0u) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (!vm_pop_typed(&vm, fr, TID_BOOL, &val, &trap)) {
+                goto finish;
+            }
+            if (!val.v.b) {
+                switch ((ContractKind)ins.operand) {
+                case CONTRACT_REQUIRES:
+                    trap = VM_TRAP_R0006;
+                    break;
+                case CONTRACT_ENSURES:
+                    trap = VM_TRAP_R0007;
+                    break;
+                case CONTRACT_INVARIANT:
+                    trap = VM_TRAP_R0008;
+                    break;
+                case CONTRACT_DECREASES:
+                    trap = VM_TRAP_R0009;
+                    break;
+                }
+                goto finish;
+            }
+            break;
+        }
         case BC_TRAP_INTERNAL:
             trap = VM_TRAP_R0000;
             goto finish;
@@ -1756,6 +1803,36 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
     }
 
 finish:
+    if (trap != VM_TRAP_NONE) {
+        RtTrapFrame rf[RT_REPORT_MAX_FRAMES];
+        size_t total = vm.depth;
+        size_t nf = 0;
+        for (i = 0; i < total && nf < RT_REPORT_MAX_FRAMES; i++) {
+            size_t fi = total - 1u - i;
+            Frame *f = &vm.frames[fi];
+            const BcFunction *bfn = NULL;
+            uint32_t show_pc = 0;
+            if (f->func_idx < module->nfuncs) {
+                bfn = &module->funcs[f->func_idx];
+            }
+            if (fi == total - 1u) {
+                show_pc = vm.cur_pc;
+            } else if (f->pc > 0u) {
+                show_pc = f->pc - 1u;
+            }
+            rf[nf].file = vm.source_path;
+            rf[nf].func = bfn != NULL ? (const char *)bfn->name : NULL;
+            rf[nf].func_len = bfn != NULL ? bfn->name_len : 0u;
+            rf[nf].line = 0u;
+            rf[nf].col = 0u;
+            if (bfn != NULL && show_pc < bfn->code_len) {
+                rf[nf].line = bfn->code[show_pc].line;
+                rf[nf].col = bfn->code[show_pc].col;
+            }
+            nf++;
+        }
+        rt_emit_trap_report(vm_rt_trap(trap), NULL, rf, nf, total);
+    }
     for (i = 0; i < vm.depth; i++) {
         free(vm.frames[i].locals);
     }
@@ -1778,6 +1855,10 @@ finish:
 #undef vm
 }
 VmResult vm_run(const BcModule *module) {
+    return vm_run_ex(module, NULL);
+}
+
+VmResult vm_run_ex(const BcModule *module, const char *source_path) {
     VmState vm;
     VmResult result;
     TrapCode trap = VM_TRAP_NONE;
@@ -1786,6 +1867,7 @@ VmResult vm_run(const BcModule *module) {
     memset(&vm, 0, sizeof(vm));
     memset(&result, 0, sizeof(result));
     vm.mod = module;
+    vm.source_path = source_path;
     if (module == NULL || module->nfuncs == 0 || module->funcs == NULL ||
         module->main_index >= module->nfuncs) {
         trap = VM_TRAP_R0000;
@@ -1838,18 +1920,10 @@ VmResult vm_run(const BcModule *module) {
 
     result = vm_exec(&vm, true);
     vm_module_release(vm.mod_ref);
-    if (result.trapped) {
-        const char *line = vm_trap_line((TrapCode)result.trap);
-        fflush(stdout);
-        (void)rt_write_stderr(line, strlen(line));
-        (void)rt_write_stderr("\n", 1);
-        return result;
-    }
     return result;
 
 setup_fail:
     {
-        const char *line = vm_trap_line(trap);
         vm_module_release(vm.mod_ref);
         for (i = 0; i < vm.depth; i++) {
             free(vm.frames[i].locals);
@@ -1864,9 +1938,7 @@ setup_fail:
         result.trapped = true;
         result.trap = trap;
         result.exit_value = 0;
-        fflush(stdout);
-        (void)rt_write_stderr(line, strlen(line));
-        (void)rt_write_stderr("\n", 1);
+        rt_emit_trap_report(vm_rt_trap(trap), NULL, NULL, 0, 0);
         return result;
     }
 }

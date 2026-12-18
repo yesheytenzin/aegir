@@ -61,6 +61,10 @@ static const char *keyword_for(const uint8_t *s, size_t len, TokenKind *out) {
         {"chan", 4, TK_KW_CHAN},
         {"mutex", 5, TK_KW_MUTEX},
         {"atomic", 6, TK_KW_ATOMIC},
+        {"requires", 8, TK_KW_REQUIRES},
+        {"ensures", 7, TK_KW_ENSURES},
+        {"invariant", 9, TK_KW_INVARIANT},
+        {"decreases", 9, TK_KW_DECREASES},
     };
     size_t i;
     for (i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {

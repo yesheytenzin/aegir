@@ -1,0 +1,13 @@
+// test: ensures_pass
+// expect: 11
+// verify: proved
+// expect-verify: Vensures_pass.inc.ensures.0=proved
+i32 inc(i32 x) ensures result == x + 1;
+{
+    return x + 1;
+}
+i32 main() {
+    print_i32(inc(10));
+    print_nl();
+    return 0;
+}

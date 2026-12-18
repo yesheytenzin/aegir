@@ -24,9 +24,13 @@ typedef struct LoopFrame {
 
 typedef struct Lower {
     const Program *prog;
+    const SourceFile *src;
     BcModule *mod;
     BcFunction *cur_fn;
+    FunctionDecl *cur_fd;
     uint32_t str_cap;
+    uint32_t cur_line;
+    uint32_t cur_col;
     InsVec code;
     LoopFrame loops[LOWER_MAX_LOOPS];
     size_t loop_top;
@@ -70,6 +74,21 @@ static void code_reserve(Lower *l, uint32_t need) {
     }
 }
 
+static void set_loc(Lower *l, size_t offset) {
+    if (l->src == NULL) {
+        l->cur_line = 0u;
+        l->cur_col = 0u;
+        return;
+    }
+    {
+        size_t line = 1;
+        size_t col = 1;
+        source_position(l->src, offset, &line, &col);
+        l->cur_line = (uint32_t)line;
+        l->cur_col = (uint32_t)col;
+    }
+}
+
 static uint32_t emit(Lower *l, BcOp op, uint32_t operand, uint64_t imm) {
     InsVec *v = &l->code;
     uint32_t idx;
@@ -81,6 +100,8 @@ static uint32_t emit(Lower *l, BcOp op, uint32_t operand, uint64_t imm) {
     v->items[idx].op = (uint8_t)op;
     v->items[idx].operand = operand;
     v->items[idx].imm = imm;
+    v->items[idx].line = l->cur_line;
+    v->items[idx].col = l->cur_col;
     v->len++;
     return idx;
 }
@@ -307,6 +328,7 @@ static void lower_expr(Lower *l, Expr *e) {
     if (e == NULL) {
         lower_fail("missing expression during lowering");
     }
+    set_loc(l, e->span.offset);
     if (e->has_int_const) {
         if ((size_t)e->resolved_type >= l->prog->ntypes &&
             e->resolved_type != TID_INVALID) {
@@ -336,6 +358,7 @@ static void lower_expr(Lower *l, Expr *e) {
         for (i = 0; i < e->u.call.nargs; i++) {
             lower_expr(l, e->u.call.args[i]);
         }
+        set_loc(l, e->u.call.callee.offset);
         if (e->call_is_builtin) {
             (void)emit(l, BC_CALL_BUILTIN, e->call_target, 0);
         } else {
@@ -347,6 +370,7 @@ static void lower_expr(Lower *l, Expr *e) {
         TypeId base_ty = e->u.field.base->resolved_type;
         TypeId struct_id;
         lower_expr(l, e->u.field.base);
+        set_loc(l, e->u.field.field.offset);
         if (lower_type_is_ref(l, base_ty)) {
             (void)emit(l, BC_DEREF_LOAD, 0, 0);
             struct_id = lower_ref_inner(l, base_ty);
@@ -361,6 +385,7 @@ static void lower_expr(Lower *l, Expr *e) {
         if (op == NULL || op->kind != EX_VAR) {
             lower_fail("bad borrow expression during lowering");
         }
+        set_loc(l, e->u.borrow.amp_offset);
         (void)emit(l, BC_MAKE_REF, op->local_slot,
                    e->u.borrow.is_mut ? 1u : 0u);
         break;
@@ -370,6 +395,7 @@ static void lower_expr(Lower *l, Expr *e) {
         for (i = 0; i < e->u.variant.nargs; i++) {
             lower_expr(l, e->u.variant.args[i]);
         }
+        set_loc(l, e->u.variant.name_offset);
         (void)emit(l, BC_ENUM_NEW, (uint32_t)e->resolved_type,
                    ((uint64_t)e->u.variant.nargs << 32) |
                        (uint64_t)e->variant_index);
@@ -405,11 +431,13 @@ static void lower_expr(Lower *l, Expr *e) {
                 lower_fail("missing struct literal field during lowering");
             }
         }
+        set_loc(l, e->u.struct_lit.name_offset);
         (void)emit(l, BC_STRUCT_NEW, (uint32_t)st_id, 0);
         break;
     }
     case EX_CAST:
         lower_expr(l, e->u.cast.operand);
+        set_loc(l, e->u.cast.as_offset);
         (void)emit(l, BC_CAST, e->cast_target, 0);
         break;
     case EX_SPAWN: {
@@ -417,6 +445,7 @@ static void lower_expr(Lower *l, Expr *e) {
         for (i = 0; i < e->u.spawn.nargs; i++) {
             lower_expr(l, e->u.spawn.args[i]);
         }
+        set_loc(l, e->u.spawn.kw_offset);
         (void)emit(l, BC_SPAWN, e->call_target,
                    (uint64_t)e->u.spawn.nargs);
         break;
@@ -424,9 +453,11 @@ static void lower_expr(Lower *l, Expr *e) {
     case EX_UNARY:
         if (e->u.unary.op == UNARY_DEREF) {
             lower_expr(l, e->u.unary.operand);
+            set_loc(l, e->u.unary.op_offset);
             (void)emit(l, BC_DEREF_LOAD, 0, 0);
         } else if (e->u.unary.op == UNARY_NEG) {
             lower_expr(l, e->u.unary.operand);
+            set_loc(l, e->u.unary.op_offset);
             if (e->resolved_type == TID_I32) {
                 (void)emit(l, BC_NEG_I32, 0, 0);
             } else if (e->resolved_type == TID_I64) {
@@ -436,6 +467,7 @@ static void lower_expr(Lower *l, Expr *e) {
             }
         } else {
             lower_expr(l, e->u.unary.operand);
+            set_loc(l, e->u.unary.op_offset);
             (void)emit(l, BC_NOT_BOOL, 0, 0);
         }
         break;
@@ -469,10 +501,12 @@ static void lower_expr(Lower *l, Expr *e) {
             }
             lower_expr(l, first);
             for (i = 0; i < count; i++) {
+                set_loc(l, e->u.chain.ops[i].offset);
                 jumps[i] = emit(l, is_and ? BC_JMP_IF_FALSE : BC_JMP_IF_TRUE,
                                 0, 0);
                 lower_expr(l, e->u.chain.rest[i]);
             }
+            set_loc(l, e->span.offset);
             jend = emit(l, BC_JMP, 0, 0);
             branch_label = l->code.len;
             for (i = 0; i < count; i++) {
@@ -497,6 +531,7 @@ static void lower_expr(Lower *l, Expr *e) {
                     lower_fail("chain operand has no resolved type");
                 }
                 lower_expr(l, rhs);
+                set_loc(l, e->u.chain.ops[i].offset);
                 if (op == BIN_ADD || op == BIN_SUB || op == BIN_MUL ||
                     op == BIN_DIV || op == BIN_MOD) {
                     if (acc_ty != rhs_ty ||
@@ -616,7 +651,25 @@ static void lower_match(Lower *l, Stmt *st) {
     free(end_jumps);
 }
 
+static void emit_contract_clauses(Lower *l, ContractClause *clauses,
+                                  size_t nclauses, ContractKind kind) {
+    size_t i;
+    if (clauses == NULL) {
+        return;
+    }
+    for (i = 0; i < nclauses; i++) {
+        ContractClause *cl = &clauses[i];
+        if (cl->kind != kind) {
+            continue;
+        }
+        lower_expr(l, cl->expr);
+        set_loc(l, cl->kw_offset);
+        (void)emit(l, BC_CONTRACT_CHECK, (uint32_t)kind, 0);
+    }
+}
+
 static void lower_stmt(Lower *l, Stmt *st) {
+    set_loc(l, st->span.offset);
     switch (st->kind) {
     case ST_BLOCK:
         lower_block_items(l, st);
@@ -642,23 +695,91 @@ static void lower_stmt(Lower *l, Stmt *st) {
         break;
     }
     case ST_WHILE: {
-        uint32_t loop_start = l->code.len;
+        uint32_t loop_start;
         uint32_t jfalse;
         uint32_t loop_end;
+        uint32_t continue_target;
         LoopFrame *lf;
         size_t i;
         if (l->loop_top >= LOWER_MAX_LOOPS) {
             lower_fail("loop nesting overflow during lowering");
         }
-        lower_expr(l, st->u.while_s.cond);
-        jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
+        if (st->u.while_s.nclauses > 0) {
+            uint32_t jcond;
+            uint32_t step_label;
+            uint32_t cond_label;
+            size_t ci;
+            for (ci = 0; ci < st->u.while_s.nclauses; ci++) {
+                ContractClause *cl = &st->u.while_s.clauses[ci];
+                if (cl->kind == CONTRACT_INVARIANT) {
+                    lower_expr(l, cl->expr);
+                    set_loc(l, cl->kw_offset);
+                    (void)emit(l, BC_CONTRACT_CHECK,
+                               (uint32_t)CONTRACT_INVARIANT, 0);
+                } else {
+                    TypeId mt = cl->expr->resolved_type;
+                    lower_expr(l, cl->expr);
+                    (void)emit(l, BC_STORE, cl->slot, 0);
+                    (void)emit(l, BC_LOAD, cl->slot, 0);
+                    set_loc(l, cl->expr->span.offset);
+                    emit_int_const(l, mt, false, 0);
+                    set_loc(l, cl->kw_offset);
+                    (void)emit(l, rel_opcode(BIN_GE, mt), 0, 0);
+                    set_loc(l, cl->kw_offset);
+                    (void)emit(l, BC_CONTRACT_CHECK,
+                               (uint32_t)CONTRACT_DECREASES, 0);
+                }
+            }
+            jcond = emit(l, BC_JMP, 0, 0);
+            step_label = l->code.len;
+            for (ci = 0; ci < st->u.while_s.nclauses; ci++) {
+                ContractClause *cl = &st->u.while_s.clauses[ci];
+                if (cl->kind == CONTRACT_INVARIANT) {
+                    lower_expr(l, cl->expr);
+                    set_loc(l, cl->kw_offset);
+                    (void)emit(l, BC_CONTRACT_CHECK,
+                               (uint32_t)CONTRACT_INVARIANT, 0);
+                } else {
+                    TypeId mt = cl->expr->resolved_type;
+                    lower_expr(l, cl->expr);
+                    (void)emit(l, BC_STORE, cl->temp_slot, 0);
+                    (void)emit(l, BC_LOAD, cl->temp_slot, 0);
+                    set_loc(l, cl->expr->span.offset);
+                    emit_int_const(l, mt, false, 0);
+                    set_loc(l, cl->kw_offset);
+                    (void)emit(l, rel_opcode(BIN_GE, mt), 0, 0);
+                    set_loc(l, cl->kw_offset);
+                    (void)emit(l, BC_CONTRACT_CHECK,
+                               (uint32_t)CONTRACT_DECREASES, 0);
+                    (void)emit(l, BC_LOAD, cl->temp_slot, 0);
+                    (void)emit(l, BC_LOAD, cl->slot, 0);
+                    set_loc(l, cl->kw_offset);
+                    (void)emit(l, rel_opcode(BIN_LT, mt), 0, 0);
+                    set_loc(l, cl->kw_offset);
+                    (void)emit(l, BC_CONTRACT_CHECK,
+                               (uint32_t)CONTRACT_DECREASES, 0);
+                    (void)emit(l, BC_LOAD, cl->temp_slot, 0);
+                    (void)emit(l, BC_STORE, cl->slot, 0);
+                }
+            }
+            cond_label = l->code.len;
+            patch(l, jcond, cond_label);
+            lower_expr(l, st->u.while_s.cond);
+            jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
+            continue_target = step_label;
+        } else {
+            loop_start = l->code.len;
+            lower_expr(l, st->u.while_s.cond);
+            jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
+            continue_target = loop_start;
+        }
         lf = &l->loops[l->loop_top++];
-        lf->continue_target = loop_start;
+        lf->continue_target = continue_target;
         lf->break_patches = NULL;
         lf->break_count = 0;
         lf->break_cap = 0;
         lower_stmt(l, st->u.while_s.body);
-        (void)emit(l, BC_JMP, loop_start, 0);
+        (void)emit(l, BC_JMP, continue_target, 0);
         loop_end = l->code.len;
         patch(l, jfalse, loop_end);
         for (i = 0; i < lf->break_count; i++) {
@@ -672,8 +793,24 @@ static void lower_stmt(Lower *l, Stmt *st) {
     case ST_RETURN:
         if (st->u.return_s.value != NULL) {
             lower_expr(l, st->u.return_s.value);
+            if (l->cur_fd != NULL && l->cur_fd->result_slot != UINT32_MAX) {
+                (void)emit(l, BC_STORE, l->cur_fd->result_slot, 0);
+            }
+            if (l->cur_fd != NULL) {
+                emit_contract_clauses(l, l->cur_fd->clauses,
+                                      l->cur_fd->nclauses,
+                                      CONTRACT_ENSURES);
+            }
+            if (l->cur_fd != NULL && l->cur_fd->result_slot != UINT32_MAX) {
+                (void)emit(l, BC_LOAD, l->cur_fd->result_slot, 0);
+            }
             (void)emit(l, BC_RETURN_VALUE, 0, 0);
         } else {
+            if (l->cur_fd != NULL) {
+                emit_contract_clauses(l, l->cur_fd->clauses,
+                                      l->cur_fd->nclauses,
+                                      CONTRACT_ENSURES);
+            }
             (void)emit(l, BC_RETURN_VOID, 0, 0);
         }
         break;
@@ -807,7 +944,8 @@ static bool copy_types(const Program *prog, BcModule *mod, const char **err) {
     return true;
 }
 
-bool ir_lower_program(const Program *prog, BcModule **out, const char **err) {
+bool ir_lower_program(const Program *prog, const SourceFile *src,
+                      BcModule **out, const char **err) {
     Lower l;
     BcModule *mod;
     size_t fi;
@@ -822,6 +960,7 @@ bool ir_lower_program(const Program *prog, BcModule **out, const char **err) {
 
     memset(&l, 0, sizeof(l));
     l.prog = prog;
+    l.src = src;
     mod = (BcModule *)calloc(1, sizeof(BcModule));
     if (mod == NULL) {
         *err = "out of memory while lowering";
@@ -948,12 +1087,29 @@ bool ir_lower_program(const Program *prog, BcModule **out, const char **err) {
             }
         }
         l.cur_fn = bf;
+        l.cur_fd = fd;
         l.code.items = NULL;
         l.code.len = 0;
         l.code.cap = 0;
         l.loop_top = 0;
+        l.cur_line = 0;
+        l.cur_col = 0;
+        set_loc(&l, fd->name_offset);
+        if (fd->old_slots != NULL) {
+            size_t oi;
+            for (oi = 0; oi < fd->nparams; oi++) {
+                if (fd->old_slots[oi] != UINT32_MAX) {
+                    (void)emit(&l, BC_LOAD, (uint32_t)oi, 0);
+                    (void)emit(&l, BC_STORE, fd->old_slots[oi], 0);
+                }
+            }
+        }
+        emit_contract_clauses(&l, fd->clauses, fd->nclauses,
+                              CONTRACT_REQUIRES);
         lower_block_items(&l, fd->body);
         if (bf->ret_type == TID_VOID) {
+            emit_contract_clauses(&l, fd->clauses, fd->nclauses,
+                                  CONTRACT_ENSURES);
             (void)emit(&l, BC_RETURN_VOID, 0, 0);
         } else {
             (void)emit(&l, BC_TRAP_INTERNAL, 0, 0);

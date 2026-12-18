@@ -14,7 +14,11 @@ typedef enum TrapCode {
     VM_TRAP_R0002,
     VM_TRAP_R0003,
     VM_TRAP_R0004,
-    VM_TRAP_R0005
+    VM_TRAP_R0005,
+    VM_TRAP_R0006,
+    VM_TRAP_R0007,
+    VM_TRAP_R0008,
+    VM_TRAP_R0009
 } TrapCode;
 
 typedef struct VmResult {
@@ -29,6 +33,7 @@ typedef struct VmResult {
  * stdout, writes the exact one-line runtime error to stderr, and returns
  * trapped == true. */
 VmResult vm_run(const BcModule *module);
+VmResult vm_run_ex(const BcModule *module, const char *source_path);
 
 /* Exact trap stderr line (without trailing newline). */
 const char *vm_trap_line(TrapCode trap);

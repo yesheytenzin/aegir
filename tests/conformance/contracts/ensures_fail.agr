@@ -1,0 +1,14 @@
+// test: ensures_fail
+// expect-exit: 101
+// expect-stderr: runtime error[R0007]: postcondition failed
+// expect-trap-location: 8:16 bad
+// expect-trap-location: 13:12 main
+// expect-trap-frames: 2
+// verify: failed
+i32 bad(i32 x) ensures result > x;
+{
+    return x;
+}
+i32 main() {
+    return bad(3);
+}

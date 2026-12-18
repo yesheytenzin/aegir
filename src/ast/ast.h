@@ -217,6 +217,24 @@ struct Expr {
     } u;
 };
 
+typedef enum ContractKind {
+    CONTRACT_REQUIRES = 0,
+    CONTRACT_ENSURES = 1,
+    CONTRACT_INVARIANT = 2,
+    CONTRACT_DECREASES = 3
+} ContractKind;
+
+typedef struct ContractClause {
+    ContractKind kind;
+    Expr *expr;
+    Span span;
+    size_t kw_offset;
+    size_t expr_offset;
+    uint32_t slot;      /* sema: hidden previous-value slot for decreases */
+    uint32_t temp_slot; /* sema: hidden temporary slot for decreases */
+    uint32_t index;     /* kind-local source ordinal */
+} ContractClause;
+
 typedef struct Stmt Stmt;
 typedef struct MatchArm MatchArm;
 
@@ -272,6 +290,8 @@ struct Stmt {
         struct {
             Expr *cond;
             Stmt *body;
+            ContractClause *clauses;
+            size_t nclauses;
         } while_s;
         struct {
             Expr *value; /* may be NULL */
@@ -352,11 +372,17 @@ typedef struct FunctionDecl {
     size_t abi_len;
     size_t abi_offset;
 
+    ContractClause *clauses;
+    size_t nclauses;
+
     /* Sema annotations. */
     uint32_t index;
     TypeId ret_type_id;
     uint32_t local_count;
     TypeId *local_types; /* length == local_count, indexed by slot */
+    uint32_t result_slot; /* hidden slot for ensures `result` or UINT32_MAX */
+    uint32_t *old_slots;  /* nparams hidden old() slots or NULL */
+    bool uses_result;
 } FunctionDecl;
 
 typedef enum TopItemKind {

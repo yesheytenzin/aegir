@@ -1,6 +1,7 @@
 #include "sema/sema.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -90,6 +91,9 @@ typedef struct Sema {
     uint32_t loop_depth;
     FunctionDecl *cur_fn;
     TypeId cur_ret;
+    bool contract_mode;
+    bool contract_ensures;
+    uint32_t contract_counts[4];
 } Sema;
 
 typedef enum STypeKind {
@@ -918,11 +922,17 @@ static bool synth_logical_chain(Sema *s, Expr *e, SType *out) {
 
 static bool synth_call(Sema *s, Expr *e, SType *out) {
     BuiltinId bid;
-    bool is_builtin = builtin_lookup(e->u.call.callee, &bid);
+    bool is_builtin;
     FunctionDecl *fn = NULL;
     TypeId ret;
     size_t nparams = 0;
     size_t i;
+    if (s->contract_mode) {
+        diag_set(s->diag, E0333, e->u.call.callee.offset,
+                 "contract expressions are pure and cannot call functions");
+        return false;
+    }
+    is_builtin = builtin_lookup(e->u.call.callee, &bid);
     if (!is_builtin) {
         fn = function_lookup(s, e->u.call.callee);
         if (fn == NULL) {
@@ -1476,6 +1486,254 @@ static bool guarantees_return(const Stmt *st) {
 
 static bool check_stmt(Sema *s, Stmt *st);
 
+static Ident synth_ident(Sema *s, const char *prefix, size_t index) {
+    size_t plen = strlen(prefix);
+    char buf[64];
+    size_t n;
+    Ident id;
+    int w;
+    w = snprintf(buf, sizeof(buf), "$%s%zu", prefix, index);
+    if (w < 0 || (size_t)w >= sizeof(buf)) {
+        internal_error_fatal("contract synthetic name overflow");
+    }
+    n = (size_t)w;
+    {
+        char *data = (char *)arena_alloc(s->arena, n + 1u);
+        memcpy(data, buf, n + 1u);
+        id.data = data;
+        id.len = n;
+        id.offset = 0;
+    }
+    (void)plen;
+    return id;
+}
+
+static bool contract_type_ok(Sema *s, TypeId t) {
+    return t == TID_BOOL || type_is_integer_id(s, t);
+}
+
+static bool contract_prewalk(Sema *s, FunctionDecl *fn, Expr *e,
+                             bool function_clause, bool is_ensures) {
+    size_t pi;
+    switch (e->kind) {
+    case EX_INT:
+    case EX_BOOL:
+        return true;
+    case EX_GROUP:
+        return contract_prewalk(s, fn, e->u.group.inner, function_clause,
+                                is_ensures);
+    case EX_VAR: {
+        TypeId ty;
+        uint32_t slot;
+        if (function_clause && ident_eq_cstr(e->u.var.name, "result", 6)) {
+            if (!is_ensures) {
+                diag_set(s->diag, E0333, e->span.offset,
+                         "result is only available in ensures");
+                return false;
+            }
+            if (fn->ret_type_id == TID_VOID ||
+                !contract_type_ok(s, fn->ret_type_id)) {
+                diag_set(s->diag, E0333, e->span.offset,
+                         "result requires a bool or integer return type");
+                return false;
+            }
+            if (fn->result_slot == UINT32_MAX) {
+                fn->result_slot = alloc_slot(s, fn->ret_type_id);
+                fn->uses_result = true;
+                scope_add(s, &s->scopes[s->scope_count - 1],
+                          synth_ident(s, "result", 0), fn->ret_type_id,
+                          fn->result_slot);
+            }
+            e->u.var.name = synth_ident(s, "result", 0);
+            return true;
+        }
+        if (lookup_local(s, e->u.var.name, &ty, &slot)) {
+            if (!contract_type_ok(s, ty)) {
+                diag_set(s->diag, E0333, e->span.offset,
+                         "contract expressions support only bool and integer values");
+                return false;
+            }
+            return true;
+        }
+        if (function_clause && fn != NULL) {
+            for (pi = 0; pi < fn->nparams; pi++) {
+                if (ident_eq(fn->params[pi].name, e->u.var.name)) {
+                    diag_set(s->diag, E0333, e->span.offset,
+                             "contract expression is outside contract scope");
+                    return false;
+                }
+            }
+        }
+        diag_set(s->diag, E0333, e->span.offset,
+                 "contract expression references an unknown name");
+        return false;
+    }
+    case EX_CALL: {
+        if (!function_clause || !is_ensures || fn == NULL ||
+            !ident_eq_cstr(e->u.call.callee, "old", 3) ||
+            e->u.call.nargs != 1 ||
+            e->u.call.args[0]->kind != EX_VAR) {
+            diag_set(s->diag, E0333, e->u.call.callee.offset,
+                     "contract expressions support only old(param) in ensures");
+            return false;
+        }
+        {
+            Ident pname = e->u.call.args[0]->u.var.name;
+            size_t idx;
+            bool found = false;
+            for (idx = 0; idx < fn->nparams; idx++) {
+                if (ident_eq(fn->params[idx].name, pname)) {
+                    TypeId pty = fn->params[idx].type.resolved;
+                    uint32_t oslot;
+                    Ident sid;
+                    if (!contract_type_ok(s, pty)) {
+                        diag_set(s->diag, E0333,
+                                 e->u.call.args[0]->span.offset,
+                                 "old() requires a bool or integer parameter");
+                        return false;
+                    }
+                    if (fn->old_slots == NULL) {
+                        diag_set(s->diag, E0333, e->span.offset,
+                                 "old() is unavailable");
+                        return false;
+                    }
+                    if (fn->old_slots[idx] == UINT32_MAX) {
+                        oslot = alloc_slot(s, pty);
+                        fn->old_slots[idx] = oslot;
+                        scope_add(s, &s->scopes[s->scope_count - 1],
+                                  synth_ident(s, "old", idx), pty, oslot);
+                    }
+                    sid = synth_ident(s, "old", idx);
+                    e->kind = EX_VAR;
+                    memset(&e->u, 0, sizeof(e->u));
+                    e->u.var.name = sid;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                diag_set(s->diag, E0333,
+                         e->u.call.args[0]->span.offset,
+                         "old() requires a parameter name");
+                return false;
+            }
+            return true;
+        }
+    }
+    case EX_UNARY:
+        if (e->u.unary.op == UNARY_DEREF) {
+            diag_set(s->diag, E0333, e->u.unary.op_offset,
+                     "dereference is not supported in contract expressions");
+            return false;
+        }
+        return contract_prewalk(s, fn, e->u.unary.operand, function_clause,
+                                is_ensures);
+    case EX_CHAIN: {
+        size_t i;
+        if (!contract_prewalk(s, fn, e->u.chain.first, function_clause,
+                              is_ensures)) {
+            return false;
+        }
+        for (i = 0; i < e->u.chain.count; i++) {
+            if (!contract_prewalk(s, fn, e->u.chain.rest[i],
+                                  function_clause, is_ensures)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    default:
+        diag_set(s->diag, E0333, e->span.offset,
+                 "expression is not supported in contract clauses");
+        return false;
+    }
+}
+
+static bool contract_postwalk(Sema *s, const Expr *e) {
+    switch (e->kind) {
+    case EX_INT:
+    case EX_BOOL:
+    case EX_VAR:
+    case EX_CALL:
+        break;
+    case EX_GROUP:
+        if (!contract_postwalk(s, e->u.group.inner)) {
+            return false;
+        }
+        break;
+    case EX_UNARY:
+        if (!contract_postwalk(s, e->u.unary.operand)) {
+            return false;
+        }
+        break;
+    case EX_CHAIN: {
+        size_t i;
+        if (!contract_postwalk(s, e->u.chain.first)) {
+            return false;
+        }
+        for (i = 0; i < e->u.chain.count; i++) {
+            if (!contract_postwalk(s, e->u.chain.rest[i])) {
+                return false;
+            }
+        }
+        break;
+    }
+    default:
+        return false;
+    }
+    if (e->resolved_type != TID_INVALID &&
+        !contract_type_ok(s, e->resolved_type)) {
+        diag_set(s->diag, E0333, e->span.offset,
+                 "contract expressions support only bool and integer values");
+        return false;
+    }
+    return true;
+}
+
+static bool check_contract_clause(Sema *s, ContractClause *cl,
+                                  bool function_clause, bool is_ensures) {
+    FunctionDecl *fn = function_clause ? s->cur_fn : NULL;
+    bool ok;
+    if (function_clause) {
+        push_scope(s);
+    }
+    s->contract_mode = true;
+    s->contract_ensures = is_ensures;
+    ok = contract_prewalk(s, fn, cl->expr, function_clause, is_ensures);
+    if (ok) {
+        if (cl->kind == CONTRACT_DECREASES) {
+            SType st;
+            if (!synth(s, cl->expr, &st)) {
+                ok = false;
+            } else if (st.kind == SK_INTLIT || st.kind == SK_UNTYPED) {
+                ok = check_expr(s, cl->expr, TID_I32, E0333, SIZE_MAX);
+            } else if (st.kind == SK_REAL &&
+                       type_is_integer_id(s, st.type)) {
+                set_real(cl->expr, st.type);
+                ok = true;
+            } else {
+                diag_set(s->diag, E0333, cl->expr->span.offset,
+                         "decreases requires an integer expression");
+                ok = false;
+            }
+        } else {
+            ok = check_expr(s, cl->expr, TID_BOOL, E0333, SIZE_MAX);
+        }
+    }
+    if (ok) {
+        ok = contract_postwalk(s, cl->expr);
+    }
+    if (!ok && s->diag->code != DIAG_NONE && s->diag->code != E0333) {
+        s->diag->code = E0333;
+        s->diag->detail = "invalid contract expression";
+    }
+    s->contract_mode = false;
+    if (function_clause) {
+        pop_scope(s);
+    }
+    return ok;
+}
+
 static bool check_block_items(Sema *s, Stmt *block) {
     size_t i;
     for (i = 0; i < block->u.block.count; i++) {
@@ -1875,8 +2133,21 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
     case ST_WHILE: {
         size_t pre_len;
         uint8_t *pre_snap;
+        size_t ci;
         if (s->loop_top >= SEMA_MAX_LOOPS) {
             internal_error_fatal("loop stack overflow");
+        }
+        for (ci = 0; ci < st->u.while_s.nclauses; ci++) {
+            ContractClause *cl = &st->u.while_s.clauses[ci];
+            if (!check_contract_clause(s, cl, false, false)) {
+                return false;
+            }
+            cl->index = s->contract_counts[cl->kind]++;
+            if (cl->kind == CONTRACT_DECREASES) {
+                TypeId mt = cl->expr->resolved_type;
+                cl->slot = alloc_slot(s, mt);
+                cl->temp_slot = alloc_slot(s, mt);
+            }
         }
         pre_len = s->local_types.len;
         pre_snap = moved_snapshot(s, pre_len);
@@ -2173,6 +2444,7 @@ static bool body_pass(Sema *s) {
     for (fi = 0; fi < s->prog->nfuncs; fi++) {
         FunctionDecl *fn = s->prog->funcs[fi];
         size_t pi;
+        size_t ci;
         bool ok;
         if (fn->is_extern) {
             continue;
@@ -2182,6 +2454,9 @@ static bool body_pass(Sema *s) {
         s->loop_depth = 0;
         s->loop_top = 0;
         s->scope_count = 0;
+        s->contract_mode = false;
+        s->contract_ensures = false;
+        memset(s->contract_counts, 0, sizeof(s->contract_counts));
         s->local_types.items = NULL;
         s->local_types.len = 0;
         s->local_types.cap = 0;
@@ -2199,6 +2474,26 @@ static bool body_pass(Sema *s) {
             uint32_t slot = alloc_slot(s, t);
             scope_add(s, &s->scopes[s->scope_count - 1],
                       fn->params[pi].name, t, slot);
+        }
+        fn->result_slot = UINT32_MAX;
+        fn->uses_result = false;
+        if (fn->nparams > 0) {
+            fn->old_slots = (uint32_t *)arena_alloc(
+                s->arena, fn->nparams * sizeof(uint32_t));
+            for (pi = 0; pi < fn->nparams; pi++) {
+                fn->old_slots[pi] = UINT32_MAX;
+            }
+        } else {
+            fn->old_slots = NULL;
+        }
+        for (ci = 0; ci < fn->nclauses; ci++) {
+            ContractClause *cl = &fn->clauses[ci];
+            if (!check_contract_clause(s, cl, true,
+                                       cl->kind == CONTRACT_ENSURES)) {
+                pop_scope(s);
+                return false;
+            }
+            cl->index = s->contract_counts[cl->kind]++;
         }
         ok = check_block_items(s, fn->body);
         pop_scope(s);

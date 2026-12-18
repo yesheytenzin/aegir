@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "ast/ast.h"
@@ -27,12 +28,16 @@
 #include "lexer/lexer.h"
 #include "parser/parser.h"
 #include "sema/sema.h"
+#include "verify/verify.h"
 #include "vm/vm.h"
 
 #define MAX_SOURCE_SIZE 16777216u
 #define MAX_SOURCE_READ (MAX_SOURCE_SIZE + 1u)
 
-static const char *const VERSION_LINE = "aegir 0.3.0-m2\n";
+#ifndef AEGIR_VERSION
+#define AEGIR_VERSION "0.4.0-m3"
+#endif
+static const char *const VERSION_LINE = "aegir " AEGIR_VERSION "\n";
 static const char *const USAGE_LINE =
     "usage: lang run <file.agr> [--release] [-- args...] | "
     "lang build <file.agr> [-o <path>] [--emit=c|ir] [-O0..-O3] "
@@ -66,8 +71,82 @@ typedef struct CompileResult {
     uint8_t *data;
 } CompileResult;
 
+typedef enum StageId {
+    STAGE_LEX = 0,
+    STAGE_PARSE,
+    STAGE_SEMA,
+    STAGE_IR,
+    STAGE_LOWER,
+    STAGE_OPT,
+    STAGE_VERIFY,
+    STAGE_EMIT,
+    STAGE_CC,
+    STAGE_LINK,
+    STAGE_COUNT
+} StageId;
+
+typedef struct StageTimes {
+    double ms[STAGE_COUNT];
+} StageTimes;
+
+static void err_str(const char *s);
+
+static const char *const STAGE_NAMES[STAGE_COUNT] = {
+    "lex", "parse", "sema", "ir", "lower", "opt", "verify", "emit", "cc",
+    "link"
+};
+
+static double timing_now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0.0;
+    }
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+}
+
+static void timing_add(StageTimes *st, StageId id, double start_ms) {
+    if (st != NULL) {
+        st->ms[id] += timing_now_ms() - start_ms;
+    }
+}
+
+static void timing_output(const StageTimes *st, bool verbose, bool json) {
+    int i;
+    if (!verbose || st == NULL) {
+        return;
+    }
+    if (json) {
+        err_str("{\"schema_version\":1,\"timings\":{");
+        for (i = 0; i < (int)STAGE_COUNT; i++) {
+            char buf[96];
+            snprintf(buf, sizeof(buf), "%s\"%s_ms\":%.3f", i == 0 ? "" : ",",
+                     STAGE_NAMES[i], st->ms[i]);
+            err_str(buf);
+        }
+        err_str("}}\n");
+    } else {
+        for (i = 0; i < (int)STAGE_COUNT; i++) {
+            char buf[96];
+            snprintf(buf, sizeof(buf), "timing: %s %.3fms\n",
+                     STAGE_NAMES[i], st->ms[i]);
+            err_str(buf);
+        }
+    }
+}
+
+static bool g_json_diags = false;
+
 static void err_str(const char *s) {
     (void)io_write_all(2, s, strlen(s));
+}
+
+static void emit_source_diag(const char *path, const SourceFile *src,
+                             const Diag *diag) {
+    if (g_json_diags) {
+        diag_render_json(path, src, diag);
+    } else {
+        diag_render(path, src, diag);
+    }
 }
 
 static int usage_error(const char *message) {
@@ -201,8 +280,8 @@ static void report_too_large(const char *path, uint8_t *buf, size_t len) {
     diag_clear(&diag);
     (void)diag_set(&diag, E0205, content_start,
                    "source file exceeds 16777216 bytes");
-    diag_render(path, &src, &diag);
-    source_destroy(&src);
+    emit_source_diag(path, &src, &diag);
+    free(src.line_starts);
 }
 
 static void compile_result_destroy(CompileResult *c) {
@@ -213,8 +292,11 @@ static void compile_result_destroy(CompileResult *c) {
 }
 
 /* Returns 0 on success, 1 on diagnostic, 2 on usage error. */
-static int compile_source_path(const char *path, CompileResult *out) {
+static int compile_source_path(const char *path, CompileResult *out,
+                               StageTimes *st) {
     uint8_t *data = NULL;
+    double t0;
+    diag_set_input_path(path);
     size_t len = 0;
     bool too_large = false;
     int err_no = 0;
@@ -237,27 +319,38 @@ static int compile_source_path(const char *path, CompileResult *out) {
     arena_init(&out->arena);
     diag_clear(&diag);
     memset(&out->tokens, 0, sizeof(out->tokens));
+    t0 = timing_now_ms();
     if (!lex_source(&out->src, &out->arena, &out->tokens, &diag)) {
-        diag_render(path, &out->src, &diag);
+        timing_add(st, STAGE_LEX, t0);
+        emit_source_diag(path, &out->src, &diag);
         compile_result_destroy(out);
         return 1;
     }
+    timing_add(st, STAGE_LEX, t0);
+    t0 = timing_now_ms();
     if (!parse_source(&out->src, &out->tokens, &out->arena, &diag,
                       &out->prog)) {
-        diag_render(path, &out->src, &diag);
+        timing_add(st, STAGE_PARSE, t0);
+        emit_source_diag(path, &out->src, &diag);
         compile_result_destroy(out);
         return 1;
     }
+    timing_add(st, STAGE_PARSE, t0);
+    t0 = timing_now_ms();
     if (!sema_check(out->prog, &out->src, &out->arena, &diag)) {
-        diag_render(path, &out->src, &diag);
+        timing_add(st, STAGE_SEMA, t0);
+        emit_source_diag(path, &out->src, &diag);
         compile_result_destroy(out);
         return 1;
     }
+    timing_add(st, STAGE_SEMA, t0);
     return 0;
 }
 
-static int run_vm_program(const Program *prog) {
+static int run_vm_program(const Program *prog, const SourceFile *src,
+                          const char *path, StageTimes *st) {
     BcModule *m1 = NULL;
+    double t0;
     BcModule m2;
     BcBuffer bytes;
     const char *err = NULL;
@@ -265,24 +358,34 @@ static int run_vm_program(const Program *prog) {
 
     memset(&bytes, 0, sizeof(bytes));
     bc_module_init(&m2);
-    if (!ir_lower_program(prog, &m1, &err)) {
+    t0 = timing_now_ms();
+    if (!ir_lower_program(prog, src, &m1, &err)) {
+        timing_add(st, STAGE_IR, t0);
         internal_error_report(err != NULL ? err : "lowering failed");
         goto done;
     }
+    timing_add(st, STAGE_IR, t0);
+    t0 = timing_now_ms();
     if (!bc_encode(m1, &bytes, &err)) {
+        timing_add(st, STAGE_LOWER, t0);
         internal_error_report(err != NULL ? err : "encoding failed");
         goto done;
     }
     if (!bc_decode(bytes.data, bytes.len, &m2, &err)) {
+        timing_add(st, STAGE_LOWER, t0);
         internal_error_report(err != NULL ? err : "decoding failed");
         goto done;
     }
+    timing_add(st, STAGE_LOWER, t0);
+    t0 = timing_now_ms();
     if (!bc_verify(&m2, &err)) {
+        timing_add(st, STAGE_VERIFY, t0);
         internal_error_report(err != NULL ? err : "verification failed");
         goto done;
     }
+    timing_add(st, STAGE_VERIFY, t0);
     {
-        VmResult vr = vm_run(&m2);
+        VmResult vr = vm_run_ex(&m2, path);
         if (vr.trapped) {
             result = 101;
         } else {
@@ -299,9 +402,9 @@ done:
     return result;
 }
 
-static int compile_check_only(const char *path) {
+static int compile_check_only(const char *path, StageTimes *st) {
     CompileResult c;
-    int rc = compile_source_path(path, &c);
+    int rc = compile_source_path(path, &c, st);
     if (rc != 0) {
         return rc;
     }
@@ -309,13 +412,13 @@ static int compile_check_only(const char *path) {
     return 0;
 }
 
-static int run_vm_file(const char *path) {
+static int run_vm_file(const char *path, StageTimes *st) {
     CompileResult c;
-    int rc = compile_source_path(path, &c);
+    int rc = compile_source_path(path, &c, st);
     if (rc != 0) {
         return rc;
     }
-    rc = run_vm_program(c.prog);
+    rc = run_vm_program(c.prog, &c.src, path, st);
     compile_result_destroy(&c);
     return rc;
 }
@@ -331,6 +434,8 @@ typedef struct BuildOptions {
     int opt_level;
     bool check_elision;
     bool release;
+    bool verbose;
+    bool json;
     const char *links[16];
     size_t nlinks;
 } BuildOptions;
@@ -569,26 +674,28 @@ static char *make_temp_dir(void) {
     return tmpl;
 }
 
-static void remove_temp_dir(const char *dir, const char *f1, const char *f2) {
+static void remove_temp_dir3(const char *dir, const char *f1,
+                             const char *f2, const char *f3) {
     if (dir != NULL) {
-        if (f1 != NULL) {
-            char *p = path_join(dir, f1);
-            (void)unlink(p);
-            free(p);
-        }
-        if (f2 != NULL) {
-            char *p = path_join(dir, f2);
-            (void)unlink(p);
-            free(p);
+        const char *names[3];
+        size_t i;
+        names[0] = f1;
+        names[1] = f2;
+        names[2] = f3;
+        for (i = 0; i < 3; i++) {
+            if (names[i] != NULL) {
+                char *p = path_join(dir, names[i]);
+                (void)unlink(p);
+                free(p);
+            }
         }
         (void)rmdir(dir);
     }
 }
 
-static int invoke_cc(const char *gen_c, const char *out_path,
-                     int opt_level, const char *include_dir,
-                     const char *rt_lib, const char *rt_src,
-                     const char *const *links, size_t nlinks) {
+static int invoke_cc_compile(const char *gen_c, const char *obj_path,
+                             int opt_level, const char *include_dir,
+                             const char *tmpdir) {
     enum { MAX_ARGS = 64 };
     char *argv[MAX_ARGS];
     int n = 0;
@@ -599,9 +706,10 @@ static int invoke_cc(const char *gen_c, const char *out_path,
                         opt_level == 1 ? "-O1" :
                         opt_level == 2 ? "-O2" : "-O3");
     char *incflag = (char *)xmalloc_or_fatal(strlen(include_dir) + 3u);
+    char *mapflag = (char *)xmalloc_or_fatal(strlen(tmpdir) + 64u);
     int rc;
-    (void)out_path;
     sprintf(incflag, "-I%s", include_dir);
+    sprintf(mapflag, "-fdebug-prefix-map=%s=aegir-build", tmpdir);
     argv[n++] = c_arg;
     argv[n++] = xstrdup("-std=c11");
     argv[n++] = opt;
@@ -610,18 +718,49 @@ static int invoke_cc(const char *gen_c, const char *out_path,
     argv[n++] = xstrdup("-Werror");
     argv[n++] = xstrdup("-Wno-infinite-recursion");
     argv[n++] = xstrdup("-D_POSIX_C_SOURCE=200809L");
+    argv[n++] = xstrdup("-g");
+    argv[n++] = mapflag;
     argv[n++] = incflag;
 #ifdef AEGIR_CONFIG_ASAN
     argv[n++] = xstrdup("-fsanitize=address,undefined");
     argv[n++] = xstrdup("-fno-sanitize-recover=all");
     argv[n++] = xstrdup("-fno-omit-frame-pointer");
-    argv[n++] = xstrdup("-g");
 #endif
 #ifdef AEGIR_CONFIG_TSAN
     argv[n++] = xstrdup("-fsanitize=thread");
-    argv[n++] = xstrdup("-g");
 #endif
+    argv[n++] = xstrdup("-c");
     argv[n++] = xstrdup(gen_c);
+    argv[n++] = xstrdup("-o");
+    argv[n++] = xstrdup(obj_path);
+    argv[n] = NULL;
+    rc = run_process(argv);
+    for (i = 0; i < n; i++) {
+        free(argv[i]);
+    }
+    return rc;
+}
+
+static int invoke_cc_link(const char *obj_path, const char *out_path,
+                          const char *rt_lib, const char *rt_src,
+                          const char *const *links, size_t nlinks) {
+    enum { MAX_ARGS = 64 };
+    char *argv[MAX_ARGS];
+    int n = 0;
+    int i;
+    int rc;
+    char *cc_env = getenv("CC");
+    char *c_arg = xstrdup(cc_env != NULL && cc_env[0] != '\0' ? cc_env : "cc");
+    argv[n++] = c_arg;
+    argv[n++] = xstrdup("-std=c11");
+#ifdef AEGIR_CONFIG_ASAN
+    argv[n++] = xstrdup("-fsanitize=address,undefined");
+    argv[n++] = xstrdup("-fno-sanitize-recover=all");
+#endif
+#ifdef AEGIR_CONFIG_TSAN
+    argv[n++] = xstrdup("-fsanitize=thread");
+#endif
+    argv[n++] = xstrdup(obj_path);
     if (rt_lib != NULL) {
         argv[n++] = xstrdup(rt_lib);
     } else {
@@ -666,17 +805,20 @@ static char *default_output_path(const char *input, int opt_level) {
     return path;
 }
 
-static int build_native(const BuildOptions *bo, bool run_after) {
+static int build_native(const BuildOptions *bo, bool run_after,
+                        StageTimes *st) {
     CompileResult c;
     BcModule *mod = NULL;
     BcModule decoded;
     const char *err = NULL;
     OptStats stats;
-    int rc = compile_source_path(bo->input, &c);
+    int rc;
+    double t0;
     char *c_text = NULL;
     size_t c_len = 0;
     char *tmpdir = NULL;
     char *gen_c = NULL;
+    char *gen_obj = NULL;
     char *out_path = NULL;
     char *selfd = NULL;
     char *inc_dir = NULL;
@@ -687,31 +829,47 @@ static int build_native(const BuildOptions *bo, bool run_after) {
 
     memset(&decoded, 0, sizeof(decoded));
     bc_module_init(&decoded);
+    rc = compile_source_path(bo->input, &c, st);
     if (rc != 0) {
         return rc;
     }
-    if (!ir_lower_program(c.prog, &mod, &err)) {
+    t0 = timing_now_ms();
+    if (!ir_lower_program(c.prog, &c.src, &mod, &err)) {
+        timing_add(st, STAGE_IR, t0);
         internal_error_report(err != NULL ? err : "lowering failed");
         goto done;
     }
+    timing_add(st, STAGE_IR, t0);
+    t0 = timing_now_ms();
     if (!bc_verify(mod, &err)) {
+        timing_add(st, STAGE_VERIFY, t0);
         internal_error_report(err != NULL ? err : "verification failed");
         goto done;
     }
+    timing_add(st, STAGE_VERIFY, t0);
+    t0 = timing_now_ms();
     if (!optimize_module(mod, bo->opt_level, bo->check_elision, &stats,
                          &err)) {
+        timing_add(st, STAGE_OPT, t0);
         internal_error_report(err != NULL ? err : "optimizer failed");
         goto done;
     }
+    timing_add(st, STAGE_OPT, t0);
+    t0 = timing_now_ms();
     if (!bc_verify(mod, &err)) {
+        timing_add(st, STAGE_VERIFY, t0);
         internal_error_report(err != NULL ? err : "verification failed");
         goto done;
     }
+    timing_add(st, STAGE_VERIFY, t0);
+    t0 = timing_now_ms();
     if (bo->emit != NULL && strcmp(bo->emit, "ir") == 0) {
         if (!bc_format_ir(mod, &c_text, &c_len, &err)) {
+            timing_add(st, STAGE_EMIT, t0);
             internal_error_report(err != NULL ? err : "IR dump failed");
             goto done;
         }
+        timing_add(st, STAGE_EMIT, t0);
         if (!io_write_all(1, c_text, c_len)) {
             result = 1;
             goto done;
@@ -722,11 +880,14 @@ static int build_native(const BuildOptions *bo, bool run_after) {
     {
         EmitCOptions eo;
         memset(&eo, 0, sizeof(eo));
+        eo.source_path = bo->input;
         if (!emit_c_module(mod, &eo, &c_text, &c_len, &err)) {
+            timing_add(st, STAGE_EMIT, t0);
             internal_error_report(err != NULL ? err : "C emission failed");
             goto done;
         }
     }
+    timing_add(st, STAGE_EMIT, t0);
     if (bo->emit != NULL && strcmp(bo->emit, "c") == 0) {
         if (!io_write_all(1, c_text, c_len)) {
             result = 1;
@@ -741,6 +902,7 @@ static int build_native(const BuildOptions *bo, bool run_after) {
         goto done;
     }
     gen_c = path_join(tmpdir, "gen.c");
+    gen_obj = path_join(tmpdir, "gen.o");
     if (!write_file(gen_c, c_text, c_len)) {
         err_str("lang: error: cannot write generated C\n");
         goto done;
@@ -784,8 +946,17 @@ static int build_native(const BuildOptions *bo, bool run_after) {
         }
         (void)need;
     }
-    rc = invoke_cc(gen_c, out_tmp, bo->opt_level, inc_dir, rt_lib, rt_src,
-                   bo->links, bo->nlinks);
+    t0 = timing_now_ms();
+    rc = invoke_cc_compile(gen_c, gen_obj, bo->opt_level, inc_dir, tmpdir);
+    timing_add(st, STAGE_CC, t0);
+    if (rc != 0) {
+        err_str("lang: error: C compiler failed\n");
+        goto done;
+    }
+    t0 = timing_now_ms();
+    rc = invoke_cc_link(gen_obj, out_tmp, rt_lib, rt_src, bo->links,
+                        bo->nlinks);
+    timing_add(st, STAGE_LINK, t0);
     if (rc != 0) {
         err_str("lang: error: C compiler failed\n");
         goto done;
@@ -813,9 +984,11 @@ done:
     if (out_tmp != NULL) {
         (void)unlink(out_tmp);
     }
-    remove_temp_dir(tmpdir, "gen.c", run_after ? "aegir_prog" : NULL);
+    remove_temp_dir3(tmpdir, "gen.c", "gen.o",
+                     run_after ? "aegir_prog" : NULL);
     free(tmpdir);
     free(gen_c);
+    free(gen_obj);
     free(out_path);
     free(out_tmp);
     free(selfd);
@@ -832,8 +1005,11 @@ done:
 
 static int cmd_build(int argc, char **argv) {
     BuildOptions bo;
+    StageTimes st;
     int i = 2;
+    int rc;
     memset(&bo, 0, sizeof(bo));
+    memset(&st, 0, sizeof(st));
     bo.opt_level = 2;
     bo.check_elision = true;
     while (i < argc) {
@@ -843,6 +1019,12 @@ static int cmd_build(int argc, char **argv) {
             if (bo.opt_level < 2) {
                 bo.opt_level = 2;
             }
+            i++;
+        } else if (strcmp(tok, "-v") == 0) {
+            bo.verbose = true;
+            i++;
+        } else if (strcmp(tok, "--json") == 0) {
+            bo.json = true;
             i++;
         } else if (strncmp(tok, "-O", 2) == 0 && tok[2] != '\0' &&
                    tok[3] == '\0' && tok[2] >= '0' && tok[2] <= '3') {
@@ -904,14 +1086,29 @@ static int cmd_build(int argc, char **argv) {
     if (bo.emit != NULL && bo.output != NULL) {
         return usage_error("-o cannot be combined with --emit");
     }
-    return build_native(&bo, false);
+    if (bo.json && bo.emit != NULL) {
+        return usage_error("--json cannot be combined with --emit");
+    }
+    g_json_diags = bo.json;
+    rc = build_native(&bo, false, &st);
+    g_json_diags = false;
+    if (rc == 0 && bo.json) {
+        diag_render_json(bo.input, NULL, NULL);
+    }
+    timing_output(&st, bo.verbose, bo.json);
+    return rc;
 }
 
 static int cmd_run(int argc, char **argv) {
     const char *path = NULL;
     bool release = false;
+    bool verbose = false;
+    bool json = false;
+    StageTimes st;
     int i = 2;
+    int rc;
     bool saw_dashdash = false;
+    memset(&st, 0, sizeof(st));
     while (i < argc) {
         const char *tok = argv[i];
         if (saw_dashdash) {
@@ -923,6 +1120,16 @@ static int cmd_run(int argc, char **argv) {
         }
         if (strcmp(tok, "--release") == 0) {
             release = true;
+            i++;
+            continue;
+        }
+        if (strcmp(tok, "-v") == 0) {
+            verbose = true;
+            i++;
+            continue;
+        }
+        if (strcmp(tok, "--json") == 0) {
+            json = true;
             i++;
             continue;
         }
@@ -946,36 +1153,167 @@ static int cmd_run(int argc, char **argv) {
         bo.opt_level = 2;
         bo.check_elision = true;
         bo.release = true;
-        return build_native(&bo, true);
+        bo.verbose = verbose;
+        bo.json = json;
+        g_json_diags = json;
+        rc = build_native(&bo, true, &st);
+        g_json_diags = false;
+        timing_output(&st, verbose, json);
+        return rc;
     }
     if (saw_dashdash) {
         /* Remaining args are accepted and ignored (no argv builtin). */
     }
-    return run_vm_file(path);
+    g_json_diags = json;
+    rc = run_vm_file(path, &st);
+    g_json_diags = false;
+    timing_output(&st, verbose, json);
+    return rc;
 }
 
 static int cmd_check(int argc, char **argv) {
-    const char *path;
-    if (argc < 3) {
+    const char *path = NULL;
+    bool json = false;
+    bool verbose = false;
+    StageTimes st;
+    int i = 2;
+    int rc;
+    memset(&st, 0, sizeof(st));
+    while (i < argc) {
+        const char *tok = argv[i];
+        if (strcmp(tok, "--json") == 0) {
+            json = true;
+            i++;
+        } else if (strcmp(tok, "-v") == 0) {
+            verbose = true;
+            i++;
+        } else if (tok[0] == '-') {
+            return usage_error_quoted("unknown option '", tok, "'");
+        } else if (path == NULL) {
+            path = tok;
+            i++;
+        } else {
+            return usage_error_quoted("unexpected argument '", tok, "'");
+        }
+    }
+    if (path == NULL) {
         return usage_error("missing input file");
     }
-    path = argv[2];
-    if (path[0] == '-') {
-        return usage_error_quoted("unknown option '", path, "'");
+    g_json_diags = json;
+    rc = compile_check_only(path, &st);
+    g_json_diags = false;
+    if (json && rc == 0) {
+        diag_render_json(path, NULL, NULL);
     }
-    if (argc > 3) {
-        const char *tok = argv[3];
-        if (tok[0] == '-') {
+    timing_output(&st, verbose, json);
+    return rc;
+}
+
+static int cmd_verify(int argc, char **argv) {
+    const char *path = NULL;
+    VerifyOptions opts;
+    VerifyReport *report = NULL;
+    CompileResult c;
+    StageTimes st;
+    bool verbose = false;
+    double t0;
+    int i = 2;
+    int rc;
+    memset(&opts, 0, sizeof(opts));
+    memset(&st, 0, sizeof(st));
+    opts.timeout_ms = 2000;
+    opts.build_dir = "build/verify";
+    while (i < argc) {
+        const char *tok = argv[i];
+        if (strcmp(tok, "-v") == 0) {
+            verbose = true;
+            i++;
+        } else if (strcmp(tok, "--list") == 0) {
+            opts.list = true;
+            i++;
+        } else if (strcmp(tok, "--json") == 0) {
+            opts.json = true;
+            i++;
+        } else if (strcmp(tok, "--no-cache") == 0) {
+            opts.no_cache = true;
+            i++;
+        } else if (strcmp(tok, "--allow-runtime") == 0) {
+            opts.allow_runtime = true;
+            i++;
+        } else if (strcmp(tok, "--timeout") == 0) {
+            char *end = NULL;
+            long v;
+            if (i + 1 >= argc) {
+                return usage_error("missing argument for '--timeout'");
+            }
+            errno = 0;
+            v = strtol(argv[i + 1], &end, 10);
+            if (errno != 0 || end == argv[i + 1] || *end != '\0' || v <= 0) {
+                return usage_error_quoted("invalid timeout '", argv[i + 1],
+                                          "'");
+            }
+            opts.timeout_ms = v;
+            i += 2;
+        } else if (strncmp(tok, "--timeout=", 10) == 0) {
+            const char *arg = tok + 10;
+            char *end = NULL;
+            long v;
+            errno = 0;
+            v = strtol(arg, &end, 10);
+            if (errno != 0 || end == arg || *end != '\0' || v <= 0) {
+                return usage_error_quoted("invalid timeout '", arg, "'");
+            }
+            opts.timeout_ms = v;
+            i++;
+        } else if (strcmp(tok, "--solver") == 0) {
+            if (i + 1 >= argc) {
+                return usage_error("missing argument for '--solver'");
+            }
+            opts.solver = argv[i + 1];
+            i += 2;
+        } else if (strncmp(tok, "--solver=", 9) == 0) {
+            opts.solver = tok + 9;
+            i++;
+        } else if (tok[0] == '-') {
             return usage_error_quoted("unknown option '", tok, "'");
+        } else if (path == NULL) {
+            path = tok;
+            i++;
+        } else {
+            return usage_error_quoted("unexpected argument '", tok, "'");
         }
-        return usage_error_quoted("unexpected argument '", tok, "'");
     }
-    return compile_check_only(path);
+    if (path == NULL) {
+        return usage_error("missing input file");
+    }
+    g_json_diags = opts.json;
+    rc = compile_source_path(path, &c, &st);
+    if (rc != 0) {
+        g_json_diags = false;
+        timing_output(&st, verbose, opts.json);
+        return rc;
+    }
+    g_json_diags = false;
+    t0 = timing_now_ms();
+    rc = verify_run(c.prog, &c.src, path, &opts, &report);
+    timing_add(&st, STAGE_VERIFY, t0);
+    if (report != NULL) {
+        if (opts.json) {
+            verify_print_json(report, &opts);
+        } else {
+            verify_print_human(report, &opts);
+        }
+        verify_report_free(report);
+    }
+    compile_result_destroy(&c);
+    timing_output(&st, verbose, opts.json);
+    return rc;
 }
 
 int driver_main(int argc, char **argv) {
     const char *cmd;
 
+    diag_set_context(AEGIR_VERSION, argc, argv);
     if (argc < 2) {
         return usage_error("missing command");
     }
@@ -1015,6 +1353,9 @@ int driver_main(int argc, char **argv) {
     }
     if (strcmp(cmd, "check") == 0) {
         return cmd_check(argc, argv);
+    }
+    if (strcmp(cmd, "verify") == 0) {
+        return cmd_verify(argc, argv);
     }
     return usage_error_quoted("unknown command '", cmd, "'");
 }

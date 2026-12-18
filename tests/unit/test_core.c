@@ -440,7 +440,7 @@ static void test_runtime_helpers(void) {
     {
         int i;
         for (i = 0; i < 1024; i++) {
-            rt_frame_enter();
+            rt_frame_enter("f", "test.agr");
         }
         for (i = 0; i < 1024; i++) {
             rt_frame_leave();
@@ -566,7 +566,7 @@ static void test_optimizer_and_emitter(void) {
     CHECK(bc_format_ir(&m, &ir1, &in1, &err));
     CHECK(bc_format_ir(&m, &ir2, &in2, &err));
     CHECK(in1 == in2 && memcmp(ir1, ir2, in1) == 0);
-    CHECK(strstr(ir1, "ir version 3") != NULL);
+    CHECK(strstr(ir1, "ir version 4") != NULL);
     free(c1);
     free(c2);
     free(ir1);
@@ -635,7 +635,7 @@ static void test_optimizer_and_emitter(void) {
     CHECK(vr.trapped && vr.trap == VM_TRAP_R0001_DIV);
     bc_module_destroy(&m);
 
-    /* Extern declaration survives v3 bytecode roundtrip. */
+    /* Extern declaration survives v4 bytecode roundtrip. */
     m = make_minimal_module(3);
     m.nfuncs = 2;
     m.funcs = (BcFunction *)realloc(m.funcs, 2 * sizeof(BcFunction));
@@ -665,6 +665,8 @@ static void test_optimizer_and_emitter(void) {
     bc_module_destroy(&m);
 }
 
+int test_m3_verify_and_spans(void);
+
 int main(void) {
     test_arena_and_bounds();
     test_bytecode_roundtrip();
@@ -676,6 +678,9 @@ int main(void) {
     test_runtime_concurrency();
     test_layout();
     test_optimizer_and_emitter();
+    if (test_m3_verify_and_spans() != 0) {
+        failures++;
+    }
     if (failures != 0) {
         fprintf(stderr, "%d unit check(s) failed\n", failures);
         return 1;

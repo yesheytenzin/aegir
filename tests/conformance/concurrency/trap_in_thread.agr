@@ -1,5 +1,6 @@
 // expect-exit: 101
 // expect-stderr: runtime error[R0001]: division by zero
+// expect-trap-location: 6:15 boom
 void boom() {
     i32 z = 0;
     i32 x = 1 / z;

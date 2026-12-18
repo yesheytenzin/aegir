@@ -1,4 +1,4 @@
-# Aegir M2 — Lexical Structure
+# Aegir M3 — Lexical Structure
 
 This section is normative. Tokens, positions, limits, and lexical error
 conditions are defined here. `grammar/grammar.ebnf` reproduces the token
@@ -102,7 +102,7 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier.
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **25 keywords** are reserved and MUST NOT be used as identifiers:
+The following **29 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
@@ -111,6 +111,7 @@ The following **25 keywords** are reserved and MUST NOT be used as identifiers:
 | `if` `else` `while` `return` `break` `continue` |
 | `struct` `enum` `match` `mut` `as` |
 | `extern` `spawn` |
+| `requires` `ensures` `invariant` `decreases` |
 
 Notes:
 
@@ -126,6 +127,12 @@ Notes:
   declaration modifier (ordinary locals and parameters are mutable bindings).
 * `extern` begins a top-level `extern "C"` FFI declaration (§11). `spawn`
   begins a spawn expression `spawn name(args...)` (§10.1).
+* `requires` and `ensures` introduce function contract clauses after a
+  function's parameter list; `invariant` and `decreases` introduce loop
+  contract clauses after a `while` condition (§13). They are reserved
+  keywords in all positions. `result` and `old` are *contextual* names inside
+  `ensures` clauses, not keywords: `result` remains an ordinary identifier
+  outside `ensures`, and `old` is recognized only as `old(param)`.
 * `Thread` is a **predeclared type name** (an identifier resolved in the type
   namespace, not a keyword, §03.13). A user `struct`/`enum` named `Thread` is
   `E0302`. `Thread` remains usable as a value/function/field identifier name
@@ -133,11 +140,11 @@ Notes:
   involved, although using it as a type name refers to the handle type.
 * The twenty-one builtin function names listed in §03.2 are ordinary
   identifiers, not keywords. They are predeclared function names (§06.6).
-* No other words are reserved in M2. Word-like tokens such as `for`, `loop`,
-  `func`, `let`, `import`, `int`, `Option`, `result`, or `null` lex as
-  identifiers and are rejected only by the grammar or type checker where they
-  appear (for example `int x = 1;` parses with type identifier `int` and
-  reports `E0303`; `let x = 1;` reports a syntax error).
+* No other words are reserved in M3. Word-like tokens such as `for`, `loop`,
+  `func`, `let`, `import`, `int`, `Option`, or `null` lex as identifiers and
+  are rejected only by the grammar or type checker where they appear (for
+  example `int x = 1;` parses with type identifier `int` and reports `E0303`;
+  `let x = 1;` reports a syntax error).
 
 ## §01.6 Integer literals
 

@@ -42,7 +42,7 @@ static bool cv_reserve(CodeVec *v, uint32_t need, const char **err) {
 }
 
 static bool cv_push(CodeVec *v, BcOp op, uint32_t operand, uint64_t imm,
-                    const char **err) {
+                    uint32_t line, uint32_t col, const char **err) {
     BcInstr ins;
     if (!cv_reserve(v, v->len + 1u, err)) {
         return false;
@@ -51,6 +51,8 @@ static bool cv_push(CodeVec *v, BcOp op, uint32_t operand, uint64_t imm,
     ins.op = (uint8_t)op;
     ins.operand = operand;
     ins.imm = imm;
+    ins.line = line;
+    ins.col = col;
     v->items[v->len++] = ins;
     return true;
 }
@@ -132,7 +134,8 @@ static bool pass_dce(const BcModule *mod, BcFunction *fn, OptStats *stats,
         }
         map[i] = (int32_t)out.len;
         if (!cv_push(&out, (BcOp)fn->code[i].op, fn->code[i].operand,
-                     fn->code[i].imm, err)) {
+                     fn->code[i].imm, fn->code[i].line, fn->code[i].col,
+                     err)) {
             free(reach);
             free(stack);
             free(map);
@@ -562,7 +565,7 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
                             &folded);
             if (folded) {
                 map[i] = (int32_t)out.len;
-                if (!cv_push(&out, rop, 0, rimm, err)) {
+                if (!cv_push(&out, rop, 0, rimm, a.line, a.col, err)) {
                     goto fail;
                 }
                 stats->folded++;
@@ -581,7 +584,7 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
             (void)fold_unary(bop, &a, &rop, &rimm, &folded);
             if (folded) {
                 map[i] = (int32_t)out.len;
-                if (!cv_push(&out, rop, 0, rimm, err)) {
+                if (!cv_push(&out, rop, 0, rimm, a.line, a.col, err)) {
                     goto fail;
                 }
                 stats->folded++;
@@ -606,7 +609,7 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
                                   &rimm, &folded);
                 if (folded) {
                     map[i] = (int32_t)out.len;
-                    if (!cv_push(&out, rop, 0, rimm, err)) {
+                    if (!cv_push(&out, rop, 0, rimm, a.line, a.col, err)) {
                         goto fail;
                     }
                     stats->folded++;
@@ -623,7 +626,7 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
                 {
                     bool r = bop == BC_EQ_BOOL ? (a.imm == fn->code[i + 1u].imm)
                                                : (a.imm != fn->code[i + 1u].imm);
-                    if (!cv_push(&out, BC_PUSH_BOOL, 0, r ? 1u : 0u, err)) {
+                    if (!cv_push(&out, BC_PUSH_BOOL, 0, r ? 1u : 0u, a.line, a.col, err)) {
                         goto fail;
                     }
                 }
@@ -649,8 +652,10 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
             }
             if (kind == 2) {
                 map[i] = (int32_t)out.len;
-                if (!cv_push(&out, BC_POP, 0, 0, err) ||
-                    !cv_push(&out, rop, 0, rimm, err)) {
+                if (!cv_push(&out, BC_POP, 0, 0, a.line, a.col, err) ||
+                    !cv_push(&out, rop, 0, rimm,
+                             fn->code[i + 1u].line,
+                             fn->code[i + 1u].col, err)) {
                     goto fail;
                 }
                 map[i + 1u] = (int32_t)out.len - 1;
@@ -661,7 +666,7 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
             }
         }
         map[i] = (int32_t)out.len;
-        if (!cv_push(&out, opa, a.operand, a.imm, err)) {
+        if (!cv_push(&out, opa, a.operand, a.imm, a.line, a.col, err)) {
             goto fail;
         }
         i++;

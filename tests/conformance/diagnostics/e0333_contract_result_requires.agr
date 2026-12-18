@@ -1,0 +1,9 @@
+// test: e0333_contract_result_requires
+// expect-error: E0333
+i32 f(i32 x) requires result > 0;
+{
+    return x;
+}
+i32 main() {
+    return 0;
+}

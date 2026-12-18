@@ -1,7 +1,7 @@
-# Aegir M2 — Diagnostic Registry
+# Aegir M3 — Diagnostic Registry
 
 This file is the normative registry of every compile-time diagnostic code
-(`E####`) and runtime trap code (`R####`) in M1. An implementation MUST NOT
+(`E####`) and runtime trap code (`R####`) in M3. An implementation MUST NOT
 emit a code that is not registered here, and every condition here MUST be
 emitted with the listed code and position. Message wording rules are in
 §08.3: the line `error[E####]: <message>` MUST begin with the **Base message**
@@ -11,7 +11,7 @@ Sections of this file are numbered §09.1–§09.5.
 
 ## §09.1 Registry rules
 
-* Codes are stable identifiers within M1 and MUST NOT be reused for a different
+* Codes are stable identifiers within M3 and MUST NOT be reused for a different
   condition. `E` codes are compile-time diagnostics; `R` codes are runtime
   traps.
 * Every `E` code (except the internal invariant `E0000`) has a documentation
@@ -101,6 +101,7 @@ Sections of this file are numbered §09.1–§09.5.
 | `E0330` | semantic | `invalid extern declaration` | An `extern` declaration has a non-`"C"` ABI string, a reference return/parameter, or a signature type that is not FFI-safe (`str`, handle, `Thread`, enum, `void` parameter; struct containing non-FFI field). | ABI string token, or offending type token | use `extern "C"` with only `bool`/`i32`/`i64`/`u32`/`u64`, flat structs of those fields, and optional `void` return | §03.14, §11.1, §11.2 |
 | `E0331` | semantic | `invalid spawn or thread operation` | A `spawn` target is unknown/non-void/extern/builtin (`E0318` if unknown), or a `Thread` value is discarded as an expression statement. | callee name token or expression start | spawn a defined top-level `void` function and bind/join/detach the `Thread` result | §10.1, §05.4 |
 | `E0332` | semantic | `value is not Send` | A `spawn` argument would transfer a non-Send value (`&T`/`&mut T` reference or `Thread`) to another thread. | argument expression start | pass owned Send values: scalars, `str`, structs/enums, or `chan`/`mutex`/`atomic` handles | §03.13, §10.1 |
+| `E0333` | semantic | `invalid contract` | A contract clause (`requires`/`ensures`/`invariant`/`decreases`) uses an unsupported expression fragment (calls other than `old(param)` in `ensures`, `spawn`, field/struct/enum/borrow/cast/deref/string, non-scalar variable types, unknown names), is in the wrong contract scope (`result` outside `ensures` or with non-scalar/`void` return; `old` outside `ensures` or not a parameter), has wrong clause type (non-`bool` `requires`/`ensures`/`invariant`, non-integer `decreases`), or has an out-of-range literal/mismatched operand inside a contract. | offending token/expression start | use only `bool`/integer parameters, locals in scope, `result`/`old(param)` where allowed, and pure linear boolean/integer operators; simplify the clause | §13.2, §13.3, §13.5 |
 
 ## §09.3 Runtime traps (`R####`)
 
@@ -116,13 +117,20 @@ have no source location. Every `R` code has a documentation entry at
 | `R0003` | `call depth limit exceeded` | A user-function call would create a 1025th simultaneously active activation (maximum 1024, with `main` as activation 1). Builtins do not count. | add/repair a base case so recursion terminates within 1024 active calls; convert deep recursion to a `while` loop | §04.3, §04.11, §08.2 |
 | `R0004` | `thread creation failed` | Spawning a thread fails (`pthread_create` failure or resource exhaustion). | reduce thread concurrency or system resource usage | §10.1, §08.2 |
 | `R0005` | `external call unavailable in VM` | Execution reaches a call to an `extern "C"` function in the dev VM or reference interpreter; use `lang build` or `lang run --release` (native links the C symbol). | build/run natively or avoid calling `extern` functions in VM-only programs | §11.1, §08.2 |
+| `R0006` | `precondition failed` | A function `requires` clause evaluated `false` on entry. | ensure callers satisfy the precondition (or strengthen caller invariants/guards); fix the call arguments/contract | §13.2, §13.4, §08.2 |
+| `R0007` | `postcondition failed` | A function `ensures` clause evaluated `false` immediately before return (including implicit `void` fall-through). | fix the returned value/parameter state; remember parameters in `ensures` are their return-time values and `old(p)` is the entry value | §13.2, §13.4, §08.2 |
+| `R0008` | `loop invariant failed` | A loop `invariant` clause evaluated `false` on entry or after an iteration. | establish the invariant before the loop and preserve it on every body/continue path; fix the invariant if too strong | §13.3, §13.4, §08.2 |
+| `R0009` | `decreases violation` | A loop `decreases` measure was negative (`< 0`) or did not strictly decrease from the previous iteration. | use an integer measure that stays non-negative and strictly decreases each iteration (e.g. `n - i`) | §13.3, §13.4, §08.2 |
 
 ## §09.4 Code count and coverage
 
 * Compile-time codes: 1 internal (`E0000`) + 7 lexical (`E0101`–`E0107`) +
-  5 syntax (`E0201`–`E0205`) + 39 semantic (`E0301`–`E0319`,
-  `E0320`–`E0329`, `E0330`–`E0332`, `E0401`–`E0407`) = **52 codes**.
-* Runtime trap codes: **6 codes** (`R0000`–`R0005`).
+  5 syntax (`E0201`–`E0205`) + 40 semantic (`E0301`–`E0319`,
+  `E0320`–`E0329`, `E0330`–`E0333`, `E0401`–`E0407`) = **53 codes**.
+* Runtime trap codes: **10 codes** (`R0000`–`R0009`).
+* Runtime traps report source-located Aegir stack frames after the exact
+  first line (`runtime error[R####]: <message>`); see §08.2. `R0006`–`R0009`
+  are source-triggerable contract traps covered by conformance tests.
 * Coverage: every non-internal `E` code and every source-triggerable `R` code
   has a conformance test path in `spec/features.toml` and a fix example in
   `docs/reference/errors.md`. `E0000`, `R0004`, and `R0005` are implementation/
@@ -140,8 +148,9 @@ have no source location. Every `R` code has a documentation entry at
 | `docs/reference/errors.md#E0301` .. `#E0319` | semantic errors (M0) |
 | `docs/reference/errors.md#E0320` .. `#E0329` | user-type, cast, match, reference-type errors (M1) |
 | `docs/reference/errors.md#E0330` .. `#E0332` | FFI/spawn/Send errors (M2) |
+| `docs/reference/errors.md#E0333` | invalid contract expression/scope/type (M3) |
 | `docs/reference/errors.md#E0401` .. `#E0407` | move/borrow errors (M1) |
-| `docs/reference/errors.md#R0000` .. `#R0005` | runtime traps (R0004/R0005 added in M2) |
+| `docs/reference/errors.md#R0000` .. `#R0009` | runtime traps (R0004/R0005 M2; R0006–R0009 contracts M3) |
 
 Every entry in `docs/reference/errors.md` carries an explicit
 `<a id="CODE"></a>` anchor and at least one tested fix example (complete valid

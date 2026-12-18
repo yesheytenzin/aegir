@@ -1,0 +1,14 @@
+// test: loop_decreases_fail
+// expect-exit: 101
+// expect-stderr: runtime error[R0009]: decreases violation
+// expect-trap-location: 9:19 main
+// expect-trap-frames: 1
+// verify: failed
+i32 main() {
+    i32 k = 3;
+    while (k > 0) decreases k;
+    {
+        k = k;
+    }
+    return 0;
+}

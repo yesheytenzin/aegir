@@ -471,6 +471,12 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                 return vfail(err, "invalid spawn target");
             }
             break;
+        case BC_CONTRACT_CHECK:
+            if ((unsigned)ins->operand > (unsigned)CONTRACT_DECREASES ||
+                ins->imm != 0) {
+                return vfail(err, "invalid contract check");
+            }
+            break;
         case BC_NOP:
         case BC_POP:
         case BC_NEG_I32:
@@ -716,6 +722,15 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                         (void)vfail(err, "verifier node overflow");
                         goto cleanup;
                     }
+                }
+            } else if (op == BC_CONTRACT_CHECK) {
+                if ((unsigned)ins->operand > (unsigned)CONTRACT_DECREASES ||
+                    ins->imm != 0) {
+                    (void)vfail(err, "invalid contract check");
+                    goto cleanup;
+                }
+                if (!v_pop_expect(&v, &out_head, TID_BOOL, err)) {
+                    goto cleanup;
                 }
             } else if (op == BC_JMP) {
                 fallthrough = false;

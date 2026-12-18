@@ -1,0 +1,14 @@
+// test: requires_pass
+// expect: 7
+// verify: proved
+// expect-verify: Vrequires_pass.add.ensures.0=proved
+// expect-verify: Vrequires_pass.main.requires.0=proved
+i32 add(i32 x, i32 y) requires x >= 0; requires y >= 0; ensures result == x + y;
+{
+    return x + y;
+}
+i32 main() {
+    print_i32(add(3, 4));
+    print_nl();
+    return 0;
+}

@@ -1,5 +1,5 @@
-(* Aegir M2 — normative EBNF grammar.
-   Version: 0.3.0-m2
+(* Aegir M3 — normative EBNF grammar.
+   Version: 0.4.0-m3
    Authority: this file is authoritative for syntax; spec/02-grammar.md
    explains it and MUST agree with it. Terminal classes are defined in
    spec/01-lexical.md.
@@ -11,7 +11,10 @@
 
    Lookahead: at most two tokens. At top level `struct` and `enum` start type
    declarations, `extern` starts an extern_decl, and a builtin type keyword,
-   `&`, or `IDENT IDENT` starts a function declaration. In a block item position
+   `&`, or `IDENT IDENT` starts a function declaration. After a function's
+   `)` or a while's `)` the clause keywords `requires`/`ensures` or
+   `invariant`/`decreases` start contract clauses (all clauses precede the
+   body/statement). In a block item position
    a builtin type keyword, a reference type declaration shape
    `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts local_decl; `IDENT "="`
    and lvalue assignments start assign_stmt; other IDENT or `spawn` starts
@@ -37,7 +40,9 @@ enum_decl          = "enum" , identifier , "{" , variant_decl ,
 variant_decl       = identifier ,
                      [ "(" , type , { "," , type } , ")" ] ;
 
-function_decl      = type , identifier , "(" , [ param_list ] , ")" , block ;
+function_decl      = type , identifier , "(" , [ param_list ] , ")" ,
+                     { contract_clause } , block ;
+contract_clause    = ( "requires" | "ensures" ) , expression , ";" ;
 param_list         = param , { "," , param } ;
 param              = type , identifier ;
 type               = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ;
@@ -60,7 +65,9 @@ statement          = block
 local_decl         = type , identifier , "=" , expression , ";" ;
 if_stmt            = "if" , "(" , expression , ")" , statement ,
                      [ "else" , statement ] ;
-while_stmt         = "while" , "(" , expression , ")" , statement ;
+while_stmt         = "while" , "(" , expression , ")" , { loop_clause } ,
+                     statement ;
+loop_clause        = ( "invariant" | "decreases" ) , expression , ";" ;
 match_stmt         = "match" , "(" , expression , ")" , "{" ,
                      { match_arm } , "}" ;
 match_arm          = pattern , "=>" , statement ;

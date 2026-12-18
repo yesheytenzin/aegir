@@ -22,7 +22,7 @@ from collections import deque
 
 sys.setrecursionlimit(60000)
 
-VERSION = "aegir 0.3.0-m2"
+VERSION = "aegir 0.4.0-m3"
 MAX_FILE_SIZE = 16_777_216
 MAX_IDENT = 255
 MAX_INT = 18_446_744_073_709_551_615
@@ -106,6 +106,7 @@ DIAG_BASE = {
     "E0330": "invalid extern declaration",
     "E0331": "invalid spawn or thread operation",
     "E0332": "value is not Send",
+    "E0333": "invalid contract",
 }
 
 BUILTIN_SIGS = {
@@ -173,6 +174,10 @@ KEYWORDS = {
     "chan": "TYPE",
     "mutex": "TYPE",
     "atomic": "TYPE",
+    "requires": "KW",
+    "ensures": "KW",
+    "invariant": "KW",
+    "decreases": "KW",
 }
 
 BOM = b"\xef\xbb\xbf"
@@ -188,10 +193,12 @@ class CompileError(Exception):
 
 
 class Trap(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code, message, frames=None, total_frames=0):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.frames = frames or []
+        self.total_frames = total_frames
 
 
 def fail(code, line, col, detail=None):
@@ -621,10 +628,11 @@ class EnumDecl:
 
 class FunctionDecl:
     __slots__ = ("ret_type", "name_tok", "params", "body", "resolved_ret",
-                 "is_extern", "abi", "abi_tok")
+                 "is_extern", "abi", "abi_tok", "clauses", "result_sym",
+                 "old_syms")
 
     def __init__(self, ret_type, name_tok, params, body, is_extern=False,
-                 abi=None, abi_tok=None):
+                 abi=None, abi_tok=None, clauses=None):
         self.ret_type = ret_type
         self.name_tok = name_tok
         self.params = params
@@ -633,6 +641,9 @@ class FunctionDecl:
         self.is_extern = is_extern
         self.abi = abi
         self.abi_tok = abi_tok
+        self.clauses = clauses if clauses is not None else []
+        self.result_sym = None
+        self.old_syms = {}
 
 
 class Program:
@@ -695,12 +706,22 @@ class IfStmt:
         self.else_stmt = else_stmt
 
 
-class WhileStmt:
-    __slots__ = ("cond", "body")
+class ContractClause:
+    __slots__ = ("kind", "expr", "tok")
 
-    def __init__(self, cond, body):
+    def __init__(self, kind, expr, tok):
+        self.kind = kind
+        self.expr = expr
+        self.tok = tok
+
+
+class WhileStmt:
+    __slots__ = ("cond", "body", "clauses")
+
+    def __init__(self, cond, body, clauses=None):
         self.cond = cond
         self.body = body
+        self.clauses = clauses if clauses is not None else []
 
 
 class ReturnStmt:
@@ -803,13 +824,15 @@ class Var(Expr):
 
 
 class Call(Expr):
-    __slots__ = ("name", "tok", "args")
+    __slots__ = ("name", "tok", "args", "is_old", "old_sym")
 
     def __init__(self, name, tok, args):
         super().__init__((tok.line, tok.col))
         self.name = name
         self.tok = tok
         self.args = args
+        self.is_old = False
+        self.old_sym = None
 
 
 class Unary(Expr):
@@ -1019,12 +1042,19 @@ class Parser:
             self.error("E0202", detail="expected '('")
         self.advance()
         params = self.parse_params()
+        clauses = []
+        while self.cur.is_kw("requires") or self.cur.is_kw("ensures"):
+            tok = self.advance()
+            expr = self.parse_expression(0)
+            self.expect_punct(";")
+            clauses.append(ContractClause(tok.text, expr, tok))
         if self.cur.is_punct(";"):
             self.error("E0204", self.cur)
         if not self.cur.is_punct("{"):
             self.error("E0202", detail="expected '{'")
         body = self.parse_block(1, 1)
-        return FunctionDecl(ret_type, name_tok, params, body)
+        return FunctionDecl(ret_type, name_tok, params, body,
+                            clauses=clauses)
 
     def parse_extern_decl(self):
         self.advance()  # extern
@@ -1272,8 +1302,14 @@ class Parser:
         self.expect_punct("(")
         cond = self.parse_expression(0)
         self.expect_punct(")")
+        clauses = []
+        while self.cur.is_kw("invariant") or self.cur.is_kw("decreases"):
+            tok = self.advance()
+            expr = self.parse_expression(0)
+            self.expect_punct(";")
+            clauses.append(ContractClause(tok.text, expr, tok))
         body = self.parse_statement(stmt_depth + 1, block_depth)
-        return WhileStmt(cond, body)
+        return WhileStmt(cond, body, clauses)
 
     def parse_return(self):
         tok = self.advance()  # return
@@ -1551,6 +1587,9 @@ class Sema:
         self.borrow_s = {}
         self.borrow_m = {}
         self.marks = []
+        self.contract_mode = False
+        self.contract_ensures = False
+        self.contract_fn = None
 
     def fail(self, code, line, col, detail=None):
         fail(code, line, col, detail)
@@ -1716,6 +1755,112 @@ class Sema:
             if not fn.is_extern:
                 self.check_function(fn)
 
+    def contract_prewalk(self, e, fn, function_clause, is_ensures):
+        if isinstance(e, (IntLit, BoolLit)):
+            return
+        if isinstance(e, StrLit):
+            self.fail_pos("E0333", e.pos)
+        if isinstance(e, Group):
+            self.contract_prewalk(e.inner, fn, function_clause, is_ensures)
+            return
+        if isinstance(e, Binary):
+            self.contract_prewalk(e.left, fn, function_clause, is_ensures)
+            self.contract_prewalk(e.right, fn, function_clause, is_ensures)
+            return
+        if isinstance(e, Unary):
+            if e.op == "*":
+                self.fail_pos("E0333", e.pos)
+            self.contract_prewalk(e.operand, fn, function_clause, is_ensures)
+            return
+        if isinstance(e, Var):
+            if function_clause and e.name == "result":
+                if not is_ensures:
+                    self.fail_pos("E0333", e.pos)
+                ret = fn.resolved_ret
+                if not (ret == "bool" or is_int_type(ret)):
+                    self.fail_pos("E0333", e.pos)
+                if fn.result_sym is None:
+                    fn.result_sym = Symbol("$result", ret)
+                e.sym = fn.result_sym
+                e.typ = ret
+                return
+            sym = self.lookup_value(e.name)
+            if sym is None:
+                self.fail_pos("E0333", e.pos)
+            if not (sym.typ == "bool" or is_int_type(sym.typ)):
+                self.fail_pos("E0333", e.pos)
+            e.sym = sym
+            e.typ = sym.typ
+            return
+        if isinstance(e, Call):
+            if not (function_clause and is_ensures and e.name == "old"
+                    and len(e.args) == 1 and isinstance(e.args[0], Var)):
+                self.fail_pos("E0333", e.pos)
+            arg = e.args[0]
+            found = None
+            for p in fn.params:
+                if p.name_tok.text == arg.name:
+                    found = p
+                    break
+            if found is None:
+                self.fail_pos("E0333", e.pos)
+            pty = found.resolved_type
+            if not (pty == "bool" or is_int_type(pty)):
+                self.fail_pos("E0333", e.pos)
+            if arg.name not in fn.old_syms:
+                fn.old_syms[arg.name] = Symbol("$old_" + arg.name, pty)
+            e.is_old = True
+            e.old_sym = fn.old_syms[arg.name]
+            e.typ = pty
+            return
+        self.fail_pos("E0333", e.pos)
+
+    def contract_postwalk(self, e):
+        if isinstance(e, (Var, Call, Unary, Binary, Group)):
+            if not (e.typ == "bool" or (e.typ is not None and is_int_type(e.typ))):
+                self.fail_pos("E0333", e.pos)
+        if isinstance(e, Group):
+            self.contract_postwalk(e.inner)
+        elif isinstance(e, Unary):
+            self.contract_postwalk(e.operand)
+        elif isinstance(e, Binary):
+            self.contract_postwalk(e.left)
+            self.contract_postwalk(e.right)
+
+    def check_contract_clause(self, fn, clause, function_clause, is_ensures):
+        self.contract_mode = True
+        self.contract_ensures = is_ensures
+        self.contract_fn = fn
+        try:
+            self.contract_prewalk(clause.expr, fn, function_clause,
+                                  is_ensures)
+            if clause.kind == "decreases":
+                r = self.synth(clause.expr)
+                if r[0] in ("lit", "untyped"):
+                    self.check(clause.expr, "i32", "E0333")
+                elif r[0] == "real" and is_int_type(r[1]):
+                    if clause.expr.typ is None:
+                        clause.expr.typ = r[1]
+                else:
+                    self.fail_pos("E0333", clause.expr.pos)
+            else:
+                self.check(clause.expr, "bool", "E0333")
+                if clause.expr.typ != "bool":
+                    self.fail_pos("E0333", clause.expr.pos)
+            self.contract_postwalk(clause.expr)
+        except CompileError as err:
+            if err.code != "E0333":
+                raise CompileError(
+                    "E0333",
+                    DIAG_BASE["E0333"] + ": invalid contract expression",
+                    err.line, err.col,
+                )
+            raise
+        finally:
+            self.contract_mode = False
+            self.contract_ensures = False
+            self.contract_fn = None
+
     def check_function(self, fn):
         self.current_fn = fn
         self.loop_depth = 0
@@ -1725,11 +1870,18 @@ class Sema:
         self.borrow_m = {}
         self.marks = []
         self.loop_limits = []
+        self.contract_mode = False
+        self.contract_ensures = False
+        self.contract_fn = None
+        fn.result_sym = None
+        fn.old_syms = {}
         for p in fn.params:
             self.live[p.sym.id] = True
             self.borrow_s[p.sym.id] = 0
             self.borrow_m[p.sym.id] = 0
             self.scopes[0][p.name_tok.text] = p.sym
+        for cl in fn.clauses:
+            self.check_contract_clause(fn, cl, True, cl.kind == "ensures")
         for item in fn.body.items:
             self.check_block_item(item)
         if fn.resolved_ret != "void":
@@ -1768,6 +1920,8 @@ class Sema:
                 for k in pre
             }
         elif isinstance(item, WhileStmt):
+            for cl in item.clauses:
+                self.check_contract_clause(None, cl, False, False)
             pre = self.snap()
             self.loop_limits.append(Symbol.next_id)
             mark_n = len(self.marks)
@@ -1995,6 +2149,9 @@ class Sema:
             e.typ = "str"
             return ("real", "str")
         if isinstance(e, Var):
+            if self.contract_mode and e.sym is not None:
+                e.typ = e.sym.typ
+                return ("real", e.sym.typ)
             sym = self.lookup_value(e.name)
             if sym is None:
                 if self.in_function_namespace(e.name):
@@ -2015,6 +2172,11 @@ class Sema:
             e.typ = ty
             return ("real", ty)
         if isinstance(e, Call):
+            if self.contract_mode:
+                if e.is_old:
+                    e.typ = e.old_sym.typ
+                    return ("real", e.old_sym.typ)
+                self.fail_pos("E0333", e.pos)
             return self.synth_call(e)
         if isinstance(e, Unary):
             if e.op == "*":
@@ -2632,28 +2794,129 @@ def copy_value(v):
 
 
 class Evaluator:
-    def __init__(self, funcs, structs):
+    def __init__(self, funcs, structs, path=None):
         self.funcs = funcs
         self.structs = {decl.typ: decl for decl in structs.values()}
         self.out = bytearray()
         self.out_lock = threading.Lock()
+        self.path = path
+        self.tls = threading.local()
+
+    def _init_tls(self):
+        if not hasattr(self.tls, "frames"):
+            self.tls.frames = []
+            self.tls.fn_stack = []
+
+    def set_loc(self, line, col):
+        self._init_tls()
+        if self.tls.frames:
+            f = self.tls.frames[-1]
+            f["line"] = line
+            f["col"] = col
+
+    def trap(self, code, msg):
+        self._init_tls()
+        frames = self.tls.frames
+        total = len(frames)
+        cap = min(total, 32)
+        snap = []
+        for i in range(cap):
+            f = frames[total - 1 - i]
+            snap.append((f.get("file"), f.get("func"),
+                         f.get("line", 0), f.get("col", 0)))
+        raise Trap(code, msg, snap, total)
+
+    def write_trap(self, t):
+        lines = [f"runtime error[{t.code}]: {t.message}\n"]
+        for file, func, line, col in t.frames:
+            fname = file if file else "<unknown>"
+            gname = func if func else "<unknown>"
+            lines.append(f"  at {fname}:{line}:{col} in {gname}\n")
+        if t.total_frames > len(t.frames):
+            lines.append(
+                f"  ... {t.total_frames - len(t.frames)} more frames\n"
+            )
+        with self.out_lock:
+            sys.stderr.buffer.write("".join(lines).encode("utf-8"))
+            sys.stderr.buffer.flush()
+
+    def run_requires(self, fn, env, depth):
+        for cl in fn.clauses:
+            if cl.kind != "requires":
+                continue
+            self.set_loc(cl.tok.line, cl.tok.col)
+            v = self.eval_expr(cl.expr, env, depth)
+            self.set_loc(cl.tok.line, cl.tok.col)
+            if not v:
+                self.trap("R0006", "precondition failed")
+
+    def run_ensures(self, fn, env, depth, result_val, has_result):
+        if fn.result_sym is not None:
+            env[fn.result_sym.id].value = result_val if has_result else None
+        for cl in fn.clauses:
+            if cl.kind != "ensures":
+                continue
+            self.set_loc(cl.tok.line, cl.tok.col)
+            v = self.eval_expr(cl.expr, env, depth)
+            self.set_loc(cl.tok.line, cl.tok.col)
+            if not v:
+                self.trap("R0007", "postcondition failed")
+
+    def prepare_call_env(self, fn, vals):
+        env = {}
+        for p, v in zip(fn.params, vals):
+            env[p.sym.id] = Cell(v)
+        if fn.result_sym is not None:
+            env[fn.result_sym.id] = Cell(None)
+        for p, v in zip(fn.params, vals):
+            name = p.name_tok.text
+            if name in fn.old_syms:
+                env[fn.old_syms[name].id] = Cell(v)
+        return env
+
+    def run_loop_clauses(self, stmt, env, depth, prev, entry):
+        for cl in stmt.clauses:
+            if cl.kind == "invariant":
+                self.set_loc(cl.tok.line, cl.tok.col)
+                v = self.eval_expr(cl.expr, env, depth)
+                self.set_loc(cl.tok.line, cl.tok.col)
+                if not v:
+                    self.trap("R0008", "loop invariant failed")
+            elif cl.kind == "decreases":
+                self.set_loc(cl.tok.line, cl.tok.col)
+                m = self.eval_expr(cl.expr, env, depth)
+                self.set_loc(cl.tok.line, cl.tok.col)
+                if entry:
+                    if m < 0:
+                        self.trap("R0009", "decreases violation")
+                    prev[id(cl)] = m
+                else:
+                    if m < 0 or not (m < prev.get(id(cl), 0)):
+                        self.trap("R0009", "decreases violation")
+                    prev[id(cl)] = m
 
     def run(self, main_fn):
-        env = {}
+        self._init_tls()
+        env = self.prepare_call_env(main_fn, [])
+        self.tls.frames.append({"func": main_fn.name_tok.text,
+                                "file": self.path, "line": 0, "col": 0})
+        self.tls.fn_stack.append(main_fn)
         try:
-            self.exec_block(main_fn.body.items, env, 1)
-            return 0
-        except ReturnSignal as r:
-            v = r.value if r.value is not None else 0
-            return v & 0xFF
+            self.run_requires(main_fn, env, 1)
+            try:
+                self.exec_block(main_fn.body.items, env, 1)
+                self.run_ensures(main_fn, env, 1, None, False)
+                return 0
+            except ReturnSignal as r:
+                v = r.value if r.value is not None else 0
+                return v & 0xFF
         except Trap as t:
             self.flush_out()
-            with self.out_lock:
-                sys.stderr.buffer.write(
-                    f"runtime error[{t.code}]: {t.message}\n".encode("utf-8")
-                )
-                sys.stderr.buffer.flush()
+            self.write_trap(t)
             raise
+        finally:
+            self.tls.frames.pop()
+            self.tls.fn_stack.pop()
 
     def flush_out(self):
         with self.out_lock:
@@ -2668,29 +2931,30 @@ class Evaluator:
 
     def worker_trap(self, t):
         self.flush_out()
-        with self.out_lock:
-            sys.stderr.buffer.write(
-                f"runtime error[{t.code}]: {t.message}\n".encode("utf-8")
-            )
-            sys.stderr.buffer.flush()
+        self.write_trap(t)
         os._exit(101)
 
     def invoke_function(self, fn, vals, caller_depth):
+        self._init_tls()
         if fn.is_extern:
             self.trap("R0005", "external call unavailable in VM")
         if caller_depth >= MAX_CALL_DEPTH:
             self.trap("R0003", "call depth limit exceeded")
-        new_env = {}
-        for p, v in zip(fn.params, vals):
-            new_env[p.sym.id] = Cell(v)
+        new_env = self.prepare_call_env(fn, vals)
+        self.tls.frames.append({"func": fn.name_tok.text,
+                                "file": self.path, "line": 0, "col": 0})
+        self.tls.fn_stack.append(fn)
         try:
-            self.exec_block(fn.body.items, new_env, caller_depth + 1)
-        except ReturnSignal as r:
-            return r.value
-        return None
-
-    def trap(self, code, msg):
-        raise Trap(code, msg)
+            self.run_requires(fn, new_env, caller_depth + 1)
+            try:
+                self.exec_block(fn.body.items, new_env, caller_depth + 1)
+                self.run_ensures(fn, new_env, caller_depth + 1, None, False)
+                return None
+            except ReturnSignal as r:
+                return r.value
+        finally:
+            self.tls.frames.pop()
+            self.tls.fn_stack.pop()
 
     def exec_block(self, items, env, depth):
         for item in items:
@@ -2720,6 +2984,8 @@ class Evaluator:
             elif stmt.else_stmt is not None:
                 self.exec_stmt(stmt.else_stmt, env, depth)
         elif isinstance(stmt, WhileStmt):
+            prev = {}
+            self.run_loop_clauses(stmt, env, depth, prev, True)
             while True:
                 cond = self.eval_expr(stmt.cond, env, depth)
                 if not cond:
@@ -2727,13 +2993,17 @@ class Evaluator:
                 try:
                     self.exec_stmt(stmt.body, env, depth)
                 except ContinueSignal:
-                    continue
+                    pass
                 except BreakSignal:
                     break
+                self.run_loop_clauses(stmt, env, depth, prev, False)
         elif isinstance(stmt, ReturnStmt):
             v = None
             if stmt.expr is not None:
                 v = self.eval_expr(stmt.expr, env, depth)
+            if self.tls.fn_stack:
+                self.run_ensures(self.tls.fn_stack[-1], env, depth, v,
+                                 stmt.expr is not None)
             raise ReturnSignal(v)
         elif isinstance(stmt, BreakStmt):
             raise BreakSignal()
@@ -2824,6 +3094,7 @@ class Evaluator:
             if e.folded_int is not None:
                 return e.folded_int
             v = self.eval_expr(e.operand, env, depth)
+            self.set_loc(e.tok.line, e.tok.col)
             T = e.typ
             lo, hi = TYPE_RANGES[T]
             if v == lo:
@@ -2842,6 +3113,7 @@ class Evaluator:
                 return self.eval_expr(e.right, env, depth)
             a = self.eval_expr(e.left, env, depth)
             b = self.eval_expr(e.right, env, depth)
+            self.set_loc(e.tok.line, e.tok.col)
             if e.op == "==":
                 return a == b
             if e.op == "!=":
@@ -2903,7 +3175,10 @@ class Evaluator:
                     return a % b
             raise AssertionError("unknown binary operator")
         if isinstance(e, Call):
+            if e.is_old:
+                return env[e.old_sym.id].value
             vals = [self.eval_expr(arg, env, depth) for arg in e.args]
+            self.set_loc(e.tok.line, e.tok.col)
             if e.name in BUILTIN_SIGS:
                 return self.call_builtin(e.name, vals)
             fn = self.funcs[e.name]
@@ -3086,7 +3361,7 @@ def main(argv):
             sys.stderr.buffer.flush()
             return 1
         main_fn = sema.funcs["main"]
-        ev = Evaluator(sema.funcs, sema.structs)
+        ev = Evaluator(sema.funcs, sema.structs, path)
         try:
             rc = ev.run(main_fn)
         except Trap:

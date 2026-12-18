@@ -8,7 +8,7 @@
 
 /* Public runtime ABI (versioned). Generated release programs and the
  * development VM both link this runtime. See docs/internals/abi.md. */
-#define AEGIR_RT_ABI_VERSION 1u
+#define AEGIR_RT_ABI_VERSION 2u
 
 typedef enum RtTrap {
     RT_TRAP_R0000 = 0,
@@ -17,13 +17,34 @@ typedef enum RtTrap {
     RT_TRAP_R0002,
     RT_TRAP_R0003,
     RT_TRAP_R0004,
-    RT_TRAP_R0005
+    RT_TRAP_R0005,
+    RT_TRAP_R0006,
+    RT_TRAP_R0007,
+    RT_TRAP_R0008,
+    RT_TRAP_R0009
 } RtTrap;
 
 const char *rt_trap_message(RtTrap trap);
 /* Print the exact trap line to stderr, flush stdout, and _Exit(101). */
 _Noreturn void rt_trap(RtTrap trap);
 _Noreturn void rt_trap_detail(RtTrap trap, const char *detail);
+
+/* Deterministic trap report support. A frame describes one active Aegir
+ * activation; frames[0] is the innermost frame. nframes is the number of
+ * entries present in frames (already capped); total_frames is the true
+ * activation depth for the truncation marker. */
+#define RT_MAX_FRAMES 1024u
+#define RT_REPORT_MAX_FRAMES 32u
+typedef struct RtTrapFrame {
+    const char *file;
+    const char *func;
+    uint32_t func_len;
+    uint32_t line;
+    uint32_t col;
+} RtTrapFrame;
+void rt_emit_trap_report(RtTrap trap, const char *detail,
+                         const RtTrapFrame *frames, size_t nframes,
+                         size_t total_frames);
 
 /* Unbuffered, thread-safe stdout primitives. Return false on write error. */
 bool rt_write_stdout(const void *data, size_t len);
@@ -69,17 +90,33 @@ bool rt_cstr(char *dst, size_t cap, const uint8_t *src, uint32_t len);
 /* Checked arithmetic and bit-conversion helpers used by generated C
  * (static inline so the system C compiler can optimize them in place). */
 extern _Thread_local uint32_t rt_call_depth;
+extern _Thread_local RtTrapFrame rt_frames[RT_MAX_FRAMES];
 
-static inline void rt_frame_enter(void) {
-    if (rt_call_depth >= 1024u) {
+static inline void rt_frame_enter(const char *func, const char *file) {
+    RtTrapFrame *f;
+    if (rt_call_depth >= RT_MAX_FRAMES) {
         rt_trap(RT_TRAP_R0003);
     }
+    f = &rt_frames[rt_call_depth];
+    f->file = file;
+    f->func = func;
+    f->func_len = (uint32_t)strlen(func);
+    f->line = 0u;
+    f->col = 0u;
     rt_call_depth++;
 }
 
 static inline void rt_frame_leave(void) {
     if (rt_call_depth > 0u) {
         rt_call_depth--;
+    }
+}
+
+static inline void rt_set_loc(uint32_t line, uint32_t col) {
+    if (rt_call_depth > 0u) {
+        RtTrapFrame *f = &rt_frames[rt_call_depth - 1u];
+        f->line = line;
+        f->col = col;
     }
 }
 

@@ -1,5 +1,5 @@
-# Aegir M2 feature matrix and conformance-test index.
-# Version: 0.3.0-m2
+# Aegir M3 feature matrix and conformance-test index.
+# Version: 0.4.0-m3
 #
 # Schema per [[feature]] entry:
 #   id            stable feature identifier (area.name; diagnostics use diag.<CODE>)
@@ -9,19 +9,20 @@
 #   tests         array of conformance test paths under tests/conformance/
 #                 (self-describing .agr files with // expect / // expect-error /
 #                  // expect-exit / // expect-stderr directives; see spec/00.8)
-#   status        "accepted" (normative in M1) or "deferred" (not in M1)
+#   status        "accepted" (normative in M3) or "deferred" (not in M3)
 #   note          optional; required when tests is empty (why no conformance test)
 #
-# M2 status: M1 features plus native C backend/IR v3/runtime/optimizer,
-# value-only FFI, and OS-thread concurrency handles accepted; deferred rows
-# remain not accepted by the M2 compiler.
+# M3 status: M2 features plus contracts (requires/ensures/invariant/decreases),
+# runtime contract traps, lang verify obligations/solvers/waivers/cache, debug
+# info/trap stack frames, stage timing, JSON diagnostics, security/CI/release
+# tooling; deferred rows remain not accepted by the M3 compiler.
 #
 # Every grammar production in grammar/grammar.ebnf appears in at least one
 # accepted row's grammar_rules. Every registered diagnostic/trap code appears in
 # a diag.<CODE> row. Deferred rows point to spec section 00.6.
 
 schema = 1
-version = "0.3.0-m2"
+version = "0.4.0-m3"
 
 # ---------------------------------------------------------------------------
 # Lexical features
@@ -1083,6 +1084,46 @@ tests = ["tests/conformance/concurrency/e0332_spawn_ref.agr", "tests/conformance
 status = "accepted"
 
 [[feature]]
+id = "diag.E0333"
+summary = "Invalid contract expression, scope, or type"
+spec = ["13.5", "13.2", "13.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0333_contract_call.agr", "tests/conformance/diagnostics/e0333_contract_result_requires.agr", "tests/conformance/diagnostics/e0333_contract_decreases_bool.agr", "tests/conformance/diagnostics/e0333_contract_unknown_loop.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.R0006"
+summary = "Contract precondition failed trap"
+spec = ["13.2", "13.4", "08.2"]
+grammar_rules = []
+tests = ["tests/conformance/contracts/requires_fail.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.R0007"
+summary = "Contract postcondition failed trap"
+spec = ["13.2", "13.4", "08.2"]
+grammar_rules = []
+tests = ["tests/conformance/contracts/ensures_fail.agr", "tests/conformance/contracts/ensures_param_mutated.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.R0008"
+summary = "Loop invariant failed trap"
+spec = ["13.3", "13.4", "08.2"]
+grammar_rules = []
+tests = ["tests/conformance/contracts/loop_invariant_fail.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.R0009"
+summary = "Loop decreases violation trap"
+spec = ["13.3", "13.4", "08.2"]
+grammar_rules = []
+tests = ["tests/conformance/contracts/loop_decreases_fail.agr"]
+status = "accepted"
+
+[[feature]]
 id = "diag.R0004"
 summary = "Thread creation failure trap"
 spec = ["09.3", "10.1", "08.2"]
@@ -1222,8 +1263,69 @@ tests = []
 status = "accepted"
 note = "Covered by make fuzz, tests/properties/run-properties.sh, and make bench."
 
+[[feature]]
+id = "contracts.functions"
+summary = "Function requires/ensures clauses, result, old(param), runtime checks, and E0333 fragment validation"
+spec = ["13.1", "13.2", "13.4", "13.5", "02.9", "05.2"]
+grammar_rules = ["contract_clause"]
+tests = ["tests/conformance/contracts/requires_pass.agr", "tests/conformance/contracts/requires_fail.agr", "tests/conformance/contracts/ensures_pass.agr", "tests/conformance/contracts/ensures_fail.agr", "tests/conformance/contracts/ensures_old_result.agr", "tests/conformance/contracts/ensures_param_mutated.agr", "tests/conformance/contracts/verify_proved.agr"]
+status = "accepted"
+
+[[feature]]
+id = "contracts.loops"
+summary = "Loop invariant/decreases clauses with entry, post-body/continue, and strict-decrease runtime semantics"
+spec = ["13.1", "13.3", "13.4", "02.9", "05.7"]
+grammar_rules = ["loop_clause"]
+tests = ["tests/conformance/contracts/loop_invariant_pass.agr", "tests/conformance/contracts/loop_invariant_fail.agr", "tests/conformance/contracts/loop_decreases_fail.agr"]
+status = "accepted"
+
+[[feature]]
+id = "contracts.verify"
+summary = "lang verify obligation extraction, built-in/external solvers, waivers, proof cache, counterexamples, and soundness mutations"
+spec = ["13.6", "13.7", "13.8", "13.9"]
+grammar_rules = []
+tests = ["tests/conformance/contracts/verify_unknown.agr"]
+status = "accepted"
+note = "Covered further by tests/verify/run-verify-tests.sh (proved/failed/unknown annotations, solver protocol, cache corruption, waivers, mutation soundness), host unit tests, and tests/conformance/diagnostics/e0333_*.agr."
+
+[[feature]]
+id = "tooling.verify_cli"
+summary = "lang verify CLI flags (--list, --json, --no-cache, --timeout, --solver, --allow-runtime, -v), report files, and exit codes"
+spec = ["13.9", "08.4", "08.9"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/verify/run-verify-tests.sh and tests/unit/test_core.c obligation/solver/waiver/cache tests."
+
+[[feature]]
+id = "tooling.debug_info"
+summary = "Bytecode v4 line/column spans, #line/DWARF debug info, source-located deterministic trap stack frames, gdb workflow"
+spec = ["12.7", "13.10", "08.2"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/trap_span_nested.agr", "tests/conformance/runtime/trap_span_match.agr"]
+status = "accepted"
+note = "Covered by tests/debug/run-debug-tests.sh (gdb .agr line breakpoint), conformance trap location/frame directives, and unit span tests."
+
+[[feature]]
+id = "tooling.timing_json"
+summary = "Compiler stage timing (-v human/JSON on stderr, stable stage order), versioned JSON diagnostics on stdout"
+spec = ["12.8", "08.9"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/unit/test_core.c (JSON schema/ordering) and tests/debug/run-debug-tests.sh CLI checks; timings never enter artifacts."
+
+[[feature]]
+id = "security.suite"
+summary = "Threat model/TCB, resource limits, emitted-C injection, cache integrity, forbidden system/popen checks, security regression suite"
+spec = ["12.9"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/security/run-security-tests.sh, scripts/check-forbidden.sh, fuzz targets, and sanitizer/CI gates."
+
 # ---------------------------------------------------------------------------
-# Deferred features (not in M1; see spec/00.6)
+# Deferred features (not in M3; see spec/00.6)
 # ---------------------------------------------------------------------------
 
 [[feature]]
@@ -1336,25 +1438,18 @@ tests = []
 status = "deferred"
 
 [[feature]]
-id = "deferred.contracts_verify"
-summary = "Contracts (requires/ensures/invariant/decreases), proof obligations, lang verify"
+id = "deferred.warnings_subcommands"
+summary = "Warnings W####, color flags, and CLI subcommands test/bench/fmt/doc/lint/lsp"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-
-[[feature]]
-id = "deferred.cli_json_warnings"
-summary = "--json diagnostics, warnings W####, other CLI subcommands (test/bench/fmt/doc/verify/lint/lsp)"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
+note = "--json diagnostics and lang verify are accepted in M3; warnings and these subcommands remain deferred."
 
 
 [[feature]]
 id = "deferred.tooling"
-summary = "Formatter, linter, LSP/editor tooling, self-hosting, package/build caches"
+summary = "Formatter, linter, LSP/editor tooling, self-hosting, package builds"
 spec = ["00.6"]
 grammar_rules = []
 tests = []

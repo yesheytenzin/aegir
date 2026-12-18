@@ -14,7 +14,7 @@ typedef enum DiagCode {
     E0319,
     E0320, E0321, E0322, E0323, E0324, E0325, E0326, E0327, E0328, E0329,
     E0401, E0402, E0403, E0404, E0405, E0406, E0407,
-    E0330, E0331, E0332
+    E0330, E0331, E0332, E0333
 } DiagCode;
 
 typedef struct Diag {
@@ -35,8 +35,17 @@ struct SourceFile;
 /* Render the exact three-line compile diagnostic to stderr. */
 void diag_render(const char *path, const struct SourceFile *src, const Diag *diag);
 
+/* Optional compiler context included in E0000 reports (version/command/input). */
+void diag_set_context(const char *version, int argc, char **argv);
+void diag_set_input_path(const char *path);
+
 /* Internal E0000 rendering. */
 void internal_error_report(const char *detail);
 _Noreturn void internal_error_fatal(const char *detail);
 
 #endif
+
+/* Versioned machine-readable diagnostic output (schema_version 1) written to
+ * stdout. diag == NULL emits an empty diagnostics array. */
+void diag_render_json(const char *path, const struct SourceFile *src,
+                      const Diag *diag);

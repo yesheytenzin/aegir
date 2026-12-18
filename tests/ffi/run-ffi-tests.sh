@@ -43,7 +43,9 @@ set +e
 "$LANG_BIN" run "$SCRIPT_DIR/ffi_tour.agr" > "$TMP/vm_out" 2> "$TMP/vm_err"
 rc=$?
 set -e
-if [ "$rc" -eq 101 ] && [ ! -s "$TMP/vm_out" ] && [ "$(cat "$TMP/vm_err")" = "runtime error[R0005]: external call unavailable in VM" ]; then
+if [ "$rc" -eq 101 ] && [ ! -s "$TMP/vm_out" ] && \
+   [ "$(head -n1 "$TMP/vm_err")" = "runtime error[R0005]: external call unavailable in VM" ] && \
+   grep -q "  at $SCRIPT_DIR/ffi_tour.agr:" "$TMP/vm_err"; then
     echo "PASS ffi/vm_extern_trap"
 else
     echo "FAIL ffi/vm_extern_trap (rc=$rc)"

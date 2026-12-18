@@ -2,6 +2,8 @@
 // expect: start
 // expect-exit: 101
 // expect-stderr: runtime error[R0003]: call depth limit exceeded
+// expect-trap-location: 8:12 f
+// expect-trap-frames: 1024
 i32 f() {
     return f();
 }

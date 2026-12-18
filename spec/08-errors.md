@@ -1,4 +1,4 @@
-# Aegir M2 — Errors, Diagnostics, Traps, and Exit Codes
+# Aegir M3 — Errors, Diagnostics, Traps, and Exit Codes
 
 This section is normative. The registry of every diagnostic and trap code is
 `spec/diagnostics.md` (numbered `§09`).
@@ -18,12 +18,15 @@ order:
    (`E03xx`/`E04xx`, §03.7). On the first semantic error, emit it and stop with
    exit 1.
 5. **Lower/encode/verify** to the typed module with its type table and
-   bytecode version 3 (internal errors `E0000`); for native builds, optimize
+   bytecode version 4 (internal errors `E0000`); for native builds, optimize
    (verified before/after passes) and emit C (`spec/runtime.md` §12).
 6. For **`lang run` (VM):** execute the bytecode VM. For **`lang build`** /
    **`lang run --release`:** invoke the host C compiler with explicit argv and
    link `librt`; a C compiler/link failure prints `lang: error: ...` and exits
    1. Runtime traps are `R####` (§08.2).
+7. **`lang verify`** stops after sema, extracts and discharges contract proof
+   obligations (`spec/contracts.md` §13), writes `build/verify/` reports, and
+   exits 0/1 (or 2 on usage/report-write errors).
 
 A conforming implementation MUST report **at most one diagnostic per
 invocation** and MUST use the phase order above. A lexical error anywhere in
@@ -33,27 +36,40 @@ so it never emits `R####` traps and its exit code is only 0, 1, or 2.
 
 ## §08.2 Runtime traps
 
-A **trap** aborts program execution immediately. On a trap the VM MUST:
+A **trap** aborts program execution immediately. On a trap the VM, native
+runtime, and reference interpreter MUST:
 
 1. flush standard output (all bytes written by print builtins before the trap
    remain on stdout; no extra newline is added);
-2. write **exactly one line** to standard error:
-   `runtime error[R####]: <message>` followed by LF (`0x0A`);
+2. write to standard error a trap report consisting of the first line
+   `runtime error[R####]: <message>` followed by LF (`0x0A`) and zero or more
+   deterministic stack frame lines (innermost to outermost):
+   `  at <file>:<line>:<col> in <func>` followed by LF, capped at 32 frame
+   lines; when more than 32 Aegir activations are active, a final line
+   `  ... <N> more frames` where `N = total_frames - 32` follows. `<file>` is
+   the source path string passed to the compiler/interpreter (or `<unknown>`
+   when unavailable), and `<func>` is the enclosing Aegir function name. Only
+   Aegir frames appear; C/runtime frames are filtered. Frame locations are the
+   active instruction/expression location carrying the source line and byte
+   column;
 3. exit with process exit code **101**.
 
-Traps have no source location/span in M1 (the runtime error line has no file or
-line prefix). Trap messages are exact:
+The first line's message text is exact:
 
 | Code | Message (exact after `runtime error[CODE]: `) | Trigger |
 |---|---|---|
-| `R0000` | `internal VM error` | VM detects malformed bytecode/type table/aggregate/reference state or an internal invariant failure (implementation bug); no valid source program triggers this deliberately. Detail MAY be appended as `: <detail>` for implementation bugs. |
+| `R0000` | `internal VM error` | VM/runtime detects malformed bytecode/type table/aggregate/reference state or an internal invariant failure (implementation bug); no valid source program triggers this deliberately. Detail MAY be appended as `: <detail>` for implementation bugs. |
 | `R0001` | `division by zero` (for `/`); `modulo by zero` (for `%`) | integer `/` or `%` by zero |
 | `R0002` | `integer overflow` | signed `i32`/`i64` overflow in `+`, `-`, `*`, unary `-`, or `min / -1`, `min % -1` |
 | `R0003` | `call depth limit exceeded` | a user-function call would create active activation 1025 (max 1024) |
 | `R0004` | `thread creation failed` | `pthread_create` fails in a `spawn` |
 | `R0005` | `external call unavailable in VM` | VM/reference execution reaches an `extern "C"` call (native links it) |
+| `R0006` | `precondition failed` | a `requires` clause evaluated false on function entry |
+| `R0007` | `postcondition failed` | an `ensures` clause evaluated false before return |
+| `R0008` | `loop invariant failed` | an `invariant` clause evaluated false at entry or after an iteration |
+| `R0009` | `decreases violation` | a `decreases` measure was negative or did not strictly decrease |
 
-Exact stderr lines:
+Exact first lines:
 
 ```text
 runtime error[R0001]: division by zero
@@ -62,14 +78,22 @@ runtime error[R0002]: integer overflow
 runtime error[R0003]: call depth limit exceeded
 runtime error[R0004]: thread creation failed
 runtime error[R0005]: external call unavailable in VM
+runtime error[R0006]: precondition failed
+runtime error[R0007]: postcondition failed
+runtime error[R0008]: loop invariant failed
+runtime error[R0009]: decreases violation
 runtime error[R0000]: internal VM error
 ```
 
 R0000 is the only trap whose message may carry an optional `: <detail>` suffix;
 the other messages MUST match exactly. A trap in any thread (main or spawned)
-uses this same process-wide behavior and exit code 101 (§10.4). Traps do not print a diagnostic block
-with source line/caret. No value is returned to `main` on a trap; exit code is
-always 101.
+uses this same process-wide behavior and exit code 101 (§10.4), reporting the
+trapping thread's Aegir frames. Traps do not print a diagnostic block with
+source line/caret; source location is carried by the frame lines. No value is
+returned to `main` on a trap; exit code is always 101. VM bytecode carries a
+per-instruction source line/column table (version 4); native C emits `#line`
+directives and updates the runtime frame location before trapping operations;
+the reference interpreter tracks equivalent locations.
 
 ## §08.3 Compile-time diagnostic rendering
 
@@ -122,8 +146,8 @@ bad.agr:2:9: error[E0304]: type mismatch in initializer
 | Exit code | Meaning |
 |---|---|
 | `0` | `lang check`: no diagnostics. `lang run`: program returned from `main` with low 8 bits equal to 0. `lang version` / `lang --help`: success. |
-| `1` | Compile-time diagnostic (`E01xx`/`E02xx`/`E03xx`/`E04xx`) from `lang check`/`lang run`/`lang build`, internal compiler error `E0000`, or native C compiler/link failure (`lang: error: ...`). Nothing was executed. |
-| `2` | CLI usage/environment error: unknown command or option, wrong number of operands, missing/extra argument, file extension not `.agr`, file cannot be opened/read. Printed as `lang: error: <message>` plus a usage line to stderr; no source diagnostic and no code. |
+| `1` | Compile-time diagnostic (`E01xx`/`E02xx`/`E03xx`/`E04xx`) from `lang check`/`lang run`/`lang build`/`lang verify`, internal compiler error `E0000`, native C compiler/link failure (`lang: error: ...`), or a `lang verify` failed/unknown/unjustified-waiver result. Nothing was executed. |
+| `2` | CLI usage/environment error: unknown command or option, wrong number of operands, missing/extra argument, file extension not `.agr`, file cannot be opened/read, invalid `--timeout`, or inability to create/read verify report directories. Printed as `lang: error: <message>` plus a usage line to stderr; no source diagnostic and no code. |
 | `101` | Runtime trap (`R####`) from `lang run`. |
 | `0..255` | Normal `lang run` completion: `main`'s returned `i32 & 0xFF` (so 1, 2, and 101 are also possible normal results; they are distinguishable by stderr and by the absence of compile diagnostic/trap output). |
 
@@ -140,21 +164,33 @@ Stream rules:
   to stderr and exits 101.
 * `lang version` and `lang --help` print to stdout and exit 0.
 * CLI usage errors print to stderr and exit 2.
+* With `--json`, compile diagnostics are emitted as the versioned JSON object
+  of §08.9 on **stdout** instead of the three-line human rendering, and
+  stderr remains empty for the diagnostic. `lang check --json` emits the JSON
+  object on success with an empty `diagnostics` array; `lang build --json`
+  does so on success unless combined with `--emit` (disallowed); `lang run
+  --json` emits it on compile failure, while successful program output remains
+  on stdout; `lang verify --json` emits the verification JSON schema on
+  success and the diagnostics schema on compile failure. `-v` timing output
+  always goes to stderr and never alters emitted artifacts (see §12.8).
 
 ## §08.5 Internal compiler errors
 
 If the compiler detects an internal invariant violation (including an
-internal failure before code generation), it MUST emit to stderr:
+internal failure before code generation), it MUST emit to stderr a first line
 
 ```text
 lang: internal error[E0000]: <detail>
 ```
 
-ending with LF, and exit with code 1. No partially generated output is
-allowed. `E0000` is not a source-located diagnostic and does not use the
-three-line caret format. Host-language crashes, assertions aborting on user
-input, or sanitizer findings are implementation defects and MUST NOT be
-reachable from any input within the limits of §01.9.
+followed by LF and MAY include stable diagnostic context lines identifying the
+compiler version, input file, and command line (`  compiler: aegir <version>`,
+`  input: <path>`, `  command: <argv joined by spaces>`), then exit with code
+1. No partially generated output is allowed. `E0000` is not a source-located
+diagnostic and does not use the three-line caret format. Context lines never
+include environment variables or other secret data. Host-language crashes,
+assertions aborting on user input, or sanitizer findings are implementation
+defects and MUST NOT be reachable from any input within the limits of §01.9.
 
 ## §08.6 Runtime VM internal errors
 
@@ -196,3 +232,40 @@ arguments are usage errors exiting 2. `lang build` options (`-o`, `--emit=c|ir`,
 `-O0..-O3`, `--release`, `--no-check-elision`, `--backend=c`, `--link <input>`)
 and `lang run --release` are specified in §12.1 and
 `docs/reference/cli.md`.
+
+## §08.9 JSON diagnostics
+
+`--json` on `lang check`, `lang build`, `lang run`, and `lang verify`
+(compile errors) emits one deterministic JSON object on **stdout**:
+
+```json
+{
+  "schema_version": 1,
+  "diagnostics": [
+    {
+      "severity": "error",
+      "code": "E0304",
+      "message": "type mismatch in initializer",
+      "spans": [
+        {"file": "bad.agr", "start": 19, "end": 20, "line": 2, "col": 9,
+         "endLine": 2, "endCol": 10}
+      ],
+      "notes": [],
+      "help": "see docs/reference/errors.md#E0304"
+    }
+  ]
+}
+```
+
+* `schema_version` is `1`; fields appear in the stable order shown.
+* `message` is the same base message plus optional `: <detail>` used by the
+  human renderer; there is a single diagnostic representation with human and
+  JSON renderers.
+* `spans` contains the primary span with `start`/`end` byte offsets and
+  1-based `line`/`col`/`endLine`/`endCol` byte positions; the current
+  implementation uses a 1-byte token span at the reported position.
+* `notes` is an array of strings (empty in M3); `help` points to the error
+  reference anchor; an optional `fix` object may be added by future versions.
+* At most one diagnostic is present (the fixed single-error pipeline), and the
+  object is emitted exactly once per invocation. CLI usage errors still use
+  human stderr text (exit 2) and do not emit a JSON diagnostics object.

@@ -1,0 +1,15 @@
+// test: verify_proved
+// expect: 3
+// verify: proved
+i32 clamp(i32 x) requires x >= 0; ensures result >= 0;
+{
+    if (x > 10) {
+        return 10;
+    }
+    return x;
+}
+i32 main() {
+    print_i32(clamp(3));
+    print_nl();
+    return 0;
+}

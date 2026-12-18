@@ -1,0 +1,12 @@
+// test: verify_unknown
+// expect: 6
+// verify: unknown
+i32 mul(i32 x, i32 y) ensures result == x * y;
+{
+    return x * y;
+}
+i32 main() {
+    print_i32(mul(2, 3));
+    print_nl();
+    return 0;
+}

@@ -2,6 +2,7 @@
 // expect: before
 // expect-exit: 101
 // expect-stderr: runtime error[R0001]: division by zero
+// expect-trap-location: 10:15 main
 i32 main() {
     i32 z = 0;
     print_str("before");

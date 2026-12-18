@@ -1,0 +1,15 @@
+// test: ensures_param_mutated
+// expect-exit: 101
+// expect-stderr: runtime error[R0007]: postcondition failed
+// expect-trap-location: 8:14 f
+// expect-trap-location: 14:12 main
+// expect-trap-frames: 2
+// verify: failed
+i32 f(i32 x) ensures result == old(x);
+{
+    x = x + 1;
+    return x;
+}
+i32 main() {
+    return f(1);
+}

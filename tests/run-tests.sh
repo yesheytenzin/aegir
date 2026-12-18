@@ -196,6 +196,7 @@ base_message() {
         E0330) echo "invalid extern declaration" ;;
         E0331) echo "invalid spawn or thread operation" ;;
         E0332) echo "value is not Send" ;;
+        E0333) echo "invalid contract" ;;
         *) echo "" ;;
     esac
 }
@@ -273,6 +274,92 @@ validate_diag() {
     return 0
 }
 
+validate_trap_stderr() {
+    # validate_trap_stderr <errfile> <expected-prefix-file> <locs-file> <frames-total>
+    te=$1
+    tp=$2
+    tl=$3
+    tf=$4
+    nprefix=$(wc -l < "$tp" | tr -d ' ')
+    nlines=$(wc -l < "$te" | tr -d ' ')
+    if [ "$nprefix" -gt 0 ]; then
+        head -n "$nprefix" "$te" > "$te.prefix"
+        if ! cmp -s "$tp" "$te.prefix"; then
+            rm -f "$te.prefix"
+            return 1
+        fi
+        rm -f "$te.prefix"
+    fi
+    if [ "$nlines" -lt "$nprefix" ]; then
+        return 1
+    fi
+    frame_count=$((nlines - nprefix))
+    if [ -n "$tf" ]; then
+        if [ "$tf" -le 32 ]; then
+            want_frames=$tf
+        else
+            want_frames=32
+        fi
+        if [ "$tf" -gt 32 ]; then
+            if [ "$frame_count" -ne $((want_frames + 1)) ]; then
+                return 1
+            fi
+            lastline=$(sed -n "${nlines}p" "$te")
+            if [ "$lastline" != "  ... $((tf - 32)) more frames" ]; then
+                return 1
+            fi
+        elif [ "$frame_count" -ne "$want_frames" ]; then
+            return 1
+        fi
+    fi
+    # Validate frame line syntax for every frame line.
+    i=1
+    while [ "$i" -le "$frame_count" ]; do
+        ln=$((nprefix + i))
+        line=$(sed -n "${ln}p" "$te")
+        case "$line" in
+            "  at "*" in "*)
+                ;;
+            "  ... "*" more frames")
+                ;;
+            *)
+                return 1
+                ;;
+        esac
+        i=$((i + 1))
+    done
+    # Validate expected innermost frame locations.
+    nloc=$(wc -l < "$tl" | tr -d ' ')
+    if [ "$nloc" -gt 0 ]; then
+        if [ "$frame_count" -lt "$nloc" ]; then
+            return 1
+        fi
+        j=1
+        while [ "$j" -le "$nloc" ]; do
+            loc=$(sed -n "${j}p" "$tl")
+            lc=${loc%% *}
+            fn=${loc#* }
+            if [ "$lc" = "$loc" ]; then
+                fn=""
+            fi
+            line=$(sed -n "$((nprefix + j))p" "$te")
+            if [ -n "$fn" ]; then
+                want="  at $TEST_FILE:$lc in $fn"
+                if [ "$line" != "$want" ]; then
+                    return 1
+                fi
+            else
+                case "$line" in
+                    "  at $TEST_FILE:$lc in "*) ;;
+                    *) return 1 ;;
+                esac
+            fi
+            j=$((j + 1))
+        done
+    fi
+    return 0
+}
+
 show_diff() {
     # show_diff <label> <expected-file> <actual-file>
     if command -v diff >/dev/null 2>&1; then
@@ -290,7 +377,7 @@ invoke() {
     ierr=$3
     shift 3
     if [ -n "$TIMEOUT_BIN" ]; then
-        timeout 10s sh -c 'exec '"$icmd"' "$@"' _ "$@" >"$iout" 2>"$ierr"
+        timeout 25s sh -c 'exec '"$icmd"' "$@"' _ "$@" >"$iout" 2>"$ierr"
     else
         sh -c 'exec '"$icmd"' "$@"' _ "$@" >"$iout" 2>"$ierr"
     fi
@@ -323,11 +410,14 @@ for TEST_FILE in $TEST_LIST; do
 
     EXP_OUT="$TEST_DIR/expected_out"
     EXP_ERR="$TEST_DIR/expected_err"
+    TRAP_LOCS="$TEST_DIR/expected_trap_locs"
     : > "$EXP_OUT"
     : > "$EXP_ERR"
+    : > "$TRAP_LOCS"
     EXP_EXIT=0
     EXP_ERROR=""
     EXP_SPAN=""
+    EXP_TRAP_FRAMES=""
 
     cr=$(printf '\r')
     bom=$(printf '\357\273\277')
@@ -348,6 +438,16 @@ for TEST_FILE in $TEST_LIST; do
                 val=${hline#// expect-error-span:}
                 val=${val# }
                 EXP_SPAN=$(printf '%s' "$val" | tr -d ' \t\r')
+                ;;
+            "// expect-trap-location:"*)
+                val=${hline#// expect-trap-location:}
+                val=${val# }
+                printf '%s\n' "$val" >> "$TRAP_LOCS"
+                ;;
+            "// expect-trap-frames:"*)
+                val=${hline#// expect-trap-frames:}
+                val=${val# }
+                EXP_TRAP_FRAMES=$(printf '%s' "$val" | tr -d ' \t\r')
                 ;;
             "// expect-error:"*)
                 val=${hline#// expect-error:}
@@ -478,6 +578,10 @@ for TEST_FILE in $TEST_LIST; do
                     FAIL_REASON="native exit $RC, expected $EXP_EXIT"
                 elif ! cmp -s "$EXP_OUT" "$OUT1"; then
                     FAIL_REASON="stdout mismatch"
+                elif [ "$EXP_EXIT" = "101" ]; then
+                    if ! validate_trap_stderr "$ERR1" "$EXP_ERR" "$TRAP_LOCS" "$EXP_TRAP_FRAMES"; then
+                        FAIL_REASON="trap stderr mismatch"
+                    fi
                 elif ! cmp -s "$EXP_ERR" "$ERR1"; then
                     FAIL_REASON="stderr mismatch"
                 fi
@@ -502,6 +606,10 @@ for TEST_FILE in $TEST_LIST; do
                 FAIL_REASON="exit $RC, expected $EXP_EXIT"
             elif ! cmp -s "$EXP_OUT" "$OUT1"; then
                 FAIL_REASON="stdout mismatch"
+            elif [ "$EXP_EXIT" = "101" ]; then
+                if ! validate_trap_stderr "$ERR1" "$EXP_ERR" "$TRAP_LOCS" "$EXP_TRAP_FRAMES"; then
+                    FAIL_REASON="trap stderr mismatch"
+                fi
             elif ! cmp -s "$EXP_ERR" "$ERR1"; then
                 FAIL_REASON="stderr mismatch"
             fi

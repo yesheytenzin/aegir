@@ -1,4 +1,4 @@
-# Aegir M2 — Statements and Control Flow
+# Aegir M3 — Statements and Control Flow
 
 This section defines statement execution, scoping effects, assignment,
 control-flow transfer, and the guaranteed-return rule. Typing is in §03.
@@ -177,7 +177,16 @@ Execution:
   moved outer value usable after the loop). Temporary borrows in the condition
   end before the body executes; borrows inside the body end with their
   expression/statement. See §07.3.
-* M1 has no `for`, `do ... while`, loop labels, or `else` clause on loops.
+* **Loop contracts (M3):** a `while` statement may carry `invariant` and
+  `decreases` clauses between its condition and body (`§13.3`). On entry,
+  before the first condition test, all invariants and decreases measures are
+  evaluated in source order (invariants must be `true`, measures must be
+  `>= 0`); after each normal body completion or `continue`, before the next
+  condition test, invariants and measures are re-evaluated (measures must
+  strictly decrease). A false invariant traps `R0008`; a negative or
+  non-decreasing measure traps `R0009`. `break` exits without the post-body
+  step check.
+* M3 has no `for`, `do ... while`, loop labels, or `else` clause on loops.
 
 ## §05.8 `break` and `continue`
 

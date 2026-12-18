@@ -1,0 +1,87 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON: python3
+
+jobs:
+  build-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [debug, release, asan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install build/test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gdb clang python3 make ccache
+      - name: Build ${{ matrix.config }}
+        run: make CONFIG=${{ matrix.config }} -j"$(nproc)"
+      - name: Unit tests (${{ matrix.config }})
+        run: make CONFIG=${{ matrix.config }} unit
+      - name: Full test gate (${{ matrix.config }})
+        run: make CONFIG=${{ matrix.config }} test
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: logs-${{ matrix.config }}
+          path: build/
+          if-no-files-found: ignore
+          retention-days: 3
+
+  tsan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build TSan
+        run: make CONFIG=tsan -j"$(nproc)"
+      - name: TSan concurrency suite
+        run: make CONFIG=tsan tsan-test
+
+  spec-gates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build release
+        run: make CONFIG=release -j"$(nproc)"
+      - name: Spec-check
+        run: make spec-check
+      - name: Forbidden-call check
+        run: scripts/check-forbidden.sh
+      - name: Docs check
+        run: scripts/check-docs.sh
+      - name: Release dry-run
+        run: scripts/release.sh --dry-run
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+      - name: Fuzz smoke
+        run: make CONFIG=release fuzz
+
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build release
+        run: make CONFIG=release -j"$(nproc)"
+      - name: Benchmark and compile budgets
+        run: make CONFIG=release bench

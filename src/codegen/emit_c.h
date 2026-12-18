@@ -8,6 +8,7 @@
 
 typedef struct EmitCOptions {
     bool emit_line_comments;
+    const char *source_path; /* source path used in #line and trap frames */
 } EmitCOptions;
 
 /* Emit deterministic plain C11 for a verified bytecode module. Returns false

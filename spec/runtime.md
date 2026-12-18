@@ -1,8 +1,9 @@
-# Aegir M2 — Native Backend, Runtime ABI, and IR
+# Aegir M3 — Native Backend, Runtime ABI, and IR
 
-This section is normative for M2. It defines the release native pipeline, the
-versioned IR/bytecode, the runtime library (`librt`) ABI, memory layout, and
-the small verified optimizer.
+This section is normative for M3. It defines the release native pipeline, the
+versioned IR/bytecode, the runtime library (`librt`) ABI, memory layout, the
+small verified optimizer, debug information, stage timing, and the M3
+verification/security gates.
 
 ## §12.1 Native build pipeline and CLI
 
@@ -10,7 +11,7 @@ the small verified optimizer.
 `lang run`/`lang check` (on the first diagnostic it exits 1 with no backend
 artifacts), then:
 
-1. **Lower** the typed AST to the typed module/bytecode version 3
+1. **Lower** the typed AST to the typed module/bytecode version 4
    (`ir_lower_program`).
 2. **Verify** the IR/bytecode (`bc_verify`); failure is internal `E0000`.
 3. **Optimize** when the optimization level is >= 1 (`-O1`/`-O2`/`-O3`,
@@ -19,11 +20,13 @@ artifacts), then:
 4. **Emit plain C11** (`emit_c_module`) with deterministic type/string/function
    ordering, `#include "rt.h"`, `_Static_assert` layout checks, and no
    timestamps, absolute source paths, or random names.
-5. **Invoke the host C compiler** via `fork`/`execvp` with an explicit argv
-   (`cc -std=c11 -O<N> -Wall -Wextra -Werror ...`; `-Wno-infinite-recursion` is
-   set because user recursion is defined and traps `R0003`), passing
-   `-I<runtime-dir>` and linking the prebuilt `librt.a` (or compiling the
-   runtime source fallback), plus `-pthread` and any `--link` inputs.
+5. **Compile with the host C compiler** via `fork`/`execvp` with explicit argv
+   (`cc -std=c11 -O<N> -g -Wall -Wextra -Werror ...`; `-Wno-infinite-recursion`
+   is set because user recursion is defined and traps `R0003`), passing
+   `-I<runtime-dir>`, `-fdebug-prefix-map=<tmpdir>=aegir-build`, and `-c` to
+   produce an object file. **Link** in a second explicit-argv invocation with
+   the prebuilt `librt.a` (or the runtime source fallback), plus `-pthread`
+   and any `--link` inputs.
 6. **Atomically install** the executable (compile to a temporary output name,
    then rename).
 
@@ -41,12 +44,15 @@ and removes temporary files. Native and VM/ref observables (stdout bytes,
 stderr bytes, exit code) MUST agree for every conformance program; observance
 of `R0005` is the documented VM limitation for `extern` calls.
 
-## §12.2 IR / bytecode version 3
+## §12.2 IR / bytecode version 4
 
-Bytecode v3 uses magic `AGRM`, version `3`, and the same header layout as v2
-(`nstrings`, `nfuncs`, `main_index`, `ntypes`). Function records add the
-function name (`name_len` u32 <= 255 followed by bytes) and flags (`u32`; bit 0
-`BC_FUNC_EXTERN`); an extern function has `code_len = 0` and no code. The
+Bytecode v4 uses magic `AGRM`, version `4`, and the same header layout as v3
+(`nstrings`, `nfuncs`, `main_index`, `ntypes`). Each instruction record is 24
+bytes: `op` u8, 3 zero padding bytes, `operand` u32, `imm` u64, `line` u32,
+`col` u32 (the source line and byte column for trap/debug reports; 0 means
+unknown). Function records carry name (`name_len` u32 <= 255 followed by
+bytes), flags (`u32`; bit 0 `BC_FUNC_EXTERN`), and local types; an extern
+function has `code_len = 0` and no code. The
 builtin type table contains 11 entries:
 
 | ID | Kind | Size/align (bytes) |
@@ -63,11 +69,15 @@ builtin type table contains 11 entries:
 | 9 | `atomic` | 8/8 |
 | 10 | `Thread` | 8/8 |
 
-User struct/enum/reference types follow at IDs >= 11. New M2 instructions are
-`field_set_local` (local struct field store without copying), `field_set_ref`
-(field store through `&mut` reference), and `spawn` (operand function index,
-imm argument count; pushes `Thread`). All concurrency operations are lowered
-as `call_builtin` with the §03.2 builtin IDs. The verifier validates:
+User struct/enum/reference types follow at IDs >= 11. M2 instructions are `field_set_local` (local struct field store without
+copying), `field_set_ref` (field store through `&mut` reference), and `spawn`
+(operand function index, imm argument count; pushes `Thread`). M3 adds
+`contract_check` (operand = contract kind 0=requires, 1=ensures, 2=invariant,
+3=decreases; imm = 0; pops a `bool` and traps `R0006`–`R0009` when false).
+All concurrency operations are lowered as `call_builtin` with the §03.2
+builtin IDs. Contract checks are lowered from clauses with hidden local slots
+for `old(param)` entry snapshots, `result`, and loop `decreases` previous/temp
+values; hidden slots never appear in source syntax. The verifier validates:
 
 * 11 builtin type definitions and well-formed struct/enum/reference types;
 * function names/flags, extern signature shape/FFI-safe types, defined code
@@ -81,9 +91,9 @@ as `call_builtin` with the §03.2 builtin IDs. The verifier validates:
 * decoder bounds/limits on arbitrary byte input (counts validated against
   remaining input, string/name limits, trailing-byte rejection).
 
-The disassembler format is `ir version 3 ...`, `type ...`, `string ...`,
-`func ...`, `local ...`, and `%04u: <op> <operand> <imm>` lines; it is
-deterministic and used for goldens (`tests/golden/ir/`).
+The disassembler format is `ir version 4 ...`, `type ...`, `string ...`,
+`func ...`, `local ...`, and `%04u: <op> <operand> <imm> @<line>:<col>`
+lines; it is deterministic and used for goldens (`tests/golden/ir/`).
 
 ## §12.3 Optimizer (`-O1`/`-O2`, default `-O2`)
 
@@ -129,12 +139,19 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 1`):
   masked with `0xFF` like `lang run`. Standard output writes are unbuffered
   and serialized per call by a single mutex; single-threaded startup
   initializes no locks/threads.
-* **Traps:** `rt_trap(RtTrap)` flushes stdout, writes the exact §08.2 line to
-  stderr under the I/O lock, and `_Exit(101)`. Trap codes/messages:
-  `R0000 internal VM error` (optional `: <detail>` for internal details),
-  `R0001 division by zero`/`modulo by zero`, `R0002 integer overflow`,
-  `R0003 call depth limit exceeded`, `R0004 thread creation failed`,
-  `R0005 external call unavailable in VM`.
+* **Traps:** `rt_trap(RtTrap)` flushes stdout, writes the §08.2 first line
+  and deterministic source-located Aegir stack frames to stderr under the I/O
+  lock, and `_Exit(101)`. Trap codes/messages: `R0000 internal VM error`
+  (optional `: <detail>`), `R0001 division by zero`/`modulo by zero`,
+  `R0002 integer overflow`, `R0003 call depth limit exceeded`,
+  `R0004 thread creation failed`, `R0005 external call unavailable in VM`,
+  `R0006 precondition failed`, `R0007 postcondition failed`,
+  `R0008 loop invariant failed`, `R0009 decreases violation`. Generated C
+  calls `rt_frame_enter(func, file)` on activation entry, `rt_set_loc(line,
+  col)` before potentially trapping instructions/calls, and
+  `rt_frame_leave()` on return; each thread has its own TLS frame stack
+  (`rt_call_depth`, max 1024) and reports its innermost 32 frames, with a
+  `... N more frames` truncation marker when deeper.
 * **Checked arithmetic:** generated C calls inline `rt_add_i32`, `rt_sub_i32`,
   `rt_mul_i32`, `rt_div_i32`, `rt_mod_i32`, `rt_neg_i32` and 64-bit variants,
   unsigned `rt_div_*`/`rt_mod_*`, and bit-preserving cast helpers
@@ -199,18 +216,82 @@ remain bounded by §01.9 limits.
 
 ## §12.6 Verification gates
 
-* `make unit` covers layout constants, encoder/decoder verifier rules, VM ops,
-  optimizer fold/elision/trap preservation, emitter determinism/IR dump, and
-  runtime helpers/concurrency primitives under ASan/UBSan.
+* `make unit` covers layout constants, encoder/decoder/verifier rules, VM
+  ops, optimizer fold/elision/trap preservation, emitter determinism/IR dump,
+  runtime helpers/concurrency primitives, contract/span traps, obligation
+  hashing/waivers, solver and cache behavior under ASan/UBSan.
 * `make test` runs `spec-check`, all conformance programs across VM, reference
   interpreter, and release native backend, FFI interop (`tests/ffi`), golden
-  IR/C snapshots (`tests/golden`), and deterministic random-program property
-  tests (`tests/properties`).
+  IR/C snapshots (`tests/golden`), deterministic random-program property tests
+  (`tests/properties`), `lang verify` conformance annotations
+  (`tests/verify`), the security regression suite (`tests/security`), and the
+  debug/gdb line-mapping test (`tests/debug`).
+* `make verify` runs `lang verify` over the contract conformance corpus; CI
+  runs verify in debug and release configurations.
 * `make fuzz` builds libFuzzer targets (`tests/fuzz`) for lexer, parser,
   typechecker, bytecode loader, and IR verifier with
-  `-fsanitize=fuzzer,address,undefined` and runs bounded smoke passes.
+  `-fsanitize=fuzzer,address,undefined` and runs bounded smoke passes; the
+  nightly workflow runs longer scheduled fuzz/property/security/bench jobs.
 * `make tsan-test` builds the TSan configuration and runs the concurrency
   conformance suite on VM and native backends with zero TSan reports.
 * `make bench` (and `bench-report`) runs the C/Rust baseline corpus and
   compile-time budgets in `benchmarks/`; `make fuzz`/`make test`/`make unit`
   require no network access.
+* `make security` runs adversarial source/emitted-C/cache/limit tests under
+  timeouts and memory limits plus the forbidden `system`/`popen` static scan.
+* `make ci-local` / `scripts/ci-local.sh` mirrors the GitHub CI gate sequence;
+  `scripts/release.sh --dry-run` validates version consistency and reproducible
+  tarball/checksum generation.
+
+## §12.7 Debug information and source mapping
+
+Bytecode v4 instructions carry source line/column spans from lowering through
+verification, optimization, the VM, and the native emitter.
+
+* **C emitter:** emits `#line <line> "<source-path>"` directives before
+  generated statements whenever the source line changes and before each
+  potentially trapping instruction emits `rt_set_loc(line, col)`. Generated C
+  is compiled with `-g` (line tables/full debug info); the generated-C
+  temporary directory is remapped with `-fdebug-prefix-map` so artifacts do not
+  embed temporary paths. `#line` maps debugger breakpoints and host-compiler
+  diagnostics back to `.agr` file/line. `gdb`/`lldb` breakpoints on
+  `file.agr:line` work in `-O0` builds; optimized builds may move/inline code
+  and local variables may be unavailable (documented in
+  `docs/internals/debugging.md`).
+* **VM/reference:** trap reports use the per-instruction line/col and logical
+  activation stack; VM frames keep the call-site location for callers and the
+  faulting instruction location for the innermost frame.
+* **Symbol map:** M3 does not require a separate `.sym` sidecar; DWARF line
+  tables from `-g`/`#line` and the runtime frame names provide symbolization.
+  Stripped binaries retain the embedded function-name strings and source
+  paths used in trap frames; line tables are unavailable if stripped.
+* **Compiler internal errors:** `E0000` prints version/input/command context
+  lines as specified in §08.5 (never environment/secrets).
+* **Timing:** see §12.8.
+
+## §12.8 Compiler stage timing, `-v`, and JSON
+
+`lang check`, `lang build`, `lang run`, and `lang verify` accept `-v` (and
+`--json` where documented). With `-v`, the compiler writes stage timings to
+**stderr** in the stable order:
+`lex`, `parse`, `sema`, `ir`, `lower`, `opt`, `verify`, `emit`, `cc`, `link`.
+Each stage prints `timing: <stage> <ms>ms`; stages not executed for a command
+report `0.000ms`. With `-v --json`, stderr receives one machine-readable
+object `{"schema_version":1,"timings":{"lex_ms":0.000,...}}` with the same
+key order; result/diagnostic JSON remains on stdout. Timings are never
+embedded in emitted C, IR, bytecode, or executables and never change artifact
+bytes.
+
+## §12.9 Resource bounds and security suite
+
+M3 keeps the normative input limits of §01.9/§02.6 (source 16 MiB,
+identifier 255 bytes, string 65,535 bytes, nesting/params/aggregate limits,
+bytecode decoder count bounds, solver formula/disjunct/constraint budgets).
+The compiler, runtime, and tools never invoke a shell (`system`/`popen` are
+forbidden); subprocesses (`cc`, external solver) use `fork`/`execvp` with
+explicit argv, closed/redirected descriptors, and timeouts where applicable.
+Untrusted-input tests live in `tests/security/` and run under ASan/UBSan with
+timeouts; emitted C uses mangled identifiers and byte-array string payloads so
+adversarial strings/identifiers cannot inject C code. See
+`docs/internals/security.md` and `docs/internals/trusted-core.md` for the threat
+model, TCB, and audit scope.

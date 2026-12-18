@@ -3,15 +3,22 @@
 # An increase requires an explicit RFC/complexity-report justification per
 # .agents/skills/simplicity-guard/SKILL.md.
 #
-# M2 update justification: +5 keywords (extern, spawn, chan, mutex, atomic)
-# stay exactly at the 25-keyword hard budget; builtins grew from 7 print
-# primitives to 21 with the concurrency primitives (M2 concurrency-model);
-# diagnostics +3 (E0330-E0332) and traps +2 (R0004-R0005) for FFI/spawn/thread.
+# M3 update justification (contracts-and-proofs, debug-info-and-tooling,
+# security-and-threat-model, simplicity-guard):
+#   - +4 reserved keywords (requires, ensures, invariant, decreases) => 29,
+#     the minimal C-family surface for function and loop contracts. `result`
+#     and `old` are contextual contract-only names, not keywords.
+#   - +2 grammar productions (contract_clause, loop_clause) => 58 (budget 80).
+#   - +1 compile diagnostic (E0333 invalid contract) => 53.
+#   - +4 runtime traps (R0006 precondition, R0007 postcondition, R0008 loop
+#     invariant, R0009 decreases violation) => 10.
+#   - builtins unchanged at 21; compile-time budgets unchanged (M3 adds no
+#     per-invocation verification to `lang check`/`lang build`).
 schema = 1
-max_keywords = 25
+max_keywords = 29
 max_grammar_productions = 80
 max_builtin_functions = 21
-max_compile_diagnostics = 52
-max_runtime_traps = 6
+max_compile_diagnostics = 53
+max_runtime_traps = 10
 max_hello_build_ms = 5000
 max_hello_check_ms = 500

@@ -1,6 +1,6 @@
-# Aegir M2 language reference
+# Aegir M3 language reference
 
-This page is the user-friendly reference for Aegir `0.3.0-m2` (M2). The
+This page is the user-friendly reference for Aegir `0.4.0-m3` (M3). The
 normative specification is [`spec/`](../../spec/00-overview.md) and the
 normative grammar is [`grammar/grammar.ebnf`](../../grammar/grammar.ebnf); if
 this page and the specification disagree, the specification wins. Aegir is a
@@ -30,7 +30,7 @@ semicolon insertion, no `:=`, and no type-inference binding syntax.
 ### Identifiers and keywords
 
 Identifiers are ASCII `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, max **255**
-bytes (`E0105`). `_` alone is valid. The **25 reserved keywords** are:
+bytes (`E0105`). `_` alone is valid. The **29 reserved keywords** are:
 
 | Category | Keywords |
 |---|---|
@@ -39,11 +39,13 @@ bytes (`E0105`). `_` alone is valid. The **25 reserved keywords** are:
 | Control keywords | `if` `else` `while` `return` `break` `continue` |
 | M1 declarations/types/matching | `struct` `enum` `match` `mut` `as` |
 | M2 FFI/concurrency | `extern` `spawn` |
+| M3 contracts | `requires` `ensures` `invariant` `decreases` |
 
 `mut` appears only in `&mut T` / `&mut x`; ordinary locals and parameters are
 mutable bindings as in M0 (there is no `mut` declaration modifier). No other
 words are reserved: `for`, `loop`, `let`, `import`, `Option`, `null`, etc. are
 ordinary identifiers (and may produce syntax/type errors where unsupported).
+`result` and `old` are contextual names inside `ensures` only, not keywords.
 `Thread` is a predeclared type name (not a keyword); a user type named
 `Thread` is `E0302`. The 21 builtin names listed under
 [Builtin functions](language.md#builtin-functions) are ordinary identifiers
@@ -120,7 +122,9 @@ field_decl     = type , identifier , ";" ;
 enum_decl      = "enum" , identifier , "{" , variant_decl ,
                  { "," , variant_decl } , "}" ;
 variant_decl   = identifier , [ "(" , type , { "," , type } , ")" ] ;
-function_decl  = type , identifier , "(" , [ param_list ] , ")" , block ;
+function_decl  = type , identifier , "(" , [ param_list ] , ")" ,
+                 { contract_clause } , block ;
+contract_clause = ( "requires" | "ensures" ) , expression , ";" ;
 param_list     = param , { "," , param } ;
 param          = type , identifier ;
 type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ;
@@ -137,6 +141,8 @@ match_stmt     = "match" , "(" , expression , ")" , "{" , { match_arm } , "}" ;
 match_arm      = pattern , "=>" , statement ;
 pattern        = identifier , "::" , identifier ,
                  [ "(" , identifier , { "," , identifier } , ")" ] ;
+while_stmt     = "while" , "(" , expression , ")" , { loop_clause } , statement ;
+loop_clause    = ( "invariant" | "decreases" ) , expression , ";" ;
 assign_stmt    = lvalue , "=" , expression , ";" ;
 lvalue         = identifier , { "." , identifier } | "*" , identifier ;
 
@@ -675,13 +681,15 @@ false
 ## Diagnostics and traps
 
 Compile-time diagnostics are one three-line block on stderr and exit 1:
-`<path>:<line>:<col>: error[E####]: <message>`, source line, caret line.
-Traps write `runtime error[R####]: <message>` (no source span) and exit 101.
-CLI usage errors exit 2 with `lang: error: <message>` plus usage line. M1 has
-49 compile-time codes (`E0000`, `E0101`–`E0107`, `E0201`–`E0205`,
-`E0301`–`E0319`, `E0320`–`E0329`, `E0401`–`E0407`) and 4 traps (`R0000`–
-`R0003`). See the [error reference](errors.md) for every code with a tested
-fix.
+`<path>:<line>:<col>: error[E####]: <message>`, source line, caret line
+(displayed lines longer than 512 bytes are truncated with `...`). With
+`--json`, compile diagnostics are one versioned JSON object on stdout.
+Traps write `runtime error[R####]: <message>` followed by source-located
+`  at <file>:<line>:<col> in <func>` frames and exit 101. CLI usage errors
+exit 2 with `lang: error: <message>` plus usage line. M3 has 53 compile-time
+codes (`E0000`, `E0101`–`E0107`, `E0201`–`E0205`, `E0301`–`E0333`,
+`E0401`–`E0407`) and 10 traps (`R0000`–`R0009`). See the
+[error reference](errors.md) for every code with a tested fix.
 
 Key M1 codes:
 
@@ -714,6 +722,85 @@ Key M1 codes:
 - [Coverage map](coverage.md)
 - [Getting started](../guide/getting-started.md)
 - [Migration 0.2.0-m1](../guide/migration/0.2.0-m1.md)
+
+## M3 additions
+
+### Contracts (`requires` / `ensures` / `invariant` / `decreases`)
+
+M3 adds pure, runtime-checked contract clauses (`spec/contracts.md` §13):
+
+```agr
+i32 sum_to(i32 n) requires n >= 0;
+{
+    i32 i = 0;
+    i32 s = 0;
+    while (i < n) invariant i >= 0 && i <= n; decreases n - i;
+    {
+        s = s + i;
+        i = i + 1;
+    }
+    return s;
+}
+
+i32 inc(i32 x) requires x >= 0; ensures result == x + 1;
+{
+    return x + 1;
+}
+```
+
+* `requires`/`ensures` appear between a function's `)` and `{`.
+  `invariant`/`decreases` appear between a `while` condition's `)` and its
+  body. Clauses are semicolon-terminated; multiple clauses of either kind are
+  allowed.
+* `requires` must be `bool`; `ensures` must be `bool` and may use `result`
+  (return-time value) and `old(param)` (entry value of a parameter); parameters
+  in `ensures` refer to their return-time values. Loop `invariant` must be
+  `bool`; `decreases` must be an integer measure that is non-negative and
+  strictly decreases each iteration.
+* Contract expressions are a pure fragment of ordinary expression syntax:
+  `bool`/integer literals, in-scope parameters/locals, `result`/`old(param)`
+  where allowed, unary `-`/`!`, integer `+ - * / %` and comparisons, integer or
+  bool equality, and `&&`/`||`. Calls (other than `old`), `spawn`, fields,
+  aggregates, borrows/derefs, casts, strings, and non-`bool`/non-integer
+  variables are rejected with `E0333`.
+* Runtime checks are always enabled in VM, native, and reference execution:
+  false preconditions trap `R0006`, false postconditions `R0007`, false loop
+  invariants `R0008`, and invalid/decreasing measures `R0009`. The trap
+  location is the clause keyword; evaluation traps use normal operator
+  locations.
+* `lang verify <file>` extracts deterministic obligations
+  (`V<module>.<func>.<kind>.<n>`), proves/fails/returns unknown using a
+  built-in linear-arithmetic solver or `--solver <path>` (SMT-LIB2), records
+  content hashes, waivers (`extern "C"`), cache entries, and writes
+  `build/verify/obligations.json` and `waivers.json`. Default static mode fails
+  on any failed/unknown obligation; `--allow-runtime` reports unknown as
+  runtime. See [`cli.md`](cli.md) and [`spec/contracts.md`](../../spec/contracts.md).
+
+### Debug info, stack traces, JSON diagnostics, and timing
+
+* Bytecode v4 carries source line/column for every instruction. Traps report
+  `runtime error[R####]: <message>` followed by
+  `  at <file>:<line>:<col> in <func>` frames innermost→outermost (capped at
+  32, then `  ... <N> more frames`). The same frames are produced by VM,
+  native, and reference engines; the first line text is unchanged.
+* Native C emits `#line` directives and is compiled with `-g`; gdb/lldb
+  breakpoints on `.agr` file:line work in `-O0` builds (C symbols are mangled
+  `ag_fn_<index>`, `ag_l<slot>`, etc.). See
+  [`../internals/debugging.md`](../internals/debugging.md).
+* `--json` compile/check/build/run/verify diagnostics use schema version 1 on
+  stdout (`{"schema_version":1,"diagnostics":[...]}`); `-v` prints stage
+  timings to stderr in stable order (`lex parse sema ir lower opt verify emit
+  cc link`) or a JSON timings object with `--json -v`.
+* Compiler internal errors (`E0000`) include compiler version, input path, and
+  command line context lines.
+
+### M3 diagnostics and traps
+
+* `E0333` — `invalid contract`.
+* `R0006` — `precondition failed`; `R0007` — `postcondition failed`;
+  `R0008` — `loop invariant failed`; `R0009` — `decreases violation`.
+
+The registry now has 53 compile-time diagnostic codes and 10 trap codes.
 
 ## M2 additions
 

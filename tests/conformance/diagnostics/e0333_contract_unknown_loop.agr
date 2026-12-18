@@ -1,0 +1,8 @@
+// test: e0333_contract_unknown_loop
+// expect-error: E0333
+i32 main() {
+    while (false) invariant missing == 0;
+    {
+    }
+    return 0;
+}

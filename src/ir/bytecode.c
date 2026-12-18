@@ -86,6 +86,7 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "field_set_local",
     "field_set_ref",
     "spawn",
+    "contract_check",
 };
 
 const char *bc_op_name(BcOp op) {
@@ -385,6 +386,8 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             rec[0] = ins->op;
             put_u32(rec + 4, ins->operand);
             put_u64(rec + 8, ins->imm);
+            put_u32(rec + 16, ins->line);
+            put_u32(rec + 20, ins->col);
             if (!enc_bytes(&b, rec, sizeof(rec), err)) {
                 goto fail;
             }
@@ -751,6 +754,8 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
                 fn->code[j].op = rec[0];
                 fn->code[j].operand = get_u32(rec + 4);
                 fn->code[j].imm = get_u64(rec + 8);
+                fn->code[j].line = get_u32(rec + 16);
+                fn->code[j].col = get_u32(rec + 20);
             }
             (void)code_bytes;
         }

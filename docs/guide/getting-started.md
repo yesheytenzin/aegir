@@ -1,10 +1,10 @@
-# Getting started with Aegir M2
+# Getting started with Aegir M3
 
 By the end of this guide you can build the M2 compiler, run and check `.agr`
 programs, and write small programs using variables, types, control flow,
 functions, and the built-in print functions.
 
-This guide applies to Aegir `0.3.0-m2` (M2). The [normative
+This guide applies to Aegir `0.4.0-m3` (M3). The [normative
 specification](../../spec/00-overview.md) is the source of truth; the
 [language reference](../reference/language.md) has the complete rules.
 
@@ -34,7 +34,7 @@ build/release/lang --help
 `lang version` prints:
 
 ```text
-aegir 0.3.0-m2
+aegir 0.4.0-m3
 ```
 
 M2 offers `lang run <file.agr>` (VM or `--release` native), `lang build <file.agr>`
@@ -388,7 +388,7 @@ Expected output:
 - [Compiler pipeline](../internals/pipeline.md) — how M2 compiles and runs a
   program.
 - [Migration notes](migration/0.2.0-m1.md) — M0 to M1 changes.
-- [Migration notes 0.3.0-m2](migration/0.3.0-m2.md) — M1 to M2 changes.
+- [Migration notes 0.4.0-m3](migration/0.4.0-m3.md) — M1 to M2 changes.
 - [Normative specification](../../spec/00-overview.md) — the authority for all
   M2 behavior.
 
@@ -462,3 +462,17 @@ make fuzz              # libFuzzer smoke (clang)
 make tsan-test         # concurrency under ThreadSanitizer
 make bench             # release runtime vs C/Rust baselines + compile budgets
 ```
+
+## Contracts and verification (M3)
+
+Attach pure contract clauses to functions and loops and run the verification
+gate:
+
+```sh
+build/release/lang verify examples/m3_tour.agr --list
+build/release/lang run examples/m3_tour.agr
+```
+
+Runtime contract violations trap `R0006`–`R0009` with source-located stack
+frames; see [`spec/contracts.md`](../../spec/contracts.md) and
+[`docs/reference/cli.md`](../reference/cli.md).

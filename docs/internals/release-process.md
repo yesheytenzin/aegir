@@ -1,0 +1,79 @@
+# Aegir release process (M3)
+
+Releases are cut from tagged, clean commits whose version is single-sourced in
+[`VERSION`](../../VERSION). The version string is `0.4.0-m3` for M3 and is
+compiled into `lang version` (`aegir 0.4.0-m3`) and referenced consistently in
+`spec/version.md`, `spec/features.toml`, `grammar/grammar.ebnf`, README, docs,
+and CHANGELOG.
+
+## Versioning and migration policy
+
+* Pre-1.0 versions use `MAJOR.MINOR.PATCH-mN` where `-mN` is the milestone
+  lane. Every milestone bumps the version and adds a migration note under
+  `docs/guide/migration/<version>.md`.
+* Source-incompatible changes or intentionally changed diagnostic/trap output
+  must update the spec, grammar, features, tests, docs, and migration note in
+  the same change. M3 intentionally changes runtime trap stderr to include
+  source-located frames while preserving the first line; see
+  [`docs/guide/migration/0.4.0-m3.md`](../guide/migration/0.4.0-m3.md).
+* Tags are immutable: `v<version>` points at the release commit. A broken
+  release is withdrawn by publishing a new patch/milestone; tags are never
+  force-moved. Docs deploy is versioned from the tag when a docs site exists;
+  in M3 docs are the repository files at the tag.
+
+## Pre-release checklist
+
+1. `make distclean`, clean debug/release/asan/tsan builds with `-Werror`.
+2. `scripts/ci-local.sh` (or the equivalent CI matrix) passes completely:
+   unit, spec-check, conformance/VM/ref/native under debug/release/asan,
+   concurrency under TSan, verify, security, debug/gdb, fuzz smoke, property,
+   FFI, goldens, benchmarks, release dry-run, forbidden-call check.
+3. `CHANGELOG.md` has a non-empty `## [<version>]` section with date.
+4. `README.md`, `spec/version.md`, `spec/features.toml`,
+   `grammar/grammar.ebnf` reference the version; `VERSION` matches.
+5. Working tree is clean and tagged `v<version>` (checked by release script
+   when `--check-tag` is used; clean-tree is enforced for real releases).
+6. `SECURITY.md`, threat model, and unsafe audit are current.
+
+## Reproducible artifacts and checksums
+
+`scripts/release.sh` supports:
+
+```sh
+scripts/release.sh --dry-run          # version check + reproducible tarball check, no publish
+scripts/release.sh --check-tag        # enforce tag v<version> and clean tree
+scripts/release.sh --out-dir dist     # write tarball + .sha256 (default dist/)
+```
+
+The script:
+
+* Verifies the single-source version against CHANGELOG, spec, grammar,
+  features, README, and the built `build/release/lang version` output.
+* Optionally checks the exact git tag `v<version>` and, for non-dry-run,
+  requires a clean working tree.
+* Builds `aegir-<version>.tar.gz` from a sorted file list (excluding `.git`,
+  `build`, `dist`, `.pi`), with fixed `mtime=@0`, uid/gid 0, normalized pax
+  headers, `aegir-<version>/` prefix, and gzip `-n`. It builds the tarball
+  twice to confirm byte-identical SHA-256 before publishing/copying.
+* Writes `aegir-<version>.tar.gz.sha256` alongside the tarball.
+
+Native compiler builds use `-fdebug-prefix-map=<tmpdir>=aegir-build` for
+generated C compilation; building from a relative source path yields
+reproducible source paths in `#line` directives. Sanitizer/config differences
+are not expected to be byte-identical; release binaries built from the same
+toolchain and source path are deterministic.
+
+## Rollback and yank
+
+If a released artifact is defective, do not delete or rewrite the tag. Add a
+CHANGELOG "yanked" note, remove the affected download checksum from the
+release page if applicable, and publish a fixed milestone/version with a
+migration note. CI artifacts are retained per workflow retention policy.
+
+## CI
+
+`.github/workflows/ci.yml` runs the same make/script gates on every push/PR
+with a `debug`/`release`/`asan` build matrix plus `tsan`, `spec-check/release
+dry-run`, and fuzz/bench jobs. `.github/workflows/nightly.yml` runs scheduled
+longer fuzz, security, property, and reproducibility/benchmark checks. Actions
+are pinned to immutable commits and default permissions are read-only.

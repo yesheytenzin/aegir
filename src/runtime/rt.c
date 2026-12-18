@@ -72,6 +72,10 @@ const char *rt_trap_message(RtTrap trap) {
     case RT_TRAP_R0003: return "call depth limit exceeded";
     case RT_TRAP_R0004: return "thread creation failed";
     case RT_TRAP_R0005: return "external call unavailable in VM";
+    case RT_TRAP_R0006: return "precondition failed";
+    case RT_TRAP_R0007: return "postcondition failed";
+    case RT_TRAP_R0008: return "loop invariant failed";
+    case RT_TRAP_R0009: return "decreases violation";
     default: return "internal VM error";
     }
 }
@@ -85,17 +89,21 @@ static const char *rt_trap_code(RtTrap trap) {
     case RT_TRAP_R0003: return "R0003";
     case RT_TRAP_R0004: return "R0004";
     case RT_TRAP_R0005: return "R0005";
+    case RT_TRAP_R0006: return "R0006";
+    case RT_TRAP_R0007: return "R0007";
+    case RT_TRAP_R0008: return "R0008";
+    case RT_TRAP_R0009: return "R0009";
     default: return "R0000";
     }
 }
 
-_Noreturn void rt_trap_detail(RtTrap trap, const char *detail) {
-    char line[256];
+static void rt_write_report_unlocked(RtTrap trap, const char *detail,
+                                     const RtTrapFrame *frames,
+                                     size_t nframes, size_t total_frames) {
+    char line[512];
     int n;
-    (void)pthread_mutex_lock(&rt_io_mu);
-    fflush(stdout);
-    if (detail != NULL && detail[0] != '\0' &&
-        trap == RT_TRAP_R0000) {
+    size_t i;
+    if (detail != NULL && detail[0] != '\0' && trap == RT_TRAP_R0000) {
         n = snprintf(line, sizeof(line), "runtime error[%s]: %s: %s\n",
                      rt_trap_code(trap), rt_trap_message(trap), detail);
     } else {
@@ -109,6 +117,68 @@ _Noreturn void rt_trap_detail(RtTrap trap, const char *detail) {
         }
         (void)rt_write_all_fd(2, line, len);
     }
+    if (frames == NULL) {
+        return;
+    }
+    if (nframes > RT_REPORT_MAX_FRAMES) {
+        nframes = RT_REPORT_MAX_FRAMES;
+    }
+    for (i = 0; i < nframes; i++) {
+        const RtTrapFrame *f = &frames[i];
+        const char *file = (f->file != NULL && f->file[0] != '\0')
+                               ? f->file : "<unknown>";
+        const char *func = (f->func != NULL) ? f->func : "<unknown>";
+        int flen = f->func != NULL ? (int)f->func_len : 8;
+        if (func[0] == '\0' || flen <= 0) {
+            func = "<unknown>";
+            flen = 8;
+        }
+        n = snprintf(line, sizeof(line), "  at %s:%u:%u in %.*s\n",
+                     file, (unsigned)f->line, (unsigned)f->col, flen, func);
+        if (n > 0) {
+            size_t len = (size_t)n;
+            if (len >= sizeof(line)) {
+                len = sizeof(line) - 1u;
+            }
+            (void)rt_write_all_fd(2, line, len);
+        }
+    }
+    if (total_frames > nframes) {
+        n = snprintf(line, sizeof(line), "  ... %zu more frames\n",
+                     total_frames - nframes);
+        if (n > 0) {
+            size_t len = (size_t)n;
+            if (len >= sizeof(line)) {
+                len = sizeof(line) - 1u;
+            }
+            (void)rt_write_all_fd(2, line, len);
+        }
+    }
+}
+
+void rt_emit_trap_report(RtTrap trap, const char *detail,
+                         const RtTrapFrame *frames, size_t nframes,
+                         size_t total_frames) {
+    (void)pthread_mutex_lock(&rt_io_mu);
+    fflush(stdout);
+    rt_write_report_unlocked(trap, detail, frames, nframes, total_frames);
+    (void)pthread_mutex_unlock(&rt_io_mu);
+}
+
+_Noreturn void rt_trap_detail(RtTrap trap, const char *detail) {
+    RtTrapFrame frames[RT_REPORT_MAX_FRAMES];
+    size_t n = 0;
+    size_t depth = (size_t)rt_call_depth;
+    if (depth > RT_MAX_FRAMES) {
+        depth = RT_MAX_FRAMES;
+    }
+    while (n < depth && n < RT_REPORT_MAX_FRAMES) {
+        frames[n] = rt_frames[depth - 1u - n];
+        n++;
+    }
+    (void)pthread_mutex_lock(&rt_io_mu);
+    fflush(stdout);
+    rt_write_report_unlocked(trap, detail, frames, n, depth);
     _Exit(101);
 }
 
@@ -291,6 +361,7 @@ uint64_t rt_alloc_bytes(void) {
 /* ------------------------------------------------------------------ */
 
 _Thread_local uint32_t rt_call_depth = 0;
+_Thread_local RtTrapFrame rt_frames[RT_MAX_FRAMES];
 
 /* ------------------------------------------------------------------ */
 /* Checked byte helpers                                                */

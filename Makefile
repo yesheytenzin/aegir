@@ -1,4 +1,4 @@
-# Aegir M2 compiler, runtime, and verification build.
+# Aegir M3 compiler, runtime, verification, and release build.
 #
 # Common invocations:
 #   make                     # build build/release/lang (default)
@@ -21,7 +21,8 @@ PYTHON ?= python3
 CONFIG ?= release
 
 CFLAGS ?= -std=c11
-CPPFLAGS += -Isrc -D_POSIX_C_SOURCE=200809L
+CPPFLAGS += -Isrc -D_POSIX_C_SOURCE=200809L \
+	-DAEGIR_VERSION='"$(shell cat VERSION)"'
 LDLIBS += -pthread
 
 PROJECT_CFLAGS := -Wall -Wextra -Wpedantic -Wshadow -Wconversion \
@@ -60,6 +61,7 @@ UNIT_SRCS := $(sort $(wildcard tests/unit/*.c))
 UNIT_OBJS := $(patsubst tests/unit/%.c,$(OBJDIR)/tests/unit/%.o,$(UNIT_SRCS))
 UNIT_DEPS := $(UNIT_OBJS:.o=.d)
 UNIT_BIN := $(OBJDIR)/unit_tests
+SECURITY_HARNESS := $(OBJDIR)/security_harness
 
 COMPILE = $(CC) $(CPPFLAGS) $(CFLAGS) $(CONFIG_CFLAGS) $(PROJECT_CFLAGS) \
 	-MMD -MP -c
@@ -67,7 +69,8 @@ LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 
 .DELETE_ON_ERROR:
 .PHONY: all debug release asan tsan run test test-vm test-native unit spec-check \
-	fuzz property golden-check test-ffi bench bench-report tsan-test clean distclean help
+	fuzz property golden-check test-ffi bench bench-report tsan-test clean distclean help \
+	verify security debug-test gate ci-local release-dry-run
 
 all: $(BIN) $(LIBRT) ## Build the compiler binary and runtime library for $(CONFIG)
 
@@ -101,11 +104,17 @@ run: $(BIN) ## Build and run a file (default examples/hello.agr; override FILE=.
 spec-check: $(BIN) ## Validate spec/feature/grammar/diagnostic/simplicity gates
 	"$(PYTHON)" tools/spec-check/check_spec.py --lang "$(BIN)"
 
-test: spec-check $(BIN) $(LIBRT) ## Run full M2 gates (VM/ref/native parity, FFI, goldens, properties)
+test: spec-check $(BIN) $(LIBRT) $(SECURITY_HARNESS) ## Run full M3 gates (VM/ref/native parity, FFI, goldens, properties, verify, security, debug)
 	tests/run-tests.sh --ref --native "$(BIN)"
 	tests/ffi/run-ffi-tests.sh "$(BIN)"
 	tests/golden/check-goldens.sh "$(BIN)"
 	tests/properties/run-properties.sh "$(BIN)"
+	tests/verify/run-verify-tests.sh "$(BIN)"
+	scripts/check-forbidden.sh
+	tests/security/run-security-tests.sh "$(BIN)" "$(SECURITY_HARNESS)"
+	tests/debug/run-debug-tests.sh "$(BIN)"
+	tests/examples/run-examples.sh "$(BIN)"
+	scripts/check-docs.sh
 
 test-vm: $(BIN) ## Run VM conformance suite with reference differential
 	tests/run-tests.sh --ref "$(BIN)"
@@ -121,6 +130,30 @@ golden-check: $(BIN) ## Check deterministic IR/C golden snapshots
 
 property: $(BIN) $(LIBRT) ## Run deterministic random-program property tests
 	tests/properties/run-properties.sh "$(BIN)"
+
+verify: $(BIN) ## Run lang verify contract/annotation/solver/cache tests
+	tests/verify/run-verify-tests.sh "$(BIN)"
+
+security: $(BIN) $(SECURITY_HARNESS) ## Run adversarial/security regression suite and forbidden-call scan
+	scripts/check-forbidden.sh
+	tests/security/run-security-tests.sh "$(BIN)" "$(SECURITY_HARNESS)"
+
+debug-test: $(BIN) ## Run debug-info/gdb/timing/JSON-diagnostic tests
+	tests/debug/run-debug-tests.sh "$(BIN)"
+
+examples: $(BIN) $(LIBRT) ## Run all example programs through the conformance harness
+	tests/examples/run-examples.sh "$(BIN)"
+
+docs-check: ## Check required docs and relative markdown links
+	scripts/check-docs.sh
+
+gate: ## Run the local CI gate mirror (debug/release/asan/tsan, unit, tests, verify, fuzz, bench)
+	scripts/ci-local.sh
+
+ci-local: gate ## Alias for gate
+
+release-dry-run: ## Validate release version/changelog and reproducible tarball/checksums
+	scripts/release.sh --dry-run
 
 unit: $(UNIT_BIN) ## Build and run host-side unit tests
 	"$(UNIT_BIN)"
@@ -174,6 +207,14 @@ $(UNIT_BIN): $(UNIT_OBJS) $(LIB_OBJS)
 	$(LINK) -o "$@" $(UNIT_OBJS) $(LIB_OBJS) $(LDLIBS)
 
 $(OBJDIR)/tests/unit/%.o: tests/unit/%.c
+	@mkdir -p "$(dir $@)"
+	$(COMPILE) "$<" -o "$@"
+
+$(SECURITY_HARNESS): $(OBJDIR)/tests/security/harness.o $(LIB_OBJS)
+	@mkdir -p "$(dir $@)"
+	$(LINK) -o "$@" $(OBJDIR)/tests/security/harness.o $(LIB_OBJS) $(LDLIBS)
+
+$(OBJDIR)/tests/security/%.o: tests/security/%.c
 	@mkdir -p "$(dir $@)"
 	$(COMPILE) "$<" -o "$@"
 

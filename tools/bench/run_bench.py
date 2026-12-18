@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Aegir M2 runtime benchmark and compile-time budget runner."""
+"""Aegir M3 runtime benchmark and compile-time budget runner."""
 
 from __future__ import annotations
 
@@ -74,7 +74,8 @@ def main():
     max_check_ms = int(budgets.get("max_hello_check_ms", 500))
 
     failures = []
-    summary = {"version": "0.3.0-m2", "benchmarks": {}, "compile": {}}
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").exists() else "0.4.0-m3"
+    summary = {"version": version, "benchmarks": {}, "compile": {}}
     print(f"{'benchmark':<10} {'lang ms':>10} {'C ms':>10} {'Rust ms':>10} "
           f"{'L/C':>7} {'L/Rust':>7}")
     with tempfile.TemporaryDirectory(prefix="aegir-bench-") as td:

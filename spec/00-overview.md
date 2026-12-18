@@ -1,6 +1,6 @@
-# Aegir M2 — Overview
+# Aegir M3 — Overview
 
-This document is the entry point of the normative Aegir M2 specification.
+This document is the entry point of the normative Aegir M3 specification.
 Aegir is a C-family systems programming language: braces delimit blocks,
 semicolons terminate statements, declarations are explicit and C-like, types are
 written before names, newlines are whitespace, and there is no automatic
@@ -8,20 +8,22 @@ semicolon insertion and no `:=` or type-inference binding syntax.
 
 ## §00.1 Status and scope
 
-**Status:** M2 (milestone 2), specification version `0.3.0-m2`.
+**Status:** M3 (milestone 3), specification version `0.4.0-m3`.
 
-M2 builds on M1's total deterministic core, user-defined types, exhaustive
-match, casts, and checked ownership/borrows with a verified typed IR/bytecode
-v3, a native AOT C backend (`lang build`, `lang run --release`), a real runtime
-library (`librt`), a small verified optimizer, checked concurrency primitives
-(OS threads, channels, mutexes, sequential-consistency atomics), a value-only
-C FFI boundary, fuzzing/property/benchmark gates, and a two-configuration
-release/VM/reference differential harness.
+M3 builds on M2's verified native pipeline and concurrency/FFI surface with
+runtime-checked function and loop contracts (`requires`/`ensures`/`invariant`/
+`decreases`, traps `R0006`–`R0009`), a built-in and optional external-solver
+`lang verify` gate with stable obligation IDs/hashes, waivers, counterexamples,
+and proof caching, source-located deterministic trap stack reports with
+bytecode v4 line tables and C `#line`/DWARF debug info, compiler stage timing
+(`-v`/`--json`), versioned JSON diagnostics, gdb line-mapping tooling, a
+security threat model/regression suite, and mirrored CI/release engineering.
 
-The implementation is a C11 compiler with the M1 front end, a typed bytecode
-VM (`lang run`), a native C emitter compiled by the system `cc` (`lang build`),
-an independent Python reference interpreter, a `librt` runtime shared by the
-VM and native code, and a Python spec/feature/grammar gate.
+The implementation is a C11 compiler with the M1/M2 front end, a typed
+bytecode v4 VM (`lang run`), a native C emitter compiled by the system `cc`
+(`lang build`), an independent Python reference interpreter, a `librt` runtime
+shared by the VM and native code, a verifier module (`src/verify`), and a
+Python spec/feature/grammar gate.
 
 Programs are single `.agr` source files with one implicit module. There are
 still no imports, packages, manifests, configuration files, or command-line
@@ -34,19 +36,19 @@ The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHALL**, **SHOULD**,
 **SHOULD NOT**, **MAY**, and **OPTIONAL** are to be interpreted as described
 in RFC 2119.
 
-* A **conforming M2 implementation** MUST accept every program that this
+* A **conforming M3 implementation** MUST accept every program that this
   specification and `grammar/grammar.ebnf` define as valid, MUST produce the
   observable behavior specified in `spec/04-expressions.md`,
   `spec/05-statements.md`, `spec/06-declarations.md`,
   `spec/07-memory.md`, `spec/08-errors.md`, `spec/concurrency.md`,
-  `spec/ffi.md`, and `spec/runtime.md`, and MUST reject every program that
-  violates a MUST or MUST NOT rule with the registered diagnostic code named
-  by the rule.
+  `spec/ffi.md`, `spec/runtime.md`, and `spec/contracts.md`, and MUST reject
+  every program that violates a MUST or MUST NOT rule with the registered
+  diagnostic code named by the rule.
 * Observable behavior consists of: standard output bytes, standard error
   bytes, and the process exit code. Everything else (internal IR, bytecode
   encoding, memory layout of compiler data structures, buffering strategy) is
   an implementation detail unless a rule says otherwise.
-* A well-typed M2 program MUST NOT invoke undefined behavior in the language.
+* A well-typed M3 program MUST NOT invoke undefined behavior in the language.
   Every defined runtime failure is a **trap** with a registered `R####` code
   (`spec/08-errors.md`). Compiler bugs are internal errors (`E0000`).
 * Where a rule gives a diagnostic code, the implementation MUST emit that code
@@ -66,11 +68,11 @@ in RFC 2119.
    arithmetic either has a defined result or traps. There is no implicit
    numeric conversion, no truthiness, no `null`, no garbage collector, and no
    undefined behavior in well-typed programs.
-3. **Small, machine-checkable surface.** M2 has 25 keywords, 11 built-in
+3. **Small, machine-checkable surface.** M3 has 29 keywords, 11 built-in
    types (`void`, `bool`, `i32`, `i64`, `u32`, `u64`, `str`, `chan`, `mutex`,
    `atomic`, plus the predeclared `Thread` handle type name), user structs and
    enums, parameter-only references, 21 runtime builtins, and a fixed registry
-   of 52 compile-time diagnostic codes and 6 runtime trap codes
+   of 53 compile-time diagnostic codes and 10 runtime trap codes
    (`spec/diagnostics.md`), governed by `spec/budgets.toml`.
 4. **Fast feedback for agents and tools.** Diagnostics are stable, code-tagged,
    single-line-header plus caret-rendered, and deterministic. One invocation
@@ -84,7 +86,7 @@ in RFC 2119.
    behavior at the C FFI boundary (value-only C-compatible types with checked
    layout).
 
-## §00.4 M2 execution model
+## §00.4 M3 execution model
 
 A program is compiled in-process as follows (normative details in §08.1 and
 §12.1):
@@ -100,16 +102,19 @@ A program is compiled in-process as follows (normative details in §08.1 and
    moves/borrows/reference rules, and validate `extern` FFI signatures and
    `spawn` Send rules. On the first semantic error, report it and stop.
 5. **Lower** the typed AST to a typed module with its type table, function
-   names/flags, and bytecode version 3.
+   names/flags, contract checks, source line/column spans, and bytecode
+   version 4.
 6. **Verify** the module; run the cheap verified optimizer at `-O1` or above
    (default `-O2` for native builds, verifier around every pass).
-7. **Dev path (`lang run`):** encode the module to bytecode v3, decode it
+7. **Dev path (`lang run`):** encode the module to bytecode v4, decode it
    (bounds-checked), verify the decoded module, and execute it on the
    stack-based VM starting at `main`.
 8. **Native path (`lang build`, `lang run --release`):** emit deterministic
-   plain C11 from the verified module, invoke the system C compiler with
-   explicit argv, link `librt`, and atomically install/run the executable.
-9. **`lang check`** stops after step 4.
+   plain C11 from the verified module (`#line` directives and runtime frame
+   locations included), invoke the system C compiler with explicit argv,
+   link `librt`, and atomically install/run the executable.
+9. **`lang check`** stops after step 4. **`lang verify`** stops after sema and
+   discharges contract obligations (`spec/contracts.md` §13).
 
 `lang run` without `--release` is a compile-then-execute VM model and does not
 invoke an external compiler. `lang build`/`run --release` invoke `cc` via
@@ -121,7 +126,7 @@ traps exit with code `101` (§08).
 
 ## §00.5 Standard library and builtins
 
-M2 has no user-importable standard library or modules. Twenty-one runtime
+M3 has no user-importable standard library or modules. Twenty-one runtime
 builtins are predeclared in every file and documented in §03.2, §06.6,
 §04.4, `spec/concurrency.md`, and `docs/reference/language.md`:
 
@@ -143,13 +148,14 @@ join(Thread) -> void        detach(Thread) -> void
 
 Builtins are part of the runtime supplied by the VM/native runtime, not source
 files. `extern "C"` declarations call host C symbols under the native backend
-only (`spec/ffi.md`).
+only (`spec/ffi.md`). Contract clauses are not builtins: they are syntax
+attached to function and loop declarations (`spec/contracts.md`).
 
-## §00.6 Deferred beyond M2
+## §00.6 Deferred beyond M3
 
-The following are explicitly **not** part of M2. They are listed in
+The following are explicitly **not** part of M3. They are listed in
 `spec/features.toml` with status `deferred`; none of their syntax or semantics
-is accepted in M2.
+is accepted in M3.
 
 | Area | Deferred items |
 |---|---|
@@ -159,13 +165,13 @@ is accepted in M2.
 | Expressions | assignment as an expression, compound assignment (`+=`, ...), increments (`++`/`--`), bitwise and shift operators, ternary `?:`, string operations/comparison/concatenation/length, indexing, lambdas/closures |
 | Memory/FFI | RC/Arc, allocators as language syntax, destructors/`drop`, `unchecked` blocks, explicit heap allocation, GC (never in the default model), escaping references, pointer/string/callback FFI, ownership transfer across FFI |
 | Concurrency | Send/Share opt-out/impl traits, unsafe lock-free structures, thread-local state/stdlib, async/M:N scheduling, scoped threads, channel select, RAII mutex guards, non-seq_cst atomic orderings |
-| Errors/verification | error values/`?`, exceptions, `assert`, contracts (`requires`/`ensures`/`invariant`/`decreases`), proof obligations, `lang verify` |
-| Tooling/backends | `lang test`/`bench`/`fmt`/`doc`/`verify` subcommands, `--json` diagnostics, warnings (`W####`), LLVM/direct native backends, aggressive optimizations/LTO, incremental/cache/package builds, LSP/editor tooling, self-hosting |
+| Errors/verification | error values/`?`, exceptions, `assert`, `unchecked` blocks, proof-assistant export, refinement/range types, full symbolic loop/array verification |
+| Tooling/backends | `lang test`/`bench`/`fmt`/`doc`/`lint`/`lsp` subcommands, warnings (`W####`), LLVM/direct native backends, aggressive optimizations/LTO, incremental/cache/package builds (outside verify's proof cache), LSP/editor tooling, self-hosting |
 
-Reserved words for deferred features are not added in M2; only the 25 keywords
-in §01.5 are reserved. New diagnostic codes for M2 append after M1's E0407
-(E0330–E0332) and traps after R0003 (R0004–R0005); existing codes keep their
-meaning.
+Reserved words for deferred features are not added in M3; only the 29 keywords
+in §01.5 are reserved. M3 appends `requires`, `ensures`, `invariant`, and
+`decreases`. New diagnostic codes append after M2's E0332 (M3 adds E0333) and
+traps after R0005 (M3 adds R0006–R0009); existing codes keep their meaning.
 
 ## §00.7 Document map
 
@@ -182,7 +188,8 @@ meaning.
 | `spec/08-errors.md` | diagnostic rendering, streams, exit codes, traps, build/backend errors |
 | `spec/concurrency.md` | M2 threads, channels, mutexes, atomics, Send/Share, trap-in-thread policy (§10) |
 | `spec/ffi.md` | M2 `extern "C"` declarations, types, layout, ownership and safety (§11) |
-| `spec/runtime.md` | M2 native pipeline, bytecode v3, optimizer, librt ABI, layout, security/gates (§12) |
+| `spec/runtime.md` | M3 native pipeline, bytecode v4, optimizer, librt ABI, layout, debug info, timing, security/gates (§12) |
+| `spec/contracts.md` | M3 contracts, runtime enforcement, verification obligations, solvers, waivers, cache, `lang verify` (§13) |
 | `spec/diagnostics.md` | normative registry of `E####` and `R####` codes |
 | `spec/features.toml` | feature matrix and conformance test paths |
 | `spec/version.md` | version alignment and compatibility |
@@ -190,8 +197,8 @@ meaning.
 | `grammar/grammar.ebnf` | normative EBNF grammar (matches `spec/02-grammar.md`) |
 
 Section references use `§NN.M` for `spec/NN-*.md`-style files (new files use
-`§10`, `§11`, `§12`), `§09.M` for `spec/diagnostics.md`, and `§V.M` for
-`spec/version.md`. `grammar/grammar.ebnf` is the authoritative syntax;
+`§10`, `§11`, `§12`, `§13`), `§09.M` for `spec/diagnostics.md`, and `§V.M`
+for `spec/version.md`. `grammar/grammar.ebnf` is the authoritative syntax;
 `spec/02-grammar.md` explains it and MUST agree with it.
 
 ## §00.8 Conformance and tests
@@ -217,9 +224,16 @@ probes, and the simplicity/compile budgets in `spec/budgets.toml`.
 
 The conformance runner `tests/run-tests.sh` supports `--ref` (compare with the
 Python reference interpreter) and `--native` (build via `lang build` and
-compare dev VM, native binary, and expected outputs/stderr/exit codes).
+compare dev VM, native binary, and expected outputs/stderr/exit codes). Trap
+tests may add `// expect-trap-location: <line>:<col> <func>` (repeatable,
+innermost first) and `// expect-trap-frames: <total>` directives; frame lines
+are validated for syntax and deterministic path/function/line content.
 `make test` runs the full VM/reference/native parity suite, FFI interop tests
-(`tests/ffi`), golden IR/C snapshots (`tests/golden`), and property tests
-(`tests/properties`). `make unit`, `make fuzz`, `make tsan-test`, and
-`make bench` cover host unit tests, libFuzzer targets, ThreadSanitizer
-concurrency, and C/Rust runtime + compile-time budgets respectively.
+(`tests/ffi`), golden IR/C snapshots (`tests/golden`), property tests
+(`tests/properties`), `lang verify` annotation tests (`tests/verify`), the
+security regression suite (`tests/security`), and the gdb line-mapping test
+(`tests/debug`). `make unit`, `make fuzz`, `make tsan-test`, `make security`,
+`make verify`, `make gate`/`make ci-local`, and `make bench` cover host unit
+tests, libFuzzer targets, ThreadSanitizer concurrency, adversarial/security
+checks, contract verification, the mirrored CI gate sequence, and C/Rust
+runtime + compile-time budgets respectively.

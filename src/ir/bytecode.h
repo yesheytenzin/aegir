@@ -43,8 +43,8 @@
  *       imm           u64
  */
 
-#define BC_VERSION 3u
-#define BC_INSTR_SIZE 16u
+#define BC_VERSION 4u
+#define BC_INSTR_SIZE 24u
 #define BC_HEADER_SIZE 24u
 #define BC_MAX_STRING_LEN 65535u
 
@@ -129,6 +129,7 @@ typedef enum BcOp {
     BC_FIELD_SET_LOCAL,
     BC_FIELD_SET_REF,
     BC_SPAWN,
+    BC_CONTRACT_CHECK,
     BC_OP_COUNT
 } BcOp;
 
@@ -136,6 +137,8 @@ typedef struct BcInstr {
     uint8_t op;
     uint32_t operand;
     uint64_t imm;
+    uint32_t line;
+    uint32_t col;
 } BcInstr;
 
 typedef struct BcString {

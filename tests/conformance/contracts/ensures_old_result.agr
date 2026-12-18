@@ -1,0 +1,14 @@
+// test: ensures_old_result
+// expect: 5
+// verify: proved
+i32 f(i32 x) requires x >= 0; ensures result == old(x) + 1;
+{
+    i32 y = x;
+    x = x + 10;
+    return y + 1;
+}
+i32 main() {
+    print_i32(f(4));
+    print_nl();
+    return 0;
+}

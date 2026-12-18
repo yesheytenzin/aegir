@@ -1,4 +1,4 @@
-# Aegir M2 — Grammar
+# Aegir M3 — Grammar
 
 This section explains the normative grammar in `grammar/grammar.ebnf`. If this
 prose and `grammar/grammar.ebnf` ever disagree, `grammar/grammar.ebnf` is
@@ -16,6 +16,8 @@ authoritative and this file is defective. Terminal spellings are defined in
   | Context | Lookahead decision |
   |---|---|
   | top-level item | `struct` starts `struct_decl`; `enum` starts `enum_decl`; `extern` starts `extern_decl`; `builtin_type`, `&`, `IDENT IDENT` or other type-start identifier shapes start `function_decl`; any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
+  | after function `)` | zero or more `requires`/`ensures` clauses (`contract_clause`) precede the body block |
+  | after while `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
   | block item | a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `match`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
   | statement (non-block body of `if`/`while`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204` |
   | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; other `IDENT` is an identifier expression; literals and `(` select themselves |
@@ -71,7 +73,9 @@ struct_decl    = "struct" , identifier , "{" , field_decl , { field_decl } , "}"
 field_decl     = type , identifier , ";" ;
 enum_decl      = "enum" , identifier , "{" , variant_decl , { "," , variant_decl } , "}" ;
 variant_decl   = identifier , [ "(" , type , { "," , type } , ")" ] ;
-function_decl  = type , identifier , "(" , [ param_list ] , ")" , block ;
+function_decl  = type , identifier , "(" , [ param_list ] , ")" ,
+                 { contract_clause } , block ;
+contract_clause = ( "requires" | "ensures" ) , expression , ";" ;
 param_list     = param , { "," , param } ;
 param          = type , identifier ;
 type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ;
@@ -108,7 +112,9 @@ statement      = block | if_stmt | while_stmt | match_stmt | return_stmt
                | empty_stmt ;
 local_decl     = type , identifier , "=" , expression , ";" ;
 if_stmt        = "if" , "(" , expression , ")" , statement , [ "else" , statement ] ;
-while_stmt     = "while" , "(" , expression , ")" , statement ;
+while_stmt     = "while" , "(" , expression , ")" , { loop_clause } ,
+                 statement ;
+loop_clause    = ( "invariant" | "decreases" ) , expression , ";" ;
 match_stmt     = "match" , "(" , expression , ")" , "{" , { match_arm } , "}" ;
 match_arm      = pattern , "=>" , statement ;
 pattern        = identifier , "::" , identifier ,
@@ -209,9 +215,9 @@ The normative file `grammar/grammar.ebnf` contains exactly these productions:
 
 | Production | Section |
 |---|---|
-| `program`, `top_decl`, `extern_decl`, `struct_decl`, `field_decl`, `enum_decl`, `variant_decl`, `function_decl`, `param_list`, `param`, `type`, `builtin_type` | §02.2, §06, §11 |
+| `program`, `top_decl`, `extern_decl`, `struct_decl`, `field_decl`, `enum_decl`, `variant_decl`, `function_decl`, `contract_clause`, `param_list`, `param`, `type`, `builtin_type` | §02.2, §06, §11, §13 |
 | `block`, `block_item`, `statement` | §02.3 |
-| `local_decl`, `if_stmt`, `while_stmt`, `match_stmt`, `match_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `expr_stmt`, `empty_stmt` | §02.3, §05 |
+| `local_decl`, `if_stmt`, `while_stmt`, `loop_clause`, `match_stmt`, `match_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `expr_stmt`, `empty_stmt` | §02.3, §05, §13 |
 | `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list` | §02.4, §04, §10 |
 | `int_literal`, `bool_literal`, `string_literal`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01 |
 
@@ -350,3 +356,21 @@ M2 appends two productions without renaming or removing any M1 production:
 type identifier resolved by sema (not a keyword and not a new production). The
 precedence table is unchanged: `spawn` is a primary expression with highest
 binding power.
+
+## §02.9 M3 grammar additions
+
+M3 appends two productions without renaming or removing any M2 production:
+
+* `contract_clause` — `requires <expression>;` or `ensures <expression>;`
+  after a function's parameter list and before its body block (§13.2). The
+  clause expression uses normal expression syntax and is restricted by sema
+  (`E0333`).
+* `loop_clause` — `invariant <expression>;` or `decreases <expression>;` after
+  a `while` condition and before its body statement (§13.3). Clause order is
+  free and preserved; multiple clauses of either kind are allowed.
+
+`requires`, `ensures`, `invariant`, and `decreases` are reserved keywords
+(§01.5); in any other position they are unexpected tokens (`E0201`) or
+`E0202` where a specific token is required. `result` and `old` are contextual
+names inside `ensures` only. The precedence table and all other productions
+are unchanged.
