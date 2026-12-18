@@ -34,6 +34,8 @@ cd verification/lean && lake build
 | `Aegir/Basic.lean` | Checked `i64`, booleans, traps, checked arithmetic | `i64*` helpers |
 | `Aegir/IR.lean` | Typed core expressions, checked evaluation | `eval`, `eval_i64_bounded` |
 | `Aegir/Machine.lean` | Abstract target stack machine and verified lowering | `compile_sound` |
+| `Aegir/StackVerify.lean` | Stack bytecode verifier (typed stack/CFG/jumps) and execution model | `verify_sound`, `preservation`, `progress`, `verify_no_typeMismatch` |
+| `Aegir/Ownership.lean` | Linear ownership, move/reinit/drop, lexical shared/mutable borrows | `check_sound`, `no_use_after_move`, `no_borrow_conflict`, `mut_borrow_unique`, `preservation` |
 | `Aegir/Optimize.lean` | Constant folding, interval analysis, bounds certificate | `fold_sound`, `rangeI_sound`, `range_cert_sound`, `arrGet_elide_sound` |
 | `Aegir/Certificate.lean` | End-to-end folding + lowering soundness | `compile_fold_sound` |
 | `Aegir/Examples.lean` | Concrete lowering/certificate examples | compiled by `lake build` |
@@ -53,6 +55,17 @@ The main results:
   bounds certificate implies `0 ≤ index < arraySize`.
 - **`arrGet_elide_sound`**: with an accepted bounds certificate, the checked
   array read and the unchecked read have identical semantics.
+- **`StackVerify`**: the CFG/stack type verifier accepts only programs whose
+  execution preserves the inferred stack typing, never produces `typeMismatch`
+  or stack-underflow stuck states, and traps only with explicit arithmetic/
+  bounds traps.
+- **`Ownership`**: the executable ownership/borrow checker accepts only traces
+  that never use moved bindings, never create conflicting active borrows, keep
+  mutable borrows unique, and preserve the binding/borrow invariant at every
+  step.
+- The Aegir compiler now emits deterministic proof-carrying check-elision
+  certificates with `lang build --emit=proof` (schema documented in
+  `spec/tooling.md` and `docs/internals/optimizer.md`).
 
 ## What this means for safety, speed, and compile checking
 

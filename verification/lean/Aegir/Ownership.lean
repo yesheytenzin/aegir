@@ -12,6 +12,7 @@ step.
 import Aegir.Basic
 
 namespace Aegir
+namespace Ownership
 
 /-- Local variable identifiers. -/
 abbrev Var := Nat
@@ -598,4 +599,5 @@ theorem preservation {s s' : State} {stmt : Stmt}
     (hwf : WF s) (hstep : step s stmt = some s') : WF s' :=
   step_preserves_wf hwf hstep
 
+end Ownership
 end Aegir

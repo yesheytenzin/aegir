@@ -44,12 +44,23 @@ can *enable* the second and third; it is not a switch that delivers them:
    expression subset. `compile_sound` proves that accepted machine code refines
    IR evaluation on every input stack, preserving trap codes. Unsupported
    constructs are rejected rather than translated unverified.
-4. **Proof-carrying pipeline.** `Aegir/Certificate.lean` combines folding and
-   lowering (`compile_fold_sound`). The proof terms/certificates are checked by
-   the Lean kernel. `Aegir/Audit.lean` plus `scripts/lean-check.sh` enforce that
-   no `sorry`/`admit`/custom axiom is used and only standard Lean axioms are
-   present (`propext`, `Quot.sound`, `Classical.choice`).
-5. **Reproducible toolchain.** `lean-toolchain` pins Lean `v4.10.0`; run
+4. **Stack verifier soundness.** `Aegir/StackVerify.lean` models an Aegir-style
+   stack bytecode verifier with CFG block-entry type propagation and proves
+   `verify_sound`, `preservation`, `progress`, and `verify_no_typeMismatch`:
+   verified blocks preserve stack/local typing and never hit type-mismatch or
+   stack-underflow stuck states.
+5. **Ownership and lexical borrows.** `Aegir/Ownership.lean` models linear
+   bindings with init/move/reinit/drop and shared/mutable borrows with lexical
+   scopes. It proves `check_sound`, `no_use_after_move`, `no_borrow_conflict`,
+   `mut_borrow_unique`, and `preservation`.
+6. **Proof-carrying pipeline.** `Aegir/Certificate.lean` combines folding and
+   lowering (`compile_fold_sound`). The Aegir compiler emits deterministic
+   proof-carrying check-elision certificates (`lang build --emit=proof`,
+   documented in `spec/tooling.md`). The proof terms/certificates are checked
+   by the Lean kernel. `Aegir/Audit.lean` plus `scripts/lean-check.sh` enforce
+   that no `sorry`/`admit`/custom axiom is used and only standard Lean axioms
+   are present (`propext`, `Quot.sound`, `Classical.choice`).
+7. **Reproducible toolchain.** `lean-toolchain` pins Lean `v4.10.0`; run
    `make lean-check` (requires `lake`).
 
 ## Trusted computing base (current)
@@ -171,6 +182,6 @@ Rust-class safety needs more than arithmetic/array checks:
 
 ## Current files
 
-- `verification/lean/Aegir/{Basic,IR,Machine,Optimize,Certificate,Examples,Audit}.lean`
+- `verification/lean/Aegir/{Basic,IR,Machine,StackVerify,Ownership,Optimize,Certificate,Examples,Audit}.lean`
 - `verification/lean/{lakefile.toml,lean-toolchain,README.md}`
 - `scripts/lean-check.sh` and `make lean-check`

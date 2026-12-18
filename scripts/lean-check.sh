@@ -50,7 +50,12 @@ fi
 
 for theorem_name in \
     compile_sound compile_fold_sound fold_sound rangeI_sound \
-    checkBounds_sound range_cert_sound arrGet_elide_sound; do
+    checkBounds_sound range_cert_sound arrGet_elide_sound \
+    StackVerify.verify_sound StackVerify.preservation \
+    StackVerify.progress StackVerify.verify_no_typeMismatch \
+    Ownership.check_sound Ownership.no_use_after_move \
+    Ownership.no_borrow_conflict Ownership.mut_borrow_unique \
+    Ownership.preservation; do
     if ! printf '%s\n' "$audit" | grep -q "'Aegir.$theorem_name'"; then
         echo "lean-check: missing axiom audit for $theorem_name" >&2
         exit 1

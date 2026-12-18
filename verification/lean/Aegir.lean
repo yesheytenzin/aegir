@@ -1,6 +1,8 @@
 import Aegir.Basic
 import Aegir.IR
 import Aegir.Machine
+import Aegir.StackVerify
+import Aegir.Ownership
 import Aegir.Optimize
 import Aegir.Certificate
 import Aegir.Examples
