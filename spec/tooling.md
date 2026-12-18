@@ -172,7 +172,9 @@ transitional regression ceilings from `spec/budgets.toml` and reports remaining
 strict-target gaps; `--strict` enforces the production runtime targets (within
 10% of C and 15% of Rust with no absolute floor). `--compile` measures hello,
 stdlib, 40-module package (cold/cache-hit/one-file edit), and generic-heavy
-compile budgets from `spec/budgets.toml`. `--json` passes JSON-oriented output
+compile budgets from `spec/budgets.toml`. Single-file cold budget builds pass
+`--no-cache` so native object-cache hits do not mask cold compiler speed; cache
+hit behavior is covered by the tool suite and package budgets. `--json` passes JSON-oriented output
 through (summary is written to `--out`, default
 `benchmarks/results/summary.json`). Exit codes: 0 all pass (or report mode), 1
 budget/tolerance/benchmark failure, 2 usage or missing tools. `make bench`

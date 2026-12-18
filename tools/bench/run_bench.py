@@ -137,7 +137,7 @@ def measure_compile(lang, td_path, budgets, iterations):
     out["hello_check_ms"] = hc["median_ms"]
     out["hello_check_stdev_ms"] = hc["stdev_ms"]
     hello_bin = td_path / "hello_native"
-    hb = timed_median_ms([lang, "build", str(hello), "-o", str(hello_bin)],
+    hb = timed_median_ms([lang, "build", "--no-cache", str(hello), "-o", str(hello_bin)],
                          iters=iterations)
     out["hello_build_ms"] = hb["median_ms"]
     out["hello_build_stdev_ms"] = hb["stdev_ms"]
@@ -165,7 +165,7 @@ def measure_compile(lang, td_path, budgets, iterations):
     sc = timed_median_ms([lang, "check", str(probe)], iters=iterations)
     out["stdlib_check_ms"] = sc["median_ms"]
     out["stdlib_check_stdev_ms"] = sc["stdev_ms"]
-    sb = timed_median_ms([lang, "build", str(probe), "-o", str(td_path / "stdlib_bin")],
+    sb = timed_median_ms([lang, "build", "--no-cache", str(probe), "-o", str(td_path / "stdlib_bin")],
                          iters=iterations)
     out["stdlib_build_ms"] = sb["median_ms"]
     out["stdlib_build_stdev_ms"] = sb["stdev_ms"]
@@ -208,7 +208,7 @@ def measure_compile(lang, td_path, budgets, iterations):
     gc = timed_median_ms([lang, "check", str(generic)], iters=iterations)
     out["generic_check_ms"] = gc["median_ms"]
     out["generic_check_stdev_ms"] = gc["stdev_ms"]
-    gb = timed_median_ms([lang, "build", str(generic), "-o", str(td_path / "generic_bin")],
+    gb = timed_median_ms([lang, "build", "--no-cache", str(generic), "-o", str(td_path / "generic_bin")],
                          iters=iterations)
     out["generic_build_ms"] = gb["median_ms"]
     out["generic_build_stdev_ms"] = gb["stdev_ms"]
