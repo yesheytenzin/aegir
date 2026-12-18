@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "common/util.h"
+
 typedef enum DiagCode {
     DIAG_NONE = 0,
     E0000,
@@ -46,7 +48,7 @@ void diag_set_input_path(const char *path);
 
 /* Internal E0000 rendering. */
 void internal_error_report(const char *detail);
-_Noreturn void internal_error_fatal(const char *detail);
+AEGIR_NORETURN void internal_error_fatal(const char *detail);
 
 #endif
 

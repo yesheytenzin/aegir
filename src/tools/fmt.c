@@ -84,11 +84,11 @@ static void sb_reserve(SBuf *b, size_t extra) {
 }
 
 static void sb_putn(SBuf *b, const char *s, size_t n) {
-    if (n == 0) {
+    if (n == 0 || s == NULL) {
         return;
     }
     sb_reserve(b, n);
-    if (b->failed) {
+    if (b->failed || b->data == NULL) {
         return;
     }
     memcpy(b->data + b->len, s, n);
@@ -780,10 +780,11 @@ static bool read_all_fd(int fd, uint8_t **out, size_t *out_len) {
 static bool validate_parse(const char *path, const uint8_t *data, size_t len,
                            Diag *diag, SourceFile *src_out) {
     Arena arena;
-    (void)path;
     TokenList tokens;
     Program *prog = NULL;
-    uint8_t *copy = (uint8_t *)malloc(len == 0 ? 1u : len);
+    uint8_t *copy;
+    (void)path;
+    copy = (uint8_t *)malloc(len == 0 ? 1u : len);
     if (copy == NULL) {
         return false;
     }

@@ -227,6 +227,8 @@ i32 main() {
 AGR
 check_rc test-pass 0 "$LANG_BIN" test "$TMP/fixtures/pass.agr"
 check_rc test-err 0 "$LANG_BIN" test "$TMP/fixtures/err.agr"
+check_rc test-diagnostic-span 0 "$LANG_BIN" test tests/conformance/diagnostics/e0101_invalid_char.agr
+check_rc test-cyclic-import 0 "$LANG_BIN" test tests/conformance/diagnostics/e0340_cyclic_import.agr
 check_rc test-lint 0 "$LANG_BIN" test "$TMP/fixtures/lint.agr"
 check_rc test-fail 1 "$LANG_BIN" test "$TMP/fixtures/fail.agr"
 set +e

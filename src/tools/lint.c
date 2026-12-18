@@ -922,6 +922,7 @@ static bool read_file_all(const char *path, uint8_t **out, size_t *out_len) {
     }
     for (;;) {
         size_t n;
+        size_t want;
         if (len == cap) {
             uint8_t *tmp;
             cap *= 2;
@@ -933,11 +934,20 @@ static bool read_file_all(const char *path, uint8_t **out, size_t *out_len) {
             }
             buf = tmp;
         }
-        n = fread(buf + len, 1, cap - len, f);
+        want = cap - len;
+        n = fread(buf + len, 1, want, f);
         if (n == 0) {
             break;
         }
         len += n;
+        if (n < want) {
+            break;
+        }
+    }
+    if (ferror(f)) {
+        free(buf);
+        fclose(f);
+        return false;
     }
     fclose(f);
     *out = buf;
@@ -1326,6 +1336,10 @@ int cmd_lint(int argc, char **argv) {
                         size_t line = 1;
                         size_t col = 1;
                         size_t local = 0;
+                        size_t end_line;
+                        size_t end_col;
+                        const SourceModule *lmod = NULL;
+                        size_t mi;
                         (void)aegir_compile_locate(&c, it->offset, &path,
                                                    &line, &col, &local);
                         if (!first_diag) {
@@ -1337,10 +1351,8 @@ int cmd_lint(int argc, char **argv) {
                         json_escape(it->code);
                         printf(",\"message\":");
                         json_escape(it->message);
-                        size_t end_line = line;
-                        size_t end_col = col + it->len;
-                        const SourceModule *lmod = NULL;
-                        size_t mi;
+                        end_line = line;
+                        end_col = col + it->len;
                         for (mi = 0; mi < c.map.nmods; mi++) {
                             if (path != NULL &&
                                 strcmp(c.map.mods[mi].path, path) == 0) {

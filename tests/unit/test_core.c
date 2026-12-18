@@ -47,7 +47,7 @@ static void test_arena_and_bounds(void) {
     p = (uint64_t *)arena_alloc(&a, sizeof(uint64_t) * 4u);
     CHECK(p != NULL);
     if (p == NULL) return;
-    CHECK(((uintptr_t)p % alignof(max_align_t)) == 0);
+    CHECK(((uintptr_t)p % AEGIR_ALIGNOF(max_align_t)) == 0);
     CHECK(p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 0);
     p[0] = 11;
     p[1] = 22;

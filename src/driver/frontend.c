@@ -1,4 +1,3 @@
-#define _DEFAULT_SOURCE 1
 #include "driver/frontend.h"
 
 #include <errno.h>
@@ -334,9 +333,7 @@ static int fe_load_module(AegirCompile *out, const char *display_path,
                            "cannot read module");
             return 1;
         }
-        if (diag != NULL) {
-            memset(diag, 0, sizeof(*diag));
-        }
+        memset(diag, 0, sizeof(*diag));
         return 2;
     }
     if (too_large) {

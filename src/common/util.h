@@ -8,8 +8,14 @@
 #if defined(__GNUC__) || defined(__clang__)
 #define AEGIR_PRINTF_FMT(fmt_idx, arg_idx) \
     __attribute__((format(printf, fmt_idx, arg_idx)))
+#define AEGIR_NORETURN __attribute__((noreturn))
+#define AEGIR_THREAD_LOCAL __thread
+#define AEGIR_ALIGNOF(type) __alignof__(type)
 #else
 #define AEGIR_PRINTF_FMT(fmt_idx, arg_idx)
+#define AEGIR_NORETURN _Noreturn
+#define AEGIR_THREAD_LOCAL _Thread_local
+#define AEGIR_ALIGNOF(type) _Alignof(type)
 #endif
 
 /* Checked size arithmetic. */

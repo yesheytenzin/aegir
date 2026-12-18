@@ -622,6 +622,9 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
 
     memset(&v, 0, sizeof(v));
     memset(&ss, 0, sizeof(ss));
+    if (fn->code_len == 0) {
+        return vfail(err, "empty function");
+    }
     v.mod = mod;
     v.fn = fn;
     v.node_cap = fn->code_len + 1u;

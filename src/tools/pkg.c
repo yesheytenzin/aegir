@@ -1,4 +1,3 @@
-#define _DEFAULT_SOURCE 1
 #include "tools/pkg.h"
 
 #include <ctype.h>
@@ -42,7 +41,7 @@ typedef struct PBuf {
 } PBuf;
 
 static void pb_add(PBuf *b, const char *s, size_t n) {
-    if (b->len + n + 1u > b->cap) {
+    if (b->data == NULL || b->len + n + 1u > b->cap) {
         size_t nc = b->cap == 0 ? 512 : b->cap;
         while (nc < b->len + n + 1u) nc *= 2;
         b->data = (char *)xrealloc_or_fatal(b->data, nc);
@@ -185,8 +184,16 @@ static bool p_read_file(const char *path, char **out, size_t *out_len) {
     size_t n;
     memset(&b, 0, sizeof(b));
     if (f == NULL) return false;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+    for (;;) {
+        n = fread(buf, 1, sizeof(buf), f);
+        if (n == 0) break;
         pb_add(&b, buf, n);
+        if (n < sizeof(buf)) break;
+    }
+    if (ferror(f)) {
+        fclose(f);
+        free(b.data);
+        return false;
     }
     fclose(f);
     if (b.data == NULL) {
@@ -233,8 +240,15 @@ static bool hash_file_into(Sha256 *sh, const char *path) {
     char buf[8192];
     size_t n;
     if (f == NULL) return false;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+    for (;;) {
+        n = fread(buf, 1, sizeof(buf), f);
+        if (n == 0) break;
         sha256_update(sh, buf, n);
+        if (n < sizeof(buf)) break;
+    }
+    if (ferror(f)) {
+        fclose(f);
+        return false;
     }
     fclose(f);
     return true;
@@ -1525,11 +1539,17 @@ int pkg_prepare(const char *input, const PkgOptions *opts, PkgContext *ctx,
     } else {
         char *c1 = p_join(root_canon, "src/main.agr");
         char *c2 = p_join(root_canon, "main.agr");
-        if (p_is_file(c1)) entry_path = c1;
-        else if (p_is_file(c2)) entry_path = c2;
-        else entry_path = xdup_p(c1);
-        free(c1);
-        free(c2);
+        if (p_is_file(c1)) {
+            entry_path = c1;
+            free(c2);
+        } else if (p_is_file(c2)) {
+            entry_path = c2;
+            free(c1);
+        } else {
+            entry_path = xdup_p(c1);
+            free(c1);
+            free(c2);
+        }
     }
     if (!p_is_file(entry_path) || !((strlen(entry_path) >= 4 &&
             strcmp(entry_path + strlen(entry_path) - 4, ".agr") == 0))) {
@@ -2331,7 +2351,16 @@ static int cmd_pkg_fetch(int argc, char **argv) {
     }
     lockpath = p_join(root, "lang.lock");
     if (p_is_file(lockpath)) {
-        (void)p_read_file(lockpath, &existing, &elen);
+        if (!p_read_file(lockpath, &existing, &elen)) {
+            pkg_err(&err, "E0346", "cannot read lang.lock");
+            free(lockpath);
+            free(root);
+            free(text);
+            resolver_free(&r);
+            manifest_free(&m);
+            pkg_err_print(&err, json);
+            return 1;
+        }
         if (strcmp(existing, text) != 0) {
             if (locked) {
                 pkg_err(&err, "E0346", "lang.lock is out of date (--locked)");

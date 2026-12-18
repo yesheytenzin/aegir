@@ -1292,6 +1292,18 @@ static void vm_thread_entry(void *p) {
     }
 }
 
+static void vm_spawn_ctx_discard(VmSpawnCtx *ctx, uint32_t copied) {
+    uint32_t i;
+    for (i = 0; i < copied; i++) {
+        TypeKind ak = vm_kind(ctx->mod, ctx->args[i].type);
+        if (ak == TY_STRUCT || ak == TY_ENUM) {
+            free(ctx->args[i].v.agg);
+        }
+    }
+    vm_module_release(ctx->ref);
+    free(ctx);
+}
+
 static bool vm_do_spawn(VmState *vm, const Frame *fr, const BcInstr *ins,
                         TrapCode *trap) {
     const BcFunction *callee;
@@ -1346,17 +1358,20 @@ static bool vm_do_spawn(VmState *vm, const Frame *fr, const BcInstr *ins,
             Agg *copy;
             uint32_t f;
             if (src_agg == NULL) {
+                vm_spawn_ctx_discard(ctx, k);
                 *trap = VM_TRAP_R0000;
                 return false;
             }
             if (util_mul_overflow((size_t)src_agg->nfields, sizeof(Value),
                                   &abytes) ||
                 util_add_overflow(sizeof(Agg), abytes, &abytes)) {
+                vm_spawn_ctx_discard(ctx, k);
                 *trap = VM_TRAP_R0000;
                 return false;
             }
             copy = (Agg *)calloc(1, abytes);
             if (copy == NULL) {
+                vm_spawn_ctx_discard(ctx, k);
                 *trap = VM_TRAP_R0000;
                 return false;
             }

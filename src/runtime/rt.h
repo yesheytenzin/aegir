@@ -10,6 +10,14 @@
  * development VM both link this runtime. See docs/internals/abi.md. */
 #define AEGIR_RT_ABI_VERSION 4u
 
+#if defined(__GNUC__) || defined(__clang__)
+#define AEGIR_RT_NORETURN __attribute__((noreturn))
+#define AEGIR_RT_THREAD_LOCAL __thread
+#else
+#define AEGIR_RT_NORETURN _Noreturn
+#define AEGIR_RT_THREAD_LOCAL _Thread_local
+#endif
+
 typedef enum RtTrap {
     RT_TRAP_R0000 = 0,
     RT_TRAP_R0001_DIV,
@@ -30,8 +38,8 @@ typedef enum RtTrap {
 
 const char *rt_trap_message(RtTrap trap);
 /* Print the exact trap line to stderr, flush stdout, and _Exit(101). */
-_Noreturn void rt_trap(RtTrap trap);
-_Noreturn void rt_trap_detail(RtTrap trap, const char *detail);
+AEGIR_RT_NORETURN void rt_trap(RtTrap trap);
+AEGIR_RT_NORETURN void rt_trap_detail(RtTrap trap, const char *detail);
 
 /* Deterministic trap report support. A frame describes one active Aegir
  * activation; frames[0] is the innermost frame. nframes is the number of
@@ -93,8 +101,8 @@ bool rt_cstr(char *dst, size_t cap, const uint8_t *src, uint32_t len);
 
 /* Checked arithmetic and bit-conversion helpers used by generated C
  * (static inline so the system C compiler can optimize them in place). */
-extern _Thread_local uint32_t rt_call_depth;
-extern _Thread_local RtTrapFrame rt_frames[RT_MAX_FRAMES];
+extern AEGIR_RT_THREAD_LOCAL uint32_t rt_call_depth;
+extern AEGIR_RT_THREAD_LOCAL RtTrapFrame rt_frames[RT_MAX_FRAMES];
 
 static inline void rt_frame_enter(const char *func, const char *file) {
     RtTrapFrame *f;

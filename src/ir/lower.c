@@ -40,7 +40,7 @@ typedef struct Lower {
     size_t loop_top;
 } Lower;
 
-_Noreturn static void lower_fail(const char *detail) {
+AEGIR_NORETURN static void lower_fail(const char *detail) {
     internal_error_fatal(detail);
 }
 

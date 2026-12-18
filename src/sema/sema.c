@@ -1979,6 +1979,7 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
         for (i = 0; i < nparams; i++) {
             Expr *arg = e->u.call.args[i];
             TypeId want;
+            bool handled_ref = false;
             if (is_builtin) {
                 const BuiltinParam *bp = &SEMA_BUILTINS[bid].params[i];
                 if (bp->is_ref) {
@@ -1989,7 +1990,6 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
             } else {
                 want = fn->params[i].type.resolved;
             }
-            bool handled_ref = false;
             if (type_is_ref_id(s, want) && arg->kind == EX_VAR) {
                 TypeId local_ty;
                 uint32_t slot;

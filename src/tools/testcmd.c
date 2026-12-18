@@ -1,4 +1,3 @@
-#define _DEFAULT_SOURCE 1
 #include "tools/testcmd.h"
 
 #include <dirent.h>
@@ -51,14 +50,16 @@ typedef struct StrBuf {
 } StrBuf;
 
 static void sb_add(StrBuf *b, const char *s, size_t n) {
-    if (b->len + n + 1u > b->cap) {
+    if (b->data == NULL || b->len + n + 1u > b->cap) {
         size_t nc = b->cap == 0 ? 256 : b->cap;
         while (nc < b->len + n + 1u) nc *= 2;
         b->data = (char *)xrealloc_or_fatal(b->data, nc);
         b->cap = nc;
     }
-    memcpy(b->data + b->len, s, n);
-    b->len += n;
+    if (n > 0) {
+        memcpy(b->data + b->len, s, n);
+        b->len += n;
+    }
     b->data[b->len] = '\0';
 }
 
@@ -118,12 +119,20 @@ static bool read_file(const char *path, char **out, size_t *out_len) {
     size_t n;
     memset(&b, 0, sizeof(b));
     if (f == NULL) return false;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+    for (;;) {
+        n = fread(buf, 1, sizeof(buf), f);
+        if (n == 0) break;
         sb_add(&b, buf, n);
+        if (n < sizeof(buf)) break;
+    }
+    if (ferror(f)) {
+        fclose(f);
+        free(b.data);
+        return false;
     }
     fclose(f);
     if (b.data == NULL) {
-        b.data = (char *)malloc(1);
+        b.data = (char *)xmalloc_or_fatal(1);
         b.data[0] = '\0';
     }
     *out = b.data;
@@ -171,6 +180,7 @@ static void collect_doc_blocks(const char *path, TestList *out) {
     size_t len = 0;
     size_t i = 0;
     size_t line_no = 1;
+    const char *mark;
     if (!read_file(path, &src, &len)) return;
     while (i < len) {
         size_t ls = i;
@@ -280,7 +290,7 @@ static void collect_doc_blocks(const char *path, TestList *out) {
                     free(outbuf.data);
                     (void)found_output;
                 }
-                const char *mark = strstr(path, "docs/reference/stdlib/");
+                mark = strstr(path, "docs/reference/stdlib/");
                 if (mark != NULL) {
                     const char *rel = mark + strlen("docs/reference/stdlib/");
                     size_t rl = strlen(rel);
@@ -716,7 +726,9 @@ int cmd_test(int argc, char **argv) {
         collect_files("tests/stdlib", NULL, &list, false);
         collect_files("examples", NULL, &list, false);
     }
-    qsort(list.items, list.count, sizeof(TestFile), cmp_testfile);
+    if (list.count > 1) {
+        qsort(list.items, list.count, sizeof(TestFile), cmp_testfile);
+    }
     exe = self_exe();
     if (json) {
         printf("{\"schema_version\":1,\"tests\":[");
@@ -773,7 +785,18 @@ int cmd_test(int argc, char **argv) {
                 free(ex.lint_code);
                 break;
             }
-            snprintf(test_path, sizeof(test_path), "%s/test.agr", tmpdir);
+            {
+                const char *base = strrchr(tf->path, '/');
+                size_t plen = strlen(tf->path);
+                base = base != NULL ? base + 1 : tf->path;
+                if (plen > 4 && strcmp(tf->path + plen - 4, ".agr") == 0) {
+                    snprintf(test_path, sizeof(test_path), "%s/%s", tmpdir,
+                             base);
+                } else {
+                    snprintf(test_path, sizeof(test_path), "%s/test.agr",
+                             tmpdir);
+                }
+            }
             snprintf(out_path, sizeof(out_path), "%s/out", tmpdir);
             snprintf(err_path, sizeof(err_path), "%s/err", tmpdir);
             if (!write_text(test_path, tf->source, tf->source_len)) {

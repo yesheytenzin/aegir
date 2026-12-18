@@ -5,7 +5,6 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <pthread.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -175,7 +174,7 @@ void rt_emit_trap_report(RtTrap trap, const char *detail,
     (void)pthread_mutex_unlock(&rt_io_mu);
 }
 
-_Noreturn void rt_trap_detail(RtTrap trap, const char *detail) {
+AEGIR_RT_NORETURN void rt_trap_detail(RtTrap trap, const char *detail) {
     RtTrapFrame frames[RT_REPORT_MAX_FRAMES];
     size_t n = 0;
     size_t depth = (size_t)rt_call_depth;
@@ -192,7 +191,7 @@ _Noreturn void rt_trap_detail(RtTrap trap, const char *detail) {
     _Exit(101);
 }
 
-_Noreturn void rt_trap(RtTrap trap) {
+AEGIR_RT_NORETURN void rt_trap(RtTrap trap) {
     rt_trap_detail(trap, NULL);
 }
 
@@ -370,8 +369,8 @@ uint64_t rt_alloc_bytes(void) {
 /* Checked arithmetic and casts                                       */
 /* ------------------------------------------------------------------ */
 
-_Thread_local uint32_t rt_call_depth = 0;
-_Thread_local RtTrapFrame rt_frames[RT_MAX_FRAMES];
+AEGIR_RT_THREAD_LOCAL uint32_t rt_call_depth = 0;
+AEGIR_RT_THREAD_LOCAL RtTrapFrame rt_frames[RT_MAX_FRAMES];
 
 /* ------------------------------------------------------------------ */
 /* Checked byte helpers                                                */
@@ -613,7 +612,7 @@ void rt_mutex_unlock(RtMutex *m) {
 }
 
 struct RtAtomic {
-    _Atomic uint64_t v;
+    uint64_t v;
 };
 
 static uint64_t rt_i64_to_bits(int64_t v) {
@@ -633,7 +632,7 @@ RtAtomic *rt_atomic_create(int64_t initial) {
     if (a == NULL) {
         rt_trap_detail(RT_TRAP_R0000, "out of memory");
     }
-    atomic_init(&a->v, rt_i64_to_bits(initial));
+    __atomic_store_n(&a->v, rt_i64_to_bits(initial), __ATOMIC_SEQ_CST);
     return (RtAtomic *)rt_register(a);
 }
 
@@ -641,16 +640,14 @@ int64_t rt_atomic_load(RtAtomic *a) {
     if (a == NULL) {
         rt_trap_detail(RT_TRAP_R0000, "null atomic");
     }
-    return rt_bits_to_i64(
-        atomic_load_explicit(&a->v, memory_order_seq_cst));
+    return rt_bits_to_i64(__atomic_load_n(&a->v, __ATOMIC_SEQ_CST));
 }
 
 void rt_atomic_store(RtAtomic *a, int64_t value) {
     if (a == NULL) {
         rt_trap_detail(RT_TRAP_R0000, "null atomic");
     }
-    atomic_store_explicit(&a->v, rt_i64_to_bits(value),
-                          memory_order_seq_cst);
+    __atomic_store_n(&a->v, rt_i64_to_bits(value), __ATOMIC_SEQ_CST);
 }
 
 int64_t rt_atomic_add(RtAtomic *a, int64_t delta) {
@@ -658,8 +655,8 @@ int64_t rt_atomic_add(RtAtomic *a, int64_t delta) {
     if (a == NULL) {
         rt_trap_detail(RT_TRAP_R0000, "null atomic");
     }
-    prev = atomic_fetch_add_explicit(&a->v, rt_i64_to_bits(delta),
-                                     memory_order_seq_cst);
+    prev = __atomic_fetch_add(&a->v, rt_i64_to_bits(delta),
+                              __ATOMIC_SEQ_CST);
     return rt_bits_to_i64(prev);
 }
 
@@ -669,9 +666,9 @@ int64_t rt_atomic_cas(RtAtomic *a, int64_t expected, int64_t desired) {
         rt_trap_detail(RT_TRAP_R0000, "null atomic");
     }
     exp_bits = rt_i64_to_bits(expected);
-    (void)atomic_compare_exchange_strong_explicit(
-        &a->v, &exp_bits, rt_i64_to_bits(desired), memory_order_seq_cst,
-        memory_order_seq_cst);
+    (void)__atomic_compare_exchange_n(
+        &a->v, &exp_bits, rt_i64_to_bits(desired), 0, __ATOMIC_SEQ_CST,
+        __ATOMIC_SEQ_CST);
     return rt_bits_to_i64(exp_bits);
 }
 

@@ -1273,7 +1273,6 @@ static int build_native(BuildOptions *bo, bool run_after,
         out_path = bo->output != NULL ? xstrdup(bo->output)
                                       : default_output_path(bo->input,
                                                             bo->opt_level);
-        size_t need;
         if (!ensure_parent_dirs(out_path)) {
             err_str("lang: error: cannot create output directory\n");
             goto done;
@@ -1298,7 +1297,6 @@ static int build_native(BuildOptions *bo, bool run_after,
                 sprintf(out_tmp, "%s.tmp.%ld", out_path, (long)getpid());
             }
         }
-        (void)need;
     }
     t0 = timing_now_ms();
     rc = invoke_cc_compile(gen_c, gen_obj, bo->opt_level, inc_dir, tmpdir);

@@ -1,4 +1,3 @@
-#define _DEFAULT_SOURCE 1
 #include "tools/doc.h"
 
 #include <dirent.h>
@@ -726,8 +725,8 @@ static bool process_file(RenderCtx *x, StrBuf *out_md) {
     if (!lex_source(&src, &arena, &tokens, &diag) ||
         !parse_source(&src, &tokens, &arena, &diag, &prog)) {
         size_t line = 1, col = 1;
-        source_position(&src, diag.offset, &line, &col);
         char msg[300];
+        source_position(&src, diag.offset, &line, &col);
         snprintf(msg, sizeof(msg), "stdlib source does not parse: %s %s",
                  diag_code_str(diag.code),
                  diag_base_message(diag.code));
@@ -1128,6 +1127,7 @@ int cmd_doc(int argc, char **argv) {
                     buf = (uint8_t *)malloc(cap);
                     while (buf != NULL) {
                         size_t n;
+                        size_t want;
                         if (blen == cap) {
                             uint8_t *tmp;
                             cap *= 2;
@@ -1139,9 +1139,15 @@ int cmd_doc(int argc, char **argv) {
                             }
                             buf = tmp;
                         }
-                        n = fread(buf + blen, 1, cap - blen, f);
+                        want = cap - blen;
+                        n = fread(buf + blen, 1, want, f);
                         if (n == 0) break;
                         blen += n;
+                        if (n < want) break;
+                    }
+                    if (buf != NULL && ferror(f)) {
+                        free(buf);
+                        buf = NULL;
                     }
                     fclose(f);
                     if (buf != NULL && blen == clen &&
