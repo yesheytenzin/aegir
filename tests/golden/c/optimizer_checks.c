@@ -11,6 +11,12 @@
 typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;
 _Static_assert(sizeof(ag_str) == 16u, "ag_str layout");
 _Static_assert(AEGIR_RT_ABI_VERSION == 4u, "runtime ABI");
+typedef struct ag_slot_bool { bool v; } ag_slot_bool;
+typedef struct ag_slot_i32 { int32_t v; } ag_slot_i32;
+typedef struct ag_slot_i64 { int64_t v; } ag_slot_i64;
+typedef struct ag_slot_u32 { uint32_t v; } ag_slot_u32;
+typedef struct ag_slot_u64 { uint64_t v; } ag_slot_u64;
+typedef struct ag_slot_str { ag_str v; } ag_slot_str;
 
 typedef struct ag_ty_12 { int32_t d[4]; } ag_ty_12;
 _Static_assert(sizeof(ag_ty_12) == 16u, "array layout");

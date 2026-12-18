@@ -166,6 +166,23 @@ static void emit_value_type(Buf *b, const BcModule *mod, TypeId id) {
     emit_base_type(b, mod, id);
 }
 
+static const char *slot_wrapper_name(const BcModule *mod, TypeId st) {
+    TypeKind k;
+    if ((size_t)st >= (size_t)mod->ntypes) {
+        return NULL;
+    }
+    k = (TypeKind)mod->types[st].kind;
+    switch (k) {
+    case TY_BOOL: return "ag_slot_bool";
+    case TY_I32: return "ag_slot_i32";
+    case TY_I64: return "ag_slot_i64";
+    case TY_U32: return "ag_slot_u32";
+    case TY_U64: return "ag_slot_u64";
+    case TY_STR: return "ag_slot_str";
+    default: return NULL;
+    }
+}
+
 static void emit_param_type(Buf *b, const BcModule *mod, TypeId id) {
     if ((size_t)id < (size_t)mod->ntypes &&
         (mod->types[id].kind == (uint32_t)TY_REF_SHARED ||
@@ -911,7 +928,36 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     buf_str(b, "typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;\n");
     buf_fmt(b, "_Static_assert(sizeof(ag_str) == %uu, \"ag_str layout\");\n",
             (unsigned)AEGIR_LAYOUT_STR_SIZE);
-    buf_str(b, "_Static_assert(AEGIR_RT_ABI_VERSION == 4u, \"runtime ABI\");\n\n");
+    buf_str(b, "_Static_assert(AEGIR_RT_ABI_VERSION == 4u, \"runtime ABI\");\n");
+    /* Typed slot-buffer element wrappers. The wrapper struct gives the slot
+     * memory a type distinct from RtBuf and the union temporaries, so strict
+     * aliasing lets the C compiler keep RtBuf->slots/cap cached across loops
+     * instead of treating every slot access as a possible alias of them. */
+    buf_str(b, "typedef struct ag_slot_bool { bool v; } ag_slot_bool;\n"
+               "typedef struct ag_slot_i32 { int32_t v; } ag_slot_i32;\n"
+               "typedef struct ag_slot_i64 { int64_t v; } ag_slot_i64;\n"
+               "typedef struct ag_slot_u32 { uint32_t v; } ag_slot_u32;\n"
+               "typedef struct ag_slot_u64 { uint64_t v; } ag_slot_u64;\n"
+               "typedef struct ag_slot_str { ag_str v; } ag_slot_str;\n");
+    {
+        uint32_t fi;
+        bool uses_slot_get_opt = false;
+        for (fi = 0; fi < mod->nfuncs && !uses_slot_get_opt; fi++) {
+            const BcFunction *fn = &mod->funcs[fi];
+            uint32_t ci;
+            for (ci = 0; ci < fn->code_len; ci++) {
+                if (fn->code[ci].op == (uint8_t)BC_SLOT_GET_OPT) {
+                    uses_slot_get_opt = true;
+                    break;
+                }
+            }
+        }
+        if (uses_slot_get_opt) {
+            /* Empty-buffer sentinel for slot_get_opt's NULL handle path. */
+            buf_str(b, "static const RtBuf ag_buf_zero = { NULL, 0u };\n");
+        }
+    }
+    buf_str(b, "\n");
 
     /* String table data. */
     for (i = 0; i < mod->nstrings; i++) {
@@ -1777,8 +1823,9 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             case BC_SLOT_TRY_PUSH: {
                 TypeId st = (TypeId)ins.operand;
                 TypeLayout tl;
+                const char *wrap = slot_wrapper_name(mod, st);
                 uint32_t base = (uint32_t)(d - 4);
-                if (!layout_type(mod, st, &tl)) {
+                if (wrap == NULL || !layout_type(mod, st, &tl)) {
                     analysis_free(&an);
                     *err = "invalid slot type layout";
                     return false;
@@ -1788,6 +1835,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 buf_fmt(b, " ag_v = ");
                 emit_slot(b, (uint32_t)(d - 1), mod, st);
                 buf_fmt(b, ";\n      RtBuf *ag_b = ag_s[%u].buf;\n", base);
+                buf_str(b, "      uint8_t *restrict ag_slots = (ag_b != NULL) ? ag_b->slots : NULL;\n");
                 buf_fmt(b, "      int64_t ag_i = ag_s[%u].i64;\n", base + 1u);
                 buf_fmt(b, "      int64_t ag_c = ag_s[%u].i64;\n", base + 2u);
                 buf_str(b, "      uint64_t ag_cap = (ag_b != NULL) ? (uint64_t)ag_b->cap : 0u;\n"
@@ -1795,8 +1843,8 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                            "      if (ag_lim > ag_cap) ag_lim = ag_cap;\n"
                            "      int64_t ag_r = -1;\n"
                            "      if ((uint64_t)ag_i < ag_lim) {\n");
-                buf_fmt(b, "        memcpy(((uint8_t *)ag_b->slots) + (size_t)ag_i * %uu, &ag_v, %uu);\n",
-                        (unsigned)tl.size, (unsigned)tl.size);
+                buf_fmt(b, "        ((%s *)(ag_slots + (size_t)ag_i * %uu))->v = ag_v;\n",
+                        wrap, (unsigned)tl.size);
                 buf_str(b, "        ag_r = ag_i + 1;\n"
                            "      }\n");
                 buf_fmt(b, "      ag_s[%u].i64 = ag_r; }\n", base);
@@ -1806,23 +1854,30 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 TypeId st = (TypeId)ins.operand;
                 TypeId opt = (TypeId)ins.imm;
                 TypeLayout tl;
+                const char *wrap = slot_wrapper_name(mod, st);
                 uint32_t base = (uint32_t)(d - 3);
-                if (!layout_type(mod, st, &tl)) {
+                if (wrap == NULL || !layout_type(mod, st, &tl)) {
                     analysis_free(&an);
                     *err = "invalid slot type layout";
                     return false;
                 }
                 buf_fmt(b, "    { ag_ty_%u ag_o = {0};\n", (unsigned)opt);
-                buf_fmt(b, "      RtBuf *ag_b = ag_s[%u].buf;\n", base);
+                buf_fmt(b, "      RtBuf *ag_b_raw = ag_s[%u].buf;\n", base);
+                /* Select the empty-buffer sentinel without a branch so the
+                 * field loads below stay unconditional and can be hoisted out
+                 * of read loops. */
+                buf_str(b, "      uintptr_t ag_b_mask = (uintptr_t)0 - (uintptr_t)(ag_b_raw != NULL);\n"
+                           "      const RtBuf *ag_b = (const RtBuf *)(((uintptr_t)ag_b_raw & ag_b_mask) | ((uintptr_t)&ag_buf_zero & ~ag_b_mask));\n");
+                buf_str(b, "      uint8_t *restrict ag_slots = ag_b->slots;\n");
                 buf_fmt(b, "      int64_t ag_i = ag_s[%u].i64;\n", base + 1u);
                 buf_fmt(b, "      int64_t ag_l = ag_s[%u].i64;\n", base + 2u);
-                buf_str(b, "      uint64_t ag_cap = (ag_b != NULL) ? (uint64_t)ag_b->cap : 0u;\n"
+                buf_str(b, "      uint64_t ag_cap = (uint64_t)ag_b->cap;\n"
                            "      uint64_t ag_lim = ag_l > 0 ? (uint64_t)ag_l : 0u;\n"
                            "      if (ag_lim > ag_cap) ag_lim = ag_cap;\n"
                            "      if ((uint64_t)ag_i < ag_lim) {\n");
                 emit_value_type(b, mod, st);
-                buf_fmt(b, " ag_v; memcpy(&ag_v, ((const uint8_t *)ag_b->slots) + (size_t)ag_i * %uu, %uu);\n",
-                        (unsigned)tl.size, (unsigned)tl.size);
+                buf_fmt(b, " ag_v = ((const %s *)(ag_slots + (size_t)ag_i * %uu))->v;\n",
+                        wrap, (unsigned)tl.size);
                 buf_str(b, "        ag_o.tag = 1u;\n"
                            "        ag_o.u.v1.f0 = ag_v;\n"
                            "      }\n");
