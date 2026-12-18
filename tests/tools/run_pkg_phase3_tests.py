@@ -550,9 +550,10 @@ def test_registry(td: pathlib.Path) -> None:
                   run([str(sapp / "build/release/main")]).stdout == "7\n")
         # corrupt signature and fresh app/cache
         badsig = sec / "badsig"
+        bad_prefix = "00" if sighex[:2] != "00" else "01"
         write(badsig / "index" / "signed.toml",
               '[[version]]\nversion = "0.5.0"\nurl = "pkg/signed-0.5.0.tar.gz"\n'
-              f'sha256 = "{digest}"\nsignature = "00{sighex[2:]}"\n')
+              f'sha256 = "{digest}"\nsignature = "{bad_prefix}{sighex[2:]}"\n')
         shutil.copytree(regs / "pkg", badsig / "pkg")
         bapp = sec / "bapp"
         write(bapp / "lang.toml",
