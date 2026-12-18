@@ -179,6 +179,9 @@ gate: ## Run the local CI gate mirror (debug/release/asan/tsan, unit, tests, ver
 
 ci-local: gate ## Alias for gate
 
+lean-check: ## Build the Lean 4 verified core proofs and audit axioms (requires lake)
+	scripts/lean-check.sh
+
 release-dry-run: ## Validate release version/changelog and reproducible tarball/checksums
 	scripts/release.sh --dry-run
 

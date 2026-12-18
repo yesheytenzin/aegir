@@ -20,3 +20,6 @@ __pycache__/
 !stdlib/core/
 !stdlib/core/mod.agr
 !docs/reference/stdlib/core.md
+
+# Lean verification build cache
+verification/lean/.lake/
