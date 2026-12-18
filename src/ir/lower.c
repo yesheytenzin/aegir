@@ -350,7 +350,6 @@ static void lower_expr(Lower *l, Expr *e) {
     switch (e->kind) {
     case EX_INT:
         lower_fail("integer literal was not annotated as a constant");
-        break;
     case EX_BOOL:
         emit_push_bool(l, e->u.bool_lit.value);
         break;

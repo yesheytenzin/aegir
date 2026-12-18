@@ -33,7 +33,10 @@ int main(int argc, char **argv) {
         fclose(f);
         return 0;
     }
-    rewind(f);
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return 2;
+    }
     data = len > 0 ? (uint8_t *)malloc((size_t)len) : NULL;
     if (len > 0 && data == NULL) {
         fclose(f);

@@ -46,6 +46,7 @@ static void test_arena_and_bounds(void) {
     arena_init(&a);
     p = (uint64_t *)arena_alloc(&a, sizeof(uint64_t) * 4u);
     CHECK(p != NULL);
+    if (p == NULL) return;
     CHECK(((uintptr_t)p % alignof(max_align_t)) == 0);
     CHECK(p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 0);
     p[0] = 11;
@@ -54,6 +55,7 @@ static void test_arena_and_bounds(void) {
     p[3] = 44;
     q = (uint64_t *)arena_grow(&a, p, 4, 8, sizeof(uint64_t));
     CHECK(q != NULL);
+    if (q == NULL) return;
     CHECK(q[0] == 11 && q[1] == 22 && q[2] == 33 && q[3] == 44);
     CHECK(q[4] == 0 && q[7] == 0);
     CHECK(arena_alloc(&a, 0) != NULL);
@@ -283,7 +285,7 @@ static void test_m1_cast_and_ref(void) {
     m = make_minimal_module(0);
     fn = &m.funcs[0];
     m.ntypes = AEGIR_BUILTIN_TYPE_COUNT + 1u;
-    m.types = (BcTypeDef *)realloc(
+    m.types = (BcTypeDef *)xrealloc_or_fatal(
         m.types, (AEGIR_BUILTIN_TYPE_COUNT + 1u) * sizeof(BcTypeDef));
     CHECK(m.types != NULL);
     memset(&m.types[AEGIR_BUILTIN_TYPE_COUNT], 0, sizeof(BcTypeDef));
@@ -315,7 +317,7 @@ static void test_m1_struct_and_enum(void) {
 
     /* struct S { i32 a; i32 b; }: push 3; push 4; struct_new; field_get a */
     m.ntypes = AEGIR_BUILTIN_TYPE_COUNT + 1u;
-    m.types = (BcTypeDef *)realloc(
+    m.types = (BcTypeDef *)xrealloc_or_fatal(
         m.types, (AEGIR_BUILTIN_TYPE_COUNT + 1u) * sizeof(BcTypeDef));
     CHECK(m.types != NULL);
     memset(&m.types[AEGIR_BUILTIN_TYPE_COUNT], 0, sizeof(BcTypeDef));
@@ -345,7 +347,7 @@ static void test_m1_struct_and_enum(void) {
     m = make_minimal_module(0);
     fn = &m.funcs[0];
     m.ntypes = AEGIR_BUILTIN_TYPE_COUNT + 1u;
-    m.types = (BcTypeDef *)realloc(
+    m.types = (BcTypeDef *)xrealloc_or_fatal(
         m.types, (AEGIR_BUILTIN_TYPE_COUNT + 1u) * sizeof(BcTypeDef));
     CHECK(m.types != NULL);
     memset(&m.types[AEGIR_BUILTIN_TYPE_COUNT], 0, sizeof(BcTypeDef));
@@ -493,7 +495,7 @@ static void test_layout(void) {
     bc_module_init(&m);
     init_builtin_types(&m);
     m.ntypes = AEGIR_BUILTIN_TYPE_COUNT + 2u;
-    m.types = (BcTypeDef *)realloc(
+    m.types = (BcTypeDef *)xrealloc_or_fatal(
         m.types, (AEGIR_BUILTIN_TYPE_COUNT + 2u) * sizeof(BcTypeDef));
     memset(&m.types[AEGIR_BUILTIN_TYPE_COUNT], 0, sizeof(BcTypeDef));
     memset(&m.types[AEGIR_BUILTIN_TYPE_COUNT + 1u], 0, sizeof(BcTypeDef));
@@ -588,7 +590,7 @@ static void test_optimizer_and_emitter(void) {
     set_ins(&fn->code[3], BC_PUSH_I32, 0, i64_bits(0));
     set_ins(&fn->code[4], BC_ADD_I32, 0, 0);
     /* add return terminator */
-    fn->code = (BcInstr *)realloc(fn->code, 6 * sizeof(BcInstr));
+    fn->code = (BcInstr *)xrealloc_or_fatal(fn->code, 6u * sizeof(BcInstr));
     fn->code_len = 6;
     set_ins(&fn->code[5], BC_RETURN_VALUE, 0, 0);
     CHECK(optimize_module(&m, 2, false, &stats, &err));
@@ -638,7 +640,7 @@ static void test_optimizer_and_emitter(void) {
     /* Extern declaration survives v4 bytecode roundtrip. */
     m = make_minimal_module(3);
     m.nfuncs = 2;
-    m.funcs = (BcFunction *)realloc(m.funcs, 2 * sizeof(BcFunction));
+    m.funcs = (BcFunction *)xrealloc_or_fatal(m.funcs, 2u * sizeof(BcFunction));
     memset(&m.funcs[1], 0, sizeof(BcFunction));
     {
         BcBuffer buf;

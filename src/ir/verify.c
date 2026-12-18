@@ -657,7 +657,7 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
             BcOp op = (BcOp)ins->op;
             int32_t head = ss.heads[cur];
             int32_t out_head = head;
-            TypeId int_ty;
+            TypeId int_ty = TID_I32;
             bool fallthrough = true;
             uint32_t target = UINT32_MAX;
             bool has_target = false;

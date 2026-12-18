@@ -479,10 +479,11 @@ static char *path_join(const char *a, const char *b) {
     memcpy(out, a, la);
     if (slash) {
         out[la] = '/';
-        memcpy(out + la + 1u, b, lb + 1u);
+        memcpy(out + la + 1u, b, lb);
     } else {
-        memcpy(out + la, b, lb + 1u);
+        memcpy(out + la, b, lb);
     }
+    out[need - 1u] = '\0';
     return out;
 }
 

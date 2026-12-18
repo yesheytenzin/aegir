@@ -33,7 +33,7 @@
 
 #define PKG_MAX_DEPS 64
 #define PKG_MAX_FEATURES 64
-#define PKG_MAX_MANIFEST_SIZE (1024u * 1024u)
+#define PKG_MAX_MANIFEST_SIZE ((size_t)1024u * 1024u)
 
 typedef struct PBuf {
     char *data;
@@ -57,6 +57,7 @@ static void pb_puts(PBuf *b, const char *s) {
     pb_add(b, s, strlen(s));
 }
 
+static void pb_fmt(PBuf *b, const char *fmt, ...) AEGIR_PRINTF_FMT(2, 3);
 static void pb_fmt(PBuf *b, const char *fmt, ...) {
     char tmp[1024];
     va_list ap;
@@ -79,6 +80,8 @@ typedef struct PkgErr {
     char msg[512];
 } PkgErr;
 
+static void pkg_err(PkgErr *e, const char *code, const char *fmt, ...)
+    AEGIR_PRINTF_FMT(3, 4);
 static void pkg_err(PkgErr *e, const char *code, const char *fmt, ...) {
     va_list ap;
     e->code = code;
@@ -650,17 +653,50 @@ static bool valid_pkg_name(const char *s) {
     return i > 0;
 }
 
-static bool valid_semver(const char *s) {
-    int a, b, c, consumed = 0;
-    if (sscanf(s, "%d.%d.%d%n", &a, &b, &c, &consumed) != 3) return false;
-    if (a < 0 || b < 0 || c < 0) return false;
-    if (s[consumed] != '\0' && s[consumed] != '-') return false;
+static bool parse_semver_triplet(const char *s, int *a, int *b, int *c,
+                                 const char **endp) {
+    const char *p = s;
+    int *outs[3];
+    size_t i;
+    outs[0] = a;
+    outs[1] = b;
+    outs[2] = c;
+    for (i = 0; i < 3; i++) {
+        char *end = NULL;
+        long v;
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
+        errno = 0;
+        v = strtol(p, &end, 10);
+        if (errno != 0 || end == p || v < 0 || v > (long)INT_MAX) {
+            return false;
+        }
+        *outs[i] = (int)v;
+        p = end;
+        if (i < 2) {
+            if (*p != '.') {
+                return false;
+            }
+            p++;
+        }
+    }
+    if (endp != NULL) {
+        *endp = p;
+    }
     return true;
+}
+
+static bool valid_semver(const char *s) {
+    int a, b, c;
+    const char *end = NULL;
+    if (!parse_semver_triplet(s, &a, &b, &c, &end)) return false;
+    return *end == '\0' || *end == '-';
 }
 
 static void version_nums(const char *v, int *a, int *b, int *c) {
     *a = *b = *c = 0;
-    (void)sscanf(v, "%d.%d.%d", a, b, c);
+    (void)parse_semver_triplet(v, a, b, c, NULL);
 }
 
 static bool compiler_constraint_ok(const char *constraint, PkgErr *err) {

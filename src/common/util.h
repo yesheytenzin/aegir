@@ -5,6 +5,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(__GNUC__) || defined(__clang__)
+#define AEGIR_PRINTF_FMT(fmt_idx, arg_idx) \
+    __attribute__((format(printf, fmt_idx, arg_idx)))
+#else
+#define AEGIR_PRINTF_FMT(fmt_idx, arg_idx)
+#endif
+
 /* Checked size arithmetic. */
 static inline bool util_add_overflow(size_t a, size_t b, size_t *out) {
     if (a > SIZE_MAX - b) {

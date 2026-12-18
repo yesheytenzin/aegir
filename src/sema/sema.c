@@ -1875,7 +1875,7 @@ static bool synth_logical_chain(Sema *s, Expr *e, SType *out) {
 }
 
 static bool synth_call(Sema *s, Expr *e, SType *out) {
-    BuiltinId bid;
+    BuiltinId bid = BI_COUNT;
     bool is_builtin;
     FunctionDecl *fn = NULL;
     TypeId ret;

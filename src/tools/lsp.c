@@ -22,7 +22,7 @@
 #include "tools/fmt.h"
 #include "tools/lint.h"
 
-#define LSP_MAX_MESSAGE (8u * 1024u * 1024u)
+#define LSP_MAX_MESSAGE ((size_t)8u * 1024u * 1024u)
 #define LSP_MAX_JSON_DEPTH 128u
 
 typedef struct StrBuf {
@@ -537,6 +537,7 @@ typedef struct Lsp {
 
 static FILE *g_log = NULL;
 
+static void lsp_log(const char *fmt, ...) AEGIR_PRINTF_FMT(1, 2);
 static void lsp_log(const char *fmt, ...) {
     va_list ap;
     if (g_log == NULL) return;
@@ -1489,14 +1490,10 @@ static void publish_diagnostics(Lsp *l, Doc *d) {
     size_t count = 0;
     memset(&params, 0, sizeof(params));
     memset(&diags, 0, sizeof(diags));
-    if (d->has_diag && d->have_comp) {
-        size_t i;
-        for (i = 0; i < d->comp.map.nmods; i++) {
-            append_diag_for_module(&d->comp, &d->diag,
-                                   d->comp.map.mods[i].path,
-                                   d->comp.map.mods[i].src, &diags, &count);
-            break; /* compiler reports one diagnostic */
-        }
+    if (d->has_diag && d->have_comp && d->comp.map.nmods > 0) {
+        append_diag_for_module(&d->comp, &d->diag,
+                               d->comp.map.mods[0].path,
+                               d->comp.map.mods[0].src, &diags, &count);
     }
     sb_add(&params, "{\"uri\":", 7);
     jw_string(&params, d->uri);

@@ -28,7 +28,7 @@ static uint32_t rotr(uint32_t x, uint32_t n) {
 static void sha256_block(Sha256 *s, const uint8_t *p) {
     uint32_t w[64];
     uint32_t a, b, c, d, e, f, g, h;
-    int i;
+    size_t i;
     for (i = 0; i < 16; i++) {
         w[i] = ((uint32_t)p[i * 4] << 24) | ((uint32_t)p[i * 4 + 1] << 16) |
                ((uint32_t)p[i * 4 + 2] << 8) | (uint32_t)p[i * 4 + 3];
@@ -84,7 +84,7 @@ void sha256_final(Sha256 *s, uint8_t out[32]) {
     uint64_t bits = s->bits;
     uint8_t pad = 0x80u;
     uint8_t zero = 0;
-    int i;
+    size_t i;
     sha256_update(s, &pad, 1);
     while (s->block_len != 56u) {
         sha256_update(s, &zero, 1);
@@ -92,7 +92,7 @@ void sha256_final(Sha256 *s, uint8_t out[32]) {
     {
         uint8_t lenbuf[8];
         for (i = 0; i < 8; i++) {
-            lenbuf[i] = (uint8_t)(bits >> (56 - 8 * i));
+            lenbuf[i] = (uint8_t)(bits >> (56u - 8u * (unsigned)i));
         }
         s->bits = bits + 8u; /* keep consistent */
         memcpy(s->block + 56, lenbuf, 8);

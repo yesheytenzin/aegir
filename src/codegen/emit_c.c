@@ -95,6 +95,7 @@ static void buf_c_path(Buf *b, const char *path) {
     buf_str(b, "\"");
 }
 
+static void buf_fmt(Buf *b, const char *fmt, ...) AEGIR_PRINTF_FMT(2, 3);
 static void buf_fmt(Buf *b, const char *fmt, ...) {
     va_list ap;
     va_list copy;

@@ -132,10 +132,11 @@ static MemProgram compile_mem(const char *text) {
     MemProgram mp;
     Diag diag;
     size_t len = strlen(text);
-    uint8_t *bytes = (uint8_t *)malloc(len);
+    uint8_t *bytes = (uint8_t *)malloc(len + 1u);
     memset(&mp, 0, sizeof(mp));
     CHECK(bytes != NULL);
     memcpy(bytes, text, len);
+    bytes[len] = '\0';
     source_init_take(&mp.src, bytes, len);
     arena_init(&mp.arena);
     diag_clear(&diag);

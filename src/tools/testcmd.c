@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <regex.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -17,11 +18,31 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#include <stdlib.h>
 
 #include "common/util.h"
 
-#define MAX_OUTPUT_BYTES (1024u * 1024u)
+#define MAX_OUTPUT_BYTES ((size_t)1024u * 1024u)
+
+static bool parse_long_strict(const char *s, long *out) {
+    char *end = NULL;
+    long v;
+    if (s == NULL) return false;
+    while (*s == ' ' || *s == '\t') s++;
+    errno = 0;
+    v = strtol(s, &end, 10);
+    if (end == s || errno != 0) return false;
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') end++;
+    if (*end != '\0') return false;
+    *out = v;
+    return true;
+}
+
+static bool parse_int_strict(const char *s, int *out) {
+    long v;
+    if (!parse_long_strict(s, &v) || v < INT_MIN || v > INT_MAX) return false;
+    *out = (int)v;
+    return true;
+}
 
 typedef struct StrBuf {
     char *data;
@@ -427,7 +448,10 @@ static void parse_directive_text(const char *c, size_t cl, Expected *ex) {
         size_t n = cl - 12 < sizeof(num) - 1u ? cl - 12 : sizeof(num) - 1u;
         memcpy(num, c + 12, n);
         num[n] = '\0';
-        ex->exit_code = atoi(num);
+        {
+            int v = 0;
+            ex->exit_code = parse_int_strict(num, &v) ? v : 0;
+        }
     } else if (cl >= 18 && memcmp(c, "expect-error-span:", 18) == 0) {
         size_t n = cl - 18;
         const char *v = c + 18;
@@ -528,21 +552,41 @@ static bool str_contains_err_code(const char *stderr_text, const char *code) {
 }
 
 static bool check_span(const char *stderr_text, const char *span) {
-    const char *colon;
-    int line = 0;
-    int col = 0;
+    const char *marker = strstr(stderr_text, ": error[");
+    const char *line_start;
+    const char *line_end;
+    const char *col_start;
+    char *end = NULL;
+    long line;
+    long col;
     if (span == NULL || span[0] == '\0') return true;
-    colon = strchr(stderr_text, ':');
-    if (colon == NULL) return false;
-    line = atoi(stderr_text);
-    colon = strchr(colon + 1, ':');
-    if (colon == NULL) return false;
-    col = atoi(colon + 1);
+    if (marker == NULL) marker = strstr(stderr_text, ": warning[");
+    if (marker == NULL) return false;
+    col_start = marker;
+    while (col_start > stderr_text && col_start[-1] != ':') col_start--;
+    if (col_start == stderr_text) return false;
+    line_end = col_start - 1;
+    line_start = line_end;
+    while (line_start > stderr_text && line_start[-1] != ':') line_start--;
+    if (line_start == stderr_text) return false;
+    errno = 0;
+    line = strtol(line_start, &end, 10);
+    if (errno != 0 || end != line_end) return false;
+    errno = 0;
+    col = strtol(col_start, &end, 10);
+    if (errno != 0 || end != marker) return false;
     {
         int want_line = 0;
         int want_col = 0;
-        if (sscanf(span, "%d:%d", &want_line, &want_col) != 2) return true;
-        return line == want_line && col == want_col;
+        const char *p = span;
+        errno = 0;
+        want_line = (int)strtol(p, &end, 10);
+        if (errno != 0 || end == p || *end != ':') return true;
+        p = end + 1;
+        errno = 0;
+        want_col = (int)strtol(p, &end, 10);
+        if (errno != 0 || end == p) return true;
+        return line == (long)want_line && col == (long)want_col;
     }
 }
 
@@ -629,7 +673,12 @@ int cmd_test(int argc, char **argv) {
     size_t idx;
     const char *env_to = getenv("LANG_TEST_TIMEOUT_MS");
     memset(&list, 0, sizeof(list));
-    if (env_to != NULL) timeout_ms = atol(env_to);
+    if (env_to != NULL) {
+        long parsed = 0;
+        if (parse_long_strict(env_to, &parsed)) {
+            timeout_ms = parsed;
+        }
+    }
     if (timeout_ms <= 0) timeout_ms = 20000;
     for (; i < argc; i++) {
         const char *a = argv[i];

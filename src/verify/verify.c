@@ -102,19 +102,26 @@ static void i128_to_str(i128 x, char *buf, size_t cap) {
 
 static uint64_t fnv1a_bytes(uint64_t h, const void *data, size_t len) {
     const uint8_t *p = (const uint8_t *)data;
-    size_t i;
     if (p == NULL) {
         return h;
     }
-    for (i = 0; i < len; i++) {
-        h ^= (uint64_t)p[i];
+    while (len > 0) {
+        h ^= (uint64_t)*p++;
         h *= UINT64_C(1099511628211);
+        len--;
     }
     return h;
 }
 
 static uint64_t fnv1a_str(uint64_t h, const char *s) {
-    return fnv1a_bytes(h, s, strlen(s));
+    if (s == NULL) {
+        return h;
+    }
+    while (*s != '\0') {
+        h ^= (uint64_t)(unsigned char)*s++;
+        h *= UINT64_C(1099511628211);
+    }
+    return h;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1651,17 +1658,19 @@ static char *path_join2(const char *a, const char *b) {
     size_t la = strlen(a);
     size_t lb = strlen(b);
     bool slash = la > 0 && a[la - 1u] != '/';
-    char *out = (char *)malloc(la + lb + (slash ? 2u : 1u));
+    size_t need = la + lb + (slash ? 2u : 1u);
+    char *out = (char *)malloc(need);
     if (out == NULL) {
         internal_error_fatal("out of memory in verifier");
     }
     memcpy(out, a, la);
     if (slash) {
         out[la] = '/';
-        memcpy(out + la + 1u, b, lb + 1u);
+        memcpy(out + la + 1u, b, lb);
     } else {
-        memcpy(out + la, b, lb + 1u);
+        memcpy(out + la, b, lb);
     }
+    out[need - 1u] = '\0';
     return out;
 }
 
@@ -1702,7 +1711,7 @@ static char *read_text_file(const char *path, size_t *out_len) {
         return NULL;
     }
     if (fstat(fd, &st) != 0 || st.st_size < 0 ||
-        (uint64_t)st.st_size > 1024u * 1024u) {
+        (uint64_t)st.st_size > (uint64_t)1024u * 1024u) {
         (void)close(fd);
         return NULL;
     }
@@ -1765,6 +1774,9 @@ static char *cache_key_for(const char *ob_hash, const VerifyOptions *opts) {
 
 static void sanitize_note(char *s) {
     size_t i;
+    if (s == NULL) {
+        return;
+    }
     for (i = 0; s[i] != '\0'; i++) {
         if (s[i] == '\n' || s[i] == '\r') {
             s[i] = ' ';
@@ -3839,9 +3851,6 @@ static void weval_expr(ExtractCtx *x, FunctionDecl *caller, EntryEnv *ent,
                 if (cur.valid && rhs.valid && cur.is_bool && rhs.is_bool) {
                     cur.bf = is_and ? f_and(v, cur.bf, rhs.bf)
                                     : f_or(v, cur.bf, rhs.bf);
-                } else if (cur.valid && rhs.valid &&
-                           e->u.chain.ops[0].op == BIN_AND) {
-                    cur.valid = false;
                 } else {
                     cur.valid = false;
                 }

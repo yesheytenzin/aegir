@@ -68,6 +68,7 @@ static void sb_putc(StrBuf *b, char c) {
     sb_putn(b, &c, 1);
 }
 
+static void sb_fmt(StrBuf *b, const char *fmt, ...) AEGIR_PRINTF_FMT(2, 3);
 static void sb_fmt(StrBuf *b, const char *fmt, ...) {
     char tmp[512];
     va_list ap;
@@ -326,7 +327,7 @@ static void docinfo_parse(const char *raw, DocInfo *info) {
         const char *eol = strchr(p, '\n');
         size_t len = eol != NULL ? (size_t)(eol - p) : strlen(p);
         if (len > 0 && p[0] == '@') {
-            const char *sp = memchr(p, ' ', len);
+            const char *sp = (const char *)memchr(p, ' ', len);
             char *name;
             char *rest;
             in_summary = false;
@@ -496,7 +497,7 @@ static void render_doc_markdown(StrBuf *b, const DocText *dt,
         const char *eol = strchr(p, '\n');
         size_t len = eol != NULL ? (size_t)(eol - p) : strlen(p);
         if (len > 0 && p[0] == '@') {
-            const char *sp = memchr(p, ' ', len);
+            const char *sp = (const char *)memchr(p, ' ', len);
             size_t nl = sp != NULL ? (size_t)(sp - p) : len;
             if (nl == 6 && memcmp(p, "@param", 6) == 0) {
                 /* @param name rest */
