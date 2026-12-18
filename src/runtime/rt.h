@@ -310,8 +310,9 @@ void rt_thread_detach(RtThread *thread);
  * per slot, enough for any Copy scalar (bool/i32/i64/u32/u64) or a 16-byte
  * str view. Accesses use the element width of T as their slot stride
  * (stride = sizeof(T), <= 16), so scalar collections stay compact while str
- * views fit in a single slot. A buffer is intended for one element width at a
- * time (as guaranteed by Vec/Map/Set). Slots are bounds-checked on access
+ * views fit in a single slot. All accesses to a buffer must use one element
+ * type T (as guaranteed by Vec/Map/Set); mixing element types or widths is
+ * outside the supported contract. Slots are bounds-checked on access
  * (R0010). Buffers and concatenated strings are tracked and released at
  * process exit if the program did not free them explicitly. */
 #define RT_BUF_SLOT_SIZE 16u

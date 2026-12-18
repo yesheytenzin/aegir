@@ -258,10 +258,13 @@ zeroing on the default allocator path; negative capacity traps `R0010` and
 overflow/out-of-memory traps `R0013`. `slot_load[T]`/`slot_store[T]` access
 each slot at stride `sizeof(T)` for Copy scalars (`bool`/`i32`/`i64`/`u32`/
 `u64`) or 16 bytes for `str`, and bounds-check against the buffer capacity
-(`R0010`); capacity greater than zero implies storage is allocated. Buffers
-are intended for a single element width (as guaranteed by `Vec`/`Map`/`Set`),
-and `buf_free` releases storage idempotently. These layouts are internal to
-generated C and `librt` (runtime ABI 4).
+(`R0010`); capacity greater than zero implies storage is allocated. All
+accesses to one buffer must use the same element type `T` (as guaranteed by
+`Vec`/`Map`/`Set`): mixing element types or widths on one buffer is outside
+the supported contract (the VM traps `R0000` when a load observes a stored
+element of another type, and generated C's typed slot accesses assume the
+single-type invariant). `buf_free` releases storage idempotently. These
+layouts are internal to generated C and `librt` (runtime ABI 4).
 
 ## §12.5 Security, determinism, and resource bounds
 

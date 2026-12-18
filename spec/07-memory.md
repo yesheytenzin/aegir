@@ -229,7 +229,9 @@ allocation exists only through these documented runtime operations:
   Copy handle to runtime-owned slot storage (each slot reserves 16 bytes;
   scalar accesses use the scalar width as stride and `str` uses a 16-byte
   descriptor), used by `collections::vec`, `collections::map`, and
-  `collections::set`. A buffer is intended for one element width at a time.
+  `collections::set`. All accesses to a buffer must use one element type
+  `T` (and width); mixing element types or widths is outside the supported
+  contract.
   The buffer
   is not a reference-counted object: `buf_free` releases its storage and
   users must not access it afterward (the stdlib provides `*_free` ownership
