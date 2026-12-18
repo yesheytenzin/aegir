@@ -262,3 +262,38 @@ and does not modify files.
   `{"schema_version":1,"sites":[{"path":"...","line":N,"col":N,"kind":"annotation"|"waiver"|"missing-waiver"|"invalid","annotation":"...","waiver":"<id>"|null,"ok":bool},...],"count":N,"annotated":A,"waived":W,"invalid":I,"ok":bool}`.
   `lang audit --help` prints its usage line and exits 0; unknown options are
   usage errors (exit 2).
+
+## §17.10 Proof-carrying IR certificate (`--emit=proof`)
+
+`lang build <file.agr> --emit=proof [-O0..-O3] [--no-check-elision]` runs the
+normal frontend, lowering, verified optimizer pipeline, and final `bc_verify`
+(including proof re-verification; unproven or forged check elision still fails
+with internal `E0000`), then writes one deterministic JSON value plus newline
+to stdout instead of C/IR/header output and without invoking `cc`, a toolchain,
+or creating a temporary executable. It cannot combine with `-o` or `--json`,
+and `--emit proof` is accepted.
+
+* **Identity:** `{"schema_version":1,"format":"aegir-proof-certificate",
+  "compiler_version":"<version>","ir_version":6,"ir_sha256":"<hex>",
+  "module":{"functions":N,"main_index":M},
+  "optimization":{"opt_level":N,"check_elision":bool},"verified":true,...}`.
+  `ir_sha256` is the lowercase SHA-256 of the canonical encoded optimized
+  module (`bc_encode`), making the certificate content-addressed and
+  reproducible across runs, caches, and working directories.
+* **Summary:** `"summary":{"functions_with_elisions":N,"elided_sites":S,
+  "overflow":O,"div":D,"bounds":B}` where `S = O + D + B` counts elided
+  instructions in the final module (not optimizer attempt counters).
+* **Sites:** `"functions":[{"name":"<fn>","index":<module-index>,
+  "elided_sites":[{"pc":<index>,"opcode":"<emitted>",
+  "checked_opcode":"<original>","proof":"overflow"|"div"|"bounds",
+  "elision":"no_check_flag"|"unchecked_opcode","operand":<u32>,
+  "line":<N>|null,"col":<N>|null},...]},...]` in module function order and
+  instruction order. Overflow/div sites keep the checked opcode with the
+  `BC_OPF_NOCHECK` operand bit (`elision:"no_check_flag"`); bounds sites show
+  `array_get`/`array_set_local` rewritten to
+  `array_get_nc`/`array_set_local_nc` (`elision:"unchecked_opcode"`).
+  `line`/`col` are 1-based source positions when present, otherwise `null`.
+  Functions without elided sites are omitted; at `-O0`, with
+  `--no-check-elision`, or when no check was proven, `functions` is `[]` and
+  the summary counts are zero. Fields are ordered deterministically and no
+  timestamps, temporary paths, or random identifiers are emitted.

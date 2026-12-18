@@ -100,7 +100,7 @@ pthreads and contains no compiler/VM symbols.
   FFI-referenced flat structs (with `_Static_assert` size/alignment checks
   under C11), and one prototype per exported function using the exact C types
   and parameter names. `--emit=header` does not invoke the C compiler and
-  cannot be combined with `-o`/`--json` (same rule as `--emit=c|ir`). Compiled
+  cannot be combined with `-o`/`--json` (same rule as `--emit=c|ir|proof`). Compiled
   C interop tests (`tests/ffi/run-ffi-tests.sh`) generate the header, compile a
   C helper that includes it, link the helper with `--link`, and verify C
   calling into exported Aegir functions with `@repr(c)` structs by value.

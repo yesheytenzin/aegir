@@ -169,8 +169,8 @@ parallel package scheduling.
 ## §15.4 Content-addressed build cache
 
 `lang build` and `lang run --release` use a content-addressed executable cache
-when building a package (except `--emit=c|ir`, `--no-cache`, and output paths
-under `build/verify`):
+when building a package (except `--emit=c|ir|header|proof`, `--no-cache`, and
+output paths under `build/verify`):
 
 * **Cache key:** SHA-256 hex of a deterministic record containing compiler
   version, IR version, runtime ABI version, target identifier, backend (`c`),

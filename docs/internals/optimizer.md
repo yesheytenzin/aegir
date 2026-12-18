@@ -106,6 +106,16 @@ is terminal), and `--trap-frames` builds skip inlining to keep exact stack
 frames. The verifier permits reference-typed locals created by inlining
 (source sema still rejects user-declared reference locals with `E0327`).
 
+`lang build --emit=proof` exposes the verified elisions as a deterministic,
+content-hashed JSON certificate (`src/ir/proof.c`). After the final `bc_verify`,
+the emitter re-runs `bc_analyze_checks` for each function and refuses to emit
+if any elided `*_NC`/`BC_OPF_NOCHECK` instruction lacks its required proof bit.
+The certificate records compiler/IR identity, the SHA-256 of the encoded
+optimized module, optimization settings, summary counts, and each elided site
+(function, pc, emitted and checked opcode, proof class, elision mechanism,
+operand, source line/column). It never invokes `cc` or creates temporary
+binaries; `-O0`/`--no-check-elision` produce a valid zero-site certificate.
+
 ### Per-function statistics
 
 `OptStats` reports module totals (`inlined`, `folded`, `elided`, `removed`,

@@ -27,6 +27,7 @@
 #include "ir/bytecode.h"
 #include "ir/lower.h"
 #include "ir/optimize.h"
+#include "ir/proof.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
 #include "sema/sema.h"
@@ -54,7 +55,7 @@ static const char *const HELP_TEXT =
     "usage:\n"
     "  lang run <file.agr> [--release] [--json] [-v] [--locked]\n"
     "           [--offline] [--no-cache] [--features a,b] [-- args...]\n"
-    "  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header] [-O0..-O3]\n"
+    "  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof] [-O0..-O3]\n"
     "             [--release] [--trap-frames] [--no-check-elision] [--backend=c]\n"
     "             [--link <obj-or-lib>] [--json] [-v] [--locked]\n"
     "             [--offline] [--no-cache] [--features a,b] [-j N]\n"
@@ -305,7 +306,8 @@ static int usage_error_quoted(const char *prefix, const char *tok,
                               const char *suffix) {
     static const char *const flags[] = {
         "--release", "--json", "-v", "--locked", "--offline", "--no-cache",
-        "--features", "--emit", "--emit=c", "--emit=ir", "-o", "--link",
+        "--features", "--emit", "--emit=c", "--emit=ir", "--emit=header",
+        "--emit=proof", "-o", "--link",
         "--backend=c", "--trap-frames", "--no-check-elision", "--check", "--stdin",
         "--line-width", "--fix", "--allow", "--deny", "--rule", "--write",
         "--docs", "--native", "--run", "--list", "--timeout", "--solver",
@@ -1304,6 +1306,26 @@ static int build_native(BuildOptions *bo, bool run_after,
         result = 0;
         goto done;
     }
+    if (bo->emit != NULL && strcmp(bo->emit, "proof") == 0) {
+        ProofCertificateOptions pco;
+        memset(&pco, 0, sizeof(pco));
+        pco.compiler_version = AEGIR_VERSION;
+        pco.opt_level = bo->opt_level;
+        pco.check_elision = bo->check_elision;
+        if (!bc_format_proof_certificate(mod, &pco, &c_text, &c_len, &err)) {
+            timing_add(st, STAGE_EMIT, t0);
+            internal_error_report(err != NULL ? err
+                                              : "proof certificate emission failed");
+            goto done;
+        }
+        timing_add(st, STAGE_EMIT, t0);
+        if (!io_write_all(1, c_text, c_len)) {
+            result = 1;
+            goto done;
+        }
+        result = 0;
+        goto done;
+    }
     {
         EmitCOptions eo;
         memset(&eo, 0, sizeof(eo));
@@ -1496,6 +1518,9 @@ static int cmd_build(int argc, char **argv) {
         } else if (strcmp(tok, "--emit=header") == 0) {
             bo.emit = "header";
             i++;
+        } else if (strcmp(tok, "--emit=proof") == 0) {
+            bo.emit = "proof";
+            i++;
         } else if (strcmp(tok, "--emit") == 0) {
             if (i + 1 >= argc) {
                 return usage_error("missing argument for '--emit'");
@@ -1506,6 +1531,8 @@ static int cmd_build(int argc, char **argv) {
                 bo.emit = "ir";
             } else if (strcmp(argv[i + 1], "header") == 0) {
                 bo.emit = "header";
+            } else if (strcmp(argv[i + 1], "proof") == 0) {
+                bo.emit = "proof";
             } else {
                 return usage_error_quoted("unknown emit mode '", argv[i + 1],
                                           "'");

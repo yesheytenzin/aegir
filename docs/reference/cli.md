@@ -13,7 +13,7 @@ normative sources are [`spec/08-errors.md`](../../spec/08-errors.md),
 ```text
 lang run [<file.agr>] [--release] [--json] [-v] [--locked] [--offline]
          [--no-cache] [--features a,b] [-- args...]
-lang build [<file.agr>] [-o <path>] [--emit=c|ir|header] [-O0|-O1|-O2|-O3]
+lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof] [-O0|-O1|-O2|-O3]
            [--release] [--trap-frames] [--no-check-elision] [--backend=c] [--link <input>]...
            [--json] [-v] [--locked] [--offline] [--no-cache]
            [--features a,b] [-j N]
@@ -98,6 +98,7 @@ backend (`cc`, or `$CC`, invoked with explicit argv, no shell). Options:
 | `--emit=c` | Print generated C11 with `#line` directives to stdout; no `cc` invocation; cannot combine with `-o`/`--json`. |
 | `--emit=ir` | Print deterministic IR disassembly (version 6 with `@line:col`) to stdout; no `cc`; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
 | `--emit=header` | Print the deterministic generated C header declaring exported `extern "C"` functions and `@repr(c)` structs (with layout `_Static_assert`s) to stdout; no `cc`; cannot combine with `-o`/`--json`. |
+| `--emit=proof` | Print a deterministic one-line JSON proof-carrying IR certificate (`"format":"aegir-proof-certificate"`, `"schema_version":1`) for the verified optimized module to stdout: compiler version, IR version and encoded-module SHA-256, optimization settings (`opt_level`, `check_elision`), `"verified":true`, summary counts, and per-function per-elided-site entries (`name`, `index`, `pc`, emitted `opcode`, `checked_opcode`, `proof` class `overflow`/`div`/`bounds`, `elision` mechanism, `operand`, and `line`/`col` or `null`) in module function/instruction order. `-O0` or `--no-check-elision` yields an empty `functions` array with zero summary counts. No `cc`, toolchain, or temporary executable is required; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
 | `-O0` … `-O3` | Optimization level (default `-O2`). `-O0` disables front-end passes; `-O1`/`-O2` run the verified cheap optimizer and map to `cc -O1/-O2`; `-O3` maps to `cc -O3`. |
 | `--release` | Synonym for the release pipeline (level at least `-O2`). |
 | `--trap-frames` | Emit native trap-frame tracking (`rt_frame_enter`/`rt_frame_leave`/`rt_set_loc`) in optimized builds and disable small-function inlining so exact call frames are preserved. Frames are enabled by default at `-O0`; optimized native builds default to fast trap reports with only the exact first line, while the VM and reference interpreter always keep frames. |
@@ -315,7 +316,7 @@ invalid `--max-errors`, invalid lint codes, bad regex, and `--json` with
 ## Streams, diagnostics, and environment
 
 * Diagnostics, trap reports, human lint findings, usage errors, and `-v`
-  timings go to stderr. Program output, `--emit=ir|c`, `version`/`--help`,
+  timings go to stderr. Program output, `--emit=ir|c|header|proof`, `version`/`--help`,
   successful JSON results/diagnostics, package/tool JSON, and `--json`
   outputs go to stdout.
 * Human compile diagnostic format: `<path>:<line>:<col>: error[E####]:

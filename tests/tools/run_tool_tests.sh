@@ -126,6 +126,86 @@ check_rc color-invalid 2 "$LANG_BIN" --color=purple check "$TMP/bad.agr"
 check_rc max-errors-ok 1 "$LANG_BIN" --max-errors 1 check "$TMP/bad.agr"
 check_rc max-errors-bad 2 "$LANG_BIN" --max-errors 0 check "$TMP/bad.agr"
 
+# ---------------- proof-carrying IR certificate (--emit=proof) ----------------
+PROOF_SRC="$ROOT/tests/conformance/optimizer/check_elision.agr"
+check_rc proof-o2 0 "$LANG_BIN" build --emit=proof -O2 "$PROOF_SRC"
+cp "$TMP/out" "$TMP/proof_o2.json"
+check_rc proof-o2-repeat 0 "$LANG_BIN" build --emit=proof -O2 "$PROOF_SRC"
+if cmp -s "$TMP/out" "$TMP/proof_o2.json"; then pass proof-deterministic; else fail proof-deterministic; fi
+"$PYTHON" - "$TMP/proof_o2.json" <<'PY' && pass proof-o2-schema || fail proof-o2-schema "$(head -c 400 "$TMP/proof_o2.json")"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["schema_version"] == 1
+assert d["format"] == "aegir-proof-certificate"
+assert d["compiler_version"] == open("VERSION").read().strip()
+assert d["ir_version"] == 6
+sha = d["ir_sha256"]
+assert isinstance(sha, str) and len(sha) == 64
+assert all(c in "0123456789abcdef" for c in sha)
+assert d["verified"] is True
+assert d["optimization"] == {"opt_level": 2, "check_elision": True}
+assert d["module"]["functions"] >= 4
+s = d["summary"]
+assert s["elided_sites"] == s["overflow"] + s["div"] + s["bounds"]
+assert s["elided_sites"] >= 6
+assert s["overflow"] >= 2 and s["div"] >= 2 and s["bounds"] >= 2
+assert s["functions_with_elisions"] == len(d["functions"])
+idxs = [fn["index"] for fn in d["functions"]]
+assert idxs == sorted(idxs) and len(set(idxs)) == len(idxs)
+seen = {"overflow": 0, "div": 0, "bounds": 0}
+names = set()
+has_source_pos = False
+for fn in d["functions"]:
+    assert isinstance(fn["name"], str) and fn["name"]
+    assert isinstance(fn["index"], int)
+    names.add(fn["name"])
+    pcs = [site["pc"] for site in fn["elided_sites"]]
+    assert pcs and pcs == sorted(pcs) and len(set(pcs)) == len(pcs)
+    for site in fn["elided_sites"]:
+        assert site["proof"] in seen
+        seen[site["proof"]] += 1
+        assert isinstance(site["operand"], int)
+        if site["proof"] == "bounds":
+            assert site["elision"] == "unchecked_opcode"
+            assert site["checked_opcode"] in ("array_get", "array_set_local")
+            assert site["opcode"] == site["checked_opcode"] + "_nc"
+        else:
+            assert site["elision"] == "no_check_flag"
+            assert site["checked_opcode"] == site["opcode"]
+            assert site["operand"] & 1
+        assert site["line"] is None or (isinstance(site["line"], int) and site["line"] > 0)
+        assert site["col"] is None or (isinstance(site["col"], int) and site["col"] > 0)
+        if isinstance(site["line"], int) and isinstance(site["col"], int):
+            has_source_pos = True
+assert seen == {"overflow": s["overflow"], "div": s["div"], "bounds": s["bounds"]}
+assert has_source_pos
+assert {"div_pos", "bounded_inc", "main"} <= names
+main_fn = [fn for fn in d["functions"] if fn["name"] == "main"][0]
+assert {site["proof"] for site in main_fn["elided_sites"]} == {"overflow", "div", "bounds"}
+PY
+check_rc proof-emit-space 0 "$LANG_BIN" build --emit proof -O2 "$PROOF_SRC"
+if cmp -s "$TMP/out" "$TMP/proof_o2.json"; then pass proof-emit-space-same; else fail proof-emit-space-same; fi
+if (cd "$TMP" && env CC=/bin/false "$LANG_BIN" build --emit=proof -O2 "$PROOF_SRC" > "$TMP/proof_nocc.json" 2>"$TMP/proof_nocc.err") && cmp -s "$TMP/proof_o2.json" "$TMP/proof_nocc.json" && [ ! -e "$TMP/build" ]; then pass proof-no-cc; else fail proof-no-cc "$(cat "$TMP/proof_nocc.err")"; fi
+check_rc proof-o0 0 "$LANG_BIN" build --emit=proof -O0 "$PROOF_SRC"
+"$PYTHON" - "$TMP/out" <<'PY' && pass proof-o0-empty || fail proof-o0-empty "$(cat "$TMP/out")"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["schema_version"] == 1 and d["verified"] is True
+assert d["optimization"] == {"opt_level": 0, "check_elision": True}
+assert d["summary"] == {"functions_with_elisions": 0, "elided_sites": 0,
+                        "overflow": 0, "div": 0, "bounds": 0}
+assert d["functions"] == []
+PY
+check_rc proof-no-elision 0 "$LANG_BIN" build --emit=proof -O2 --no-check-elision "$PROOF_SRC"
+"$PYTHON" - "$TMP/out" <<'PY' && pass proof-no-elision-empty || fail proof-no-elision-empty "$(cat "$TMP/out")"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["optimization"] == {"opt_level": 2, "check_elision": False}
+assert d["summary"]["elided_sites"] == 0 and d["functions"] == []
+PY
+check_rc proof-json-conflict 2 "$LANG_BIN" build --emit=proof --json "$PROOF_SRC"
+check_rc proof-bad-mode 2 "$LANG_BIN" build --emit=proofs "$PROOF_SRC"
+
 # ---------------- fmt ----------------
 cat > "$TMP/raw.agr" <<'AGR'
 // header comment 😀

@@ -34,10 +34,11 @@ artifacts), then:
 The default output path is `build/<config>/<stem>` (`config` is `debug` for
 `-O0`, otherwise `release`); `-o <path>` overrides it. `--emit=c` prints the
 generated C to stdout, `--emit=ir` prints the stable textual IR disassembly,
-and `--emit=header` prints the generated C header (§11.4); all three do not
-invoke the C compiler. `--backend=c` is the only
-backend in M2 (other backend names are usage errors, exit 2). `--link` may be
-repeated up to 16 times.
+`--emit=header` prints the generated C header (§11.4), and `--emit=proof`
+prints the deterministic JSON proof-carrying IR certificate (§17.10 of
+`spec/tooling.md`); all four do not invoke the C compiler. `--backend=c` is the
+only backend in M2 (other backend names are usage errors, exit 2). `--link`
+may be repeated up to 16 times.
 
 `lang run <file.agr>` executes the verified bytecode on the dev VM;
 `lang run --release <file.agr>` builds through the native pipeline into a
