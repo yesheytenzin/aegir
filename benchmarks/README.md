@@ -55,6 +55,7 @@ Aegir) so compilers cannot constant-fold the benchmark loops away.
 | Stdlib Vec/collections | `benchmarks/vec` | 8M pre-sized `Vec[i64]` push/get/iterate operations |
 | Strings | `benchmarks/strings` | 40M byte scans over a concatenated immutable `str` |
 | Generic dispatch | `benchmarks/generics` | 5M monomorphized generic struct/function operations |
+| Hashing / modulo | `benchmarks/hash` | 4.5M multiply-add-modulo recurrence iterations |
 
 JSON parsing, RC/destructor benchmarks, and package-cache compile benchmarks
 remain future corpus additions. `benchmarks/results/summary.md` records the

@@ -104,6 +104,7 @@ threads = 1.25
 vec = 3.50
 strings = 1.25
 generics = 1.25
+hash = 1.25
 
 [runtime_regression_ratio_rust]
 arith = 1.25
@@ -113,3 +114,4 @@ threads = 1.25
 vec = 3.20
 strings = 1.25
 generics = 1.25
+hash = 1.25

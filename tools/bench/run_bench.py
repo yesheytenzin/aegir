@@ -19,7 +19,7 @@ except Exception:  # pragma: no cover
     tomllib = None
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-BENCHMARKS = ["arith", "fib", "struct", "threads", "vec", "strings", "generics"]
+BENCHMARKS = ["arith", "fib", "struct", "threads", "vec", "strings", "generics", "hash"]
 DEFAULT_STRICT_C = 1.10
 DEFAULT_STRICT_RUST = 1.15
 
