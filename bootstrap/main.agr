@@ -105,7 +105,8 @@ i64 load_module(str path, str entry_dir, str stdlib_root, &mut ModTab mt, &mut S
             p = p + 1;
             if (tok_kind_m(tt, p) != 1) {
                 i64 off = tok_start_m(tt, p);
-                report_diag(tt.path, tt.src, off, "E0202", "expected token: expected module path segment");
+                report_diag(tt.path, tt.src, off, "E0202",
+                    "expected token: expected module path segment");
                 buf_free(pending);
                 return 0 - 1;
             }

@@ -556,8 +556,7 @@ i64 parse_primary(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab 
             }
             i64 astart = list_append_buf(lt, items, count);
             buf_free(items);
-            return ast_add(at, 14, var_off, astart, count, 0, 0, 0, name_off, 0 - 1, name,
-                variant);
+            return ast_add(at, 14, var_off, astart, count, 0, 0, 0, name_off, 0 - 1, name, variant);
         }
         if (next == 10) {
             return parse_call_args(ss, tt, cur, tyt, st, ft, lt, at, name, type_arg, name_off);
@@ -757,8 +756,7 @@ i64 parse_step(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
         }
         i64 op_off = p_start(tt, cur);
         if (!node_is_lvalue(at, e)) {
-            perr(tt, at, op_off, "E0202",
-                "expected token: assignment target must be an lvalue");
+            perr(tt, at, op_off, "E0202", "expected token: assignment target must be an lvalue");
             return 0 - 1;
         }
         p_adv(tt, cur);
@@ -1046,8 +1044,8 @@ i64 parse_stmt(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
             }
             i64 bstart = list_append_buf(lt, binds, nbinds);
             buf_free(binds);
-            i64 arm = ast_add(at, 32, vname_off, 0, armbody, bstart, nbinds, 0, tname_off, 0,
-                tname, vname);
+            i64 arm = ast_add(at, 32, vname_off, 0, armbody, bstart, nbinds, 0, tname_off, 0, tname,
+                vname);
             buf_reserve(arms, narms + 1);
             slot_store[i64](arms, narms, arm);
             narms = narms + 1;
@@ -1062,7 +1060,8 @@ i64 parse_stmt(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
     }
     if (k == 65) {
         i64 off = p_start(tt, cur);
-        perr(tt, at, off, "E0204", "declaration not allowed here: enum declaration is not allowed here");
+        perr(tt, at, off, "E0204",
+            "declaration not allowed here: enum declaration is not allowed here");
         return 0 - 1;
     }
     i64 e = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
@@ -1077,8 +1076,7 @@ i64 parse_stmt(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
         }
         i64 op_off = p_start(tt, cur);
         if (!node_is_lvalue(at, e)) {
-            perr(tt, at, op_off, "E0202",
-                "expected token: assignment target must be an lvalue");
+            perr(tt, at, op_off, "E0202", "expected token: assignment target must be an lvalue");
             return 0 - 1;
         }
         p_adv(tt, cur);
@@ -1143,8 +1141,7 @@ i64 parse_struct(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab t
         i64 j = ffirst;
         while (j < st.nf) {
             if (slot_load[i64](st.fname, j) == fname) {
-                perr(tt, at, fname_off, "E0302",
-                    "duplicate declaration: duplicate struct field");
+                perr(tt, at, fname_off, "E0302", "duplicate declaration: duplicate struct field");
                 return 0 - 1;
             }
             j = j + 1;
@@ -1153,8 +1150,7 @@ i64 parse_struct(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab t
             return 0 - 1;
         }
         if (count >= 16) {
-            perr(tt, at, ftype_off, "E0205",
-                "limit exceeded: too many struct fields (max 16)");
+            perr(tt, at, ftype_off, "E0205", "limit exceeded: too many struct fields (max 16)");
             return 0 - 1;
         }
         ast_meta_put(at.foff, st.nf, ftype_off);
@@ -1204,8 +1200,7 @@ i64 parse_enum(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
         i64 j = vfirst;
         while (j < st.nv) {
             if (slot_load[i64](st.vname, j) == vname) {
-                perr(tt, at, vname_off, "E0302",
-                    "duplicate declaration: duplicate enum variant");
+                perr(tt, at, vname_off, "E0302", "duplicate declaration: duplicate enum variant");
                 return 0 - 1;
             }
             j = j + 1;
@@ -1271,8 +1266,7 @@ i64 parse_enum(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
         return 0 - 1;
     }
     if (count == 0) {
-        perr(tt, at, close_off, "E0202",
-            "expected token: expected variant declaration");
+        perr(tt, at, close_off, "E0202", "expected token: expected variant declaration");
         return 0 - 1;
     }
     struct_set_count(st, sidx, count);
@@ -1296,8 +1290,7 @@ i64 parse_drop(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
     str tn = str_get(ss, tname);
     i64 synth = str_intern(ss, str_concat("drop$", tn));
     if (func_find(ft, synth) >= 0) {
-        perr(tt, at, tname_off, "E0349",
-            "invalid drop declaration: duplicate drop declaration");
+        perr(tt, at, tname_off, "E0349", "invalid drop declaration: duplicate drop declaration");
         return 0 - 1;
     }
     i64 pfirst = ft.np;
@@ -1339,8 +1332,7 @@ i64 parse_extern(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab t
         return 0 - 1;
     }
     if (func_find(ft, name) >= 0) {
-        perr(tt, at, name_off, "E0302",
-            "duplicate declaration: duplicate function declaration");
+        perr(tt, at, name_off, "E0302", "duplicate declaration: duplicate function declaration");
         return 0 - 1;
     }
     if (builtin_lookup(ss, name) >= 0) {
@@ -1408,8 +1400,7 @@ i64 parse_function(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab
         return 0 - 1;
     }
     if (func_find(ft, name) >= 0) {
-        perr(tt, at, name_off, "E0302",
-            "duplicate declaration: duplicate function declaration");
+        perr(tt, at, name_off, "E0302", "duplicate declaration: duplicate function declaration");
         return 0 - 1;
     }
     if (builtin_lookup(ss, name) >= 0) {

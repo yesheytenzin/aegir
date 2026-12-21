@@ -387,7 +387,8 @@ void report_diag(str path, str src, i64 offset, str code, str msg) {
         if (str_len(pth) == 0) {
             pth = "langc";
         }
-        str full = str_concat(pth, str_concat(": error[", str_concat(code, str_concat("]: ", msg))));
+        str full = str_concat(pth, str_concat(": error[", str_concat(code, str_concat("]: ",
+            msg))));
         eprint_str(full);
         eprint_nl();
         return;
@@ -832,8 +833,8 @@ i64 span_sub(i64 packed) {
 }
 
 // AST node storage. `off` is the primary source byte offset of the node.
-i64 ast_add(&mut AstTab at, i64 kind, i64 off, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 ty,
-    i64 s1, i64 s2) {
+i64 ast_add(&mut AstTab at, i64 kind, i64 off, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 ty, i64
+    s1, i64 s2) {
     i64 idx = at.n;
     i64 slot = idx + 1;
     buf_reserve(at.kind, slot);
