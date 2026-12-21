@@ -4171,7 +4171,11 @@ i32 main() {
 }
 ```
 
-Expected output: `7`.
+Expected output:
+
+```text
+7
+```
 
 Spec: §10.8, §01.5, §02.19.
 
@@ -4211,7 +4215,11 @@ i32 main() {
 }
 ```
 
-Expected output: `2`.
+Expected output:
+
+```text
+2
+```
 
 Spec: §10.7, §03.13.
 
