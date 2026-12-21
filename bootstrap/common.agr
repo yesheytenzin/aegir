@@ -325,7 +325,7 @@ str diag_base(str code) {
         return "invalid match";
     }
     if (str_eq(code, "E0327")) {
-        return "reference type is only allowed as a parameter type";
+        return "reference type is only allowed as a parameter, local, or return type";
     }
     if (str_eq(code, "E0328")) {
         return "invalid field or payload type";

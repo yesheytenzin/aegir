@@ -77,7 +77,7 @@ i64 parse_type(&mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
     if (p_kind(tt, cur) == 32) {
         if (allow_ref == 0) {
             perr(tt, at, ty_off, "E0327",
-                "reference type is only allowed as a parameter type");
+                "reference type is only allowed as a parameter, local, or return type");
             return 0 - 1;
         }
         is_ref = 1;
