@@ -14,9 +14,10 @@ A block is `{` followed by zero or more block items and `}`.
   `break`, or `continue`), later items in that block are not executed.
 * If a block has no control transfer, control continues with the next item
   after the block.
-* Statements after a `return`, `break`, or `continue` in the same block are
-  **unreachable**: they are still parsed and typechecked (so errors in them are
-  reported) but are never executed. M1 has no unreachable-code diagnostic.
+* Statements after a `return`, `break`, `continue`, or `goto` in the same block
+  are **unreachable**: they are still parsed and typechecked (so errors in
+  them are reported) but are never executed. M1 has no unreachable-code
+  diagnostic (the linter reports `W0102`).
 * Variables declared in a block are fresh bindings each time the block is
   entered (including each `while` iteration); their move state starts unmoved.
   Moving an outer non-Copy variable in a nested block updates the outer
@@ -249,15 +250,18 @@ of the four forms (`while`, `for`, `loop`, `do ... while`):
   `while`/`do`, the step of `for` (then its condition), or the top of `loop`.
 * A loop statement may carry a label: `name: while (...)`, `name: for (...)`,
   `name: loop ...`, or `name: do { ... } while (...);` where `name` is an
-  ordinary identifier (contextual, not a keyword). The label is visible only
-  within the labeled loop's body (including nested blocks and nested loops).
-  Labels on sibling (non-nested) loops may be reused; a label that duplicates
-  an enclosing active loop label is `E0354` at the inner label identifier.
+  ordinary identifier (contextual, not a keyword). The loop label is visible
+  only within the labeled loop's body (including nested blocks and nested
+  loops) for `break`/`continue`. Labels on sibling (non-nested) loops may be
+  reused; a label that duplicates an enclosing active loop label is `E0354` at
+  the inner label identifier.
 * `break name;` and `continue name;` target the enclosing labeled loop with
   that identifier, skipping any inner loops. If no enclosing loop has that
   label (including when outside all loops) the jump is `E0354` at the label
-  identifier. A statement label must precede one of the four loop keywords;
-  a label before any other statement/token is `E0354` at the label identifier.
+  identifier. Only a label immediately before `while`, `for`, `loop`, or `do`
+  is a loop label; any label before another statement is a general statement
+  label (`§05.18`) and is not a `break`/`continue` target (naming it in
+  `break`/`continue` is `E0354`).
 * An **unlabeled** `break`/`continue` is valid only if it appears lexically
   inside the body of at least one loop (including nested `if`/blocks there).
   Outside all loops it is `E0309` at the keyword (for example directly in a
@@ -314,6 +318,8 @@ The predicate `guarantees_return(S)` for a statement `S` is defined exactly as:
 | `loop B` | **false** (always; even `loop { return x; }` is not analyzed) |
 | `do B while (c)` | **false** (always; even a body that always returns is not analyzed) |
 | `match (e) { P => B, ... }` | **true** iff there is at least one arm and every arm body `B` satisfies `guarantees_return(B) == true` (match is exhaustive; this conservative rule also applies to arms with guards, since all arms return regardless of which is selected) |
+| `LabeledStmt` (`label: S`) | `guarantees_return(S)` (a label does not change structured return analysis) |
+| `goto label;` | **false** |
 | `LocalDecl`, `AssignStmt`, `ExprStmt`, `EmptyStmt`, `break`, `continue`, `defer` | **false** |
 
 A non-`void` function body is a `Block`; it MUST satisfy
@@ -358,8 +364,9 @@ transfer statement.
 | invalid operand type for compound assignment | `E0314` |
 | non-bool condition | `E0307` |
 | unlabeled `break`/`continue` outside any loop body | `E0309` |
-| duplicate active loop label, unknown labeled jump, or label before a non-loop | `E0354` |
+| duplicate/conflicting general or loop label, unknown/ambiguous `goto` target, or unknown labeled `break`/`continue` target | `E0354` |
 | loop contract clause on `loop`/`do ... while` | `E0355` |
+| invalid `goto` (jumps into a nested scope, bypasses/re-enters a local/constant/defer declaration, or `goto` inside a `defer` body via `E0357`) | `E0361` |
 | invalid `defer` placement, control transfer out of defer body, or non-Copy outer reference in defer | `E0357` |
 | invalid return form/type | `E0308` |
 | missing guaranteed return | `E0312` |
@@ -609,11 +616,13 @@ are required (a local declaration directly as the defer body is `E0204`).
   that unwinding do NOT run. Traps are never catchable or unwound in Aegir.
 * **Restrictions and diagnostics (`E0357`):**
   * A deferred body MUST NOT transfer control out of itself: `return`,
-    `?`, or `break`/`continue` targeting a loop outside the deferred body is
-    `E0357` at the control-transfer keyword (`return`/`break`/`continue`) or
-    at the `?` token. `break`/`continue` that target a loop wholly defined
-    inside the deferred body are allowed (for example a `while` loop inside
-    `defer { ... }`), and normal fall-through of the deferred body simply
+    `?`, `break`/`continue` targeting a loop outside the deferred body, or
+    any `goto` is `E0357` at the control-transfer keyword (`return`/
+    `break`/`continue`/`goto`) or at the `?` token. `break`/`continue` that
+    target a loop wholly defined inside the deferred body are allowed (for
+    example a `while` loop inside `defer { ... }`); `goto` is rejected
+    everywhere in a deferred body because deferred bodies are lowered at
+    multiple exit sites, and normal fall-through of the deferred body simply
     completes the deferred action.
   * Because deferred bodies run later, a deferred body MUST NOT reference
     (read, assign, borrow, move, or pass) a non-Copy local variable or
@@ -638,3 +647,78 @@ are required (a local declaration directly as the defer body is `E0204`).
   No new bytecode opcode, bytecode format version, or runtime ABI change is
   introduced; VM, native C emitter, and reference interpreter share identical
   observable evaluation order and trap behavior.
+
+
+## §05.18 `goto` statements and general statement labels
+
+`goto label;` (grammar `goto_stmt`) transfers control within the enclosing
+function to the statement carrying `label:`; `label: statement` (grammar
+`labeled_stmt`) is a general statement label when the statement is not a loop
+header (`§05.8`). Labels are contextual identifiers `label` written
+`identifier ":"`; `goto` is a reserved keyword (`§01.5`).
+
+* **Function-scoped target namespace:** labels do not cross function
+  boundaries; a `goto` naming no label in its own function (including a label
+  in another function) is `E0354` at the target identifier. General labels are
+  unique across the entire function (including nested blocks/loops), and a
+  general label MUST NOT share a name with any loop label in the function
+  (either conflict is `E0354` at the later/conflicting label identifier).
+  Loop labels on sibling loops may still reuse a name (`§05.8`); a `goto` whose
+  name matches more than one loop label is ambiguous and is `E0354` at the
+  target identifier. A label on a loop is both its loop label (for
+  `break`/`continue`) and a `goto` target.
+* **Labels do not introduce scopes or values:** `label: statement` executes
+  `statement`; `label:` may precede any statement (including a block, `if`,
+  `match`, `loop`, `return`, `goto`, empty `;`, or another label) but not a
+  local/constant declaration (`E0204` at the declaration). A label on a loop
+  targets the loop statement entry (including entry contract checks and, for
+  `for`, its initializer); a label on a block targets entry to the block.
+* **Scope entry rule:** a `goto` may jump to a label in the same lexical
+  scope or an enclosing statement/block scope (exiting zero or more inner
+  scopes), but MUST NOT jump into a nested block or control-flow body (an
+  `if`/`else` arm, loop body, match arm, unchecked block, or defer body) or
+  sideways between sibling scopes. Violations are `E0361` at the `goto`
+  keyword. Thus `goto` from inside a loop/block to an outer label exits the
+  inner scopes cleanly, while a target label inside such a scope is rejected.
+* **Initialization/cleanup boundary rule:** within the label's target scope, a
+  forward `goto` MUST NOT skip a direct local declaration, block constant, or
+  `defer` statement, and a backward `goto` MUST NOT re-enter one (re-executing
+  a declaration in the same scope would overwrite a live drop-managed local or
+  bypass mandatory initialization, and re-registering a `defer` would duplicate
+  cleanup). Both are `E0361` at the `goto` keyword. Declarations inside nested
+  scopes that are skipped are never initialized; declarations inside scopes
+  that are exited via `goto` are cleaned normally.
+* **Cleanup on jumps:** leaving scopes via `goto` runs all active `defer`
+  bodies and destructors for every exited block/loop/`for`-initializer scope in
+  reverse registration order, exactly like `break`/`continue`/`return` cleanup
+  (`§05.17`, `§07.9`), before control reaches the target label. Cleanup of
+  scopes that remain active at the target is not run. A `goto` that stays
+  within the same scope runs no cleanup. A trap during cleanup aborts without
+  running remaining cleanups.
+* **Ownership and moves:** `goto` does not introduce new syntax for
+  ownership; ordinary move/borrow rules apply on the checked path. A
+  backward `goto` (target textually/lexically before the jump, including a
+  jump to an enclosing label on a loop or enclosing statement) forms a cycle;
+  like a loop (`§07.3`), a non-Copy variable declared before/at the target
+  MUST NOT be moved in any statement of the cycle (`E0401` at the moving
+  expression, detail "cannot move outer value across a backward goto") and
+  outer move state after the target is conservatively preserved. Variables
+  declared inside exited scopes are fresh on each entry and may be moved.
+  Borrows active at a target remain active; the linear borrow conflict rules
+  (`E0402`–`E0407`) apply at each statement.
+* **`defer` interaction:** any `goto` inside a deferred body is `E0357` at
+  the `goto` keyword (`§05.17`); labels inside a deferred body cannot be
+  targeted from outside because the defer body is a nested scope. A `goto`
+  outside cannot jump over a `defer` in its target scope (the boundary rule
+  rejects it), but jumping out of scopes whose registered defers then run
+  them as cleanup.
+* **Contracts and guaranteed return:** `goto` is not analyzed by guaranteed
+  return (`§05.10`): a `goto` statement is `false`; a labeled statement
+  (`label: S`) has the return guarantee of `S`. Contract clauses remain
+  attached to loops/functions and are not affected by labels; jumping into a
+  labeled loop entry re-evaluates its entry contract checks, and jumping out
+  of a contracted loop via `goto` skips post-iteration checks like `break`.
+  `goto` never traps itself.
+* **Bootstrap subset:** `goto` and general statement labels are excluded from
+  `bootstrap/` (`spec/bootstrap.md` §19): the bootstrap lexer reserves `goto`
+  and the parser rejects `goto`/general labels as outside the subset.

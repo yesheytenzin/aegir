@@ -212,13 +212,14 @@ base_message() {
         E0351) echo "invalid attribute or layout" ;;
         E0352) echo "invalid constant declaration or use" ;;
         E0353) echo "floating-point literal out of range for type" ;;
-        E0354) echo "invalid loop label" ;;
+        E0354) echo "invalid label" ;;
         E0355) echo "contracts are only supported on while and for loops" ;;
         E0356) echo "match arm type mismatch" ;;
         E0357) echo "invalid defer statement" ;;
         E0358) echo "invalid global declaration or use" ;;
         E0359) echo "invalid function prototype" ;;
         E0360) echo "invalid format specifier" ;;
+        E0361) echo "invalid goto statement" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;

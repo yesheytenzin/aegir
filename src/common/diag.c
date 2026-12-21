@@ -108,6 +108,7 @@ const char *diag_code_str(DiagCode code) {
     case E0358: return "E0358";
     case E0359: return "E0359";
     case E0360: return "E0360";
+    case E0361: return "E0361";
     }
     return "";
 }
@@ -183,13 +184,14 @@ const char *diag_base_message(DiagCode code) {
     case E0351: return "invalid attribute or layout";
     case E0352: return "invalid constant declaration or use";
     case E0353: return "floating-point literal out of range for type";
-    case E0354: return "invalid loop label";
+    case E0354: return "invalid label";
     case E0355: return "contracts are only supported on while and for loops";
     case E0356: return "match arm type mismatch";
     case E0357: return "invalid defer statement";
     case E0358: return "invalid global declaration or use";
     case E0359: return "invalid function prototype";
     case E0360: return "invalid format specifier";
+    case E0361: return "invalid goto statement";
     }
     return "";
 }

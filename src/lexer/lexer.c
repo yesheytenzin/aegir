@@ -54,6 +54,7 @@ static const char *keyword_for(const uint8_t *s, size_t len, TokenKind *out) {
         {"loop", 4, TK_KW_LOOP},
         {"do", 2, TK_KW_DO},
         {"defer", 5, TK_KW_DEFER},
+        {"goto", 4, TK_KW_GOTO},
         {"return", 6, TK_KW_RETURN},
         {"break", 5, TK_KW_BREAK},
         {"continue", 8, TK_KW_CONTINUE},

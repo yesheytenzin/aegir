@@ -1,0 +1,8 @@
+// bootstrap-expect-error: E0201
+// bootstrap-expect-span: 6:5
+// bootstrap-expect-message: unexpected token
+// bootstrap-host-accepts
+i32 main() {
+    lbl: print_i32(1);
+    return 0;
+}

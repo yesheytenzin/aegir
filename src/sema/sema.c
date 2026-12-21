@@ -168,6 +168,8 @@ typedef struct Sema {
     uint32_t loop_ids[SEMA_MAX_LOOPS];
     size_t loop_top;
     uint32_t loop_depth;
+    size_t goto_limits[SEMA_MAX_LOOPS];
+    size_t goto_top;
     struct {
         size_t cutoff;
         size_t loop_watermark;
@@ -1257,6 +1259,8 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
         st->u.while_s.has_label = in->u.while_s.has_label;
         st->u.while_s.label = in->u.while_s.label;
         st->u.while_s.loop_id = in->u.while_s.loop_id;
+        st->u.while_s.label_id = 0;
+        st->u.while_s.has_backward_goto = false;
         break;
     case ST_RETURN:
         st->u.return_s.value = clone_expr(s, in->u.return_s.value);
@@ -1302,6 +1306,8 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
         st->u.for_s.has_label = in->u.for_s.has_label;
         st->u.for_s.label = in->u.for_s.label;
         st->u.for_s.loop_id = in->u.for_s.loop_id;
+        st->u.for_s.label_id = 0;
+        st->u.for_s.has_backward_goto = false;
         break;
     case ST_DEFER:
         st->u.defer_s.body = clone_stmt(s, in->u.defer_s.body);
@@ -1321,6 +1327,8 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
         st->u.loop_s.has_label = in->u.loop_s.has_label;
         st->u.loop_s.label = in->u.loop_s.label;
         st->u.loop_s.loop_id = in->u.loop_s.loop_id;
+        st->u.loop_s.label_id = 0;
+        st->u.loop_s.has_backward_goto = false;
         break;
     case ST_DO_WHILE:
         st->u.do_s.body = clone_stmt(s, in->u.do_s.body);
@@ -1328,6 +1336,19 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
         st->u.do_s.has_label = in->u.do_s.has_label;
         st->u.do_s.label = in->u.do_s.label;
         st->u.do_s.loop_id = in->u.do_s.loop_id;
+        st->u.do_s.label_id = 0;
+        st->u.do_s.has_backward_goto = false;
+        break;
+    case ST_LABEL:
+        st->u.label_s.label = in->u.label_s.label;
+        st->u.label_s.body = clone_stmt(s, in->u.label_s.body);
+        st->u.label_s.label_id = 0;
+        st->u.label_s.has_backward_goto = false;
+        break;
+    case ST_GOTO:
+        st->u.goto_s.label = in->u.goto_s.label;
+        st->u.goto_s.kw_offset = in->u.goto_s.kw_offset;
+        st->u.goto_s.label_id = 0;
         break;
     }
     return st;
@@ -2671,6 +2692,12 @@ static bool consume_value(Sema *s, Expr *e) {
                      "cannot move outer value inside loop");
             return false;
         }
+        if (s->goto_top > 0 &&
+            (size_t)slot < s->goto_limits[s->goto_top - 1]) {
+            diag_set(s->diag, E0401, e->span.offset,
+                     "cannot move outer value across a backward goto");
+            return false;
+        }
         if (has_borrow_any(s, slot)) {
             diag_set(s->diag, E0402, e->span.offset, NULL);
             return false;
@@ -2726,6 +2753,12 @@ static bool consume_value(Sema *s, Expr *e) {
             (size_t)slot < s->loop_limits[s->loop_top - 1]) {
             diag_set(s->diag, E0401, e->span.offset,
                      "cannot move outer value inside loop");
+            return false;
+        }
+        if (s->goto_top > 0 &&
+            (size_t)slot < s->goto_limits[s->goto_top - 1]) {
+            diag_set(s->diag, E0401, e->span.offset,
+                     "cannot move outer value across a backward goto");
             return false;
         }
         if (has_borrow_any(s, slot)) {
@@ -4984,6 +5017,8 @@ static bool guarantees_return(const Stmt *st) {
         return true;
     case ST_UNCHECKED:
         return guarantees_return(st->u.unchecked_s.body);
+    case ST_LABEL:
+        return guarantees_return(st->u.label_s.body);
     default:
         return false;
     }
@@ -5267,11 +5302,14 @@ static bool check_contract_clause(Sema *s, ContractClause *cl,
 
 static bool check_block_items(Sema *s, Stmt *block) {
     size_t i;
+    size_t goto_mark = s->goto_top;
     for (i = 0; i < block->u.block.count; i++) {
         if (!check_stmt(s, block->u.block.items[i])) {
+            s->goto_top = goto_mark;
             return false;
         }
     }
+    s->goto_top = goto_mark;
     return true;
 }
 
@@ -6183,6 +6221,428 @@ cleanup:
     return ok;
 }
 
+typedef struct GotoPrepScope {
+    struct GotoPrepScope *parent;
+    uint8_t *decl;
+    size_t nitems;
+    size_t cap;
+} GotoPrepScope;
+
+typedef struct GotoPrepLabel {
+    Ident name;
+    Stmt *stmt;
+    size_t offset;
+    bool is_loop;
+    GotoPrepScope *scope;
+    size_t item_idx;
+    uint32_t id;
+    bool backward;
+} GotoPrepLabel;
+
+typedef struct GotoPrepUse {
+    Stmt *stmt;
+    Ident name;
+    size_t label_offset;
+    size_t kw_offset;
+    GotoPrepScope **path_scopes;
+    size_t *path_items;
+    size_t path_len;
+} GotoPrepUse;
+
+typedef struct GotoPrep {
+    Sema *s;
+    GotoPrepLabel *labels;
+    size_t nlabels;
+    size_t labels_cap;
+    GotoPrepUse *uses;
+    size_t nuses;
+    size_t uses_cap;
+    uint32_t next_id;
+    GotoPrepScope *frame_scopes[SEMA_MAX_SCOPES];
+    size_t frame_items[SEMA_MAX_SCOPES];
+    size_t depth;
+    bool in_defer;
+} GotoPrep;
+
+static GotoPrepScope *goto_prep_new_scope(GotoPrep *gp,
+                                          GotoPrepScope *parent) {
+    GotoPrepScope *sc =
+        (GotoPrepScope *)arena_alloc(gp->s->arena, sizeof(GotoPrepScope));
+    sc->parent = parent;
+    sc->decl = NULL;
+    sc->nitems = 0;
+    sc->cap = 0;
+    return sc;
+}
+
+static void goto_prep_mark_item(GotoPrep *gp, GotoPrepScope *sc, size_t idx,
+                                bool is_decl) {
+    if (idx >= sc->cap) {
+        size_t new_cap = sc->cap == 0 ? 16u : sc->cap * 2u;
+        while (new_cap <= idx) {
+            if (new_cap > SIZE_MAX / 2u) {
+                new_cap = idx + 1u;
+                break;
+            }
+            new_cap *= 2u;
+        }
+        sc->decl = (uint8_t *)arena_grow(gp->s->arena, sc->decl,
+                                         sc->cap > sc->nitems ? sc->nitems
+                                                              : sc->cap,
+                                         new_cap, sizeof(uint8_t));
+        sc->cap = new_cap;
+    }
+    if (idx + 1u > sc->nitems) {
+        sc->nitems = idx + 1u;
+    }
+    if (is_decl) {
+        sc->decl[idx] = 1;
+    }
+}
+
+static bool goto_prep_scope_has_decl(const GotoPrepScope *sc, size_t idx) {
+    if (sc == NULL || idx >= sc->nitems || sc->decl == NULL) {
+        return false;
+    }
+    return sc->decl[idx] != 0;
+}
+
+static void goto_prep_set_label_id(Stmt *st, uint32_t id) {
+    if (st->kind == ST_LABEL) {
+        st->u.label_s.label_id = id;
+    } else if (st->kind == ST_WHILE) {
+        st->u.while_s.label_id = id;
+    } else if (st->kind == ST_FOR) {
+        st->u.for_s.label_id = id;
+    } else if (st->kind == ST_LOOP) {
+        st->u.loop_s.label_id = id;
+    } else if (st->kind == ST_DO_WHILE) {
+        st->u.do_s.label_id = id;
+    }
+}
+
+static void goto_prep_set_backward(Stmt *st) {
+    if (st->kind == ST_LABEL) {
+        st->u.label_s.has_backward_goto = true;
+    } else if (st->kind == ST_WHILE) {
+        st->u.while_s.has_backward_goto = true;
+    } else if (st->kind == ST_FOR) {
+        st->u.for_s.has_backward_goto = true;
+    } else if (st->kind == ST_LOOP) {
+        st->u.loop_s.has_backward_goto = true;
+    } else if (st->kind == ST_DO_WHILE) {
+        st->u.do_s.has_backward_goto = true;
+    }
+}
+
+static bool goto_prep_add_label(GotoPrep *gp, Ident name, size_t offset,
+                                bool is_loop, Stmt *stmt,
+                                GotoPrepScope *scope, size_t item_idx) {
+    size_t i;
+    for (i = 0; i < gp->nlabels; i++) {
+        GotoPrepLabel *old = &gp->labels[i];
+        if (!ident_eq(old->name, name)) {
+            continue;
+        }
+        if (!is_loop && !old->is_loop) {
+            diag_set(gp->s->diag, E0354, offset, "duplicate label");
+            return false;
+        }
+        if (!is_loop && old->is_loop) {
+            diag_set(gp->s->diag, E0354, offset,
+                     "label conflicts with a loop label");
+            return false;
+        }
+        if (is_loop && !old->is_loop) {
+            diag_set(gp->s->diag, E0354, offset,
+                     "loop label conflicts with a general label");
+            return false;
+        }
+    }
+    if (gp->nlabels == gp->labels_cap) {
+        size_t new_cap = gp->labels_cap == 0 ? 8u : gp->labels_cap * 2u;
+        gp->labels = (GotoPrepLabel *)arena_grow(
+            gp->s->arena, gp->labels, gp->nlabels, new_cap,
+            sizeof(GotoPrepLabel));
+        gp->labels_cap = new_cap;
+    }
+    {
+        GotoPrepLabel *lb = &gp->labels[gp->nlabels++];
+        lb->name = name;
+        lb->stmt = stmt;
+        lb->offset = offset;
+        lb->is_loop = is_loop;
+        lb->scope = scope;
+        lb->item_idx = item_idx;
+        lb->id = gp->next_id++;
+        lb->backward = false;
+        goto_prep_set_label_id(stmt, lb->id);
+    }
+    return true;
+}
+
+static bool goto_prep_add_use(GotoPrep *gp, Stmt *st) {
+    GotoPrepUse *u;
+    size_t i;
+    if (gp->in_defer) {
+        diag_set(gp->s->diag, E0357, st->u.goto_s.kw_offset,
+                 "goto is not allowed inside a defer body");
+        return false;
+    }
+    if (gp->nuses == gp->uses_cap) {
+        size_t new_cap = gp->uses_cap == 0 ? 8u : gp->uses_cap * 2u;
+        gp->uses = (GotoPrepUse *)arena_grow(
+            gp->s->arena, gp->uses, gp->nuses, new_cap,
+            sizeof(GotoPrepUse));
+        gp->uses_cap = new_cap;
+    }
+    u = &gp->uses[gp->nuses++];
+    memset(u, 0, sizeof(*u));
+    u->stmt = st;
+    u->name = st->u.goto_s.label;
+    u->label_offset = st->u.goto_s.label.offset;
+    u->kw_offset = st->u.goto_s.kw_offset;
+    u->path_len = gp->depth;
+    if (gp->depth > 0) {
+        u->path_scopes = (GotoPrepScope **)arena_alloc(
+            gp->s->arena, gp->depth * sizeof(GotoPrepScope *));
+        u->path_items = (size_t *)arena_alloc(
+            gp->s->arena, gp->depth * sizeof(size_t));
+        for (i = 0; i < gp->depth; i++) {
+            u->path_scopes[i] = gp->frame_scopes[i];
+            u->path_items[i] = gp->frame_items[i];
+        }
+    }
+    return true;
+}
+
+static bool goto_prep_visit_stmt(GotoPrep *gp, Stmt *st,
+                                 GotoPrepScope *scope, size_t item_idx);
+
+static bool goto_prep_visit_block(GotoPrep *gp, Stmt *block,
+                                  GotoPrepScope *scope) {
+    size_t i;
+    if (gp->depth >= SEMA_MAX_SCOPES) {
+        internal_error_fatal("goto prepass scope overflow");
+    }
+    gp->frame_scopes[gp->depth] = scope;
+    gp->frame_items[gp->depth] = 0;
+    gp->depth++;
+    for (i = 0; i < block->u.block.count; i++) {
+        Stmt *item = block->u.block.items[i];
+        gp->frame_items[gp->depth - 1] = i;
+        goto_prep_mark_item(gp, scope, i,
+                            item->kind == ST_LOCAL ||
+                            item->kind == ST_CONST ||
+                            item->kind == ST_DEFER);
+        if (!goto_prep_visit_stmt(gp, item, scope, i)) {
+            return false;
+        }
+    }
+    gp->depth--;
+    return true;
+}
+
+static bool goto_prep_visit_body(GotoPrep *gp, Stmt *body,
+                                 GotoPrepScope *parent) {
+    GotoPrepScope *child = goto_prep_new_scope(gp, parent);
+    bool ok;
+    if (body == NULL) {
+        return true;
+    }
+    goto_prep_mark_item(gp, child, 0,
+                        body->kind == ST_LOCAL || body->kind == ST_CONST ||
+                        body->kind == ST_DEFER);
+    if (gp->depth >= SEMA_MAX_SCOPES) {
+        internal_error_fatal("goto prepass scope overflow");
+    }
+    gp->frame_scopes[gp->depth] = child;
+    gp->frame_items[gp->depth] = 0;
+    gp->depth++;
+    ok = goto_prep_visit_stmt(gp, body, child, 0);
+    gp->depth--;
+    return ok;
+}
+
+static bool goto_prep_visit_stmt(GotoPrep *gp, Stmt *st,
+                                 GotoPrepScope *scope, size_t item_idx) {
+    size_t i;
+    if (st == NULL) {
+        return true;
+    }
+    switch (st->kind) {
+    case ST_BLOCK: {
+        GotoPrepScope *child = goto_prep_new_scope(gp, scope);
+        return goto_prep_visit_block(gp, st, child);
+    }
+    case ST_IF:
+        if (!goto_prep_visit_body(gp, st->u.if_s.then_stmt, scope)) {
+            return false;
+        }
+        if (st->u.if_s.else_stmt != NULL &&
+            !goto_prep_visit_body(gp, st->u.if_s.else_stmt, scope)) {
+            return false;
+        }
+        return true;
+    case ST_WHILE:
+        if (st->u.while_s.has_label) {
+            if (!goto_prep_add_label(gp, st->u.while_s.label,
+                                     st->u.while_s.label.offset, true, st,
+                                     scope, item_idx)) {
+                return false;
+            }
+        }
+        return goto_prep_visit_body(gp, st->u.while_s.body, scope);
+    case ST_FOR:
+        if (st->u.for_s.has_label) {
+            if (!goto_prep_add_label(gp, st->u.for_s.label,
+                                     st->u.for_s.label.offset, true, st,
+                                     scope, item_idx)) {
+                return false;
+            }
+        }
+        return goto_prep_visit_body(gp, st->u.for_s.body, scope);
+    case ST_LOOP:
+        if (st->u.loop_s.has_label) {
+            if (!goto_prep_add_label(gp, st->u.loop_s.label,
+                                     st->u.loop_s.label.offset, true, st,
+                                     scope, item_idx)) {
+                return false;
+            }
+        }
+        return goto_prep_visit_body(gp, st->u.loop_s.body, scope);
+    case ST_DO_WHILE:
+        if (st->u.do_s.has_label) {
+            if (!goto_prep_add_label(gp, st->u.do_s.label,
+                                     st->u.do_s.label.offset, true, st,
+                                     scope, item_idx)) {
+                return false;
+            }
+        }
+        return goto_prep_visit_body(gp, st->u.do_s.body, scope);
+    case ST_MATCH:
+        for (i = 0; i < st->u.match_s.narms; i++) {
+            if (!goto_prep_visit_body(gp, st->u.match_s.arms[i].body,
+                                      scope)) {
+                return false;
+            }
+        }
+        return true;
+    case ST_UNCHECKED:
+        return goto_prep_visit_stmt(gp, st->u.unchecked_s.body, scope,
+                                    item_idx);
+    case ST_DEFER: {
+        bool old = gp->in_defer;
+        bool ok;
+        gp->in_defer = true;
+        ok = goto_prep_visit_body(gp, st->u.defer_s.body, scope);
+        gp->in_defer = old;
+        return ok;
+    }
+    case ST_LABEL:
+        if (!goto_prep_add_label(gp, st->u.label_s.label,
+                                 st->u.label_s.label.offset, false, st,
+                                 scope, item_idx)) {
+            return false;
+        }
+        return goto_prep_visit_stmt(gp, st->u.label_s.body, scope, item_idx);
+    case ST_GOTO:
+        return goto_prep_add_use(gp, st);
+    default:
+        return true;
+    }
+}
+
+static bool sema_prepare_gotos(Sema *s, FunctionDecl *fn) {
+    GotoPrep gp;
+    GotoPrepScope *root;
+    size_t ui;
+    size_t li;
+    memset(&gp, 0, sizeof(gp));
+    gp.s = s;
+    gp.next_id = 1;
+    if (fn->body == NULL || fn->body->kind != ST_BLOCK) {
+        return true;
+    }
+    root = goto_prep_new_scope(&gp, NULL);
+    if (!goto_prep_visit_block(&gp, fn->body, root)) {
+        return false;
+    }
+    for (ui = 0; ui < gp.nuses; ui++) {
+        GotoPrepUse *u = &gp.uses[ui];
+        GotoPrepLabel *target = NULL;
+        size_t matches = 0;
+        size_t fi;
+        size_t stop;
+        size_t source_item;
+        bool forward_decl = false;
+        for (li = 0; li < gp.nlabels; li++) {
+            if (!ident_eq(gp.labels[li].name, u->name)) {
+                continue;
+            }
+            matches++;
+            target = &gp.labels[li];
+        }
+        if (matches == 0) {
+            diag_set(s->diag, E0354, u->label_offset, "unknown goto label");
+            return false;
+        }
+        if (matches > 1) {
+            diag_set(s->diag, E0354, u->label_offset,
+                     "ambiguous goto label");
+            return false;
+        }
+        stop = u->path_len;
+        if (stop == 0 || u->path_scopes[stop - 1] == NULL) {
+            diag_set(s->diag, E0361, u->kw_offset,
+                     "goto has no enclosing statement scope");
+            return false;
+        }
+        for (fi = 0; fi < u->path_len; fi++) {
+            if (u->path_scopes[fi] == target->scope) {
+                break;
+            }
+        }
+        if (fi >= u->path_len) {
+            diag_set(s->diag, E0361, u->kw_offset,
+                     "goto cannot jump into a nested scope");
+            return false;
+        }
+        source_item = u->path_items[fi];
+        if (source_item >= target->item_idx) {
+            size_t k;
+            for (k = target->item_idx; k <= source_item; k++) {
+                if (goto_prep_scope_has_decl(target->scope, k)) {
+                    diag_set(s->diag, E0361, u->kw_offset,
+                             "goto would re-enter a local, constant, or defer declaration");
+                    return false;
+                }
+            }
+            target->backward = true;
+        } else {
+            size_t k;
+            for (k = source_item + 1u; k < target->item_idx; k++) {
+                if (goto_prep_scope_has_decl(target->scope, k)) {
+                    forward_decl = true;
+                    break;
+                }
+            }
+            if (forward_decl) {
+                diag_set(s->diag, E0361, u->kw_offset,
+                         "goto would bypass a local, constant, or defer declaration");
+                return false;
+            }
+        }
+        u->stmt->u.goto_s.label_id = target->id;
+    }
+    for (li = 0; li < gp.nlabels; li++) {
+        if (gp.labels[li].backward) {
+            goto_prep_set_backward(gp.labels[li].stmt);
+        }
+    }
+    return true;
+}
+
 static bool sema_enter_loop(Sema *s, size_t pre_len, bool has_label,
                             Ident label, uint32_t loop_id) {
     size_t i;
@@ -6331,6 +6791,12 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
                              st->u.for_s.label, st->u.for_s.loop_id)) {
             return false;
         }
+        if (st->u.for_s.has_backward_goto) {
+            if (s->goto_top >= SEMA_MAX_LOOPS) {
+                internal_error_fatal("goto barrier overflow");
+            }
+            s->goto_limits[s->goto_top++] = pre_len;
+        }
         push_scope(s);
         pre_snap = moved_snapshot(s, pre_len);
         if (st->u.for_s.init != NULL) {
@@ -6393,6 +6859,12 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
                              st->u.while_s.label, st->u.while_s.loop_id)) {
             return false;
         }
+        if (st->u.while_s.has_backward_goto) {
+            if (s->goto_top >= SEMA_MAX_LOOPS) {
+                internal_error_fatal("goto barrier overflow");
+            }
+            s->goto_limits[s->goto_top++] = pre_len;
+        }
         for (ci = 0; ci < st->u.while_s.nclauses; ci++) {
             ContractClause *cl = &st->u.while_s.clauses[ci];
             if (!check_contract_clause(s, cl, false, false)) {
@@ -6430,6 +6902,12 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
                              st->u.loop_s.label, st->u.loop_s.loop_id)) {
             return false;
         }
+        if (st->u.loop_s.has_backward_goto) {
+            if (s->goto_top >= SEMA_MAX_LOOPS) {
+                internal_error_fatal("goto barrier overflow");
+            }
+            s->goto_limits[s->goto_top++] = pre_len;
+        }
         pre_snap = moved_snapshot(s, pre_len);
         if (!check_stmt(s, st->u.loop_s.body)) {
             sema_leave_loop(s);
@@ -6447,6 +6925,12 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
         if (!sema_enter_loop(s, pre_len, st->u.do_s.has_label,
                              st->u.do_s.label, st->u.do_s.loop_id)) {
             return false;
+        }
+        if (st->u.do_s.has_backward_goto) {
+            if (s->goto_top >= SEMA_MAX_LOOPS) {
+                internal_error_fatal("goto barrier overflow");
+            }
+            s->goto_limits[s->goto_top++] = pre_len;
         }
         pre_snap = moved_snapshot(s, pre_len);
         if (!check_stmt(s, st->u.do_s.body)) {
@@ -6503,6 +6987,27 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
         return sema_resolve_jump(s, st);
     case ST_DEFER:
         return check_defer(s, st);
+    case ST_LABEL: {
+        bool ok;
+        if (st->u.label_s.has_backward_goto) {
+            if (s->goto_top >= SEMA_MAX_LOOPS) {
+                internal_error_fatal("goto barrier overflow");
+            }
+            s->goto_limits[s->goto_top++] = s->local_types.len;
+        }
+        ok = check_stmt(s, st->u.label_s.body);
+        return ok;
+    }
+    case ST_GOTO:
+        if (s->defer_top > 0) {
+            diag_set(s->diag, E0357, st->u.goto_s.kw_offset,
+                     "goto cannot transfer control out of a defer body");
+            return false;
+        }
+        if (st->u.goto_s.label_id == 0) {
+            internal_error_fatal("goto was not resolved during preparation");
+        }
+        return true;
     case ST_ASSIGN:
         return check_assign(s, st);
     case ST_EXPR: {
@@ -7053,6 +7558,7 @@ static bool body_pass(Sema *s) {
         s->loop_depth = 0;
         s->loop_top = 0;
         s->defer_top = 0;
+        s->goto_top = 0;
         s->scope_count = 0;
         s->contract_mode = false;
         s->contract_ensures = false;
@@ -7120,6 +7626,13 @@ static bool body_pass(Sema *s) {
                 return false;
             }
             cl->index = s->contract_counts[cl->kind]++;
+        }
+        if (!sema_prepare_gotos(s, fn)) {
+            pop_scope(s);
+            if (fn->origin != NULL) {
+                sema_pop_bind(s);
+            }
+            return false;
         }
         ok = check_block_items(s, fn->body);
         pop_scope(s);

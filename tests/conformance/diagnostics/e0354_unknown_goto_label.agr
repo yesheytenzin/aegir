@@ -1,0 +1,7 @@
+// test: e0354_unknown_goto_label
+// expect-error: E0354
+// expect-error-span: 5:10-5:17
+i32 main() {
+    goto missing;
+    return 0;
+}

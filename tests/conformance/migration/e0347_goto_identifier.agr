@@ -1,0 +1,7 @@
+// test: e0347_goto_identifier
+// expect-error: E0347
+// expect-error-span: 5:9-5:13
+i32 main() {
+    i32 goto = 1;
+    return 0;
+}

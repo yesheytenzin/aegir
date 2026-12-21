@@ -18,7 +18,7 @@ The syntax packages track the current language surface: keywords (`const`,
 `loop`, `do`, `drop`, `unchecked`, `match`, contracts, imports), built-in
 types (`f32`/`f64`, integer types, concurrency handles), predeclared
 `Thread`/`buf`/`Option`/`Result` types, bitwise/shift/compound operators,
-match expressions/guards, labels, attributes (`@repr(c)`), and comments.
+match expressions/guards, loop and general labels, `goto`/`return`, attributes (`@repr(c)`), and comments.
 
 ## Formatter configuration
 

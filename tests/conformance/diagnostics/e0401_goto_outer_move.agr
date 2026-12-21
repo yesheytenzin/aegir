@@ -1,0 +1,13 @@
+// test: e0401_goto_outer_move
+// expect-error: E0401
+// expect-error-span: 11:10-11:11
+struct S { i32 v; }
+void take(S s) {
+    print_i32(s.v);
+}
+i32 main() {
+    S s = S { v: 1 };
+again:
+    take(s);
+    goto again;
+}

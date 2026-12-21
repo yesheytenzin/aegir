@@ -35,10 +35,11 @@
 (attribute (identifier) @attribute)
 (break_stmt (identifier) @label)
 (continue_stmt (identifier) @label)
+(goto_stmt (identifier) @label)
 
 [
   "import" "for" "while" "loop" "do" "defer" "if" "else" "match" "struct" "enum" "extern"
-  "spawn" "return" "break" "continue" "as" "mut" "requires" "ensures"
+  "spawn" "return" "break" "continue" "goto" "as" "mut" "requires" "ensures"
   "invariant" "decreases" "drop" "unchecked" "const" "global"
 ] @keyword
 

@@ -95,7 +95,7 @@ static bool fail_ident_expected(Parser *p, const Token *tok,
                     "'global' is a reserved keyword; rename the identifier");
     }
     if (tok->kind == TK_KW_LOOP || tok->kind == TK_KW_DO ||
-        tok->kind == TK_KW_DEFER) {
+        tok->kind == TK_KW_DEFER || tok->kind == TK_KW_GOTO) {
         size_t local = tok->span.offset - p->base;
         size_t len = tok->span.len;
         char detail[160];
@@ -1354,7 +1354,8 @@ static bool is_local_decl_start(const Parser *p) {
         p->tokens->items[i].kind != TK_KW_IMPORT &&
         p->tokens->items[i].kind != TK_KW_LOOP &&
         p->tokens->items[i].kind != TK_KW_DO &&
-        p->tokens->items[i].kind != TK_KW_DEFER) {
+        p->tokens->items[i].kind != TK_KW_DEFER &&
+        p->tokens->items[i].kind != TK_KW_GOTO) {
         return false;
     }
     return p->tokens->items[i + 1].kind == TK_ASSIGN ||
@@ -1688,6 +1689,36 @@ static Stmt *parse_jump(Parser *p, StmtKind kind) {
     s->u.jump.has_label = has_label;
     s->u.jump.label = label;
     s->u.jump.target_loop_id = 0;
+    return s;
+}
+
+static Stmt *parse_goto(Parser *p) {
+    const Token *kw = peek(p);
+    const Token *name_tok;
+    const Token *semi;
+    Stmt *s;
+    Ident label;
+    advance(p);
+    name_tok = peek(p);
+    if (name_tok->kind != TK_IDENT) {
+        fail_ident_expected(p, name_tok, "expected identifier");
+        return NULL;
+    }
+    label = ident_from_token(p, name_tok);
+    advance(p);
+    semi = peek(p);
+    if (semi->kind != TK_SEMI) {
+        fail(p, E0202, semi->span.offset, "expected ';'");
+        return NULL;
+    }
+    advance(p);
+    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+    memset(s, 0, sizeof(*s));
+    s->kind = ST_GOTO;
+    s->span.offset = kw->span.offset;
+    s->span.len = (semi->span.offset + semi->span.len) - kw->span.offset;
+    s->u.goto_s.label = label;
+    s->u.goto_s.kw_offset = kw->span.offset;
     return s;
 }
 
@@ -2337,10 +2368,22 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
             return parse_loop(p, depth, true, label);
         case TK_KW_DO:
             return parse_do(p, depth, true, label);
-        default:
-            fail(p, E0354, label_off,
-                 "label must precede a while, for, loop, or do statement");
-            return NULL;
+        default: {
+            Stmt *body = parse_statement(p, depth + 1);
+            Stmt *labeled;
+            if (body == NULL) {
+                return NULL;
+            }
+            labeled = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+            memset(labeled, 0, sizeof(*labeled));
+            labeled->kind = ST_LABEL;
+            labeled->span.offset = label_off;
+            labeled->span.len =
+                (body->span.offset + body->span.len) - label_off;
+            labeled->u.label_s.label = label;
+            labeled->u.label_s.body = body;
+            return labeled;
+        }
         }
     }
     switch (t->kind) {
@@ -2362,6 +2405,8 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
         return parse_jump(p, ST_BREAK);
     case TK_KW_CONTINUE:
         return parse_jump(p, ST_CONTINUE);
+    case TK_KW_GOTO:
+        return parse_goto(p);
     case TK_KW_MATCH:
         return parse_match(p, depth);
     case TK_KW_UNCHECKED:

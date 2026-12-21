@@ -56,7 +56,7 @@ explicitly.
 | Semantic (M3 contracts) | [E0333](#E0333) |
 | Semantic (constants) | [E0352](#E0352) |
 | Semantic (floats) | [E0353](#E0353) |
-| Semantic (loop forms/defer) | [E0354](#E0354) [E0355](#E0355) [E0357](#E0357) |
+| Semantic (labels/goto/loop forms/defer) | [E0354](#E0354) [E0355](#E0355) [E0357](#E0357) [E0361](#E0361) |
 | Semantic (globals/prototypes) | [E0358](#E0358) [E0359](#E0359) |
 | Semantic (interpolation format) | [E0360](#E0360) |
 | Semantic (match extensions) | [E0356](#E0356) |
@@ -2019,12 +2019,14 @@ Expected output:
 **Base message:** `use of moved value`
 
 **Meaning:** a struct/enum variable was used after being moved (value use,
-field base, borrow, match, argument, return, RHS, or discard), or a non-Copy
-outer variable was moved inside a `while` condition/body. Reported at the
-variable/field/use token. Spec: §07.1, §07.3.
+field base, borrow, match, argument, return, RHS, or discard), a non-Copy
+outer variable was moved inside a `while` condition/body, or an outer non-Copy
+variable was moved in a cycle formed by a backward `goto` to a label at or
+before its declaration. Reported at the variable/field/use token.
+Spec: §07.1, §07.3, §05.18.
 
-**When it fires:** when reading/using a moved binding or attempting an outer
-move inside a loop.
+**When it fires:** when reading/using a moved binding, attempting an outer
+move inside a loop, or moving an outer variable across a backward `goto`.
 
 **Trigger:**
 
@@ -3082,8 +3084,9 @@ Spec: §17.2.
 
 **Base message:** `unreachable statement after control transfer`
 
-**Meaning:** statements follow a `return`/`break`/`continue` or terminating
-block/if/match in the same block. `lang lint --fix` removes them.
+**Meaning:** statements follow a `return`/`break`/`continue`/`goto`, a
+terminating labeled statement, or a terminating block/if/match in the same
+block. `lang lint --fix` removes them.
 
 **Trigger:** `return 0; i32 dead = 1;`.
 
@@ -3465,22 +3468,24 @@ Expected output: `1.5`.
 
 Spec: §01.11, §03.3, §04.12.
 
-### <a id="E0354"></a>E0354 — invalid loop label
+### <a id="E0354"></a>E0354 — invalid label
 
-**Base message:** `invalid loop label`
+**Base message:** `invalid label`
 
-**Meaning:** a loop label is invalid: the label duplicates a label on an
-enclosing active loop (`outer: while (...) { outer: loop { ... } }`), a
-labeled `break name;`/`continue name;` names a label that is not on an
-enclosing loop (including outside all loops), or a statement label is not
-followed by `while`, `for`, `loop`, or `do`. Reported at the label identifier
-(the inner duplicate, the jump's label token, or the misplaced label token).
-Labels on sibling (non-nested) loops may be reused; label scope is the
-labeled loop's body (§05.8).
+**Meaning:** a label or label reference is invalid: a loop label duplicates a
+label on an enclosing active loop (`outer: while (...) { outer: loop { ... } }`),
+a general statement label is duplicated anywhere in the function, a general
+label conflicts with a loop label (or vice versa, in either order), a labeled
+`break name;`/`continue name;` names a label that is not on an enclosing loop
+(including outside all loops), or a `goto name;` names no label in the
+function or an ambiguous name shared by sibling loop labels. Reported at the
+label identifier (inner/duplicate/conflicting label, unknown or ambiguous jump
+label). Labels on sibling (non-nested) loops may still be reused for
+`break`/`continue`; label scope is the labeled loop's body (§05.8) and general
+labels are function-scoped for `goto` (§05.18).
 
-**When it fires:** during semantic checking of loops and jumps (duplicate or
-unknown labels), or during parsing when `IDENT ":"` is not followed by a loop
-keyword (misplaced label).
+**When it fires:** during semantic label preparation/checking of loops,
+general labels, `break`/`continue`, and `goto`.
 
 **Trigger:**
 
@@ -3493,8 +3498,10 @@ i32 main() {
 }
 ```
 
-**Fix:** define a unique label on the target loop and place the jump inside
-that loop's body; remove labels before non-loop statements.
+**Fix:** give each general label a unique function-wide name that conflicts
+with no loop label; define a unique label on the target loop and place
+`break`/`continue` inside that loop's body; target a unique label with
+`goto`.
 
 ```agr
 i32 main() {
@@ -3512,7 +3519,7 @@ i32 main() {
 
 Expected output: `1`.
 
-Spec: §02.13, §05.8, §05.15, §05.16.
+Spec: §02.13, §05.8, §05.15, §05.16, §05.18.
 
 ### <a id="E0355"></a>E0355 — contracts are only supported on while and for loops
 
@@ -3608,12 +3615,12 @@ Spec: §03.9, §04.14, §05.12.
 **Meaning:** a `defer` statement is invalid: it appears outside direct
 block-item position (an unbraced control-flow body, match arm, `for`
 initializer, or as the unbraced body of another `defer`), a deferred body
-contains `return`, `?`, or `break`/`continue` targeting a loop outside that
-deferred body, or the deferred body references a non-Copy local or parameter
-declared outside that deferred body. Reported at the `defer` keyword for
-misplacement, at the control-transfer keyword (`return`/`break`/`continue`) or
-`?` token for control transfers, and at the referenced identifier for a
-non-Copy outer reference.
+contains `return`, `?`, `goto`, or `break`/`continue` targeting a loop outside
+that deferred body, or the deferred body references a non-Copy local or
+parameter declared outside that deferred body. Reported at the `defer` keyword
+for misplacement, at the control-transfer keyword (`return`/`break`/
+`continue`/`goto`) or `?` token for control transfers, and at the referenced
+identifier for a non-Copy outer reference.
 
 **When it fires:** during parsing for misplaced `defer`, and during semantic
 checking of a deferred body for control transfers or outer non-Copy
@@ -3629,8 +3636,8 @@ i32 main() {
 ```
 
 **Fix:** place `defer` directly in a block and keep the deferred body free of
-transfers that leave it, referencing only Copy outer bindings (or locals
-declared inside the deferred block).
+transfers that leave it (including `goto`), referencing only Copy outer
+bindings (or locals declared inside the deferred block).
 
 ```agr
 i32 main() {
@@ -3817,6 +3824,53 @@ FF 3.14
 
 Spec: §01.12, §02.16, §03.21, §04.22.
 
+### <a id="E0361"></a>E0361 — invalid goto statement
+
+**Base message:** `invalid goto statement`
+
+**Meaning:** a `goto` violates structured scope/cleanup boundaries: its target
+label is in a nested or sibling scope rather than the same or an enclosing
+lexical scope (`goto inside; { inside: ... }`), a forward `goto` would bypass
+a direct local declaration, block constant, or `defer` statement in the target
+scope, or a backward `goto` would re-enter such a direct declaration. Reported
+at the `goto` keyword. A `goto` inside a deferred body is `E0357`; moving an
+outer non-Copy value across a backward `goto` is `E0401`; duplicate,
+conflicting, unknown, or ambiguous label names are `E0354` (§05.18).
+
+**When it fires:** while resolving and validating function-scoped labels and
+`goto` edges during semantic checking.
+
+**Trigger:**
+
+```agr,expect_error=E0361
+i32 main() {
+    goto inside;
+    {
+        inside: print_i32(1);
+    }
+    return 0;
+}
+```
+
+**Fix:** target a label in the same or an enclosing scope, and keep labels and
+jumps from bypassing or re-entering declarations/defers in the target scope.
+
+```agr
+i32 main() {
+    i32 n = 0;
+    goto done;
+    n = 99;
+done:
+    n = n + 1;
+    print_i32(n); print_nl(); // expect: 1
+    return 0;
+}
+```
+
+Expected output: `1`.
+
+Spec: §05.18, §05.8, §07.3.
+
 
 ### <a id="E0347"></a>E0347 — removed or changed syntax
 
@@ -3827,10 +3881,10 @@ later milestone. In M5 this detects M0–M3 source using `for` or `import` as a
 variable, parameter, field, or function name; those keywords were reserved in
 `0.5.0-m4`. Module constants also reserve `const`, mutable module globals
 reserve `global`, production safety reserves `drop`/`unchecked`, floats
-reserve `f32`/`f64`, loop forms reserve `loop`/`do`, and defer reserves
-`defer`, so identifiers using those names report `E0347` with a rename hint.
-`goto` remains an ordinary identifier in this lane (goto is deferred). The
-detail names the keyword (and version/migration guide where applicable).
+reserve `f32`/`f64`, loop forms reserve `loop`/`do`, defer reserves `defer`,
+and `goto` statements reserve `goto`, so identifiers using those names report
+`E0347` with a rename hint. The detail names the keyword (and version/
+migration guide where applicable).
 
 **Trigger:** `i32 for = 1;` (M3-valid identifier in M4+).
 

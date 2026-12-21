@@ -916,6 +916,36 @@ check_rc lint-defer-for 0 "$LANG_BIN" lint tests/conformance/semantics/defer_con
 check_rc lint-for-contracts 0 "$LANG_BIN" lint tests/conformance/contracts/for_invariant_pass.agr
 
 
+# goto statements and general statement labels: formatting round-trip and lint.
+cat > "$TMP/gotofmt.agr" <<'AGR'
+i32 main(){i32 n=0;goto skip;n=99;skip:n=n+1;again:n=n+1;if(n<3){goto again;}print_i32(n);print_nl();return 0;}
+AGR
+check_rc fmt-goto 0 "$LANG_BIN" fmt "$TMP/gotofmt.agr"
+cp "$TMP/gotofmt.agr" "$TMP/gotofmt1.agr"
+check_rc fmt-goto-idempotent 0 "$LANG_BIN" fmt "$TMP/gotofmt.agr"
+if cmp -s "$TMP/gotofmt.agr" "$TMP/gotofmt1.agr" && \
+   grep -q 'goto skip;' "$TMP/gotofmt.agr" && \
+   grep -q 'skip: n = n + 1;' "$TMP/gotofmt.agr" && \
+   grep -q 'again: n = n + 1;' "$TMP/gotofmt.agr" && \
+   grep -q 'goto again;' "$TMP/gotofmt.agr" && \
+   "$LANG_BIN" fmt --check "$TMP/gotofmt.agr" >/dev/null 2>&1; then
+    pass fmt-goto-roundtrip
+else
+    fail fmt-goto-roundtrip "$(cat "$TMP/gotofmt.agr")"
+fi
+cat > "$TMP/gotolint.agr" <<'AGR'
+i32 main() {
+    i32 n = 0;
+again:
+    n = n + 1;
+    if (n < 3) { goto again; }
+    print_i32(n);
+    print_nl();
+    return 0;
+}
+AGR
+check_rc lint-goto 0 "$LANG_BIN" lint "$TMP/gotolint.agr"
+
 # match extensions: wildcard/bool/int patterns, guards, match expression round-trip
 cat > "$TMP/matchfmt.agr" <<'AGR'
 enum E{A,B(i32)}

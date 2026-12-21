@@ -77,6 +77,47 @@ All notable changes to Aegir are documented here. Versions use
   `deferred.string_index_ops`), 13 E0360 diagnostic fixtures + E0101/E0202/E0306
   updates, semantic/eval-order/optimizer/trap tests, unit/tool/LSP coverage,
   and refreshed stage0 source pin.
+- Deferred loop-forms completion: `goto label;` statements and general statement
+  labels `label: statement` (contextual `IDENT ":"` prefixes before non-loop
+  statements; a label immediately before `while`/`for`/`loop`/`do` remains a
+  loop label for `break`/`continue` and is also a `goto` target). Labels are
+  function-scoped: general labels are unique across the function and may not
+  conflict with loop labels, sibling loop labels may reuse a name but a `goto`
+  to an ambiguous name is `E0354`, and unknown targets (including labels in
+  another function) are `E0354`; `goto` inside a `defer` body is `E0357`.
+  `goto` may target the same or an enclosing lexical scope (exiting inner
+  blocks/loops runs their active `defer`/drop cleanup in reverse registration
+  order) but jumping into a nested scope, bypassing a direct local/constant/
+  `defer` declaration on a forward jump, or re-entering one on a backward jump
+  is `E0361` at `goto`; backward `goto` cycles apply the loop outer-move ban
+  (`E0401`). Labels do not introduce scopes; `label: S` preserves `S`'s
+  guaranteed-return analysis while `goto` is false. Implemented across
+  lexer/keywords (`goto` reserved, `E0347` rename hint), AST/parser, sema
+  (function-wide label preparation/resolution, scope-entry and declaration-
+  crossing validation, backward-goto move barriers, defer rejection), IR
+  lowering (labels register code/drop boundaries; backward jumps emit cleanup
+  inline; forward jumps with exited-scope cleanup use per-jump cleanup
+  trampolines relocated ahead of an entry jump; no new opcode/bytecode/ABI
+  change), VM/native C backend via existing `jmp`/cleanup instructions, Python
+  reference interpreter (prepass checker, move barriers, exception-based block
+  label dispatch and loop/label restarts), verifier/analyzer/optimizer walkers
+  and equivalence fixtures, formatter/lint/LSP walkers, hover/definition/
+  keyword completion for goto labels, tree-sitter grammar/queries/corpus,
+  grammar EBNF (`goto_stmt`, `labeled_stmt`; 85 productions), and editor
+  packages. Updated normative spec (`§01.5` keywords, `§02.1`/`§02.3`/`§02.13`
+  grammar, `§05.1`/`§05.8`/`§05.10`/`§05.11`/`§05.17`, new `§05.18`),
+  diagnostic registry (`E0354` message/scope update, `E0361`,
+  `E0357`/`E0401` notes), feature matrix (removed `deferred.loop_forms`; added
+  `syntax.goto_stmt`, `semantics.goto_labels`, `diag.E0361`), budgets with
+  justification (41 keywords, 85 grammar productions, 76 compile diagnostics),
+  error reference, language/compatibility/version/bootstrap/complexity/
+  production-plan/migration docs, and tests: forward/backward/nested-loop/
+  loop-label/cleanup parity (drop and defer interleaving), optimizer
+  equivalence, negative `E0354`/`E0357`/`E0361`/`E0401`/`E0347` diagnostics,
+  unit, formatter/lint, LSP, tree-sitter corpus, and bootstrap subset-exclusion
+  fixtures (`goto`/labels reserved/rejected subset-only). The stage0 source pin
+  was refreshed.
+
 - Deferred `compat_tooling` slice: versioned formatter configuration plus
   refreshed and additional editor packages.
   * **`lang.fmt.toml`:** a deterministic, strict line-oriented config subset

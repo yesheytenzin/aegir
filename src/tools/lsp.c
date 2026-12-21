@@ -1332,6 +1332,27 @@ static void hover_check_stmt(const AegirCompile *c, FunctionDecl *fn,
         hover_check_stmt(c, fn, st->u.do_s.body, pos, hr);
         hover_check_expr(c, fn, st->u.do_s.cond, pos, hr);
         break;
+    case ST_LABEL: {
+        Ident lbl = st->u.label_s.label;
+        if (pos >= lbl.offset && pos < lbl.offset + lbl.len) {
+            char tmp[256];
+            int n = snprintf(tmp, sizeof(tmp), "label `%.*s`",
+                             (int)lbl.len, lbl.data);
+            hover_set(hr, lbl.len + 4, tmp, (size_t)n);
+        }
+        hover_check_stmt(c, fn, st->u.label_s.body, pos, hr);
+        break;
+    }
+    case ST_GOTO: {
+        Ident lbl = st->u.goto_s.label;
+        if (pos >= lbl.offset && pos < lbl.offset + lbl.len) {
+            char tmp[256];
+            int n = snprintf(tmp, sizeof(tmp), "label `%.*s`",
+                             (int)lbl.len, lbl.data);
+            hover_set(hr, lbl.len + 4, tmp, (size_t)n);
+        }
+        break;
+    }
     case ST_RETURN:
         hover_check_expr(c, fn, st->u.return_s.value, pos, hr);
         break;
@@ -1415,6 +1436,12 @@ static void find_match_binds_stmt(FunctionDecl *fn, const Stmt *st,
     case ST_DEFER:
         find_match_binds_stmt(fn, st->u.defer_s.body, name, len, before,
                               out_off, out_len, out_type, found, best);
+        break;
+    case ST_LABEL:
+        find_match_binds_stmt(fn, st->u.label_s.body, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case ST_GOTO:
         break;
     case ST_RETURN:
         find_match_binds_expr(fn, st->u.return_s.value, name, len, before,
@@ -1637,6 +1664,12 @@ static bool find_local_decl(FunctionDecl *fn, const char *name, size_t len,
             case ST_DEFER:
                 if (st->u.defer_s.body != NULL && sp < 512)
                     stack[sp++] = st->u.defer_s.body;
+                break;
+            case ST_LABEL:
+                if (st->u.label_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.label_s.body;
+                break;
+            case ST_GOTO:
                 break;
             case ST_UNCHECKED:
                 if (st->u.unchecked_s.body != NULL && sp < 512)
@@ -1894,6 +1927,99 @@ static void def_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
     }
 }
 
+static bool find_label_def_stmt(const Stmt *st, const char *name, size_t len,
+                                size_t *out_off, size_t *out_len) {
+    size_t i;
+    if (st == NULL) {
+        return false;
+    }
+    if (st->kind == ST_LABEL &&
+        st->u.label_s.label.len == len &&
+        memcmp(st->u.label_s.label.data, name, len) == 0) {
+        *out_off = st->u.label_s.label.offset;
+        *out_len = st->u.label_s.label.len;
+        return true;
+    }
+    if (st->kind == ST_WHILE && st->u.while_s.has_label &&
+        st->u.while_s.label.len == len &&
+        memcmp(st->u.while_s.label.data, name, len) == 0) {
+        *out_off = st->u.while_s.label.offset;
+        *out_len = st->u.while_s.label.len;
+        return true;
+    }
+    if (st->kind == ST_FOR && st->u.for_s.has_label &&
+        st->u.for_s.label.len == len &&
+        memcmp(st->u.for_s.label.data, name, len) == 0) {
+        *out_off = st->u.for_s.label.offset;
+        *out_len = st->u.for_s.label.len;
+        return true;
+    }
+    if (st->kind == ST_LOOP && st->u.loop_s.has_label &&
+        st->u.loop_s.label.len == len &&
+        memcmp(st->u.loop_s.label.data, name, len) == 0) {
+        *out_off = st->u.loop_s.label.offset;
+        *out_len = st->u.loop_s.label.len;
+        return true;
+    }
+    if (st->kind == ST_DO_WHILE && st->u.do_s.has_label &&
+        st->u.do_s.label.len == len &&
+        memcmp(st->u.do_s.label.data, name, len) == 0) {
+        *out_off = st->u.do_s.label.offset;
+        *out_len = st->u.do_s.label.len;
+        return true;
+    }
+    switch (st->kind) {
+    case ST_BLOCK:
+        for (i = 0; i < st->u.block.count; i++) {
+            if (find_label_def_stmt(st->u.block.items[i], name, len,
+                                    out_off, out_len)) {
+                return true;
+            }
+        }
+        return false;
+    case ST_IF:
+        return find_label_def_stmt(st->u.if_s.then_stmt, name, len,
+                                   out_off, out_len) ||
+               find_label_def_stmt(st->u.if_s.else_stmt, name, len,
+                                   out_off, out_len);
+    case ST_WHILE:
+        return find_label_def_stmt(st->u.while_s.body, name, len,
+                                   out_off, out_len);
+    case ST_FOR:
+        return find_label_def_stmt(st->u.for_s.init, name, len,
+                                   out_off, out_len) ||
+               find_label_def_stmt(st->u.for_s.body, name, len,
+                                   out_off, out_len) ||
+               find_label_def_stmt(st->u.for_s.step, name, len,
+                                   out_off, out_len);
+    case ST_LOOP:
+        return find_label_def_stmt(st->u.loop_s.body, name, len,
+                                   out_off, out_len);
+    case ST_DO_WHILE:
+        return find_label_def_stmt(st->u.do_s.body, name, len,
+                                   out_off, out_len);
+    case ST_MATCH:
+        for (i = 0; i < st->u.match_s.narms; i++) {
+            if (find_label_def_stmt(st->u.match_s.arms[i].body, name, len,
+                                    out_off, out_len)) {
+                return true;
+            }
+        }
+        return false;
+    case ST_UNCHECKED:
+        return find_label_def_stmt(st->u.unchecked_s.body, name, len,
+                                   out_off, out_len);
+    case ST_DEFER:
+        return find_label_def_stmt(st->u.defer_s.body, name, len,
+                                   out_off, out_len);
+    case ST_LABEL:
+        return find_label_def_stmt(st->u.label_s.body, name, len,
+                                   out_off, out_len);
+    default:
+        return false;
+    }
+}
+
 static void def_check_stmt(const AegirCompile *c, FunctionDecl *fn, Stmt *st,
                            size_t pos, DefResult *dr) {
     size_t i;
@@ -1950,6 +2076,23 @@ static void def_check_stmt(const AegirCompile *c, FunctionDecl *fn, Stmt *st,
         def_check_stmt(c, fn, st->u.do_s.body, pos, dr);
         def_check_expr(c, fn, st->u.do_s.cond, pos, dr);
         break;
+    case ST_LABEL:
+        def_check_stmt(c, fn, st->u.label_s.body, pos, dr);
+        break;
+    case ST_GOTO: {
+        Ident lbl = st->u.goto_s.label;
+        if (pos >= lbl.offset && pos < lbl.offset + lbl.len) {
+            size_t off = 0;
+            size_t len = 0;
+            if (find_label_def_stmt(fn->body, lbl.data, lbl.len, &off, &len)) {
+                dr->found = true;
+                dr->offset = off;
+                dr->len = len;
+                dr->is_local = true;
+            }
+        }
+        break;
+    }
     case ST_RETURN:
         def_check_expr(c, fn, st->u.return_s.value, pos, dr);
         break;
@@ -2357,6 +2500,12 @@ static void add_match_binds_stmt_completion(const AegirCompile *c,
         add_match_binds_stmt_completion(c, fn, st->u.defer_s.body, pos,
                                         items, first);
         break;
+    case ST_LABEL:
+        add_match_binds_stmt_completion(c, fn, st->u.label_s.body, pos,
+                                        items, first);
+        break;
+    case ST_GOTO:
+        break;
     case ST_RETURN:
         add_match_binds_expr_completion(c, fn, st->u.return_s.value, pos,
                                         items, first);
@@ -2593,6 +2742,12 @@ static void collect_locals_completion(const AegirCompile *c, FunctionDecl *fn,
                 if (st->u.defer_s.body != NULL && sp < 512)
                     stack[sp++] = st->u.defer_s.body;
                 break;
+            case ST_LABEL:
+                if (st->u.label_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.label_s.body;
+                break;
+            case ST_GOTO:
+                break;
             case ST_UNCHECKED:
                 if (st->u.unchecked_s.body != NULL && sp < 512)
                     stack[sp++] = st->u.unchecked_s.body;
@@ -2732,7 +2887,7 @@ static void handle_completion(Lsp *l, const JVal *id, const JVal *params) {
                 "true", "false", "spawn", "as", "mut", "extern", "requires",
                 "ensures", "invariant", "decreases", "drop", "unchecked",
                 "i32", "i64", "u32", "u64", "f32", "f64", "bool", "str",
-                "void", "import", "const", "global"
+                "void", "import", "const", "global", "goto"
             };
             for (wi = 0; wi < sizeof(kws) / sizeof(kws[0]); wi++) {
                 add_completion(&items, &first, kws[wi], "14", "keyword", 3);

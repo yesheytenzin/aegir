@@ -1,0 +1,41 @@
+// test: goto runs defer/drop cleanup for exited scopes and preserves late binding
+// expect: d1;f1;
+// expect: d20;f1;d21;f2;
+// expect: 2
+// expect: d5;out
+struct D { i32 id; }
+drop D {
+    print_str("d");
+    print_i32(self.id);
+    print_str(";");
+}
+i32 main() {
+    {
+        defer print_str("f1;");
+        D a = D { id: 1 };
+        goto after;
+    }
+    // lint: allow(W0102): target of goto from previous block
+    after:
+    print_str("\n");
+    i32 n = 0;
+loop_start:
+    {
+        defer { print_str("f"); print_i32(n); print_str(";"); }
+        // lint: allow(W0101): drop destructor side effect is the use
+        D b = D { id: 20 + n };
+        n = n + 1;
+        if (n < 2) { goto loop_start; }
+    }
+    print_str("\n");
+    print_i32(n);
+    print_nl();
+    // lint: allow(W0101): drop destructor side effect is the use
+    for (D c = D { id: 5 }; n < 4; n += 1) {
+        if (n == 2) { goto out; }
+    }
+out:
+    print_str("out");
+    print_nl();
+    return 0;
+}

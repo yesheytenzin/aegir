@@ -127,13 +127,14 @@ DIAG_BASE = {
     "E0351": "invalid attribute or layout",
     "E0352": "invalid constant declaration or use",
     "E0353": "floating-point literal out of range for type",
-    "E0354": "invalid loop label",
+    "E0354": "invalid label",
     "E0355": "contracts are only supported on while and for loops",
     "E0356": "match arm type mismatch",
     "E0357": "invalid defer statement",
     "E0358": "invalid global declaration or use",
     "E0359": "invalid function prototype",
     "E0360": "invalid format specifier",
+    "E0361": "invalid goto statement",
 }
 
 BUILTIN_SIGS = {
@@ -214,6 +215,7 @@ KEYWORDS = {
     "loop": "KW",
     "do": "KW",
     "defer": "KW",
+    "goto": "KW",
     "return": "KW",
     "break": "KW",
     "continue": "KW",
@@ -1123,17 +1125,19 @@ class ContractClause:
 
 
 class WhileStmt:
-    __slots__ = ("cond", "body", "clauses", "label_tok")
+    __slots__ = ("cond", "body", "clauses", "label_tok", "backward_target")
 
     def __init__(self, cond, body, clauses=None, label_tok=None):
         self.cond = cond
         self.body = body
         self.clauses = clauses if clauses is not None else []
         self.label_tok = label_tok
+        self.backward_target = False
 
 
 class ForStmt:
-    __slots__ = ("init", "cond", "step", "body", "clauses", "label_tok")
+    __slots__ = ("init", "cond", "step", "body", "clauses", "label_tok",
+                 "backward_target")
 
     def __init__(self, init, cond, step, body, clauses=None, label_tok=None):
         self.init = init
@@ -1142,23 +1146,26 @@ class ForStmt:
         self.body = body
         self.clauses = clauses if clauses is not None else []
         self.label_tok = label_tok
+        self.backward_target = False
 
 
 class LoopStmt:
-    __slots__ = ("body", "label_tok")
+    __slots__ = ("body", "label_tok", "backward_target")
 
     def __init__(self, body, label_tok=None):
         self.body = body
         self.label_tok = label_tok
+        self.backward_target = False
 
 
 class DoWhileStmt:
-    __slots__ = ("body", "cond", "label_tok")
+    __slots__ = ("body", "cond", "label_tok", "backward_target")
 
     def __init__(self, body, cond, label_tok=None):
         self.body = body
         self.cond = cond
         self.label_tok = label_tok
+        self.backward_target = False
 
 
 class ReturnStmt:
@@ -1181,6 +1188,23 @@ class ContinueStmt:
     __slots__ = ("tok", "label_tok")
 
     def __init__(self, tok, label_tok=None):
+        self.tok = tok
+        self.label_tok = label_tok
+
+
+class LabeledStmt:
+    __slots__ = ("label_tok", "body", "backward_target")
+
+    def __init__(self, label_tok, body):
+        self.label_tok = label_tok
+        self.body = body
+        self.backward_target = False
+
+
+class GotoStmt:
+    __slots__ = ("tok", "label_tok")
+
+    def __init__(self, tok, label_tok):
         self.tok = tok
         self.label_tok = label_tok
 
@@ -1540,7 +1564,8 @@ class Parser:
                     "E0347",
                     detail=f"'{self.cur.text}' is a reserved keyword; rename the identifier",
                 )
-            if self.cur.is_kw("loop") or self.cur.is_kw("do") or self.cur.is_kw("defer"):
+            if (self.cur.is_kw("loop") or self.cur.is_kw("do") or
+                    self.cur.is_kw("defer") or self.cur.is_kw("goto")):
                 self.error(
                     "E0347",
                     detail=f"'{self.cur.text}' is a reserved keyword; rename the identifier",
@@ -1968,7 +1993,7 @@ class Parser:
         if toks[i].kind != "IDENT" and not (
                 toks[i].is_kw("for") or toks[i].is_kw("import") or
                 toks[i].is_kw("loop") or toks[i].is_kw("do") or
-                toks[i].is_kw("defer")):
+                toks[i].is_kw("defer") or toks[i].is_kw("goto")):
             return False
         return toks[i + 1].is_punct("=") or toks[i + 1].is_punct("(")
 
@@ -2035,9 +2060,8 @@ class Parser:
                 return self.parse_loop(stmt_depth, block_depth, label_tok)
             if nxt.is_kw("do"):
                 return self.parse_do(stmt_depth, block_depth, label_tok)
-            self.error(
-                "E0354", label_tok,
-                detail="label must precede a while, for, loop, or do statement")
+            body = self.parse_statement(stmt_depth + 1, block_depth)
+            return LabeledStmt(label_tok, body)
         if tok.is_punct("{"):
             return self.parse_block(block_depth + 1, stmt_depth + 1)
         if tok.kind == "KW":
@@ -2067,6 +2091,11 @@ class Parser:
                     lbl = self.advance()
                 self.expect_punct(";")
                 return ContinueStmt(tok, lbl)
+            if tok.text == "goto":
+                self.advance()
+                lbl = self.expect_ident()
+                self.expect_punct(";")
+                return GotoStmt(tok, lbl)
             if tok.text == "match":
                 return self.parse_match(stmt_depth, block_depth)
             if tok.text == "unchecked":
@@ -3807,6 +3836,149 @@ class Sema:
             self.contract_ensures = False
             self.contract_fn = None
 
+    def prepare_gotos(self, block):
+        labels = []
+        uses = []
+        path = []
+        in_defer = [False]
+
+        def new_scope(parent):
+            return {"parent": parent, "decl": []}
+
+        def mark(scope, idx, is_decl):
+            while len(scope["decl"]) <= idx:
+                scope["decl"].append(False)
+            if is_decl:
+                scope["decl"][idx] = True
+
+        def add_label(tok, is_loop, stmt, scope, idx):
+            name = tok.text
+            for old in labels:
+                if old["name"] != name:
+                    continue
+                if not is_loop and not old["is_loop"]:
+                    self.fail_tok("E0354", tok, detail="duplicate label")
+                if not is_loop and old["is_loop"]:
+                    self.fail_tok("E0354", tok,
+                                  detail="label conflicts with a loop label")
+                if is_loop and not old["is_loop"]:
+                    self.fail_tok("E0354", tok,
+                                  detail="loop label conflicts with a general label")
+            labels.append({"name": name, "tok": tok, "is_loop": is_loop,
+                           "stmt": stmt, "scope": scope, "item_idx": idx,
+                           "backward": False})
+
+        def is_decl_stmt(x):
+            return isinstance(x, (LocalDecl, ConstDecl, DeferStmt))
+
+        def visit_block(blk, scope):
+            path.append([scope, 0])
+            for i, item in enumerate(blk.items):
+                path[-1][1] = i
+                mark(scope, i, is_decl_stmt(item))
+                visit_stmt(item, scope, i)
+            path.pop()
+
+        def visit_body(body, parent):
+            if body is None:
+                return
+            child = new_scope(parent)
+            path.append([child, 0])
+            mark(child, 0, is_decl_stmt(body))
+            visit_stmt(body, child, 0)
+            path.pop()
+
+        def visit_stmt(stmt, scope, idx):
+            if stmt is None:
+                return
+            if isinstance(stmt, Block):
+                child = new_scope(scope)
+                visit_block(stmt, child)
+            elif isinstance(stmt, IfStmt):
+                visit_body(stmt.then_stmt, scope)
+                visit_body(stmt.else_stmt, scope)
+            elif isinstance(stmt, WhileStmt):
+                if stmt.label_tok is not None:
+                    add_label(stmt.label_tok, True, stmt, scope, idx)
+                visit_body(stmt.body, scope)
+            elif isinstance(stmt, ForStmt):
+                if stmt.label_tok is not None:
+                    add_label(stmt.label_tok, True, stmt, scope, idx)
+                visit_body(stmt.body, scope)
+            elif isinstance(stmt, LoopStmt):
+                if stmt.label_tok is not None:
+                    add_label(stmt.label_tok, True, stmt, scope, idx)
+                visit_body(stmt.body, scope)
+            elif isinstance(stmt, DoWhileStmt):
+                if stmt.label_tok is not None:
+                    add_label(stmt.label_tok, True, stmt, scope, idx)
+                visit_body(stmt.body, scope)
+            elif isinstance(stmt, MatchStmt):
+                for arm in stmt.arms:
+                    visit_body(arm.body, scope)
+            elif isinstance(stmt, UncheckedStmt):
+                visit_stmt(stmt.body, scope, idx)
+            elif isinstance(stmt, DeferStmt):
+                old = in_defer[0]
+                in_defer[0] = True
+                try:
+                    visit_body(stmt.body, scope)
+                finally:
+                    in_defer[0] = old
+            elif isinstance(stmt, LabeledStmt):
+                add_label(stmt.label_tok, False, stmt, scope, idx)
+                visit_stmt(stmt.body, scope, idx)
+            elif isinstance(stmt, GotoStmt):
+                if in_defer[0]:
+                    self.fail_tok(
+                        "E0357", stmt.tok,
+                        detail="goto is not allowed inside a defer body")
+                uses.append({
+                    "stmt": stmt,
+                    "name": stmt.label_tok.text,
+                    "label_tok": stmt.label_tok,
+                    "path": [(e[0], e[1]) for e in path],
+                })
+
+        root = new_scope(None)
+        visit_block(block, root)
+        for use in uses:
+            matches = [lb for lb in labels if lb["name"] == use["name"]]
+            if not matches:
+                self.fail_tok("E0354", use["label_tok"],
+                              detail="unknown goto label")
+            if len(matches) > 1:
+                self.fail_tok("E0354", use["label_tok"],
+                              detail="ambiguous goto label")
+            target = matches[0]
+            fi = None
+            for i, entry in enumerate(use["path"]):
+                if entry[0] is target["scope"]:
+                    fi = i
+                    break
+            if fi is None:
+                self.fail_tok("E0361", use["stmt"].tok,
+                              detail="goto cannot jump into a nested scope")
+            source_item = use["path"][fi][1]
+            target_item = target["item_idx"]
+            decl = target["scope"]["decl"]
+            if source_item >= target_item:
+                for k in range(target_item, source_item + 1):
+                    if k < len(decl) and decl[k]:
+                        self.fail_tok(
+                            "E0361", use["stmt"].tok,
+                            detail="goto would re-enter a local, constant, or defer declaration")
+                target["backward"] = True
+            else:
+                for k in range(source_item + 1, target_item):
+                    if k < len(decl) and decl[k]:
+                        self.fail_tok(
+                            "E0361", use["stmt"].tok,
+                            detail="goto would bypass a local, constant, or defer declaration")
+        for lb in labels:
+            if lb["backward"]:
+                lb["stmt"].backward_target = True
+
     def check_function(self, fn):
         if fn.bindings is not None:
             self.tbind.append(fn.bindings)
@@ -3829,6 +4001,7 @@ class Sema:
         self.borrow_m = {}
         self.marks = []
         self.loop_limits = []
+        self.goto_limits = []
         self.defer_cutoffs = []
         self.defer_loop_watermarks = []
         self.contract_mode = False
@@ -3845,8 +4018,13 @@ class Sema:
                 self.ref_external[p.sym.id] = True
         for cl in fn.clauses:
             self.check_contract_clause(fn, cl, True, cl.kind == "ensures")
-        for item in fn.body.items:
-            self.check_block_item(item)
+        self.prepare_gotos(fn.body)
+        goto_mark = len(self.goto_limits)
+        try:
+            for item in fn.body.items:
+                self.check_block_item(item)
+        finally:
+            del self.goto_limits[goto_mark:]
         if fn.resolved_ret != "void":
             if not guarantees_return(fn.body):
                 self.fail_tok("E0312", fn.body.close_tok)
@@ -3882,9 +4060,13 @@ class Sema:
 
     def check_block(self, block):
         self.push_scope()
-        for item in block.items:
-            self.check_block_item(item)
-        self.pop_scope()
+        goto_mark = len(self.goto_limits)
+        try:
+            for item in block.items:
+                self.check_block_item(item)
+        finally:
+            del self.goto_limits[goto_mark:]
+            self.pop_scope()
 
     def check_block_item(self, item):
         mark_n = len(self.marks)
@@ -3915,6 +4097,8 @@ class Sema:
             }
         elif isinstance(item, WhileStmt):
             self.push_loop_label(item)
+            if item.backward_target:
+                self.goto_limits.append(Symbol.next_id)
             for cl in item.clauses:
                 self.check_contract_clause(None, cl, False, False)
             pre = self.snap()
@@ -3930,6 +4114,8 @@ class Sema:
             self.live = dict(pre)
         elif isinstance(item, ForStmt):
             self.push_loop_label(item)
+            if item.backward_target:
+                self.goto_limits.append(Symbol.next_id)
             pre = self.snap()
             self.push_scope()
             self.loop_limits.append(Symbol.next_id)
@@ -3953,6 +4139,8 @@ class Sema:
             self.live = dict(pre)
         elif isinstance(item, LoopStmt):
             self.push_loop_label(item)
+            if item.backward_target:
+                self.goto_limits.append(Symbol.next_id)
             pre = self.snap()
             self.loop_limits.append(Symbol.next_id)
             self.loop_depth += 1
@@ -3963,6 +4151,8 @@ class Sema:
             self.live = dict(pre)
         elif isinstance(item, DoWhileStmt):
             self.push_loop_label(item)
+            if item.backward_target:
+                self.goto_limits.append(Symbol.next_id)
             pre = self.snap()
             self.loop_limits.append(Symbol.next_id)
             self.loop_depth += 1
@@ -4047,6 +4237,15 @@ class Sema:
         elif isinstance(item, MatchStmt):
             self.check_match(item.scrutinee, item.arms, item.kw_tok, False,
                              None)
+        elif isinstance(item, LabeledStmt):
+            if item.backward_target:
+                self.goto_limits.append(Symbol.next_id)
+            self.check_stmt(item.body)
+        elif isinstance(item, GotoStmt):
+            if self.defer_cutoffs:
+                self.fail_tok(
+                    "E0357", item.tok,
+                    detail="goto is not allowed inside a defer body")
         else:
             raise AssertionError("unknown statement node")
 
@@ -4056,7 +4255,11 @@ class Sema:
         elif isinstance(stmt, LocalDecl):
             self.fail_tok("E0204", stmt.type_ref.start_tok)
         else:
-            self.check_block_item(stmt)
+            goto_mark = len(self.goto_limits)
+            try:
+                self.check_block_item(stmt)
+            finally:
+                del self.goto_limits[goto_mark:]
 
     def check_local_decl(self, decl):
         T = self.resolve_type_ref(decl.type_ref, True, False, False)
@@ -4555,6 +4758,11 @@ class Sema:
                         self.fail_tok("E0401", e.tok)
                     if self.loop_limits and sym.id < self.loop_limits[-1]:
                         self.fail_tok("E0401", e.tok)
+                    if (self.goto_limits and
+                            sym.id < self.goto_limits[-1]):
+                        self.fail_tok(
+                            "E0401", e.tok,
+                            detail="cannot move outer value across a backward goto")
                     if self.borrow_s.get(sym.id, 0) > 0:
                         self.fail_tok("E0402", e.tok)
                     self.live[sym.id] = False
@@ -4956,6 +5164,10 @@ class Sema:
             self.fail_pos("E0401", e.pos)
         if self.loop_limits and sym.id < self.loop_limits[-1]:
             self.fail_pos("E0401", e.pos)
+        if self.goto_limits and sym.id < self.goto_limits[-1]:
+            self.fail_pos(
+                "E0401", e.pos,
+                detail="cannot move outer value across a backward goto")
         if (self.borrow_s.get(sym.id, 0) > 0 or
                 self.borrow_m.get(sym.id, 0) > 0):
             self.fail_pos("E0402", e.pos)
@@ -5373,6 +5585,8 @@ def guarantees_return(stmt):
         )
     if isinstance(stmt, UncheckedStmt):
         return guarantees_return(stmt.body)
+    if isinstance(stmt, LabeledStmt):
+        return guarantees_return(stmt.body)
     if isinstance(stmt, WhileStmt):
         return False
     return False
@@ -5396,6 +5610,21 @@ class BreakSignal(Exception):
 class ContinueSignal(Exception):
     def __init__(self, label=None):
         self.label = label
+
+
+class GotoSignal(Exception):
+    def __init__(self, label):
+        self.label = label
+
+
+def stmt_matches_label(stmt, name):
+    while isinstance(stmt, LabeledStmt):
+        if stmt.label_tok.text == name:
+            return True
+        stmt = stmt.body
+    if isinstance(stmt, (WhileStmt, ForStmt, LoopStmt, DoWhileStmt)):
+        return stmt.label_tok is not None and stmt.label_tok.text == name
+    return False
 
 
 def loop_signal_matches(sig, label):
@@ -6140,8 +6369,7 @@ class Evaluator:
             try:
                 self.run_requires(main_fn, env, 1)
                 self.push_drop_scope()
-                for item in main_fn.body.items:
-                    self.exec_stmt(item, env, 1)
+                self.exec_items(main_fn.body.items, env, 1)
                 self.run_ensures(main_fn, env, 1, None, False)
                 completed = True
                 return 0
@@ -6201,8 +6429,7 @@ class Evaluator:
         try:
             self.run_requires(fn, new_env, caller_depth + 1)
             self.push_drop_scope()
-            for item in fn.body.items:
-                self.exec_stmt(item, new_env, caller_depth + 1)
+            self.exec_items(fn.body.items, new_env, caller_depth + 1)
             self.run_ensures(fn, new_env, caller_depth + 1, None, False)
             completed = True
             return None
@@ -6220,11 +6447,26 @@ class Evaluator:
             self.tls.frames.pop()
             self.tls.fn_stack.pop()
 
+    def exec_items(self, items, env, depth):
+        pc = 0
+        while pc < len(items):
+            try:
+                self.exec_stmt(items[pc], env, depth)
+                pc += 1
+            except GotoSignal as sig:
+                found = None
+                for j, item in enumerate(items):
+                    if stmt_matches_label(item, sig.label):
+                        found = j
+                        break
+                if found is None:
+                    raise
+                pc = found
+
     def exec_block(self, items, env, depth):
         self.push_drop_scope()
         try:
-            for item in items:
-                self.exec_stmt(item, env, depth)
+            self.exec_items(items, env, depth)
         finally:
             self.pop_drop_scope(env, depth)
 
@@ -6263,79 +6505,120 @@ class Evaluator:
                 self.exec_stmt(stmt.else_stmt, env, depth)
         elif isinstance(stmt, WhileStmt):
             label = stmt.label_tok.text if stmt.label_tok is not None else None
-            prev = {}
-            self.run_loop_clauses(stmt, env, depth, prev, True)
             while True:
-                cond = self.eval_expr(stmt.cond, env, depth)
-                if not cond:
-                    break
                 try:
-                    self.exec_stmt(stmt.body, env, depth)
-                except ContinueSignal as sig:
-                    if not loop_signal_matches(sig, label):
-                        raise
-                except BreakSignal as sig:
-                    if not loop_signal_matches(sig, label):
-                        raise
+                    prev = {}
+                    self.run_loop_clauses(stmt, env, depth, prev, True)
+                    while True:
+                        cond = self.eval_expr(stmt.cond, env, depth)
+                        if not cond:
+                            break
+                        try:
+                            self.exec_stmt(stmt.body, env, depth)
+                        except ContinueSignal as sig:
+                            if not loop_signal_matches(sig, label):
+                                raise
+                        except BreakSignal as sig:
+                            if not loop_signal_matches(sig, label):
+                                raise
+                            break
+                        self.run_loop_clauses(stmt, env, depth, prev, False)
                     break
-                self.run_loop_clauses(stmt, env, depth, prev, False)
+                except GotoSignal as sig:
+                    if label is not None and sig.label == label:
+                        continue
+                    raise
         elif isinstance(stmt, ForStmt):
             label = stmt.label_tok.text if stmt.label_tok is not None else None
-            prev = {}
-            self.push_drop_scope()
-            try:
-                if stmt.init is not None:
-                    self.exec_stmt(stmt.init, env, depth)
-                self.run_loop_clauses(stmt, env, depth, prev, True)
-                while True:
-                    cond = self.eval_expr(stmt.cond, env, depth)
-                    if not cond:
-                        break
+            while True:
+                try:
+                    prev = {}
+                    self.push_drop_scope()
                     try:
-                        self.exec_stmt(stmt.body, env, depth)
-                    except ContinueSignal as sig:
-                        if not loop_signal_matches(sig, label):
-                            raise
-                    except BreakSignal as sig:
-                        if not loop_signal_matches(sig, label):
-                            raise
-                        break
-                    if stmt.step is not None:
-                        self.exec_stmt(stmt.step, env, depth)
-                    self.run_loop_clauses(stmt, env, depth, prev, False)
-            finally:
-                self.pop_drop_scope(env, depth)
+                        if stmt.init is not None:
+                            self.exec_stmt(stmt.init, env, depth)
+                        self.run_loop_clauses(stmt, env, depth, prev, True)
+                        while True:
+                            cond = self.eval_expr(stmt.cond, env, depth)
+                            if not cond:
+                                break
+                            try:
+                                self.exec_stmt(stmt.body, env, depth)
+                            except ContinueSignal as sig:
+                                if not loop_signal_matches(sig, label):
+                                    raise
+                            except BreakSignal as sig:
+                                if not loop_signal_matches(sig, label):
+                                    raise
+                                break
+                            if stmt.step is not None:
+                                self.exec_stmt(stmt.step, env, depth)
+                            self.run_loop_clauses(stmt, env, depth, prev,
+                                                  False)
+                    finally:
+                        self.pop_drop_scope(env, depth)
+                    break
+                except GotoSignal as sig:
+                    if label is not None and sig.label == label:
+                        continue
+                    raise
         elif isinstance(stmt, LoopStmt):
             label = stmt.label_tok.text if stmt.label_tok is not None else None
             while True:
                 try:
-                    self.exec_stmt(stmt.body, env, depth)
-                except ContinueSignal as sig:
-                    if not loop_signal_matches(sig, label):
-                        raise
-                    continue
-                except BreakSignal as sig:
-                    if not loop_signal_matches(sig, label):
-                        raise
+                    while True:
+                        try:
+                            self.exec_stmt(stmt.body, env, depth)
+                        except ContinueSignal as sig:
+                            if not loop_signal_matches(sig, label):
+                                raise
+                            continue
+                        except BreakSignal as sig:
+                            if not loop_signal_matches(sig, label):
+                                raise
+                            break
                     break
+                except GotoSignal as sig:
+                    if label is not None and sig.label == label:
+                        continue
+                    raise
         elif isinstance(stmt, DoWhileStmt):
             label = stmt.label_tok.text if stmt.label_tok is not None else None
             while True:
-                broke = False
+                try:
+                    while True:
+                        broke = False
+                        try:
+                            self.exec_stmt(stmt.body, env, depth)
+                        except ContinueSignal as sig:
+                            if not loop_signal_matches(sig, label):
+                                raise
+                        except BreakSignal as sig:
+                            if not loop_signal_matches(sig, label):
+                                raise
+                            broke = True
+                        if broke:
+                            break
+                        cond = self.eval_expr(stmt.cond, env, depth)
+                        if not cond:
+                            break
+                    break
+                except GotoSignal as sig:
+                    if label is not None and sig.label == label:
+                        continue
+                    raise
+        elif isinstance(stmt, LabeledStmt):
+            lname = stmt.label_tok.text
+            while True:
                 try:
                     self.exec_stmt(stmt.body, env, depth)
-                except ContinueSignal as sig:
-                    if not loop_signal_matches(sig, label):
-                        raise
-                except BreakSignal as sig:
-                    if not loop_signal_matches(sig, label):
-                        raise
-                    broke = True
-                if broke:
                     break
-                cond = self.eval_expr(stmt.cond, env, depth)
-                if not cond:
-                    break
+                except GotoSignal as sig:
+                    if sig.label == lname:
+                        continue
+                    raise
+        elif isinstance(stmt, GotoStmt):
+            raise GotoSignal(stmt.label_tok.text)
         elif isinstance(stmt, ReturnStmt):
             v = None
             if stmt.expr is not None:

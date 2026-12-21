@@ -1,0 +1,9 @@
+// test: e0354_ambiguous_loop_label
+// expect-error: E0354
+// expect-error-span: 7:10-7:11
+i32 main() {
+    a: while (false) { break a; }
+    a: while (false) { break a; }
+    goto a;
+    return 0;
+}

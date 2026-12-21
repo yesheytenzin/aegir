@@ -1737,6 +1737,92 @@ static void test_loop_forms_runtime(void) {
 }
 
 
+static void test_goto_labels(void) {
+    const char *ok_src =
+        "i32 main() {\n"
+        "    i32 x = 0;\n"
+        "    goto skip;\n"
+        "    x = 99;\n"
+        "skip:\n"
+        "    x = x + 1;\n"
+        "    i32 i = 0;\n"
+        "again:\n"
+        "    i = i + 1;\n"
+        "    if (i < 3) { goto again; }\n"
+        "    x = x + i;\n"
+        "    {\n"
+        "        defer { x = x + 5; }\n"
+        "        goto out;\n"
+        "    }\n"
+        "out:\n"
+        "    return x;\n"
+        "}\n";
+    const char *bad_scope =
+        "i32 main() {\n"
+        "    goto inside;\n"
+        "    {\n"
+        "        inside: print_i32(1);\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n";
+    const char *bad_bypass =
+        "i32 main() {\n"
+        "    goto after;\n"
+        "    i32 x = 1;\n"
+        "after:\n"
+        "    return 0;\n"
+        "}\n";
+    const char *bad_defer =
+        "i32 main() {\n"
+        "    defer {\n"
+        "        goto out;\n"
+        "    }\n"
+        "out:\n"
+        "    return 0;\n"
+        "}\n";
+    {
+        SourceFile src;
+        Arena arena;
+        TokenList toks;
+        Diag diag;
+        const char *tok_src = "goto";
+        size_t len = strlen(tok_src);
+        uint8_t *bytes = (uint8_t *)malloc(len);
+        CHECK(bytes != NULL);
+        memcpy(bytes, tok_src, len);
+        source_init_take(&src, bytes, len);
+        arena_init(&arena);
+        diag_clear(&diag);
+        memset(&toks, 0, sizeof(toks));
+        CHECK(lex_source(&src, &arena, &toks, &diag));
+        CHECK(toks.count == 2u && toks.items[0].kind == TK_KW_GOTO);
+        token_list_free(&toks);
+        arena_destroy(&arena);
+        source_destroy(&src);
+    }
+    {
+        BcModule *m = compile_text_module(ok_src, "unit_goto.agr");
+        VmResult vr;
+        const char *err = NULL;
+        OptStats stats;
+        CHECK(m != NULL);
+        if (m != NULL) {
+            CHECK(bc_verify(m, &err));
+            CHECK(optimize_module(m, 2, true, &stats, &err));
+            vr = vm_run(m);
+            /* x: skip sets 1, i reaches 3, x=4, defer adds 5 -> 9. */
+            CHECK(!vr.trapped && vr.exit_value == 9);
+            destroy_text_module(m);
+        }
+    }
+    CHECK(check_text_diag(bad_scope, "unit_goto_scope.agr", E0361,
+                          (size_t)(strstr(bad_scope, "goto") - bad_scope)));
+    CHECK(check_text_diag(bad_bypass, "unit_goto_bypass.agr", E0361,
+                          (size_t)(strstr(bad_bypass, "goto") - bad_bypass)));
+    CHECK(check_text_diag(bad_defer, "unit_goto_defer.agr", E0357,
+                          (size_t)(strstr(bad_defer, "goto") - bad_defer)));
+}
+
 static void test_defer_and_for_contracts(void) {
     const char *ok_src =
         "i32 main() {\n"
@@ -2725,6 +2811,7 @@ int main(void) {
     test_string_ops();
     test_string_interpolation();
     test_loop_forms_runtime();
+    test_goto_labels();
     test_defer_and_for_contracts();
     test_match_extensions();
     test_source_line_table();

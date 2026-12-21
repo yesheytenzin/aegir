@@ -148,10 +148,12 @@ rejected subset-only with `E0201`), `defer` statements and `for` loop contracts
 globals and generic/contract-bearing prototypes (explicit atomic scalar globals
 and non-extern prototypes are host-only; bootstrap rejects them), valid
 `@repr(c)` attribute acceptance (validation parity implemented, valid
-attributes rejected subset-only with `E0351`), `goto` (deferred in the host
-language), and the host-only diagnostic features listed above (JSON/colors/
-fixes/warnings and exact detail wording). Diagnostic code/span/base-message
-parity for the implemented subset is covered by the 89 negative fixtures,
+attributes rejected subset-only with `E0351`), `goto`/general statement labels
+(host-only; the bootstrap lexer reserves `goto` and the parser rejects
+`goto`/labels subset-only), and the host-only diagnostic features listed above
+(JSON/colors/fixes/warnings and exact detail wording). Diagnostic
+code/span/base-message parity for the implemented subset is covered by the 92
+negative fixtures,
 including reference locals/returns, borrow/lifetime conflicts, move-state
 checks, missing returns, function-name misuse, cyclic imports, generic argument
 syntax, reserved identifiers, error propagation, and attributes, plus
@@ -192,10 +194,11 @@ statements and loop labels/labeled jumps (`loop`/`do` keywords are lexed and
 rejected subset-only with `E0201`), `defer` statements and `for` loop contracts
 (host-only; bootstrap rejects them), valid `@repr(c)` attribute acceptance
 (validation parity implemented, valid attributes rejected subset-only with
-`E0351`), `goto` (deferred in the host language), and the host-only diagnostic
+`E0351`), `goto`/general statement labels (host-only; bootstrap reserves
+`goto` and rejects `goto`/labels subset-only), and the host-only diagnostic
 features listed above (JSON/colors/fixes/warnings and exact detail wording).
 Diagnostic code/span/base-message parity for the implemented subset is covered
-by the 89 negative fixtures, including reference locals/returns, borrow/lifetime
+by the 92 negative fixtures, including reference locals/returns, borrow/lifetime
 conflicts, move-state checks, missing returns, function-name misuse, cyclic
 imports, generic argument syntax, reserved identifiers, error propagation, and
 attributes, plus `defer`/`for` contract host-accepts fixtures

@@ -1,0 +1,10 @@
+// test: e0361_goto_bypass_decl
+// expect-error: E0361
+// expect-error-span: 5:5-5:9
+i32 main() {
+    goto after;
+    i32 x = 1;
+after:
+    print_i32(x);
+    return 0;
+}

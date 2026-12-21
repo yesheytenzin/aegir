@@ -827,6 +827,62 @@ i32 main() {
               {"n", "k", "loop", "do"}.issubset(labels),
               f"labels={sorted(labels)[:30]}")
         c.notify("textDocument/didClose", {"textDocument": {"uri": loop_uri}})
+        # 10d2. goto and general labels: diagnostics, hover, definition, keywords.
+        goto_text = (
+            "i32 main() {\n"
+            "    i32 n = 0;\n"
+            "    goto done;\n"
+            "    n = 1;\n"
+            "done:\n"
+            "    n = n + 2;\n"
+            "    return n;\n"
+            "}\n"
+        )
+        goto_path = td / "goto_labels.agr"
+        goto_path.write_text(goto_text, encoding="utf-8")
+        goto_uri = f"file://{goto_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": goto_uri, "languageId": "aegir", "version": 1,
+            "text": goto_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == goto_uri)
+        check("goto-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        glines = goto_text.splitlines()
+        goto_line = next(i for i, l in enumerate(glines) if "goto done" in l)
+        goto_col = glines[goto_line].index("done")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": goto_uri},
+            "position": {"line": goto_line, "character": goto_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-goto-label", "label `done`" in hv, repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": goto_uri},
+            "position": {"line": goto_line, "character": goto_col},
+        })
+        res = r.get("result")
+        check("definition-goto-label", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line", -1)
+                  == goto_line + 2,
+              repr(r))
+        done_line = goto_line + 2
+        done_col = glines[done_line].index("done")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": goto_uri},
+            "position": {"line": done_line, "character": done_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-label-def", "label `done`" in hv, repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": goto_uri},
+            "position": {"line": goto_line, "character": 8},
+        })
+        labels = {it.get("label")
+                  for it in (r.get("result") or {}).get("items", [])}
+        check("completion-goto-keyword", "goto" in labels,
+              f"labels={sorted(labels)[:30]}")
+        c.notify("textDocument/didClose", {"textDocument": {"uri": goto_uri}})
         # 10e. Defer and for loop contracts: diagnostics, hover, definition, keywords.
         defer_text = (
             "i32 f(i32 n) requires n >= 0;\n"

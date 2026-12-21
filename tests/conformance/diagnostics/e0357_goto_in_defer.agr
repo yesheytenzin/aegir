@@ -1,0 +1,10 @@
+// test: e0357_goto_in_defer
+// expect-error: E0357
+// expect-error-span: 6:9-6:13
+i32 main() {
+    defer {
+        goto out;
+    }
+out:
+    return 0;
+}

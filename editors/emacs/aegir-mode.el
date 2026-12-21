@@ -7,7 +7,8 @@
 (defconst aegir-keywords
   '("import" "const" "struct" "enum" "extern" "if" "else" "while" "for"
     "loop" "do" "match" "return" "break" "continue" "spawn" "as" "mut"
-    "requires" "ensures" "invariant" "decreases" "drop" "unchecked")
+    "requires" "ensures" "invariant" "decreases" "drop" "unchecked"
+    "goto")
   "Aegir reserved keywords.")
 
 (defconst aegir-types
@@ -59,7 +60,7 @@
    (cons "\\b[0-9][0-9_]*\\b" 'font-lock-constant-face)
    (cons
     (concat "\\b\\([A-Za-z_][A-Za-z0-9_]*\\)\\s-*:[ \t]*"
-            "\\(?:while\\|for\\|loop\\|do\\)\\b")
+            "\\(?:while\\|for\\|loop\\|do\\|goto\\)\\b")
     '(1 font-lock-constant-face))
    (cons "\\b\\([A-Za-z_][A-Za-z0-9_]*\\)\\s-*("
          '(1 font-lock-function-name-face))

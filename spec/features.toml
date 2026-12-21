@@ -78,7 +78,7 @@ status = "accepted"
 
 [[feature]]
 id = "lex.keywords"
-summary = "40 reserved keywords: 12 type names (including f32/f64), true/false, if/else/while/for/loop/do/defer/return/break/continue, struct/enum/match/mut/as, extern/spawn, requires/ensures/invariant/decreases, import, drop/unchecked, const, global"
+summary = "41 reserved keywords: 12 type names (including f32/f64), true/false, if/else/while/for/loop/do/defer/goto/return/break/continue, struct/enum/match/mut/as, extern/spawn, requires/ensures/invariant/decreases, import, drop/unchecked, const, global"
 spec = ["01.5"]
 grammar_rules = ["builtin_type", "bool_literal"]
 tests = ["tests/conformance/syntax/keywords.agr"]
@@ -193,6 +193,23 @@ tests = ["tests/conformance/syntax/do_while.agr"]
 status = "accepted"
 
 [[feature]]
+id = "syntax.goto_stmt"
+summary = "goto statement `goto label;` and general statement label `label: statement` (loop labels remain contextual `IDENT `:` before while/for/loop/do); reserved keyword goto with E0347 rename diagnostic"
+spec = ["01.5", "02.1", "02.3", "02.13", "05.18"]
+grammar_rules = ["goto_stmt", "labeled_stmt", "loop_label"]
+tests = ["tests/conformance/semantics/goto_basic.agr", "tests/conformance/semantics/goto_loop_labels.agr", "tests/conformance/optimizer/goto_labels.agr", "tests/conformance/optimizer/goto_trampoline_edge.agr", "tests/conformance/migration/e0347_goto_identifier.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.goto_labels"
+summary = "Function-scoped goto/general statement labels: forward/backward jumps, loop-label targets, enclosing-scope exits, drop/defer cleanup on jumped scopes, backward-goto outer move ban (E0401), scope/declaration/cleanup validation (E0361), duplicate/conflict/ambiguous/unknown labels (E0354), goto in defer E0357, labels do not change guaranteed-return except label wrapper; VM/native/reference parity"
+spec = ["05.8", "05.10", "05.17", "05.18", "07.3", "07.5"]
+grammar_rules = ["goto_stmt", "labeled_stmt"]
+tests = ["tests/conformance/semantics/goto_basic.agr", "tests/conformance/semantics/goto_cleanup.agr", "tests/conformance/semantics/goto_loop_labels.agr", "tests/conformance/optimizer/goto_labels.agr", "tests/conformance/optimizer/goto_trampoline_edge.agr", "tests/conformance/diagnostics/e0354_duplicate_general_label.agr", "tests/conformance/diagnostics/e0354_general_loop_conflict.agr", "tests/conformance/diagnostics/e0354_ambiguous_loop_label.agr", "tests/conformance/diagnostics/e0354_unknown_goto_label.agr", "tests/conformance/diagnostics/e0361_goto_nested_scope.agr", "tests/conformance/diagnostics/e0361_goto_bypass_decl.agr", "tests/conformance/diagnostics/e0361_goto_bypass_defer.agr", "tests/conformance/diagnostics/e0361_goto_reenter_decl.agr", "tests/conformance/diagnostics/e0401_goto_outer_move.agr", "tests/conformance/diagnostics/e0357_goto_in_defer.agr"]
+status = "accepted"
+note = "VM/native/reference parity, optimizer equivalence, formatter round-trip, lint, LSP hover/definition/keyword completion, tree-sitter grammar/queries/corpus, and unit coverage are in tests/run-tests.sh, tests/optimizer, tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, grammar/tree-sitter/test/corpus/loop_forms.txt, and tests/unit/test_core.c. The bootstrap subset reserves `goto` and rejects goto/general labels as outside the subset."
+
+[[feature]]
 id = "semantics.loop_forms"
 summary = "loop/do-while execution, do condition outer scoping, outer move ban and post-loop restore, guaranteed-return false, destructors on loop/break/continue exits, optimizer parity"
 spec = ["05.10", "05.15", "05.16", "07.3", "07.5"]
@@ -205,7 +222,7 @@ id = "semantics.loop_labels"
 summary = "Labeled break/continue on while/for/loop/do; label visibility to assigned loop body, sibling reuse, active duplicate/unknown/misplaced label E0354"
 spec = ["05.8", "05.13", "05.15", "05.16", "02.13"]
 grammar_rules = ["loop_label", "while_stmt", "for_stmt", "loop_stmt", "do_stmt", "break_stmt", "continue_stmt"]
-tests = ["tests/conformance/semantics/labeled_break_continue.agr", "tests/conformance/diagnostics/e0354_duplicate_label.agr", "tests/conformance/diagnostics/e0354_unknown_label.agr", "tests/conformance/diagnostics/e0354_unknown_label_outside.agr", "tests/conformance/diagnostics/e0354_label_not_loop.agr"]
+tests = ["tests/conformance/semantics/labeled_break_continue.agr", "tests/conformance/diagnostics/e0354_duplicate_label.agr", "tests/conformance/diagnostics/e0354_unknown_label.agr", "tests/conformance/diagnostics/e0354_unknown_label_outside.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1845,7 +1862,7 @@ id = "diag.E0347"
 summary = "Removed or changed syntax (keywords reserved by a later milestone used as identifiers) with migration hint"
 spec = ["09.2", "20.4", "20.5"]
 grammar_rules = []
-tests = ["tests/conformance/migration/e0347_reserved_keyword.agr", "tests/conformance/migration/e0347_loop_identifier.agr", "tests/conformance/migration/e0347_do_identifier.agr", "tests/conformance/migration/e0347_defer_identifier.agr"]
+tests = ["tests/conformance/migration/e0347_reserved_keyword.agr", "tests/conformance/migration/e0347_loop_identifier.agr", "tests/conformance/migration/e0347_do_identifier.agr", "tests/conformance/migration/e0347_defer_identifier.agr", "tests/conformance/migration/e0347_goto_identifier.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2109,10 +2126,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0354"
-summary = "Invalid loop label (duplicate active label, unknown labeled jump, or label before a non-loop)"
-spec = ["09.2", "02.13", "05.8", "05.15", "05.16"]
+summary = "Invalid label (duplicate/conflicting general or loop label, unknown/ambiguous goto target, or unknown labeled break/continue target)"
+spec = ["09.2", "02.13", "05.8", "05.15", "05.16", "05.18"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0354_duplicate_label.agr", "tests/conformance/diagnostics/e0354_unknown_label.agr", "tests/conformance/diagnostics/e0354_unknown_label_outside.agr", "tests/conformance/diagnostics/e0354_label_not_loop.agr"]
+tests = ["tests/conformance/diagnostics/e0354_duplicate_label.agr", "tests/conformance/diagnostics/e0354_duplicate_general_label.agr", "tests/conformance/diagnostics/e0354_general_loop_conflict.agr", "tests/conformance/diagnostics/e0354_ambiguous_loop_label.agr", "tests/conformance/diagnostics/e0354_unknown_goto_label.agr", "tests/conformance/diagnostics/e0354_unknown_label.agr", "tests/conformance/diagnostics/e0354_unknown_label_outside.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2133,24 +2150,23 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0357"
-summary = "Invalid defer statement (not directly in a block, control transfer out of defer body, or reference to a non-Copy outer variable)"
+summary = "Invalid defer statement (not directly in a block, control transfer out of defer body including goto, or reference to a non-Copy outer variable)"
 spec = ["09.2", "02.14", "05.17"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0357_defer_return.agr", "tests/conformance/diagnostics/e0357_defer_break.agr", "tests/conformance/diagnostics/e0357_defer_continue.agr", "tests/conformance/diagnostics/e0357_defer_try.agr", "tests/conformance/diagnostics/e0357_defer_misplaced.agr", "tests/conformance/diagnostics/e0357_defer_outer_noncopy.agr"]
+tests = ["tests/conformance/diagnostics/e0357_defer_return.agr", "tests/conformance/diagnostics/e0357_defer_break.agr", "tests/conformance/diagnostics/e0357_defer_continue.agr", "tests/conformance/diagnostics/e0357_defer_try.agr", "tests/conformance/diagnostics/e0357_defer_misplaced.agr", "tests/conformance/diagnostics/e0357_defer_outer_noncopy.agr", "tests/conformance/diagnostics/e0357_goto_in_defer.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0361"
+summary = "Invalid goto statement (jumps into a nested scope, bypasses a direct local/constant/defer declaration, or re-enters one on a backward jump)"
+spec = ["09.2", "02.13", "05.18"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0361_goto_nested_scope.agr", "tests/conformance/diagnostics/e0361_goto_bypass_decl.agr", "tests/conformance/diagnostics/e0361_goto_bypass_defer.agr", "tests/conformance/diagnostics/e0361_goto_reenter_decl.agr"]
 status = "accepted"
 
 # ---------------------------------------------------------------------------
 # Deferred features (not in M4; see spec/00.6)
 # ---------------------------------------------------------------------------
-
-[[feature]]
-id = "deferred.loop_forms"
-summary = "goto statements and general statement labels"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
-note = "loop, do ... while, loop labels, labeled break/continue, defer, and for loop contracts (invariant/decreases) are now accepted (syntax.loop_stmt, syntax.do_while, semantics.loop_forms, semantics.loop_labels, syntax.defer_stmt, semantics.defer_execution, contracts.loops); contracts on loop/do are rejected E0355. goto remains deferred because arbitrary intra-function CFG jumps require function-wide label resolution, move/drop/borrow state merge across unbounded goto edges, and guaranteed-return/cleanup lowering support beyond the structured control-flow model; they are not implemented partially."
 
 [[feature]]
 id = "deferred.error_values"

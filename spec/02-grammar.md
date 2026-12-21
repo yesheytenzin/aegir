@@ -19,7 +19,7 @@ authoritative and this file is defective. Terminal spellings are defined in
   | after function `)` | zero or more `requires`/`ensures` clauses (`contract_clause`) precede the body block or prototype `;` |
   | after while `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
   | after for `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
-  | block item | `const` starts `const_decl`; `defer` starts `defer_stmt`; `IDENT ":"` starts a labeled loop (`loop_label`; the next token MUST be `while`, `for`, `loop`, or `do`, else `E0354`); a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `for`, `loop`, `do`, `match`, `unchecked`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
+  | block item | `const` starts `const_decl`; `defer` starts `defer_stmt`; `goto` starts `goto_stmt`; `IDENT ":"` starts a labeled statement: if the next token is `while`, `for`, `loop`, or `do` it attaches a `loop_label` to that loop (targetable by `break`/`continue`), otherwise it is a general label (`labeled_stmt`, targetable by `goto`); a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `for`, `loop`, `do`, `match`, `unchecked`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
   | statement (non-block body of `if`/`else`/`while`/`for`/`loop`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204`; a `defer` statement here is `E0357` (defer is valid only as a direct block item) |
   | after `loop` / `do` keyword | `invariant`/`decreases` are rejected with `E0355` at the clause keyword (contracts are supported on `while` and `for` only); otherwise `loop` takes a `statement` and `do` requires a `block` followed by `while ( expression ) ;` |
   | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; `match "("` is `match_expr`; other `IDENT` is an identifier expression; integer/float/string/bool literals and `(` select themselves |
@@ -30,7 +30,7 @@ authoritative and this file is defective. Terminal spellings are defined in
   | top-level `drop` | `drop` starts `drop_decl` (`drop Type { ... }`, §07.9) |
   | statement `unchecked` | `unchecked` starts `unchecked_stmt` (`unchecked "annotation" block`, §05.14) |
   | block item `defer` | `defer` starts `defer_stmt` (`defer statement`, §05.17); outside direct block-item position it is `E0357` |
-  | labeled loop | `IDENT ":"` immediately followed by `while`, `for`, `loop`, or `do` attaches a loop label; any other following token is `E0354` at the label identifier (§05.8) |
+  | labeled loop or statement | `IDENT ":"` immediately followed by `while`, `for`, `loop`, or `do` attaches a `loop_label` for `break`/`continue` (§05.8); followed by any other statement it is a general statement label (`labeled_stmt`, §05.18); a label directly before a declaration is `E0204` and one before `}`/`;`-less EOF is `E0201`/`E0202` |
 
 * Function calls are syntactically `IDENT "(" ... ")"` only. There are no
   first-class functions, method calls, indexing, or general callable
@@ -137,6 +137,7 @@ block          = "{" , { block_item } , "}" ;
 block_item     = statement | local_decl | const_decl ;
 statement      = block | if_stmt | while_stmt | for_stmt | loop_stmt
                | do_stmt | match_stmt | unchecked_stmt | defer_stmt
+               | goto_stmt | labeled_stmt
                | return_stmt | break_stmt | continue_stmt | assign_stmt
                | expr_stmt | empty_stmt ;
 local_decl     = type , identifier , "=" , expression , ";" ;
@@ -154,6 +155,8 @@ do_stmt        = [ loop_label ] , "do" , block , "while" , "(" ,
                  expression , ")" , ";" ;
 unchecked_stmt = "unchecked" , string_literal , block ;
 defer_stmt     = "defer" , statement ;
+goto_stmt      = "goto" , identifier , ";" ;
+labeled_stmt   = identifier , ":" , statement ;
 match_stmt     = "match" , "(" , expression , ")" , "{" , { match_arm } , "}" ;
 match_arm      = pattern , [ "if" , expression ] , "=>" , statement ;
 match_expr     = "match" , "(" , expression , ")" , "{" ,
@@ -191,7 +194,10 @@ empty_stmt     = ";" ;
   declaration or multiple statements; a declaration body alone is `E0204`).
   `for` accepts zero or more `loop_clause` entries between its `)` and body
   statement. `do` always takes a `block`; an unbraced/statement `do` body is
-  `E0202` (expected `{`).
+  `E0202` (expected `{`). `goto_stmt` is `goto identifier ;` and
+  `labeled_stmt` is `identifier : statement`; at a block/statement start an
+  `IDENT ":"` followed by `while`/`for`/`loop`/`do` attaches that loop's
+  `loop_label` instead of forming a `labeled_stmt` (§02.13, §05.18).
 * A match statement arm body is a `statement`; use a block for multiple
   statements. Statement arms are written without separators: `Pattern =>
   statement Pattern => statement`. The `}` ends the match. Zero arms parse;
@@ -627,16 +633,20 @@ fraction followed by a digit or an exponent, so `.` field access (`p.x`), `.5`
 literals are primary expressions; operators, casts, compound assignment, and
 declarations use the existing productions unchanged.
 
-## §02.13 Deferred loop forms grammar additions
+## §02.13 Loop forms, labels, and `goto` grammar additions
 
-The deferred loop-forms slice appends three productions without renaming or
-removing existing productions (total **76** productions):
+The loop-forms slice appends three productions (`loop_label`, `loop_stmt`,
+`do_stmt`), and the `goto`/general-label slice appends two more
+(`goto_stmt`, `labeled_stmt`), without renaming or removing existing
+productions (total **84** productions; budget 84):
 
 ```ebnf
 loop_label = identifier , ":" ;
 loop_stmt  = [ loop_label ] , "loop" , statement ;
 do_stmt    = [ loop_label ] , "do" , block , "while" , "(" , expression ,
              ")" , ";" ;
+goto_stmt  = "goto" , identifier , ";" ;
+labeled_stmt = identifier , ":" , statement ;
 ```
 
 Other productions are extended in place:
@@ -655,14 +665,20 @@ Other productions are extended in place:
   the keyword and `;`; the label must name an enclosing labeled loop (`E0354`
   at the label identifier otherwise), while an unlabeled jump outside all
   loops remains `E0309` at the keyword (§05.8).
-* A statement label is only valid before `while`, `for`, `loop`, or `do`; a
-  label before any other token is `E0354` at the label identifier. The
-  two-token `IDENT ":"` lookahead is unambiguous because no statement begins
-  with an identifier followed by `:` otherwise.
+* `IDENT ":"` followed by `while`, `for`, `loop`, or `do` attaches a
+  `loop_label` to that loop (usable by `break`/`continue`, and also a `goto`
+  target); followed by any other statement it forms a general statement label
+  `labeled_stmt` (usable by `goto` only). A label directly before a
+  declaration is `E0204` at the declaration, and a dangling label before `}`
+  or EOF is `E0201`/`E0202`. The two-token `IDENT ":"` lookahead is
+  unambiguous because no statement begins with an identifier followed by `:`
+  otherwise. `goto` is a reserved keyword selecting `goto_stmt`; nested
+  labels (`a: b: loop ...`) parse as a labeled statement whose body is another
+  labeled statement/loop.
 * Loop contract clauses (`loop_clause`) are syntactically valid on `while` and
   `for` (after the header `)`). `invariant`/`decreases` after `loop` or
   `do`/`while (cond)` (or directly after `do`) is rejected with `E0355` at the
-  clause keyword. `goto` remains deferred (`spec/00-overview.md` §00.6).
+  clause keyword.
 
 ## §02.14 Interpolated string grammar additions
 
@@ -699,12 +715,12 @@ interpolation       = "{" , expression , [ ":" , format_spec ] , "}" ;
 * Loop contract clauses (`loop_clause`) are syntactically valid on `while` and
   `for` (after the header `)`). `invariant`/`decreases` after `loop` or
   `do`/`while (cond)` (or directly after `do`) is rejected with `E0355` at the
-  clause keyword. `goto` remains deferred (`spec/00-overview.md` §00.6).
+  clause keyword.
 
 ## §02.15 `defer` statement grammar addition
 
 The defer slice appends one production without renaming or removing existing
-productions (total **81** productions; budget 81):
+productions (81 total at the defer slice; 85 total with `global_decl`, `format_spec`, and `goto_stmt`/`labeled_stmt`):
 
 ```ebnf
 defer_stmt = "defer" , statement ;

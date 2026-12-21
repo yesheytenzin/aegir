@@ -1,0 +1,30 @@
+// test: goto to loop labels and nested labeled statements with cleanup
+// expect: 4
+// expect: r9;f;9;
+struct R { i32 n; }
+drop R {
+    print_str("r");
+    print_i32(self.n);
+    print_str(";");
+}
+i32 main() {
+    i32 n = 0;
+    top: loop {
+        n = n + 1;
+        if (n < 4) { goto top; }
+        break top;
+    }
+    print_i32(n);
+    print_nl();
+    {
+        defer print_str("f;");
+        R r = R { n: 9 };
+        goto done;
+    }
+    // lint: allow(W0102): target of goto from previous block
+    done:
+    print_i32(n + 5);
+    print_str(";");
+    print_nl();
+    return 0;
+}

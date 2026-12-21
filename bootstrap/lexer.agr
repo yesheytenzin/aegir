@@ -12,7 +12,7 @@
 //   73 += 74 -= 75 *= 76 /= 77 %= (compound assignment)
 //   78 drop 79 unchecked
 //   80 ? 81 @
-//   82 const 83 loop 84 do
+//   82 const 83 loop 84 do 85 goto
 
 import common;
 
@@ -142,6 +142,9 @@ i64 lex_keyword(str s) {
     }
     if (str_eq(s, "do")) {
         return 84;
+    }
+    if (str_eq(s, "goto")) {
+        return 85;
     }
     return 1;
 }

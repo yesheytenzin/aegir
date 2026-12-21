@@ -1,0 +1,36 @@
+// test: optimizer preserves goto cleanup, backward jumps, and loop label targets
+// expect: d7;f3;
+// expect: 4
+// expect: 7
+struct D { i32 id; }
+drop D {
+    print_str("d");
+    print_i32(self.id);
+    print_str(";");
+}
+i32 main() {
+    {
+        defer { print_str("f"); print_i32(3); print_str(";"); }
+        D d = D { id: 7 };
+        goto after;
+    }
+    // lint: allow(W0102): target of goto from previous block
+    after:
+    print_str("\n");
+    i32 i = 0;
+again:
+    i = i + 1;
+    if (i < 4) { goto again; }
+    print_i32(i);
+    print_nl();
+    i32 sum = 0;
+    w: while (i > 0) {
+        sum = sum + i;
+        i = i - 1;
+        if (i == 2) { goto out; }
+    }
+out:
+    print_i32(sum);
+    print_nl();
+    return 0;
+}

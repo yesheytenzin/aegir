@@ -109,17 +109,25 @@ in RFC 2119.
    numeric conversion, no truthiness, no `null`, no garbage collector, and no
    undefined behavior in well-typed programs.
 3. **Small, machine-checkable surface.** M5 plus production safety, deferred
-   declarations, floats, loop forms, defer, for contracts, and restricted
-   declarations has 40 keywords, 12 built-in type keywords (plus predeclared
+   declarations, floats, loop forms, goto/general labels, defer, for contracts,
+   and restricted declarations has 41 keywords, 12 built-in type keywords (plus predeclared
    `Thread`/`buf` identifiers and prelude `Option`/`Result`), structs/enums
    (generic and nested), fixed arrays, references (parameters, lexically
    scoped locals, and non-escaping returns), module-scope and block-scope
    compile-time constants, explicit atomic bool/integer module globals and
    signature-only non-extern prototypes, `loop`/`do ... while`/labeled loops,
-   `defer`, match expressions/patterns/guards, `$"..."` interpolation with
-   format specifiers; 43 runtime builtins, 75 compile-time diagnostic codes,
-   14 runtime trap codes, and 8 lint warning codes (`spec/diagnostics.md`),
-   governed by
+   declarations, floats, loop forms, defer, for contracts, goto/labels, and
+   restricted declarations has 41 keywords, 12 built-in type keywords (plus
+   predeclared `Thread`/`buf` identifiers and prelude `Option`/`Result`),
+   structs/enums (generic and nested), fixed arrays, references (parameters,
+   lexically scoped locals, and non-escaping returns), module-scope and
+   block-scope compile-time constants, explicit atomic bool/integer module
+   globals and signature-only non-extern prototypes, inhabited recursive
+   aggregates with boxed layout, `loop`/`do ... while`/labeled loops,
+   `goto`/general statement labels, `defer`, match expressions/patterns/guards,
+   and `$"..."` interpolation with format specifiers; 43 runtime builtins,
+   76 compile-time diagnostic codes, 14 runtime trap codes, and 8 lint warning
+   codes (`spec/diagnostics.md`), governed by `spec/budgets.toml`.
    `spec/budgets.toml`.
 4. **Fast feedback for agents and tools.** Diagnostics are stable, code-tagged,
    single-line-header plus caret-rendered, and deterministic, with versioned
@@ -228,7 +236,7 @@ remain deferred here.
 
 | Area | Deferred items |
 |---|---|
-| Control flow | `goto` statements and general statement labels (`loop`, `do ... while`, labeled `break`/`continue` on all loop forms, `for` loop contracts, and `defer` are accepted in §05.7–§05.8, §05.13, §05.15–§05.17; match expressions, wildcard/bool/integer patterns, and match guards are accepted in §03.9/§04.14/§05.12) |
+| Control flow | — all loop forms, `goto`/general statement labels, labeled `break`/`continue` on all loop forms, `for` loop contracts, and `defer` are accepted (§05.7–§05.8, §05.13, §05.15–§05.18; match expressions, wildcard/bool/integer patterns, and guards are accepted in §03.9/§04.14/§05.12) |
 | Declarations | runtime-initialized/non-scalar mutable global variables, generic or contract-bearing function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal (immutable module-scope and block-scope `const NAME: Type = expr;` declarations are accepted, §06.13; mutable module globals are accepted only as explicit atomic `bool`/integer `global NAME: Type = const_expr;` declarations, §06.14; non-extern prototypes are accepted as signature-only declarations that must match one definition, §06.15) |
 | Types | `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, reference fields/payloads and storing references in aggregates, generic channel/mutex/atomic payloads, trait/interface constraints on type parameters (inhabited recursive aggregates with terminating enum base cases and boxed layout are accepted in §03.1/§03.9/§03.16/§07.8; uninhabited cycles remain `E0328`; IEEE-754 `f32`/`f64` are accepted in §03.20/§04.6; `str` indexing/ordering are accepted in §03.17/§04.18) |
 | Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, lambdas/closures (bitwise and shift operators are accepted in §04.20; string indexing/ordering in §04.18; `$"..."` string interpolation and per-placeholder format specifiers in §01.12/§02.16/§04.22; no separate printf-style macros are added) |
@@ -237,26 +245,28 @@ remain deferred here.
 | Errors/verification | exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification (`Result` `?` propagation is accepted) |
 | Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, distributed/remote caches/full-language self-hosting/host-compiler removal, hosted registry protocol/module privacy (separate per-package artifacts, monomorphization cache, git/registry source fetch, semver solving, signed release metadata, versioned `lang.fmt.toml` formatter configuration, and updated editor packages are accepted in production-track Phase 3) |
 
-Reserved words for remaining deferred features are not added; only the 39
+Reserved words for remaining deferred features are not added; only the 41
 keywords in §01.5 are reserved (M4 appended `import` and `for`; production
 safety adds `drop` and `unchecked`; module/block constants and mutable globals
 append `const` and `global`; floats add `f32` and `f64`; deferred loop forms
-append `loop` and `do`; the defer slice appends `defer`). Match extensions add
-no keywords and two grammar productions (`match_expr`, `match_expr_arm`);
-string interpolation adds `interpolated_string` and `interpolation`; format
-specifiers add `format_spec`; `defer_stmt` and `global_decl` add two
-productions (83 total), extending `pattern`, `match_arm`, `string_literal`,
+append `loop` and `do`; the defer slice appends `defer`; goto/general labels
+append `goto`). Match extensions add no keywords and two grammar productions
+(`match_expr`, `match_expr_arm`); string interpolation adds
+`interpolated_string` and `interpolation`; format specifiers add `format_spec`;
+`defer_stmt`, `global_decl`, `goto_stmt`, and `labeled_stmt` add four
+productions (85 total), extending `pattern`, `match_arm`, `string_literal`,
 `interpolation`, and `for_stmt` in place. New diagnostic codes append after
 E0346 (M5 adds `E0347`; production safety adds `E0348`–`E0351`; constants add
 `E0352`; floats add `E0353`; loop forms add `E0354`/`E0355`; match extensions
 add `E0356`; defer adds `E0357`; globals add `E0358`; prototypes add `E0359`;
-format specifiers add `E0360`), traps after R0013 (none in M5), and lint warnings
-after W0199 (M5 adds `W0200`); existing codes keep their meaning. M5 adds the
-five file/argument builtins and floats add `print_f32`/`print_f64` (43
-builtins total in §03.2). `goto` remains deferred because arbitrary jumps
-would require function-wide label resolution, control-flow move/drop/borrow
-dataflow and cleanup lowering outside the structured control-flow model;
-partial goto is not accepted.
+format specifiers add `E0360`; goto adds `E0361`), traps after R0013 (none in
+M5), and lint warnings after W0199 (M5 adds `W0200`); existing codes keep their
+meaning. M5 adds the five file/argument builtins and floats add `print_f32`/
+`print_f64` (43 builtins total in §03.2). `goto` is function-scoped and
+validated structurally (same/enclosing scope target, no direct declaration/
+defer bypass or re-entry, cleanup emitted for exited scopes, and backward-cycle
+move barriers); arbitrary cross-function or irreducible CFG jumps remain
+outside the language.
 
 ## §00.7 Document map
 

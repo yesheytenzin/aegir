@@ -2823,6 +2823,9 @@ static void exec_ensures_stmt(Verifier *v, FunctionDecl *fn, Stmt *st,
         exec_ensures_stmt(v, fn, st->u.unchecked_s.body, nslots, active,
                           done);
         return;
+    case ST_LABEL:
+        exec_ensures_stmt(v, fn, st->u.label_s.body, nslots, active, done);
+        return;
     case ST_EMPTY:
     case ST_CONST:
         return;
@@ -3160,6 +3163,10 @@ static void exec_loop_body_stmt(Verifier *v, FunctionDecl *fn, Stmt *st,
         return;
     case ST_UNCHECKED:
         exec_loop_body_stmt(v, fn, st->u.unchecked_s.body, nslots, active,
+                            cont);
+        return;
+    case ST_LABEL:
+        exec_loop_body_stmt(v, fn, st->u.label_s.body, nslots, active,
                             cont);
         return;
     case ST_EMPTY:
@@ -3560,6 +3567,9 @@ static void collect_loops_stmt(ExtractCtx *x, FunctionDecl *fn,
         return;
     case ST_UNCHECKED:
         collect_loops_stmt(x, fn, ent, st->u.unchecked_s.body, active);
+        return;
+    case ST_LABEL:
+        collect_loops_stmt(x, fn, ent, st->u.label_s.body, active);
         return;
     case ST_DEFER:
         collect_loops_stmt(x, fn, ent, st->u.defer_s.body, active);
@@ -4351,6 +4361,14 @@ static void walk_calls_stmt(ExtractCtx *x, FunctionDecl *caller,
         return;
     case ST_UNCHECKED:
         walk_calls_stmt(x, caller, ent, active, st->u.unchecked_s.body);
+        return;
+    case ST_LABEL:
+        walk_calls_stmt(x, caller, ent, active, st->u.label_s.body);
+        return;
+    case ST_GOTO:
+        for (i = 0; i < active->n; i++) {
+            active->items[i].unsupported = true;
+        }
         return;
     case ST_DEFER:
         walk_calls_stmt(x, caller, ent, active, st->u.defer_s.body);

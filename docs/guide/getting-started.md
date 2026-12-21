@@ -177,14 +177,20 @@ sum is 12
   next-iteration point (the condition of `while`/`do`, the `step` of `for`, or
   the top of `loop`). Using either outside a loop is a compile error (`E0309`).
 - Prefix any loop with `name:` and write `break name;`/`continue name;` to
-  target an enclosing labeled loop; duplicate/unknown/misplaced labels report
-  `E0354`.
+  target an enclosing labeled loop; duplicate/conflicting/unknown/ambiguous
+  labels report `E0354`.
+- `goto label;` jumps within the same function to `label: statement` (general
+  statement labels; loop labels are also `goto` targets). Jumps may target the
+  same or an enclosing scope (exiting scopes run `defer`/drop cleanup), but
+  entering a nested scope or bypassing/re-entering a direct local, constant,
+  or `defer` declaration is `E0361`; `goto` inside a deferred body is `E0357`
+  and backward `goto` cycles reject moving outer non-Copy values (`E0401`).
 - `while` and `for` loops may carry `invariant expr;`/`decreases expr;`
   clauses after the header; failures trap `R0008`/`R0009`. `defer stmt;` (or
   `defer { ... }`) is a direct block item whose body runs when the enclosing
   block exits, in reverse registration order interleaved with destructors;
   invalid placement, control transfer out of the deferred body, and non-Copy
-  outer references report `E0357`. `goto` is not supported.
+  outer references report `E0357`.
 - `else` binds to the nearest unmatched `if`. Use braces when associating an
   `else` with an outer `if`.
 - Assignment is a statement (`x = expression;`), not an expression; compound

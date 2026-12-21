@@ -33,7 +33,7 @@ grammar = req(TS / "grammar.js", [
     "do_stmt", "loop_label", "const_decl", "drop_decl",
     "unchecked_stmt", "attribute", "postfix_expr", "float_literal",
     "defer_stmt", "string_literal", "interpolated_string",
-    "interpolation", "format_spec", "line_comment",
+    "interpolation", "format_spec", "goto_stmt", "labeled_stmt", "line_comment",
 ])
 for q in ("highlights.scm", "locals.scm", "folds.scm", "outline.scm"):
     qt = req(TS / "queries" / q, ["@"])
@@ -42,7 +42,7 @@ for q in ("highlights.scm", "locals.scm", "folds.scm", "outline.scm"):
 highlights = (TS / "queries/highlights.scm").read_text(encoding="utf-8",
                                                       errors="replace")
 for token in ("const", "loop", "do", "match", "unchecked", "drop",
-              "@operator", "builtin_type"):
+              "goto", "@operator", "builtin_type"):
     if token not in highlights:
         errors.append(f"queries/highlights.scm missing {token!r}")
 corpus = sorted((TS / "test/corpus").glob("*.txt"))
@@ -51,7 +51,8 @@ if len(corpus) < 2:
 corpus_text = "\n".join(p.read_text(encoding="utf-8") for p in corpus)
 for construct in ("import", "struct", "enum", "for (", "requires",
                   "[1, 2, 3]", "match", "const", "f32", "unchecked",
-                  "drop", "match_expr", "loop_stmt", "do_stmt"):
+                  "drop", "match_expr", "loop_stmt", "do_stmt", "goto_stmt",
+                  "labeled_stmt"):
     if construct not in corpus_text:
         errors.append(f"tree-sitter corpus missing construct {construct!r}")
 
@@ -63,7 +64,7 @@ editor_files = {
     "editors/vim/ftdetect/aegir.vim": ["setfiletype aegir"],
     "editors/vim/ftplugin/aegir.vim": ["aegir.vim"],
     "editors/vim/syntax/aegir.vim": ["const", "f32", "f64", "loop", "do",
-                                     "match", "unchecked", "drop",
+                                     "match", "unchecked", "drop", "goto",
                                      "<<=", ">>=", "=>"],
     "editors/vim/README.md": ["lang lsp", "tree-sitter", "syntax/aegir.vim"],
     "editors/helix/languages.toml": ["name = \"aegir\"", "lang", "lsp"],
@@ -73,13 +74,13 @@ editor_files = {
     "editors/vscode/README.md": ["lang lsp", "tree-sitter"],
     "editors/vscode/syntaxes/aegir.tmLanguage.json": [
         "const", "f32", "f64", "loop", "do", "match", "unchecked", "drop",
-        "<<=", ">>=", "=>",
+        "goto", "<<=", ">>=", "=>",
     ],
     "editors/zed/extension.toml": ["aegir"],
     "editors/zed/languages/aegir/config.toml": ["lang", "lsp"],
     "editors/zed/README.md": ["lang lsp", "tree-sitter"],
     "editors/emacs/aegir-mode.el": ["const", "f32", "f64", "loop", "do",
-                                    "match", "unchecked", "drop",
+                                    "match", "unchecked", "drop", "goto",
                                     "<<=", ">>=", "=>", "lang", "lsp"],
     "editors/emacs/README.md": ["lang lsp", "Eglot", "lang.fmt.toml"],
 }
@@ -102,7 +103,7 @@ for rel in ("editors/vscode/package.json",
     if rel.endswith("aegir.tmLanguage.json"):
         text = json.dumps(data)
         for token in ("const", "f32", "f64", "loop", "do", "match",
-                      "unchecked", "drop", "<<=", ">>=", "=>"):
+                      "unchecked", "drop", "goto", "<<=", ">>=", "=>"):
             if token not in text:
                 errors.append(f"{rel}: grammar missing {token!r}")
 
@@ -144,6 +145,8 @@ if tree_sitter:
                 ROOT / "tests/conformance/types/recursive_aggregates.agr",
                 ROOT / "tests/conformance/types/recursive_generic.agr",
                 ROOT / "tests/conformance/semantics/string_format_specifiers.agr",
+                ROOT / "tests/conformance/semantics/goto_basic.agr",
+                ROOT / "tests/conformance/semantics/goto_cleanup.agr",
             ]
             for f in parse_targets:
                 r = subprocess.run([tree_sitter, "parse", str(f)], cwd=dst,

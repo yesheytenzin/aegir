@@ -37,6 +37,21 @@ typedef struct DropEntry {
     bool is_defer;
 } DropEntry;
 
+typedef struct LabelMark {
+    uint32_t label_id;
+    uint32_t addr;
+    size_t drop_mark;
+    bool defined;
+} LabelMark;
+
+typedef struct GotoFixup {
+    uint32_t patch_idx;
+    uint32_t label_id;
+    size_t kw_offset;
+    size_t src_ndrops;
+    DropEntry *drops;
+} GotoFixup;
+
 typedef struct Lower {
     const Program *prog;
     const SourceFile *src;
@@ -56,6 +71,13 @@ typedef struct Lower {
     size_t drop_scope_top;
     uint32_t *slot_flag;
     size_t slot_flag_n;
+    LabelMark *labels;
+    size_t nlabels;
+    size_t labels_cap;
+    GotoFixup *fixups;
+    size_t nfixups;
+    size_t fixups_cap;
+    bool suppress_labels;
 } Lower;
 
 AEGIR_NORETURN static void lower_fail(const char *detail) {
@@ -512,14 +534,88 @@ static void defer_add(Lower *l, Stmt *body) {
 static void lower_stmt(Lower *l, Stmt *st);
 static void drop_scope_pop(Lower *l);
 
+static LabelMark *label_find(Lower *l, uint32_t label_id) {
+    size_t i;
+    for (i = 0; i < l->nlabels; i++) {
+        if (l->labels[i].label_id == label_id) {
+            return &l->labels[i];
+        }
+    }
+    return NULL;
+}
+
+static void label_register(Lower *l, uint32_t label_id) {
+    LabelMark *m;
+    if (label_id == 0 || l->suppress_labels) {
+        return;
+    }
+    if (label_find(l, label_id) != NULL) {
+        lower_fail("duplicate label registered during lowering");
+    }
+    if (l->nlabels == l->labels_cap) {
+        size_t new_cap = l->labels_cap == 0 ? 8u : l->labels_cap * 2u;
+        LabelMark *tmp;
+        if (new_cap < l->labels_cap ||
+            new_cap > SIZE_MAX / sizeof(LabelMark)) {
+            lower_fail("label table overflow");
+        }
+        tmp = (LabelMark *)realloc(l->labels, new_cap * sizeof(LabelMark));
+        if (tmp == NULL) {
+            lower_fail("out of memory tracking labels");
+        }
+        l->labels = tmp;
+        l->labels_cap = new_cap;
+    }
+    m = &l->labels[l->nlabels++];
+    m->label_id = label_id;
+    m->addr = (uint32_t)l->code.len;
+    m->drop_mark = l->ndrops;
+    m->defined = true;
+}
+
+static void goto_fixup_add(Lower *l, uint32_t patch_idx, uint32_t label_id,
+                           size_t kw_offset) {
+    GotoFixup *fx;
+    if (l->nfixups == l->fixups_cap) {
+        size_t new_cap = l->fixups_cap == 0 ? 8u : l->fixups_cap * 2u;
+        GotoFixup *tmp;
+        if (new_cap < l->fixups_cap ||
+            new_cap > SIZE_MAX / sizeof(GotoFixup)) {
+            lower_fail("goto fixup table overflow");
+        }
+        tmp = (GotoFixup *)realloc(l->fixups, new_cap * sizeof(GotoFixup));
+        if (tmp == NULL) {
+            lower_fail("out of memory tracking gotos");
+        }
+        l->fixups = tmp;
+        l->fixups_cap = new_cap;
+    }
+    fx = &l->fixups[l->nfixups++];
+    fx->patch_idx = patch_idx;
+    fx->label_id = label_id;
+    fx->kw_offset = kw_offset;
+    fx->src_ndrops = l->ndrops;
+    fx->drops = NULL;
+    if (l->ndrops > 0) {
+        fx->drops = (DropEntry *)malloc(l->ndrops * sizeof(DropEntry));
+        if (fx->drops == NULL) {
+            lower_fail("out of memory copying goto cleanup state");
+        }
+        memcpy(fx->drops, l->drops, l->ndrops * sizeof(DropEntry));
+    }
+}
+
 static void emit_cleanup_entry(Lower *l, const DropEntry *d) {
     uint32_t jfalse;
     uint32_t end_label;
     if (d->is_defer) {
         size_t mark = l->ndrops;
+        bool old_suppress = l->suppress_labels;
+        l->suppress_labels = true;
         drop_scope_push(l);
         lower_stmt(l, d->defer_body);
         drop_scope_pop(l);
+        l->suppress_labels = old_suppress;
         if (l->ndrops != mark) {
             lower_fail("defer body left cleanup entries active");
         }
@@ -1506,6 +1602,9 @@ static void lower_stmt(Lower *l, Stmt *st) {
         if (l->loop_top >= LOWER_MAX_LOOPS) {
             lower_fail("loop nesting overflow during lowering");
         }
+        if (st->u.while_s.has_label) {
+            label_register(l, st->u.while_s.label_id);
+        }
         if (st->u.while_s.nclauses > 0) {
             uint32_t jcond;
             uint32_t step_label;
@@ -1564,6 +1663,9 @@ static void lower_stmt(Lower *l, Stmt *st) {
         if (l->loop_top >= LOWER_MAX_LOOPS) {
             lower_fail("loop nesting overflow during lowering");
         }
+        if (st->u.for_s.has_label) {
+            label_register(l, st->u.for_s.label_id);
+        }
         drop_scope_push(l);
         if (st->u.for_s.init != NULL) {
             lower_stmt(l, st->u.for_s.init);
@@ -1610,13 +1712,17 @@ static void lower_stmt(Lower *l, Stmt *st) {
         break;
     }
     case ST_LOOP: {
-        uint32_t loop_start = l->code.len;
+        uint32_t loop_start;
         uint32_t loop_end;
         LoopFrame *lf;
         size_t i;
         if (l->loop_top >= LOWER_MAX_LOOPS) {
             lower_fail("loop nesting overflow during lowering");
         }
+        if (st->u.loop_s.has_label) {
+            label_register(l, st->u.loop_s.label_id);
+        }
+        loop_start = l->code.len;
         lf = &l->loops[l->loop_top++];
         lf->loop_id = st->u.loop_s.loop_id;
         lf->continue_target = loop_start;
@@ -1644,7 +1750,7 @@ static void lower_stmt(Lower *l, Stmt *st) {
         break;
     }
     case ST_DO_WHILE: {
-        uint32_t body_start = l->code.len;
+        uint32_t body_start;
         uint32_t cond_label;
         uint32_t loop_end;
         LoopFrame *lf;
@@ -1652,6 +1758,10 @@ static void lower_stmt(Lower *l, Stmt *st) {
         if (l->loop_top >= LOWER_MAX_LOOPS) {
             lower_fail("loop nesting overflow during lowering");
         }
+        if (st->u.do_s.has_label) {
+            label_register(l, st->u.do_s.label_id);
+        }
+        body_start = l->code.len;
         lf = &l->loops[l->loop_top++];
         lf->loop_id = st->u.do_s.loop_id;
         lf->continue_target = 0;
@@ -1759,9 +1869,132 @@ static void lower_stmt(Lower *l, Stmt *st) {
     case ST_DEFER:
         defer_add(l, st->u.defer_s.body);
         break;
+    case ST_LABEL:
+        if (st->u.label_s.label_id != 0) {
+            label_register(l, st->u.label_s.label_id);
+        }
+        lower_stmt(l, st->u.label_s.body);
+        break;
+    case ST_GOTO: {
+        uint32_t id = st->u.goto_s.label_id;
+        LabelMark *m;
+        uint32_t j;
+        if (id == 0) {
+            lower_fail("unresolved goto during lowering");
+        }
+        m = label_find(l, id);
+        if (m != NULL && m->defined) {
+            if (m->drop_mark > l->ndrops) {
+                lower_fail("goto target has more active cleanup than source");
+            }
+            emit_drops_to(l, m->drop_mark);
+            (void)emit(l, BC_JMP, m->addr, 0);
+        } else {
+            j = emit(l, BC_JMP, 0, 0);
+            goto_fixup_add(l, j, id, st->u.goto_s.kw_offset);
+        }
+        break;
+    }
     case ST_EMPTY:
         break;
     }
+}
+
+static uint32_t lower_finalize_gotos(Lower *l) {
+    uint32_t tramp_start = l->code.len;
+    size_t fi;
+    for (fi = 0; fi < l->nfixups; fi++) {
+        GotoFixup *fx = &l->fixups[fi];
+        LabelMark *m = label_find(l, fx->label_id);
+        if (m == NULL || !m->defined) {
+            lower_fail("goto target label was not lowered");
+        }
+        if (m->drop_mark > fx->src_ndrops) {
+            lower_fail("goto target has more active cleanup than source");
+        }
+        if (m->drop_mark == fx->src_ndrops) {
+            patch(l, fx->patch_idx, m->addr);
+        } else {
+            uint32_t start = l->code.len;
+            size_t i;
+            size_t save_ndrops = l->ndrops;
+            size_t save_scope = l->drop_scope_top;
+            bool save_suppress = l->suppress_labels;
+            l->ndrops = 0;
+            l->drop_scope_top = 0;
+            l->suppress_labels = true;
+            set_loc(l, fx->kw_offset);
+            for (i = fx->src_ndrops; i > m->drop_mark; i--) {
+                emit_cleanup_entry(l, &fx->drops[i - 1u]);
+            }
+            if (l->ndrops != 0) {
+                lower_fail("goto cleanup trampoline left drops active");
+            }
+            l->ndrops = save_ndrops;
+            l->drop_scope_top = save_scope;
+            l->suppress_labels = save_suppress;
+            (void)emit(l, BC_JMP, m->addr, 0);
+            patch(l, fx->patch_idx, start);
+        }
+        free(fx->drops);
+        fx->drops = NULL;
+    }
+    return (uint32_t)(l->code.len - tramp_start);
+}
+
+/* Old layout: [body 0..body_end) [terminator at body_end]
+ * [trampolines at body_end+1..old_len). New layout:
+ * [entry jump][trampolines][body][terminator]. A jump to old body_end
+ * reaches the terminator; cleanup trampolines start strictly after it so
+ * existing end-of-body branch targets are never confused with trampolines. */
+static void lower_reorder_trampolines(Lower *l, uint32_t body_end,
+                                      uint32_t tramp_len) {
+    uint32_t old_len = l->code.len;
+    uint32_t total = old_len + 1u;
+    BcInstr *old = l->code.items;
+    BcInstr *fresh;
+    uint32_t i;
+    if (tramp_len == 0 || old_len != body_end + 1u + tramp_len) {
+        lower_fail("invalid trampoline layout during lowering");
+    }
+    fresh = (BcInstr *)calloc(total, sizeof(BcInstr));
+    if (fresh == NULL) {
+        lower_fail("out of memory reordering goto trampolines");
+    }
+    memset(&fresh[0], 0, sizeof(BcInstr));
+    fresh[0].op = (uint8_t)BC_JMP;
+    fresh[0].operand = 1u + tramp_len;
+    fresh[0].line = old_len > 0 ? old[0].line : 0u;
+    fresh[0].col = old_len > 0 ? old[0].col : 0u;
+    memcpy(&fresh[1], &old[body_end + 1u],
+           (size_t)tramp_len * sizeof(BcInstr));
+    if (body_end > 0) {
+        memcpy(&fresh[1u + tramp_len], &old[0],
+               (size_t)body_end * sizeof(BcInstr));
+    }
+    fresh[old_len] = old[body_end];
+    for (i = 1; i < old_len; i++) {
+        BcOp op = (BcOp)fresh[i].op;
+        uint32_t t;
+        if (op != BC_JMP && op != BC_JMP_IF_FALSE &&
+            op != BC_JMP_IF_TRUE) {
+            continue;
+        }
+        t = fresh[i].operand;
+        if (t < body_end) {
+            fresh[i].operand = 1u + tramp_len + t;
+        } else if (t == body_end) {
+            fresh[i].operand = old_len;
+        } else if (t < old_len) {
+            fresh[i].operand = 1u + (t - (body_end + 1u));
+        } else {
+            lower_fail("jump target out of range reordering trampolines");
+        }
+    }
+    free(old);
+    l->code.items = fresh;
+    l->code.len = total;
+    l->code.cap = total;
 }
 
 static bool copy_types(const Program *prog, BcModule *mod, const char **err) {
@@ -2090,6 +2323,13 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
         l.cur_col = 0;
         l.ndrops = 0;
         l.drop_scope_top = 0;
+        l.labels = NULL;
+        l.nlabels = 0;
+        l.labels_cap = 0;
+        l.fixups = NULL;
+        l.nfixups = 0;
+        l.fixups_cap = 0;
+        l.suppress_labels = false;
         l.slot_flag_n = (size_t)bf->local_count;
         l.slot_flag = NULL;
         if (l.slot_flag_n > 0) {
@@ -2141,11 +2381,20 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
         if (bf->ret_type == TID_VOID) {
             emit_contract_clauses(&l, fd->clauses, fd->nclauses,
                                   CONTRACT_ENSURES);
-            drop_scope_pop(&l);
-            (void)emit(&l, BC_RETURN_VOID, 0, 0);
-        } else {
-            drop_scope_pop(&l);
-            (void)emit(&l, BC_TRAP_INTERNAL, 0, 0);
+        }
+        drop_scope_pop(&l);
+        {
+            uint32_t body_end = (uint32_t)l.code.len;
+            uint32_t tramp_len;
+            if (bf->ret_type == TID_VOID) {
+                (void)emit(&l, BC_RETURN_VOID, 0, 0);
+            } else {
+                (void)emit(&l, BC_TRAP_INTERNAL, 0, 0);
+            }
+            tramp_len = lower_finalize_gotos(&l);
+            if (tramp_len > 0) {
+                lower_reorder_trampolines(&l, body_end, tramp_len);
+            }
         }
         free(l.slot_flag);
         l.slot_flag = NULL;
@@ -2154,6 +2403,14 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
         l.drops = NULL;
         l.ndrops = 0;
         l.drops_cap = 0;
+        free(l.labels);
+        l.labels = NULL;
+        l.nlabels = 0;
+        l.labels_cap = 0;
+        free(l.fixups);
+        l.fixups = NULL;
+        l.nfixups = 0;
+        l.fixups_cap = 0;
         bf->code = l.code.items;
         bf->code_len = l.code.len;
         if (bf->code_len == 0) {

@@ -1,0 +1,10 @@
+// test: e0354_duplicate_general_label
+// expect-error: E0354
+// expect-error-span: 7:9-7:12
+i32 main() {
+    lbl: print_i32(1);
+    {
+        lbl: print_i32(2);
+    }
+    return 0;
+}

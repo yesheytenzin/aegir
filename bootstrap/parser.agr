@@ -86,6 +86,11 @@ i64 expect_ident(&mut TokTab tt, &mut Cursor cur, &mut AstTab at, str msg) {
                 "removed or changed syntax: 'do' is a reserved keyword; rename the identifier");
             return 0 - 1;
         }
+        if (kk == 85) {
+            perr(tt, at, off, "E0347",
+                "removed or changed syntax: 'goto' is a reserved keyword; rename the identifier");
+            return 0 - 1;
+        }
         perr(tt, at, off, "E0202", str_concat("expected token: ", msg));
         return 0 - 1;
     }
@@ -1022,6 +1027,18 @@ i64 parse_stmt(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
         i64 off = p_start(tt, cur);
         perr(tt, at, off, "E0201",
             "unexpected token: loop/do statements are not in the bootstrap subset");
+        return 0 - 1;
+    }
+    if (k == 85) {
+        i64 off = p_start(tt, cur);
+        perr(tt, at, off, "E0201",
+            "unexpected token: goto statements are not in the bootstrap subset");
+        return 0 - 1;
+    }
+    if (k == 1 && p_at(tt, cur, 1) == 19) {
+        i64 off = p_start(tt, cur);
+        perr(tt, at, off, "E0201",
+            "unexpected token: labels are not in the bootstrap subset");
         return 0 - 1;
     }
     if (k == 52) {

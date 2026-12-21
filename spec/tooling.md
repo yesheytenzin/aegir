@@ -61,7 +61,7 @@ Rules (warning codes registered in §09.6 of `spec/diagnostics.md`):
 | Code | Condition | Fix |
 |---|---|---|
 | `W0101` | local variable declared and never read/assigned after declaration (names starting `_` exempt) | delete declaration or use it |
-| `W0102` | statement(s) after a statement that always transfers control (`return`/`break`/`continue`, terminating block/if/match) in the same block | remove unreachable statements (structured fix) |
+| `W0102` | statement(s) after a statement that always transfers control (`return`/`break`/`continue`/`goto`, labeled terminating statement, terminating block/if/match) in the same block | remove unreachable statements (structured fix) |
 | `W0103` | expression statement whose value type is `Option` or `Result` (ignored fallible value) | inspect/match and handle explicitly |
 | `W0104` | cast `x as T` where operand already has type `T` | remove the cast (structured fix replacing the cast with its operand text) |
 | `W0105` | local or match binding shadows a variable declared in an outer scope | rename one (no auto-fix) |

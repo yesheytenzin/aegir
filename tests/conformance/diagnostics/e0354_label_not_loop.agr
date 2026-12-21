@@ -1,6 +1,0 @@
-// test: e0354_label_not_loop
-// expect-error: E0354
-// expect-error-span: 5:5-5:10
-i32 main() {
-    outer: return 0;
-}

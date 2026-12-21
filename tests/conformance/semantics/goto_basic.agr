@@ -1,0 +1,34 @@
+// test: goto forward/backward and general statement labels
+// expect: 4
+// expect: 10
+// expect: 7
+i32 main() {
+    i32 x = 0;
+    goto skip;
+    // lint: allow(W0102): forward goto skips statement
+    x = 100;
+skip:
+    x = x + 1;
+    i32 y = 0;
+again:
+    y = y + 1;
+    if (y < 3) { goto again; }
+    print_i32(x + y);
+    print_nl();
+    i32 z = 0;
+    goto done;
+    lbl: z = 99;
+done:
+    z = z + 10;
+    goto finish;
+finish:
+    print_i32(z);
+    print_nl();
+    i32 w = 0;
+    goto tail;
+tail: ; 
+    w = w + 7;
+    print_i32(w);
+    print_nl();
+    return 0;
+}

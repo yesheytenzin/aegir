@@ -102,13 +102,13 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier; in match pattern position a bare `_` is the wildcard pattern (§03.9).
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **40 keywords** are reserved and MUST NOT be used as identifiers:
+The following **41 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
 | `void` `bool` `i32` `i64` `u32` `u64` `f32` `f64` `str` `chan` `mutex` `atomic` |
 | `true` `false` |
-| `if` `else` `while` `for` `loop` `do` `defer` `return` `break` `continue` |
+| `if` `else` `while` `for` `loop` `do` `defer` `goto` `return` `break` `continue` |
 | `struct` `enum` `match` `mut` `as` |
 | `extern` `spawn` |
 | `requires` `ensures` `invariant` `decreases` |
@@ -139,11 +139,14 @@ Notes:
   (§05.13); `loop` introduces an infinite `loop statement` (§05.15); `do`
   introduces a post-test `do block while (condition);` loop (§05.16); `defer`
   introduces a deferred statement `defer statement` executed at lexical block
-  exit (§02.14, §05.17); `import` begins a top-level module import
-  `import a::b;` (§14.1). All are reserved in all positions; identifiers named
-  `defer` report `E0347`. Loop labels are contextual `IDENT ":"` before a loop
-  statement, not keywords; `break`/`continue` accept an optional label
-  identifier (§05.8).
+  exit (§02.14, §05.17); `goto` introduces a function-scoped jump
+  `goto label;` to a statement label (§05.18); `import` begins a top-level
+  module import `import a::b;` (§14.1). All are reserved in all positions;
+  identifiers named `defer` or `goto` report `E0347`. Labels are contextual
+  `IDENT ":"` prefixes, not keywords: before `while`/`for`/`loop`/`do` they
+  are loop labels (`break`/`continue` targets), and before any other statement
+  they are general statement labels (`goto` targets); `break`/`continue`
+  accept an optional loop label identifier (§05.8, §05.18).
 * `drop` begins a top-level destructor declaration `drop Type { ... }`
   (§07.9); `unchecked` begins a proof/invariant-annotated safety-boundary
   block `unchecked "annotation" { ... }` (§05.14, §07.11). Both are reserved

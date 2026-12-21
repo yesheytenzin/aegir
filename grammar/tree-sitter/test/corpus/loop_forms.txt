@@ -218,3 +218,89 @@ i32 main() {
                                 (unary_expr
                                   (postfix_expr
                                     (int_literal)))))))))))))))))))
+
+==================
+goto and general labels
+==================
+i32 main() {
+    goto done;
+    lbl: print_i32(1);
+    a: b: loop {
+        goto a;
+    }
+done:
+    return 0;
+}
+
+---
+
+(source_file
+  (top_decl
+    (function_decl
+      (type
+        (builtin_type))
+      (identifier)
+      (block
+        (goto_stmt
+          (identifier))
+        (labeled_stmt
+          (loop_label
+            (identifier))
+          (expr_stmt
+            (or_expr
+              (and_expr
+                (equality_expr
+                  (relational_expr
+                    (bit_or_expr
+                      (bit_xor_expr
+                        (bit_and_expr
+                          (shift_expr
+                            (additive_expr
+                              (multiplicative_expr
+                                (cast_expr
+                                  (unary_expr
+                                    (postfix_expr
+                                      (call_expr
+                                        (identifier)
+                                        (argument_list
+                                          (or_expr
+                                            (and_expr
+                                              (equality_expr
+                                                (relational_expr
+                                                  (bit_or_expr
+                                                    (bit_xor_expr
+                                                      (bit_and_expr
+                                                        (shift_expr
+                                                          (additive_expr
+                                                            (multiplicative_expr
+                                                              (cast_expr
+                                                                (unary_expr
+                                                                  (postfix_expr
+                                                                    (int_literal)))))))))))))))))))))))))))))))
+        (labeled_stmt
+          (loop_label
+            (identifier))
+          (labeled_loop_stmt
+            (loop_label
+              (identifier))
+            (block
+              (goto_stmt
+                (identifier)))))
+        (labeled_stmt
+          (loop_label
+            (identifier))
+          (return_stmt
+            (or_expr
+              (and_expr
+                (equality_expr
+                  (relational_expr
+                    (bit_or_expr
+                      (bit_xor_expr
+                        (bit_and_expr
+                          (shift_expr
+                            (additive_expr
+                              (multiplicative_expr
+                                (cast_expr
+                                  (unary_expr
+                                    (postfix_expr
+                                      (int_literal))))))))))))))))))))

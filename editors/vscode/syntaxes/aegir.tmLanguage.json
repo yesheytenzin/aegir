@@ -21,7 +21,7 @@
     { "name": "constant.numeric.integer.aegir", "match": "\\b[0-9](?:_?[0-9])*\\b" },
     {
       "name": "keyword.control.aegir",
-      "match": "\\b(if|else|while|for|loop|do|match|return|break|continue)\\b"
+      "match": "\\b(if|else|while|for|loop|do|match|return|break|continue|goto)\\b"
     },
     {
       "name": "storage.type.aegir",
@@ -42,7 +42,7 @@
     },
     {
       "name": "entity.name.label.aegir",
-      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*:\\s*(?:while|for|loop|do)\\b)"
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*:\\s*(?:while|for|loop|do|goto)\\b)"
     },
     {
       "name": "entity.name.function.aegir",

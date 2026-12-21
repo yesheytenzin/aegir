@@ -601,7 +601,10 @@ static bool stmt_terminates(const Stmt *st) {
     case ST_RETURN:
     case ST_BREAK:
     case ST_CONTINUE:
+    case ST_GOTO:
         return true;
+    case ST_LABEL:
+        return stmt_terminates(st->u.label_s.body);
     case ST_UNCHECKED:
         return stmt_terminates(st->u.unchecked_s.body);
     case ST_BLOCK:
@@ -820,8 +823,17 @@ static void lint_stmt(LintCtx *x, Stmt *st, bool control_body) {
     case ST_DEFER:
         lint_stmt(x, st->u.defer_s.body, false);
         break;
+    case ST_LABEL:
+        if (st->u.label_s.body != NULL &&
+            st->u.label_s.body->kind == ST_BLOCK) {
+            lint_block(x, st->u.label_s.body, false);
+        } else {
+            lint_stmt(x, st->u.label_s.body, control_body);
+        }
+        break;
     case ST_BREAK:
     case ST_CONTINUE:
+    case ST_GOTO:
     case ST_EMPTY:
         break;
     }

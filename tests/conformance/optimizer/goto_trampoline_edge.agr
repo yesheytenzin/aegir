@@ -1,0 +1,30 @@
+// test: optimizer preserves forward goto cleanup trampolines and end-of-body branches
+// expect: FFX
+// expect: 11
+void f(bool c) {
+    {
+        defer print_str("F");
+        goto after;
+    }
+    // lint: allow(W0102): target of goto from previous block
+after:
+    if (c) { print_str("X"); }
+}
+i32 g(i32 n) {
+    {
+        defer n = n + 10;
+        if (n == 1) { goto out; }
+    }
+    // lint: allow(W0102): target of goto from previous block
+out:
+    if (n == 1) { return 3; }
+    return n;
+}
+i32 main() {
+    f(false);
+    f(true);
+    print_nl();
+    print_i32(g(1));
+    print_nl();
+    return 0;
+}

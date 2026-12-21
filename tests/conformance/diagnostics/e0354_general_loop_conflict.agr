@@ -1,0 +1,10 @@
+// test: e0354_general_loop_conflict
+// expect-error: E0354
+// expect-error-span: 6:5-6:10
+i32 main() {
+    outer: print_i32(1);
+    outer: loop {
+        break outer;
+    }
+    return 0;
+}

@@ -362,7 +362,9 @@ typedef enum StmtKind {
     ST_CONST,
     ST_LOOP,
     ST_DO_WHILE,
-    ST_DEFER
+    ST_DEFER,
+    ST_LABEL,
+    ST_GOTO
 } StmtKind;
 
 typedef enum PatternKind {
@@ -426,6 +428,8 @@ struct Stmt {
             Ident label;
             bool has_label;
             uint32_t loop_id;
+            uint32_t label_id;
+            bool has_backward_goto;
         } while_s;
         struct {
             Expr *value; /* may be NULL */
@@ -470,6 +474,8 @@ struct Stmt {
             Ident label;
             bool has_label;
             uint32_t loop_id;
+            uint32_t label_id;
+            bool has_backward_goto;
         } for_s;
         struct {
             const uint8_t *proof;
@@ -486,6 +492,8 @@ struct Stmt {
             Ident label;
             bool has_label;
             uint32_t loop_id;
+            uint32_t label_id;
+            bool has_backward_goto;
         } loop_s;
         struct {
             Stmt *body;
@@ -493,10 +501,23 @@ struct Stmt {
             Ident label;
             bool has_label;
             uint32_t loop_id;
+            uint32_t label_id;
+            bool has_backward_goto;
         } do_s;
         struct {
             Stmt *body;
         } defer_s;
+        struct {
+            Ident label;
+            Stmt *body;
+            uint32_t label_id;
+            bool has_backward_goto;
+        } label_s;
+        struct {
+            Ident label;
+            size_t kw_offset;
+            uint32_t label_id;
+        } goto_s;
     } u;
 };
 

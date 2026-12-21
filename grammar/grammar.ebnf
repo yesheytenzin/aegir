@@ -89,6 +89,8 @@ statement          = block
                    | match_stmt
                    | unchecked_stmt
                    | defer_stmt
+                   | goto_stmt
+                   | labeled_stmt
                    | return_stmt
                    | break_stmt
                    | continue_stmt
@@ -114,6 +116,8 @@ match_stmt         = "match" , "(" , expression , ")" , "{" ,
                      { match_arm } , "}" ;
 unchecked_stmt     = "unchecked" , string_literal , block ;
 defer_stmt         = "defer" , statement ;
+goto_stmt          = "goto" , identifier , ";" ;
+labeled_stmt       = identifier , ":" , statement ;
 match_arm          = pattern , [ "if" , expression ] , "=>" , statement ;
 match_expr         = "match" , "(" , expression , ")" , "{" ,
                      [ match_expr_arm , { "," , match_expr_arm } ] , "}" ;

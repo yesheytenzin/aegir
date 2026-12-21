@@ -1,0 +1,9 @@
+// test: e0361_goto_reenter_decl
+// expect-error: E0361
+// expect-error-span: 8:5-8:9
+i32 main() {
+start: print_i32(1);
+    i32 x = 1;
+    x = x + 1;
+    goto start;
+}

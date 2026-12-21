@@ -20,8 +20,8 @@ type-inference binding syntax.
   block comments (`E0103` if unterminated).
 * Identifiers are ASCII `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, max 255
   bytes (`E0105`); `_` alone is valid.
-* **40 reserved keywords:** `void bool i32 i64 u32 u64 f32 f64 str chan mutex
-  atomic`, `true false`, `if else while for loop do defer return break
+* **41 reserved keywords:** `void bool i32 i64 u32 u64 f32 f64 str chan mutex
+  atomic`, `true false`, `if else while for loop do defer goto return break
   continue`, `struct enum match mut as`, `extern spawn`, `drop unchecked`,
   `requires ensures invariant decreases`, `import const global`.
   `Thread` and `buf` are predeclared type identifiers (not keywords);
@@ -324,8 +324,20 @@ i32 main() {
   in the condition.
 * Any loop (`while`, `for`, `loop`, `do ... while`) may be labeled `name:` for
   `break name;`/`continue name;` targeting an enclosing labeled loop. A
-  duplicate active label, unknown label, or label before a non-loop statement
-  is `E0354`; control clauses on `loop`/`do` are rejected with `E0355`.
+  duplicate active loop label, general-label duplicate/conflict, unknown or
+  ambiguous target, or unknown loop target is `E0354`; control clauses on
+  `loop`/`do` are rejected with `E0355`.
+* `goto label;` jumps within the same function to `label: statement` (general
+  statement labels; a label immediately before a loop keyword is its loop
+  label and also a `goto` target). General labels are unique function-wide
+  and cannot conflict with loop labels; `goto` may target the same or an
+  enclosing scope (jumping outward runs exited-scope defer/drop cleanup), but
+  jumping into a nested scope or bypassing/re-entering a direct local,
+  constant, or `defer` declaration is `E0361` at `goto`. Backward `goto` cycles
+  reject moving outer non-Copy values (`E0401`); `goto` inside a defer body is
+  `E0357`; labels do not change guaranteed-return except `label: S` has `S`'s
+  guarantee and `goto` is false. The bootstrap subset rejects `goto`/general
+  labels.
 * `defer statement` (direct block item only; keyword `defer`) registers its
   statement/block to run at the end of the innermost enclosing block scope in
   reverse registration order, interleaved with destructors. Deferred bodies
@@ -526,7 +538,7 @@ values or an unguarded `_` (integers require an unguarded `_`), else `E0325`.
 See `spec/03-types.md` §03.9, `spec/04-expressions.md` §04.14, and
 `spec/05-statements.md` §05.12.
 
-Still deferred: `goto`/general statement labels, `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, trait/interface
+Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, trait/interface
 constraints and methods, non-Copy generic collections, reference
 fields/payloads and aggregate reference storage, raw pointer/string/slice/callback FFI, ownership transfer,
 generic concurrency payloads, and scoped threads.

@@ -11,15 +11,15 @@ harness run the checks). Budget increases require explicit justification in
 
 | Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
-| Keywords | 29 | 31 | 31 | 40 | 40 |
-| Grammar productions | 61 | 63 | 63 | 83 | 83 |
+| Keywords | 29 | 31 | 31 | 41 | 41 |
+| Grammar productions | 61 | 63 | 63 | 85 | 85 |
 | Builtin functions | 22 | 34 | 39 | 43 | 43 |
 | Compile diagnostics (`E####`) | 53 | 60 | 61 | 75 | 75 |
 | Runtime traps (`R####`) | 10 | 14 | 14 | 14 | 14 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
 | Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 253 / 10 (263 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 257 / 9 (266 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -98,10 +98,14 @@ warnings, or prelude items are added. The defer/for-contracts slice adds one
 keyword (`defer`), one grammar production (`defer_stmt`, 81 total before
 `global_decl`; 82 total with it), and one compile diagnostic (`E0357` invalid
 defer statement; 74 total with `E0358`/`E0359`), extends
-`for_stmt` in place with `{ loop_clause }`, accepts defer runtime semantics and
-for loop contracts, and retains `deferred.loop_forms` only for `goto` (which
-would require function-wide labels and CFG move/drop/borrow analysis). Budget
-justification is recorded in `spec/budgets.toml`.
+`for_stmt` in place with `{ loop_clause }`, and accepts defer runtime semantics
+and for loop contracts. The `goto`/general-label slice completes the deferred
+loop-forms row: it adds one keyword (`goto`), two grammar productions
+(`goto_stmt`, `labeled_stmt`; 85 total), one compile diagnostic (`E0361`
+invalid goto statement; 76 total), and function-scoped label resolution with
+scope/declaration/cleanup validation; labels remain contextual `IDENT ":"`
+prefixes, cleanup reuses existing drop/defer lowering, and no bytecode opcode
+or trap is added. Budget justification is recorded in `spec/budgets.toml`.
 
 Match extensions (deferred match feature) add no keywords and two grammar
 productions (`match_expr`, `match_expr_arm`; `pattern` and `match_arm` are
