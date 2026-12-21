@@ -675,6 +675,17 @@ static const char *suggest_key(const char *key, const char *const *options,
     return best_s;
 }
 
+static bool is_build_script_key(const char *key) {
+    return strcmp(key, "build") == 0 ||
+           strcmp(key, "build_script") == 0 ||
+           strcmp(key, "build-script") == 0 ||
+           strcmp(key, "buildscript") == 0 ||
+           strcmp(key, "scripts") == 0 ||
+           strcmp(key, "hooks") == 0 ||
+           strcmp(key, "postinstall") == 0 ||
+           strcmp(key, "preinstall") == 0;
+}
+
 static bool valid_pkg_name(const char *s) {
     size_t i;
     if (s[0] < 'a' || s[0] > 'z') return false;
@@ -996,9 +1007,9 @@ static bool parse_dep_inline(const char *name, const char *val, DepSpec *ds,
                 }
             }
             p = q;
-        } else if (strcmp(key, "build") == 0) {
+        } else if (is_build_script_key(key)) {
             pkg_err(err, "E0345",
-                    "build scripts are not allowed in Aegir manifests");
+                    "build scripts and hooks are not allowed in Aegir manifests");
             return false;
         } else {
             pkg_err(err, "E0345", "unknown dependency field '%s'", key);
@@ -1111,7 +1122,13 @@ static bool parse_manifest(const char *dir, Manifest *m, PkgErr *err) {
             if (strcmp(buf + 1, "dependencies") == 0) section = 1;
             else if (strcmp(buf + 1, "dev-dependencies") == 0) section = 2;
             else if (strcmp(buf + 1, "features") == 0) section = 3;
-            else {
+            else if (is_build_script_key(buf + 1)) {
+                pkg_err(err, "E0345",
+                        "build scripts, hooks, and [build] tables are not allowed in Aegir manifests");
+                manifest_free(m);
+                free(data);
+                return false;
+            } else {
                 static const char *const secs[] = {
                     "dependencies", "dev-dependencies", "features"
                 };
@@ -1203,9 +1220,9 @@ static bool parse_manifest(const char *dir, Manifest *m, PkgErr *err) {
                     free(data);
                     return false;
                 }
-            } else if (strcmp(key, "build") == 0) {
+            } else if (is_build_script_key(key)) {
                 pkg_err(err, "E0345",
-                        "build scripts are not allowed in Aegir manifests");
+                        "build scripts and hooks are not allowed in Aegir manifests");
                 manifest_free(m);
                 free(data);
                 return false;
@@ -1538,10 +1555,72 @@ static char *registry_rel_cache_path(const char *cache_root,
     return out;
 }
 
+static bool is_lower_hex_n(const char *s, size_t n) {
+    size_t i;
+    for (i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return false;
+        }
+    }
+    return s[n] == '\0';
+}
+
+static bool is_hex_str(const char *s, size_t want_len) {
+    size_t i;
+    if (strlen(s) != want_len) return false;
+    for (i = 0; i < want_len; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+              (c >= 'A' && c <= 'F'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool registry_cache_sidecar_ok(const char *path) {
+    char sidecar[4200];
+    char *data = NULL;
+    size_t len = 0;
+    char *hash;
+    bool ok = false;
+    if (snprintf(sidecar, sizeof(sidecar), "%s.sha256", path) >=
+        (int)sizeof(sidecar)) {
+        return false;
+    }
+    if (!p_read_file(sidecar, &data, &len)) {
+        return false;
+    }
+    trim_ws(data);
+    hash = hash_file_hex(path);
+    if (hash != NULL && strlen(data) == 64 && strcmp(hash, data) == 0) {
+        ok = true;
+    }
+    free(hash);
+    free(data);
+    return ok;
+}
+
+static bool registry_write_sidecar(const char *path) {
+    char sidecar[4200];
+    char *hash;
+    bool ok;
+    if (snprintf(sidecar, sizeof(sidecar), "%s.sha256", path) >=
+        (int)sizeof(sidecar)) {
+        return false;
+    }
+    hash = hash_file_hex(path);
+    if (hash == NULL) return false;
+    ok = p_write_atomic(sidecar, hash, strlen(hash));
+    free(hash);
+    return ok;
+}
+
 static bool registry_get_file(const char *registry_url, const char *rel,
                               const char *cache_root, bool offline,
-                              bool binary, char **out_path, char *err,
-                              size_t err_cap) {
+                              bool refresh, bool binary, char **out_path,
+                              char *err, size_t err_cap) {
     char url[1024];
     char *cached;
     struct stat sb;
@@ -1552,10 +1631,28 @@ static bool registry_get_file(const char *registry_url, const char *rel,
     cached = registry_rel_cache_path(cache_root, registry_url,
                                      binary ? "files" : "index", rel);
     if (stat(cached, &sb) == 0 && S_ISREG(sb.st_mode)) {
-        *out_path = cached;
-        return true;
-    }
-    if (offline) {
+        if (!refresh && registry_cache_sidecar_ok(cached)) {
+            *out_path = cached;
+            return true;
+        }
+        if (offline) {
+            (void)unlink(cached);
+            {
+                char sc[4200];
+                if (snprintf(sc, sizeof(sc), "%s.sha256", cached) <
+                    (int)sizeof(sc)) {
+                    (void)unlink(sc);
+                }
+            }
+            free(cached);
+            snprintf(err, err_cap,
+                     "registry file not cached offline or failed integrity: %s",
+                     rel);
+            return false;
+        }
+        /* Online refresh/recovery: refetch below; existing cache stays until
+         * the replacement is atomically installed. */
+    } else if (offline) {
         free(cached);
         snprintf(err, err_cap, "registry file not cached offline: %s", rel);
         return false;
@@ -1573,25 +1670,34 @@ static bool registry_get_file(const char *registry_url, const char *rel,
         }
     }
     if (!pkg_fetch_url(url, cached, err, err_cap)) {
-        (void)unlink(cached);
         free(cached);
         return false;
     }
     {
         struct stat sb2;
         if (stat(cached, &sb2) != 0 || !S_ISREG(sb2.st_mode)) {
+            (void)unlink(cached);
             free(cached);
             snprintf(err, err_cap, "registry fetch produced no file");
             return false;
         }
     }
+    if (!registry_write_sidecar(cached)) {
+        (void)unlink(cached);
+        free(cached);
+        snprintf(err, err_cap, "cannot write registry cache checksum");
+        return false;
+    }
     *out_path = cached;
     return true;
 }
 
+#define PKG_MAX_REG_VERSIONS 1024u
+
 static bool registry_index_load(const char *registry_url, const char *pkg_name,
                                 const char *cache_root, bool offline,
-                                RegIndex *out, char *err, size_t err_cap) {
+                                bool refresh, RegIndex *out, char *err,
+                                size_t err_cap) {
     char rel[256];
     char *path = NULL;
     char *data = NULL;
@@ -1600,14 +1706,17 @@ static bool registry_index_load(const char *registry_url, const char *pkg_name,
     char *save = NULL;
     RegVersion *cur = NULL;
     bool seen_header = false;
+    bool seen_schema = false;
+    bool seen_name = false;
+    unsigned cur_fields = 0;
     memset(out, 0, sizeof(*out));
     if (snprintf(rel, sizeof(rel), "index/%s.toml", pkg_name) >=
         (int)sizeof(rel)) {
         snprintf(err, err_cap, "registry package name too long");
         return false;
     }
-    if (!registry_get_file(registry_url, rel, cache_root, offline, false,
-                           &path, err, err_cap)) {
+    if (!registry_get_file(registry_url, rel, cache_root, offline, refresh,
+                           false, &path, err, err_cap)) {
         return false;
     }
     if (!p_read_file(path, &data, &len) || len > PKG_MAX_MANIFEST_SIZE ||
@@ -1622,6 +1731,10 @@ static bool registry_index_load(const char *registry_url, const char *pkg_name,
     while (line != NULL) {
         char buf[1024];
         size_t ll = strlen(line);
+        char *eq;
+        char key[64];
+        char val[900];
+        size_t kl;
         if (ll >= sizeof(buf)) {
             free(data);
             reg_index_free(out);
@@ -1636,6 +1749,13 @@ static bool registry_index_load(const char *registry_url, const char *pkg_name,
             continue;
         }
         if (strcmp(buf, "[[version]]") == 0) {
+            if (out->count >= PKG_MAX_REG_VERSIONS) {
+                free(data);
+                reg_index_free(out);
+                snprintf(err, err_cap, "too many registry versions for '%s'",
+                         pkg_name);
+                return false;
+            }
             if (out->count == out->cap) {
                 size_t nc = out->cap == 0 ? 8 : out->cap * 2u;
                 out->items = (RegVersion *)xrealloc_or_fatal(
@@ -1645,45 +1765,115 @@ static bool registry_index_load(const char *registry_url, const char *pkg_name,
             cur = &out->items[out->count++];
             memset(cur, 0, sizeof(*cur));
             seen_header = true;
+            cur_fields = 0;
             line = strtok_r(NULL, "\n", &save);
             continue;
         }
-        if (cur != NULL) {
-            char *eq = strchr(buf, '=');
-            if (eq != NULL) {
-                char key[64];
-                char val[900];
-                size_t kl = (size_t)(eq - buf);
-                while (kl > 0 && (buf[kl - 1] == ' ' || buf[kl - 1] == '\t')) kl--;
-                if (kl > 0 && kl < sizeof(key)) {
-                    memcpy(key, buf, kl);
-                    key[kl] = '\0';
-                    trim_ws(eq + 1);
-                    if (strcmp(key, "yanked") == 0) {
-                        if (strcmp(eq + 1, "true") == 0 ||
-                            strcmp(eq + 1, "\"true\"") == 0) {
-                            cur->yanked = true;
-                        } else if (strcmp(eq + 1, "false") == 0 ||
-                                   strcmp(eq + 1, "\"false\"") == 0) {
-                            cur->yanked = false;
-                        } else {
-                            free(data);
-                            reg_index_free(out);
-                            snprintf(err, err_cap, "invalid yanked flag in registry index");
-                            return false;
-                        }
-                    } else if (parse_quoted(eq + 1, val, sizeof(val))) {
-                        if (strcmp(key, "version") == 0) {
-                            p_copy_str(cur->version, sizeof(cur->version), val);
-                        } else if (strcmp(key, "url") == 0) {
-                            p_copy_str(cur->url, sizeof(cur->url), val);
-                        } else if (strcmp(key, "sha256") == 0) {
-                            p_copy_str(cur->sha256, sizeof(cur->sha256), val);
-                        } else if (strcmp(key, "signature") == 0) {
-                            p_copy_str(cur->signature, sizeof(cur->signature), val);
-                        }
-                    }
+        if (buf[0] == '[') {
+            free(data);
+            reg_index_free(out);
+            snprintf(err, err_cap, "malformed registry index table for '%s'",
+                     pkg_name);
+            return false;
+        }
+        eq = strchr(buf, '=');
+        if (eq == NULL) {
+            free(data);
+            reg_index_free(out);
+            snprintf(err, err_cap, "malformed registry index line for '%s'",
+                     pkg_name);
+            return false;
+        }
+        kl = (size_t)(eq - buf);
+        while (kl > 0 && (buf[kl - 1] == ' ' || buf[kl - 1] == '\t')) kl--;
+        if (kl == 0 || kl >= sizeof(key)) {
+            free(data);
+            reg_index_free(out);
+            snprintf(err, err_cap, "invalid registry index key for '%s'",
+                     pkg_name);
+            return false;
+        }
+        memcpy(key, buf, kl);
+        key[kl] = '\0';
+        snprintf(val, sizeof(val), "%s", eq + 1);
+        trim_ws(val);
+        if (cur == NULL) {
+            if (strcmp(key, "schema") == 0) {
+                if (seen_schema || strcmp(val, "1") != 0) {
+                    free(data);
+                    reg_index_free(out);
+                    snprintf(err, err_cap,
+                             "unsupported registry index schema for '%s'",
+                             pkg_name);
+                    return false;
                 }
+                seen_schema = true;
+            } else if (strcmp(key, "name") == 0) {
+                char nm[64];
+                if (seen_name || !parse_quoted(val, nm, sizeof(nm)) ||
+                    !valid_pkg_name(nm) || strcmp(nm, pkg_name) != 0) {
+                    free(data);
+                    reg_index_free(out);
+                    snprintf(err, err_cap,
+                             "registry index package name mismatch for '%s'",
+                             pkg_name);
+                    return false;
+                }
+                seen_name = true;
+            } else {
+                free(data);
+                reg_index_free(out);
+                snprintf(err, err_cap, "unknown registry index field '%s'",
+                         key);
+                return false;
+            }
+        } else {
+            unsigned bit = 0;
+            if (strcmp(key, "version") == 0) bit = 1u;
+            else if (strcmp(key, "url") == 0) bit = 2u;
+            else if (strcmp(key, "sha256") == 0) bit = 4u;
+            else if (strcmp(key, "signature") == 0) bit = 8u;
+            else if (strcmp(key, "yanked") == 0) bit = 16u;
+            else {
+                free(data);
+                reg_index_free(out);
+                snprintf(err, err_cap,
+                         "unknown registry version field '%s'", key);
+                return false;
+            }
+            if (cur_fields & bit) {
+                free(data);
+                reg_index_free(out);
+                snprintf(err, err_cap,
+                         "duplicate registry version field '%s'", key);
+                return false;
+            }
+            cur_fields |= bit;
+            if (bit == 16u) {
+                if (strcmp(val, "true") == 0) {
+                    cur->yanked = true;
+                } else if (strcmp(val, "false") == 0) {
+                    cur->yanked = false;
+                } else {
+                    free(data);
+                    reg_index_free(out);
+                    snprintf(err, err_cap, "invalid yanked flag in registry index");
+                    return false;
+                }
+            } else {
+                char tmp[900];
+                if (!parse_quoted(val, tmp, sizeof(tmp))) {
+                    free(data);
+                    reg_index_free(out);
+                    snprintf(err, err_cap,
+                             "registry version field '%s' must be a string",
+                             key);
+                    return false;
+                }
+                if (bit == 1u) p_copy_str(cur->version, sizeof(cur->version), tmp);
+                else if (bit == 2u) p_copy_str(cur->url, sizeof(cur->url), tmp);
+                else if (bit == 4u) p_copy_str(cur->sha256, sizeof(cur->sha256), tmp);
+                else p_copy_str(cur->signature, sizeof(cur->signature), tmp);
             }
         }
         line = strtok_r(NULL, "\n", &save);
@@ -1699,8 +1889,9 @@ static bool registry_index_load(const char *registry_url, const char *pkg_name,
         for (i = 0; i < out->count; i++) {
             RegVersion *v = &out->items[i];
             if (!pkg_semver_parse(v->version, &v->sem) ||
-                v->url[0] == '\0' || strlen(v->sha256) != 64 ||
-                !valid_rel_url(v->url)) {
+                v->url[0] == '\0' || !valid_rel_url(v->url) ||
+                !is_lower_hex_n(v->sha256, 64) ||
+                (v->signature[0] != '\0' && !is_hex_str(v->signature, 128))) {
                 reg_index_free(out);
                 snprintf(err, err_cap, "invalid registry index entry for '%s'", pkg_name);
                 return false;
@@ -1778,6 +1969,7 @@ typedef struct Resolver {
     const char *root_dir;
     const char *iface_cache_dir;
     bool offline;
+    bool refresh;
     const Manifest *root_manifest;
     const LockData *lock;
     char registry_key_path[4096];
@@ -2366,6 +2558,18 @@ static bool res_resolve_spec(Resolver *r, const Manifest *owner,
                 }
                 free(src_dir);
             }
+            {
+                char *vh = hash_tree(canon);
+                if (vh == NULL || strcmp(vh, le->hash) != 0) {
+                    free(vh);
+                    pkg_err(err, "E0346",
+                            "registry source for '%s' failed hash verification",
+                            spec->name);
+                    free(canon);
+                    return false;
+                }
+                free(vh);
+            }
             if (!parse_manifest(canon, &dm, err)) {
                 free(canon);
                 return false;
@@ -2436,7 +2640,7 @@ static bool res_resolve_spec(Resolver *r, const Manifest *owner,
         }
         /* Online registry resolution from cached/fetched index. */
         if (!registry_index_load(spec->path, spec->name, r->cache_root, false,
-                                 &idx, ge, sizeof(ge))) {
+                                 r->refresh, &idx, ge, sizeof(ge))) {
             pkg_err(err, "E0346", "dependency '%s': %s", spec->name, ge);
             return false;
         }
@@ -2773,7 +2977,7 @@ static int resdep_cmp(const void *a, const void *b) {
 
 static void resolver_free(Resolver *r);
 
-static bool resolve_all_impl(const Manifest *m, bool offline,
+static bool resolve_all_impl(const Manifest *m, bool offline, bool refresh,
                              const char *vendor_root, const char *root_dir,
                              const char *cache_root, const char *iface_cache_dir,
                              bool have_registry_key,
@@ -2784,6 +2988,7 @@ static bool resolve_all_impl(const Manifest *m, bool offline,
     size_t i;
     memset(out, 0, sizeof(*out));
     out->offline = offline;
+    out->refresh = refresh;
     out->vendor_root = vendor_root;
     out->cache_root = cache_root;
     out->root_dir = root_dir;
@@ -2811,7 +3016,7 @@ static bool resolve_all_impl(const Manifest *m, bool offline,
     return true;
 }
 
-static bool resolve_all(const Manifest *m, bool offline,
+static bool resolve_all(const Manifest *m, bool offline, bool refresh,
                         const char *vendor_root, const char *root_dir,
                         const char *cache_root, const char *iface_cache_dir,
                         const char *compiler_version, Resolver *out,
@@ -2861,9 +3066,9 @@ static bool resolve_all(const Manifest *m, bool offline,
     }
     for (iter = 0; iter < 16; iter++) {
         resolver_free(&r);
-        if (!resolve_all_impl(m, offline, vendor_root, root_dir, cache_root,
-                              iface_cache_dir, have_key, key_path, &lock,
-                              picks, npicks, &r, err)) {
+        if (!resolve_all_impl(m, offline, refresh, vendor_root, root_dir,
+                              cache_root, iface_cache_dir, have_key, key_path,
+                              &lock, picks, npicks, &r, err)) {
             if (r.retry) {
                 RegIndex idx;
                 const RegVersion *ver;
@@ -2912,7 +3117,8 @@ static bool resolve_all(const Manifest *m, bool offline,
                 }
                 resolver_free(&r);
                 if (!registry_index_load(retry_reg, retry_name, cache_root,
-                                         offline, &idx, ge, sizeof(ge))) {
+                                         offline, refresh, &idx, ge,
+                                         sizeof(ge))) {
                     pkg_err(err, "E0346", "dependency '%s': %s", retry_name, ge);
                     lock_data_free(&lock);
                     return false;
@@ -3672,9 +3878,10 @@ int pkg_prepare(const char *input, const PkgOptions *opts, PkgContext *ctx,
         artifact_dir = adir.data;
         ctx->artifact_dir = xdup_p(artifact_dir);
         cache_root = p_join(root_canon, "build/deps");
-        if (!resolve_all(&m, offline, vendor_root, root_canon, cache_root,
-                         write_artifacts ? artifact_dir : NULL, AEGIR_VERSION,
-                         &res, &err)) {
+        bool refresh = !offline && opts != NULL && opts->update;
+        if (!resolve_all(&m, offline, refresh, vendor_root, root_canon,
+                         cache_root, write_artifacts ? artifact_dir : NULL,
+                         AEGIR_VERSION, &res, &err)) {
             free(vendor_root);
             rc = 1;
             goto cleanup;
@@ -4129,22 +4336,22 @@ static bool write_manifest(const char *dir, const Manifest *m) {
 }
 
 static bool resolve_at_root(const Manifest *m, const char *root, bool offline,
-                            Resolver *r, PkgErr *err) {
+                            bool refresh, Resolver *r, PkgErr *err) {
     char *vendor = p_join(root, "vendor");
     char *cache = p_join(root, "build/deps");
-    bool ok = resolve_all(m, offline, vendor, root, cache, NULL, AEGIR_VERSION,
-                          r, err);
+    bool ok = resolve_all(m, offline, refresh, vendor, root, cache, NULL,
+                          AEGIR_VERSION, r, err);
     free(vendor);
     free(cache);
     return ok;
 }
 
-static bool regenerate_lock(const Manifest *m, const char *root, PkgErr *err,
-                            char **out_lock_text) {
+static bool regenerate_lock(const Manifest *m, const char *root, bool refresh,
+                            PkgErr *err, char **out_lock_text) {
     Resolver r;
     char *lock_path;
     char *text;
-    if (!resolve_at_root(m, root, false, &r, err)) {
+    if (!resolve_at_root(m, root, false, refresh, &r, err)) {
         return false;
     }
     text = lock_text(&r);
@@ -4397,7 +4604,7 @@ static int cmd_pkg_add(int argc, char **argv) {
     {
         char *root = p_canon_dir(".");
         char *lockt = NULL;
-        if (root == NULL || !regenerate_lock(&m2, root, &err, &lockt)) {
+        if (root == NULL || !regenerate_lock(&m2, root, true, &err, &lockt)) {
             free(root);
             manifest_free(&m2);
             pkg_err_print(&err, json);
@@ -4469,7 +4676,7 @@ static int cmd_pkg_remove(int argc, char **argv) {
     {
         char *root = p_canon_dir(".");
         char *lockt = NULL;
-        if (root == NULL || !regenerate_lock(&m, root, &err, &lockt)) {
+        if (root == NULL || !regenerate_lock(&m, root, true, &err, &lockt)) {
             free(root);
             manifest_free(&m);
             pkg_err_print(&err, json);
@@ -4519,7 +4726,7 @@ static int cmd_pkg_update(int argc, char **argv) {
     }
     if (offline) {
         Resolver rr;
-        if (!resolve_at_root(&m, root, true, &rr, &err)) {
+        if (!resolve_at_root(&m, root, true, false, &rr, &err)) {
             free(root);
             manifest_free(&m);
             pkg_err_print(&err, json);
@@ -4540,7 +4747,7 @@ static int cmd_pkg_update(int argc, char **argv) {
             }
             free(lp);
         }
-    } else if (!regenerate_lock(&m, root, &err, &lockt)) {
+    } else if (!regenerate_lock(&m, root, true, &err, &lockt)) {
         free(root);
         manifest_free(&m);
         pkg_err_print(&err, json);
@@ -4580,7 +4787,7 @@ static int cmd_pkg_tree(int argc, char **argv) {
         pkg_err_print(&err, json);
         return 1;
     }
-    if (!resolve_at_root(&m, ".", offline, &r, &err)) {
+    if (!resolve_at_root(&m, ".", offline, false, &r, &err)) {
         manifest_free(&m);
         pkg_err_print(&err, json);
         return 1;
@@ -4631,7 +4838,7 @@ static int cmd_pkg_fetch(int argc, char **argv) {
         pkg_err_print(&err, json);
         return 1;
     }
-    if (!resolve_at_root(&m, ".", offline, &r, &err)) {
+    if (!resolve_at_root(&m, ".", offline, !offline, &r, &err)) {
         manifest_free(&m);
         pkg_err_print(&err, json);
         return 1;
@@ -4727,7 +4934,7 @@ static int cmd_pkg_vendor(int argc, char **argv) {
         return 1;
     }
     vendor_root = p_join(root, "vendor");
-    if (!resolve_at_root(&m, root, offline, &r, &err)) {
+    if (!resolve_at_root(&m, root, offline, !offline, &r, &err)) {
         free(root);
         free(vendor_root);
         manifest_free(&m);
@@ -4883,7 +5090,7 @@ static int cmd_pkg_audit(int argc, char **argv) {
         pkg_err_print(&err, json);
         return 1;
     }
-    if (!resolve_at_root(&m, root, offline, &r, &err)) {
+    if (!resolve_at_root(&m, root, offline, false, &r, &err)) {
         free(root);
         manifest_free(&m);
         pkg_err_print(&err, json);

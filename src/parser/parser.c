@@ -94,7 +94,8 @@ static bool fail_ident_expected(Parser *p, const Token *tok,
         return fail(p, E0347, tok->span.offset,
                     "'global' is a reserved keyword; rename the identifier");
     }
-    if (tok->kind == TK_KW_TRAIT || tok->kind == TK_KW_IMPL) {
+    if (tok->kind == TK_KW_TRAIT || tok->kind == TK_KW_IMPL ||
+        tok->kind == TK_KW_PUB) {
         return fail(p, E0347, tok->span.offset,
                     "keyword cannot be used as an identifier");
     }
@@ -2752,7 +2753,8 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
     if (is_local_decl_start(p) || t->kind == TK_KW_STRUCT ||
         t->kind == TK_KW_ENUM || t->kind == TK_KW_EXTERN ||
         t->kind == TK_KW_CONST || t->kind == TK_KW_GLOBAL ||
-        t->kind == TK_KW_TRAIT || t->kind == TK_KW_IMPL) {
+        t->kind == TK_KW_TRAIT || t->kind == TK_KW_IMPL ||
+        t->kind == TK_KW_PUB) {
         fail(p, E0204, t->span.offset, "declaration not allowed here");
         return NULL;
     }
@@ -3854,7 +3856,20 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
     p.next_loop_id = 1;
 
     while (peek(&p)->kind != TK_EOF) {
-        const Token *t = peek(&p);
+        const Token *t;
+        bool is_pub = false;
+        if (peek(&p)->kind == TK_KW_PUB) {
+            const Token *pub_tok = advance(&p);
+            is_pub = true;
+            t = peek(&p);
+            if (t->kind == TK_EOF || t->kind == TK_KW_IMPORT ||
+                t->kind == TK_KW_PUB) {
+                fail(&p, E0201, pub_tok->span.offset,
+                     "expected declaration after 'pub'");
+                return false;
+            }
+        }
+        t = peek(&p);
         if (t->kind == TK_KW_IMPORT) {
             if (!parse_import(&p, prog)) {
                 return false;
@@ -3902,6 +3917,7 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
                 return false;
             }
             sd->repr_c = true;
+            sd->is_pub = is_pub;
             if (sd->ntype_params > 0) {
                 fail(&p, E0351, at->span.offset,
                      "@repr(c) structs cannot be generic");
@@ -3917,6 +3933,7 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
             if (fn == NULL) {
                 return false;
             }
+            fn->is_pub = is_pub;
             program_push(&p, prog, fn);
             program_push_item(&p, prog, TOP_FUNCTION, fn);
             continue;
@@ -3926,6 +3943,7 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
             if (cd == NULL) {
                 return false;
             }
+            cd->is_pub = is_pub;
             program_push_const(&p, prog, cd);
             program_push_item(&p, prog, TOP_CONST, cd);
             continue;
@@ -3935,6 +3953,7 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
             if (gd == NULL) {
                 return false;
             }
+            gd->is_pub = is_pub;
             program_push_global(&p, prog, gd);
             program_push_item(&p, prog, TOP_GLOBAL, gd);
             continue;
@@ -3944,6 +3963,7 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
             if (sd == NULL) {
                 return false;
             }
+            sd->is_pub = is_pub;
             if (sd->ntype_params > 0) {
                 sd->type_id = TID_INVALID;
             } else {
@@ -3958,6 +3978,7 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
             if (ed == NULL) {
                 return false;
             }
+            ed->is_pub = is_pub;
             if (ed->ntype_params > 0) {
                 ed->type_id = TID_INVALID;
             } else {
@@ -3972,6 +3993,7 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
             if (fn == NULL) {
                 return false;
             }
+            fn->is_pub = is_pub;
             program_push(&p, prog, fn);
             program_push_item(&p, prog, TOP_FUNCTION, fn);
             continue;
@@ -3981,6 +4003,7 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
             if (td == NULL) {
                 return false;
             }
+            td->is_pub = is_pub;
             program_push_trait(&p, prog, td);
             continue;
         }
@@ -3989,6 +4012,7 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
             if (id == NULL) {
                 return false;
             }
+            id->is_pub = is_pub;
             program_push_impl(&p, prog, id);
             continue;
         }
@@ -4001,6 +4025,7 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
             if (fn == NULL) {
                 return false;
             }
+            fn->is_pub = is_pub;
             if (fn->is_prototype) {
                 program_push_proto(&p, prog, fn);
                 program_push_item(&p, prog, TOP_PROTOTYPE, fn);

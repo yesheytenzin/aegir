@@ -195,6 +195,7 @@ typedef struct Sema {
     bool const_mode;
     uint32_t const_depth;
     uint32_t unchecked_depth;
+    size_t cur_mod;
     NameMap struct_names;
     NameMap enum_names;
     NameMap func_names;
@@ -340,6 +341,42 @@ static void *name_map_get(const NameMap *m, Ident name) {
         i = (i + 1u) & mask;
     }
     return NULL;
+}
+
+static size_t sema_module_of_offset(const Sema *s, size_t offset) {
+    const SourceMap *map = s->prog->srcmap;
+    size_t i;
+    if (map == NULL || map->nmods == 0) {
+        return 0;
+    }
+    for (i = 0; i < map->nmods; i++) {
+        const SourceModule *m = &map->mods[i];
+        if (offset >= m->base && offset < m->base + m->src->len) {
+            return i;
+        }
+    }
+    return map->nmods - 1u;
+}
+
+static void sema_set_mod(Sema *s, size_t offset) {
+    s->cur_mod = sema_module_of_offset(s, offset);
+}
+
+static bool decl_visible_from(const Sema *s, size_t decl_offset, bool is_pub) {
+    if (is_pub) {
+        return true;
+    }
+    return sema_module_of_offset(s, decl_offset) == s->cur_mod;
+}
+
+static bool require_visible(Sema *s, size_t decl_offset, bool is_pub,
+                            size_t ref_off) {
+    if (decl_visible_from(s, decl_offset, is_pub)) {
+        return true;
+    }
+    diag_set(s->diag, E0371, ref_off,
+             "module-private declaration is not visible outside its module");
+    return false;
 }
 
 static void inst_map_grow(Sema *s, InstMap *m) {
@@ -1838,10 +1875,17 @@ static bool validate_generic_param_bounds(Sema *s, GenericParamDecl *params,
         for (bi = 0; bi < gp->nbounds; bi++) {
             TraitBoundRef *b = &gp->bounds[bi];
             size_t bj;
-            if (trait_lookup_name(s, b->name) == NULL) {
-                diag_set(s->diag, E0362, b->offset,
-                         "unknown trait in bound");
-                return false;
+            {
+                TraitDecl *bd = trait_lookup_name(s, b->name);
+                if (bd == NULL) {
+                    diag_set(s->diag, E0362, b->offset,
+                             "unknown trait in bound");
+                    return false;
+                }
+                if (!require_visible(s, bd->name_offset, bd->is_pub,
+                                     b->offset)) {
+                    return false;
+                }
             }
             for (bj = 0; bj < bi; bj++) {
                 if (ident_eq(gp->bounds[bj].name, b->name)) {
@@ -1917,6 +1961,11 @@ static bool validate_typeref_semantics(Sema *s, TypeRef *tr, bool allow_self,
                 return false;
             }
         } else if (trait_lookup_name(s, nm) != NULL) {
+            TraitDecl *td_vis = trait_lookup_name(s, nm);
+            if (!require_visible(s, td_vis->name_offset, td_vis->is_pub,
+                                 tr->base_span.offset)) {
+                return false;
+            }
             diag_set(s->diag, E0366, tr->base_span.offset,
                      "traits cannot be used as value types (trait objects are unsupported)");
             return false;
@@ -1927,6 +1976,11 @@ static bool validate_typeref_semantics(Sema *s, TypeRef *tr, bool allow_self,
             size_t expect_args;
             if (!type_decl_lookup(s, nm, &sd, &ed, &is_struct)) {
                 diag_set(s->diag, E0303, tr->base_span.offset, NULL);
+                return false;
+            }
+            if (!require_visible(s, is_struct ? sd->name_offset : ed->name_offset,
+                                 is_struct ? sd->is_pub : ed->is_pub,
+                                 tr->base_span.offset)) {
                 return false;
             }
             expect_args = is_struct ? sd->ntype_params : ed->ntype_params;
@@ -2413,6 +2467,9 @@ static bool require_trait_impl_ex(Sema *s, TypeId ty, Ident trait_name,
         if (impl->trait != td) {
             continue;
         }
+        if (!decl_visible_from(s, impl->kw_offset, impl->is_pub)) {
+            continue;
+        }
         if (!match_impl_target_concrete(s, impl, ty, bindings)) {
             continue;
         }
@@ -2565,6 +2622,10 @@ static bool symbolic_satisfies_trait(Sema *s, ImplDecl *outer,
         for (ii = 0; ii < s->prog->nimpls; ii++) {
             ImplDecl *cand_impl = s->prog->impls[ii];
             if (cand_impl->trait != want) {
+                continue;
+            }
+            if (!decl_visible_from(s, cand_impl->kw_offset,
+                                   cand_impl->is_pub)) {
                 continue;
             }
             memset(bindings, 0, sizeof(bindings));
@@ -2769,6 +2830,9 @@ static bool instantiate_struct(Sema *s, StructDecl *tmpl, TypeId *args,
     }
     inst_map_insert(s, &s->struct_insts, tmpl, sd->type_arg_ids,
                     sd->ntype_args, NULL, 0, sd);
+    {
+        size_t saved_mod = s->cur_mod;
+        sema_set_mod(s, tmpl->name_offset);
     sema_push_bind(s, tmpl->type_params, args, nargs);
     s->inst_depth++;
     for (i = 0; i < sd->nfields; i++) {
@@ -2797,14 +2861,18 @@ static bool instantiate_struct(Sema *s, StructDecl *tmpl, TypeId *args,
             }
         }
     }
-    s->inst_depth--;
-    sema_pop_bind(s);
+        s->inst_depth--;
+        sema_pop_bind(s);
+        s->cur_mod = saved_mod;
+    }
     if (s->inst_depth == 0 && !check_aggregate_cycles(s)) {
         return false;
     }
     *out = tid;
     return true;
 }
+
+
 
 static bool instantiate_enum(Sema *s, EnumDecl *tmpl, TypeId *args,
                              size_t nargs, size_t off, TypeId *out) {
@@ -2861,6 +2929,9 @@ static bool instantiate_enum(Sema *s, EnumDecl *tmpl, TypeId *args,
     }
     inst_map_insert(s, &s->enum_insts, tmpl, ed->type_arg_ids,
                     ed->ntype_args, NULL, 0, ed);
+    {
+        size_t saved_mod = s->cur_mod;
+        sema_set_mod(s, tmpl->name_offset);
     sema_push_bind(s, tmpl->type_params, args, nargs);
     s->inst_depth++;
     for (i = 0; i < ed->nvariants; i++) {
@@ -2891,14 +2962,18 @@ static bool instantiate_enum(Sema *s, EnumDecl *tmpl, TypeId *args,
             }
         }
     }
-    s->inst_depth--;
-    sema_pop_bind(s);
+        s->inst_depth--;
+        sema_pop_bind(s);
+        s->cur_mod = saved_mod;
+    }
     if (s->inst_depth == 0 && !check_aggregate_cycles(s)) {
         return false;
     }
     *out = tid;
     return true;
 }
+
+
 
 static bool resolve_named_ref(Sema *s, bool allow_ref_types, Ident name,
                               TypeRef *targs, size_t nargs, size_t off,
@@ -2948,6 +3023,10 @@ static bool resolve_named_ref(Sema *s, bool allow_ref_types, Ident name,
         return false;
     }
     if (!type_decl_lookup(s, name, &sd, &ed, &is_struct)) {
+        return false;
+    }
+    if (!require_visible(s, is_struct ? sd->name_offset : ed->name_offset,
+                         is_struct ? sd->is_pub : ed->is_pub, off)) {
         return false;
     }
     if (is_struct) {
@@ -3843,6 +3922,9 @@ static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
     sema_push_function(s, fn);
     inst_map_insert(s, &s->func_insts, tmpl, fn->type_arg_ids,
                     fn->ntype_args, stored_keys, nfn_keys, fn);
+    {
+        size_t saved_mod = s->cur_mod;
+        sema_set_mod(s, tmpl->name_offset);
     sema_push_bind(s, tmpl->type_params, args, nargs);
     s->inst_depth++;
     if (!resolve_type(s, &fn->ret_type, true)) {
@@ -3896,11 +3978,15 @@ static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
             }
         }
     }
-    s->inst_depth--;
-    sema_pop_bind(s);
+        s->inst_depth--;
+        sema_pop_bind(s);
+        s->cur_mod = saved_mod;
+    }
     *out = fn;
     return true;
 }
+
+
 
 static bool instantiate_impl_method(Sema *s, ImplDecl *impl,
                                     FunctionDecl *tmpl, TypeId self_tid,
@@ -3980,6 +4066,9 @@ static bool instantiate_impl_method(Sema *s, ImplDecl *impl,
     sema_push_function(s, fn);
     inst_map_insert(s, &s->func_insts, tmpl, fn->type_arg_ids,
                     fn->ntype_args, NULL, 0, fn);
+    {
+        size_t saved_mod = s->cur_mod;
+        sema_set_mod(s, impl->kw_offset);
     sema_push_bind(s, fn->type_params, fn->type_arg_ids, ncombo);
     s->inst_depth++;
     if (!resolve_type(s, &fn->ret_type, true)) {
@@ -4012,11 +4101,17 @@ static bool instantiate_impl_method(Sema *s, ImplDecl *impl,
             }
         }
     }
-    s->inst_depth--;
-    sema_pop_bind(s);
+        s->inst_depth--;
+        sema_pop_bind(s);
+        s->cur_mod = saved_mod;
+    }
     *out = fn;
     return true;
 }
+
+#define SEMA_SCOPE_INDEX_MIN 12u
+
+
 
 #define SEMA_SCOPE_INDEX_MIN 12u
 
@@ -5782,6 +5877,10 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
         FunctionDecl *tmpl = function_template_lookup(s, e->u.call.callee);
         if (tmpl != NULL) {
             TypeId args[AEGIR_MAX_GENERIC_PARAMS];
+            if (!require_visible(s, tmpl->name_offset, tmpl->is_pub,
+                                 e->u.call.callee.offset)) {
+                return false;
+            }
             FunctionDecl *fn_keys[AEGIR_MAX_GENERIC_PARAMS];
             size_t nfn_keys = 0;
             size_t fn_off = e->u.call.callee.offset;
@@ -5855,6 +5954,10 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                 fn = function_lookup(s, e->u.call.callee);
                 if (fn == NULL) {
                     diag_set(s->diag, E0318, e->u.call.callee.offset, NULL);
+                    return false;
+                }
+                if (!require_visible(s, fn->name_offset, fn->is_pub,
+                                     e->u.call.callee.offset)) {
                     return false;
                 }
             }
@@ -6009,6 +6112,9 @@ static bool synth_method_call(Sema *s, Expr *e, SType *out) {
         TypeId bindings[AEGIR_MAX_GENERIC_PARAMS];
         TraitSolve ts;
         if (impl->trait == NULL) {
+            continue;
+        }
+        if (!decl_visible_from(s, impl->kw_offset, impl->is_pub)) {
             continue;
         }
         tm = trait_method_lookup(impl->trait, e->u.method_call.method);
@@ -6902,6 +7008,10 @@ static bool synth_spawn(Sema *s, Expr *e, SType *out) {
         diag_set(s->diag, E0318, e->u.spawn.callee.offset, NULL);
         return false;
     }
+    if (!require_visible(s, fn->name_offset, fn->is_pub,
+                         e->u.spawn.callee.offset)) {
+        return false;
+    }
     if (fn->is_extern || fn->body == NULL || fn->ret_type_id != TID_VOID) {
         diag_set(s->diag, E0331, e->u.spawn.callee.offset, NULL);
         return false;
@@ -7090,6 +7200,10 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         {
             ConstDecl *cd = const_lookup(s, e->u.var.name);
             if (cd != NULL) {
+                if (!require_visible(s, cd->name_offset, cd->is_pub,
+                                     e->u.var.name.offset)) {
+                    return false;
+                }
                 if (!resolve_const_ref(s, e, cd)) {
                     return false;
                 }
@@ -7100,6 +7214,10 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         {
             GlobalDecl *gd = global_lookup(s, e->u.var.name);
             if (gd != NULL) {
+                if (!require_visible(s, gd->name_offset, gd->is_pub,
+                                     e->u.var.name.offset)) {
+                    return false;
+                }
                 if (s->const_mode) {
                     diag_set(s->diag, const_error_code(s),
                              e->u.var.name.offset,
@@ -7838,16 +7956,23 @@ static bool eval_const_decl(Sema *s, ConstDecl *cd) {
     }
     cd->eval_state = 1;
     old_mode = s->const_mode;
-    s->const_mode = true;
-    s->const_depth++;
-    if (!check_expr(s, cd->init, cd->type_id, E0304, SIZE_MAX) ||
-        !const_eval_expr(s, cd->init, &val)) {
+    {
+        size_t saved_mod = s->cur_mod;
+        sema_set_mod(s, cd->name_offset);
+        s->const_mode = true;
+        s->const_depth++;
+        if (!check_expr(s, cd->init, cd->type_id, E0304, SIZE_MAX) ||
+            !const_eval_expr(s, cd->init, &val)) {
+            s->const_depth--;
+            s->const_mode = old_mode;
+            cd->eval_state = 0;
+            s->cur_mod = saved_mod;
+            return false;
+        }
         s->const_depth--;
         s->const_mode = old_mode;
-        return false;
+        s->cur_mod = saved_mod;
     }
-    s->const_depth--;
-    s->const_mode = old_mode;
     const_store_decl(cd, &val);
     cd->eval_state = 2;
     return true;
@@ -7889,6 +8014,7 @@ static bool const_pass(Sema *s) {
     for (i = 0; i < s->prog->nconsts; i++) {
         ConstDecl *cd = s->prog->consts[i];
         TypeKind k;
+        sema_set_mod(s, cd->name_offset);
         if (!resolve_type(s, &cd->type, false)) {
             return false;
         }
@@ -8047,6 +8173,10 @@ static bool contract_prewalk(Sema *s, FunctionDecl *fn, Expr *e,
         {
             ConstDecl *cd = const_lookup(s, e->u.var.name);
             if (cd != NULL) {
+                if (!require_visible(s, cd->name_offset, cd->is_pub,
+                                     e->u.var.name.offset)) {
+                    return false;
+                }
                 if (!contract_type_ok(s, cd->type_id)) {
                     diag_set(s->diag, E0333, e->span.offset,
                              "contract expressions support only bool and integer values");
@@ -8056,6 +8186,11 @@ static bool contract_prewalk(Sema *s, FunctionDecl *fn, Expr *e,
             }
         }
         if (global_lookup(s, e->u.var.name) != NULL) {
+            GlobalDecl *gd_vis = global_lookup(s, e->u.var.name);
+            if (!require_visible(s, gd_vis->name_offset, gd_vis->is_pub,
+                                 e->u.var.name.offset)) {
+                return false;
+            }
             diag_set(s->diag, E0333, e->span.offset,
                      "contract expressions cannot reference mutable globals");
             return false;
@@ -8450,12 +8585,21 @@ static bool check_var_for_target(Sema *s, Expr *var, TypeId *out_type,
     }
     ent = lookup_scope_value(s, var->u.var.name);
     if (ent == NULL || ent->cd != NULL) {
-        if ((ent != NULL && ent->cd != NULL) ||
-            const_lookup(s, var->u.var.name) != NULL) {
+        ConstDecl *cd_vis = const_lookup(s, var->u.var.name);
+        if ((ent != NULL && ent->cd != NULL) || cd_vis != NULL) {
+            if (cd_vis != NULL &&
+                !require_visible(s, cd_vis->name_offset, cd_vis->is_pub,
+                                 var->u.var.name.offset)) {
+                return false;
+            }
             diag_set(s->diag, E0352, var->u.var.name.offset,
                      "cannot assign to constant");
         } else if (global_lookup(s, var->u.var.name) != NULL) {
             GlobalDecl *gd = global_lookup(s, var->u.var.name);
+            if (!require_visible(s, gd->name_offset, gd->is_pub,
+                                 var->u.var.name.offset)) {
+                return false;
+            }
             if (gd->ref_borrowed || gd->ref_borrowed_mut) {
                 diag_set(s->diag, E0402, var->u.var.name.offset,
                          "global is borrowed by a reference global");
@@ -10705,6 +10849,7 @@ static bool trait_impl_structural_pass(Sema *s) {
     for (i = 0; i < s->prog->ntraits; i++) {
         TraitDecl *td = s->prog->traits[i];
         size_t j;
+        sema_set_mod(s, td->name_offset);
         if (ident_eq_cstr(td->name, SEMA_THREAD_TYPE_NAME,
                           sizeof(SEMA_THREAD_TYPE_NAME) - 1u) ||
             ident_eq_cstr(td->name, "buf", 3)) {
@@ -10742,12 +10887,17 @@ static bool trait_impl_structural_pass(Sema *s) {
     for (i = 0; i < s->prog->ntraits; i++) {
         TraitDecl *td = s->prog->traits[i];
         size_t j;
+        sema_set_mod(s, td->name_offset);
         for (j = 0; j < td->nsupertraits; j++) {
             TraitBoundRef *b = &td->supertraits[j];
             size_t k;
-            if (trait_lookup_name(s, b->name) == NULL) {
+            TraitDecl *st = trait_lookup_name(s, b->name);
+            if (st == NULL) {
                 diag_set(s->diag, E0362, b->offset,
                          "unknown supertrait");
+                return false;
+            }
+            if (!require_visible(s, st->name_offset, st->is_pub, b->offset)) {
                 return false;
             }
             for (k = 0; k < j; k++) {
@@ -10778,6 +10928,7 @@ static bool trait_impl_structural_pass(Sema *s) {
     for (i = 0; i < s->prog->ntraits; i++) {
         TraitDecl *td = s->prog->traits[i];
         size_t mi;
+        sema_set_mod(s, td->name_offset);
         for (mi = 0; mi < td->nmethods; mi++) {
             FunctionDecl *m = td->methods[mi];
             size_t mj;
@@ -10840,18 +10991,21 @@ static bool trait_impl_structural_pass(Sema *s) {
         TopItem *it = &s->prog->items[i];
         if (it->kind == TOP_STRUCT) {
             StructDecl *sd = (StructDecl *)it->ptr;
+            sema_set_mod(s, sd->name_offset);
             if (!validate_generic_param_bounds(s, sd->type_params,
                                                sd->ntype_params)) {
                 return false;
             }
         } else if (it->kind == TOP_ENUM) {
             EnumDecl *ed = (EnumDecl *)it->ptr;
+            sema_set_mod(s, ed->name_offset);
             if (!validate_generic_param_bounds(s, ed->type_params,
                                                ed->ntype_params)) {
                 return false;
             }
         } else if (it->kind == TOP_FUNCTION) {
             FunctionDecl *fn = (FunctionDecl *)it->ptr;
+            sema_set_mod(s, fn->name_offset);
             if (!validate_generic_param_bounds(s, fn->type_params,
                                                fn->ntype_params)) {
                 return false;
@@ -10864,9 +11018,14 @@ static bool trait_impl_structural_pass(Sema *s) {
         TraitDecl *td = trait_lookup_name(s, impl->trait_name);
         size_t mi;
         size_t j;
+        sema_set_mod(s, impl->kw_offset);
         if (td == NULL) {
             diag_set(s->diag, E0365, impl->trait_offset,
                      "unknown trait in implementation");
+            return false;
+        }
+        if (!require_visible(s, td->name_offset, td->is_pub,
+                             impl->trait_offset)) {
             return false;
         }
         impl->trait = td;
@@ -11002,6 +11161,7 @@ static bool impl_finalize_pass(Sema *s) {
         if (impl->trait == NULL) {
             internal_error_fatal("impl finalized before validation");
         }
+        sema_set_mod(s, impl->kw_offset);
         if (impl->ntype_params == 0) {
             TypeRef tmp = impl->target;
             TypeId tid;
@@ -11086,6 +11246,7 @@ static bool check_type_decls(Sema *s) {
         } else {
             continue;
         }
+        sema_set_mod(s, off);
         if (ident_eq_cstr(name, SEMA_THREAD_TYPE_NAME,
                           sizeof(SEMA_THREAD_TYPE_NAME) - 1u) ||
             ident_eq_cstr(name, "buf", 3)) {
@@ -11116,6 +11277,7 @@ static bool check_type_decls(Sema *s) {
             if (sd->ntype_params > 0) {
                 continue;
             }
+            sema_set_mod(s, sd->name_offset);
             for (fi = 0; fi < sd->nfields; fi++) {
                 FieldDecl *fd = &sd->fields[fi];
                 size_t fj;
@@ -11142,6 +11304,7 @@ static bool check_type_decls(Sema *s) {
             if (ed->ntype_params > 0) {
                 continue;
             }
+            sema_set_mod(s, ed->name_offset);
             for (vi = 0; vi < ed->nvariants; vi++) {
                 VariantDecl *vd = &ed->variants[vi];
                 size_t vj;
@@ -11653,11 +11816,15 @@ static bool signature_pass(Sema *s) {
     for (i = 0; i < s->prog->nitems; i++) {
         TopItem *it = &s->prog->items[i];
         if (it->kind == TOP_PROTOTYPE) {
-            if (!signature_prototype(s, (FunctionDecl *)it->ptr)) {
+            FunctionDecl *fn = (FunctionDecl *)it->ptr;
+            sema_set_mod(s, fn->name_offset);
+            if (!signature_prototype(s, fn)) {
                 return false;
             }
         } else if (it->kind == TOP_FUNCTION) {
-            if (!signature_function(s, (FunctionDecl *)it->ptr)) {
+            FunctionDecl *fn = (FunctionDecl *)it->ptr;
+            sema_set_mod(s, fn->name_offset);
+            if (!signature_function(s, fn)) {
                 return false;
             }
         }
@@ -11690,6 +11857,11 @@ static bool prototype_match_pass(Sema *s) {
         if (def == NULL) {
             diag_set(s->diag, E0359, pr->name_offset,
                      "prototype has no matching definition");
+            return false;
+        }
+        if (pr->is_pub != def->is_pub) {
+            diag_set(s->diag, E0359, pr->name_offset,
+                     "prototype visibility does not match definition");
             return false;
         }
         if (generic) {
@@ -11754,6 +11926,7 @@ static bool global_type_pass(Sema *s) {
     for (i = 0; i < s->prog->nglobals; i++) {
         GlobalDecl *gd = s->prog->globals[i];
         TypeKind k;
+        sema_set_mod(s, gd->name_offset);
         if (!resolve_type(s, &gd->type, true)) {
             return false;
         }
@@ -11811,6 +11984,7 @@ static bool global_ref_setup(Sema *s) {
     size_t i;
     for (i = 0; i < s->prog->nglobals; i++) {
         GlobalDecl *gd = s->prog->globals[i];
+        sema_set_mod(s, gd->name_offset);
         TypeKind k = type_kind(s, gd->type_id);
         Expr *root;
         Expr *op;
@@ -11880,6 +12054,7 @@ static bool global_init_pass(Sema *s) {
         GlobalDecl *gd = s->prog->globals[i];
         TypeKind k = type_kind(s, gd->type_id);
         bool is_scalar_int_bool = (k == TY_BOOL || typekind_is_integer(k));
+        sema_set_mod(s, gd->name_offset);
         bool use_static = is_scalar_int_bool &&
                           expr_is_const_candidate(s, gd->init) &&
                           !gd->has_ref_target;
@@ -12290,6 +12465,7 @@ static bool body_pass(Sema *s) {
         if (fn->is_extern || fn->is_template || fn->emitted) {
             continue;
         }
+        sema_set_mod(s, fn->name_offset);
         if (fn->origin != NULL) {
             sema_push_bind(s, fn->type_params, fn->type_arg_ids,
                            fn->ntype_args);

@@ -229,6 +229,7 @@ base_message() {
         E0368) echo "operation requires unchecked" ;;
         E0369) echo "invalid exception operation" ;;
         E0370) echo "invalid function type parameter" ;;
+        E0371) echo "module-private declaration" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;
@@ -426,9 +427,9 @@ invoke() {
 if [ -n "$SINGLE" ]; then
     TEST_LIST=$SINGLE
 elif [ -n "$FILTER" ]; then
-    TEST_LIST=$(find "$ROOT/tests/conformance" -type f -name '*.agr' | LC_ALL=C sort | grep -E -- "$FILTER" || true)
+    TEST_LIST=$(find "$ROOT/tests/conformance" -type f -name '*.agr' -not -path '*/support/*' | LC_ALL=C sort | grep -E -- "$FILTER" || true)
 else
-    TEST_LIST=$(find "$ROOT/tests/conformance" -type f -name '*.agr' | LC_ALL=C sort)
+    TEST_LIST=$(find "$ROOT/tests/conformance" -type f -name '*.agr' -not -path '*/support/*' | LC_ALL=C sort)
 fi
 
 if [ -z "$TEST_LIST" ]; then

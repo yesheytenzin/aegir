@@ -265,7 +265,7 @@ def main():
         dep = work / "secdep"
         dep.mkdir()
         (dep / "lang.toml").write_text('name = "secdep"\nversion = "0.1.0"\n')
-        (dep / "lib.agr").write_text("i32 sec_value() {\n    return 1;\n}\n")
+        (dep / "lib.agr").write_text("pub i32 sec_value() {\n    return 1;\n}\n")
         pkg.mkdir()
         (pkg / "main.agr").write_text(
             "import lib;\n\ni32 main() {\n    print_i32(sec_value());\n"
@@ -289,6 +289,11 @@ def main():
             ("oversize", b'name = "x"\n' + b'#' * (1024 * 1024 + 8), "E0345"),
             ("line-limit", b'name = "x"\n' + b'a' * 1024 + b" = 1\n", "E0345"),
             ("build-script", b'name = "x"\nbuild = "sh"\n', "E0345"),
+            ("build-table", b'name = "x"\n[build]\ncmd = "sh"\n', "E0345"),
+            ("build-script-key", b'name = "x"\nbuild_script = "sh"\n', "E0345"),
+            ("scripts-key", b'name = "x"\nscripts = ["sh"]\n', "E0345"),
+            ("hooks-key", b'name = "x"\nhooks = []\n', "E0345"),
+            ("dep-build", b'name = "x"\n[dependencies]\nl = { path = "../dep", build = "sh" }\n', "E0345"),
             ("bad-name", b'name = "../escape"\n', "E0345"),
             ("git-source", b'name = "x"\n[dependencies]\nl = { git = "http://invalid" }\n', "E0346"),
         ]
@@ -302,6 +307,28 @@ def main():
                   r.returncode == 1 and code.encode() in r.stderr
                   and not list(mdir.glob("evil*")),
                   f"rc={r.returncode} stderr={r.stderr[:140]!r}")
+        # A dependency manifest that requests build/script hooks is rejected
+        # even via path resolution and never executes anything.
+        evil_dep = work / "evil_build_dep"
+        evil_dep.mkdir()
+        marker = work / "build_script_ran"
+        (evil_dep / "lang.toml").write_text(
+            'name = "evil_build_dep"\nversion = "0.1.0"\n'
+            'build = "touch ' + str(marker) + '"\n')
+        (evil_dep / "lib.agr").write_text("pub i32 evil_value() { return 1; }\n")
+        evil_app = work / "evil_build_app"
+        evil_app.mkdir()
+        (evil_app / "lang.toml").write_text(
+            'name = "evil_app"\nversion = "0.1.0"\nentry = "main.agr"\n\n'
+            '[dependencies]\nevil_dep = { path = "../evil_build_dep" }\n')
+        (evil_app / "main.agr").write_text(
+            "import lib;\ni32 main() { return evil_value(); }\n")
+        r = run([LANG, "build"], evil_app, timeout=20)
+        check("pkg-dependency-build-script-rejected",
+              r.returncode == 1 and b"E0345" in r.stderr
+              and not marker.exists(),
+              f"rc={r.returncode} stderr={r.stderr[:160]!r}")
+
         missing = work / "missingpkg"
         missing.mkdir()
         (missing / "main.agr").write_text("i32 main() {\n    return 0;\n}\n")

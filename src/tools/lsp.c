@@ -903,6 +903,9 @@ static void decl_type_str(StrBuf *b, const TypeRef *tr) {
 
 static void fn_sig_str(StrBuf *b, const FunctionDecl *fn) {
     size_t i;
+    if (fn->is_pub) {
+        sb_add(b, "pub ", 4);
+    }
     decl_type_str(b, &fn->ret_type);
     sb_add(b, " ", 1);
     sb_add(b, fn->name.data, fn->name.len);
@@ -3199,7 +3202,8 @@ static void handle_completion(Lsp *l, const JVal *id, const JVal *params) {
                 "ensures", "invariant", "decreases", "drop", "unchecked",
                 "i32", "i64", "u32", "u64", "f32", "f64", "bool", "str",
                 "void", "import", "const", "global", "goto", "trait", "impl",
-                "fn", "throw", "try", "catch"
+                "fn", "throw", "try", "catch",
+                "pub"
             };
             for (wi = 0; wi < sizeof(kws) / sizeof(kws[0]); wi++) {
                 add_completion(&items, &first, kws[wi], "14", "keyword", 3);

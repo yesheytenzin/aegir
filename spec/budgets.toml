@@ -278,11 +278,24 @@
 #     (budget 22). They are zero-allocation generic source functions in the
 #     auto-imported prelude; no new builtins, lint warnings, or bytecode
 #     version bump (v9 appends throw/exc_check/exc_take/zero opcodes; ABI 5).
+#
+# Production Phase 3 registry/privacy/build-policy slice justification
+# (compiler-frontend, package-manager, security-and-threat-model,
+# spec-and-grammar, diagnostics-and-errors, simplicity-guard):
+#   - +1 reserved keyword (`pub`) => 48. It is the minimum explicit visibility
+#     modifier for top-level module exports; unmarked top-level declarations
+#     become module-private. No new grammar production is added (`top_decl`
+#     gains `[ "pub" ]`), and no builtins/traps/opcodes/ABI changes are added.
+#   - +1 compile diagnostic (`E0371` module-private declaration) => 86, with
+#     existing E0302/E0359 reused for duplicate/visibility-mismatched
+#     prototypes and E0201/E0204 for misplaced `pub`.
+#   - Registry protocol/auth/TLS and build-script rejection reuse E0345/E0346
+#     and add no keywords, grammar, builtins, diagnostics, or runtime surface.
 schema = 1
-max_keywords = 47
+max_keywords = 48
 max_grammar_productions = 92
 max_builtin_functions = 44
-max_compile_diagnostics = 85
+max_compile_diagnostics = 86
 max_runtime_traps = 16
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,

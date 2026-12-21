@@ -10,7 +10,7 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | Spec | Normative scope | Docs |
 |---|---|---|
 | `spec/00-overview.md` | goals, M5 model, deferred §00.6, conformance | README, guide index |
-| `spec/01-lexical.md` | bytes, keywords (47), integer/float/string/interpolated literals, punctuation (`..` range, `->`), limits | language reference |
+| `spec/01-lexical.md` | bytes, keywords (48), integer/float/string/interpolated literals, punctuation (`..` range, `->`), limits | language reference |
 | `spec/02-grammar.md` | grammar conventions, expressions, M2–M5 additions | language reference, `grammar.ebnf` |
 | `spec/03-types.md` | types, builtins (44, incl. `slice_len`), arrays/slices/raw pointers, generics, traits/bounds, static `fn` parameters and typed exceptions, casts, match (statements/expressions, patterns, guards), scopes, production safety typing (§03.22) | language reference, stdlib |
 | `spec/04-expressions.md` | evaluation, arithmetic/bitwise/shift operators and traps, aggregates, arrays, strings, interpolation/format specifiers, slice/pointer and error-value evaluation (§04.23) | language reference |
@@ -22,12 +22,12 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | `spec/ffi.md` §11 | value-only `extern "C"`, ABI/layout/safety | language reference |
 | `spec/runtime.md` §12 | native pipeline, bytecode v9, optimizer, librt, timing, security | internals/pipeline, optimizer, abi |
 | `spec/contracts.md` §13 | contracts, obligations, solvers, waivers, verify, traps | guide/tooling, errors |
-| `spec/modules.md` §14 | imports/resolution, prelude, module limits | guide/modules, internals/modules |
+| `spec/modules.md` §14 | imports/resolution, prelude, `pub` visibility/E0371, module limits | guide/modules, internals/modules |
 | `spec/packages.md` §15 | manifest, lock, resolver, vendor/offline, cache | guide/modules, internals/packages |
 | `spec/style.md` §16 | canonical formatter rules | guide/tooling |
 | `spec/tooling.md` §17 | fmt/lint/doc/test/lsp/bench/audit/color CLI contracts | CLI reference, guide/tooling |
 | `spec/stdlib.md` §18 | stdlib modules, APIs, conventions | generated stdlib reference, guide/stdlib |
-| `spec/diagnostics.md` §09 | 85 E codes, 16 R traps, 8 W warnings | errors reference (anchors for every code) |
+| `spec/diagnostics.md` §09 | 86 E codes, 16 R traps, 8 W warnings | errors reference (anchors for every code) |
 | `spec/version.md` §V | version alignment, compatibility, history | CHANGELOG, migration notes |
 | `spec/features.toml` | accepted/deferred feature matrix + conformance paths | spec-check |
 | `spec/budgets.toml` | simplicity/compile budgets | spec-check, bench |
@@ -54,7 +54,7 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | `benchmarks/` | `benchmarks/README.md`, `benchmarks/results/summary.md` | `make bench`, `lang bench --check --compile` |
 | Tree-sitter/editors | `grammar/tree-sitter/`, `editors/README.md` (Vim syntax, Helix, VS Code TextMate fallback, Zed, Emacs) | `tests/tools/check_corpus.py` (CLI when installed, structural validation + editor syntax surface checks) |
 | Formatter config | `spec/style.md` §16.1, `spec/tooling.md` §17.1, CLI/tooling guide | `tests/tools/run_tool_tests.sh` fmt-config cases, `tests/lsp/run_lsp_tests.py` formatting config cases |
-| Packages/cache | `docs/internals/packages.md`, guide/modules | `tests/tools/run_pkg_cache_tests.py`, `tests/security` |
+| Packages/cache | `docs/internals/packages.md`, guide/modules | `tests/tools/run_pkg_cache_tests.py`, `tests/tools/run_pkg_phase3_tests.py`, `tests/tools/run_pkg_registry_tests.py`, `tests/security` |
 | LSP | `docs/internals/lsp.md`, editors | `tests/lsp/run_lsp_tests.py` |
 | `spec/compatibility.md` | M5 stability tiers, deprecation, `lang fix`, compat corpus, removed syntax (§20) | `docs/reference/stability.md`, migration guide, `lang fix` docs |
 | `spec/bootstrap.md` | M5 bootstrap subset, stage graph, fixpoint, dual stdlib, retirement (§19) | `docs/internals/bootstrap.md`, selfhosting guide |

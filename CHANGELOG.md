@@ -72,6 +72,58 @@ All notable changes to Aegir are documented here. Versions use
   inlining heuristics beyond small functions, C emitter/runtime/backend-tiering
   items 3–6. Refreshed `bootstrap/stage0/SOURCES.sha256`.
 
+- Production Phase 3 package/ecosystem completion slice:
+  * **Hosted registry protocol v1/client:** strict `index/<name>.toml`
+    metadata (`schema = 1`, optional matching `name`, max 1024 versions,
+    known/duplicate field rejection, lower-64-hex `sha256`, 128-hex Ed25519
+    `signature`, no traversal/credential URLs), online index refresh on
+    `lang update`/`fetch`/`vendor`, `.sha256` cache sidecars verified on reuse
+    (corrupt cache refetched online, hard `E0346` offline), locked tree-hash
+    verification for cached extracted registry sources offline, HTTPS-only
+    argv `curl` with `--proto-redir =https`, bounded redirects/size/TLS 1.2,
+    optional `$AEGIR_REGISTRY_CA_FILE` CA pinning, optional bearer auth from
+    `$AEGIR_REGISTRY_TOKEN`/`$AEGIR_REGISTRY_TOKEN_FILE` (bounded non-symlink
+    file, printable-ASCII validation) via transient mode-0600 `curl --config`
+    never in argv/logs/locks, `mkstemp` temp files + regular-file checks +
+    atomic rename, failed update/checksum/signature rollback leaving prior
+    locks/caches intact, URL credential/control rejection, and deterministic
+    lock/vendor/offline/audit integration. Covered by new
+    `tests/tools/run_pkg_registry_tests.py` using an ephemeral localhost HTTPS
+    fixture (self-signed CA, bearer/env/file, untrusted TLS, auth failure/no
+    temp leftovers/token non-leak, redirect-to-http rejection, cache tamper
+    refresh, source-cache tamper offline failure, rollback) plus file://
+    protocol/schema/field/hash/signature/traversal fixtures; no external
+    network.
+  * **Explicit module privacy/exports (`pub`, `E0371`):** new reserved keyword
+    `pub` accepted on top-level `struct`/`enum`/function/prototype/`extern`/
+    `drop`/`const`/`global`/`trait`/`impl`; unmarked declarations are
+    module-private and cross-module references report `E0371` at the reference
+    token (functions/types/consts/globals/traits/impls, with same-module
+    private helpers and template-inherited generic visibility preserved;
+    prototypes must match definition visibility `E0359`). Implemented across
+    lexer/AST/parser, sema module-context tracking/visibility checks,
+    package interface descriptors exporting only `pub` items (private edits
+    keep interface hashes/dependent artifacts stable; visibility toggles
+    invalidate), formatter/round-trip, LSP hover/keywords/symbols,
+    tree-sitter grammar/queries/corpus, editor keyword lists, Python
+    reference interpreter, bootstrap subset lexer/parser (`pub` parsed/skipped
+    without host enforcement), grammar EBNF, specs/features/budgets/
+    diagnostics/errors/docs, and conformance fixtures
+    (`module_privacy_positive.agr` + `e0371_private_{fn,type,const,global}.agr`
+    with excluded `support/` helper modules). `bootstrap/stage0/SOURCES.sha256`
+    refreshed for host source changes.
+  * **Build-script policy (normative rejection):** manifest v1 has no build
+    hooks; `build`/`build_script`/`build-script`/`buildscript`/`scripts`/
+    `hooks`/`preinstall`/`postinstall` keys and `[build]`/`[scripts]`/`[hooks]`
+    tables in root or dependency manifests are rejected `E0345` before
+    fetch/execution, with package tests/security non-execution coverage and
+    documented resolution/fetch/archive policy. Updated
+    `spec/packages.md`, `spec/modules.md`, `spec/01-lexical.md`,
+    `spec/diagnostics.md`, `spec/features.toml`, `spec/budgets.toml`,
+    `docs/internals/{modules,packages,security}.md`, `docs/reference/errors.md`,
+    `docs/guide/migration/0.6.0-m6.md`, `SECURITY.md`, and tests/tool/LSP/
+    security suites.
+
 - Recursive aggregate definitions (`deferred.recursive_aggregates`,
   narrowed to trait/interface bounds only): user `struct`/`enum` types may
   participate in direct, mutual, and generic by-value recursion when the

@@ -109,7 +109,7 @@ def artifact_files(pkg: pathlib.Path) -> dict:
 
 def test_artifacts(td: pathlib.Path) -> None:
     dep = make_path_pkg(td / "art", "lib",
-                        files={"lib.agr": "const LIB_VALUE: i32 = 41;\ni32 lib_value() {\n    return LIB_VALUE;\n}\n"})
+                        files={"lib.agr": "pub const LIB_VALUE: i32 = 41;\npub i32 lib_value() {\n    return LIB_VALUE;\n}\n"})
     app = td / "art" / "app"
     write(app / "lang.toml",
           'name = "app"\nversion = "0.1.0"\nentry = "main.agr"\n'
@@ -168,7 +168,7 @@ def test_artifacts(td: pathlib.Path) -> None:
     # body-only dependency change: dependent artifact key stays the same,
     # dependency gets a new content-addressed artifact.
     time.sleep(0.02)
-    write(dep / "lib.agr", "const LIB_VALUE: i32 = 41;\ni32 lib_value() {\n    return 42;\n}\n")
+    write(dep / "lib.agr", "pub const LIB_VALUE: i32 = 41;\npub i32 lib_value() {\n    return 42;\n}\n")
     r = run([LANG, "update"], cwd=app)
     r = run([LANG, "build", "-j2"], cwd=app)
     check("artifact_body_change_build", r.returncode == 0, r.stderr)
@@ -193,7 +193,7 @@ def test_artifacts(td: pathlib.Path) -> None:
     check("artifact_corrupt_repaired", sha(irp) == expected)
 
     # interface change changes dependent artifact key
-    write(dep / "lib.agr", "const LIB_VALUE: i64 = 41;\ni64 lib_value() {\n    return LIB_VALUE;\n}\n")
+    write(dep / "lib.agr", "pub const LIB_VALUE: i64 = 41;\npub i64 lib_value() {\n    return LIB_VALUE;\n}\n")
     write(app / "main.agr",
           'import lib;\n\ni32 main() {\n    print_i64(lib_value());\n'
           '    print_nl();\n    return 0;\n}\n')
@@ -207,7 +207,7 @@ def test_artifacts(td: pathlib.Path) -> None:
 
     # constant value change invalidates the dependent interface/artifact
     write(dep / "lib.agr",
-          "const LIB_VALUE: i64 = 40;\ni64 lib_value() {\n    return LIB_VALUE;\n}\n")
+          "pub const LIB_VALUE: i64 = 40;\npub i64 lib_value() {\n    return LIB_VALUE;\n}\n")
     r = run([LANG, "update"], cwd=app)
     r = run([LANG, "build"], cwd=app)
     check("artifact_const_change_build", r.returncode == 0, r.stderr)
@@ -223,11 +223,11 @@ def test_artifacts(td: pathlib.Path) -> None:
     write(extpkg / "lang.toml", 'name = "artext"\nversion = "0.1.0"\nentry = "main.agr"\n')
     write(extpkg / "main.agr",
           'struct Box { i32 v; }\n'
-          'global label: str = "hi";\n'
+          'pub global label: str = "hi";\n'
           'global box: Box = Box { v: 3 };\n'
-          'global ref: &mut Box = &mut box;\n'
-          'T keep[T](T x) requires true;;\n'
-          'U keep[U](U y) requires true; { return y; }\n'
+          'pub global ref: &mut Box = &mut box;\n'
+          'pub T keep[T](T x) requires true;;\n'
+          'pub U keep[U](U y) requires true; { return y; }\n'
           'i32 main() { ref.v = keep[i32](ref.v) + 1; print_i32(ref.v); print_nl(); print_str(label); print_nl(); return 0; }\n')
     r = run([LANG, "build"], cwd=extpkg)
     check("artifact_extglobals_build", r.returncode == 0, r.stderr)
@@ -338,15 +338,15 @@ def test_trait_interfaces_mono(td: pathlib.Path) -> None:
     root = td / "traitpkg"
     lib = make_path_pkg(root, "tlib", files={
         "tlib.agr":
-            "trait Show {\n"
+            "pub trait Show {\n"
             "    str show(Self v);\n"
             "}\n"
-            "struct Box[T: Show] { T value; }\n"
-            "impl Show for i32 { str show(i32 v) { return \"i\"; } }\n"
-            "impl[T: Show] Show for Box[T] {\n"
+            "pub struct Box[T: Show] { T value; }\n"
+            "pub impl Show for i32 { str show(i32 v) { return \"i\"; } }\n"
+            "pub impl[T: Show] Show for Box[T] {\n"
             "    str show(Box[T] b) { return b.value.show(); }\n"
             "}\n"
-            "str box_show(Box[i32] b) { return b.show(); }\n"
+            "pub str box_show(Box[i32] b) { return b.show(); }\n"
     })
     app = root / "app"
     write(app / "lang.toml",
@@ -401,15 +401,15 @@ def test_trait_interfaces_mono(td: pathlib.Path) -> None:
     # Body-only edit to the trait impl keeps interfaces and dependent
     # artifacts stable.
     write(lib / "tlib.agr",
-          "trait Show {\n"
+          "pub trait Show {\n"
           "    str show(Self v);\n"
           "}\n"
-          "struct Box[T: Show] { T value; }\n"
-          "impl Show for i32 { str show(i32 v) { return \"i\"; } }\n"
-          "impl[T: Show] Show for Box[T] {\n"
+          "pub struct Box[T: Show] { T value; }\n"
+          "pub impl Show for i32 { str show(i32 v) { return \"i\"; } }\n"
+          "pub impl[T: Show] Show for Box[T] {\n"
           "    str show(Box[T] b) { return b.value.show(); }\n"
           "}\n"
-          "str box_show(Box[i32] b) { return b.show(); }\n"
+          "pub str box_show(Box[i32] b) { return b.show(); }\n"
           "// body-only comment edit\n")
     r = run([LANG, "update"], cwd=app)
     r = run([LANG, "build"], cwd=app)
@@ -428,20 +428,20 @@ def test_trait_interfaces_mono(td: pathlib.Path) -> None:
     # Adding a required trait method changes the interface and invalidates
     # the dependent artifact key/content.
     write(lib / "tlib.agr",
-          "trait Show {\n"
+          "pub trait Show {\n"
           "    str show(Self v);\n"
           "    i32 code(Self v);\n"
           "}\n"
-          "struct Box[T: Show] { T value; }\n"
-          "impl Show for i32 {\n"
+          "pub struct Box[T: Show] { T value; }\n"
+          "pub impl Show for i32 {\n"
           "    str show(i32 v) { return \"i\"; }\n"
           "    i32 code(i32 v) { return v; }\n"
           "}\n"
-          "impl[T: Show] Show for Box[T] {\n"
+          "pub impl[T: Show] Show for Box[T] {\n"
           "    str show(Box[T] b) { return b.value.show(); }\n"
           "    i32 code(Box[T] b) { return b.value.code(); }\n"
           "}\n"
-          "str box_show(Box[i32] b) { return b.show(); }\n")
+          "pub str box_show(Box[i32] b) { return b.show(); }\n")
     r = run([LANG, "update"], cwd=app)
     r = run([LANG, "build"], cwd=app)
     check("trait_pkg_interface_change_build", r.returncode == 0, r.stderr)
@@ -470,15 +470,15 @@ def test_trait_interfaces_mono(td: pathlib.Path) -> None:
 def test_reference_storage_pkg(td: pathlib.Path) -> None:
     root = td / "refstorage"
     lib = make_path_pkg(root, "lib", files={"lib.agr": (
-        "struct Ref { &i32 r; i32 tag; }\n"
-        "struct Box[T] { T v; }\n"
-        "Ref wrap(&i32 p) {\n"
+        "pub struct Ref { &i32 r; i32 tag; }\n"
+        "pub struct Box[T] { T v; }\n"
+        "pub Ref wrap(&i32 p) {\n"
         "    return Ref { r: p, tag: 4 };\n"
         "}\n"
-        "i32 read_ref(Ref x) {\n"
+        "pub i32 read_ref(Ref x) {\n"
         "    return *x.r + x.tag;\n"
         "}\n"
-        "i32 read_box(&mut Box[&i32] b) {\n"
+        "pub i32 read_box(&mut Box[&i32] b) {\n"
         "    return *b.v;\n"
         "}\n")})
     app = root / "app"
@@ -511,15 +511,142 @@ def test_reference_storage_pkg(td: pathlib.Path) -> None:
               out.stdout + out.stderr)
 
 
+def test_privacy_interfaces(td: pathlib.Path) -> None:
+    root = td / "priv"
+    lib = make_path_pkg(root, "plib", files={
+        "plib.agr":
+            "pub const VISIBLE_C: i32 = 1;\n"
+            "const SECRET_C: i32 = 4;\n"
+            "pub struct VisibleBox { i32 v; }\n"
+            "struct SecretBox { i32 v; }\n"
+            "i32 hidden() { return SECRET_C; }\n"
+            "pub i32 visible() { return hidden() + VISIBLE_C; }\n"
+    })
+    app = root / "app"
+    write(app / "lang.toml",
+          'name = "app"\nversion = "0.1.0"\nentry = "main.agr"\n\n'
+          '[dependencies]\nplib = { path = "../plib" }\n')
+    write(app / "main.agr",
+          "import plib;\n\ni32 main() {\n"
+          "    VisibleBox b = VisibleBox { v: visible() };\n"
+          "    print_i32(b.v); print_nl();\n    return 0;\n}\n")
+    r = run([LANG, "build"], cwd=app)
+    check("privacy_pkg_build", r.returncode == 0, r.stderr)
+    if r.returncode != 0:
+        return
+    check("privacy_pkg_output",
+          run([str(app / "build/release/main")]).stdout == "5\n")
+    iface_files = {}
+    for k in artifact_files(app):
+        if k.startswith("interfaces/") and k.endswith(".iface"):
+            txt = (app / "build/release/artifacts" / k).read_text()
+            if "package plib\n" in txt:
+                iface_files[k] = txt
+    itext = next(iter(iface_files.values()), "")
+    check("privacy_interface_pub_exports",
+          "export fn visible" in itext and "export fn hidden" not in itext
+          and "export struct VisibleBox" in itext
+          and "SecretBox" not in itext
+          and "export const VISIBLE_C" in itext
+          and "SECRET_C" not in itext, itext[:500])
+
+    def lock_fields(name: str) -> dict:
+        fields = {}
+        txt = (app / "lang.lock").read_text()
+        cur = None
+        for line in txt.splitlines():
+            if line == "[[package]]":
+                cur = {}
+            elif cur is not None:
+                if " = " in line:
+                    k, v = line.split(" = ", 1)
+                    cur[k] = v.strip('"')
+                if cur.get("name") is not None and "name" in cur and "interface" in cur:
+                    if cur["name"] == name:
+                        fields = cur
+                    cur = None
+        return fields
+
+    lf = lock_fields("plib")
+    check("privacy_lock_iface_recorded", bool(lf.get("interface")), str(lf))
+    base_iface = lf.get("interface", "")
+    app_irs0 = sorted(k for k in artifact_files(app)
+                      if k.startswith("packages/app/") and k.endswith(".ir"))
+
+    # Private-only implementation edit changes lock/source hash but not the
+    # package interface hash or dependent artifact key.
+    write(lib / "plib.agr",
+          "pub const VISIBLE_C: i32 = 1;\n"
+          "const SECRET_C: i32 = 4;\n"
+          "pub struct VisibleBox { i32 v; }\n"
+          "struct SecretBox { i32 v; }\n"
+          "i32 hidden() { return SECRET_C + 1; }\n"
+          "pub i32 visible() { return hidden() + VISIBLE_C; }\n")
+    r = run([LANG, "update"], cwd=app)
+    check("privacy_private_edit_update", r.returncode == 0, r.stderr)
+    lf2 = lock_fields("plib")
+    check("privacy_private_edit_interface_stable",
+          lf2.get("interface") == base_iface and
+          lf2.get("hash") != lf.get("hash"), f"{lf2} vs {lf}")
+    r = run([LANG, "build"], cwd=app)
+    check("privacy_private_edit_build", r.returncode == 0, r.stderr)
+    app_irs1 = sorted(k for k in artifact_files(app)
+                      if k.startswith("packages/app/") and k.endswith(".ir"))
+    check("privacy_private_edit_dependent_stable",
+          app_irs1 == app_irs0, f"{app_irs0} vs {app_irs1}")
+    check("privacy_private_edit_output",
+          run([str(app / "build/release/main")]).stdout == "6\n")
+
+    # Adding a public export changes the interface hash and invalidates the
+    # dependent package artifact key.
+    write(lib / "plib.agr",
+          "pub const VISIBLE_C: i32 = 1;\n"
+          "const SECRET_C: i32 = 4;\n"
+          "pub struct VisibleBox { i32 v; }\n"
+          "struct SecretBox { i32 v; }\n"
+          "i32 hidden() { return SECRET_C + 1; }\n"
+          "pub i32 visible() { return hidden() + VISIBLE_C; }\n"
+          "pub i32 extra() { return 9; }\n")
+    r = run([LANG, "update"], cwd=app)
+    check("privacy_export_add_update", r.returncode == 0, r.stderr)
+    lf3 = lock_fields("plib")
+    check("privacy_export_add_interface_changed",
+          bool(lf3.get("interface")) and lf3.get("interface") != base_iface,
+          str(lf3))
+    r = run([LANG, "build"], cwd=app)
+    check("privacy_export_add_build", r.returncode == 0, r.stderr)
+    app_irs2 = sorted(k for k in artifact_files(app)
+                      if k.startswith("packages/app/") and k.endswith(".ir"))
+    check("privacy_export_add_dependent_invalidated",
+          app_irs2 != app_irs0 and len(app_irs2) == 2,
+          f"{app_irs0} vs {app_irs2}")
+
+    # Removing pub from a used function makes it module-private: update
+    # succeeds (the interface changes) and the dependent build reports E0371.
+    write(lib / "plib.agr",
+          "pub const VISIBLE_C: i32 = 1;\n"
+          "const SECRET_C: i32 = 4;\n"
+          "pub struct VisibleBox { i32 v; }\n"
+          "struct SecretBox { i32 v; }\n"
+          "i32 hidden() { return SECRET_C + 1; }\n"
+          "i32 visible() { return hidden() + VISIBLE_C; }\n")
+    r = run([LANG, "update"], cwd=app)
+    check("privacy_unpublish_update", r.returncode == 0, r.stderr)
+    r = run([LANG, "build"], cwd=app)
+    check("privacy_unpublish_build_rejected",
+          r.returncode == 1 and "E0371" in r.stderr and "visible" in r.stderr,
+          r.stderr)
+
+
 def test_parallel_determinism(td: pathlib.Path) -> None:
     root = td / "par"
-    c = make_path_pkg(root, "c", files={"c.agr": "i32 c_val() { return 3; }\n"})
+    c = make_path_pkg(root, "c", files={"c.agr": "pub i32 c_val() { return 3; }\n"})
     a = make_path_pkg(root, "a", "0.1.0",
                       '\n[dependencies]\nc = { path = "../c" }\n',
-                      {"a.agr": "import c;\ni32 a_val() { return c_val() + 1; }\n"})
+                      {"a.agr": "import c;\npub i32 a_val() { return c_val() + 1; }\n"})
     b = make_path_pkg(root, "b", "0.1.0",
                       '\n[dependencies]\nc = { path = "../c" }\n',
-                      {"b.agr": "import c;\ni32 b_val() { return c_val() + 2; }\n"})
+                      {"b.agr": "import c;\npub i32 b_val() { return c_val() + 2; }\n"})
     app = root / "app"
     write(app / "lang.toml",
           'name = "app"\nversion = "0.1.0"\nentry = "main.agr"\n\n'
@@ -578,7 +705,7 @@ def test_git(td: pathlib.Path) -> None:
             check("git_tool_available", False, r.stderr)
             return
     write(repo / "lang.toml", 'name = "glib"\nversion = "1.2.3"\n')
-    write(repo / "lib.agr", "i32 git_val() { return 55; }\n")
+    write(repo / "lib.agr", "pub i32 git_val() { return 55; }\n")
     run(["git", "add", "."], cwd=repo)
     r = run(["git", "commit", "-qm", "init"], cwd=repo)
     if r.returncode != 0:
@@ -642,7 +769,7 @@ def test_registry(td: pathlib.Path) -> None:
             ("1.10.0", "110", {"yanked": True}), ("2.0.0", "20", {})]
     entries = []
     for ver, val, opts in keys:
-        entries.append(("rlib", ver, {"lib.agr": f"i32 reg_val() {{ return {val}; }}\n"},
+        entries.append(("rlib", ver, {"lib.agr": f"pub i32 reg_val() {{ return {val}; }}\n"},
                         "", opts))
     reg = make_registry(root, entries)
     regurl = f"file://{reg}"
@@ -754,7 +881,7 @@ def test_registry(td: pathlib.Path) -> None:
         # build a single-version signed registry
         src = sec / "src"
         write(src / "lang.toml", 'name = "signed"\nversion = "0.5.0"\n')
-        write(src / "lib.agr", "i32 signed_val() { return 7; }\n")
+        write(src / "lib.agr", "pub i32 signed_val() { return 7; }\n")
         regs = sec / "registry"
         (regs / "index").mkdir(parents=True, exist_ok=True)
         (regs / "pkg").mkdir(parents=True, exist_ok=True)
@@ -807,6 +934,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="aegir-p3-") as tdname:
         td = pathlib.Path(tdname)
         test_artifacts(td)
+        test_privacy_interfaces(td)
         test_trait_interfaces_mono(td)
         test_reference_storage_pkg(td)
         test_parallel_determinism(td)

@@ -12,23 +12,23 @@
 //   73 += 74 -= 75 *= 76 /= 77 %= (compound assignment)
 //   78 drop 79 unchecked
 //   80 ? 81 @
-//   82 const 83 loop 84 do 85 goto
+//   82 const 83 loop 84 do 85 goto 86 pub
 
 import common;
 
-bool lex_digit(i32 c) {
+pub bool lex_digit(i32 c) {
     return c >= 48 && c <= 57;
 }
 
-bool lex_alpha(i32 c) {
+pub bool lex_alpha(i32 c) {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
 }
 
-bool lex_alnum(i32 c) {
+pub bool lex_alnum(i32 c) {
     return lex_alpha(c) || lex_digit(c);
 }
 
-i64 lex_keyword(str s) {
+pub i64 lex_keyword(str s) {
     if (str_eq(s, "void")) {
         return 40;
     }
@@ -146,66 +146,69 @@ i64 lex_keyword(str s) {
     if (str_eq(s, "goto")) {
         return 85;
     }
+    if (str_eq(s, "pub")) {
+        return 86;
+    }
     return 1;
 }
 
-i64 tok_kind_at(&TokTab tt, i64 idx) {
+pub i64 tok_kind_at(&TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
     return slot_load[i64](tt.kind, idx);
 }
 
-i64 tok_sval_at(&TokTab tt, i64 idx) {
+pub i64 tok_sval_at(&TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
     return slot_load[i64](tt.sval, idx);
 }
 
-i64 tok_start_at(&TokTab tt, i64 idx) {
+pub i64 tok_start_at(&TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
     return slot_load[i64](tt.start, idx);
 }
 
-i64 tok_ival_at(&TokTab tt, i64 idx) {
+pub i64 tok_ival_at(&TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
     return slot_load[i64](tt.ival, idx);
 }
 
-i64 tok_kind_m(&mut TokTab tt, i64 idx) {
+pub i64 tok_kind_m(&mut TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
     return slot_load[i64](tt.kind, idx);
 }
 
-i64 tok_sval_m(&mut TokTab tt, i64 idx) {
+pub i64 tok_sval_m(&mut TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
     return slot_load[i64](tt.sval, idx);
 }
 
-i64 tok_ival_at_m(&mut TokTab tt, i64 idx) {
+pub i64 tok_ival_at_m(&mut TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
     return slot_load[i64](tt.ival, idx);
 }
 
-i64 tok_start_m(&mut TokTab tt, i64 idx) {
+pub i64 tok_start_m(&mut TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
     return slot_load[i64](tt.start, idx);
 }
 
-void tok_push(&mut TokTab tt, i64 k, i64 sval, i64 start, i64 len, i64 ival) {
+pub void tok_push(&mut TokTab tt, i64 k, i64 sval, i64 start, i64 len, i64 ival) {
     i64 n = tt.n;
     i64 slot = n + 1;
     buf_reserve(tt.kind, slot);
@@ -222,7 +225,7 @@ void tok_push(&mut TokTab tt, i64 k, i64 sval, i64 start, i64 len, i64 ival) {
 }
 
 // Lex one module source into tt. Returns 0 on success, -1 on lexical error.
-i64 lex_module(&mut StrTab ss, &mut TokTab tt, str src, str path) {
+pub i64 lex_module(&mut StrTab ss, &mut TokTab tt, str src, str path) {
     i64 len = str_len(src);
     i64 i = 0;
     tt.src = src;

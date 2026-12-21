@@ -62,6 +62,7 @@ explicitly.
 | Semantic (traits/constraints) | [E0362](#E0362) [E0363](#E0363) [E0364](#E0364) [E0365](#E0365) [E0366](#E0366) [E0367](#E0367) |
 | Semantic (unsafe boundary) | [E0368](#E0368) |
 | Semantic (error values) | [E0369](#E0369) [E0370](#E0370) |
+| Semantic (module privacy) | [E0371](#E0371) |
 | Semantic (match extensions) | [E0356](#E0356) |
 | Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) [R0010](#R0010) [R0011](#R0011) [R0012](#R0012) [R0013](#R0013) [R0014](#R0014) [R0015](#R0015) |
 
@@ -4456,6 +4457,55 @@ i32 main() {
 Expected output: `5`.
 
 Spec: §03.22, §05.14, §07.12, §09.2.
+
+### <a id="E0371"></a>E0371 — module-private declaration
+
+**Base message:** `module-private declaration`
+
+**Meaning:** a declaration without `pub` in one module is referenced from a
+different loaded module. The rule covers top-level functions/prototypes,
+`extern`/`drop` declarations, structs, enums, constants, globals, traits,
+implementations, and trait dispatch through a private implementation. Generic
+instantiations inherit the visibility of their template. Same-module private
+references remain valid, and `pub` declarations (including `pub const`,
+`pub global`, `pub struct`, `pub enum`, `pub trait`, and `pub impl`) are
+exported. Reported at the referencing identifier/type token; private package
+items are excluded from interface descriptors, so making an item `pub`/private
+changes the package interface hash.
+
+**Trigger:** module `support::e0371_mod` declares `i32 private_fn()` without
+`pub`; another module imports it and calls `private_fn()`.
+
+```text
+// support/e0371_mod.agr
+i32 private_fn() { return 2; }
+
+// main.agr
+import support::e0371_mod;
+i32 main() { return private_fn() - 2; }
+```
+
+```text
+main.agr:3:12: error[E0371]: module-private declaration: module-private declaration is not visible outside its module
+```
+
+**Fix:** mark the declaration `pub` in its defining module and keep the
+signature/body accessible, or move private helpers into the calling module and
+call them there.
+
+```agr
+// main.agr (single-file illustration of the exported form)
+pub i32 helper() { return 2; }
+
+i32 main() {
+    print_i32(helper()); print_nl(); // expect: 2
+    return 0;
+}
+```
+
+Expected output: `2`.
+
+Spec: §14.1, §15.5.
 
 ## See also
 

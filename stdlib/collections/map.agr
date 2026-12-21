@@ -20,7 +20,7 @@
 ///     return 0;
 /// }
 /// ```
-struct Map[K, V] {
+pub struct Map[K, V] {
     buf keys;
     buf vals;
     i64 len;
@@ -40,7 +40,7 @@ struct Map[K, V] {
 ///     return 0;
 /// }
 /// ```
-Map[K, V] map_new[K, V]() {
+pub Map[K, V] map_new[K, V]() {
     return Map[K, V] {
         keys: buf_new(),
         vals: buf_new(),
@@ -64,7 +64,7 @@ Map[K, V] map_new[K, V]() {
 ///     return 0;
 /// }
 /// ```
-i64 map_find_index[K, V](&Map[K, V] self, K key) {
+pub i64 map_find_index[K, V](&Map[K, V] self, K key) {
     for (i64 i = 0; i < self.len; i = i + 1) {
         K current = slot_load[K](self.keys, i);
         if (current == key) {
@@ -92,7 +92,7 @@ i64 map_find_index[K, V](&Map[K, V] self, K key) {
 ///     return 0;
 /// }
 /// ```
-bool map_insert[K, V](&mut Map[K, V] self, K key, V value) {
+pub bool map_insert[K, V](&mut Map[K, V] self, K key, V value) {
     i64 found = 0 - 1;
     for (i64 i = 0; i < self.len; i = i + 1) {
         K current = slot_load[K](self.keys, i);
@@ -139,7 +139,7 @@ bool map_insert[K, V](&mut Map[K, V] self, K key, V value) {
 ///     return 0;
 /// }
 /// ```
-Option[V] map_get[K, V](&Map[K, V] self, K key) {
+pub Option[V] map_get[K, V](&Map[K, V] self, K key) {
     i64 found = map_find_index[K, V](self, key);
     if (found < 0) {
         return Option[V]::None;
@@ -162,7 +162,7 @@ Option[V] map_get[K, V](&Map[K, V] self, K key) {
 ///     return 0;
 /// }
 /// ```
-bool map_contains[K, V](&Map[K, V] self, K key) {
+pub bool map_contains[K, V](&Map[K, V] self, K key) {
     return map_find_index[K, V](self, key) >= 0;
 }
 
@@ -183,7 +183,7 @@ bool map_contains[K, V](&Map[K, V] self, K key) {
 ///     return 0;
 /// }
 /// ```
-bool map_remove[K, V](&mut Map[K, V] self, K key) {
+pub bool map_remove[K, V](&mut Map[K, V] self, K key) {
     i64 found = 0 - 1;
     for (i64 i = 0; i < self.len; i = i + 1) {
         K current = slot_load[K](self.keys, i);
@@ -221,7 +221,7 @@ bool map_remove[K, V](&mut Map[K, V] self, K key) {
 ///     return 0;
 /// }
 /// ```
-Option[K] map_key_at[K, V](&Map[K, V] self, i64 index) {
+pub Option[K] map_key_at[K, V](&Map[K, V] self, i64 index) {
     if (index < 0 || index >= self.len) {
         return Option[K]::None;
     }
@@ -244,7 +244,7 @@ Option[K] map_key_at[K, V](&Map[K, V] self, i64 index) {
 ///     return 0;
 /// }
 /// ```
-Option[V] map_value_at[K, V](&Map[K, V] self, i64 index) {
+pub Option[V] map_value_at[K, V](&Map[K, V] self, i64 index) {
     if (index < 0 || index >= self.len) {
         return Option[V]::None;
     }
@@ -265,7 +265,7 @@ Option[V] map_value_at[K, V](&Map[K, V] self, i64 index) {
 ///     return 0;
 /// }
 /// ```
-i64 map_len[K, V](&Map[K, V] self) {
+pub i64 map_len[K, V](&Map[K, V] self) {
     return self.len;
 }
 
@@ -283,7 +283,7 @@ i64 map_len[K, V](&Map[K, V] self) {
 ///     return 0;
 /// }
 /// ```
-void map_clear[K, V](&mut Map[K, V] self) {
+pub void map_clear[K, V](&mut Map[K, V] self) {
     self.len = 0;
 }
 
@@ -301,7 +301,7 @@ void map_clear[K, V](&mut Map[K, V] self) {
 ///     return 0;
 /// }
 /// ```
-void map_free[K, V](&mut Map[K, V] self) {
+pub void map_free[K, V](&mut Map[K, V] self) {
     unchecked "invariant: map_free is the single-owner buffer release boundary" {
         buf_free(self.keys);
         buf_free(self.vals);

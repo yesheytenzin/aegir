@@ -20,7 +20,7 @@
 ///     return 0;
 /// }
 /// ```
-str os_platform() {
+pub str os_platform() {
     return "linux";
 }
 
@@ -36,7 +36,7 @@ str os_platform() {
 ///     return 0;
 /// }
 /// ```
-str os_path_separator() {
+pub str os_path_separator() {
     return "/";
 }
 
@@ -55,7 +55,7 @@ str os_path_separator() {
 ///     return 0;
 /// }
 /// ```
-chan os_channel_create(i32 capacity) {
+pub chan os_channel_create(i32 capacity) {
     return chan_create(capacity);
 }
 
@@ -75,7 +75,7 @@ chan os_channel_create(i32 capacity) {
 ///     return 0;
 /// }
 /// ```
-bool os_channel_send(chan c, i64 value) {
+pub bool os_channel_send(chan c, i64 value) {
     return chan_send(c, value);
 }
 
@@ -97,7 +97,7 @@ bool os_channel_send(chan c, i64 value) {
 ///     return 0;
 /// }
 /// ```
-bool os_channel_recv(chan c, &mut i64 out) {
+pub bool os_channel_recv(chan c, &mut i64 out) {
     return chan_recv(c, out);
 }
 
@@ -115,7 +115,7 @@ bool os_channel_recv(chan c, &mut i64 out) {
 ///     return 0;
 /// }
 /// ```
-void os_channel_close(chan c) {
+pub void os_channel_close(chan c) {
     chan_close(c);
 }
 
@@ -133,7 +133,7 @@ void os_channel_close(chan c) {
 ///     return 0;
 /// }
 /// ```
-mutex os_mutex_create() {
+pub mutex os_mutex_create() {
     return mutex_create();
 }
 
@@ -151,7 +151,7 @@ mutex os_mutex_create() {
 ///     return 0;
 /// }
 /// ```
-void os_mutex_lock(mutex m) {
+pub void os_mutex_lock(mutex m) {
     mutex_lock(m);
 }
 
@@ -169,7 +169,7 @@ void os_mutex_lock(mutex m) {
 ///     return 0;
 /// }
 /// ```
-void os_mutex_unlock(mutex m) {
+pub void os_mutex_unlock(mutex m) {
     mutex_unlock(m);
 }
 
@@ -187,7 +187,7 @@ void os_mutex_unlock(mutex m) {
 ///     return 0;
 /// }
 /// ```
-atomic os_atomic_create(i64 initial) {
+pub atomic os_atomic_create(i64 initial) {
     return atomic_create(initial);
 }
 
@@ -205,7 +205,7 @@ atomic os_atomic_create(i64 initial) {
 ///     return 0;
 /// }
 /// ```
-i64 os_atomic_load(atomic a) {
+pub i64 os_atomic_load(atomic a) {
     return atomic_load(a);
 }
 
@@ -224,6 +224,6 @@ i64 os_atomic_load(atomic a) {
 ///     return 0;
 /// }
 /// ```
-void os_atomic_store(atomic a, i64 value) {
+pub void os_atomic_store(atomic a, i64 value) {
     atomic_store(a, value);
 }

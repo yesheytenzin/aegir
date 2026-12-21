@@ -15,38 +15,38 @@
 import common;
 import lexer;
 
-i64 p_at(&mut TokTab tt, &mut Cursor cur, i64 ahead) {
+pub i64 p_at(&mut TokTab tt, &mut Cursor cur, i64 ahead) {
     i64 idx = cur.pos + ahead;
     return tok_kind_m(tt, idx);
 }
 
-i64 p_kind(&mut TokTab tt, &mut Cursor cur) {
+pub i64 p_kind(&mut TokTab tt, &mut Cursor cur) {
     i64 idx = cur.pos;
     return tok_kind_m(tt, idx);
 }
 
-i64 p_sval(&mut TokTab tt, &mut Cursor cur) {
+pub i64 p_sval(&mut TokTab tt, &mut Cursor cur) {
     i64 idx = cur.pos;
     return tok_sval_m(tt, idx);
 }
 
-i64 p_start(&mut TokTab tt, &mut Cursor cur) {
+pub i64 p_start(&mut TokTab tt, &mut Cursor cur) {
     i64 idx = cur.pos;
     return tok_start_m(tt, idx);
 }
 
-i64 p_ival(&mut TokTab tt, &mut Cursor cur) {
+pub i64 p_ival(&mut TokTab tt, &mut Cursor cur) {
     i64 idx = cur.pos;
     return tok_ival_at_m(tt, idx);
 }
 
-void p_adv(&mut TokTab tt, &mut Cursor cur) {
+pub void p_adv(&mut TokTab tt, &mut Cursor cur) {
     if (cur.pos + 1 < tt.n) {
         cur.pos = cur.pos + 1;
     }
 }
 
-bool expect_kind(&mut TokTab tt, &mut Cursor cur, &mut AstTab at, i64 k, str msg) {
+pub bool expect_kind(&mut TokTab tt, &mut Cursor cur, &mut AstTab at, i64 k, str msg) {
     i64 kk = p_kind(tt, cur);
     if (kk != k) {
         i64 off = p_start(tt, cur);
@@ -57,7 +57,7 @@ bool expect_kind(&mut TokTab tt, &mut Cursor cur, &mut AstTab at, i64 k, str msg
     return true;
 }
 
-i64 expect_ident(&mut TokTab tt, &mut Cursor cur, &mut AstTab at, str msg) {
+pub i64 expect_ident(&mut TokTab tt, &mut Cursor cur, &mut AstTab at, str msg) {
     i64 kk = p_kind(tt, cur);
     if (kk != 1) {
         i64 off = p_start(tt, cur);
@@ -91,6 +91,11 @@ i64 expect_ident(&mut TokTab tt, &mut Cursor cur, &mut AstTab at, str msg) {
                 "removed or changed syntax: 'goto' is a reserved keyword; rename the identifier");
             return 0 - 1;
         }
+        if (kk == 86) {
+            perr(tt, at, off, "E0347",
+                "removed or changed syntax: 'pub' is a reserved keyword; rename the identifier");
+            return 0 - 1;
+        }
         perr(tt, at, off, "E0202", str_concat("expected token: ", msg));
         return 0 - 1;
     }
@@ -99,7 +104,7 @@ i64 expect_ident(&mut TokTab tt, &mut Cursor cur, &mut AstTab at, str msg) {
     return id;
 }
 
-bool looks_like_generic_suffix(&mut TokTab tt, &mut Cursor cur) {
+pub bool looks_like_generic_suffix(&mut TokTab tt, &mut Cursor cur) {
     if (p_kind(tt, cur) != 14) {
         return false;
     }
@@ -129,7 +134,7 @@ bool looks_like_generic_suffix(&mut TokTab tt, &mut Cursor cur) {
     return false;
 }
 
-bool skip_type_syntax(&mut TokTab tt, &mut Cursor cur, &mut AstTab at) {
+pub bool skip_type_syntax(&mut TokTab tt, &mut Cursor cur, &mut AstTab at) {
     if (p_kind(tt, cur) == 32) {
         p_adv(tt, cur);
         if (p_kind(tt, cur) == 61) {
@@ -172,7 +177,7 @@ bool skip_type_syntax(&mut TokTab tt, &mut Cursor cur, &mut AstTab at) {
     return true;
 }
 
-i64 parse_type_args_syntax(&mut TokTab tt, &mut Cursor cur, &mut AstTab at) {
+pub i64 parse_type_args_syntax(&mut TokTab tt, &mut Cursor cur, &mut AstTab at) {
     if (p_kind(tt, cur) != 14) {
         i64 off = p_start(tt, cur);
         perr(tt, at, off, "E0202", "expected token: expected '['");
@@ -203,7 +208,7 @@ i64 parse_type_args_syntax(&mut TokTab tt, &mut Cursor cur, &mut AstTab at) {
     return count;
 }
 
-i64 parse_type_args_real(&mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st, &mut
+pub i64 parse_type_args_real(&mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st, &mut
     AstTab at, buf types) {
     if (p_kind(tt, cur) != 14) {
         i64 off = p_start(tt, cur);
@@ -238,7 +243,7 @@ i64 parse_type_args_real(&mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut
     return count;
 }
 
-i64 parse_type(&mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st, &mut AstTab at,
+pub i64 parse_type(&mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st, &mut AstTab at,
     i64 allow_ref) {
     i64 ty_off = p_start(tt, cur);
     i64 is_ref = 0;
@@ -351,7 +356,7 @@ i64 parse_type(&mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
     return base;
 }
 
-i64 parse_or(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+pub i64 parse_or(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
     &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 left = parse_and(ss, tt, cur, tyt, st, ft, lt, at);
     if (left < 0) {
@@ -369,7 +374,7 @@ i64 parse_or(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, 
     return left;
 }
 
-i64 parse_and(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+pub i64 parse_and(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
     &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 left = parse_equality(ss, tt, cur, tyt, st, ft, lt, at);
     if (left < 0) {
@@ -387,7 +392,7 @@ i64 parse_and(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt,
     return left;
 }
 
-i64 parse_equality(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+pub i64 parse_equality(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
     st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 left = parse_rel(ss, tt, cur, tyt, st, ft, lt, at);
     if (left < 0) {
@@ -409,7 +414,7 @@ i64 parse_equality(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab
     return left;
 }
 
-i64 parse_rel(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+pub i64 parse_rel(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
     &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 left = parse_add(ss, tt, cur, tyt, st, ft, lt, at);
     if (left < 0) {
@@ -439,7 +444,7 @@ i64 parse_rel(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt,
     return left;
 }
 
-i64 parse_add(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+pub i64 parse_add(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
     &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 left = parse_mul(ss, tt, cur, tyt, st, ft, lt, at);
     if (left < 0) {
@@ -461,7 +466,7 @@ i64 parse_add(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt,
     return left;
 }
 
-i64 parse_mul(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+pub i64 parse_mul(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
     &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 left = parse_cast(ss, tt, cur, tyt, st, ft, lt, at);
     if (left < 0) {
@@ -487,7 +492,7 @@ i64 parse_mul(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt,
     return left;
 }
 
-i64 parse_cast(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+pub i64 parse_cast(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
     &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 node = parse_unary(ss, tt, cur, tyt, st, ft, lt, at);
     if (node < 0) {
@@ -505,7 +510,7 @@ i64 parse_cast(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
     return node;
 }
 
-i64 parse_unary(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+pub i64 parse_unary(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
     st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 k = p_kind(tt, cur);
     if (k == 28) {
@@ -556,7 +561,7 @@ i64 parse_unary(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab ty
     return parse_postfix(ss, tt, cur, tyt, st, ft, lt, at);
 }
 
-i64 parse_postfix(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+pub i64 parse_postfix(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
     st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 node = parse_primary(ss, tt, cur, tyt, st, ft, lt, at);
     if (node < 0) {
@@ -594,7 +599,7 @@ i64 parse_postfix(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab 
     return node;
 }
 
-i64 parse_call_args(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut
+pub i64 parse_call_args(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut
     StructTab st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 name_id, i64 type_arg, i64
     off) {
     if (!expect_kind(tt, cur, at, 10, "expected '('")) {
@@ -628,7 +633,7 @@ i64 parse_call_args(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTa
     return ast_add(at, 5, off, start, count, 0, 0, type_arg, 0, 0 - 1, name_id, 0);
 }
 
-i64 parse_primary(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+pub i64 parse_primary(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
     st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 k = p_kind(tt, cur);
     if (k == 2) {
@@ -853,7 +858,7 @@ i64 parse_primary(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab 
     return 0 - 1;
 }
 
-bool looks_local(&mut TokTab tt, &mut Cursor cur) {
+pub bool looks_local(&mut TokTab tt, &mut Cursor cur) {
     i64 k = p_kind(tt, cur);
     if (k >= 41 && k <= 49) {
         return true;
@@ -899,7 +904,7 @@ bool looks_local(&mut TokTab tt, &mut Cursor cur) {
     return false;
 }
 
-i64 parse_local_decl(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut
+pub i64 parse_local_decl(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut
     StructTab st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 ty_off = p_start(tt, cur);
     i64 ty = parse_type(tt, cur, tyt, st, at, 1);
@@ -929,7 +934,7 @@ i64 parse_local_decl(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeT
     return ast_add(at, 21, name_off, init, 0, 0, 0, 0, ty_off, ty, name, 0);
 }
 
-i64 parse_block(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+pub i64 parse_block(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
     st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 brace_off = p_start(tt, cur);
     if (!expect_kind(tt, cur, at, 12, "expected '{'")) {
@@ -957,7 +962,7 @@ i64 parse_block(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab ty
     return ast_add(at, 20, brace_off, start, count, close_off, 0, 0, 0, 0, 0, 0);
 }
 
-i64 parse_compound_op(i64 k) {
+pub i64 parse_compound_op(i64 k) {
     if (k == 73) {
         return 9;
     }
@@ -976,7 +981,7 @@ i64 parse_compound_op(i64 k) {
     return 0;
 }
 
-i64 parse_step(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+pub i64 parse_step(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
     &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 e = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
     if (e < 0) {
@@ -1005,7 +1010,7 @@ i64 parse_step(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
     return ast_add(at, 29, eoff, e, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 
-i64 parse_stmt(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+pub i64 parse_stmt(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
     &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 k = p_kind(tt, cur);
     if (k == 12) {
@@ -1361,7 +1366,7 @@ i64 parse_stmt(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
     return ast_add(at, 29, eoff, e, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 
-i64 parse_struct(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+pub i64 parse_struct(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
     st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     p_adv(tt, cur);
     i64 name_off = p_start(tt, cur);
@@ -1428,7 +1433,7 @@ i64 parse_struct(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab t
     return 0;
 }
 
-i64 parse_enum(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+pub i64 parse_enum(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
     &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     p_adv(tt, cur);
     i64 name_off = p_start(tt, cur);
@@ -1537,7 +1542,7 @@ i64 parse_enum(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
     return 0;
 }
 
-i64 parse_drop(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+pub i64 parse_drop(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
     &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     p_adv(tt, cur);
     i64 tname_off = p_start(tt, cur);
@@ -1569,7 +1574,7 @@ i64 parse_drop(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
     return 0;
 }
 
-i64 parse_extern(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+pub i64 parse_extern(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
     st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     p_adv(tt, cur);
     if (p_kind(tt, cur) != 3) {
@@ -1651,7 +1656,7 @@ i64 parse_extern(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab t
     return 0;
 }
 
-i64 parse_function(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+pub i64 parse_function(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
     st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 ret_off = p_start(tt, cur);
     i64 ret = parse_type(tt, cur, tyt, st, at, 1);
@@ -1749,7 +1754,7 @@ i64 parse_function(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab
     return 0;
 }
 
-bool attr_repr_ok(&mut TypeTab tyt, &mut StructTab st, i64 ty, i64 depth) {
+pub bool attr_repr_ok(&mut TypeTab tyt, &mut StructTab st, i64 ty, i64 depth) {
     if (depth > 32) {
         return false;
     }
@@ -1780,11 +1785,21 @@ bool attr_repr_ok(&mut TypeTab tyt, &mut StructTab st, i64 ty, i64 depth) {
     return false;
 }
 
-i64 parse_module(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
+pub i64 parse_module(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
     st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     cur.pos = tok_first_non_import(tt);
     while (p_kind(tt, cur) != 0) {
         i64 k = p_kind(tt, cur);
+        if (k == 86) {
+            i64 pub_off = p_start(tt, cur);
+            p_adv(tt, cur);
+            k = p_kind(tt, cur);
+            if (k == 0 || k == 62 || k == 86) {
+                perr(tt, at, pub_off, "E0201",
+                    "unexpected token: expected declaration after 'pub'");
+                return 0 - 1;
+            }
+        }
         if (k == 81) {
             i64 at_off = p_start(tt, cur);
             p_adv(tt, cur);
@@ -1901,12 +1916,12 @@ i64 parse_module(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab t
 }
 
 // Find the token index after leading import declarations.
-i64 parse_expr(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+pub i64 parse_expr(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
     &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     return parse_or(ss, tt, cur, tyt, st, ft, lt, at);
 }
 
-i64 tok_first_non_import(&mut TokTab tt) {
+pub i64 tok_first_non_import(&mut TokTab tt) {
     i64 p = 0;
     while (tok_kind_m(tt, p) == 62) {
         p = p + 1;

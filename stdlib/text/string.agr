@@ -22,7 +22,7 @@
 ///     return 0;
 /// }
 /// ```
-bool str_starts_with(str text, str prefix) {
+pub bool str_starts_with(str text, str prefix) {
     if (str_len(prefix) > str_len(text)) {
         return false;
     }
@@ -48,7 +48,7 @@ bool str_starts_with(str text, str prefix) {
 ///     return 0;
 /// }
 /// ```
-bool str_ends_with(str text, str suffix) {
+pub bool str_ends_with(str text, str suffix) {
     i64 n = str_len(text);
     i64 m = str_len(suffix);
     if (m > n) {
@@ -76,7 +76,7 @@ bool str_ends_with(str text, str suffix) {
 ///     return 0;
 /// }
 /// ```
-i64 str_find_byte(str text, i32 ch) {
+pub i64 str_find_byte(str text, i32 ch) {
     for (i64 i = 0; i < str_len(text); i = i + 1) {
         if (str_byte(text, i) == ch) {
             return i;
@@ -99,7 +99,7 @@ i64 str_find_byte(str text, i32 ch) {
 ///     return 0;
 /// }
 /// ```
-bool str_contains(str haystack, str needle) {
+pub bool str_contains(str haystack, str needle) {
     i64 n = str_len(haystack);
     i64 m = str_len(needle);
     if (m == 0) {
@@ -137,7 +137,7 @@ bool str_contains(str haystack, str needle) {
 ///     return 0;
 /// }
 /// ```
-str str_repeat(str text, i64 count) requires (count >= 0);
+pub str str_repeat(str text, i64 count) requires (count >= 0);
 {
     str out = "";
     for (i64 i = 0; i < count; i = i + 1) {
@@ -159,7 +159,7 @@ str str_repeat(str text, i64 count) requires (count >= 0);
 ///     return 0;
 /// }
 /// ```
-str str_trim(str text) {
+pub str str_trim(str text) {
     i64 start = 0;
     i64 end = str_len(text);
     while (start < end) {
@@ -194,7 +194,7 @@ str str_trim(str text) {
 ///     return 0;
 /// }
 /// ```
-str str_digit(i32 digit) {
+pub str str_digit(i32 digit) {
     if (digit == 0) {
         return "0";
     }
@@ -238,7 +238,7 @@ str str_digit(i32 digit) {
 ///     return 0;
 /// }
 /// ```
-str str_from_i64(i64 value) {
+pub str str_from_i64(i64 value) {
     u64 mag = value as u64;
     bool negative = value < 0;
     if (negative) {
@@ -275,7 +275,7 @@ str str_from_i64(i64 value) {
 ///     return 0;
 /// }
 /// ```
-Option[i64] str_parse_i64(str text) {
+pub Option[i64] str_parse_i64(str text) {
     i64 n = str_len(text);
     if (n == 0) {
         return Option[i64]::None;

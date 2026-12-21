@@ -19,7 +19,7 @@ harness run the checks). Budget increases require explicit justification in
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 22 | 22 |
 | Stdlib declarations | 0 | 88 | 88 | 104 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 279 / 5 (284 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 283 / 5 (288 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -185,6 +185,14 @@ python3 tools/complexity-report.py --json --check
 python3 tools/complexity-report.py --markdown
 ```
 
+The production Phase 3 package/ecosystem privacy slice adds one keyword
+(`pub` => 44), no grammar production (`top_decl` extended with optional
+`pub`), and one compile diagnostic (`E0368` module-private declaration => 83)
+with no builtin, trap, warning, prelude, bytecode, or ABI change. Registry
+protocol/auth/TLS hardening and explicit build-script rejection reuse
+`E0345`/`E0346` and add no language surface. Justification is recorded in
+`spec/budgets.toml`.
+
 ## Trend notes
 
 * M2 added concurrency handles/builtins; M3 stayed additive for contracts/debug
@@ -208,7 +216,7 @@ slice/pointer
 misuse reuses `E0304`–`E0344`/`E0402`–`E0408`/`E0306`/`E0314`/`E0324`/`E0327`/
 `E0329` and slice bounds/allocation reuse `R0010`/`R0013`. The deferred
 `deferred.slices_pointers` row is removed; five accepted feature rows are
-added (the final merged matrix has 284 rows: 279 accepted / 5 deferred).
+added (the final merged matrix has 288 rows: 283 accepted / 5 deferred).
 Bytecode v9 appends
 four type kinds and nine opcodes to the existing 24-byte instruction/header
 encoding without a version bump; the bootstrap subset still excludes slices,

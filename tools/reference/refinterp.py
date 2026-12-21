@@ -144,6 +144,7 @@ DIAG_BASE = {
     "E0368": "operation requires unchecked",
     "E0369": "invalid exception operation",
     "E0370": "invalid function type parameter",
+    "E0371": "module-private declaration",
 }
 
 BUILTIN_SIGS = {
@@ -255,6 +256,7 @@ KEYWORDS = {
     "throw": "KW",
     "try": "KW",
     "catch": "KW",
+    "pub": "KW",
 }
 
 BOM = b"\xef\xbb\xbf"
@@ -987,7 +989,8 @@ class GenericParam:
 
 
 class TraitDecl:
-    __slots__ = ("name_tok", "supertraits", "methods", "tok", "index")
+    __slots__ = ("name_tok", "supertraits", "methods", "tok", "index",
+                 "is_pub", "module")
 
     def __init__(self, name_tok, supertraits, methods, tok, index=0):
         self.name_tok = name_tok
@@ -995,11 +998,14 @@ class TraitDecl:
         self.methods = methods
         self.tok = tok
         self.index = index
+        self.is_pub = False
+        self.module = None
 
 
 class ImplDecl:
     __slots__ = ("trait_tok", "type_params", "target", "methods", "tok",
-                 "index", "resolved_trait", "self_typ", "target_resolved")
+                 "index", "resolved_trait", "self_typ", "target_resolved",
+                 "is_pub", "module")
 
     def __init__(self, trait_tok, type_params, target, methods, tok,
                  index=0):
@@ -1012,6 +1018,8 @@ class ImplDecl:
         self.resolved_trait = None
         self.self_typ = None
         self.target_resolved = False
+        self.is_pub = False
+        self.module = None
 
 
 class Param:
@@ -1045,7 +1053,7 @@ class VariantDecl:
 
 class StructDecl:
     __slots__ = ("name_tok", "fields", "typ", "type_params", "drop_fn",
-                 "repr_c")
+                 "repr_c", "is_pub", "module")
 
     def __init__(self, name_tok, fields, type_params=None):
         self.name_tok = name_tok
@@ -1054,16 +1062,21 @@ class StructDecl:
         self.type_params = type_params if type_params is not None else []
         self.drop_fn = None
         self.repr_c = False
+        self.is_pub = False
+        self.module = None
 
 
 class EnumDecl:
-    __slots__ = ("name_tok", "variants", "typ", "type_params")
+    __slots__ = ("name_tok", "variants", "typ", "type_params", "is_pub",
+                 "module")
 
     def __init__(self, name_tok, variants, type_params=None):
         self.name_tok = name_tok
         self.variants = variants
         self.typ = ("enum", name_tok.text)
         self.type_params = type_params if type_params is not None else []
+        self.is_pub = False
+        self.module = None
 
 
 class FunctionDecl:
@@ -1071,7 +1084,8 @@ class FunctionDecl:
                  "is_extern", "abi", "abi_tok", "clauses", "result_sym",
                  "old_syms", "type_params", "bindings", "is_drop",
                  "drop_type_tok", "is_export", "is_prototype",
-                 "is_impl_method", "impl_decl", "trait_method", "may_throw")
+                 "is_impl_method", "impl_decl", "trait_method", "may_throw",
+                 "is_pub", "module")
 
     def __init__(self, ret_type, name_tok, params, body, is_extern=False,
                  abi=None, abi_tok=None, clauses=None, type_params=None,
@@ -1098,11 +1112,13 @@ class FunctionDecl:
         self.impl_decl = None
         self.trait_method = None
         self.may_throw = False
+        self.is_pub = False
+        self.module = None
 
 
 class ConstDecl:
     __slots__ = ("name_tok", "type_ref", "init", "kw_tok", "typ", "value",
-                 "state")
+                 "state", "is_pub", "module")
 
     def __init__(self, name_tok, type_ref, init, kw_tok):
         self.name_tok = name_tok
@@ -1112,12 +1128,15 @@ class ConstDecl:
         self.typ = None
         self.value = None
         self.state = 0
+        self.is_pub = False
+        self.module = None
 
 
 class GlobalDecl:
     __slots__ = ("name_tok", "type_ref", "init", "kw_tok", "typ", "value",
                  "is_runtime_init", "needs_fini", "has_ref_target",
-                 "ref_target", "ref_mut", "ref_borrowed", "ref_borrowed_mut")
+                 "ref_target", "ref_mut", "ref_borrowed", "ref_borrowed_mut",
+                 "is_pub", "module")
 
     def __init__(self, name_tok, type_ref, init, kw_tok):
         self.name_tok = name_tok
@@ -1133,6 +1152,8 @@ class GlobalDecl:
         self.ref_mut = False
         self.ref_borrowed = False
         self.ref_borrowed_mut = False
+        self.is_pub = False
+        self.module = None
 
 
 class Program:
@@ -1685,9 +1706,10 @@ class Interp(Expr):
 
 
 class Parser:
-    def __init__(self, tokens):
+    def __init__(self, tokens, module=None):
         self.tokens = tokens
         self.idx = 0
+        self.module_id = module
 
     @property
     def cur(self):
@@ -1722,7 +1744,8 @@ class Parser:
     def expect_ident(self):
         if self.cur.kind != "IDENT":
             if (self.cur.is_kw("const") or self.cur.is_kw("global") or
-                    self.cur.is_kw("trait") or self.cur.is_kw("impl")):
+                    self.cur.is_kw("trait") or self.cur.is_kw("impl") or
+                    self.cur.is_kw("pub")):
                 self.error(
                     "E0347",
                     detail=f"'{self.cur.text}' is a reserved keyword; rename the identifier",
@@ -1938,7 +1961,20 @@ class Parser:
         impls = []
         items = []
         imports = []
+        def finish(decl, pub_tok):
+            decl.is_pub = pub_tok is not None
+            decl.module = self.module_id
+            for m in getattr(decl, "methods", []) or []:
+                m.module = self.module_id
+            return decl
         while self.cur.kind != "EOF":
+            pub_tok = None
+            if self.cur.is_kw("pub"):
+                pub_tok = self.advance()
+                if (self.cur.kind == "EOF" or self.cur.is_kw("import") or
+                        self.cur.is_kw("pub")):
+                    self.error("E0201", pub_tok,
+                               detail="expected declaration after 'pub'")
             if self.cur.is_kw("import"):
                 kw = self.advance()
                 parts = []
@@ -1956,7 +1992,7 @@ class Parser:
                 self.expect_punct(";")
                 imports.append((parts, kw))
             elif self.cur.is_kw("struct"):
-                sd = self.parse_struct()
+                sd = finish(self.parse_struct(), pub_tok)
                 structs.append(sd)
                 items.append(("struct", sd))
             elif self.cur.is_punct("@"):
@@ -1979,36 +2015,37 @@ class Parser:
                     self.error("E0351", at,
                                detail="@repr(c) structs cannot be generic")
                 sd.repr_c = True
+                finish(sd, pub_tok)
                 structs.append(sd)
                 items.append(("struct", sd))
             elif self.cur.is_kw("enum"):
-                ed = self.parse_enum()
+                ed = finish(self.parse_enum(), pub_tok)
                 enums.append(ed)
                 items.append(("enum", ed))
             elif self.cur.is_kw("extern"):
-                fn = self.parse_extern_decl()
+                fn = finish(self.parse_extern_decl(), pub_tok)
                 funcs.append(fn)
                 items.append(("function", fn))
             elif self.cur.is_kw("drop"):
-                fn = self.parse_drop_decl()
+                fn = finish(self.parse_drop_decl(), pub_tok)
                 funcs.append(fn)
                 items.append(("function", fn))
             elif self.cur.is_kw("const"):
-                cd = self.parse_const_decl()
+                cd = finish(self.parse_const_decl(), pub_tok)
                 consts.append(cd)
                 items.append(("const", cd))
             elif self.cur.is_kw("global"):
-                gd = self.parse_global_decl()
+                gd = finish(self.parse_global_decl(), pub_tok)
                 globals_.append(gd)
                 items.append(("global", gd))
             elif self.cur.is_kw("trait"):
-                td = self.parse_trait_decl(len(traits))
+                td = finish(self.parse_trait_decl(len(traits)), pub_tok)
                 traits.append(td)
             elif self.cur.is_kw("impl"):
-                im = self.parse_impl_decl(len(impls))
+                im = finish(self.parse_impl_decl(len(impls)), pub_tok)
                 impls.append(im)
             elif self.is_type_start(self.cur):
-                fn = self.parse_function_decl()
+                fn = finish(self.parse_function_decl(), pub_tok)
                 if fn.is_prototype:
                     protos.append(fn)
                     items.append(("prototype", fn))
@@ -3438,6 +3475,20 @@ class Sema:
         self.impls = []
         self.impl_method_instances = {}
         self.unchecked_depth = 0
+        self.cur_module = None
+
+    def decl_visible(self, decl):
+        if decl is None:
+            return True
+        if getattr(decl, "is_pub", False):
+            return True
+        return getattr(decl, "module", None) == self.cur_module
+
+    def require_visible_decl(self, decl, tok):
+        if not self.decl_visible(decl):
+            self.fail_tok(
+                "E0371", tok,
+                detail="module-private declaration is not visible outside its module")
 
     def fail(self, code, line, col, detail=None):
         fail(code, line, col, detail)
@@ -4001,6 +4052,8 @@ class Sema:
                           detail="constant dependency depth exceeded")
         cd.state = 1
         old_mode = self.const_mode
+        saved_module = self.cur_module
+        self.cur_module = cd.module
         self.const_mode = True
         self.const_depth += 1
         try:
@@ -4009,11 +4062,13 @@ class Sema:
         finally:
             self.const_depth -= 1
             self.const_mode = old_mode
+            self.cur_module = saved_module
         cd.value = val
         cd.state = 2
 
     def const_pass(self, program):
         for i, cd in enumerate(program.consts):
+            self.cur_module = cd.module
             t = self.resolve_type_ref(cd.type_ref, False, False, False)
             if t not in ("bool", "i32", "i64", "u32", "u64", "str"):
                 self.fail_tok("E0352", cd.type_ref.start_tok,
@@ -4040,6 +4095,8 @@ class Sema:
             return self.type_instances[key]
         tmpl = self.type_templates[tname]
         inst = copy.deepcopy(tmpl)
+        saved_module = self.cur_module
+        self.cur_module = getattr(tmpl, "module", self.cur_module)
         inst_name = f"{tname}$g{self.next_inst}"
         self.next_inst += 1
         kind = tmpl.typ[0]
@@ -4089,6 +4146,7 @@ class Sema:
                 self.tbind.pop()
         finally:
             self.inst_depth -= 1
+            self.cur_module = saved_module
         if self.inst_depth == 0:
             self.check_instantiated_aggregate_cycles()
         return inst.typ
@@ -4137,6 +4195,7 @@ class Sema:
             self.fail_tok("E0366", tr.token,
                           detail="higher-kinded type parameters are unsupported")
         elif tr.name in self.traits:
+            self.require_visible_decl(self.traits[tr.name], tr.token)
             self.fail_tok(
                 "E0366", tr.token,
                 detail="traits cannot be used as value types (trait objects are unsupported)")
@@ -4152,6 +4211,7 @@ class Sema:
             if tr.name not in self.type_templates:
                 self.fail_tok("E0342", tr.token)
             tmpl = self.type_templates[tr.name]
+            self.require_visible_decl(tmpl, tr.token)
             if len(tr.type_args) != len(tmpl.type_params):
                 self.fail_tok("E0342", tr.token)
             arg_types = []
@@ -4163,6 +4223,10 @@ class Sema:
         elif tr.name in self.type_templates:
             self.fail_tok("E0342", tr.token)
         elif tr.name in self.types:
+            if tr.name in self.structs:
+                self.require_visible_decl(self.structs[tr.name], tr.token)
+            elif tr.name in self.enums:
+                self.require_visible_decl(self.enums[tr.name], tr.token)
             base = self.types[tr.name]
         else:
             self.fail_tok("E0303", tr.token)
@@ -4242,6 +4306,8 @@ class Sema:
         if call_tok is None:
             call_tok = tmpl.name_tok
         inst = copy.deepcopy(tmpl)
+        saved_module = self.cur_module
+        self.cur_module = getattr(tmpl, "module", self.cur_module)
         inst_name = f"{name}$g{self.next_inst}"
         self.next_inst += 1
         inst.name_tok = copy.copy(inst.name_tok)
@@ -4282,6 +4348,7 @@ class Sema:
             inst.resolved_ret = inst.ret_type.resolved
         finally:
             self.tbind.pop()
+            self.cur_module = saved_module
         self.pending_fns.append(inst)
         return inst
 
@@ -4300,6 +4367,7 @@ class Sema:
             if tok.text not in self.type_templates:
                 self.fail_tok("E0342", err_tok)
             tmpl = self.type_templates[tok.text]
+            self.require_visible_decl(tmpl, tok)
             if len(type_args) != len(tmpl.type_params):
                 self.fail_tok("E0342", err_tok)
             arg_types = []
@@ -4311,6 +4379,10 @@ class Sema:
         elif tok.text in self.type_templates:
             self.fail_tok("E0342", err_tok)
         elif tok.text in self.types:
+            if tok.text in self.structs:
+                self.require_visible_decl(self.structs[tok.text], tok)
+            elif tok.text in self.enums:
+                self.require_visible_decl(self.enums[tok.text], tok)
             tid = self.types[tok.text]
         else:
             self.fail_tok("E0303", tok)
@@ -4594,9 +4666,13 @@ class Sema:
             if not self.prototype_clauses_match(pr, dfn):
                 self.fail_tok("E0359", pr.name_tok,
                               detail="prototype contracts do not match definition")
+            if pr.is_pub != dfn.is_pub:
+                self.fail_tok("E0359", pr.name_tok,
+                              detail="prototype visibility does not match definition")
 
     def global_type_pass(self, program):
         for gd in program.globals:
+            self.cur_module = gd.module
             t = self.resolve_type_ref(gd.type_ref, True, False, False)
             gd.typ = t
             if is_ref_type(t):
@@ -4622,6 +4698,7 @@ class Sema:
     def global_ref_setup(self, program):
         order = {id(gd): i for i, gd in enumerate(program.globals)}
         for gd in program.globals:
+            self.cur_module = gd.module
             if not is_ref_type(gd.typ):
                 continue
             root = gd.init
@@ -4635,6 +4712,7 @@ class Sema:
             if target is None:
                 self.fail_tok("E0358", op.tok,
                               detail="reference global initializer must borrow a module global")
+            self.require_visible_decl(target, op.tok)
             inner = gd.typ[1]
             want_mut = gd.typ[0] == "&mut"
             if order[id(target)] >= order[id(gd)]:
@@ -4658,7 +4736,9 @@ class Sema:
             gd.is_runtime_init = True
 
     def global_init_pass(self, program):
+        old_module = self.cur_module
         for gd in program.globals:
+            self.cur_module = gd.module
             scalar_ib = gd.typ in ("bool", "i32", "i64", "u32", "u64")
             use_static = (scalar_ib and not gd.has_ref_target and
                           expr_const_candidate(gd.init, self.globals))
@@ -4711,6 +4791,7 @@ class Sema:
                 self.allow_global_borrow_init = old_allow
             gd.is_runtime_init = True
             gd.needs_fini = self.type_needs_drop(gd.typ)
+        self.cur_module = old_module
 
     def global_dependency_pass(self, program):
         runtime = [gd for gd in program.globals if gd.is_runtime_init]
@@ -4819,6 +4900,7 @@ class Sema:
                 if bname not in self.traits:
                     self.fail_tok("E0362", btok,
                                   detail="unknown trait in bound")
+                self.require_visible_decl(self.traits[bname], btok)
                 if bname in seen:
                     self.fail_tok("E0362", btok,
                                   detail="duplicate trait bound")
@@ -4849,17 +4931,23 @@ class Sema:
                 if tr.type_args:
                     self.fail_tok("E0342", tr.token)
             elif nm in self.traits:
+                self.require_visible_decl(self.traits[nm], tr.token)
                 self.fail_tok(
                     "E0366", tr.token,
                     detail="traits cannot be used as value types (trait objects are unsupported)")
             elif nm in self.type_templates:
                 tmpl = self.type_templates[nm]
+                self.require_visible_decl(tmpl, tr.token)
                 if len(tr.type_args) != len(tmpl.type_params):
                     self.fail_tok("E0342", tr.token)
                 for a in tr.type_args:
                     self.validate_typeref_semantics(
                         a, allow_self, p1, p2, False, False)
             elif nm in self.types:
+                if nm in self.structs:
+                    self.require_visible_decl(self.structs[nm], tr.token)
+                elif nm in self.enums:
+                    self.require_visible_decl(self.enums[nm], tr.token)
                 if tr.type_args:
                     self.fail_tok("E0342", tr.token)
             else:
@@ -4950,6 +5038,8 @@ class Sema:
             nmatch = 0
             for impl in self.impls:
                 if impl.resolved_trait is not td:
+                    continue
+                if not self.decl_visible(impl):
                     continue
                 bindings = {}
                 if not self.match_impl_target(impl, ty, bindings):
@@ -5215,14 +5305,17 @@ class Sema:
         # Bounds on generic declarations.
         for kind, decl in program.items:
             if kind in ("struct", "enum", "function", "prototype"):
+                self.cur_module = decl.module
                 self.validate_generic_param_bounds(decl.type_params)
         # Supertraits, cycles, method declarations.
         for td in program.traits:
             seen_st = set()
+            self.cur_module = td.module
             for bname, btok in td.supertraits:
                 if bname not in self.traits:
                     self.fail_tok("E0362", btok,
                                   detail="unknown supertrait")
+                self.require_visible_decl(self.traits[bname], btok)
                 if bname in seen_st:
                     self.fail_tok("E0362", btok,
                                   detail="duplicate supertrait")
@@ -5248,6 +5341,7 @@ class Sema:
                 dfs(td)
         for td in program.traits:
             seen_methods = set()
+            self.cur_module = td.module
             for m in td.methods:
                 if m.name_tok.text in seen_methods:
                     self.fail_tok("E0302", m.name_tok)
@@ -5275,10 +5369,12 @@ class Sema:
                                   detail="trait method first parameter must have type Self")
         # Impl declarations.
         for impl in program.impls:
+            self.cur_module = impl.module
             td = self.traits.get(impl.trait_tok.text)
             if td is None:
                 self.fail_tok("E0365", impl.trait_tok,
                               detail="unknown trait in implementation")
+            self.require_visible_decl(td, impl.trait_tok)
             impl.resolved_trait = td
             self.validate_generic_param_bounds(impl.type_params)
             self.validate_typeref_semantics(
@@ -5390,6 +5486,7 @@ class Sema:
 
     def impl_finalize_pass(self):
         for impl in self.impls:
+            self.cur_module = impl.module
             if not impl.type_params:
                 tmp = copy.copy(impl.target)
                 tmp.resolved = None
@@ -5425,6 +5522,8 @@ class Sema:
         for impl in self.impls:
             td = impl.resolved_trait
             if td is None:
+                continue
+            if not self.decl_visible(impl):
                 continue
             tm = self.trait_method_lookup(td, e.method_tok.text)
             if tm is None:
@@ -5516,6 +5615,7 @@ class Sema:
         for kind, decl in program.items:
             if kind not in ("struct", "enum") or decl.type_params:
                 continue
+            self.cur_module = decl.module
             if kind == "struct":
                 seen_fields = set()
                 for fd in decl.fields:
@@ -5549,10 +5649,12 @@ class Sema:
         plain_funcs = []
         for ikind, fn in program.items:
             if ikind == "prototype":
+                self.cur_module = fn.module
                 self.check_prototype_signature(fn)
                 continue
             if ikind != "function":
                 continue
+            self.cur_module = fn.module
             if fn.type_params:
                 if self.top_conflict(fn, "function", True):
                     self.fail_tok("E0302", fn.name_tok)
@@ -6117,10 +6219,17 @@ class Sema:
                 return
             cd = self.consts.get(e.name)
             if cd is not None:
+                if not self.decl_visible(cd):
+                    self.fail_tok("E0368", e.tok,
+                                  detail="module-private declaration is not visible outside its module")
                 if not (cd.typ == "bool" or is_int_type(cd.typ)):
                     self.fail_pos("E0333", e.pos)
                 return
             if e.name in self.globals:
+                gd = self.globals.get(e.name)
+                if gd is not None and not self.decl_visible(gd):
+                    self.fail_tok("E0368", e.tok,
+                                  detail="module-private declaration is not visible outside its module")
                 self.fail_pos("E0333", e.pos,
                               detail="contract expressions cannot reference mutable globals")
             self.fail_pos("E0333", e.pos)
@@ -6337,6 +6446,8 @@ class Sema:
                 lb["stmt"].backward_target = True
 
     def check_function(self, fn):
+        saved_module = self.cur_module
+        self.cur_module = getattr(fn, "module", self.cur_module)
         if fn.bindings is not None:
             self.tbind.append(fn.bindings)
         try:
@@ -6344,6 +6455,7 @@ class Sema:
         finally:
             if fn.bindings is not None:
                 self.tbind.pop()
+            self.cur_module = saved_module
 
     def _check_function_inner(self, fn):
         self.current_fn = fn
@@ -6938,10 +7050,12 @@ class Sema:
                               detail="cannot assign to constant")
             if kind is None:
                 if target.name in self.consts:
+                    self.require_visible_decl(self.consts[target.name], target.tok)
                     self.fail_tok("E0352", target.tok,
                                   detail="cannot assign to constant")
                 gd = self.globals.get(target.name)
                 if gd is not None:
+                    self.require_visible_decl(gd, target.tok)
                     if is_ref_type(gd.typ):
                         self.fail_tok("E0406", target.tok)
                     if gd.ref_borrowed or gd.ref_borrowed_mut:
@@ -7564,6 +7678,7 @@ class Sema:
                 return ("real", cd.typ)
             cd = self.consts.get(e.name)
             if cd is not None:
+                self.require_visible_decl(cd, e.tok)
                 if cd.state == 1:
                     self.fail_tok("E0352", e.tok,
                                   detail="cyclic constant declaration")
@@ -7574,6 +7689,8 @@ class Sema:
                 e.typ = cd.typ
                 return ("real", cd.typ)
             gd = self.globals.get(e.name)
+            if gd is not None:
+                self.require_visible_decl(gd, e.tok)
             if gd is None and e.name in self.global_names:
                 if self.const_mode:
                     self.fail_tok(self.const_error, e.tok,
@@ -7934,6 +8051,7 @@ class Sema:
         fn = self.funcs.get(e.name_tok.text)
         if fn is None:
             self.fail_tok("E0318", e.name_tok)
+        self.require_visible_decl(fn, e.name_tok)
         if (fn.is_extern or fn.body is None or
                 fn.resolved_ret != "void"):
             self.fail_tok("E0331", e.name_tok)
@@ -8457,6 +8575,7 @@ class Sema:
             return ("real", e.typ)
         if e.name in self.func_templates:
             tmpl = self.func_templates[e.name]
+            self.require_visible_decl(tmpl, e.tok)
             if len(e.type_args) != len(tmpl.type_params):
                 self.fail_tok("E0342", e.tok)
             arg_types = []
@@ -8501,6 +8620,7 @@ class Sema:
             e.resolved_name = e.name
         elif e.name in self.funcs:
             fn = self.funcs[e.name]
+            self.require_visible_decl(fn, e.tok)
             if fn.type_params:
                 self.fail_tok("E0342", e.tok)
             param_types = [p.resolved_type for p in fn.params]
@@ -10669,8 +10789,9 @@ def _stdlib_candidates():
 def compile_source(path, data):
     if len(data) > MAX_FILE_SIZE:
         fail("E0205", 1, 1, "source file exceeds 16777216 bytes")
+    entry_canon = os.path.realpath(path)
     tokens = Lexer(data).lex()
-    program = Parser(tokens).parse_program()
+    program = Parser(tokens, entry_canon).parse_program()
     search_roots = [os.path.dirname(os.path.realpath(path))]
     search_roots.extend(_stdlib_candidates())
     loaded = set()
@@ -10704,7 +10825,7 @@ def compile_source(path, data):
             except OSError:
                 raise CompileError("E0341", DIAG_BASE["E0341"],
                                    tok.line, tok.col)
-            p2 = Parser(Lexer(d).lex()).parse_program()
+            p2 = Parser(Lexer(d).lex(), canon).parse_program()
             _merge_program(program, p2)
             stack.append(canon)
             try:
@@ -10712,7 +10833,6 @@ def compile_source(path, data):
             finally:
                 stack.pop()
 
-    entry_canon = os.path.realpath(path)
     loaded.add(entry_canon)
     stack.append(entry_canon)
     # Auto-import stdlib prelude if available.
@@ -10723,7 +10843,7 @@ def compile_source(path, data):
             loaded.add(pcanon)
             with open(prelude, "rb") as fh:
                 pd = fh.read()
-            pp = Parser(Lexer(pd).lex()).parse_program()
+            pp = Parser(Lexer(pd).lex(), pcanon).parse_program()
             _merge_program(program, pp)
             stack.append(pcanon)
             try:

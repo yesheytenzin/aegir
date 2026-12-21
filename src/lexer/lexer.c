@@ -84,6 +84,7 @@ static const char *keyword_for(const uint8_t *s, size_t len, TokenKind *out) {
         {"throw", 5, TK_KW_THROW},
         {"try", 3, TK_KW_TRY},
         {"catch", 5, TK_KW_CATCH},
+        {"pub", 3, TK_KW_PUB},
     };
     size_t i;
     for (i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {

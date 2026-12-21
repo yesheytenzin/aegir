@@ -1,0 +1,33 @@
+// Support module for E0368 privacy diagnostics (not a standalone test).
+pub i32 public_fn() {
+    return private_fn() + PRIVATE_CONST;
+}
+
+i32 private_fn() {
+    return 2;
+}
+
+const PRIVATE_CONST: i32 = 3;
+
+struct PrivateBox {
+    i32 value;
+}
+
+enum PrivateState {
+    On,
+    Off
+}
+
+global PRIVATE_GLOBAL: i32 = 1;
+
+pub i32 public_global_read() {
+    return PRIVATE_GLOBAL;
+}
+
+pub struct PublicBox {
+    i32 value;
+}
+
+trait HiddenTrait {
+    i32 hidden_id(Self v);
+}

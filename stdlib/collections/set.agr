@@ -16,7 +16,7 @@
 ///     return 0;
 /// }
 /// ```
-struct Set[T] {
+pub struct Set[T] {
     buf data;
     i64 len;
     i64 cap;
@@ -35,7 +35,7 @@ struct Set[T] {
 ///     return 0;
 /// }
 /// ```
-Set[T] set_new[T]() {
+pub Set[T] set_new[T]() {
     return Set[T] {
         data: buf_new(),
         len: 0,
@@ -58,7 +58,7 @@ Set[T] set_new[T]() {
 ///     return 0;
 /// }
 /// ```
-i64 set_find_index[T](&Set[T] self, T value) {
+pub i64 set_find_index[T](&Set[T] self, T value) {
     for (i64 i = 0; i < self.len; i = i + 1) {
         T current = slot_load[T](self.data, i);
         if (current == value) {
@@ -84,7 +84,7 @@ i64 set_find_index[T](&Set[T] self, T value) {
 ///     return 0;
 /// }
 /// ```
-bool set_contains[T](&Set[T] self, T value) {
+pub bool set_contains[T](&Set[T] self, T value) {
     return set_find_index[T](self, value) >= 0;
 }
 
@@ -105,7 +105,7 @@ bool set_contains[T](&Set[T] self, T value) {
 ///     return 0;
 /// }
 /// ```
-bool set_insert[T](&mut Set[T] self, T value) {
+pub bool set_insert[T](&mut Set[T] self, T value) {
     for (i64 i = 0; i < self.len; i = i + 1) {
         T current = slot_load[T](self.data, i);
         if (current == value) {
@@ -145,7 +145,7 @@ bool set_insert[T](&mut Set[T] self, T value) {
 ///     return 0;
 /// }
 /// ```
-bool set_remove[T](&mut Set[T] self, T value) {
+pub bool set_remove[T](&mut Set[T] self, T value) {
     i64 found = 0 - 1;
     for (i64 i = 0; i < self.len; i = i + 1) {
         T current = slot_load[T](self.data, i);
@@ -179,7 +179,7 @@ bool set_remove[T](&mut Set[T] self, T value) {
 ///     return 0;
 /// }
 /// ```
-i64 set_len[T](&Set[T] self) {
+pub i64 set_len[T](&Set[T] self) {
     return self.len;
 }
 
@@ -197,7 +197,7 @@ i64 set_len[T](&Set[T] self) {
 ///     return 0;
 /// }
 /// ```
-void set_clear[T](&mut Set[T] self) {
+pub void set_clear[T](&mut Set[T] self) {
     self.len = 0;
 }
 
@@ -215,7 +215,7 @@ void set_clear[T](&mut Set[T] self) {
 ///     return 0;
 /// }
 /// ```
-void set_free[T](&mut Set[T] self) {
+pub void set_free[T](&mut Set[T] self) {
     unchecked "invariant: set_free is the single-owner buffer release boundary" {
         buf_free(self.data);
     }

@@ -4,13 +4,13 @@
 // subset (structs with <=16 fields, buf slots, refs as parameters, while/for,
 // strings, and primitive/builtin operations).
 
-struct StrTab {
+pub struct StrTab {
     buf strs;
     buf bid;
     i64 n;
 }
 
-struct TokTab {
+pub struct TokTab {
     buf kind;
     buf sval;
     buf start;
@@ -22,14 +22,14 @@ struct TokTab {
     str path;
 }
 
-struct TypeTab {
+pub struct TypeTab {
     buf kind;
     buf base;
     buf alen;
     i64 n;
 }
 
-struct StructTab {
+pub struct StructTab {
     buf name;
     buf ty;
     buf ffirst;
@@ -48,7 +48,7 @@ struct StructTab {
     buf drop_fn;
 }
 
-struct FuncTab {
+pub struct FuncTab {
     buf name;
     buf ret;
     buf pfirst;
@@ -67,12 +67,12 @@ struct FuncTab {
     buf is_spawned;
 }
 
-struct ListTab {
+pub struct ListTab {
     buf items;
     i64 n;
 }
 
-struct AstTab {
+pub struct AstTab {
     buf kind;
     buf a;
     buf b;
@@ -91,7 +91,7 @@ struct AstTab {
     buf retoff;
 }
 
-struct SemaCtx {
+pub struct SemaCtx {
     buf lname;
     buf lty;
     buf scopes;
@@ -110,7 +110,7 @@ struct SemaCtx {
     buf loop_lim;
 }
 
-struct CgCtx {
+pub struct CgCtx {
     buf lend;
     buf lstep;
     i64 depth;
@@ -127,22 +127,22 @@ struct CgCtx {
     buf ldrop;
 }
 
-struct ModTab {
+pub struct ModTab {
     buf paths;
     buf state;
     i64 n;
 }
 
-struct Cursor {
+pub struct Cursor {
     i64 pos;
 }
 
 // String table access and interning (strings is a buf of str slots).
-str str_get(&mut StrTab ss, i64 id) {
+pub str str_get(&mut StrTab ss, i64 id) {
     return slot_load[str](ss.strs, id);
 }
 
-i64 str_intern(&mut StrTab ss, str s) {
+pub i64 str_intern(&mut StrTab ss, str s) {
     i64 n = ss.n;
     i64 i = 0;
     while (i < n) {
@@ -157,12 +157,12 @@ i64 str_intern(&mut StrTab ss, str s) {
     return n;
 }
 
-bool str_id_is(&mut StrTab ss, i64 id, str lit) {
+pub bool str_id_is(&mut StrTab ss, i64 id, str lit) {
     return str_eq(str_get(ss, id), lit);
 }
 
 // Decimal formatting for diagnostics; mirrors the reference semantics.
-str num_str(i64 v) {
+pub str num_str(i64 v) {
     if (v == 0) {
         return "0";
     }
@@ -184,7 +184,7 @@ str num_str(i64 v) {
     return out;
 }
 
-i64 src_line(str src, i64 offset) {
+pub i64 src_line(str src, i64 offset) {
     i64 line = 1;
     i64 i = 0;
     while (i < offset && i < str_len(src)) {
@@ -196,7 +196,7 @@ i64 src_line(str src, i64 offset) {
     return line;
 }
 
-i64 src_line_start(str src, i64 line) {
+pub i64 src_line_start(str src, i64 line) {
     i64 cur = 1;
     i64 i = 0;
     i64 n = str_len(src);
@@ -209,7 +209,7 @@ i64 src_line_start(str src, i64 line) {
     return i;
 }
 
-i64 src_line_end(str src, i64 start) {
+pub i64 src_line_end(str src, i64 start) {
     i64 n = str_len(src);
     i64 i = start;
     while (i < n && str_byte(src, i) != 10 && str_byte(src, i) != 13) {
@@ -220,7 +220,7 @@ i64 src_line_end(str src, i64 start) {
 
 // Registered base message for each stable host diagnostic code emitted by
 // the self-hosted subset compiler (mirrors spec/diagnostics.md).
-str diag_base(str code) {
+pub str diag_base(str code) {
     if (str_eq(code, "E0101")) {
         return "invalid character";
     }
@@ -416,7 +416,7 @@ str diag_base(str code) {
 // Self-hosted diagnostics mirror the host's first-line form and span
 // rendering: "path:line:col: error[E####]: message" with 1-based byte columns
 // plus source/caret lines. Negative offsets render a path-level diagnostic.
-void report_diag(str path, str src, i64 offset, str code, str msg) {
+pub void report_diag(str path, str src, i64 offset, str code, str msg) {
     if (offset < 0 || str_len(src) == 0) {
         str pth = path;
         if (str_len(pth) == 0) {
@@ -459,13 +459,13 @@ void report_diag(str path, str src, i64 offset, str code, str msg) {
     eprint_nl();
 }
 
-void report_at(&mut TokTab tt, i64 offset, str code, str msg) {
+pub void report_at(&mut TokTab tt, i64 offset, str code, str msg) {
     str p = tt.path;
     str s = tt.src;
     report_diag(p, s, offset, code, msg);
 }
 
-void perr(&mut TokTab tt, &mut AstTab at, i64 offset, str code, str msg) {
+pub void perr(&mut TokTab tt, &mut AstTab at, i64 offset, str code, str msg) {
     at.err = 1;
     str p = tt.path;
     str src = tt.src;
@@ -476,7 +476,7 @@ void perr(&mut TokTab tt, &mut AstTab at, i64 offset, str code, str msg) {
 // 0 void, 1 bool, 2 i32, 3 i64, 4 u32, 5 u64, 6 str, 7 chan, 8 mutex,
 // 9 atomic, 10 buf. User types start at 11. Kind codes: 11 struct,
 // 12 array, 13 &mut, 14 &.
-i64 type_add_raw(&mut TypeTab tyt, i64 k, i64 base, i64 alen) {
+pub i64 type_add_raw(&mut TypeTab tyt, i64 k, i64 base, i64 alen) {
     i64 idx = tyt.n;
     buf_reserve(tyt.kind, idx + 1);
     buf_reserve(tyt.base, idx + 1);
@@ -488,7 +488,7 @@ i64 type_add_raw(&mut TypeTab tyt, i64 k, i64 base, i64 alen) {
     return idx;
 }
 
-void type_init(&mut TypeTab tyt) {
+pub void type_init(&mut TypeTab tyt) {
     i64 i = 0;
     while (i <= 10) {
         type_add_raw(tyt, i, 0, 0);
@@ -497,19 +497,19 @@ void type_init(&mut TypeTab tyt) {
     type_add_raw(tyt, 16, 0, 0);
 }
 
-i64 type_kind(&mut TypeTab tyt, i64 ty) {
+pub i64 type_kind(&mut TypeTab tyt, i64 ty) {
     return slot_load[i64](tyt.kind, ty);
 }
 
-i64 type_base(&mut TypeTab tyt, i64 ty) {
+pub i64 type_base(&mut TypeTab tyt, i64 ty) {
     return slot_load[i64](tyt.base, ty);
 }
 
-i64 type_alen(&mut TypeTab tyt, i64 ty) {
+pub i64 type_alen(&mut TypeTab tyt, i64 ty) {
     return slot_load[i64](tyt.alen, ty);
 }
 
-i64 type_intern_array(&mut TypeTab tyt, i64 base, i64 alen) {
+pub i64 type_intern_array(&mut TypeTab tyt, i64 base, i64 alen) {
     i64 n = tyt.n;
     i64 i = 0;
     while (i < n) {
@@ -522,7 +522,7 @@ i64 type_intern_array(&mut TypeTab tyt, i64 base, i64 alen) {
     return type_add_raw(tyt, 12, base, alen);
 }
 
-i64 type_intern_ref(&mut TypeTab tyt, i64 base, i64 is_mut) {
+pub i64 type_intern_ref(&mut TypeTab tyt, i64 base, i64 is_mut) {
     i64 k = 14;
     if (is_mut != 0) {
         k = 13;
@@ -538,28 +538,28 @@ i64 type_intern_ref(&mut TypeTab tyt, i64 base, i64 is_mut) {
     return type_add_raw(tyt, k, base, 0);
 }
 
-bool type_is_int(i64 k) {
+pub bool type_is_int(i64 k) {
     return k >= 2 && k <= 5;
 }
 
-bool type_is_signed(i64 k) {
+pub bool type_is_signed(i64 k) {
     return k == 2 || k == 3;
 }
 
-bool type_is_scalar(i64 k) {
+pub bool type_is_scalar(i64 k) {
     return k >= 1 && k <= 6;
 }
 
-bool type_is_ref(i64 k) {
+pub bool type_is_ref(i64 k) {
     return k == 13 || k == 14;
 }
 
-bool type_is_contract_scalar(i64 k) {
+pub bool type_is_contract_scalar(i64 k) {
     return k >= 1 && k <= 5;
 }
 
 // Struct table.
-i64 struct_find(&mut StructTab st, i64 name_id) {
+pub i64 struct_find(&mut StructTab st, i64 name_id) {
     i64 n = st.n;
     i64 i = 0;
     while (i < n) {
@@ -571,7 +571,7 @@ i64 struct_find(&mut StructTab st, i64 name_id) {
     return 0 - 1;
 }
 
-i64 struct_idx_by_ty(&mut StructTab st, i64 tyid) {
+pub i64 struct_idx_by_ty(&mut StructTab st, i64 tyid) {
     i64 n = st.n;
     i64 i = 0;
     while (i < n) {
@@ -583,7 +583,7 @@ i64 struct_idx_by_ty(&mut StructTab st, i64 tyid) {
     return 0 - 1;
 }
 
-i64 struct_add(&mut StructTab st, i64 name_id, i64 tyid) {
+pub i64 struct_add(&mut StructTab st, i64 name_id, i64 tyid) {
     i64 idx = st.n;
     buf_reserve(st.name, idx + 1);
     buf_reserve(st.ty, idx + 1);
@@ -601,7 +601,7 @@ i64 struct_add(&mut StructTab st, i64 name_id, i64 tyid) {
     return idx;
 }
 
-void struct_add_field(&mut StructTab st, i64 fname_id, i64 ftype) {
+pub void struct_add_field(&mut StructTab st, i64 fname_id, i64 ftype) {
     i64 idx = st.nf;
     buf_reserve(st.fname, idx + 1);
     buf_reserve(st.ftype, idx + 1);
@@ -610,19 +610,19 @@ void struct_add_field(&mut StructTab st, i64 fname_id, i64 ftype) {
     st.nf = idx + 1;
 }
 
-void struct_set_count(&mut StructTab st, i64 sidx, i64 count) {
+pub void struct_set_count(&mut StructTab st, i64 sidx, i64 count) {
     slot_store[i64](st.fcount, sidx, count);
 }
 
-void struct_set_enum(&mut StructTab st, i64 sidx, i64 ise) {
+pub void struct_set_enum(&mut StructTab st, i64 sidx, i64 ise) {
     slot_store[i64](st.is_enum, sidx, ise);
 }
 
-void struct_set_first(&mut StructTab st, i64 sidx, i64 first) {
+pub void struct_set_first(&mut StructTab st, i64 sidx, i64 first) {
     slot_store[i64](st.ffirst, sidx, first);
 }
 
-i64 struct_is_enum(&mut StructTab st, i64 tyid) {
+pub i64 struct_is_enum(&mut StructTab st, i64 tyid) {
     i64 si = struct_idx_by_ty(st, tyid);
     if (si < 0) {
         return 0;
@@ -630,7 +630,7 @@ i64 struct_is_enum(&mut StructTab st, i64 tyid) {
     return slot_load[i64](st.is_enum, si);
 }
 
-i64 struct_drop_fn(&mut StructTab st, i64 tyid) {
+pub i64 struct_drop_fn(&mut StructTab st, i64 tyid) {
     i64 si = struct_idx_by_ty(st, tyid);
     if (si < 0) {
         return 0 - 1;
@@ -638,14 +638,14 @@ i64 struct_drop_fn(&mut StructTab st, i64 tyid) {
     return slot_load[i64](st.drop_fn, si);
 }
 
-void struct_set_drop_fn(&mut StructTab st, i64 tyid, i64 fnid) {
+pub void struct_set_drop_fn(&mut StructTab st, i64 tyid, i64 fnid) {
     i64 si = struct_idx_by_ty(st, tyid);
     if (si >= 0) {
         slot_store[i64](st.drop_fn, si, fnid);
     }
 }
 
-i64 struct_entry_name(&mut StructTab st, i64 tyid) {
+pub i64 struct_entry_name(&mut StructTab st, i64 tyid) {
     i64 si = struct_idx_by_ty(st, tyid);
     if (si < 0) {
         return 0 - 1;
@@ -653,7 +653,7 @@ i64 struct_entry_name(&mut StructTab st, i64 tyid) {
     return slot_load[i64](st.name, si);
 }
 
-i64 struct_entry_first(&mut StructTab st, i64 tyid) {
+pub i64 struct_entry_first(&mut StructTab st, i64 tyid) {
     i64 si = struct_idx_by_ty(st, tyid);
     if (si < 0) {
         return 0 - 1;
@@ -661,7 +661,7 @@ i64 struct_entry_first(&mut StructTab st, i64 tyid) {
     return slot_load[i64](st.ffirst, si);
 }
 
-i64 struct_entry_count(&mut StructTab st, i64 tyid) {
+pub i64 struct_entry_count(&mut StructTab st, i64 tyid) {
     i64 si = struct_idx_by_ty(st, tyid);
     if (si < 0) {
         return 0;
@@ -669,7 +669,7 @@ i64 struct_entry_count(&mut StructTab st, i64 tyid) {
     return slot_load[i64](st.fcount, si);
 }
 
-i64 enum_add_variant(&mut StructTab st, i64 name_id, i64 argc) {
+pub i64 enum_add_variant(&mut StructTab st, i64 name_id, i64 argc) {
     i64 idx = st.nv;
     buf_reserve(st.vname, idx + 1);
     buf_reserve(st.vargc, idx + 1);
@@ -681,23 +681,23 @@ i64 enum_add_variant(&mut StructTab st, i64 name_id, i64 argc) {
     return idx;
 }
 
-void enum_add_arg(&mut StructTab st, i64 ty) {
+pub void enum_add_arg(&mut StructTab st, i64 ty) {
     i64 idx = st.na;
     buf_reserve(st.vargs, idx + 1);
     slot_store[i64](st.vargs, idx, ty);
     st.na = idx + 1;
 }
 
-i64 enum_variant_arity(&mut StructTab st, i64 vidx) {
+pub i64 enum_variant_arity(&mut StructTab st, i64 vidx) {
     return slot_load[i64](st.vargc, vidx);
 }
 
-i64 enum_variant_argtype(&mut StructTab st, i64 vidx, i64 argi) {
+pub i64 enum_variant_argtype(&mut StructTab st, i64 vidx, i64 argi) {
     i64 off = slot_load[i64](st.vargoff, vidx);
     return slot_load[i64](st.vargs, off + argi);
 }
 
-i64 enum_variant_local_find(&mut StructTab st, i64 tyid, i64 name_id) {
+pub i64 enum_variant_local_find(&mut StructTab st, i64 tyid, i64 name_id) {
     i64 first = struct_entry_first(st, tyid);
     i64 count = struct_entry_count(st, tyid);
     i64 i = 0;
@@ -710,7 +710,7 @@ i64 enum_variant_local_find(&mut StructTab st, i64 tyid, i64 name_id) {
     return 0 - 1;
 }
 
-i64 struct_field_idx(&mut StructTab st, i64 tyid, i64 fname_id) {
+pub i64 struct_field_idx(&mut StructTab st, i64 tyid, i64 fname_id) {
     i64 si = struct_idx_by_ty(st, tyid);
     if (si < 0) {
         return 0 - 1;
@@ -727,7 +727,7 @@ i64 struct_field_idx(&mut StructTab st, i64 tyid, i64 fname_id) {
     return 0 - 1;
 }
 
-i64 struct_field_type(&mut StructTab st, i64 tyid, i64 fidx) {
+pub i64 struct_field_type(&mut StructTab st, i64 tyid, i64 fidx) {
     i64 si = struct_idx_by_ty(st, tyid);
     if (si < 0) {
         return 0;
@@ -737,7 +737,7 @@ i64 struct_field_type(&mut StructTab st, i64 tyid, i64 fidx) {
 }
 
 // Function table.
-i64 func_find(&mut FuncTab ft, i64 name_id) {
+pub i64 func_find(&mut FuncTab ft, i64 name_id) {
     i64 n = ft.n;
     i64 i = 0;
     while (i < n) {
@@ -749,7 +749,7 @@ i64 func_find(&mut FuncTab ft, i64 name_id) {
     return 0 - 1;
 }
 
-i64 func_add(&mut FuncTab ft, i64 name_id, i64 ret, i64 pfirst, i64 pn, i64 body) {
+pub i64 func_add(&mut FuncTab ft, i64 name_id, i64 ret, i64 pfirst, i64 pn, i64 body) {
     i64 idx = ft.n;
     buf_reserve(ft.name, idx + 1);
     buf_reserve(ft.ret, idx + 1);
@@ -777,19 +777,19 @@ i64 func_add(&mut FuncTab ft, i64 name_id, i64 ret, i64 pfirst, i64 pn, i64 body
     return idx;
 }
 
-void func_set_contract_group(&mut FuncTab ft, i64 fi, i64 node) {
+pub void func_set_contract_group(&mut FuncTab ft, i64 fi, i64 node) {
     slot_store[i64](ft.contracts, fi, node);
 }
 
-void func_set_extern(&mut FuncTab ft, i64 fi) {
+pub void func_set_extern(&mut FuncTab ft, i64 fi) {
     slot_store[i64](ft.is_extern, fi, 1);
 }
 
-void func_mark_spawned(&mut FuncTab ft, i64 fi) {
+pub void func_mark_spawned(&mut FuncTab ft, i64 fi) {
     slot_store[i64](ft.is_spawned, fi, 1);
 }
 
-void func_add_param(&mut FuncTab ft, i64 name_id, i64 ty) {
+pub void func_add_param(&mut FuncTab ft, i64 name_id, i64 ty) {
     i64 idx = ft.np;
     buf_reserve(ft.pname, idx + 1);
     buf_reserve(ft.ptype, idx + 1);
@@ -798,18 +798,18 @@ void func_add_param(&mut FuncTab ft, i64 name_id, i64 ty) {
     ft.np = idx + 1;
 }
 
-i64 func_param_name(&mut FuncTab ft, i64 fi, i64 pi) {
+pub i64 func_param_name(&mut FuncTab ft, i64 fi, i64 pi) {
     i64 first = slot_load[i64](ft.pfirst, fi);
     return slot_load[i64](ft.pname, first + pi);
 }
 
-i64 func_param_type(&mut FuncTab ft, i64 fi, i64 pi) {
+pub i64 func_param_type(&mut FuncTab ft, i64 fi, i64 pi) {
     i64 first = slot_load[i64](ft.pfirst, fi);
     return slot_load[i64](ft.ptype, first + pi);
 }
 
 // List table (i64 item storage).
-i64 list_push(&mut ListTab lt, i64 v) {
+pub i64 list_push(&mut ListTab lt, i64 v) {
     i64 idx = lt.n;
     buf_reserve(lt.items, idx + 1);
     slot_store[i64](lt.items, idx, v);
@@ -817,7 +817,7 @@ i64 list_push(&mut ListTab lt, i64 v) {
     return idx;
 }
 
-i64 list_append_buf(&mut ListTab lt, buf items, i64 count) {
+pub i64 list_append_buf(&mut ListTab lt, buf items, i64 count) {
     i64 start = lt.n;
     if (count > 0) {
         buf_reserve(lt.items, start + count);
@@ -831,16 +831,16 @@ i64 list_append_buf(&mut ListTab lt, buf items, i64 count) {
     return start;
 }
 
-i64 list_get(&mut ListTab lt, i64 idx) {
+pub i64 list_get(&mut ListTab lt, i64 idx) {
     return slot_load[i64](lt.items, idx);
 }
 
-void ast_meta_put(buf b, i64 idx, i64 v) {
+pub void ast_meta_put(buf b, i64 idx, i64 v) {
     buf_reserve(b, idx + 1);
     slot_store[i64](b, idx, v);
 }
 
-i64 ast_meta_get(buf b, i64 idx) {
+pub i64 ast_meta_get(buf b, i64 idx) {
     if (idx < 0) {
         return 0 - 1;
     }
@@ -849,18 +849,18 @@ i64 ast_meta_get(buf b, i64 idx) {
 
 // Pack a declaration's name and secondary (type) source offsets into one i64.
 // 2^25 is larger than the 16 MiB source limit, so both halves decode exactly.
-i64 span_pack(i64 main_off, i64 sub_off) {
+pub i64 span_pack(i64 main_off, i64 sub_off) {
     return (main_off + 1) * 33554432 + (sub_off + 1);
 }
 
-i64 span_main(i64 packed) {
+pub i64 span_main(i64 packed) {
     if (packed < 0) {
         return 0 - 1;
     }
     return (packed / 33554432) - 1;
 }
 
-i64 span_sub(i64 packed) {
+pub i64 span_sub(i64 packed) {
     if (packed < 0) {
         return 0 - 1;
     }
@@ -868,7 +868,7 @@ i64 span_sub(i64 packed) {
 }
 
 // AST node storage. `off` is the primary source byte offset of the node.
-i64 ast_add(&mut AstTab at, i64 kind, i64 off, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 ty, i64
+pub i64 ast_add(&mut AstTab at, i64 kind, i64 off, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 ty, i64
     s1, i64 s2) {
     i64 idx = at.n;
     i64 slot = idx + 1;
@@ -898,89 +898,89 @@ i64 ast_add(&mut AstTab at, i64 kind, i64 off, i64 a, i64 b, i64 c, i64 d, i64 e
     return idx;
 }
 
-i64 node_kind(&mut AstTab at, i64 n) {
+pub i64 node_kind(&mut AstTab at, i64 n) {
     return slot_load[i64](at.kind, n);
 }
 
-i64 node_off(&mut AstTab at, i64 n) {
+pub i64 node_off(&mut AstTab at, i64 n) {
     return slot_load[i64](at.off, n);
 }
 
-i64 node_a(&mut AstTab at, i64 n) {
+pub i64 node_a(&mut AstTab at, i64 n) {
     return slot_load[i64](at.a, n);
 }
 
-i64 node_b(&mut AstTab at, i64 n) {
+pub i64 node_b(&mut AstTab at, i64 n) {
     return slot_load[i64](at.b, n);
 }
 
-i64 node_c(&mut AstTab at, i64 n) {
+pub i64 node_c(&mut AstTab at, i64 n) {
     return slot_load[i64](at.c, n);
 }
 
-i64 node_d(&mut AstTab at, i64 n) {
+pub i64 node_d(&mut AstTab at, i64 n) {
     return slot_load[i64](at.d, n);
 }
 
-i64 node_e(&mut AstTab at, i64 n) {
+pub i64 node_e(&mut AstTab at, i64 n) {
     return slot_load[i64](at.e, n);
 }
 
-i64 node_f(&mut AstTab at, i64 n) {
+pub i64 node_f(&mut AstTab at, i64 n) {
     return slot_load[i64](at.f, n);
 }
 
-i64 node_ty(&mut AstTab at, i64 n) {
+pub i64 node_ty(&mut AstTab at, i64 n) {
     return slot_load[i64](at.ty, n);
 }
 
-i64 node_s1(&mut AstTab at, i64 n) {
+pub i64 node_s1(&mut AstTab at, i64 n) {
     return slot_load[i64](at.s1, n);
 }
 
-i64 node_s2(&mut AstTab at, i64 n) {
+pub i64 node_s2(&mut AstTab at, i64 n) {
     return slot_load[i64](at.s2, n);
 }
 
-void node_set_a(&mut AstTab at, i64 n, i64 v) {
+pub void node_set_a(&mut AstTab at, i64 n, i64 v) {
     slot_store[i64](at.a, n, v);
 }
 
-void node_set_b(&mut AstTab at, i64 n, i64 v) {
+pub void node_set_b(&mut AstTab at, i64 n, i64 v) {
     slot_store[i64](at.b, n, v);
 }
 
-void node_set_c(&mut AstTab at, i64 n, i64 v) {
+pub void node_set_c(&mut AstTab at, i64 n, i64 v) {
     slot_store[i64](at.c, n, v);
 }
 
-void node_set_d(&mut AstTab at, i64 n, i64 v) {
+pub void node_set_d(&mut AstTab at, i64 n, i64 v) {
     slot_store[i64](at.d, n, v);
 }
 
-void node_set_e(&mut AstTab at, i64 n, i64 v) {
+pub void node_set_e(&mut AstTab at, i64 n, i64 v) {
     slot_store[i64](at.e, n, v);
 }
 
-void node_set_f(&mut AstTab at, i64 n, i64 v) {
+pub void node_set_f(&mut AstTab at, i64 n, i64 v) {
     slot_store[i64](at.f, n, v);
 }
 
-void node_set_ty(&mut AstTab at, i64 n, i64 v) {
+pub void node_set_ty(&mut AstTab at, i64 n, i64 v) {
     slot_store[i64](at.ty, n, v);
 }
 
-void node_set_s1(&mut AstTab at, i64 n, i64 v) {
+pub void node_set_s1(&mut AstTab at, i64 n, i64 v) {
     slot_store[i64](at.s1, n, v);
 }
 
-void node_set_s2(&mut AstTab at, i64 n, i64 v) {
+pub void node_set_s2(&mut AstTab at, i64 n, i64 v) {
     slot_store[i64](at.s2, n, v);
 }
 
 // Builtin name table shared by sema/codegen. Order is fixed and mirrored by
 // sema/codegen switches.
-void builtin_init(&mut StrTab ss) {
+pub void builtin_init(&mut StrTab ss) {
     i64 i = 0;
     while (i < 39) {
         buf_reserve(ss.bid, i + 1);
@@ -1027,7 +1027,7 @@ void builtin_init(&mut StrTab ss) {
     slot_store[i64](ss.bid, 38, str_intern(ss, "detach"));
 }
 
-i64 builtin_lookup(&mut StrTab ss, i64 name_id) {
+pub i64 builtin_lookup(&mut StrTab ss, i64 name_id) {
     i64 i = 0;
     while (i < 39) {
         if (slot_load[i64](ss.bid, i) == name_id) {
@@ -1047,7 +1047,7 @@ i64 builtin_lookup(&mut StrTab ss, i64 name_id) {
 // 32 match_arm, 33 contract_clause (b: 0 requires, 1 ensures, 2 invariant,
 // 3 decreases), 34 unchecked (b: body).
 
-bool node_is_lvalue(&mut AstTab at, i64 n) {
+pub bool node_is_lvalue(&mut AstTab at, i64 n) {
     i64 k = node_kind(at, n);
     if (k == 6) {
         return node_b(at, n) == 3;

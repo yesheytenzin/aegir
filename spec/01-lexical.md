@@ -102,7 +102,7 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier; in match pattern position a bare `_` is the wildcard pattern (§03.9).
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **47 keywords** are reserved and MUST NOT be used as identifiers:
+The following **48 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
@@ -115,6 +115,7 @@ The following **47 keywords** are reserved and MUST NOT be used as identifiers:
 | `import` `const` `global` |
 | `drop` `unchecked` `throw` `try` `catch` |
 | `trait` `impl` |
+| `pub` |
 
 Notes:
 
@@ -171,13 +172,21 @@ Notes:
   `try { ... } catch (name) { ... }` (§05.18). All four are reserved in all
   positions; identifiers named `fn`, `throw`, `try`, or `catch` report
   `E0347` at the identifier position.
+* `pub` is a top-level visibility modifier: `pub` may prefix a top-level
+  `struct`, `enum`, `function` (or `function` prototype), `extern`, `drop`,
+  `const`, `global`, `trait`, or `impl` declaration and exports that item from
+  its module (§14.1). It is reserved in all positions; an identifier named
+  `pub` reports `E0347`, and `pub` not followed by a top-level declaration
+  (`pub import`, `pub` at EOF, or `pub` in a block/statement position) reports
+  `E0201`/`E0204`. `pub` is never allowed on trait/impl methods or inside
+  expressions.
 * `Thread` and `buf` are **predeclared type names** (identifiers resolved in
   the type namespace, not keywords, §03.13, §03.17). A user `struct`/`enum`
   named `Thread` or `buf` is `E0302`. They remain usable as value/function/
   field identifier names in positions other than type and declaration names
   where keywords are not involved, although using them as a type name refers
   to the predeclared type.
-* The thirty-four builtin function names listed in §03.2 are ordinary
+* The forty-four builtin function names listed in §03.2 are ordinary
   identifiers, not keywords. They are predeclared function names (§06.6).
   `Option` and `Result` are generic enums provided in source form by the
   auto-imported `prelude` module (§14.2, §18.1).

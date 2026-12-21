@@ -848,9 +848,9 @@ if grep -q "exceeds" "$TMP/err"; then pass fmt-config-huge-msg; else fail fmt-co
 # ---------------- module constants: imports, parity, fmt ----------------
 mkdir -p "$TMP/constmod"
 cat > "$TMP/constmod/consts.agr" <<'AGR'
-const MOD_VALUE: i32 = 5;
-const MOD_TEXT: str = "mod";
-bool mod_ok() {
+pub const MOD_VALUE: i32 = 5;
+pub const MOD_TEXT: str = "mod";
+pub bool mod_ok() {
     return MOD_VALUE == 5;
 }
 AGR
@@ -909,19 +909,19 @@ check_rc lint-block-const 0 "$LANG_BIN" lint tests/conformance/m5/block_constant
 # ---------------- module globals/prototypes: imports, parity, fmt, lint ------
 mkdir -p "$TMP/globmod"
 cat > "$TMP/globmod/mod.agr" <<'AGR'
-global MOD_COUNTER: i32 = 5;
-i32 mod_bump(i32 x);
-i32 mod_bump(i32 x) {
+pub global MOD_COUNTER: i32 = 5;
+pub i32 mod_bump(i32 x);
+pub i32 mod_bump(i32 x) {
     MOD_COUNTER = MOD_COUNTER + x;
     return MOD_COUNTER;
 }
-i32 mod_read_entry() {
+pub i32 mod_read_entry() {
     return entry_flag;
 }
 AGR
 cat > "$TMP/globmod/main.agr" <<'AGR'
 import mod;
-global entry_flag: i32 = 9;
+pub global entry_flag: i32 = 9;
 i32 main() {
     print_i32(MOD_COUNTER); print_nl();
     print_i32(mod_bump(4)); print_nl();
@@ -963,11 +963,11 @@ check_rc lint-globals 0 "$LANG_BIN" lint "$TMP/globfmt.agr"
 # ---------------- extended globals: runtime init, borrows, generic/contract prototypes
 mkdir -p "$TMP/extglob"
 cat > "$TMP/extglob/mod.agr" <<'AGR'
-global MOD_BASE: i32 = 5;
-global MOD_TEXT: str = str_concat("mod", "-ok");
-T keep[T](T x) requires true;;
-U keep[U](U value) requires true; { return value; }
-i32 mod_value() { return keep[i32](MOD_BASE + 1); }
+pub global MOD_BASE: i32 = 5;
+pub global MOD_TEXT: str = str_concat("mod", "-ok");
+pub T keep[T](T x) requires true;;
+pub U keep[U](U value) requires true; { return value; }
+pub i32 mod_value() { return keep[i32](MOD_BASE + 1); }
 AGR
 cat > "$TMP/extglob/main.agr" <<'AGR'
 import mod;
@@ -1342,6 +1342,28 @@ check_rc build-traits 0 "$LANG_BIN" build --no-cache "$TMP/traitfmt/main.agr" -o
 "$TMP/traitfmt/main.bin" > "$TMP/trait_native.out" 2>"$TMP/trait_native.err" || true
 if printf 'ok\nok\n' | cmp -s - "$TMP/trait_native.out"; then pass build-traits-native-output; else fail build-traits-native-output "$(cat "$TMP/trait_native.out") $(cat "$TMP/trait_native.err")"; fi
 
+# ---------------- module privacy/exports (pub): fmt/lint roundtrip ----------
+cat > "$TMP/pubfmt.agr" <<'AGR'
+pub   const  LIMIT:i32=2;
+pub  global  hits:i32=1;
+i32 private_helper(i32 x){return x+LIMIT;}
+pub  i32  add_hits(i32 x){hits=hits+private_helper(x);return hits;}
+pub struct Pair{i32 left;i32 right;}
+pub i32 main(){Pair p=Pair{left:add_hits(1),right:add_hits(2)};print_i32(p.left+p.right);print_nl();return 0;}
+AGR
+check_rc fmt-pub 0 "$LANG_BIN" fmt "$TMP/pubfmt.agr"
+cp "$TMP/pubfmt.agr" "$TMP/pubfmt1.agr"
+check_rc fmt-pub-idempotent 0 "$LANG_BIN" fmt "$TMP/pubfmt.agr"
+if cmp -s "$TMP/pubfmt.agr" "$TMP/pubfmt1.agr" &&    grep -q '^pub const LIMIT: i32 = 2;' "$TMP/pubfmt.agr" &&    grep -q '^pub global hits: i32 = 1;' "$TMP/pubfmt.agr" &&    grep -q '^pub i32 add_hits(i32 x) {' "$TMP/pubfmt.agr" &&    grep -q '^pub struct Pair {' "$TMP/pubfmt.agr" &&    grep -q '^pub i32 main() {' "$TMP/pubfmt.agr" &&    "$LANG_BIN" fmt --check "$TMP/pubfmt.agr" >/dev/null 2>&1; then
+    pass fmt-pub-roundtrip
+else
+    fail fmt-pub-roundtrip "$(cat "$TMP/pubfmt.agr")"
+fi
+check_rc lint-pub 0 "$LANG_BIN" lint "$TMP/pubfmt.agr"
+check_rc run-pub 0 "$LANG_BIN" run "$TMP/pubfmt.agr"
+if printf '12\n' | cmp -s - "$TMP/out"; then pass run-pub-output; else fail run-pub-output "$(cat "$TMP/out")"; fi
+if "$PYTHON" tools/reference/refinterp.py run "$TMP/pubfmt.agr" > "$TMP/pub_ref.out" 2>/dev/null &&    printf '12\n' | cmp -s - "$TMP/pub_ref.out"; then pass run-pub-ref-parity; else fail run-pub-ref-parity "$(cat "$TMP/pub_ref.out" 2>/dev/null)"; fi
+
 # ---------------- package/cache, native cache, stdlib DAG, docs ----------------
 if "$PYTHON" tests/tools/run_native_cache_tests.py "$LANG_BIN" > "$TMP/native_cache.log" 2>&1; then
     pass native-cache-suite
@@ -1357,6 +1379,11 @@ if "$PYTHON" tests/tools/run_pkg_phase3_tests.py "$LANG_BIN" > "$TMP/pkg3.log" 2
     pass package-phase3-suite
 else
     fail package-phase3-suite; cat "$TMP/pkg3.log"
+fi
+if "$PYTHON" tests/tools/run_pkg_registry_tests.py "$LANG_BIN" > "$TMP/pkgreg.log" 2>&1; then
+    pass package-registry-suite
+else
+    fail package-registry-suite; cat "$TMP/pkgreg.log"
 fi
 if "$PYTHON" tools/docs/check_stdlib_dag.py > "$TMP/dag.log" 2>&1; then pass stdlib-dag; else fail stdlib-dag; cat "$TMP/dag.log"; fi
 if "$PYTHON" tests/tools/check_corpus.py "$LANG_BIN" > "$TMP/corpus.log" 2>&1; then

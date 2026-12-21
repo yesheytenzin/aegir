@@ -1,0 +1,36 @@
+// Support module for module privacy/exports tests (not a standalone test).
+pub const API_VERSION: i32 = 2;
+pub global API_COUNTER: i32 = 4;
+const SECRET: i32 = 7;
+
+i32 secret_helper(i32 x) {
+    return x + SECRET;
+}
+
+pub i32 api_add(i32 a, i32 b) {
+    return secret_helper(a) + b;
+}
+
+pub struct Pair[T] {
+    T left;
+    T right;
+}
+
+pub enum Mode {
+    Fast,
+    Slow
+}
+
+pub trait Label {
+    str label(Self v);
+}
+
+pub impl Label for Pair[i32] {
+    str label(Pair[i32] p) {
+        return "pair";
+    }
+}
+
+pub str pair_label(Pair[i32] p) {
+    return p.label();
+}

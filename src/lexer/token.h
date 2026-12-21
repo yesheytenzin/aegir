@@ -62,6 +62,7 @@ typedef enum TokenKind {
     TK_KW_TRY,
     TK_KW_CATCH,
     TK_ARROW,
+    TK_KW_PUB,
     TK_LPAREN,
     TK_RPAREN,
     TK_LBRACE,

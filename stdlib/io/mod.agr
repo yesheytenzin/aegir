@@ -20,7 +20,7 @@
 ///     return 0;
 /// }
 /// ```
-void io_print_line(str text) {
+pub void io_print_line(str text) {
     print_str(text);
     print_nl();
 }
@@ -37,7 +37,7 @@ void io_print_line(str text) {
 ///     return 0;
 /// }
 /// ```
-void io_print_i64_line(i64 value) {
+pub void io_print_i64_line(i64 value) {
     print_i64(value);
     print_nl();
 }
@@ -54,7 +54,7 @@ void io_print_i64_line(i64 value) {
 ///     return 0;
 /// }
 /// ```
-void io_print_i32_line(i32 value) {
+pub void io_print_i32_line(i32 value) {
     print_i32(value);
     print_nl();
 }
@@ -71,7 +71,7 @@ void io_print_i32_line(i32 value) {
 ///     return 0;
 /// }
 /// ```
-void io_print_bool_line(bool value) {
+pub void io_print_bool_line(bool value) {
     print_bool(value);
     print_nl();
 }
@@ -89,7 +89,7 @@ void io_print_bool_line(bool value) {
 ///     return 0;
 /// }
 /// ```
-void io_print_label_i64(str label, i64 value) {
+pub void io_print_label_i64(str label, i64 value) {
     print_str(label);
     print_str(": ");
     print_i64(value);
@@ -108,7 +108,7 @@ void io_print_label_i64(str label, i64 value) {
 ///     return 0;
 /// }
 /// ```
-void io_eprint_line(str text) {
+pub void io_eprint_line(str text) {
     eprint_str(text);
     eprint_nl();
 }

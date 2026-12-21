@@ -19,7 +19,7 @@
 ///     return 0;
 /// }
 /// ```
-i64 core_min_i64(i64 a, i64 b) {
+pub i64 core_min_i64(i64 a, i64 b) {
     if (a <= b) {
         return a;
     }
@@ -41,7 +41,7 @@ i64 core_min_i64(i64 a, i64 b) {
 ///     return 0;
 /// }
 /// ```
-i64 core_max_i64(i64 a, i64 b) {
+pub i64 core_max_i64(i64 a, i64 b) {
     if (a >= b) {
         return a;
     }
@@ -65,7 +65,7 @@ i64 core_max_i64(i64 a, i64 b) {
 ///     return 0;
 /// }
 /// ```
-i64 core_clamp_i64(i64 value, i64 lo, i64 hi) requires (lo <= hi);
+pub i64 core_clamp_i64(i64 value, i64 lo, i64 hi) requires (lo <= hi);
 {
     if (value < lo) {
         return lo;
@@ -91,7 +91,7 @@ i64 core_clamp_i64(i64 value, i64 lo, i64 hi) requires (lo <= hi);
 ///     return 0;
 /// }
 /// ```
-i64 core_abs_i64(i64 value) {
+pub i64 core_abs_i64(i64 value) {
     if (value < 0) {
         return 0 - value;
     }
@@ -113,7 +113,7 @@ i64 core_abs_i64(i64 value) {
 ///     return 0;
 /// }
 /// ```
-Option[i32] core_i64_to_i32(i64 value) {
+pub Option[i32] core_i64_to_i32(i64 value) {
     if (value < -2147483648 || value > 2147483647) {
         return Option[i32]::None;
     }
@@ -134,7 +134,7 @@ Option[i32] core_i64_to_i32(i64 value) {
 ///     return 0;
 /// }
 /// ```
-i32 core_i64_to_i32_trunc(i64 value) {
+pub i32 core_i64_to_i32_trunc(i64 value) {
     return value as i32;
 }
 
@@ -154,7 +154,7 @@ i32 core_i64_to_i32_trunc(i64 value) {
 ///     return 0;
 /// }
 /// ```
-Option[i64] core_i64_checked_add(i64 a, i64 b) {
+pub Option[i64] core_i64_checked_add(i64 a, i64 b) {
     if (b > 0 && a > 9223372036854775807 - b) {
         return Option[i64]::None;
     }

@@ -173,10 +173,10 @@ def main():
     prelude_text = (ROOT / "stdlib/prelude.agr").read_text()
     prelude_items = []
     for line in prelude_text.splitlines():
-        mm = re.match(r"^(?:enum|struct)\s+([A-Za-z_][A-Za-z0-9_]*)", line)
+        mm = re.match(r"^(?:pub\s+)?(?:enum|struct)\s+([A-Za-z_][A-Za-z0-9_]*)", line)
         if mm:
             prelude_items.append(mm.group(1))
-        mm = re.match(r"^[A-Za-z_][A-Za-z0-9_\[\], ]*?\s+([a-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\(", line)
+        mm = re.match(r"^(?:pub\s+)?[A-Za-z_][A-Za-z0-9_\[\], ]*?\s+([a-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\(", line)
         if mm and not line.startswith("//"):
             prelude_items.append(mm.group(1))
     prelude_items = sorted(set(prelude_items))
@@ -275,6 +275,8 @@ def main():
 
     # All conformance files should be referenced (no orphan fixtures).
     for p in sorted((ROOT / "tests/conformance").rglob("*.agr")):
+        if "/support/" in p.as_posix():
+            continue
         rel = str(p.relative_to(ROOT))
         if rel not in referenced_tests:
             errors.append(f"orphan conformance test not in spec/features.toml: {rel}")

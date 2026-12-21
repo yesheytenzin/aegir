@@ -1,0 +1,7 @@
+// expect-error: E0371
+import support::e0371_mod;
+
+i32 main() {
+    PrivateBox b = PrivateBox { value: 1 };
+    return b.value - 1;
+}

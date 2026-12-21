@@ -122,7 +122,7 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   [`docs/reference/stdlib/`](docs/reference/stdlib/index.md), and executable
   doc examples. `os_channel_*` wrappers are deprecated in favor of `chan_*`
   (`W0200`, `lang fix --rule deprecated-item`) but remain accepted in M5.
-* **Diagnostics:** 85 compile codes (`E0000`–`E0370`), 16 traps
+* **Diagnostics:** 86 compile codes (`E0000`–`E0371`), 16 traps
   (`R0000`–`R0015`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
   registered in [`spec/diagnostics.md`](spec/diagnostics.md) with entries in
   [`docs/reference/errors.md`](docs/reference/errors.md). Bytecode/IR version
@@ -191,16 +191,21 @@ near matches. Common flags: `--color=auto|always|never`, `--no-color`,
 ## Packages and build cache
 
 Single-file programs need no manifest. A directory with `lang.toml` forms a
-package with path, git, and signed static-registry dependencies, deterministic
-semver resolution, optional features, a `compiler` constraint, a deterministic
-`lang.lock`, `--locked`/`--offline`, `lang vendor`/`fetch`/`tree`/`audit`,
-per-package interface descriptors and IR artifacts, cached monomorphizations,
-`-j` parallel package builds, and a content-addressed native build cache
-(package executables and single-file objects under `build/<config>/cache`;
-override `LANG_CACHE`; bypass `--no-cache`). Remote
-sources require HTTPS (or local `file://` fixtures), checksum and optional
-Ed25519 signature verification, and hardened archive extraction; package build
-scripts are never allowed. See [`spec/packages.md`](spec/packages.md) and
+package with path, git, and signed protocol-v1 registry dependencies
+(strict index metadata, HTTPS/TLS with optional CA pin/bearer auth, bounded
+redirects, `.sha256` cache sidecars/offline tree-hash checks, atomic fetch
+rollback), deterministic semver resolution, optional features, a `compiler`
+constraint, a deterministic `lang.lock`, `--locked`/`--offline`,
+`lang vendor`/`fetch`/`tree`/`audit`, per-package `pub`-only interface
+descriptors and IR artifacts, cached monomorphizations, `-j` parallel package
+builds, and a content-addressed native build cache (package executables and
+single-file objects under `build/<config>/cache`; override `LANG_CACHE`;
+bypass `--no-cache`). Modules use explicit `pub` visibility (non-`pub`
+declarations are module-private, `E0371`); remote sources require HTTPS (or
+local `file://` fixtures), checksum and optional Ed25519 signature
+verification, and hardened archive extraction; package build scripts/hooks are
+never allowed (all `build`/`scripts`/`hooks` keys/tables are `E0345`). See
+[`spec/packages.md`](spec/packages.md) and
 [`docs/internals/packages.md`](docs/internals/packages.md).
 
 ```toml
@@ -280,9 +285,11 @@ literals, static-dispatch traits, implementations, bounds, supertraits,
 generic methods, method calls, stored references in fields/payloads/arrays/
 generic aggregates, runtime-initialized/non-scalar/reference mutable globals
 with deterministic ordering, drop cleanup, restricted single-thread borrows/
-aliases, and generic/contract-bearing prototypes are accepted), generic
-concurrency payloads/async/select, hosted registry
-protocol/module privacy, **full-language self-hosting/host-compiler removal**
+aliases, generic/contract-bearing prototypes, and explicit `pub` module
+privacy are accepted), generic concurrency payloads/async/select,
+distributed/remote caches, publisher/advisory registry APIs beyond protocol
+v1, external package code/build hooks, and **full-language
+self-hosting/host-compiler removal**
 (the M5 bootstrap subset compiler is real and fixpoint-verified; see
 `spec/bootstrap.md`), LLVM/direct native backends, and LTO/PGO remain explicitly
 deferred in [`spec/features.toml`](spec/features.toml) and

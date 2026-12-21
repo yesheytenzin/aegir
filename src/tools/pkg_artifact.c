@@ -930,7 +930,7 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             char *name;
             char layout[128];
             size_t fi;
-            if (sd->origin != NULL) continue;
+            if (sd->origin != NULL || !sd->is_pub) continue;
             memset(&b, 0, sizeof(b));
             ab_add(&b, sd->name.data, sd->name.len);
             ab_generic_params(&b, sd->type_params, sd->ntype_params);
@@ -967,7 +967,7 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             char *name;
             char layout[128];
             size_t vi;
-            if (ed->origin != NULL) continue;
+            if (ed->origin != NULL || !ed->is_pub) continue;
             memset(&b, 0, sizeof(b));
             ab_add(&b, ed->name.data, ed->name.len);
             ab_generic_params(&b, ed->type_params, ed->ntype_params);
@@ -1008,6 +1008,7 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
         for (k = 0; k < p->nconsts; k++) {
             ConstDecl *cd = p->consts[k];
             ABuf b;
+            if (!cd->is_pub) continue;
             char *name;
             size_t qi;
             size_t off = cd->init != NULL ? cd->init->span.offset : 0;
@@ -1037,6 +1038,7 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
         for (k = 0; k < p->nglobals; k++) {
             GlobalDecl *gd = p->globals[k];
             ABuf b;
+            if (!gd->is_pub) continue;
             char *name;
             size_t qi;
             size_t off = gd->init != NULL ? gd->init->span.offset : 0;
@@ -1068,7 +1070,7 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             ABuf b;
             char *name;
             size_t pi;
-            if (fn->origin != NULL || fn->is_impl_method) continue;
+            if (fn->origin != NULL || fn->is_impl_method || !fn->is_pub) continue;
             memset(&b, 0, sizeof(b));
             ab_add(&b, fn->name.data, fn->name.len);
             ab_generic_params(&b, fn->type_params, fn->ntype_params);
@@ -1090,6 +1092,7 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             ABuf b;
             char *name;
             size_t mi;
+            if (!td->is_pub) continue;
             memset(&b, 0, sizeof(b));
             ab_add(&b, td->name.data, td->name.len);
             if (td->nsupertraits > 0) {
@@ -1119,6 +1122,7 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             ABuf nb;
             char *name;
             size_t mi;
+            if (!im->is_pub) continue;
             memset(&b, 0, sizeof(b));
             memset(&nb, 0, sizeof(nb));
             ab_puts(&b, "impl");

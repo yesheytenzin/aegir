@@ -1,0 +1,10 @@
+// expect-error: E0371
+import support::e0371_mod;
+
+struct Wrapper[T: HiddenTrait] {
+    T value;
+}
+
+i32 main() {
+    return 0;
+}

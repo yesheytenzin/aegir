@@ -632,6 +632,7 @@ struct StructDecl {
     StructDecl *origin; /* template declaration for instances */
     struct FunctionDecl *drop_fn;
     bool repr_c;         /* @repr(c) explicit C layout attribute */
+    bool is_pub;         /* exported from its defining module */
 };
 
 struct EnumDecl {
@@ -645,6 +646,7 @@ struct EnumDecl {
     TypeId *type_arg_ids;
     size_t ntype_args;
     EnumDecl *origin;
+    bool is_pub;
 };
 
 typedef struct TypeDef {
@@ -696,6 +698,7 @@ typedef struct FunctionDecl {
     bool is_fini;            /* hidden runtime-global cleanup */
     Ident drop_type_name;
     size_t drop_type_offset;
+    bool is_pub;            /* exported from its defining module */
     uint32_t *param_drop_flags; /* hidden drop flag slots per param */
     bool may_throw;             /* may propagate a catchable exception */
 } FunctionDecl;
@@ -710,6 +713,7 @@ struct TraitDecl {
     FunctionDecl **methods;
     size_t nmethods;
     uint32_t index;
+    bool is_pub;
 };
 
 struct ImplDecl {
@@ -728,6 +732,7 @@ struct ImplDecl {
     TraitDecl *trait;
     TypeId self_type_id;
     bool target_resolved;
+    bool is_pub;
 };
 
 typedef struct ImportDecl {
@@ -742,6 +747,7 @@ struct ConstDecl {
     size_t name_offset;
     size_t kw_offset;
     Span span;
+    bool is_pub;
     TypeRef type;
     Expr *init;
     uint32_t index;
@@ -761,6 +767,7 @@ struct GlobalDecl {
     size_t name_offset;
     size_t kw_offset;
     Span span;
+    bool is_pub;
     TypeRef type;
     Expr *init;
     uint32_t index;

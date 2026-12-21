@@ -43,17 +43,17 @@ def counts():
     prelude = (ROOT / "stdlib/prelude.agr").read_text()
     prelude_items = []
     for line in prelude.splitlines():
-        mm = re.match(r"^(?:enum|struct)\s+([A-Za-z_][A-Za-z0-9_]*)", line)
+        mm = re.match(r"^(?:pub\s+)?(?:enum|struct)\s+([A-Za-z_][A-Za-z0-9_]*)", line)
         if mm:
             prelude_items.append(mm.group(1))
-        mm = re.match(r"^[A-Za-z_][A-Za-z0-9_\[\], ]*?\s+([a-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\(", line)
+        mm = re.match(r"^(?:pub\s+)?[A-Za-z_][A-Za-z0-9_\[\], ]*?\s+([a-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\(", line)
         if mm and not line.startswith("//"):
             prelude_items.append(mm.group(1))
     prelude_items = sorted(set(prelude_items))
     stdlib_decls = 0
     for p in sorted((ROOT / "stdlib").rglob("*.agr")):
         for line in p.read_text().splitlines():
-            if re.match(r"^(?:(?:struct|enum)\s+|[A-Za-z_][A-Za-z0-9_\[\], ]*?\s+[a-z_][A-Za-z0-9_]*\s*(?:\[[^\]]*\])?\s*\()", line):
+            if re.match(r"^(?:(?:pub\s+)?(?:struct|enum)\s+|(?:pub\s+)?[A-Za-z_][A-Za-z0-9_\[\], ]*?\s+[a-z_][A-Za-z0-9_]*\s*(?:\[[^\]]*\])?\s*\()", line):
                 stdlib_decls += 1
     return {
         "keywords": len(keywords),

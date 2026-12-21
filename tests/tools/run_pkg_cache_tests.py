@@ -45,7 +45,7 @@ def main() -> int:
         td = pathlib.Path(tdname)
         dep = td / "dep"
         write(dep / "lang.toml", 'name = "libpkg"\nversion = "0.2.0"\n')
-        write(dep / "lib.agr", "i32 lib_value() {\n    return 41;\n}\n")
+        write(dep / "lib.agr", "pub i32 lib_value() {\n    return 41;\n}\n")
 
         app = td / "app"
         write(app / "lang.toml",
@@ -159,17 +159,17 @@ def main() -> int:
         # 8. Conflict: two parents depend on same name with different paths.
         dep2 = td / "dep2"
         write(dep2 / "lang.toml", 'name = "libpkg2"\nversion = "0.1.0"\n')
-        write(dep2 / "lib.agr", "i32 lib2() {\n    return 1;\n}\n")
+        write(dep2 / "lib.agr", "pub i32 lib2() {\n    return 1;\n}\n")
         left = td / "left"
         right = td / "right"
         write(left / "lang.toml",
               'name = "left"\nversion = "0.1.0"\n\n'
               '[dependencies]\nlib = { path = "../dep" }\n')
-        write(left / "mod.agr", "i32 left_fn() {\n    return 1;\n}\n")
+        write(left / "mod.agr", "pub i32 left_fn() {\n    return 1;\n}\n")
         write(right / "lang.toml",
               'name = "right"\nversion = "0.1.0"\n\n'
               '[dependencies]\nlib = { path = "../dep2" }\n')
-        write(right / "mod.agr", "i32 right_fn() {\n    return 1;\n}\n")
+        write(right / "mod.agr", "pub i32 right_fn() {\n    return 1;\n}\n")
         conf = td / "conflict"
         write(conf / "lang.toml",
               'name = "conflict"\nversion = "0.1.0"\nentry = "main.agr"\n\n'
@@ -248,7 +248,7 @@ def main() -> int:
         capp = td / "cacheapp"
         cdep = td / "cachedep"
         write(cdep / "lang.toml", 'name = "cdep"\nversion = "0.1.0"\n')
-        write(cdep / "cmod.agr", "i32 cached_value() {\n    return 7;\n}\n")
+        write(cdep / "cmod.agr", "pub i32 cached_value() {\n    return 7;\n}\n")
         write(capp / "lang.toml",
               'name = "capp"\nversion = "0.1.0"\nentry = "main.agr"\n\n'
               '[dependencies]\ncmod = { path = "../cachedep" }\n')
@@ -304,7 +304,7 @@ def main() -> int:
             check("cache_symlink_victim_untouched",
                   hashlib.sha256(victim.read_bytes()).hexdigest() == victim_hash)
         # body-only change in dep -> lock drift, update -> new key
-        write(cdep / "cmod.agr", "i32 cached_value() {\n    return 8;\n}\n")
+        write(cdep / "cmod.agr", "pub i32 cached_value() {\n    return 8;\n}\n")
         r = run([LANG, "build"], cwd=capp, env=env)
         check("cache_body_change_lock_drift", r.returncode == 1 and "out of date" in r.stderr, r.stderr)
         r = run([LANG, "update"], cwd=capp)
@@ -315,7 +315,7 @@ def main() -> int:
         check("cache_body_new_key", len(bins2) == 2 and any(b.stem != key1 for b in bins2),
               f"{[b.name for b in bins2]}")
         # interface change (rename function/signature) -> main must change too; use return type change
-        write(cdep / "cmod.agr", "i64 cached_value() {\n    return 9 as i64;\n}\n")
+        write(cdep / "cmod.agr", "pub i64 cached_value() {\n    return 9 as i64;\n}\n")
         write(capp / "main.agr",
               'import cmod;\n\ni32 main() {\n    print_i64(cached_value());\n    print_nl();\n    return 0;\n}\n')
         r = run([LANG, "update"], cwd=capp)
@@ -326,7 +326,7 @@ def main() -> int:
         check("cache_iface_new_key", len(bins3) >= 3, f"{[b.name for b in bins3]}")
         # 11b. Cached `run --release` preserves program arguments and --link
         #      builds bypass the package executable cache.
-        write(cdep / "cmod.agr", "i32 cached_value() {\n    return 8;\n}\n")
+        write(cdep / "cmod.agr", "pub i32 cached_value() {\n    return 8;\n}\n")
         write(capp / "main.agr",
               'import cmod;\n\ni32 main() {\n'
               '    print_i32(arg_count()); print_nl();\n'

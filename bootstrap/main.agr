@@ -11,7 +11,7 @@ import parser;
 import sema;
 import codegen;
 
-str path_dir(str path) {
+pub str path_dir(str path) {
     i64 n = str_len(path);
     i64 i = n - 1;
     while (i >= 0) {
@@ -26,11 +26,11 @@ str path_dir(str path) {
     return ".";
 }
 
-str join_rel(str root, str rel) {
+pub str join_rel(str root, str rel) {
     return str_concat(root, str_concat("/", rel));
 }
 
-str resolve_module(str entry_dir, str stdlib_root, str rel) {
+pub str resolve_module(str entry_dir, str stdlib_root, str rel) {
     str cand = str_concat(join_rel(entry_dir, rel), ".agr");
     if (fs_exists(cand)) {
         return cand;
@@ -50,7 +50,7 @@ str resolve_module(str entry_dir, str stdlib_root, str rel) {
     return "";
 }
 
-i64 path_state(&mut ModTab mt, str path) {
+pub i64 path_state(&mut ModTab mt, str path) {
     i64 i = 0;
     while (i < mt.n) {
         if (str_eq(slot_load[str](mt.paths, i), path)) {
@@ -61,7 +61,7 @@ i64 path_state(&mut ModTab mt, str path) {
     return 0 - 1;
 }
 
-void path_add(&mut ModTab mt, str path) {
+pub void path_add(&mut ModTab mt, str path) {
     i64 n = mt.n;
     buf_reserve(mt.paths, n + 1);
     buf_reserve(mt.state, n + 1);
@@ -70,7 +70,7 @@ void path_add(&mut ModTab mt, str path) {
     mt.n = n + 1;
 }
 
-void path_set_done(&mut ModTab mt, str path) {
+pub void path_set_done(&mut ModTab mt, str path) {
     i64 i = 0;
     while (i < mt.n) {
         if (str_eq(slot_load[str](mt.paths, i), path)) {
@@ -81,12 +81,12 @@ void path_set_done(&mut ModTab mt, str path) {
     }
 }
 
-void module_error(str path, str msg) {
+pub void module_error(str path, str msg) {
     report_diag(path, "", 0 - 1, "E0341", str_concat("module not found: ", msg));
 }
 
 // Load, lex, resolve imports, and parse one module. Returns 0 or -1.
-i64 load_module(str path, str entry_dir, str stdlib_root, i64 depth, &mut ModTab mt, &mut StrTab ss,
+pub i64 load_module(str path, str entry_dir, str stdlib_root, i64 depth, &mut ModTab mt, &mut StrTab ss,
     &mut TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab lt, &mut
     AstTab at) {
     if (path_state(mt, path) >= 0) {
@@ -211,7 +211,7 @@ i64 load_module(str path, str entry_dir, str stdlib_root, i64 depth, &mut ModTab
     return 0;
 }
 
-i32 main() {
+pub i32 main() {
     StrTab ss = StrTab {
         strs: buf_new(),
         bid: buf_new(),

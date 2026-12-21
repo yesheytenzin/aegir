@@ -15,24 +15,41 @@ boundaries.
    (`docs/internals/pipeline.md`, `spec/tooling.md` §17.11).
 2. Manifest parsing is a strict bounded TOML-subset parser (1 MiB file, 1023
    byte lines, 64 deps, 64 features, NUL rejection, unknown-key Levenshtein
-   suggestions). It never executes anything. `build` keys are rejected in both
-   root and extracted dependency manifests. Dependencies support one source:
+   suggestions). It never executes anything. `build`/`build_script`/`scripts`/
+   `hooks` keys and `[build]`/`[scripts]`/`[hooks]` tables are rejected in
+   root and extracted dependency manifests (`E0345`; no build hooks exist in
+   manifest v1). Dependencies support one source:
    `path`, `git` (HTTPS/`file://`, optional `rev`), or `registry`
    (HTTPS/`file://`, optional `version` constraint); `registry_key` pins a
    PEM Ed25519 public key for registry archive signatures.
 3. The resolver walks dependencies recursively: path dependencies are
    canonicalized (`realpath`); git dependencies are materialized at a pinned
    40-hex commit under `<root>/build/deps/git/`; registry dependencies load
-   the static `index/<name>.toml` from the registry/cache, select the highest
-   non-yanked version satisfying all transitive constraints (deterministic
-   semver solver, bounded restarts on conflicts), verify the archive `sha256`
-   and optional Ed25519 signature, and extract into
+   the protocol-v1 `index/<name>.toml` from the registry/cache (optional
+   `schema = 1`/`name` metadata; strict known fields, duplicate/unknown
+   rejection, lower-64-hex `sha256`, 128-hex Ed25519 `signature`, max 1024
+   versions), select the highest non-yanked version satisfying all transitive
+   constraints (deterministic semver solver, bounded restarts on conflicts),
+   verify the archive `sha256` and optional Ed25519 signature, and extract into
    `<root>/build/deps/registry/`. Cycles, nesting >= 32, version/source
-   conflicts, and unsatisfied constraints are `E0346`.
+   conflicts, and unsatisfied constraints are `E0346`. Registry HTTP fetches
+   use argv-only `curl` over HTTPS with `--proto-redir =https` and bounded
+   size/redirects; optional `$AEGIR_REGISTRY_CA_FILE` pins a regular CA file;
+   optional bearer auth comes from `$AEGIR_REGISTRY_TOKEN` or a bounded
+   non-symlink `$AEGIR_REGISTRY_TOKEN_FILE`, passed via a mode-0600 transient
+   `curl --config` file (never argv/logs). Cached registry indexes/files carry
+   `.sha256` sidecars verified on reuse; online `update`/`fetch`/`vendor`
+   refresh, offline fails on missing/corrupt cache, and offline extracted
+   registry sources verify the locked tree hash. Fetch temps use `mkstemp` +
+   regular-file checks + atomic rename; failures leave prior cache/lock state
+   untouched. Network fetch uses `mkstemp` temp files and checks regular-file
+   size bounds before rename.
 4. Each package's interface descriptor is generated (cached by package
-   identity + source tree hash) from its `.agr` declarations: exports, types,
-   generic signatures, ABI hash, and layout hash. The descriptor hash is the
-   package `interface` recorded in the lockfile.
+   identity + source tree hash) from its `.agr` declarations, exporting only
+   `pub` items: public types, generic signatures, ABI hash, and layout hash.
+   Private/non-pub declarations are module-private (`E0368` cross-module) and
+   omitted. The descriptor hash is the package `interface` recorded in the
+   lockfile; toggling `pub` changes it, private-only edits do not.
 5. The lockfile text is generated deterministically (`version = 1`,
    `[[package]]` entries with name, version, source, source locator
    `path`/`git`+`rev`/`registry`+`checksum`(+`signature`), `hash` tree hash,
@@ -123,10 +140,13 @@ bypasses the cache and `--emit` modes never consult it.
 
 Trust boundaries: manifests, lockfiles, archives, registry indexes, and
 vendored files are untrusted input. The manifest/archive parsers accept no
-build scripts, bound all sizes/counts, reject `..`/absolute archive paths and
-links/symlinks, validate URL schemes (`https://` or local `file://`),
-checksum archives, and verify Ed25519 signatures when a registry key is
-configured. External commands (`git`, `curl`, `gzip`, `openssl`) are invoked
-with fork/execvp argument arrays and never through a shell. Caches and
-artifacts are local optimization state; use `--no-cache` in hostile
-environments.
+build scripts/hooks (all script keys/tables rejected `E0345`), bound all
+sizes/counts, reject `..`/absolute archive paths and links/symlinks, validate
+URL schemes (`https://` or local `file://`, rejecting URL credentials/control
+characters), checksum archives, verify cache sidecars and locked tree hashes,
+and verify Ed25519 signatures when a registry key is configured. Auth tokens
+are treated as secrets (env bounded token file, transient 0600 curl config,
+never logged/lockfiles/argv). External commands (`git`, `curl`, `gzip`,
+`openssl`) are invoked with fork/execvp argument arrays and never through a
+shell. Caches and artifacts are local optimization state; use `--no-cache` in
+hostile environments.

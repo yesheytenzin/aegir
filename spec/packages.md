@@ -6,7 +6,11 @@ content-addressed native build cache. Single-file programs require no manifest
 (`lang run foo.agr` works unchanged). The package layer never runs arbitrary
 build scripts. Path dependencies are local; git and registry dependencies are
 fetched only into an explicit cache/vendor tree and verified by checksum and
-optional Ed25519 signature.
+optional Ed25519 signature. Registry fetches use HTTPS with system TLS
+verification (optional pinned CA file), optional bearer-token authentication,
+bounded redirects restricted to HTTPS, and content-integrity checks on cached
+index/source metadata. Arbitrary or declarative build scripts/hooks are
+forbidden.
 
 ## §15.1 Manifest (`lang.toml`)
 
@@ -26,7 +30,7 @@ Accepted top-level keys:
 | `compiler` | string | optional constraint: `>=`, `>`, `<=`, `<`, `=`, or `^` followed by `MAJOR.MINOR.PATCH`; checked against the compiler version (failure is `E0346`) |
 | `registry_key` | string | optional path to a PEM Ed25519 public key (relative to the package root) used to verify signed registry index entries; `$AEGIR_REGISTRY_KEY` overrides it |
 | `features` | string array | optional feature names (<= 64, each < 64 bytes, valid package-name syntax) |
-| `build` | — | forbidden: "build scripts are not allowed in Aegir manifests" (`E0345`) |
+| `build` | — | forbidden: "build scripts are not allowed in Aegir manifests" (`E0345`); so are `build_script`/`build-script`/`buildscript`, `scripts`, `hooks`, `preinstall`, `postinstall`, and any `[build]`/`[scripts]`/`[hooks]` table |
 
 Tables:
 
@@ -49,6 +53,15 @@ Tables:
 * `[features]` (and/or the top-level `features` array) declares feature
   names. Feature rows have `name = []` and add the name to the declared set.
   Requesting an undeclared feature with `--features` is `E0346`.
+* **Build-script policy (normative):** Aegir packages never execute
+  package-provided code during resolution, fetching, extraction, compilation,
+  or auditing. There is no declarative or sandboxed build hook in manifest
+  version 1: any `build`/`build_script`/`scripts`/`hooks` key on a root or
+  dependency manifest, or any `[build]`/`[scripts]`/`[hooks]` table in a
+  manifest or dependency archive, is rejected with `E0345` before any fetch
+  or execution. Build/link inputs remain explicit CLI `--link` objects or
+  `lang.toml` source/dependency metadata only; package code is ordinary
+  compiled `.agr` source governed by the language model.
 
 Unknown tables/keys are `E0345` with a Levenshtein suggestion when a close
 known key exists (distance < 3). Missing `name`, missing `lang.toml`, bad
@@ -67,22 +80,66 @@ alphanumeric identifiers; a release sorts after its prereleases). Prerelease
 versions only satisfy constraints that explicitly mention a prerelease with
 the same major/minor/patch. Duplicate versions in an index are rejected.
 
-### Registry index format
+### Registry index format (protocol v1)
 
-A registry base URL contains `index/<name>.toml` and package archives:
+A registry base URL (`https://` for hosted registries; `file://` for local
+offline fixtures/tests) contains `index/<name>.toml` and package archives:
 
 ```toml
+schema = 1                       # optional registry index schema (default 1; other values rejected)
+name = "name"                    # optional metadata; if present must match requested package name
+
 [[version]]
 version = "1.2.0"
-url = "pkg/name-1.2.0.tar.gz"   # relative or https:// / file:// URL
+url = "pkg/name-1.2.0.tar.gz"   # relative (no leading '/', '.'/'..'/empty segments) or https:// / file:// URL
 sha256 = "<64 lowercase hex>"    # required archive digest
-signature = "<hex>"              # optional Ed25519 signature over archive bytes
+signature = "<128 hex>"          # optional Ed25519 signature over archive bytes (64 bytes)
 yanked = false                   # optional; yanked versions are never selected
 ```
 
-Archive URLs and `url` paths are validated to reject absolute/`..` escapes.
-Resolution selects the highest non-yanked version satisfying all transitive
-constraints; conflicts or unsatisfiable constraints are `E0346`.
+Index parsing is strict: unknown top-level or version fields, duplicate
+fields/versions, unsupported schema values, name mismatches, malformed
+`yanked` flags, non-lowercase-64-hex `sha256`, malformed signatures, and
+traversal/credential-bearing URLs are `E0346` before selection. A maximum of
+1024 version entries is accepted per package index. Archive URLs and `url`
+paths are validated to reject absolute/`/../` escapes and URL userinfo
+(`user:pass@host`) or control characters. Resolution selects the highest
+non-yanked version satisfying all transitive constraints; conflicts or
+unsatisfiable constraints are `E0346`.
+
+### Hosted registry transport, authentication, and TLS
+
+* **HTTPS only:** `https://` URLs are fetched via argv-only `curl` with
+  `--fail --silent --show-error --location --max-redirs 5 --proto =https
+  --proto-redir =https --tlsv1.2 --max-time 60 --max-filesize 67108864`.
+  Redirects must remain HTTPS (cross-protocol redirect fails); response
+  archives are bounded to 64 MiB. `file://` fixtures bypass network transfer.
+* **TLS verification:** system CA trust is used by default; setting
+  `$AEGIR_REGISTRY_CA_FILE` to a regular non-symlink file adds
+  `--cacert <file>` so private/local CAs can be pinned without disabling
+  verification.
+* **Bearer authentication:** `$AEGIR_REGISTRY_TOKEN` (non-empty) or
+  `$AEGIR_REGISTRY_TOKEN_FILE` (bounded <=4096-byte regular non-symlink file;
+  one trailing CR/LF stripped) supplies a printable-ASCII token (0x21..0x7E,
+  no whitespace/control/newlines). It is sent only over HTTPS as
+  `Authorization: Bearer <token>` via a transient mode-0600 `curl --config`
+  file (unlinked after the subprocess), never in argv, URLs, lockfiles, or
+  diagnostics. Missing/wrong credentials fail the fetch with `E0346`
+  (e.g. HTTP 401/403); tokens are never forwarded across redirects.
+* **Index/archive cache:** registry files and indexes are cached under
+  `<root>/build/deps/registry/<urlhash>/`; fetched cache files have a
+  `.sha256` sidecar verified on reuse. A corrupted/missing-sidecar cache entry
+  is refetched online and is a hard `E0346` offline. `lang update` (online),
+  `lang fetch` (online), and `lang vendor` (online) refresh the index/cache;
+  ordinary builds use verified cached metadata deterministically. Extracted
+  registry sources are checked against the locked tree `hash` before offline
+  use (`E0346` on tamper).
+* **Failure/rollback:** fetch writes use unique temporary files created with
+  `mkstemp`, verify regular-file/size bounds, and install atomically by
+  rename; failed downloads/checksum/signature/extraction leave prior cached
+  files and `lang.lock` unchanged. A failed `lang update`/`fetch` never
+  rewrites the lockfile; a failed checksum/signature deletes the rejected
+  archive and returns `E0346`.
 
 ## §15.2 Resolution, lockfile, vendor/offline, fetch, and audit
 
@@ -125,12 +182,16 @@ constraints; conflicts or unsatisfiable constraints are `E0346`.
   during build/run has its tree hash verified against the locked hash and
   fails with `E0346` if tampered with.
 * `lang fetch` resolves all dependency sources (performing git/registry
-  fetches unless `--offline`) and writes/validates the lockfile (`--locked`
-  errors on drift/missing lock). Registry archives are verified against the
-  index `sha256`; when a `registry_key`/`$AEGIR_REGISTRY_KEY` is configured,
-  an Ed25519 signature is required and verified with `openssl pkeyutl
-  -verify -pubin -rawin` (hex signature over archive bytes). Checksum/
-  signature failures are `E0346`.
+  fetches and online index refresh unless `--offline`) and writes/validates
+  the lockfile (`--locked` errors on drift/missing lock). Registry archives
+  are verified against the index `sha256`; when a `registry_key`/
+  `$AEGIR_REGISTRY_KEY` is configured, an Ed25519 signature is required and
+  verified with `openssl pkeyutl -verify -pubin -rawin` (hex signature over
+  archive bytes). Checksum/signature failures are `E0346`. Offline registry
+  resolution uses `vendor/<name>` or the cached extracted source and verifies
+  its tree hash against the lock entry (`E0346` on mismatch). `lang update`
+  refreshes registries online and rewrites `lang.lock` atomically only after
+  successful resolution; failed updates leave the existing lock intact.
 * `lang audit [--json] [--offline]` verifies that `lang.lock` exists and
   matches resolution, verifies every locked package's interface/source hashes
   and, when `vendor/` exists, verifies `vendor/checksums.txt`, every vendored
@@ -156,15 +217,19 @@ constraints; conflicts or unsatisfiable constraints are `E0346`.
 ## §15.3 Deferred package features
 
 Beyond the production package layer (recorded in `spec/features.toml` as
-`deferred.package_sources` / `deferred.parallel_incremental`), the remaining
-deferred items are: module visibility/privacy modifiers, a hosted dynamic
-registry protocol beyond the static signed index, semver range unions `||`
-beyond comma-separated conjunctions, distributed/remote build caches, and
-arbitrary build scripts (explicitly forbidden rather than deferred). Packages
-support path, git, and registry sources, deterministic version solving,
-checksums/signatures, lock/vendor/offline/audit, archive hardening, separate
-per-package artifacts, monomorphization caching, incremental rebuilds, and
-parallel package scheduling.
+`packages.manifest_lock`, `packages.remote_sources`,
+`packages.registry_protocol`, `packages.separate_compilation`, and
+`packages.no_build_scripts`), the remaining deferred items are: semver range
+unions `||` beyond comma-separated conjunctions, distributed/remote build
+caches, publisher-side registry APIs/dynamic package publication and
+advisory feeds beyond the signed static index protocol v1, and any
+declarative/sandboxed build hooks (currently forbidden outright rather than
+deferred). Packages support path, git, and registry sources (protocol v1
+index metadata, HTTPS/TLS, optional bearer auth, strict checksums and
+Ed25519 signatures), deterministic version solving, lock/vendor/offline/audit,
+archive hardening, explicit `pub` module visibility (E0368), separate
+per-package artifacts/interfaces, monomorphization caching, incremental
+rebuilds, and parallel package scheduling.
 
 ## §15.4 Content-addressed build cache
 
@@ -210,10 +275,15 @@ use the separate object cache in `spec/tooling.md` §17.11:
   deterministic text descriptor
   `<root>/build/<config>/artifacts/interfaces/<interface_hash>.iface`
   (schema `aegir-interface 1`) containing package name/version, ABI hash,
-  layout hash, target (`lp64`), IR version, and sorted exports: structs/enums
-  with fields/variants and concrete layout sizes/alignments, generic
-  parameters, function signatures (params/return/type parameters, `extern "C"`),
-  and generic signatures. The interface hash is SHA-256 of the descriptor;
+  layout hash, target (`lp64`), IR version, and sorted exports of `pub`
+  declarations only (non-`pub` structs/enums/functions/constants/globals/
+  traits/impls are module-private and excluded): structs/enums with
+  fields/variants and concrete layout sizes/alignments, generic parameters,
+  function signatures (params/return/type parameters, `extern "C"`), and
+  generic signatures. The interface hash is SHA-256 of the descriptor;
+  changing a declaration between `pub` and private changes the descriptor/
+  interface hash and invalidates dependents, while private-only changes
+  leave it stable;
   the layout hash covers all exported concrete type layouts plus the ABI
   record. Descriptor generation is cached by compiler/IR/ABI identity, package identity,
   and source tree hash, so unchanged packages are not reparsed and compiler
@@ -273,18 +343,32 @@ policy is in `spec/compatibility.md` §20.
   are enforced; a single top-level archive directory is stripped. Gzip
   decompression uses argv-only `gzip -dc` with bounded streaming.
 * HTTPS registry fetches and git operations use argv-only `curl`/`git`
-  subprocesses (`curl --proto =https --tlsv1.2 --max-time 60`, no shell),
-  reject insecure schemes, and bound response/archive sizes (64 MiB). Local
-  `file://` fixtures exercise the same resolution/verification code without
-  network access.
+  subprocesses (no shell), reject insecure schemes/URL credentials/control
+  characters, require HTTPS for registry and restrict HTTPS redirects
+  (`--proto =https --proto-redir =https --max-redirs 5 --tlsv1.2
+  --max-time 60 --max-filesize 67108864`), support optional pinned CA
+  verification (`$AEGIR_REGISTRY_CA_FILE`), optional bearer auth from env/
+  bounded non-symlink token file via mode-0600 `curl --config` (never argv/
+  logs), and bound response/archive sizes (64 MiB). `curl`/file fetch temp
+  files use `mkstemp` + regular-file checks + atomic rename. Local `file://`
+  fixtures exercise the same resolution/verification code without network
+  access.
 * Package manifests (including extracted dependency manifests) never allow
-  `build` keys or any script execution hook. No package-provided code is
-  executed during resolution, fetching, extraction, or auditing.
+  `build`/`build_script`/`scripts`/`hooks` keys, `[build]`/`[scripts]`/
+  `[hooks]` tables, or any script execution hook; `E0345` is emitted before
+  fetch/execution. No package-provided code is executed during resolution,
+  fetching, extraction, or auditing. Registry index/cache integrity sidecars
+  and locked tree hashes are verified before use.
 
 ## §15.8 Cache and artifact trust model
 
 Caches and artifacts are local optimization state, not trust boundaries for
 untrusted local attackers; executable cache hits are integrity-checked against
 their recorded SHA-256 and root artifact validity, and corrupted entries are
-rebuilt. Lockfiles, manifests, archives, and vendored trees are untrusted
-input and are parsed/extracted with the bounds and hardening rules above.
+rebuilt. Registry index/archive cache files carry `.sha256` sidecars checked
+on reuse (online refetch recovers corruption; offline fails `E0346`), and
+offline extracted registry sources verify the locked tree hash. Lockfiles,
+manifests, registry indexes, archives, and vendored trees are untrusted input
+and are parsed/extracted with the bounds and hardening rules above. Auth
+tokens are secrets: they are read from environment/token file, never logged/
+stored, and passed to curl through a mode-0600 transient config file.

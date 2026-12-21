@@ -1654,6 +1654,15 @@ status = "accepted"
 note = "Covered by tests/examples/run-examples.sh and make bench; examples are also collected by lang test and docs."
 
 [[feature]]
+id = "semantics.module_privacy"
+summary = "Explicit top-level pub visibility/exports; unmarked declarations are module-private (E0371), pub prototypes must match definitions (E0359), package interfaces export pub declarations only"
+spec = ["14.1", "15.5"]
+grammar_rules = ["top_decl"]
+tests = ["tests/conformance/diagnostics/module_privacy_positive.agr"]
+status = "accepted"
+note = "Module identity follows source-map module boundaries; generic instances inherit their template visibility; same-module private references remain valid. Covered by host/reference conformance, tests/tools/run_pkg_phase3_tests.py interface pub-only/invalidation tests, tests/tools/run_tool_tests.sh pub fmt/lint/run parity, tests/lsp/run_lsp_tests.py pub hover/completion/symbols, tree-sitter grammar/query/corpus, and formatter logic preservation."
+
+[[feature]]
 id = "diag.E0340"
 summary = "Cyclic import"
 spec = ["09.2", "14.1"]
@@ -2338,6 +2347,15 @@ grammar_rules = []
 tests = ["tests/conformance/runtime/trap_null_pointer.agr", "tests/conformance/runtime/trap_null_pointer_arith.agr", "tests/conformance/optimizer/trap_null_pointer.agr"]
 status = "accepted"
 
+[[feature]]
+id = "diag.E0371"
+summary = "Module-private declaration referenced outside its defining module (non-pub item or private type/const/global/trait/impl)"
+spec = ["09.2", "14.1"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0371_private_fn.agr", "tests/conformance/diagnostics/e0371_private_type.agr", "tests/conformance/diagnostics/e0371_private_const.agr", "tests/conformance/diagnostics/e0371_private_global.agr", "tests/conformance/diagnostics/e0371_private_trait_bound.agr"]
+status = "accepted"
+note = "Covered by cross-module privacy fixtures (helper modules live under tests/conformance/diagnostics/support, excluded from standalone conformance discovery) and host/reference differential diagnostics; package privacy and formatter/LSP tests cover positive exports."
+
 # ---------------------------------------------------------------------------
 # Deferred features (not in M4; see spec/00.6)
 # ---------------------------------------------------------------------------
@@ -2369,6 +2387,24 @@ grammar_rules = []
 tests = []
 status = "accepted"
 note = "Covered by tests/tools/run_pkg_phase3_tests.py local git/file-registry fixtures (version selection, checksum/signature, tar traversal/symlink rejection, offline vendor, audit) and E0345/E0346 package rows; no external network is used."
+
+[[feature]]
+id = "packages.registry_protocol"
+summary = "Hosted registry protocol v1: schema/name index metadata, strict index/version validation, refresh, sidecar cache integrity, TLS CA override, bearer token auth via env/file, redirect scheme policy, deterministic lock/update rollback, vendor/offline/audit integration"
+spec = ["15.1", "15.2", "15.7"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/tools/run_pkg_registry_tests.py using an ephemeral localhost HTTPS fixture (self-signed CA, token env/file, untrusted TLS rejection, redirect to http rejection, token non-leak, cache tamper/refresh) plus file:// index metadata/strict-field/rollback/vendor/offline/audit fixtures; no external network is used."
+
+[[feature]]
+id = "packages.no_build_scripts"
+summary = "Build-script and hook policy: arbitrary/declarative build scripts, [build] tables, scripts/hooks keys, and dependency build keys are forbidden with E0345; resolution/fetch/compile never executes package code"
+spec = ["15.1", "15.7"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by manifest and dependency-manifest rejection tests in tests/security/run_security_tests.py (build, build_script, build-table, scripts, hooks, dependency build key, marker non-execution), tests/tools/run_pkg_cache_tests.py and run_pkg_phase3_tests.py; package commands only use explicit argv subprocesses for git/curl/gzip/openssl and --link for user-chosen FFI objects."
 
 
 [[feature]]

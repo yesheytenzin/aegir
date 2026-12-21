@@ -22,7 +22,7 @@ import core;
 ///     return 0;
 /// }
 /// ```
-u64 math_gcd_u64(u64 a, u64 b) {
+pub u64 math_gcd_u64(u64 a, u64 b) {
     while (b != 0) {
         u64 r = a % b;
         a = b;
@@ -46,7 +46,7 @@ u64 math_gcd_u64(u64 a, u64 b) {
 ///     return 0;
 /// }
 /// ```
-u64 math_lcm_u64(u64 a, u64 b) {
+pub u64 math_lcm_u64(u64 a, u64 b) {
     if (a == 0 || b == 0) {
         return 0;
     }
@@ -69,7 +69,7 @@ u64 math_lcm_u64(u64 a, u64 b) {
 ///     return 0;
 /// }
 /// ```
-i64 math_clamp_i64(i64 value, i64 lo, i64 hi) requires (lo <= hi);
+pub i64 math_clamp_i64(i64 value, i64 lo, i64 hi) requires (lo <= hi);
 {
     if (value < lo) {
         return core_min_i64(lo, hi);
@@ -93,7 +93,7 @@ i64 math_clamp_i64(i64 value, i64 lo, i64 hi) requires (lo <= hi);
 ///     return 0;
 /// }
 /// ```
-u64 math_isqrt_u64(u64 value) {
+pub u64 math_isqrt_u64(u64 value) {
     u64 lo = 0;
     u64 hi = 3037000500;
     while (lo < hi) {
@@ -118,7 +118,7 @@ u64 math_isqrt_u64(u64 value) {
 ///     return 0;
 /// }
 /// ```
-struct Rng {
+pub struct Rng {
     u64 state;
 }
 
@@ -136,7 +136,7 @@ struct Rng {
 ///     return 0;
 /// }
 /// ```
-Rng rng_new(u64 seed) {
+pub Rng rng_new(u64 seed) {
     return Rng {
         state: seed
     };
@@ -157,7 +157,7 @@ Rng rng_new(u64 seed) {
 ///     return 0;
 /// }
 /// ```
-u64 rng_next(&mut Rng rng) {
+pub u64 rng_next(&mut Rng rng) {
     rng.state = rng.state * 6364136223846793005 + 1442695040888963407;
     return rng.state;
 }
@@ -181,7 +181,7 @@ u64 rng_next(&mut Rng rng) {
 ///     return 0;
 /// }
 /// ```
-i64 rng_range_i64(&mut Rng rng, i64 lo, i64 hi) requires (lo <= hi);
+pub i64 rng_range_i64(&mut Rng rng, i64 lo, i64 hi) requires (lo <= hi);
 {
     u64 span = (hi - lo) as u64 + 1;
     u64 offset = rng_next(rng) % span;

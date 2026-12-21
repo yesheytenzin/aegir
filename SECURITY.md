@@ -26,6 +26,9 @@ In scope:
 - `lang verify` soundness bugs: reporting `proved` for a violated contract,
   accepting unjustified waivers, unsafe solver invocation, or proof-cache
   poisoning/tampering/symlink traversal.
+- Module privacy bypass: cross-module access to a non-`pub` function/type/
+  constant/global/trait/impl without `E0368`, or private items leaking into
+  package interface hashes/descriptors.
 - Package/manifest/lock/vendor/cache issues: path traversal in manifests,
   lockfiles, or tar/tar.gz archives, symlink escape, oversized
   manifests/locks/archives, manifest/archive parser crashes, corrupt/wrong

@@ -1,0 +1,29 @@
+// expect: 15
+// expect: 2
+// expect: 5
+// expect: 1 2 pair
+// expect: 4
+import support::privacy_api;
+
+pub i32 local_entry(i32 x) {
+    return x + 1;
+}
+
+i32 main() {
+    Pair[i32] p = Pair[i32] { left: 1, right: 2 };
+    print_i32(api_add(3, 5));
+    print_nl();
+    print_i32(API_VERSION);
+    print_nl();
+    print_i32(local_entry(4));
+    print_nl();
+    print_i32(p.left);
+    print_str(" ");
+    print_i32(p.right);
+    print_str(" ");
+    print_str(pair_label(p));
+    print_nl();
+    print_i32(API_COUNTER);
+    print_nl();
+    return 0;
+}

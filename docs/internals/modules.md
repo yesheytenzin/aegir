@@ -21,6 +21,22 @@ duplicates across modules are `E0302`. Lex/syntax errors report the module's
 path and local span. The source map maps global offsets for diagnostics and
 LSP.
 
+## Visibility (`pub`)
+
+Top-level declarations carry `is_pub` parsed from an optional `pub` prefix
+(`TK_KW_PUB`) and remain single-namespace. Sema derives a declaration's module
+from its name/span offset via `prog->srcmap` (`sema_module_of_offset`); generic
+instances copy `is_pub` and their template offset. The checker tracks the
+current module per top-level item/function body/initializer (`cur_mod`) and
+rejects cross-module references to non-`pub` functions, types, constants,
+globals, traits, and impls with `E0368` (`require_visible`). Generic
+instantiation temporarily switches to the template's module while resolving
+signatures/fields, and impl dispatch skips non-visible impls. Same-module
+private helpers remain accessible; prototypes must match definition
+visibility (`E0359`). `pkg_interface_describe` emits only `pub` declarations,
+so private edits leave the package interface hash and dependent artifact keys
+stable while changing the package source hash.
+
 ## Semantic model (`src/sema/sema.c`)
 
 * **Generics:** struct/enum/function templates carry up to 8 type parameters

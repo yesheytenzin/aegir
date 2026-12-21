@@ -164,9 +164,20 @@ bool pkg_run_argv(char *const argv[], const char *cwd, const char *stdin_path,
 }
 
 bool pkg_url_allowed(const char *url, bool allow_file) {
+    size_t i;
     if (url == NULL) return false;
+    for (i = 0; url[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)url[i];
+        if (c <= 0x20u || c == 0x7fu) return false;
+    }
     if (strncmp(url, "https://", 8) == 0) {
-        return url[8] != '\0';
+        const char *auth = url + 8;
+        const char *p = auth;
+        while (*p != '\0' && *p != '/' && *p != '?' && *p != '#') {
+            if (*p == '@' || *p == '\\') return false;
+            p++;
+        }
+        return p != auth;
     }
     if (allow_file && strncmp(url, "file://", 7) == 0) {
         return url[7] == '/';
@@ -230,57 +241,209 @@ static bool copy_file(const char *src, const char *dst, char *err,
     return true;
 }
 
+static bool registry_load_token(char *out, size_t cap, char *err,
+                                size_t err_cap) {
+    const char *tok = getenv("AEGIR_REGISTRY_TOKEN");
+    const char *file = getenv("AEGIR_REGISTRY_TOKEN_FILE");
+    size_t len = 0;
+    size_t i;
+    out[0] = '\0';
+    if (tok != NULL && tok[0] != '\0') {
+        len = strlen(tok);
+        if (len >= cap) {
+            set_err(err, err_cap, "registry auth token is too long");
+            return false;
+        }
+        memcpy(out, tok, len + 1u);
+    } else if (file != NULL && file[0] != '\0') {
+        struct stat sb;
+        int fd;
+        if (strlen(file) >= 4096u || lstat(file, &sb) != 0 ||
+            !S_ISREG(sb.st_mode) || sb.st_size < 0 || sb.st_size > 4096) {
+            set_err(err, err_cap,
+                    "registry auth token file must be a bounded regular non-symlink file");
+            return false;
+        }
+        fd = open(file, O_RDONLY | O_NOFOLLOW);
+        if (fd < 0) {
+            set_err(err, err_cap, "cannot read registry auth token file");
+            return false;
+        }
+        len = 0;
+        while (len + 1u < cap) {
+            ssize_t n = read(fd, out + len, cap - 1u - len);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                close(fd);
+                set_err(err, err_cap, "cannot read registry auth token file");
+                return false;
+            }
+            if (n == 0) break;
+            len += (size_t)n;
+        }
+        close(fd);
+        if (len + 1u >= cap) {
+            set_err(err, err_cap, "registry auth token file is too large");
+            return false;
+        }
+        out[len] = '\0';
+        while (len > 0 && (out[len - 1] == '\n' || out[len - 1] == '\r')) {
+            out[--len] = '\0';
+        }
+    } else {
+        return true;
+    }
+    if (len == 0) {
+        set_err(err, err_cap, "registry auth token is empty");
+        return false;
+    }
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)out[i];
+        if (c < 0x21u || c > 0x7eu) {
+            set_err(err, err_cap,
+                    "registry auth token contains invalid characters");
+            return false;
+        }
+    }
+    return true;
+}
+
 bool pkg_fetch_url(const char *url, const char *dest_path, char *err,
                    size_t err_cap) {
     char tmp[4096];
     int n;
+    int tfd;
+    bool ok = false;
+    char cfg_path[128] = "";
+    struct stat sb;
     if (!pkg_url_allowed(url, true)) {
-        set_err(err, err_cap, "unsupported or insecure URL scheme (https:// required)");
+        set_err(err, err_cap,
+                "unsupported or insecure URL scheme (https:// required; credentials in URLs are rejected)");
         return false;
     }
-    n = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", dest_path, (long)getpid());
+    n = snprintf(tmp, sizeof(tmp), "%s.tmp.XXXXXX", dest_path);
     if (n <= 0 || (size_t)n >= sizeof(tmp)) {
         set_err(err, err_cap, "fetch destination path too long");
         return false;
     }
+    tfd = mkstemp(tmp);
+    if (tfd < 0) {
+        set_err(err, err_cap, "cannot create temporary fetch file");
+        return false;
+    }
+    close(tfd);
     if (strncmp(url, "file://", 7) == 0) {
         char src[4096];
         if (!file_url_path(url, src, sizeof(src))) {
             set_err(err, err_cap, "invalid file:// URL");
+            unlink(tmp);
             return false;
         }
-        if (!copy_file(src, tmp, err, err_cap)) return false;
+        if (!copy_file(src, tmp, err, err_cap)) {
+            unlink(tmp);
+            return false;
+        }
+        ok = true;
     } else {
-        char *argv[16];
+        char *argv[24];
         char url_copy[4096];
+        char ca_path[4096];
+        char token[4096];
+        char cfg_line[4300];
         size_t k = 0;
         int rc = 0;
         char cerr[512];
+        int cfg_fd = -1;
+        const char *ca_env = getenv("AEGIR_REGISTRY_CA_FILE");
         if (strlen(url) >= sizeof(url_copy)) {
             set_err(err, err_cap, "URL too long");
+            unlink(tmp);
             return false;
         }
         memcpy(url_copy, url, strlen(url) + 1u);
+        if (!registry_load_token(token, sizeof(token), err, err_cap)) {
+            unlink(tmp);
+            return false;
+        }
+        if (token[0] != '\0') {
+            int cl;
+            snprintf(cfg_path, sizeof(cfg_path), "/tmp/aegir-curl-XXXXXX");
+            cfg_fd = mkstemp(cfg_path);
+            if (cfg_fd < 0) {
+                set_err(err, err_cap, "cannot create registry auth config");
+                unlink(tmp);
+                return false;
+            }
+            cl = snprintf(cfg_line, sizeof(cfg_line),
+                          "header = \"Authorization: Bearer %s\"\n", token);
+            {
+                bool wrote = false;
+                int closed;
+                if (cl > 0 && (size_t)cl < sizeof(cfg_line)) {
+                    wrote = write_all_fd(cfg_fd, cfg_line, (size_t)cl);
+                }
+                closed = close(cfg_fd);
+                cfg_fd = -1;
+                if (!wrote || closed != 0) {
+                    set_err(err, err_cap, "cannot write registry auth config");
+                    unlink(cfg_path);
+                    unlink(tmp);
+                    return false;
+                }
+            }
+        }
+        if (ca_env != NULL && ca_env[0] != '\0') {
+            if (strlen(ca_env) >= sizeof(ca_path) ||
+                lstat(ca_env, &sb) != 0 || !S_ISREG(sb.st_mode)) {
+                set_err(err, err_cap,
+                        "AEGIR_REGISTRY_CA_FILE must be a regular file");
+                if (cfg_path[0] != '\0') unlink(cfg_path);
+                unlink(tmp);
+                return false;
+            }
+            snprintf(ca_path, sizeof(ca_path), "%s", ca_env);
+        } else {
+            ca_path[0] = '\0';
+        }
         argv[k++] = (char *)"curl";
         argv[k++] = (char *)"--fail";
         argv[k++] = (char *)"--silent";
         argv[k++] = (char *)"--show-error";
         argv[k++] = (char *)"--location";
+        argv[k++] = (char *)"--max-redirs";
+        argv[k++] = (char *)"5";
         argv[k++] = (char *)"--proto";
+        argv[k++] = (char *)"=https";
+        argv[k++] = (char *)"--proto-redir";
         argv[k++] = (char *)"=https";
         argv[k++] = (char *)"--tlsv1.2";
         argv[k++] = (char *)"--max-time";
         argv[k++] = (char *)"60";
         argv[k++] = (char *)"--max-filesize";
         argv[k++] = (char *)"67108864";
+        if (ca_path[0] != '\0') {
+            argv[k++] = (char *)"--cacert";
+            argv[k++] = ca_path;
+        }
+        if (cfg_path[0] != '\0') {
+            argv[k++] = (char *)"--config";
+            argv[k++] = cfg_path;
+        }
         argv[k++] = (char *)"-o";
         argv[k++] = tmp;
         argv[k++] = url_copy;
         argv[k] = NULL;
         if (!pkg_run_argv(argv, NULL, NULL, NULL, cerr, sizeof(cerr), &rc)) {
             set_err(err, err_cap, "failed to invoke curl");
+            if (cfg_path[0] != '\0') unlink(cfg_path);
+            unlink(tmp);
             return false;
         }
+        if (cfg_path[0] != '\0') {
+            unlink(cfg_path);
+            cfg_path[0] = '\0';
+        }
+        memset(token, 0, sizeof(token));
         if (rc != 0) {
             unlink(tmp);
             if (err != NULL && err_cap > 0) {
@@ -289,15 +452,18 @@ bool pkg_fetch_url(const char *url, const char *dest_path, char *err,
             }
             return false;
         }
-        {
-            struct stat sb;
-            if (stat(tmp, &sb) != 0 || !S_ISREG(sb.st_mode) ||
-                (uint64_t)sb.st_size > PKG_FETCH_MAX_BYTES) {
-                unlink(tmp);
-                set_err(err, err_cap, "fetched file is invalid or too large");
-                return false;
-            }
+        ok = true;
+    }
+    if (ok) {
+        if (lstat(tmp, &sb) != 0 || !S_ISREG(sb.st_mode) || sb.st_size < 0 ||
+            (uint64_t)sb.st_size > PKG_FETCH_MAX_BYTES) {
+            ok = false;
+            set_err(err, err_cap, "fetched file is invalid or too large");
         }
+    }
+    if (!ok) {
+        unlink(tmp);
+        return false;
     }
     if (rename(tmp, dest_path) != 0) {
         unlink(tmp);

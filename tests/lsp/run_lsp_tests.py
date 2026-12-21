@@ -1472,6 +1472,61 @@ i32 main() {
               {"err", "o", "inc", "fn", "throw", "try", "catch"}.issubset(labels),
               f"labels={sorted(labels)[:40]}")
         c.notify("textDocument/didClose", {"textDocument": {"uri": err_uri}})
+        # 10g. Module privacy/exports (pub): syntax, hover, completion,
+        # document symbols, and no diagnostics.
+        pub_text = (
+            "pub const MAX: i32 = 3;\n"
+            "pub global seen: i32 = 2;\n"
+            "pub i32 helper(i32 x) {\n"
+            "    return x + MAX;\n"
+            "}\n"
+            "pub struct Box {\n"
+            "    i32 v;\n"
+            "}\n"
+            "i32 main() {\n"
+            "    Box b = Box { v: helper(seen) };\n"
+            "    print_i32(b.v);\n"
+            "    print_nl();\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        pub_path = td / "privacy.agr"
+        pub_path.write_text(pub_text, encoding="utf-8")
+        pub_uri = f"file://{pub_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": pub_uri, "languageId": "aegir", "version": 1,
+            "text": pub_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == pub_uri)
+        check("privacy-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        plines = pub_text.splitlines()
+        call_line = next(i for i, l in enumerate(plines) if "helper(seen)" in l)
+        call_col = plines[call_line].index("helper")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": pub_uri},
+            "position": {"line": call_line, "character": call_col + 1},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-pub-signature", "pub i32 helper" in hv, repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": pub_uri},
+            "position": {"line": call_line, "character": call_col + 1},
+        })
+        labels = {it.get("label")
+                  for it in (r.get("result") or {}).get("items", [])}
+        check("completion-pub-keyword",
+              {"pub", "helper", "MAX", "Box"}.issubset(labels),
+              f"labels={sorted(labels)[:40]}")
+        r = c.request("textDocument/documentSymbol", {
+            "textDocument": {"uri": pub_uri}})
+        syms = r.get("result")
+        names = {s.get("name") for s in syms} if isinstance(syms, list) else set()
+        check("document-symbols-pub",
+              {"MAX", "seen", "helper", "Box", "main"}.issubset(names),
+              repr(names))
+        c.notify("textDocument/didClose", {"textDocument": {"uri": pub_uri}})
+
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")
         check("shutdown-result", r.get("result") is None and "error" not in r, repr(r))

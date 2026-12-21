@@ -478,6 +478,10 @@ ensures result == x + 1;
 
 ## Modules and packages
 
+Top-level declarations are module-private unless marked `pub`; cross-module
+references to non-`pub` items report `E0368`.
+
+
 Top-level `import a::b;` loads modules from the entry directory, stdlib root,
 or package dependency roots (§14). All declarations share one namespace;
 missing modules are `E0341`, cycles `E0340`, duplicates `E0302`. The prelude

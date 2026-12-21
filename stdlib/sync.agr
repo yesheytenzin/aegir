@@ -27,14 +27,14 @@
 ///     return 0;
 /// }
 /// ```
-struct MutexGuard {
+pub struct MutexGuard {
     mutex m;
 }
 
 /// Unlock the guarded mutex when the guard is dropped.
 ///
 /// Stability: stable.
-drop MutexGuard {
+pub drop MutexGuard {
     mutex_unlock(self.m);
 }
 
@@ -54,7 +54,7 @@ drop MutexGuard {
 ///     return 0;
 /// }
 /// ```
-MutexGuard mutex_guard(mutex m) {
+pub MutexGuard mutex_guard(mutex m) {
     mutex_lock(m);
     return MutexGuard {
         m: m

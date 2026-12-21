@@ -30,23 +30,37 @@ import collections::vec;
   over `mod.agr` when both exist). A missing or unreadable module file is
   `E0341` ("module not found") at the `import` keyword, with the module name
   as detail.
-* Imports are not namespaced: every top-level declaration (`struct`, `enum`,
-  `function`, `prototype`, `extern`, `drop`, `const`, and `global`) from every
-  loaded module is inserted into one program namespace. Duplicate top-level names across
-  modules are `E0302` at the second declaration (program/source order).
-  Module constants and mutable module globals are therefore
-  exported/importable exactly like functions and types: any loaded module may
-  reference any other module's constant/global by name, and there is no
-  `pub`/visibility modifier; internal-only items are a naming convention
-  (prefix `_` or module prefix). Mutable globals are initialized before `main`:
+* Modules use a single flat declaration namespace plus explicit visibility.
+  Top-level `struct`, `enum`, `function`/prototype, `extern`, `drop`, `const`,
+  `global`, `trait`, and `impl` declarations may be prefixed with `pub`
+  (§01.5). A `pub` declaration is exported from its defining module and may be
+  referenced from any other loaded module. A declaration without `pub` is
+  **module-private**: it is visible only to declarations/initializers compiled
+  in the same source module (identity follows the loaded module's source-map
+  range, not the package), including private helper calls from that module's
+  public functions. Referencing a non-`pub` declaration of another module
+  reports `E0371` at the reference token (callee/type/constant/global/trait/
+  impl identifier). `pub` applies to the declaration, not to trait/impl method
+  members; a private `impl` is not considered by trait dispatch outside its
+  module. Generic instantiations inherit the visibility of their template.
+  A prototype and its definition must agree on `pub` (`E0359` otherwise).
+  Private items still occupy the shared name namespace: duplicate top-level
+  names across modules are `E0302` at the second declaration (program/source
+  order), regardless of visibility.
+  Module constants and mutable module globals follow the same rules: only
+  `pub const`/`pub global` items are readable/referencable from other modules;
+  non-`pub` constants/globals are module-private (`E0371` when referenced
+  outside their module). Mutable globals are initialized before `main`:
   pure bool/integer constants are installed statically, while all other
   initializers run in deterministic dependency order (ties by combined
   declaration/load order across modules) with self/cyclic dependencies and
   reachable `spawn` rejected (`E0358`); hidden `__ag_init`/`__ag_fini`
-  functions run before `main` and after normal return (§06.14). Block-scope constants
-  (§06.13) are local to their block/function and are never exported or part of
-  a module interface; a block constant may reference imported module constants
-  in its initializer.
+  functions run before `main` and after normal return (§06.14), and
+  initializers cannot reference any mutable global. Block-scope constants
+  (§06.13) are always local to their block/function, never exported, and never
+  part of a module interface; a block constant may reference imported `pub`
+  module constants in its initializer. Stdlib/prelude declarations are `pub`;
+  package interface descriptors export only `pub` declarations (§15.5).
 * The same canonical file imported more than once is loaded once (dedup by
   `realpath`); an explicit `import prelude;` when the prelude is already
   auto-imported is a no-op. A module that (directly or transitively) imports
@@ -95,10 +109,11 @@ module's path and local span; semantic checking runs once over the combined
 program.
 
 Package builds add separate per-package compilation artifacts (§15.5):
-stable interface descriptors (exports/types/generic signatures/ABI/layout
-hashes, including module constant and global names, types, and initializer
-text plus prototype signatures/contract clauses so edits invalidate
-dependents), content-addressed normalized IR per
+stable interface descriptors (public `pub` exports/types/generic
+signatures/ABI/layout hashes, including public module constant and global
+names, types, and initializer text plus prototype signatures/contract clauses
+so edits invalidate dependents; non-`pub` declarations are excluded),
+content-addressed normalized IR per
 package keyed by
 compiler/IR/ABI/target/flags/features/source/dependency-interface hashes,
 and a monomorphization cache keyed by template source + concrete

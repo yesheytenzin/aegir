@@ -19,7 +19,7 @@
 ///     return 0;
 /// }
 /// ```
-void testing_expect_true(bool condition) {
+pub void testing_expect_true(bool condition) {
     assert(condition);
 }
 
@@ -36,7 +36,7 @@ void testing_expect_true(bool condition) {
 ///     return 0;
 /// }
 /// ```
-void testing_expect_false(bool condition) {
+pub void testing_expect_false(bool condition) {
     assert(!condition);
 }
 
@@ -54,7 +54,7 @@ void testing_expect_false(bool condition) {
 ///     return 0;
 /// }
 /// ```
-void testing_expect_eq_i32(i32 actual, i32 expected) {
+pub void testing_expect_eq_i32(i32 actual, i32 expected) {
     assert(actual == expected);
 }
 
@@ -72,7 +72,7 @@ void testing_expect_eq_i32(i32 actual, i32 expected) {
 ///     return 0;
 /// }
 /// ```
-void testing_expect_eq_i64(i64 actual, i64 expected) {
+pub void testing_expect_eq_i64(i64 actual, i64 expected) {
     assert(actual == expected);
 }
 
@@ -90,7 +90,7 @@ void testing_expect_eq_i64(i64 actual, i64 expected) {
 ///     return 0;
 /// }
 /// ```
-void testing_expect_eq_bool(bool actual, bool expected) {
+pub void testing_expect_eq_bool(bool actual, bool expected) {
     assert(actual == expected);
 }
 
@@ -108,6 +108,6 @@ void testing_expect_eq_bool(bool actual, bool expected) {
 ///     return 0;
 /// }
 /// ```
-void testing_expect_eq_str(str actual, str expected) {
+pub void testing_expect_eq_str(str actual, str expected) {
     assert(str_eq(actual, expected));
 }

@@ -27,10 +27,11 @@ module.exports = grammar({
     import_decl: $ => seq("import", $.module_path, ";"),
     module_path: $ => seq($.identifier, repeat(seq("::", $.identifier))),
 
-    top_decl: $ => choice($.function_decl, $.extern_decl,
-                         $.struct_decl, $.enum_decl, $.drop_decl,
-                         $.const_decl, $.global_decl,
-                         $.trait_decl, $.impl_decl),
+    top_decl: $ => seq(optional("pub"),
+                       choice($.function_decl, $.extern_decl,
+                              $.struct_decl, $.enum_decl, $.drop_decl,
+                              $.const_decl, $.global_decl,
+                              $.trait_decl, $.impl_decl)),
 
     const_decl: $ => seq("const", $.identifier, ":", $.type, "=",
                          $._expression, ";"),

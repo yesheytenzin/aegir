@@ -45,10 +45,15 @@ Known production gaps from the M5 evaluation:
 - FFI supports value-only `extern "C"` calls plus `@repr(c)`, C→Aegir exports,
   generated headers, and compiled C interop; pointer/string/slice mapping,
   callbacks, and ownership/allocator transfer remain missing.
-- Packages include path/file/git/registry sources, deterministic semver,
-  checksums/signatures, lock/vendor/offline/audit, per-package interfaces and
-  artifacts, monomorphization caching, and parallel DAG builds; hosted registry
-  protocol, module privacy, and arbitrary build scripts remain open/deferred.
+- Packages include path/file/git/registry sources (protocol-v1 index metadata,
+  HTTPS/TLS CA pin/bearer auth, bounded redirects, cache `.sha256` sidecars and
+  offline tree-hash verification, deterministic lock/vendor/offline/audit),
+  deterministic semver, checksums/signatures, explicit `pub` module
+  privacy/exports (`E0368`, `pub`-only package interfaces), per-package
+  interfaces/artifacts, monomorphization caching, parallel DAG builds, and
+  explicit rejection of arbitrary/declarative build scripts and hooks
+  (`E0345`); publisher/advisory registry APIs, semver `||` unions,
+  distributed caches, and full-language self-hosting remain deferred.
 - The bootstrap compiler covers a subset and now emits host diagnostic codes
   and spans for detected errors; full-language self-hosting (generics/prelude/
   collections; the bootstrap subset also rejects reference fields/payloads and
@@ -156,7 +161,8 @@ optimizing the emitter or adding the large safety surface.
    traits/impls/bounds/method calls are documented in
    `spec/03-types.md` §03.22); generic concurrency payloads, scoped threads,
    and async/M:N;
-   module privacy, hosted registry, semver unions, and distributed caches;
+   publisher/advisory registry APIs beyond protocol v1, semver `||` unions,
+   distributed caches, and build hooks (explicitly rejected);
    optional LLVM/PGO/LTO/direct-codegen flags and IR/SSA migration triggers.
    No deferred item is presented as accepted.
 5. **Establish the safety baseline.** Inventory existing `unchecked` surfaces
@@ -313,7 +319,18 @@ checks.
 
 ### Phase 3 — Fast compile and package architecture (M8)
 
-**Status (2026-12-21, item 3 partial):** the semantic front end now indexes
+**Status (2026-12-21, item 3 partial; package/ecosystem gap slice landed):**
+items 4's production package gaps are closed in the current branch: hosted
+registry protocol v1/client (strict index metadata/schema/name, HTTPS/TLS
+with optional CA pin and bearer auth from env/bounded token file via transient
+0600 curl config, bounds/redirect-scheme policy, `.sha256` index/archive cache
+sidecars, refresh and atomic rollback, offline locked tree-hash verification,
+deterministic lock/vendor/offline/audit integration), explicit `pub` module
+privacy/exports (`E0368`, pub-only interface descriptors, `pub` parsed/skipped
+by the bootstrap subset), and the normative no-build-script policy (all
+`build`/`scripts`/`hooks` keys and tables rejected `E0345` with security
+non-execution tests). Remaining Phase 3 work is frontend throughput (item 3)
+and final compile-budget CI measurement (item 5). The semantic front end now indexes
 source declarations (`struct`/`enum`/function/template names), monomorphized
 struct/enum/function instances by template and concrete type arguments, and
 scope identifiers above 12 entries with deterministic open-addressing tables
@@ -341,7 +358,9 @@ body clone/typecheck caching, and per-LOC/scaling reporting.
    scaling.
 4. **Packages for production.** Add deterministic version resolution and
    git/registry HTTPS fetch with checksums/signatures, lock/vendor/offline/
-   audit, archive path-escape hardening, and no arbitrary build scripts.
+   audit, archive path-escape hardening, registry protocol v1 auth/TLS/cache
+   integrity, explicit `pub` module privacy, and no arbitrary build scripts or
+   hooks (all rejected `E0345`; no declarative hook in manifest v1).
    Single-file `lang run` remains manifest-free.
 5. **Compile budgets in CI.** Encode the production compile budgets in the
    benchmark gate and fail on regressions; test determinism/reproducibility

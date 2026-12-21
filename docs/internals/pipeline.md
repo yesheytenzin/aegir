@@ -32,7 +32,7 @@ entry .agr or lang.toml
   │  stdlib/prelude auto-import; entry-relative / stdlib / dependency roots
   │  cycle detection (E0340), missing (E0341), per-module parse+sema into
   │  one shared Program (single namespace; duplicates E0302)
-  ├─ [lexer/lexer] bytes → tokens (47 keywords, [ ] :: .. -> import for loop do defer goto trait impl drop unchecked const global f32 f64 fn throw try catch)
+  ├─ [lexer/lexer] bytes → tokens (48 keywords, [ ] :: .. -> import for loop do defer goto trait impl drop unchecked const global pub f32 f64 fn throw try catch)
   ├─ [parser/parser] tokens → AST (arrays, generics/bounds, traits/impls, method calls, slices/pointers, error values, for, strings, assert)
   └─ [sema/sema] types/builtins (44), generics monomorphization incl.
                  static fn targets (E0342/E0370),
@@ -40,7 +40,7 @@ entry .agr or lang.toml
                  arrays (E0343/E0344), calls/control flow/contracts (E0333),
                  throw/try/catch and may_throw effect pass (E0369),
                  FFI (E0330), Send/spawn (E0331/E0332), borrow/move rules,
-                 main check
+                 pub visibility/module-private E0371, main check
 ```
 
 The module loader runs before lowering and collects every declaration into a
@@ -48,7 +48,11 @@ single `Program`; imports are resolved once per source identity and the
 prelude is loaded from `stdlib/prelude.agr` (or `$AEGIR_STDLIB`) unless it is
 already the entry. Packages configure include roots, compiler-version checks,
 features (`--features`), lock verification (`--locked`), vendor preference,
-and offline mode; no code is ever fetched or executed at build-script time.
+and offline mode; registry fetches use strict protocol-v1 index metadata,
+HTTPS/TLS (optional CA pin/bearer auth), cache `.sha256` sidecars, offline
+locked-tree verification, and atomic rollback; no package code or build
+scripts/hooks are ever executed (`build`/`scripts`/`hooks` keys/tables are
+`E0345`).
 
 Compile-path lookups stay deterministic and linear-scan-free on hot paths:
 sema indexes source type/function/template names and monomorphized
@@ -171,8 +175,8 @@ operators, associated types/higher-kinded generics/generic traits/trait
 objects/dynamic dispatch/inherent methods, destructors/allocator interfaces,
 pointer/string/slice-mapped FFI callbacks, cross-thread exception
 propagation/backtraces, `?` on `Option`/custom error types and constraint-based
-error conversion, async/M:N runtime, hosted registry protocol
-and module privacy, distributed caches, external package code execution, and
-self-hosting beyond the M0 bootstrap lane. LSP features listed as
+error conversion, async/M:N runtime, distributed/remote caches,
+publisher/advisory registry APIs beyond protocol v1, external package
+code/build hooks, and self-hosting beyond the M0 bootstrap lane. LSP features listed as
 deferred in `spec/tooling.md` (rename/refactor across workspace, semantic
 tokens push, code lenses) are not implemented.

@@ -145,6 +145,7 @@ Sections of this file are numbered §09.1–§09.6.
 | `E0368` | semantic/unsafe | `operation requires unchecked` | A raw pointer creation (`&x as *T`/`*mut T`, slice-to-pointer cast, or `0 as *T`/`*mut T`), dereference (`*p`), write through `*mut T`, or pointer arithmetic (`p + n`/`p - n`, including compound `+=`/`-=`) appears outside an enclosing `unchecked "annotation" { ... }` block. The operation is allowed anywhere lexically inside an `unchecked` block; pointer type declarations, COPY assignment, passing/returning pointer values, and field access to pointer fields do not require `unchecked`. Reported at the `as`, `*`, or arithmetic operator token. | move the operation into an `unchecked` block with a proof/invariant or approved waiver annotation, or remove the pointer operation | §03.22, §05.14, §07.12 |
 | `E0369` | semantic/error | `invalid exception operation` | A throwing construct or signature is invalid: a `throw` operand does not have the prelude `Error` type; `throw` appears in a `drop` destructor body or `try` appears in a `drop`/`defer` body; the prelude lacks the non-generic two-variant `Error` enum (`Message(str)`, `Code(i64)`); or a `defer`/destructor body calls a `may_throw` function directly or transitively (reported at the callee identifier). A `throw`/`try` directly inside a `defer` body reports `E0357` instead. | `throw`/`try` keyword, throw expression start (type mismatch), prelude `Error` name, callee identifier, or destructor name | throw only prelude `Error` values; keep `try`/`throw` and calls to throwing functions out of destructors and `defer` bodies; preserve the prelude `Error` shape | §03.22, §05.17, §05.18 |
 | `E0370` | semantic/function | `invalid function type parameter` | A static function type `fn(T...) -> R` is used outside a parameter position of a generic function template (local, field, return type, non-generic function parameter), its parameter/return types are unresolvable or void by value, a generic function with `fn` parameters is called with the wrong number of function arguments, a function argument is not an `EX_VAR` naming a defined non-generic non-extern non-drop non-prototype function with no type arguments, the named target's signature does not exactly match the substituted `fn` type, or a `fn` parameter is used as a value rather than called or is called with type arguments. | type token, generic/target call token, function argument token, callee token, or fn-parameter use token | use `fn` types only as direct parameters of generic functions; pass the name of a defined non-generic function with the exact matching signature; call `fn` parameters directly with arguments only | §03.22, §06.4, §06.12 |
+| `E0371` | semantic/module | `module-private declaration` | A non-`pub` top-level declaration (function, prototype/extern/drop, struct, enum, const, global, trait, or impl) is referenced from a different loaded module: call/callee, type annotation or struct literal/variant type, constant, global, trait bound/supertrait/implementation. Same-module references are allowed; generic instances inherit template visibility, and `pub` items are visible across modules. (Private trait implementations are ignored by cross-module dispatch, which normally reports `E0365` when no visible implementation provides the method.) Reported at the reference identifier/type token. | referencing identifier or type token | mark the declaration `pub` in its defining module, move the helper into the same module, or use only exported API (`pub` structs/enums/functions/constants/globals/traits/impls) | §14.1, §15.5 |
 
 ## §09.3 Runtime traps (`R####`)
 
@@ -189,7 +190,8 @@ have no source location. Every `R` code has a documentation entry at
   implementation or method, `E0366` unsupported trait or generic constraint
   form, `E0367` recursive trait constraint) + 1 unsafe-boundary code (`E0368`
   operation requires unchecked) + 2 error-value codes (`E0369` invalid exception operation,
-  `E0370` invalid function type parameter) = **85 codes**.
+  `E0370` invalid function type parameter) + 1 module-privacy code (`E0371`
+  module-private declaration) = **86 codes**.
 * Runtime trap codes: **16 codes** (`R0000`–`R0015`).
 * Lint warning codes: **8 codes** (`W0101`–`W0106`, `W0199`, `W0200`).
 * Runtime traps report source-located Aegir stack frames after the exact
@@ -214,9 +216,11 @@ have no source location. Every `R` code has a documentation entry at
   `?` operands because generic `Result` is outside the subset, and valid
   `@repr(c)` attributes rejected subset-only with `E0351`). `E0345`/`E0346`
   are package-command diagnostics and do not apply to the `langc` CLI, which
-  has no manifest or package resolver; `E0352`–`E0370`, `R0014`, and `R0015`,
+  has no manifest or package resolver; `E0352`–`E0371`, `R0014`, and `R0015`,
   plus float/M4-string checks, remain host-only where their language features
-  are outside the subset.
+  are outside the subset (`bootstrap/` parses and skips optional `pub` tokens
+  so stdlib sources compile through stage1/stage2, without enforcing
+  visibility).
 
 ## §09.5 Mapping to documentation
 
@@ -251,6 +255,7 @@ have no source location. Every `R` code has a documentation entry at
 | `docs/reference/errors.md#E0368` | operation requires unchecked |
 | `docs/reference/errors.md#E0369` | invalid exception operation |
 | `docs/reference/errors.md#E0370` | invalid function type parameter |
+| `docs/reference/errors.md#E0371` | module-private declaration |
 | `docs/reference/errors.md#W0101` .. `#W0106`, `#W0199` | M4 lint warnings |
 | `docs/reference/errors.md#W0200` | M5 deprecation warning |
 
