@@ -272,7 +272,9 @@ char *pkg_tree_hash(const char *dir) {
     size_t i;
     memset(&files, 0, sizeof(files));
     collect_files_rec(dir, "", false, &files);
-    qsort(files.items, files.count, sizeof(char *), cmp_strp);
+    if (files.count > 1) {
+        qsort(files.items, files.count, sizeof(char *), cmp_strp);
+    }
     sha256_init(&sh);
     for (i = 0; i < files.count; i++) {
         char *full = a_join(dir, files.items[i]);
@@ -886,7 +888,9 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
     }
     memset(&files, 0, sizeof(files));
     collect_files_rec(dir, "", true, &files);
-    qsort(files.items, files.count, sizeof(char *), cmp_strp);
+    if (files.count > 1) {
+        qsort(files.items, files.count, sizeof(char *), cmp_strp);
+    }
     units = (ParsedUnit *)xcalloc_or_fatal(files.count == 0 ? 1 : files.count,
                                            sizeof(ParsedUnit));
     for (i = 0; i < files.count; i++) {
@@ -1199,7 +1203,9 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             free(b.data);
         }
     }
-    qsort(exports.items, exports.count, sizeof(ExportEntry), cmp_export);
+    if (exports.count > 1) {
+        qsort(exports.items, exports.count, sizeof(ExportEntry), cmp_export);
+    }
     memset(&layout_buf, 0, sizeof(layout_buf));
     for (i = 0; i < exports.count; i++) {
         if (exports.items[i].layout[0] != '\0') {
@@ -1975,7 +1981,9 @@ static bool write_package_artifact(const char *artifact_dir,
     size_t unique = 0;
     memset(&text, 0, sizeof(text));
     memset(&meta, 0, sizeof(meta));
-    qsort(fns->items, fns->count, sizeof(NormEntry), cmp_norm);
+    if (fns->count > 1) {
+        qsort(fns->items, fns->count, sizeof(NormEntry), cmp_norm);
+    }
     for (i = 0; i < fns->count; i++) {
         if (i > 0 && strcmp(fns->items[i].key, fns->items[i - 1].key) == 0 &&
             strcmp(fns->items[i].text, fns->items[i - 1].text) == 0) {
@@ -2122,7 +2130,9 @@ bool pkg_record_package_artifact(const char *pkg_dir, const char *pkg_name,
 
 static void collect_agr_files_sorted(const char *dir, AStrList *out) {
     collect_files_rec(dir, "", true, out);
-    qsort(out->items, out->count, sizeof(char *), cmp_strp);
+    if (out->count > 1) {
+        qsort(out->items, out->count, sizeof(char *), cmp_strp);
+    }
 }
 
 bool pkg_compile_package_artifact(const char *pkg_dir, const char *pkg_name,

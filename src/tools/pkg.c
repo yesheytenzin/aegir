@@ -487,7 +487,9 @@ static char *hash_tree(const char *dir) {
     size_t i;
     memset(&files, 0, sizeof(files));
     collect_tree_files_rec(dir, "", &files, false, true);
-    qsort(files.items, files.count, sizeof(char *), cmp_pstr);
+    if (files.count > 1) {
+        qsort(files.items, files.count, sizeof(char *), cmp_pstr);
+    }
     sha256_init(&sh);
     for (i = 0; i < files.count; i++) {
         char *full = p_join(dir, files.items[i]);
@@ -1904,7 +1906,9 @@ static bool registry_index_load(const char *registry_url, const char *pkg_name,
                 }
             }
         }
-        qsort(out->items, out->count, sizeof(RegVersion), cmp_reg_version);
+        if (out->count > 1) {
+            qsort(out->items, out->count, sizeof(RegVersion), cmp_reg_version);
+        }
     }
     return true;
 }
@@ -3446,7 +3450,9 @@ static void ctx_compute_deps_desc(PkgContext *ctx, size_t idx) {
         free(e2);
     }
     free(copy);
-    qsort(visited, nvisited, sizeof(char *), cmp_pstr);
+    if (nvisited > 1) {
+        qsort(visited, nvisited, sizeof(char *), cmp_pstr);
+    }
     for (i = 0; i < nvisited; i++) {
         int j = ctx_pkg_index(ctx, visited[i]);
         if (j >= 0) {

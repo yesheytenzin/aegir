@@ -1073,7 +1073,9 @@ int cmd_doc(int argc, char **argv) {
         free(docs_root);
         return 1;
     }
-    qsort(files.items, files.count, sizeof(char *), cmp_strp);
+    if (files.count > 1) {
+        qsort(files.items, files.count, sizeof(char *), cmp_strp);
+    }
     for (i = 0; i < (int)files.count; i++) {
         const char *path = files.items[i];
         const char *rel = path + strlen(stdlib);
