@@ -476,6 +476,21 @@ else
     fail fmt-float-idempotent-same "$(cat "$TMP/float.agr")"
 fi
 check_rc fmt-float-clean 0 "$LANG_BIN" fmt --check "$TMP/float.agr"
+printf 'i32 main(){str s="ab";bool b=s[0]==97&&s[1]>=98&&s<"b";if(b){print_bool(b);print_nl();}return 0;}\n' > "$TMP/stringops.agr"
+check_rc fmt-stringops 0 "$LANG_BIN" fmt "$TMP/stringops.agr"
+cp "$TMP/stringops.agr" "$TMP/stringops1.agr"
+check_rc fmt-stringops-idempotent 0 "$LANG_BIN" fmt "$TMP/stringops.agr"
+if cmp -s "$TMP/stringops.agr" "$TMP/stringops1.agr" && \
+   grep -q 's\[0\] == 97' "$TMP/stringops.agr" && \
+   grep -q 's\[1\] >= 98' "$TMP/stringops.agr" && \
+   grep -q 's < "b"' "$TMP/stringops.agr"; then
+    pass fmt-stringops-idempotent-same
+else
+    fail fmt-stringops-idempotent-same "$(cat "$TMP/stringops.agr")"
+fi
+check_rc fmt-stringops-clean 0 "$LANG_BIN" fmt --check "$TMP/stringops.agr"
+check_rc fmt-stringops-run 0 "$LANG_BIN" run "$TMP/stringops.agr"
+if printf 'true\n' | cmp -s - "$TMP/out"; then pass fmt-stringops-roundtrip; else fail fmt-stringops-roundtrip "$(cat "$TMP/out")"; fi
 for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
     if ! "$LANG_BIN" fmt --check "$f" >/dev/null 2>&1; then fail fmt-corpus-clean "$f"; fi
 done

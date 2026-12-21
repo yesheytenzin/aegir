@@ -1,0 +1,8 @@
+// test: e0344_string_index_i32
+// expect-error: E0344
+// expect-error-span: 7:14-7:15
+i32 main() {
+    str s = "abc";
+    i32 i = 0;
+    return s[i];
+}

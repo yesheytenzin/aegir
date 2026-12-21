@@ -206,6 +206,21 @@ static bool is_const_push(BcOp op) {
            op == BC_PUSH_F32 || op == BC_PUSH_F64;
 }
 
+static int str_bytes_cmp(const BcString *a, const BcString *b) {
+    uint32_t n = a->len < b->len ? a->len : b->len;
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        uint8_t ac = a->data != NULL ? a->data[i] : 0u;
+        uint8_t bc = b->data != NULL ? b->data[i] : 0u;
+        if (ac != bc) {
+            return ac < bc ? -1 : 1;
+        }
+    }
+    if (a->len < b->len) return -1;
+    if (a->len > b->len) return 1;
+    return 0;
+}
+
 static bool fold_float_binary(BcOp op, const BcInstr *a, const BcInstr *b,
                               BcOp *out_op, uint64_t *out_imm, bool *folded) {
     bool is32;
@@ -946,6 +961,52 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
                 changed = true;
                 i += 3u;
                 continue;
+            }
+        }
+        /* string literal comparison and literal indexing folding */
+        if (opa == BC_PUSH_STR && i + 2u < n &&
+            !target[i + 1u] && !target[i + 2u] &&
+            a.operand < mod->nstrings) {
+            BcInstr b = fn->code[i + 1u];
+            BcOp cop = (BcOp)fn->code[i + 2u].op;
+            if ((BcOp)b.op == BC_PUSH_STR && b.operand < mod->nstrings &&
+                (cop == BC_EQ_STR || cop == BC_NE_STR ||
+                 cop == BC_LT_STR || cop == BC_LE_STR ||
+                 cop == BC_GT_STR || cop == BC_GE_STR)) {
+                int cmp = str_bytes_cmp(&mod->strings[a.operand],
+                                        &mod->strings[b.operand]);
+                bool r = cop == BC_EQ_STR ? cmp == 0
+                         : cop == BC_NE_STR ? cmp != 0
+                         : cop == BC_LT_STR ? cmp < 0
+                         : cop == BC_LE_STR ? cmp <= 0
+                         : cop == BC_GT_STR ? cmp > 0 : cmp >= 0;
+                map[i] = (int32_t)out.len;
+                if (!cv_push(&out, BC_PUSH_BOOL, 0, r ? 1u : 0u,
+                             a.line, a.col, err)) {
+                    goto fail;
+                }
+                stats->folded++;
+                changed = true;
+                i += 3u;
+                continue;
+            }
+            if ((BcOp)b.op == BC_PUSH_I64 && cop == BC_STR_GET) {
+                const BcString *s = &mod->strings[a.operand];
+                int64_t idx = bits_i64(b.imm);
+                if (idx >= 0 && (uint64_t)idx < (uint64_t)s->len &&
+                    s->data != NULL) {
+                    uint8_t byte = s->data[(size_t)idx];
+                    map[i] = (int32_t)out.len;
+                    if (!cv_push(&out, BC_PUSH_I32, 0,
+                                 i64_bits((int64_t)(int32_t)byte),
+                                 a.line, a.col, err)) {
+                        goto fail;
+                    }
+                    stats->folded++;
+                    changed = true;
+                    i += 3u;
+                    continue;
+                }
             }
         }
         /* push const ; binary identity elision (2 instructions) */

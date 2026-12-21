@@ -233,10 +233,10 @@ escape         = "\\" , ( "n" | "t" | "\\" | '"' | "0" ) ;
 * If EOF occurs before the closing `"` (and no earlier raw line terminator or
   invalid byte occurred), the literal is unterminated: `E0102` at the opening
   quote.
-* Type: `str` (§03.2). String literals are immutable values. M4 string
-  operations are the builtins `str_len`, `str_byte`, `str_slice`,
-  `str_concat`, and `str_eq` (§04.18); the `str` indexing operator
-  `s[i]` and ordering comparison are not in M4.
+* Type: `str` (§03.2). String literals are immutable values. String
+  operations include the builtins `str_len`, `str_byte`, `str_slice`,
+  `str_concat`, and `str_eq` (§04.18), byte indexing `s[i]`, and bytewise
+  lexicographic ordering `< <= > >=` on `str` (§03.17, §04.18).
 
 Examples of valid literals: `""`, `"hello"`, `"a\nb\tc"`, `"\\\""`, `"h\0i"`,
 `"héllo"` (decoded length 6 bytes for `héllo`).

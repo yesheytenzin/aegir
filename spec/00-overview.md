@@ -35,10 +35,14 @@ fixpoint equality, dual stdlib subset compilation, and reproducible offline
 bootstrap (`spec/bootstrap.md` §19). Five bounded file/argument builtins are
 added for the bootstrap lane; the float vertical slice adds IEEE-754
 `f32`/`f64` types, literals, operators, casts, FFI-safe layout, and
-`print_f32`/`print_f64` (§01.11, §03.20, §04.6, §04.12). Bytecode/IR is
+`print_f32`/`print_f64` (§01.11, §03.20, §04.6, §04.12). The deferred string
+slice adds byte-oriented `str` indexing `s[i]` and bytewise lexicographic
+ordering `< <= > >=` on `str` (reusing `E0344`/`E0314`/`R0011`);
+interpolation/format macros remain deferred. Bytecode/IR is
 version 7 and runtime ABI is 5. Full-language self-hosting, LLVM/direct
 backends, and the remaining deferred language features remain deferred; the
-bootstrap subset continues to exclude floats (`spec/bootstrap.md` §19.1).
+bootstrap subset continues to exclude floats and the new string operators
+(`spec/bootstrap.md` §19.1).
 
 The implementation is a C11 compiler with the M1–M4 front end extended for M5,
 a typed bytecode v7 VM (`lang run`), a native C emitter compiled by the system
@@ -210,8 +214,8 @@ remain deferred here.
 |---|---|
 | Control flow | `loop`, `do`/`while`, labeled `break`/`continue`, `goto`, `defer`, match as an expression, wildcard/bool/integer patterns, match guards, `for` contracts/labels |
 | Declarations | mutable global variables, non-extern function prototypes, block-scope constants, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal (immutable module-scope `const NAME: Type = expr;` declarations are accepted, §06.13) |
-| Types | `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, string indexing/ordering comparisons, reference fields/payloads and storing references in aggregates, generic channel/mutex/atomic payloads, recursive-by-value aggregates, trait/interface constraints on type parameters (IEEE-754 `f32`/`f64` are accepted in §03.20/§04.6) |
-| Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, string operators outside the builtin primitives, lambdas/closures (bitwise and shift operators are accepted in §04.20) |
+| Types | `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, reference fields/payloads and storing references in aggregates, generic channel/mutex/atomic payloads, recursive-by-value aggregates, trait/interface constraints on type parameters (IEEE-754 `f32`/`f64` are accepted in §03.20/§04.6; `str` indexing/ordering are accepted in §03.17/§04.18) |
+| Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, string interpolation/format macros, lambdas/closures (bitwise and shift operators are accepted in §04.20; string indexing/ordering in §04.18) |
 | Memory/FFI | RC/Arc, allocators as language syntax, `defer`, GC (never in the default model), escaping references, reference fields/payloads and storing references in aggregates, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals and non-escaping reference returns from reference parameters are accepted with E0408 lifetime diagnostics) |
 | Concurrency | Send/Share opt-out/impl traits, generic payload handles, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, non-seq_cst atomic orderings (RAII `MutexGuard` is accepted via `stdlib/sync`) |
 | Errors/verification | exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification (`Result` `?` propagation is accepted) |

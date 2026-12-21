@@ -1161,6 +1161,30 @@ static bool vm_cmp_bool(VmState *vm, const Frame *fr, BcOp op,
     return vm_push(vm, make_bool(res), trap);
 }
 
+static bool vm_cmp_str(VmState *vm, const Frame *fr, BcOp op,
+                       TrapCode *trap) {
+    Value lv;
+    Value rv;
+    int32_t cmp;
+    bool res;
+    if (!vm_pop_typed(vm, fr, TID_STR, &rv, trap) ||
+        !vm_pop_typed(vm, fr, TID_STR, &lv, trap)) {
+        return false;
+    }
+    cmp = rt_str_cmp(lv.v.str.data, lv.v.str.len,
+                     rv.v.str.data, rv.v.str.len);
+    switch (op) {
+    case BC_LT_STR: res = cmp < 0; break;
+    case BC_LE_STR: res = cmp <= 0; break;
+    case BC_GT_STR: res = cmp > 0; break;
+    case BC_GE_STR: res = cmp >= 0; break;
+    default:
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
+    return vm_push(vm, make_bool(res), trap);
+}
+
 static bool vm_neg_signed32(VmState *vm, const Frame *fr, TrapCode *trap) {
     Value v;
     int32_t a;
@@ -2102,6 +2126,14 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                 goto finish;
             }
             break;
+        case BC_LT_STR:
+        case BC_LE_STR:
+        case BC_GT_STR:
+        case BC_GE_STR:
+            if (!vm_cmp_str(&vm, fr, op, &trap)) {
+                goto finish;
+            }
+            break;
         case BC_JMP:
             if (ins.operand >= fn->code_len) {
                 trap = VM_TRAP_R0000;
@@ -2516,6 +2548,24 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
             }
             if (!vm_push(&vm, arr.v.agg->fields[(size_t)idxv.v.i64],
                          &trap)) {
+                goto finish;
+            }
+            break;
+        }
+        case BC_STR_GET: {
+            Value idxv;
+            Value sv;
+            if (!vm_pop_typed(&vm, fr, TID_I64, &idxv, &trap) ||
+                !vm_pop_typed(&vm, fr, TID_STR, &sv, &trap)) {
+                goto finish;
+            }
+            if (sv.v.str.data == NULL || idxv.v.i64 < 0 ||
+                (uint64_t)idxv.v.i64 >= (uint64_t)sv.v.str.len) {
+                trap = VM_TRAP_R0011;
+                goto finish;
+            }
+            if (!vm_push(&vm, make_i32(
+                    (int32_t)sv.v.str.data[(size_t)idxv.v.i64]), &trap)) {
                 goto finish;
             }
             break;

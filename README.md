@@ -107,7 +107,8 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   `T[N]`, references (parameters, lexical locals, non-escaping returns),
   generic structs/enums/functions, nested aggregates.
 * **Expressions/statements:** `for`, `while`, `if`/`else`, `match`, arrays and
-  indexing, string/float print builtins (`print_f32`/`print_f64`), `assert`,
+  indexing (including `str` byte indexing `s[i]` and bytewise lexicographic
+  `< <= > >=` ordering), string/float print builtins (`print_f32`/`print_f64`), `assert`,
   `eprint_*`, `buf_*`/`slot_*`, contracts
   (`requires`/`ensures`/`invariant`/`decreases`), concurrency, value-only
   `extern "C"` FFI, plus M5 file/argument builtins (`fs_read_file`,
@@ -268,7 +269,7 @@ coverage matrix are in [`docs/internals/unsafe-audit.md`](docs/internals/unsafe-
 ## Deferred beyond M5
 
 Match expressions/wildcards/guards, slices/raw pointers, string
-indexing/ordering operators, reference fields/payloads and aggregate reference
+interpolation/format macros, reference fields/payloads and aggregate reference
 storage, mutable globals, exceptions, refinement types, pointer/string/callback
 FFI, generic concurrency payloads/async/select, hosted registry
 protocol/module privacy, formatter config files/additional editors,

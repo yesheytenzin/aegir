@@ -673,6 +673,10 @@ void rt_str_concat(const uint8_t *a_ptr, uint32_t a_len,
                    const uint8_t **out_ptr, uint32_t *out_len);
 bool rt_str_eq(const uint8_t *a_ptr, uint32_t a_len,
                const uint8_t *b_ptr, uint32_t b_len);
+/* Bytewise lexicographic comparison of unsigned UTF-8 bytes; returns <0, 0,
+ * or >0 and never traps. */
+int32_t rt_str_cmp(const uint8_t *a_ptr, uint32_t a_len,
+                   const uint8_t *b_ptr, uint32_t b_len);
 void rt_assert(bool cond);
 
 /* Process arguments (program arguments exclude argv[0]) and bounded file

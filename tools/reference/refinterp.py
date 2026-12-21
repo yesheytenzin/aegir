@@ -1138,7 +1138,8 @@ class VariantCtor(Expr):
 
 
 class Index(Expr):
-    __slots__ = ("base", "idx", "bracket_tok", "sym", "array_type")
+    __slots__ = ("base", "idx", "bracket_tok", "sym", "array_type",
+                 "str_index")
 
     def __init__(self, base, idx, bracket_tok):
         super().__init__(base.pos)
@@ -1147,6 +1148,7 @@ class Index(Expr):
         self.bracket_tok = bracket_tok
         self.sym = None
         self.array_type = None
+        self.str_index = False
 
 
 class ArrayLit(Expr):
@@ -3545,6 +3547,9 @@ class Sema:
             if e.op in ("<", "<=", ">", ">="):
                 lr = self.synth(e.left)
                 rr = self.synth(e.right)
+                if lr == ("real", "str") and rr == ("real", "str"):
+                    e.typ = "bool"
+                    return ("real", "bool")
                 lf = self.is_floatlike(lr)
                 rf = self.is_floatlike(rr)
                 if lf or rf:
@@ -3670,12 +3675,17 @@ class Sema:
             return self.synth_spawn(e)
         if isinstance(e, Index):
             bst = self.synth(e.base)
-            if bst[0] != "real" or not is_array_type(bst[1]):
+            if bst[0] != "real" or not (is_array_type(bst[1]) or
+                                        bst[1] == "str"):
                 self.fail_tok("E0344", e.bracket_tok)
             self.check(e.idx, "i64", "E0344")
             e.sym = None
-            e.array_type = bst[1]
-            e.typ = bst[1][1]
+            if bst[1] == "str":
+                e.str_index = True
+                e.typ = "i32"
+            else:
+                e.array_type = bst[1]
+                e.typ = bst[1][1]
             return ("real", e.typ)
         if isinstance(e, ArrayLit):
             self.fail_tok("E0344", e.tok)
@@ -5308,6 +5318,10 @@ class Evaluator:
                 base = base.cell.value
             idx = self.eval_expr(e.idx, env, depth)
             self.set_loc(e.bracket_tok.line, e.bracket_tok.col)
+            if isinstance(base, bytes):
+                if idx < 0 or idx >= len(base):
+                    self.trap("R0011", "string index out of bounds")
+                return base[idx]
             if not isinstance(base, list):
                 raise AssertionError("index on non-array")
             if idx < 0 or idx >= len(base):

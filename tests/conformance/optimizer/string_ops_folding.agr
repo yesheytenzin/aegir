@@ -1,0 +1,17 @@
+// test: optimizer string literal comparison and literal indexing folding
+// expect: true
+// expect: true
+// expect: false
+// expect: 98
+// expect: 195
+// expect: 99
+i32 main() {
+    print_bool("abc" == "abc"); print_nl();
+    print_bool("abc" < "abd"); print_nl();
+    print_bool("b" >= "c"); print_nl();
+    print_i32("abc"[1]); print_nl();
+    print_i32("é"[0]); print_nl();
+    str s = "abc";
+    print_i32(s[2]); print_nl();
+    return 0;
+}

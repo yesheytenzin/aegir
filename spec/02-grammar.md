@@ -200,8 +200,8 @@ From lowest to highest binding power:
 |---|---|---|---|
 | 1 (lowest) | `\|\|` | left | bool operands; bool result; short-circuit |
 | 2 | `&&` | left | bool operands; bool result; short-circuit |
-| 3 | `==` `!=` | left | bool or same integer type (literals contextual); bool result |
-| 4 | `<` `<=` `>` `>=` | left | same integer or float type (literals contextual); bool result; float NaN compares false with every ordered operator |
+| 3 | `==` `!=` | left | bool, same integer type, or `str` (`str` bytewise equality); literals contextual; bool result |
+| 4 | `<` `<=` `>` `>=` | left | same integer or float type (literals contextual), or two `str` operands (bytewise lexicographic); bool result; float NaN compares false with every ordered operator |
 | 5 | `\|` | left | same integer type (literals contextual); that type result (§04.20) |
 | 6 | `^` | left | same integer type (literals contextual); that type result (§04.20) |
 | 7 | `&` | left | same integer type (literals contextual); that type result (§04.20) |
@@ -437,9 +437,10 @@ Other productions are extended in place:
   `[ int_literal ]` array suffix after any base type, including named,
   builtin, and generic-instantiated types (`Inner[4]`, `Option[i32][2]`).
   References may not have an array base (`E0343`).
-* `postfix_expr` accepts both `. identifier` and `[ expression ]` (array
-  indexing), in any left-to-right chain.
-* `lvalue` accepts indexing through array bases (`a[i] = v`, `p.arr[i] = v`).
+* `postfix_expr` accepts both `. identifier` and `[ expression ]` (array or
+  `str` indexing; `str` indexing is read-only), in any left-to-right chain.
+* `lvalue` accepts indexing through array bases (`a[i] = v`, `p.arr[i] = v`);
+  string indexing is not assignable (`E0344`).
 * `call_expr`, `variant_expr`, and `struct_lit` accept optional `type_args`
   after the identifier. A trailing `[` after an identifier is parsed as
   generic type arguments only when the matching `]` is followed by `(`, `{`,

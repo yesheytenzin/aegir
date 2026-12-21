@@ -6,6 +6,9 @@
 // expect: true
 // expect: false
 // expect: true
+// expect: true
+// expect: true
+// expect: true
 // expect: hi
 // expect: 7
 // expect: 10
@@ -23,6 +26,9 @@ const SAME: bool = "ab" == "ab";
 const SHORT: bool = false && (1 / 0 == 0);
 const TEXT: str = "hi";
 const LIMIT: i32 = 10;
+const ORDER_LT: bool = "ab" < "abc";
+const ORDER_GE: bool = "b" >= "a";
+const ORDER_LE: bool = "a" <= "a";
 const ENABLED: bool = true;
 const IDX: i64 = 1;
 const I64_MIN: i64 = -9223372036854775808;
@@ -48,6 +54,12 @@ i32 main() {
     print_bool(SHORT);
     print_nl();
     print_bool(LIMIT == 10);
+    print_nl();
+    print_bool(ORDER_LT);
+    print_nl();
+    print_bool(ORDER_GE);
+    print_nl();
+    print_bool(ORDER_LE);
     print_nl();
     print_str(TEXT);
     print_nl();

@@ -1025,12 +1025,13 @@ Spec: §03.5, §06.4.
 arithmetic or bitwise/shift (`& | ^ << >>`) on non-numeric or mixed types;
 `%`, bitwise/shift, or unary `~` on floats; `*`/`/`/`+`/`-` mixing integers and
 floats or `f32` and `f64`; unary `-` on `u32`/`u64`/`bool`/`str`/`void`;
-`!`/`&&`/`||` on non-`bool`; `< <= > >=` on non-numeric, mixed numeric types,
-or `str`/`bool`; `== !=` on mixed types (including integer/float and
-`f32`/`f64`), `str` vs non-`str`, or `bool` vs numbers; any operator on `void`;
-a compound assignment whose target is not numeric, a float target with
-`%=`/bitwise/shift, or a RHS that does not match the target type. Reported at
-the operator token.
+`!`/`&&`/`||` on non-`bool`; `< <= > >=` on non-numeric types (including
+`bool`), mixed numeric types, or a mixed `str`/non-`str` pair (two `str`
+operands are valid bytewise lexicographic ordering); `== !=` on mixed types
+(including integer/float and `f32`/`f64`), `str` vs non-`str`, or `bool` vs
+numbers; any operator on `void`; a compound assignment whose target is not
+numeric, a float target with `%=`/bitwise/shift, or a RHS that does not match
+the target type. Reported at the operator token.
 
 **When it fires:** during expression checking when operand types fail the
 operator's typing rule (including mixing two distinct real integer/float types
@@ -1043,8 +1044,8 @@ i32 main() { i32 x = true + 1; return 0; }
 ```
 
 **Fix:** give both operands valid types for the operator (same integer/float
-type for arithmetic/relational/equality; integers for `%`, bitwise/shift, and
-`~`; `bool` for `!`/`&&`/`||`; convert explicitly with `as`).
+type or two `str` for comparisons/equality; integers for `%`, bitwise/shift,
+and `~`; `bool` for `!`/`&&`/`||`; convert explicitly with `as`).
 
 ```agr
 i32 main() {
@@ -1064,7 +1065,7 @@ Expected output:
 3 true
 ```
 
-Spec: §03.3, §04.5–§04.8, §04.20.
+Spec: §03.3, §04.5–§04.8, §04.18, §04.20.
 
 ### <a id="E0315"></a>E0315 — invalid main function
 
@@ -2756,13 +2757,14 @@ Spec: §03.15, §03.16, §07.8.
 
 **Base message:** `invalid index or size`
 
-**Meaning:** indexing a non-array, an array index of a type other than `i64`,
-an array literal without expected array type or with the wrong length, or an
-index assignment target that is not an array. Reported at `[` or the index
-expression.
+**Meaning:** indexing a base that is neither an array nor `str`, an index of a
+type other than `i64`, an array literal without expected array type or with
+the wrong length, or an index assignment target that is not an array (string
+indexing is immutable). Reported at `[` for a bad base or assignment target,
+or at the index expression for a non-`i64` index.
 
-**Fix:** index arrays with an `i64` and match array literal lengths to the
-declared array type.
+**Fix:** index arrays or `str` values with an `i64`, match array literal
+lengths to the declared array type, and assign only to array elements.
 
 ```agr
 i32 main() {
@@ -2775,7 +2777,7 @@ i32 main() {
 
 Expected output: `20`.
 
-Spec: §03.15, §04.17.
+Spec: §03.15, §04.17, §04.18.
 
 ### <a id="E0345"></a>E0345 — invalid package manifest
 
@@ -2874,9 +2876,9 @@ Spec: §03.15, §04.17.
 
 **Base message:** `string index out of bounds`
 
-**Meaning:** `str_byte` with index < 0 or >= length, or `str_slice` with
-invalid byte bounds/count (`start < 0`, `count < 0`, `start > len`,
-`count > len - start`).
+**Meaning:** `str_byte` or string indexing `s[i]` with index < 0 or >= length,
+or `str_slice` with invalid byte bounds/count (`start < 0`, `count < 0`,
+`start > len`, `count > len - start`).
 
 **Trigger (`expect_exit=101`):**
 
@@ -2889,7 +2891,7 @@ i32 main() {
 }
 ```
 
-**Fix:** check against `str_len`.
+**Fix:** check indices/offsets against `str_len` before indexing or slicing.
 
 ```agr
 i32 main() {

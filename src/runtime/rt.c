@@ -1059,6 +1059,26 @@ bool rt_str_eq(const uint8_t *a_ptr, uint32_t a_len,
     return memcmp(a_ptr, b_ptr, a_len) == 0;
 }
 
+int32_t rt_str_cmp(const uint8_t *a_ptr, uint32_t a_len,
+                   const uint8_t *b_ptr, uint32_t b_len) {
+    uint32_t n = a_len < b_len ? a_len : b_len;
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        uint8_t ac = a_ptr != NULL ? a_ptr[i] : 0u;
+        uint8_t bc = b_ptr != NULL ? b_ptr[i] : 0u;
+        if (ac != bc) {
+            return ac < bc ? -1 : 1;
+        }
+    }
+    if (a_len < b_len) {
+        return -1;
+    }
+    if (a_len > b_len) {
+        return 1;
+    }
+    return 0;
+}
+
 void rt_assert(bool cond) {
     if (!cond) {
         rt_trap(RT_TRAP_R0012);

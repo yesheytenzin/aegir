@@ -19,7 +19,7 @@ harness run the checks). Budget increases require explicit justification in
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
 | Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 231 / 13 (244 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 232 / 13 (245 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -44,6 +44,13 @@ expression productions and `E0302`/`E0303`/`E0304`/`E0317`/`E0319`/`E0327`/
 `E0405`/`E0329`, with no new builtins, traps, lint warnings, or prelude items.
 Mutable global variables, block-scope constants, and prototypes remain
 deferred. Justification is recorded in `spec/budgets.toml`.
+
+The deferred string-index/ordering slice accepts `s[i]` and `str` ordering
+comparisons with zero keyword/grammar/builtin/diagnostic/trap/warning/prelude
+budget change: it reuses `postfix_expr`/`relational_expr`, `E0344`/`E0314`,
+and `R0011`, adds one accepted feature row (accepted rows 232, deferred rows
+13), and leaves interpolation/format macros in `deferred.string_index_ops`.
+Justification is recorded in `spec/budgets.toml`.
 
 M5 adds zero keywords and zero grammar productions: all M5 language additions
 are five runtime builtins (`fs_read_file`, `fs_write_file`, `fs_exists`,

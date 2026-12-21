@@ -1581,7 +1581,7 @@ static void test_constants(void) {
         "const B: i32 = C * 2;\n"
         "const C: i32 = 21;\n"
         "const S: str = \"hi\";\n"
-        "const T: bool = S == \"hi\" && C > 0;\n"
+        "const T: bool = S == \"hi\" && C > 0 && \"ab\" < \"abc\";\n"
         "i32 main() {\n"
         "    if (!T) { return 1; }\n"
         "    print_str(S);\n"
@@ -1655,6 +1655,99 @@ static void test_constants(void) {
                                    "const X: i32 = 2147483648;\n")));
 }
 
+static void test_string_ops(void) {
+    const char *err = NULL;
+    OptStats stats;
+    BcModule *m;
+    VmResult vr;
+    const char *bad_order =
+        "i32 main() {\n"
+        "    str s = \"abc\";\n"
+        "    bool b = s < 1;\n"
+        "    return 0;\n"
+        "}\n";
+    const char *bad_base =
+        "i32 main() {\n"
+        "    i32 x = 1;\n"
+        "    return x[0];\n"
+        "}\n";
+    const char *bad_idx =
+        "i32 main() {\n"
+        "    str s = \"abc\";\n"
+        "    return s[true];\n"
+        "}\n";
+    const char *bad_assign =
+        "i32 main() {\n"
+        "    str s = \"abc\";\n"
+        "    s[0] = 65;\n"
+        "    return 0;\n"
+        "}\n";
+
+    CHECK(rt_str_cmp((const uint8_t *)"abc", 3,
+                     (const uint8_t *)"abd", 3) < 0);
+    CHECK(rt_str_cmp((const uint8_t *)"ab", 2,
+                     (const uint8_t *)"abc", 3) < 0);
+    CHECK(rt_str_cmp((const uint8_t *)"abc", 3,
+                     (const uint8_t *)"ab", 2) > 0);
+    CHECK(rt_str_cmp((const uint8_t *)"abc", 3,
+                     (const uint8_t *)"abc", 3) == 0);
+    CHECK(rt_str_cmp((const uint8_t *)"\xc3\xa9", 2,
+                     (const uint8_t *)"z", 1) > 0);
+
+    m = compile_text_module(
+        "const BEFORE: bool = \"ab\" < \"abc\";\n"
+        "i32 main() {\n"
+        "    str s = \"abc\";\n"
+        "    if (!BEFORE) { return 1; }\n"
+        "    if (s[1] != 98) { return 2; }\n"
+        "    if (\"abc\"[1] != 98) { return 3; }\n"
+        "    if (!(\"abc\" < \"abd\")) { return 4; }\n"
+        "    if (\"abc\" >= \"abd\") { return 5; }\n"
+        "    return s[0] as i32;\n"
+        "}\n",
+        "unit_string_ops.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        BcModule decoded;
+        BcBuffer buf;
+        CHECK(bc_verify(m, &err));
+        CHECK(bc_encode(m, &buf, &err));
+        CHECK(bc_decode(buf.data, buf.len, &decoded, &err));
+        CHECK(bc_verify(&decoded, &err));
+        vr = vm_run(&decoded);
+        CHECK(!vr.trapped && vr.exit_value == 97);
+        bc_module_destroy(&decoded);
+        bc_buffer_free(&buf);
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.folded >= 3u);
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 97);
+        destroy_text_module(m);
+    }
+
+    m = compile_text_module(
+        "i32 main() { return \"abc\"[3]; }\n",
+        "unit_string_oob.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(vr.trapped && vr.trap == VM_TRAP_R0011);
+        destroy_text_module(m);
+    }
+
+    CHECK(check_text_diag(bad_order, "unit_string_order.agr", E0314,
+                          (size_t)(strstr(bad_order, "<") - bad_order)));
+    CHECK(check_text_diag(bad_base, "unit_string_base.agr", E0344,
+                          (size_t)(strstr(bad_base, "[") - bad_base)));
+    CHECK(check_text_diag(bad_idx, "unit_string_idx.agr", E0344,
+                          (size_t)(strstr(bad_idx, "true") - bad_idx)));
+    CHECK(check_text_diag(bad_assign, "unit_string_assign.agr", E0344,
+                          (size_t)(strstr(bad_assign, "[") - bad_assign)));
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -1677,6 +1770,7 @@ int main(void) {
     test_optimizer_proofs_and_inlining();
     test_optimizer_invariants_and_edges();
     test_constants();
+    test_string_ops();
     if (test_m3_verify_and_spans() != 0) {
         failures++;
     }

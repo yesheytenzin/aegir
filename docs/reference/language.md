@@ -80,7 +80,7 @@ M4 additions (unchanged in M5) are explained in `spec/02-grammar.md` §02.10.
 | `void` | function return only (`E0319` elsewhere) |
 | `bool`, `i32`, `i64`, `u32`, `u64` | Copy scalars; no implicit conversions; signed overflow and invalid shift counts trap `R0002`, unsigned arithmetic wraps; bitwise ops `& \| ^ ~` use two's-complement bits (§04.20) |
 | `f32`, `f64` | IEEE-754 binary32/binary64 Copy Send scalars; contextual decimal literals, `+ - * /`, unary `-`, comparisons; division by zero yields IEEE inf/NaN and never traps; no `%`/bitwise/logical ops; `==`/`!=`/ordering follow IEEE NaN and signed-zero rules (§03.20, §04.6) |
-| `str` | immutable byte string (len 0..65,535), Copy; operations via builtins |
+| `str` | immutable byte string (len 0..65,535), Copy; byte indexing `s[i] -> i32`, bytewise ordering, and builtins |
 | `chan`, `mutex`, `atomic` | Copy Send/Share concurrency handles |
 | `Thread` | predeclared move-only, non-Send thread handle (not storable in aggregates) |
 | `buf` | predeclared Copy handle to a runtime slot buffer (`buf_*` primitives) |
@@ -98,9 +98,11 @@ M4 additions (unchanged in M5) are explained in `spec/02-grammar.md` §02.10.
   `f32` <-> `f64`, and `f32`/`f64` -> integer (truncate toward zero, clamp to
   target range, NaN -> 0). No strings/aggregates.
 * `==`/`!=` work on integers, floats, bools, and strings; `< <= > >=` work on
-  integers and floats; float NaN is unequal to everything (ordered comparisons
-  false), and `-0.0 == 0.0`; `str` equality uses `str_eq`; structs/enums/arrays
-  have no equality operators. No implicit conversion between `f32`/`f64` or
+  integers, floats, and strings (bytewise lexicographic over unsigned bytes,
+  shorter proper prefix first); float NaN is unequal to everything (ordered
+  comparisons false), and `-0.0 == 0.0`; `str` equality uses `str_eq`; mixed
+  `str`/non-`str` comparisons are `E0314`; structs/enums/arrays have no
+  equality operators. No implicit conversion between `f32`/`f64` or
   integers/floats (`E0314`).
 
 ### Generics
@@ -153,8 +155,11 @@ const READY: bool = LIMIT > 0 && NAME == "aegir";
   `Name { field: expr, ... }` (fields in any order, evaluated source order),
   `spawn f(args)`, parentheses.
 * Postfix `.field` and `[index]` in any chain (`a.b[i].c`), auto-dereferencing
-  references for field access. Arrays index with an `i64` (`E0344` otherwise);
-  out-of-range traps `R0010`.
+  references for field access. Arrays and `str` index with an `i64` (`E0344`
+  otherwise); array results have the element type and out-of-range traps
+  `R0010`, while `s[i]` yields the `i32` byte `0..255` and out-of-range traps
+  `R0011`. String indexing is byte-oriented (UTF-8 bytes) and immutable
+  (`s[i] = v` is `E0344`).
 * Unary `-` (signed ints/literals and `f32`/`f64`; flips the float sign bit
   including `-0.0`), `!` (bool), `~` (integer bitwise complement; floats are
   `E0314`), `*` (reference deref of a reference variable or
@@ -193,6 +198,13 @@ i32 main() {
 * `str_len(str)->i64`, `str_byte(str,i64)->i32` (bounds trap `R0011`),
   `str_slice(str,start,count)->str` (view; invalid bounds `R0011`),
   `str_concat(str,str)->str` (>65,535 or OOM `R0013`), `str_eq(str,str)->bool`.
+* `s[i]` returns the `i32` byte `0..255` at byte offset `i` (UTF-8 bytes,
+  same model as `str_byte`); `i < 0` or `i >= str_len(s)` traps `R0011`;
+  non-`str` bases and non-`i64` indices are `E0344`; strings are immutable.
+* `s1 < s2`, `<=`, `>`, `>=` compare `str` operands bytewise
+  lexicographically as unsigned bytes (shorter proper prefix is less) and
+  return `bool`; `==`/`!=` remain byte-wise equality; mixed `str`/non-`str`
+  operands are `E0314`.
 * `assert(bool)->void` traps `R0012` on false.
 * `eprint_str(str)`/`eprint_nl()` write to stderr unbuffered.
 * `buf_new()->buf`, `buf_reserve(buf,i64)->void` (negative `R0010`,
@@ -376,6 +388,6 @@ interpreter, native C backend):
 
 Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, trait/interface
 constraints and methods, non-Copy generic collections, reference
-fields/payloads and aggregate reference storage, raw pointer/string/slice/
-callback FFI, ownership transfer, generic concurrency payloads, and scoped
-threads.
+fields/payloads and aggregate reference storage, string interpolation/format
+macros, raw pointer/string/slice/callback FFI, ownership transfer, generic
+concurrency payloads, and scoped threads.

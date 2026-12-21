@@ -90,7 +90,12 @@ holds the raw IEEE bit pattern; `push_f32` imm is zero-extended 32-bit),
 `neg_f32`/`neg_f64`, binary arithmetic `add`/`sub`/`mul`/`div` for `f32` and
 `f64`, and comparisons `eq`/`ne`/`lt`/`le`/`gt`/`ge` returning `bool`. Float
 opcodes never trap and are never check-elided; `cast` accepts float sources
-and integer/float targets with IEEE/saturating semantics (§04.12). M2 instructions are
+and integer/float targets with IEEE/saturating semantics (§04.12). String
+operator opcodes are appended after the float group: `str_get` (pops `i64`
+then `str`, pushes `i32`; traps `R0011` out of range), and `lt_str`/`le_str`/
+`gt_str`/`ge_str` (pop two `str`, push `bool`; bytewise unsigned lexicographic
+ordering); `eq_str`/`ne_str` retain string equality. These string opcodes never
+trap except `str_get` bounds and are never check-elided. M2 instructions are
 `field_set_local` (local struct field store without
 copying), `field_set_ref` (field store through `&mut` reference), and `spawn`
 (operand function index, imm argument count; pushes `Thread`). M3/M4 add
@@ -143,10 +148,14 @@ function, and no artifact is emitted.
    function and the module is verified before and after the pass; a verifier
    failure names the pass and function in the internal `E0000` diagnostic.
    * **Peephole constant folding and copy reduction:** constants are folded
-     for unary, binary (including arithmetic, bitwise, shift, float, and
-     boolean equality), cast, and compare operations only when the operation
-     cannot trap; signed overflow, div/mod, and out-of-range shift-count traps
-     (`R0001`/`R0002`) are preserved. Float constant folding uses the same
+     for unary, binary (including arithmetic, bitwise, shift, float, string
+     comparison, string literal indexing, and boolean equality), cast, and
+     compare operations only when the operation cannot trap; signed overflow,
+     div/mod, and out-of-range shift-count traps (`R0001`/`R0002`) are
+     preserved, and out-of-range literal string indexing is never folded so
+     its `R0011` trap is retained. String comparisons fold only for two
+     module string-literal pushes; literal `str_get` folds only when the
+     constant byte index is within the literal byte length. Float constant folding uses the same
      IEEE round-to-nearest-even operations, canonical NaN results, signed-zero
      rules, and non-trapping division-by-zero results as runtime execution;
      float identities are never elided (no `x + 0.0`/`x * 1.0` rewrite because
@@ -254,7 +263,10 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
   `rt_f32_from_bits`/`rt_f64_from_bits`, and total cast helpers
   (`rt_f32_to_i32`, `rt_f64_to_i64`, `rt_f32_from_i64`, `rt_f32_from_f64`,
   etc.); they never trap, canonicalize NaN results, and preserve signed zero
-  and IEEE infinity/division-by-zero semantics. `print_f32`/`print_f64` use
+  and IEEE infinity/division-by-zero semantics. String-generated code uses
+  inline `rt_str_byte_fast` (bounds trap `R0011`) for `s[i]` and
+  `rt_str_cmp` (bytewise unsigned lexicographic comparison) for string
+  ordering. `print_f32`/`print_f64` use
   `rt_format_f32`/`rt_format_f64` for the exact §04.4 canonical output.
   When trap-frame tracking is enabled, `rt_frame_enter`/`rt_frame_leave`
   maintain a `_Thread_local` activation depth (max 1024, trap `R0003`); every

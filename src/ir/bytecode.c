@@ -146,6 +146,11 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "le_f64",
     "gt_f64",
     "ge_f64",
+    "str_get",
+    "lt_str",
+    "le_str",
+    "gt_str",
+    "ge_str",
 };
 
 const char *bc_op_name(BcOp op) {

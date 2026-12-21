@@ -189,6 +189,11 @@ typedef enum BcOp {
     BC_LE_F64,
     BC_GT_F64,
     BC_GE_F64,
+    BC_STR_GET,
+    BC_LT_STR,
+    BC_LE_STR,
+    BC_GT_STR,
+    BC_GE_STR,
     BC_OP_COUNT
 } BcOp;
 

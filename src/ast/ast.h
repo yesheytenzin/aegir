@@ -182,6 +182,7 @@ struct Expr {
     uint32_t cast_target;
     uint32_t variant_index;
     uint32_t array_type;
+    bool index_is_str;
     uint32_t call_type_id;
     uint32_t call_aux_type_id;
     uint32_t try_temp_slot;

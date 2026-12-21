@@ -876,9 +876,9 @@ status = "accepted"
 [[feature]]
 id = "diag.E0314"
 summary = "Invalid operator operand types"
-spec = ["09.2", "03.3", "04.20"]
+spec = ["09.2", "03.3", "04.18", "04.20"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0314_operator_operands.agr", "tests/conformance/diagnostics/e0314_compound_target.agr", "tests/conformance/diagnostics/e0314_compound_rhs.agr", "tests/conformance/diagnostics/e0314_bitwise_mixed.agr", "tests/conformance/diagnostics/e0314_bitwise_bool.agr", "tests/conformance/diagnostics/e0314_bitwise_not_operand.agr", "tests/conformance/diagnostics/e0314_bitwise_shift_mixed.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_target.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_rhs.agr", "tests/conformance/diagnostics/e0314_float_mixed_int.agr", "tests/conformance/diagnostics/e0314_float_f32_f64.agr", "tests/conformance/diagnostics/e0314_float_mod.agr", "tests/conformance/diagnostics/e0314_float_bitwise.agr", "tests/conformance/diagnostics/e0314_float_unary_bitnot.agr", "tests/conformance/diagnostics/e0314_float_eq_mixed.agr", "tests/conformance/diagnostics/e0314_float_compound_op.agr", "tests/conformance/diagnostics/e0314_float_compound_rhs.agr"]
+tests = ["tests/conformance/diagnostics/e0314_operator_operands.agr", "tests/conformance/diagnostics/e0314_compound_target.agr", "tests/conformance/diagnostics/e0314_compound_rhs.agr", "tests/conformance/diagnostics/e0314_bitwise_mixed.agr", "tests/conformance/diagnostics/e0314_bitwise_bool.agr", "tests/conformance/diagnostics/e0314_bitwise_not_operand.agr", "tests/conformance/diagnostics/e0314_bitwise_shift_mixed.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_target.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_rhs.agr", "tests/conformance/diagnostics/e0314_float_mixed_int.agr", "tests/conformance/diagnostics/e0314_float_f32_f64.agr", "tests/conformance/diagnostics/e0314_float_mod.agr", "tests/conformance/diagnostics/e0314_float_bitwise.agr", "tests/conformance/diagnostics/e0314_float_unary_bitnot.agr", "tests/conformance/diagnostics/e0314_float_eq_mixed.agr", "tests/conformance/diagnostics/e0314_float_compound_op.agr", "tests/conformance/diagnostics/e0314_float_compound_rhs.agr", "tests/conformance/diagnostics/e0314_string_order_mixed.agr", "tests/conformance/diagnostics/e0314_string_order_bool.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1573,9 +1573,9 @@ status = "accepted"
 [[feature]]
 id = "diag.E0344"
 summary = "Invalid index or size"
-spec = ["09.2", "04.17"]
+spec = ["09.2", "04.17", "04.18"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0344_index_type.agr"]
+tests = ["tests/conformance/diagnostics/e0344_index_type.agr", "tests/conformance/diagnostics/e0344_string_index_base.agr", "tests/conformance/diagnostics/e0344_string_index_type.agr", "tests/conformance/diagnostics/e0344_string_index_i32.agr", "tests/conformance/diagnostics/e0344_string_index_assign.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1609,7 +1609,7 @@ id = "diag.R0011"
 summary = "String index out of bounds trap"
 spec = ["09.3", "04.18"]
 grammar_rules = []
-tests = ["tests/conformance/runtime/trap_string_oob.agr"]
+tests = ["tests/conformance/runtime/trap_string_oob.agr", "tests/conformance/runtime/trap_string_index_oob.agr", "tests/conformance/runtime/trap_string_index_negative.agr", "tests/conformance/runtime/trap_string_index_empty.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1940,6 +1940,15 @@ grammar_rules = []
 tests = ["tests/conformance/diagnostics/e0353_float_overflow_f32.agr", "tests/conformance/diagnostics/e0353_float_overflow_f64.agr", "tests/conformance/diagnostics/e0353_float_underflow_f32.agr", "tests/conformance/diagnostics/e0353_neg_float_overflow.agr"]
 status = "accepted"
 
+[[feature]]
+id = "semantics.string_index_ops"
+summary = "String byte indexing s[i] -> i32 (i64 index, R0011 bounds, immutable) and bytewise lexicographic ordering comparisons < <= > >= on str (unsigned bytes, prefix shorter is less); str equality already existed"
+spec = ["03.17", "04.18", "03.3", "04.7", "03.15", "04.17"]
+grammar_rules = []
+tests = ["tests/conformance/semantics/string_index.agr", "tests/conformance/semantics/string_ordering.agr", "tests/conformance/optimizer/string_ops_folding.agr", "tests/conformance/runtime/trap_string_index_oob.agr", "tests/conformance/runtime/trap_string_index_negative.agr", "tests/conformance/runtime/trap_string_index_empty.agr", "tests/conformance/diagnostics/e0344_string_index_base.agr", "tests/conformance/diagnostics/e0344_string_index_type.agr", "tests/conformance/diagnostics/e0344_string_index_i32.agr", "tests/conformance/diagnostics/e0344_string_index_assign.agr", "tests/conformance/diagnostics/e0314_string_order_mixed.agr", "tests/conformance/diagnostics/e0314_string_order_bool.agr"]
+status = "accepted"
+note = "VM/native/reference parity, optimizer literal folding, formatter round-trip, LSP hover, tree-sitter corpus, and unit coverage are in tests/run-tests.sh, tests/optimizer, tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, grammar/tree-sitter/test/corpus/string_ops.txt, and tests/unit/test_core.c. String interpolation and format macros remain deferred (deferred.string_index_ops)."
+
 # ---------------------------------------------------------------------------
 # Deferred features (not in M4; see spec/00.6)
 # ---------------------------------------------------------------------------
@@ -2009,12 +2018,12 @@ note = "Lexical reference locals (memory.reference_locals) and non-escaping refe
 
 [[feature]]
 id = "deferred.string_index_ops"
-summary = "String indexing operator, ordering comparisons, interpolation/format macros"
+summary = "String interpolation and format macros (string indexing and ordering comparisons are now accepted)"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M4 provides str_len/str_byte/str_slice/str_concat/str_eq builtins; str == and != are accepted while string indexing and ordering comparisons remain E0314."
+note = "String indexing s[i] and ordering comparisons < <= > >= on str are accepted (semantics.string_index_ops); interpolation and format macros remain deferred."
 
 [[feature]]
 id = "packages.remote_sources"

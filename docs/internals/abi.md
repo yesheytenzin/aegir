@@ -31,7 +31,9 @@ by `rt_abi_check`.
 
 String bytes are stored in a process-lifetime/allocated buffer with explicit
 length; `str` values are immutable views. Arbitrary string bytes (including
-NUL) are valid; `str_eq` compares lengths+bytes; `str_byte` returns `0..255`.
+NUL) are valid; `rt_str_eq` compares lengths+bytes; `rt_str_cmp` compares
+unsigned bytes lexicographically (shorter prefix first); `rt_str_byte`/`s[i]`
+return `0..255` at a byte offset (out-of-range traps `R0011`).
 
 ## Runtime symbols (ABI 5)
 
@@ -46,7 +48,8 @@ trap frame/location registration (`rt_frame_enter`, `rt_frame_exit`,
 `rt_set_loc`), printing (`rt_print_i32`, `rt_print_f32`, `rt_print_f64`
 with `rt_format_f32`/`rt_format_f64`, `rt_print_str`, `rt_print_nl`,
 `rt_eprint_*`), allocation/strings/buffers (`rt_str_concat`, `rt_str_slice`,
-`rt_str_from_i64`, `rt_buf_new`, `rt_buf_reserve`, `rt_buf_free`,
+`rt_str_cmp`, `rt_str_eq`, `rt_str_byte_fast`, `rt_str_from_i64`,
+`rt_buf_new`, `rt_buf_reserve`, `rt_buf_free`,
 `rt_slot_load`, `rt_slot_store`, `rt_alloc`), concurrency (`rt_chan_*`,
 `rt_mutex_*`, `rt_atomic_*`, `rt_thread_*`), and FFI argument/return bridging
 helpers. `rt_abi_check(int version)` aborts/reports on mismatch.

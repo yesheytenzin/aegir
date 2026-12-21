@@ -353,11 +353,14 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
                op == BC_BITNOT_U32 || op == BC_BITNOT_U64) {
         net = 0;
     } else if (op == BC_EQ_BOOL || op == BC_NE_BOOL ||
-               op == BC_EQ_STR || op == BC_NE_STR) {
+               op == BC_EQ_STR || op == BC_NE_STR ||
+               op == BC_LT_STR || op == BC_LE_STR ||
+               op == BC_GT_STR || op == BC_GE_STR) {
         net = -1;
     } else if (op == BC_ARRAY_NEW) {
         net = 1 - (int32_t)mod->types[ins->operand].array_len;
-    } else if (op == BC_ARRAY_GET || op == BC_ARRAY_GET_NC) {
+    } else if (op == BC_ARRAY_GET || op == BC_ARRAY_GET_NC ||
+               op == BC_STR_GET) {
         net = -1;
     } else if (op == BC_ARRAY_SET_LOCAL || op == BC_ARRAY_SET_LOCAL_NC) {
         net = -2;
@@ -641,11 +644,18 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
                     analysis_free(out); *err = "type stack underflow";
                     return false; }
                 nd -= 2; scratch[nd++] = TID_BOOL;
-            } else if (op == BC_EQ_STR || op == BC_NE_STR) {
+            } else if (op == BC_EQ_STR || op == BC_NE_STR ||
+                       op == BC_LT_STR || op == BC_LE_STR ||
+                       op == BC_GT_STR || op == BC_GE_STR) {
                 if (nd < 2) { free(scratch); free(next); free(queue2);
                     analysis_free(out); *err = "type stack underflow";
                     return false; }
                 nd -= 2; scratch[nd++] = TID_BOOL;
+            } else if (op == BC_STR_GET) {
+                if (nd < 2) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                nd -= 2; scratch[nd++] = TID_I32;
             } else if (op == BC_ARRAY_NEW) {
                 const BcTypeDef *td = &mod->types[ins.operand];
                 if (nd < (int32_t)td->array_len) { free(scratch);
@@ -934,6 +944,7 @@ static bool instr_may_trap(const BcInstr *ins) {
     case BC_CALL: case BC_CALL_BUILTIN: case BC_SPAWN:
     case BC_CONTRACT_CHECK: case BC_TRAP_INTERNAL:
     case BC_ARRAY_GET: case BC_ARRAY_SET_LOCAL:
+    case BC_STR_GET:
     case BC_SLOT_LOAD: case BC_SLOT_STORE:
         return true;
     default:
@@ -1943,6 +1954,17 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                         d - 2, neg, d - 2, d - 2, d - 1, d - 1);
                 break;
             }
+            case BC_LT_STR:
+            case BC_LE_STR:
+            case BC_GT_STR:
+            case BC_GE_STR: {
+                const char *cop = op == BC_LT_STR ? "<"
+                                  : op == BC_LE_STR ? "<="
+                                  : op == BC_GT_STR ? ">" : ">=";
+                buf_fmt(b, "    ag_s[%d].b = (rt_str_cmp(ag_s[%d].str.ptr, ag_s[%d].str.len, ag_s[%d].str.ptr, ag_s[%d].str.len) %s 0);\n",
+                        d - 2, d - 2, d - 2, d - 1, d - 1, cop);
+                break;
+            }
             case BC_ARRAY_NEW: {
                 const BcTypeDef *td = &mod->types[ins.operand];
                 uint32_t k;
@@ -1971,6 +1993,10 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 buf_str(b, " = ag_t.d[ag_i]; }\n");
                 break;
             }
+            case BC_STR_GET:
+                buf_fmt(b, "    { ag_str ag_sv = ag_s[%d].str; int64_t ag_i = ag_s[%d].i64; ag_s[%d].i32 = rt_str_byte_fast(ag_sv.ptr, ag_sv.len, ag_i); }\n",
+                        d - 2, d - 1, d - 2);
+                break;
             case BC_ARRAY_SET_LOCAL:
             case BC_ARRAY_SET_LOCAL_NC: {
                 const BcTypeDef *td = &mod->types[ins.operand];

@@ -1,0 +1,30 @@
+// test: string byte indexing (valid, edge, empty, UTF-8 bytes)
+// expect: 6
+// expect: 104 195 169 111 0
+// expect: 0
+// expect: 195 169
+// expect: 98
+// expect: 99
+// expect: 120
+// expect: 122
+i32 main() {
+    str s = "héllo";
+    print_i64(str_len(s)); print_nl();
+    print_i32(s[0]); print_str(" ");
+    print_i32(s[1]); print_str(" ");
+    print_i32(s[2]); print_str(" ");
+    print_i32(s[5]); print_str(" ");
+    print_i32("\0"[0]); print_nl();
+    str empty = "";
+    print_i64(str_len(empty)); print_nl();
+    str view = str_slice(s, 1, 2);
+    print_i32(view[0]); print_str(" "); print_i32(view[1]); print_nl();
+    str joined = str_concat("a", "bc");
+    print_i32(joined[1]); print_nl();
+    i64 last = str_len(joined) - 1;
+    print_i32(joined[last]); print_nl();
+    str lit = "xyz";
+    print_i32(lit[0]); print_nl();
+    print_i32(lit[2]); print_nl();
+    return 0;
+}

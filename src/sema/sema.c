@@ -2597,7 +2597,10 @@ static bool synth_rel_eq_chain(Sema *s, Expr *e, bool is_equality,
                 return false;
             }
         } else {
-            if (stype_is_intlike(s, &left) && stype_is_intlike(s, &b)) {
+            if (left.kind == SK_REAL && left.type == TID_STR &&
+                b.kind == SK_REAL && b.type == TID_STR) {
+                /* str < <= > >= str: bytewise lexicographic ordering */
+            } else if (stype_is_intlike(s, &left) && stype_is_intlike(s, &b)) {
                 TypeId ty = TID_INVALID;
                 bool untyped = false;
                 if (!unify_int_pair(s, left_expr, &left, rhs, &b, op_off,
@@ -3533,13 +3536,20 @@ static bool synth(Sema *s, Expr *e, SType *out) {
             return false;
         }
         if (base_st.kind != SK_REAL ||
-            type_kind(s, base_st.type) != TY_ARRAY) {
+            (type_kind(s, base_st.type) != TY_ARRAY &&
+             type_kind(s, base_st.type) != TY_STR)) {
             diag_set(s->diag, E0344, e->u.index.bracket_offset,
-                     "indexing requires an array value");
+                     "indexing requires an array or str value");
             return false;
         }
         if (!check_expr(s, e->u.index.index, TID_I64, E0344, SIZE_MAX)) {
             return false;
+        }
+        if (type_kind(s, base_st.type) == TY_STR) {
+            e->index_is_str = true;
+            set_real(e, TID_I32);
+            *out = make_real(TID_I32);
+            return true;
         }
         elem = type_def(s, base_st.type)->base;
         e->array_type = (uint32_t)base_st.type;
@@ -3689,12 +3699,30 @@ static bool const_eval_binary(Sema *s, BinOp op, size_t off,
             const_set_bool(out, op == BIN_EQ ? eq : !eq);
             return true;
         }
-        if (a->kind == CONST_STR && b->kind == CONST_STR &&
-            (op == BIN_EQ || op == BIN_NE)) {
-            bool eq = a->str_len == b->str_len &&
-                      (a->str_len == 0 ||
-                       memcmp(a->str, b->str, a->str_len) == 0);
-            const_set_bool(out, op == BIN_EQ ? eq : !eq);
+        if (a->kind == CONST_STR && b->kind == CONST_STR) {
+            size_t n = a->str_len < b->str_len ? a->str_len : b->str_len;
+            size_t i;
+            int cmp = 0;
+            for (i = 0; i < n; i++) {
+                uint8_t ac = a->str != NULL ? a->str[i] : 0;
+                uint8_t bc = b->str != NULL ? b->str[i] : 0;
+                if (ac != bc) {
+                    cmp = ac < bc ? -1 : 1;
+                    break;
+                }
+            }
+            if (cmp == 0) {
+                cmp = a->str_len < b->str_len ? -1
+                      : a->str_len > b->str_len ? 1 : 0;
+            }
+            switch (op) {
+            case BIN_EQ: const_set_bool(out, cmp == 0); break;
+            case BIN_NE: const_set_bool(out, cmp != 0); break;
+            case BIN_LT: const_set_bool(out, cmp < 0); break;
+            case BIN_LE: const_set_bool(out, cmp <= 0); break;
+            case BIN_GT: const_set_bool(out, cmp > 0); break;
+            default: const_set_bool(out, cmp >= 0); break;
+            }
             return true;
         }
         if (a->kind != CONST_INT || b->kind != CONST_INT) {

@@ -36,7 +36,8 @@ subset**:
   replacement, parameter, and return move/release parity; nested
   drop-in-aggregate rejection; `self` exemption).
 * Expressions: integer/bool/string literals, variables, field access, array
-  literals/indexing, struct literals, enum constructors `Enum::Variant` /
+  literals/indexing (arrays only; `str` indexing and ordering are host-only,
+  see below), string builtins, struct literals, enum constructors `Enum::Variant` /
   `Enum::Variant(args...)`, unary `-`/`!`/`*` (parameter-reference scalar
   dereference), binary arithmetic, comparison,
   equality (`str` included), short-circuit `&&`/`||`, explicit casts, calls,
@@ -72,7 +73,10 @@ subset**:
   generic stdlib collections), static contract verification, reference
   locals/fields/returns (scalar `*p` for parameter references is accepted),
   floating point,
-  slices/raw pointers, mutable globals and module `const` declarations
+  string indexing (`s[i]`) and string ordering comparisons (`< <= > >=` on
+  `str`; the host accepts them per §03.17/§04.18, while bootstrap rejects
+  them with `E0344`/`E0314`), slices/raw pointers, mutable globals and module
+  `const` declarations
   (the host accepts module constants per §06.13; bootstrap rejects them),
   bitwise/shift operators,
   closures/lambdas, `export` definitions, and host-side tooling (`lang verify`, `fmt`,

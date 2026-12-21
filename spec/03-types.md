@@ -265,12 +265,14 @@ result semantics are in §04.20.
 
 **Relational `< <= > >=`**:
 For integer operands, `unify_int(synth(lhs), synth(rhs))`; both operands MUST
-be integers of one type (not bool, not str). For floating-point operands,
+be integers of one type (not bool). For floating-point operands,
 `unify_float`; both operands MUST be floats of one type. If the unified result
 is `Untyped`, both operands are additionally checked as `i32` (a literal
 outside `i32` range reports `E0317` at that literal); if it is `UntypedFloat`,
-both operands are checked as `f64` (`E0353` on range). Mixing integers and
-floats is `E0314`. Result: `bool`.
+both operands are checked as `f64` (`E0353` on range). For string operands,
+both operands MUST be `str` (`str` ordering is bytewise lexicographic per
+§04.7). Mixing integers and floats, mixing `str` with any non-`str` type, or
+comparing `bool`/aggregates is `E0314` at the operator. Result: `bool`.
 
 **Equality `== !=`**:
 * `bool == bool`, `bool != bool`: result `bool`.
@@ -706,9 +708,11 @@ M0 codes `E0301`–`E0319` retain their meaning with these extensions:
 `E0302` duplicate declaration now also covers duplicate type names, struct
 fields, enum variants, duplicate struct-literal fields, and duplicate match
 pattern bindings; `E0303` unknown type includes unknown user type names;
-`E0314` invalid operand type for operators still rejects struct/enum/ref/str
-operands; `E0319` void outside return positions includes void fields and void
-enum payloads and references to `void`.
+`E0314` invalid operand type for operators still rejects struct/enum/ref
+operands and invalid `str` operand combinations (while `==`/`!=` and
+`< <= > >=` on two `str` operands are accepted); `E0319` void outside return
+positions includes void fields and void enum payloads and references to
+`void`.
 
 M1 adds:
 
@@ -804,11 +808,14 @@ contiguously.
 * The array literal `[e0, e1, ...]` requires an expected array type of the
   same length (`E0344` at `[` otherwise) and each element is checked against
   the element type in source order.
-* Indexing `base[index]` requires an array `base` (`E0344` at `[` otherwise;
-  str indexing is not supported) and an `i64`-typed index (`E0344` at the
-  index expression otherwise). A negative index or index `>= N` traps
-  `R0010` in VM, reference, and native execution. Indexed assignment
-  `base[index] = value` requires the same types and mutability as a field
+* Indexing `base[index]` requires an array or `str` `base` (`E0344` at `[`
+  otherwise) and an `i64`-typed index (`E0344` at the index expression
+  otherwise). For an array base, the result is the element type and a negative
+  index or index `>= N` traps `R0010` in VM, reference, and native execution.
+  For a `str` base, the result is `i32` (`0..255`) and a negative index or
+  index `>= str_len(base)` traps `R0011`; `str` indexing is immutable
+  (§03.17). Indexed assignment `base[index] = value` requires an array base
+  (`E0344` for a `str` base) and the same types and mutability as a field
   assignment; out-of-bounds is `R0010` before any store.
 * Element evaluation/read order is left-to-right: `base` is evaluated before
   `index` (base is usually a simple local/field chain); the index is
@@ -870,6 +877,18 @@ The M4 builtin functions added in §03.2 have the following typing:
   truncation).
 * `str_eq(str, str) -> bool`: byte-wise equality (equivalent to `==`/`!=` on
   `str`).
+* `s[i]` (string indexing operator): `s` MUST be `str` and `i` MUST be `i64`
+  (`E0344` at `[` for a non-array/non-`str` base, `E0344` at the index
+  expression for a non-`i64` index); the result is `i32` (`0..255`), the
+  unsigned byte at byte offset `i`. Indexing is byte-oriented (UTF-8 encoded
+  bytes, consistent with `str_byte`/`str_slice`), evaluated left-to-right
+  (`s` then `i`), and traps `R0011` when `i < 0` or `i >= str_len(s)`.
+  Strings are immutable, so `s[i] = v` and `s[i] += v` are `E0344` at `[`.
+* Ordering `< <= > >=` on two `str` operands yields `bool` and compares the
+  decoded byte sequences lexicographically as unsigned bytes with a shorter
+  proper prefix ordered before a longer string (§04.7); any mixed
+  `str`/non-`str` or non-`str`/non-integer operand pair is `E0314` at the
+  operator. Equality `==`/`!=` remains byte-wise equality (`str_eq`).
 * `assert(bool) -> void`: if false, traps `R0012`; true has no effect.
 * `eprint_str(str)` / `eprint_nl()`: write bytes plus optional newline to
   standard error; deterministic relative to `print_*` ordering within one

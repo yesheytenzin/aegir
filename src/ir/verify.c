@@ -579,6 +579,11 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
             break;
         case BC_EQ_STR:
         case BC_NE_STR:
+        case BC_LT_STR:
+        case BC_LE_STR:
+        case BC_GT_STR:
+        case BC_GE_STR:
+        case BC_STR_GET:
             if (ins->operand != 0 || ins->imm != 0) {
                 return vfail(err, "unexpected instruction operand");
             }
@@ -1014,12 +1019,23 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                         goto cleanup;
                     }
                 }
-            } else if (op == BC_EQ_STR || op == BC_NE_STR) {
+            } else if (op == BC_EQ_STR || op == BC_NE_STR ||
+                       op == BC_LT_STR || op == BC_LE_STR ||
+                       op == BC_GT_STR || op == BC_GE_STR) {
                 if (!v_pop_expect(&v, &out_head, TID_STR, err) ||
                     !v_pop_expect(&v, &out_head, TID_STR, err)) {
                     goto cleanup;
                 }
                 if (!v_push(&v, &out_head, TID_BOOL)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_STR_GET) {
+                if (!v_pop_expect(&v, &out_head, TID_I64, err) ||
+                    !v_pop_expect(&v, &out_head, TID_STR, err)) {
+                    goto cleanup;
+                }
+                if (!v_push(&v, &out_head, TID_I32)) {
                     (void)vfail(err, "verifier node overflow");
                     goto cleanup;
                 }

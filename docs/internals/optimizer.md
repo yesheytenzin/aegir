@@ -38,7 +38,12 @@ module:
      `x * 0`, `x % 1`). Float constants are folded with the same
      round-to-nearest-even, canonical NaN, signed-zero, and non-trapping
      division-by-zero helpers as runtime execution; float identities are
-     never elided.
+     never elided. Two literal string pushes compared with `eq_str`/`ne_str`/
+     `lt_str`/`le_str`/`gt_str`/`ge_str` fold to a `push_bool` using the same
+     bytewise unsigned lexicographic comparison as runtime; a literal string
+     push, constant `i64` index, and `str_get` fold to `push_i32` only when
+     the index is in range, so out-of-range literal indexing retains its
+     `R0011` trap.
    * **DCE** (`pass_dce`): reachability from pc 0, removal of unreachable/NOP
      instructions, and jump remapping.
    * **Local copy/constant forwarding and scalar replacement**

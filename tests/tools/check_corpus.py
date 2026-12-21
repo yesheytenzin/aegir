@@ -88,6 +88,8 @@ if tree_sitter:
                 ROOT / "examples/tour/m3_tour.agr",
                 ROOT / "examples/patterns/ffi.agr",
                 ROOT / "tests/conformance/m4/generics_option_result.agr",
+                ROOT / "tests/conformance/semantics/string_index.agr",
+                ROOT / "tests/conformance/semantics/string_ordering.agr",
             ]
             for f in parse_targets:
                 r = subprocess.run([tree_sitter, "parse", str(f)], cwd=dst,

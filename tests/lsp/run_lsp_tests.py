@@ -569,6 +569,46 @@ i32 main() {
               repr(cnames))
         c.notify("textDocument/didClose", {"textDocument": {"uri": const_uri}})
 
+        # 10d. String indexing and ordering: clean diagnostics and hover.
+        str_text = (
+            "i32 main() {\n"
+            "    str s = \"abc\";\n"
+            "    i32 b = s[0];\n"
+            "    bool ok = s < \"abd\";\n"
+            "    print_i32(b); print_nl();\n"
+            "    print_bool(ok); print_nl();\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        str_path = td / "strings.agr"
+        str_path.write_text(str_text, encoding="utf-8")
+        str_uri = f"file://{str_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": str_uri, "languageId": "aegir", "version": 1,
+            "text": str_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == str_uri)
+        check("string-ops-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        slines = str_text.splitlines()
+        idx_line = next(i for i, l in enumerate(slines) if "s[0]" in l)
+        idx_col = slines[idx_line].index("[")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": str_uri},
+            "position": {"line": idx_line, "character": idx_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-string-index", "i32" in hv, repr(r))
+        cmp_line = next(i for i, l in enumerate(slines) if "s <" in l)
+        cmp_col = slines[cmp_line].index("<")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": str_uri},
+            "position": {"line": cmp_line, "character": cmp_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-string-order", "bool" in hv, repr(r))
+        c.notify("textDocument/didClose", {"textDocument": {"uri": str_uri}})
+
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")
         check("shutdown-result", r.get("result") is None and "error" not in r, repr(r))

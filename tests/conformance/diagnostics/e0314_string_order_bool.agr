@@ -1,0 +1,8 @@
+// test: e0314_string_order_bool
+// expect-error: E0314
+// expect-error-span: 6:16-6:18
+i32 main() {
+    str s = "abc";
+    bool b = s <= true;
+    return 0;
+}

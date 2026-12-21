@@ -7,6 +7,28 @@ All notable changes to Aegir are documented here. Versions use
 
 ### Added
 
+- Deferred string operator slice: string byte indexing `s[i]` and bytewise
+  lexicographic ordering comparisons `< <= > >=` on `str`. `s[i]` requires a
+  `str` base and `i64` index (`E0344` at `[` for a non-array/non-`str` base or
+  index assignment, at the index expression for a non-`i64` index), yields the
+  `i32` byte `0..255`, follows the existing byte-oriented UTF-8 model of
+  `str_byte`/`str_slice`, is immutable, and traps `R0011` for negative or
+  `>= str_len` indices. String ordering compares unsigned bytes
+  lexicographically (shorter proper prefix first), returns `bool`, never
+  traps, distinguishes `==`/`!=` equality (`str_eq`) from ordering, and
+  rejects mixed `str`/non-`str` or non-numeric operands with `E0314` at the
+  operator. Implemented across sema/AST, IR lowering and appended bytecode
+  opcodes (`str_get`, `lt_str`/`le_str`/`gt_str`/`ge_str`) with
+  verifier/analyzer/optimizer support (peephole folding of literal string
+  comparisons and in-range literal string indexing while preserving `R0011`
+  traps), VM, native C emitter (`rt_str_byte_fast`), runtime helper
+  `rt_str_cmp`, Python reference interpreter, and constant-expression folding.
+  Updated formatter/LSP round-trip and hover tests, tree-sitter corpus,
+  EBNF/grammar prose, spec/features/budgets/diagnostic/error/reference/runtime/
+  ABI/optimizer/bootstrap docs, and added conformance, diagnostic, trap,
+  optimizer, unit, tool, and LSP tests. String interpolation/format macros
+  remain deferred (`deferred.string_index_ops`); the bootstrap subset continues
+  to exclude the new string operators, and the stage0 source pin is refreshed.
 - Deferred declarations (module constants): top-level immutable compile-time
   constants `const NAME: Type = expr;` with mandatory explicit types (`bool`,
   `i32`, `i64`, `u32`, `u64`, `str`). Supported initializers are literals,

@@ -127,7 +127,7 @@ detail wording after a base message for some diagnostics. Host-only checks not
 implemented by the subset compiler include `E0312` missing return, `E0316`
 function name used as a value, `E0340` cyclic import, generic-syntax `E0342`
 errors beyond `slot_load`/`slot_store` type arguments, `E0347` removed syntax,
-`E0348` error propagation, `E0351` attributes, module constants (`const`, host-only), and package codes
+`E0348` error propagation, `E0351` attributes, module constants (`const`, host-only), string indexing/ordering (host-only; bootstrap rejects `s[i]` with `E0344` and `str` ordering with `E0314`), and package codes
 `E0345`/`E0346`. Some spans are approximated at the enclosing token where the
 bootstrap AST lacks finer provenance (e.g. duplicate match-arm binding reports
 the arm variant token). Subset compile metrics are printed by the lane: the

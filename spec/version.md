@@ -115,7 +115,11 @@ vertical slice adds IEEE-754 `f32`/`f64` types, decimal float literals,
 arithmetic/comparison/cast semantics, FFI/layout support, and
 `print_f32`/`print_f64` (with mutable globals, block-scope constants, and
 prototypes still deferred); see `spec/06-declarations.md` §06.13,
-`spec/04-expressions.md` §04.21, and `spec/diagnostics.md`.
+`spec/04-expressions.md` §04.21, and `spec/diagnostics.md`. The deferred
+string slice accepts byte indexing `s[i]` (`i64` index, `i32` byte result,
+`R0011` bounds) and bytewise lexicographic ordering `< <= > >=` on `str`
+(reusing `E0344`/`E0314`), while string interpolation/format macros remain
+deferred (`spec/00-overview.md` §00.6, §03.17, §04.18).
 
 ## §V.4 Change history
 

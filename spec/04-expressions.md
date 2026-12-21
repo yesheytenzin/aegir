@@ -302,15 +302,21 @@ rounds the exact mathematical result once to the operand/target type.
 ## §04.7 Comparisons and equality
 
 * **Relational `< <= > >=`** require two operands of the same integer or
-  float type after literal resolution (§03.3). Signed integer types compare
-  mathematically (e.g. `-1 < 0` is true); unsigned integer types compare
-  mathematically (e.g. `u32 4294967295 > 0` is true). Floats compare by IEEE
-  order: any ordered comparison with NaN is `false`; `-0.0` equals `+0.0`;
-  `-∞ < finite < +∞`. They produce `bool`, never trap, and have no side
-  effects other than operand evaluation. Mixed types (including integer vs
-  float and `f32` vs `f64`), `bool` operands, and `str` operands are `E0314`.
-  Both operands are always evaluated (left then right) before the comparison
-  result is produced.
+  float type after literal resolution (§03.3), or two `str` operands. Signed
+  integer types compare mathematically (e.g. `-1 < 0` is true); unsigned
+  integer types compare mathematically (e.g. `u32 4294967295 > 0` is true).
+  Floats compare by IEEE order: any ordered comparison with NaN is `false`;
+  `-0.0` equals `+0.0`; `-∞ < finite < +∞`. Strings compare bytewise
+  lexicographically over the decoded bytes interpreted as unsigned 0..255:
+  compare bytes from offset 0, the first differing byte decides the order,
+  and if one byte sequence is a proper prefix of the other the shorter string
+  is less (`"abc" < "abd"`, `"abc" < "abcd"`, `"\0" < "a"`, `"é" > "z"`
+  because `0xC3 > 0x7A`). Equal byte sequences satisfy `<=` and `>=` but not
+  `<` or `>`. They produce `bool`, never trap, and have no side effects other
+  than operand evaluation. Mixed types (including integer vs float and `f32`
+  vs `f64`), `bool` operands, and `str` mixed with a non-`str` type are
+  `E0314` at the operator. Both operands are always evaluated (left then
+  right) before the comparison result is produced.
 * **Equality `== !=`** produce `bool` and never trap. Valid operand pairs:
   * integers of the same type after literal resolution (including a literal
     unified to the other operand's type), compared mathematically — signed and
@@ -547,24 +553,38 @@ array value whose elements must match the expected array type's element type
 the opening `[`. An empty literal `[]` is always `E0344` because array lengths
 are at least 1.
 
-`base[index]` evaluates `base`, then `index` (an `i64`), checks
-`0 <= index < len` (trapping `R0010` on failure), and loads the element.
-Indexed assignment `base[index] = rhs` evaluates `base`, `index`, then `rhs`
-left-to-right, performs the same bounds check (`R0010`), and stores the
-element; `base` must be assignable (a local or `&mut`-reachable aggregate, as
-for field assignment). Compound indexed assignment `base[index] += rhs`
-evaluates `index` once, then `rhs`, reads the element after the bounds check,
-and stores the result. Array values are Copy, so reading an array variable
-copies its elements; passing/returning an array copies it.
+`base[index]` evaluates `base`, then `index` (an `i64`). For an array base it
+checks `0 <= index < N` (trapping `R0010` on failure) and loads the element;
+for a `str` base it checks `0 <= index < str_len(base)` (trapping `R0011` on
+failure) and loads the `i32` byte value (§04.18). Indexed assignment
+`base[index] = rhs` evaluates `base`, `index`, then `rhs` left-to-right,
+performs the same bounds check (`R0010`), and stores the element; `base` must
+be assignable (a local or `&mut`-reachable aggregate, as for field assignment),
+and string indexing is not an assignment target (`E0344` at `[`). Compound
+indexed assignment `base[index] += rhs` evaluates `index` once, then `rhs`,
+reads the element after the bounds check, and stores the result. Array values
+are Copy, so reading an array variable copies its elements; passing/returning
+an array copies it.
 
 ## §04.18 String, assertion, eprint, and builder execution
 
 The string/assert/eprint/buf builtins (§03.17) evaluate arguments left-to-right
 before performing their operation:
 
-* `str_len`, `str_eq` are pure.
+* `str_len`, `str_eq`, `str` ordering, and `str` indexing are pure.
 * `str_byte` traps `R0011` on out-of-bounds; the trap report first line is
   `runtime error[R0011]: string index out of bounds`.
+* `s[i]` (string indexing) evaluates `s`, then `i` (an `i64`), checks
+  `0 <= i < str_len(s)` (trapping `R0011` with
+  `runtime error[R0011]: string index out of bounds` on failure), and yields
+  the unsigned byte at byte offset `i` as `i32` (`0..255`). Byte offsets are
+  over the decoded UTF-8 bytes, so multi-byte scalar values are indexed
+  byte-by-byte (consistent with `str_byte`/`str_slice`). Strings are
+  immutable and indexing does not allocate.
+* `s1 < s2`, `s1 <= s2`, `s1 > s2`, `s1 >= s2` compare the two strings
+  bytewise lexicographically over unsigned bytes (shorter proper prefix is
+  less) and yield `bool`; the comparison never traps or allocates. `==`/`!=`
+  remain byte-wise equality (`str_eq` semantics).
 * `str_slice(s, start, count)` traps `R0011` on invalid bounds (`start < 0 ||
   count < 0 || start > len || count > len - start`), then returns a `str`
   view of `count` bytes beginning at `start` (no allocation; the bytes remain
@@ -689,9 +709,10 @@ is reported as a compile-time `E0352` diagnostic at the operator token
 `min / -1` and `min % -1`), division/modulo by zero, and out-of-range or
 negative shift counts. Unsigned arithmetic wraps as in §04.6; bitwise and
 shift results use the N-bit pattern rules of §04.20; comparisons/equality use
-§04.7 including byte-wise `str` equality. Logical `&&`/`||` short-circuit, so
+§04.7 including byte-wise `str` equality and bytewise lexicographic `str`
+ordering. Logical `&&`/`||` short-circuit, so
 an unevaluated operand (for example the right operand of `false && ...`) is
 not evaluated and cannot produce a compile-time trap diagnostic. String
-constants cannot be concatenated at compile time (`str_concat` is a call and
-is `E0352`); only string literals, other string constants, and `==`/`!=`
-between strings are constant string forms.
+constants cannot be concatenated or indexed at compile time (`str_concat` is
+a call and indexing is `E0352`); only string literals, other string constants,
+and comparisons (`== != < <= > >=`) between strings are constant string forms.

@@ -1,0 +1,7 @@
+// test: string index out of bounds trap (index == length)
+// expect-exit: 101
+// expect-stderr: runtime error[R0011]: string index out of bounds
+i32 main() {
+    str s = "abc";
+    return s[3];
+}

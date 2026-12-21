@@ -78,6 +78,18 @@
 #   - prelude item budget set to the existing 8 items (Option, Result, and six
 #     helpers); M5 adds no prelude surface.
 #
+# Deferred string-index/ordering slice update justification
+# (language-blueprint, type-system, spec-and-grammar, simplicity-guard):
+#   - No keyword, grammar production, builtin, compile diagnostic, runtime
+#     trap, lint warning, or prelude budget change. String indexing `s[i]` and
+#     ordering `< <= > >=` reuse existing postfix/relational syntax and the
+#     existing E0344/E0314/R0011 diagnostics/traps; they add appended bytecode
+#     opcodes (`str_get`, `lt_str`/`le_str`/`gt_str`/`ge_str`) and
+#     `rt_str_byte_fast`/`rt_str_cmp` helpers. One accepted feature row
+#     (`semantics.string_index_ops`) is added; `deferred.string_index_ops`
+#     shrinks to interpolation/format macros. The bootstrap subset continues
+#     to exclude the new string operators.
+#
 # M4 update justification (stdlib-design, formatter-and-lint, lsp-and-editors,
 # examples-and-benchmarks-corpus, language-docs, package-manager,
 # simplicity-guard):

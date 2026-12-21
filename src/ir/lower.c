@@ -377,18 +377,22 @@ static BcOp rel_opcode(BinOp op, TypeId t) {
         lower_fail("invalid float relational operator");
     }
     if (op == BIN_LT) {
+        if (t == TID_STR) return BC_LT_STR;
         if (is_signed) return is_32 ? BC_LT_I32 : BC_LT_I64;
         return is_32 ? BC_LT_U32 : BC_LT_U64;
     }
     if (op == BIN_LE) {
+        if (t == TID_STR) return BC_LE_STR;
         if (is_signed) return is_32 ? BC_LE_I32 : BC_LE_I64;
         return is_32 ? BC_LE_U32 : BC_LE_U64;
     }
     if (op == BIN_GT) {
+        if (t == TID_STR) return BC_GT_STR;
         if (is_signed) return is_32 ? BC_GT_I32 : BC_GT_I64;
         return is_32 ? BC_GT_U32 : BC_GT_U64;
     }
     if (op == BIN_GE) {
+        if (t == TID_STR) return BC_GE_STR;
         if (is_signed) return is_32 ? BC_GE_I32 : BC_GE_I64;
         return is_32 ? BC_GE_U32 : BC_GE_U64;
     }
@@ -777,7 +781,8 @@ static void lower_expr(Lower *l, Expr *e) {
                 } else if (op == BIN_LT || op == BIN_LE || op == BIN_GT ||
                            op == BIN_GE) {
                     if (acc_ty != rhs_ty ||
-                        !typekind_is_numeric_kind(lower_type_kind(l, acc_ty))) {
+                        (!typekind_is_numeric_kind(lower_type_kind(l, acc_ty)) &&
+                         acc_ty != TID_STR)) {
                         lower_fail("relational chain type mismatch");
                     }
                     (void)emit(l, rel_opcode(op, acc_ty), 0, 0);
@@ -801,7 +806,11 @@ static void lower_expr(Lower *l, Expr *e) {
         lower_expr(l, e->u.index.base);
         lower_expr(l, e->u.index.index);
         set_loc(l, e->u.index.bracket_offset);
-        (void)emit(l, BC_ARRAY_GET, e->array_type, 0);
+        if (e->index_is_str) {
+            (void)emit(l, BC_STR_GET, 0, 0);
+        } else {
+            (void)emit(l, BC_ARRAY_GET, e->array_type, 0);
+        }
         break;
     case EX_ARRAY_LIT: {
         size_t i;
