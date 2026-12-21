@@ -68,9 +68,10 @@ The TCB is in [`docs/internals/trusted-core.md`](trusted-core.md).
 Production-track Phase 1 adds explicit annotated `unchecked "..." { ... }`
 sites (`E0350`): safe code cannot enter unchecked behavior implicitly, every
 site is reported by `lang audit`, and `waiver: <id>` references must match
-`spec/unchecked-waivers.toml`. The stdlib has one documented waiver site
-(single-owner buffer release); raw pointers/pointer-string/callback FFI remain
-absent. `drop`/`?`/`@repr(c)`/exports are verified by conformance, C interop,
+`spec/unchecked-waivers.toml`. The stdlib documents all three buffer-release
+boundaries (the `stdlib-vec-free-001` waiver for `vec_free` plus inline
+`unchecked` invariant sites in `map_free`/`set_free`); raw
+pointers/pointer-string/callback FFI remain absent. `drop`/`?`/`@repr(c)`/exports are verified by conformance, C interop,
 and tool tests. The allocator/string/buffer primitives live in `librt` and
 are covered by ASan/UBSan and conformance/security tests. Every `extern "C"`
 declaration is recorded as a waiver by `lang verify`. The audit of memory/

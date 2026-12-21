@@ -8,11 +8,14 @@ lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
 ## Scope and rules
 
 * Production-track Phase 1 adds the explicit `unchecked "annotation" {
-  ... }` boundary (`E0350`) with required non-empty invariant/proof or
-  `waiver: <id>` annotation. Every site is reported by `lang audit` and
-  validated against `spec/unchecked-waivers.toml`. The stdlib uses one
-  documented waiver site (`stdlib-vec-free-001` in
-  `stdlib/collections/vec.agr`, the single-owner buffer release); raw pointers
+  ... }` boundary (`E0350`) with required non-empty printable invariant/proof
+  or `waiver: <id>` annotation. Every site is reported by `lang audit` and
+  validated against `spec/unchecked-waivers.toml`; waiver paths match only the
+  exact normalized file or its `realpath` (no suffix spoofing), and annotation
+  bytes must be printable (`\n`/control bytes are invalid). The stdlib uses documented buffer-release boundaries
+  (`stdlib-vec-free-001` in `stdlib/collections/vec.agr` plus inline
+  invariants in `stdlib/collections/map.agr` and
+  `stdlib/collections/set.agr`); raw pointers
   and pointer/string/callback FFI remain absent, so unchecked blocks do not
   disable runtime checks. Safe code cannot enter unchecked behavior without
   the explicit keyword and annotation; no implicit unsafe surface exists.
@@ -43,7 +46,7 @@ lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
 | Linter (`src/tools/lint.c`) | Source files + fix edits | Typed AST only; suppressions require reason; rule codes validated (`W0199`, unknown `--allow/deny` usage exit 2); structured fixes tested to compile; atomic `--fix`; JSON schema deterministic. |
 | Doc tool/tests (`src/tools/doc.c`, `testcmd.c`) | Stdlib doc comments, markdown, test directives, regex | Bounded markdown/code extraction, no shell interpolation, expected-output parsing, temp-dir isolation, per-test timeout, regex compile checked, JSON schema, doc drift check (`lang doc --check`), `--docs` only reads docs/README. |
 | LSP (`src/tools/lsp.c`) | JSON-RPC frames, URIs, edit ranges, in-memory buffers | Content-Length/header/frame bounds (8 MiB), malformed JSON `-32700`, unknown method `-32601`, bad params `-32602`, UTF-16 validation/clamping, incomplete input safe, per-request diagnostics parity with `lang check --json`, stdout protocol-only, logs `$LANG_LSP_LOG`, shared compiler/formatter/lint APIs (no shelling), incremental reparse equality tests. |
-| Packages/cache (`src/tools/pkg.c`, `pkg_artifact.c`, `pkg_archive.c`, `pkg_semver.c`) | `lang.toml`, `lang.lock`, path/git/registry deps, archives, registry indexes, `vendor/`, artifacts/cache dir/env | Bounded parsers (1 MiB manifests/indexes, 64 MiB archives/downloads, 10k entries, 16 MiB entries), unknown/duplicate fields (`E0345`), path/name validation, deterministic semver, cycle/conflict handling, `--locked`/`--offline`, SHA-256 checksum + optional Ed25519 signature verification, tar path-escape/symlink/device rejection, symlink refusal in vendor, atomic concurrent-safe writes, artifact/executable corruption recovery, no build scripts, argv-only `git`/`curl`/`gzip`/`openssl`, adversarial/local-fixture tests in `tests/security` and `tests/tools/run_pkg_phase3_tests.py`. |
+| Packages/cache (`src/tools/pkg.c`, `pkg_artifact.c`, `pkg_archive.c`, `pkg_semver.c`) | `lang.toml`, `lang.lock`, path/git/registry deps, archives, registry indexes, `vendor/`, artifacts/cache dir/env | Bounded parsers (1 MiB manifests/indexes, 64 MiB archives/downloads, 10k entries, 16 MiB entries), unknown/duplicate fields (`E0345`), path/name validation, deterministic semver, cycle/conflict handling, `--locked`/`--offline`, SHA-256 checksum + optional Ed25519 signature verification, tar path-escape/symlink/device rejection, symlink refusal in vendor, atomic concurrent-safe writes, bounded `O_NOFOLLOW` cache reads/hashes (package compiler/CC/`rt.h` identity in cache keys, `--link` cache bypass, cached `run` argument forwarding, monomorphization body SHA-256 validation, compiler-aware interface cache keys), artifact/executable corruption recovery, no build scripts, argv-only `git`/`curl`/`gzip`/`openssl`, adversarial/local-fixture tests in `tests/security` and `tests/tools/run_pkg_phase3_tests.py`. |
 | Security suite (`tests/security/run_security_tests.py`) | Malicious inputs across boundaries | Runs with timeouts under ASan/UBSan: limits, deep nesting, array/string traps, invalid bytecode, emitted-C injection, path/module sanitization, proof-cache tamper/symlink, manifest/lock limits, build-script rejection, dependency path validation, vendor symlink refusal, corrupt cache hash hard fail, stray-file checks. |
 
 ## Findings (M5)

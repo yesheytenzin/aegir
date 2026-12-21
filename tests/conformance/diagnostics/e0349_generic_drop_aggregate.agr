@@ -1,0 +1,17 @@
+// test: generic aggregate containing a drop type cannot be stored in an aggregate
+// expect-error: E0349
+struct Res {
+    i32 id;
+}
+drop Res {
+    print_i32(self.id);
+}
+struct Box[T] {
+    T v;
+}
+struct Holder {
+    Box[Res] b;
+}
+i32 main() {
+    return 0;
+}

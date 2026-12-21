@@ -1070,6 +1070,9 @@ static void hover_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
         for (i = 0; i < e->u.array_lit.count; i++)
             hover_check_expr(c, fn, e->u.array_lit.items[i], pos, hr);
         break;
+    case EX_TRY:
+        hover_check_expr(c, fn, e->u.try_expr.operand, pos, hr);
+        break;
     default:
         break;
     }
@@ -1121,6 +1124,9 @@ static void hover_check_stmt(const AegirCompile *c, FunctionDecl *fn,
         break;
     case ST_EXPR:
         hover_check_expr(c, fn, st->u.expr_s.expr, pos, hr);
+        break;
+    case ST_UNCHECKED:
+        hover_check_stmt(c, fn, st->u.unchecked_s.body, pos, hr);
         break;
     case ST_MATCH:
         hover_check_expr(c, fn, st->u.match_s.scrutinee, pos, hr);
@@ -1192,6 +1198,10 @@ static bool find_local_decl(FunctionDecl *fn, const char *name, size_t len,
                     stack[sp++] = st->u.for_s.body;
                 if (st->u.for_s.step != NULL && sp < 512)
                     stack[sp++] = st->u.for_s.step;
+                break;
+            case ST_UNCHECKED:
+                if (st->u.unchecked_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.unchecked_s.body;
                 break;
             case ST_MATCH:
                 for (k = 0; k < st->u.match_s.narms && sp < 512; k++) {
@@ -1375,6 +1385,9 @@ static void def_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
         for (i = 0; i < e->u.array_lit.count; i++)
             def_check_expr(c, fn, e->u.array_lit.items[i], pos, dr);
         break;
+    case EX_TRY:
+        def_check_expr(c, fn, e->u.try_expr.operand, pos, dr);
+        break;
     default:
         break;
     }
@@ -1416,6 +1429,9 @@ static void def_check_stmt(const AegirCompile *c, FunctionDecl *fn, Stmt *st,
         break;
     case ST_EXPR:
         def_check_expr(c, fn, st->u.expr_s.expr, pos, dr);
+        break;
+    case ST_UNCHECKED:
+        def_check_stmt(c, fn, st->u.unchecked_s.body, pos, dr);
         break;
     case ST_MATCH:
         def_check_expr(c, fn, st->u.match_s.scrutinee, pos, dr);
@@ -1737,6 +1753,10 @@ static void collect_locals_completion(const AegirCompile *c, FunctionDecl *fn,
                     stack[sp++] = st->u.for_s.body;
                 if (st->u.for_s.step != NULL && sp < 512)
                     stack[sp++] = st->u.for_s.step;
+                break;
+            case ST_UNCHECKED:
+                if (st->u.unchecked_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.unchecked_s.body;
                 break;
             case ST_MATCH:
                 for (k = 0; k < st->u.match_s.narms && sp < 512; k++) {

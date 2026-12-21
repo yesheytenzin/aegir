@@ -39,13 +39,15 @@ keeping spec, host, bootstrap, tests, and docs in lockstep.
 Constraints when editing `bootstrap/`:
 
 * The source must stay within the bootstrap subset (`spec/bootstrap.md`
-  §19.1): no generics/type parameters, reference locals/scalar dereference,
-  globals/constants, compound assignment, bitwise/shift operators, floats, or
-  closures. Contracts, enums/`match`, value-only `extern "C"`, and
-  `spawn`/`Thread` are available to compiled programs and may be used by the
-  compiler source, although the current source stays conservative. Use `buf`
-  buffers for dynamic scratch, flat structs (<=16 fields) for state, `&mut`
-  refs only as parameters, and explicit types/initializers.
+  §19.1): no generics/type parameters, reference locals/fields/returns,
+  globals/constants, bitwise/shift operators, floats, or
+  closures. Contracts, enums/`match`, value-only `extern "C"`,
+  `spawn`/`Thread`, `drop`/`unchecked`, compound assignment, and scalar `*p`
+  parameter-reference dereference are available to compiled programs and may
+  be used by the compiler source, although the current source stays
+  conservative. Use `buf` buffers for dynamic scratch, flat structs (<=16
+  fields) for state, `&mut` refs only as parameters, and explicit
+  types/initializers.
 * Keep the host compiler build warning-free and `lang fmt --check`/`lang lint`
   clean on `bootstrap/*.agr`; run those checks in `make gate`.
 * Do not add compiler-private C helpers: use documented builtins/librt. Any
@@ -60,7 +62,9 @@ Constraints when editing `bootstrap/`:
 modules (`io`, `testing`, `os`). `make selfhost-test` compiles/runs it under
 stage1 and stage2, compares emitted C, and checks host fmt/lint/doc. Additional
 parity cases cover enums/match, contracts (including trap-code parity),
-`spawn`, native `extern "C"` interop, negative rejection, and deterministic C
+`spawn`, `drop`/`unchecked`, compound assignment, scalar reference
+dereference, native `extern "C"` interop, negative rejection (including
+invalid dereference/drop-aggregate/unchecked cases), and deterministic C
 emission. To expand std support, first ensure the module uses only subset
 features, then add it to the dual compile/check matrix and update
 `spec/bootstrap.md` §19.4 and `docs/internals/bootstrap.md` (honestly noting

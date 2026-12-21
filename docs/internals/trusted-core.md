@@ -41,8 +41,9 @@ justified by tests, verification, or an explicit waiver.
   checksums; no package build scripts or shell execution.
 * **`unchecked` blocks**: explicit, annotation-gated sites reported by
   `lang audit` and validated against `spec/unchecked-waivers.toml`; the stdlib
-  uses a documented single-owner buffer-release waiver. Raw pointers, C string
-  callback FFI, and ownership transfer remain absent/deferred.
+  documents its single-owner buffer-release boundaries (the vec waiver plus
+  inline map/set invariants). Raw pointers, C string callback FFI, and
+  ownership transfer remain absent/deferred.
 
 ## Changes to the TCB
 

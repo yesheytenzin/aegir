@@ -302,8 +302,10 @@ void map_clear[K, V](&mut Map[K, V] self) {
 /// }
 /// ```
 void map_free[K, V](&mut Map[K, V] self) {
-    buf_free(self.keys);
-    buf_free(self.vals);
+    unchecked "invariant: map_free is the single-owner buffer release boundary" {
+        buf_free(self.keys);
+        buf_free(self.vals);
+    }
     self.len = 0;
     self.cap = 0;
 }

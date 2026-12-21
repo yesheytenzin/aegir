@@ -1,0 +1,13 @@
+struct Holder {
+    buf b;
+}
+void worker(Holder h) {
+}
+i32 main() {
+    Holder h = Holder {
+        b: buf_new()
+    };
+    Thread t = spawn worker(h);
+    join(t);
+    return 0;
+}

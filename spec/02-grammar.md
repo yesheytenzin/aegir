@@ -38,8 +38,9 @@ authoritative and this file is defective. Terminal spellings are defined in
   identifier (`p.x`), or a single dereference of a reference parameter (`*r`).
   The parser parses an expression followed by `=` and accepts it as an
   assignment only if the expression has lvalue syntax; otherwise the offending
-  `=` is reported as `E0202` (expected `;`). No compound assignment,
-  increment/decrement, or chained assignment exists.
+  `=` or compound operator is reported as `E0202` (expected `;`).
+  Compound assignment `+=`, `-=`, `*=`, `/=`, `%=` is a statement form; no
+  increment/decrement or chained assignment exists.
 * A cast `expression as Type` binds tighter than multiplicative operators and
   looser than unary operators; casts chain left-to-right
   (`x as i32 as i64`).
@@ -125,7 +126,8 @@ pattern        = identifier , "::" , identifier ,
 return_stmt    = "return" , [ expression ] , ";" ;
 break_stmt     = "break" , ";" ;
 continue_stmt  = "continue" , ";" ;
-assign_stmt    = lvalue , "=" , expression , ";" ;
+assign_stmt    = lvalue , ( "=" | compound_op ) , expression , ";" ;
+compound_op    = "+=" | "-=" | "*=" | "/=" | "%=" ;
 lvalue         = identifier , { "." , identifier } | "*" , identifier ;
 expr_stmt      = expression , ";" ;
 empty_stmt     = ";" ;
@@ -220,7 +222,7 @@ The normative file `grammar/grammar.ebnf` contains exactly these productions:
 |---|---|
 | `program`, `top_decl`, `extern_decl`, `struct_decl`, `field_decl`, `enum_decl`, `variant_decl`, `function_decl`, `contract_clause`, `param_list`, `param`, `type`, `builtin_type` | §02.2, §06, §11, §13 |
 | `block`, `block_item`, `statement` | §02.3 |
-| `local_decl`, `if_stmt`, `while_stmt`, `loop_clause`, `match_stmt`, `match_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `expr_stmt`, `empty_stmt` | §02.3, §05, §13 |
+| `local_decl`, `if_stmt`, `while_stmt`, `loop_clause`, `match_stmt`, `match_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `compound_op`, `expr_stmt`, `empty_stmt` | §02.3, §05, §13 |
 | `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list` | §02.4, §04, §10 |
 | `int_literal`, `bool_literal`, `string_literal`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01 |
 
@@ -393,7 +395,8 @@ production (total 63 productions):
 * `for_stmt` — `for ( init ; condition ; step ) statement` (§05.13). `init`
   is either a local declaration (including its terminating `;`) or an empty
   `;`; `condition` is a required expression of type `bool`; `step` is optional
-  and is either an lvalue assignment (without trailing `;`) or an expression.
+  and is either an lvalue assignment (including a compound-assignment step
+  such as `i += 1`, without trailing `;`) or an expression.
   The loop body is a `statement` (use a block for multiple statements).
 * `array_literal` — `[ expression { "," expression } ]`, including an empty
   `[]` which parses and is rejected by sema with `E0344` because an array type

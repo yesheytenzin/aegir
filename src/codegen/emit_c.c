@@ -2220,6 +2220,22 @@ static bool header_emit_struct(Buf *b, const Program *prog,
                 (int)sd->name.len, (const char *)sd->name.data,
                 (unsigned)tl.align, (int)sd->name.len,
                 (const char *)sd->name.data);
+        for (fi = 0; fi < td->nfields; fi++) {
+            uint32_t off = 0;
+            if (!layout_struct_field(mod, id, fi, &off, NULL)) {
+                *err = "invalid repr(c) field layout";
+                return false;
+            }
+            buf_fmt(b, "_Static_assert(offsetof(%.*s, %.*s) == %uu, "
+                       "\"Aegir repr(c) field offset: %.*s.%.*s\");\n",
+                    (int)sd->name.len, (const char *)sd->name.data,
+                    (int)sd->fields[fi].name.len,
+                    (const char *)sd->fields[fi].name.data,
+                    (unsigned)off, (int)sd->name.len,
+                    (const char *)sd->name.data,
+                    (int)sd->fields[fi].name.len,
+                    (const char *)sd->fields[fi].name.data);
+        }
         buf_str(b, "#endif\n");
     }
     state[id] = 2u;

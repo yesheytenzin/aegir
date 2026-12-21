@@ -1,0 +1,29 @@
+// test: assignment and compound target evaluation order parity
+// expect: 1
+// expect: 2
+// expect: 1
+// expect: 3
+// expect: 12
+i64 idx() {
+    print_i32(1);
+    print_nl();
+    return 0;
+}
+i32 val() {
+    print_i32(2);
+    print_nl();
+    return 7;
+}
+i32 rv() {
+    print_i32(3);
+    print_nl();
+    return 5;
+}
+i32 main() {
+    i32[2] a = [10, 20];
+    a[idx()] = val();
+    a[idx()] += rv();
+    print_i32(a[0]);
+    print_nl();
+    return 0;
+}

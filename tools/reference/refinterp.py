@@ -376,6 +376,11 @@ class Lexer:
                 if self.i + 1 < n and data[self.i + 1] == 0x2A:
                     self.scan_block_comment(line, col)
                     continue
+                if self.i + 1 < n and data[self.i + 1] == 0x3D:
+                    self.i += 2
+                    self.col += 2
+                    tokens.append(Token("PUNCT", "/=", None, line, col, off))
+                    continue
                 self.i += 1
                 self.col += 1
                 tokens.append(Token("PUNCT", "/", None, line, col, off))
@@ -391,7 +396,8 @@ class Lexer:
                 continue
             # punctuation / operators
             two = data[self.i:self.i + 2]
-            if two in (b"==", b"!=", b"<=", b">=", b"&&", b"||", b"::", b"=>"):
+            if two in (b"==", b"!=", b"<=", b">=", b"&&", b"||", b"::", b"=>",
+                       b"+=", b"-=", b"*=", b"/=", b"%="):
                 self.i += 2
                 self.col += 2
                 tokens.append(Token("PUNCT", two.decode(), None, line, col, off))
@@ -609,10 +615,35 @@ def is_copy_value_type(t):
     return is_array_type(t)
 
 
-def is_send_type(t):
-    if is_ref_type(t) or t == "Thread" or t == "void" or t == "buf":
+def is_send_type(t, structs=None, enums=None, seen=None):
+    if t is None or is_ref_type(t) or t in ("Thread", "void", "buf"):
         return False
-    return is_copy_value_type(t) or is_struct_type(t) or is_enum_type(t)
+    if is_array_type(t):
+        return is_send_type(t[1], structs, enums, seen)
+    if is_struct_type(t) or is_enum_type(t):
+        if structs is None or enums is None:
+            return False
+        if seen is None:
+            seen = set()
+        if t in seen:
+            return False
+        seen.add(t)
+        try:
+            if is_struct_type(t):
+                sd = structs.get(t[1])
+                if sd is None:
+                    return False
+                return all(is_send_type(fd.type_ref.resolved, structs,
+                                        enums, seen)
+                           for fd in sd.fields)
+            ed = enums.get(t[1])
+            if ed is None:
+                return False
+            return all(is_send_type(ptr.resolved, structs, enums, seen)
+                       for vd in ed.variants for ptr in vd.payload)
+        finally:
+            seen.discard(t)
+    return is_copy_value_type(t)
 
 
 def is_ffi_safe_type(t, structs):
@@ -744,11 +775,13 @@ class LocalDecl:
 
 
 class AssignStmt:
-    __slots__ = ("target", "rhs")
+    __slots__ = ("target", "rhs", "op", "op_tok")
 
-    def __init__(self, target, rhs):
+    def __init__(self, target, rhs, op=None, op_tok=None):
         self.target = target
         self.rhs = rhs
+        self.op = op
+        self.op_tok = op_tok
 
 
 class ExprStmt:
@@ -1556,17 +1589,27 @@ class Parser:
             return isinstance(e.operand, Var)
         return False
 
+    def is_compound_op(self, tok):
+        return (tok.kind == "PUNCT" and
+                tok.text in ("+=", "-=", "*=", "/=", "%="))
+
+    def compound_binop(self, tok):
+        if not self.is_compound_op(tok):
+            return None
+        return tok.text[0]
+
     def parse_expr_or_assign(self):
         start = self.cur
         e = self.parse_expression(0)
-        if self.cur.is_punct("="):
-            eq = self.cur
+        if self.cur.is_punct("=") or self.is_compound_op(self.cur):
+            op_tok = self.cur
+            op = self.compound_binop(op_tok)
             if not self.is_syntax_lvalue(e):
-                self.error("E0202", eq, detail="expected ';'")
+                self.error("E0202", op_tok, detail="expected ';'")
             self.advance()
             rhs = self.parse_expression(0)
             self.expect_punct(";")
-            return AssignStmt(e, rhs)
+            return AssignStmt(e, rhs, op, op_tok)
         self.expect_punct(";")
         return ExprStmt(e)
 
@@ -1599,13 +1642,15 @@ class Parser:
     def parse_simple_step(self):
         start = self.cur
         e = self.parse_expression(0)
-        if self.cur.is_punct("="):
+        if self.cur.is_punct("=") or self.is_compound_op(self.cur):
+            op_tok = self.cur
+            op = self.compound_binop(op_tok)
             self.advance()
             rhs = self.parse_expression(0)
             if not self.is_syntax_lvalue(e):
                 self.error("E0202", start,
                            detail="expected assignment target in for step")
-            return AssignStmt(e, rhs)
+            return AssignStmt(e, rhs, op, op_tok)
         return ExprStmt(e)
 
     def parse_for(self, stmt_depth, block_depth):
@@ -1984,6 +2029,121 @@ class Sema:
         sd = self.structs.get(t[1])
         return sd is not None and getattr(sd, "drop_fn", None) is not None
 
+    def type_contains_drop(self, t, seen=None):
+        if is_array_type(t):
+            return self.type_contains_drop(t[1], seen)
+        if is_struct_type(t):
+            if seen is None:
+                seen = set()
+            if t in seen:
+                return False
+            seen.add(t)
+            sd = self.structs.get(t[1])
+            if sd is None:
+                seen.discard(t)
+                return False
+            if getattr(sd, "drop_fn", None) is not None:
+                seen.discard(t)
+                return True
+            try:
+                return any(self.type_contains_drop(fd.type_ref.resolved, seen)
+                           for fd in sd.fields)
+            finally:
+                seen.discard(t)
+        if is_enum_type(t):
+            if seen is None:
+                seen = set()
+            if t in seen:
+                return False
+            seen.add(t)
+            ed = self.enums.get(t[1])
+            if ed is None:
+                seen.discard(t)
+                return False
+            try:
+                return any(self.type_contains_drop(ptr.resolved, seen)
+                           for vd in ed.variants for ptr in vd.payload)
+            finally:
+                seen.discard(t)
+        return False
+
+    def type_reaches(self, t, target, seen=None):
+        if t == target:
+            return True
+        if t is None:
+            return False
+        if seen is None:
+            seen = set()
+        if t in seen:
+            return False
+        seen.add(t)
+        if is_struct_type(t):
+            sd = self.structs.get(t[1])
+            if sd is not None:
+                for fd in sd.fields:
+                    if fd.type_ref.resolved is not None and self.type_reaches(
+                            fd.type_ref.resolved, target, seen):
+                        return True
+        elif is_enum_type(t):
+            ed = self.enums.get(t[1])
+            if ed is not None:
+                for vd in ed.variants:
+                    for ptr in vd.payload:
+                        if ptr.resolved is not None and self.type_reaches(
+                                ptr.resolved, target, seen):
+                            return True
+        elif is_array_type(t):
+            if self.type_reaches(t[1], target, seen):
+                return True
+        return False
+
+    def check_type_aggregate_tree(self, t, tok, seen=None):
+        if t is None:
+            return
+        if t == "Thread":
+            self.fail_tok("E0343", tok,
+                          detail="Thread cannot be stored in an aggregate")
+        if is_array_type(t):
+            self.check_type_aggregate_tree(t[1], tok, seen)
+            return
+        if not (is_struct_type(t) or is_enum_type(t)):
+            return
+        if seen is None:
+            seen = set()
+        if t in seen:
+            return
+        seen.add(t)
+        try:
+            if is_struct_type(t):
+                sd = self.structs.get(t[1])
+                if sd is not None:
+                    for fd in sd.fields:
+                        self.check_type_aggregate_tree(
+                            fd.type_ref.resolved, fd.type_ref.token, seen)
+            else:
+                ed = self.enums.get(t[1])
+                if ed is not None:
+                    for vd in ed.variants:
+                        for ptr in vd.payload:
+                            self.check_type_aggregate_tree(
+                                ptr.resolved, ptr.token, seen)
+        finally:
+            seen.discard(t)
+
+    def check_aggregate_cycles(self):
+        for kind, decl in self.program.items:
+            if kind == "struct" and not decl.type_params:
+                for fd in decl.fields:
+                    if self.type_reaches(fd.type_ref.resolved, decl.typ):
+                        self.fail_tok("E0328", fd.type_ref.token,
+                                      detail="recursive aggregate type has infinite size")
+            elif kind == "enum" and not decl.type_params:
+                for vd in decl.variants:
+                    for ptr in vd.payload:
+                        if self.type_reaches(ptr.resolved, decl.typ):
+                            self.fail_tok("E0328", ptr.token,
+                                          detail="recursive aggregate type has infinite size")
+
     def in_function_namespace(self, name):
         return name in BUILTIN_SIGS or name in self.funcs
 
@@ -2018,13 +2178,15 @@ class Sema:
                 seen = set()
                 for fd in inst.fields:
                     self.resolve_type_ref(fd.type_ref, False, False, False)
+                    self.check_type_aggregate_tree(
+                        fd.type_ref.resolved, fd.type_ref.token)
                     if fd.type_ref.resolved == inst.typ:
                         self.fail_tok("E0328", fd.type_ref.token,
                                       detail="recursive aggregate type has infinite size")
                     if fd.name_tok.text in seen:
                         self.fail_tok("E0302", fd.name_tok)
                     seen.add(fd.name_tok.text)
-                    if self.type_needs_drop(fd.type_ref.resolved):
+                    if self.type_contains_drop(fd.type_ref.resolved):
                         self.fail_tok("E0349", fd.type_ref.token,
                                       detail="drop types cannot be stored in aggregates")
             else:
@@ -2035,14 +2197,26 @@ class Sema:
                     seen.add(vd.name_tok.text)
                     for ptr in vd.payload:
                         self.resolve_type_ref(ptr, False, False, False)
+                        self.check_type_aggregate_tree(ptr.resolved, ptr.token)
                         if ptr.resolved == inst.typ:
                             self.fail_tok("E0328", ptr.token,
                                           detail="recursive aggregate type has infinite size")
-                        if self.type_needs_drop(ptr.resolved):
+                        if self.type_contains_drop(ptr.resolved):
                             self.fail_tok("E0349", ptr.token,
                                           detail="drop types cannot be stored in aggregates")
         finally:
             self.tbind.pop()
+        if kind == "struct":
+            for fd in inst.fields:
+                if self.type_reaches(fd.type_ref.resolved, inst.typ):
+                    self.fail_tok("E0328", fd.type_ref.token,
+                                  detail="recursive aggregate type has infinite size")
+        else:
+            for vd in inst.variants:
+                for ptr in vd.payload:
+                    if self.type_reaches(ptr.resolved, inst.typ):
+                        self.fail_tok("E0328", ptr.token,
+                                      detail="recursive aggregate type has infinite size")
         return inst.typ
 
     def resolve_type_ref(self, tr, allow_ref, allow_void, scalar_only):
@@ -2083,11 +2257,6 @@ class Sema:
             if base not in ("bool", "i32", "i64", "u32", "u64", "str"):
                 self.fail_tok("E0343", tr.token)
             base = ("array", base, tr.array_len)
-        if scalar_only:
-            if base == "void":
-                self.fail_tok("E0319", tr.token)
-            if base not in ("bool", "i32", "i64", "u32", "u64", "str"):
-                self.fail_tok("E0328", tr.token)
         if tr.is_ref:
             if isinstance(base, tuple) and base[0] == "array":
                 self.fail_tok("E0343", tr.start_tok)
@@ -2096,6 +2265,11 @@ class Sema:
             tr.resolved = ("&mut", base) if tr.ref_mut else ("&", base)
         else:
             tr.resolved = base
+        if scalar_only:
+            if tr.resolved == "void":
+                self.fail_tok("E0319", tr.token)
+            if tr.resolved not in ("bool", "i32", "i64", "u32", "u64", "str"):
+                self.fail_tok("E0328", tr.token)
         return tr.resolved
 
     def instantiate_function(self, name, type_args):
@@ -2209,6 +2383,8 @@ class Sema:
                 seen_fields = set()
                 for fd in decl.fields:
                     self.resolve_type_ref(fd.type_ref, False, False, False)
+                    self.check_type_aggregate_tree(
+                        fd.type_ref.resolved, fd.type_ref.token)
                     if fd.type_ref.resolved == decl.typ:
                         self.fail_tok("E0328", fd.type_ref.token,
                                       detail="recursive aggregate type has infinite size")
@@ -2227,9 +2403,12 @@ class Sema:
                     seen_variants.add(vd.name_tok.text)
                     for ptr in vd.payload:
                         self.resolve_type_ref(ptr, False, False, False)
+                        self.check_type_aggregate_tree(ptr.resolved, ptr.token)
                         if ptr.resolved == decl.typ:
                             self.fail_tok("E0328", ptr.token,
                                           detail="recursive aggregate type has infinite size")
+
+        self.check_aggregate_cycles()
 
         # Function signature pass
         plain_funcs = []
@@ -2310,18 +2489,21 @@ class Sema:
                 self.fail_tok("E0349", fn.drop_type_tok,
                               detail="duplicate drop declaration")
             sd.drop_fn = fn
-        for kind, decl in program.items:
-            if kind == "struct" and not decl.type_params:
-                for fd in decl.fields:
-                    if self.type_needs_drop(fd.type_ref.resolved):
-                        self.fail_tok("E0349", fd.type_ref.token,
+        for sd in list(self.structs.values()):
+            if getattr(sd, "type_params", None) and sd.typ not in self.type_origins:
+                continue
+            for fd in sd.fields:
+                if self.type_contains_drop(fd.type_ref.resolved):
+                    self.fail_tok("E0349", fd.type_ref.token,
+                                  detail="drop types cannot be stored in aggregates")
+        for ed in list(self.enums.values()):
+            if getattr(ed, "type_params", None) and ed.typ not in self.type_origins:
+                continue
+            for vd in ed.variants:
+                for ptr in vd.payload:
+                    if self.type_contains_drop(ptr.resolved):
+                        self.fail_tok("E0349", ptr.token,
                                       detail="drop types cannot be stored in aggregates")
-            elif kind == "enum" and not decl.type_params:
-                for vd in decl.variants:
-                    for ptr in vd.payload:
-                        if self.type_needs_drop(ptr.resolved):
-                            self.fail_tok("E0349", ptr.token,
-                                          detail="drop types cannot be stored in aggregates")
 
         main_fn = self.funcs.get("main")
         if main_fn is None or main_fn.type_params:
@@ -2581,6 +2763,9 @@ class Sema:
             if b"\x00" in item.proof:
                 self.fail_tok("E0350", item.proof_tok,
                               detail="unchecked annotation must not contain NUL")
+            if any(c < 0x20 or c == 0x7F for c in item.proof):
+                self.fail_tok("E0350", item.proof_tok,
+                              detail="unchecked annotation must be printable")
             self.check_block(item.body)
         elif isinstance(item, EmptyStmt):
             pass
@@ -2613,6 +2798,23 @@ class Sema:
 
     # -- assignments -------------------------------------------------------
 
+    def check_assign_rhs(self, target, target_type, rhs, stmt):
+        if stmt.op is not None:
+            if not is_int_type(target_type):
+                self.fail_tok("E0314", stmt.op_tok)
+            try:
+                self.check(rhs, target_type, "E0314")
+            except CompileError as err:
+                if (err.code == "E0314" and
+                        (err.line, err.col) == rhs.pos):
+                    raise CompileError(
+                        "E0314", err.message,
+                        stmt.op_tok.line, stmt.op_tok.col,
+                    )
+                raise
+            return
+        self.check(rhs, target_type, "E0311")
+
     def check_assign(self, stmt):
         target = stmt.target
         rhs = stmt.rhs
@@ -2626,7 +2828,7 @@ class Sema:
                 self.fail_tok("E0406", target.tok)
             if self.borrow_s.get(sym.id, 0) > 0 or self.borrow_m.get(sym.id, 0) > 0:
                 self.fail_tok("E0403", target.tok)
-            self.check(rhs, sym.typ, "E0311")
+            self.check_assign_rhs(target, sym.typ, rhs, stmt)
             target.sym = sym
             target.typ = sym.typ
             self.live[sym.id] = True
@@ -2668,7 +2870,7 @@ class Sema:
             if idx is None:
                 self.fail_tok("E0320", target.field_tok)
             ftype = sd.fields[idx].type_ref.resolved
-            self.check(rhs, ftype, "E0311")
+            self.check_assign_rhs(target, ftype, rhs, stmt)
             target.sym = root
             target.field_index = idx
             target.typ = ftype
@@ -2694,7 +2896,7 @@ class Sema:
                 self.fail_tok("E0403", target.tok)
             self.check(target.idx, "i64", "E0344")
             elem = root.typ[1]
-            self.check(rhs, elem, "E0311")
+            self.check_assign_rhs(target, elem, rhs, stmt)
             target.sym = root
             target.array_type = root.typ
             target.typ = elem
@@ -2717,7 +2919,7 @@ class Sema:
             if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
                 self.fail_tok("E0402", target.tok)
             base_t = sym.typ[1]
-            self.check(rhs, base_t, "E0311")
+            self.check_assign_rhs(target, base_t, rhs, stmt)
             target.sym = sym
             target.typ = base_t
             op.sym = sym
@@ -2997,7 +3199,7 @@ class Sema:
             self.fail_tok("E0305", e.name_tok)
         for arg, p in zip(e.args, fn.params):
             want = p.resolved_type
-            if not is_send_type(want):
+            if not is_send_type(want, self.structs, self.enums):
                 self.fail_pos("E0332", arg.pos)
             self.check(arg, want, "E0306")
         e.typ = "Thread"
@@ -3653,6 +3855,7 @@ class Evaluator:
             self.tls.frames = []
             self.tls.fn_stack = []
             self.tls.drop_scopes = []
+            self.tls.aborting_trap = False
 
     def type_needs_drop(self, t):
         if not is_struct_type(t):
@@ -3679,6 +3882,8 @@ class Evaluator:
         if not self.tls.drop_scopes:
             return
         scope = self.tls.drop_scopes.pop()
+        if getattr(self.tls, "aborting_trap", False):
+            return
         for sid, typ in reversed(scope):
             cell = env.get(sid)
             if cell is not None and getattr(cell, "live", True):
@@ -3694,6 +3899,7 @@ class Evaluator:
 
     def trap(self, code, msg):
         self._init_tls()
+        self.tls.aborting_trap = True
         frames = self.tls.frames
         total = len(frames)
         cap = min(total, 32)
@@ -3773,26 +3979,47 @@ class Evaluator:
                         self.trap("R0009", "decreases violation")
                     prev[id(cl)] = m
 
+    def drop_scope_depth(self):
+        self._init_tls()
+        return len(self.tls.drop_scopes)
+
+    def abort_drop_scopes(self, depth):
+        self._init_tls()
+        while len(self.tls.drop_scopes) > depth:
+            self.tls.drop_scopes.pop()
+
     def run(self, main_fn):
         self._init_tls()
+        self.tls.aborting_trap = False
         env = self.prepare_call_env(main_fn, [])
         self.tls.frames.append({"func": main_fn.name_tok.text,
                                 "file": self.path, "line": 0, "col": 0})
         self.tls.fn_stack.append(main_fn)
+        saved = self.drop_scope_depth()
+        self.push_drop_scope()
+        completed = False
         try:
             self.run_requires(main_fn, env, 1)
-            try:
-                self.exec_block(main_fn.body.items, env, 1)
-                self.run_ensures(main_fn, env, 1, None, False)
-                return 0
-            except ReturnSignal as r:
-                v = r.value if r.value is not None else 0
-                return v & 0xFF
+            self.push_drop_scope()
+            for item in main_fn.body.items:
+                self.exec_stmt(item, env, 1)
+            self.run_ensures(main_fn, env, 1, None, False)
+            completed = True
+            return 0
+        except ReturnSignal as r:
+            completed = True
+            v = r.value if r.value is not None else 0
+            return v & 0xFF
         except Trap as t:
             self.flush_out()
             self.write_trap(t)
             raise
         finally:
+            if completed:
+                self.pop_drop_scope(env, 1)
+                self.pop_drop_scope(env, 1)
+            else:
+                self.abort_drop_scopes(saved)
             self.tls.frames.pop()
             self.tls.fn_stack.pop()
 
@@ -3814,6 +4041,7 @@ class Evaluator:
 
     def invoke_function(self, fn, vals, caller_depth):
         self._init_tls()
+        self.tls.aborting_trap = False
         if fn.is_extern:
             self.trap("R0005", "external call unavailable in VM")
         if caller_depth >= MAX_CALL_DEPTH:
@@ -3822,26 +4050,35 @@ class Evaluator:
         self.tls.frames.append({"func": fn.name_tok.text,
                                 "file": self.path, "line": 0, "col": 0})
         self.tls.fn_stack.append(fn)
+        saved_scope_depth = self.drop_scope_depth()
         self.push_drop_scope()
         for pi, p in enumerate(fn.params):
             if fn.is_drop and pi == 0:
                 continue
             if self.type_needs_drop(p.resolved_type):
                 self.tls.drop_scopes[-1].append((p.sym.id, p.resolved_type))
+        completed = False
         try:
             self.run_requires(fn, new_env, caller_depth + 1)
-            try:
-                self.exec_block(fn.body.items, new_env, caller_depth + 1)
-                self.run_ensures(fn, new_env, caller_depth + 1, None, False)
-                return None
-            except ReturnSignal as r:
-                return r.value
+            self.push_drop_scope()
+            for item in fn.body.items:
+                self.exec_stmt(item, new_env, caller_depth + 1)
+            self.run_ensures(fn, new_env, caller_depth + 1, None, False)
+            completed = True
+            return None
+        except ReturnSignal as r:
+            completed = True
+            return r.value
         finally:
-            try:
+            if completed:
                 self.pop_drop_scope(new_env, caller_depth + 1)
-            finally:
-                self.tls.frames.pop()
-                self.tls.fn_stack.pop()
+                self.pop_drop_scope(new_env, caller_depth + 1)
+            else:
+                # Contract failure traps before destructors; unwind tracking
+                # scopes without running observable destructors.
+                self.abort_drop_scopes(saved_scope_depth)
+            self.tls.frames.pop()
+            self.tls.fn_stack.pop()
 
     def exec_block(self, items, env, depth):
         self.push_drop_scope()
@@ -3944,11 +4181,60 @@ class Evaluator:
         else:
             raise AssertionError("unknown statement in evaluator")
 
+    def apply_compound(self, op, a, b, typ, tok):
+        self.set_loc(tok.line, tok.col)
+        if typ in SIGNED_TYPES:
+            lo, hi = TYPE_RANGES[typ]
+            if op == "+":
+                r = a + b
+                if r < lo or r > hi:
+                    self.trap("R0002", "integer overflow")
+                return r
+            if op == "-":
+                r = a - b
+                if r < lo or r > hi:
+                    self.trap("R0002", "integer overflow")
+                return r
+            if op == "*":
+                r = a * b
+                if r < lo or r > hi:
+                    self.trap("R0002", "integer overflow")
+                return r
+            if op == "/":
+                if b == 0:
+                    self.trap("R0001", "division by zero")
+                if a == lo and b == -1:
+                    self.trap("R0002", "integer overflow")
+                return trunc_div(a, b)
+            if b == 0:
+                self.trap("R0001", "modulo by zero")
+            if a == lo and b == -1:
+                self.trap("R0002", "integer overflow")
+            q = trunc_div(a, b)
+            return a - q * b
+        mask = MASK32 if typ == "u32" else MASK64
+        if op == "+":
+            return (a + b) & mask
+        if op == "-":
+            return (a - b) & mask
+        if op == "*":
+            return (a * b) & mask
+        if op == "/":
+            if b == 0:
+                self.trap("R0001", "division by zero")
+            return a // b
+        if b == 0:
+            self.trap("R0001", "modulo by zero")
+        return a % b
+
     def exec_assign(self, stmt, env, depth):
         target = stmt.target
-        rhs = self.eval_expr(stmt.rhs, env, depth)
         if isinstance(target, Var):
             cell = env[target.sym.id]
+            rhs = self.eval_expr(stmt.rhs, env, depth)
+            if stmt.op is not None:
+                rhs = self.apply_compound(stmt.op, cell.value, rhs,
+                                          target.sym.typ, stmt.op_tok)
             if (self.type_needs_drop(target.sym.typ) and
                     getattr(cell, "live", True)):
                 cell.live = False
@@ -3960,21 +4246,39 @@ class Evaluator:
             root = cell.value
             if isinstance(root, Ref):
                 root = root.cell.value
+            rhs = self.eval_expr(stmt.rhs, env, depth)
+            if stmt.op is not None:
+                rhs = self.apply_compound(
+                    stmt.op, root.fields[target.field_index], rhs,
+                    target.typ, stmt.op_tok)
             root.fields[target.field_index] = rhs
         elif isinstance(target, Index):
             root = env[target.sym.id].value
             if isinstance(root, Ref):
                 root = root.cell.value
             idx = self.eval_expr(target.idx, env, depth)
+            rhs = self.eval_expr(stmt.rhs, env, depth)
             if not isinstance(root, list):
                 raise AssertionError("index assignment on non-array")
             if idx < 0 or idx >= len(root):
                 self.trap("R0010", "array index out of bounds")
+            if stmt.op is not None:
+                rhs = self.apply_compound(stmt.op, root[idx], rhs,
+                                          target.typ, stmt.op_tok)
             root[idx] = rhs
         elif isinstance(target, Unary) and target.op == "*":
             ref = env[target.sym.id].value
             if isinstance(ref, Ref):
+                rhs = self.eval_expr(stmt.rhs, env, depth)
+                if stmt.op is not None:
+                    rhs = self.apply_compound(stmt.op, ref.cell.value, rhs,
+                                              target.typ, stmt.op_tok)
+                if (self.type_needs_drop(target.typ) and
+                        getattr(ref.cell, "live", True)):
+                    ref.cell.live = False
+                    self.call_drop(ref.cell.value, target.typ, depth)
                 ref.cell.value = rhs
+                ref.cell.live = True
             else:
                 raise AssertionError("deref assignment on non-reference")
         else:

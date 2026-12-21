@@ -173,8 +173,9 @@ sum is 12
   (`E0309`).
 - `else` binds to the nearest unmatched `if`. Use braces when associating an
   `else` with an outer `if`.
-- Assignment is a statement (`x = expression;`), not an expression. There is
-  no `+=` or `++` in M2.
+- Assignment is a statement (`x = expression;`), not an expression; compound
+  assignment (`x += value;`, `-=`, `*=`, `/=`, `%=`) is available for integer
+  targets. There is no `++` or `--`.
 
 ## Functions
 

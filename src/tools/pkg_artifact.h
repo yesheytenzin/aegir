@@ -15,8 +15,9 @@ char *pkg_tree_hash(const char *dir);
 
 /* Generate the stable package interface descriptor (exports, types, generic
  * signatures, ABI and layout hashes). If cache_dir is non-NULL and allow_cache
- * is true, a stored descriptor keyed by package identity + source tree hash is
- * reused instead of reparsing sources. Returns owned strings via out params. */
+ * is true, a stored descriptor keyed by package identity, compiler/IR/ABI
+ * identity, and source tree hash is reused instead of reparsing sources.
+ * Returns owned strings via out params. */
 bool pkg_interface_describe(const char *dir, const char *pkg_name,
                             const char *pkg_version, const char *cache_dir,
                             bool allow_cache, char **out_text,

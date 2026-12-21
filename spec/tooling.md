@@ -106,8 +106,9 @@ self-describing `.agr` tests and doc examples.
   `// expect-stderr`, `// expect-lint`, and `// no_run` directives parsed as
   in §00.8. Valid tests run via `lang run` and compare stdout, stderr, exit
   code; invalid tests run `lang check` and compare the diagnostic code/span;
-  `expect-lint` tests are checked by running `lang lint`? (lint directive is
-  consumed by the lint suite; plain `lang test` treats them as normal tests).
+  `expect-lint` tests run `lang lint` and require exit 1 with the named
+  `W####` diagnostic. `lang test --native` also runs the native `--release`
+  path for valid tests and compares stdout/stderr/exit code.
   `--native` additionally builds/runs `lang run --release` and compares
   stdout/stderr/exit.
 * Per-test timeout defaults to 20,000 ms and is overridden by
@@ -247,15 +248,17 @@ and does not modify files.
 
 * **Registry:** with `--waivers <path>` (or default
   `spec/unchecked-waivers.toml` when present in the current directory), the
-  file is parsed as a bounded TOML-like registry (schema 1): each
-  `[[waiver]]` entry has `id` and `path` (required), plus optional `reason`
-  and `owner`. Malformed or missing explicit registry files are exit 2.
+  file is parsed as a bounded TOML-like registry (schema 1 required): each
+  `[[waiver]]` entry has a unique `id`, `path`, and `reason` (all required,
+  non-empty), plus optional `owner`. Malformed, incomplete, duplicate-id, or
+  missing explicit registry files are exit 2.
 * **Classification:** each site's annotation is `annotation` when non-empty
   and not starting with `waiver:`; `waiver` when `waiver: <id>` matches a
-  registry entry whose path equals or is a path suffix (component boundary) of
-  the site file; `missing-waiver` when a waiver id/path does not match or the
-  registry is absent; `invalid` when the annotation is missing/empty or
-  contains NUL. `missing-waiver` and `invalid` sites make the command exit 1;
+  registry entry whose normalized `path` equals the site file path (or whose
+  `realpath` resolves to the same file); `missing-waiver` when a waiver
+  id/path does not match or the registry is absent; `invalid` when the
+  annotation is missing/empty or contains NUL or a non-printable control byte.
+  `missing-waiver` and `invalid` sites make the command exit 1;
   all valid sites exit 0.
 * **Text output:** one line per site:
   `<path>:<line>:<col>: unchecked [<kind>] "<escaped annotation>"`, followed

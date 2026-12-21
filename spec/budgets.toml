@@ -10,7 +10,7 @@
 #     audit-gated boundary (`unchecked "invariant/proof" { ... }`); `?` and
 #     `@repr(c)` reuse punctuation/attribute syntax.
 #   - +3 grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`) => 66
-#     (budget 80). `?` extends `postfix_expr`; exported `extern "C"` adds an
+#     (budget 80); compound assignment adds `compound_op` => 67. `?` extends `postfix_expr`; exported `extern "C"` adds an
 #     optional block body on `extern_decl`.
 #   - +4 compile diagnostics (`E0348` invalid `?`, `E0349` invalid drop,
 #     `E0350` invalid unchecked boundary, `E0351` invalid attribute/layout)

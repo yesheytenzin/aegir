@@ -1,0 +1,11 @@
+// test: indirect enum/struct recursive aggregate cycle
+// expect-error: E0328
+struct A {
+    E e;
+}
+enum E {
+    V(A)
+}
+i32 main() {
+    return 0;
+}

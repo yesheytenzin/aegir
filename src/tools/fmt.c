@@ -235,7 +235,9 @@ static bool scan_tokens(const char *src, size_t len, FTokVec *out) {
                     (a == '!' && b == '=') ||
                     (a == '<' && b == '=') || (a == '>' && b == '=') ||
                     (a == '&' && b == '&') || (a == '|' && b == '|') ||
-                    (a == ':' && b == ':')) {
+                    (a == ':' && b == ':') ||
+                    ((a == '+' || a == '-' || a == '*' || a == '/' ||
+                      a == '%') && b == '=')) {
                     tlen = 2;
                 }
             }
@@ -314,6 +316,9 @@ static bool fmt_is_binary_op(const FTok *t) {
            tok_text_is(t, ">=") || tok_text_is(t, "+") ||
            tok_text_is(t, "-") || tok_text_is(t, "*") ||
            tok_text_is(t, "/") || tok_text_is(t, "%") ||
+           tok_text_is(t, "+=") || tok_text_is(t, "-=") ||
+           tok_text_is(t, "*=") || tok_text_is(t, "/=") ||
+           tok_text_is(t, "%=") ||
            tok_text_is(t, "&&") || tok_text_is(t, "||") ||
            tok_text_is(t, "=>");
 }
@@ -374,6 +379,8 @@ static bool can_merge_chars(char a, char b) {
     if ((a == '=' && (b == '=' || b == '>')) || (a == '!' && b == '=') ||
         (a == '<' && b == '=') || (a == '>' && b == '=') ||
         (a == '&' && b == '&') || (a == ':' && b == ':') ||
+        ((a == '+' || a == '-' || a == '*' || a == '/' || a == '%') &&
+         b == '=') ||
         (a == '/' && (b == '/' || b == '*'))) {
         return true;
     }
@@ -672,6 +679,9 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                     tok_text_is(t, ">=") || tok_text_is(t, "+") ||
                     tok_text_is(t, "-") || tok_text_is(t, "*") ||
                     tok_text_is(t, "/") || tok_text_is(t, "%") ||
+                    tok_text_is(t, "+=") || tok_text_is(t, "-=") ||
+                    tok_text_is(t, "*=") || tok_text_is(t, "/=") ||
+                    tok_text_is(t, "%=") ||
                     tok_text_is(t, "&&") || tok_text_is(t, "||") ||
                     tok_text_is(t, "=>") || tok_text_is(t, "!"))) {
             oline_push(&line, t->s, t->len, line.n > 0);

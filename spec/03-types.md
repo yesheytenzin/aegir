@@ -26,7 +26,7 @@ declarations with the same name in the type namespace collide with `E0302`).
 | `mutex` | mutex handle | Copy Send/Share OS mutex handle (§10.3) |
 | `atomic` | atomic i64 handle | Copy Send/Share sequentially consistent 64-bit atomic (§10.3) |
 | `Thread` | thread join handle | predeclared type name (not a keyword); move-only, not Send, consumed by `join`/`detach` (§10.1) |
-| `buf` | runtime slot buffer handle | predeclared type name (not a keyword); Copy Send/Share handle created by `buf_new`, used by `collections` (§03.17, §07.7) |
+| `buf` | runtime slot buffer handle | predeclared type name (not a keyword); Copy handle (not Send) created by `buf_new`, used by `collections` (§03.17, §07.7) |
 | `T[N]` | fixed-length array | N in 1..65,536; element type must be a Copy scalar (`bool`/integers/`str`), never `void`, arrays, references, `Thread`, or user aggregates (`E0343`); Copy value; §03.15 |
 | `struct Name { ... }` | user-defined product type | fields may be Copy scalars, nested structs/enums, and fixed arrays of those; move-only (§07.1); generic definitions §03.16 |
 | `enum Name { ... }` | user-defined sum type | variants with zero or more payload entries of any non-void value type except `Thread`; move-only (§07.1); generic definitions §03.16 |
@@ -41,7 +41,9 @@ declarations with the same name in the type namespace collide with `E0302`).
   generic instantiations in fields and payloads (recursive-by-value
   aggregates are rejected with `E0328`; `Thread` is rejected with `E0343`).
   A field/payload cannot have type `void` (`E0319`) or be a reference
-  (`E0327`). Arrays may only have Copy scalar element types (§03.15).
+  (`E0327`). Arrays may only have Copy scalar element types (§03.15); array
+  fields therefore have Copy-scalar elements. A drop-managed type cannot be
+  stored directly or transitively in fields/payloads (`E0349`).
 * **Copy vs move types:** `bool`, all integer types, `str`, `chan`, `mutex`,
   `atomic`, `buf`, fixed arrays of Copy scalars, and reference view types are
   Copy for ownership purposes; `Thread` is move-only, and structs and enums
@@ -53,9 +55,10 @@ declarations with the same name in the type namespace collide with `E0302`).
   `drop Type { ... }` destructor (the type becomes drop-managed, §07.9); the
   destructor body treats `self` as the moved-in value of `Type` (fields read
   through `self.field`, moving `self` is `E0349`). A value of a drop-managed
-  type may be used as a local, parameter, or return type, but not directly as
-  a struct field or enum payload type (`E0349`). `@repr(c)` applies only to
-  non-generic structs whose fields are C-compatible (`E0351`, §11.4).
+  type may be used as a local, parameter, or return type, but not directly or
+  transitively as a struct field or enum payload type (`E0349`). `@repr(c)`
+  applies only to non-generic structs whose fields are C-compatible (`E0351`,
+  §11.4).
 * **No implicit conversions** between any types, including integer
   widths/signedness, `bool`/integers, `str`, references, and user types.
   Explicit `as` casts are defined only for integer/bool sources to integer
@@ -219,9 +222,10 @@ that literal). Result: `bool`.
 * `bool == bool`, `bool != bool`: result `bool`.
 * Integer operands: `unify_int(synth(lhs), synth(rhs))`; if both are untyped,
   both are checked as `i32` (`E0317` if out of range); result `bool`.
-* `bool` vs integer (or any other mixed pair), `str` vs anything (including
-  `str` — string equality is deferred), `void` vs anything, or any pair not
-  listed: `E0314` at the operator.
+* `str == str`, `str != str`: byte-wise equality (`str_eq` semantics); result
+  `bool`.
+* `bool` vs integer (or any other mixed pair), `str` vs a non-`str` type,
+  `void` vs anything, or any pair not listed: `E0314` at the operator.
 
 **Logical `&& ||`**:
 `check(lhs, bool, E0314)`; `check(rhs, bool, E0314)`; result `bool`. Evaluation
@@ -265,6 +269,7 @@ The following contexts supply the expected type and the mismatch code:
 |---|---|---|
 | local declaration `T x = e;` | `T` must resolve to a built-in non-`void` value type or a user struct/enum (reference types are `E0327`); `check(e, T, E0304)` | `E0303` unknown type (at type), `E0327` reference type, `E0319` void type (at type), `E0304` initializer mismatch, `E0317` literal range; duplicate name `E0302` at `x` |
 | assignment `lvalue = e;` | lvalue must be a local, a field path rooted at a local struct or reference parameter, or `*refparam`; `check(e, type(lvalue), E0311)`; target validation per §03.9/§07 | `E0310` undeclared target, `E0316` function name target, `E0311` mismatch, `E0317` literal range, `E0403` assignment to borrowed value, `E0404` mutation through shared reference, `E0406` assignment to reference binding, `E0322` field on non-struct, `E0329` deref non-reference |
+| compound assignment `lvalue op= e;` | target must be the same lvalue forms and have an integer type; `check(e, type(lvalue), E0314)` | `E0314` non-integer target or mismatch at operator; `E0317` literal range; target validation errors as for assignment |
 | `return;` | allowed only in a `void` function | in a non-void function: `E0308` at `return` |
 | `return e;` | allowed only in a non-void function; `check(e, return_type, E0308)` | in a `void` function: `E0308` at `return`; mismatch `E0308`; literal range `E0317` |
 | `if (e)` / `while (e)` | `check(e, bool, E0307)` | `E0307` at the condition expression |
@@ -409,8 +414,9 @@ codes deterministic for tests and agents.
    * `AssignStmt`: resolve the target identifier in the value namespace
      (`E0310` if not found; `E0316` if it is a function/builtin name and not
      shadowed by a local), then check the RHS with `check(rhs, type(x),
-     E0311)`, then (no new errors) mark assignment valid. The target is checked
-     before the RHS.
+     E0311)` for `=` or `check(rhs, type(x), E0314)` for a compound operator
+     (whose target must be an integer type), then (no new errors) mark
+     assignment valid. The target is checked before the RHS.
    * `ExprStmt`: check the expression per §03.4 (left-to-right inside
      expressions: call arguments left-to-right; binary operands left-to-right;
      unary operand; condition before branch bodies).
@@ -496,7 +502,8 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
   * Field read does not move the struct; it requires the base variable not
     moved (`E0401`) and not currently mutably borrowed (`E0402`). A shared
     borrow of the base permits reading its fields.
-* Field assignment `base.field = rhs;` is an assignment statement (§05.3).
+* Field assignment `base.field = rhs;` and compound field assignment
+  `base.field op= rhs;` are assignment statements (§05.3).
   The base must be a local struct variable or a `&mut` reference parameter
   auto-dereferenced to a struct (shared `&` reference is `E0404`). The base
   variable must not be moved (`E0401`); a direct local base must not have any
@@ -628,11 +635,12 @@ Exact positions and messages are normative in `spec/diagnostics.md`.
   arithmetic/equality operators.
 * `Thread` is a predeclared type name in the type namespace. It is move-only,
   may be used as a local, parameter, or return type (not a struct field/enum
-  payload, `E0328`), is consumed by `join`/`detach`, cannot be copied, cannot
+  payload, `E0343`), is consumed by `join`/`detach`, cannot be copied, cannot
   be discarded as an expression statement (`E0331`), and is not Send.
 * **Send/Share rules:** Send types are `bool`, integers, `str`, `chan`,
-  `mutex`, `atomic`, and structs/enums (fields/payloads are Send Copy scalar).
-  `Thread` and reference types `&T`/`&mut T` are not Send. `chan`, `mutex`,
+  `mutex`, `atomic`, arrays of Send elements, and structs/enums whose
+  fields/payloads are recursively Send. `Thread`, `buf`, and reference types
+  `&T`/`&mut T` are not Send. `chan`, `mutex`,
   and `atomic` are Share; immutable scalars/`str` and moved values are safe to
   transfer. A `spawn` argument whose parameter type is not Send (or a borrow
   expression passed to a reference parameter) is `E0332` at the argument
@@ -748,8 +756,8 @@ The M4 builtin functions added in §03.2 have the following typing:
 * `str_concat(str, str) -> str`: concatenation of two strings; if the total
   byte length exceeds 65,535 or allocation fails, traps `R0013` (no silent
   truncation).
-* `str_eq(str, str) -> bool`: byte-wise equality (the `==` operator remains
-  invalid on `str`, `E0314`).
+* `str_eq(str, str) -> bool`: byte-wise equality (equivalent to `==`/`!=` on
+  `str`).
 * `assert(bool) -> void`: if false, traps `R0012`; true has no effect.
 * `eprint_str(str)` / `eprint_nl()`: write bytes plus optional newline to
   standard error; deterministic relative to `print_*` ordering within one
@@ -770,10 +778,10 @@ The M4 builtin functions added in §03.2 have the following typing:
   the callee. `buf_reserve` accepts a non-negative capacity (negative capacity
   traps `R0010`; integer overflow/OOM traps `R0013`); `slot_load`/`slot_store`
   trap `R0010` when the slot index is out of range; `buf_free` releases
-  storage (idempotent);
-  handles are Copy but freeing while another alias is alive is a
-  use-after-free in source and therefore the stdlib treats buffers as
-  single-owner values.
+  storage idempotently and leaves all Copy aliases observing an empty
+  (`cap == 0`) handle that may be reserved again; handles are Copy handles
+  (not Send), and the stdlib treats buffers as single-owner values by
+  convention.
 
 ## §03.18 Production safety typing (`?`, `drop`, attributes, exports)
 
@@ -799,8 +807,7 @@ The M4 builtin functions added in §03.2 have the following typing:
   a non-generic `struct` declaration; any other spelling/placement is `E0351`.
   Every field of a `@repr(c)` struct must satisfy the value-only C-compatible
   field predicate (`bool`, integer scalar, or a struct whose fields recursively
-  satisfy it; arrays of Copy scalars where allowed); otherwise `E0351` at the
-  field type. All structs in the native backend already use declaration-order
+  satisfy it); array fields are not accepted (`E0351` at the field type). All structs in the native backend already use declaration-order
   LP64 C layout; `@repr(c)` additionally promises that layout to C consumers
   and is emitted in generated headers (§11.4).
 * **Exports.** An `extern "C"` declaration with a body is a defined Aegir

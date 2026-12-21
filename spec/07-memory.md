@@ -47,8 +47,10 @@ escape of references.
   local/argument/field/return directly; they have no binding to mark moved.
   Field access on a temporary struct is allowed; reading its Copy field has no
   move.
-* **No destructors:** dropping/moving-out values has no observable cleanup
-  action in M1; there is no `drop`, `defer`, or destructor syntax.
+* **No implicit cleanup in M1:** without a `drop` declaration, moving or
+  dropping values has no observable cleanup action and there is no `defer`
+  syntax; production-track Phase 1 adds explicit `drop Type { ... }`
+  destructors (§07.9).
 
 ## §07.2 Mutability and references
 
@@ -233,10 +235,12 @@ allocation exists only through these documented runtime operations:
   `T` (and width); mixing element types or widths is outside the supported
   contract.
   The buffer
-  is not a reference-counted object: `buf_free` releases its storage and
-  users must not access it afterward (the stdlib provides `*_free` ownership
-  conventions). Negative capacity/index bounds trap `R0010`;
-  allocation/overflow traps `R0013`.
+  is not a reference-counted object: `buf_free` releases its backing storage
+  idempotently and clears capacity while keeping the tracked handle valid, so
+  Copy aliases will observe an empty (`cap == 0`) buffer and may reserve again;
+  users must not access slots afterward without re-reserving (the stdlib
+  provides `*_free` ownership conventions). Negative capacity/index bounds trap
+  `R0010`; allocation/overflow traps `R0013`.
 * `spawn` allocates a thread handle and argument record; runtime handles
   (`chan`, `mutex`, `atomic`, `buf`) and thread records are process-lifetime or
   explicitly freed (`buf_free`, channel close) as documented in
@@ -275,8 +279,9 @@ arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
   generic and cannot be called explicitly from source.
 * **Drop-managed types.** A struct with a `drop` declaration is drop-managed.
   Drop-managed values may be locals, parameters, and return values, but are
-  rejected as direct struct field/enum payload types (`E0349`) so no implicit
-  recursive drop glue allocates or hides work. A moved-out field of a
+  rejected directly or transitively (nested struct/enum/array fields and
+  generic instantiations) as struct field/enum payload types (`E0349`) so no
+  implicit recursive drop glue allocates or hides work. A moved-out field of a
   drop-managed value is likewise rejected (`E0349`).
 * **Destruction points (source-level semantics).** Destruction is
   deterministic and happens exactly once for every still-live owned value:
@@ -286,7 +291,8 @@ arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
     parameter order (the destructor's own `self` is exempt to avoid recursion);
   * on `return`, on `break`/`continue` leaving scopes, and on `?` early
     return, all active destructors are run after `ensures` checks and before
-    the value is returned (in reverse declaration order);
+    the value is returned (in reverse declaration order); a trapping `ensures`
+    aborts and therefore skips destructors;
   * reassigning a destination binding with `=` destroys its previously live
     value before storing the new value (self-assignment `x = x` moves first,
     so the old value is not destroyed twice and the binding stays live);
@@ -340,8 +346,9 @@ The reference interpreter applies the same compile-time checks.
   when any site has an empty/invalid annotation or a `waiver:` id missing
   from the registry or whose registered path does not match the file
   (`§17.9`). The repository registry is checked in gate/CI tests and records
-  the stdlib single-owner buffer release boundary
-  (`stdlib-vec-free-001` for `stdlib/collections/vec.agr`).
+  the stdlib single-owner buffer release boundaries: `stdlib-vec-free-001`
+  for `stdlib/collections/vec.agr`, plus inline `unchecked` invariant sites
+  in `stdlib/collections/map.agr` and `stdlib/collections/set.agr`.
 * New/special code must not bypass this boundary with a second mechanism:
   raw pointer/FFI/allocator surfaces added later must require `unchecked`
   with an annotation or approved waiver.

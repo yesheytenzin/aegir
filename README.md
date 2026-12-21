@@ -116,7 +116,7 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   [`docs/reference/stdlib/`](docs/reference/stdlib/index.md), and executable
   doc examples. `os_channel_*` wrappers are deprecated in favor of `chan_*`
   (`W0200`, `lang fix --rule deprecated-item`) but remain accepted in M5.
-* **Diagnostics:** 61 compile codes (`E0000`–`E0347`), 14 traps
+* **Diagnostics:** 65 compile codes (`E0000`–`E0351`), 14 traps
   (`R0000`–`R0013`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
   registered in [`spec/diagnostics.md`](spec/diagnostics.md) with entries in
   [`docs/reference/errors.md`](docs/reference/errors.md). Bytecode/IR version
@@ -165,8 +165,10 @@ near matches. Common flags: `--color=auto|always|never`, `--no-color`,
   byte-identical stage1/stage2/stage3 C emission and stage2/stage3 binaries.
   `make selfhost-test` checks parity on subset conformance programs (including
   contracts with `R0006`–`R0009` trap-code parity, enums/`match`, spawn/Thread,
-  and value-only `extern "C"` interop) and dual compilation of the supported
-  stdlib subset (`io`, `testing`, `os`). See
+  compound assignment, `drop`/`unchecked`, scalar `*p` parameter-reference
+  dereference, and value-only `extern "C"` interop, plus negative rejection
+  cases) and dual compilation of the supported stdlib subset (`io`, `testing`,
+  `os`). See
   [`docs/internals/bootstrap.md`](docs/internals/bootstrap.md) and
   [`docs/internals/selfhosting-guide.md`](docs/internals/selfhosting-guide.md);
   the supported subset, host-retirement status/evidence, and deferred
@@ -259,10 +261,9 @@ area (`make test`, `make compat-test`, `make agent-test`, `make onboarding-test`
 
 Match expressions/wildcards/guards, floats, slices/raw pointers, string
 indexing/ordering operators, reference locals/fields, globals/constants,
-compound assignment, bitwise/shift operators, error values/`?`, exceptions,
-`unchecked`, refinement types, pointer/string/callback FFI, generic concurrency
-payloads/RAII/async/select, hosted registry protocol/module privacy/module
-LTO, formatter config files/additional editors,
+bitwise/shift operators, exceptions, refinement types, pointer/string/callback
+FFI, generic concurrency payloads/async/select, hosted registry
+protocol/module privacy, formatter config files/additional editors,
 **full-language self-hosting/host-compiler removal**
 (the M5 bootstrap subset compiler is real and fixpoint-verified; see
 `spec/bootstrap.md`), LLVM/direct native backends, and LTO/PGO remain explicitly

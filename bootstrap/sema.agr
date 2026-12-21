@@ -117,6 +117,52 @@ bool sema_type_ok_value(&mut TypeTab tyt, i64 ty, i64 allow_ref) {
     return true;
 }
 
+bool sema_type_is_send(&mut TypeTab tyt, &mut StructTab st, i64 ty) {
+    i64 k = type_kind(tyt, ty);
+    if (k == 0 || k == 10 || k == 13 || k == 14 || k == 16) {
+        return false;
+    }
+    if (k == 12) {
+        i64 eb = type_base(tyt, ty);
+        return sema_type_is_send(tyt, st, eb);
+    }
+    if (k == 11) {
+        i64 si = struct_idx_by_ty(st, ty);
+        if (si < 0) {
+            return true;
+        }
+        i64 first = slot_load[i64](st.ffirst, si);
+        i64 count = slot_load[i64](st.fcount, si);
+        i64 ise = slot_load[i64](st.is_enum, si);
+        i64 i = 0;
+        if (ise != 0) {
+            while (i < count) {
+                i64 vidx = first + i;
+                i64 argc = enum_variant_arity(st, vidx);
+                i64 j = 0;
+                while (j < argc) {
+                    i64 aty = enum_variant_argtype(st, vidx, j);
+                    if (!sema_type_is_send(tyt, st, aty)) {
+                        return false;
+                    }
+                    j = j + 1;
+                }
+                i = i + 1;
+            }
+            return true;
+        }
+        while (i < count) {
+            i64 fty = slot_load[i64](st.ftype, first + i);
+            if (!sema_type_is_send(tyt, st, fty)) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+    return true;
+}
+
 bool sema_check_expr(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
     ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 want) {
     if (at.err != 0) {
@@ -657,8 +703,7 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
             i64 si = 0;
             while (si < spn) {
                 i64 spty = func_param_type(ft, sfi, si);
-                i64 sk = type_kind(tyt, spty);
-                if (sk == 0 || sk == 10 || sk == 13 || sk == 14 || sk == 16) {
+                if (!sema_type_is_send(tyt, st, spty)) {
                     sema_fail(at, "spawn argument type is not Send");
                     return 0;
                 }
@@ -715,6 +760,32 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
     if (k == 6) {
         i64 op = node_b(at, node);
         i64 operand = node_a(at, node);
+        if (op == 3) {
+            if (sc.in_contract != 0) {
+                sema_fail(at, "dereference is not allowed in contracts");
+                return 0;
+            }
+            if (node_kind(at, operand) != 4) {
+                sema_fail(at, "dereference requires a reference parameter");
+                return 0;
+            }
+            i64 t = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, operand);
+            if (at.err != 0) {
+                return 0;
+            }
+            i64 tk = type_kind(tyt, t);
+            if (!type_is_ref(tk)) {
+                sema_fail(at, "dereference requires a reference operand");
+                return 0;
+            }
+            i64 inner = type_base(tyt, t);
+            if (inner < 1 || inner > 6) {
+                sema_fail(at, "cannot move a non-Copy value out of a reference");
+                return 0;
+            }
+            node_set_ty(at, node, inner);
+            return inner;
+        }
         if (op == 2) {
             if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, operand, 1)) {
                 return 0;
@@ -1079,6 +1150,29 @@ bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
         node_set_ty(at, target, elem);
         return true;
     }
+    if (k == 6 && node_b(at, target) == 3) {
+        i64 operand = node_a(at, target);
+        if (node_kind(at, operand) != 4) {
+            sema_fail(at, "dereference assignment requires a reference parameter");
+            return false;
+        }
+        i64 t = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, operand);
+        if (at.err != 0) {
+            return false;
+        }
+        i64 tk = type_kind(tyt, t);
+        if (!type_is_ref(tk)) {
+            sema_fail(at, "dereference assignment requires a reference operand");
+            return false;
+        }
+        if (tk == 14) {
+            sema_fail(at, "mutation through an immutable reference");
+            return false;
+        }
+        i64 inner = type_base(tyt, t);
+        node_set_ty(at, target, inner);
+        return true;
+    }
     sema_fail(at, "invalid assignment target");
     return false;
 }
@@ -1360,6 +1454,13 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
             return false;
         }
         i64 ty = node_ty(at, target);
+        i64 op = node_c(at, node);
+        if (op != 0) {
+            if (!type_is_int(type_kind(tyt, ty))) {
+                sema_fail(at, "compound assignment requires an integer target");
+                return false;
+            }
+        }
         i64 rhs = node_b(at, node);
         return sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, rhs, ty);
     }
@@ -1381,6 +1482,10 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
     }
     if (k == 31) {
         return sema_match(ss, tt, tyt, st, ft, lt, at, sc, node);
+    }
+    if (k == 34) {
+        i64 ub = node_b(at, node);
+        return sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, ub);
     }
     sema_fail(at, "unsupported statement in bootstrap subset");
     return false;
@@ -1505,6 +1610,22 @@ bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab 
     slot_store[i64](ft.old_count, fi, lt.n - old_start);
     sc.in_contract = 0;
     sc.in_ensures = 0;
+    i64 self_id = str_intern(ss, "self");
+    i64 fname_id = slot_load[i64](ft.name, fi);
+    str fname = str_get(ss, fname_id);
+    if (str_len(fname) > 5 && str_eq(str_slice(fname, 0, 5), "drop$")) {
+        i64 s0 = sema_lookup_current(&mut sc, self_id);
+        if (s0 >= 0) {
+            i64 sty = sema_local_type(&mut sc, s0);
+            if (type_kind(tyt, sty) != 11) {
+                sema_fail(at, "drop target must be a struct");
+                buf_free(sc.lname);
+                buf_free(sc.lty);
+                buf_free(sc.scopes);
+                return false;
+            }
+        }
+    }
     i64 body = slot_load[i64](ft.body, fi);
     bool ok = sema_stmt(ss, tt, tyt, st, ft, lt, at, &mut sc, body);
     if (ok && at.err == 0) {
@@ -1516,8 +1637,60 @@ bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab 
     return ok && at.err == 0;
 }
 
+bool sema_type_has_drop(&mut TypeTab tyt, &mut StructTab st, i64 ty, i64 depth) {
+    if (depth > 32) {
+        return true;
+    }
+    if (struct_drop_fn(st, ty) >= 0) {
+        return true;
+    }
+    i64 k = type_kind(tyt, ty);
+    if (k == 11) {
+        i64 si = struct_idx_by_ty(st, ty);
+        if (si < 0) {
+            return false;
+        }
+        if (struct_is_enum(st, ty) != 0) {
+            return false;
+        }
+        i64 first = slot_load[i64](st.ffirst, si);
+        i64 count = slot_load[i64](st.fcount, si);
+        i64 i = 0;
+        while (i < count) {
+            i64 fty = slot_load[i64](st.ftype, first + i);
+            if (sema_type_has_drop(tyt, st, fty, depth + 1)) {
+                return true;
+            }
+            i = i + 1;
+        }
+    }
+    return false;
+}
+
 i64 sema_program(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
     &mut ListTab lt, &mut AstTab at) {
+    /* Register destructors first so aggregate field checks see drop-managed
+     * target types regardless of source declaration order. */
+    i64 dfi = 0;
+    while (dfi < ft.n) {
+        if (slot_load[i64](ft.is_extern, dfi) == 0) {
+            i64 dname = slot_load[i64](ft.name, dfi);
+            if (str_len(str_get(ss, dname)) > 5 && str_eq(str_slice(str_get(ss, dname), 0, 5),
+                "drop$")) {
+                i64 dty = func_param_type(ft, dfi, 0);
+                if (type_kind(tyt, dty) != 11 || struct_is_enum(st, dty) != 0) {
+                    sema_fail(at, "drop target must be a non-generic struct");
+                    return 0 - 1;
+                }
+                if (struct_drop_fn(st, dty) >= 0) {
+                    sema_fail(at, "duplicate drop declaration");
+                    return 0 - 1;
+                }
+                struct_set_drop_fn(st, dty, dfi);
+            }
+        }
+        dfi = dfi + 1;
+    }
     i64 si = 0;
     while (si < st.n) {
         i64 tyid = slot_load[i64](st.ty, si);
@@ -1550,6 +1723,10 @@ i64 sema_program(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st
                 }
                 if (fk == 16) {
                     sema_fail(at, "Thread is not a valid struct field type");
+                    return 0 - 1;
+                }
+                if (sema_type_has_drop(tyt, st, fty, 0)) {
+                    sema_fail(at, "drop types cannot be stored in aggregates");
                     return 0 - 1;
                 }
                 f = f + 1;

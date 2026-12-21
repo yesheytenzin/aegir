@@ -45,6 +45,7 @@ struct StructTab {
     buf vargs;
     i64 nv;
     i64 na;
+    buf drop_fn;
 }
 
 struct FuncTab {
@@ -110,6 +111,12 @@ struct CgCtx {
     i64 curret;
     i64 curfi;
     i64 has_ensures;
+    buf dslots;
+    buf dtys;
+    buf dmarks;
+    i64 dcount;
+    i64 ddepth;
+    buf ldrop;
 }
 
 struct ModTab {
@@ -323,6 +330,8 @@ i64 struct_add(&mut StructTab st, i64 name_id, i64 tyid) {
     slot_store[i64](st.ffirst, idx, st.nf);
     slot_store[i64](st.fcount, idx, 0);
     slot_store[i64](st.is_enum, idx, 0);
+    buf_reserve(st.drop_fn, idx + 1);
+    slot_store[i64](st.drop_fn, idx, 0 - 1);
     st.n = idx + 1;
     return idx;
 }
@@ -354,6 +363,21 @@ i64 struct_is_enum(&mut StructTab st, i64 tyid) {
         return 0;
     }
     return slot_load[i64](st.is_enum, si);
+}
+
+i64 struct_drop_fn(&mut StructTab st, i64 tyid) {
+    i64 si = struct_idx_by_ty(st, tyid);
+    if (si < 0) {
+        return 0 - 1;
+    }
+    return slot_load[i64](st.drop_fn, si);
+}
+
+void struct_set_drop_fn(&mut StructTab st, i64 tyid, i64 fn) {
+    i64 si = struct_idx_by_ty(st, tyid);
+    if (si >= 0) {
+        slot_store[i64](st.drop_fn, si, fn);
+    }
 }
 
 i64 struct_entry_name(&mut StructTab st, i64 tyid) {
@@ -710,9 +734,12 @@ i64 builtin_lookup(&mut StrTab ss, i64 name_id) {
 // Statements: 20 block, 21 local, 22 if, 23 while, 24 for, 25 return,
 // 26 break, 27 continue, 28 assign, 29 expr_stmt, 30 empty, 31 match,
 // 32 match_arm, 33 contract_clause (b: 0 requires, 1 ensures, 2 invariant,
-// 3 decreases).
+// 3 decreases), 34 unchecked (b: body).
 
 bool node_is_lvalue(&mut AstTab at, i64 n) {
     i64 k = node_kind(at, n);
+    if (k == 6) {
+        return node_b(at, n) == 3;
+    }
     return k == 4 || k == 8 || k == 12;
 }

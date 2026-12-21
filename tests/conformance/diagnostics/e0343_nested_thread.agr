@@ -1,0 +1,11 @@
+// test: Thread nested inside an aggregate field is rejected
+// expect-error: E0343
+struct Inner {
+    Thread t;
+}
+struct Outer {
+    Inner i;
+}
+i32 main() {
+    return 0;
+}

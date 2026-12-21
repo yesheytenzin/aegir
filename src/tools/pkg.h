@@ -18,6 +18,9 @@ typedef struct PkgOptions {
     bool check_elision;
     bool artifacts;
     int jobs;
+    char compiler_identity[65];
+    char cc_identity[65];
+    char rt_header_identity[65];
 } PkgOptions;
 
 typedef struct PkgContext {

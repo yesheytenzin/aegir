@@ -18,17 +18,27 @@ subset**:
   aggregates); user enums with 1..64 variants and 0..16 Copy scalar payload
   entries per variant; fixed arrays of Copy scalars; references `&T`/`&mut T`
   only as parameter types with local borrow, reference-parameter reborrow,
-  and struct-field read/mutation through references (scalar dereference `*p`
-  and reference locals/fields/returns are not in the subset).
+  and struct-field read/mutation through references, plus scalar `*p` reads and
+  writes/compound assignment for `&mut` parameters (reference locals/fields/
+  returns remain outside the subset).
 * Top-level functions (no generics, type parameters, global variables,
   constants, nested functions, overloading, or traits), local declarations
   with initializers, `if`/`else`, `while`, C-style `for`, `return`, `break`,
   `continue`, `match` statements over local enum variables with exhaustive
-  variant patterns and payload bindings, expression statements, assignments to
-  locals, struct fields, and local array elements, blocks.
+  variant patterns and payload bindings, `unchecked "annotation" { ... }`
+  blocks (non-empty printable annotation validated), expression statements,
+  assignments to locals, struct fields, and local array elements, compound
+  assignment (`+=`, `-=`, `*=`, `/=`, `%=`) to integer locals/fields/array
+  elements with index/dereference target evaluation before the RHS, blocks, and
+  `drop Type { ... }` destructors for non-generic
+  declared structs (scope-exit, assignment-overwrite, self-assignment,
+  reassignment-after-move, temporary/discarded value, dereference pointee
+  replacement, parameter, and return move/release parity; nested
+  drop-in-aggregate rejection; `self` exemption).
 * Expressions: integer/bool/string literals, variables, field access, array
   literals/indexing, struct literals, enum constructors `Enum::Variant` /
-  `Enum::Variant(args...)`, unary `-`/`!`, binary arithmetic, comparison,
+  `Enum::Variant(args...)`, unary `-`/`!`/`*` (parameter-reference scalar
+  dereference), binary arithmetic, comparison,
   equality (`str` included), short-circuit `&&`/`||`, explicit casts, calls,
   `spawn callee(args...)` for defined `void` functions with Send arguments,
   and `&`/`&mut` borrow expressions.
@@ -60,9 +70,10 @@ subset**:
 * Not in the subset (rejected with a non-zero exit and diagnostic text):
   generics and type parameters (including the prelude `Option`/`Result` and
   generic stdlib collections), static contract verification, reference
-  locals/fields/returns and scalar dereference `*p`, floating point,
-  slices/raw pointers, globals/constants, compound assignment, bitwise/shift
-  operators, closures/lambdas, and host-side tooling (`lang verify`, `fmt`,
+  locals/fields/returns (scalar `*p` for parameter references is accepted),
+  floating point,
+  slices/raw pointers, globals/constants, bitwise/shift operators,
+  closures/lambdas, `export` definitions, and host-side tooling (`lang verify`, `fmt`,
   `lint`, `doc`, `test`, `lsp`, package commands). The host compiler remains
   authoritative for the full language and diagnostics.
 
@@ -140,8 +151,8 @@ Phase 4 status against these criteria (2026-12-19 production track):
 
 | Criterion | Status | Evidence |
 |---|---|---|
-| 1. All accepted spec features | Not met | Generics/type parameters (including prelude `Option`/`Result`), reference locals/scalar dereference, and full diagnostic-code/span parity are absent in `bootstrap/`. Contracts, enums/`match`, `extern "C"`, and `spawn`/`Thread` are now implemented and parity-tested. |
-| 2. Full conformance/tooling parity | Not met | `make selfhost-test` now covers subset parity incl. contracts, enums/match, spawn, extern interop, trap codes, determinism, and dual stdlib (`io`/`testing`/`os`); full conformance corpus, `lang verify`, `fmt`/`lint`/`doc`/`test`/`lsp`, package commands, and full stdlib (`core`/`math`/`text`/`collections`) remain host-only. |
+| 1. All accepted spec features | Not met | Generics/type parameters (including prelude `Option`/`Result`), reference locals/fields/returns, and full diagnostic-code/span parity are absent in `bootstrap/`. Contracts, enums/`match`, `extern "C"`, `spawn`/`Thread`, compound assignment, drop/unchecked, and scalar `*p` parameter-reference dereference are implemented and parity-tested. |
+| 2. Full conformance/tooling parity | Not met | `make selfhost-test` covers subset parity incl. contracts, enums/match, spawn, extern interop, drop/unchecked, compound assignment, scalar dereference, trap codes, negative rejection, determinism, and dual stdlib (`io`/`testing`/`os`); full conformance corpus, `lang verify`, `fmt`/`lint`/`doc`/`test`/`lsp`, package commands, and full stdlib (`core`/`math`/`text`/`collections`) remain host-only. |
 | 3. Reproducible bootstrap from pinned stage0 | Partial | Source pin verification, stage1/stage2/stage3 byte-identical C and binaries, and offline bootstrap from a release tarball are enforced; the build still compiles `src/` to produce the pinned stage0 host compiler. |
 | 4. Two releases built only by self-hosted compiler | Not met | Releases are still built by the host compiler; no self-built release has shipped. |
 | 5. Rollback plan | Met | Documented in `docs/internals/bootstrap.md`: retain previous pinned stage0 source/tag and last host-built release; rebuild stage1/2 or publish a fixed version; tags are never moved. |

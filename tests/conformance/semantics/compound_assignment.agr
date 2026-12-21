@@ -1,0 +1,87 @@
+// test: compound assignment
+// expect: 0
+// expect: 2
+// expect: 5
+// expect: 4294967295
+// expect: 18446744073709551614
+// expect: 12
+// expect: 2
+// expect: 5
+// expect: 9
+// expect: 10
+// expect: 9
+// expect: 0
+// expect: 1
+// expect: 2
+struct Point {
+    i32 x;
+    i64 y;
+}
+
+void bump(&mut Point p, i32 d) {
+    p.x += d;
+    p.y *= 2;
+}
+
+void bump_deref(&mut i32 r, i32 d) {
+    *r += d;
+}
+
+i32 main() {
+    i32 x = 1;
+    x += 4;
+    x -= 2;
+    x *= 3;
+    x /= 2;
+    x %= 4;
+    print_i32(x);
+    print_nl();
+    i64 y = 10;
+    y -= 2;
+    y /= 4;
+    print_i64(y);
+    print_nl();
+    i64 m = 17;
+    m %= 6;
+    print_i64(m);
+    print_nl();
+    u32 u = 0;
+    u -= 1;
+    print_u32(u);
+    print_nl();
+    u64 v = 18446744073709551615;
+    v -= 1;
+    print_u64(v);
+    print_nl();
+    i64[3] a = [1, 2, 3];
+    i64 i = 1;
+    a[i] += 10;
+    print_i64(a[1]);
+    print_nl();
+    i64 before = i;
+    a[0] += before;
+    print_i64(a[0]);
+    print_nl();
+    Point p = Point {
+        x: 3,
+        y: 5
+    };
+    p.x += 2;
+    print_i32(p.x);
+    print_nl();
+    bump(&mut p, 4);
+    print_i32(p.x);
+    print_nl();
+    print_i64(p.y);
+    print_nl();
+    i32 z = 7;
+    bump_deref(&mut z, 2);
+    print_i32(z);
+    print_nl();
+    i32 k = 0;
+    for (; k < 3; k += 1) {
+        print_i32(k);
+        print_nl();
+    }
+    return 0;
+}

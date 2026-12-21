@@ -39,6 +39,8 @@
 #define PKG_MAX_DEPS 64
 #define PKG_MAX_FEATURES 64
 #define PKG_MAX_MANIFEST_SIZE ((size_t)1024u * 1024u)
+#define PKG_CACHE_MAX_META 4096u
+#define PKG_CACHE_MAX_BIN (128u * 1024u * 1024u)
 
 typedef struct PBuf {
     char *data;
@@ -251,6 +253,100 @@ static bool p_write_atomic(const char *path, const char *data, size_t len) {
     return true;
 }
 
+static bool p_read_file_bounded_nofollow(const char *path, size_t max,
+                                         char **out, size_t *out_len) {
+    int fd;
+    struct stat sb;
+    char *buf;
+    size_t want;
+    size_t off = 0;
+    if (path == NULL || out == NULL || out_len == NULL) {
+        return false;
+    }
+    fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        return false;
+    }
+    if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) || sb.st_size < 0 ||
+        (uint64_t)sb.st_size > (uint64_t)max) {
+        (void)close(fd);
+        return false;
+    }
+    want = (size_t)sb.st_size;
+    buf = (char *)xmalloc_or_fatal(want + 1u);
+    while (off < want) {
+        ssize_t n = read(fd, buf + off, want - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            free(buf);
+            (void)close(fd);
+            return false;
+        }
+        if (n == 0) {
+            break;
+        }
+        off += (size_t)n;
+    }
+    if (close(fd) != 0 || off != want) {
+        free(buf);
+        return false;
+    }
+    buf[off] = '\0';
+    *out = buf;
+    *out_len = off;
+    return true;
+}
+
+static bool p_write_atomic_nofollow(const char *path, const char *data,
+                                    size_t len, mode_t mode) {
+    size_t plen = strlen(path);
+    char *tmp = (char *)xmalloc_or_fatal(plen + 48u);
+    int fd = -1;
+    unsigned attempt;
+    size_t off = 0;
+    bool ok = false;
+    for (attempt = 0; attempt < 16u; attempt++) {
+        snprintf(tmp, plen + 48u, "%s.tmp.%ld.%u", path, (long)getpid(),
+                 attempt);
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode);
+        if (fd >= 0) {
+            break;
+        }
+        if (errno != EEXIST) {
+            free(tmp);
+            return false;
+        }
+    }
+    if (fd < 0) {
+        free(tmp);
+        return false;
+    }
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        off += (size_t)n;
+    }
+    if (off == len && close(fd) == 0) {
+        ok = (rename(tmp, path) == 0);
+        fd = -1;
+    }
+    if (fd >= 0) {
+        (void)close(fd);
+    }
+    if (!ok) {
+        (void)unlink(tmp);
+    }
+    free(tmp);
+    return ok;
+}
+
 static void p_write_file_if_changed(const char *path, const char *data,
                                     size_t len) {
     char *existing = NULL;
@@ -292,6 +388,17 @@ static char *hash_file_hex(const char *path) {
         free(hex);
         return NULL;
     }
+    sha256_final(&sh, d);
+    sha256_hex(d, hex);
+    return hex;
+}
+
+static char *hash_bytes_hex(const char *data, size_t len) {
+    Sha256 sh;
+    uint8_t d[32];
+    char *hex = (char *)xmalloc_or_fatal(65);
+    sha256_init(&sh);
+    sha256_update(&sh, data != NULL ? data : "", len);
     sha256_final(&sh, d);
     sha256_hex(d, hex);
     return hex;
@@ -3751,6 +3858,13 @@ bool pkg_compute_cache_key(PkgContext *ctx, const PkgOptions *opts,
            opts != NULL && opts->check_elision ? 1 : 0,
            opts != NULL && opts->trap_frames ? 1 : 0,
            opts != NULL && opts->config != NULL ? opts->config : "release");
+    pb_fmt(&b, "compiler_id=%s\ncc_id=%s\nrt_h=%s\n",
+           (opts != NULL && opts->compiler_identity[0] != '\0')
+               ? opts->compiler_identity : "",
+           (opts != NULL && opts->cc_identity[0] != '\0')
+               ? opts->cc_identity : "",
+           (opts != NULL && opts->rt_header_identity[0] != '\0')
+               ? opts->rt_header_identity : "");
     pb_fmt(&b, "features=%s\ninput=%s\ndeps=%s\nlock=%s\n",
            ctx->features_csv != NULL ? ctx->features_csv : "",
            ctx->input_hash != NULL ? ctx->input_hash : "",
@@ -3786,47 +3900,79 @@ char *pkg_cache_try_load(PkgContext *ctx) {
     char *meta = NULL;
     size_t mlen = 0;
     char *bin = NULL;
-    char *expected = NULL;
     char *line;
     char *save = NULL;
-    char *tmp = NULL;
+    char expect_hex[65];
+    bool saw_schema = false;
+    bool saw_key = false;
+    bool saw_sha = false;
+    bool bad = false;
     if (ctx->cache_key == NULL || ctx->cache_dir == NULL) return NULL;
     memset(&meta_path, 0, sizeof(meta_path));
     memset(&bin_path, 0, sizeof(bin_path));
     pb_fmt(&bin_path, "%s/%s.bin", ctx->cache_dir, ctx->cache_key);
     pb_fmt(&meta_path, "%s/%s.meta", ctx->cache_dir, ctx->cache_key);
-    if (!p_read_file(meta_path.data, &meta, &mlen)) {
+    if (!p_read_file_bounded_nofollow(meta_path.data, PKG_CACHE_MAX_META,
+                                      &meta, &mlen) ||
+        memchr(meta, '\0', mlen) != NULL) {
+        free(meta);
         free(bin_path.data);
         free(meta_path.data);
         return NULL;
     }
+    memset(expect_hex, 0, sizeof(expect_hex));
     line = strtok_r(meta, "\n", &save);
-    while (line != NULL) {
-        if (strncmp(line, "sha256=", 7) == 0) {
-            expected = xdup_p(line + 7);
-            break;
+    while (line != NULL && !bad) {
+        if (strncmp(line, "schema=", 7) == 0) {
+            if (saw_schema || strcmp(line + 7, "1") != 0) bad = true;
+            saw_schema = true;
+        } else if (strncmp(line, "key=", 4) == 0) {
+            if (saw_key || strcmp(line + 4, ctx->cache_key) != 0) bad = true;
+            saw_key = true;
+        } else if (strncmp(line, "sha256=", 7) == 0) {
+            if (saw_sha || strlen(line + 7) != 64u) {
+                bad = true;
+            } else {
+                memcpy(expect_hex, line + 7, 65u);
+            }
+            saw_sha = true;
+        } else {
+            bad = true;
         }
         line = strtok_r(NULL, "\n", &save);
     }
     free(meta);
-    if (expected == NULL) {
-        free(bin_path.data);
-        free(meta_path.data);
-        return NULL;
-    }
-    tmp = hash_file_hex(bin_path.data);
-    if (tmp == NULL || strcmp(tmp, expected) != 0) {
-        /* corrupted cache entry: remove and treat as miss */
+    if (bad || !saw_schema || !saw_key || !saw_sha) {
         (void)unlink(bin_path.data);
         (void)unlink(meta_path.data);
-        free(tmp);
-        free(expected);
         free(bin_path.data);
         free(meta_path.data);
         return NULL;
     }
-    free(tmp);
-    free(expected);
+    {
+        char *bdata = NULL;
+        size_t blen = 0;
+        char *tmp;
+        if (!p_read_file_bounded_nofollow(bin_path.data, PKG_CACHE_MAX_BIN,
+                                          &bdata, &blen)) {
+            (void)unlink(bin_path.data);
+            (void)unlink(meta_path.data);
+            free(bin_path.data);
+            free(meta_path.data);
+            return NULL;
+        }
+        tmp = hash_bytes_hex(bdata, blen);
+        free(bdata);
+        if (tmp == NULL || strcmp(tmp, expect_hex) != 0) {
+            (void)unlink(bin_path.data);
+            (void)unlink(meta_path.data);
+            free(tmp);
+            free(bin_path.data);
+            free(meta_path.data);
+            return NULL;
+        }
+        free(tmp);
+    }
     free(meta_path.data);
     bin = xdup_p(bin_path.data);
     free(bin_path.data);
@@ -3838,6 +3984,9 @@ bool pkg_cache_store_file(PkgContext *ctx, const char *bin_path) {
     PBuf bin_path_cache;
     char *hash;
     PBuf meta;
+    char *data = NULL;
+    size_t len = 0;
+    bool ok = false;
     if (ctx->cache_key == NULL || ctx->cache_dir == NULL) return false;
     if (!p_mkdir_p(ctx->cache_dir)) return false;
     memset(&meta_path, 0, sizeof(meta_path));
@@ -3850,37 +3999,22 @@ bool pkg_cache_store_file(PkgContext *ctx, const char *bin_path) {
         free(bin_path_cache.data);
         return false;
     }
-    {
-        char *data = NULL;
-        size_t len = 0;
-        if (!p_read_file(bin_path, &data, &len)) {
-            free(hash);
-            free(meta_path.data);
-            free(bin_path_cache.data);
-            return false;
-        }
-        if (!p_write_atomic(bin_path_cache.data, data, len)) {
-            free(data);
-            free(hash);
-            free(meta_path.data);
-            free(bin_path_cache.data);
-            return false;
-        }
-        free(data);
-        (void)chmod(bin_path_cache.data, 0755);
+    if (p_read_file_bounded_nofollow(bin_path, PKG_CACHE_MAX_BIN,
+                                     &data, &len) &&
+        p_write_atomic_nofollow(bin_path_cache.data, data, len, 0755)) {
+        memset(&meta, 0, sizeof(meta));
+        pb_fmt(&meta, "schema=1\nkey=%s\nsha256=%s\n",
+               ctx->cache_key, hash);
+        ok = p_write_atomic_nofollow(meta_path.data,
+                                     meta.data != NULL ? meta.data : "",
+                                     meta.len, 0644);
+        free(meta.data);
     }
-    memset(&meta, 0, sizeof(meta));
-    pb_fmt(&meta, "key=%s\nsha256=%s\nfeatures=%s\nlock=%s\n",
-           ctx->cache_key, hash,
-           ctx->features_csv != NULL ? ctx->features_csv : "",
-           ctx->lock_hash != NULL ? ctx->lock_hash : "");
-    (void)p_write_atomic(meta_path.data, meta.data != NULL ? meta.data : "",
-                         meta.len);
-    free(meta.data);
+    free(data);
     free(hash);
     free(meta_path.data);
     free(bin_path_cache.data);
-    return true;
+    return ok;
 }
 
 bool pkg_root_artifact_valid(const PkgContext *ctx) {

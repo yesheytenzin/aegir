@@ -184,6 +184,118 @@ def main():
               any(o["kind"] == "invariant" and o["status"] != "proved"
                   for o in d["obligations"]))
 
+        # 5b. New safety-surface fragments must never be falsely proved:
+        #     `?` early-return paths, compound field/index/deref assignment,
+        #     and compound locals in loop invariants are either modeled
+        #     soundly or reported unknown/failed.
+        new_fragments = {
+            "try_soundness.agr": (
+                'Result[i32, str] half(i32 x) {\n'
+                '    return Result[i32, str]::Ok(x);\n'
+                '}\n'
+                'Result[i32, str] f(i32 x) requires x >= 0; ensures x == old(x);\n'
+                '{\n'
+                '    x = x + 1;\n'
+                '    i32 y = half(x)?;\n'
+                '    return Result[i32, str]::Ok(y);\n'
+                '}\n'
+                'i32 main() { return 0; }\n',
+                lambda o: o["status"] in ("unknown", "failed"),
+            ),
+            "try_false.agr": (
+                'Result[i32, str] half(i32 x) {\n'
+                '    return Result[i32, str]::Ok(x);\n'
+                '}\n'
+                'Result[i32, str] f(i32 x) requires x >= 0; ensures false;\n'
+                '{\n'
+                '    i32 y = half(x)?;\n'
+                '    return Result[i32, str]::Ok(y);\n'
+                '}\n'
+                'i32 main() { return 0; }\n',
+                lambda o: o["status"] in ("unknown", "failed"),
+            ),
+            "compound_field.agr": (
+                'struct S { i32 x; }\n'
+                'i32 f(i32 x) requires x >= 0; ensures result == x + 5;\n'
+                '{\n'
+                '    S s = S { x: x };\n'
+                '    s.x += 5;\n'
+                '    return s.x;\n'
+                '}\n'
+                'i32 main() { return 0; }\n',
+                lambda o: o["status"] in ("unknown", "failed"),
+            ),
+            "compound_index.agr": (
+                'i64 f(i64 x) requires x >= 0; ensures result == x + 1;\n'
+                '{\n'
+                '    i64[2] a = [x, 0];\n'
+                '    a[0] += 1;\n'
+                '    return a[0];\n'
+                '}\n'
+                'i32 main() { return 0; }\n',
+                lambda o: o["status"] in ("unknown", "failed"),
+            ),
+            "compound_deref.agr": (
+                'i32 f(&mut i32 r) requires true; ensures result == 1;\n'
+                '{\n'
+                '    *r += 1;\n'
+                '    return 1;\n'
+                '}\n'
+                'i32 main() { return 0; }\n',
+                lambda o: o["status"] in ("unknown", "failed"),
+            ),
+            "compound_local_loop.agr": (
+                'i32 f(i32 n) requires n >= 0; ensures true;\n'
+                '{\n'
+                '    i32 i = 0;\n'
+                '    i32 x = 0;\n'
+                '    while (i < n) invariant i >= 0 && i <= n; decreases n - i;\n'
+                '    {\n'
+                '        x += 5;\n'
+                '        i += 1;\n'
+                '    }\n'
+                '    return x;\n'
+                '}\n'
+                'i32 main() { return 0; }\n',
+                lambda o: o["kind"] == "ensures" and o["status"] == "proved",
+            ),
+        }
+        for fname, (src, pred) in new_fragments.items():
+            fp = work / fname
+            fp.write_text(src)
+            r = run_verify([str(fp), "--json", "--no-cache"], work)
+            d = parse_json(r)
+            obs = d.get("obligations", []) if d else []
+            if fname == "compound_local_loop.agr":
+                # The loop invariant/decreases obligations must be proved for
+                # the modeled compound local; ensures is vacuously true.
+                ok = (d is not None and r.returncode == 0 and obs and
+                      all(pred(o) or o["kind"] in ("invariant", "decreases")
+                          and o["status"] == "proved" for o in obs) and
+                      any(o["kind"] == "invariant" and o["status"] == "proved"
+                          for o in obs))
+                check("fragment-soundness/" + fname, ok, f"{r.returncode} {obs}")
+            else:
+                ok = (d is not None and r.returncode == 1 and obs and
+                      all(pred(o) for o in obs) and d.get("ok") is False)
+                check("fragment-soundness/" + fname, ok, f"{r.returncode} {obs}")
+        # Compound local assignment soundness: wrong postcondition fails.
+        comp = work / "compound_sound.agr"
+        comp.write_text(
+            'i32 f(i32 x) requires x >= 0; ensures result == x;\n'
+            '{\n'
+            '    i32 y = x;\n'
+            '    y += 5;\n'
+            '    return y;\n'
+            '}\n'
+            'i32 main() { return 0; }\n')
+        r = run_verify([str(comp), "--json", "--no-cache"], work)
+        d = parse_json(r)
+        check("fragment-soundness/compound_local",
+              d is not None and r.returncode == 1 and
+              any(o["status"] == "failed" for o in d.get("obligations", [])),
+              f"{r.returncode} {d}")
+
         # 6. Waivers for safe extern "C" and unjustified behavior.
         pffi = ROOT / "tests/ffi/ffi_tour.agr"
         r = run_verify([str(pffi), "--json", "--no-cache"], work)

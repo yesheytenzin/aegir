@@ -1,0 +1,35 @@
+// test: explicit return from nested block runs failing ensures before destructors
+// expect: before
+// expect: block
+// expect: 1
+// expect-exit: 101
+// expect-stderr: runtime error[R0007]: postcondition failed
+// expect-trap-location: 17:1 check
+// expect-trap-frames: 2
+struct Res {
+    i32 id;
+}
+drop Res {
+    print_str("drop");
+    print_nl();
+}
+void check() requires true;
+ensures false;
+{
+    {
+        Res r = Res {
+            id: 1
+        };
+        print_str("block");
+        print_nl();
+        print_i32(r.id);
+        print_nl();
+        return;
+    }
+}
+i32 main() {
+    print_str("before");
+    print_nl();
+    check();
+    return 0;
+}

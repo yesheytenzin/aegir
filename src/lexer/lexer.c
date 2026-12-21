@@ -414,11 +414,26 @@ static bool lex_simple(LexState *ls, size_t *pos) {
     case (uint8_t)']' : kind = TK_RBRACKET; break;
     case (uint8_t)';' : kind = TK_SEMI; break;
     case (uint8_t)',' : kind = TK_COMMA; break;
-    case (uint8_t)'+' : kind = TK_PLUS; break;
-    case (uint8_t)'-' : kind = TK_MINUS; break;
-    case (uint8_t)'*' : kind = TK_STAR; break;
-    case (uint8_t)'%' : kind = TK_PERCENT; break;
-    case (uint8_t)'/' : kind = TK_SLASH; break;
+    case (uint8_t)'+' :
+        if (next == (uint8_t)'=') { kind = TK_PLUS_ASSIGN; tlen = 2; }
+        else { kind = TK_PLUS; }
+        break;
+    case (uint8_t)'-' :
+        if (next == (uint8_t)'=') { kind = TK_MINUS_ASSIGN; tlen = 2; }
+        else { kind = TK_MINUS; }
+        break;
+    case (uint8_t)'*' :
+        if (next == (uint8_t)'=') { kind = TK_STAR_ASSIGN; tlen = 2; }
+        else { kind = TK_STAR; }
+        break;
+    case (uint8_t)'%' :
+        if (next == (uint8_t)'=') { kind = TK_PERCENT_ASSIGN; tlen = 2; }
+        else { kind = TK_PERCENT; }
+        break;
+    case (uint8_t)'/' :
+        if (next == (uint8_t)'=') { kind = TK_SLASH_ASSIGN; tlen = 2; }
+        else { kind = TK_SLASH; }
+        break;
     case (uint8_t)'=':
         if (next == (uint8_t)'=') { kind = TK_EQ; tlen = 2; }
         else if (next == (uint8_t)'>') { kind = TK_FATARROW; tlen = 2; }

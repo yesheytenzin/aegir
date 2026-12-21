@@ -7,15 +7,58 @@ All notable changes to Aegir are documented here. Versions use
 
 ### Added
 
+- Compound assignment language support: `+=`, `-=`, `*=`, `/=`, and `%=` are
+  single-token statement forms for integer locals, fields, array elements, and
+  dereference targets. Host lexer/parser/sema/IR lowering, checker, VM/native
+  emitters, verifier symbolic tracking, Python reference interpreter, canonical
+  formatter, tree-sitter grammar, bootstrap compiler stages, and parity tests
+  are updated; spec/grammar/diagnostic docs and complexity budgets track the
+  new `compound_op` production. Trap semantics reuse `R0001`/`R0002`, and
+  invalid target/RHS types report `E0314` at the compound operator.
+- Phase 1 safety hardening: `Send` derivation is recursive over struct fields,
+  enum payloads, and arrays (rejecting `buf`, `Thread`, and references in
+  aggregates with `E0332`); indirect by-value recursive aggregates are rejected
+  with `E0328` before layout/codegen; void-function fallthrough checks `ensures`
+  before scope destructors across VM, native, and reference execution; stdlib
+  map/set buffer releases are documented as explicit `unchecked` invariant
+  sites. Follow-up hardening: nested `Thread` aggregate rejection and
+  nested/generic drop-aggregate rejection are recursive and parity-checked
+  across host/reference; reference aggregate-cycle and bounds handling no
+  longer depends on traversal depth; dereferencing assignment (`*r = v`) drops
+  the old pointee before storing; `rt_buf_free` keeps the tracked handle valid
+  so repeated/aliased frees are idempotent; export signatures and `@repr(c)`
+  headers are verifier-checked with field-offset assertions; `lang audit`
+  validates schema/unique ids/required fields, requires exact/realpath waiver
+  matching (rejecting suffix spoofing), and rejects non-printable annotations,
+  tested over the whole stdlib plus an inline `buf_free` boundary checker.
+  Verifier soundness tests cover `?`, compound field/index/deref/local
+  fragments, and LSP hover/definition/completion walkers cover `unchecked`,
+  `?`, `drop`, `@repr(c)`, and exported functions. Optimizer local-copy
+  forwarding now invalidates across aggregate field/array mutations. Bootstrap
+  stage1/stage2 gained recursive `Send` checks, compound assignment parity,
+  scalar `*p` parameter-reference dereference reads/writes/compound
+  assignment, recursive drop-in-aggregate validation, runtime per-local drop
+  flags (discarded temporaries, move/assignment source clearing,
+  reassignment-after-move, self-assignment, and dereference pointee replacement),
+  index/dereference target evaluation before RHS in assignment statements,
+  and negative/determinism parity for invalid dereference/drop/unchecked cases,
+  with updated stage0 pin and selfhost coverage. Normative docs corrected stale
+  claims about string equality, program arguments, keywords, grammar
+  productions, and bootstrap dereference coverage.
 - Phase 3 production package/compile architecture: stable per-package
   interface descriptors (`aegir-interface 1`: exports, types, generic
   signatures, ABI/layout hashes), content-addressed per-package normalized IR
   artifacts keyed by compiler/IR/ABI/target/flags/features/source/dependency
   interface hashes, monomorphization cache keyed by template source +
-  instantiation, DAG-scheduled `-j` parallel package artifact builds,
-  incremental invalidation (body-only dependency changes keep dependent
-  artifacts stable), deterministic artifact/cache tests, and corruption/
-  concurrency recovery. Spec/docs updated in `spec/packages.md` §15.4–§15.8
+  instantiation with body SHA-256 validation, DAG-scheduled `-j` parallel
+  package artifact builds, incremental invalidation (body-only dependency
+  changes keep dependent artifacts stable), deterministic artifact/cache
+  tests, and corruption/concurrency recovery. Follow-up hardening: package
+  executable cache keys include compiler executable/`CC`/`rt.h` identities,
+  cached `run --release` forwards `--` program arguments, `--link` builds
+  bypass the executable cache, and package cache reads/hashes/writes use
+  bounded `O_NOFOLLOW` I/O; interface cache keys include compiler/IR/ABI
+  identity. Spec/docs updated in `spec/packages.md` §15.4–§15.8
   and `spec/modules.md` §14.3.
 - Production package manager: deterministic semver version solving across
   registry constraints; git dependencies pinned to commits; static registry
@@ -47,7 +90,7 @@ All notable changes to Aegir are documented here. Versions use
   continues to enforce byte-identical stage1/stage2/stage3 C and stage2/stage3
   binaries. `spec/bootstrap.md` §19.5 now records evidence against each host
   retirement criterion; criteria 1, 2, and 4 remain unmet (generics/prelude/
-  collections, reference scalar dereference, full tooling/diagnostic parity,
+  collections, reference locals/fields/returns, full tooling/diagnostic parity,
   no self-built releases), criterion 3 is partial because stage0 is still
   built by the host compiler, and criterion 5 (rollback plan) is met.
 - Release hardening: `scripts/release.sh` now generates deterministic
@@ -78,7 +121,7 @@ All notable changes to Aegir are documented here. Versions use
 
 - `Result` error propagation postfix `?` (`E0348`) with type checking, VM/native/reference lowering/parity, early-return `ensures`+drop behavior, and conformance/negative tests.
 - Deterministic `drop Type { ... }` destructors/RAII (`E0349`): hidden drop flags, drop on scope exit/return/break/continue/`?`/reassignment/temporary discard/parameter exit, reverse declaration order, no double drops, no bytecode format change; move-out of non-Copy aggregate fields with conservative E0401 use-after-move.
-- Explicit `unchecked "annotation" { ... }` boundary blocks (`E0350`) with required non-empty invariant/proof or `waiver: <id>` annotations, `spec/unchecked-waivers.toml` registry, `lang audit [paths...] [--json] [--waivers <path>]` site report (text/JSON, exit codes), and a documented stdlib single-owner buffer-release waiver (`stdlib-vec-free-001` in `stdlib/collections/vec.agr`).
+- Explicit `unchecked "annotation" { ... }` boundary blocks (`E0350`) with required non-empty invariant/proof or `waiver: <id>` annotations, `spec/unchecked-waivers.toml` registry, `lang audit [paths...] [--json] [--waivers <path>]` site report (text/JSON, exit codes), and a documented stdlib single-owner buffer-release waiver (`stdlib-vec-free-001` in `stdlib/collections/vec.agr`) plus inline `unchecked` invariant boundaries in `map.agr`/`set.agr`.
 - `@repr(c)` struct attributes (`E0351`), C-layout validation and `_Static_assert` assertions, `extern "C"` Aegir function definitions exported to C, and `lang build --emit=header` generated C headers; compiled C->Aegir interop tests in `tests/ffi/run-ffi-tests.sh`.
 - `stdlib/sync` RAII `MutexGuard` (`mutex_guard`) built on `drop`, with concurrency/TSan conformance coverage (`tests/conformance/concurrency/guard_sync.agr`).
 - New spec sections §03.18, §04.19, §05.14, §07.9–§07.11, §10.5, §11.4, §12.10, §17.9, §18.6; grammar productions `attribute`, `drop_decl`, `unchecked_stmt`; keywords `drop`/`unchecked`; diagnostics `E0348`–`E0351`; budgets updated to 33 keywords, 66 grammar productions, 65 compile diagnostics; migration guide `docs/guide/migration/0.6.0-m6.md` and compatibility §20.7; updated internals/complexity/security/unsafe-audit/trusted-core docs, reference docs, and CLI/help snapshot.
@@ -124,7 +167,7 @@ All notable changes to Aegir are documented here. Versions use
 - Lint JSON diagnostic objects include `endLine`/`endCol`, `notes`, and `help` in addition to `fix`; `lang fix` shares the atomic fix application path with `lang lint --fix`.
 - Fixed native C emission order for fixed-array types in struct fields/parameters/returns (array typedefs emitted before aggregate typedefs), restoring VM/reference/native parity for arrays in aggregates and parameters.
 - Tuned the `fib` benchmark workload to `fib(28)` so it sits below the documented 10 ms measurement floor and the bench gate is not flaky under scheduler noise; tolerances/budgets are unchanged.
-- Budgets: 39 builtins, 61 compile diagnostics, 8 lint warnings, 8 prelude items (justified in `spec/budgets.toml`); 31 keywords and 63 grammar productions unchanged.
+- Budgets: 39 builtins, 61 compile diagnostics, 8 lint warnings, 8 prelude items (justified in `spec/budgets.toml`); 31 keywords and 63 grammar productions at M5 cut (production safety extends to 33/67).
 - Gate/CI: `make test` includes compat/fix/agent tests; `scripts/ci-local.sh`, `.github/workflows/ci.yml`, and `nightly.yml` add bootstrap stage/fixpoint/selfhost jobs, onboarding, complexity, and new tool tests; release dry-run includes the bootstrap/stage0 pin.
 
 ## [0.5.0-m4] - 2026-12-18

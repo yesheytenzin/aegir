@@ -1,0 +1,37 @@
+// test: drop/unchecked bootstrap parity
+// expect: 2
+// expect: 1
+// expect: 1
+// expect: 5
+// expect: 3
+// expect: 6
+struct Res {
+    i32 id;
+}
+drop Res {
+    print_i32(self.id);
+    print_nl();
+}
+Res make(i32 id) {
+    return Res {
+        id: id
+    };
+}
+i32 consume(Res r) {
+    return r.id;
+}
+i32 main() {
+    Res a = make(1);
+    {
+        Res _b = make(2);
+    }
+    Res c = a;
+    print_i32(consume(c));
+    print_nl();
+    Res d = make(5);
+    d = make(6);
+    unchecked "proof: drop/unchecked parity" {
+        Res _e = make(3);
+    }
+    return 0;
+}

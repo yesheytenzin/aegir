@@ -1,0 +1,16 @@
+struct Inner {
+    i32 x;
+}
+struct Holder {
+    Inner i;
+}
+struct Wrapper {
+    Holder h;
+}
+drop Inner {
+    print_i32(self.x);
+    print_nl();
+}
+i32 main() {
+    return 0;
+}

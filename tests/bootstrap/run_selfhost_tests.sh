@@ -92,6 +92,11 @@ run_case stdlib_subset tests/bootstrap/cases/stdlib_subset.agr
 run_case enums_match tests/bootstrap/cases/enums_match.agr
 run_case contracts tests/bootstrap/cases/contracts.agr
 run_case spawn tests/bootstrap/cases/spawn.agr
+run_case compound_assignment tests/bootstrap/cases/compound_assignment.agr
+run_case eval_order tests/bootstrap/cases/eval_order.agr
+run_case drop_unchecked tests/bootstrap/cases/drop_unchecked.agr
+run_case drop_moves tests/bootstrap/cases/drop_moves.agr
+run_case deref_reference tests/bootstrap/cases/deref_reference.agr
 
 # Native FFI parity: extern "C" calls through a C helper object. Host uses
 # `lang build --link`; stages emit C that links the same object.
@@ -160,7 +165,7 @@ for spec in "requires_fail tests/conformance/contracts/requires_fail.agr R0006" 
 done
 
 # Negative subset behavior: both stages reject invalid input cleanly.
-for bad in bad_type bad_feature bad_enum_match bad_contract bad_extern bad_spawn; do
+for bad in bad_type bad_feature bad_enum_match bad_contract bad_extern bad_spawn bad_spawn_send bad_deref_immut bad_deref_nonref bad_drop_aggregate bad_unchecked_empty; do
     for stage in 1 2; do
         if [ "$stage" = "1" ]; then compiler="$STAGE1"; else compiler="$STAGE2"; fi
         set +e
@@ -196,7 +201,12 @@ for stage in 1 2; do
     if [ "$stage" = "1" ]; then compiler="$STAGE1"; else compiler="$STAGE2"; fi
     det_ok=1
     for detfile in tests/bootstrap/cases/stdlib_subset.agr tests/bootstrap/cases/enums_match.agr \
-                   tests/bootstrap/cases/contracts.agr tests/bootstrap/cases/spawn.agr; do
+                   tests/bootstrap/cases/contracts.agr tests/bootstrap/cases/spawn.agr \
+                   tests/bootstrap/cases/compound_assignment.agr \
+                   tests/bootstrap/cases/eval_order.agr \
+                   tests/bootstrap/cases/drop_unchecked.agr \
+                   tests/bootstrap/cases/drop_moves.agr \
+                   tests/bootstrap/cases/deref_reference.agr; do
         "$compiler" "$detfile" stdlib > "$TMP/det$stage.a"
         "$compiler" "$detfile" stdlib > "$TMP/det$stage.b"
         if ! cmp -s "$TMP/det$stage.a" "$TMP/det$stage.b"; then

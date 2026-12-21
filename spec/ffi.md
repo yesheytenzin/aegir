@@ -88,12 +88,13 @@ pthreads and contains no compiler/VM symbols.
   declaration attribute (`attribute` grammar; `@repr(c)` is spelled with
   identifier tokens `repr` and `c`). It is valid only on non-generic structs;
   invalid placement/name/arguments or a field type outside the C-compatible
-  value predicate (`bool`, integer scalars, nested flat structs) is `E0351`.
+  value predicate (`bool`, integer scalars, nested flat structs; array fields
+  are not accepted) is `E0351`.
   Struct layout is already declaration-order LP64 C layout (§12.4); the
   attribute makes the C-layout promise explicit and the compiler emits
   `_Static_assert` checks for size, alignment, and field offsets in generated
-  C. Layout assertions must hold for every `@repr(c)` struct and flat struct
-  passed by value in FFI tests.
+  C (size, alignment, and every field offset). Layout assertions must hold
+  for every `@repr(c)` struct and flat struct passed by value in FFI tests.
 * **Generated headers.** `lang build <file.agr> --emit=header` prints a
   deterministic, include-guarded C/C++-compatible header to stdout containing:
   `stdbool.h`/`stdint.h`/`stddef.h`, typedefs for all `@repr(c)` structs and

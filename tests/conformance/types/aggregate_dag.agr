@@ -1,0 +1,40 @@
+// test: shared acyclic aggregate DAG is accepted
+// expect: 3
+// expect: 8
+struct Leaf {
+    i32 v;
+}
+struct Pair {
+    Leaf a;
+    Leaf b;
+}
+struct Wrap {
+    Pair p;
+    Pair q;
+}
+i32 main() {
+    Leaf x = Leaf {
+        v: 3
+    };
+    Pair p = Pair {
+        a: x,
+        b: Leaf {
+            v: 4
+        }
+    };
+    Wrap w = Wrap {
+        p: p,
+        q: Pair {
+            a: Leaf {
+                v: 5
+            }, b: Leaf {
+                v: 6
+            }
+        }
+    };
+    print_i32(w.p.a.v);
+    print_nl();
+    print_i32(w.p.b.v + w.q.a.v + w.q.b.v - 7);
+    print_nl();
+    return 0;
+}

@@ -1382,6 +1382,17 @@ static bool expr_is_syntax_lvalue(const Expr *e) {
     }
 }
 
+static bool assign_compound_op(TokenKind k, BinOp *out) {
+    switch (k) {
+    case TK_PLUS_ASSIGN: *out = BIN_ADD; return true;
+    case TK_MINUS_ASSIGN: *out = BIN_SUB; return true;
+    case TK_STAR_ASSIGN: *out = BIN_MUL; return true;
+    case TK_SLASH_ASSIGN: *out = BIN_DIV; return true;
+    case TK_PERCENT_ASSIGN: *out = BIN_MOD; return true;
+    default: return false;
+    }
+}
+
 static Stmt *parse_expr_or_assign(Parser *p) {
     const Token *start = peek(p);
     Expr *e;
@@ -1392,10 +1403,12 @@ static Stmt *parse_expr_or_assign(Parser *p) {
         return NULL;
     }
     t = peek(p);
-    if (t->kind == TK_ASSIGN) {
+    if (t->kind == TK_ASSIGN || assign_compound_op(t->kind, &(BinOp){0})) {
         Expr *rhs;
         const Token *semi;
         const Token *eq_tok = t;
+        BinOp compound = BIN_ADD;
+        bool is_compound = assign_compound_op(t->kind, &compound);
         if (!expr_is_syntax_lvalue(e)) {
             fail(p, E0202, eq_tok->span.offset, "expected ';'");
             return NULL;
@@ -1417,6 +1430,9 @@ static Stmt *parse_expr_or_assign(Parser *p) {
         s->span.len = (semi->span.offset + semi->span.len) - start->span.offset;
         s->u.assign.target = e;
         s->u.assign.value = rhs;
+        s->u.assign.op = compound;
+        s->u.assign.op_offset = eq_tok->span.offset;
+        s->u.assign.is_compound = is_compound;
         return s;
     }
     if (t->kind != TK_SEMI) {
@@ -1639,9 +1655,13 @@ static Stmt *parse_for(Parser *p, size_t depth) {
         if (e == NULL) {
             return NULL;
         }
-        if (peek(p)->kind == TK_ASSIGN) {
+        if (peek(p)->kind == TK_ASSIGN ||
+            assign_compound_op(peek(p)->kind, &(BinOp){0})) {
             Expr *rhs;
             size_t end_off;
+            BinOp compound = BIN_ADD;
+            bool is_compound = assign_compound_op(peek(p)->kind, &compound);
+            size_t op_offset = peek(p)->span.offset;
             advance(p);
             rhs = parse_expression(p, 0);
             if (rhs == NULL) {
@@ -1660,6 +1680,9 @@ static Stmt *parse_for(Parser *p, size_t depth) {
             step->span.len = end_off - st_start->span.offset;
             step->u.assign.target = e;
             step->u.assign.value = rhs;
+            step->u.assign.op = compound;
+            step->u.assign.op_offset = op_offset;
+            step->u.assign.is_compound = is_compound;
         } else {
             step = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
             memset(step, 0, sizeof(*step));

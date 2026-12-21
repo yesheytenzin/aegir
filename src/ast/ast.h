@@ -351,6 +351,12 @@ struct Stmt {
         struct {
             Expr *target;
             Expr *value;
+            BinOp op;
+            size_t op_offset;
+            bool is_compound;
+            uint32_t temp_slot;
+            uint32_t temp_slot2;
+            uint32_t temp_slot3;
         } assign;
         struct {
             Expr *expr;

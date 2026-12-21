@@ -9,6 +9,8 @@
 //   49 atomic 50 true 51 false 52 if 53 else 54 while 55 for 56 return
 //   57 break 58 continue 59 struct 60 as 61 mut 62 import 63 requires
 //   64 ensures 65 enum 66 match 67 extern 68 spawn 69 invariant 70 decreases
+//   73 += 74 -= 75 *= 76 /= 77 %= (compound assignment)
+//   78 drop 79 unchecked
 
 import common;
 
@@ -123,6 +125,12 @@ i64 lex_keyword(str s) {
     }
     if (str_eq(s, "Thread")) {
         return 72;
+    }
+    if (str_eq(s, "drop")) {
+        return 78;
+    }
+    if (str_eq(s, "unchecked")) {
+        return 79;
     }
     return 1;
 }
@@ -404,15 +412,40 @@ i64 lex_module(&mut StrTab ss, &mut TokTab tt, str src, str path) {
                     k = 25;
                 }
             } else if (c == 43) {
-                k = 27;
+                if (n1 == 61) {
+                    k = 73;
+                    adv = 2;
+                } else {
+                    k = 27;
+                }
             } else if (c == 45) {
-                k = 28;
+                if (n1 == 61) {
+                    k = 74;
+                    adv = 2;
+                } else {
+                    k = 28;
+                }
             } else if (c == 42) {
-                k = 29;
+                if (n1 == 61) {
+                    k = 75;
+                    adv = 2;
+                } else {
+                    k = 29;
+                }
             } else if (c == 47) {
-                k = 30;
+                if (n1 == 61) {
+                    k = 76;
+                    adv = 2;
+                } else {
+                    k = 30;
+                }
             } else if (c == 37) {
-                k = 31;
+                if (n1 == 61) {
+                    k = 77;
+                    adv = 2;
+                } else {
+                    k = 31;
+                }
             } else if (c == 38) {
                 if (n1 == 38) {
                     k = 33;

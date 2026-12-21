@@ -1,0 +1,33 @@
+// expect: 10
+// expect: 6
+// expect: 7
+// expect: 0
+// expect: 1
+// expect: 2
+struct P {
+    i32 x;
+}
+
+i32 main() {
+    i32 x = 1;
+    x += 4;
+    x *= 2;
+    i32[2] a = [3, 4];
+    i64 i = 1;
+    a[i] += 2;
+    P p = P {
+        x: 10
+    };
+    p.x -= 3;
+    print_i32(x);
+    print_nl();
+    print_i32(a[1]);
+    print_nl();
+    print_i32(p.x);
+    print_nl();
+    for (i32 k = 0; k < 3; k += 1) {
+        print_i32(k);
+        print_nl();
+    }
+    return 0;
+}

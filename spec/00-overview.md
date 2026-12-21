@@ -46,9 +46,9 @@ and a Python spec/feature/grammar gate.
 
 Single-file programs need no manifest: `lang run file.agr` works with zero
 setup. A directory with `lang.toml` forms a package (a multi-module program
-plus path dependencies); programs still have no command-line arguments visible
-to source code (tokens after `--` are accepted/ignored per
-`docs/reference/cli.md`).
+plus path dependencies). Program arguments after `--` are forwarded to both
+the VM and native run paths and are exposed through the `arg_count`/`arg_at`
+builtins (`docs/reference/cli.md`).
 
 ## §00.2 Normative language
 
@@ -90,10 +90,10 @@ in RFC 2119.
    arithmetic either has a defined result or traps. There is no implicit
    numeric conversion, no truthiness, no `null`, no garbage collector, and no
    undefined behavior in well-typed programs.
-3. **Small, machine-checkable surface.** M5 has 31 keywords, 10 built-in type
+3. **Small, machine-checkable surface.** M5 plus production safety has 33 keywords, 10 built-in type
    keywords (plus predeclared `Thread`/`buf` identifiers and prelude
    `Option`/`Result`), structs/enums (generic and nested), fixed arrays,
-   parameter-only references, 39 runtime builtins, 61 compile-time diagnostic
+   parameter-only references, 41 runtime builtins, 65 compile-time diagnostic
    codes, 14 runtime trap codes, and 8 lint warning codes
    (`spec/diagnostics.md`), governed by `spec/budgets.toml`.
 4. **Fast feedback for agents and tools.** Diagnostics are stable, code-tagged,
@@ -131,7 +131,7 @@ A program is compiled in-process as follows (normative details in §08.1,
    the first semantic error, report it and stop.
 5. **Lower** the typed AST to a typed module with its type table, function
    names/flags, contract checks, source line/column spans, and bytecode
-   version 5.
+   version 6.
 6. **Verify** the module; run the cheap verified optimizer at `-O1` or above
    (default `-O2` for native builds, verifier around every pass).
 7. **Dev path (`lang run`):** encode the module to bytecode v6, decode it
@@ -205,14 +205,15 @@ remain deferred here.
 | Control flow | `loop`, `do`/`while`, labeled `break`/`continue`, `goto`, `defer`, match as an expression, wildcard/bool/integer patterns, match guards, `for` contracts/labels |
 | Declarations | global variables, constants, non-extern function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal |
 | Types | floats (`f32`/`f64`), `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, string indexing/ordering comparisons, reference locals/fields/returns, generic channel/mutex/atomic payloads, recursive-by-value aggregates, trait/interface constraints on type parameters |
-| Expressions | assignment as an expression, compound assignment (`+=`, ...), increments (`++`/`--`), bitwise and shift operators, ternary `?:`, string operators outside the builtin primitives, lambdas/closures |
-| Memory/FFI | RC/Arc, allocators as language syntax, `defer`, GC (never in the default model), escaping references, reference locals/fields/returns, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors and annotation-gated `unchecked` blocks are accepted in production-track Phase 1) |
+| Expressions | assignment as an expression, increments (`++`/`--`), bitwise and shift operators, ternary `?:`, string operators outside the builtin primitives, lambdas/closures |
+| Memory/FFI | RC/Arc, allocators as language syntax, `defer`, GC (never in the default model), escaping references, reference locals/fields/returns, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted) |
 | Concurrency | Send/Share opt-out/impl traits, generic payload handles, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, non-seq_cst atomic orderings (RAII `MutexGuard` is accepted via `stdlib/sync`) |
 | Errors/verification | exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification (`Result` `?` propagation is accepted) |
 | Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, distributed/remote caches/full-language self-hosting/host-compiler removal, hosted registry protocol/module privacy, formatter config files/additional editor packages (separate per-package artifacts, monomorphization cache, git/registry source fetch, semver solving, and signed release metadata are accepted in production-track Phase 3) |
 
-Reserved words for deferred features are not added in M5; only the 31 keywords
-in §01.5 are reserved (M4 appended `import` and `for`; M5 adds none). New
+Reserved words for deferred features are not added in M5; only the 33 keywords
+in §01.5 are reserved (M4 appended `import` and `for`; production safety adds
+`drop` and `unchecked`). New
 diagnostic codes append after E0346 (M5 adds `E0347`), traps after R0013 (none
 in M5), and lint warnings after W0199 (M5 adds `W0200`); existing codes keep
 their meaning. M5 adds the five file/argument builtins listed in §03.2.

@@ -51,9 +51,10 @@ or if the graph has a cycle.
   Collection elements must be Copy scalar types or `str` (enforced by the
   compiler intrinsic used for slot storage); `Map`/`Set` keys must support
   `==` (`bool`, integer types, or `str`).
-- The stdlib uses one explicit documented `unchecked` site (the single-owner
-  buffer release in `collections::vec`, waived as `stdlib-vec-free-001` in
-  `spec/unchecked-waivers.toml`); `lang audit` reports it and all other
+- The stdlib uses explicit documented `unchecked` buffer-release sites
+  (`collections::vec`, `collections::map`, and `collections::set`), with
+  `stdlib-vec-free-001` recorded in `spec/unchecked-waivers.toml` and inline
+  invariant annotations for map/set; `lang audit` reports them and all other
   stdlib source avoids `unchecked`.
 
 ## Tests

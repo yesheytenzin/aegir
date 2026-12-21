@@ -12,7 +12,7 @@ verification/security gates.
 `lang run`/`lang check` (on the first diagnostic it exits 1 with no backend
 artifacts), then:
 
-1. **Lower** the typed AST to the typed module/bytecode version 5
+1. **Lower** the typed AST to the typed module/bytecode version 6
    (`ir_lower_program`).
 2. **Verify** the IR/bytecode (`bc_verify`); failure is internal `E0000`.
 3. **Optimize** when the optimization level is >= 1 (`-O1`/`-O2`/`-O3`,
@@ -47,7 +47,7 @@ and removes temporary files. Native and VM/ref observables (stdout bytes,
 stderr bytes, exit code) MUST agree for every conformance program; observance
 of `R0005` is the documented VM limitation for `extern` calls.
 
-## §12.2 IR / bytecode version 5
+## §12.2 IR / bytecode version 6
 
 Bytecode v6 uses magic `AGRM`, version `6`, and extends the v5 header/layout
 with array/generic/monomorphized aggregate type descriptors, string/buffer/
@@ -98,7 +98,7 @@ values; hidden slots never appear in source syntax. The verifier validates:
 * decoder bounds/limits on arbitrary byte input (counts validated against
   remaining input, string/name limits, trailing-byte rejection).
 
-The disassembler format is `ir version 5 ...`, `type ...`, `string ...`,
+The disassembler format is `ir version 6 ...`, `type ...`, `string ...`,
 `func ...`, `local ...`, and `%04u: <op> <operand> <imm> @<line>:<col>`
 lines; it is deterministic and used for goldens (`tests/golden/ir/`).
 
@@ -232,7 +232,7 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 4`):
   loops against predicates (no lost wakeups); atomics use C11 `_Atomic`
   `uint64_t` with sequential consistency (bit-preserving signed conversion) so
   signed overflow is defined; runtime objects are reachable from a static
-  registry until process exit (no destructors in M2).
+  registry until process exit (RAII release is explicit via `drop`, §07.9).
 * **No `system`/`popen`/shell:** runtime and build driver never execute a
   shell; subprocesses use `fork`/`execvp` with explicit argv and timeouts are
   enforced by test harnesses.

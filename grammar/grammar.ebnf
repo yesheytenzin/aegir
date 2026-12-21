@@ -86,8 +86,8 @@ while_stmt         = "while" , "(" , expression , ")" , { loop_clause } ,
                      statement ;
 loop_clause        = ( "invariant" | "decreases" ) , expression , ";" ;
 for_stmt           = "for" , "(" , ( local_decl | ";" ) , expression , ";" ,
-                     [ ( lvalue , "=" , expression ) | expression ] , ")" ,
-                     statement ;
+                     [ ( lvalue , ( "=" | compound_op ) , expression )
+                     | expression ] , ")" , statement ;
 match_stmt         = "match" , "(" , expression , ")" , "{" ,
                      { match_arm } , "}" ;
 unchecked_stmt     = "unchecked" , string_literal , block ;
@@ -97,7 +97,8 @@ pattern            = identifier , "::" , identifier ,
 return_stmt        = "return" , [ expression ] , ";" ;
 break_stmt         = "break" , ";" ;
 continue_stmt      = "continue" , ";" ;
-assign_stmt        = lvalue , "=" , expression , ";" ;
+assign_stmt        = lvalue , ( "=" | compound_op ) , expression , ";" ;
+compound_op        = "+=" | "-=" | "*=" | "/=" | "%=" ;
 lvalue             = identifier , { "." , identifier | "[" , expression , "]" }
                    | "*" , identifier ;
 expr_stmt          = expression , ";" ;

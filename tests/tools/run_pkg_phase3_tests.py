@@ -274,6 +274,24 @@ def test_artifacts(td: pathlib.Path) -> None:
               r.returncode == 0 and new_files != mono_files and
               any(sha(mono_dir / n) != old.get(n) for n in new_files),
               str(new_files))
+        # Corrupting a monomorphization cache entry must be detected and
+        # recompiled, never trusted based on length alone.
+        if new_files:
+            newly = [n for n in new_files if n not in old]
+            victim = mono_dir / (newly[0] if newly else new_files[0])
+            raw = victim.read_bytes()
+            corrupt = bytearray(raw)
+            corrupt[-1] ^= 0x55
+            victim.write_bytes(bytes(corrupt))
+            env = os.environ.copy()
+            env["LANG_CACHE"] = str(td / "mono_corrupt_cache")
+            r = run([LANG, "build"], cwd=mono, env=env)
+            check("mono_corrupt_recovered",
+                  r.returncode == 0 and run([str(mono / "build/release/main")]).stdout
+                  == "7\n9\n", r.stderr)
+            fixed = victim.read_bytes()
+            check("mono_corrupt_repaired", fixed == raw,
+                  f"len={len(fixed)} vs {len(raw)}")
 
 
 def test_parallel_determinism(td: pathlib.Path) -> None:

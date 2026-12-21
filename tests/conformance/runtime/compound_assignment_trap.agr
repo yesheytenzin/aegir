@@ -1,0 +1,12 @@
+// test: compound assignment trap parity
+// expect: before
+// expect-exit: 101
+// expect-stderr: runtime error[R0002]: integer overflow
+// expect-trap-location: 10:7 main
+i32 main() {
+    i32 x = 2147483647;
+    print_str("before");
+    print_nl();
+    x += 1;
+    return 0;
+}

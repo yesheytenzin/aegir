@@ -9,7 +9,8 @@
 // s1=type name. Index: a=base, b=index. Borrow: a=operand, b=is_mut.
 // Cast: a=operand, b=target type. Local: a=init, ty=type, s1=name, b=slot.
 // If: a=cond,b=then,c=else. While: a=cond,b=body. For: a=init,b=cond,
-// c=step,d=body. Return: a=expr. Assign: a=target,b=value. Expr: a=expr.
+// c=step,d=body. Return: a=expr. Assign: a=target,b=value,c=binop(0 for =).
+// Expr: a=expr.
 
 import common;
 import lexer;
@@ -330,9 +331,12 @@ i64 parse_unary(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab ty
         return ast_add(at, 9, operand, is_mut, 0, 0, 0, 0, 0 - 1, 0, 0);
     }
     if (k == 29) {
-        i64 off = p_start(tt, cur);
-        perr(tt, at, off, "dereference is not in the bootstrap subset");
-        return 0 - 1;
+        p_adv(tt, cur);
+        i64 operand = parse_unary(ss, tt, cur, tyt, st, ft, lt, at);
+        if (operand < 0) {
+            return operand;
+        }
+        return ast_add(at, 6, operand, 3, 0, 0, 0, 0, 0 - 1, 0, 0);
     }
     return parse_postfix(ss, tt, cur, tyt, st, ft, lt, at);
 }
@@ -648,13 +652,37 @@ i64 parse_block(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab ty
     return ast_add(at, 20, start, count, 0, 0, 0, 0, 0, 0, 0);
 }
 
+i64 parse_compound_op(i64 k) {
+    if (k == 73) {
+        return 9;
+    }
+    if (k == 74) {
+        return 10;
+    }
+    if (k == 75) {
+        return 11;
+    }
+    if (k == 76) {
+        return 12;
+    }
+    if (k == 77) {
+        return 13;
+    }
+    return 0;
+}
+
 i64 parse_step(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
     &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 e = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
     if (e < 0) {
         return e;
     }
-    if (p_kind(tt, cur) == 20) {
+    i64 k = p_kind(tt, cur);
+    if (k == 20 || k == 73 || k == 74 || k == 75 || k == 76 || k == 77) {
+        i64 op = 0;
+        if (k != 20) {
+            op = parse_compound_op(k);
+        }
         p_adv(tt, cur);
         i64 rhs = parse_expr(ss, tt, cur, tyt, st, ft, lt, at);
         if (rhs < 0) {
@@ -665,7 +693,7 @@ i64 parse_step(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
             perr(tt, at, off, "assignment target is not an lvalue");
             return 0 - 1;
         }
-        return ast_add(at, 28, e, rhs, 0, 0, 0, 0, 0, 0, 0);
+        return ast_add(at, 28, e, rhs, op, 0, 0, 0, 0, 0, 0);
     }
     return ast_add(at, 29, e, 0, 0, 0, 0, 0, 0, 0, 0);
 }
@@ -818,6 +846,40 @@ i64 parse_stmt(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
         p_adv(tt, cur);
         return ast_add(at, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
+    if (k == 79) {
+        i64 kw_off = p_start(tt, cur);
+        p_adv(tt, cur);
+        if (p_kind(tt, cur) != 3) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "unchecked requires a string annotation");
+            return 0 - 1;
+        }
+        str proof = str_get(ss, p_sval(tt, cur));
+        if (str_len(proof) == 0) {
+            perr(tt, at, kw_off, "unchecked requires a non-empty proof annotation");
+            return 0 - 1;
+        }
+        i64 pi = 0;
+        while (pi < str_len(proof)) {
+            i32 pb = str_byte(proof, pi);
+            if (pb < 32 || pb == 127) {
+                perr(tt, at, kw_off, "unchecked annotation must be printable");
+                return 0 - 1;
+            }
+            pi = pi + 1;
+        }
+        p_adv(tt, cur);
+        if (p_kind(tt, cur) != 12) {
+            i64 off = p_start(tt, cur);
+            perr(tt, at, off, "expected '{' after unchecked annotation");
+            return 0 - 1;
+        }
+        i64 ubody = parse_block(ss, tt, cur, tyt, st, ft, lt, at);
+        if (ubody < 0) {
+            return 0 - 1;
+        }
+        return ast_add(at, 34, 0, ubody, 0, 0, 0, 0, 0, 0, 0);
+    }
     if (looks_local(tt, cur)) {
         return parse_local_decl(ss, tt, cur, tyt, st, ft, lt, at);
     }
@@ -916,7 +978,12 @@ i64 parse_stmt(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
     if (e < 0) {
         return e;
     }
-    if (p_kind(tt, cur) == 20) {
+    i64 ak = p_kind(tt, cur);
+    if (ak == 20 || ak == 73 || ak == 74 || ak == 75 || ak == 76 || ak == 77) {
+        i64 op = 0;
+        if (ak != 20) {
+            op = parse_compound_op(ak);
+        }
         if (!node_is_lvalue(at, e)) {
             i64 off = p_start(tt, cur);
             perr(tt, at, off, "assignment target is not an lvalue");
@@ -930,7 +997,7 @@ i64 parse_stmt(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
         if (!expect_kind(tt, cur, at, 16, "expected ';'")) {
             return 0 - 1;
         }
-        return ast_add(at, 28, e, rhs, 0, 0, 0, 0, 0, 0, 0);
+        return ast_add(at, 28, e, rhs, op, 0, 0, 0, 0, 0, 0);
     }
     if (!expect_kind(tt, cur, at, 16, "expected ';'")) {
         return 0 - 1;
@@ -1098,6 +1165,37 @@ i64 parse_enum(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt
         return 0 - 1;
     }
     struct_set_count(st, sidx, count);
+    return 0;
+}
+
+i64 parse_drop(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    p_adv(tt, cur);
+    i64 tname = expect_ident(tt, cur, at, "expected type name after drop");
+    if (tname < 0) {
+        return 0 - 1;
+    }
+    i64 si = struct_find(st, tname);
+    if (si < 0) {
+        i64 off = p_start(tt, cur);
+        perr(tt, at, off, "unknown drop target type");
+        return 0 - 1;
+    }
+    i64 pty = slot_load[i64](st.ty, si);
+    str tn = str_get(ss, tname);
+    i64 synth = str_intern(ss, str_concat("drop$", tn));
+    if (func_find(ft, synth) >= 0) {
+        i64 off = p_start(tt, cur);
+        perr(tt, at, off, "duplicate drop declaration");
+        return 0 - 1;
+    }
+    i64 pfirst = ft.np;
+    func_add_param(ft, str_intern(ss, "self"), pty);
+    i64 body = parse_block(ss, tt, cur, tyt, st, ft, lt, at);
+    if (body < 0) {
+        return 0 - 1;
+    }
+    func_add(ft, synth, 0, pfirst, 1, body);
     return 0;
 }
 
@@ -1288,7 +1386,11 @@ i64 parse_module(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab t
             if (parse_extern(ss, tt, cur, tyt, st, ft, lt, at) < 0) {
                 return 0 - 1;
             }
-        } else if (k == 66 || k == 68) {
+        } else if (k == 78) {
+            if (parse_drop(ss, tt, cur, tyt, st, ft, lt, at) < 0) {
+                return 0 - 1;
+            }
+        } else if (k == 66 || k == 68 || k == 79) {
             i64 off = p_start(tt, cur);
             perr(tt, at, off, "unsupported top-level declaration in bootstrap subset");
             return 0 - 1;

@@ -1,0 +1,41 @@
+// test: drop move, reassignment, self-assignment, temporary, and deref parity
+// expect: 1
+// expect: 3
+// expect: 4
+// expect: 6
+// expect: 7
+// expect: 7
+// expect: 5
+// expect: 2
+struct Res {
+    i32 id;
+}
+drop Res {
+    print_i32(self.id);
+    print_nl();
+}
+Res make(i32 id) {
+    return Res {
+        id: id
+    };
+}
+i32 take(Res r) {
+    return r.id;
+}
+void overwrite(&mut Res r, Res v) {
+    *r = v;
+}
+i32 main() {
+    Res a = make(1);
+    Res b = make(2);
+    overwrite(&mut a, b);
+    make(3);
+    Res c = make(4);
+    c = c;
+    Res d = make(5);
+    c = d;
+    make(6);
+    print_i32(take(make(7)));
+    print_nl();
+    return 0;
+}

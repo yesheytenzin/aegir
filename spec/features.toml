@@ -78,7 +78,7 @@ status = "accepted"
 
 [[feature]]
 id = "lex.keywords"
-summary = "20 reserved keywords: 7 type names, true/false, if/else/while/return/break/continue, struct/enum/match/mut/as"
+summary = "33 reserved keywords: 10 type names, true/false, if/else/while/for/return/break/continue, struct/enum/match/mut/as, extern/spawn, requires/ensures/invariant/decreases, import, drop/unchecked"
 spec = ["01.5"]
 grammar_rules = ["builtin_type", "bool_literal"]
 tests = ["tests/conformance/syntax/keywords.agr"]
@@ -362,10 +362,10 @@ status = "accepted"
 
 [[feature]]
 id = "semantics.assignment"
-summary = "Simple assignment stores RHS value; self-assignment; no compound assignment"
-spec = ["05.3"]
-grammar_rules = []
-tests = ["tests/conformance/semantics/assignment.agr"]
+summary = "Simple assignment and compound assignment (+=, -=, *=, /=, %=) for integer targets; self-assignment; checked traps"
+spec = ["05.3", "03.4", "04.6"]
+grammar_rules = ["compound_op"]
+tests = ["tests/conformance/semantics/assignment.agr", "tests/conformance/semantics/compound_assignment.agr", "tests/conformance/runtime/compound_assignment_trap.agr", "tests/conformance/diagnostics/e0314_compound_target.agr", "tests/conformance/diagnostics/e0314_compound_rhs.agr"]
 status = "accepted"
 
 [[feature]]
@@ -955,10 +955,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0328"
-summary = "Invalid struct field or enum payload type (not Copy scalar)"
-spec = ["09.2", "03.9"]
+summary = "Direct or indirect by-value recursive aggregate cycle (infinite-size struct/enum field or payload)"
+spec = ["09.2", "03.9", "07.8"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0328_invalid_field_type.agr", "tests/conformance/diagnostics/e0328_invalid_payload_type.agr"]
+tests = ["tests/conformance/diagnostics/e0328_invalid_field_type.agr", "tests/conformance/diagnostics/e0328_invalid_payload_type.agr", "tests/conformance/diagnostics/e0328_indirect_cycle.agr", "tests/conformance/diagnostics/e0328_indirect_enum_cycle.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1077,10 +1077,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0332"
-summary = "Spawn argument is not Send (reference or Thread)"
+summary = "Spawn argument is not Send (reference, Thread, buf, or nested/generic aggregate containing a non-Send field)"
 spec = ["09.2", "03.13", "10.1"]
 grammar_rules = []
-tests = ["tests/conformance/concurrency/e0332_spawn_ref.agr", "tests/conformance/concurrency/e0332_spawn_thread_arg.agr"]
+tests = ["tests/conformance/concurrency/e0332_spawn_ref.agr", "tests/conformance/concurrency/e0332_spawn_thread_arg.agr", "tests/conformance/concurrency/e0332_spawn_buf_field.agr", "tests/conformance/concurrency/e0332_spawn_nested_buf.agr", "tests/conformance/concurrency/e0332_spawn_buf_enum_payload.agr", "tests/conformance/concurrency/e0332_spawn_generic_buf.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1204,10 +1204,10 @@ status = "accepted"
 
 [[feature]]
 id = "concurrency.send_share"
-summary = "Send rule for spawn arguments; Share handles; references and Thread are not Send (E0332)"
+summary = "Recursive Send derivation for spawn arguments and nested/generic aggregates (no depth cap); Share handles; references, Thread, and buf are not Send (E0332)"
 spec = ["03.13", "10.1", "07.6"]
 grammar_rules = []
-tests = ["tests/conformance/concurrency/e0332_spawn_ref.agr", "tests/conformance/concurrency/e0332_spawn_thread_arg.agr", "tests/conformance/concurrency/spawn_move.agr"]
+tests = ["tests/conformance/concurrency/e0332_spawn_ref.agr", "tests/conformance/concurrency/e0332_spawn_thread_arg.agr", "tests/conformance/concurrency/e0332_spawn_buf_field.agr", "tests/conformance/concurrency/e0332_spawn_nested_buf.agr", "tests/conformance/concurrency/e0332_spawn_buf_enum_payload.agr", "tests/conformance/concurrency/e0332_spawn_generic_buf.agr", "tests/conformance/concurrency/spawn_nested_send.agr", "tests/conformance/concurrency/spawn_deep_send.agr", "tests/conformance/concurrency/spawn_move.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1232,7 +1232,7 @@ id = "tooling.optimizer"
 summary = "Verified CFG optimizer: range/flow proofs (overflow/division/fixed-bounds elision), small-function inlining, folding/DCE, local copy/scalar replacement, per-function stats, --no-check-elision, verifier around passes"
 spec = ["12.3"]
 grammar_rules = []
-tests = ["tests/conformance/optimizer/check_elision.agr"]
+tests = ["tests/conformance/optimizer/check_elision.agr", "tests/conformance/optimizer/aggregate_copy_mutation.agr"]
 status = "accepted"
 note = "Covered by tests/unit/test_core.c (fold/inline/overflow/div/bounds elision, trap preservation, forged-flag rejection), golden optimizer IR/C snapshots, conformance/optimizer parity, property tests, and full conformance parity under -O2."
 
@@ -1386,18 +1386,18 @@ status = "accepted"
 
 [[feature]]
 id = "types.nested_aggregates"
-summary = "Nested struct/enum fields and payloads, arrays in aggregates, generic instantiated fields"
+summary = "Nested struct/enum fields and payloads, arrays in aggregates, generic instantiated fields, acyclic aggregate DAGs"
 spec = ["03.1", "03.16", "07.8"]
 grammar_rules = []
-tests = ["tests/conformance/m4/struct_nested.agr", "tests/conformance/m4/generics_option_result.agr"]
+tests = ["tests/conformance/m4/struct_nested.agr", "tests/conformance/m4/generics_option_result.agr", "tests/conformance/types/aggregate_dag.agr"]
 status = "accepted"
 
 [[feature]]
 id = "memory.heap_buf"
-summary = "Explicit runtime slot-buffer heap primitives (buf_new/reserve/free, generic slot_load/slot_store/slot_get_opt/slot_try_push) and string allocation"
+summary = "Explicit runtime slot-buffer heap primitives (buf_new/reserve/free, generic slot_load/slot_store/slot_get_opt/slot_try_push) with idempotent alias-safe free and string allocation"
 spec = ["07.7", "03.17"]
 grammar_rules = []
-tests = ["tests/conformance/runtime/trap_alloc.agr", "tests/conformance/stdlib/vec.agr"]
+tests = ["tests/conformance/runtime/trap_alloc.agr", "tests/conformance/stdlib/vec.agr", "tests/conformance/memory/buf_free_idempotent.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1524,10 +1524,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0343"
-summary = "Invalid array or aggregate type"
+summary = "Invalid array or aggregate type (bad array type/length, Thread stored in aggregate, generic depth)"
 spec = ["09.2", "03.15", "07.8"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0343_array_type.agr"]
+tests = ["tests/conformance/diagnostics/e0343_array_type.agr", "tests/conformance/diagnostics/e0343_nested_thread.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1685,12 +1685,12 @@ status = "accepted"
 
 [[feature]]
 id = "bootstrap.subset_compiler"
-summary = "Self-hosting subset compiler in bootstrap/ (lexer/parser/sema/codegen/main) with contracts, enums/match, value-only extern C, spawn/Thread, staged stage0->stage1->stage2 with pinned host stage0"
+summary = "Self-hosting subset compiler in bootstrap/ (lexer/parser/sema/codegen/main) with contracts, enums/match, value-only extern C, spawn/Thread, compound assignment, scalar reference dereference, drop/unchecked, staged stage0->stage1->stage2 with pinned host stage0"
 spec = ["19.1", "19.2"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by make stage0/stage1/stage2/bootstrap and tests/bootstrap/run_selfhost_tests.sh; subset cases are under tests/bootstrap/cases (including enums_match, contracts, spawn, extern_interop, and negative cases)."
+note = "Covered by make stage0/stage1/stage2/bootstrap and tests/bootstrap/run_selfhost_tests.sh; subset cases are under tests/bootstrap/cases (including enums_match, contracts, spawn, compound_assignment, deref_reference, drop_unchecked, extern_interop, and negative cases such as bad_spawn_send, bad_deref_immut, bad_deref_nonref, bad_drop_aggregate, and bad_unchecked_empty)."
 
 [[feature]]
 id = "bootstrap.fixpoint"
@@ -1749,10 +1749,10 @@ status = "accepted"
 
 [[feature]]
 id = "memory.drop_raii"
-summary = "Deterministic drop Type destructors: reverse declaration order on scope exit, early return/?, reassignment drops old value, moves clear drop flags, parameters dropped, temporary expression values dropped; no double drops"
+summary = "Deterministic drop Type destructors: reverse declaration order on scope exit, early return/?, ensures before destructors (traps skip destructors), reassignment drops old value, moves clear drop flags, parameters dropped, temporary expression values dropped; no double drops"
 spec = ["07.9", "07.1", "07.4", "03.18"]
 grammar_rules = ["drop_decl"]
-tests = ["tests/conformance/memory/drop_raii.agr", "tests/conformance/diagnostics/e0349_drop_non_struct.agr", "tests/conformance/diagnostics/e0349_drop_duplicate.agr", "tests/conformance/diagnostics/e0349_drop_in_aggregate.agr", "tests/conformance/diagnostics/e0349_field_move_drop.agr"]
+tests = ["tests/conformance/memory/drop_raii.agr", "tests/conformance/memory/ensures_before_drop_fallthrough.agr", "tests/conformance/memory/ensures_before_drop_nested_return.agr", "tests/conformance/memory/ensures_pass_fallthrough_drop.agr", "tests/conformance/diagnostics/e0349_drop_non_struct.agr", "tests/conformance/diagnostics/e0349_drop_duplicate.agr", "tests/conformance/diagnostics/e0349_drop_in_aggregate.agr", "tests/conformance/diagnostics/e0349_generic_drop_aggregate.agr", "tests/conformance/diagnostics/e0349_field_move_drop.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1768,21 +1768,21 @@ id = "safety.unchecked_boundary"
 summary = "Explicit unchecked \"annotation\" { ... } blocks: non-empty invariant/proof required, lexically scoped, reportable via lang audit; no implicit access from safe syntax"
 spec = ["07.11", "05.14", "09.2"]
 grammar_rules = ["unchecked_stmt"]
-tests = ["tests/conformance/safety/unchecked_block.agr", "tests/conformance/diagnostics/e0350_unchecked_empty.agr", "tests/conformance/diagnostics/e0350_unchecked_nul.agr"]
+tests = ["tests/conformance/safety/unchecked_block.agr", "tests/conformance/diagnostics/e0350_unchecked_empty.agr", "tests/conformance/diagnostics/e0350_unchecked_nul.agr", "tests/conformance/diagnostics/e0350_unchecked_control.agr"]
 status = "accepted"
 
 [[feature]]
 id = "safety.unchecked_report"
-summary = "Waiver registry spec/unchecked-waivers.toml (id/path/reason), lang audit site report (text/JSON, exit status) validating waiver annotations and paths; stdlib ownership boundary documented with a waiver"
+summary = "Waiver registry spec/unchecked-waivers.toml (schema 1; unique id, path, reason), lang audit site report (text/JSON, exit status) validating annotations/waiver paths; all stdlib buffer-release boundaries (vec waiver plus map/set inline invariants) covered by tests"
 spec = ["07.11", "17.9", "12.10"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by lang audit tests in tests/tools/run_tool_tests.sh and the checked-in spec/unchecked-waivers.toml entry for stdlib/collections/vec.agr."
+note = "Covered by lang audit tests in tests/tools/run_tool_tests.sh (whole-stdlib JSON/text/determinism, malformed/duplicate/missing-path waiver registry rejection, and a checker enforcing every stdlib buf_free is inside an unchecked boundary) and the checked-in stdlib unchecked sites in vec/map/set."
 
 [[feature]]
 id = "ffi.repr_c"
-summary = "@repr(c) struct attribute: restricts fields to C-compatible bool/integer/flat struct layout, asserts size/alignment and field offsets in generated C, and emits matching C struct definitions in generated headers"
+summary = "@repr(c) struct attribute: restricts fields to C-compatible bool/integer/flat struct layout (no arrays), asserts size/alignment/field offsets in generated C and headers, and emits matching C struct definitions in generated headers"
 spec = ["11.4", "03.18", "06.8"]
 grammar_rules = ["attribute"]
 tests = ["tests/conformance/ffi/repr_c.agr", "tests/conformance/diagnostics/e0351_repr_bad_field.agr", "tests/conformance/diagnostics/e0351_attr_enum.agr"]
@@ -1816,10 +1816,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0349"
-summary = "Invalid drop declaration/destructor restriction"
+summary = "Invalid drop declaration/destructor restriction (including nested/generic aggregates)"
 spec = ["09.2", "07.9", "07.10"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0349_drop_non_struct.agr", "tests/conformance/diagnostics/e0349_drop_duplicate.agr", "tests/conformance/diagnostics/e0349_drop_in_aggregate.agr", "tests/conformance/diagnostics/e0349_field_move_drop.agr"]
+tests = ["tests/conformance/diagnostics/e0349_drop_non_struct.agr", "tests/conformance/diagnostics/e0349_drop_duplicate.agr", "tests/conformance/diagnostics/e0349_drop_in_aggregate.agr", "tests/conformance/diagnostics/e0349_generic_drop_aggregate.agr", "tests/conformance/diagnostics/e0349_field_move_drop.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1827,15 +1827,15 @@ id = "diag.E0350"
 summary = "Invalid unchecked boundary annotation"
 spec = ["09.2", "05.14", "07.11"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0350_unchecked_empty.agr", "tests/conformance/diagnostics/e0350_unchecked_nul.agr"]
+tests = ["tests/conformance/diagnostics/e0350_unchecked_empty.agr", "tests/conformance/diagnostics/e0350_unchecked_nul.agr", "tests/conformance/diagnostics/e0350_unchecked_control.agr"]
 status = "accepted"
 
 [[feature]]
 id = "diag.E0351"
-summary = "Invalid attribute or @repr(c) layout"
+summary = "Invalid attribute or @repr(c) layout (including array fields)"
 spec = ["09.2", "11.4"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0351_repr_bad_field.agr", "tests/conformance/diagnostics/e0351_attr_enum.agr"]
+tests = ["tests/conformance/diagnostics/e0351_repr_bad_field.agr", "tests/conformance/diagnostics/e0351_repr_array_field.agr", "tests/conformance/diagnostics/e0351_attr_enum.agr"]
 status = "accepted"
 
 # ---------------------------------------------------------------------------
@@ -1920,7 +1920,7 @@ spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M4 provides str_len/str_byte/str_slice/str_concat/str_eq builtins; str ==/< operators remain E0314."
+note = "M4 provides str_len/str_byte/str_slice/str_concat/str_eq builtins; str == and != are accepted while string indexing and ordering comparisons remain E0314."
 
 [[feature]]
 id = "packages.remote_sources"
@@ -1934,14 +1934,6 @@ note = "Covered by tests/tools/run_pkg_phase3_tests.py local git/file-registry f
 [[feature]]
 id = "deferred.globals_consts"
 summary = "Global variables, constants, prototypes"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
-
-[[feature]]
-id = "deferred.compound_assignment"
-summary = "Compound assignment, increment/decrement, assignment as expression"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
@@ -1972,7 +1964,7 @@ spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn coverage, and dual stdlib subset; generics/prelude/collections, full diagnostic/tooling parity (tools/lsp/verify on stage1/2), host retirement, and LLVM/direct backends remain deferred (spec 19.5-19.6)."
+note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn/drop/unchecked/compound-assignment/scalar-deref coverage, and dual stdlib subset; generics/prelude/collections, reference locals/fields/returns, full diagnostic/tooling parity (tools/lsp/verify on stage1/2), host retirement, and LLVM/direct backends remain deferred (spec 19.5-19.6)."
 
 [[feature]]
 id = "packages.separate_compilation"

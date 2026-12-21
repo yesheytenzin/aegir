@@ -1588,6 +1588,80 @@ static bool self_build_id(uint8_t id_out[64], size_t *id_len) {
     return found;
 }
 
+static void pkg_fill_cache_identity(PkgOptions *po) {
+    uint8_t digest[32];
+    uint8_t build_id[64];
+    size_t build_id_len = 0;
+    char hex[65];
+    char *selfd;
+    char *inc_dir = NULL;
+    char *rt_lib = NULL;
+    char *rt_src = NULL;
+    char *rt_h = NULL;
+    const char *cc_env;
+    char *cc_arg = NULL;
+    char *cc_out = NULL;
+    char *cc_err = NULL;
+    size_t cc_out_len = 0;
+    size_t cc_err_len = 0;
+    char *cc_argv[3];
+    Sha256 sh;
+    if (po == NULL) {
+        return;
+    }
+    po->compiler_identity[0] = '\0';
+    po->cc_identity[0] = '\0';
+    po->rt_header_identity[0] = '\0';
+    sha256_init(&sh);
+    if (self_build_id(build_id, &build_id_len)) {
+        sha256_update(&sh, build_id, build_id_len);
+    } else if (hash_file_path("/proc/self/exe", digest)) {
+        sha256_update(&sh, digest, sizeof(digest));
+    } else {
+        sha256_update(&sh, AEGIR_VERSION, strlen(AEGIR_VERSION));
+    }
+    sha256_final(&sh, digest);
+    sha256_hex(digest, hex);
+    memcpy(po->compiler_identity, hex, 65u);
+
+    cc_env = getenv("CC");
+    if (cc_env == NULL || cc_env[0] == '\0') {
+        cc_env = "cc";
+    }
+    cc_arg = xstrdup(cc_env);
+    cc_argv[0] = cc_arg;
+    cc_argv[1] = (char *)"--version";
+    cc_argv[2] = NULL;
+    (void)run_process_capture(cc_argv, &cc_out, &cc_out_len,
+                              &cc_err, &cc_err_len);
+    sha256_init(&sh);
+    hash_field_str(&sh, cc_env);
+    hash_field_bytes(&sh, cc_out != NULL ? cc_out : "", cc_out_len);
+    hash_field_bytes(&sh, cc_err != NULL ? cc_err : "", cc_err_len);
+    sha256_final(&sh, digest);
+    sha256_hex(digest, hex);
+    memcpy(po->cc_identity, hex, 65u);
+    free(cc_arg);
+    free(cc_out);
+    free(cc_err);
+
+    selfd = self_dir();
+    if (selfd != NULL &&
+        locate_runtime(selfd, &inc_dir, &rt_lib, &rt_src) &&
+        inc_dir != NULL) {
+        rt_h = path_join(inc_dir, "rt.h");
+        if (hash_file_path(rt_h, digest)) {
+            sha256_hex(digest, hex);
+            memcpy(po->rt_header_identity, hex, 65u);
+        }
+    }
+    free(rt_h);
+    free(inc_dir);
+    free(rt_lib);
+    free(rt_src);
+    free(selfd);
+}
+
 static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
                                    const char *include_dir, char key_hex[65]) {
     Sha256 sh;
@@ -1839,14 +1913,27 @@ static int build_native(BuildOptions *bo, bool run_after,
     memset(&decoded, 0, sizeof(decoded));
     bc_module_init(&decoded);
     if (bo->pkg != NULL && !bo->no_cache && bo->emit == NULL &&
-        bo->pkg->cache_key != NULL && pkg_root_artifact_valid(bo->pkg)) {
+        bo->nlinks == 0 && bo->pkg->cache_key != NULL &&
+        pkg_root_artifact_valid(bo->pkg)) {
         char *cached = pkg_cache_try_load(bo->pkg);
         if (cached != NULL) {
             if (run_after) {
-                char *child_argv[2];
-                child_argv[0] = cached;
-                child_argv[1] = NULL;
-                result = run_process(child_argv);
+                char *child_argv[260];
+                size_t ci = 0;
+                size_t pi;
+                child_argv[ci++] = cached;
+                for (pi = 0; pi < bo->nprog_args && ci + 2u < sizeof(child_argv) / sizeof(child_argv[0]); pi++) {
+                    child_argv[ci++] = bo->prog_args[pi];
+                }
+                child_argv[ci] = NULL;
+                if (bo->capture) {
+                    result = run_process_capture(child_argv, &bo->cap_out,
+                                                 &bo->cap_out_len, &bo->cap_err,
+                                                 &bo->cap_err_len);
+                } else {
+                    result = run_process(child_argv);
+                }
+                bo->ran = true;
                 free(cached);
                 return result;
             } else {
@@ -2073,7 +2160,7 @@ static int build_native(BuildOptions *bo, bool run_after,
         (void)native_cache_store(cache_dir, cache_key, gen_obj);
     }
     if (bo->pkg != NULL && !bo->no_cache && bo->emit == NULL &&
-        bo->pkg->cache_key != NULL) {
+        bo->nlinks == 0 && bo->pkg->cache_key != NULL) {
         (void)pkg_cache_store_file(bo->pkg, out_path);
     }
     if (run_after) {
@@ -2276,6 +2363,7 @@ static int cmd_build(int argc, char **argv) {
     }
     if (bo.emit == NULL && !po.no_cache) {
         if (pkg.active) {
+            pkg_fill_cache_identity(&po);
             pkg_compute_cache_key(&pkg, &po, AEGIR_VERSION);
             bo.pkg = &pkg;
         }
@@ -2381,6 +2469,7 @@ static int cmd_run(int argc, char **argv) {
         bo.config = po.config;
         if (!po.no_cache) {
             if (pkg.active) {
+                pkg_fill_cache_identity(&po);
                 pkg_compute_cache_key(&pkg, &po, AEGIR_VERSION);
                 bo.pkg = &pkg;
             }
@@ -2776,6 +2865,8 @@ static bool audit_load_waivers(const char *path, AuditWaivers *ws) {
     char *line;
     char *cursor;
     AuditWaiver *cur = NULL;
+    bool saw_schema = false;
+    int schema_version = 0;
     if (!audit_read_file(path, AUDIT_MAX_WAIVERS_FILE, &data, &len, &err_no)) {
         return false;
     }
@@ -2819,11 +2910,27 @@ static bool audit_load_waivers(const char *path, AuditWaivers *ws) {
                     *eq = '\0';
                     key = audit_trim(trimmed);
                     val = audit_trim(eq + 1);
-                    if (strcmp(key, "schema") != 0 && strcmp(key, "version") != 0) {
-                        free(text);
-                        return false;
-                    }
-                    if (*val == '\0') {
+                    if (strcmp(key, "schema") == 0) {
+                        char *endp = NULL;
+                        long parsed;
+                        if (saw_schema) {
+                            free(text);
+                            return false;
+                        }
+                        saw_schema = true;
+                        parsed = strtol(val, &endp, 10);
+                        if (endp == val || *endp != '\0' ||
+                            parsed != 1) {
+                            free(text);
+                            return false;
+                        }
+                        schema_version = (int)parsed;
+                    } else if (strcmp(key, "version") == 0) {
+                        if (*val == '\0') {
+                            free(text);
+                            return false;
+                        }
+                    } else {
                         free(text);
                         return false;
                     }
@@ -2862,25 +2969,46 @@ static bool audit_load_waivers(const char *path, AuditWaivers *ws) {
         line = cursor;
     }
     free(text);
+    if (!saw_schema || schema_version != 1) {
+        return false;
+    }
     for (len = 0; len < ws->len; len++) {
-        if (ws->items[len].id == NULL) {
+        size_t oi;
+        const AuditWaiver *w = &ws->items[len];
+        if (w->id == NULL || w->id[0] == '\0' || w->path == NULL ||
+            w->path[0] == '\0' || w->reason == NULL || w->reason[0] == '\0') {
             return false;
+        }
+        for (oi = 0; oi < len; oi++) {
+            if (ws->items[oi].id != NULL &&
+                strcmp(ws->items[oi].id, w->id) == 0) {
+                return false;
+            }
         }
     }
     return true;
 }
 
+static const char *audit_normalize_rel(const char *path) {
+    while (path[0] == '.' && path[1] == '/') {
+        path += 2;
+    }
+    return path;
+}
+
 static bool audit_path_matches(const char *reg_path, const char *file_path) {
-    size_t rl = strlen(reg_path);
-    size_t fl = strlen(file_path);
-    if (rl == 0 || fl < rl) {
+    char reg_real[PATH_MAX];
+    char file_real[PATH_MAX];
+    if (reg_path == NULL || file_path == NULL) {
         return false;
     }
-    if (strcmp(reg_path, file_path) == 0) {
+    if (strcmp(audit_normalize_rel(reg_path),
+               audit_normalize_rel(file_path)) == 0) {
         return true;
     }
-    if (fl > rl && file_path[fl - rl - 1u] == '/' &&
-        strcmp(file_path + (fl - rl), reg_path) == 0) {
+    if (realpath(reg_path, reg_real) != NULL &&
+        realpath(file_path, file_real) != NULL &&
+        strcmp(reg_real, file_real) == 0) {
         return true;
     }
     return false;
@@ -3089,7 +3217,17 @@ static int cmd_audit(int argc, char **argv) {
                             memchr(proof, 0, proof_len) != NULL)) {
                 kind = "invalid";
                 site_ok = false;
-            } else if (site_ok && audit_is_waiver_prefix(proof, proof_len)) {
+            } else if (site_ok) {
+                size_t pi;
+                for (pi = 0; pi < proof_len; pi++) {
+                    if (proof[pi] < 0x20u || proof[pi] == 0x7Fu) {
+                        kind = "invalid";
+                        site_ok = false;
+                        break;
+                    }
+                }
+            }
+            if (site_ok && audit_is_waiver_prefix(proof, proof_len)) {
                 size_t id_start = 7u;
                 size_t id_len;
                 size_t wi;

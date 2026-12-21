@@ -354,6 +354,119 @@ def main() -> int:
         check("bad-params-error", r.get("error", {}).get("code") == -32602, repr(r))
         c.notify("$/cancelRequest", {"id": 12345})
 
+        # 10b. New safety-surface syntax: unchecked, `?`, drop, @repr(c),
+        # exported extern \"C\" definitions. Hover/definition must walk inside
+        # unchecked blocks and `?` operands, and completions must include locals
+        # declared inside unchecked blocks.
+        new_text = """struct Res {
+    i32 id;
+}
+drop Res {
+    print_i32(self.id);
+    print_nl();
+}
+@repr(c) struct Pair {
+    i32 a;
+    i64 b;
+}
+extern "C" i32 export_add(i32 a, i32 b) {
+    return a + b;
+}
+Result[i32, str] half(i32 x) {
+    return Result[i32, str]::Ok(x / 2);
+}
+Result[i32, str] f(i32 x) {
+    unchecked "proof: lsp walk" {
+        i32 y = half(x)?;
+        Res r = Res {
+            id: y
+        };
+        Pair p = Pair {
+            a: 1,
+            b: 2
+        };
+        return Result[i32, str]::Ok(export_add(p.a, r.id));
+    }
+}
+i32 main() {
+    return 0;
+}
+"""
+        new_path = td / "new_syntax.agr"
+        new_path.write_text(new_text, encoding="utf-8")
+        new_uri = f"file://{new_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": new_uri, "languageId": "aegir", "version": 1,
+            "text": new_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == new_uri)
+        check("new-syntax-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        lines = new_text.splitlines()
+        # Hover through `?` operand: `x` on the half(x)? line.
+        try_line = next(i for i, l in enumerate(lines) if "half(x)?" in l)
+        x_col = lines[try_line].index("x)", lines[try_line].index("half"))
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": new_uri},
+            "position": {"line": try_line, "character": x_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-try-operand", "local `x`" in hv and "i32" in hv, repr(r))
+        # Hover local declared inside unchecked block (`r` in `r.id`).
+        ret_line = next(i for i, l in enumerate(lines) if "r.id" in l)
+        r_col = lines[ret_line].index("r.id")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": new_uri},
+            "position": {"line": ret_line, "character": r_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-unchecked-local", "local `r`" in hv and "Res" in hv, repr(r))
+        # Definition of `y` from `r.id` declaration and use inside unchecked.
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": new_uri},
+            "position": {"line": ret_line, "character": r_col},
+        })
+        res = r.get("result")
+        check("definition-unchecked-local", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line", -1) < ret_line,
+              repr(r))
+        # Definition of `half` through `?` operand.
+        h_col = lines[try_line].index("half")
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": new_uri},
+            "position": {"line": try_line, "character": h_col},
+        })
+        res = r.get("result")
+        check("definition-try-call", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line", -1) < try_line,
+              repr(r))
+        # Definition of `export_add` from the call inside unchecked.
+        e_col = lines[ret_line].index("export_add")
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": new_uri},
+            "position": {"line": ret_line, "character": e_col},
+        })
+        res = r.get("result")
+        check("definition-export-call", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line", -1) < ret_line,
+              repr(r))
+        # Hover on exported definition call shows its signature.
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": new_uri},
+            "position": {"line": ret_line, "character": e_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-export-call", "export_add" in hv and "i32" in hv, repr(r))
+        # Completion inside unchecked block includes `r` and `y`.
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": new_uri},
+            "position": {"line": ret_line, "character": 8},
+        })
+        labels = {it.get("label") for it in (r.get("result") or {}).get("items", [])}
+        check("completion-unchecked-locals", {"r", "y", "p"}.issubset(labels),
+              f"labels={sorted(labels)[:30]}")
+        c.notify("textDocument/didClose", {"textDocument": {"uri": new_uri}})
+
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")
         check("shutdown-result", r.get("result") is None and "error" not in r, repr(r))

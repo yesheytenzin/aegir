@@ -97,6 +97,126 @@ d=json.load(open(sys.argv[1]))
 assert d["ok"] is True and d["waived"]==1 and d["sites"][0]["kind"]=="waiver"
 PY
 check_rc audit-bad-registry 2 "$LANG_BIN" audit "$TMP/audit_bad.agr" --waivers "$TMP/no-such-registry.toml"
+# Waiver paths must identify the exact file, not an arbitrary suffix.
+mkdir -p "$TMP/evil/stdlib/collections"
+cp stdlib/collections/vec.agr "$TMP/evil/stdlib/collections/vec.agr"
+check_rc audit-fake-waiver-path 1 "$LANG_BIN" audit "$TMP/evil/stdlib/collections/vec.agr" --json
+if grep -q '"kind":"missing-waiver"' "$TMP/out"; then pass audit-fake-waiver-path-json; else fail audit-fake-waiver-path-json "$(cat "$TMP/out")"; fi
+
+# Full stdlib audit coverage and deterministic output.
+check_rc audit-stdlib-all 0 "$LANG_BIN" audit stdlib --json
+"$PYTHON" - "$TMP/out" <<'PY' && pass audit-stdlib-all-json || fail audit-stdlib-all-json "$(cat "$TMP/out")"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["schema_version"] == 1 and d["ok"] is True
+assert d["count"] == 3 and d["annotated"] == 2 and d["waived"] == 1 and d["invalid"] == 0
+sites = {(s["path"].split("stdlib/")[-1], s["kind"], s["waiver"]) for s in d["sites"]}
+assert ("collections/vec.agr", "waiver", "stdlib-vec-free-001") in sites
+assert ("collections/map.agr", "annotation", None) in sites
+assert ("collections/set.agr", "annotation", None) in sites
+PY
+check_rc audit-stdlib-text 0 "$LANG_BIN" audit stdlib
+if grep -q "unchecked report: sites=3 annotated=2 waived=1 invalid=0 ok=true" "$TMP/out"; then pass audit-stdlib-text-report; else fail audit-stdlib-text-report "$(cat "$TMP/out")"; fi
+"$LANG_BIN" audit stdlib --json > "$TMP/audit1.json"
+"$LANG_BIN" audit stdlib --json > "$TMP/audit2.json"
+if cmp -s "$TMP/audit1.json" "$TMP/audit2.json"; then pass audit-stdlib-deterministic; else fail audit-stdlib-deterministic; fi
+cat > "$TMP/audit_missing_path.toml" <<'EOF'
+schema = 1
+[[waiver]]
+id = "missing-test-001"
+reason = "incomplete waiver"
+EOF
+check_rc audit-bad-waiver-missing-path 2 "$LANG_BIN" audit "$TMP/audit_bad.agr" --waivers "$TMP/audit_missing_path.toml"
+cat > "$TMP/audit_duplicate_id.toml" <<'EOF'
+schema = 1
+[[waiver]]
+id = "missing-test-001"
+path = "test.agr"
+reason = "first"
+[[waiver]]
+id = "missing-test-001"
+path = "test.agr"
+reason = "second"
+EOF
+check_rc audit-bad-waiver-duplicate 2 "$LANG_BIN" audit "$TMP/audit_bad.agr" --waivers "$TMP/audit_duplicate_id.toml"
+cat > "$TMP/audit_bad_schema.toml" <<'EOF'
+schema = 2
+[[waiver]]
+id = "missing-test-001"
+path = "test.agr"
+reason = "bad schema"
+EOF
+check_rc audit-bad-waiver-schema 2 "$LANG_BIN" audit "$TMP/audit_bad.agr" --waivers "$TMP/audit_bad_schema.toml"
+
+# Quoted in-process call arguments are not a property API failure.
+cat > "$TMP/audit_control.agr" <<'AGR'
+i32 main() {
+    unchecked "proof:\n" {
+        return 0;
+    }
+}
+AGR
+set +e
+"$LANG_BIN" check "$TMP/audit_control.agr" > "$TMP/out" 2> "$TMP/err"
+arc=$?
+set -e
+if [ "$arc" = "1" ]; then pass audit-control-check; else fail audit-control-check "rc=$arc"; fi
+set +e
+"$LANG_BIN" audit "$TMP/audit_control.agr" --json > "$TMP/out" 2>/dev/null
+arc=$?
+set -e
+if [ "$arc" = "1" ] && "$PYTHON" - "$TMP/out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["ok"] is False and d["invalid"]==1 and d["sites"][0]["kind"]=="invalid"
+PY
+then pass audit-control-invalid; else fail audit-control-invalid "rc=$arc $(cat "$TMP/out")"; fi
+
+# Every stdlib buf_free call must be inside an unchecked annotation.
+"$PYTHON" - <<'PY' && pass audit-stdlib-buf-free-boundary || fail audit-stdlib-buf-free-boundary "buf_free outside unchecked boundary"
+import pathlib, re
+root = pathlib.Path("stdlib")
+def scan(text):
+    stack = []
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("//", 1)[0]
+        if re.search(r"\bbuf_free\s*\(", line) and not any(stack):
+            return lineno
+        un = "unchecked" in line
+        for ch in line:
+            if ch == "{":
+                stack.append(un)
+            elif ch == "}" and stack:
+                stack.pop()
+    return None
+for path in sorted(root.rglob("*.agr")):
+    bad = scan(path.read_text())
+    if bad is not None:
+        raise SystemExit(f"{path}:{bad}: buf_free outside unchecked block")
+PY
+# Negative control for the boundary checker: uncovered buf_free must be rejected.
+cat > "$TMP/buf_free_uncovered.agr" <<'AGR'
+void release(buf b) {
+    buf_free(b);
+}
+AGR
+if "$PYTHON" - "$TMP/buf_free_uncovered.agr" <<'PY'
+import pathlib, re, sys
+stack = []
+lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+for lineno, raw in enumerate(lines, 1):
+    line = raw.split("//", 1)[0]
+    if re.search(r"\bbuf_free\s*\(", line) and not any(stack):
+        raise SystemExit(0)
+    un = "unchecked" in line
+    for ch in line:
+        if ch == "{":
+            stack.append(un)
+        elif ch == "}" and stack:
+            stack.pop()
+raise SystemExit(1)
+PY
+then pass audit-stdlib-buf-free-negative; else fail audit-stdlib-buf-free-negative; fi
 
 cat > "$TMP/bad.agr" <<'AGR'
 i32 main() {

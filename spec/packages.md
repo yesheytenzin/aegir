@@ -174,22 +174,28 @@ output paths under `build/verify`). Single-file (non-package) native builds
 use the separate object cache in `spec/tooling.md` §17.11:
 
 * **Cache key:** SHA-256 hex of a deterministic record containing compiler
-  version, IR version, runtime ABI version, target identifier, backend (`c`),
-  optimization level, native flag, check-elision flag, trap-frames flag,
-  config (`release`/`debug`), sorted requested features CSV, root package tree
-  hash (all non-symlink files excluding `build`, `vendor`, `.git`, `lang.lock`),
-  dependency-interface hash (sorted `name=interface` pairs), and lockfile
-  hash. Every correctness-affecting input (compiler/IR/ABI/target/options/
-  source tree/deps/lock/features) is included.
+  version, compiler executable content identity (ELF build-id, falling back to
+  a SHA-256 of the executable), host `$CC` identity plus `--version` output and
+  `rt.h` SHA-256, IR version, runtime ABI version, target identifier, backend
+  (`c`), optimization level, native flag, check-elision flag, trap-frames
+  flag, config (`release`/`debug`), sorted requested features CSV, root
+  package tree hash (all non-symlink files excluding `build`, `vendor`, `.git`,
+  `lang.lock`), dependency-interface hash (sorted `name=interface` pairs), and
+  lockfile hash. Every correctness-affecting input (compiler/CC/runtime
+  header/IR/ABI/target/options/source tree/deps/lock/features) is included;
+  builds with `--link` inputs bypass the executable cache because link inputs
+  are not in the key.
 * **Location:** `<package-root>/build/<config>/cache/` by default, overridden
   by `$LANG_CACHE`. Files are `<key>.bin` (verified executable) and
-  `<key>.meta` (`key`, `sha256`, `features`, `lock`). Writes use a temporary
-  file + `rename` (atomic); the compiler only treats a cache hit as valid
-  after verifying the stored SHA-256 against the `.bin` contents. Corrupted,
-  truncated, or mismatched entries are deleted and treated as a miss, and the
-  build recompiles. Cache hits execute the verified cached binary exactly as a
-  fresh build would (same stdout/stderr/exit code); `--no-cache` neither reads
-  nor writes the cache.
+  `<key>.meta` (`schema`, `key`, `sha256`). Reads and writes use `O_NOFOLLOW`
+  regular-file checks with bounded metadata/binary sizes and a temporary file
+  + atomic `rename`; the compiler only treats a cache hit as valid after
+  re-hashing the bounded `.bin` contents against the `.meta` SHA-256. Corrupted,
+  truncated, symlinked, or mismatched entries are deleted and treated as a
+  miss, and the build recompiles. Cache hits execute the verified cached
+  binary exactly as a fresh build would, including forwarded `--` program
+  arguments and `--json` capture (same stdout/stderr/exit code); `--no-cache`
+  neither reads nor writes the cache.
 * **Determinism:** cache keys and lockfiles are byte-identical across runs and
   independent of `-j` parallelism; source maps use stable paths. Body-only
   changes to a dependency change its tree hash and lock, invalidating the
@@ -209,8 +215,9 @@ use the separate object cache in `spec/tooling.md` §17.11:
   parameters, function signatures (params/return/type parameters, `extern "C"`),
   and generic signatures. The interface hash is SHA-256 of the descriptor;
   the layout hash covers all exported concrete type layouts plus the ABI
-  record. Descriptor generation is cached by package identity + source tree
-  hash so unchanged packages are not reparsed.
+  record. Descriptor generation is cached by compiler/IR/ABI identity, package identity,
+  and source tree hash, so unchanged packages are not reparsed and compiler
+  changes invalidate cached descriptors.
 * **Per-package IR artifacts:** each package produces a deterministic
   normalized link-ready IR artifact at
   `<root>/build/<config>/artifacts/packages/<name>/<key>.ir` with metadata
@@ -230,9 +237,10 @@ use the separate object cache in `spec/tooling.md` §17.11:
   SHA-256 over compiler/IR/ABI/target/flags, template source slice hash,
   concrete instantiation signature, and concrete type arguments; entries live
   at `<root>/build/<config>/artifacts/mono/<key>.mono` and contain the
-  normalized instance IR with a self-describing length header. Reused
-  instantiations do not re-emit IR; template body changes or new type
-  arguments produce new keys.
+  normalized instance IR with a self-describing header recording the key,
+  byte length, and SHA-256 of the entry body; malformed or corrupted entries
+  are rejected and re-emitted. Reused instantiations do not re-emit IR;
+  template body changes or new type arguments produce new keys.
 * **Incremental and parallel builds:** dependency packages are compiled to
   artifacts only when their key is missing/invalid; the package DAG is
   scheduled in dependency order with up to `-j N` concurrent compilations

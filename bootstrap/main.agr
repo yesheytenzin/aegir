@@ -198,7 +198,8 @@ i32 main() {
         vargoff: buf_new(),
         vargs: buf_new(),
         nv: 0,
-        na: 0
+        na: 0,
+        drop_fn: buf_new()
     };
     FuncTab ft = FuncTab {
         name: buf_new(),

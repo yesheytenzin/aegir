@@ -32,9 +32,9 @@ entry .agr or lang.toml
   │  stdlib/prelude auto-import; entry-relative / stdlib / dependency roots
   │  cycle detection (E0340), missing (E0341), per-module parse+sema into
   │  one shared Program (single namespace; duplicates E0302)
-  ├─ [lexer/lexer] bytes → tokens (31 keywords, [ ] :: import for)
+  ├─ [lexer/lexer] bytes → tokens (33 keywords, [ ] :: import for drop unchecked)
   ├─ [parser/parser] tokens → AST (arrays, generics, for, strings, assert)
-  └─ [sema/sema] types/builtins (34), generics monomorphization (E0342),
+  └─ [sema/sema] types/builtins (41), generics monomorphization (E0342),
                  arrays (E0343/E0344), calls/control flow/contracts (E0333),
                  FFI (E0330), Send/spawn (E0331/E0332), borrow/move rules,
                  main check
@@ -51,7 +51,7 @@ and offline mode; no code is ever fetched or executed at build-script time.
 
 ```text
 typed AST
-  [ir/lower]   → BcModule v5 (type table incl. Option/Result/generic instances
+  [ir/lower]   → BcModule v6 (type table incl. Option/Result/generic instances
                  and array types, function name table, constants, globals,
                  line/column tables, contract check descriptors, extern decls,
                  string/buffer/array/layout metadata)
@@ -60,8 +60,8 @@ typed AST
   [ir/verify]  → module invariants: function/type indices, CFG targets,
                  abstract stack, local/field indices, string/type refs, call
                  arity/type signatures, extern/contract shapes
-  [ir/bytecode] → deterministic encoder/decoder/disassembler (`AGRM`, v5);
-                 decode is bounds-checked/total; disassembly `ir version 5`
+  [ir/bytecode] → deterministic encoder/decoder/disassembler (`AGRM`, v6);
+                 decode is bounds-checked/total; disassembly `ir version 6`
 ```
 
 `lang check` stops after sema. `lang run` builds/verifies the module and runs

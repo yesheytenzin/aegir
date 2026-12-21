@@ -1,6 +1,6 @@
 # Production readiness plan (post-M5)
 
-Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety work next**
+Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety model and language-surface hardening in progress; Phase 4 self-hosting/hardening partial**
 Last updated: 2026-12-19
 Starting point: `0.6.0-m5`
 
@@ -23,10 +23,11 @@ stage2/3 fixpoint, and a full local gate (`make gate` / `scripts/ci-local.sh`).
 Known production gaps from the M5 evaluation:
 
 - Version `0.6.0-m5` is pre-1.0 with no cross-milestone source guarantees.
-- Deferred language surface includes floats, bitwise/shift operators, compound
-  assignment, globals/constants, reference locals/fields, richer strings,
-  error values/`?`, `unchecked`, refinement types, generic concurrency payloads,
-  RAII guards, async/M:N, and traits/interfaces.
+- Deferred language surface includes floats, bitwise/shift operators,
+  globals/constants, reference locals/fields, richer strings, refinement types,
+  generic concurrency payloads, async/M:N, and traits/interfaces (compound
+  assignment, `Result` `?`, `unchecked`, `@repr(c)`/C exports, and RAII
+  drop/guards are accepted).
 - FFI is value-only `extern "C"`; pointer/string/callback FFI, C→Aegir exports,
   and ownership transfer across the boundary are missing.
 - Packages support path dependencies only; no git/registry fetch, version
@@ -239,7 +240,7 @@ without claiming completion:
   trap codes, extern C helper interop, negative rejection, determinism, and
   stage1/stage2 byte-identical C; stage1/stage2/stage3 fixpoint and stage2/stage3
   binary equality remain enforced. Host retirement criteria (1), (2), and (4)
-  remain unmet (generics/prelude/collections, reference scalar dereference,
+  remain unmet (generics/prelude/collections, reference locals/fields/returns,
   full diagnostics/tool parity, no self-built releases); criterion (3) is
   partial (pinned stage0→stage1→stage2→stage3 reproducible, stage0 still from
   host compiler); criterion (5) rollback plan is documented. Exact evidence is

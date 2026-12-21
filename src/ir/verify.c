@@ -250,26 +250,51 @@ static bool validate_types(const BcModule *mod, const char **err) {
     return true;
 }
 
-static bool is_ffi_safe_id(const BcModule *mod, TypeId id) {
-    TypeKind k = type_kind_of(mod, id);
+static bool is_ffi_safe_id_depth(const BcModule *mod, TypeId id,
+                                 uint8_t *visiting) {
+    TypeKind k;
+    const BcTypeDef *td;
+    uint32_t j;
+    if (id == TID_INVALID || (size_t)id >= (size_t)mod->ntypes) {
+        return false;
+    }
+    k = type_kind_of(mod, id);
     if (k == TY_BOOL || typekind_is_integer(k)) {
         return true;
     }
     if (k == TY_STRUCT) {
-        const BcTypeDef *td = bc_type(mod, id);
-        uint32_t j;
-        if (td == NULL) {
+        td = bc_type(mod, id);
+        if (td == NULL || (td->nfields > 0 && td->field_types == NULL) ||
+            visiting[id] != 0u) {
             return false;
         }
+        visiting[id] = 1u;
         for (j = 0; j < td->nfields; j++) {
-            TypeKind fk = type_kind_of(mod, td->field_types[j]);
-            if (!(fk == TY_BOOL || typekind_is_integer(fk))) {
+            if (!is_ffi_safe_id_depth(mod, td->field_types[j], visiting)) {
+                visiting[id] = 0u;
                 return false;
             }
         }
+        visiting[id] = 0u;
         return true;
     }
     return false;
+}
+
+static bool is_ffi_safe_id(const BcModule *mod, TypeId id) {
+    uint8_t *visiting;
+    bool ok;
+    if (mod == NULL || mod->ntypes == 0 || id == TID_INVALID ||
+        (size_t)id >= (size_t)mod->ntypes) {
+        return false;
+    }
+    visiting = (uint8_t *)calloc(mod->ntypes, sizeof(uint8_t));
+    if (visiting == NULL) {
+        return false;
+    }
+    ok = is_ffi_safe_id_depth(mod, id, visiting);
+    free(visiting);
+    return ok;
 }
 
 static bool validate_function_shape(const BcModule *mod, uint32_t fi,
@@ -284,6 +309,9 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
         return vfail(err, "invalid function flags");
     }
     is_extern = (fn->flags & BC_FUNC_EXTERN) != 0;
+    if (is_extern && (fn->flags & BC_FUNC_EXPORT) != 0) {
+        return vfail(err, "function cannot be both extern and exported");
+    }
     if (!type_id_valid(mod, fn->ret_type)) {
         return vfail(err, "return type out of range");
     }
@@ -309,22 +337,28 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
             return vfail(err, "invalid local type");
         }
     }
-    if (is_extern) {
-        if (fn->code_len != 0 || fn->code != NULL ||
-            fn->local_count != fn->nparams) {
-            return vfail(err, "invalid extern function shape");
+    if (is_extern || (fn->flags & BC_FUNC_EXPORT) != 0) {
+        if (is_extern) {
+            if (fn->code_len != 0 || fn->code != NULL ||
+                fn->local_count != fn->nparams) {
+                return vfail(err, "invalid extern function shape");
+            }
         }
         if (type_kind_of(mod, fn->ret_type) != TY_VOID &&
             !is_ffi_safe_id(mod, fn->ret_type)) {
-            return vfail(err, "invalid extern return type");
+            return vfail(err, is_extern ? "invalid extern return type"
+                                        : "invalid export return type");
         }
         for (j = 0; j < fn->nparams; j++) {
             TypeKind pk = type_kind_of(mod, fn->local_types[j]);
             if (pk == TY_VOID || !is_ffi_safe_id(mod, fn->local_types[j])) {
-                return vfail(err, "invalid extern parameter type");
+                return vfail(err, is_extern ? "invalid extern parameter type"
+                                            : "invalid export parameter type");
             }
         }
-        return true;
+        if (is_extern) {
+            return true;
+        }
     }
     if (fn->code_len == 0 || fn->code == NULL) {
         return vfail(err, "missing function code");

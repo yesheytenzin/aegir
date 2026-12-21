@@ -535,6 +535,8 @@ static void test_layout(void) {
     bc_module_destroy(&m);
 }
 
+static BcModule *compile_text_module(const char *text, const char *name);
+
 static void test_optimizer_and_emitter(void) {
     BcModule m = make_minimal_module(0);
     BcFunction *fn = &m.funcs[0];
@@ -577,6 +579,29 @@ static void test_optimizer_and_emitter(void) {
     free(ir1);
     free(ir2);
     bc_module_destroy(&m);
+
+    /* Copy forwarding must be invalidated by aggregate field/array mutation. */
+    {
+        BcModule *cm = compile_text_module(
+            "struct P { i32 x; }\n"
+            "i32 main() {\n"
+            "    P a = P { x: 1 };\n"
+            "    P b = a;\n"
+            "    b.x = 7;\n"
+            "    return b.x;\n"
+            "}\n",
+            "copy_invalidation.agr");
+        CHECK(cm != NULL);
+        if (cm != NULL) {
+            OptStats cs;
+            CHECK(optimize_module(cm, 2, true, &cs, &err));
+            CHECK(bc_verify(cm, &err));
+            vr = vm_run(cm);
+            CHECK(!vr.trapped && vr.exit_value == 7);
+            bc_module_destroy(cm);
+            free(cm);
+        }
+    }
 
     /* --no-check-elision disables identity elision while keeping semantics. */
     m = make_minimal_module(0);
@@ -966,6 +991,67 @@ static void test_slot_get_opt_sentinel(void) {
     }
 }
 
+static void test_ffi_verifier_checks(void) {
+    const char *err = NULL;
+    BcModule m = make_minimal_module(3);
+    TypeId struct_id;
+
+    /* Add a nested flat struct type (S2 { S1 { i32 } }) and an exported
+     * function using it: verifier must accept recursively flat FFI structs. */
+    m.types = (BcTypeDef *)xrealloc_or_fatal(
+        m.types, (size_t)(m.ntypes + 2u) * sizeof(BcTypeDef));
+    struct_id = m.ntypes;
+    memset(&m.types[struct_id], 0, 2u * sizeof(BcTypeDef));
+    m.types[struct_id].kind = (uint32_t)TY_STRUCT;
+    m.types[struct_id].nfields = 1u;
+    m.types[struct_id].field_types =
+        (TypeId *)calloc(1u, sizeof(TypeId));
+    m.types[struct_id].field_types[0] = TID_I32;
+    m.ntypes++;
+    m.types[struct_id + 1u].kind = (uint32_t)TY_STRUCT;
+    m.types[struct_id + 1u].nfields = 1u;
+    m.types[struct_id + 1u].field_types =
+        (TypeId *)calloc(1u, sizeof(TypeId));
+    m.types[struct_id + 1u].field_types[0] = struct_id;
+    m.ntypes++;
+
+    m.nfuncs = 2u;
+    m.funcs = (BcFunction *)xrealloc_or_fatal(m.funcs,
+                                              2u * sizeof(BcFunction));
+    memset(&m.funcs[1], 0, sizeof(BcFunction));
+    m.funcs[1].name = (uint8_t *)malloc(4);
+    memcpy(m.funcs[1].name, "exp", 4);
+    m.funcs[1].name_len = 3;
+    m.funcs[1].flags = BC_FUNC_EXPORT;
+    m.funcs[1].nparams = 1;
+    m.funcs[1].local_count = 1;
+    m.funcs[1].local_types = (TypeId *)calloc(1u, sizeof(TypeId));
+    m.funcs[1].local_types[0] = (TypeId)(struct_id + 1u);
+    m.funcs[1].ret_type = TID_I32;
+    m.funcs[1].code_len = 2u;
+    m.funcs[1].code = (BcInstr *)calloc(2u, sizeof(BcInstr));
+    set_ins(&m.funcs[1].code[0], BC_PUSH_I32, 0, i64_bits(0));
+    set_ins(&m.funcs[1].code[1], BC_RETURN_VALUE, 0, 0);
+    CHECK(bc_verify(&m, &err));
+
+    /* Export with a non-FFI-safe parameter type must be rejected. */
+    m.funcs[1].local_types[0] = TID_STR;
+    CHECK(!bc_verify(&m, &err));
+    m.funcs[1].local_types[0] = (TypeId)(struct_id + 1u);
+
+    /* Export with a nested non-FFI field (str) must be rejected. */
+    m.types[struct_id + 1u].field_types[0] = TID_STR;
+    CHECK(!bc_verify(&m, &err));
+    m.types[struct_id + 1u].field_types[0] = struct_id;
+
+    /* Extern and export flags cannot both be set. */
+    m.funcs[1].flags = BC_FUNC_EXPORT | BC_FUNC_EXTERN;
+    CHECK(!bc_verify(&m, &err));
+    m.funcs[1].flags = BC_FUNC_EXPORT;
+
+    bc_module_destroy(&m);
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -980,6 +1066,7 @@ int main(void) {
     test_layout();
     test_optimizer_and_emitter();
     test_slot_get_opt_sentinel();
+    test_ffi_verifier_checks();
     test_optimizer_proofs_and_inlining();
     if (test_m3_verify_and_spans() != 0) {
         failures++;

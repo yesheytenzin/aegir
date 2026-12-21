@@ -1,0 +1,652 @@
+// test: deep acyclic Send aggregate beyond old depth cap
+// expect: 7
+struct S1 {
+    i32 v;
+}
+struct S2 {
+    S1 f;
+}
+struct S3 {
+    S2 f;
+}
+struct S4 {
+    S3 f;
+}
+struct S5 {
+    S4 f;
+}
+struct S6 {
+    S5 f;
+}
+struct S7 {
+    S6 f;
+}
+struct S8 {
+    S7 f;
+}
+struct S9 {
+    S8 f;
+}
+struct S10 {
+    S9 f;
+}
+struct S11 {
+    S10 f;
+}
+struct S12 {
+    S11 f;
+}
+struct S13 {
+    S12 f;
+}
+struct S14 {
+    S13 f;
+}
+struct S15 {
+    S14 f;
+}
+struct S16 {
+    S15 f;
+}
+struct S17 {
+    S16 f;
+}
+struct S18 {
+    S17 f;
+}
+struct S19 {
+    S18 f;
+}
+struct S20 {
+    S19 f;
+}
+struct S21 {
+    S20 f;
+}
+struct S22 {
+    S21 f;
+}
+struct S23 {
+    S22 f;
+}
+struct S24 {
+    S23 f;
+}
+struct S25 {
+    S24 f;
+}
+struct S26 {
+    S25 f;
+}
+struct S27 {
+    S26 f;
+}
+struct S28 {
+    S27 f;
+}
+struct S29 {
+    S28 f;
+}
+struct S30 {
+    S29 f;
+}
+struct S31 {
+    S30 f;
+}
+struct S32 {
+    S31 f;
+}
+struct S33 {
+    S32 f;
+}
+struct S34 {
+    S33 f;
+}
+struct S35 {
+    S34 f;
+}
+struct S36 {
+    S35 f;
+}
+struct S37 {
+    S36 f;
+}
+struct S38 {
+    S37 f;
+}
+struct S39 {
+    S38 f;
+}
+struct S40 {
+    S39 f;
+}
+struct S41 {
+    S40 f;
+}
+struct S42 {
+    S41 f;
+}
+struct S43 {
+    S42 f;
+}
+struct S44 {
+    S43 f;
+}
+struct S45 {
+    S44 f;
+}
+struct S46 {
+    S45 f;
+}
+struct S47 {
+    S46 f;
+}
+struct S48 {
+    S47 f;
+}
+struct S49 {
+    S48 f;
+}
+struct S50 {
+    S49 f;
+}
+struct S51 {
+    S50 f;
+}
+struct S52 {
+    S51 f;
+}
+struct S53 {
+    S52 f;
+}
+struct S54 {
+    S53 f;
+}
+struct S55 {
+    S54 f;
+}
+struct S56 {
+    S55 f;
+}
+struct S57 {
+    S56 f;
+}
+struct S58 {
+    S57 f;
+}
+struct S59 {
+    S58 f;
+}
+struct S60 {
+    S59 f;
+}
+struct S61 {
+    S60 f;
+}
+struct S62 {
+    S61 f;
+}
+struct S63 {
+    S62 f;
+}
+struct S64 {
+    S63 f;
+}
+struct S65 {
+    S64 f;
+}
+struct S66 {
+    S65 f;
+}
+struct S67 {
+    S66 f;
+}
+struct S68 {
+    S67 f;
+}
+struct S69 {
+    S68 f;
+}
+struct S70 {
+    S69 f;
+}
+struct S71 {
+    S70 f;
+}
+struct S72 {
+    S71 f;
+}
+struct S73 {
+    S72 f;
+}
+struct S74 {
+    S73 f;
+}
+struct S75 {
+    S74 f;
+}
+struct S76 {
+    S75 f;
+}
+struct S77 {
+    S76 f;
+}
+struct S78 {
+    S77 f;
+}
+struct S79 {
+    S78 f;
+}
+struct S80 {
+    S79 f;
+}
+S1 make1() {
+    return S1 {
+        v: 7
+    };
+}
+S2 make2() {
+    return S2 {
+        f: make1()
+    };
+}
+S3 make3() {
+    return S3 {
+        f: make2()
+    };
+}
+S4 make4() {
+    return S4 {
+        f: make3()
+    };
+}
+S5 make5() {
+    return S5 {
+        f: make4()
+    };
+}
+S6 make6() {
+    return S6 {
+        f: make5()
+    };
+}
+S7 make7() {
+    return S7 {
+        f: make6()
+    };
+}
+S8 make8() {
+    return S8 {
+        f: make7()
+    };
+}
+S9 make9() {
+    return S9 {
+        f: make8()
+    };
+}
+S10 make10() {
+    return S10 {
+        f: make9()
+    };
+}
+S11 make11() {
+    return S11 {
+        f: make10()
+    };
+}
+S12 make12() {
+    return S12 {
+        f: make11()
+    };
+}
+S13 make13() {
+    return S13 {
+        f: make12()
+    };
+}
+S14 make14() {
+    return S14 {
+        f: make13()
+    };
+}
+S15 make15() {
+    return S15 {
+        f: make14()
+    };
+}
+S16 make16() {
+    return S16 {
+        f: make15()
+    };
+}
+S17 make17() {
+    return S17 {
+        f: make16()
+    };
+}
+S18 make18() {
+    return S18 {
+        f: make17()
+    };
+}
+S19 make19() {
+    return S19 {
+        f: make18()
+    };
+}
+S20 make20() {
+    return S20 {
+        f: make19()
+    };
+}
+S21 make21() {
+    return S21 {
+        f: make20()
+    };
+}
+S22 make22() {
+    return S22 {
+        f: make21()
+    };
+}
+S23 make23() {
+    return S23 {
+        f: make22()
+    };
+}
+S24 make24() {
+    return S24 {
+        f: make23()
+    };
+}
+S25 make25() {
+    return S25 {
+        f: make24()
+    };
+}
+S26 make26() {
+    return S26 {
+        f: make25()
+    };
+}
+S27 make27() {
+    return S27 {
+        f: make26()
+    };
+}
+S28 make28() {
+    return S28 {
+        f: make27()
+    };
+}
+S29 make29() {
+    return S29 {
+        f: make28()
+    };
+}
+S30 make30() {
+    return S30 {
+        f: make29()
+    };
+}
+S31 make31() {
+    return S31 {
+        f: make30()
+    };
+}
+S32 make32() {
+    return S32 {
+        f: make31()
+    };
+}
+S33 make33() {
+    return S33 {
+        f: make32()
+    };
+}
+S34 make34() {
+    return S34 {
+        f: make33()
+    };
+}
+S35 make35() {
+    return S35 {
+        f: make34()
+    };
+}
+S36 make36() {
+    return S36 {
+        f: make35()
+    };
+}
+S37 make37() {
+    return S37 {
+        f: make36()
+    };
+}
+S38 make38() {
+    return S38 {
+        f: make37()
+    };
+}
+S39 make39() {
+    return S39 {
+        f: make38()
+    };
+}
+S40 make40() {
+    return S40 {
+        f: make39()
+    };
+}
+S41 make41() {
+    return S41 {
+        f: make40()
+    };
+}
+S42 make42() {
+    return S42 {
+        f: make41()
+    };
+}
+S43 make43() {
+    return S43 {
+        f: make42()
+    };
+}
+S44 make44() {
+    return S44 {
+        f: make43()
+    };
+}
+S45 make45() {
+    return S45 {
+        f: make44()
+    };
+}
+S46 make46() {
+    return S46 {
+        f: make45()
+    };
+}
+S47 make47() {
+    return S47 {
+        f: make46()
+    };
+}
+S48 make48() {
+    return S48 {
+        f: make47()
+    };
+}
+S49 make49() {
+    return S49 {
+        f: make48()
+    };
+}
+S50 make50() {
+    return S50 {
+        f: make49()
+    };
+}
+S51 make51() {
+    return S51 {
+        f: make50()
+    };
+}
+S52 make52() {
+    return S52 {
+        f: make51()
+    };
+}
+S53 make53() {
+    return S53 {
+        f: make52()
+    };
+}
+S54 make54() {
+    return S54 {
+        f: make53()
+    };
+}
+S55 make55() {
+    return S55 {
+        f: make54()
+    };
+}
+S56 make56() {
+    return S56 {
+        f: make55()
+    };
+}
+S57 make57() {
+    return S57 {
+        f: make56()
+    };
+}
+S58 make58() {
+    return S58 {
+        f: make57()
+    };
+}
+S59 make59() {
+    return S59 {
+        f: make58()
+    };
+}
+S60 make60() {
+    return S60 {
+        f: make59()
+    };
+}
+S61 make61() {
+    return S61 {
+        f: make60()
+    };
+}
+S62 make62() {
+    return S62 {
+        f: make61()
+    };
+}
+S63 make63() {
+    return S63 {
+        f: make62()
+    };
+}
+S64 make64() {
+    return S64 {
+        f: make63()
+    };
+}
+S65 make65() {
+    return S65 {
+        f: make64()
+    };
+}
+S66 make66() {
+    return S66 {
+        f: make65()
+    };
+}
+S67 make67() {
+    return S67 {
+        f: make66()
+    };
+}
+S68 make68() {
+    return S68 {
+        f: make67()
+    };
+}
+S69 make69() {
+    return S69 {
+        f: make68()
+    };
+}
+S70 make70() {
+    return S70 {
+        f: make69()
+    };
+}
+S71 make71() {
+    return S71 {
+        f: make70()
+    };
+}
+S72 make72() {
+    return S72 {
+        f: make71()
+    };
+}
+S73 make73() {
+    return S73 {
+        f: make72()
+    };
+}
+S74 make74() {
+    return S74 {
+        f: make73()
+    };
+}
+S75 make75() {
+    return S75 {
+        f: make74()
+    };
+}
+S76 make76() {
+    return S76 {
+        f: make75()
+    };
+}
+S77 make77() {
+    return S77 {
+        f: make76()
+    };
+}
+S78 make78() {
+    return S78 {
+        f: make77()
+    };
+}
+S79 make79() {
+    return S79 {
+        f: make78()
+    };
+}
+S80 make80() {
+    return S80 {
+        f: make79()
+    };
+}
+void worker(S80 x) {
+    print_i32(x.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.f.v);
+    print_nl();
+}
+i32 main() {
+    S80 x = make80();
+    Thread t = spawn worker(x);
+    join(t);
+    return 0;
+}

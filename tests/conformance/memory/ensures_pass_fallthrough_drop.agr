@@ -1,0 +1,23 @@
+// test: passing ensures still runs destructor on void fallthrough
+// expect: 4
+// expect: drop
+struct Res {
+    i32 id;
+}
+drop Res {
+    print_str("drop");
+    print_nl();
+}
+void check() requires true;
+ensures true;
+{
+    Res r = Res {
+        id: 4
+    };
+    print_i32(r.id);
+    print_nl();
+}
+i32 main() {
+    check();
+    return 0;
+}

@@ -290,6 +290,19 @@ def main() -> int:
             meta.write_text("garbage\n")
             r = run([LANG, "build"], cwd=capp, env=env)
             check("cache_meta_corrupt_recovered", r.returncode == 0, r.stderr)
+            # symlinked cache binary must be rejected by the bounded nofollow
+            # read and replaced after a fresh compile.
+            victim = td / "cache_victim"
+            victim.write_bytes(b"not-an-executable")
+            victim_hash = hashlib.sha256(victim.read_bytes()).hexdigest()
+            bins[0].unlink()
+            os.symlink(victim, bins[0])
+            r = run([LANG, "build"], cwd=capp, env=env)
+            check("cache_symlink_recovered",
+                  r.returncode == 0 and bins[0].is_file()
+                  and not bins[0].is_symlink(), r.stderr)
+            check("cache_symlink_victim_untouched",
+                  hashlib.sha256(victim.read_bytes()).hexdigest() == victim_hash)
         # body-only change in dep -> lock drift, update -> new key
         write(cdep / "cmod.agr", "i32 cached_value() {\n    return 8;\n}\n")
         r = run([LANG, "build"], cwd=capp, env=env)
@@ -311,6 +324,53 @@ def main() -> int:
         check("cache_iface_rebuild", r.returncode == 0, r.stderr)
         bins3 = sorted(cache_dir.glob("*.bin"))
         check("cache_iface_new_key", len(bins3) >= 3, f"{[b.name for b in bins3]}")
+        # 11b. Cached `run --release` preserves program arguments and --link
+        #      builds bypass the package executable cache.
+        write(cdep / "cmod.agr", "i32 cached_value() {\n    return 8;\n}\n")
+        write(capp / "main.agr",
+              'import cmod;\n\ni32 main() {\n'
+              '    print_i32(arg_count()); print_nl();\n'
+              '    if (arg_count() > 0) { print_str(arg_at(0)); print_nl(); }\n'
+              '    print_i32(cached_value()); print_nl();\n'
+              '    return 0;\n}\n')
+        r = run([LANG, "update"], cwd=capp)
+        check("cache_arg_update", r.returncode == 0, r.stderr)
+        r = run([LANG, "run", "--release", "--", "--hel"], cwd=capp, env=env)
+        check("cache_run_release_args1", r.returncode == 0 and r.stdout == "1\n--hel\n8\n",
+              repr(r.stdout) + r.stderr)
+        r = run([LANG, "run", "--release", "--", "--hel"], cwd=capp, env=env)
+        check("cache_run_release_args2", r.returncode == 0 and r.stdout == "1\n--hel\n8\n",
+              repr(r.stdout) + r.stderr)
+        # --link inputs must not reuse a cached executable.
+        helper1 = td / "helper1.c"
+        helper2 = td / "helper2.c"
+        helper1.write_text("int addh(int a) { return a + 2; }\n")
+        helper2.write_text("int addh(int a) { return a + 9; }\n")
+        h1 = td / "h1.o"
+        h2 = td / "h2.o"
+        run(["cc", "-c", str(helper1), "-o", str(h1)])
+        run(["cc", "-c", str(helper2), "-o", str(h2)])
+        write(capp / "main.agr",
+              'import cmod;\n\nextern "C" i32 addh(i32 v);\n\n'
+              'i32 main() {\n    print_i32(addh(cached_value())); print_nl();\n'
+              '    return 0;\n}\n')
+        r = run([LANG, "update"], cwd=capp)
+        check("cache_link_update", r.returncode == 0, r.stderr)
+        lin1 = td / "lin1"
+        lin2 = td / "lin2"
+        r = run([LANG, "build", "--link", str(h1), "-o", str(lin1)], cwd=capp, env=env)
+        check("cache_link_build1", r.returncode == 0, r.stderr)
+        r = run([LANG, "build", "--link", str(h2), "-o", str(lin2)], cwd=capp, env=env)
+        check("cache_link_build2", r.returncode == 0, r.stderr)
+        o1 = subprocess.run([str(lin1)], stdout=subprocess.PIPE, text=True)
+        o2 = subprocess.run([str(lin2)], stdout=subprocess.PIPE, text=True)
+        check("cache_link_distinct", o1.stdout == "10\n" and o2.stdout == "17\n",
+              f"{o1.stdout!r} {o2.stdout!r}")
+        write(capp / "main.agr",
+              'import cmod;\n\ni32 main() {\n    print_i32(cached_value());\n'
+              '    print_nl();\n    return 0;\n}\n')
+        r = run([LANG, "update"], cwd=capp)
+        check("cache_restore_update", r.returncode == 0, r.stderr)
         # 12. vendor offline build with fresh tree.
         r = run([LANG, "vendor"], cwd=capp)
         check("cacheapp_vendor", r.returncode == 0, r.stderr)

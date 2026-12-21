@@ -1,0 +1,33 @@
+// test: nested struct/enum Send aggregates pass to spawned worker
+// expect: 15
+// expect: 7
+struct Inner {
+    i32 a;
+    str label;
+}
+enum Kind {
+    One(Inner),
+    Two(i64)
+}
+struct Job {
+    Inner inner;
+    Kind kind;
+    chan c;
+}
+void worker(Job j) {
+    chan_send(j.c, (j.inner.a + 2) as i64);
+}
+i32 main() {
+    chan c = chan_create(1);
+    Inner inner = Inner {
+        a: 13,
+        label: "ok"
+    };
+    Job j = Job {
+        inner: inner,
+        kind: Kind::One(Inner {
+            a: 2, label: "e"
+        }), c: c
+    }; Thread t = spawn worker(j); i64 v = 0; chan_recv(c, &mut v); join(t); print_i64(v);
+        print_nl(); print_i64(str_len("1234567")); print_nl(); return 0;
+}

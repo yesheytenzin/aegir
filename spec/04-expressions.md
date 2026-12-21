@@ -235,9 +235,10 @@ unsigned integers in `[0, M-1]`.
     unified to the other operand's type), compared mathematically — signed and
     unsigned values of the same type compare by value;
   * `bool` with `bool` (`true == false` is `false`, `true != false` is `true`).
+  * `str` with `str`: byte-wise equality on the decoded bytes, never traps.
   * All other pairs are compile-time errors `E0314`: mixing `bool` and
     integers, comparing any integer types of different types, comparing `str`
-    values (string equality is deferred), or comparing `void`.
+    with a non-`str`, or comparing `void`.
   Both operands are always evaluated (left then right).
 
 ## §04.8 Logical operators (short-circuit)
@@ -285,7 +286,8 @@ expression: it produces no value, cannot be chained (`x = y = 1;` is a syntax
 error), and cannot appear inside another expression or as a call argument.
 The lvalue forms are a local identifier, a field chain rooted at an identifier
 (`p.x = v;`), and a dereference of a reference parameter (`*r = v;`; requires
-`&mut`). Compound assignment (`+=`, etc.) does not exist in M1.
+`&mut`). Compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`) is specified in
+§05.3 and is likewise a statement, not an expression.
 
 An expression statement evaluates its expression and discards the result. A
 `void` call is allowed as an expression statement; a non-`void` call, literal
@@ -404,7 +406,9 @@ are at least 1.
 Indexed assignment `base[index] = rhs` evaluates `base`, `index`, then `rhs`
 left-to-right, performs the same bounds check (`R0010`), and stores the
 element; `base` must be assignable (a local or `&mut`-reachable aggregate, as
-for field assignment). Array values are Copy, so reading an array variable
+for field assignment). Compound indexed assignment `base[index] += rhs`
+evaluates `index` once, then `rhs`, reads the element after the bounds check,
+and stores the result. Array values are Copy, so reading an array variable
 copies its elements; passing/returning an array copies it.
 
 ## §04.18 String, assertion, eprint, and builder execution

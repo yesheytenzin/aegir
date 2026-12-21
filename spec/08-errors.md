@@ -18,7 +18,7 @@ order:
    (`E03xx`/`E04xx`, §03.7). On the first semantic error, emit it and stop with
    exit 1.
 5. **Lower/encode/verify** to the typed module with its type table and
-   bytecode version 5 (internal errors `E0000`); for native builds, optimize
+   bytecode version 6 (internal errors `E0000`); for native builds, optimize
    (verified before/after passes) and emit C (`spec/runtime.md` §12).
 6. For **`lang run` (VM):** execute the bytecode VM. For **`lang build`** /
    **`lang run --release`:** invoke the host C compiler with explicit argv and

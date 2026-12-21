@@ -57,8 +57,9 @@ Under `<root>/build/<config>/artifacts/`:
 
 * `interfaces/<hash>.iface` — content-addressed interface descriptors
   (`aegir-interface 1`, exports/type layouts/generic signatures/ABI/layout
-  hashes); a source-hash-keyed cache under `interfaces/` avoids reparsing
-  unchanged packages.
+  hashes); the descriptor-generation cache key includes compiler version,
+  IR version, runtime ABI, target, package identity, and source tree hash so
+  compiler/IR/ABI changes invalidate cached parses.
 * `packages/<name>/<key>.{ir,meta}` — per-package normalized link-ready IR
   artifacts and metadata. The key hashes compiler/IR/ABI/target, backend,
   config, optimization/check-elision/trap-frames flags, features, package
@@ -71,8 +72,10 @@ Under `<root>/build/<config>/artifacts/`:
   are detected by hash and rebuilt.
 * `mono/<key>.mono` — monomorphization cache keyed by compiler/IR/ABI/target/
   flags, template source slice hash, concrete instantiation signature, and
-  concrete type arguments. Unrelated source edits reuse entries; template
-  body or type-argument changes create new keys.
+  concrete type arguments. Header records key, body length, and body SHA-256
+  (`mono <key> <len> <sha256>`); corrupted/mismatched entries are re-emitted.
+  Unrelated source edits reuse entries; template body or type-argument changes
+  create new keys.
 
 Dependency packages are compiled in a DAG scheduler with up to `-j N`
 concurrent child processes (default 1); a package waits for its dependency
@@ -84,17 +87,21 @@ package inlining/LTO is optional and not required for correctness.
 ## Content-addressed executable cache
 
 In package mode, `lang build` / `lang run --release` computes a SHA-256 key
-over compiler version, IR version, runtime ABI version, target, backend,
+over compiler version, compiler executable identity, host `$CC` identity and
+`--version`, `rt.h` hash, IR version, runtime ABI version, target, backend,
 optimization level, native/check-elision/trap-frames flags, config, features
 CSV, package tree hash (excluding `build`, `vendor`, `.git`, `lang.lock`, and
-symlinks), dependency-interface hash, and lock hash. Cache entries live in
+symlinks), dependency-interface hash, and lock hash. `--link` builds bypass
+the executable cache. Cache entries live in
 `<root>/build/<config>/cache/<key>.{bin,meta}` (override with `LANG_CACHE`)
-and use temporary file + rename writes. Hits verify the stored SHA-256 of the
-binary before executing/copying, and require the root package IR artifact to
-be valid (a corrupted artifact forces recompilation to repair it); corrupted
-cache entries are deleted and rebuilt. Concurrent builds sharing cache or
-artifact directories rely on unique per-process temporary names and atomic
-renames. `--no-cache` bypasses reads/writes; `--emit` never caches.
+and use `O_NOFOLLOW` bounded reads plus temporary file + rename writes. Hits
+re-hash the bounded `.bin` contents against `.meta` before executing/copying,
+and require the root package IR artifact to be valid (a corrupted artifact
+forces recompilation to repair it); corrupted or symlinked cache entries are
+deleted and rebuilt. Cache hits preserve forwarded `--` program arguments.
+Concurrent builds sharing cache or artifact directories rely on unique
+per-process temporary names and atomic renames. `--no-cache` bypasses
+reads/writes; `--emit` never caches.
 
 ## Single-file native object cache
 

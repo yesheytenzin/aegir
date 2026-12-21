@@ -55,7 +55,7 @@ suggestions for near-miss command names).
   accepted for forward compatibility; the compiler currently emits at most one
   diagnostic per invocation.
 * Global options may appear before or after the command (but after `--` for
-  `lang run` they are forwarded/ignored).
+  `lang run` they are forwarded to the program).
 
 ## `lang run`
 
@@ -69,9 +69,9 @@ suggestions for near-miss command names).
   content-addressed object cache unless `--no-cache`.
 * `--locked`, `--offline`, `--features <csv>`, `--no-cache` configure package
   resolution (§15).
-* Tokens after the first `--` are accepted and ignored (programs have no
-  `argv`). Any other unknown option before `--` is exit 2; extra operands are
-  exit 2.
+* Tokens after the first `--` become the program arguments visible through
+  `arg_count`/`arg_at` (the program's own `argv[0]` is not counted). Any other
+  unknown option before `--` is exit 2; extra operands are exit 2.
 * Compile diagnostics go to stderr (or versioned JSON diagnostics to stdout
   with `--json`), exit 1, no program execution. Runtime traps print the trap
   report to stderr, flush stdout, exit 101. Normal exit code is `main`'s
@@ -236,9 +236,12 @@ replacement(s))`. `--json` emits deterministic
 `lang audit [paths...] [--json] [--waivers <path>]` scans `.agr` files or
 directories recursively (deterministic sort; default path `.`) and reports
 every `unchecked "annotation"` boundary site. It validates annotations
-(non-empty, no decoded NUL) and `waiver: <id>` references against
-`spec/unchecked-waivers.toml` (or `--waivers <path>`): the waiver entry must
-exist and its `path` must equal or component-suffix-match the site file.
+(non-empty, no decoded NUL, no non-printable control bytes) and `waiver: <id>`
+references against `spec/unchecked-waivers.toml` (or `--waivers <path>`): the
+registry requires schema 1 and each waiver needs a unique non-empty `id`,
+non-empty `path`, and non-empty `reason`; the waiver entry must exist and its
+`path` must equal the site file path (after normalizing a leading `./`) or
+resolve to the same `realpath`.
 Text output lines are
 `<path>:<line>:<col>: unchecked [<kind>] "<annotation>"` followed by
 `unchecked report: sites=N annotated=A waived=W invalid=I ok=bool`.

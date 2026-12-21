@@ -22,7 +22,9 @@ A block is `{` followed by zero or more block items and `}`.
   Moving an outer non-Copy variable in a nested block updates the outer
   binding's move state after the block. Borrow temporary lifetimes are
   specified in §07.2.
-* There are no destructors or cleanup actions on block exit in M1 (§07.5).
+* Values with a `drop` destructor run their destructor on block exit in
+  reverse declaration order (production safety, §07.5, §07.9); M1 code
+  without `drop` declarations has no implicit cleanup.
 
 ## §05.2 Local variable declarations
 
@@ -70,8 +72,9 @@ forms are:
      writing through `&mut T` is allowed.
    * Writing a field of a direct local struct requires the base variable to
      have no active borrow (`E0403` at the target start).
-   * Only one field level exists in M1 because struct fields are Copy scalars;
-     a field chain beyond a scalar reports `E0322` on the later field.
+   * Nested struct/enum field chains are allowed; the lvalue target names
+     `base.field` where `base` is a local/reference and the final field is
+     assigned in place.
 3. **Dereference** `*r = e;` where `r` is a local reference parameter.
    * `r` must be a local reference parameter (`E0329` if not a reference,
      `E0310`/`E0316` if unresolved); `r` moved is impossible for references
@@ -94,10 +97,22 @@ target. For a field target, the base struct is modified in place; for a
 dereference target, the pointed-to value is replaced. Assignment produces no
 value and is not an expression. `x = y = 1;` is a syntax error (`E0202`,
 expected `;` at the second `=`), `(x) = 1;` is a syntax error (`E0202`,
-expected `;` after `(x)`), and compound assignment operators do not exist;
-`x += 1;` lexes as `x`, `+`, `=`, ... and is a syntax error. Self-assignment
-`x = x;` is valid (for a struct it consumes and reinitializes the same binding
-with no observable change); `p.x = p.y;` is valid when the types match.
+expected `;` after `(x)`). Self-assignment `x = x;` is valid (for a struct it
+consumes and reinitializes the same binding with no observable change);
+`p.x = p.y;` is valid when the types match.
+
+**Compound assignment.** `lvalue += e;`, `lvalue -= e;`, `lvalue *= e;`,
+`lvalue /= e;`, and `lvalue %= e;` are statement forms. The target is resolved
+first and must have an integer type (`i32`, `i64`, `u32`, `u64`); otherwise
+`E0314` is reported at the compound operator. The RHS is checked against that
+same integer type with mismatch code `E0314` at the operator token (literal
+range errors remain `E0317`). Semantics evaluate the RHS once, read the current
+target value, apply the checked operation with the trap rules of §04.6
+(signed overflow `R0002`, division/modulo by zero `R0001`, unsigned wrapping),
+and store the result. For field, index, and dereference targets the place
+(base, index, or reference) is evaluated once; an index target evaluates the
+index, then the RHS, then checks bounds (`R0010`) before storing. No `++`/`--`
+operators exist.
 
 ## §05.4 Expression statements
 
@@ -284,6 +299,7 @@ transfer statement.
 | assignment target undeclared | `E0310` |
 | assignment target is a function/builtin (unshadowed) | `E0316` |
 | assignment type mismatch | `E0311` |
+| invalid operand type for compound assignment | `E0314` |
 | non-bool condition | `E0307` |
 | `break`/`continue` outside a `while` body | `E0309` |
 | invalid return form/type | `E0308` |
@@ -324,8 +340,8 @@ there is no runtime "no arm matched" trap.
    the step (not the condition). `return` returns from the enclosing function.
    `break`/`continue` inside a `for` are accepted exactly like inside
    `while`; outside any loop they are `E0309`.
-4. `step`, when present, is either an lvalue assignment (`i = i + 1`, no
-   semicolon) or an expression statement expression (e.g. `f()`); it is
+4. `step`, when present, is either an lvalue assignment (`i = i + 1` or
+   `i += 1`, no semicolon) or an expression statement expression (e.g. `f()`); it is
    executed after each body/continue and before the next condition check.
    Its moves/borrows follow ordinary assignment/expression rules.
 
@@ -347,7 +363,8 @@ bodied statement of `if`/`while`/`for`/match arms and nested inside another
 guarantees a return of the enclosing function).
 
 * The annotation is a string literal immediately after `unchecked`; its
-  decoded byte length MUST be non-zero and MUST NOT contain a NUL byte,
+  decoded byte length MUST be non-zero and MUST NOT contain a NUL or other
+  non-printable control byte,
   otherwise `E0350` is reported at the string literal.
 * The annotation documents the invariant/proof that justifies entering the
   unchecked boundary, or references an approved waiver as

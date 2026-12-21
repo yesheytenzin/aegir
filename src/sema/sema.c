@@ -198,17 +198,81 @@ static bool type_is_copy_id(const Sema *s, TypeId id) {
     return false;
 }
 
-static bool type_is_send_id(const Sema *s, TypeId id) {
-    TypeKind k = type_kind(s, id);
+static bool type_is_send_id_depth(const Sema *s, TypeId id,
+                                   uint8_t *visiting) {
+    TypeKind k;
+    size_t i;
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    k = type_kind(s, id);
     if (k == TY_THREAD || k == TY_REF_SHARED || k == TY_REF_MUT ||
         k == TY_VOID || k == TY_BUF) {
         return false;
     }
     if (k == TY_ARRAY) {
-        TypeId elem = type_def(s, id)->base;
-        return typekind_is_copy_value(type_kind(s, elem));
+        return type_is_send_id_depth(s, type_def(s, id)->base, visiting);
     }
-    return typekind_is_copy_value(k) || k == TY_STRUCT || k == TY_ENUM;
+    if (k == TY_STRUCT) {
+        const StructDecl *sd = type_def(s, id)->st;
+        if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL) ||
+            visiting[id] != 0u) {
+            return false;
+        }
+        visiting[id] = 1u;
+        for (i = 0; i < sd->nfields; i++) {
+            if (!type_is_send_id_depth(s, sd->fields[i].type.resolved,
+                                       visiting)) {
+                visiting[id] = 0u;
+                return false;
+            }
+        }
+        visiting[id] = 0u;
+        return true;
+    }
+    if (k == TY_ENUM) {
+        const EnumDecl *ed = type_def(s, id)->en;
+        if (ed == NULL || (ed->nvariants > 0 && ed->variants == NULL) ||
+            visiting[id] != 0u) {
+            return false;
+        }
+        visiting[id] = 1u;
+        for (i = 0; i < ed->nvariants; i++) {
+            size_t pi;
+            if (ed->variants[i].npayload > 0 &&
+                ed->variants[i].payload == NULL) {
+                visiting[id] = 0u;
+                return false;
+            }
+            for (pi = 0; pi < ed->variants[i].npayload; pi++) {
+                if (!type_is_send_id_depth(
+                        s, ed->variants[i].payload[pi].resolved,
+                        visiting)) {
+                    visiting[id] = 0u;
+                    return false;
+                }
+            }
+        }
+        visiting[id] = 0u;
+        return true;
+    }
+    return typekind_is_copy_value(k);
+}
+
+static bool type_is_send_id(const Sema *s, TypeId id) {
+    uint8_t *visiting;
+    bool ok;
+    if (s == NULL || s->prog == NULL ||
+        (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    visiting = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
+    if (visiting == NULL) {
+        internal_error_fatal("out of memory checking Send type");
+    }
+    ok = type_is_send_id_depth(s, id, visiting);
+    free(visiting);
+    return ok;
 }
 
 static bool type_is_result_enum(const Sema *s, TypeId id, TypeId *ok_out,
@@ -241,6 +305,148 @@ static bool type_is_result_enum(const Sema *s, TypeId id, TypeId *ok_out,
     return true;
 }
 
+static bool type_reaches_id(const Sema *s, TypeId from, TypeId target,
+                            uint8_t *seen) {
+    const TypeDef *td;
+    size_t i;
+    if (from == TID_INVALID || (size_t)from >= s->prog->ntypes) {
+        return false;
+    }
+    if (from == target) {
+        return true;
+    }
+    if (seen[from] != 0u) {
+        return false;
+    }
+    seen[from] = 1u;
+    td = &s->prog->types[from];
+    if (td->kind == TY_STRUCT) {
+        const StructDecl *sd = td->st;
+        if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL)) {
+            return false;
+        }
+        for (i = 0; i < sd->nfields; i++) {
+            TypeId ft = sd->fields[i].type.resolved;
+            if (ft != TID_INVALID && type_reaches_id(s, ft, target, seen)) {
+                return true;
+            }
+        }
+    } else if (td->kind == TY_ENUM) {
+        const EnumDecl *ed = td->en;
+        if (ed == NULL || (ed->nvariants > 0 && ed->variants == NULL)) {
+            return false;
+        }
+        for (i = 0; i < ed->nvariants; i++) {
+            size_t pi;
+            if (ed->variants[i].npayload > 0 &&
+                ed->variants[i].payload == NULL) {
+                continue;
+            }
+            for (pi = 0; pi < ed->variants[i].npayload; pi++) {
+                TypeId pt = ed->variants[i].payload[pi].resolved;
+                if (pt != TID_INVALID &&
+                    type_reaches_id(s, pt, target, seen)) {
+                    return true;
+                }
+            }
+        }
+    } else if (td->kind == TY_ARRAY) {
+        return type_reaches_id(s, td->base, target, seen);
+    }
+    return false;
+}
+
+static bool check_type_cycle(Sema *s, TypeId tid) {
+    uint8_t *seen;
+    const TypeDef *td;
+    size_t fi;
+    size_t vi;
+    if (tid == TID_INVALID || (size_t)tid >= s->prog->ntypes) {
+        return false;
+    }
+    if (s->prog->ntypes == 0) {
+        return true;
+    }
+    seen = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
+    if (seen == NULL) {
+        internal_error_fatal("out of memory checking aggregate cycles");
+    }
+    td = &s->prog->types[tid];
+    if (td->kind == TY_STRUCT) {
+        const StructDecl *sd = td->st;
+        if (sd == NULL || (sd->origin == NULL && sd->ntype_params > 0)) {
+            free(seen);
+            return true;
+        }
+        for (fi = 0; fi < sd->nfields; fi++) {
+            TypeId ft = sd->fields[fi].type.resolved;
+            if (ft == TID_INVALID) {
+                continue;
+            }
+            memset(seen, 0, s->prog->ntypes);
+            if (type_reaches_id(s, ft, tid, seen)) {
+                free(seen);
+                diag_set(s->diag, E0328,
+                         sd->fields[fi].type.span.offset,
+                         "recursive aggregate type has infinite size");
+                return false;
+            }
+        }
+    } else if (td->kind == TY_ENUM) {
+        const EnumDecl *ed = td->en;
+        if (ed == NULL || (ed->origin == NULL && ed->ntype_params > 0)) {
+            free(seen);
+            return true;
+        }
+        for (vi = 0; vi < ed->nvariants; vi++) {
+            size_t pi;
+            for (pi = 0; pi < ed->variants[vi].npayload; pi++) {
+                TypeId pt = ed->variants[vi].payload[pi].resolved;
+                if (pt == TID_INVALID) {
+                    continue;
+                }
+                memset(seen, 0, s->prog->ntypes);
+                if (type_reaches_id(s, pt, tid, seen)) {
+                    free(seen);
+                    diag_set(s->diag, E0328,
+                             ed->variants[vi].payload[pi].span.offset,
+                             "recursive aggregate type has infinite size");
+                    return false;
+                }
+            }
+        }
+    }
+    free(seen);
+    return true;
+}
+
+static bool check_aggregate_cycles(Sema *s) {
+    size_t i;
+    if (s->prog->ntypes == 0) {
+        return true;
+    }
+    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
+        const TypeDef *td = &s->prog->types[i];
+        if (td->kind == TY_STRUCT) {
+            const StructDecl *sd = td->st;
+            if (sd == NULL || sd->origin != NULL) {
+                continue;
+            }
+        } else if (td->kind == TY_ENUM) {
+            const EnumDecl *ed = td->en;
+            if (ed == NULL || ed->origin != NULL) {
+                continue;
+            }
+        } else {
+            continue;
+        }
+        if (!check_type_cycle(s, (TypeId)i)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool type_needs_drop(const Sema *s, TypeId id) {
     const TypeDef *td;
     if ((size_t)id >= s->prog->ntypes) {
@@ -249,6 +455,83 @@ static bool type_needs_drop(const Sema *s, TypeId id) {
     td = &s->prog->types[id];
     return td->kind == TY_STRUCT && td->st != NULL &&
            td->st->drop_fn != NULL;
+}
+
+static bool type_contains_drop_depth(const Sema *s, TypeId id,
+                                     uint8_t *visiting) {
+    const TypeDef *td;
+    size_t i;
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    td = &s->prog->types[id];
+    if (td->kind == TY_STRUCT) {
+        const StructDecl *sd = td->st;
+        if (sd == NULL) {
+            return false;
+        }
+        if (sd->drop_fn != NULL) {
+            return true;
+        }
+        if ((sd->nfields > 0 && sd->fields == NULL) || visiting[id] != 0u) {
+            return false;
+        }
+        visiting[id] = 1u;
+        for (i = 0; i < sd->nfields; i++) {
+            if (type_contains_drop_depth(s, sd->fields[i].type.resolved,
+                                         visiting)) {
+                visiting[id] = 0u;
+                return true;
+            }
+        }
+        visiting[id] = 0u;
+        return false;
+    }
+    if (td->kind == TY_ENUM) {
+        const EnumDecl *ed = td->en;
+        if (ed == NULL || (ed->nvariants > 0 && ed->variants == NULL) ||
+            visiting[id] != 0u) {
+            return false;
+        }
+        visiting[id] = 1u;
+        for (i = 0; i < ed->nvariants; i++) {
+            size_t pi;
+            if (ed->variants[i].npayload > 0 &&
+                ed->variants[i].payload == NULL) {
+                continue;
+            }
+            for (pi = 0; pi < ed->variants[i].npayload; pi++) {
+                if (type_contains_drop_depth(
+                        s, ed->variants[i].payload[pi].resolved,
+                        visiting)) {
+                    visiting[id] = 0u;
+                    return true;
+                }
+            }
+        }
+        visiting[id] = 0u;
+        return false;
+    }
+    if (td->kind == TY_ARRAY) {
+        return type_contains_drop_depth(s, td->base, visiting);
+    }
+    return false;
+}
+
+static bool type_contains_drop(const Sema *s, TypeId id) {
+    uint8_t *visiting;
+    bool out;
+    if (s == NULL || s->prog == NULL || id == TID_INVALID ||
+        (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    visiting = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
+    if (visiting == NULL) {
+        internal_error_fatal("out of memory checking aggregate drop types");
+    }
+    out = type_contains_drop_depth(s, id, visiting);
+    free(visiting);
+    return out;
 }
 
 static TypeId sema_add_type(Sema *s, TypeKind kind, TypeId base,
@@ -574,6 +857,9 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
     case ST_ASSIGN:
         st->u.assign.target = clone_expr(s, in->u.assign.target);
         st->u.assign.value = clone_expr(s, in->u.assign.value);
+        st->u.assign.op = in->u.assign.op;
+        st->u.assign.op_offset = in->u.assign.op_offset;
+        st->u.assign.is_compound = in->u.assign.is_compound;
         break;
     case ST_EXPR:
         st->u.expr_s.expr = clone_expr(s, in->u.expr_s.expr);
@@ -830,7 +1116,7 @@ static bool instantiate_struct(Sema *s, StructDecl *tmpl, TypeId *args,
             sema_pop_bind(s);
             return false;
         }
-        if (type_needs_drop(s, sd->fields[i].type.resolved)) {
+        if (type_contains_drop(s, sd->fields[i].type.resolved)) {
             s->inst_depth--;
             sema_pop_bind(s);
             diag_set(s->diag, E0349, sd->fields[i].type.span.offset,
@@ -852,6 +1138,9 @@ static bool instantiate_struct(Sema *s, StructDecl *tmpl, TypeId *args,
     }
     s->inst_depth--;
     sema_pop_bind(s);
+    if (!check_type_cycle(s, tid)) {
+        return false;
+    }
     *out = tid;
     return true;
 }
@@ -929,7 +1218,7 @@ static bool instantiate_enum(Sema *s, EnumDecl *tmpl, TypeId *args,
                 sema_pop_bind(s);
                 return false;
             }
-            if (type_needs_drop(s, ed->variants[i].payload[pi].resolved)) {
+            if (type_contains_drop(s, ed->variants[i].payload[pi].resolved)) {
                 s->inst_depth--;
                 sema_pop_bind(s);
                 diag_set(s->diag, E0349,
@@ -941,6 +1230,9 @@ static bool instantiate_enum(Sema *s, EnumDecl *tmpl, TypeId *args,
     }
     s->inst_depth--;
     sema_pop_bind(s);
+    if (!check_type_cycle(s, tid)) {
+        return false;
+    }
     *out = tid;
     return true;
 }
@@ -1062,25 +1354,52 @@ static const StructDecl *struct_of_type(const Sema *s, TypeId id) {
     return td->st;
 }
 
-static bool type_is_ffi_safe(Sema *s, TypeId id) {
-    TypeKind k = type_kind(s, id);
+static bool type_is_ffi_safe_depth(const Sema *s, TypeId id,
+                                   uint8_t *visiting) {
+    TypeKind k;
+    const StructDecl *sd;
+    size_t i;
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    k = type_kind(s, id);
     if (k == TY_BOOL || typekind_is_integer(k)) {
         return true;
     }
     if (k == TY_STRUCT) {
-        const StructDecl *sd = struct_of_type(s, id);
-        size_t i;
-        if (sd == NULL) {
+        sd = struct_of_type(s, id);
+        if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL) ||
+            visiting[id] != 0u) {
             return false;
         }
+        visiting[id] = 1u;
         for (i = 0; i < sd->nfields; i++) {
-            if (!type_is_ffi_safe(s, sd->fields[i].type.resolved)) {
+            if (!type_is_ffi_safe_depth(s, sd->fields[i].type.resolved,
+                                        visiting)) {
+                visiting[id] = 0u;
                 return false;
             }
         }
+        visiting[id] = 0u;
         return true;
     }
     return false;
+}
+
+static bool type_is_ffi_safe(Sema *s, TypeId id) {
+    uint8_t *visiting;
+    bool ok;
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes ||
+        s->prog->ntypes == 0) {
+        return false;
+    }
+    visiting = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
+    if (visiting == NULL) {
+        internal_error_fatal("out of memory checking FFI type");
+    }
+    ok = type_is_ffi_safe_depth(s, id, visiting);
+    free(visiting);
+    return ok;
 }
 
 static const EnumDecl *enum_of_type(const Sema *s, TypeId id) {
@@ -3296,11 +3615,48 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
 
 static bool check_assign(Sema *s, Stmt *st) {
     TypeId target_type;
+    st->u.assign.temp_slot = UINT32_MAX;
+    st->u.assign.temp_slot2 = UINT32_MAX;
+    st->u.assign.temp_slot3 = UINT32_MAX;
     if (!check_lvalue(s, st->u.assign.target, &target_type)) {
         return false;
     }
-    if (!check_expr(s, st->u.assign.value, target_type, E0311, SIZE_MAX)) {
-        return false;
+    if (st->u.assign.is_compound) {
+        if (!type_is_integer_id(s, target_type)) {
+            diag_set(s->diag, E0314, st->u.assign.op_offset, NULL);
+            return false;
+        }
+        if (!check_expr(s, st->u.assign.value, target_type, E0314,
+                        st->u.assign.op_offset)) {
+            return false;
+        }
+        st->u.assign.temp_slot = alloc_slot(s, target_type);
+        if (st->u.assign.target->kind == EX_INDEX) {
+            st->u.assign.temp_slot2 = alloc_slot(s, TID_I64);
+            st->u.assign.temp_slot3 = alloc_slot(s, TID_I64);
+        } else if (st->u.assign.target->kind == EX_FIELD) {
+            Expr *base = st->u.assign.target->u.field.base;
+            if (type_is_ref_id(s, base->resolved_type)) {
+                st->u.assign.temp_slot2 =
+                    alloc_slot(s, base->resolved_type);
+            }
+        } else if (st->u.assign.target->kind == EX_UNARY &&
+                   st->u.assign.target->u.unary.op == UNARY_DEREF) {
+            st->u.assign.temp_slot2 = alloc_slot(
+                s, st->u.assign.target->u.unary.operand->resolved_type);
+        }
+    } else {
+        if (!check_expr(s, st->u.assign.value, target_type, E0311,
+                        SIZE_MAX)) {
+            return false;
+        }
+        if (st->u.assign.target->kind == EX_UNARY &&
+            st->u.assign.target->u.unary.op == UNARY_DEREF &&
+            type_needs_drop(s, target_type)) {
+            st->u.assign.temp_slot = alloc_slot(s, target_type);
+            st->u.assign.temp_slot2 = alloc_slot(
+                s, st->u.assign.target->u.unary.operand->resolved_type);
+        }
     }
     if (st->u.assign.target->kind == EX_VAR) {
         uint32_t slot = st->u.assign.target->local_slot;
@@ -3662,6 +4018,12 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
                          "unchecked annotation must not contain NUL");
                 return false;
             }
+            if (st->u.unchecked_s.proof[ui] < 0x20u ||
+                st->u.unchecked_s.proof[ui] == 0x7Fu) {
+                diag_set(s->diag, E0350, st->u.unchecked_s.proof_offset,
+                         "unchecked annotation must be printable");
+                return false;
+            }
         }
         return check_stmt(s, st->u.unchecked_s.body);
     }
@@ -3773,7 +4135,7 @@ static bool check_type_decls(Sema *s) {
             }
         }
     }
-    return true;
+    return check_aggregate_cycles(s);
 }
 
 static bool signature_pass(Sema *s) {
@@ -3917,37 +4279,35 @@ static bool signature_pass(Sema *s) {
 
 static bool drop_restrictions_check(Sema *s) {
     size_t i;
-    for (i = 0; i < s->prog->nitems; i++) {
-        TopItem *it = &s->prog->items[i];
-        if (it->kind == TOP_STRUCT) {
-            StructDecl *sd = (StructDecl *)it->ptr;
-            size_t fi;
-            if (sd->ntype_params > 0) {
-                continue;
+    for (i = 0; i < s->prog->nstructs; i++) {
+        StructDecl *sd = s->prog->structs[i];
+        size_t fi;
+        if (sd->origin == NULL && sd->ntype_params > 0) {
+            continue;
+        }
+        for (fi = 0; fi < sd->nfields; fi++) {
+            FieldDecl *fd = &sd->fields[fi];
+            if (type_contains_drop(s, fd->type.resolved)) {
+                diag_set(s->diag, E0349, fd->type.span.offset,
+                         "drop types cannot be stored in aggregates");
+                return false;
             }
-            for (fi = 0; fi < sd->nfields; fi++) {
-                FieldDecl *fd = &sd->fields[fi];
-                if (type_needs_drop(s, fd->type.resolved)) {
-                    diag_set(s->diag, E0349, fd->type.span.offset,
+        }
+    }
+    for (i = 0; i < s->prog->nenums; i++) {
+        EnumDecl *ed = s->prog->enums[i];
+        size_t vi;
+        if (ed->origin == NULL && ed->ntype_params > 0) {
+            continue;
+        }
+        for (vi = 0; vi < ed->nvariants; vi++) {
+            size_t pi;
+            for (pi = 0; pi < ed->variants[vi].npayload; pi++) {
+                TypeRef *pr = &ed->variants[vi].payload[pi];
+                if (type_contains_drop(s, pr->resolved)) {
+                    diag_set(s->diag, E0349, pr->span.offset,
                              "drop types cannot be stored in aggregates");
                     return false;
-                }
-            }
-        } else if (it->kind == TOP_ENUM) {
-            EnumDecl *ed = (EnumDecl *)it->ptr;
-            size_t vi;
-            if (ed->ntype_params > 0) {
-                continue;
-            }
-            for (vi = 0; vi < ed->nvariants; vi++) {
-                size_t pi;
-                for (pi = 0; pi < ed->variants[vi].npayload; pi++) {
-                    TypeRef *pr = &ed->variants[vi].payload[pi];
-                    if (type_needs_drop(s, pr->resolved)) {
-                        diag_set(s->diag, E0349, pr->span.offset,
-                                 "drop types cannot be stored in aggregates");
-                        return false;
-                    }
                 }
             }
         }

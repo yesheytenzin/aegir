@@ -1,0 +1,27 @@
+// test: optimizer preserves aggregate/array copies after local field/index mutation
+// expect: 7
+// expect: 9
+// expect: 4
+struct P {
+    i32 x;
+}
+i32 main() {
+    P a = P {
+        x: 1
+    };
+    P b = a;
+    b.x = 7;
+    print_i32(b.x);
+    print_nl();
+    i64[3] ar = [1, 2, 3];
+    i64[3] br = ar;
+    br[0] = 9;
+    print_i64(br[0]);
+    print_nl();
+    P c = P {
+        x: 4
+    };
+    print_i32(c.x);
+    print_nl();
+    return 0;
+}

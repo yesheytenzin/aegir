@@ -33,9 +33,9 @@ type-inference binding syntax.
 * Boolean literals are `true`/`false`. String literals use double quotes with
   escapes `\n \t \\ \" \0`; max decoded length 65,535 bytes (`E0107`), raw
   newlines/controls or bad escapes are `E0102`/`E0104`/`E0101`.
-* Punctuation: `( ) { } [ ] ; , . : :: = => + - * / % ! == != < <= > >= && || & ? @`.
-  No `++`, `--`, `->`, `:=`, compound assignment, bitwise/shift, `^`, `~`,
-  `|`, or float tokens.
+* Punctuation: `( ) { } [ ] ; , . : :: = => + - * / % ! == != < <= > >= && || & ? @`,
+  plus compound-assignment operators `+= -= *= /= %=`.
+  No `++`, `--`, `->`, `:=`, bitwise/shift, `^`, `~`, `|`, or float tokens.
 * Limits: file 16 MiB, block/statement/expression depth 256, 255 parameters,
   16 struct fields, 64 enum variants, 16 payload entries, 8 generic parameters,
   array length 1..65,536, call depth 1024 (`R0003`).
@@ -45,7 +45,7 @@ type-inference binding syntax.
 ```ebnf
 program        = { import_decl | top_decl } ;
 import_decl    = "import" , identifier , { "::" , identifier } , ";" ;
-top_decl       = function_decl | extern_decl | struct_decl | enum_decl ;
+top_decl       = function_decl | extern_decl | struct_decl | enum_decl | drop_decl ;
 function_decl  = type , identifier , [ generic_params ] , "(" , [ param_list ] , ")" ,
                  { contract_clause } , block ;
 struct_decl    = "struct" , identifier , [ generic_params ] , "{" , field_decl , { field_decl } , "}" ;
@@ -54,8 +54,8 @@ generic_params = "[" , identifier , { "," , identifier } , "]" ;
 type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier , [ type_args ] ) ,
                  [ "[" , int_literal , "]" ] ;
 statement      = block | if_stmt | while_stmt | for_stmt | match_stmt
-               | return_stmt | break_stmt | continue_stmt | assign_stmt
-               | expr_stmt | empty_stmt ;
+               | unchecked_stmt | return_stmt | break_stmt | continue_stmt
+               | assign_stmt | expr_stmt | empty_stmt ;
 for_stmt       = "for" , "(" , ( local_decl | ";" ) , expression , ";" ,
                  [ lvalue , "=" , expression | expression ] , ")" , statement ;
 ```
@@ -157,17 +157,18 @@ i32 main() {
 * `while (cond) [invariant ...;] [decreases ...;] stmt`; `break`/`continue`
   target the innermost enclosing `while` or `for` (`E0309` outside loops).
 * `for (init; cond; step) stmt`: `init` is a local declaration or empty `;`,
-  `cond` is required and `bool`, `step` is optional (lvalue assignment or
-  expression, no trailing `;`); `continue` jumps to `step`. `for` has no
-  contract clauses.
+  `cond` is required and `bool`, `step` is optional (lvalue assignment,
+  compound assignment, or expression, no trailing `;`); `continue` jumps to
+  `step`. `for` has no contract clauses.
 * `match (enumVar) { Enum::Variant => stmt ... }` is an exhausted statement
   over a local enum variable (`E0325`/`E0326`); payload bindings are fresh
   Copy locals in the arm block. No fallthrough; no match expressions.
 * `return [expr];` must match function return type (`E0308`); non-void
   functions must structurally guarantee a return (`E0312`; `while`/`for`
   never guarantee it).
-* Assignments (`lvalue = expr;`), expression statements (`expr;`), and empty
-  `;` complete the statement set.
+* Assignments (`lvalue = expr;`) and compound assignments (`lvalue += expr;`,
+  `-=`, `*=`, `/=`, `%=`; integer targets only, with §04.6 trap rules),
+  expression statements (`expr;`), and empty `;` complete the statement set.
 
 ### Contracts
 
@@ -267,9 +268,10 @@ These additions extend M5 without changing existing programs:
   root binding conservatively (`E0401` on reuse); moving a field out of a
   `drop` type is `E0349`.
 * **Unchecked boundary:** `unchecked "annotation" { ... }` is an explicit
-  lexical block requiring a non-empty invariant/proof annotation (`E0350`);
-  `waiver: <id>` annotations are validated against
-  `spec/unchecked-waivers.toml` by `lang audit`. Checks are never disabled.
+  lexical block requiring a non-empty printable invariant/proof annotation
+  (`E0350`); `waiver: <id>` annotations are validated against
+  `spec/unchecked-waivers.toml` by `lang audit`, which also rejects
+  non-printable annotation bytes. Checks are never disabled.
 * **C ABI:** `@repr(c)` marks a non-generic struct as C-layout (fields checked
   with `E0351`, size/alignment/offset `_Static_assert`s emitted);
   `extern "C" Ret name(params) { body }` exports an Aegir function under the

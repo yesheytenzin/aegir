@@ -2661,6 +2661,18 @@ static bool expr_mutating_call(Verifier *v, Expr *e) {
             }
         }
         return false;
+    case EX_INDEX:
+        return expr_mutating_call(v, e->u.index.base) ||
+               expr_mutating_call(v, e->u.index.index);
+    case EX_ARRAY_LIT:
+        for (i = 0; i < e->u.array_lit.count; i++) {
+            if (expr_mutating_call(v, e->u.array_lit.items[i])) {
+                return true;
+            }
+        }
+        return false;
+    case EX_TRY:
+        return true;
     default:
         return false;
     }
@@ -2677,6 +2689,72 @@ static bool bind_fresh_scalar(Verifier *v, FunctionDecl *fn, uint32_t slot,
     }
     snprintf(name, sizeof(name), "l%u", (unsigned)slot);
     return make_slot_sym(v, name, fn->local_types[slot], &env[slot]);
+}
+
+static SymVal apply_compound_op(Verifier *v, BinOp op, TypeId op_ty,
+                                SymVal *lhs, SymVal *rhs) {
+    SymVal out;
+    memset(&out, 0, sizeof(out));
+    if (!lhs->valid || !rhs->valid || lhs->is_bool || rhs->is_bool) {
+        return out;
+    }
+    if (!vtype_is_signed_int(v, op_ty)) {
+        return out;
+    }
+    if (op == BIN_ADD) {
+        out.valid = true;
+        out.lin = lin_add2(v, lhs->lin, rhs->lin, false);
+    } else if (op == BIN_SUB) {
+        out.valid = true;
+        out.lin = lin_add2(v, lhs->lin, rhs->lin, true);
+    } else if (op == BIN_MUL) {
+        if (lin_is_const(lhs->lin)) {
+            out.valid = true;
+            out.lin = lin_scale(v, rhs->lin, lin_const_value(lhs->lin));
+        } else if (lin_is_const(rhs->lin)) {
+            out.valid = true;
+            out.lin = lin_scale(v, lhs->lin, lin_const_value(rhs->lin));
+        }
+    } else if (lin_is_const(lhs->lin) && lin_is_const(rhs->lin) &&
+               lin_const_value(rhs->lin) != 0) {
+        i128 a = lin_const_value(lhs->lin);
+        i128 b = lin_const_value(rhs->lin);
+        out.valid = true;
+        out.lin = lin_const(v, op == BIN_DIV ? a / b : a % b);
+    }
+    return out;
+}
+
+static bool assign_compound_env(Verifier *v, FunctionDecl *fn, Stmt *st,
+                                SymVal *env, size_t nslots) {
+    Expr *target = st->u.assign.target;
+    if (target->kind != EX_VAR ||
+        (size_t)target->local_slot >= nslots) {
+        return false;
+    }
+    {
+        uint32_t slot = target->local_slot;
+        SymVal rhs;
+        SymVal out;
+        v->unsup = NULL;
+        if (eval_sym_expr(v, st->u.assign.value, env, nslots, &rhs) &&
+            rhs.valid && env[slot].valid &&
+            !expr_mutating_call(v, st->u.assign.value)) {
+            out = apply_compound_op(v, st->u.assign.op,
+                                    target->resolved_type, &env[slot],
+                                    &rhs);
+            if (out.valid) {
+                env[slot] = out;
+                return true;
+            }
+        }
+        memset(&env[slot], 0, sizeof(SymVal));
+        if (!expr_mutating_call(v, st->u.assign.value)) {
+            (void)bind_fresh_scalar(v, fn, slot, env, nslots);
+            return false;
+        }
+        return false;
+    }
 }
 
 /* Execute a statement for function ensures analysis. Active states flow
@@ -2728,6 +2806,18 @@ static void exec_ensures_stmt(Verifier *v, FunctionDecl *fn, Stmt *st,
             Outcome *s = &active->items[i];
             SymVal val;
             v->unsup = NULL;
+            if (st->u.assign.is_compound) {
+                if (st->u.assign.target->kind == EX_VAR) {
+                    (void)assign_compound_env(v, fn, st, s->env, nslots);
+                    if (expr_mutating_call(v, st->u.assign.value)) {
+                        s->unsupported = true;
+                    }
+                } else {
+                    s->unsupported = true;
+                }
+                v->unsup = NULL;
+                continue;
+            }
             if (st->u.assign.target->kind == EX_VAR) {
                 uint32_t slot = st->u.assign.target->local_slot;
                 if (eval_sym_expr(v, st->u.assign.value, s->env, nslots,
@@ -3032,6 +3122,9 @@ static void exec_loop_body_stmt(Verifier *v, FunctionDecl *fn, Stmt *st,
             Outcome *s = &active->items[i];
             SymVal val;
             uint32_t slot = st->u.local.slot;
+            if (expr_mutating_call(v, st->u.local.init)) {
+                s->unsupported = true;
+            }
             if (eval_sym_expr(v, st->u.local.init, s->env, nslots, &val) &&
                 val.valid && (size_t)slot < nslots) {
                 s->env[slot] = val;
@@ -3045,6 +3138,18 @@ static void exec_loop_body_stmt(Verifier *v, FunctionDecl *fn, Stmt *st,
         for (i = 0; i < active->n; i++) {
             Outcome *s = &active->items[i];
             SymVal val;
+            if (st->u.assign.is_compound) {
+                if (st->u.assign.target->kind == EX_VAR) {
+                    (void)assign_compound_env(v, fn, st, s->env, nslots);
+                    if (expr_mutating_call(v, st->u.assign.value)) {
+                        s->unsupported = true;
+                    }
+                } else {
+                    s->unsupported = true;
+                }
+                v->unsup = NULL;
+                continue;
+            }
             if (st->u.assign.target->kind == EX_VAR &&
                 eval_sym_expr(v, st->u.assign.value, s->env, nslots,
                               &val) &&
@@ -3381,6 +3486,9 @@ static void collect_loops_stmt(ExtractCtx *x, FunctionDecl *fn,
             Outcome *s = &active->items[i];
             SymVal val;
             uint32_t slot = st->u.local.slot;
+            if (expr_mutating_call(v, st->u.local.init)) {
+                s->unsupported = true;
+            }
             if (eval_sym_expr(v, st->u.local.init, s->env, nslots, &val) &&
                 val.valid && (size_t)slot < nslots) {
                 s->env[slot] = val;
@@ -3394,6 +3502,18 @@ static void collect_loops_stmt(ExtractCtx *x, FunctionDecl *fn,
         for (i = 0; i < active->n; i++) {
             Outcome *s = &active->items[i];
             SymVal val;
+            if (st->u.assign.is_compound) {
+                if (st->u.assign.target->kind == EX_VAR) {
+                    (void)assign_compound_env(v, fn, st, s->env, nslots);
+                    if (expr_mutating_call(v, st->u.assign.value)) {
+                        s->unsupported = true;
+                    }
+                } else {
+                    s->unsupported = true;
+                }
+                v->unsup = NULL;
+                continue;
+            }
             if (st->u.assign.target->kind == EX_VAR &&
                 eval_sym_expr(v, st->u.assign.value, s->env, nslots,
                               &val) &&
@@ -3980,6 +4100,27 @@ static void weval_expr(ExtractCtx *x, FunctionDecl *caller, EntryEnv *ent,
         }
         return;
     }
+    case EX_INDEX: {
+        SymVal tmp;
+        weval_expr(x, caller, ent, st, e->u.index.base, &tmp);
+        weval_expr(x, caller, ent, st, e->u.index.index, &tmp);
+        return;
+    }
+    case EX_ARRAY_LIT: {
+        size_t i;
+        for (i = 0; i < e->u.array_lit.count; i++) {
+            SymVal tmp;
+            weval_expr(x, caller, ent, st, e->u.array_lit.items[i], &tmp);
+        }
+        return;
+    }
+    case EX_TRY: {
+        SymVal tmp;
+        weval_expr(x, caller, ent, st, e->u.try_expr.operand, &tmp);
+        state_invalidate_all(st, nslots);
+        st->unsupported = true;
+        return;
+    }
     case EX_STR:
     default:
         return;
@@ -4045,6 +4186,26 @@ static void walk_calls_stmt(ExtractCtx *x, FunctionDecl *caller,
             Outcome *s = &active->items[i];
             SymVal val;
             Expr *tgt = st->u.assign.target;
+            if (st->u.assign.is_compound) {
+                weval_expr(x, caller, ent, s, st->u.assign.value, &val);
+                if (tgt->kind == EX_VAR &&
+                    (size_t)tgt->local_slot < nslots &&
+                    !expr_mutating_call(v, st->u.assign.value)) {
+                    SymVal out;
+                    combine_sym_bin(v, st->u.assign.op,
+                                    tgt->resolved_type,
+                                    &s->env[tgt->local_slot], &val, &out);
+                    if (out.valid) {
+                        s->env[tgt->local_slot] = out;
+                    } else {
+                        memset(&s->env[tgt->local_slot], 0, sizeof(SymVal));
+                    }
+                } else {
+                    state_invalidate_all(s, nslots);
+                    s->unsupported = true;
+                }
+                continue;
+            }
             if (tgt->kind == EX_VAR) {
                 weval_expr(x, caller, ent, s, st->u.assign.value, &val);
                 if (val.valid &&

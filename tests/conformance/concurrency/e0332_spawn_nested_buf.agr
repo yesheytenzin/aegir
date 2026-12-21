@@ -1,0 +1,20 @@
+// test: nested aggregate with buf field is not Send
+// expect-error: E0332
+struct Inner {
+    buf b;
+}
+struct Outer {
+    Inner i;
+}
+void worker(Outer o) {
+}
+i32 main() {
+    Outer o = Outer {
+        i: Inner {
+            b: buf_new()
+        }
+    };
+    Thread t = spawn worker(o);
+    join(t);
+    return 0;
+}

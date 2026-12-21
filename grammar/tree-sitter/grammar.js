@@ -85,7 +85,7 @@ module.exports = grammar({
 
     for_stmt: $ => seq("for", "(", choice($.local_decl, ";"),
                        $._expression, ";",
-                       optional(choice(seq($.lvalue, "=", $._expression),
+                       optional(choice(seq($.lvalue, choice("=", "+=", "-=", "*=", "/=", "%="), $._expression),
                                        $._expression)),
                        ")", $._statement),
 
@@ -99,7 +99,7 @@ module.exports = grammar({
     return_stmt: $ => seq("return", optional($._expression), ";"),
     break_stmt: $ => seq("break", ";"),
     continue_stmt: $ => seq("continue", ";"),
-    assign_stmt: $ => seq($.lvalue, "=", $._expression, ";"),
+    assign_stmt: $ => seq($.lvalue, choice("=", "+=", "-=", "*=", "/=", "%="), $._expression, ";"),
     lvalue: $ => choice(seq($.identifier,
                             repeat(choice(seq(".", $.identifier),
                                           seq("[", $._expression, "]")))),

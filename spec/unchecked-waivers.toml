@@ -12,4 +12,4 @@ schema = 1
 id = "stdlib-vec-free-001"
 path = "stdlib/collections/vec.agr"
 owner = "stdlib"
-reason = "Single-owner Vec buffer release: vec_free is the documented ownership boundary for the runtime slot buffer; the buffer is replaced with a fresh handle before returning and no safe wrapper can observe the freed slots."
+reason = "Single-owner Vec buffer release: vec_free is the documented ownership boundary for the runtime slot buffer and clears the struct length/capacity after buf_free releases backing storage; the runtime keeps the tracked buffer handle valid and idempotent so Copy aliases observe an empty reusable buffer and no safe wrapper can observe freed slots."

@@ -1,0 +1,7 @@
+// test: unchecked annotation must be printable
+// expect-error: E0350
+i32 main() {
+    unchecked "proof:\n" {
+        return 0;
+    }
+}

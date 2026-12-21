@@ -752,8 +752,125 @@ static void lower_block_items(Lower *l, Stmt *block) {
     }
 }
 
+static void lower_compound_assign(Lower *l, Stmt *st) {
+    Expr *target = st->u.assign.target;
+    TypeId target_type = target->resolved_type;
+    uint32_t temp = st->u.assign.temp_slot;
+    uint32_t temp2 = st->u.assign.temp_slot2;
+    BcOp aop = arith_opcode(st->u.assign.op, target_type);
+    if (!typekind_is_integer(lower_type_kind(l, target_type))) {
+        lower_fail("compound assignment target is not an integer");
+    }
+    if (target->kind == EX_VAR) {
+        uint32_t slot = target->local_slot;
+        lower_expr(l, st->u.assign.value);
+        (void)emit(l, BC_STORE, temp, 0);
+        (void)emit(l, BC_LOAD, slot, 0);
+        (void)emit(l, BC_LOAD, temp, 0);
+        set_loc(l, st->u.assign.op_offset);
+        (void)emit(l, aop, 0, 0);
+        (void)emit(l, BC_STORE, slot, 0);
+    } else if (target->kind == EX_FIELD) {
+        Expr *base = target->u.field.base;
+        TypeId base_ty = base->resolved_type;
+        TypeId struct_id;
+        if (base->kind != EX_VAR) {
+            lower_fail("field assignment base is not a variable");
+        }
+        if (lower_type_is_ref(l, base_ty)) {
+            struct_id = lower_ref_inner(l, base_ty);
+            if (temp2 == UINT32_MAX) {
+                lower_fail("missing compound field reference temp");
+            }
+            lower_expr(l, base);
+            (void)emit(l, BC_STORE, temp2, 0);
+            lower_expr(l, st->u.assign.value);
+            (void)emit(l, BC_STORE, temp, 0);
+            (void)emit(l, BC_LOAD, temp2, 0);
+            (void)emit(l, BC_DEREF_LOAD, 0, 0);
+            (void)emit(l, BC_FIELD_GET, (uint32_t)struct_id,
+                       target->field_index);
+            (void)emit(l, BC_LOAD, temp, 0);
+            set_loc(l, st->u.assign.op_offset);
+            (void)emit(l, aop, 0, 0);
+            (void)emit(l, BC_STORE, temp, 0);
+            (void)emit(l, BC_LOAD, temp2, 0);
+            (void)emit(l, BC_LOAD, temp, 0);
+            (void)emit(l, BC_FIELD_SET_REF, (uint32_t)struct_id,
+                       target->field_index);
+        } else {
+            struct_id = base_ty;
+            lower_expr(l, st->u.assign.value);
+            (void)emit(l, BC_STORE, temp, 0);
+            (void)emit(l, BC_LOAD, base->local_slot, 0);
+            (void)emit(l, BC_FIELD_GET, (uint32_t)struct_id,
+                       target->field_index);
+            (void)emit(l, BC_LOAD, temp, 0);
+            set_loc(l, st->u.assign.op_offset);
+            (void)emit(l, aop, 0, 0);
+            (void)emit(l, BC_STORE, temp, 0);
+            (void)emit(l, BC_LOAD, temp, 0);
+            (void)emit(l, BC_FIELD_SET_LOCAL, (uint32_t)struct_id,
+                       ((uint64_t)target->field_index << 32) |
+                           (uint64_t)base->local_slot);
+        }
+    } else if (target->kind == EX_INDEX) {
+        Expr *base = target->u.index.base;
+        uint32_t idx_temp = st->u.assign.temp_slot3;
+        if (base->kind != EX_VAR) {
+            lower_fail("array index assignment base is not a variable");
+        }
+        if (temp2 == UINT32_MAX || idx_temp == UINT32_MAX) {
+            lower_fail("missing compound index temp");
+        }
+        lower_expr(l, target->u.index.index);
+        (void)emit(l, BC_STORE, temp2, 0);
+        lower_expr(l, st->u.assign.value);
+        (void)emit(l, BC_STORE, temp, 0);
+        (void)emit(l, BC_LOAD, base->local_slot, 0);
+        (void)emit(l, BC_LOAD, temp2, 0);
+        set_loc(l, target->u.index.bracket_offset);
+        (void)emit(l, BC_ARRAY_GET, target->array_type, 0);
+        (void)emit(l, BC_LOAD, temp, 0);
+        set_loc(l, st->u.assign.op_offset);
+        (void)emit(l, aop, 0, 0);
+        (void)emit(l, BC_STORE, temp, 0);
+        (void)emit(l, BC_LOAD, temp2, 0);
+        (void)emit(l, BC_STORE, idx_temp, 0);
+        (void)emit(l, BC_LOAD, idx_temp, 0);
+        (void)emit(l, BC_LOAD, temp, 0);
+        set_loc(l, target->u.index.bracket_offset);
+        (void)emit(l, BC_ARRAY_SET_LOCAL, target->array_type,
+                   (uint64_t)base->local_slot);
+    } else if (target->kind == EX_UNARY &&
+               target->u.unary.op == UNARY_DEREF) {
+        if (temp2 == UINT32_MAX) {
+            lower_fail("missing compound deref temp");
+        }
+        lower_expr(l, target->u.unary.operand);
+        (void)emit(l, BC_STORE, temp2, 0);
+        lower_expr(l, st->u.assign.value);
+        (void)emit(l, BC_STORE, temp, 0);
+        (void)emit(l, BC_LOAD, temp2, 0);
+        (void)emit(l, BC_DEREF_LOAD, 0, 0);
+        (void)emit(l, BC_LOAD, temp, 0);
+        set_loc(l, st->u.assign.op_offset);
+        (void)emit(l, aop, 0, 0);
+        (void)emit(l, BC_STORE, temp, 0);
+        (void)emit(l, BC_LOAD, temp2, 0);
+        (void)emit(l, BC_LOAD, temp, 0);
+        (void)emit(l, BC_DEREF_STORE, 0, 0);
+    } else {
+        lower_fail("bad compound assignment target during lowering");
+    }
+}
+
 static void lower_assign(Lower *l, Stmt *st) {
     Expr *target = st->u.assign.target;
+    if (st->u.assign.is_compound) {
+        lower_compound_assign(l, st);
+        return;
+    }
     if (target->kind == EX_VAR) {
         uint32_t slot = target->local_slot;
         uint32_t flag = UINT32_MAX;
@@ -810,9 +927,29 @@ static void lower_assign(Lower *l, Stmt *st) {
                    (uint64_t)base->local_slot);
     } else if (target->kind == EX_UNARY &&
                target->u.unary.op == UNARY_DEREF) {
-        lower_expr(l, target->u.unary.operand);
-        lower_expr(l, st->u.assign.value);
-        (void)emit(l, BC_DEREF_STORE, 0, 0);
+        TypeId tty = target->resolved_type;
+        uint32_t dfn = lower_drop_fn_index(l, tty);
+        if (dfn != UINT32_MAX) {
+            uint32_t rhs_slot = st->u.assign.temp_slot;
+            uint32_t ref_slot = st->u.assign.temp_slot2;
+            if (rhs_slot == UINT32_MAX || ref_slot == UINT32_MAX) {
+                lower_fail("missing deref assignment drop temp");
+            }
+            lower_expr(l, target->u.unary.operand);
+            (void)emit(l, BC_STORE, ref_slot, 0);
+            lower_expr(l, st->u.assign.value);
+            (void)emit(l, BC_STORE, rhs_slot, 0);
+            (void)emit(l, BC_LOAD, ref_slot, 0);
+            (void)emit(l, BC_DEREF_LOAD, 0, 0);
+            (void)emit(l, BC_CALL, dfn, 0);
+            (void)emit(l, BC_LOAD, ref_slot, 0);
+            (void)emit(l, BC_LOAD, rhs_slot, 0);
+            (void)emit(l, BC_DEREF_STORE, 0, 0);
+        } else {
+            lower_expr(l, target->u.unary.operand);
+            lower_expr(l, st->u.assign.value);
+            (void)emit(l, BC_DEREF_STORE, 0, 0);
+        }
     } else {
         lower_fail("bad assignment target during lowering");
     }
@@ -1482,12 +1619,13 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
         emit_contract_clauses(&l, fd->clauses, fd->nclauses,
                               CONTRACT_REQUIRES);
         lower_block_items(&l, fd->body);
-        drop_scope_pop(&l);
         if (bf->ret_type == TID_VOID) {
             emit_contract_clauses(&l, fd->clauses, fd->nclauses,
                                   CONTRACT_ENSURES);
+            drop_scope_pop(&l);
             (void)emit(&l, BC_RETURN_VOID, 0, 0);
         } else {
+            drop_scope_pop(&l);
             (void)emit(&l, BC_TRAP_INTERNAL, 0, 0);
         }
         free(l.slot_flag);

@@ -1021,7 +1021,7 @@ Spec: §03.5, §06.4.
 **Meaning:** an operator's operand type(s) violate the typing rules:
 arithmetic on non-integers or mixed integer types; unary `-` on
 `u32`/`u64`/`bool`/`str`/`void`; `!`/`&&`/`||` on non-`bool`; `< <= > >=` on
-non-integers or `str`; `== !=` on mixed types, `str`, or `bool` vs integer;
+non-integers or `str`; `== !=` on mixed types, `str` vs non-`str`, or `bool` vs integer;
 any operator on `void`. Reported at the operator token.
 
 **When it fires:** during expression checking when operand types fail the
@@ -1846,12 +1846,14 @@ Expected output:
 
 **Base message:** `invalid field or payload type`
 
-**Meaning:** a struct field or enum payload type is not one of the built-in
-Copy scalar types `bool`, `i32`, `i64`, `u32`, `u64`, `str` (for example a user
-struct/enum nested field). Reported at the type token. Spec: §03.9, §06.8,
-§06.9.
+**Meaning:** a direct or indirect by-value recursive aggregate cycle is
+formed: a struct field or enum payload reaches its containing type through
+by-value fields/payloads (including generic instantiations), giving the type
+infinite size. Reported at the field/payload type token that closes the cycle.
+Spec: §03.9, §07.8.
 
-**When it fires:** when resolving struct field or enum payload types.
+**When it fires:** during type declaration validation and generic
+instantiation, before layout or lowering.
 
 **Trigger:**
 
@@ -1862,7 +1864,7 @@ i32 main() {
 }
 ```
 
-**Fix:** use a built-in Copy scalar type for M1 fields/payloads.
+**Fix:** break the by-value recursion by removing the field/payload edge that reaches the containing type.
 
 ```agr
 struct Good { i32 b; }
@@ -2665,11 +2667,11 @@ Spec: §03.16, §06.12.
 
 **Meaning:** array length is 0 or > 65,536, element type is not a Copy scalar
 (`bool`/integers/`str`), arrays are nested/reference/void, `Thread` is stored
-in an aggregate, a by-value recursive aggregate cycle exists, or generic
-instantiation depth exceeds 32 always. Reported at the type/`[`/instantiation.
+directly or nested in an aggregate (struct field or enum payload), or generic
+instantiation depth exceeds 32. Reported at the type/`[`/instantiation.
 
-**Fix:** use a fixed array of a Copy scalar with length 1..65536 and avoid
-recursive-by-value aggregates.
+**Fix:** use a fixed array of a Copy scalar with length 1..65536, do not store
+`Thread` in aggregates, and avoid unbounded generic recursion.
 
 ```agr
 i32 main() {
@@ -3119,8 +3121,9 @@ Spec: §03.18, §04.19.
 **Meaning:** a `drop Type { ... }` destructor names a type that is not a
 non-generic struct, duplicates an existing destructor for that type, moves
 `self` in its body, moves a field out of a drop-typed value, or a struct
-field/enum payload directly stores a type that has a destructor (drop-typed
-values live in locals, parameters, and returns in this model).
+field/enum payload directly or transitively (nested aggregates or generic
+instantiations) stores a type that has a destructor (drop-typed values live in
+locals, parameters, and returns in this model).
 
 **Fix:** declare one destructor per non-generic struct; in the destructor read
 fields through `self.field` and call helpers with Copy fields; keep drop-typed
@@ -3156,7 +3159,8 @@ Spec: §07.9, §07.10.
 **Base message:** `invalid unchecked boundary`
 
 **Meaning:** an `unchecked "<annotation>" { ... }` block has an empty
-annotation or an annotation containing a decoded NUL byte. Every unchecked
+annotation or an annotation containing a decoded NUL byte or another
+non-printable control byte. Every unchecked
 site requires a non-empty invariant/proof annotation; `waiver: <id>`
 annotations are validated by `lang audit` against the waiver registry.
 
@@ -3185,9 +3189,10 @@ Spec: §05.14, §07.11.
 
 **Meaning:** an `@` attribute is not exactly `@repr(c)`, does not precede a
 `struct` declaration, is applied to a generic struct, or a `@repr(c)` struct
-has a field that is not C-compatible (`bool`, integer, flat C struct, or
-array as permitted by the C layout rules). `@repr(c)` layout is asserted by
-generated C `_Static_assert`s and by `--emit=header`.
+has a field that is not C-compatible (`bool`, integer, or recursively flat C
+struct fields; array fields are not accepted). `@repr(c)` layout (size,
+alignment, and every field offset) is asserted by generated C
+`_Static_assert`s and by `--emit=header`.
 
 **Fix:** write `@repr(c) struct Name { ... }` with C-compatible fields.
 

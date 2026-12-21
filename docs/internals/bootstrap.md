@@ -86,17 +86,20 @@ through both host and stage1/stage2 via `tests/bootstrap/cases/stdlib_subset.agr
 host `lang fmt --check`, `lang lint`, and `lang doc --check` also cover those
 modules. Subset conformance cases (`hello`, arithmetic, arrays/for, strings,
 nested structs, structs, os channels, stdlib subset, enums/`match`, contracts,
-spawn, and native `extern "C"` interop through `extern_helper.c`) must match
+spawn, `drop`/`unchecked`, compound assignment, scalar reference dereference,
+and native `extern "C"` interop through `extern_helper.c`) must match
 host stdout and exit status, with stage1/stage2 C byte-identical. Contract
 trap parity is checked for `R0006`–`R0009` against host exit status and the
 first stderr line; negative cases (`bad_type`, `bad_feature`, `bad_enum_match`,
-`bad_contract`, `bad_extern`, `bad_spawn`) must be rejected cleanly with no
-emitted C. Self-hosted errors report `langc: error: <message>` (module:line
-when available) with identical accept/reject behavior; full host diagnostic
-codes/spans remain normative. Subset compile metrics are printed by the lane:
-the bootstrap sources are ~6.2k lines, generated C is ~36k lines, and stage
-builds run offline in a few seconds on a developer machine; host `make bench`
-performs the measured compile budget gate.
+`bad_contract`, `bad_extern`, `bad_spawn`, `bad_spawn_send`, `bad_deref_immut`,
+`bad_deref_nonref`, `bad_drop_aggregate`, `bad_unchecked_empty`) must be
+rejected cleanly with no emitted C. Self-hosted errors report
+`langc: error: <message>` (module:line when available) with identical
+accept/reject behavior; full host diagnostic codes/spans remain normative.
+Subset compile metrics are printed by the lane: the bootstrap sources are
+~7.0k lines, generated C is ~41k lines, and stage builds run offline in a few
+seconds on a developer machine; host `make bench` performs the measured compile
+budget gate.
 
 ## Language coverage after Phase 4 bootstrap work
 
@@ -108,11 +111,20 @@ performs the measured compile budget gate.
 | Enums and `match` | Enum declarations with 0..16 Copy scalar payloads, constructors `E::V(...)`, exhaustive local-enum `match` with bindings, duplicate/non-exhaustive rejection. | `tests/bootstrap/cases/enums_match.agr`, `bad_enum_match.agr`. |
 | Value-only `extern "C"` | Scalar/flat-struct C ABI declarations and direct C calls; rejects `str`/handles/references/enums/void params. | `tests/bootstrap/cases/extern_interop.agr` + `extern_helper.c` host/stage parity. |
 | `spawn`/`Thread`/`join`/`detach` | Void defined callees, Send value arguments, per-target trampoline allocation/`rt_free`, join/detach builtins, Thread expression-statement rejection. | `tests/bootstrap/cases/spawn.agr`, `bad_spawn.agr`, concurrency conformance parity. |
+| `drop`/`unchecked` | Non-generic struct destructors with deterministic scope/assignment/return/parameter release, runtime per-local drop flags (discarded temporaries, move-source clearing, reassignment after move, self-assignment, dereference pointee replacement), and recursive drop-in-aggregate rejection (including nested field chains); `unchecked "proof" { ... }` lexical blocks with non-empty printable annotation validation. | `tests/bootstrap/cases/drop_unchecked.agr`, `drop_moves.agr` host/stage parity; `bad_drop_aggregate.agr`, `bad_unchecked_empty.agr` rejection. |
+| Scalar reference dereference | `*p` reads for `&T`/`&mut T` parameter references, `*p = v` writes and compound assignment through `&mut T`, rejection of mutation through `&T` and dereference of non-reference values. | `tests/bootstrap/cases/deref_reference.agr` host/stage parity; `bad_deref_immut.agr`, `bad_deref_nonref.agr` rejection. |
+
+Language coverage also includes compound assignment (`+=`/`-=`/`*=`/`/=`/`%=`)
+for integer locals/fields/array elements/dereference targets, scalar `*p`
+reference dereference reads/writes, recursive `Send` validation over struct
+fields and enum payloads, and drop/unchecked parity in both host and
+self-hosted stages.
 
 Remaining language gaps: generics/type parameters (and therefore prelude
 `Option`/`Result`, `stdlib/core`, `stdlib/math`, `stdlib/text::string`,
-`stdlib/collections`), scalar reference dereference `*p`/reference locals and
-returns, full diagnostic codes/spans, and move/borrow checking. Host tooling
+`stdlib/collections`), reference locals and returns, full diagnostic
+codes/spans, and move/borrow checking; scalar `*p` reads/writes through
+parameter references are now included (`tests/bootstrap/cases/deref_reference.agr`). Host tooling
 (`lang verify`, `fmt`, `lint`, `doc`, `test`, `lsp`, package commands) is not
 self-hosted.
 

@@ -906,7 +906,8 @@ void rt_buf_free(RtBuf *buf) {
         buf->slots = NULL;
     }
     buf->cap = 0;
-    rt_track_free(buf);
+    /* Keep the tracked RtBuf handle for process lifetime so Copy aliases and
+     * repeated frees observe an empty buffer instead of a dangling pointer. */
 }
 
 void rt_buf_get(RtBuf *buf, int64_t index, void *dst, size_t size) {

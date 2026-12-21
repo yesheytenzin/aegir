@@ -29,6 +29,12 @@
 #include "sema/sema.h"
 #include "runtime/rt.h"
 
+#ifndef AEGIR_VERSION
+#define AEGIR_VERSION "0.6.0-m5"
+#endif
+
+#define PKG_MONO_MAX_BYTES ((size_t)64u * 1024u * 1024u)
+
 typedef struct ABuf {
     char *data;
     size_t len;
@@ -601,7 +607,9 @@ static char *iface_cache_key(const char *pkg_name, const char *pkg_version,
     uint8_t d[32];
     char *hex = (char *)xmalloc_or_fatal(65);
     memset(&b, 0, sizeof(b));
-    ab_fmt(&b, "iface-v2\n%s\n%s\n%s\n", pkg_name != NULL ? pkg_name : "",
+    ab_fmt(&b, "iface-v3\ncompiler=%s\nir=%u\nabi=%u\ntarget=lp64\n", AEGIR_VERSION,
+           (unsigned)BC_VERSION, (unsigned)AEGIR_RT_ABI_VERSION);
+    ab_fmt(&b, "%s\n%s\n%s\n", pkg_name != NULL ? pkg_name : "",
            pkg_version != NULL ? pkg_version : "",
            source_hash != NULL ? source_hash : "");
     sha256_init(&sh);
@@ -1407,16 +1415,41 @@ static bool mono_cache_load(const NormCtx *ctx, const char *key, char **out) {
         return false;
     }
     if (!a_read_file(path, &data, &len)) return false;
+    if (len > PKG_MONO_MAX_BYTES) {
+        free(data);
+        return false;
+    }
     {
         const char *nl = strchr(data, '\n');
         unsigned long expected_len = 0;
-        if (nl == NULL || strstr(data, key) == NULL ||
-            sscanf(data, "mono %*s %lu", &expected_len) != 1 ||
-            expected_len != (unsigned long)(len - (size_t)(nl + 1 - data))) {
+        char stored_key[128];
+        char stored_sha[65];
+        Sha256 sh;
+        uint8_t dig[32];
+        char actual_sha[65];
+        const char *body;
+        size_t body_len;
+        int n = nl != NULL ? sscanf(data, "mono %127s %lu %64s",
+                                     stored_key, &expected_len, stored_sha) : 0;
+        if (nl == NULL || n != 3 || strcmp(stored_key, key) != 0) {
             free(data);
             return false;
         }
-        *out = adup(nl + 1);
+        body = nl + 1;
+        body_len = len - (size_t)(body - data);
+        if (expected_len != (unsigned long)body_len) {
+            free(data);
+            return false;
+        }
+        sha256_init(&sh);
+        sha256_update(&sh, body, body_len);
+        sha256_final(&sh, dig);
+        sha256_hex(dig, actual_sha);
+        if (strcmp(actual_sha, stored_sha) != 0) {
+            free(data);
+            return false;
+        }
+        *out = a_strndup(body, body_len);
         free(data);
         return true;
     }
@@ -1427,6 +1460,10 @@ static void mono_cache_store(const NormCtx *ctx, const char *key,
     char dir[4096];
     char path[4096];
     ABuf b;
+    Sha256 sh;
+    uint8_t dig[32];
+    char hex[65];
+    size_t tlen = strlen(text);
     if (ctx->artifact_dir == NULL) return;
     if (snprintf(dir, sizeof(dir), "%s/mono", ctx->artifact_dir) >=
         (int)sizeof(dir)) {
@@ -1437,8 +1474,12 @@ static void mono_cache_store(const NormCtx *ctx, const char *key,
         (int)sizeof(path)) {
         return;
     }
+    sha256_init(&sh);
+    sha256_update(&sh, text, tlen);
+    sha256_final(&sh, dig);
+    sha256_hex(dig, hex);
     memset(&b, 0, sizeof(b));
-    ab_fmt(&b, "mono %s %zu\n", key, strlen(text));
+    ab_fmt(&b, "mono %s %zu %s\n", key, tlen, hex);
     ab_puts(&b, text);
     write_file_if_changed(path, b.data, b.len);
     free(b.data);

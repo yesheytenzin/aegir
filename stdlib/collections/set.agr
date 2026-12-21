@@ -216,7 +216,9 @@ void set_clear[T](&mut Set[T] self) {
 /// }
 /// ```
 void set_free[T](&mut Set[T] self) {
-    buf_free(self.data);
+    unchecked "invariant: set_free is the single-owner buffer release boundary" {
+        buf_free(self.data);
+    }
     self.len = 0;
     self.cap = 0;
 }

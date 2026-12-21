@@ -30,9 +30,9 @@ implicit synchronization in safe code.
   of caller locals.
 * **Send rule:** every value argument to `spawn` MUST have a Send type,
   otherwise `E0332` at the argument. Send types are `bool`, `i32`, `i64`,
-  `u32`, `u64`, `str`, `chan`, `mutex`, `atomic`, and user structs/enums (whose
-  fields/payloads are Send Copy scalars). Reference types (`&T`/`&mut T`) and
-  `Thread` are **not Send**. Because references are not Send, a borrow can
+  `u32`, `u64`, `str`, `chan`, `mutex`, `atomic`, and user structs/enums whose
+  fields/payloads are recursively Send. Reference types (`&T`/`&mut T`),
+  `Thread`, and `buf` are **not Send**. Because references are not Send, a borrow can
   never cross a thread boundary.
 * **Share rule:** `chan`, `mutex`, and `atomic` are Copy, Send, and Share
   handles: copying a handle aliases the same runtime object, which is
