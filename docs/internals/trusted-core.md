@@ -9,16 +9,16 @@ justified by tests, verification, or an explicit waiver.
 | Component | Why trusted | Validation / oversight |
 |---|---|---|
 | Host C compiler (`cc`/`$CC`), libc, pthreads, linker | Compiles generated C and links programs; underpins memory safety and ABI | Fixed flags (`-std=c11 -Wall -Wextra -Werror`), `_Static_assert` layout/ABI checks, replayable commands via `-v`, CI matrix. |
-| Compiler front end (`src/lexer`, `src/parser`, `src/ast`, `src/sema`, `src/driver/frontend.c`) | Defines syntax/semantics, modules/prelude resolution, generics/arrays/strings, and enforces type/move/borrow/Send/FFI/contract rules | Differential tests vs reference interpreter, unit tests, fuzzers, spec/features gate, module/cycle/path tests. |
-| IR lowering, optimizer, encoder/decoder/verifier (`src/ir`) | Defines executable semantics; verifier guards VM and untrusted bytecode | Unit tests, optimizer identity/verification checks, fuzz targets, golden tests, ASan/UBSan. |
-| C emitter and native codegen (`src/codegen`, `src/driver/driver.c`) | Turns verified IR into C; must not miscompile or inject code | Layout asserts, golden C/IR snapshots, injection tests, triple backend parity, `#line`/debug tests, forbidden-call check. |
-| Runtime (`src/runtime/rt.c`, `rt.h`, `librt.a`) | Implements checked arithmetic, traps, printing, allocation/string/buffer primitives, threads/channels/mutex/atomic, frame/trap reports (ABI 4) | Unit tests, conformance across VM/native/ref, TSan concurrency suite, ASan/UBSan, security suite, ABI version assert/audit. |
-| VM (`src/vm`) | Executes verified bytecode for `lang run` | Bytecode verifier before execution, conformance parity, unit tests, UBSan/ASan builds. |
-| Contract verifier (`src/verify/verify.c`, `lang verify`) | Discharges obligations, computes waivers, writes reports/cache | Proof/mutation tests, soundness fixtures, unit solver tests, cache/symlink tests. |
+| Compiler front end (`src/lexer`, `src/parser`, `src/ast`, `src/sema`, `src/driver/frontend.c`) | Defines syntax/semantics, modules/prelude resolution, generics/arrays/strings, and enforces type/move/borrow/Send/FFI/contract rules | Differential tests vs reference interpreter, unit tests, fuzzers (`fuzz_lexer`/`fuzz_parser`/`fuzz_typecheck`), typed property differential (`make property`), conformance mutation harness (`make mutation`; nightly `--full`), ASan/UBSan, spec/features gate, module/cycle/path tests. |
+| IR lowering, optimizer, encoder/decoder/verifier (`src/ir`) | Defines executable semantics; verifier guards VM and untrusted bytecode | Unit tests, optimizer identity/verification checks, fuzz targets (`fuzz_bytecode_load`/`fuzz_verify_ir`), golden tests, property differential, mutation source/directive mutants for optimizer/trap tests, ASan/UBSan. |
+| C emitter and native codegen (`src/codegen`, `src/driver/driver.c`) | Turns verified IR into C; must not miscompile or inject code | Layout asserts, golden C/IR snapshots, injection tests, triple backend parity, `#line`/debug tests, forbidden-call check, ASan/UBSan, mutation source-output/trap mutants. |
+| Runtime (`src/runtime/rt.c`, `rt.h`, `librt.a`) | Implements checked arithmetic, traps, printing, allocation/string/buffer primitives, threads/channels/mutex/atomic, frame/trap reports (ABI 4) | Unit tests, conformance across VM/native/ref, property differential, TSan concurrency suite, ASan/UBSan, security suite, mutation trap-source/directive mutants, ABI version assert/audit. |
+| VM (`src/vm`) | Executes verified bytecode for `lang run` | Bytecode verifier before execution, conformance/property differential, unit tests, TSan concurrency suite, mutation trap-source mutants, UBSan/ASan builds. |
+| Contract verifier (`src/verify/verify.c`, `lang verify`) | Discharges obligations, computes waivers, writes reports/cache | Proof/soundness-mutation tests (`make verify`), unit solver tests, cache/symlink tests. |
 | Built-in solver | Sound simple decision procedure for supported linear/bool fragment | Unit tests for proved/failed/unknown and unsoundness guards; unknown on unsupported formulas. |
 | Package/cache engine (`src/tools/pkg.c`, `src/common/sha256.c`) | Resolves manifests/locks/features/vendor, computes content hashes/cache keys, writes lock/vendor/cache atomically | Manifest/lock parser fuzz + ASan/UBSan, resolver/cycle/conflict/determinism tests, `--locked` drift, vendor symlink/limits tests, corrupt cache rejection, security tests. |
 | Tooling frontends (`src/tools/{fmt,lint,doc,testcmd,lsp}.c`) | Transform/analyze source and LSP buffers; must preserve semantics and never corrupt user files | Idempotence/AST-equivalence/comment preservation tests, lint rule/fix compile tests, doc generation/check/doc-test parity, runner timeout/isolation tests, LSP JSON-RPC/UTF-16/diagnostic parity/malformed-input tests. |
-| Stdlib (`stdlib/**/*.agr`) | Shipped library compiled from source with the same semantics | Conformance + stdlib tests, DAG check, doc comments checked, fmt/lint clean, fuzz/property exposure via programs. |
+| Stdlib (`stdlib/**/*.agr`) | Shipped library compiled from source with the same semantics | Conformance + stdlib tests, property/security/mutation suites, `lang audit stdlib --json` (3 `unchecked` sites, waiver registry checked), DAG check, doc comments checked, fmt/lint clean, fuzz/property exposure via programs. |
 | System tools in gates (`make`, `python3`, `tar`, `gzip`, `sha256sum`, `openssl`, `git`, optional tree-sitter CLI) | Build/test/release/tree-sitter validation orchestration; release signing/verification | CI pinning; release reproducibility checked by deterministic tarball/SBOM/provenance double-generation and dry-run; release tests cover signature policy/tamper/extraction; tree-sitter CLI optional with documented fallback validator. |
 | Release metadata/verification scripts (`scripts/release.sh`, `scripts/release-metadata.py`, `scripts/verify-release.sh`) | Produce/validate shipped tarball, checksums, SBOM, provenance, signatures, and extracted stage0 pin | `make release-test` covers reproducible metadata, signing policy, tamper rejection, extraction/stage0 pin; docs in `release-process.md`/`security-process.md`. |
 
@@ -27,8 +27,11 @@ justified by tests, verification, or an explicit waiver.
 * **Reference interpreter** (`tools/reference/refinterp.py`): oracle for
   testing, never shipped into compiled programs.
 * **Spec-check, property generator, benchmark harness, corpus/tree-sitter
-  validators, fuzz harnesses**: test infrastructure; failure blocks gates but
-  correctness does not affect user binaries.
+  validators, fuzz harnesses, mutation harness and its self-tests**
+  (`tests/mutation/`): test infrastructure; failure blocks gates but
+  correctness does not affect user binaries. The Phase 0 inventory and
+  sanitizer/fuzzer/property/mutation coverage record is in
+  [`unsafe-audit.md`](unsafe-audit.md) §"Phase 0 safety baseline".
 * **CI workflows/actions**: pinned actions with read-only default permissions;
   orchestrate local gates but are not part of compiled output.
 * **External SMT solver** (optional `--solver <path>`): explicit argv + stdin,
@@ -53,11 +56,15 @@ Any change to a component above requires:
    proof, security, or debug as applicable), plus spec/grammar/features/docs
    updates when behavior is normative.
 2. Passing the full gate (`scripts/ci-local.sh`) including debug/release/asan/
-   tsan, verify, security, fuzz smoke, bench, tool/LSP/package/cache/docs/
-   stdlib/examples gates, and release dry-run.
+   tsan, verify, security, fuzz smoke, property, bench, tool/LSP/package/cache/
+   docs/stdlib/examples gates, and release dry-run. Run the optional mutation
+   harness (`make mutation`; nightly CI `make mutation-full`) when changing
+   diagnostics, traps, conformance directives, or the test runner/harness.
 3. An entry in [`docs/internals/unsafe-audit.md`](unsafe-audit.md) if the
    change touches untrusted input paths, FFI, runtime memory/concurrency,
-   tooling transformations, package parsing, or verifier soundness.
+   tooling transformations, package parsing, or verifier soundness; keep the
+   Phase 0 unsafe inventory/coverage matrix current when adding those surfaces
+   or gates.
 
 M5 adds trusted components: the pinned stage0 source hash
 (`scripts/stage0-hash.sh`, `bootstrap/stage0/SOURCES.sha256`), the

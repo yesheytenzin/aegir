@@ -17,6 +17,7 @@ make CONFIG=debug -j"$(nproc)"       # build build/debug/lang + librt
 make CONFIG=debug unit               # host unit tests
 make CONFIG=debug test               # spec-check + conformance/ref/native + tools/compat/fix/agent
 make spec-check                      # spec/grammar/features/diagnostics/budget lockstep
+make mutation                        # deterministic conformance mutation harness + self-tests (optional)
 make gate                            # single definition-of-done command (mirrors CI)
 ```
 
@@ -24,7 +25,9 @@ make gate                            # single definition-of-done command (mirror
 unit/tests, docs, tools, LSP, compat/fix/agent/onboarding, complexity, fuzz,
 bench, release dry-run, and `bootstrap`/`selfhost-test`). Build artifacts live
 under `build/<config>/`; bootstrap stage lanes are isolated under
-`build/<config>/stage{0,1,2}` and `fixpoint/`.
+`build/<config>/stage{0,1,2}` and `fixpoint/`. `make mutation` runs the
+focused conformance mutation harness and its self-tests; nightly CI runs
+`make mutation-full` over the whole corpus, so the default gate stays bounded.
 
 ## Non-negotiable rules
 
@@ -80,7 +83,8 @@ under `build/<config>/`; bootstrap stage lanes are isolated under
   lint registry), `spec/diagnostics.md`, anchor + tested fix in
   `docs/reference/errors.md`, feature row `diag.<CODE>`, conformance fixture
   (`tests/conformance/...`), `tests/run-tests.sh` base message for E/R codes,
-  reference interpreter parity; update `spec/budgets.toml` with justification.
+  reference interpreter parity; run `make mutation` when adding or changing
+  directives/traps/diagnostics; update `spec/budgets.toml` with justification.
 * **Bug:** reproduce with a failing conformance/tool test first, fix the root
   cause, run the affected gate, and record a lesson in
   `.agents/skills/learn-from-mistakes/lessons.md` if the process missed it.

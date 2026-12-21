@@ -32,7 +32,9 @@ and CHANGELOG.
    onboarding, complexity, self-hosting bootstrap stage0->stage1->stage2 and
    fixpoint/selfhost tests, fuzz smoke, property checks, FFI, goldens,
    platform matrix tests, release artifact/signing tests, benchmarks/compile
-   budgets, release dry-run, forbidden-call check.
+   budgets, release dry-run, forbidden-call check. For safety/runner changes,
+   also run the deterministic mutation harness (`make mutation`, or
+   `make mutation-full`); nightly CI runs the full corpus.
 3. `CHANGELOG.md` has a non-empty `## [<version>]` section with date.
 4. `README.md`, `spec/version.md`, `spec/features.toml`,
    `grammar/grammar.ebnf`, `docs/reference/stdlib/` reference the version and
@@ -126,7 +128,8 @@ bootstrap/fixpoint/selfhost job and a Linux ARM64 (`ubuntu-24.04-arm`) job on
 every push/PR with a `debug`/`release`/`asan` build matrix plus `tsan`,
 spec/docs/tool/LSP gates, platform/release artifact tests, fuzz, benchmark,
 and release dry-run jobs. `.github/workflows/nightly.yml` runs scheduled
-longer fuzz, security, property, and reproducibility/benchmark checks.
+longer fuzz, security, property, full mutation (`make mutation-full`), and
+reproducibility/benchmark checks.
 Actions are pinned to immutable commits and default permissions are read-only.
 `scripts/ci-local.sh` mirrors the full sequence locally including fmt/lint
 corpus checks.

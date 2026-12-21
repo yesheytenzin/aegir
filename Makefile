@@ -8,6 +8,8 @@
 #   make unit                # build and run host unit tests
 #   make fuzz                # build and smoke-run libFuzzer targets (clang)
 #   make property            # deterministic random-program property tests
+#   make mutation            # deterministic conformance mutation harness + self-tests
+#   make mutation-full       # full-corpus mutation harness (nightly/optional)
 #   make bench               # transitional release benchmarks vs C/Rust + compile budgets
 #   make bench-strict        # enforce production runtime targets and compile budgets
 #   make tsan-test           # concurrency suite under ThreadSanitizer
@@ -71,7 +73,7 @@ LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 
 .DELETE_ON_ERROR:
 .PHONY: all debug release asan tsan run test test-vm test-native unit spec-check \
-	fuzz property golden-check test-ffi bench bench-report bench-strict tsan-test clean distclean help \
+	fuzz property mutation mutation-full golden-check test-ffi bench bench-report bench-strict tsan-test clean distclean help \
 	verify security debug-test gate ci-local release-dry-run tools-test lsp-test docs-test \
 	stage0 stage1 stage2 fixpoint bootstrap selfhost-test stage0-update-pin \
 	compat-test fix-test agent-test onboarding-test lint-check platform-test release-test
@@ -143,6 +145,13 @@ golden-check: $(BIN) ## Check deterministic IR/C golden snapshots
 
 property: $(BIN) $(LIBRT) ## Run deterministic random-program property tests
 	tests/properties/run-properties.sh "$(BIN)"
+
+mutation: $(BIN) ## Run deterministic conformance mutation harness and harness self-tests
+	LANG_BIN="$(BIN)" "$(PYTHON)" tests/mutation/test_harness.py "$(BIN)"
+	tests/mutation/run-mutation-tests.sh "$(BIN)" $(MUTATION_FLAGS)
+
+mutation-full: ## Run full-corpus deterministic mutation harness and self-tests
+	@$(MAKE) mutation MUTATION_FLAGS=--full
 
 verify: $(BIN) ## Run lang verify contract/annotation/solver/cache tests
 	tests/verify/run-verify-tests.sh "$(BIN)"

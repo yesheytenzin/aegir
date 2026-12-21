@@ -1,7 +1,7 @@
 # Production readiness plan (post-M5)
 
-Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety model and language-surface hardening in progress; Phase 4 self-hosting/hardening partial**
-Last updated: 2026-12-19
+Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety model and language-surface hardening in progress; Phase 0 measurement and safety baseline landed (production-scope RFCs open); Phase 4 self-hosting/hardening partial**
+Last updated: 2026-12-21
 Starting point: `0.6.0-m5`
 
 This document defines the work required to move Aegir from a verified
@@ -97,10 +97,11 @@ whole-program optimization. Initial budgets, calibrated after Phase 0:
 
 ### Phase 0 — Measurement, scope freeze, and profiling (first sprint)
 
-**Status:** measurement/benchmark implementation and profiling slice landed
-(see "Phase 0 status and measured baseline" above); production-scope RFC
-approval and the expanded safety baseline/mutation campaign remain open.
-Do this before optimizing the emitter or adding the large safety surface.
+**Status:** measurement/benchmark implementation, profiling slice, and the
+safety baseline (item 5: unsafe-surface inventory, sanitizer/fuzzer/property
+coverage record, and deterministic conformance mutation harness) are landed.
+Production-scope RFC approval (item 4) remains open. Do this before
+optimizing the emitter or adding the large safety surface.
 
 1. **Fix the benchmark gate.** Scale the runtime corpus above the timing floor
    (or measure normalized CPU work/iterations); report median and variance;
@@ -119,6 +120,20 @@ Do this before optimizing the emitter or adding the large safety surface.
 5. **Establish the safety baseline.** Inventory existing `unchecked` surfaces
    (C runtime/stdlib/compiler), add progress/preservation property tests,
    mutation-test the conformance corpus, and record sanitizer/fuzzer coverage.
+
+   **Item 5 status (2026-12-21): landed.** The inventory of `unchecked` sites
+   (3 stdlib buffer-release boundaries: the `stdlib-vec-free-001` waiver plus
+   inline `map_free`/`set_free` invariants), runtime C unsafe primitives
+   (allocator/memory/pthread/atomic/file-I/O), value-only FFI/C exports, and
+   the compiler trusted core is recorded with the sanitizer (ASan/UBSan/TSan),
+   libFuzzer (6 targets), property differential, verify/security suites, and
+   mutation coverage and exact commands in
+   [`unsafe-audit.md`](unsafe-audit.md) §"Phase 0 safety baseline". Property
+   tests are deterministic and nightly-extended (`PROPERTY_COUNT`/`PROP_SEEDS`);
+   the deterministic conformance/negative mutation harness is runnable via
+   `make mutation` (focused 55-mutant subset plus harness self-tests) and
+   `make mutation-full` (all 414 baseline corpus mutants), with nightly CI
+   running `mutation-nightly` so the default `make gate` stays bounded.
 
 Exit gate: reproducible performance and compile-time baselines; ranked
 bottleneck list; accepted production-scope RFCs; benchmark gate cannot pass

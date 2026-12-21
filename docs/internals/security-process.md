@@ -111,9 +111,11 @@ SBOM/provenance files are published alongside the advisory; verification uses
   concurrency suite, fuzz smoke targets, property tests, and release artifact
   tests.
 * Nightly CI runs extended libFuzzer campaigns, ASan/UBSan security and full
-  gates, extended property seeds, and release/bootstrap reproducibility.
+  gates, extended property seeds, the full conformance mutation harness
+  (`make mutation-full`), and release/bootstrap reproducibility.
 * Current status for Phase 4: continuous CI fuzzing/sanitizers and the
-  disclosure process are in place; a long-running dedicated fuzzing cluster,
-  independent external security audit, and a published `unchecked` audit
-  (no `unchecked` surface exists in M5) remain open production-readiness
-  items.
+  disclosure process are in place, and the Phase 0 unsafe/`unchecked`
+  inventory plus sanitizer/fuzzer/property/mutation coverage record is in
+  [`unsafe-audit.md`](unsafe-audit.md) §"Phase 0 safety baseline"; a
+  long-running dedicated fuzzing cluster and independent external security
+  audit remain open production-readiness items.

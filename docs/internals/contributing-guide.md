@@ -119,7 +119,7 @@ continue with the diagnostic checklist above; `make gate` is the final gate.
   (`src/common/diag.c`): `src/tools/{fmt,lint,doc,testcmd,lsp,pkg}.c`.
 * Tests: `tests/conformance/` (runner `tests/run-tests.sh` and `lang test`),
   `tests/tools/`, `tests/lsp/`, `tests/verify/`, `tests/security/`,
-  `tests/debug/`, `tests/compat/`, `tests/bootstrap/`, `tests/agent/`,
-  `tests/onboarding/`.
+  `tests/mutation/`, `tests/debug/`, `tests/compat/`, `tests/bootstrap/`,
+  `tests/agent/`, `tests/onboarding/`.
 * Spec/feature matrix: `spec/features.toml`; always run
   `make spec-check` after adding a test or grammar production.

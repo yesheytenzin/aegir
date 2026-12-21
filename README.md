@@ -37,6 +37,7 @@ make test                            # full VM/ref/native/tools/compat/fix/agent
 make bootstrap selfhost-test         # stage0 -> stage1 -> stage2 -> fixpoint + parity
 make platform-test                   # supported platform matrix + VM/native parity
 make release-test                    # reproducible artifacts, SBOM/provenance, signing
+make mutation                        # deterministic conformance mutation harness (optional; --full nightly)
 make gate                            # single definition-of-done gate (mirrors CI)
 ```
 
@@ -223,7 +224,7 @@ fast = []
 | `grammar/` | `grammar.ebnf` + `tree-sitter/` grammar, queries, corpus |
 | `docs/` | guide, reference (incl. generated stdlib), internals, RFCs, migrations |
 | `tools/` | spec-check, benchmark runner, complexity report, stdlib DAG checker, reference interpreter |
-| `tests/` | conformance, compat, bootstrap, agent, onboarding, stdlib, unit, fuzz, properties, verify, security, debug, tools, LSP, examples, golden, platform, release |
+| `tests/` | conformance, compat, bootstrap, agent, onboarding, stdlib, unit, fuzz, properties, mutation, verify, security, debug, tools, LSP, examples, golden, platform, release |
 | `examples/` | runnable `tour/`, `apps/`, `patterns/`, `solutions/` corpus ([README](examples/README.md)) |
 | `benchmarks/` | Aegir/C/Rust benchmark pairs + committed results ([README](benchmarks/README.md)) |
 | `editors/` | minimal vim/helix/vscode/zed configs wiring tree-sitter + `lang lsp` |
@@ -256,6 +257,11 @@ budgets, release dry-run, and the self-hosting bootstrap lane (`stage0 →
 stage1 → stage2 → fixpoint`, `selfhost-test`). Individual targets mirror each
 area (`make test`, `make compat-test`, `make agent-test`, `make onboarding-test`,
 `make platform-test`, `make release-test`, `make bootstrap selfhost-test`).
+`make mutation` is the deterministic conformance/negative mutation harness
+(focused subset by default, `make mutation-full` for the full corpus; nightly
+CI runs the full harness), intentionally kept out of the default `make gate`
+to bound gate time; the Phase 0 unsafe-surface inventory and safety-gate
+coverage matrix are in [`docs/internals/unsafe-audit.md`](docs/internals/unsafe-audit.md).
 
 ## Deferred beyond M5
 

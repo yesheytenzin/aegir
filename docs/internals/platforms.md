@@ -33,7 +33,7 @@ Tier 1 platforms provide:
   options for reproducible release tarballs), `gzip -n`, `sha256sum`, `find`,
   `sed`, `awk`, and `git` for release/pin verification.
 * Python 3.11 or newer for `tools/spec-check/check_spec.py`, `lang` tool tests,
-  benchmark harnesses, fuzz/property helpers, and release metadata.
+  benchmark harnesses, fuzz/property/mutation helpers, and release metadata.
 
 Optional tools used by specific gates:
 
@@ -56,8 +56,9 @@ Optional tools used by specific gates:
     fixpoint lane, self-hosted parity tests, and release dry-run.
   * `tsan`, `bootstrap`, `fuzz`, and `bench` run on `ubuntu-24.04`.
 * `.github/workflows/nightly.yml` runs extended fuzzing, ASan/UBSan security
-  and full test gates, property tests, release reproducibility checks,
-  bootstrap reproducibility, and benchmark reports on `ubuntu-24.04`.
+  and full test gates, property tests, full conformance mutation harness
+  (`make mutation-full`), release reproducibility checks, bootstrap
+  reproducibility, and benchmark reports on `ubuntu-24.04`.
 * `scripts/ci-local.sh` mirrors the Linux x86-64 CI sequence including
   `make platform-test` and `make release-test`.
 

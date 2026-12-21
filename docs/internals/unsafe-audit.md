@@ -35,6 +35,57 @@ lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
   extraction, SHA-256 checksums, and optional Ed25519 signatures pinned by
   `registry_key`/`$AEGIR_REGISTRY_KEY`. No package build scripts exist.
 
+## Phase 0 safety baseline (production track, 2026-12-21)
+
+This section is the Phase 0 item 5 inventory of `unchecked`/unsafe surfaces,
+the sanitizer/fuzzer/property/mutation coverage record, and the commands for
+each gate. It is a point-in-time baseline; update it when a new `unchecked`
+site, C runtime primitive, FFI surface, or safety gate is added.
+
+### Unchecked and unsafe surface inventory
+
+| Surface | Sites / code | Boundary and validation |
+|---|---|---|
+| Aegir `unchecked` blocks | Exactly 3 sites in `stdlib/`: `vec_free` in `stdlib/collections/vec.agr` (waiver `stdlib-vec-free-001`), `map_free` in `stdlib/collections/map.agr` (inline `invariant:` annotation), and `set_free` in `stdlib/collections/set.agr` (inline `invariant:` annotation). | `lang audit stdlib --json` reports `count=3`, `annotated=2`, `waived=1`, `invalid=0`, `ok=true`; `lang audit` rejects missing/unprintable/NUL/empty annotations (`E0350`), validates waiver paths exactly against [`spec/unchecked-waivers.toml`](../../spec/unchecked-waivers.toml), and reports every site. All three sites only call `buf_free` at the single-owner ownership boundary and do not disable runtime checks; raw pointers and raw pointer/string/callback FFI do not exist, so safe code cannot reach unchecked behavior implicitly. Coverage: `tests/conformance/safety/unchecked_block.agr`, `tests/conformance/diagnostics/e0350_*.agr`, `tests/tools/run_tool_tests.sh` (`audit-*` cases plus the stdlib `buf_free`-inside-`unchecked` scan). |
+| Runtime C unsafe surface | `src/runtime/rt.c` and `src/runtime/rt.h`: libc allocator wrappers (`malloc`/`calloc`/`free`), raw memory/string copies (`memcpy`/`memset`/`memcmp`), POSIX file-descriptor I/O (`open`/`read`/`write`/`close`), pthreads (`pthread_mutex_t`, `pthread_cond_t`, `pthread_once`, `pthread_create`/`join`/`detach`), C11 `__atomic_*` operations, and `atexit` tracked-object cleanup. | All C unsafe primitives are confined to the runtime library; generated C calls inline checked helpers in `rt.h` (overflow-checked i32/i64/u32/u64 arithmetic, division/modulo-by-zero and min/-1 traps, array/string/buffer bounds `R0010`/`R0011`, call-depth `R0003`, assertion `R0012`, allocation `R0013`, contract traps `R0006`–`R0009`). Allocation/string/buffer sizes are overflow-checked and NULL-checked; `rt_slice_checked`/`rt_cstr`/buffer cap-and-slot checks validate lengths; file paths are bounded to 4096 bytes with embedded-NUL rejection and reads capped at 4 MiB; args are capped at 65535 bytes; runtime objects are mutex-protected and tracked buffers are released at process exit. ABI version 4 (`AEGIR_RT_ABI_VERSION`). There is no `system`/`popen`/shell use. Coverage: unit tests, ASan/UBSan, TSan concurrency suite, security suite, conformance VM/reference/native parity, property differential, and mutation harness trap/source mutants. |
+| FFI and C exports | Value-only `extern "C"` declarations and exported definitions with `@repr(c)` layout; no pointer/string/callback FFI, C→Aegir ownership transfer, or raw external pointer calls in the language yet (deferred per `spec/features.toml`). | `E0330` rejects `&T`/`&mut T`/`str`/aggregate-with-`str`/non-C ABI FFI signatures; `@repr(c)` emits `_Static_assert` layout checks and generated headers; `lang verify` records every `extern "C"` declaration as a waiver. Linked C libraries are trusted once linked (see [`trusted-core.md`](trusted-core.md)); FFI conformance/C-interop tests are in `tests/conformance/ffi/`, `tests/ffi/`, and `tests/security/`. Raw pointer/FFI ownership rules remain a Phase 1 item. |
+| Compiler trusted core (C) | `src/lexer`, `src/parser`, `src/ast`, `src/sema`, `src/ir`, `src/codegen`, `src/vm`, `src/verify`, `src/driver/frontend.c`, `src/driver/driver.c`, `src/tools/{fmt,lint,doc,testcmd,lsp,pkg,pkg_archive,pkg_artifact,pkg_semver}.c`, `src/common/*`; bootstrap subset `bootstrap/*.agr` pinned by `bootstrap/stage0/SOURCES.sha256`. | C memory handling in the compiler core is trusted and exercised by the gates below rather than a sandbox: ASan/UBSan + unit/conformance/security/tool/LSP/package suites, libFuzzer targets, typed property differential, deterministic conformance mutation harness, `lang verify` soundness mutations, and `scripts/check-forbidden.sh` (no `system`, `popen`, `gets`, `strcpy`, `strcat`, shell exec variants; native subprocesses use `fork`+`execvp` with explicit argv). Untrusted inputs are bounded per [`security.md`](security.md) (source 16 MiB, manifest 1 MiB, lock 8 MiB, LSP frames 8 MiB, bytecode/module/package limits). Bootstrap files use fixed tables, length/bounds checks, bounded `fs_read_file`, and no network/shell. |
+| Tooling/test scripts (outside compiled TCB) | `tools/reference/refinterp.py`, `tools/spec-check/check_spec.py`, `tools/bench/run_bench.py`, `tests/properties/gen.py`, `tests/mutation/*`, fuzz harnesses, corpus/security/verify/release/platform harnesses. | Test infrastructure only; failures block gates, but these scripts are not compiled into user programs. `make mutation` self-tests (`tests/mutation/test_harness.py`) verify the mutation harness catches seeded program/diagnostic mutants, detects survivors, and reports usage/baseline errors. |
+
+### Sanitizer, fuzzer, property, and mutation coverage
+
+| Gate | Run command | Coverage and bounds | Cadence |
+|---|---|---|---|
+| ASan + UBSan | `make CONFIG=asan -j"$(nproc)"`, `make CONFIG=asan unit`, `make CONFIG=asan test`, `make CONFIG=asan security` | Compiler/runtime built with `-fsanitize=address,undefined -fno-sanitize-recover=all`; unit, full conformance (VM/reference/native), FFI, goldens, properties, verify, security, debug/examples/tools/LSP/compat/fix/agent/docs, and security suite under sanitizers. | CI `build-test` ASan matrix every push/PR; nightly `security-asan` runs unit, security, and full ASan test gate. |
+| TSan | `make CONFIG=tsan tsan-test` | Builds `build/tsan/lang` with `-fsanitize=thread` and runs `tests/run-tests.sh --native -run 'concurrency/'` (VM/native concurrency conformance, including spawn/join/detach, channels, mutex, atomics, traps in threads, Send/move negative tests). Separate build tree from ASan. | CI `tsan` job every push/PR and `scripts/ci-local.sh`. |
+| libFuzzer | `make fuzz` (requires `clang`) | 6 targets with ASan/UBSan + libFuzzer: `fuzz_lexer`, `fuzz_parser`, `fuzz_typecheck`, `fuzz_bytecode_load`, `fuzz_verify_ir`, `fuzz_pkg_manifest`; seeds in `tests/fuzz/corpus/<target>/`; smoke uses `-runs=150 -max_len=4096 -timeout=5`; input sizes capped in harnesses (64 KiB source/bytecode, 1 MiB manifest). | CI `fuzz` job runs `make fuzz` every push/PR; nightly `fuzz-nightly` runs `-runs=5000 -max_len=8192` per target. |
+| Property differential | `make property` (or `PROPERTY_COUNT=50 tests/properties/run-properties.sh build/release/lang`; `PROP_SEEDS` is accepted as an alias) | `tests/properties/gen.py` generates deterministic typed programs (arithmetic, loops, branches, structs, enums/match, casts, unsigned wrap) for seeds `1..N`; compares VM, `tools/reference/refinterp.py`, and native `-O2` stdout/stderr/exit. Default 10 seeds in `make test`; nightly uses 50 seeds. | `make test` every push/PR; nightly `properties-nightly`. |
+| Verify soundness | `make verify` | Contract annotation corpus plus `tests/verify/run_verify_tests.py` soundness mutations (`requires`/`ensures`/`invariant` weakened or changed must not report `proved`), `?`/compound-assignment soundness fragments, solver protocol/timeout, proof-cache corruption/symlink handling, waiver/registry and JSON schema checks. | `make test` every push/PR and CI; host unit tests (`tests/unit/test_verify.c`). |
+| Security regression | `make security` | `scripts/check-forbidden.sh`, `tests/security/run_security_tests.sh` (`run_security_tests.py` under 90 s timeout: size/nesting/byte limits, hostile token soup, invalid bytecode, emitted-C injection, path/module/vendor/cache symlink safety, proof-cache tamper, manifest/lock limits, build-script rejection, dependency path validation, corrupt cache, stray files), and `tools/docs/check_stdlib_dag.py`. Nightly runs under ASan/UBSan. | `make test`, CI, and `scripts/ci-local.sh`; nightly `security-asan`. |
+| Conformance mutation | `make mutation`; `tests/mutation/run-mutation-tests.sh build/release/lang [--full]` | Deterministic mutation harness for `tests/run-tests.sh`: baseline control + 55 focused mutants in default mode and 414 mutants with `--full` at the 2026-12-21 baseline. Mutates program source (stdout changes, trap removal, diagnostic fixes that make negative programs compile) and expectations (`expect`, `expect-exit`, `expect-error` code/span, `expect-stderr`, trap location/frames); each mutant must make the runner fail for the expected reason. Harness self-tests (`tests/mutation/test_harness.py`) cover deterministic ordering, mutation application, classification, seeded fixture end-to-end detection, survivor detection, baseline failure, and CLI usage errors. | Optional `make mutation`; nightly `mutation-nightly` runs `make mutation-full`; intentionally excluded from default `make gate` to bound gate time. |
+
+### Safety-baseline residual gaps
+
+* Mutation testing currently targets the conformance/negative corpus runner
+  (`tests/run-tests.sh`) with directive mutants across the full corpus and
+  curated program mutants; it does not yet mutate compiler C source, `lang
+  test`, `lang verify`, or the security harness. Compiler/source mutation
+  campaigns remain scheduled follow-up work.
+* Fuzzing covers the six parser/typechecker/bytecode/manifest entry points
+  above. `fuzz_verify_ir` currently shares the bytecode decode/verify entry
+  path with `fuzz_bytecode_load`; there is no dedicated SMT-emitter, doc-test,
+  CLI, or LSP fuzz target, and no MSan/AFL/valgrind lane in the repository.
+* TSan currently runs the concurrency conformance subset only (VM + native),
+  not unit, fuzz, security, or tool suites. The nightly fuzzer jobs are
+  bounded runs on hosted runners, not a long-running dedicated campaign.
+* `lang audit` scans Aegir `unchecked` blocks and waiver files; it does not
+  statically inventory C runtime `malloc`/pthread/syscall sites. Those are
+  tracked by this document, `scripts/check-forbidden.sh`, ASan/UBSan/TSan,
+  fuzzing, and the security suite.
+* Full-language self-hosting, raw pointer/string/callback FFI, external
+  independent audit, and the long-running dedicated fuzzing cluster remain
+  Phase 1/Phase 4 work as tracked in [`production-plan.md`](production-plan.md).
+
 ## M5 input boundaries and defenses
 
 | Surface | Input | Defenses / tests |

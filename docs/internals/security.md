@@ -37,7 +37,7 @@ and [`docs/internals/trusted-core.md`](trusted-core.md).
 | Packages / cache | `lang.toml`, `lang.lock`, dependency directories, `vendor/`, `LANG_CACHE` | Bounded parsers (no recursion/alloc blowup; manifest 1 MiB, lock 8 MiB), duplicate/unknown-field diagnostics with suggestions (`E0345`), name/path validation (no `..`, absolute, empty, separators), path canonicalization inside dependency roots, vendor symlink refusal and tree copy limits, SHA-256 content/lock verification with hard fail on mismatch (`E0346`), no build scripts/network, atomic lock/vendor/cache writes, cache key includes all correctness inputs, corrupt cache rejected. |
 | Tools / LSP | Untrusted source, docs, markdown, LSP frames/URIs/incremental edits | `fmt`/`lint` parse-only bounded buffers; parse errors write nothing/atomic writes; LSP Content-Length/frame bounds, UTF-16 offset validation, malformed JSON `-32700`, unknown method `-32601`, no crash on incomplete input, stdout protocol-only (logs to `$LANG_LSP_LOG`), in-memory buffers, shared compiler APIs (no shell-out), incremental reparse equality tests. |
 | Doc/test/bench | Markdown/doc comments/test directives/arguments | Bounded extraction, no shell interpolation, temp-dir isolation and timeouts for tests, explicit argv for `cc`/`rustc`/Python harness, deterministic expected-output verification, no writes outside temp dirs/requested outputs. |
-| CI / release | Contributions, workflow changes, release tags, signing keys | Pinned actions/toolchains, minimal permissions, no `continue-on-error` on gates, clean-tree/tag checks, reproducible tarballs + SHA-256, deterministic CycloneDX SBOM/provenance, fail-closed OpenSSL signatures over `SHA256SUMS`, tarball path/symlink rejection in `verify-release.sh`, forbidden-symbol static check, nightly fuzz/security schedule, CVE/advisory/rollback process in `security-process.md`, platform matrix in `platforms.md`. |
+| CI / release | Contributions, workflow changes, release tags, signing keys | Pinned actions/toolchains, minimal permissions, no `continue-on-error` on gates, clean-tree/tag checks, reproducible tarballs + SHA-256, deterministic CycloneDX SBOM/provenance, fail-closed OpenSSL signatures over `SHA256SUMS`, tarball path/symlink rejection in `verify-release.sh`, forbidden-symbol static check, nightly fuzz/security/property/mutation schedule, CVE/advisory/rollback process in `security-process.md`, platform matrix in `platforms.md`. |
 
 ## Resource limits and clean failure
 
@@ -68,26 +68,60 @@ The TCB is in [`docs/internals/trusted-core.md`](trusted-core.md).
 Production-track Phase 1 adds explicit annotated `unchecked "..." { ... }`
 sites (`E0350`): safe code cannot enter unchecked behavior implicitly, every
 site is reported by `lang audit`, and `waiver: <id>` references must match
-`spec/unchecked-waivers.toml`. The stdlib documents all three buffer-release
-boundaries (the `stdlib-vec-free-001` waiver for `vec_free` plus inline
-`unchecked` invariant sites in `map_free`/`set_free`); raw
+`spec/unchecked-waivers.toml`. The stdlib has exactly three `unchecked` sites:
+the documented `stdlib-vec-free-001` waiver for `vec_free` plus inline
+`unchecked` invariant sites in `map_free`/`set_free`; raw
 pointers/pointer-string/callback FFI remain absent. `drop`/`?`/`@repr(c)`/exports are verified by conformance, C interop,
 and tool tests. The allocator/string/buffer primitives live in `librt` and
-are covered by ASan/UBSan and conformance/security tests. Every `extern "C"`
-declaration is recorded as a waiver by `lang verify`. The audit of memory/
-concurrency/FFI/input-boundary behavior is in
-[`unsafe-audit.md`](unsafe-audit.md).
+are covered by ASan/UBSan/TSan and conformance/security/property tests. Every
+`extern "C"` declaration is recorded as a waiver by `lang verify`. The audit of
+memory/concurrency/FFI/input-boundary behavior and the Phase 0 inventory and
+coverage record are in [`unsafe-audit.md`](unsafe-audit.md).
 
 ## Verification and report
 
-* `tests/security/run-security-tests.sh` exercises huge/deep inputs, invalid
-  bytes, invalid bytecode, emitted-C injection, path/module sanitization,
-  proof-cache symlink/tamper integrity, duplicate/move/borrow diagnostics,
-  manifest/lock limits, forbidden build scripts, dependency path validation,
-  vendor symlink refusal, corrupt cache hashes, and stray-file checks under
-  timeouts (`make security`).
+The Phase 0 safety baseline inventory (stdlib `unchecked`, runtime C
+allocator/pthread/atomic/file-I/O, value-only FFI, compiler trusted core) and
+the full sanitizer/fuzzer/property/mutation coverage matrix with per-gate
+commands are recorded in [`unsafe-audit.md`](unsafe-audit.md) §"Phase 0 safety
+baseline". Summary of the gates:
+
+* `lang audit stdlib --json` reports 3 checked `unchecked` sites (2 inline
+  invariants + 1 waiver `stdlib-vec-free-001`; 0 invalid); `lang audit` rejects
+  invalid/missing waivers and annotation bytes, and
+  `tests/tools/run_tool_tests.sh` covers audit JSON/text/determinism, waiver
+  registry validation, and the stdlib `buf_free`-inside-`unchecked` boundary.
+* `tests/security/run-security-tests.sh` (`make security`, including
+  `scripts/check-forbidden.sh` and the stdlib DAG check) exercises
+  huge/deep inputs, invalid bytes, invalid bytecode, emitted-C injection,
+  path/module sanitization, proof-cache symlink/tamper integrity,
+  duplicate/move/borrow diagnostics, manifest/lock limits, forbidden build
+  scripts, dependency path validation, vendor symlink refusal, corrupt cache
+  hashes, and stray-file checks under timeouts; nightly runs the security
+  suite under ASan/UBSan.
+* `make CONFIG=asan unit`, `make CONFIG=asan test`, and `make CONFIG=asan
+  security` run the debug/release/ASan matrix (`-fsanitize=address,undefined
+  -fno-sanitize-recover=all`); `make tsan-test` runs the concurrency
+  conformance subset VM/native under ThreadSanitizer. Separate build trees are
+  used for ASan and TSan.
 * `make fuzz` runs libFuzzer targets for lexer, parser, typechecker, bytecode
-  loader/verifier, and manifest/lock parsers; nightly CI runs longer jobs.
+  loader/verifier, and manifest/lock parsers (`fuzz_lexer`, `fuzz_parser`,
+  `fuzz_typecheck`, `fuzz_bytecode_load`, `fuzz_verify_ir`,
+  `fuzz_pkg_manifest`); smoke runs 150 iterations per target in CI and
+  nightly runs 5000 iterations per target with `-max_len=8192`.
+* `make property` runs deterministic typed-program differential tests
+  (VM vs reference interpreter vs native `-O2`); default is 10 seeds, nightly
+  extends to 50 (`PROP_SEEDS=50`/`PROPERTY_COUNT=50`). `make verify` includes
+  contract/solver/proof-cache and soundness-mutation tests.
+* `make mutation` runs the deterministic conformance/negative mutation harness
+  (`tests/mutation/run-mutation-tests.sh`): it perturbs programs (stdout/trap/
+  negative-diagnostic fixes) and expectation directives, requires
+  `tests/run-tests.sh` to fail for the expected reason, keeps baseline
+  controls, and has self-tests for determinism, survivor detection, baseline
+  failures, and usage errors (`tests/mutation/test_harness.py`). Default
+  focused run has 55 mutants; `make mutation-full` (nightly `mutation-nightly`)
+  covers all 414 baseline corpus mutants without slowing the default `make
+  gate`.
 * Release artifacts: `scripts/release.sh` checks version consistency, optional
   tag, clean tree, reproducible sorted tarballs with fixed mtimes/ownership
   and SHA-256, and generates deterministic CycloneDX 1.5 SBOM and in-toto/
