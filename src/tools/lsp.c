@@ -532,6 +532,8 @@ typedef struct Lsp {
     Doc *docs;
     int log_fd;
     bool shutdown;
+    bool exit_requested;
+    bool exit_ok;
     char *root_uri;
 } Lsp;
 
@@ -669,8 +671,10 @@ static void doc_analyze(Doc *d) {
         } else if (rc == 1) {
             d->has_diag = true;
             d->have_comp = false;
+            aegir_compile_destroy(&d->comp);
         } else {
             lsp_log("analysis failed to load %s (errno=%d)", d->path, err_no);
+            aegir_compile_destroy(&d->comp);
         }
     }
 }
@@ -3709,7 +3713,9 @@ static void handle_notification(Lsp *l, const char *method,
         return;
     }
     if (strcmp(method, "exit") == 0) {
-        exit(l->shutdown ? 0 : 1);
+        l->exit_requested = true;
+        l->exit_ok = l->shutdown;
+        return;
     }
     if (strcmp(method, "$/cancelRequest") == 0) {
         return;
@@ -3903,6 +3909,9 @@ int cmd_lsp(int argc, char **argv) {
         }
         jval_free(msg);
         free(body);
+        if (l.exit_requested) {
+            break;
+        }
     }
     {
         Doc *d = l.docs;
@@ -3922,5 +3931,5 @@ int cmd_lsp(int argc, char **argv) {
         fclose(g_log);
         g_log = NULL;
     }
-    return l.shutdown ? 0 : 1;
+    return l.exit_requested ? (l.exit_ok ? 0 : 1) : (l.shutdown ? 0 : 1);
 }
