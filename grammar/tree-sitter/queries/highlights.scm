@@ -17,6 +17,7 @@
 (param (identifier) @variable.parameter)
 (local_decl (identifier) @variable)
 (pattern (identifier) @variable)
+(wildcard_pattern) @constant
 (identifier) @variable
 
 (builtin_type) @type.builtin

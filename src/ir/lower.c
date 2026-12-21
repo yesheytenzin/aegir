@@ -529,6 +529,7 @@ static void emit_all_active_drops(Lower *l) {
 
 static void lower_expr(Lower *l, Expr *e);
 static void lower_stmt(Lower *l, Stmt *st);
+static void lower_match_expr(Lower *l, Expr *e);
 static void emit_contract_clauses(Lower *l, ContractClause *clauses,
                                   size_t nclauses, ContractKind kind);
 
@@ -860,6 +861,9 @@ static void lower_expr(Lower *l, Expr *e) {
                    (uint64_t)e->u.array_lit.count);
         break;
     }
+    case EX_MATCH:
+        lower_match_expr(l, e);
+        break;
     case EX_TRY: {
         TypeId en_ty = (TypeId)e->try_enum_type;
         TypeId ret_ty = (TypeId)e->try_ret_type;
@@ -1112,16 +1116,61 @@ static void lower_assign(Lower *l, Stmt *st) {
     }
 }
 
+static uint32_t lower_match_test(Lower *l, MatchArm *arm, uint32_t slot,
+                                 TypeId scr_ty) {
+    switch (arm->pat_kind) {
+    case PAT_WILDCARD:
+        return UINT32_MAX;
+    case PAT_ENUM:
+        (void)emit(l, BC_LOAD, slot, 0);
+        (void)emit(l, BC_ENUM_TAG, (uint32_t)scr_ty, 0);
+        (void)emit(l, BC_PUSH_U32, 0, arm->variant_index);
+        (void)emit(l, BC_EQ_U32, 0, 0);
+        return emit(l, BC_JMP_IF_FALSE, 0, 0);
+    case PAT_BOOL:
+        (void)emit(l, BC_LOAD, slot, 0);
+        emit_push_bool(l, arm->bool_value);
+        (void)emit(l, BC_EQ_BOOL, 0, 0);
+        return emit(l, BC_JMP_IF_FALSE, 0, 0);
+    case PAT_INT:
+        (void)emit(l, BC_LOAD, slot, 0);
+        emit_int_const(l, scr_ty, arm->int_neg, arm->int_mag);
+        (void)emit(l, eq_opcode(BIN_EQ, scr_ty), 0, 0);
+        return emit(l, BC_JMP_IF_FALSE, 0, 0);
+    }
+    lower_fail("unknown match pattern kind during lowering");
+    return UINT32_MAX;
+}
+
+static void lower_match_bindings(Lower *l, MatchArm *arm, uint32_t slot,
+                                 TypeId scr_ty) {
+    size_t bi;
+    if (arm->pat_kind != PAT_ENUM) {
+        return;
+    }
+    for (bi = 0; bi < arm->nbinds; bi++) {
+        (void)emit(l, BC_LOAD, slot, 0);
+        (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)scr_ty,
+                   ((uint64_t)bi << 32) |
+                       (uint64_t)arm->variant_index);
+        (void)emit(l, BC_STORE, arm->bind_slots[bi], 0);
+    }
+}
+
 static void lower_match(Lower *l, Stmt *st) {
     uint32_t slot = st->u.match_s.scrutinee_slot;
-    TypeId enum_tid = st->u.match_s.scrutinee->resolved_type;
+    TypeId scr_ty = st->u.match_s.scrutinee->resolved_type;
     size_t narms = st->u.match_s.narms;
     uint32_t *end_jumps;
     size_t end_count = 0;
     size_t ai;
     uint32_t end_label;
-    if (narms  == 0) {
+    if (narms == 0) {
         lower_fail("match without arms during lowering");
+    }
+    if (st->u.match_s.scrutinee_is_temp) {
+        lower_expr(l, st->u.match_s.scrutinee);
+        (void)emit(l, BC_STORE, slot, 0);
     }
     end_jumps = (uint32_t *)malloc(narms * sizeof(uint32_t));
     if (end_jumps == NULL) {
@@ -1129,26 +1178,73 @@ static void lower_match(Lower *l, Stmt *st) {
     }
     for (ai = 0; ai < narms; ai++) {
         MatchArm *arm = &st->u.match_s.arms[ai];
-        uint32_t jfalse;
-        size_t bi;
+        uint32_t jpat;
+        uint32_t jguard = UINT32_MAX;
         uint32_t next_label;
-        (void)emit(l, BC_LOAD, slot, 0);
-        (void)emit(l, BC_ENUM_TAG, (uint32_t)enum_tid, 0);
-        (void)emit(l, BC_PUSH_U32, 0, arm->variant_index);
-        (void)emit(l, BC_EQ_U32, 0, 0);
-        jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
-        for (bi = 0; bi < arm->nbinds; bi++) {
-            (void)emit(l, BC_LOAD, slot, 0);
-            (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)enum_tid,
-                       ((uint64_t)bi << 32) |
-                           (uint64_t)arm->variant_index);
-            (void)emit(l, BC_STORE, arm->bind_slots[bi], 0);
+        jpat = lower_match_test(l, arm, slot, scr_ty);
+        lower_match_bindings(l, arm, slot, scr_ty);
+        if (arm->guard != NULL) {
+            lower_expr(l, arm->guard);
+            jguard = emit(l, BC_JMP_IF_FALSE, 0, 0);
         }
         lower_stmt(l, arm->body);
         end_jumps[end_count++] = emit(l, BC_JMP, 0, 0);
         next_label = l->code.len;
-        patch(l, jfalse, next_label);
+        if (jpat != UINT32_MAX) {
+            patch(l, jpat, next_label);
+        }
+        if (jguard != UINT32_MAX) {
+            patch(l, jguard, next_label);
+        }
     }
+    end_label = l->code.len;
+    for (ai = 0; ai < end_count; ai++) {
+        patch(l, end_jumps[ai], end_label);
+    }
+    free(end_jumps);
+}
+
+static void lower_match_expr(Lower *l, Expr *e) {
+    uint32_t slot = e->u.match_e.scrutinee_slot;
+    TypeId scr_ty = e->u.match_e.scrutinee->resolved_type;
+    size_t narms = e->u.match_e.narms;
+    uint32_t *end_jumps;
+    size_t end_count = 0;
+    size_t ai;
+    uint32_t end_label;
+    if (narms == 0) {
+        lower_fail("match expression without arms during lowering");
+    }
+    if (e->u.match_e.scrutinee_is_temp) {
+        lower_expr(l, e->u.match_e.scrutinee);
+        (void)emit(l, BC_STORE, slot, 0);
+    }
+    end_jumps = (uint32_t *)malloc(narms * sizeof(uint32_t));
+    if (end_jumps == NULL) {
+        lower_fail("out of memory while lowering");
+    }
+    for (ai = 0; ai < narms; ai++) {
+        MatchArm *arm = &e->u.match_e.arms[ai];
+        uint32_t jpat;
+        uint32_t jguard = UINT32_MAX;
+        uint32_t next_label;
+        jpat = lower_match_test(l, arm, slot, scr_ty);
+        lower_match_bindings(l, arm, slot, scr_ty);
+        if (arm->guard != NULL) {
+            lower_expr(l, arm->guard);
+            jguard = emit(l, BC_JMP_IF_FALSE, 0, 0);
+        }
+        lower_expr(l, arm->value);
+        end_jumps[end_count++] = emit(l, BC_JMP, 0, 0);
+        next_label = l->code.len;
+        if (jpat != UINT32_MAX) {
+            patch(l, jpat, next_label);
+        }
+        if (jguard != UINT32_MAX) {
+            patch(l, jguard, next_label);
+        }
+    }
+    (void)emit(l, BC_TRAP_INTERNAL, 0, 0);
     end_label = l->code.len;
     for (ai = 0; ai < end_count; ai++) {
         patch(l, end_jumps[ai], end_label);

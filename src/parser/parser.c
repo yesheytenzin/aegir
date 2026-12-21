@@ -541,6 +541,8 @@ static bool parse_generic_expr_args(Parser *p, TypeRef **out_args,
     return parse_type_args(p, out_args, out_n, depth);
 }
 
+static Expr *parse_match_expr(Parser *p, size_t depth);
+
 static Expr *parse_primary(Parser *p, size_t depth) {
     const Token *t = peek(p);
     Expr *e;
@@ -801,6 +803,8 @@ static Expr *parse_primary(Parser *p, size_t depth) {
         e->u.spawn.kw_offset = kw->span.offset;
         return e;
     }
+    case TK_KW_MATCH:
+        return parse_match_expr(p, depth);
     case TK_LPAREN: {
         Expr *inner;
         const Token *rp;
@@ -1548,6 +1552,124 @@ static Stmt *parse_expr_or_assign(Parser *p) {
     return s;
 }
 
+static bool parse_match_pattern(Parser *p, MatchArm *arm) {
+    const Token *t = peek(p);
+    memset(arm, 0, sizeof(*arm));
+    if (t->kind == TK_IDENT) {
+        Ident id = ident_from_token(p, t);
+        if (id.len == 1 && id.data[0] == '_') {
+            arm->pat_kind = PAT_WILDCARD;
+            arm->pattern_span = t->span;
+            advance(p);
+            return true;
+        }
+        arm->pat_kind = PAT_ENUM;
+        arm->pattern_span = t->span;
+        arm->enum_name = id;
+        arm->enum_span = t->span;
+        advance(p);
+        if (!expect_kind(p, TK_COLONCOLON, "expected '::'", NULL)) {
+            return false;
+        }
+        t = peek(p);
+        if (t->kind != TK_IDENT) {
+            fail(p, E0202, t->span.offset, "expected variant name");
+            return false;
+        }
+        arm->variant = ident_from_token(p, t);
+        arm->variant_span = t->span;
+        advance(p);
+        if (peek(p)->kind == TK_LPAREN) {
+            PtrVec bind_idents = {NULL, 0, 0};
+            const Token *rp;
+            advance(p); /* ( */
+            t = peek(p);
+            if (t->kind == TK_RPAREN) {
+                fail(p, E0202, t->span.offset, "expected binding name");
+                return false;
+            }
+            while (true) {
+                const Token *bt = peek(p);
+                Ident *id_store;
+                if (bt->kind != TK_IDENT) {
+                    fail(p, E0202, bt->span.offset, "expected binding name");
+                    return false;
+                }
+                advance(p);
+                id_store = (Ident *)arena_alloc(p->arena, sizeof(Ident));
+                *id_store = ident_from_token(p, bt);
+                ptrvec_push(p, &bind_idents, id_store);
+                if (peek(p)->kind == TK_COMMA) {
+                    advance(p);
+                    continue;
+                }
+                if (peek(p)->kind == TK_RPAREN) {
+                    break;
+                }
+                fail(p, E0202, peek(p)->span.offset, "expected ',' or ')'");
+                return false;
+            }
+            rp = advance(p);
+            arm->rparen_offset = rp->span.offset;
+            arm->nbinds = bind_idents.len;
+            if (arm->nbinds > 0) {
+                size_t bi;
+                arm->binds = (Ident *)arena_alloc(
+                    p->arena, arm->nbinds * sizeof(Ident));
+                for (bi = 0; bi < arm->nbinds; bi++) {
+                    arm->binds[bi] = *(Ident *)bind_idents.items[bi];
+                }
+            }
+        }
+        return true;
+    }
+    if (t->kind == TK_KW_TRUE || t->kind == TK_KW_FALSE) {
+        arm->pat_kind = PAT_BOOL;
+        arm->pattern_span = t->span;
+        arm->bool_value = (t->kind == TK_KW_TRUE);
+        advance(p);
+        return true;
+    }
+    if (t->kind == TK_INT) {
+        arm->pat_kind = PAT_INT;
+        arm->pattern_span = t->span;
+        arm->int_neg = false;
+        arm->int_mag = t->int_value;
+        advance(p);
+        return true;
+    }
+    if (t->kind == TK_MINUS) {
+        const Token *num;
+        advance(p);
+        num = peek(p);
+        if (num->kind != TK_INT) {
+            fail(p, E0202, num->span.offset,
+                 "expected integer literal pattern");
+            return false;
+        }
+        arm->pat_kind = PAT_INT;
+        arm->pattern_span = t->span;
+        arm->int_neg = true;
+        arm->int_mag = num->int_value;
+        advance(p);
+        return true;
+    }
+    fail(p, E0201, t->span.offset, "expected match arm");
+    return false;
+}
+
+static bool parse_match_guard(Parser *p, MatchArm *arm, size_t expr_depth) {
+    if (peek(p)->kind != TK_KW_IF) {
+        return true;
+    }
+    {
+        const Token *if_tok = advance(p);
+        arm->guard_if_offset = if_tok->span.offset;
+    }
+    arm->guard = parse_expression(p, expr_depth);
+    return arm->guard != NULL;
+}
+
 static Stmt *parse_match(Parser *p, size_t depth) {
     const Token *kw = peek(p);
     Expr *scrutinee;
@@ -1571,7 +1693,6 @@ static Stmt *parse_match(Parser *p, size_t depth) {
     while (true) {
         const Token *t = peek(p);
         MatchArm arm;
-        memset(&arm, 0, sizeof(arm));
         if (t->kind == TK_RBRACE) {
             rb = t;
             advance(p);
@@ -1581,65 +1702,11 @@ static Stmt *parse_match(Parser *p, size_t depth) {
             fail(p, E0202, t->span.offset, "expected '}'");
             return NULL;
         }
-        if (t->kind != TK_IDENT) {
-            fail(p, E0201, t->span.offset, "expected match arm");
+        if (!parse_match_pattern(p, &arm)) {
             return NULL;
         }
-        arm.enum_name = ident_from_token(p, t);
-        arm.enum_span = t->span;
-        advance(p);
-        if (!expect_kind(p, TK_COLONCOLON, "expected '::'", NULL)) {
+        if (!parse_match_guard(p, &arm, 0)) {
             return NULL;
-        }
-        t = peek(p);
-        if (t->kind != TK_IDENT) {
-            fail(p, E0202, t->span.offset, "expected variant name");
-            return NULL;
-        }
-        arm.variant = ident_from_token(p, t);
-        arm.variant_span = t->span;
-        advance(p);
-        if (peek(p)->kind == TK_LPAREN) {
-            PtrVec bind_idents = {NULL, 0, 0};
-            const Token *rp;
-            advance(p); /* ( */
-            t = peek(p);
-            if (t->kind == TK_RPAREN) {
-                fail(p, E0202, t->span.offset, "expected binding name");
-                return NULL;
-            }
-            while (true) {
-                const Token *bt = peek(p);
-                Ident *id_store;
-                if (bt->kind != TK_IDENT) {
-                    fail(p, E0202, bt->span.offset, "expected binding name");
-                    return NULL;
-                }
-                advance(p);
-                id_store = (Ident *)arena_alloc(p->arena, sizeof(Ident));
-                *id_store = ident_from_token(p, bt);
-                ptrvec_push(p, &bind_idents, id_store);
-                if (peek(p)->kind == TK_COMMA) {
-                    advance(p);
-                    continue;
-                }
-                if (peek(p)->kind == TK_RPAREN) {
-                    break;
-                }
-                fail(p, E0202, peek(p)->span.offset, "expected ',' or ')'");
-                return NULL;
-            }
-            rp = advance(p);
-            arm.rparen_offset = rp->span.offset;
-            arm.nbinds = bind_idents.len;
-            if (arm.nbinds > 0) {
-                size_t bi;
-                arm.binds = (Ident *)arena_alloc(
-                    p->arena, arm.nbinds * sizeof(Ident));
-                for (bi = 0; bi < arm.nbinds; bi++) {
-                    arm.binds[bi] = *(Ident *)bind_idents.items[bi];
-                }
-            }
         }
         if (!expect_kind(p, TK_FATARROW, "expected '=>'", NULL)) {
             return NULL;
@@ -1660,7 +1727,87 @@ static Stmt *parse_match(Parser *p, size_t depth) {
     s->u.match_s.kw_offset = kw->span.offset;
     s->u.match_s.rbrace_offset = rb->span.offset;
     s->u.match_s.scrutinee_slot = 0;
+    s->u.match_s.scrutinee_is_temp = false;
     return s;
+}
+
+static Expr *parse_match_expr(Parser *p, size_t depth) {
+    const Token *kw = peek(p);
+    Expr *scrutinee;
+    ArmVec arms = {NULL, 0, 0};
+    const Token *rb = NULL;
+    Expr *e;
+    if (depth + 1 > AEGIR_MAX_EXPR_DEPTH) {
+        fail(p, E0205, kw->span.offset, "expression nesting limit exceeded");
+        return NULL;
+    }
+    advance(p); /* match */
+    if (!expect_kind(p, TK_LPAREN, "expected '('", NULL)) {
+        return NULL;
+    }
+    scrutinee = parse_expression(p, depth + 1);
+    if (scrutinee == NULL) {
+        return NULL;
+    }
+    if (!expect_kind(p, TK_RPAREN, "expected ')'", NULL)) {
+        return NULL;
+    }
+    if (!expect_kind(p, TK_LBRACE, "expected '{'", NULL)) {
+        return NULL;
+    }
+    if (peek(p)->kind != TK_RBRACE) {
+        while (true) {
+            MatchArm arm;
+            if (!parse_match_pattern(p, &arm)) {
+                return NULL;
+            }
+            if (!parse_match_guard(p, &arm, depth + 1)) {
+                return NULL;
+            }
+            if (!expect_kind(p, TK_FATARROW, "expected '=>'", NULL)) {
+                return NULL;
+            }
+            arm.value = parse_expression(p, depth + 1);
+            if (arm.value == NULL) {
+                return NULL;
+            }
+            armvec_push(p, &arms, arm);
+            if (peek(p)->kind == TK_COMMA) {
+                advance(p);
+                if (peek(p)->kind == TK_RBRACE) {
+                    fail(p, E0202, peek(p)->span.offset,
+                         "expected match arm");
+                    return NULL;
+                }
+                continue;
+            }
+            if (peek(p)->kind == TK_RBRACE) {
+                break;
+            }
+            fail(p, E0202, peek(p)->span.offset,
+                 "expected ',' or '}'");
+            return NULL;
+        }
+    }
+    rb = peek(p);
+    if (rb->kind != TK_RBRACE) {
+        fail(p, E0202, rb->span.offset, "expected '}'");
+        return NULL;
+    }
+    advance(p);
+    e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
+    memset(e, 0, sizeof(*e));
+    e->kind = EX_MATCH;
+    e->span.offset = kw->span.offset;
+    e->span.len = (rb->span.offset + rb->span.len) - kw->span.offset;
+    e->u.match_e.scrutinee = scrutinee;
+    e->u.match_e.arms = arms.items;
+    e->u.match_e.narms = arms.len;
+    e->u.match_e.kw_offset = kw->span.offset;
+    e->u.match_e.rbrace_offset = rb->span.offset;
+    e->u.match_e.scrutinee_slot = 0;
+    e->u.match_e.scrutinee_is_temp = false;
+    return e;
 }
 
 static bool parse_generic_param_decl(Parser *p, Ident **out_params,

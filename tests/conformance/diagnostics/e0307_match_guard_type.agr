@@ -1,0 +1,10 @@
+// test: e0307_match_guard_type
+// expect-error: E0307
+// expect-error-span: 7:14-7:15
+i32 main() {
+    i32 n = 1;
+    i32 x = match (n) {
+        _ if n => 1
+    };
+    return x;
+}

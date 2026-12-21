@@ -281,7 +281,6 @@ def main():
 
     # Deferred probes against the compiler when supplied.
     probes = {
-        "match_expression": "enum E { A } i32 main() { E e = E::A; i32 x = match (e) { E::A => { 1 } }; return x; }",
         "global_var": "i32 g = 1; i32 main() { return 0; }",
         "reference_field": "struct S { &i32 r; } i32 main() { return 0; }",
         "slice_type": "i32 main() { i32[] a = [1]; return 0; }",

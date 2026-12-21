@@ -1,0 +1,58 @@
+// test: match_exhaustiveness
+// expect: 1
+// expect: 20
+// expect: 30
+// expect: 2
+// expect: 2
+// expect: 3
+enum E {
+    A,
+    B,
+    C(i32)
+}
+i32 main() {
+    E e = E::A;
+    i32 x = match (e) {
+        E::A => 1,
+        _ => 2
+    };
+    print_i32(x);
+    print_nl();
+    bool b = false;
+    i32 y = match (b) {
+        true => 10,
+        false => 20
+    };
+    print_i32(y);
+    print_nl();
+    i32 z = match (b) {
+        _ => 30
+    };
+    print_i32(z);
+    print_nl();
+    i32 n = 7;
+    i32 w = match (n) {
+        7 if false => 1,
+        _ => 2
+    };
+    print_i32(w);
+    print_nl();
+    i32 g = match (n) {
+        7 if n < 0 => 1,
+        7 if n > 0 => 2,
+        7 => 3,
+        _ => 4
+    };
+    print_i32(g);
+    print_nl();
+    E e2 = E::C(4);
+    i32 q = match (e2) {
+        E::A => 1,
+        E::B => 2,
+        E::C(v) if v > 10 => v,
+        E::C(other) => other - 1
+    };
+    print_i32(q);
+    print_nl();
+    return 0;
+}

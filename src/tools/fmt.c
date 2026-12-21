@@ -572,6 +572,17 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                                can_merge_chars(last.s[last.len - 1], t->s[0]));
                 pending_close = false;
                 pending_do_close = false;
+                if (t->kind == FK_PUNCT && tok_text_is(t, ")")) {
+                    if (paren_depth > 0) {
+                        paren_depth--;
+                    }
+                } else if (t->kind == FK_PUNCT && tok_text_is(t, "]")) {
+                    if (bracket_depth > 0) {
+                        bracket_depth--;
+                    }
+                } else if (t->kind == FK_PUNCT && tok_text_is(t, "[")) {
+                    bracket_depth++;
+                }
                 if (t->kind == FK_PUNCT && tok_text_is(t, ";") &&
                     paren_depth == 0 && bracket_depth == 0) {
                     fmt_emit_line(&b, &line, indent, width);

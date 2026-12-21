@@ -12,14 +12,14 @@ harness run the checks). Budget increases require explicit justification in
 | Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
 | Keywords | 29 | 31 | 31 | 38 | 38 |
-| Grammar productions | 61 | 63 | 63 | 76 | 80 |
+| Grammar productions | 61 | 63 | 63 | 78 | 80 |
 | Builtin functions | 22 | 34 | 39 | 43 | 43 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 70 | 70 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 71 | 71 |
 | Runtime traps (`R####`) | 10 | 14 | 14 | 14 | 14 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
 | Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 238 / 13 (251 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 241 / 12 (253 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -64,6 +64,16 @@ while retaining `deferred.loop_forms` for `goto`, `defer`, and `for` loop
 contracts; `while`/`for` productions are extended in place and no builtins,
 traps, warnings, or prelude items are added. Budget justification is recorded
 in `spec/budgets.toml`.
+
+Match extensions (deferred match feature) add no keywords and two grammar
+productions (`match_expr`, `match_expr_arm`; `pattern` and `match_arm` are
+extended in place), plus one compile diagnostic (`E0356` match arm type
+mismatch); guards reuse `E0307`, pattern integer range reuses `E0317`, wrong
+enum patterns reuse `E0323`, duplicate/unreachable/incompatible arms and
+binding arity reuse `E0326`, non-exhaustiveness reuses `E0325`, duplicate
+bindings reuse `E0302`, and no builtins, traps, lint warnings, or prelude items
+are added. The deferred `deferred.match_extensions` row is removed and
+replaced by accepted rows; justification is recorded in `spec/budgets.toml`.
 
 M5 adds zero keywords and zero grammar productions: all M5 language additions
 are five runtime builtins (`fs_read_file`, `fs_write_file`, `fs_exists`,

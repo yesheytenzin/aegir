@@ -1,0 +1,11 @@
+// test: e0326_unreachable_after_wildcard
+// expect-error: E0326
+// expect-error-span: 8:9-8:10
+i32 main() {
+    i32 n = 1;
+    match (n) {
+        _ => { }
+        0 => { }
+    }
+    return 0;
+}

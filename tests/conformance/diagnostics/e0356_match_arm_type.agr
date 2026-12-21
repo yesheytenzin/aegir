@@ -1,0 +1,11 @@
+// test: e0356_match_arm_type
+// expect-error: E0356
+// expect-error-span: 7:14-7:15
+i32 main() {
+    i32 n = 1;
+    i32 x = match (n) {
+        0 => true,
+        _ => 2
+    };
+    return x;
+}

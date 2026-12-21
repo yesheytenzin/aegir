@@ -649,6 +649,7 @@ static bool sema_type_param_lookup(const Sema *s, Ident name, TypeId *out) {
 static TypeRef clone_typeref(Sema *s, const TypeRef *in);
 static Expr *clone_expr(Sema *s, const Expr *in);
 static Stmt *clone_stmt(Sema *s, const Stmt *in);
+static MatchArm *clone_match_arms(Sema *s, const MatchArm *in, size_t n);
 
 static TypeRef clone_typeref(Sema *s, const TypeRef *in) {
     TypeRef out = *in;
@@ -862,6 +863,14 @@ static Expr *clone_expr(Sema *s, const Expr *in) {
         }
         break;
     }
+    case EX_MATCH:
+        e->u.match_e.scrutinee = clone_expr(s, in->u.match_e.scrutinee);
+        e->u.match_e.narms = in->u.match_e.narms;
+        e->u.match_e.kw_offset = in->u.match_e.kw_offset;
+        e->u.match_e.rbrace_offset = in->u.match_e.rbrace_offset;
+        e->u.match_e.arms = clone_match_arms(s, in->u.match_e.arms,
+                                             in->u.match_e.narms);
+        break;
     }
     return e;
 }
@@ -955,38 +964,9 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
         st->u.match_s.narms = in->u.match_s.narms;
         st->u.match_s.kw_offset = in->u.match_s.kw_offset;
         st->u.match_s.rbrace_offset = in->u.match_s.rbrace_offset;
-        if (in->u.match_s.narms > 0) {
-            st->u.match_s.arms = (MatchArm *)arena_alloc(
-                s->arena, in->u.match_s.narms * sizeof(MatchArm));
-            for (i = 0; i < in->u.match_s.narms; i++) {
-                const MatchArm *ia = &in->u.match_s.arms[i];
-                MatchArm *oa = &st->u.match_s.arms[i];
-                memset(oa, 0, sizeof(*oa));
-                oa->enum_name = ia->enum_name;
-                oa->enum_span = ia->enum_span;
-                oa->variant = ia->variant;
-                oa->variant_span = ia->variant_span;
-                oa->rparen_offset = ia->rparen_offset;
-                oa->nbinds = ia->nbinds;
-                if (ia->nbinds > 0) {
-                    oa->binds = (Ident *)arena_alloc(
-                        s->arena, ia->nbinds * sizeof(Ident));
-                    memcpy(oa->binds, ia->binds,
-                           ia->nbinds * sizeof(Ident));
-                }
-                oa->ntype_args = ia->ntype_args;
-                if (ia->ntype_args > 0 && ia->type_args != NULL) {
-                    size_t ti;
-                    oa->type_args = (TypeRef *)arena_alloc(
-                        s->arena, ia->ntype_args * sizeof(TypeRef));
-                    for (ti = 0; ti < ia->ntype_args; ti++) {
-                        oa->type_args[ti] =
-                            clone_typeref(s, &ia->type_args[ti]);
-                    }
-                }
-                oa->body = clone_stmt(s, ia->body);
-            }
-        }
+        st->u.match_s.scrutinee_is_temp = false;
+        st->u.match_s.arms = clone_match_arms(s, in->u.match_s.arms,
+                                              in->u.match_s.narms);
         break;
     case ST_FOR:
         st->u.for_s.init = clone_stmt(s, in->u.for_s.init);
@@ -1023,6 +1003,50 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
         break;
     }
     return st;
+}
+
+static MatchArm *clone_match_arms(Sema *s, const MatchArm *in, size_t n) {
+    MatchArm *out;
+    size_t i;
+    if (n == 0 || in == NULL) {
+        return NULL;
+    }
+    out = (MatchArm *)arena_alloc(s->arena, n * sizeof(MatchArm));
+    for (i = 0; i < n; i++) {
+        const MatchArm *ia = &in[i];
+        MatchArm *oa = &out[i];
+        memset(oa, 0, sizeof(*oa));
+        oa->pat_kind = ia->pat_kind;
+        oa->pattern_span = ia->pattern_span;
+        oa->enum_name = ia->enum_name;
+        oa->enum_span = ia->enum_span;
+        oa->variant = ia->variant;
+        oa->variant_span = ia->variant_span;
+        oa->rparen_offset = ia->rparen_offset;
+        oa->bool_value = ia->bool_value;
+        oa->int_neg = ia->int_neg;
+        oa->int_mag = ia->int_mag;
+        oa->guard_if_offset = ia->guard_if_offset;
+        oa->nbinds = ia->nbinds;
+        if (ia->nbinds > 0) {
+            oa->binds = (Ident *)arena_alloc(
+                s->arena, ia->nbinds * sizeof(Ident));
+            memcpy(oa->binds, ia->binds, ia->nbinds * sizeof(Ident));
+        }
+        oa->ntype_args = ia->ntype_args;
+        if (ia->ntype_args > 0 && ia->type_args != NULL) {
+            size_t ti;
+            oa->type_args = (TypeRef *)arena_alloc(
+                s->arena, ia->ntype_args * sizeof(TypeRef));
+            for (ti = 0; ti < ia->ntype_args; ti++) {
+                oa->type_args[ti] = clone_typeref(s, &ia->type_args[ti]);
+            }
+        }
+        oa->guard = clone_expr(s, ia->guard);
+        oa->body = clone_stmt(s, ia->body);
+        oa->value = clone_expr(s, ia->value);
+    }
+    return out;
 }
 
 static TypeId intern_ref(Sema *s, TypeId inner, bool is_mut) {
@@ -2127,6 +2151,7 @@ static bool resolve_type(Sema *s, TypeRef *tr, bool allow_ref) {
 static bool synth(Sema *s, Expr *e, SType *out);
 static bool check_expr(Sema *s, Expr *e, TypeId want, DiagCode mismatch,
                        size_t mismatch_pos);
+static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out);
 
 static bool consume_value(Sema *s, Expr *e) {
     switch (e->kind) {
@@ -2356,6 +2381,23 @@ static bool check_expr(Sema *s, Expr *e, TypeId want, DiagCode mismatch,
         }
         set_real(e, want);
         return true;
+    }
+    if (e->kind == EX_MATCH) {
+        return check_match_expr(s, e, want, &st);
+    }
+    if (e->kind == EX_GROUP) {
+        Expr *inner = unwrap_group_expr(e);
+        if (inner != NULL && inner->kind == EX_MATCH) {
+            Expr *g = e;
+            if (!check_match_expr(s, inner, want, &st)) {
+                return false;
+            }
+            while (g != NULL && g->kind == EX_GROUP) {
+                set_real(g, want);
+                g = g->u.group.inner;
+            }
+            return true;
+        }
     }
     if (!synth(s, e, &st)) {
         return false;
@@ -3522,6 +3564,7 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         case EX_INDEX:
         case EX_ARRAY_LIT:
         case EX_TRY:
+        case EX_MATCH:
             diag_set(s->diag, E0352, e->span.offset,
                      "expression is not a compile-time constant");
             return false;
@@ -3667,6 +3710,8 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         return false;
     case EX_TRY:
         return synth_try(s, e, out);
+    case EX_MATCH:
+        return check_match_expr(s, e, TID_INVALID, out);
     }
     internal_error_fatal("unknown expression kind");
     return false;
@@ -4983,103 +5028,199 @@ static bool check_assign(Sema *s, Stmt *st) {
     return true;
 }
 
-static bool check_match(Sema *s, Stmt *st) {
-    Expr *scr = st->u.match_s.scrutinee;
-    TypeId sty;
-    uint32_t sslot;
+typedef struct MatchCoverage {
+    TypeKind kind;
+    TypeId scrut_ty;
     const EnumDecl *ed;
-    bool covered[SEMA_MAX_VARIANTS];
-    size_t pre_len;
-    uint8_t *pre_snap;
-    uint8_t *accum;
-    uint32_t match_borrow_id;
-    size_t ai;
+    bool variant_cov[SEMA_MAX_VARIANTS];
+    bool bool_cov[2];
+    bool wildcard_cov;
+    uint64_t *int_cov;
+    size_t int_cov_n;
+    size_t int_cov_cap;
+} MatchCoverage;
 
-    if (scr == NULL || scr->kind != EX_VAR) {
-        diag_set(s->diag, E0326, scr != NULL ? scr->span.offset
-                                             : st->u.match_s.kw_offset, NULL);
-        return false;
+typedef struct DeferredMatchArm {
+    MatchArm *arm;
+    bool is_float;
+} DeferredMatchArm;
+
+static bool match_scrutinee_type_ok(Sema *s, TypeId t) {
+    TypeKind k = type_kind(s, t);
+    return k == TY_ENUM || k == TY_BOOL || typekind_is_integer(k);
+}
+
+static void match_cov_init(MatchCoverage *cov, Sema *s, TypeId scrut_ty) {
+    memset(cov, 0, sizeof(*cov));
+    cov->scrut_ty = scrut_ty;
+    cov->kind = type_kind(s, scrut_ty);
+    if (cov->kind == TY_ENUM) {
+        cov->ed = enum_of_type(s, scrut_ty);
+        if (cov->ed == NULL || cov->ed->nvariants > SEMA_MAX_VARIANTS) {
+            internal_error_fatal("invalid enum declaration");
+        }
     }
-    {
-        ScopeEntry *ent = lookup_scope_value(s, scr->u.var.name);
-        if (ent == NULL || ent->cd != NULL) {
-            if (ent != NULL && ent->cd != NULL) {
-                diag_set(s->diag, E0326, scr->span.offset, NULL);
-            } else if (function_name_any(s, scr->u.var.name)) {
-                diag_set(s->diag, E0316, scr->u.var.name.offset, NULL);
-            } else {
-                diag_set(s->diag, E0301, scr->u.var.name.offset, NULL);
+}
+
+static void match_cov_free(MatchCoverage *cov) {
+    free(cov->int_cov);
+    cov->int_cov = NULL;
+    cov->int_cov_n = 0;
+    cov->int_cov_cap = 0;
+}
+
+static bool match_cov_complete(const MatchCoverage *cov) {
+    size_t i;
+    if (cov->wildcard_cov) {
+        return true;
+    }
+    if (cov->kind == TY_ENUM) {
+        for (i = 0; i < cov->ed->nvariants; i++) {
+            if (!cov->variant_cov[i]) {
+                return false;
             }
+        }
+        return true;
+    }
+    if (cov->kind == TY_BOOL) {
+        return cov->bool_cov[0] && cov->bool_cov[1];
+    }
+    return false;
+}
+
+static uint64_t match_int_bits(TypeId t, bool neg, uint64_t mag) {
+    if (mag == 0) {
+        neg = false;
+    }
+    if (t == TID_I32) {
+        int64_t v = neg ? -(int64_t)mag : (int64_t)mag;
+        return (uint64_t)(uint32_t)(int32_t)v;
+    }
+    if (t == TID_I64) {
+        int64_t v;
+        if (neg && mag == UINT64_C(9223372036854775808)) {
+            v = INT64_MIN;
+        } else {
+            v = neg ? -(int64_t)mag : (int64_t)mag;
+        }
+        return (uint64_t)v;
+    }
+    if (t == TID_U32) {
+        return mag & UINT64_C(0xFFFFFFFF);
+    }
+    return mag;
+}
+
+static bool match_cov_has_int(const MatchCoverage *cov, uint64_t bits) {
+    size_t i;
+    for (i = 0; i < cov->int_cov_n; i++) {
+        if (cov->int_cov[i] == bits) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void match_cov_add_int(MatchCoverage *cov, uint64_t bits) {
+    if (cov->int_cov_n == cov->int_cov_cap) {
+        size_t new_cap = cov->int_cov_cap == 0 ? 8u : cov->int_cov_cap * 2u;
+        uint64_t *tmp;
+        if (new_cap < cov->int_cov_cap ||
+            new_cap > SIZE_MAX / sizeof(uint64_t)) {
+            internal_error_fatal("match pattern table overflow");
+        }
+        tmp = (uint64_t *)realloc(cov->int_cov, new_cap * sizeof(uint64_t));
+        if (tmp == NULL) {
+            internal_error_fatal("out of memory in match checking");
+        }
+        cov->int_cov = tmp;
+        cov->int_cov_cap = new_cap;
+    }
+    cov->int_cov[cov->int_cov_n++] = bits;
+}
+
+static bool check_match_pattern(Sema *s, MatchArm *arm,
+                                MatchCoverage *cov) {
+    bool guarded = arm->guard != NULL;
+    switch (arm->pat_kind) {
+    case PAT_WILDCARD:
+        if (cov->wildcard_cov || match_cov_complete(cov)) {
+            diag_set(s->diag, E0326, arm->pattern_span.offset, NULL);
             return false;
         }
-        sty = ent->type;
-        sslot = ent->slot;
+        if (!guarded) {
+            cov->wildcard_cov = true;
+        }
+        return true;
+    case PAT_BOOL: {
+        size_t idx;
+        if (cov->scrut_ty != TID_BOOL) {
+            diag_set(s->diag, E0326, arm->pattern_span.offset,
+                     "bool pattern requires a bool scrutinee");
+            return false;
+        }
+        idx = arm->bool_value ? 1u : 0u;
+        if (cov->wildcard_cov || match_cov_complete(cov) ||
+            cov->bool_cov[idx]) {
+            diag_set(s->diag, E0326, arm->pattern_span.offset, NULL);
+            return false;
+        }
+        if (!guarded) {
+            cov->bool_cov[idx] = true;
+        }
+        return true;
     }
-    scr->local_slot = sslot;
-    set_real(scr, sty);
-    if (s->moved.items[sslot]) {
-        diag_set(s->diag, E0401, scr->u.var.name.offset, NULL);
-        return false;
+    case PAT_INT: {
+        uint64_t bits;
+        if (!type_is_integer_id(s, cov->scrut_ty)) {
+            diag_set(s->diag, E0326, arm->pattern_span.offset,
+                     "integer pattern requires an integer scrutinee");
+            return false;
+        }
+        if (!range_ok(cov->scrut_ty, arm->int_neg, arm->int_mag)) {
+            diag_set(s->diag, E0317, arm->pattern_span.offset, NULL);
+            return false;
+        }
+        bits = match_int_bits(cov->scrut_ty, arm->int_neg, arm->int_mag);
+        if (cov->wildcard_cov || match_cov_has_int(cov, bits)) {
+            diag_set(s->diag, E0326, arm->pattern_span.offset, NULL);
+            return false;
+        }
+        if (!guarded) {
+            match_cov_add_int(cov, bits);
+        }
+        return true;
     }
-    if (type_kind(s, sty) != TY_ENUM) {
-        diag_set(s->diag, E0326, scr->span.offset, NULL);
-        return false;
-    }
-    ed = enum_of_type(s, sty);
-    if (ed == NULL || ed->nvariants > SEMA_MAX_VARIANTS) {
-        internal_error_fatal("invalid enum declaration");
-    }
-    if (has_mut_borrow(s, sslot)) {
-        diag_set(s->diag, E0402, scr->u.var.name.offset, NULL);
-        return false;
-    }
-    memset(covered, 0, sizeof(covered));
-    st->u.match_s.scrutinee_slot = sslot;
-    match_borrow_id = add_borrow(s, sslot, false, true);
-    pre_len = s->local_types.len;
-    pre_snap = moved_snapshot(s, pre_len);
-    accum = (uint8_t *)xcalloc_or_fatal(pre_len == 0 ? 1 : pre_len, 1);
-
-    for (ai = 0; ai < st->u.match_s.narms; ai++) {
-        MatchArm *arm = &st->u.match_s.arms[ai];
+    case PAT_ENUM: {
         size_t vi;
         const VariantDecl *vd = NULL;
         size_t bi;
-        size_t arm_depth;
-
-        moved_restore(s, pre_len, pre_snap);
-
-        if (ident_eq(arm->enum_name, ed->name) == false) {
-            free(pre_snap);
-            free(accum);
-            remove_borrow_id(s, match_borrow_id);
+        if (cov->kind != TY_ENUM || cov->ed == NULL) {
+            diag_set(s->diag, E0326, arm->pattern_span.offset,
+                     "enum pattern requires an enum scrutinee");
+            return false;
+        }
+        if (!ident_eq(arm->enum_name, cov->ed->name)) {
             diag_set(s->diag, E0323, arm->enum_span.offset, NULL);
             return false;
         }
-        for (vi = 0; vi < ed->nvariants; vi++) {
-            if (ident_eq(ed->variants[vi].name, arm->variant)) {
-                vd = &ed->variants[vi];
+        for (vi = 0; vi < cov->ed->nvariants; vi++) {
+            if (ident_eq(cov->ed->variants[vi].name, arm->variant)) {
+                vd = &cov->ed->variants[vi];
                 break;
             }
         }
         if (vd == NULL) {
-            free(pre_snap);
-            free(accum);
-            remove_borrow_id(s, match_borrow_id);
             diag_set(s->diag, E0323, arm->variant_span.offset, NULL);
             return false;
         }
-        if (covered[vi]) {
-            free(pre_snap);
-            free(accum);
-            remove_borrow_id(s, match_borrow_id);
+        arm->variant_index = (uint32_t)vi;
+        if (cov->wildcard_cov || cov->variant_cov[vi] ||
+            match_cov_complete(cov)) {
             diag_set(s->diag, E0326, arm->variant_span.offset, NULL);
             return false;
         }
         if (arm->nbinds != vd->npayload) {
-            free(pre_snap);
-            free(accum);
-            remove_borrow_id(s, match_borrow_id);
             diag_set(s->diag, E0326, arm->variant_span.offset, NULL);
             return false;
         }
@@ -5087,37 +5228,154 @@ static bool check_match(Sema *s, Stmt *st) {
             size_t bj;
             for (bj = 0; bj < bi; bj++) {
                 if (ident_eq(arm->binds[bj], arm->binds[bi])) {
-                    free(pre_snap);
-                    free(accum);
-                    remove_borrow_id(s, match_borrow_id);
                     diag_set(s->diag, E0302, arm->binds[bi].offset, NULL);
                     return false;
                 }
             }
         }
-        covered[vi] = true;
-        arm->variant_index = (uint32_t)vi;
-        if (arm->nbinds > 0) {
-            arm->bind_slots = (uint32_t *)arena_alloc(
-                s->arena, arm->nbinds * sizeof(uint32_t));
-        } else {
-            arm->bind_slots = NULL;
+        if (!guarded) {
+            cov->variant_cov[vi] = true;
+        }
+        return true;
+    }
+    }
+    internal_error_fatal("unknown match pattern kind");
+    return false;
+}
+
+static bool prepare_match_scrutinee(Sema *s, Expr *scr, size_t kw_offset,
+                                    TypeId *out_ty, uint32_t *out_slot,
+                                    bool *out_is_temp,
+                                    uint32_t *out_borrow_id) {
+    *out_borrow_id = UINT32_MAX;
+    if (scr == NULL) {
+        diag_set(s->diag, E0326, kw_offset, NULL);
+        return false;
+    }
+    if (scr->kind == EX_VAR) {
+        TypeId ty;
+        uint32_t slot;
+        if (lookup_local(s, scr->u.var.name, &ty, &slot)) {
+            scr->local_slot = slot;
+            set_real(scr, ty);
+            if (s->moved.items[slot]) {
+                diag_set(s->diag, E0401, scr->u.var.name.offset, NULL);
+                return false;
+            }
+            if (!match_scrutinee_type_ok(s, ty)) {
+                diag_set(s->diag, E0326, scr->span.offset, NULL);
+                return false;
+            }
+            if (has_mut_borrow(s, slot)) {
+                diag_set(s->diag, E0402, scr->u.var.name.offset, NULL);
+                return false;
+            }
+            *out_ty = ty;
+            *out_slot = slot;
+            *out_is_temp = false;
+            *out_borrow_id = add_borrow(s, slot, false, true);
+            return true;
+        }
+    }
+    {
+        SType st;
+        if (!synth(s, scr, &st)) {
+            return false;
+        }
+        if (st.kind == SK_INTLIT || st.kind == SK_UNTYPED) {
+            if (!check_expr(s, scr, TID_I32, E0326, SIZE_MAX)) {
+                return false;
+            }
+            st = make_real(TID_I32);
+        } else if (st.kind == SK_FLOATLIT || st.kind == SK_UNTYPED_FLOAT) {
+            diag_set(s->diag, E0326, scr->span.offset,
+                     "match scrutinee must be an enum, bool, or integer");
+            return false;
+        } else if (st.kind == SK_REAL) {
+            if (!consume_value(s, scr)) {
+                return false;
+            }
+        }
+        if (!match_scrutinee_type_ok(s, st.type)) {
+            diag_set(s->diag, E0326, scr->span.offset, NULL);
+            return false;
+        }
+        *out_ty = st.type;
+        *out_slot = alloc_slot(s, st.type);
+        *out_is_temp = true;
+        return true;
+    }
+}
+
+static void match_arm_bind(Sema *s, MatchArm *arm, TypeId scrut_ty) {
+    const EnumDecl *ed;
+    const VariantDecl *vd;
+    size_t bi;
+    arm->bind_slots = NULL;
+    if (arm->pat_kind != PAT_ENUM) {
+        return;
+    }
+    ed = enum_of_type(s, scrut_ty);
+    if (ed == NULL || arm->variant_index >= ed->nvariants) {
+        internal_error_fatal("invalid match arm variant");
+    }
+    vd = &ed->variants[arm->variant_index];
+    if (arm->nbinds > 0) {
+        arm->bind_slots = (uint32_t *)arena_alloc(
+            s->arena, arm->nbinds * sizeof(uint32_t));
+    }
+    for (bi = 0; bi < arm->nbinds; bi++) {
+        TypeId bty = vd->payload[bi].resolved;
+        uint32_t bslot = alloc_slot(s, bty);
+        arm->bind_slots[bi] = bslot;
+        scope_add(s, &s->scopes[s->scope_count - 1], arm->binds[bi], bty,
+                  bslot);
+    }
+}
+
+static bool check_match(Sema *s, Stmt *st) {
+    Expr *scr = st->u.match_s.scrutinee;
+    TypeId sty = TID_INVALID;
+    uint32_t sslot = 0;
+    bool is_temp = false;
+    uint32_t match_borrow_id = UINT32_MAX;
+    MatchCoverage cov;
+    size_t pre_len;
+    uint8_t *pre_snap;
+    uint8_t *accum;
+    size_t ai;
+    bool ok = false;
+
+    if (!prepare_match_scrutinee(s, scr, st->u.match_s.kw_offset, &sty,
+                                 &sslot, &is_temp, &match_borrow_id)) {
+        return false;
+    }
+    st->u.match_s.scrutinee_slot = sslot;
+    st->u.match_s.scrutinee_is_temp = is_temp;
+    match_cov_init(&cov, s, sty);
+    pre_len = s->local_types.len;
+    pre_snap = moved_snapshot(s, pre_len);
+    accum = (uint8_t *)xcalloc_or_fatal(pre_len == 0 ? 1 : pre_len, 1);
+
+    for (ai = 0; ai < st->u.match_s.narms; ai++) {
+        MatchArm *arm = &st->u.match_s.arms[ai];
+        size_t bi;
+        moved_restore(s, pre_len, pre_snap);
+        if (!check_match_pattern(s, arm, &cov)) {
+            goto cleanup;
         }
         push_scope(s);
-        arm_depth = s->scope_count;
-        for (bi = 0; bi < arm->nbinds; bi++) {
-            TypeId bty = vd->payload[bi].resolved;
-            uint32_t bslot = alloc_slot(s, bty);
-            arm->bind_slots[bi] = bslot;
-            scope_add(s, &s->scopes[arm_depth - 1], arm->binds[bi], bty,
-                      bslot);
+        match_arm_bind(s, arm, sty);
+        if (arm->guard != NULL) {
+            if (!check_expr(s, arm->guard, TID_BOOL, E0307, SIZE_MAX)) {
+                pop_scope(s);
+                goto cleanup;
+            }
+            clear_temp_borrows(s);
         }
         if (!check_stmt(s, arm->body)) {
             pop_scope(s);
-            free(pre_snap);
-            free(accum);
-            remove_borrow_id(s, match_borrow_id);
-            return false;
+            goto cleanup;
         }
         pop_scope(s);
         for (bi = 0; bi < pre_len; bi++) {
@@ -5131,16 +5389,182 @@ static bool check_match(Sema *s, Stmt *st) {
             s->moved.items[ai] = 1;
         }
     }
+    if (!match_cov_complete(&cov)) {
+        diag_set(s->diag, E0325, st->u.match_s.kw_offset, NULL);
+        goto cleanup;
+    }
+    ok = true;
+
+cleanup:
     free(pre_snap);
     free(accum);
-    remove_borrow_id(s, match_borrow_id);
-    for (ai = 0; ai < ed->nvariants; ai++) {
-        if (!covered[ai]) {
-            diag_set(s->diag, E0325, st->u.match_s.kw_offset, NULL);
-            return false;
+    match_cov_free(&cov);
+    if (match_borrow_id != UINT32_MAX) {
+        remove_borrow_id(s, match_borrow_id);
+    }
+    return ok;
+}
+
+static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out) {
+    Expr *scr = e->u.match_e.scrutinee;
+    TypeId sty = TID_INVALID;
+    uint32_t sslot = 0;
+    bool is_temp = false;
+    uint32_t match_borrow_id = UINT32_MAX;
+    MatchCoverage cov;
+    DeferredMatchArm *deferred = NULL;
+    size_t ndeferred = 0;
+    size_t deferred_cap = 0;
+    TypeId rty = want;
+    size_t pre_len;
+    uint8_t *pre_snap;
+    uint8_t *accum;
+    size_t ai;
+    bool ok = false;
+
+    if (want == TID_VOID) {
+        diag_set(s->diag, E0356, e->span.offset,
+                 "match expression cannot have type void");
+        return false;
+    }
+    if (!prepare_match_scrutinee(s, scr, e->u.match_e.kw_offset, &sty,
+                                 &sslot, &is_temp, &match_borrow_id)) {
+        return false;
+    }
+    e->u.match_e.scrutinee_slot = sslot;
+    e->u.match_e.scrutinee_is_temp = is_temp;
+    match_cov_init(&cov, s, sty);
+    pre_len = s->local_types.len;
+    pre_snap = moved_snapshot(s, pre_len);
+    accum = (uint8_t *)xcalloc_or_fatal(pre_len == 0 ? 1 : pre_len, 1);
+
+    for (ai = 0; ai < e->u.match_e.narms; ai++) {
+        MatchArm *arm = &e->u.match_e.arms[ai];
+        size_t bi;
+        moved_restore(s, pre_len, pre_snap);
+        if (!check_match_pattern(s, arm, &cov)) {
+            goto cleanup;
+        }
+        push_scope(s);
+        match_arm_bind(s, arm, sty);
+        if (arm->guard != NULL) {
+            if (!check_expr(s, arm->guard, TID_BOOL, E0307, SIZE_MAX)) {
+                pop_scope(s);
+                goto cleanup;
+            }
+            clear_temp_borrows(s);
+        }
+        if (rty != TID_INVALID) {
+            if (!check_expr(s, arm->value, rty, E0356, SIZE_MAX)) {
+                pop_scope(s);
+                goto cleanup;
+            }
+        } else {
+            SType vst;
+            if (!synth(s, arm->value, &vst)) {
+                pop_scope(s);
+                goto cleanup;
+            }
+            if (vst.kind == SK_REAL) {
+                if (vst.type == TID_VOID) {
+                    diag_set(s->diag, E0356, arm->value->span.offset,
+                             "match expression arm cannot have type void");
+                    pop_scope(s);
+                    goto cleanup;
+                }
+                rty = vst.type;
+                if (!consume_value(s, arm->value)) {
+                    pop_scope(s);
+                    goto cleanup;
+                }
+            } else if (vst.kind == SK_INTLIT || vst.kind == SK_UNTYPED ||
+                       vst.kind == SK_FLOATLIT ||
+                       vst.kind == SK_UNTYPED_FLOAT) {
+                if (ndeferred == deferred_cap) {
+                    size_t new_cap = deferred_cap == 0 ? 8u
+                                                       : deferred_cap * 2u;
+                    DeferredMatchArm *tmp;
+                    if (new_cap < deferred_cap ||
+                        new_cap > SIZE_MAX / sizeof(DeferredMatchArm)) {
+                        pop_scope(s);
+                        internal_error_fatal(
+                            "match arm table overflow");
+                    }
+                    tmp = (DeferredMatchArm *)realloc(
+                        deferred, new_cap * sizeof(DeferredMatchArm));
+                    if (tmp == NULL) {
+                        pop_scope(s);
+                        internal_error_fatal(
+                            "out of memory in match checking");
+                    }
+                    deferred = tmp;
+                    deferred_cap = new_cap;
+                }
+                deferred[ndeferred].arm = arm;
+                deferred[ndeferred].is_float =
+                    (vst.kind == SK_FLOATLIT ||
+                     vst.kind == SK_UNTYPED_FLOAT);
+                ndeferred++;
+            }
+        }
+        pop_scope(s);
+        clear_temp_borrows(s);
+        for (bi = 0; bi < pre_len; bi++) {
+            if (s->moved.items[bi]) {
+                accum[bi] = 1;
+            }
         }
     }
-    return true;
+    if (!match_cov_complete(&cov)) {
+        diag_set(s->diag, E0325, e->u.match_e.kw_offset, NULL);
+        goto cleanup;
+    }
+    if (rty == TID_INVALID) {
+        bool first_float;
+        size_t di;
+        if (ndeferred == 0) {
+            diag_set(s->diag, E0356, e->span.offset,
+                     "match expression has no result type");
+            goto cleanup;
+        }
+        first_float = deferred[0].is_float;
+        for (di = 0; di < ndeferred; di++) {
+            if (deferred[di].is_float != first_float) {
+                diag_set(s->diag, E0356,
+                         deferred[di].arm->value->span.offset,
+                         "match arm type mismatch");
+                goto cleanup;
+            }
+        }
+        rty = first_float ? TID_F64 : TID_I32;
+    }
+    {
+        size_t di;
+        for (di = 0; di < ndeferred; di++) {
+            if (!check_expr(s, deferred[di].arm->value, rty, E0356,
+                            SIZE_MAX)) {
+                goto cleanup;
+            }
+        }
+    }
+    for (ai = 0; ai < pre_len; ai++) {
+        if (accum[ai]) {
+            s->moved.items[ai] = 1;
+        }
+    }
+    set_real(e, rty);
+    *out = make_real(rty);
+    ok = true;
+
+cleanup:
+    free(pre_snap);
+    free(accum);
+    free(deferred);
+    match_cov_free(&cov);
+    if (match_borrow_id != UINT32_MAX) {
+        remove_borrow_id(s, match_borrow_id);
+    }
+    return ok;
 }
 
 static bool sema_enter_loop(Sema *s, size_t pre_len, bool has_label,

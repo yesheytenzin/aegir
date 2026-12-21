@@ -1,0 +1,11 @@
+// test: e0326_pattern_type_mismatch
+// expect-error: E0326
+// expect-error-span: 7:9-7:10
+i32 main() {
+    i32 n = 1;
+    match (n) {
+        true => { }
+        _ => { }
+    }
+    return 0;
+}

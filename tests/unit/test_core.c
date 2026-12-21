@@ -1909,6 +1909,74 @@ static void test_string_ops(void) {
                           (size_t)(strstr(bad_assign, "[") - bad_assign)));
 }
 
+static void test_match_extensions(void) {
+    BcModule *m;
+    VmResult vr;
+    const char *err = NULL;
+    OptStats stats;
+    const char *ok_src =
+        "enum E { A, B(i32), C }\n"
+        "i32 main() {\n"
+        "    E e = E::B(20);\n"
+        "    i32 x = match (e) {\n"
+        "        E::A => 1,\n"
+        "        E::B(v) if v > 10 => v * 2,\n"
+        "        E::B(v) => v,\n"
+        "        _ => 0\n"
+        "    };\n"
+        "    bool b = true;\n"
+        "    i32 y = match (b) { true => 2, false => 0 };\n"
+        "    i32 z = match (x + y) { 42 => 42, _ => 0 };\n"
+        "    return z;\n"
+        "}\n";
+    const char *nonexh_src =
+        "i32 main() {\n"
+        "    i32 n = 1;\n"
+        "    i32 x = match (n) { 0 => 1 };\n"
+        "    return x;\n"
+        "}\n";
+    const char *guard_src =
+        "i32 main() {\n"
+        "    i32 n = 1;\n"
+        "    i32 x = match (n) { _ if n => 1 };\n"
+        "    return x;\n"
+        "}\n";
+    const char *arm_src =
+        "i32 main() {\n"
+        "    i32 n = 1;\n"
+        "    bool b = match (n) { _ => 1 };\n"
+        "    return 0;\n"
+        "}\n";
+    const char *dup_src =
+        "i32 main() {\n"
+        "    i32 n = 1;\n"
+        "    match (n) { _ => { } _ => { } }\n"
+        "    return 0;\n"
+        "}\n";
+
+    m = compile_text_module(ok_src, "unit_match_ok.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(bc_verify(m, &err));
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 42);
+        destroy_text_module(m);
+    }
+    CHECK(check_text_diag(nonexh_src, "unit_match_nonexh.agr", E0325,
+                          (size_t)(strstr(nonexh_src, "match (") -
+                                   nonexh_src)));
+    CHECK(check_text_diag(guard_src, "unit_match_guard.agr", E0307,
+                          (size_t)(strstr(guard_src, "if n =>") -
+                                   guard_src) + 3u));
+    CHECK(check_text_diag(arm_src, "unit_match_arm.agr", E0356,
+                          (size_t)(strstr(arm_src, "=> 1 }") -
+                                   arm_src) + 3u));
+    CHECK(check_text_diag(dup_src, "unit_match_dup.agr", E0326,
+                          (size_t)(strrchr(dup_src, '_') - dup_src)));
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -1933,6 +2001,7 @@ int main(void) {
     test_constants();
     test_string_ops();
     test_loop_forms_runtime();
+    test_match_extensions();
     if (test_m3_verify_and_spans() != 0) {
         failures++;
     }

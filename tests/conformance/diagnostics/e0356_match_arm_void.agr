@@ -1,0 +1,11 @@
+// test: e0356_match_arm_void
+// expect-error: E0356
+// expect-error-span: 8:14-8:15
+void notify() { }
+i32 main() {
+    i32 n = 1;
+    i32 x = match (n) {
+        _ => notify()
+    };
+    return x;
+}

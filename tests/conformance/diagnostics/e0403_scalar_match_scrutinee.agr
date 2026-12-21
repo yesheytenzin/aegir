@@ -1,0 +1,10 @@
+// test: e0403_scalar_match_scrutinee
+// expect-error: E0403
+// expect-error-span: 7:16-7:17
+i32 main() {
+    i32 n = 1;
+    match (n) {
+        _ => { n = 2; }
+    }
+    return 0;
+}

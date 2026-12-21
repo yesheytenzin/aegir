@@ -3,22 +3,28 @@
 # An increase requires an explicit RFC/complexity-report justification per
 # .agents/skills/simplicity-guard/SKILL.md.
 #
-# Deferred loop forms update justification
-# (compiler-frontend, spec-and-grammar, simplicity-guard):
+# Deferred loop forms and match extensions update justifications
+# (compiler-frontend, type-system, spec-and-grammar, diagnostics-and-errors,
+# simplicity-guard):
 #   - +2 reserved keywords (`loop`, `do`) => 38. They are the minimum syntax
 #     for the unconditional `loop { ... }` and post-test `do { ... } while
 #     (...)` loops with no contextual-keyword parsing; `break`/`continue`
 #     reuse existing keywords, and labels are contextual `IDENT ":"` before a
-#     loop. The bootstrap subset still excludes these forms.
-#   - +3 grammar productions (`loop_label`, `loop_stmt`, `do_stmt`) => 76
-#     (budget 80). `while_stmt`, `for_stmt`, `break_stmt`, and `continue_stmt`
-#     are extended in place for optional labels; `loop_label` is two-token
-#     lookahead and unambiguous before a loop keyword. Contracts on the new
-#     loops are rejected (E0355), so no `loop_clause` grammar change is added.
-#   - +2 compile diagnostics: `E0354` invalid loop label (unknown/duplicate
-#     label or label before a non-loop statement) => 69, and `E0355`
-#     contracts are only supported on while loops => 70. E0309 keeps its
-#     meaning for unlabeled break/continue outside loops.
+#     loop. The bootstrap subset still excludes these forms. Match extensions
+#     add no new keywords (wildcard `_` is an identifier in pattern position;
+#     `if` already exists for guards).
+#   - +3 grammar productions (`loop_label`, `loop_stmt`, `do_stmt`) => 76 plus
+#     +2 match productions (`match_expr`, `match_expr_arm`) => 78 (budget 80).
+#     `while_stmt`, `for_stmt`, `break_stmt`, and `continue_stmt` are extended
+#     in place for optional labels; `pattern` and `match_arm` are extended in
+#     place for wildcard/bool/integer/enum patterns and guards.
+#   - +3 compile diagnostics: `E0354` invalid loop label => 69, `E0355`
+#     contracts only on while loops => 70, and `E0356` match arm type mismatch
+#     => 71. Match guards reuse `E0307`, pattern integer range reuses `E0317`,
+#     wrong enum patterns reuse `E0323`, duplicate/unreachable/incompatible
+#     arms and binding arity reuse `E0326`, non-exhaustiveness reuses `E0325`,
+#     and duplicate bindings reuse `E0302`. E0309 keeps its meaning for
+#     unlabeled break/continue outside loops.
 #   - no new builtins, runtime traps, lint warnings, or prelude items.
 #
 # Deferred declarations and floats update justifications
@@ -141,7 +147,7 @@ schema = 1
 max_keywords = 38
 max_grammar_productions = 80
 max_builtin_functions = 43
-max_compile_diagnostics = 70
+max_compile_diagnostics = 71
 max_runtime_traps = 14
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,

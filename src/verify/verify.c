@@ -2692,6 +2692,21 @@ static bool expr_mutating_call(Verifier *v, Expr *e) {
         return false;
     case EX_TRY:
         return true;
+    case EX_MATCH:
+        if (expr_mutating_call(v, e->u.match_e.scrutinee)) {
+            return true;
+        }
+        for (i = 0; i < e->u.match_e.narms; i++) {
+            MatchArm *arm = &e->u.match_e.arms[i];
+            if (arm->guard != NULL &&
+                expr_mutating_call(v, arm->guard)) {
+                return true;
+            }
+            if (expr_mutating_call(v, arm->value)) {
+                return true;
+            }
+        }
+        return false;
     default:
         return false;
     }
@@ -4189,6 +4204,22 @@ static void weval_expr(ExtractCtx *x, FunctionDecl *caller, EntryEnv *ent,
         st->unsupported = true;
         return;
     }
+    case EX_MATCH: {
+        SymVal tmp;
+        size_t ai;
+        weval_expr(x, caller, ent, st, e->u.match_e.scrutinee, &tmp);
+        for (ai = 0; ai < e->u.match_e.narms; ai++) {
+            MatchArm *arm = &e->u.match_e.arms[ai];
+            if (arm->guard != NULL) {
+                weval_expr(x, caller, ent, st, arm->guard, &tmp);
+            }
+            weval_expr(x, caller, ent, st, arm->value, &tmp);
+        }
+        memset(out, 0, sizeof(*out));
+        state_invalidate_all(st, nslots);
+        st->unsupported = true;
+        return;
+    }
     case EX_STR:
     default:
         return;
@@ -4514,8 +4545,15 @@ static void walk_calls_stmt(ExtractCtx *x, FunctionDecl *caller,
                 }
             }
             if (!v->overflow) {
-                walk_calls_stmt(x, caller, ent, &arm_a,
-                                st->u.match_s.arms[ai].body);
+                MatchArm *arm = &st->u.match_s.arms[ai];
+                if (arm->guard != NULL) {
+                    for (i = 0; i < arm_a.n; i++) {
+                        SymVal tmp;
+                        weval_expr(x, caller, ent, &arm_a.items[i],
+                                   arm->guard, &tmp);
+                    }
+                }
+                walk_calls_stmt(x, caller, ent, &arm_a, arm->body);
             }
             v->overflow = false;
             olist_free(&arm_a);

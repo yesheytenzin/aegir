@@ -71,6 +71,30 @@ All notable changes to Aegir are documented here. Versions use
   warnings, or prelude items. The bootstrap subset still excludes the new
   loop forms, and the stage0 source pin was refreshed for the host `src/`
   changes (stage1/stage2/fixpoint and selfhost parity re-verified).
+- Match extensions (deferred match feature): match as an expression,
+  wildcard `_` patterns, bool literal patterns, integer literal patterns
+  (including negative literals, range-checked with `E0317`), and match guards
+  `pattern if expr => ...`. Match statements and expressions accept any
+  enum/bool/integer scrutinee expression (directly-named local variables keep
+  shared-borrow/no-move semantics; other expressions are evaluated once), and
+  match-expression arms are comma-separated expressions with consistent
+  non-void result typing (contextual expected type, else first concrete arm
+  type with untyped literal typing/defaults; `E0356` for arm mismatches/void
+  arms). Guards are bool (`E0307`), evaluate after payload bindings, and do not
+  contribute to exhaustiveness; unguarded coverage follows enum/bool/integer
+  rules (`E0325`), and duplicate/unreachable/incompatible patterns keep
+  `E0326`/`E0323`/`E0302`. Implemented across host parser/AST/sema/IR
+  lowering (existing bytecode ops only; verifier/optimizer/analyzer unchanged
+  except AST walkers), VM, native C emitter, Python reference interpreter
+  (including match-expression values and guard fallthrough), formatter
+  round-trip, LSP/lint/verify walkers, tree-sitter grammar/queries/corpus,
+  grammar EBNF, specs/features/budgets/errors/language/guide/bootstrap/
+  complexity docs, and conformance/diagnostic/optimizer/unit/tool/LSP tests.
+  Added `match_expr`/`match_expr_arm` productions and `E0356` (budgets: 78/80
+  productions, 71/71 compile diagnostics; no new keywords/builtins/traps/
+  warnings/prelude items); existing enum match statements and diagnostics are
+  preserved. The bootstrap subset compiler keeps its local-enum statement
+  match and does not accept the new match extensions.
 - Deferred declarations (module constants): top-level immutable compile-time
   constants `const NAME: Type = expr;` with mandatory explicit types (`bool`,
   `i32`, `i64`, `u32`, `u64`, `str`). Supported initializers are literals,

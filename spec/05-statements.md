@@ -310,7 +310,7 @@ The predicate `guarantees_return(S)` for a statement `S` is defined exactly as:
 | `while (c) B` | **false** (always; even `while (true)` is not analyzed) |
 | `loop B` | **false** (always; even `loop { return x; }` is not analyzed) |
 | `do B while (c)` | **false** (always; even a body that always returns is not analyzed) |
-| `match (e) { P => B, ... }` | **true** iff there is at least one arm and every arm body `B` satisfies `guarantees_return(B) == true` (match is exhaustive) |
+| `match (e) { P => B, ... }` | **true** iff there is at least one arm and every arm body `B` satisfies `guarantees_return(B) == true` (match is exhaustive; this conservative rule also applies to arms with guards, since all arms return regardless of which is selected) |
 | `LocalDecl`, `AssignStmt`, `ExprStmt`, `EmptyStmt`, `break`, `continue` | **false** |
 
 A non-`void` function body is a `Block`; it MUST satisfy
@@ -364,23 +364,35 @@ transfer statement.
 | unknown field / missing field / not struct | `E0320` / `E0321` / `E0322` |
 | invalid enum variant / invalid cast | `E0323` / `E0324` |
 | non-exhaustive match / invalid match | `E0325` / `E0326` |
+| match arm type mismatch | `E0356` |
 | reference type outside parameter/local/return / invalid field/payload type / invalid deref | `E0327` / `E0328` / `E0329` |
 | use of moved value / borrow conflict / assignment to borrowed value | `E0401` / `E0402` / `E0403` |
 | mutation through immutable ref / invalid borrow target / assign reference / move out of borrowed content / reference lifetime | `E0404` / `E0405` / `E0406` / `E0407` / `E0408` |
 
 ## §05.12 Match statements
 
-`match (scrutinee) { arm... }` is a statement whose scrutinee must be a local
-enum variable (§03.9, §04.14, §05.3). It evaluates no value and produces none.
-Arm bodies execute as ordinary statements; the matched arm's payload bindings
-are fresh Copy local variables scoped to that arm body. Move state after the
-match is the union of moves performed in any arm (conservatively: a variable is
-moved after the match if it was moved in at least one arm, even though only
-one arm executes at runtime). The scrutinee is shared-borrowed for arm
+`match (scrutinee) { pattern [if guard] => statement ... }` is a statement
+whose scrutinee MUST be an expression of enum, bool, or integer type (§03.9,
+§04.14, §03.4). It evaluates no value and produces none. Patterns are `_`
+(wildcard), bool literals, integer literals (optionally negated), and
+`Enum::Variant(payload bindings)`; each arm may carry a bool guard `if expr`
+that is evaluated after payload bindings are bound and falls through to the
+next arm when false (§03.9, §04.14). Arm bodies execute as ordinary statements;
+the matched arm's payload bindings are fresh local variables scoped to that
+arm's guard and body. Move state after the match is the union of moves
+performed in any arm (conservatively: a variable is moved after the match if
+it was moved in at least one arm, even though only one arm executes at
+runtime).
+
+A directly-named local variable scrutinee is shared-borrowed for arm
 checking/execution, so it cannot be assigned or mutably borrowed inside an
-arm. `break`/`continue` inside an arm apply to an enclosing `while`, if any;
-`return` returns from the function. Exhaustiveness is guaranteed statically so
-there is no runtime "no arm matched" trap.
+arm; a non-identifier scrutinee expression is evaluated once and does not
+extend a borrow of any local after evaluation. `break`/`continue` inside an
+arm apply to an enclosing `while`/`for`, if any; `return` returns from the
+function. Exhaustiveness over unguarded arms is guaranteed statically (§03.9)
+so there is no runtime "no arm matched" trap. A match expression (§03.9)
+shares these matching and guard rules but yields a typed value and uses
+comma-separated expression arms.
 
 ## §05.13 `for` statements
 

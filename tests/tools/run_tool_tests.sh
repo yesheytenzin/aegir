@@ -574,6 +574,29 @@ else
 fi
 check_rc fmt-loop-clean 0 "$LANG_BIN" fmt --check "$TMP/loopfmt.agr"
 
+# match extensions: wildcard/bool/int patterns, guards, match expression round-trip
+cat > "$TMP/matchfmt.agr" <<'AGR'
+enum E{A,B(i32)}
+i32 f(i32 n){return match(n){-1=>1,0 if n==0=>2,_=>3};}
+i32 g(E e){match(e){E::A=>{return 0;}E::B(v) if v>0=>{return v;}_=>{return -1;}}return 0;}
+i32 main(){print_i32(f(0)+g(E::B(2)));print_nl();return 0;}
+AGR
+check_rc fmt-match 0 "$LANG_BIN" fmt "$TMP/matchfmt.agr"
+cp "$TMP/matchfmt.agr" "$TMP/matchfmt1.agr"
+check_rc fmt-match-idempotent 0 "$LANG_BIN" fmt "$TMP/matchfmt.agr"
+if cmp -s "$TMP/matchfmt.agr" "$TMP/matchfmt1.agr" && \
+   grep -q 'match (n) {' "$TMP/matchfmt.agr" && \
+   grep -q -- '-1 => 1,' "$TMP/matchfmt.agr" && \
+   grep -q '0 if n == 0 => 2,' "$TMP/matchfmt.agr" && \
+   grep -q 'E::B(v) if v > 0 => {' "$TMP/matchfmt.agr" && \
+   "$LANG_BIN" fmt --check "$TMP/matchfmt.agr" >/dev/null 2>&1; then
+    pass fmt-match-roundtrip
+else
+    fail fmt-match-roundtrip "$(cat "$TMP/matchfmt.agr")"
+fi
+check_rc fmt-match-run 0 "$LANG_BIN" run "$TMP/matchfmt.agr"
+if printf '4\n' | cmp -s - "$TMP/out"; then pass fmt-match-output; else fail fmt-match-output "$(cat "$TMP/out")"; fi
+
 # ---------------- lint ----------------
 for spec in "w0101_unused W0101" "w0102_unreachable W0102" "w0103_ignored_result W0103" "w0104_redundant_cast W0104" "w0105_shadow W0105" "w0106_empty_block W0106" "w0199_bad_suppression W0199" "w0200_deprecated W0200"; do
     set -- $spec

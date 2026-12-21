@@ -1,0 +1,12 @@
+// test: e0326_duplicate_pattern_arm
+// expect-error: E0326
+// expect-error-span: 8:9-8:10
+i32 main() {
+    bool b = true;
+    match (b) {
+        true => { }
+        true => { }
+        false => { }
+    }
+    return 0;
+}

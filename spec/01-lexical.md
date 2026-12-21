@@ -99,7 +99,7 @@ digit      = "0".."9" ;
 * Identifiers are ASCII-only, are case-sensitive, and have a maximum length of
   **255 bytes**. An identifier token of 256 or more bytes is `E0105` at its
   first byte.
-* `_` alone is a valid identifier.
+* `_` alone is a valid identifier; in match pattern position a bare `_` is the wildcard pattern (§03.9).
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
 The following **38 keywords** are reserved and MUST NOT be used as identifiers:

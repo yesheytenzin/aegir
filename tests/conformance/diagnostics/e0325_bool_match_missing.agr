@@ -1,0 +1,10 @@
+// test: e0325_bool_match_missing
+// expect-error: E0325
+// expect-error-span: 6:5-6:6
+i32 main() {
+    bool b = true;
+    match (b) {
+        true => { }
+    }
+    return 0;
+}

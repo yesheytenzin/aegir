@@ -552,6 +552,30 @@ static void lint_expr(LintCtx *x, Expr *e) {
     case EX_TRY:
         lint_expr(x, e->u.try_expr.operand);
         break;
+    case EX_MATCH:
+        lint_expr(x, e->u.match_e.scrutinee);
+        for (i = 0; i < e->u.match_e.narms; i++) {
+            MatchArm *arm = &e->u.match_e.arms[i];
+            size_t bi;
+            push_scope_l(x);
+            for (bi = 0; bi < arm->nbinds; bi++) {
+                if (scope_shadowed(x, arm->binds[bi])) {
+                    (void)lint_push(&x->raw, "W0105",
+                                    "match binding shadows a variable in an outer scope",
+                                    arm->binds[bi].offset,
+                                    arm->binds[bi].len, false, 0, 0, NULL);
+                }
+                scope_add_l(x, arm->binds[bi]);
+                if (arm->bind_slots != NULL) {
+                    (void)add_decl(x, arm->binds[bi], arm->bind_slots[bi],
+                                   arm->binds[bi].offset);
+                }
+            }
+            lint_expr(x, arm->guard);
+            lint_expr(x, arm->value);
+            pop_scope_l(x);
+        }
+        break;
     case EX_INT:
     case EX_FLOAT:
     case EX_BOOL:
@@ -776,6 +800,7 @@ static void lint_stmt(LintCtx *x, Stmt *st, bool control_body) {
                                    arm->binds[bi].offset);
                 }
             }
+            lint_expr(x, arm->guard);
             lint_stmt(x, arm->body, false);
             pop_scope_l(x);
         }

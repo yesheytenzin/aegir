@@ -355,6 +355,8 @@ The following contexts supply the expected type and the mismatch code:
 | `return;` | allowed only in a `void` function | in a non-void function: `E0308` at `return` |
 | `return e;` | allowed only in a non-void function; `check(e, return_type, E0308)`; if the return type is a reference, `e` must be an externally-originated reference variable (§07.2) | in a `void` function: `E0308` at `return`; mismatch `E0308`; literal range `E0317`; escaping reference `E0408` at the expression start |
 | `if (e)` / `while (e)` | `check(e, bool, E0307)` | `E0307` at the condition expression |
+| match guard `pattern if e` | `check(e, bool, E0307)` | `E0307` at the guard expression start |
+| match expression arm value | each arm value has the match result type; when an expected type is supplied it becomes the result type, otherwise the first concrete arm type; untyped literal arms are checked against that type (§03.9) | `E0356` at the offending arm expression start |
 | expression statement `e;` | `synth(e)`; if result is `IntLit(n)` or `Untyped`, `check(e, i32, E0304)` (so `1 + 2;` is valid `i32`, and a literal > 2147483647 reports `E0317`); if result is `FloatLit` or `UntypedFloat`, `check(e, f64, E0304)` (so `1.5;` is valid `f64`, and an out-of-range float reports `E0353`); any real type or `void` is allowed and discarded | mismatch `E0304`; literal range `E0317`/`E0353` |
 | binary arithmetic / bitwise / shift / relational / equality / logical | operand rules in §03.3, §04.6, §04.20 | `E0314` at operator; literal range `E0317`/`E0353` |
 | call argument | `check(arg, param_type, E0306)` | `E0306`, or `E0317`/`E0353` for literal range |
@@ -649,36 +651,88 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
   * Arguments are evaluated left-to-right and the resulting enum value has the
     enum type. It is move-only (§07.1).
 
-### Match statement typing
+### Match typing (statements and expressions)
 
-`match (scrutinee) { Pattern => statement ... }`:
+`match (scrutinee) { pattern [if guard] => statement ... }` (match statement)
+and `match (scrutinee) { pattern [if guard] => expression, ... }` (match
+expression):
 
-* **Scrutinee:** MUST be a local variable identifier of an enum type. A
-  non-identifier scrutinee or non-enum type reports `E0326` at the scrutinee
-  expression start; undeclared names use `E0301`/`E0316`; a moved scrutinee
-  reports `E0401` at the scrutinee identifier; an active mutable borrow on it
-  reports `E0402`. Matching **does not move** the scrutinee: it borrows it
-  shared for the duration of the match arms (so assignment to it inside any
-  arm is `E0403`, further `&mut` borrow is `E0402`), and the scrutinee remains
-  usable after the match.
-* **Patterns:** `Enum::Variant` or `Enum::Variant(b1, ..., bn)`. `Enum` MUST
-  name the same enum as the scrutinee (`E0323` at the pattern's enum token if
-  not); `Variant` MUST exist in that enum (`E0323` at the variant token); the
-  number of bindings MUST equal the variant payload count (`E0326` at the
-  variant token); duplicate binding names in one arm are `E0302` at the second
-  binding token. If there are bindings, each is a fresh local variable of the
-  corresponding Copy payload type, scoped to that arm's body (after the scope
-  of the arm body ends, earlier bindings are visible again).
-* **Duplicate arms:** an arm for a variant already covered by an earlier arm
-  in the same match is `E0326` at the duplicate arm's variant token.
-* **Exhaustiveness:** every variant of the enum MUST have an arm; if any
-  variant is uncovered after all arms, report `E0325` at the `match` keyword.
-* **Arm bodies:** each arm body is checked in source order in its own scope
-  with the bindings visible. Arm bodies may contain `break`/`continue` if the
-  match is lexically inside a loop body; match does not create a loop.
-  Move-state merge across arms follows §07.3.
-* Match is a statement; its value is none (`void`-like) and it cannot appear
-  in expression position.
+* **Scrutinee:** MUST be an expression of enum, `bool`, or integer type
+  (`i32`/`i64`/`u32`/`u64`). Any other type (`str`, float, struct, array,
+  reference, `void`) reports `E0326` at the scrutinee expression start;
+  undeclared names use `E0301`/`E0316`; a moved scrutinee reports `E0401` at
+  the scrutinee identifier; an active mutable borrow reports `E0402`. When the
+  scrutinee is directly a local variable identifier, matching **does not
+  move** it: it is shared-borrowed for the duration of the match arms (so
+  assignment to it inside an arm is `E0403` and further `&mut` borrow is
+  `E0402`), and it remains usable after the match. Any other scrutinee
+  expression is evaluated once using normal expression move/borrow rules.
+* **Patterns:** A pattern MUST match the scrutinee type:
+  * `_` is the wildcard pattern and matches every value of the scrutinee type
+    without binding a variable.
+  * `true` / `false` are bool literal patterns and require a `bool` scrutinee.
+  * `[ "-" ] int_literal` is an integer literal pattern and requires an integer
+    scrutinee; the literal (including a folded leading `-`) MUST fit the
+    scrutinee integer type (`E0317` at the pattern start token). Matching
+    compares the value in the scrutinee integer type.
+  * `Enum::Variant` or `Enum::Variant(b1, ..., bn)` is an enum pattern and
+    requires an enum scrutinee. `Enum` MUST name the same enum as the
+    scrutinee (`E0323` at the pattern's enum token if not); `Variant` MUST
+    exist in that enum (`E0323` at the variant token); the number of bindings
+    MUST equal the variant payload count (`E0326` at the variant token);
+    duplicate binding names in one arm are `E0302` at the second binding
+    token. If there are bindings, each is a fresh local variable of the
+    corresponding Copy payload type, scoped to that arm's guard and body
+    (after the arm ends, earlier bindings are visible again).
+  * A pattern whose kind is incompatible with the scrutinee type reports
+    `E0326` at the pattern start token (enum name token for enum patterns).
+* **Guards:** an arm MAY include `if guard` before `=>`. The guard expression
+  is checked with expected type `bool` (`E0307` at the guard expression start)
+  and is evaluated after the pattern matches and after any payload bindings
+  are bound, before the arm body/value executes. A false guard causes matching
+  to continue with the next arm; bindings from a failed guard are not visible
+  outside that arm.
+* **Duplicate and unreachable arms:** an arm whose pattern is already covered
+  by an earlier unguarded arm (the same enum variant, bool value, or integer
+  value, any pattern after an unguarded `_`, or any arm after all enum variants
+  or both bool values are already covered) is `E0326` at the duplicate or
+  unreachable pattern token (the variant token for enum patterns, preserving
+  existing duplicate-arm behavior; otherwise the pattern start token). Arm
+  guards affect coverage: a guarded arm is not considered to cover its case,
+  so multiple guarded arms with the same pattern are allowed and a later
+  unguarded arm for that pattern is allowed.
+* **Exhaustiveness:** every runtime value of the scrutinee type MUST be
+  matched by at least one **unguarded** arm. For an enum scrutinee, every
+  variant MUST be covered by an unguarded enum arm or an unguarded `_`; for a
+  bool scrutinee, both `true` and `false` MUST be covered or an unguarded `_`
+  present; for an integer scrutinee, an unguarded `_` is required. If
+  coverage is incomplete after all arms, report `E0325` at the `match` keyword
+  (zero arms always fail this check). Guarded arms never contribute to
+  exhaustiveness.
+* **Statement arm bodies:** each arm body is checked in source order in its
+  own scope with its bindings visible; arm bodies may contain `break`/
+  `continue` if the match is inside a loop, and match does not create a loop.
+  Move-state merge across arms follows §07.3. Match statements are
+  exhaustive, guarantee a return only if every arm body guarantees a return
+  (§05.10), and produce no value.
+* **Match expression result typing:** every arm body is an expression that
+  MUST produce a value (a `void` arm is `E0356` at the arm expression start).
+  All arm expressions MUST have the same result type. When the surrounding
+  context supplies an expected type (for example a local initializer,
+  assignment RHS, return expression, call argument, or struct field value),
+  each arm is checked against that expected type. Otherwise the first arm
+  whose expression has a concrete type establishes the result type; untyped
+  literal arms are checked against it. If all arm expressions are untyped
+  integer literals the result defaults to `i32`; if all are untyped float
+  literals it defaults to `f64`. An arm expression whose type differs from the
+  result type (or a `void` arm) reports `E0356` at the offending arm
+  expression start; mixed untyped integer/float arms with no concrete type
+  report `E0356` at the first arm of the second kind. Move-state merge across
+  arms matches statement matches; the match result value is consumed by its
+  enclosing expression normally. Exhaustiveness guarantees exactly one arm is
+  selected at runtime.
+* Match expressions are not compile-time constants (`E0352` in constant
+  initializers) and contract clauses reject them (`E0333`).
 
 ## §03.10 Casts
 
@@ -716,7 +770,7 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
 | struct literal | struct type, all fields once, field types | `E0303`, `E0322`, `E0320`, `E0321`, `E0302`, `E0304`, `E0317` |
 | field access/assign | struct or `&`/`&mut` to struct, field exists, mutable where needed | `E0322`, `E0320`, `E0401`, `E0402`, `E0403`, `E0404`, `E0329` |
 | enum constructor | enum type, variant exists, arg count/types | `E0303`, `E0323`, `E0305`, `E0306`, `E0317` |
-| match | local enum scrutinee, valid unique exhaustive arms | `E0326`, `E0323`, `E0325`, `E0302`, `E0401`, `E0402` |
+| match statement/expression | enum/bool/integer scrutinee, compatible valid unique exhaustive arms, bool guards, consistent non-void expression arm types | `E0326`, `E0323`, `E0325`, `E0302`, `E0307`, `E0317`, `E0356`, `E0401`, `E0402` |
 | cast | bool/integer/float source, integer/float target | `E0303`, `E0324`, `E0327`, `E0317`, `E0353` |
 | borrow `&`/`&mut` | operand local identifier, not ref/moved, borrow conflicts | `E0405`, `E0401`, `E0402`, `E0301`, `E0316` |
 | deref `*` | operand any expression of reference type (local/parameter/returned call); Copy pointee for value read | `E0329`, `E0402`, `E0407`, `E0301`, `E0316` |
@@ -745,7 +799,7 @@ M1 adds:
 | `E0323` | invalid enum variant (unknown/wrong enum in constructor, pattern, or non-enum constructor type) | variant or enum name token |
 | `E0324` | invalid cast (source/target type) | `as` token |
 | `E0325` | non-exhaustive match | `match` keyword |
-| `E0326` | invalid match (non-identifier/non-enum scrutinee, duplicate arm, binding arity) | scrutinee start or variant token |
+| `E0326` | invalid match (unsupported scrutinee type, duplicate/unreachable arm, incompatible pattern kind, binding arity) | scrutinee start, pattern token, or variant token |
 | `E0327` | reference type is only allowed as a parameter, local, or return type | `&`/type start |
 | `E0328` | invalid field or payload type (not a Copy scalar built-in) | type token |
 | `E0329` | invalid dereference (non-reference/non-identifier operand) | `*` token |
@@ -758,6 +812,7 @@ M1 adds:
 | `E0407` | cannot move out of borrowed content (deref of non-Copy value) | `*` token |
 | `E0408` | reference may outlive its target (escaping return or unprovable local initializer) | return expression/initializer start |
 | `E0353` | floating-point literal overflows to infinity or nonzero underflows to zero in its contextual `f32`/`f64` type | literal start (including folded `-`) |
+| `E0356` | match arm type mismatch (void arm, inconsistent arm expression type, or mismatch with expected result type) | arm expression start |
 
 Exact positions and messages are normative in `spec/diagnostics.md`.
 

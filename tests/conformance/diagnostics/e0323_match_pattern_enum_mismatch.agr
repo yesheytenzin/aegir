@@ -1,0 +1,13 @@
+// test: e0323_match_pattern_enum_mismatch
+// expect-error: E0323
+// expect-error-span: 9:9-9:10
+enum E { A }
+enum F { B }
+i32 main() {
+    E e = E::A;
+    match (e) {
+        F::B => { }
+        E::A => { }
+    }
+    return 0;
+}

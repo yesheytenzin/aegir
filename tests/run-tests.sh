@@ -214,6 +214,7 @@ base_message() {
         E0353) echo "floating-point literal out of range for type" ;;
         E0354) echo "invalid loop label" ;;
         E0355) echo "contracts are only supported on while loops" ;;
+        E0356) echo "match arm type mismatch" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;

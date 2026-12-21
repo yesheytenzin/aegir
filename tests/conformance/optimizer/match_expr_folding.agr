@@ -1,0 +1,43 @@
+// test: optimizer match expression branch selection and check elision
+// expect: 10
+// expect: 20
+// expect: 30
+// expect: 9
+// expect: 0
+i32 pick(i32 n) {
+    return match (n) {
+        0 => 10,
+        1 if n == 1 => 20,
+        _ => 30
+    };
+}
+i64 bounded(i64 len) {
+    return match (len) {
+        0 => 100,
+        _ => len + 1
+    };
+}
+i32 main() {
+    i32 a = 0;
+    i32 b = 1;
+    i32 c = 5;
+    print_i32(pick(a));
+    print_nl();
+    print_i32(pick(b));
+    print_nl();
+    print_i32(pick(c));
+    print_nl();
+    i64 sum = 0;
+    for (i64 i = 0; i < 5; i = i + 1) {
+        sum = sum + (match (i) {
+            0 => 1, _ => 2
+        }
+        as i64);
+    }
+    print_i64(sum);
+    print_nl();
+    i64 bounded_v = bounded(4);
+    print_i64(bounded_v - 5);
+    print_nl();
+    return 0;
+}

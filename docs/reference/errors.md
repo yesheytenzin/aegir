@@ -57,6 +57,7 @@ explicitly.
 | Semantic (constants) | [E0352](#E0352) |
 | Semantic (floats) | [E0353](#E0353) |
 | Semantic (loop forms) | [E0354](#E0354) [E0355](#E0355) |
+| Semantic (match extensions) | [E0356](#E0356) |
 | Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) |
 
 ## Internal
@@ -1735,11 +1736,15 @@ Expected output:
 
 **Base message:** `non-exhaustive match`
 
-**Meaning:** a `match` statement has no arm for at least one variant of its
-enum scrutinee. Reported at the `match` keyword after all arms have been
-validated and checked. Spec: §03.9, §05.12.
+**Meaning:** a match statement or match expression has no unguarded arm
+covering at least one runtime value of its scrutinee type: an enum variant is
+uncovered with no unguarded `_`, a `bool` value is uncovered with no unguarded
+`_`, an integer scrutinee lacks an unguarded `_`, or there are zero arms.
+Guarded arms never contribute coverage. Reported at the `match` keyword after
+all arms have been validated and checked. Spec: §03.9, §04.14, §05.12.
 
-**When it fires:** after semantic checking of all arms of a match statement.
+**When it fires:** after semantic checking of all arms of a match statement or
+expression.
 
 **Trigger:**
 
@@ -1779,13 +1784,19 @@ Expected output:
 
 **Base message:** `invalid match`
 
-**Meaning:** a match scrutinee is not a local enum variable (non-identifier or
-non-enum type), an arm duplicates a variant already covered by an earlier arm,
-or a pattern binding count differs from the variant payload count. Reported at
-the scrutinee start (scrutinee errors), duplicate arm's variant token, or the
-arity-mismatched variant token. Spec: §03.9, §05.12.
+**Meaning:** a match scrutinee does not have enum, `bool`, or integer type; an
+arm duplicates an earlier unguarded pattern or is unreachable (same enum
+variant, bool/integer literal, any arm after an unguarded `_`, or an arm after
+all enum variants/bool values are covered); a pattern's kind is incompatible
+with the scrutinee type (for example a bool pattern on an integer scrutinee);
+or an enum pattern binding count differs from the variant payload count.
+Reported at the scrutinee start, the duplicate/unreachable pattern token
+(variant token for enum arms, pattern start token otherwise), the incompatible
+pattern start token, or the arity-mismatched variant token. Spec: §03.9,
+§04.14, §05.12.
 
-**When it fires:** during semantic checking of a match statement/pattern.
+**When it fires:** during semantic checking of a match statement/expression
+scrutinee or pattern.
 
 **Trigger:**
 
@@ -3481,6 +3492,53 @@ i32 main() {
 Expected output: `3`.
 
 Spec: §05.7, §05.15, §05.16, §13.3.
+
+### <a id="E0356"></a>E0356 — match arm type mismatch
+
+**Base message:** `match arm type mismatch`
+
+**Meaning:** a match-expression arm value has type `void`, conflicts with the
+contextual expected result type, or differs from the result type established
+by the first concrete arm; mixing untyped integer and float literal arms with
+no concrete arm type is also rejected. Reported at the offending arm's value
+expression start. Spec: §03.9, §04.14, §05.12.
+
+**When it fires:** during semantic checking of a match expression arm.
+
+**Trigger:**
+
+```agr,expect_error=E0356
+i32 main() {
+    i32 n = 1;
+    i32 x = match (n) {
+        0 => true,
+        _ => 2
+    };
+    return x;
+}
+```
+
+**Fix:** make every arm produce the same non-void result type.
+
+```agr
+i32 main() {
+    i32 n = 1;
+    i32 x = match (n) {
+        0 => 10,
+        _ => 2
+    };
+    print_i32(x); print_nl(); // expect: 2
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+2
+```
+
+Spec: §03.9, §04.14, §05.12.
 
 ### <a id="E0347"></a>E0347 — removed or changed syntax
 

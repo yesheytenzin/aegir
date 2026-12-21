@@ -129,6 +129,7 @@ DIAG_BASE = {
     "E0353": "floating-point literal out of range for type",
     "E0354": "invalid loop label",
     "E0355": "contracts are only supported on while loops",
+    "E0356": "match arm type mismatch",
 }
 
 BUILTIN_SIGS = {
@@ -949,17 +950,34 @@ class ContinueStmt:
         self.label_tok = label_tok
 
 
-class MatchArm:
-    __slots__ = ("enum_tok", "variant_tok", "bind_toks", "body",
-                 "variant_index", "bind_syms")
+class MatchPattern:
+    __slots__ = ("kind", "tok", "enum_tok", "variant_tok", "bind_toks",
+                 "bool_value", "int_neg", "int_value", "variant_index",
+                 "bind_syms")
 
-    def __init__(self, enum_tok, variant_tok, bind_toks, body):
+    def __init__(self, kind, tok, enum_tok=None, variant_tok=None,
+                 bind_toks=None, bool_value=False, int_neg=False,
+                 int_value=0):
+        self.kind = kind
+        self.tok = tok
         self.enum_tok = enum_tok
         self.variant_tok = variant_tok
-        self.bind_toks = bind_toks
-        self.body = body
+        self.bind_toks = bind_toks if bind_toks is not None else []
+        self.bool_value = bool_value
+        self.int_neg = int_neg
+        self.int_value = int_value
         self.variant_index = None
         self.bind_syms = []
+
+
+class MatchArm:
+    __slots__ = ("pattern", "guard", "body", "value")
+
+    def __init__(self, pattern, guard, body, value):
+        self.pattern = pattern
+        self.guard = guard
+        self.body = body
+        self.value = value
 
 
 class MatchStmt:
@@ -1193,6 +1211,15 @@ class Spawn(Expr):
         super().__init__((kw_tok.line, kw_tok.col))
         self.name_tok = name_tok
         self.args = args
+class MatchExpr(Expr):
+    __slots__ = ("kw_tok", "scrutinee", "arms", "close_tok")
+
+    def __init__(self, kw_tok, scrutinee, arms, close_tok):
+        super().__init__((kw_tok.line, kw_tok.col))
+        self.kw_tok = kw_tok
+        self.scrutinee = scrutinee
+        self.arms = arms
+        self.close_tok = close_tok
 
 
 # ---------------------------------------------------------------------------
@@ -1876,22 +1903,12 @@ class Parser:
         self.expect_punct(";")
         return ReturnStmt(tok, expr)
 
-    def parse_match(self, stmt_depth, block_depth):
-        kw = self.advance()  # match
-        self.expect_punct("(")
-        scrut = self.parse_expression(0)
-        self.expect_punct(")")
-        self.expect_punct("{")
-        arms = []
-        while True:
-            tok = self.cur
-            if tok.is_punct("}"):
-                close = self.advance()
-                break
-            if tok.kind == "EOF":
-                self.error("E0202", detail="expected '}'")
-            if tok.kind != "IDENT":
-                self.error("E0201", tok, detail="expected match arm")
+    def parse_pattern(self):
+        tok = self.cur
+        if tok.kind == "IDENT":
+            if tok.text == "_":
+                self.advance()
+                return MatchPattern("wildcard", tok)
             enum_tok = self.advance()
             self.expect_punct("::")
             if self.cur.kind != "IDENT":
@@ -1913,10 +1930,78 @@ class Parser:
                         break
                     self.error("E0202", detail="expected ',' or ')'")
                 self.advance()  # )
+            return MatchPattern("enum", enum_tok, enum_tok=enum_tok,
+                                variant_tok=variant_tok, bind_toks=binds)
+        if tok.kind == "BOOL":
+            self.advance()
+            return MatchPattern("bool", tok, bool_value=tok.value)
+        if tok.kind == "INT":
+            self.advance()
+            return MatchPattern("int", tok, int_neg=False,
+                                int_value=tok.value)
+        if tok.is_punct("-"):
+            minus = self.advance()
+            if self.cur.kind != "INT":
+                self.error("E0202", detail="expected integer literal pattern")
+            num = self.advance()
+            return MatchPattern("int", minus, int_neg=True,
+                                int_value=num.value)
+        self.error("E0201", tok, detail="expected match arm")
+
+    def parse_match_guard(self, depth):
+        if not self.cur.is_kw("if"):
+            return None
+        self.advance()
+        return self.parse_expression(depth)
+
+    def parse_match(self, stmt_depth, block_depth):
+        kw = self.advance()  # match
+        self.expect_punct("(")
+        scrut = self.parse_expression(0)
+        self.expect_punct(")")
+        self.expect_punct("{")
+        arms = []
+        while True:
+            tok = self.cur
+            if tok.is_punct("}"):
+                close = self.advance()
+                break
+            if tok.kind == "EOF":
+                self.error("E0202", detail="expected '}'")
+            pattern = self.parse_pattern()
+            guard = self.parse_match_guard(0)
             self.expect_punct("=>")
             body = self.parse_statement(stmt_depth + 1, block_depth)
-            arms.append(MatchArm(enum_tok, variant_tok, binds, body))
+            arms.append(MatchArm(pattern, guard, body, None))
         return MatchStmt(kw, scrut, arms, close)
+
+    def parse_match_expr(self, depth):
+        kw = self.advance()  # match
+        if depth + 1 > MAX_EXPR_DEPTH:
+            self.error("E0205", kw, detail="expression nesting depth exceeded")
+        self.expect_punct("(")
+        scrut = self.parse_expression(depth + 1)
+        self.expect_punct(")")
+        self.expect_punct("{")
+        arms = []
+        if not self.cur.is_punct("}"):
+            while True:
+                pattern = self.parse_pattern()
+                guard = self.parse_match_guard(depth + 1)
+                self.expect_punct("=>")
+                value = self.parse_expression(depth + 1)
+                arms.append(MatchArm(pattern, guard, None, value))
+                if self.cur.is_punct(","):
+                    self.advance()
+                    if self.cur.is_punct("}"):
+                        self.error("E0202", self.cur,
+                                   detail="expected match arm")
+                    continue
+                if self.cur.is_punct("}"):
+                    break
+                self.error("E0202", detail="expected ',' or '}'")
+        close = self.expect_punct("}")
+        return MatchExpr(kw, scrut, arms, close)
 
     def parse_expression(self, depth):
         return self.parse_or(depth)
@@ -2103,6 +2188,8 @@ class Parser:
                     self.error("E0202", detail="expected ',' or ']'")
             self.expect_punct("]")
             return ArrayLit(tok, items)
+        if tok.is_kw("match"):
+            return self.parse_match_expr(depth)
         if tok.is_kw("spawn"):
             self.advance()
             name = self.cur
@@ -2226,6 +2313,7 @@ class Sema:
         self.types = {}
         self.scopes = []
         self.const_scopes = []
+        self.lex_scopes = []
         self.current_fn = None
         self.loop_depth = 0
         self.loop_labels = []
@@ -3306,7 +3394,8 @@ class Sema:
         elif isinstance(item, EmptyStmt):
             pass
         elif isinstance(item, MatchStmt):
-            self.check_match(item)
+            self.check_match(item.scrutinee, item.arms, item.kw_tok, False,
+                             None)
         else:
             raise AssertionError("unknown statement node")
 
@@ -3525,69 +3614,192 @@ class Sema:
 
     # -- match -------------------------------------------------------------
 
-    def check_match(self, stmt):
-        scr = stmt.scrutinee
-        if not isinstance(scr, Var):
-            self.fail_pos("E0326", scr.pos)
-        sym, kind = self.lookup_lexical(scr.name)
-        if kind != "sym":
-            if kind == "const":
-                self.fail_pos("E0326", scr.pos)
-            if kind is None and self.in_function_namespace(scr.name):
-                self.fail_tok("E0316", scr.tok)
-            self.fail_tok("E0301", scr.tok)
-        if is_move_type(sym.typ) and not self.live.get(sym.id, True):
-            self.fail_tok("E0401", scr.tok)
-        if not is_enum_type(sym.typ):
-            self.fail_pos("E0326", scr.pos)
-        if self.borrow_m.get(sym.id, 0) > 0:
-            self.fail_tok("E0402", scr.tok)
-        scr.sym = sym
-        scr.typ = sym.typ
-        scrut_tid = sym.typ
-        ed = self.enums[scrut_tid[1]]
-        seen = [False] * len(ed.variants)
-        self.borrow_s[sym.id] = self.borrow_s.get(sym.id, 0) + 1
+    def is_match_scrut_type(self, T):
+        return T == "bool" or is_int_type(T) or is_enum_type(T)
+
+    def match_int_bits(self, T, neg, mag):
+        v = -mag if neg else mag
+        return int_bits(v, T)
+
+    def consume_expr_value(self, e):
+        if isinstance(e, Group):
+            self.consume_expr_value(e.inner)
+        elif isinstance(e, Field):
+            self.consume_field_value(e)
+
+    def check_match(self, scrut, arms, kw_tok, is_expr, want):
+        if is_expr and want == "void":
+            self.fail_tok("E0356", kw_tok,
+                          detail="match expression cannot have type void")
+        local_sym = None
+        scrut_ty = None
+        if isinstance(scrut, Var):
+            sym = self.lookup_value(scrut.name)
+            if sym is not None:
+                if is_move_type(sym.typ) and not self.live.get(sym.id, True):
+                    self.fail_tok("E0401", scrut.tok)
+                if not self.is_match_scrut_type(sym.typ):
+                    self.fail_pos("E0326", scrut.pos)
+                if self.borrow_m.get(sym.id, 0) > 0:
+                    self.fail_tok("E0402", scrut.tok)
+                scrut.sym = sym
+                scrut.typ = sym.typ
+                scrut_ty = sym.typ
+                local_sym = sym
+                self.borrow_s[sym.id] = self.borrow_s.get(sym.id, 0) + 1
+        if scrut_ty is None:
+            r = self.synth(scrut)
+            if r[0] in ("lit", "untyped"):
+                self.check(scrut, "i32", "E0326")
+                scrut_ty = "i32"
+            elif r[0] in ("flit", "ufloat"):
+                self.fail_pos(
+                    "E0326", scrut.pos,
+                    detail="match scrutinee must be an enum, bool, or integer")
+            else:
+                scrut_ty = r[1]
+                self.consume_expr_value(scrut)
+            if not self.is_match_scrut_type(scrut_ty):
+                self.fail_pos("E0326", scrut.pos)
+        if scrut_ty == "bool":
+            cov = {"kind": "bool", "bools": {False: False, True: False},
+                   "wild": False}
+        elif is_int_type(scrut_ty):
+            cov = {"kind": "int", "ints": set(), "wild": False}
+        else:
+            ed = self.enums[scrut_ty[1]]
+            cov = {"kind": "enum", "ed": ed,
+                   "seen": [False] * len(ed.variants), "wild": False}
+
+        def cov_complete():
+            if cov["wild"]:
+                return True
+            if cov["kind"] == "enum":
+                return all(cov["seen"])
+            if cov["kind"] == "bool":
+                return cov["bools"][False] and cov["bools"][True]
+            return False
+
         pre = self.snap()
         accum = dict(pre)
-        for arm in stmt.arms:
+        rty = want if is_expr else None
+        deferred = []
+        for arm in arms:
             self.restore(pre)
-            if arm.enum_tok.text != ed.name_tok.text:
-                self.fail_tok("E0323", arm.enum_tok)
-            vi = None
-            for j, vd in enumerate(ed.variants):
-                if vd.name_tok.text == arm.variant_tok.text:
-                    vi = j
-                    break
-            if vi is None:
-                self.fail_tok("E0323", arm.variant_tok)
-            if seen[vi]:
-                self.fail_tok("E0326", arm.variant_tok)
-            vd = ed.variants[vi]
-            if len(arm.bind_toks) != len(vd.payload):
-                self.fail_tok("E0326", arm.variant_tok)
-            seen[vi] = True
-            arm.variant_index = vi
+            pat = arm.pattern
+            guarded = arm.guard is not None
+            pat.bind_syms = []
+            if pat.kind == "wildcard":
+                if cov["wild"] or cov_complete():
+                    self.fail_tok("E0326", pat.tok)
+                if not guarded:
+                    cov["wild"] = True
+            elif pat.kind == "bool":
+                if scrut_ty != "bool":
+                    self.fail_tok(
+                        "E0326", pat.tok,
+                        detail="bool pattern requires a bool scrutinee")
+                key = pat.bool_value
+                if cov["wild"] or cov_complete() or cov["bools"][key]:
+                    self.fail_tok("E0326", pat.tok)
+                if not guarded:
+                    cov["bools"][key] = True
+            elif pat.kind == "int":
+                if not is_int_type(scrut_ty):
+                    self.fail_tok(
+                        "E0326", pat.tok,
+                        detail="integer pattern requires an integer scrutinee")
+                val = -pat.int_value if pat.int_neg else pat.int_value
+                if not range_ok(val, scrut_ty):
+                    self.fail_tok("E0317", pat.tok)
+                bits = self.match_int_bits(scrut_ty, pat.int_neg,
+                                           pat.int_value)
+                if cov["wild"] or bits in cov["ints"]:
+                    self.fail_tok("E0326", pat.tok)
+                if not guarded:
+                    cov["ints"].add(bits)
+            else:
+                if cov["kind"] != "enum":
+                    self.fail_tok(
+                        "E0326", pat.tok,
+                        detail="enum pattern requires an enum scrutinee")
+                ed = cov["ed"]
+                if pat.enum_tok.text != ed.name_tok.text:
+                    self.fail_tok("E0323", pat.enum_tok)
+                vi = None
+                for j, vd in enumerate(ed.variants):
+                    if vd.name_tok.text == pat.variant_tok.text:
+                        vi = j
+                        break
+                if vi is None:
+                    self.fail_tok("E0323", pat.variant_tok)
+                pat.variant_index = vi
+                vd = ed.variants[vi]
+                if cov["wild"] or cov["seen"][vi] or cov_complete():
+                    self.fail_tok("E0326", pat.variant_tok)
+                if len(pat.bind_toks) != len(vd.payload):
+                    self.fail_tok("E0326", pat.variant_tok)
+                if not guarded:
+                    cov["seen"][vi] = True
             self.push_scope()
-            arm.bind_syms = []
-            for bi, btok in enumerate(arm.bind_toks):
-                if btok.text in self.scopes[-1]:
-                    self.fail_tok("E0302", btok)
-                btyp = vd.payload[bi].resolved
-                bsym = Symbol(btok.text, btyp)
-                self.live[bsym.id] = True
-                self.borrow_s[bsym.id] = 0
-                self.borrow_m[bsym.id] = 0
-                self.scopes[-1][btok.text] = bsym
-                arm.bind_syms.append(bsym)
-            self.check_stmt(arm.body)
+            mark_n = len(self.marks)
+            if pat.kind == "enum":
+                vd = cov["ed"].variants[pat.variant_index]
+                for bi, btok in enumerate(pat.bind_toks):
+                    if btok.text in self.scopes[-1]:
+                        self.fail_tok("E0302", btok)
+                    btyp = vd.payload[bi].resolved
+                    bsym = Symbol(btok.text, btyp)
+                    self.live[bsym.id] = True
+                    self.borrow_s[bsym.id] = 0
+                    self.borrow_m[bsym.id] = 0
+                    self.scopes[-1][btok.text] = bsym
+                    pat.bind_syms.append(bsym)
+            if arm.guard is not None:
+                self.check(arm.guard, "bool", "E0307")
+                self.release_marks(mark_n)
+            if is_expr:
+                if rty is not None:
+                    self.check(arm.value, rty, "E0356")
+                else:
+                    r = self.synth(arm.value)
+                    if r[0] == "real":
+                        if r[1] == "void":
+                            self.fail_pos(
+                                "E0356", arm.value.pos,
+                                detail="match expression arm cannot have type void")
+                        rty = r[1]
+                        self.consume_expr_value(arm.value)
+                    elif r[0] in ("lit", "untyped"):
+                        deferred.append((arm, "int"))
+                    elif r[0] in ("flit", "ufloat"):
+                        deferred.append((arm, "float"))
+            else:
+                self.check_stmt(arm.body)
+            self.release_marks(mark_n)
             self.pop_scope()
             for k in pre:
                 accum[k] = accum[k] and self.live.get(k, pre[k])
-        self.borrow_s[sym.id] -= 1
-        if not all(seen):
-            self.fail_tok("E0325", stmt.kw_tok)
+        if local_sym is not None:
+            self.borrow_s[local_sym.id] -= 1
+        if not cov_complete():
+            self.fail_tok("E0325", kw_tok)
         self.live = accum
+        if not is_expr:
+            return None
+        if rty is None:
+            if not deferred:
+                self.fail_tok("E0356", kw_tok,
+                              detail="match expression has no result type")
+            first_float = deferred[0][1] == "float"
+            for arm, kind in deferred:
+                if (kind == "float") != first_float:
+                    self.fail_pos("E0356", arm.value.pos,
+                                  detail="match arm type mismatch")
+            rty = "f64" if first_float else "i32"
+        for arm, _kind in deferred:
+            self.check(arm.value, rty, "E0356")
+        return rty
 
     # -- expression typing -------------------------------------------------
 
@@ -3598,7 +3810,7 @@ class Sema:
                     "E0352", e.tok,
                     detail="function calls are not allowed in constant initializers")
             if isinstance(e, (Field, VariantCtor, StructLit, Borrow, Spawn,
-                              Index, ArrayLit, TryExpr)):
+                              Index, ArrayLit, TryExpr, MatchExpr)):
                 self.fail_pos("E0352", e.pos,
                               detail="expression is not a compile-time constant")
             if isinstance(e, Unary) and e.op == "*":
@@ -3885,6 +4097,11 @@ class Sema:
             return ("real", e.typ)
         if isinstance(e, ArrayLit):
             self.fail_tok("E0344", e.tok)
+        if isinstance(e, MatchExpr):
+            rty = self.check_match(e.scrutinee, e.arms, e.kw_tok, True,
+                                   None)
+            e.typ = rty
+            return ("real", rty)
         raise AssertionError("unknown expression node")
 
     def synth_spawn(self, e):
@@ -4318,6 +4535,10 @@ class Sema:
         e.typ = T
 
     def check(self, e, T, C):
+        if isinstance(e, MatchExpr):
+            rty = self.check_match(e.scrutinee, e.arms, e.kw_tok, True, T)
+            e.typ = T
+            return
         if isinstance(e, ArrayLit):
             self.check_array_lit(e, T, C)
             return
@@ -5268,17 +5489,7 @@ class Evaluator:
             v = self.eval_expr(stmt.scrutinee, env, depth)
             if isinstance(v, Ref):
                 v = v.cell.value
-            if not isinstance(v, EnumVal):
-                raise AssertionError("match scrutinee not enum")
-            arm = None
-            for a in stmt.arms:
-                if a.variant_index == v.tag:
-                    arm = a
-                    break
-            if arm is None:
-                raise AssertionError("exhaustive match arm missing")
-            for sym, pv in zip(arm.bind_syms, v.payload):
-                env[sym.id] = Cell(pv)
+            arm = self.eval_match_select(v, stmt.arms, env, depth)
             self.exec_stmt(arm.body, env, depth)
         else:
             raise AssertionError("unknown statement in evaluator")
@@ -5398,6 +5609,31 @@ class Evaluator:
         else:
             raise AssertionError("unknown assignment target")
 
+    def match_pattern_matches(self, v, pat):
+        if pat.kind == "wildcard":
+            return True
+        if pat.kind == "bool":
+            return v == pat.bool_value
+        if pat.kind == "int":
+            want = -pat.int_value if pat.int_neg else pat.int_value
+            return v == want
+        return isinstance(v, EnumVal) and v.tag == pat.variant_index
+
+    def eval_match_select(self, v, arms, env, depth):
+        for arm in arms:
+            pat = arm.pattern
+            if not self.match_pattern_matches(v, pat):
+                continue
+            if pat.kind == "enum":
+                for sym, pv in zip(pat.bind_syms, v.payload):
+                    env[sym.id] = Cell(pv)
+            if arm.guard is not None:
+                g = self.eval_expr(arm.guard, env, depth)
+                if not g:
+                    continue
+            return arm
+        raise AssertionError("exhaustive match arm missing")
+
     def eval_expr(self, e, env, depth):
         if e.folded_float is not None:
             return e.folded_float
@@ -5419,6 +5655,12 @@ class Evaluator:
             if is_array_type(e.typ):
                 return list(v)
             return v
+        if isinstance(e, MatchExpr):
+            v = self.eval_expr(e.scrutinee, env, depth)
+            if isinstance(v, Ref):
+                v = v.cell.value
+            arm = self.eval_match_select(v, e.arms, env, depth)
+            return self.eval_expr(arm.value, env, depth)
         if isinstance(e, Group):
             return self.eval_expr(e.inner, env, depth)
         if isinstance(e, Field):

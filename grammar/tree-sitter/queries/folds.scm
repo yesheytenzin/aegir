@@ -2,4 +2,5 @@
 (struct_decl) @fold
 (enum_decl) @fold
 (match_stmt) @fold
+(match_expr) @fold
 (block_comment) @fold

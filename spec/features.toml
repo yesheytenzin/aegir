@@ -566,10 +566,26 @@ status = "accepted"
 
 [[feature]]
 id = "syntax.match_stmt"
-summary = "match (local_enum) { Pattern => statement ... } statement with exhaustive arms and payload bindings"
+summary = "match (scrutinee) { pattern [if guard] => statement ... } statement over enum/bool/integer scrutinees with exhaustive arms, payload bindings, wildcard/literal patterns, and guards"
 spec = ["02.3", "03.9", "04.14", "05.12"]
 grammar_rules = ["match_stmt", "match_arm", "pattern"]
-tests = ["tests/conformance/types/enums_match.agr", "tests/conformance/diagnostics/e0325_non_exhaustive_match.agr", "tests/conformance/diagnostics/e0326_invalid_match.agr", "tests/conformance/diagnostics/e0326_duplicate_arm.agr"]
+tests = ["tests/conformance/types/enums_match.agr", "tests/conformance/semantics/match_patterns.agr", "tests/conformance/types/match_exhaustiveness.agr", "tests/conformance/diagnostics/e0325_non_exhaustive_match.agr", "tests/conformance/diagnostics/e0326_invalid_match.agr", "tests/conformance/diagnostics/e0326_duplicate_arm.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.match_patterns"
+summary = "Match patterns: wildcard _, bool literals, integer literals (including negative), enum variant payload bindings, and bool match guards"
+spec = ["02.3", "03.9", "04.14", "05.12"]
+grammar_rules = ["match_arm", "match_expr_arm", "pattern"]
+tests = ["tests/conformance/semantics/match_patterns.agr", "tests/conformance/types/match_exhaustiveness.agr", "tests/conformance/diagnostics/e0307_match_guard_type.agr", "tests/conformance/diagnostics/e0317_match_pattern_range.agr", "tests/conformance/diagnostics/e0323_match_pattern_enum_mismatch.agr", "tests/conformance/diagnostics/e0302_duplicate_match_binding.agr", "tests/conformance/diagnostics/e0326_pattern_type_mismatch.agr", "tests/conformance/diagnostics/e0326_duplicate_pattern_arm.agr", "tests/conformance/diagnostics/e0326_unreachable_after_wildcard.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.match_expr"
+summary = "Match as an expression: match (scrutinee) { pattern [if guard] => expression, ... } with comma-separated expression arms and typed result"
+spec = ["02.3", "02.4", "03.9", "04.14", "05.12"]
+grammar_rules = ["match_expr", "match_expr_arm", "primary_expr"]
+tests = ["tests/conformance/semantics/match_expressions.agr", "tests/conformance/optimizer/match_expr_folding.agr", "tests/conformance/diagnostics/e0356_match_arm_type.agr", "tests/conformance/diagnostics/e0356_match_arm_void.agr", "tests/conformance/diagnostics/e0356_match_arm_inconsistent.agr", "tests/conformance/diagnostics/e0356_match_expr_context.agr"]
 status = "accepted"
 
 [[feature]]
@@ -606,10 +622,10 @@ status = "accepted"
 
 [[feature]]
 id = "types.match_exhaustiveness"
-summary = "Match requires a local enum scrutinee, exact payload binding count, no duplicate arms, all variants covered; match does not move scrutinee"
+summary = "Match typing: enum/bool/integer scrutinees, exact payload binding count, compatibility, duplicate/unreachable arms, guards excluded from coverage, exhaustive enum/bool/integer patterns, match-expression result typing, and shared-borrow/no-move local scrutinee semantics"
 spec = ["03.9", "03.11", "04.14", "05.12"]
 grammar_rules = []
-tests = ["tests/conformance/types/enums_match.agr", "tests/conformance/diagnostics/e0325_non_exhaustive_match.agr", "tests/conformance/diagnostics/e0326_invalid_match.agr", "tests/conformance/diagnostics/e0326_duplicate_arm.agr", "tests/conformance/diagnostics/e0323_invalid_variant.agr"]
+tests = ["tests/conformance/types/enums_match.agr", "tests/conformance/semantics/match_patterns.agr", "tests/conformance/semantics/match_expressions.agr", "tests/conformance/types/match_exhaustiveness.agr", "tests/conformance/diagnostics/e0325_non_exhaustive_match.agr", "tests/conformance/diagnostics/e0325_bool_match_missing.agr", "tests/conformance/diagnostics/e0325_int_match_missing_wildcard.agr", "tests/conformance/diagnostics/e0325_guard_not_exhaustive.agr", "tests/conformance/diagnostics/e0326_invalid_match.agr", "tests/conformance/diagnostics/e0326_duplicate_arm.agr", "tests/conformance/diagnostics/e0326_duplicate_pattern_arm.agr", "tests/conformance/diagnostics/e0326_unreachable_after_wildcard.agr", "tests/conformance/diagnostics/e0326_pattern_type_mismatch.agr", "tests/conformance/diagnostics/e0323_invalid_variant.agr", "tests/conformance/diagnostics/e0403_scalar_match_scrutinee.agr"]
 status = "accepted"
 
 [[feature]]
@@ -657,7 +673,7 @@ id = "memory.borrows"
 summary = "Shared/unique borrow conflicts, temporary borrow lifetimes, reborrow of reference parameters, match scrutinee shared borrow"
 spec = ["04.5", "04.15", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/memory/borrows.agr", "tests/conformance/diagnostics/e0402_borrow_conflict.agr", "tests/conformance/diagnostics/e0402_mut_borrow_twice.agr", "tests/conformance/diagnostics/e0403_assignment_to_borrowed.agr", "tests/conformance/diagnostics/e0405_borrow_ref_param.agr"]
+tests = ["tests/conformance/memory/borrows.agr", "tests/conformance/diagnostics/e0402_borrow_conflict.agr", "tests/conformance/diagnostics/e0402_mut_borrow_twice.agr", "tests/conformance/diagnostics/e0403_assignment_to_borrowed.agr", "tests/conformance/diagnostics/e0403_scalar_match_scrutinee.agr", "tests/conformance/diagnostics/e0405_borrow_ref_param.agr"]
 status = "accepted"
 
 [[feature]]
@@ -814,7 +830,7 @@ id = "diag.E0302"
 summary = "Duplicate declaration in same scope or duplicate top-level function/builtin name"
 spec = ["09.2", "03.6"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0302_duplicate_declaration.agr", "tests/conformance/diagnostics/e0302_builtin_redeclare.agr", "tests/conformance/diagnostics/e0302_duplicate_function.agr", "tests/conformance/diagnostics/e0302_duplicate_type.agr", "tests/conformance/diagnostics/e0302_duplicate_field.agr", "tests/conformance/diagnostics/e0302_duplicate_literal_field.agr", "tests/conformance/diagnostics/e0302_const_duplicate.agr", "tests/conformance/diagnostics/e0302_block_const_duplicate.agr"]
+tests = ["tests/conformance/diagnostics/e0302_duplicate_declaration.agr", "tests/conformance/diagnostics/e0302_builtin_redeclare.agr", "tests/conformance/diagnostics/e0302_duplicate_function.agr", "tests/conformance/diagnostics/e0302_duplicate_type.agr", "tests/conformance/diagnostics/e0302_duplicate_field.agr", "tests/conformance/diagnostics/e0302_duplicate_literal_field.agr", "tests/conformance/diagnostics/e0302_const_duplicate.agr", "tests/conformance/diagnostics/e0302_block_const_duplicate.agr", "tests/conformance/diagnostics/e0302_duplicate_match_binding.agr"]
 status = "accepted"
 
 [[feature]]
@@ -854,7 +870,7 @@ id = "diag.E0307"
 summary = "Condition must have type bool"
 spec = ["09.2", "03.4"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0307_non_bool_condition.agr"]
+tests = ["tests/conformance/diagnostics/e0307_non_bool_condition.agr", "tests/conformance/diagnostics/e0307_match_guard_type.agr"]
 status = "accepted"
 
 [[feature]]
@@ -934,7 +950,7 @@ id = "diag.E0317"
 summary = "Integer literal out of range for its contextual type"
 spec = ["09.2", "03.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0317_literal_out_of_range.agr", "tests/conformance/diagnostics/e0317_neg_literal_range.agr", "tests/conformance/diagnostics/e0317_const_range.agr", "tests/conformance/diagnostics/e0317_block_const_range.agr"]
+tests = ["tests/conformance/diagnostics/e0317_literal_out_of_range.agr", "tests/conformance/diagnostics/e0317_neg_literal_range.agr", "tests/conformance/diagnostics/e0317_const_range.agr", "tests/conformance/diagnostics/e0317_block_const_range.agr", "tests/conformance/diagnostics/e0317_match_pattern_range.agr"]
 status = "accepted"
 
 [[feature]]
@@ -982,7 +998,7 @@ id = "diag.E0323"
 summary = "Invalid enum variant, enum path, or pattern enum mismatch"
 spec = ["09.2", "03.9"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0323_invalid_variant.agr"]
+tests = ["tests/conformance/diagnostics/e0323_invalid_variant.agr", "tests/conformance/diagnostics/e0323_match_pattern_enum_mismatch.agr"]
 status = "accepted"
 
 [[feature]]
@@ -998,7 +1014,7 @@ id = "diag.E0325"
 summary = "Non-exhaustive match"
 spec = ["09.2", "03.9"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0325_non_exhaustive_match.agr"]
+tests = ["tests/conformance/diagnostics/e0325_non_exhaustive_match.agr", "tests/conformance/diagnostics/e0325_bool_match_missing.agr", "tests/conformance/diagnostics/e0325_int_match_missing_wildcard.agr", "tests/conformance/diagnostics/e0325_guard_not_exhaustive.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1006,7 +1022,7 @@ id = "diag.E0326"
 summary = "Invalid match (scrutinee, duplicate arm, binding arity)"
 spec = ["09.2", "03.9"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0326_invalid_match.agr", "tests/conformance/diagnostics/e0326_duplicate_arm.agr"]
+tests = ["tests/conformance/diagnostics/e0326_invalid_match.agr", "tests/conformance/diagnostics/e0326_duplicate_arm.agr", "tests/conformance/diagnostics/e0326_duplicate_pattern_arm.agr", "tests/conformance/diagnostics/e0326_unreachable_after_wildcard.agr", "tests/conformance/diagnostics/e0326_pattern_type_mismatch.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1054,7 +1070,7 @@ id = "diag.E0403"
 summary = "Assignment to borrowed value"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0403_assignment_to_borrowed.agr", "tests/conformance/diagnostics/e0403_assign_shared_borrowed_local.agr", "tests/conformance/diagnostics/e0403_field_assign_borrowed_local.agr"]
+tests = ["tests/conformance/diagnostics/e0403_assignment_to_borrowed.agr", "tests/conformance/diagnostics/e0403_assign_shared_borrowed_local.agr", "tests/conformance/diagnostics/e0403_field_assign_borrowed_local.agr", "tests/conformance/diagnostics/e0403_scalar_match_scrutinee.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1304,7 +1320,7 @@ id = "tooling.optimizer"
 summary = "Verified CFG optimizer: range/flow proofs (overflow/division/fixed-bounds elision), small-function inlining, folding/DCE, local copy/scalar replacement, per-function check elided/retained stats, --no-check-elision, verifier before/after every pass, trap-preserving equivalence gate"
 spec = ["12.3"]
 grammar_rules = []
-tests = ["tests/conformance/optimizer/check_elision.agr", "tests/conformance/optimizer/aggregate_copy_mutation.agr", "tests/conformance/optimizer/local_copy_invalidation.agr", "tests/conformance/optimizer/check_elision_edges.agr", "tests/conformance/optimizer/trap_inline_div.agr", "tests/conformance/optimizer/trap_overflow_branch.agr", "tests/conformance/optimizer/trap_bounds_after_copy.agr", "tests/conformance/optimizer/trap_inline_bounds.agr", "tests/conformance/optimizer/trap_neg_min_inline.agr", "tests/conformance/optimizer/bitwise_folding.agr", "tests/conformance/runtime/bitwise_shift_literal_trap.agr"]
+tests = ["tests/conformance/optimizer/check_elision.agr", "tests/conformance/optimizer/aggregate_copy_mutation.agr", "tests/conformance/optimizer/local_copy_invalidation.agr", "tests/conformance/optimizer/check_elision_edges.agr", "tests/conformance/optimizer/trap_inline_div.agr", "tests/conformance/optimizer/trap_overflow_branch.agr", "tests/conformance/optimizer/trap_bounds_after_copy.agr", "tests/conformance/optimizer/trap_inline_bounds.agr", "tests/conformance/optimizer/trap_neg_min_inline.agr", "tests/conformance/optimizer/bitwise_folding.agr", "tests/conformance/optimizer/match_expr_folding.agr", "tests/conformance/runtime/bitwise_shift_literal_trap.agr"]
 status = "accepted"
 note = "Covered by tests/unit/test_core.c (fold/inline/overflow/div/bounds elision, invalid-module fail-closed diagnostics, check-site accounting, aggregate/array mutation invalidation, trap preservation, forged-flag rejection), tests/optimizer/run-optimizer-tests.sh (VM/ref/-O0/-O2/--no-check-elision/--trap-frames equivalence), optimizer IR/C goldens including --no-check-elision/-O0, tests/tools/run_tool_tests.sh stats JSON checks, property tests, and full conformance parity under -O2."
 
@@ -1997,6 +2013,14 @@ grammar_rules = []
 tests = ["tests/conformance/diagnostics/e0355_loop_contract.agr", "tests/conformance/diagnostics/e0355_do_contract.agr", "tests/conformance/diagnostics/e0355_do_prefix_contract.agr"]
 status = "accepted"
 
+[[feature]]
+id = "diag.E0356"
+summary = "Match expression arm type mismatch (void arm, incompatible arm value, or mismatch with expected result type)"
+spec = ["09.2", "03.9", "04.14", "05.12"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0356_match_arm_type.agr", "tests/conformance/diagnostics/e0356_match_arm_void.agr", "tests/conformance/diagnostics/e0356_match_arm_inconsistent.agr", "tests/conformance/diagnostics/e0356_match_expr_context.agr"]
+status = "accepted"
+
 # ---------------------------------------------------------------------------
 # Deferred features (not in M4; see spec/00.6)
 # ---------------------------------------------------------------------------
@@ -2009,15 +2033,6 @@ grammar_rules = []
 tests = []
 status = "deferred"
 note = "loop, do ... while, loop labels, and labeled break/continue on while/for/loop/do are accepted (syntax.loop_stmt, syntax.do_while, semantics.loop_forms, semantics.loop_labels); goto, defer, and for loop contracts (invariant/decreases) remain deferred, and contracts on loop/do are rejected E0355."
-
-[[feature]]
-id = "deferred.match_extensions"
-summary = "match expressions, wildcard/bool/integer patterns, match guards"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
-note = "M1 match is a statement on a local enum with exhaustive variant patterns only."
 
 [[feature]]
 id = "deferred.error_values"

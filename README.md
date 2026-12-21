@@ -120,7 +120,7 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   [`docs/reference/stdlib/`](docs/reference/stdlib/index.md), and executable
   doc examples. `os_channel_*` wrappers are deprecated in favor of `chan_*`
   (`W0200`, `lang fix --rule deprecated-item`) but remain accepted in M5.
-* **Diagnostics:** 70 compile codes (`E0000`–`E0355`), 14 traps
+* **Diagnostics:** 71 compile codes (`E0000`–`E0356`), 14 traps
   (`R0000`–`R0013`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
   registered in [`spec/diagnostics.md`](spec/diagnostics.md) with entries in
   [`docs/reference/errors.md`](docs/reference/errors.md). Bytecode/IR version
@@ -268,8 +268,8 @@ coverage matrix are in [`docs/internals/unsafe-audit.md`](docs/internals/unsafe-
 
 ## Deferred beyond M5
 
-Match expressions/wildcards/guards, slices/raw pointers, string
-interpolation/format macros, reference fields/payloads and aggregate reference
+Slices/raw pointers, string interpolation/format macros, reference
+fields/payloads and aggregate reference
 storage, mutable globals, exceptions, refinement types, pointer/string/callback
 FFI, generic concurrency payloads/async/select, hosted registry
 protocol/module privacy, formatter config files/additional editors,

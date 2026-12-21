@@ -1,0 +1,11 @@
+// test: e0317_match_pattern_range
+// expect-error: E0317
+// expect-error-span: 7:9-7:10
+i32 main() {
+    u32 u = 1;
+    i32 x = match (u) {
+        -1 => 1,
+        _ => 2
+    };
+    return x;
+}

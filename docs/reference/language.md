@@ -254,9 +254,17 @@ i32 main() {
   `break name;`/`continue name;` targeting an enclosing labeled loop. A
   duplicate active label, unknown label, or label before a non-loop statement
   is `E0354`; control clauses on `loop`/`do` are rejected with `E0355`.
-* `match (enumVar) { Enum::Variant => stmt ... }` is an exhausted statement
-  over a local enum variable (`E0325`/`E0326`); payload bindings are fresh
-  Copy locals in the arm block. No fallthrough; no match expressions.
+* `match (scrutinee) { pattern [if guard] => stmt ... }` is an exhausted
+  statement over an enum/bool/integer scrutinee; patterns include `_`, bool
+  and integer literals (including negative), and `Enum::Variant` with payload
+  bindings; an optional bool guard `if expr` falls through to the next arm
+  when false. `match (scrutinee) { pattern [if guard] => expr, ... }` is the
+  expression form (comma-separated expression arms, all the same non-void
+  type; arm type mismatches are `E0356`). Payload bindings are fresh locals in
+  the arm scope; duplicate/unreachable arms and incompatible patterns are
+  `E0326`, and unguarded coverage (guards do not count) is required (`E0325`).
+  A directly-named local scrutinee is shared-borrowed and not moved; other
+  scrutinee expressions are evaluated once. No fallthrough.
 * `return [expr];` must match function return type (`E0308`); non-void
   functions must structurally guarantee a return (`E0312`; `while`/`for`/
   `loop`/`do ... while` never guarantee it).
@@ -415,6 +423,26 @@ interpreter, native C backend):
 * **Excluded:** floats are rejected in contract clauses (`E0333`), and the
   bootstrap subset compiler continues to exclude them (`spec/bootstrap.md`
   §19.1). `%`/bitwise/shift/logical operators reject float operands (`E0314`).
+
+## Match extensions
+
+Match is both a statement and a primary expression. Statement arms end with a
+statement and have no separators; expression arms are expressions separated by
+commas (no trailing comma) and must all produce the same non-void value type
+(`void` or inconsistent arms are `E0356` at the offending arm expression).
+In expression position the expected type context (local initializer,
+assignment, return, call argument, struct field) types literal arms; without a
+context the first concrete arm type wins, and all-untyped integer/float arms
+default to `i32`/`f64`. Patterns are `_` (wildcard), `true`/`false` (bool
+scrutinees), `[ "-" ] int_literal` (integer scrutinees, range-checked with
+`E0317`), and `Enum::Variant[(bindings)]` (enum scrutinees). A guard
+`pattern if expr` must be `bool` (`E0307`) and is evaluated after payload
+bindings are bound; a false guard continues with the next arm. Guarded arms
+do not contribute exhaustiveness, and duplicate/unreachable arms are `E0326`
+(guarded repeats are allowed). Exhaustiveness requires all enum variants/bool
+values or an unguarded `_` (integers require an unguarded `_`), else `E0325`.
+See `spec/03-types.md` §03.9, `spec/04-expressions.md` §04.14, and
+`spec/05-statements.md` §05.12.
 
 Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, trait/interface
 constraints and methods, non-Copy generic collections, reference

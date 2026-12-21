@@ -1,0 +1,176 @@
+// test: match_expressions
+// expect: 12
+// expect: 26
+// expect: 20
+// expect: 2.5
+// expect: 2.25
+// expect: two
+// expect: 1
+// expect: 7
+// expect: 1
+// expect: 22
+// expect: true
+// expect: 17
+// expect: 1
+// expect: 1
+// expect: 4
+// expect: 31
+// expect: false
+// expect: 8
+// expect: 1
+// expect: true
+enum E {
+    A,
+    B(i32)
+}
+struct S {
+    i32 x;
+    bool ok;
+}
+E wrap(i32 n) {
+    return match (n) {
+        0 => E::A,
+        _ => E::B(n)
+    };
+}
+T choose[T](bool b, T x, T y) {
+    return match (b) {
+        true => x,
+        false => y
+    };
+}
+i32 sum(bool flag, i32 v) {
+    i32 a = match (flag) {
+        true => 10,
+        false => 20
+    };
+    i64 lit = match (v) {
+        0 => 1,
+        _ => 2
+    };
+    i32 nested = match (v) {
+        0 => match (flag) {
+            true => 1,
+            false => 2
+        }, _ if v > 3 => match (flag) {
+            true => 3,
+            false => 4
+        }, _ => 5
+    };
+    return a + (lit as i32) + nested;
+}
+i32 main() {
+    print_i32(sum(true, 0));
+    print_nl();
+    print_i32(sum(false, 5));
+    print_nl();
+    i32 n = 2;
+    i32 assigned = 0;
+    assigned = match (n) {
+        1 => 10,
+        2 if n == 2 => 20,
+        _ => 30
+    };
+    print_i32(assigned);
+    print_nl();
+    f64 d = match (n) {
+        1 => 1.5,
+        _ => 2.5
+    };
+    print_f64(d);
+    print_nl();
+    f64 d2 = match (n) {
+        1 => 1.5,
+        2 => 2.25,
+        _ => 0.0
+    };
+    print_f64(d2);
+    print_nl();
+    str s = match (n) {
+        2 => "two",
+        _ => "other"
+    };
+    print_str(s);
+    print_nl();
+    E e = wrap(0);
+    i32 tag = match (e) {
+        E::A => 1,
+        E::B(v) => v + 10
+    };
+    print_i32(tag);
+    print_nl();
+    E e2 = wrap(7);
+    i32 tag2 = match (e2) {
+        E::A => 0,
+        E::B(v) if v > 5 => v,
+        E::B(v) => -v
+    };
+    print_i32(tag2);
+    print_nl();
+    bool cond = match (n) {
+        2 => true,
+        _ => false
+    };
+    if (cond) {
+        print_i32(1);
+        print_nl();
+    } else {
+        print_i32(0);
+        print_nl();
+    }
+    S st = S {
+        x: match (n) {
+            2 => 22,
+            _ => 0
+        }, ok: match (n) {
+            2 => true,
+            _ => false
+        }
+    };
+    print_i32(st.x);
+    print_nl();
+    print_bool(st.ok);
+    print_nl();
+    i32 arg = sum(match (n) {
+        2 => true, _ => false
+    }, match (n) {
+        2 => 3, _ => 0
+    });
+    print_i32(arg);
+    print_nl();
+    i32 litnoctx = match (n) {
+        2 => 1,
+        _ => 2
+    };
+    print_i32(litnoctx);
+    print_nl();
+    i64 i64ctx = match (n) {
+        2 => 1,
+        _ => 2
+    };
+    print_i64(i64ctx);
+    print_nl();
+    u32 u32ctx = match (n) {
+        2 => 4,
+        _ => 5
+    };
+    print_u32(u32ctx);
+    print_nl();
+    print_i32(choose[i32](true, 31, 32));
+    print_nl();
+    print_bool(choose[bool](false, true, false));
+    print_nl();
+    print_i32(match (wrap(7)) {
+        E::A => 0, E::B(v) => v + 1
+    });
+    print_nl();
+    print_i32(match (wrap(0)) {
+        E::A => 1, _ => 2
+    });
+    print_nl();
+    print_bool(match (n + 1) {
+        3 => true, _ => false
+    });
+    print_nl();
+    return 0;
+}

@@ -1,0 +1,11 @@
+// test: e0325_int_match_missing_wildcard
+// expect-error: E0325
+// expect-error-span: 6:13-6:14
+i32 main() {
+    i32 n = 1;
+    i32 x = match (n) {
+        0 => 1,
+        1 => 2
+    };
+    return x;
+}

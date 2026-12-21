@@ -21,7 +21,8 @@ authoritative and this file is defective. Terminal spellings are defined in
   | block item | `const` starts `const_decl`; `IDENT ":"` starts a labeled loop (`loop_label`; the next token MUST be `while`, `for`, `loop`, or `do`, else `E0354`); a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `for`, `loop`, `do`, `match`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
   | statement (non-block body of `if`/`else`/`while`/`for`/`loop`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204` |
   | after `loop` / `do` keyword | `invariant`/`decreases` are rejected with `E0355` at the clause keyword (contracts are `while`-only); otherwise `loop` takes a `statement` and `do` requires a `block` followed by `while ( expression ) ;` |
-  | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; other `IDENT` is an identifier expression; integer/float/string/bool literals and `(` select themselves |
+  | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; `match "("` is `match_expr`; other `IDENT` is an identifier expression; integer/float/string/bool literals and `(` select themselves |
+  | match arm pattern | `_` is the wildcard pattern; `true`/`false` are bool patterns; an integer literal or `-` integer literal is an integer pattern; `IDENT "::"` is an enum pattern; any other token is `E0201` |
   | unary expression | leading `-`, `!`, `~`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
   | postfix expression | an expression followed by `.` and an identifier is field access, `[` starts indexing, and `?` is error propagation, repeatedly |
   | top-level `@` | `@` starts the declaration attribute `@repr(c)` before `struct` (§11.4); any other attribute is `E0351` |
@@ -58,12 +59,16 @@ authoritative and this file is defective. Terminal spellings are defined in
   `elif` form.
 * The block `{ ... }` is a statement and a controlled statement. A declaration
   (`local_decl` or `const_decl`) is a `block_item` only; it cannot be the
-  unbraced body of `if`, `else`, `while`, or `for`, or an unbraced match arm
-  body.
-* A `match` statement is a statement, not an expression. Its scrutinee is an
-  expression syntactically; sema requires it to be a local enum variable
-  (§03.11). Match arms are separated only by the end of their `statement`; no
-  commas are written between arms.
+  unbraced body of `if`, `else`, `while`, `for`, or `loop`, or an unbraced
+  match arm body.
+* A `match` statement is a statement; a `match` expression is a primary
+  expression whose arms carry expressions separated by commas. Statement arms
+  are separated only by the end of their `statement`; no commas are written
+  between them. Both forms evaluate an arbitrary scrutinee expression of enum,
+  bool, or integer type (§03.9, §04.14). A bare `_` in pattern position is the
+  wildcard pattern; `true`/`false` are bool literal patterns; `[ "-" ]
+  int_literal` is an integer literal pattern; and `Enum::Variant[(bindings)]`
+  is an enum pattern. Any arm may carry a guard `if expr` before `=>`.
 * A struct literal has the syntax `Name { field: expr, ... }`; an empty field
   list `Name {}` parses (and is verified against the declared fields, which are
   at least one). Trailing commas are not accepted in struct literals, variant
@@ -134,8 +139,12 @@ loop_stmt      = [ loop_label ] , "loop" , statement ;
 do_stmt        = [ loop_label ] , "do" , block , "while" , "(" ,
                  expression , ")" , ";" ;
 match_stmt     = "match" , "(" , expression , ")" , "{" , { match_arm } , "}" ;
-match_arm      = pattern , "=>" , statement ;
-pattern        = identifier , "::" , identifier ,
+match_arm      = pattern , [ "if" , expression ] , "=>" , statement ;
+match_expr     = "match" , "(" , expression , ")" , "{" ,
+                 [ match_expr_arm , { "," , match_expr_arm } ] , "}" ;
+match_expr_arm = pattern , [ "if" , expression ] , "=>" , expression ;
+pattern        = "_" | bool_literal | [ "-" ] , int_literal
+               | identifier , "::" , identifier ,
                  [ "(" , identifier , { "," , identifier } , ")" ] ;
 return_stmt    = "return" , [ expression ] , ";" ;
 break_stmt     = "break" , [ identifier ] , ";" ;
@@ -162,10 +171,16 @@ empty_stmt     = ";" ;
   likewise allowed only as a `block_item` (not a statement, unbraced body, or
   `for` initializer; §06.13). `do` always takes a `block`; an unbraced/statement
   `do` body is `E0202` (expected `{`).
-* A `match` arm body is a `statement`; use a block for multiple statements.
-  Arms are written without separators: `Pattern => statement Pattern =>
-  statement`. The `}` ends the match. Zero arms parse; sema then reports
-  `E0325` (non-exhaustive) for the enum's required variants.
+* A match statement arm body is a `statement`; use a block for multiple
+  statements. Statement arms are written without separators: `Pattern =>
+  statement Pattern => statement`. The `}` ends the match. Zero arms parse;
+  sema then reports `E0325` (non-exhaustive) for the required cases.
+* Match expression arms are `pattern [if guard] => expression` separated by
+  commas (no trailing comma); zero arms parse and are `E0325`. An expression
+  arm body cannot be a statement block; use a statement match instead. A
+  statement-position `match` is always a match statement, so a match expression
+  is written in an expression context (`x = match ...;`, `return match ...;`,
+  arguments, conditions, field initializers, etc.).
 * Blocks do not require a trailing semicolon.
 
 ## §02.4 Expressions and precedence
@@ -192,7 +207,7 @@ unary_expr     = "-" , unary_expr
 postfix_expr   = primary_expr , { "." , identifier } ;
 primary_expr   = int_literal | bool_literal | string_literal
                | call_expr | variant_expr | struct_lit | spawn_expr
-               | identifier | "(" , expression , ")" ;
+               | match_expr | identifier | "(" , expression , ")" ;
 call_expr      = identifier , "(" , [ argument_list ] , ")" ;
 variant_expr   = identifier , "::" , identifier ,
                  [ "(" , [ argument_list ] , ")" ] ;
@@ -257,7 +272,7 @@ The normative file `grammar/grammar.ebnf` contains exactly these productions:
 |---|---|
 | `program`, `top_decl`, `const_decl`, `extern_decl`, `struct_decl`, `field_decl`, `enum_decl`, `variant_decl`, `function_decl`, `contract_clause`, `param_list`, `param`, `type`, `builtin_type` | §02.2, §02.11, §06, §11, §13 |
 | `block`, `block_item`, `statement` | §02.3 |
-| `local_decl`, `if_stmt`, `loop_label`, `while_stmt`, `loop_clause`, `for_stmt`, `loop_stmt`, `do_stmt`, `match_stmt`, `match_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `compound_op`, `expr_stmt`, `empty_stmt` | §02.3, §02.10, §02.13, §05, §13 |
+| `local_decl`, `if_stmt`, `loop_label`, `while_stmt`, `loop_clause`, `for_stmt`, `loop_stmt`, `do_stmt`, `match_stmt`, `match_arm`, `match_expr`, `match_expr_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `compound_op`, `expr_stmt`, `empty_stmt` | §02.3, §02.10, §02.13, §05, §13 |
 | `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `bit_or_expr`, `bit_xor_expr`, `bit_and_expr`, `shift_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list` | §02.4, §04, §10 |
 | `int_literal`, `float_literal`, `bool_literal`, `string_literal`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01 |
 
@@ -298,8 +313,8 @@ category's FIRST set:
   `statement`, e.g. `)`, `else`, `+`, `=`, `,`, `]`, a string/int literal is
   **not** this case because it starts an `expr_stmt`; a local declaration or
   `struct`/`enum` declaration in a non-block statement position is `E0204`;
-* match arm start: a token other than an identifier (a pattern must begin
-  with an identifier);
+* match arm start: a token other than an identifier (including `_`), bool
+  literal, integer literal, or `-` (a pattern must begin with one of those);
 * after a complete top-level declaration, any remaining token that is not the
   start of another declaration (e.g. `i32 main() { return 0; } ;` reports
   `E0201` at `;`).
@@ -330,8 +345,10 @@ token. Cases include:
   pattern binding (e.g. `f(1 2)` -> expected `,` or `)` at `2`);
 * missing `,` or `}` after an enum variant or struct literal field;
 * missing `:` after a struct literal field name, or missing field name;
-* missing `::` between enum type and variant in a pattern, or missing `=>`
-  after a match pattern;
+* missing `::` between enum type and variant in a pattern, missing `=>`
+  after a match pattern/guard, missing integer literal after `-` in a pattern
+  (`E0202` expected integer literal pattern), or missing `,` or `}` between
+  match-expression arms (no trailing comma is accepted);
 * missing match pattern binding name (empty `(` in a pattern is `E0202`);
 * missing `}` after a function's `)` that is followed by something other than
   `{` or the `E0204` prototype form (`;`);
@@ -460,8 +477,12 @@ Other productions are extended in place:
   generic type arguments only when the matching `]` is followed by `(`, `{`,
   or `::` (two-token lookahead without ambiguity); otherwise it is indexing
   or an array type suffix.
-* `pattern` remains `Enum::Variant[(bindings)]`; type arguments on enum
-  patterns are inferred from the scrutinee enum type (§03.16).
+* `pattern` is extended with wildcard `_`, bool literal, and integer literal
+  (including negative) patterns alongside `Enum::Variant[(bindings)]`; type
+  arguments on enum patterns are inferred from the scrutinee enum type
+  (§03.16).
+* `match_arm`/`match_expr_arm` accept an optional guard `if expression` before
+  `=>`; `match_expr` is added to `primary_expr`.
 * `primary_expr` includes `array_literal`; `statement` includes `for_stmt`.
 * `buf` and `Thread` are predeclared type identifiers; `Option`/`Result` are
   defined by the prelude module, so no new builtin_type keywords are added

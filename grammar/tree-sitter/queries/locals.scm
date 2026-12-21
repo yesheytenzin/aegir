@@ -5,6 +5,7 @@
 (loop_stmt) @local.scope
 (do_stmt) @local.scope
 (match_arm) @local.scope
+(match_expr_arm) @local.scope
 
 (param (identifier) @local.definition)
 (const_decl (identifier) @local.definition)

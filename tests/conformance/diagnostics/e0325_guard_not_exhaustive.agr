@@ -1,0 +1,12 @@
+// test: e0325_guard_not_exhaustive
+// expect-error: E0325
+// expect-error-span: 7:13-7:14
+enum E { A, B }
+i32 main() {
+    E e = E::A;
+    i32 x = match (e) {
+        E::A => 1,
+        E::B if true => 2
+    };
+    return x;
+}

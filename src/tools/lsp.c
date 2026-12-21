@@ -1170,6 +1170,15 @@ static void hover_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
     case EX_TRY:
         hover_check_expr(c, fn, e->u.try_expr.operand, pos, hr);
         break;
+    case EX_MATCH:
+        hover_check_expr(c, fn, e->u.match_e.scrutinee, pos, hr);
+        for (i = 0; i < e->u.match_e.narms; i++) {
+            MatchArm *arm = &e->u.match_e.arms[i];
+            if (arm->guard != NULL)
+                hover_check_expr(c, fn, arm->guard, pos, hr);
+            hover_check_expr(c, fn, arm->value, pos, hr);
+        }
+        break;
     default:
         break;
     }
@@ -1250,8 +1259,194 @@ static void hover_check_stmt(const AegirCompile *c, FunctionDecl *fn,
         break;
     case ST_MATCH:
         hover_check_expr(c, fn, st->u.match_s.scrutinee, pos, hr);
-        for (i = 0; i < st->u.match_s.narms; i++)
-            hover_check_stmt(c, fn, st->u.match_s.arms[i].body, pos, hr);
+        for (i = 0; i < st->u.match_s.narms; i++) {
+            MatchArm *arm = &st->u.match_s.arms[i];
+            if (arm->guard != NULL)
+                hover_check_expr(c, fn, arm->guard, pos, hr);
+            hover_check_stmt(c, fn, arm->body, pos, hr);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void find_match_binds_expr(FunctionDecl *fn, const Expr *e,
+                                  const char *name, size_t len, size_t before,
+                                  size_t *out_off, size_t *out_len,
+                                  TypeId *out_type, bool *found, size_t *best);
+
+static void find_match_binds_stmt(FunctionDecl *fn, const Stmt *st,
+                                  const char *name, size_t len, size_t before,
+                                  size_t *out_off, size_t *out_len,
+                                  TypeId *out_type, bool *found, size_t *best) {
+    size_t i;
+    if (st == NULL) return;
+    switch (st->kind) {
+    case ST_BLOCK:
+        for (i = 0; i < st->u.block.count; i++)
+            find_match_binds_stmt(fn, st->u.block.items[i], name, len, before,
+                                  out_off, out_len, out_type, found, best);
+        break;
+    case ST_LOCAL:
+        find_match_binds_expr(fn, st->u.local.init, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case ST_IF:
+        find_match_binds_expr(fn, st->u.if_s.cond, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        find_match_binds_stmt(fn, st->u.if_s.then_stmt, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        find_match_binds_stmt(fn, st->u.if_s.else_stmt, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case ST_WHILE:
+        find_match_binds_expr(fn, st->u.while_s.cond, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        find_match_binds_stmt(fn, st->u.while_s.body, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case ST_FOR:
+        find_match_binds_stmt(fn, st->u.for_s.init, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        find_match_binds_expr(fn, st->u.for_s.cond, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        find_match_binds_stmt(fn, st->u.for_s.step, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        find_match_binds_stmt(fn, st->u.for_s.body, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case ST_RETURN:
+        find_match_binds_expr(fn, st->u.return_s.value, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case ST_ASSIGN:
+        find_match_binds_expr(fn, st->u.assign.target, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        find_match_binds_expr(fn, st->u.assign.value, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case ST_EXPR:
+        find_match_binds_expr(fn, st->u.expr_s.expr, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case ST_MATCH:
+        find_match_binds_expr(fn, st->u.match_s.scrutinee, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        for (i = 0; i < st->u.match_s.narms; i++) {
+            find_match_binds_expr(fn, st->u.match_s.arms[i].guard, name, len,
+                                  before, out_off, out_len, out_type, found,
+                                  best);
+            find_match_binds_stmt(fn, st->u.match_s.arms[i].body, name, len,
+                                  before, out_off, out_len, out_type, found,
+                                  best);
+        }
+        break;
+    case ST_UNCHECKED:
+        find_match_binds_stmt(fn, st->u.unchecked_s.body, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    default:
+        break;
+    }
+}
+
+static void find_match_binds_expr(FunctionDecl *fn, const Expr *e,
+                                  const char *name, size_t len, size_t before,
+                                  size_t *out_off, size_t *out_len,
+                                  TypeId *out_type, bool *found, size_t *best) {
+    size_t i;
+    if (e == NULL) return;
+    switch (e->kind) {
+    case EX_CALL:
+        for (i = 0; i < e->u.call.nargs; i++)
+            find_match_binds_expr(fn, e->u.call.args[i], name, len, before,
+                                  out_off, out_len, out_type, found, best);
+        break;
+    case EX_UNARY:
+        find_match_binds_expr(fn, e->u.unary.operand, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case EX_CHAIN:
+        find_match_binds_expr(fn, e->u.chain.first, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        for (i = 0; i < e->u.chain.count; i++)
+            find_match_binds_expr(fn, e->u.chain.rest[i], name, len, before,
+                                  out_off, out_len, out_type, found, best);
+        break;
+    case EX_GROUP:
+        find_match_binds_expr(fn, e->u.group.inner, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case EX_FIELD:
+        find_match_binds_expr(fn, e->u.field.base, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case EX_BORROW:
+        find_match_binds_expr(fn, e->u.borrow.operand, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case EX_CAST:
+        find_match_binds_expr(fn, e->u.cast.operand, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case EX_STRUCT_LIT:
+        for (i = 0; i < e->u.struct_lit.nfields; i++)
+            find_match_binds_expr(fn, e->u.struct_lit.fields[i].value, name,
+                                  len, before, out_off, out_len, out_type,
+                                  found, best);
+        break;
+    case EX_VARIANT:
+        for (i = 0; i < e->u.variant.nargs; i++)
+            find_match_binds_expr(fn, e->u.variant.args[i], name, len, before,
+                                  out_off, out_len, out_type, found, best);
+        break;
+    case EX_SPAWN:
+        for (i = 0; i < e->u.spawn.nargs; i++)
+            find_match_binds_expr(fn, e->u.spawn.args[i], name, len, before,
+                                  out_off, out_len, out_type, found, best);
+        break;
+    case EX_INDEX:
+        find_match_binds_expr(fn, e->u.index.base, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        find_match_binds_expr(fn, e->u.index.index, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case EX_ARRAY_LIT:
+        for (i = 0; i < e->u.array_lit.count; i++)
+            find_match_binds_expr(fn, e->u.array_lit.items[i], name, len,
+                                  before, out_off, out_len, out_type, found,
+                                  best);
+        break;
+    case EX_TRY:
+        find_match_binds_expr(fn, e->u.try_expr.operand, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case EX_MATCH:
+        find_match_binds_expr(fn, e->u.match_e.scrutinee, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        for (i = 0; i < e->u.match_e.narms; i++) {
+            MatchArm *arm = &e->u.match_e.arms[i];
+            size_t b;
+            for (b = 0; b < arm->nbinds; b++) {
+                if (arm->binds[b].len == len &&
+                    memcmp(arm->binds[b].data, name, len) == 0 &&
+                    arm->binds[b].offset <= before &&
+                    (!*found || arm->binds[b].offset >= *best)) {
+                    *out_off = arm->binds[b].offset;
+                    *out_len = arm->binds[b].len;
+                    *out_type = (arm->bind_slots != NULL)
+                                    ? fn->local_types[arm->bind_slots[b]]
+                                    : TID_INVALID;
+                    *best = arm->binds[b].offset;
+                    *found = true;
+                }
+            }
+            find_match_binds_expr(fn, arm->guard, name, len, before,
+                                  out_off, out_len, out_type, found, best);
+            find_match_binds_expr(fn, arm->value, name, len, before,
+                                  out_off, out_len, out_type, found, best);
+        }
         break;
     default:
         break;
@@ -1275,6 +1470,8 @@ static bool find_local_decl(FunctionDecl *fn, const char *name, size_t len,
             found = true;
         }
     }
+    find_match_binds_stmt(fn, fn->body, name, len, before, out_off, out_len,
+                          out_type, &found, &best);
     /* recursive search statements for local decls and match binds */
     {
         Stmt *stack[512];
@@ -1543,6 +1740,15 @@ static void def_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
     case EX_TRY:
         def_check_expr(c, fn, e->u.try_expr.operand, pos, dr);
         break;
+    case EX_MATCH:
+        def_check_expr(c, fn, e->u.match_e.scrutinee, pos, dr);
+        for (i = 0; i < e->u.match_e.narms; i++) {
+            MatchArm *arm = &e->u.match_e.arms[i];
+            if (arm->guard != NULL)
+                def_check_expr(c, fn, arm->guard, pos, dr);
+            def_check_expr(c, fn, arm->value, pos, dr);
+        }
+        break;
     default:
         break;
     }
@@ -1612,8 +1818,12 @@ static void def_check_stmt(const AegirCompile *c, FunctionDecl *fn, Stmt *st,
         break;
     case ST_MATCH:
         def_check_expr(c, fn, st->u.match_s.scrutinee, pos, dr);
-        for (i = 0; i < st->u.match_s.narms && !dr->found; i++)
-            def_check_stmt(c, fn, st->u.match_s.arms[i].body, pos, dr);
+        for (i = 0; i < st->u.match_s.narms && !dr->found; i++) {
+            MatchArm *arm = &st->u.match_s.arms[i];
+            if (arm->guard != NULL)
+                def_check_expr(c, fn, arm->guard, pos, dr);
+            def_check_stmt(c, fn, arm->body, pos, dr);
+        }
         break;
     default:
         break;
@@ -1896,6 +2106,186 @@ static void add_completion(StrBuf *items, bool *first, const char *label,
     sb_add(items, "}", 1);
 }
 
+static void add_match_binds_expr_completion(const AegirCompile *c,
+                                            FunctionDecl *fn,
+                                            const Expr *e, size_t pos,
+                                            StrBuf *items, bool *first);
+
+static void add_match_binds_stmt_completion(const AegirCompile *c,
+                                            FunctionDecl *fn,
+                                            const Stmt *st, size_t pos,
+                                            StrBuf *items, bool *first) {
+    size_t i;
+    if (st == NULL) return;
+    switch (st->kind) {
+    case ST_BLOCK:
+        for (i = 0; i < st->u.block.count; i++)
+            add_match_binds_stmt_completion(c, fn, st->u.block.items[i], pos,
+                                            items, first);
+        break;
+    case ST_LOCAL:
+        add_match_binds_expr_completion(c, fn, st->u.local.init, pos, items,
+                                        first);
+        break;
+    case ST_IF:
+        add_match_binds_expr_completion(c, fn, st->u.if_s.cond, pos, items,
+                                        first);
+        add_match_binds_stmt_completion(c, fn, st->u.if_s.then_stmt, pos,
+                                        items, first);
+        add_match_binds_stmt_completion(c, fn, st->u.if_s.else_stmt, pos,
+                                        items, first);
+        break;
+    case ST_WHILE:
+        add_match_binds_expr_completion(c, fn, st->u.while_s.cond, pos,
+                                        items, first);
+        add_match_binds_stmt_completion(c, fn, st->u.while_s.body, pos, items,
+                                        first);
+        break;
+    case ST_FOR:
+        add_match_binds_stmt_completion(c, fn, st->u.for_s.init, pos, items,
+                                        first);
+        add_match_binds_expr_completion(c, fn, st->u.for_s.cond, pos, items,
+                                        first);
+        add_match_binds_stmt_completion(c, fn, st->u.for_s.step, pos, items,
+                                        first);
+        add_match_binds_stmt_completion(c, fn, st->u.for_s.body, pos, items,
+                                        first);
+        break;
+    case ST_RETURN:
+        add_match_binds_expr_completion(c, fn, st->u.return_s.value, pos,
+                                        items, first);
+        break;
+    case ST_ASSIGN:
+        add_match_binds_expr_completion(c, fn, st->u.assign.target, pos,
+                                        items, first);
+        add_match_binds_expr_completion(c, fn, st->u.assign.value, pos,
+                                        items, first);
+        break;
+    case ST_EXPR:
+        add_match_binds_expr_completion(c, fn, st->u.expr_s.expr, pos, items,
+                                        first);
+        break;
+    case ST_MATCH:
+        add_match_binds_expr_completion(c, fn, st->u.match_s.scrutinee, pos,
+                                        items, first);
+        for (i = 0; i < st->u.match_s.narms; i++) {
+            add_match_binds_expr_completion(c, fn,
+                                            st->u.match_s.arms[i].guard, pos,
+                                            items, first);
+            add_match_binds_stmt_completion(c, fn,
+                                            st->u.match_s.arms[i].body, pos,
+                                            items, first);
+        }
+        break;
+    case ST_UNCHECKED:
+        add_match_binds_stmt_completion(c, fn, st->u.unchecked_s.body, pos,
+                                        items, first);
+        break;
+    default:
+        break;
+    }
+}
+
+static void add_match_binds_expr_completion(const AegirCompile *c,
+                                            FunctionDecl *fn,
+                                            const Expr *e, size_t pos,
+                                            StrBuf *items, bool *first) {
+    size_t i;
+    if (e == NULL) return;
+    switch (e->kind) {
+    case EX_CALL:
+        for (i = 0; i < e->u.call.nargs; i++)
+            add_match_binds_expr_completion(c, fn, e->u.call.args[i], pos,
+                                            items, first);
+        break;
+    case EX_UNARY:
+        add_match_binds_expr_completion(c, fn, e->u.unary.operand, pos, items,
+                                        first);
+        break;
+    case EX_CHAIN:
+        add_match_binds_expr_completion(c, fn, e->u.chain.first, pos, items,
+                                        first);
+        for (i = 0; i < e->u.chain.count; i++)
+            add_match_binds_expr_completion(c, fn, e->u.chain.rest[i], pos,
+                                            items, first);
+        break;
+    case EX_GROUP:
+        add_match_binds_expr_completion(c, fn, e->u.group.inner, pos, items,
+                                        first);
+        break;
+    case EX_FIELD:
+        add_match_binds_expr_completion(c, fn, e->u.field.base, pos, items,
+                                        first);
+        break;
+    case EX_BORROW:
+        add_match_binds_expr_completion(c, fn, e->u.borrow.operand, pos,
+                                        items, first);
+        break;
+    case EX_CAST:
+        add_match_binds_expr_completion(c, fn, e->u.cast.operand, pos, items,
+                                        first);
+        break;
+    case EX_STRUCT_LIT:
+        for (i = 0; i < e->u.struct_lit.nfields; i++)
+            add_match_binds_expr_completion(c, fn,
+                                            e->u.struct_lit.fields[i].value,
+                                            pos, items, first);
+        break;
+    case EX_VARIANT:
+        for (i = 0; i < e->u.variant.nargs; i++)
+            add_match_binds_expr_completion(c, fn, e->u.variant.args[i], pos,
+                                            items, first);
+        break;
+    case EX_SPAWN:
+        for (i = 0; i < e->u.spawn.nargs; i++)
+            add_match_binds_expr_completion(c, fn, e->u.spawn.args[i], pos,
+                                            items, first);
+        break;
+    case EX_INDEX:
+        add_match_binds_expr_completion(c, fn, e->u.index.base, pos, items,
+                                        first);
+        add_match_binds_expr_completion(c, fn, e->u.index.index, pos, items,
+                                        first);
+        break;
+    case EX_ARRAY_LIT:
+        for (i = 0; i < e->u.array_lit.count; i++)
+            add_match_binds_expr_completion(c, fn, e->u.array_lit.items[i],
+                                            pos, items, first);
+        break;
+    case EX_TRY:
+        add_match_binds_expr_completion(c, fn, e->u.try_expr.operand, pos,
+                                        items, first);
+        break;
+    case EX_MATCH:
+        add_match_binds_expr_completion(c, fn, e->u.match_e.scrutinee, pos,
+                                        items, first);
+        for (i = 0; i < e->u.match_e.narms; i++) {
+            MatchArm *arm = &e->u.match_e.arms[i];
+            size_t b;
+            for (b = 0; b < arm->nbinds; b++) {
+                if (arm->binds[b].offset <= pos) {
+                    char nm[256];
+                    size_t l = arm->binds[b].len < sizeof(nm) - 1u
+                                   ? arm->binds[b].len : sizeof(nm) - 1u;
+                    TypeId t = (arm->bind_slots != NULL)
+                                   ? fn->local_types[arm->bind_slots[b]]
+                                   : TID_INVALID;
+                    memcpy(nm, arm->binds[b].data, l);
+                    nm[l] = '\0';
+                    add_completion(items, first, nm, "6", type_name(c, t), 1);
+                }
+            }
+            add_match_binds_expr_completion(c, fn, arm->guard, pos, items,
+                                            first);
+            add_match_binds_expr_completion(c, fn, arm->value, pos, items,
+                                            first);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 static void collect_locals_completion(const AegirCompile *c, FunctionDecl *fn,
                                       size_t pos, StrBuf *items, bool *first,
                                       bool *seen) {
@@ -1918,6 +2308,7 @@ static void collect_locals_completion(const AegirCompile *c, FunctionDecl *fn,
                            type_name(c, fn->params[i].type.resolved), 1);
         }
     }
+    add_match_binds_stmt_completion(c, fn, fn->body, pos, items, first);
     {
         Stmt *stack[512];
         size_t sp = 0;

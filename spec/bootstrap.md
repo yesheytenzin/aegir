@@ -33,7 +33,9 @@ subset**:
   module or block constants, nested functions, overloading, or traits), local declarations
   with initializers, `if`/`else`, `while`, C-style `for`, `return`, `break`,
   `continue`, `match` statements over local enum variables with exhaustive
-  variant patterns and payload bindings, `unchecked "annotation" { ... }`
+  variant patterns and payload bindings (the host-only match extensions —
+  match expressions, wildcard/bool/integer patterns, and guards — remain
+  outside the bootstrap subset), `unchecked "annotation" { ... }`
   blocks (non-empty printable annotation validated), expression statements,
   assignments to locals, struct fields, and local array elements, compound
   assignment (`+=`, `-=`, `*=`, `/=`, `%=`) to integer locals/fields/array
@@ -84,9 +86,11 @@ subset**:
   borrow rules), floating point,
   string indexing (`s[i]`) and string ordering comparisons (`< <= > >=` on
   `str`; the host accepts them per §03.17/§04.18, while bootstrap rejects
-  them with `E0344`/`E0314`), slices/raw pointers, mutable globals and module
-  `const` declarations (module-scope and block-scope; the host accepts
-  constants per §06.13 and bootstrap rejects them),
+  them with `E0344`/`E0314`), slices/raw pointers, match expressions/wildcard/
+  bool/integer patterns/guards (host-only per §03.9; bootstrap accepts only
+  statement match over a local enum variable with variant patterns), mutable
+  globals and module `const` declarations (module-scope and block-scope; the
+  host accepts constants per §06.13 and bootstrap rejects them),
   bitwise/shift operators,
   closures/lambdas, `export` definitions, `loop`/`do ... while` statements,
   loop labels and labeled `break`/`continue`, and host-side tooling (`lang
@@ -186,7 +190,8 @@ remain absent where the bootstrap subset does not implement the feature or
 check: `E0312` missing return, `E0316` function name used as a value, `E0340`
 cyclic import, `E0342` generic-syntax errors beyond `slot_load`/`slot_store`
 type arguments, `E0347` removed syntax, `E0348` error propagation, `E0351`
-attributes, and package codes `E0345`/`E0346`. Some spans remain approximated
+attributes, match extensions (`E0356` and non-variant match patterns), and
+package codes `E0345`/`E0346`. Some spans remain approximated
 at the enclosing token where the bootstrap AST does not retain finer
 provenance (for example a duplicate match-arm binding is reported at the arm
 variant token). `stdlib/math` and `stdlib/core`/`text::string`/`collections`

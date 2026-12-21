@@ -735,6 +735,75 @@ i32 main() {
               {"n", "k", "loop", "do"}.issubset(labels),
               f"labels={sorted(labels)[:30]}")
         c.notify("textDocument/didClose", {"textDocument": {"uri": loop_uri}})
+        # 10d. Match extensions: hover/definition inside match expression arms/guards.
+        match_text = (
+            "enum E { A, B(i32) }\n"
+            "i32 main() {\n"
+            "    E e = E::B(21);\n"
+            "    i32 x = match (e) {\n"
+            "        E::A => 0,\n"
+            "        E::B(v) if v > 0 => v * 2,\n"
+            "        _ => 0\n"
+            "    };\n"
+            "    return x;\n"
+            "}\n"
+        )
+        match_path = td / "match_ext.agr"
+        match_path.write_text(match_text, encoding="utf-8")
+        match_uri = f"file://{match_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": match_uri, "languageId": "aegir", "version": 1,
+            "text": match_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == match_uri)
+        check("match-ext-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        mlines = match_text.splitlines()
+        scrut_line = next(i for i, l in enumerate(mlines) if "match (e)" in l)
+        e_col = mlines[scrut_line].index("(e)") + 1
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": match_uri},
+            "position": {"line": scrut_line, "character": e_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-match-scrutinee", "local `e`" in hv and "E" in hv, repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": match_uri},
+            "position": {"line": scrut_line, "character": e_col},
+        })
+        res = r.get("result")
+        check("definition-match-scrutinee", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line") == 2,
+              repr(r))
+        guard_line = next(i for i, l in enumerate(mlines) if "if v > 0" in l)
+        v_col = mlines[guard_line].index("if v") + 3
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": match_uri},
+            "position": {"line": guard_line, "character": v_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-match-guard-binding", "local `v`" in hv and "i32" in hv,
+              repr(r))
+        val_col = mlines[guard_line].index("=> v") + 3
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": match_uri},
+            "position": {"line": guard_line, "character": val_col},
+        })
+        res = r.get("result")
+        bind_col = mlines[guard_line].index("(v)") + 1
+        check("definition-match-arm-binding", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line") == guard_line
+              and res.get("range", {}).get("start", {}).get("character") == bind_col,
+              repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": match_uri},
+            "position": {"line": guard_line, "character": val_col},
+        })
+        labels = {it.get("label")
+                  for it in (r.get("result") or {}).get("items", [])}
+        check("completion-match-arm-binding", "v" in labels,
+              f"labels={sorted(labels)[:30]}")
+        c.notify("textDocument/didClose", {"textDocument": {"uri": match_uri}})
 
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")

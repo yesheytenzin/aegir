@@ -55,12 +55,19 @@ short-circuit operators `&&` and `||`:
   argument values moved into its parameters and produce a `Thread` handle.
   A failed thread creation traps `R0004`; a non-Send argument is a compile-time
   `E0332` (§10.1).
-* **Match statement:** evaluate the scrutinee local variable once (a read, not
-  a move); choose the first arm whose variant matches the runtime tag (arms
-  are mutually exclusive because duplicate variants are rejected), bind the
-  payload values to the arm's binding locals left-to-right, then execute that
-  arm's body. No other arm body is executed. Match is exhaustive so exactly
-  one arm matches for every runtime value.
+* **Match statement / match expression:** evaluate the scrutinee expression
+  once (for a direct local variable scrutinee this is a shared-borrowed read,
+  not a move; other expressions use normal evaluation/move rules). Test arms
+  in source order: an enum pattern matches when the runtime tag equals its
+  variant, a bool pattern when the scrutinee equals its literal, an integer
+  pattern when the scrutinee equals its typed literal, and `_` always
+  matches. On a pattern match, bind any enum payload payload values
+  left-to-right to the arm's binding locals, then evaluate the optional guard
+  if present; a false guard continues with the next arm. The first arm whose
+  pattern and guard both succeed executes its statement body (match statement)
+  or evaluates its value expression to produce the match value (match
+  expression). No other arm body/value is evaluated. Match is exhaustive over
+  unguarded arms, so exactly one arm succeeds for every runtime value.
 
 The only observable effects in M1 are output from the print builtins and
 runtime traps. Because output order and trap timing are observable, all
@@ -498,14 +505,26 @@ never trap; there is no checked/cast-to-Option.
 
 ## §04.14 Match execution
 
-Match is a statement (§05). It reads the scrutinee local once without moving
-it. Arms are checked in source order; at runtime the unique arm whose variant
-tag equals the scrutinee's variant is selected (duplicate arms are
-compile-time `E0326`, missing variants `E0325`). The matched arm's payload
-entries are bound left-to-right to fresh Copy local variables and the arm body
-statement executes. Control then continues after the match statement (or
-returns/breaks/continues as the arm body specifies). No arm fallthrough or
-implicit break value exists. Assigning to the scrutinee inside an arm is
+Match is a statement (§05.12) or an expression (§03.9). It evaluates the
+scrutinee expression exactly once. A direct local variable scrutinee is read
+under a shared borrow without being moved; any other scrutinee expression is
+evaluated under ordinary expression move/borrow rules and its resulting value
+is matched once. Arms are checked in source order: at runtime an arm is
+selected if its pattern matches (enum tag equality, bool literal equality,
+integer literal equality, or wildcard `_`) and its optional guard, evaluated
+after payload bindings are bound, is absent or evaluates to `true`. The first
+such arm executes; no other arm body or value is evaluated. Duplicate or
+unreachable arms are compile-time `E0326`, and missing unguarded coverage is
+`E0325` (§03.9), so exactly one arm matches every runtime value.
+
+The matched arm's payload entries are bound left-to-right to fresh Copy local
+variables (in scope for the guard and arm body/value) and the arm body
+statement executes for a match statement or the arm value expression is
+evaluated to produce the match expression's value. Control then continues
+after the match statement (or returns/breaks/continues as the arm body
+specifies); a match expression leaves exactly the selected arm's value on the
+enclosing expression path. No arm fallthrough or implicit break value exists.
+Assigning to a directly-named shared-borrowed local scrutinee inside an arm is
 rejected statically (`E0403`) because it is shared-borrowed for the match.
 
 ## §04.15 Reference evaluation and dereference

@@ -26,9 +26,13 @@
    `IDENT "("` is a call, `IDENT "::"` is an enum variant constructor,
    `IDENT "{"` is a struct literal, `IDENT "[" TYPE... "]"` followed by
    `(`, `{`, or `::` supplies explicit generic type arguments, `[` starts an
-   array literal, and `spawn` starts a spawn_expr. Local and constant
-   declarations are not statements of their own: they are block_items and are
-   rejected as unbraced if/else/while/for bodies (E0204).
+   array literal, `spawn` starts a spawn_expr, and `match "("` starts a
+   match_expr. In pattern position a bare `_` identifier is the wildcard
+   pattern, `true`/`false` are bool patterns, an integer literal or `-`
+   integer literal is an integer pattern, and `IDENT "::"` starts an enum
+   pattern. Local and constant declarations are not statements of their own:
+   they are block_items and are rejected as unbraced if/else/while/for bodies
+   (E0204).
    `buf` is a predeclared type identifier and `Thread` is a predeclared handle
    type identifier (neither is a keyword). `Option`/`Result` come from the
    auto-imported prelude module (spec/modules.md §14).
@@ -102,8 +106,12 @@ do_stmt            = [ loop_label ] , "do" , block , "while" , "(" ,
 match_stmt         = "match" , "(" , expression , ")" , "{" ,
                      { match_arm } , "}" ;
 unchecked_stmt     = "unchecked" , string_literal , block ;
-match_arm          = pattern , "=>" , statement ;
-pattern            = identifier , "::" , identifier ,
+match_arm          = pattern , [ "if" , expression ] , "=>" , statement ;
+match_expr         = "match" , "(" , expression , ")" , "{" ,
+                     [ match_expr_arm , { "," , match_expr_arm } ] , "}" ;
+match_expr_arm     = pattern , [ "if" , expression ] , "=>" , expression ;
+pattern            = "_" | bool_literal | [ "-" ] , int_literal
+                   | identifier , "::" , identifier ,
                      [ "(" , identifier , { "," , identifier } , ")" ] ;
 return_stmt        = "return" , [ expression ] , ";" ;
 break_stmt         = "break" , [ identifier ] , ";" ;
@@ -146,6 +154,7 @@ primary_expr       = int_literal
                    | variant_expr
                    | struct_lit
                    | spawn_expr
+                   | match_expr
                    | identifier
                    | "(" , expression , ")" ;
 array_literal      = "[" , [ expression , { "," , expression } ] , "]" ;

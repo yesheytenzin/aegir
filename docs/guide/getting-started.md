@@ -369,10 +369,14 @@ Expected output:
   `E0320`). Field access/assignment uses `.` and auto-derefs a reference to a
   struct (`r.x`).
 - Enums are constructed with `Enum::Variant` / `Enum::Variant(args)`. `match`
-  is a statement on a local enum variable; it does not move the scrutinee (it
-  is shared-borrowed for the match), has no commas between arms, binds payloads
-  in parentheses, rejects duplicate arms and arity mismatches (`E0326`), and
-  requires every variant (`E0325`).
+  matches enum, bool, or integer values with enum variant payload bindings,
+  wildcard `_`, bool/integer literal patterns, and optional `if` guards; a
+  directly-named local scrutinee is shared-borrowed and not moved. Statement
+  arms have no commas between them; match expressions use comma-separated
+  expression arms. Guarded arms do not count for exhaustiveness, duplicate or
+  incompatible arms are `E0326`, incomplete coverage is `E0325`, and
+  match-expression arm type mismatches are `E0356`. See
+  `spec/03-types.md` §03.9 and `spec/05-statements.md` §05.12.
 - `as` casts are total bit extend/truncate conversions (`-1 as u32` is
   `4294967295`); invalid source/target types are `E0324`.
 - A parameter or lexically scoped local can be `&T` (read-only) or `&mut T`

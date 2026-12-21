@@ -126,6 +126,8 @@ typedef enum BinOp {
 } BinOp;
 
 typedef struct Expr Expr;
+typedef struct Stmt Stmt;
+typedef struct MatchArm MatchArm;
 
 typedef enum ConstKind {
     CONST_INT = 0,
@@ -163,7 +165,8 @@ typedef enum ExprKind {
     EX_SPAWN,
     EX_INDEX,
     EX_ARRAY_LIT,
-    EX_TRY
+    EX_TRY,
+    EX_MATCH
 } ExprKind;
 
 struct Expr {
@@ -294,6 +297,15 @@ struct Expr {
             Expr *operand;
             size_t q_offset;
         } try_expr;
+        struct {
+            Expr *scrutinee;
+            MatchArm *arms;
+            size_t narms;
+            size_t kw_offset;
+            size_t rbrace_offset;
+            uint32_t scrutinee_slot;
+            bool scrutinee_is_temp;
+        } match_e;
     } u;
 };
 
@@ -315,9 +327,6 @@ typedef struct ContractClause {
     uint32_t index;     /* kind-local source ordinal */
 } ContractClause;
 
-typedef struct Stmt Stmt;
-typedef struct MatchArm MatchArm;
-
 typedef enum StmtKind {
     ST_BLOCK = 0,
     ST_LOCAL,
@@ -337,7 +346,16 @@ typedef enum StmtKind {
     ST_DO_WHILE
 } StmtKind;
 
+typedef enum PatternKind {
+    PAT_ENUM = 0,
+    PAT_WILDCARD,
+    PAT_BOOL,
+    PAT_INT
+} PatternKind;
+
 typedef struct MatchArm {
+    PatternKind pat_kind;
+    Span pattern_span;
     Ident enum_name;
     Span enum_span;
     Ident variant;
@@ -347,7 +365,13 @@ typedef struct MatchArm {
     Ident *binds;
     size_t nbinds;
     size_t rparen_offset;
+    bool bool_value;
+    bool int_neg;
+    uint64_t int_mag;
+    Expr *guard;
+    size_t guard_if_offset;
     Stmt *body;
+    Expr *value;
     /* Sema annotations. */
     uint32_t variant_index;
     uint32_t *bind_slots;
@@ -414,6 +438,7 @@ struct Stmt {
             size_t kw_offset;
             size_t rbrace_offset;
             uint32_t scrutinee_slot;
+            bool scrutinee_is_temp;
         } match_s;
         struct {
             Stmt *init;

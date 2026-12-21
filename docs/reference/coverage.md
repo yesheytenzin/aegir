@@ -12,7 +12,7 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | `spec/00-overview.md` | goals, M5 model, deferred §00.6, conformance | README, guide index |
 | `spec/01-lexical.md` | bytes, keywords (36), integer/float/string literals, punctuation, limits | language reference |
 | `spec/02-grammar.md` | grammar conventions, expressions, M2–M5 additions | language reference, `grammar.ebnf` |
-| `spec/03-types.md` | types, builtins (43), arrays, generics, casts, match, scopes, production safety typing | language reference, stdlib |
+| `spec/03-types.md` | types, builtins (43), arrays, generics, casts, match (statements/expressions, patterns, guards), scopes, production safety typing | language reference, stdlib |
 | `spec/04-expressions.md` | evaluation, arithmetic/bitwise/shift operators and traps, aggregates, arrays, strings | language reference |
 | `spec/05-statements.md` | blocks, assignment, control flow, `for`, match | language reference |
 | `spec/06-declarations.md` | functions, structs, enums, generics, extern, main, module and block constants | language reference |
@@ -27,7 +27,7 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | `spec/style.md` §16 | canonical formatter rules | guide/tooling |
 | `spec/tooling.md` §17 | fmt/lint/doc/test/lsp/bench/audit/color CLI contracts | CLI reference, guide/tooling |
 | `spec/stdlib.md` §18 | stdlib modules, APIs, conventions | generated stdlib reference, guide/stdlib |
-| `spec/diagnostics.md` §09 | 67 E codes, 14 R traps, 8 W warnings | errors reference (anchors for every code) |
+| `spec/diagnostics.md` §09 | 69 E codes, 14 R traps, 8 W warnings | errors reference (anchors for every code) |
 | `spec/version.md` §V | version alignment, compatibility, history | CHANGELOG, migration notes |
 | `spec/features.toml` | accepted/deferred feature matrix + conformance paths | spec-check |
 | `spec/budgets.toml` | simplicity/compile budgets | spec-check, bench |
