@@ -13,7 +13,7 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | `spec/01-lexical.md` | bytes, keywords (33), literals, punctuation, limits | language reference |
 | `spec/02-grammar.md` | grammar conventions, expressions, M2–M5 additions | language reference, `grammar.ebnf` |
 | `spec/03-types.md` | types, builtins (39), arrays, generics, casts, match, scopes, production safety typing | language reference, stdlib |
-| `spec/04-expressions.md` | evaluation, arithmetic/traps, aggregates, arrays, strings | language reference |
+| `spec/04-expressions.md` | evaluation, arithmetic/bitwise/shift operators and traps, aggregates, arrays, strings | language reference |
 | `spec/05-statements.md` | blocks, assignment, control flow, `for`, match | language reference |
 | `spec/06-declarations.md` | functions, structs, enums, generics, extern, main | language reference |
 | `spec/07-memory.md` | Copy/move, borrows, cost model, Send/Share, heap, aggregates | language reference, internals/memory |

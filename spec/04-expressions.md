@@ -14,7 +14,7 @@ short-circuit operators `&&` and `||`:
   initialized before it enters scope (§03.6) and parameters are initialized by
   the call.
 * **Parentheses** evaluate the inner expression unchanged.
-* **Unary `-` / `!`:** evaluate the operand, then apply the operator.
+* **Unary `-` / `!` / `~`:** evaluate the operand, then apply the operator.
 * **Binary operators** (other than `&&`, `||`): evaluate the left operand to a
   value, then the right operand, then apply the operator. If evaluating the
   left operand traps, the right operand is not evaluated.
@@ -159,6 +159,14 @@ normally or after a trap (§08).
     (`E0314`); unsigned negation does not wrap in M1.
 * **Unary `!`** applies only to `bool`: `!true` is `false`, `!false` is
   `true`. It never traps. Any non-bool operand is `E0314`.
+* **Unary `~` (bitwise complement)** applies only to integer operands
+  (`i32`, `i64`, `u32`, `u64`); any non-integer operand is `E0314` at `~`.
+  The result has the operand's type: every bit of the `N`-bit two's-complement
+  representation is inverted (`~0i32 == -1`, `~0u32 == 4294967295`,
+  `~0u64 == 18446744073709551615`). It never traps and has no side effect
+  beyond evaluating the operand. An untyped literal/expression `~e` is
+  resolved by pushing the context type into `e` before complementing
+  (§03.3, §04.20).
 * **Unary `*` (dereference):** the operand MUST be an expression of reference
   type (`&T` or `&mut T`): a reference parameter or local identifier, or a
   call expression returning a reference (e.g. `*same(&x)`); any other operand
@@ -278,6 +286,9 @@ Examples:
 * `!true || true` is `true` (`!` binds tighter than `||`).
 * `-7 / 2` is `-3` (`-` binds to the literal `7`, not the division result).
 * `1 - 2 - 3` is `-4`.
+* `1 + 2 << 3` is `24` (`+` binds tighter than `<<`); `1 << 2 + 1` is `8`.
+* `1 | 2 ^ 3 & 6` is `1` (`&` tighter than `^` tighter than `|`, all tighter
+  than comparisons); `1 & 3 == 1` is `true` (`&` binds tighter than `==`).
 * `p.x + 1` reads field `x` first (postfix binds tightest).
 * `-1 as u32` is `(-1) as u32` (unary binds tighter than `as`), yielding
   `4294967295`; `x as i32 as i64` is `(x as i32) as i64`.
@@ -292,8 +303,8 @@ error), and cannot appear inside another expression or as a call argument.
 The lvalue forms are a local identifier, a field chain rooted at an identifier
 (`p.x = v;`), and a dereference of a local reference variable (`*r = v;`,
 where `r` may be a reference parameter or reference local; requires `&mut`).
-Compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`) is specified in §05.3 and
-is likewise a statement, not an expression.
+Compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`,
+`>>=`) is specified in §05.3 and is likewise a statement, not an expression.
 
 An expression statement evaluates its expression and discards the result. A
 `void` call is allowed as an expression statement; a non-`void` call, literal
@@ -315,7 +326,7 @@ can only come from defined checks in well-typed programs:
 |---|---|---|
 | `R0000` | internal VM/runtime error (malformed bytecode or invariant failure) | any program |
 | `R0001` | division by zero (`/`), modulo by zero (`%`) | all integer types |
-| `R0002` | signed overflow in `+`, `-`, `*`, unary `-`, or `min / -1`, `min % -1` | `i32`, `i64` only |
+| `R0002` | signed overflow in `+`, `-`, `*`, unary `-`, or `min / -1`, `min % -1`; shift count outside `0..width-1` for any `<<`/`>>`/compound shift | `i32`/`i64` for arithmetic; all integer types for shifts |
 | `R0003` | call would exceed 1024 active user-function activations | user calls |
 | `R0004` | OS thread creation failed | `spawn` expression |
 | `R0005` | execution reached an `extern "C"` call in the dev VM/reference interpreter | `extern` calls (native links the symbol) |
@@ -473,3 +484,57 @@ indexing, left-to-right; `#`/`§02.4` updated with `postfix_expr`). Evaluation:
 VM, native backend, and reference interpreter execute this identical
 observable behavior: no exceptions, no hidden allocation, and Err propagates
 only through explicit return/drop/ensures steps.
+
+## §04.20 Bitwise and shift operators
+
+Binary bitwise `&`, `|`, `^`, shifts `<<`, `>>`, and unary `~` apply to
+integer operands only. Both operands of a binary operator MUST have the same
+integer type after literal resolution (§03.3): mixed `i32`/`i64`/`u32`/`u64`,
+`bool`, `str`, `void`, or aggregates are `E0314` at the operator. Operands are
+evaluated left-to-right (§04.1); bitwise operations never trap.
+
+### Bitwise operations
+
+Let `N` be the type width (32 for `i32`/`u32`, 64 for `i64`/`u64`). Bitwise
+`&`, `|`, `^`, and `~` operate on the `N`-bit two's-complement representation
+and produce the same type as the operands:
+
+* `a & b`: bit `i` is set iff bit `i` is set in both `a` and `b`.
+* `a | b`: bit `i` is set iff bit `i` is set in either `a` or `b`.
+* `a ^ b`: bit `i` is set iff bit `i` differs between `a` and `b`.
+* `~a`: bit `i` is the complement of bit `i` of `a` within `N` bits.
+
+The result is the value of that `N`-bit pattern in the operand type. Signed
+and unsigned operands use the same bit rule; no overflow check applies. For
+example `i32 -1 & 255 == 255`, `i32 ~6 == -7`, `u32 ~0 == 4294967295`, and
+`i32 6 ^ 3 == 5`. Bitwise operators do not short-circuit and always evaluate
+both operands.
+
+### Shift operations
+
+For `a << k` and `a >> k`, both `a` and `k` have the same integer type `T`.
+The shift amount `k` MUST be in `0 .. N-1`. If the signed value of `k` is
+negative or if `k >= N`, the operation traps with `R0002` (`integer overflow`)
+at the shift operator after both operands have been evaluated.
+
+* **Left shift `a << k`:** shift the `N`-bit pattern of `a` left by `k` bits,
+  discarding high bits that leave the width and filling the low bits with
+  zero. The result is the `N`-bit pattern interpreted as `T`. Value overflow
+  is not a trap: bits shifted out are discarded for signed and unsigned types
+  alike (e.g. `i32 1 << 31 == -2147483648`, `u32 1 << 31 == 2147483648`,
+  `u64 18446744073709551615 << 1 == 18446744073709551614`).
+* **Right shift `a >> k`:** for unsigned `u32`/`u64`, shift right filling the
+  high bits with zero (logical shift). For signed `i32`/`i64`, shift right
+  filling the high bits with the sign bit (arithmetic shift), so the result is
+  `floor(a / 2^k)` (e.g. `i32 -16 >> 2 == -4`, `i32 -1 >> 1 == -1`,
+  `u32 4294967295 >> 4 == 268435455`).
+
+Shift count range is a runtime check; `1 << 32` is well-typed as `i32` and
+traps `R0002` when evaluated, while `1 << 4294967296` is `E0317` because the
+literal does not fit the contextual type. Compound shift assignment `<<=` and
+`>>=` applies the same count check and trap (§05.3). Bitwise and shift
+operations are not supported by the static contract solver; a contract using
+them is reported unknown unless discharged by an external solver.
+
+Examples: `i32 1 + 2 << 3 == 24`, `i32 -1 & 255 == 255`, `i32 ~0 == -1`,
+`u32 ~0 == 4294967295`, `i64 -16 >> 2 == -4`, and `1 << 4 == 16`.

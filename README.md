@@ -267,8 +267,7 @@ coverage matrix are in [`docs/internals/unsafe-audit.md`](docs/internals/unsafe-
 
 Match expressions/wildcards/guards, floats, slices/raw pointers, string
 indexing/ordering operators, reference fields/payloads and aggregate reference
-storage, globals/constants,
-bitwise/shift operators, exceptions, refinement types, pointer/string/callback
+storage, globals/constants, exceptions, refinement types, pointer/string/callback
 FFI, generic concurrency payloads/async/select, hosted registry
 protocol/module privacy, formatter config files/additional editors,
 **full-language self-hosting/host-compiler removal**

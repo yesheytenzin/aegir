@@ -539,6 +539,11 @@ static bool eval_sym_chain(Verifier *v, Expr *e, SymVal *env, size_t env_n,
             cur.lin = NULL;
             continue;
         }
+        if (op == BIN_BITAND || op == BIN_BITOR || op == BIN_BITXOR ||
+            op == BIN_SHL || op == BIN_SHR) {
+            vunsup(v, "bitwise and shift operators are not supported in the verified fragment");
+            return false;
+        }
         if (op == BIN_ADD || op == BIN_SUB || op == BIN_MUL ||
             op == BIN_DIV || op == BIN_MOD) {
             TypeId ty = first->resolved_type;
@@ -692,6 +697,10 @@ static bool eval_sym_expr(Verifier *v, Expr *e, SymVal *env, size_t env_n,
             out->is_bool = true;
             out->bf = f_not(v, in.bf);
             return true;
+        }
+        if (e->u.unary.op == UNARY_BITNOT) {
+            vunsup(v, "bitwise not is not supported in the verified fragment");
+            return false;
         }
         vunsup(v, "dereference is not supported in the verified fragment");
         return false;
@@ -2698,6 +2707,10 @@ static SymVal apply_compound_op(Verifier *v, BinOp op, TypeId op_ty,
     if (!lhs->valid || !rhs->valid || lhs->is_bool || rhs->is_bool) {
         return out;
     }
+    if (op == BIN_BITAND || op == BIN_BITOR || op == BIN_BITXOR ||
+        op == BIN_SHL || op == BIN_SHR) {
+        return out;
+    }
     if (!vtype_is_signed_int(v, op_ty)) {
         return out;
     }
@@ -3868,6 +3881,10 @@ static void combine_sym_bin(Verifier *v, BinOp op, TypeId op_ty,
         return;
     }
     if (lhs->is_bool || rhs->is_bool || !vtype_is_signed_int(v, op_ty)) {
+        return;
+    }
+    if (op == BIN_BITAND || op == BIN_BITOR || op == BIN_BITXOR ||
+        op == BIN_SHL || op == BIN_SHR) {
         return;
     }
     if (op == BIN_ADD) {

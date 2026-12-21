@@ -1,0 +1,20 @@
+// test: optimizer bitwise and shift constant folding
+// expect: 18
+// expect: -1
+// expect: 25
+// expect: 31
+i32 main() {
+    i32 a = (6 & 3) | (1 << 4);
+    i32 b = ~0;
+    i32 c = 100 >> 2;
+    u32 u = (4294967295 & 15) ^ (1 << 4);
+    print_i32(a);
+    print_nl();
+    print_i32(b);
+    print_nl();
+    print_i32(c);
+    print_nl();
+    print_u32(u);
+    print_nl();
+    return 0;
+}

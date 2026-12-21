@@ -83,10 +83,11 @@ and detail message; the implementation must be repaired. See
 **Base message:** `invalid character`
 
 **Meaning:** a byte or byte sequence is not valid in its context: an unknown
-punctuation character (e.g. `$`, `#`, backtick), a single `|`, a
-non-ASCII byte outside a string/comment, invalid UTF-8, a raw NUL byte
-anywhere, or a raw C0 control byte inside a string literal. (In M1 `.`, `:`,
-`::`, `=>`, and single `&` are valid tokens.) Reported at the offending byte.
+punctuation character (e.g. `$`, `#`, `'`, backtick), a non-ASCII byte
+outside a string/comment, invalid UTF-8, a raw NUL byte anywhere, or a raw C0
+control byte inside a string literal. (`.`, `:`, `::`, `=>`, single `&`/`|`,
+`^`, `~`, and the shift/compound-assignment tokens are valid tokens.) Reported
+at the offending byte.
 
 **When it fires:** during lexing of the whole file, at the first invalid
 byte/sequence in source order (a lexical error anywhere precedes parse and
@@ -1019,10 +1020,12 @@ Spec: §03.5, §06.4.
 **Base message:** `invalid operand type for operator`
 
 **Meaning:** an operator's operand type(s) violate the typing rules:
-arithmetic on non-integers or mixed integer types; unary `-` on
-`u32`/`u64`/`bool`/`str`/`void`; `!`/`&&`/`||` on non-`bool`; `< <= > >=` on
-non-integers or `str`; `== !=` on mixed types, `str` vs non-`str`, or `bool` vs integer;
-any operator on `void`. Reported at the operator token.
+arithmetic or bitwise/shift (`& | ^ << >>`) on non-integers or mixed integer
+types; unary `~` on non-integers; unary `-` on `u32`/`u64`/`bool`/`str`/`void`;
+`!`/`&&`/`||` on non-`bool`; `< <= > >=` on non-integers or `str`;
+`== !=` on mixed types, `str` vs non-`str`, or `bool` vs integer; any operator
+on `void`; a compound assignment whose target is not an integer or whose RHS
+does not match the target integer type. Reported at the operator token.
 
 **When it fires:** during expression checking when operand types fail the
 operator's typing rule (including mixing two distinct real integer types).
@@ -1034,7 +1037,7 @@ i32 main() { i32 x = true + 1; return 0; }
 ```
 
 **Fix:** give both operands valid types for the operator (same integer type
-for arithmetic/relational/equality, `bool` for `!`/`&&`/`||`).
+for arithmetic/bitwise/shift/relational/equality, `bool` for `!`/`&&`/`||`).
 
 ```agr
 i32 main() {
@@ -1054,7 +1057,7 @@ Expected output:
 3 true
 ```
 
-Spec: §03.3, §04.5–§04.8.
+Spec: §03.3, §04.5–§04.8, §04.20.
 
 ### <a id="E0315"></a>E0315 — invalid main function
 
@@ -1331,11 +1334,14 @@ Spec: §04.6, §04.11, §08.2.
 
 **Meaning:** a checked signed `i32`/`i64` operation produces a result not
 representable in the type: `+`, `-`, `*`, unary `-` on the minimum value, or
-`min / -1` and `min % -1`. Unsigned arithmetic wraps and never triggers R0002.
+`min / -1` and `min % -1`. Also any integer shift (`<<`, `>>`, `<<=`, `>>=`)
+whose shift count is negative or at least the type width (32 or 64).
+Unsigned arithmetic wraps and bitwise ops never trigger R0002 otherwise.
 Stderr is exactly `runtime error[R0002]: integer overflow`.
 
 **When it fires:** at runtime when a signed `i32`/`i64` arithmetic operation
-or unary negation overflows the type's range.
+or unary negation overflows the type's range, or a shift count is outside
+`0..width-1`.
 
 **Trigger:**
 
@@ -1352,8 +1358,8 @@ Expected stderr:
 runtime error[R0002]: integer overflow
 ```
 
-**Fix:** use a wider type or restructure the arithmetic so intermediate
-results stay in range.
+**Fix:** use a wider type, guard the shift count to `0..width-1`, or
+restructure the arithmetic so intermediate results stay in range.
 
 ```agr
 i32 main() {
@@ -1371,7 +1377,7 @@ Expected output:
 2147483648
 ```
 
-Spec: §04.5, §04.6, §04.11, §08.2.
+Spec: §04.5, §04.6, §04.11, §04.20, §08.2.
 
 ### <a id="R0003"></a>R0003 — call depth limit exceeded
 

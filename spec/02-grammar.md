@@ -21,7 +21,7 @@ authoritative and this file is defective. Terminal spellings are defined in
   | block item | a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `match`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
   | statement (non-block body of `if`/`while`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204` |
   | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; other `IDENT` is an identifier expression; literals and `(` select themselves |
-  | unary expression | leading `-`, `!`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
+  | unary expression | leading `-`, `!`, `~`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
   | postfix expression | an expression followed by `.` and an identifier is field access, `[` starts indexing, and `?` is error propagation, repeatedly |
   | top-level `@` | `@` starts the declaration attribute `@repr(c)` before `struct` (§11.4); any other attribute is `E0351` |
   | top-level `drop` | `drop` starts `drop_decl` (`drop Type { ... }`, §07.9) |
@@ -40,8 +40,9 @@ authoritative and this file is defective. Terminal spellings are defined in
   The parser parses an expression followed by `=` and accepts it as an
   assignment only if the expression has lvalue syntax; otherwise the offending
   `=` or compound operator is reported as `E0202` (expected `;`).
-  Compound assignment `+=`, `-=`, `*=`, `/=`, `%=` is a statement form; no
-  increment/decrement or chained assignment exists.
+  Compound assignment `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`,
+  `>>=` is a statement form; no increment/decrement or chained assignment
+  exists.
 * A cast `expression as Type` binds tighter than multiplicative operators and
   looser than unary operators; casts chain left-to-right
   (`x as i32 as i64`).
@@ -129,7 +130,8 @@ return_stmt    = "return" , [ expression ] , ";" ;
 break_stmt     = "break" , ";" ;
 continue_stmt  = "continue" , ";" ;
 assign_stmt    = lvalue , ( "=" | compound_op ) , expression , ";" ;
-compound_op    = "+=" | "-=" | "*=" | "/=" | "%=" ;
+compound_op    = "+=" | "-=" | "*=" | "/=" | "%="
+               | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
 lvalue         = identifier , { "." , identifier } | "*" , identifier ;
 expr_stmt      = expression , ";" ;
 empty_stmt     = ";" ;
@@ -159,12 +161,17 @@ expression     = or_expr ;
 or_expr        = and_expr , { "||" , and_expr } ;
 and_expr       = equality_expr , { "&&" , equality_expr } ;
 equality_expr  = relational_expr , { ( "==" | "!=" ) , relational_expr } ;
-relational_expr = additive_expr , { ( "<" | "<=" | ">" | ">=" ) , additive_expr } ;
+relational_expr = bit_or_expr , { ( "<" | "<=" | ">" | ">=" ) , bit_or_expr } ;
+bit_or_expr    = bit_xor_expr , { "|" , bit_xor_expr } ;
+bit_xor_expr   = bit_and_expr , { "^" , bit_and_expr } ;
+bit_and_expr   = shift_expr , { "&" , shift_expr } ;
+shift_expr     = additive_expr , { ( "<<" | ">>" ) , additive_expr } ;
 additive_expr  = multiplicative_expr , { ( "+" | "-" ) , multiplicative_expr } ;
 multiplicative_expr = cast_expr , { ( "*" | "/" | "%" ) , cast_expr } ;
 cast_expr      = unary_expr , { "as" , type } ;
 unary_expr     = "-" , unary_expr
                | "!" , unary_expr
+               | "~" , unary_expr
                | "*" , unary_expr
                | "&" , [ "mut" ] , unary_expr
                | postfix_expr ;
@@ -191,11 +198,15 @@ From lowest to highest binding power:
 | 2 | `&&` | left | bool operands; bool result; short-circuit |
 | 3 | `==` `!=` | left | bool or same integer type (literals contextual); bool result |
 | 4 | `<` `<=` `>` `>=` | left | same integer type (literals contextual); bool result |
-| 5 | `+` `-` | left | same integer type; that type result |
-| 6 | `*` `/` `%` | left | same integer type; that type result |
-| 7 | `as Type` | left | integer/bool source to integer target; target type (§03.10) |
-| 8 | unary `-` `!` `*` `&` `&mut` | right (prefix) | `-`: signed integer; `!`: bool; `*`: reference deref; `&`/`&mut`: borrow expression (§04.5, §07) |
-| 9 (highest) | primary, call, variant, struct literal, field `.`, `( ... )` | — | as specified |
+| 5 | `\|` | left | same integer type (literals contextual); that type result (§04.20) |
+| 6 | `^` | left | same integer type (literals contextual); that type result (§04.20) |
+| 7 | `&` | left | same integer type (literals contextual); that type result (§04.20) |
+| 8 | `<<` `>>` | left | same integer type (literals contextual); that type result; shift count must be in `0..width-1` or traps `R0002` (§04.20) |
+| 9 | `+` `-` | left | same integer type; that type result |
+| 10 | `*` `/` `%` | left | same integer type; that type result |
+| 11 | `as Type` | left | integer/bool source to integer target; target type (§03.10) |
+| 12 | unary `-` `!` `~` `*` `&` `&mut` | right (prefix) | `-`: signed integer; `!`: bool; `~`: integer; `*`: reference deref; `&`/`&mut`: borrow expression (§04.5, §04.20, §07) |
+| 13 (highest) | primary, call, variant, struct literal, field `.`, `( ... )` | — | as specified |
 
 * All binary operators are left-associative. Unary operators are prefix and
   chain right-to-left (`!-x` parses as `!(-x)`, which is a type error because
@@ -210,7 +221,11 @@ From lowest to highest binding power:
 * Parentheses group only; they have no other semantics and cannot turn an
   assignment or declaration into an expression. `(x) = 1;` is a syntax error
   (`E0202`, expected `;`).
-* There is no ternary, comma, `sizeof`, or bitwise operator syntax in M1.
+* There is no ternary, comma, or `sizeof` syntax. Bitwise and shift operators
+  (`|`, `^`, `&`, `<<`, `>>`, unary `~`) are specified in §04.20; their
+  precedence is between relational and additive, so `a & b == c` parses as
+  `(a & b) == c` and `a + b << c` parses as `(a + b) << c`. Prefix `&` is a
+  borrow expression while infix `&` is bitwise AND; `&&` is logical AND.
 * Struct literal field initializers may appear in any order (all declared
   fields must be present exactly once, §03.9); they are evaluated in source
   order.
@@ -227,7 +242,7 @@ The normative file `grammar/grammar.ebnf` contains exactly these productions:
 | `program`, `top_decl`, `extern_decl`, `struct_decl`, `field_decl`, `enum_decl`, `variant_decl`, `function_decl`, `contract_clause`, `param_list`, `param`, `type`, `builtin_type` | §02.2, §06, §11, §13 |
 | `block`, `block_item`, `statement` | §02.3 |
 | `local_decl`, `if_stmt`, `while_stmt`, `loop_clause`, `match_stmt`, `match_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `compound_op`, `expr_stmt`, `empty_stmt` | §02.3, §05, §13 |
-| `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list` | §02.4, §04, §10 |
+| `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `bit_or_expr`, `bit_xor_expr`, `bit_and_expr`, `shift_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list` | §02.4, §04, §10 |
 | `int_literal`, `bool_literal`, `string_literal`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01 |
 
 ## §02.6 Parser limits

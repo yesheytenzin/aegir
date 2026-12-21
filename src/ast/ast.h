@@ -89,7 +89,8 @@ struct TypeRef {
 typedef enum UnaryOp {
     UNARY_NEG = 0,
     UNARY_NOT,
-    UNARY_DEREF
+    UNARY_DEREF,
+    UNARY_BITNOT
 } UnaryOp;
 
 typedef enum BinOp {
@@ -105,7 +106,12 @@ typedef enum BinOp {
     BIN_SUB,
     BIN_MUL,
     BIN_DIV,
-    BIN_MOD
+    BIN_MOD,
+    BIN_BITAND,
+    BIN_BITOR,
+    BIN_BITXOR,
+    BIN_SHL,
+    BIN_SHR
 } BinOp;
 
 typedef struct Expr Expr;

@@ -1,0 +1,8 @@
+// expect-error: E0314
+// expect-error-span: 6:15-6:16
+i32 main() {
+    i32 x = 1;
+    u32 u = 2;
+    i32 y = x & u;
+    return y;
+}

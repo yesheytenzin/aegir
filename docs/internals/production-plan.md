@@ -23,11 +23,11 @@ stage2/3 fixpoint, and a full local gate (`make gate` / `scripts/ci-local.sh`).
 Known production gaps from the M5 evaluation:
 
 - Version `0.6.0-m5` is pre-1.0 with no cross-milestone source guarantees.
-- Deferred language surface includes floats, bitwise/shift operators,
-  globals/constants, reference locals/fields, richer strings, refinement types,
-  generic concurrency payloads, async/M:N, and traits/interfaces (compound
-  assignment, `Result` `?`, `unchecked`, `@repr(c)`/C exports, and RAII
-  drop/guards are accepted).
+- Deferred language surface includes floats, globals/constants, reference
+  locals/fields, richer strings, refinement types, generic concurrency
+  payloads, async/M:N, and traits/interfaces (compound/bitwise/shift
+  assignment, integer bitwise/shift operators, `Result` `?`, `unchecked`,
+  `@repr(c)`/C exports, and RAII drop/guards are accepted).
 - FFI is value-only `extern "C"`; pointer/string/callback FFI, C→Aegir exports,
   and ownership transfer across the boundary are missing.
 - Packages support path dependencies only; no git/registry fetch, version

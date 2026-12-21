@@ -396,16 +396,21 @@ class Lexer:
                 tokens.append(self.scan_ident())
                 continue
             # punctuation / operators
+            three = data[self.i:self.i + 3]
+            if three in (b"<<=", b">>="):
+                self.i += 3
+                self.col += 3
+                tokens.append(Token("PUNCT", three.decode(), None, line, col, off))
+                continue
             two = data[self.i:self.i + 2]
             if two in (b"==", b"!=", b"<=", b">=", b"&&", b"||", b"::", b"=>",
-                       b"+=", b"-=", b"*=", b"/=", b"%="):
+                       b"+=", b"-=", b"*=", b"/=", b"%=", b"<<", b">>",
+                       b"&=", b"|=", b"^="):
                 self.i += 2
                 self.col += 2
                 tokens.append(Token("PUNCT", two.decode(), None, line, col, off))
                 continue
-            if b == 0x7C:  # '|' not followed by '|'
-                self.error("E0101")
-            if b in b"(){};,+*-%=!<>%.:&[]?@":
+            if b in b"(){};,+*-%=!<>%.:&[]?@|^~":
                 self.i += 1
                 self.col += 1
                 tokens.append(Token("PUNCT", chr(b), None, line, col, off))
@@ -1218,7 +1223,7 @@ class Parser:
             return True
         if tok.is_kw("spawn"):
             return True
-        if tok.kind == "PUNCT" and tok.text in ("(", "[", "-", "!", "*", "&"):
+        if tok.kind == "PUNCT" and tok.text in ("(", "[", "-", "!", "~", "*", "&"):
             return True
         return False
 
@@ -1592,12 +1597,13 @@ class Parser:
 
     def is_compound_op(self, tok):
         return (tok.kind == "PUNCT" and
-                tok.text in ("+=", "-=", "*=", "/=", "%="))
+                tok.text in ("+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+                             "<<=", ">>="))
 
     def compound_binop(self, tok):
         if not self.is_compound_op(tok):
             return None
-        return tok.text[0]
+        return tok.text[:-1]
 
     def parse_expr_or_assign(self):
         start = self.cur
@@ -1753,8 +1759,40 @@ class Parser:
         return left
 
     def parse_relational(self, depth):
-        left = self.parse_additive(depth)
+        left = self.parse_bit_or(depth)
         while self.cur.kind == "PUNCT" and self.cur.text in ("<", "<=", ">", ">="):
+            op_tok = self.advance()
+            right = self.parse_bit_or(depth)
+            left = Binary(op_tok.text, op_tok, left, right)
+        return left
+
+    def parse_bit_or(self, depth):
+        left = self.parse_bit_xor(depth)
+        while self.cur.is_punct("|"):
+            op_tok = self.advance()
+            right = self.parse_bit_xor(depth)
+            left = Binary("|", op_tok, left, right)
+        return left
+
+    def parse_bit_xor(self, depth):
+        left = self.parse_bit_and(depth)
+        while self.cur.is_punct("^"):
+            op_tok = self.advance()
+            right = self.parse_bit_and(depth)
+            left = Binary("^", op_tok, left, right)
+        return left
+
+    def parse_bit_and(self, depth):
+        left = self.parse_shift(depth)
+        while self.cur.is_punct("&"):
+            op_tok = self.advance()
+            right = self.parse_shift(depth)
+            left = Binary("&", op_tok, left, right)
+        return left
+
+    def parse_shift(self, depth):
+        left = self.parse_additive(depth)
+        while self.cur.kind == "PUNCT" and self.cur.text in ("<<", ">>"):
             op_tok = self.advance()
             right = self.parse_additive(depth)
             left = Binary(op_tok.text, op_tok, left, right)
@@ -1786,7 +1824,7 @@ class Parser:
 
     def parse_unary(self, depth):
         tok = self.cur
-        if tok.kind == "PUNCT" and tok.text in ("-", "!", "*", "&"):
+        if tok.kind == "PUNCT" and tok.text in ("-", "!", "~", "*", "&"):
             if depth + 1 > MAX_EXPR_DEPTH:
                 self.error("E0205", tok, detail="expression nesting depth exceeded")
             self.advance()
@@ -3107,6 +3145,15 @@ class Sema:
                 self.check(e.operand, "bool", "E0314")
                 e.typ = "bool"
                 return ("real", "bool")
+            if e.op == "~":
+                r = self.synth(e.operand)
+                if r[0] in ("lit", "untyped"):
+                    return ("untyped",)
+                T = r[1]
+                if T in INT_TYPES:
+                    e.typ = T
+                    return ("real", T)
+                self.fail_tok("E0314", e.tok)
             r = self.synth(e.operand)
             if r[0] == "lit":
                 e.folded_int = -r[1]
@@ -3124,7 +3171,7 @@ class Sema:
                 self.check(e.right, "bool", "E0314")
                 e.typ = "bool"
                 return ("real", "bool")
-            if e.op in ("+", "-", "*", "/", "%"):
+            if e.op in ("+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"):
                 lr = self.synth(e.left)
                 rr = self.synth(e.right)
                 res = self.unify_int(e.left, lr, e.right, rr, e.tok)
@@ -3664,13 +3711,14 @@ class Sema:
             self.check(e.inner, T, C)
             e.typ = T
             return
-        if isinstance(e, Binary) and e.op in ("+", "-", "*", "/", "%"):
+        if (isinstance(e, Binary) and
+                e.op in ("+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>")):
             self.check(e.left, T, C)
             self.check(e.right, T, C)
             e.typ = T
             return
-        if isinstance(e, Unary) and e.op == "-":
-            if T not in SIGNED_TYPES:
+        if isinstance(e, Unary) and e.op in ("-", "~"):
+            if e.op == "-" and T not in SIGNED_TYPES:
                 self.fail_tok("E0314", e.tok)
             self.check(e.operand, T, C)
             e.typ = T
@@ -3792,6 +3840,36 @@ def cast_value(v, src_t, dst_t):
     if dst_t == "u64":
         return bits & MASK64
     raise AssertionError("bad cast target")
+
+
+def int_bits(v, T):
+    mask = MASK32 if T in ("i32", "u32") else MASK64
+    return v & mask
+
+
+def int_from_bits(bits, T):
+    if T in ("i32", "u32"):
+        bits &= MASK32
+        if T == "i32" and bits >= (1 << 31):
+            return bits - (1 << 32)
+        return bits
+    bits &= MASK64
+    if T == "i64" and bits >= (1 << 63):
+        return bits - (1 << 64)
+    return bits
+
+
+def apply_shift(op, a, b, T, tok, trapper):
+    width = 32 if T in ("i32", "u32") else 64
+    mask = MASK32 if width == 32 else MASK64
+    if b < 0 or b >= width:
+        trapper.set_loc(tok.line, tok.col)
+        trapper.trap("R0002", "integer overflow")
+    if op == "<<":
+        return int_from_bits((int_bits(a, T) << b) & mask, T)
+    if T in SIGNED_TYPES:
+        return a >> b
+    return int_from_bits(int_bits(a, T) >> b, T)
 
 
 # ---------------------------------------------------------------------------
@@ -4251,6 +4329,16 @@ class Evaluator:
 
     def apply_compound(self, op, a, b, typ, tok):
         self.set_loc(tok.line, tok.col)
+        if op in ("&", "|", "^"):
+            ba = int_bits(a, typ)
+            bb = int_bits(b, typ)
+            if op == "&":
+                return int_from_bits(ba & bb, typ)
+            if op == "|":
+                return int_from_bits(ba | bb, typ)
+            return int_from_bits(ba ^ bb, typ)
+        if op in ("<<", ">>"):
+            return apply_shift(op, a, b, typ, tok, self)
         if typ in SIGNED_TYPES:
             lo, hi = TYPE_RANGES[typ]
             if op == "+":
@@ -4416,6 +4504,9 @@ class Evaluator:
                 return ref.cell.value
             if e.op == "!":
                 return not self.eval_expr(e.operand, env, depth)
+            if e.op == "~":
+                v = self.eval_expr(e.operand, env, depth)
+                return int_from_bits(~int_bits(v, e.typ), e.typ)
             if e.folded_int is not None:
                 return e.folded_int
             v = self.eval_expr(e.operand, env, depth)
@@ -4452,6 +4543,16 @@ class Evaluator:
             if e.op == ">=":
                 return a >= b
             T = e.typ
+            if e.op in ("&", "|", "^"):
+                ba = int_bits(a, T)
+                bb = int_bits(b, T)
+                if e.op == "&":
+                    return int_from_bits(ba & bb, T)
+                if e.op == "|":
+                    return int_from_bits(ba | bb, T)
+                return int_from_bits(ba ^ bb, T)
+            if e.op in ("<<", ">>"):
+                return apply_shift(e.op, a, b, T, e.tok, self)
             if T in SIGNED_TYPES:
                 lo, hi = TYPE_RANGES[T]
                 if e.op == "+":

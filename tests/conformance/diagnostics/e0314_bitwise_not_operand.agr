@@ -1,0 +1,7 @@
+// expect-error: E0314
+// expect-error-span: 5:13-5:14
+i32 main() {
+    bool b = true;
+    i32 y = ~b;
+    return y;
+}

@@ -86,10 +86,10 @@ status = "accepted"
 
 [[feature]]
 id = "lex.operators_punctuation"
-summary = "Complete punctuation/operator token set with maximal munch, including . : :: => &"
+summary = "Complete punctuation/operator token set with maximal munch, including . : :: => & | ^ ~ << >> and compound assignment forms"
 spec = ["01.8"]
 grammar_rules = []
-tests = ["tests/conformance/syntax/operators.agr"]
+tests = ["tests/conformance/syntax/operators.agr", "tests/conformance/syntax/bitwise_precedence_borrow.agr"]
 status = "accepted"
 
 # ---------------------------------------------------------------------------
@@ -234,10 +234,18 @@ status = "accepted"
 
 [[feature]]
 id = "syntax.unary"
-summary = "Prefix unary - and ! operators"
-spec = ["02.4", "04.5"]
+summary = "Prefix unary -, !, ~, *, and &/&mut operators"
+spec = ["02.4", "04.5", "04.20"]
 grammar_rules = ["unary_expr"]
-tests = ["tests/conformance/types/unary.agr"]
+tests = ["tests/conformance/types/unary.agr", "tests/conformance/semantics/bitwise.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.bitwise_shift"
+summary = "Bitwise | ^ &, shifts << >>, and unary ~ with precedence between relational and additive; prefix & borrow vs infix bitwise AND disambiguation"
+spec = ["02.4", "04.5", "04.20"]
+grammar_rules = ["bit_or_expr", "bit_xor_expr", "bit_and_expr", "shift_expr", "unary_expr"]
+tests = ["tests/conformance/syntax/bitwise_precedence_borrow.agr", "tests/conformance/semantics/bitwise.agr"]
 status = "accepted"
 
 [[feature]]
@@ -361,11 +369,19 @@ tests = ["tests/conformance/types/short_circuit.agr", "tests/conformance/runtime
 status = "accepted"
 
 [[feature]]
+id = "semantics.bitwise"
+summary = "Integer bitwise &, |, ^, unary ~, shifts << >> with arithmetic/logical right shift, shift-count R0002 trap, and compound forms &=, |=, ^=, <<=, >>="
+spec = ["04.20", "04.5", "04.6", "04.11", "05.3", "03.3"]
+grammar_rules = ["bit_or_expr", "bit_xor_expr", "bit_and_expr", "shift_expr", "unary_expr", "compound_op"]
+tests = ["tests/conformance/semantics/bitwise.agr", "tests/conformance/semantics/bitwise_compound_assignment.agr", "tests/conformance/syntax/bitwise_precedence_borrow.agr", "tests/conformance/runtime/bitwise_shift_trap.agr", "tests/conformance/runtime/bitwise_shift_negative_trap.agr", "tests/conformance/runtime/bitwise_shift_unsigned_trap.agr", "tests/conformance/runtime/bitwise_shift_literal_trap.agr", "tests/conformance/diagnostics/e0314_bitwise_mixed.agr", "tests/conformance/diagnostics/e0314_bitwise_bool.agr", "tests/conformance/diagnostics/e0314_bitwise_not_operand.agr", "tests/conformance/diagnostics/e0314_bitwise_shift_mixed.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_target.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_rhs.agr"]
+status = "accepted"
+
+[[feature]]
 id = "semantics.assignment"
-summary = "Simple assignment and compound assignment (+=, -=, *=, /=, %=) for integer targets; self-assignment; checked traps"
-spec = ["05.3", "03.4", "04.6"]
+summary = "Simple assignment and compound assignment (+=, -=, *=, /=, %=, &=, |=, ^=, <<=, >>=) for integer targets; self-assignment; checked traps"
+spec = ["05.3", "03.4", "04.6", "04.20"]
 grammar_rules = ["compound_op"]
-tests = ["tests/conformance/semantics/assignment.agr", "tests/conformance/semantics/compound_assignment.agr", "tests/conformance/runtime/compound_assignment_trap.agr", "tests/conformance/diagnostics/e0314_compound_target.agr", "tests/conformance/diagnostics/e0314_compound_rhs.agr"]
+tests = ["tests/conformance/semantics/assignment.agr", "tests/conformance/semantics/compound_assignment.agr", "tests/conformance/semantics/bitwise_compound_assignment.agr", "tests/conformance/runtime/compound_assignment_trap.agr", "tests/conformance/diagnostics/e0314_compound_target.agr", "tests/conformance/diagnostics/e0314_compound_rhs.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_target.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_rhs.agr"]
 status = "accepted"
 
 [[feature]]
@@ -442,10 +458,10 @@ status = "accepted"
 
 [[feature]]
 id = "runtime.trap_r0002"
-summary = "Signed overflow traps R0002: add/sub/mul, unary minus, min/-1 and min%-1"
-spec = ["04.5", "04.6", "04.11", "08.2"]
+summary = "Signed overflow traps R0002: add/sub/mul, unary minus, min/-1 and min%-1; invalid shift counts also trap R0002"
+spec = ["04.5", "04.6", "04.11", "04.20", "08.2"]
 grammar_rules = []
-tests = ["tests/conformance/runtime/trap_i32_add_overflow.agr", "tests/conformance/runtime/trap_i32_sub_overflow.agr", "tests/conformance/runtime/trap_i32_mul_overflow.agr", "tests/conformance/runtime/trap_i64_overflow.agr", "tests/conformance/runtime/trap_neg_min.agr", "tests/conformance/runtime/trap_div_min_neg_one.agr", "tests/conformance/runtime/trap_mod_min_neg_one.agr"]
+tests = ["tests/conformance/runtime/trap_i32_add_overflow.agr", "tests/conformance/runtime/trap_i32_sub_overflow.agr", "tests/conformance/runtime/trap_i32_mul_overflow.agr", "tests/conformance/runtime/trap_i64_overflow.agr", "tests/conformance/runtime/trap_neg_min.agr", "tests/conformance/runtime/trap_div_min_neg_one.agr", "tests/conformance/runtime/trap_mod_min_neg_one.agr", "tests/conformance/runtime/bitwise_shift_trap.agr", "tests/conformance/runtime/bitwise_shift_negative_trap.agr", "tests/conformance/runtime/bitwise_shift_unsigned_trap.agr", "tests/conformance/runtime/bitwise_shift_literal_trap.agr"]
 status = "accepted"
 
 [[feature]]
@@ -860,9 +876,9 @@ status = "accepted"
 [[feature]]
 id = "diag.E0314"
 summary = "Invalid operator operand types"
-spec = ["09.2", "03.3"]
+spec = ["09.2", "03.3", "04.20"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0314_operator_operands.agr"]
+tests = ["tests/conformance/diagnostics/e0314_operator_operands.agr", "tests/conformance/diagnostics/e0314_compound_target.agr", "tests/conformance/diagnostics/e0314_compound_rhs.agr", "tests/conformance/diagnostics/e0314_bitwise_mixed.agr", "tests/conformance/diagnostics/e0314_bitwise_bool.agr", "tests/conformance/diagnostics/e0314_bitwise_not_operand.agr", "tests/conformance/diagnostics/e0314_bitwise_shift_mixed.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_target.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_rhs.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1068,10 +1084,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.R0002"
-summary = "Signed integer overflow trap"
-spec = ["09.3", "08.2"]
+summary = "Signed integer overflow and invalid shift-count trap"
+spec = ["09.3", "08.2", "04.20"]
 grammar_rules = []
-tests = ["tests/conformance/runtime/trap_i32_add_overflow.agr", "tests/conformance/runtime/trap_i32_sub_overflow.agr", "tests/conformance/runtime/trap_i32_mul_overflow.agr", "tests/conformance/runtime/trap_i64_overflow.agr", "tests/conformance/runtime/trap_neg_min.agr", "tests/conformance/runtime/trap_div_min_neg_one.agr", "tests/conformance/runtime/trap_mod_min_neg_one.agr"]
+tests = ["tests/conformance/runtime/trap_i32_add_overflow.agr", "tests/conformance/runtime/trap_i32_sub_overflow.agr", "tests/conformance/runtime/trap_i32_mul_overflow.agr", "tests/conformance/runtime/trap_i64_overflow.agr", "tests/conformance/runtime/trap_neg_min.agr", "tests/conformance/runtime/trap_div_min_neg_one.agr", "tests/conformance/runtime/trap_mod_min_neg_one.agr", "tests/conformance/runtime/bitwise_shift_trap.agr", "tests/conformance/runtime/bitwise_shift_negative_trap.agr", "tests/conformance/runtime/bitwise_shift_unsigned_trap.agr", "tests/conformance/runtime/bitwise_shift_literal_trap.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1256,7 +1272,7 @@ id = "tooling.optimizer"
 summary = "Verified CFG optimizer: range/flow proofs (overflow/division/fixed-bounds elision), small-function inlining, folding/DCE, local copy/scalar replacement, per-function check elided/retained stats, --no-check-elision, verifier before/after every pass, trap-preserving equivalence gate"
 spec = ["12.3"]
 grammar_rules = []
-tests = ["tests/conformance/optimizer/check_elision.agr", "tests/conformance/optimizer/aggregate_copy_mutation.agr", "tests/conformance/optimizer/local_copy_invalidation.agr", "tests/conformance/optimizer/check_elision_edges.agr", "tests/conformance/optimizer/trap_inline_div.agr", "tests/conformance/optimizer/trap_overflow_branch.agr", "tests/conformance/optimizer/trap_bounds_after_copy.agr", "tests/conformance/optimizer/trap_inline_bounds.agr", "tests/conformance/optimizer/trap_neg_min_inline.agr"]
+tests = ["tests/conformance/optimizer/check_elision.agr", "tests/conformance/optimizer/aggregate_copy_mutation.agr", "tests/conformance/optimizer/local_copy_invalidation.agr", "tests/conformance/optimizer/check_elision_edges.agr", "tests/conformance/optimizer/trap_inline_div.agr", "tests/conformance/optimizer/trap_overflow_branch.agr", "tests/conformance/optimizer/trap_bounds_after_copy.agr", "tests/conformance/optimizer/trap_inline_bounds.agr", "tests/conformance/optimizer/trap_neg_min_inline.agr", "tests/conformance/optimizer/bitwise_folding.agr", "tests/conformance/runtime/bitwise_shift_literal_trap.agr"]
 status = "accepted"
 note = "Covered by tests/unit/test_core.c (fold/inline/overflow/div/bounds elision, invalid-module fail-closed diagnostics, check-site accounting, aggregate/array mutation invalidation, trap preservation, forged-flag rejection), tests/optimizer/run-optimizer-tests.sh (VM/ref/-O0/-O2/--no-check-elision/--trap-frames equivalence), optimizer IR/C goldens including --no-check-elision/-O0, tests/tools/run_tool_tests.sh stats JSON checks, property tests, and full conformance parity under -O2."
 
@@ -1958,14 +1974,6 @@ note = "Covered by tests/tools/run_pkg_phase3_tests.py local git/file-registry f
 [[feature]]
 id = "deferred.globals_consts"
 summary = "Global variables, constants, prototypes"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
-
-[[feature]]
-id = "deferred.bitwise"
-summary = "Bitwise and shift operators"
 spec = ["00.6"]
 grammar_rules = []
 tests = []

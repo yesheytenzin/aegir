@@ -33,7 +33,9 @@ NUL) are valid; `str_eq` compares lengths+bytes; `str_byte` returns `0..255`.
 ## Runtime symbols (ABI 4)
 
 Stable exported `librt` entry points include checked arithmetic helpers
-(`rt_add_i32`, `rt_div_i64`, ...), casts, traps (`rt_trap`, `rt_trap_at`),
+(`rt_add_i32`, `rt_div_i64`, ...), inline shift helpers
+(`rt_shl_i32`/`rt_shr_i64`, ...; out-of-range counts trap `R0002`), casts,
+traps (`rt_trap`, `rt_trap_at`),
 trap frame/location registration (`rt_frame_enter`, `rt_frame_exit`,
 `rt_set_loc`), printing (`rt_print_i32`, `rt_print_str`, `rt_print_nl`,
 `rt_eprint_*`), allocation/strings/buffers (`rt_str_concat`, `rt_str_slice`,

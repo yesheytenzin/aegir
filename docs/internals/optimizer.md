@@ -30,10 +30,11 @@ module:
    verification failure returns false with an error naming the phase, pass,
    and function; the driver (and package artifact builder) aborts with `E0000`
    and emits no artifact.
-   * **Peephole** (`pass_peephole`): constant folding (with overflow-preserving
-     checks and boolean equality folding), push/pop removal, NOP removal, and
-     identity/annihilator elision (`x + 0`, `x - 0`, `x * 1`, `x / 1`,
-     `x * 0`, `x % 1`).
+   * **Peephole** (`pass_peephole`): constant folding (with overflow- and
+     invalid-shift-count-preserving checks) for arithmetic, bitwise, shift,
+     unary, cast, and comparison operations, including boolean equality
+     folding, push/pop removal, NOP removal, and identity/annihilator elision
+     (`x + 0`, `x - 0`, `x * 1`, `x / 1`, `x * 0`, `x % 1`).
    * **DCE** (`pass_dce`): reachability from pc 0, removal of unreachable/NOP
      instructions, and jump remapping.
    * **Local copy/constant forwarding and scalar replacement**
@@ -69,6 +70,7 @@ for one function:
   (`BC_MAKE_REF`) or reference parameters are marked escaped and stay at full
   type range; builtins/calls also never refine through escaped state.
 * **Transfer functions:** constant pushes, loads/stores, casts, arithmetic,
+  bitwise/shift (conservatively full result intervals, never proof-elided),
   comparisons, arrays (including fixed-length index bounds), structs/enums,
   calls/builtins, spawn, contracts, slot operations, and returns.
 * **Proof bits:**

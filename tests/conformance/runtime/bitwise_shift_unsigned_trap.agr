@@ -1,0 +1,13 @@
+// test: unsigned shift count out of range traps R0002
+// expect: unsigned
+// expect-exit: 101
+// expect-stderr: runtime error[R0002]: integer overflow
+// expect-trap-location: 11:11 main
+i32 main() {
+    u32 x = 8;
+    u32 k = 32;
+    print_str("unsigned");
+    print_nl();
+    x = x >> k;
+    return 0;
+}

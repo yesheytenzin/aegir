@@ -34,6 +34,32 @@ static int64_t bits_to_i64(uint64_t u) {
     return v;
 }
 
+/* New integer bitwise/shift opcodes are appended after the checked arithmetic
+ * range; map them here so the stack-typing switch stays explicit. */
+static TypeId bitwise_op_type(BcOp op, bool *is_unary) {
+    *is_unary = false;
+    switch (op) {
+    case BC_AND_I32: case BC_OR_I32: case BC_XOR_I32:
+    case BC_SHL_I32: case BC_SHR_I32:
+        return TID_I32;
+    case BC_AND_I64: case BC_OR_I64: case BC_XOR_I64:
+    case BC_SHL_I64: case BC_SHR_I64:
+        return TID_I64;
+    case BC_AND_U32: case BC_OR_U32: case BC_XOR_U32:
+    case BC_SHL_U32: case BC_SHR_U32:
+        return TID_U32;
+    case BC_AND_U64: case BC_OR_U64: case BC_XOR_U64:
+    case BC_SHL_U64: case BC_SHR_U64:
+        return TID_U64;
+    case BC_BITNOT_I32: *is_unary = true; return TID_I32;
+    case BC_BITNOT_I64: *is_unary = true; return TID_I64;
+    case BC_BITNOT_U32: *is_unary = true; return TID_U32;
+    case BC_BITNOT_U64: *is_unary = true; return TID_U64;
+    default:
+        return TID_INVALID;
+    }
+}
+
 static const BcTypeDef *bc_type(const BcModule *mod, TypeId id) {
     if ((size_t)id >= (size_t)mod->ntypes) {
         return NULL;
@@ -628,6 +654,22 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                 return vfail(err, "unexpected instruction operand");
             }
             break;
+        case BC_AND_I32: case BC_AND_I64:
+        case BC_AND_U32: case BC_AND_U64:
+        case BC_OR_I32: case BC_OR_I64:
+        case BC_OR_U32: case BC_OR_U64:
+        case BC_XOR_I32: case BC_XOR_I64:
+        case BC_XOR_U32: case BC_XOR_U64:
+        case BC_SHL_I32: case BC_SHL_I64:
+        case BC_SHL_U32: case BC_SHL_U64:
+        case BC_SHR_I32: case BC_SHR_I64:
+        case BC_SHR_U32: case BC_SHR_U64:
+        case BC_BITNOT_I32: case BC_BITNOT_I64:
+        case BC_BITNOT_U32: case BC_BITNOT_U64:
+            if (ins->operand != 0 || ins->imm != 0) {
+                return vfail(err, "unexpected instruction operand");
+            }
+            break;
         default:
             if (ins->operand != 0 || ins->imm != 0) {
                 return vfail(err, "unexpected instruction operand");
@@ -818,6 +860,31 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                     goto cleanup;
                 }
                 if (!v_push(&v, &out_head, TID_BOOL)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_AND_I32 || op == BC_AND_I64 ||
+                       op == BC_AND_U32 || op == BC_AND_U64 ||
+                       op == BC_OR_I32 || op == BC_OR_I64 ||
+                       op == BC_OR_U32 || op == BC_OR_U64 ||
+                       op == BC_XOR_I32 || op == BC_XOR_I64 ||
+                       op == BC_XOR_U32 || op == BC_XOR_U64 ||
+                       op == BC_SHL_I32 || op == BC_SHL_I64 ||
+                       op == BC_SHL_U32 || op == BC_SHL_U64 ||
+                       op == BC_SHR_I32 || op == BC_SHR_I64 ||
+                       op == BC_SHR_U32 || op == BC_SHR_U64 ||
+                       op == BC_BITNOT_I32 || op == BC_BITNOT_I64 ||
+                       op == BC_BITNOT_U32 || op == BC_BITNOT_U64) {
+                bool is_unary = false;
+                TypeId bt = bitwise_op_type(op, &is_unary);
+                if (!v_pop_expect(&v, &out_head, bt, err)) {
+                    goto cleanup;
+                }
+                if (!is_unary &&
+                    !v_pop_expect(&v, &out_head, bt, err)) {
+                    goto cleanup;
+                }
+                if (!v_push(&v, &out_head, bt)) {
                     (void)vfail(err, "verifier node overflow");
                     goto cleanup;
                 }

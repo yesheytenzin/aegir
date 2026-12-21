@@ -76,7 +76,11 @@ builtin type table contains 11 entries:
 | 9 | `atomic` | 8/8 |
 | 10 | `Thread` | 8/8 |
 
-User struct/enum/reference types follow at IDs >= 11. M2 instructions are `field_set_local` (local struct field store without
+User struct/enum/reference types follow at IDs >= 11. Bitwise and shift
+instructions append typed opcodes `and_*`/`or_*`/`xor_*`/`shl_*`/`shr_*` and
+unary `bitnot_*` for `i32`/`i64`/`u32`/`u64`; `shl_*`/`shr_*` trap `R0002`
+for an out-of-range count and are never check-elided. M2 instructions are
+`field_set_local` (local struct field store without
 copying), `field_set_ref` (field store through `&mut` reference), and `spawn`
 (operand function index, imm argument count; pushes `Thread`). M3/M4 add
 `contract_check` (operand = contract kind 0=requires, 1=ensures, 2=invariant,
@@ -126,23 +130,25 @@ function, and no artifact is emitted.
    function and the module is verified before and after the pass; a verifier
    failure names the pass and function in the internal `E0000` diagnostic.
    * **Peephole constant folding and copy reduction:** constants are folded
-     for unary, binary (including boolean equality), cast, and compare
-     operations only when the operation cannot trap; signed overflow and
-     div/mod traps (`R0001`/`R0002`) are preserved. Identity/annihilator
-     elision (when check elision is enabled) removes `x + 0`, `x - 0`,
-     `x * 1`, `x / 1`, and replaces `x * 0`/`x % 1` with `pop x; push 0` of
-     the same integer type; `x / 0`, `x % 0`, `x / -1`, `x % -1` may trap and
-     are never elided. Local constant/copy forwarding and scalar replacement
-     eliminate redundant `load; pop`, self-copies, self-stores, and scalar
-     local copy/constant chains within straight-line regions; state resets at
-     branches, joins, calls, references, and local field/array stores.
-     Adjacent constant `push; pop` and dead `NOP`s are removed.
+     for unary, binary (including arithmetic, bitwise, shift, and boolean
+     equality), cast, and compare operations only when the operation cannot
+     trap; signed overflow, div/mod, and out-of-range shift-count traps
+     (`R0001`/`R0002`) are preserved. Identity/annihilator elision (when check
+     elision is enabled) removes `x + 0`, `x - 0`, `x * 1`, `x / 1`, and
+     replaces `x * 0`/`x % 1` with `pop x; push 0` of the same integer type;
+     `x / 0`, `x % 0`, `x / -1`, `x % -1` may trap and are never elided.
+     Local constant/copy forwarding and scalar replacement eliminate redundant
+     `load; pop`, self-copies, self-stores, and scalar local copy/constant
+     chains within straight-line regions; state resets at branches, joins,
+     calls, references, and local field/array stores. Adjacent constant
+     `push; pop` and dead `NOP`s are removed.
    * **Dead-code removal:** unreachable instructions after terminators and
      branches are removed and jump targets remapped.
    * **Proof-backed check elision** (disabled by `--no-check-elision`): the
      range/flow analysis in `src/ir/analyze.c` tracks signed/unsigned integer
-     intervals through locals, stack values, casts, arithmetic, comparisons,
-     branch refinements, and fixed-array accesses. It marks proven-safe sites:
+     intervals through locals, stack values, casts, arithmetic, bitwise/shift
+     operations (conservatively full result intervals), comparisons, branch
+     refinements, and fixed-array accesses. It marks proven-safe sites:
      * signed `neg`/`add`/`sub`/`mul` whose operand intervals prove the result
        fits the type (`BC_PROOF_OVERFLOW`);
      * `div`/`mod` whose divisor interval excludes zero and, for signed
@@ -215,10 +221,13 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 4`):
   deeper.
 * **Checked arithmetic:** generated C calls inline `rt_add_i32`, `rt_sub_i32`,
   `rt_mul_i32`, `rt_div_i32`, `rt_mod_i32`, `rt_neg_i32` and 64-bit variants,
-  unsigned `rt_div_*`/`rt_mod_*`, and bit-preserving cast helpers
-  `rt_bits_i32`/`rt_bits_i64`. Unsigned `+ - *` are emitted as C unsigned
-  wrapping arithmetic. Division/modulo by zero and signed `min / -1` /
-  `min % -1` trap `R0001`/`R0002`; unsigned arithmetic never traps `R0002`.
+  unsigned `rt_div_*`/`rt_mod_*`, shift helpers `rt_shl_i32`/`rt_shr_i32`
+  (and `i64`/`u32`/`u64` variants), and bit-preserving cast helpers
+  `rt_bits_i32`/`rt_bits_i64`. Bitwise `& | ^ ~` are emitted directly on
+  unsigned bit patterns; unsigned `+ - *` are emitted as C unsigned wrapping
+  arithmetic. Division/modulo by zero, signed `min / -1` / `min % -1`, and
+  invalid shift counts trap `R0001`/`R0002`; unsigned arithmetic and bitwise
+  ops never trap `R0002` otherwise.
   When trap-frame tracking is enabled, `rt_frame_enter`/`rt_frame_leave`
   maintain a `_Thread_local` activation depth (max 1024, trap `R0003`); every
   generated Aegir function (including `main` and spawned workers) enters/leaves,

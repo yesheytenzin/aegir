@@ -1,0 +1,13 @@
+// test: negative signed shift count traps R0002
+// expect: signed
+// expect-exit: 101
+// expect-stderr: runtime error[R0002]: integer overflow
+// expect-trap-location: 11:11 main
+i32 main() {
+    i32 x = 8;
+    i32 k = -1;
+    print_str("signed");
+    print_nl();
+    x = x >> k;
+    return 0;
+}

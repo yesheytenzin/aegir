@@ -7,12 +7,15 @@
 #include "codegen/emit_c.h"
 #include "common/arena.h"
 #include "common/diag.h"
+#include "common/source.h"
 #include "common/util.h"
 #include "ir/bytecode.h"
 #include "driver/frontend.h"
 #include "ir/layout.h"
 #include "ir/lower.h"
 #include "ir/optimize.h"
+#include "lexer/lexer.h"
+#include "parser/parser.h"
 #include "runtime/rt.h"
 #include "vm/vm.h"
 
@@ -414,6 +417,14 @@ static void test_runtime_helpers(void) {
     CHECK(rt_div_i32(-7, 2) == -3);
     CHECK(rt_mod_i32(-7, 2) == -1);
     CHECK(rt_neg_i32(7) == -7);
+    CHECK(rt_shl_i32(3, 2) == 12);
+    CHECK(rt_shr_i32(-16, 2) == -4);
+    CHECK(rt_shr_i32(15, 2) == 3);
+    CHECK(rt_shl_u32(1u, 31u) == UINT32_C(2147483648));
+    CHECK(rt_shr_u32(UINT32_MAX, 4u) == UINT32_C(268435455));
+    CHECK(rt_shl_i64(1, 40) == INT64_C(1099511627776));
+    CHECK(rt_shr_i64(INT64_C(-8), 2) == -2);
+    CHECK(rt_shr_u64(UINT64_MAX, 1u) == UINT64_C(9223372036854775807));
     CHECK(rt_add_i64(10, 20) == 30);
     CHECK(rt_sub_i64(10, 20) == -10);
     CHECK(rt_mul_i64(-3, 7) == -21);
@@ -752,6 +763,157 @@ static bool module_has_call_to(const BcModule *mod, const char *name) {
         return false;
     }
     return false;
+}
+
+static void test_bitwise_lex_parse(void) {
+    static const TokenKind want[] = {
+        TK_AMP, TK_ANDAND, TK_AMP_ASSIGN,
+        TK_PIPE, TK_OROR, TK_PIPE_ASSIGN,
+        TK_CARET, TK_CARET_ASSIGN, TK_TILDE,
+        TK_SHL, TK_SHR, TK_SHL_ASSIGN, TK_SHR_ASSIGN,
+        TK_LT, TK_LE, TK_GT, TK_GE, TK_GT
+    };
+    const char *tokens_src =
+        "& && &= | || |= ^ ^= ~ << >> <<= >>= < <= > >= >";
+    const char *prec_src =
+        "i32 main() { i32 a = 1 + 2 << 3; "
+        "i32 b = 1 | 2 ^ 3 & 4; i32 c = ~a; return 0; }";
+    const char *dirs_src =
+        "struct Box[T] { T v; }\n"
+        "void clear_high(&mut i32 p, i32 mask) { *p &= mask; }\n"
+        "i32 main() {\n"
+        "    Box[Box[i32]] b = Box[Box[i32]] { v: Box[i32] { v: 8 } };\n"
+        "    i32 x = b.v.v >> 1;\n"
+        "    clear_high(&mut x, 5);\n"
+        "    return x;\n"
+        "}\n";
+    {
+        SourceFile src;
+        Arena arena;
+        TokenList toks;
+        Diag diag;
+        size_t len = strlen(tokens_src);
+        uint8_t *bytes = (uint8_t *)malloc(len);
+        size_t i;
+        CHECK(bytes != NULL);
+        memcpy(bytes, tokens_src, len);
+        source_init_take(&src, bytes, len);
+        arena_init(&arena);
+        diag_clear(&diag);
+        memset(&toks, 0, sizeof(toks));
+        CHECK(lex_source(&src, &arena, &toks, &diag));
+        CHECK(toks.count == sizeof(want) / sizeof(want[0]) + 1u);
+        if (toks.count == sizeof(want) / sizeof(want[0]) + 1u) {
+            for (i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                CHECK(toks.items[i].kind == want[i]);
+            }
+            CHECK(toks.items[i].kind == TK_EOF);
+        }
+        token_list_free(&toks);
+        arena_destroy(&arena);
+        source_destroy(&src);
+    }
+    {
+        SourceFile src;
+        Arena arena;
+        TokenList toks;
+        Program *prog = NULL;
+        Diag diag;
+        Stmt *body;
+        size_t len = strlen(prec_src);
+        uint8_t *bytes = (uint8_t *)malloc(len);
+        CHECK(bytes != NULL);
+        memcpy(bytes, prec_src, len);
+        source_init_take(&src, bytes, len);
+        arena_init(&arena);
+        diag_clear(&diag);
+        memset(&toks, 0, sizeof(toks));
+        CHECK(lex_source(&src, &arena, &toks, &diag));
+        CHECK(parse_source(&src, &toks, &arena, &diag, &prog));
+        if (prog != NULL && prog->nfuncs == 1) {
+            body = prog->funcs[0]->body;
+            CHECK(body != NULL && body->kind == ST_BLOCK &&
+                  body->u.block.count == 4);
+            if (body != NULL && body->kind == ST_BLOCK &&
+                body->u.block.count == 4) {
+                Expr *e0 = body->u.block.items[0]->u.local.init;
+                Expr *e1 = body->u.block.items[1]->u.local.init;
+                Expr *e2 = body->u.block.items[2]->u.local.init;
+                CHECK(e0->kind == EX_CHAIN &&
+                      e0->u.chain.ops[0].op == BIN_SHL);
+                CHECK(e0->kind == EX_CHAIN &&
+                      e0->u.chain.first->kind == EX_CHAIN &&
+                      e0->u.chain.first->u.chain.ops[0].op == BIN_ADD);
+                CHECK(e1->kind == EX_CHAIN &&
+                      e1->u.chain.ops[0].op == BIN_BITOR);
+                CHECK(e1->kind == EX_CHAIN &&
+                      e1->u.chain.first->kind == EX_INT &&
+                      e1->u.chain.rest[0]->kind == EX_CHAIN &&
+                      e1->u.chain.rest[0]->u.chain.ops[0].op == BIN_BITXOR);
+                CHECK(e1->kind == EX_CHAIN &&
+                      e1->u.chain.rest[0]->kind == EX_CHAIN &&
+                      e1->u.chain.rest[0]->u.chain.rest[0]->kind == EX_CHAIN &&
+                      e1->u.chain.rest[0]->u.chain.rest[0]->u.chain.ops[0].op ==
+                          BIN_BITAND);
+                CHECK(e2->kind == EX_UNARY &&
+                      e2->u.unary.op == UNARY_BITNOT);
+            }
+        }
+        token_list_free(&toks);
+        arena_destroy(&arena);
+        source_destroy(&src);
+    }
+    {
+        BcModule *m = compile_text_module(dirs_src, "unit_bitwise_parse.agr");
+        VmResult vr;
+        CHECK(m != NULL);
+        if (m != NULL) {
+            CHECK(bc_verify(m, NULL));
+            vr = vm_run(m);
+            CHECK(!vr.trapped && vr.exit_value == 4);
+            destroy_text_module(m);
+        }
+    }
+}
+
+static void test_bitwise_optimizer(void) {
+    const char *err = NULL;
+    OptStats stats;
+    BcModule *m;
+    VmResult vr;
+
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    i32 a = (6 & 3) | (1 << 4);\n"
+        "    i32 b = ~0;\n"
+        "    return a + b;\n"
+        "}\n",
+        "unit_bitwise_fold.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.folded >= 4u);
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 17);
+        destroy_text_module(m);
+    }
+
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    i32 x = 1 << 32;\n"
+        "    return x;\n"
+        "}\n",
+        "unit_bitwise_shift_trap.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.folded == 0u);
+        vr = vm_run(m);
+        CHECK(vr.trapped && vr.trap == VM_TRAP_R0002);
+        destroy_text_module(m);
+    }
 }
 
 static void test_optimizer_proofs_and_inlining(void) {
@@ -1268,6 +1430,8 @@ int main(void) {
     test_optimizer_and_emitter();
     test_slot_get_opt_sentinel();
     test_ffi_verifier_checks();
+    test_bitwise_lex_parse();
+    test_bitwise_optimizer();
     test_optimizer_proofs_and_inlining();
     test_optimizer_invariants_and_edges();
     if (test_m3_verify_and_spans() != 0) {

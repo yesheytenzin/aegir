@@ -277,15 +277,23 @@ static bool binary_type(const BcOp op, TypeId *ty, bool *is_cmp) {
     switch (op) {
     case BC_ADD_I32: case BC_SUB_I32: case BC_MUL_I32:
     case BC_DIV_I32: case BC_MOD_I32:
+    case BC_AND_I32: case BC_OR_I32: case BC_XOR_I32:
+    case BC_SHL_I32: case BC_SHR_I32:
         *ty = TID_I32; *is_cmp = false; return true;
     case BC_ADD_I64: case BC_SUB_I64: case BC_MUL_I64:
     case BC_DIV_I64: case BC_MOD_I64:
+    case BC_AND_I64: case BC_OR_I64: case BC_XOR_I64:
+    case BC_SHL_I64: case BC_SHR_I64:
         *ty = TID_I64; *is_cmp = false; return true;
     case BC_ADD_U32: case BC_SUB_U32: case BC_MUL_U32:
     case BC_DIV_U32: case BC_MOD_U32:
+    case BC_AND_U32: case BC_OR_U32: case BC_XOR_U32:
+    case BC_SHL_U32: case BC_SHR_U32:
         *ty = TID_U32; *is_cmp = false; return true;
     case BC_ADD_U64: case BC_SUB_U64: case BC_MUL_U64:
     case BC_DIV_U64: case BC_MOD_U64:
+    case BC_AND_U64: case BC_OR_U64: case BC_XOR_U64:
+    case BC_SHL_U64: case BC_SHR_U64:
         *ty = TID_U64; *is_cmp = false; return true;
     case BC_EQ_I32: case BC_NE_I32: case BC_LT_I32: case BC_LE_I32:
     case BC_GT_I32: case BC_GE_I32:
@@ -322,7 +330,9 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
         net = 1;
     } else if (op == BC_STORE || op == BC_POP) {
         net = -1;
-    } else if (op == BC_NEG_I32 || op == BC_NEG_I64 || op == BC_NOT_BOOL) {
+    } else if (op == BC_NEG_I32 || op == BC_NEG_I64 || op == BC_NOT_BOOL ||
+               op == BC_BITNOT_I32 || op == BC_BITNOT_I64 ||
+               op == BC_BITNOT_U32 || op == BC_BITNOT_U64) {
         net = 0;
     } else if (op == BC_EQ_BOOL || op == BC_NE_BOOL ||
                op == BC_EQ_STR || op == BC_NE_STR) {
@@ -599,6 +609,10 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
                 nd--;
             } else if (op == BC_NEG_I32) { scratch[nd - 1] = TID_I32;
             } else if (op == BC_NEG_I64) { scratch[nd - 1] = TID_I64;
+            } else if (op == BC_BITNOT_I32) { scratch[nd - 1] = TID_I32;
+            } else if (op == BC_BITNOT_I64) { scratch[nd - 1] = TID_I64;
+            } else if (op == BC_BITNOT_U32) { scratch[nd - 1] = TID_U32;
+            } else if (op == BC_BITNOT_U64) { scratch[nd - 1] = TID_U64;
             } else if (op == BC_NOT_BOOL) { scratch[nd - 1] = TID_BOOL;
             } else if (op == BC_EQ_BOOL || op == BC_NE_BOOL) {
                 if (nd < 2) { free(scratch); free(next); free(queue2);
@@ -891,6 +905,10 @@ static bool instr_may_trap(const BcInstr *ins) {
     case BC_DIV_I64: case BC_MOD_I64:
     case BC_DIV_U32: case BC_MOD_U32:
     case BC_DIV_U64: case BC_MOD_U64:
+    case BC_SHL_I32: case BC_SHL_I64:
+    case BC_SHL_U32: case BC_SHL_U64:
+    case BC_SHR_I32: case BC_SHR_I64:
+    case BC_SHR_U32: case BC_SHR_U64:
     case BC_CALL: case BC_CALL_BUILTIN: case BC_SPAWN:
     case BC_CONTRACT_CHECK: case BC_TRAP_INTERNAL:
     case BC_ARRAY_GET: case BC_ARRAY_SET_LOCAL:
@@ -1352,6 +1370,20 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             case BC_NOT_BOOL:
                 buf_fmt(b, "    ag_s[%d].b = !ag_s[%d].b;\n", d - 1, d - 1);
                 break;
+            case BC_BITNOT_I32:
+                buf_fmt(b, "    ag_s[%d].i32 = (int32_t)(~(uint32_t)ag_s[%d].i32);\n",
+                        d - 1, d - 1);
+                break;
+            case BC_BITNOT_I64:
+                buf_fmt(b, "    ag_s[%d].i64 = (int64_t)(~(uint64_t)ag_s[%d].i64);\n",
+                        d - 1, d - 1);
+                break;
+            case BC_BITNOT_U32:
+                buf_fmt(b, "    ag_s[%d].u32 = ~ag_s[%d].u32;\n", d - 1, d - 1);
+                break;
+            case BC_BITNOT_U64:
+                buf_fmt(b, "    ag_s[%d].u64 = ~ag_s[%d].u64;\n", d - 1, d - 1);
+                break;
             case BC_EQ_BOOL:
             case BC_NE_BOOL:
                 buf_fmt(b, "    ag_s[%d].b = (ag_s[%d].b %s ag_s[%d].b);\n",
@@ -1451,6 +1483,59 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                         }
                     }
                 }
+                break;
+            }
+            case BC_AND_I32: case BC_OR_I32: case BC_XOR_I32:
+            case BC_AND_I64: case BC_OR_I64: case BC_XOR_I64:
+            case BC_AND_U32: case BC_OR_U32: case BC_XOR_U32:
+            case BC_AND_U64: case BC_OR_U64: case BC_XOR_U64: {
+                TypeId bt;
+                bool is_cmp;
+                const char *cop;
+                (void)binary_type(op, &bt, &is_cmp);
+                switch (op) {
+                case BC_AND_I32: case BC_AND_I64:
+                case BC_AND_U32: case BC_AND_U64: cop = "&"; break;
+                case BC_OR_I32: case BC_OR_I64:
+                case BC_OR_U32: case BC_OR_U64: cop = "|"; break;
+                default: cop = "^"; break;
+                }
+                if (bt == TID_I32) {
+                    buf_fmt(b, "    ag_s[%d].i32 = (int32_t)((uint32_t)ag_s[%d].i32 %s (uint32_t)ag_s[%d].i32);\n",
+                            d - 2, d - 2, cop, d - 1);
+                } else if (bt == TID_I64) {
+                    buf_fmt(b, "    ag_s[%d].i64 = (int64_t)((uint64_t)ag_s[%d].i64 %s (uint64_t)ag_s[%d].i64);\n",
+                            d - 2, d - 2, cop, d - 1);
+                } else {
+                    const char *f = (bt == TID_U32) ? "u32" : "u64";
+                    buf_fmt(b, "    ag_s[%d].%s = ag_s[%d].%s %s ag_s[%d].%s;\n",
+                            d - 2, f, d - 2, f, cop, d - 1, f);
+                }
+                break;
+            }
+            case BC_SHL_I32: case BC_SHL_I64:
+            case BC_SHL_U32: case BC_SHL_U64:
+            case BC_SHR_I32: case BC_SHR_I64:
+            case BC_SHR_U32: case BC_SHR_U64: {
+                TypeId bt;
+                bool is_cmp;
+                const char *f;
+                const char *helper;
+                (void)binary_type(op, &bt, &is_cmp);
+                f = (bt == TID_I32) ? "i32" : (bt == TID_I64) ? "i64" :
+                    (bt == TID_U32) ? "u32" : "u64";
+                switch (op) {
+                case BC_SHL_I32: helper = "rt_shl_i32"; break;
+                case BC_SHL_I64: helper = "rt_shl_i64"; break;
+                case BC_SHL_U32: helper = "rt_shl_u32"; break;
+                case BC_SHL_U64: helper = "rt_shl_u64"; break;
+                case BC_SHR_I32: helper = "rt_shr_i32"; break;
+                case BC_SHR_I64: helper = "rt_shr_i64"; break;
+                case BC_SHR_U32: helper = "rt_shr_u32"; break;
+                default: helper = "rt_shr_u64"; break;
+                }
+                buf_fmt(b, "    ag_s[%d].%s = %s(ag_s[%d].%s, ag_s[%d].%s);\n",
+                        d - 2, f, helper, d - 2, f, d - 1, f);
                 break;
             }
             case BC_JMP:

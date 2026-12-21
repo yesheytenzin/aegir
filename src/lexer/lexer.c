@@ -447,20 +447,36 @@ static bool lex_simple(LexState *ls, size_t *pos) {
     case (uint8_t)'!':
         if (next == (uint8_t)'=') { kind = TK_NE; tlen = 2; } else { kind = TK_BANG; }
         break;
+    case (uint8_t)'~': kind = TK_TILDE; break;
+    case (uint8_t)'^':
+        if (next == (uint8_t)'=') { kind = TK_CARET_ASSIGN; tlen = 2; }
+        else { kind = TK_CARET; }
+        break;
     case (uint8_t)'<':
-        if (next == (uint8_t)'=') { kind = TK_LE; tlen = 2; } else { kind = TK_LT; }
+        if (next == (uint8_t)'<' && p + 2 < len &&
+            data[p + 2] == (uint8_t)'=') {
+            kind = TK_SHL_ASSIGN; tlen = 3;
+        } else if (next == (uint8_t)'<') { kind = TK_SHL; tlen = 2; }
+        else if (next == (uint8_t)'=') { kind = TK_LE; tlen = 2; }
+        else { kind = TK_LT; }
         break;
     case (uint8_t)'>':
-        if (next == (uint8_t)'=') { kind = TK_GE; tlen = 2; } else { kind = TK_GT; }
+        if (next == (uint8_t)'>' && p + 2 < len &&
+            data[p + 2] == (uint8_t)'=') {
+            kind = TK_SHR_ASSIGN; tlen = 3;
+        } else if (next == (uint8_t)'>') { kind = TK_SHR; tlen = 2; }
+        else if (next == (uint8_t)'=') { kind = TK_GE; tlen = 2; }
+        else { kind = TK_GT; }
         break;
     case (uint8_t)'&':
-        if (next == (uint8_t)'&') { kind = TK_ANDAND; tlen = 2; } else { kind = TK_AMP; }
+        if (next == (uint8_t)'&') { kind = TK_ANDAND; tlen = 2; }
+        else if (next == (uint8_t)'=') { kind = TK_AMP_ASSIGN; tlen = 2; }
+        else { kind = TK_AMP; }
         break;
     case (uint8_t)'|':
-        if (next == (uint8_t)'|') { kind = TK_OROR; tlen = 2; } else {
-            diag_set(ls->diag, E0101, p, NULL);
-            return false;
-        }
+        if (next == (uint8_t)'|') { kind = TK_OROR; tlen = 2; }
+        else if (next == (uint8_t)'=') { kind = TK_PIPE_ASSIGN; tlen = 2; }
+        else { kind = TK_PIPE; }
         break;
     case (uint8_t)'?': kind = TK_QUESTION; break;
     case (uint8_t)'@': kind = TK_AT; break;

@@ -1,0 +1,8 @@
+// test: constant-folded invalid shift preserves R0002 trap
+// expect-exit: 101
+// expect-stderr: runtime error[R0002]: integer overflow
+// expect-trap-location: 6:15 main
+i32 main() {
+    i32 x = 1 << 32;
+    return x;
+}

@@ -265,6 +265,7 @@ static bool is_expr_start_token(const Token *t) {
     case TK_LPAREN:
     case TK_MINUS:
     case TK_BANG:
+    case TK_TILDE:
     case TK_STAR:
     case TK_AMP:
     case TK_KW_SPAWN:
@@ -871,8 +872,8 @@ static Expr *parse_postfix(Parser *p, size_t depth) {
 
 static Expr *parse_unary(Parser *p, size_t depth) {
     const Token *t = peek(p);
-    if (t->kind == TK_MINUS || t->kind == TK_BANG || t->kind == TK_STAR ||
-        t->kind == TK_AMP) {
+    if (t->kind == TK_MINUS || t->kind == TK_BANG || t->kind == TK_TILDE ||
+        t->kind == TK_STAR || t->kind == TK_AMP) {
         Expr *operand;
         Expr *e;
         bool borrow_mut = false;
@@ -907,6 +908,8 @@ static Expr *parse_unary(Parser *p, size_t depth) {
             e->u.unary.op = UNARY_NEG;
         } else if (t->kind == TK_BANG) {
             e->u.unary.op = UNARY_NOT;
+        } else if (t->kind == TK_TILDE) {
+            e->u.unary.op = UNARY_BITNOT;
         } else {
             e->u.unary.op = UNARY_DEREF;
         }
@@ -995,6 +998,10 @@ static bool match_eq(TokenKind k) { return k == TK_EQ || k == TK_NE; }
 static bool match_rel(TokenKind k) {
     return k == TK_LT || k == TK_LE || k == TK_GT || k == TK_GE;
 }
+static bool match_bit_or(TokenKind k) { return k == TK_PIPE; }
+static bool match_bit_xor(TokenKind k) { return k == TK_CARET; }
+static bool match_bit_and(TokenKind k) { return k == TK_AMP; }
+static bool match_shift(TokenKind k) { return k == TK_SHL || k == TK_SHR; }
 static bool match_add(TokenKind k) { return k == TK_PLUS || k == TK_MINUS; }
 static bool match_mul(TokenKind k) {
     return k == TK_STAR || k == TK_SLASH || k == TK_PERCENT;
@@ -1011,6 +1018,12 @@ static BinOp map_rel(TokenKind k) {
     default: return BIN_GE;
     }
 }
+static BinOp map_bit_or(TokenKind k) { (void)k; return BIN_BITOR; }
+static BinOp map_bit_xor(TokenKind k) { (void)k; return BIN_BITXOR; }
+static BinOp map_bit_and(TokenKind k) { (void)k; return BIN_BITAND; }
+static BinOp map_shift(TokenKind k) {
+    return k == TK_SHL ? BIN_SHL : BIN_SHR;
+}
 static BinOp map_add(TokenKind k) { return k == TK_PLUS ? BIN_ADD : BIN_SUB; }
 static BinOp map_mul(TokenKind k) {
     switch (k) {
@@ -1024,6 +1037,10 @@ static Expr *parse_or(Parser *p, size_t depth);
 static Expr *parse_and(Parser *p, size_t depth);
 static Expr *parse_equality(Parser *p, size_t depth);
 static Expr *parse_relational(Parser *p, size_t depth);
+static Expr *parse_bit_or(Parser *p, size_t depth);
+static Expr *parse_bit_xor(Parser *p, size_t depth);
+static Expr *parse_bit_and(Parser *p, size_t depth);
+static Expr *parse_shift(Parser *p, size_t depth);
 static Expr *parse_additive(Parser *p, size_t depth);
 static Expr *parse_multiplicative(Parser *p, size_t depth);
 
@@ -1037,7 +1054,20 @@ static Expr *parse_equality(Parser *p, size_t depth) {
     return parse_chain_level(p, depth, parse_relational, match_eq, map_eq);
 }
 static Expr *parse_relational(Parser *p, size_t depth) {
-    return parse_chain_level(p, depth, parse_additive, match_rel, map_rel);
+    return parse_chain_level(p, depth, parse_bit_or, match_rel, map_rel);
+}
+static Expr *parse_bit_or(Parser *p, size_t depth) {
+    return parse_chain_level(p, depth, parse_bit_xor, match_bit_or, map_bit_or);
+}
+static Expr *parse_bit_xor(Parser *p, size_t depth) {
+    return parse_chain_level(p, depth, parse_bit_and, match_bit_xor,
+                             map_bit_xor);
+}
+static Expr *parse_bit_and(Parser *p, size_t depth) {
+    return parse_chain_level(p, depth, parse_shift, match_bit_and, map_bit_and);
+}
+static Expr *parse_shift(Parser *p, size_t depth) {
+    return parse_chain_level(p, depth, parse_additive, match_shift, map_shift);
 }
 static Expr *parse_additive(Parser *p, size_t depth) {
     return parse_chain_level(p, depth, parse_multiplicative, match_add, map_add);
@@ -1389,6 +1419,11 @@ static bool assign_compound_op(TokenKind k, BinOp *out) {
     case TK_STAR_ASSIGN: *out = BIN_MUL; return true;
     case TK_SLASH_ASSIGN: *out = BIN_DIV; return true;
     case TK_PERCENT_ASSIGN: *out = BIN_MOD; return true;
+    case TK_AMP_ASSIGN: *out = BIN_BITAND; return true;
+    case TK_PIPE_ASSIGN: *out = BIN_BITOR; return true;
+    case TK_CARET_ASSIGN: *out = BIN_BITXOR; return true;
+    case TK_SHL_ASSIGN: *out = BIN_SHL; return true;
+    case TK_SHR_ASSIGN: *out = BIN_SHR; return true;
     default: return false;
     }
 }

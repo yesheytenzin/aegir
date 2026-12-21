@@ -98,7 +98,8 @@ return_stmt        = "return" , [ expression ] , ";" ;
 break_stmt         = "break" , ";" ;
 continue_stmt      = "continue" , ";" ;
 assign_stmt        = lvalue , ( "=" | compound_op ) , expression , ";" ;
-compound_op        = "+=" | "-=" | "*=" | "/=" | "%=" ;
+compound_op        = "+=" | "-=" | "*=" | "/=" | "%="
+                   | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
 lvalue             = identifier , { "." , identifier | "[" , expression , "]" }
                    | "*" , identifier ;
 expr_stmt          = expression , ";" ;
@@ -108,12 +109,17 @@ expression         = or_expr ;
 or_expr            = and_expr , { "||" , and_expr } ;
 and_expr           = equality_expr , { "&&" , equality_expr } ;
 equality_expr      = relational_expr , { ( "==" | "!=" ) , relational_expr } ;
-relational_expr    = additive_expr , { ( "<" | "<=" | ">" | ">=" ) , additive_expr } ;
+relational_expr    = bit_or_expr , { ( "<" | "<=" | ">" | ">=" ) , bit_or_expr } ;
+bit_or_expr        = bit_xor_expr , { "|" , bit_xor_expr } ;
+bit_xor_expr       = bit_and_expr , { "^" , bit_and_expr } ;
+bit_and_expr       = shift_expr , { "&" , shift_expr } ;
+shift_expr         = additive_expr , { ( "<<" | ">>" ) , additive_expr } ;
 additive_expr      = multiplicative_expr , { ( "+" | "-" ) , multiplicative_expr } ;
 multiplicative_expr = cast_expr , { ( "*" | "/" | "%" ) , cast_expr } ;
 cast_expr          = unary_expr , { "as" , type } ;
 unary_expr         = "-" , unary_expr
                    | "!" , unary_expr
+                   | "~" , unary_expr
                    | "*" , unary_expr
                    | "&" , [ "mut" ] , unary_expr
                    | postfix_expr ;

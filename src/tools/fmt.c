@@ -228,13 +228,25 @@ static bool scan_tokens(const char *src, size_t len, FTokVec *out) {
         }
         {
             size_t tlen = 1;
-            if (i + 1 < len) {
+            if (i + 2 < len) {
+                char a = src[i];
+                char b = src[i + 1];
+                char c2 = src[i + 2];
+                if ((a == '<' && b == '<' && c2 == '=') ||
+                    (a == '>' && b == '>' && c2 == '=')) {
+                    tlen = 3;
+                }
+            }
+            if (tlen == 1 && i + 1 < len) {
                 char a = src[i];
                 char b = src[i + 1];
                 if ((a == '=' && (b == '=' || b == '>')) ||
                     (a == '!' && b == '=') ||
-                    (a == '<' && b == '=') || (a == '>' && b == '=') ||
-                    (a == '&' && b == '&') || (a == '|' && b == '|') ||
+                    (a == '<' && (b == '=' || b == '<')) ||
+                    (a == '>' && (b == '=' || b == '>')) ||
+                    (a == '&' && (b == '&' || b == '=')) ||
+                    (a == '|' && (b == '|' || b == '=')) ||
+                    (a == '^' && b == '=') ||
                     (a == ':' && b == ':') ||
                     ((a == '+' || a == '-' || a == '*' || a == '/' ||
                       a == '%') && b == '=')) {
@@ -316,9 +328,14 @@ static bool fmt_is_binary_op(const FTok *t) {
            tok_text_is(t, ">=") || tok_text_is(t, "+") ||
            tok_text_is(t, "-") || tok_text_is(t, "*") ||
            tok_text_is(t, "/") || tok_text_is(t, "%") ||
+           tok_text_is(t, "|") || tok_text_is(t, "^") ||
+           tok_text_is(t, "&") || tok_text_is(t, "<<") ||
+           tok_text_is(t, ">>") ||
            tok_text_is(t, "+=") || tok_text_is(t, "-=") ||
            tok_text_is(t, "*=") || tok_text_is(t, "/=") ||
-           tok_text_is(t, "%=") ||
+           tok_text_is(t, "%=") || tok_text_is(t, "&=") ||
+           tok_text_is(t, "|=") || tok_text_is(t, "^=") ||
+           tok_text_is(t, "<<=") || tok_text_is(t, ">>=") ||
            tok_text_is(t, "&&") || tok_text_is(t, "||") ||
            tok_text_is(t, "=>");
 }
@@ -330,7 +347,8 @@ static bool fmt_paren_needs_space(const FTok *prev, bool prev_unary) {
     if (prev->kind == FK_PUNCT) {
         if (prev_unary &&
             (tok_text_is(prev, "-") || tok_text_is(prev, "*") ||
-             tok_text_is(prev, "!") || tok_text_is(prev, "&"))) {
+             tok_text_is(prev, "!") || tok_text_is(prev, "&") ||
+             tok_text_is(prev, "~"))) {
             return false;
         }
         if (tok_text_is(prev, ",") || tok_text_is(prev, ":") ||
@@ -357,7 +375,8 @@ static bool fmt_bracket_needs_space(const FTok *prev, bool prev_unary) {
     if (prev->kind == FK_PUNCT) {
         if (prev_unary &&
             (tok_text_is(prev, "-") || tok_text_is(prev, "*") ||
-             tok_text_is(prev, "!") || tok_text_is(prev, "&"))) {
+             tok_text_is(prev, "!") || tok_text_is(prev, "&") ||
+             tok_text_is(prev, "~"))) {
             return false;
         }
         if (tok_text_is(prev, ",") || tok_text_is(prev, ":") ||
@@ -377,8 +396,12 @@ static bool can_merge_chars(char a, char b) {
         return true;
     }
     if ((a == '=' && (b == '=' || b == '>')) || (a == '!' && b == '=') ||
-        (a == '<' && b == '=') || (a == '>' && b == '=') ||
-        (a == '&' && b == '&') || (a == ':' && b == ':') ||
+        (a == '<' && (b == '=' || b == '<')) ||
+        (a == '>' && (b == '=' || b == '>')) ||
+        (a == '&' && (b == '&' || b == '=')) ||
+        (a == '|' && (b == '|' || b == '=')) ||
+        (a == '^' && b == '=') ||
+        (a == ':' && b == ':') ||
         ((a == '+' || a == '-' || a == '*' || a == '/' || a == '%') &&
          b == '=') ||
         (a == '/' && (b == '/' || b == '*'))) {
@@ -653,19 +676,23 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                        prev != NULL &&
                        !(prev->kind == FK_PUNCT &&
                          (tok_text_is(prev, "(") || tok_text_is(prev, "[") ||
-                          tok_text_is(prev, "&") || tok_text_is(prev, "!"))));
+                          (tok_text_is(prev, "&") && prev_unary) ||
+                          tok_text_is(prev, "!") ||
+                          tok_text_is(prev, "~"))));
             at_line_start = false;
         } else if (t->kind == FK_PUNCT &&
                    (tok_text_is(t, "-") || tok_text_is(t, "*") ||
-                    tok_text_is(t, "!")) &&
-                   is_unary_context(prev)) {
+                    tok_text_is(t, "!") || tok_text_is(t, "~")) &&
+                   (tok_text_is(t, "~") || is_unary_context(prev))) {
             cur_unary = true;
             if (line.n > 0) {
                 const FTok *lp = prev;
                 bool no_sep = lp != NULL &&
                               ((lp->kind == FK_PUNCT &&
                                 (tok_text_is(lp, "(") || tok_text_is(lp, "[") ||
-                                 tok_text_is(lp, "&") || tok_text_is(lp, "!"))) ||
+                                 (tok_text_is(lp, "&") && prev_unary) ||
+                                 tok_text_is(lp, "!") ||
+                                 tok_text_is(lp, "~"))) ||
                                false);
                 oline_push(&line, t->s, t->len, !no_sep);
             } else {
@@ -679,9 +706,14 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                     tok_text_is(t, ">=") || tok_text_is(t, "+") ||
                     tok_text_is(t, "-") || tok_text_is(t, "*") ||
                     tok_text_is(t, "/") || tok_text_is(t, "%") ||
+                    tok_text_is(t, "|") || tok_text_is(t, "^") ||
+                    tok_text_is(t, "&") || tok_text_is(t, "<<") ||
+                    tok_text_is(t, ">>") ||
                     tok_text_is(t, "+=") || tok_text_is(t, "-=") ||
                     tok_text_is(t, "*=") || tok_text_is(t, "/=") ||
-                    tok_text_is(t, "%=") ||
+                    tok_text_is(t, "%=") || tok_text_is(t, "&=") ||
+                    tok_text_is(t, "|=") || tok_text_is(t, "^=") ||
+                    tok_text_is(t, "<<=") || tok_text_is(t, ">>=") ||
                     tok_text_is(t, "&&") || tok_text_is(t, "||") ||
                     tok_text_is(t, "=>") || tok_text_is(t, "!"))) {
             oline_push(&line, t->s, t->len, line.n > 0);
@@ -696,13 +728,15 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                 } else if (lp->kind == FK_PUNCT &&
                            (tok_text_is(lp, "(") || tok_text_is(lp, "[") ||
                             tok_text_is(lp, ".") || tok_text_is(lp, "::") ||
-                            tok_text_is(lp, "&") || tok_text_is(lp, "!") ||
-                            tok_text_is(lp, "@"))) {
+                            (tok_text_is(lp, "&") && prev_unary) ||
+                            tok_text_is(lp, "!") ||
+                            tok_text_is(lp, "~") || tok_text_is(lp, "@"))) {
                     sep = false;
                 } else if (lp->kind == FK_PUNCT && tok_text_is(lp, ",")) {
                     sep = true;
                 } else if (lp->kind == FK_PUNCT &&
-                           (tok_text_is(lp, "-") || tok_text_is(lp, "*")) &&
+                           (tok_text_is(lp, "-") || tok_text_is(lp, "*") ||
+                            tok_text_is(lp, "~")) &&
                            prev_unary) {
                     sep = false;
                 } else {

@@ -33,9 +33,11 @@ type-inference binding syntax.
 * Boolean literals are `true`/`false`. String literals use double quotes with
   escapes `\n \t \\ \" \0`; max decoded length 65,535 bytes (`E0107`), raw
   newlines/controls or bad escapes are `E0102`/`E0104`/`E0101`.
-* Punctuation: `( ) { } [ ] ; , . : :: = => + - * / % ! == != < <= > >= && || & ? @`,
-  plus compound-assignment operators `+= -= *= /= %=`.
-  No `++`, `--`, `->`, `:=`, bitwise/shift, `^`, `~`, `|`, or float tokens.
+* Punctuation/operators: `( ) { } [ ] ; , . : :: = => + - * / % ! ~ == != < <= > >= && || & | ^ << >> ? @`,
+  plus compound-assignment operators `+= -= *= /= %= &= |= ^= <<= >>=`.
+  No `++`, `--`, `->`, `:=`, `&&=`, `||=`, `>>>`, or float tokens. Generic
+  arguments use `[...]` (`Vec[Vec[i32]]`), so `>>` is always a shift token and
+  never needs angle-bracket splitting.
 * Limits: file 16 MiB, block/statement/expression depth 256, 255 parameters,
   16 struct fields, 64 enum variants, 16 payload entries, 8 generic parameters,
   array length 1..65,536, call depth 1024 (`R0003`).
@@ -68,7 +70,7 @@ M4 additions (unchanged in M5) are explained in `spec/02-grammar.md` §02.10.
 | Type | Notes |
 |---|---|
 | `void` | function return only (`E0319` elsewhere) |
-| `bool`, `i32`, `i64`, `u32`, `u64` | Copy scalars; no implicit conversions; signed overflow traps `R0002`, unsigned wraps |
+| `bool`, `i32`, `i64`, `u32`, `u64` | Copy scalars; no implicit conversions; signed overflow and invalid shift counts trap `R0002`, unsigned arithmetic wraps; bitwise ops `& \| ^ ~` use two's-complement bits (§04.20) |
 | `str` | immutable byte string (len 0..65,535), Copy; operations via builtins |
 | `chan`, `mutex`, `atomic` | Copy Send/Share concurrency handles |
 | `Thread` | predeclared move-only, non-Send thread handle (not storable in aggregates) |
@@ -111,11 +113,15 @@ instantiation depth is capped (`E0343`). `extern` functions cannot be generic.
 * Postfix `.field` and `[index]` in any chain (`a.b[i].c`), auto-dereferencing
   references for field access. Arrays index with an `i64` (`E0344` otherwise);
   out-of-range traps `R0010`.
-* Unary `-` (signed ints/literals), `!` (bool), `*` (reference deref of a
-  reference variable or reference-returning call), `&`/`&mut` (borrow a local
-  for a call or reference-local initializer).
+* Unary `-` (signed ints/literals), `!` (bool), `~` (integer bitwise
+  complement), `*` (reference deref of a reference variable or
+  reference-returning call), `&`/`&mut` (borrow a local for a call or
+  reference-local initializer).
 * Binary precedence (high to low): postfix, unary, `as`, `* / %`, `+ -`,
-  `< <= > >=`, `== !=`, `&&`, `||`. All evaluation is left-to-right.
+  `<< >>`, `&`, `^`, `|`, `< <= > >=`, `== !=`, `&&`, `||`. All evaluation is
+  left-to-right. Bitwise `& | ^ ~` operate on two's-complement bits without
+  trapping; `<<` discards high bits, signed `>>` is arithmetic, unsigned `>>`
+  is logical, and a shift count outside `0..width-1` traps `R0002`.
 * Array literals `[e0, e1, ...]` require an expected `T[N]` context with the
   same length (`E0344` otherwise).
 * Assignment is a statement, not an expression; targets are locals, field
@@ -168,8 +174,9 @@ i32 main() {
   functions must structurally guarantee a return (`E0312`; `while`/`for`
   never guarantee it).
 * Assignments (`lvalue = expr;`) and compound assignments (`lvalue += expr;`,
-  `-=`, `*=`, `/=`, `%=`; integer targets only, with §04.6 trap rules),
-  expression statements (`expr;`), and empty `;` complete the statement set.
+  `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`; integer targets
+  only, with §04.6/§04.20 trap rules), expression statements (`expr;`), and
+  empty `;` complete the statement set.
 
 ### Contracts
 

@@ -308,8 +308,34 @@ static BcOp arith_opcode(BinOp op, TypeId t) {
         if (t == TID_I64) return BC_MOD_I64;
         if (t == TID_U32) return BC_MOD_U32;
         if (t == TID_U64) return BC_MOD_U64;
+    } else if (op == BIN_BITAND) {
+        if (t == TID_I32) return BC_AND_I32;
+        if (t == TID_I64) return BC_AND_I64;
+        if (t == TID_U32) return BC_AND_U32;
+        if (t == TID_U64) return BC_AND_U64;
+    } else if (op == BIN_BITOR) {
+        if (t == TID_I32) return BC_OR_I32;
+        if (t == TID_I64) return BC_OR_I64;
+        if (t == TID_U32) return BC_OR_U32;
+        if (t == TID_U64) return BC_OR_U64;
+    } else if (op == BIN_BITXOR) {
+        if (t == TID_I32) return BC_XOR_I32;
+        if (t == TID_I64) return BC_XOR_I64;
+        if (t == TID_U32) return BC_XOR_U32;
+        if (t == TID_U64) return BC_XOR_U64;
+    } else if (op == BIN_SHL) {
+        if (t == TID_I32) return BC_SHL_I32;
+        if (t == TID_I64) return BC_SHL_I64;
+        if (t == TID_U32) return BC_SHL_U32;
+        if (t == TID_U64) return BC_SHL_U64;
+    } else if (op == BIN_SHR) {
+        if (t == TID_I32) return BC_SHR_I32;
+        if (t == TID_I64) return BC_SHR_I64;
+        if (t == TID_U32) return BC_SHR_U32;
+        if (t == TID_U64) return BC_SHR_U64;
     }
-    lower_fail("invalid arithmetic operator");
+    lower_fail("invalid integer operator");
+    return BC_NOP;
 }
 
 static BcOp rel_opcode(BinOp op, TypeId t) {
@@ -590,6 +616,20 @@ static void lower_expr(Lower *l, Expr *e) {
             } else {
                 lower_fail("unary minus with invalid resolved type");
             }
+        } else if (e->u.unary.op == UNARY_BITNOT) {
+            lower_expr(l, e->u.unary.operand);
+            set_loc(l, e->u.unary.op_offset);
+            if (e->resolved_type == TID_I32) {
+                (void)emit(l, BC_BITNOT_I32, 0, 0);
+            } else if (e->resolved_type == TID_I64) {
+                (void)emit(l, BC_BITNOT_I64, 0, 0);
+            } else if (e->resolved_type == TID_U32) {
+                (void)emit(l, BC_BITNOT_U32, 0, 0);
+            } else if (e->resolved_type == TID_U64) {
+                (void)emit(l, BC_BITNOT_U64, 0, 0);
+            } else {
+                lower_fail("bitwise not with invalid resolved type");
+            }
         } else {
             lower_expr(l, e->u.unary.operand);
             set_loc(l, e->u.unary.op_offset);
@@ -658,10 +698,12 @@ static void lower_expr(Lower *l, Expr *e) {
                 lower_expr(l, rhs);
                 set_loc(l, e->u.chain.ops[i].offset);
                 if (op == BIN_ADD || op == BIN_SUB || op == BIN_MUL ||
-                    op == BIN_DIV || op == BIN_MOD) {
+                    op == BIN_DIV || op == BIN_MOD ||
+                    op == BIN_BITAND || op == BIN_BITOR ||
+                    op == BIN_BITXOR || op == BIN_SHL || op == BIN_SHR) {
                     if (acc_ty != rhs_ty ||
                         !typekind_is_integer(lower_type_kind(l, acc_ty))) {
-                        lower_fail("arithmetic chain type mismatch");
+                        lower_fail("integer chain type mismatch");
                     }
                     (void)emit(l, arith_opcode(op, acc_ty), 0, 0);
                 } else if (op == BIN_LT || op == BIN_LE || op == BIN_GT ||

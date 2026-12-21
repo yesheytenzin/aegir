@@ -119,17 +119,20 @@ consumes and reinitializes the same binding with no observable change);
 `p.x = p.y;` is valid when the types match.
 
 **Compound assignment.** `lvalue += e;`, `lvalue -= e;`, `lvalue *= e;`,
-`lvalue /= e;`, and `lvalue %= e;` are statement forms. The target is resolved
-first and must have an integer type (`i32`, `i64`, `u32`, `u64`); otherwise
-`E0314` is reported at the compound operator. The RHS is checked against that
-same integer type with mismatch code `E0314` at the operator token (literal
-range errors remain `E0317`). Semantics evaluate the RHS once, read the current
-target value, apply the checked operation with the trap rules of §04.6
-(signed overflow `R0002`, division/modulo by zero `R0001`, unsigned wrapping),
-and store the result. For field, index, and dereference targets the place
-(base, index, or reference) is evaluated once; an index target evaluates the
-index, then the RHS, then checks bounds (`R0010`) before storing. No `++`/`--`
-operators exist.
+`lvalue /= e;`, `lvalue %= e;`, `lvalue &= e;`, `lvalue |= e;`,
+`lvalue ^= e;`, `lvalue <<= e;`, and `lvalue >>= e;` are statement forms. The
+target is resolved first and must have an integer type (`i32`, `i64`, `u32`,
+`u64`); otherwise `E0314` is reported at the compound operator. The RHS is
+checked against that same integer type with mismatch code `E0314` at the
+operator token (literal range errors remain `E0317`). Semantics evaluate the
+RHS once, read the current target value, apply the operation with the trap
+rules of §04.6 for arithmetic (`+`, `-`, `*`, `/`, `%`: signed overflow
+`R0002`, division/modulo by zero `R0001`, unsigned wrapping) or §04.20 for
+bitwise/shift (`&`, `|`, `^` never trap; `<<`/`>>` trap `R0002` when the shift
+count is negative or `>= width`), and store the result. For field, index, and
+dereference targets the place (base, index, or reference) is evaluated once;
+an index target evaluates the index, then the RHS, then checks bounds (`R0010`)
+before storing. No `++`/`--` operators exist.
 
 ## §05.4 Expression statements
 

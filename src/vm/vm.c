@@ -739,6 +739,39 @@ static bool vm_arith_signed32(VmState *vm, const Frame *fr, BcOp op,
         }
         res = a % b;
         break;
+    case BC_AND_I32:
+        res = (int32_t)((uint32_t)a & (uint32_t)b);
+        break;
+    case BC_OR_I32:
+        res = (int32_t)((uint32_t)a | (uint32_t)b);
+        break;
+    case BC_XOR_I32:
+        res = (int32_t)((uint32_t)a ^ (uint32_t)b);
+        break;
+    case BC_SHL_I32:
+        if (b < 0 || b >= 32) {
+            *trap = VM_TRAP_R0002;
+            return false;
+        }
+        res = (int32_t)((uint32_t)a << (uint32_t)b);
+        break;
+    case BC_SHR_I32: {
+        uint32_t u = (uint32_t)a;
+        uint32_t k;
+        if (b < 0 || b >= 32) {
+            *trap = VM_TRAP_R0002;
+            return false;
+        }
+        k = (uint32_t)b;
+        if (k == 0u) {
+            res = (int32_t)u;
+        } else if ((u >> 31) != 0u) {
+            res = (int32_t)((u >> k) | (UINT32_MAX << (32u - k)));
+        } else {
+            res = (int32_t)(u >> k);
+        }
+        break;
+    }
     default:
         *trap = VM_TRAP_R0000;
         return false;
@@ -800,6 +833,39 @@ static bool vm_arith_signed64(VmState *vm, const Frame *fr, BcOp op,
         }
         res = a % b;
         break;
+    case BC_AND_I64:
+        res = (int64_t)((uint64_t)a & (uint64_t)b);
+        break;
+    case BC_OR_I64:
+        res = (int64_t)((uint64_t)a | (uint64_t)b);
+        break;
+    case BC_XOR_I64:
+        res = (int64_t)((uint64_t)a ^ (uint64_t)b);
+        break;
+    case BC_SHL_I64:
+        if (b < 0 || b >= 64) {
+            *trap = VM_TRAP_R0002;
+            return false;
+        }
+        res = (int64_t)((uint64_t)a << (uint32_t)b);
+        break;
+    case BC_SHR_I64: {
+        uint64_t u = (uint64_t)a;
+        uint32_t k;
+        if (b < 0 || b >= 64) {
+            *trap = VM_TRAP_R0002;
+            return false;
+        }
+        k = (uint32_t)b;
+        if (k == 0u) {
+            res = (int64_t)u;
+        } else if ((u >> 63) != 0u) {
+            res = (int64_t)((u >> k) | (UINT64_MAX << (64u - k)));
+        } else {
+            res = (int64_t)(u >> k);
+        }
+        break;
+    }
     default:
         *trap = VM_TRAP_R0000;
         return false;
@@ -844,6 +910,29 @@ static bool vm_arith_unsigned32(VmState *vm, const Frame *fr, BcOp op,
         }
         res = a % b;
         break;
+    case BC_AND_U32:
+        res = a & b;
+        break;
+    case BC_OR_U32:
+        res = a | b;
+        break;
+    case BC_XOR_U32:
+        res = a ^ b;
+        break;
+    case BC_SHL_U32:
+        if (b >= 32u) {
+            *trap = VM_TRAP_R0002;
+            return false;
+        }
+        res = (uint32_t)(a << b);
+        break;
+    case BC_SHR_U32:
+        if (b >= 32u) {
+            *trap = VM_TRAP_R0002;
+            return false;
+        }
+        res = a >> b;
+        break;
     default:
         *trap = VM_TRAP_R0000;
         return false;
@@ -887,6 +976,29 @@ static bool vm_arith_unsigned64(VmState *vm, const Frame *fr, BcOp op,
             return false;
         }
         res = a % b;
+        break;
+    case BC_AND_U64:
+        res = a & b;
+        break;
+    case BC_OR_U64:
+        res = a | b;
+        break;
+    case BC_XOR_U64:
+        res = a ^ b;
+        break;
+    case BC_SHL_U64:
+        if (b >= 64u) {
+            *trap = VM_TRAP_R0002;
+            return false;
+        }
+        res = a << b;
+        break;
+    case BC_SHR_U64:
+        if (b >= 64u) {
+            *trap = VM_TRAP_R0002;
+            return false;
+        }
+        res = a >> b;
         break;
     default:
         *trap = VM_TRAP_R0000;
@@ -1041,6 +1153,38 @@ static bool vm_not_bool(VmState *vm, const Frame *fr, TrapCode *trap) {
         return false;
     }
     return vm_push(vm, make_bool(!v.v.b), trap);
+}
+
+static bool vm_bitnot_i32(VmState *vm, const Frame *fr, TrapCode *trap) {
+    Value v;
+    if (!vm_pop_typed(vm, fr, TID_I32, &v, trap)) {
+        return false;
+    }
+    return vm_push(vm, make_i32((int32_t)(~(uint32_t)v.v.i32)), trap);
+}
+
+static bool vm_bitnot_i64(VmState *vm, const Frame *fr, TrapCode *trap) {
+    Value v;
+    if (!vm_pop_typed(vm, fr, TID_I64, &v, trap)) {
+        return false;
+    }
+    return vm_push(vm, make_i64((int64_t)(~(uint64_t)v.v.i64)), trap);
+}
+
+static bool vm_bitnot_u32(VmState *vm, const Frame *fr, TrapCode *trap) {
+    Value v;
+    if (!vm_pop_typed(vm, fr, TID_U32, &v, trap)) {
+        return false;
+    }
+    return vm_push(vm, make_u32(~v.v.u32), trap);
+}
+
+static bool vm_bitnot_u64(VmState *vm, const Frame *fr, TrapCode *trap) {
+    Value v;
+    if (!vm_pop_typed(vm, fr, TID_U64, &v, trap)) {
+        return false;
+    }
+    return vm_push(vm, make_u64(~v.v.u64), trap);
 }
 
 static bool vm_cast(VmState *vm, const Frame *fr, TypeId target,
@@ -1537,11 +1681,36 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                 goto finish;
             }
             break;
+        case BC_BITNOT_I32:
+            if (!vm_bitnot_i32(&vm, fr, &trap)) {
+                goto finish;
+            }
+            break;
+        case BC_BITNOT_I64:
+            if (!vm_bitnot_i64(&vm, fr, &trap)) {
+                goto finish;
+            }
+            break;
+        case BC_BITNOT_U32:
+            if (!vm_bitnot_u32(&vm, fr, &trap)) {
+                goto finish;
+            }
+            break;
+        case BC_BITNOT_U64:
+            if (!vm_bitnot_u64(&vm, fr, &trap)) {
+                goto finish;
+            }
+            break;
         case BC_ADD_I32:
         case BC_SUB_I32:
         case BC_MUL_I32:
         case BC_DIV_I32:
         case BC_MOD_I32:
+        case BC_AND_I32:
+        case BC_OR_I32:
+        case BC_XOR_I32:
+        case BC_SHL_I32:
+        case BC_SHR_I32:
             if (!vm_arith_signed32(&vm, fr, op, &trap)) {
                 goto finish;
             }
@@ -1551,6 +1720,11 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
         case BC_MUL_I64:
         case BC_DIV_I64:
         case BC_MOD_I64:
+        case BC_AND_I64:
+        case BC_OR_I64:
+        case BC_XOR_I64:
+        case BC_SHL_I64:
+        case BC_SHR_I64:
             if (!vm_arith_signed64(&vm, fr, op, &trap)) {
                 goto finish;
             }
@@ -1560,6 +1734,11 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
         case BC_MUL_U32:
         case BC_DIV_U32:
         case BC_MOD_U32:
+        case BC_AND_U32:
+        case BC_OR_U32:
+        case BC_XOR_U32:
+        case BC_SHL_U32:
+        case BC_SHR_U32:
             if (!vm_arith_unsigned32(&vm, fr, op, &trap)) {
                 goto finish;
             }
@@ -1569,6 +1748,11 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
         case BC_MUL_U64:
         case BC_DIV_U64:
         case BC_MOD_U64:
+        case BC_AND_U64:
+        case BC_OR_U64:
+        case BC_XOR_U64:
+        case BC_SHL_U64:
+        case BC_SHR_U64:
             if (!vm_arith_unsigned64(&vm, fr, op, &trap)) {
                 goto finish;
             }

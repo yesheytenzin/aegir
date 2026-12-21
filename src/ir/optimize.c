@@ -389,6 +389,113 @@ static bool fold_binary(BcOp op, TypeId ty, const BcInstr *a,
         *folded = true;
         return true;
     }
+    case BC_AND_I32: case BC_OR_I32: case BC_XOR_I32: {
+        uint32_t ua = (uint32_t)a->imm;
+        uint32_t ub = (uint32_t)b->imm;
+        uint32_t r = op == BC_AND_I32 ? (ua & ub)
+                     : op == BC_OR_I32 ? (ua | ub) : (ua ^ ub);
+        *out_op = BC_PUSH_I32;
+        *out_imm = i64_bits((int64_t)(int32_t)r);
+        *folded = true;
+        return true;
+    }
+    case BC_AND_I64: case BC_OR_I64: case BC_XOR_I64: {
+        uint64_t ua = a->imm;
+        uint64_t ub = b->imm;
+        uint64_t r = op == BC_AND_I64 ? (ua & ub)
+                     : op == BC_OR_I64 ? (ua | ub) : (ua ^ ub);
+        *out_op = BC_PUSH_I64;
+        *out_imm = r;
+        *folded = true;
+        return true;
+    }
+    case BC_AND_U32: case BC_OR_U32: case BC_XOR_U32: {
+        uint32_t ua = (uint32_t)a->imm;
+        uint32_t ub = (uint32_t)b->imm;
+        uint32_t r = op == BC_AND_U32 ? (ua & ub)
+                     : op == BC_OR_U32 ? (ua | ub) : (ua ^ ub);
+        *out_op = BC_PUSH_U32;
+        *out_imm = r;
+        *folded = true;
+        return true;
+    }
+    case BC_AND_U64: case BC_OR_U64: case BC_XOR_U64: {
+        uint64_t ua = a->imm;
+        uint64_t ub = b->imm;
+        uint64_t r = op == BC_AND_U64 ? (ua & ub)
+                     : op == BC_OR_U64 ? (ua | ub) : (ua ^ ub);
+        *out_op = BC_PUSH_U64;
+        *out_imm = r;
+        *folded = true;
+        return true;
+    }
+    case BC_SHL_I32: case BC_SHR_I32: {
+        int64_t k = bv;
+        int32_t x = (int32_t)(uint32_t)a->imm;
+        uint32_t r;
+        if (k < 0 || k >= 32) {
+            return true; /* preserve shift-count trap */
+        }
+        if (op == BC_SHL_I32) {
+            r = (uint32_t)x << (uint32_t)k;
+        } else if (k == 0) {
+            r = (uint32_t)x;
+        } else if (x < 0) {
+            r = ((uint32_t)x >> (uint32_t)k) |
+                (~UINT32_C(0) << (32u - (uint32_t)k));
+        } else {
+            r = (uint32_t)x >> (uint32_t)k;
+        }
+        *out_op = BC_PUSH_I32;
+        *out_imm = i64_bits((int64_t)(int32_t)r);
+        *folded = true;
+        return true;
+    }
+    case BC_SHL_I64: case BC_SHR_I64: {
+        int64_t k = bv;
+        uint64_t ua = a->imm;
+        uint64_t r;
+        if (k < 0 || k >= 64) {
+            return true; /* preserve shift-count trap */
+        }
+        if (op == BC_SHL_I64) {
+            r = ua << (uint32_t)k;
+        } else if (k == 0) {
+            r = ua;
+        } else if ((ua >> 63) != 0u) {
+            r = (ua >> (uint32_t)k) |
+                (~UINT64_C(0) << (64u - (uint32_t)k));
+        } else {
+            r = ua >> (uint32_t)k;
+        }
+        *out_op = BC_PUSH_I64;
+        *out_imm = r;
+        *folded = true;
+        return true;
+    }
+    case BC_SHL_U32: case BC_SHR_U32: {
+        uint32_t ua = (uint32_t)a->imm;
+        uint32_t k = (uint32_t)b->imm;
+        if (k >= 32u) {
+            return true; /* preserve shift-count trap */
+        }
+        *out_op = BC_PUSH_U32;
+        *out_imm = op == BC_SHL_U32 ? (uint32_t)(ua << k)
+                                    : (uint32_t)(ua >> k);
+        *folded = true;
+        return true;
+    }
+    case BC_SHL_U64: case BC_SHR_U64: {
+        uint64_t ua = a->imm;
+        uint64_t k = b->imm;
+        if (k >= 64u) {
+            return true; /* preserve shift-count trap */
+        }
+        *out_op = BC_PUSH_U64;
+        *out_imm = op == BC_SHL_U64 ? (ua << k) : (ua >> k);
+        *folded = true;
+        return true;
+    }
     default:
         return true;
     }
@@ -416,6 +523,23 @@ static bool fold_unary(BcOp op, const BcInstr *a, BcOp *out_op,
     } else if (op == BC_NOT_BOOL && (BcOp)a->op == BC_PUSH_BOOL) {
         *out_op = BC_PUSH_BOOL;
         *out_imm = a->imm == 0 ? 1u : 0u;
+        *folded = true;
+    } else if (op == BC_BITNOT_I32 && (BcOp)a->op == BC_PUSH_I32) {
+        int32_t v = (int32_t)(uint32_t)a->imm;
+        *out_op = BC_PUSH_I32;
+        *out_imm = i64_bits((int64_t)(int32_t)(~(uint32_t)v));
+        *folded = true;
+    } else if (op == BC_BITNOT_I64 && (BcOp)a->op == BC_PUSH_I64) {
+        *out_op = BC_PUSH_I64;
+        *out_imm = ~a->imm;
+        *folded = true;
+    } else if (op == BC_BITNOT_U32 && (BcOp)a->op == BC_PUSH_U32) {
+        *out_op = BC_PUSH_U32;
+        *out_imm = (uint32_t)(~(uint32_t)a->imm);
+        *folded = true;
+    } else if (op == BC_BITNOT_U64 && (BcOp)a->op == BC_PUSH_U64) {
+        *out_op = BC_PUSH_U64;
+        *out_imm = ~a->imm;
         *folded = true;
     }
     return true;

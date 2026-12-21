@@ -239,39 +239,52 @@ Examples of valid literals: `""`, `"hello"`, `"a\nb\tc"`, `"\\\""`, `"h\0i"`,
 ## §01.8 Punctuation and operators
 
 Tokens are recognized by **maximal munch**. The complete set of punctuation
-and operator tokens in M1 is:
+and operator tokens is:
 
 | Token | Token | Token | Token | Token | Token |
 |---|---|---|---|---|---|
 | `(` | `)` | `{` | `}` | `;` | `,` |
 | `.` | `:` | `::` | `=` | `=>` | `+` |
-| `-` | `*` | `/` | `%` | `!` | `==` |
-| `!=` | `<` | `<=` | `>` | `>=` | `&&` |
-| `\|\|` | `&` | `[` | `]` | `?` | `@` |
+| `-` | `*` | `/` | `%` | `!` | `~` |
+| `==` | `!=` | `<` | `<=` | `>` | `>=` |
+| `&&` | `\|\|` | `&` | `\|` | `^` | `<<` |
+| `>>` | `+=` | `-=` | `*=` | `/=` | `%=` |
+| `&=` | `\|=` | `^=` | `<<=` | `>>=` | `[` |
+| `]` | `?` | `@` | | | |
 
 Recognition rules:
 
 * `/` begins a line comment if followed by `/`, or a block comment if followed
   by `*`; otherwise it is the division token `/`.
 * `==` is one token; `=` is one token; `=>` is one token (maximal munch before
-  `=` and `>`). `!=` is one token before `!`. `<=` and `>=` are one token
-  each before `<` and `>`.
+  `=` and `>`). `!=` is one token before `!`.
+* `<` is scanned as `<=`, `<<`, or `<<=` by maximal munch before the single
+  `<` token; `>` is scanned as `>=`, `>>`, or `>>=` before the single `>`
+  token. Thus `a <<= b` is one `<<=` token, `a >> b` is one `>>` token, and
+  `a <= b` is one `<=` token.
 * `:` is one token; `::` is one token (maximal munch before `:`). `:` is used
   in struct literal fields; `::` separates an enum type from a variant.
 * `.` is one token used for field access (`p.x`); it is not a floating-point
   point.
-* `&&` is one token (logical AND); a single `&` is the borrow/reference token
-  `&` (and the prefix of `&mut`). Bitwise AND is not in M1: in expression
-  position a binary `&` is a syntax error (E0202), not a bitwise operator.
-* `||` is one token; a single `|` is not a token and is `E0101`.
+* `&&` is one token (logical AND); `||` is one token (logical OR). A single
+  `&` is a token used as the prefix borrow/reference token (`&x`, `&mut x`)
+  and as the infix bitwise AND operator; its role is determined by expression
+  position (§02.4, §04.20). A single `|` is the infix bitwise OR token, `^` is
+  bitwise XOR, and `~` is prefix bitwise NOT.
+* `&=` `|=` `^=` `<<=` `>>=` are single compound-assignment tokens; `+=`
+  `-=` `*=` `/=` `%=` are the arithmetic compound-assignment tokens.
+* Aegir generic arguments use `[` and `]` (for example `Vec[Vec[i32]]`), so
+  shift tokens never conflict with nested generic type arguments: `>>` and
+  `>>=` are always shift/shift-assign tokens and require no angle-bracket
+  splitting.
 * `?` is the postfix error-propagation operator token (§04.19); `@` begins a
   declaration attribute `@repr(c)` (§11.4).
-* There are no tokens for `++`, `--`, `->`, `:=`, `+=`, `-=`, `*=`, `/=`,
-  `%=` , `|`, `^`, `~`, `<<`, `>>`, `'`, `#`, `$`, or backtick.
-  Such bytes (other than the constituent tokens listed above) are `E0101` at
-  the byte. For example `+=` lexes as `+` then `=` and is rejected by the
-  parser (`E0202`). `[` and `]` are punctuation tokens used for array types,
-  array literals, indexing, and generic type arguments/parameters.
+* There are no tokens for `++`, `--`, `->`, `:=`, `&&=`, `||=`, `>>>`, `'`,
+  `#`, `$`, or backtick. Such bytes (other than the constituent tokens listed
+  above) are `E0101` at the byte. For example `'` is `E0101`, and `~=` lexes
+  as `~` then `=` and is rejected by the parser (`E0202`). `[` and `]` are
+  punctuation tokens used for array types, array literals, indexing, and
+  generic type arguments/parameters.
 * Maximal munch never merges across a comment: `a/*x*/b` is two identifier
   tokens `a`, `b`.
 
@@ -309,7 +322,7 @@ any syntax or semantic error, even if an earlier parse error would exist.
 
 | Code | Name | Condition | Position |
 |---|---|---|---|
-| `E0101` | invalid character | byte/sequence not valid in context; raw NUL; single `|`; unknown punctuation such as `$`, `#`, backtick, or `'`; non-ASCII outside string/comment; raw control in string; invalid UTF-8 | the offending byte |
+| `E0101` | invalid character | byte/sequence not valid in context; raw NUL; unknown punctuation such as `$`, `#`, backtick, or `'`; non-ASCII outside string/comment; raw control in string; invalid UTF-8 | the offending byte |
 | `E0102` | unterminated string literal | EOF, raw LF/CR, or backslash+line-end/EOF before closing `"` | opening `"` |
 | `E0103` | unterminated block comment | EOF before `*/` | opening `/` of `/*` |
 | `E0104` | invalid escape sequence | `\` followed by a byte other than `n t \ " 0` | the `\` |

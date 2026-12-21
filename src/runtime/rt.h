@@ -274,6 +274,87 @@ static inline int64_t rt_bits_i64(uint64_t raw) {
     return v;
 }
 
+/* Bitwise shifts. The shift count must be in 0..width-1; an out-of-range or
+ * negative count traps R0002. Left shifts discard high bits; signed right
+ * shifts are arithmetic and unsigned right shifts are logical. */
+static inline int32_t rt_shl_i32(int32_t a, int32_t b) {
+    if (b < 0 || b >= 32) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return rt_bits_i32((uint32_t)a << (uint32_t)b);
+}
+
+static inline int64_t rt_shl_i64(int64_t a, int64_t b) {
+    if (b < 0 || b >= 64) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return rt_bits_i64((uint64_t)a << (uint32_t)b);
+}
+
+static inline uint32_t rt_shl_u32(uint32_t a, uint32_t b) {
+    if (b >= 32u) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return a << b;
+}
+
+static inline uint64_t rt_shl_u64(uint64_t a, uint64_t b) {
+    if (b >= 64u) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return a << b;
+}
+
+static inline int32_t rt_shr_i32(int32_t a, int32_t b) {
+    uint32_t u = (uint32_t)a;
+    uint32_t k;
+    uint32_t r;
+    if (b < 0 || b >= 32) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    k = (uint32_t)b;
+    if (k == 0u) {
+        r = u;
+    } else if ((u >> 31) != 0u) {
+        r = (u >> k) | (UINT32_MAX << (32u - k));
+    } else {
+        r = u >> k;
+    }
+    return rt_bits_i32(r);
+}
+
+static inline int64_t rt_shr_i64(int64_t a, int64_t b) {
+    uint64_t u = (uint64_t)a;
+    uint32_t k;
+    uint64_t r;
+    if (b < 0 || b >= 64) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    k = (uint32_t)b;
+    if (k == 0u) {
+        r = u;
+    } else if ((u >> 63) != 0u) {
+        r = (u >> k) | (UINT64_MAX << (64u - k));
+    } else {
+        r = u >> k;
+    }
+    return rt_bits_i64(r);
+}
+
+static inline uint32_t rt_shr_u32(uint32_t a, uint32_t b) {
+    if (b >= 32u) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return a >> b;
+}
+
+static inline uint64_t rt_shr_u64(uint64_t a, uint64_t b) {
+    if (b >= 64u) {
+        rt_trap(RT_TRAP_R0002);
+    }
+    return a >> b;
+}
+
 /* Concurrency primitives (1:1 OS threads, C11 atomics, pthread mutex/cond). */
 typedef struct RtChan RtChan;
 typedef struct RtMutex RtMutex;

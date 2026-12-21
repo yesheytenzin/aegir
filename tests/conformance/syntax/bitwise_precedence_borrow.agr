@@ -1,0 +1,38 @@
+// test: bitwise precedence, borrow, and logical disambiguation
+// expect: 2
+// expect: 7
+// expect: 6
+// expect: 8
+// expect: 4
+// expect: false
+// expect: true
+void clear_high(&mut i32 p, i32 mask) {
+    *p &= mask;
+}
+
+i32 main() {
+    i32 a = 6;
+    i32 b = 3;
+    bool both = true && false;
+    bool either = false || true;
+    i32 x = a & b;
+    i32 y = a | b ^ a;
+    i32 z = 1 + 2 << 1;
+    i32 w = 1 << 2 + 1;
+    clear_high(&mut a, 4);
+    print_i32(x);
+    print_nl();
+    print_i32(y);
+    print_nl();
+    print_i32(z);
+    print_nl();
+    print_i32(w);
+    print_nl();
+    print_i32(a);
+    print_nl();
+    print_bool(both);
+    print_nl();
+    print_bool(either);
+    print_nl();
+    return 0;
+}

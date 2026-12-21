@@ -254,9 +254,39 @@ static bool pop_any(Work *w) {
     return true;
 }
 
+static TypeId bitwise_result_type(BcOp op, bool *is_unary) {
+    *is_unary = false;
+    switch (op) {
+    case BC_AND_I32: case BC_OR_I32: case BC_XOR_I32:
+    case BC_SHL_I32: case BC_SHR_I32:
+        return (TypeId)TID_I32;
+    case BC_AND_I64: case BC_OR_I64: case BC_XOR_I64:
+    case BC_SHL_I64: case BC_SHR_I64:
+        return (TypeId)TID_I64;
+    case BC_AND_U32: case BC_OR_U32: case BC_XOR_U32:
+    case BC_SHL_U32: case BC_SHR_U32:
+        return (TypeId)TID_U32;
+    case BC_AND_U64: case BC_OR_U64: case BC_XOR_U64:
+    case BC_SHL_U64: case BC_SHR_U64:
+        return (TypeId)TID_U64;
+    case BC_BITNOT_I32: *is_unary = true; return (TypeId)TID_I32;
+    case BC_BITNOT_I64: *is_unary = true; return (TypeId)TID_I64;
+    case BC_BITNOT_U32: *is_unary = true; return (TypeId)TID_U32;
+    case BC_BITNOT_U64: *is_unary = true; return (TypeId)TID_U64;
+    default:
+        return TID_INVALID;
+    }
+}
+
 static bool op_effect(const BcModule *mod, const BcFunction *fn,
                       const BcInstr *ins, uint32_t *pops, uint32_t *pushes) {
     const BcTypeDef *td;
+    bool bit_unary = false;
+    if (bitwise_result_type((BcOp)ins->op, &bit_unary) != TID_INVALID) {
+        *pops = bit_unary ? 1u : 2u;
+        *pushes = 1u;
+        return true;
+    }
     switch ((BcOp)ins->op) {
     case BC_NOP:
         *pops = 0; *pushes = 0; return true;
@@ -1031,6 +1061,27 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
     case BC_EQ_STR: case BC_NE_STR:
         if (!pop_val(w, &rhs) || !pop_val(w, &lhs)) return false;
         return push_val(w, val_top((TypeId)TID_BOOL), a->maxd);
+    case BC_AND_I32: case BC_AND_I64:
+    case BC_AND_U32: case BC_AND_U64:
+    case BC_OR_I32: case BC_OR_I64:
+    case BC_OR_U32: case BC_OR_U64:
+    case BC_XOR_I32: case BC_XOR_I64:
+    case BC_XOR_U32: case BC_XOR_U64:
+    case BC_SHL_I32: case BC_SHL_I64:
+    case BC_SHL_U32: case BC_SHL_U64:
+    case BC_SHR_I32: case BC_SHR_I64:
+    case BC_SHR_U32: case BC_SHR_U64:
+    case BC_BITNOT_I32: case BC_BITNOT_I64:
+    case BC_BITNOT_U32: case BC_BITNOT_U64: {
+        bool is_unary = false;
+        TypeId bt = bitwise_result_type(op, &is_unary);
+        if (is_unary) {
+            if (!pop_val(w, &lhs)) return false;
+        } else if (!pop_val(w, &rhs) || !pop_val(w, &lhs)) {
+            return false;
+        }
+        return push_val(w, val_top(bt), a->maxd);
+    }
     case BC_CAST: {
         TypeId dst = (TypeId)ins->operand;
         ArgKind dk = kind_of_int_type(dst);

@@ -34,6 +34,20 @@ All notable changes to Aegir are documented here. Versions use
   builds, targeted aggregate/array mutation and check-elision conformance
   fixtures, invalid-module/stat-accounting unit tests, and `-O0`/
   `--no-check-elision` optimizer IR/C goldens.
+- Bitwise and shift operators: integer `&`, `|`, `^`, `<<`, `>>`, unary `~`,
+  and compound assignments `&=`, `|=`, `^=`, `<<=`, `>>=` with precedence
+  between relational and additive (prefix `&` remains borrow, `&&`/`||` remain
+  logical, and `[...]` generic arguments never conflict with `>>`). Bitwise
+  ops use two's-complement bits and never trap; `<<` discards high bits,
+  signed `>>` is arithmetic, unsigned `>>` is logical, and an out-of-range or
+  negative shift count traps `R0002` (reusing the registered trap and `E0314`
+  operand diagnostics; no new keywords/diagnostics/traps). Host
+  lexer/parser/AST/sema/IR lowering and verifier/analyzer/optimizer
+  (constant folding preserves invalid-shift traps), VM, native C emitter
+  (`rt_shl_*`/`rt_shr_*`), Python reference interpreter, formatter,
+  tree-sitter grammar/corpus, spec/grammar/features/budgets/docs, unit and
+  conformance/parity/optimizer/trap/diagnostic/formatter tests are updated;
+  bootstrap subset still excludes bitwise/shift per `spec/bootstrap.md`.
 - Compound assignment language support: `+=`, `-=`, `*=`, `/=`, and `%=` are
   single-token statement forms for integer locals, fields, array elements, and
   dereference targets. Host lexer/parser/sema/IR lowering, checker, VM/native

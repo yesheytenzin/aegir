@@ -1,0 +1,13 @@
+// test: bitwise shift count out of range traps R0002
+// expect: before
+// expect-exit: 101
+// expect-stderr: runtime error[R0002]: integer overflow
+// expect-trap-location: 11:11 main
+i32 main() {
+    i32 x = 1;
+    i32 k = 32;
+    print_str("before");
+    print_nl();
+    x = x << k;
+    return 0;
+}

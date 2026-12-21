@@ -2080,12 +2080,15 @@ static bool check_untyped(Sema *s, Expr *e, TypeId want, DiagCode mismatch,
         return true;
     }
     case EX_UNARY:
-        if (e->u.unary.op != UNARY_NEG) {
+        if (e->u.unary.op == UNARY_NEG) {
+            if (want != TID_I32 && want != TID_I64) {
+                diag_set(s->diag, E0314, e->u.unary.op_offset, NULL);
+                return false;
+            }
+        } else if (e->u.unary.op != UNARY_BITNOT) {
             return report_mismatch(s, e, mismatch, mismatch_pos);
-        }
-        if (want != TID_I32 && want != TID_I64) {
-            diag_set(s->diag, E0314, e->u.unary.op_offset, NULL);
-            return false;
+        } else if (!type_is_integer_id(s, want)) {
+            return report_mismatch(s, e, mismatch, mismatch_pos);
         }
         if (!check_expr(s, e->u.unary.operand, want, mismatch, mismatch_pos)) {
             return false;
@@ -2960,6 +2963,23 @@ static bool synth_unary(Sema *s, Expr *e, SType *out) {
         diag_set(s->diag, E0314, e->u.unary.op_offset, NULL);
         return false;
     }
+    if (e->u.unary.op == UNARY_BITNOT) {
+        SType a;
+        if (!synth(s, e->u.unary.operand, &a)) {
+            return false;
+        }
+        if (a.kind == SK_INTLIT || a.kind == SK_UNTYPED) {
+            *out = make_untyped();
+            return true;
+        }
+        if (a.kind == SK_REAL && type_is_integer_id(s, a.type)) {
+            set_real(e, a.type);
+            *out = a;
+            return true;
+        }
+        diag_set(s->diag, E0314, e->u.unary.op_offset, NULL);
+        return false;
+    }
     if (!check_expr(s, e->u.unary.operand, TID_BOOL, E0314,
                     e->u.unary.op_offset)) {
         return false;
@@ -2977,6 +2997,11 @@ static bool synth_chain(Sema *s, Expr *e, SType *out) {
     case BIN_MUL:
     case BIN_DIV:
     case BIN_MOD:
+    case BIN_BITAND:
+    case BIN_BITOR:
+    case BIN_BITXOR:
+    case BIN_SHL:
+    case BIN_SHR:
         return synth_arithmetic_chain(s, e, out);
     case BIN_LT:
     case BIN_LE:

@@ -1,0 +1,61 @@
+// test: bitwise and shift compound assignment
+// expect: 7
+// expect: 1073741823
+// expect: 33
+// expect: 6
+// expect: 4294967296
+// expect: 9
+// expect: 16
+struct Bits {
+    i32 x;
+    u64 y;
+}
+
+void combine(&mut i32 p, i32 mask) {
+    *p &= mask;
+    *p |= 1;
+}
+
+i32 main() {
+    i32 x = 12;
+    x &= 10;
+    x |= 3;
+    x ^= 5;
+    x <<= 2;
+    x >>= 3;
+    print_i32(x);
+    print_nl();
+    u32 u = 0;
+    u |= 4294967295;
+    u <<= 1;
+    u >>= 2;
+    print_u32(u);
+    print_nl();
+    i64[3] a = [1, 2, 3];
+    i64 i = 1;
+    a[i] <<= 4;
+    a[i] |= 1;
+    print_i64(a[1]);
+    print_nl();
+    Bits b = Bits {
+        x: 15,
+        y: 1
+    };
+    b.x &= 6;
+    b.y <<= 32;
+    print_i32(b.x);
+    print_nl();
+    print_u64(b.y);
+    print_nl();
+    i32 z = 13;
+    combine(&mut z, 9);
+    print_i32(z);
+    print_nl();
+    i32 acc = 1;
+    for (i32 j = 0; j < 4; j += 1) {
+        acc <<= 1;
+    }
+    print_i32(acc);
+    print_nl();
+    return 0;
+}

@@ -450,6 +450,19 @@ import json,sys
 d=json.load(open(sys.argv[1]))
 assert d["schema_version"]==1 and d["diagnostics"][0]["code"]=="E0203"
 PY
+printf 'i32 main(){i32 a=6;i32 b=3;i32 x=a&b|~a^b<<1;x<<=2;x&=3;return x;}\n' > "$TMP/bitwise.agr"
+check_rc fmt-bitwise 0 "$LANG_BIN" fmt "$TMP/bitwise.agr"
+cp "$TMP/bitwise.agr" "$TMP/bitwise1.agr"
+check_rc fmt-bitwise-idempotent 0 "$LANG_BIN" fmt "$TMP/bitwise.agr"
+if cmp -s "$TMP/bitwise.agr" "$TMP/bitwise1.agr" && \
+   grep -q 'a & b | ~a ^ b << 1' "$TMP/bitwise.agr" && \
+   grep -q 'x <<= 2;' "$TMP/bitwise.agr" && \
+   grep -q 'x &= 3;' "$TMP/bitwise.agr"; then
+    pass fmt-bitwise-idempotent-same
+else
+    fail fmt-bitwise-idempotent-same "$(cat "$TMP/bitwise.agr")"
+fi
+check_rc fmt-bitwise-clean 0 "$LANG_BIN" fmt --check "$TMP/bitwise.agr"
 for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
     if ! "$LANG_BIN" fmt --check "$f" >/dev/null 2>&1; then fail fmt-corpus-clean "$f"; fi
 done

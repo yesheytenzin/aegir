@@ -36,7 +36,8 @@ declarations with the same name in the type namespace collide with `E0302`).
 
 * All four integer types have two's-complement representation when stored and
   when passed to functions. Arithmetic semantics are defined in §04.6 (signed
-  overflow traps; unsigned arithmetic wraps modulo `2^N`).
+  overflow traps; unsigned arithmetic wraps modulo `2^N`); bitwise and shift
+  semantics are defined in §04.20.
 * **Field and payload types:** M4 allows nested structs/enums, arrays, and
   generic instantiations in fields and payloads (recursive-by-value
   aggregates are rejected with `E0328`; `Thread` is rejected with `E0343`).
@@ -166,6 +167,11 @@ to `i32` (§03.4).
    * Otherwise (including `u32`, `u64`, `bool`, `str`, `void`) the rule fails
      at the `-` token with `E0314` (invalid operand type for operator).
 4. **Unary `!`**: `check(operand, bool, E0314)`; result `bool`.
+   **Unary `~`**: if `synth(operand)` is `IntLit(n)` or `Untyped`, the result
+   is `Untyped` (the width-dependent complement is applied after context type
+   resolution, §04.20); if `synth(operand)` is a real integer type `T`
+   (`i32`, `i64`, `u32`, `u64`), the result is `T`; otherwise `E0314` at the
+   `~` token.
 5. **Variable reference** `identifier`: resolve to the innermost visible local
    or parameter (§03.6). If not found:
    * if the name is a top-level function or builtin, report `E0316` at the
@@ -197,8 +203,8 @@ For every binary operator, operands are typed left-to-right (the diagnostics
 for the left operand are reported before the right operand's). Let `A` and `B`
 be `synth(lhs)` and `synth(rhs)` after recursing into them.
 
-**Integer unification** `unify_int(A, B)` is used by arithmetic, relational,
-and equality operators on integer operands:
+**Integer unification** `unify_int(A, B)` is used by arithmetic, bitwise,
+shift, relational, and equality operators on integer operands:
 
 | `A` | `B` | Result |
 |---|---|---|
@@ -211,11 +217,13 @@ and equality operators on integer operands:
 | `IntLit(n)` | `IntLit(m)` or either `Untyped` and the other `IntLit`/`Untyped` | `Untyped` (value information is not needed beyond literal range checking; if the value is later needed, it is checked in context) |
 | anything else (bool, str, void, non-integer) | any | error `E0314` at the operator |
 
-**Arithmetic `+ - * / %`**:
+**Arithmetic `+ - * / %` and bitwise/shift `& | ^ << >>`**:
 `unify_int(synth(lhs), synth(rhs))`; if it succeeds with real type `T`, the
 result is `T`; if both operands are untyped (`IntLit`/`Untyped`), the result is
 `Untyped`. Both operands MUST be integer types of the same type after
-resolution; anything else is `E0314` at the operator.
+resolution (so a shift count must have the same type as the shifted operand);
+anything else is `E0314` at the operator. Bitwise and shift result semantics
+are in §04.20.
 
 **Relational `< <= > >=`**:
 `unify_int(synth(lhs), synth(rhs))`; both operands MUST be integers (not
@@ -246,9 +254,11 @@ short-circuits per §04.8.
    * if `T` is an integer type: recursively push `T` down into the untyped
      expression:
      * `( inner )`: `check(inner, T, C)`;
-     * binary arithmetic `a op b`: `check(a, T, C)` then `check(b, T, C)`;
+     * binary arithmetic/bitwise/shift `a op b`: `check(a, T, C)` then
+       `check(b, T, C)`;
      * unary `-`: `T` MUST be `i32` or `i64` (else `E0314` at `-`), then
        `check(operand, T, C)`;
+     * unary `~`: `check(operand, T, C)` (all four integer types are valid);
      * any other untyped form cannot occur (literals are `IntLit`).
      On success the expression has type `T`.
    * otherwise report `C` at the start of `e`.
@@ -274,12 +284,12 @@ The following contexts supply the expected type and the mismatch code:
 |---|---|---|
 | local declaration `T x = e;` | `T` must resolve to a built-in non-`void` value type, a user struct/enum, or a reference type `&T`/`&mut T`; `check(e, T, E0304)`; reference initializers must be a borrow expression or shared reference variable and create a lexical borrow (§07.2) | `E0303` unknown type (at type), `E0327` reference in disallowed type position, `E0319` void type (at type), `E0304` initializer mismatch, `E0317` literal range, `E0402` copying a mutable reference, `E0408` unprovable reference initializer; duplicate name `E0302` at `x` |
 | assignment `lvalue = e;` | lvalue must be a local, a field path rooted at a local struct or reference parameter, or `*refparam`; `check(e, type(lvalue), E0311)`; target validation per §03.9/§07 | `E0310` undeclared target, `E0316` function name target, `E0311` mismatch, `E0317` literal range, `E0403` assignment to borrowed value, `E0404` mutation through shared reference, `E0406` assignment to reference binding, `E0322` field on non-struct, `E0329` deref non-reference |
-| compound assignment `lvalue op= e;` | target must be the same lvalue forms and have an integer type; `check(e, type(lvalue), E0314)` | `E0314` non-integer target or mismatch at operator; `E0317` literal range; target validation errors as for assignment |
+| compound assignment `lvalue op= e;` | `op=` is one of `+= -= *= /= %= &= \|= ^= <<= >>=`; target must be the same lvalue forms and have an integer type; `check(e, type(lvalue), E0314)` | `E0314` non-integer target or mismatch at operator; `E0317` literal range; target validation errors as for assignment |
 | `return;` | allowed only in a `void` function | in a non-void function: `E0308` at `return` |
 | `return e;` | allowed only in a non-void function; `check(e, return_type, E0308)`; if the return type is a reference, `e` must be an externally-originated reference variable (§07.2) | in a `void` function: `E0308` at `return`; mismatch `E0308`; literal range `E0317`; escaping reference `E0408` at the expression start |
 | `if (e)` / `while (e)` | `check(e, bool, E0307)` | `E0307` at the condition expression |
 | expression statement `e;` | `synth(e)`; if result is `IntLit(n)` or `Untyped`, `check(e, i32, E0304)` (so `1 + 2;` is valid `i32`, and a literal > 2147483647 reports `E0317`); any real type or `void` is allowed and discarded | mismatch `E0304`; literal range `E0317` |
-| binary arithmetic / relational / equality / logical | operand rules in §03.3 | `E0314` at operator; literal range `E0317` |
+| binary arithmetic / bitwise / shift / relational / equality / logical | operand rules in §03.3 and §04.20 | `E0314` at operator; literal range `E0317` |
 | call argument | `check(arg, param_type, E0306)` | `E0306`, or `E0317` for integer literal range |
 | condition / logical operand / `!` operand | must be `bool` | `E0307` for conditions; `E0314` for `!`, `&&`, `||` operands |
 

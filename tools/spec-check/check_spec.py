@@ -283,7 +283,6 @@ def main():
     probes = {
         "match_expression": "enum E { A } i32 main() { E e = E::A; i32 x = match (e) { E::A => { 1 } }; return x; }",
         "floats": "i32 main() { f32 x = 1; return 0; }",
-        "bitwise": "i32 main() { i32 x = 1 & 2; return x; }",
         "global_var": "i32 g = 1; i32 main() { return 0; }",
         "reference_field": "struct S { &i32 r; } i32 main() { return 0; }",
         "string_index": "i32 main() { str s = \"ab\"; return s[0] as i32; }",
