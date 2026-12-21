@@ -183,7 +183,7 @@ base_message() {
         E0324) echo "invalid cast" ;;
         E0325) echo "non-exhaustive match" ;;
         E0326) echo "invalid match" ;;
-        E0327) echo "reference type is only allowed as a parameter type" ;;
+        E0327) echo "reference type is only allowed as a parameter, local, or return type" ;;
         E0328) echo "invalid field or payload type" ;;
         E0329) echo "invalid dereference" ;;
         E0401) echo "use of moved value" ;;
@@ -193,6 +193,7 @@ base_message() {
         E0405) echo "invalid borrow target" ;;
         E0406) echo "cannot assign to reference" ;;
         E0407) echo "cannot move out of borrowed content" ;;
+        E0408) echo "reference may outlive its target" ;;
         E0330) echo "invalid extern declaration" ;;
         E0331) echo "invalid spawn or thread operation" ;;
         E0332) echo "value is not Send" ;;

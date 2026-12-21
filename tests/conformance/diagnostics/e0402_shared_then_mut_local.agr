@@ -1,0 +1,9 @@
+// test: e0402_shared_then_mut_local
+// expect-error: E0402
+// expect-error-span: 7:18-7:19
+i32 main() {
+    i32 x = 1;
+    &i32 r = &x;
+    &mut i32 s = &mut x;
+    return 0;
+}

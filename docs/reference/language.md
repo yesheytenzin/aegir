@@ -76,7 +76,7 @@ M4 additions (unchanged in M5) are explained in `spec/02-grammar.md` §02.10.
 | `T[N]` | fixed array of Copy scalar/`str` elements, 1..65,536; Copy |
 | `struct`, `enum` | user product/sum types, generic and nested; move-only |
 | `Option[T]`, `Result[T, E]` | prelude generic enums (auto-imported) |
-| `&T`, `&mut T` | parameter-only shared/mutable references |
+| `&T`, `&mut T` | shared/mutable references (parameters, lexically scoped locals, and non-escaping returns) |
 
 * Struct fields and enum payloads may be nested aggregates/arrays/generic
   types but not by-value recursive (`E0328`/`E0343`), `void` (`E0319`),
@@ -111,8 +111,9 @@ instantiation depth is capped (`E0343`). `extern` functions cannot be generic.
 * Postfix `.field` and `[index]` in any chain (`a.b[i].c`), auto-dereferencing
   references for field access. Arrays index with an `i64` (`E0344` otherwise);
   out-of-range traps `R0010`.
-* Unary `-` (signed ints/literals), `!` (bool), `*` (reference deref),
-  `&`/`&mut` (borrow a local for a call).
+* Unary `-` (signed ints/literals), `!` (bool), `*` (reference deref of a
+  reference variable or reference-returning call), `&`/`&mut` (borrow a local
+  for a call or reference-local initializer).
 * Binary precedence (high to low): postfix, unary, `as`, `* / %`, `+ -`,
   `< <= > >=`, `== !=`, `&&`, `||`. All evaluation is left-to-right.
 * Array literals `[e0, e1, ...]` require an expected `T[N]` context with the
@@ -205,9 +206,18 @@ support; single-file programs need no manifest. See
 * **Copy types:** scalars, `str`, `chan`/`mutex`/`atomic`/`buf`, fixed arrays
   of Copy scalars, references. **Move-only:** structs, enums, `Thread`.
   Moving transfers ownership; use-after-move is `E0401`.
-* **References:** `&T`/`&mut T` are parameter-only views (`E0327`); borrow
-  rules enforce no aliasing mutable borrows or mutation of borrowed/immutable
-  values (`E0402`–`E0407`). Outer non-Copy values cannot move inside loops.
+* **References:** `&T`/`&mut T` may be function parameters, lexically scoped
+  locals (`&i32 r = &x;`), or non-escaping returns (`&i32 f(&i32 p) { return
+  p; }`). Borrow rules enforce no aliasing mutable borrows or mutation of
+  borrowed/immutable values (`E0402`–`E0407`); reference locals hold their
+  lexical borrow until the enclosing scope ends, mutable references cannot be
+  copied into locals, and escaping/dangling returns or unprovable local
+  initializers are `E0408`. Reference fields/payloads and storing references
+  in aggregates remain rejected (`E0327`); binding a call result to a
+  reference local, returning a reference-returning call result, copying a
+  `&mut` reference into a local (`E0402`), and assigning through a returned
+  reference remain unsupported. Outer non-Copy values cannot move inside
+  loops.
 * **Heap:** explicit `str_concat`/string-slice viewing and `buf_*`/`slot_*`
   primitives; no GC/RC/destructors; allocation failure traps `R0013`; bounds
   trap `R0010`/`R0011`.
@@ -282,6 +292,6 @@ These additions extend M5 without changing existing programs:
   dropping the move-only guard unlocks the mutex (`stdlib/sync`).
 
 Still deferred: trait/interface constraints and methods, non-Copy generic
-collections, reference locals/fields/returns beyond parameter views, raw
+collections, reference fields/payloads and aggregate reference storage, raw
 pointer/string/slice/callback FFI, ownership transfer, generic concurrency
 payloads, and scoped threads.

@@ -95,7 +95,7 @@ DIAG_BASE = {
     "E0324": "invalid cast",
     "E0325": "non-exhaustive match",
     "E0326": "invalid match",
-    "E0327": "reference type is only allowed as a parameter type",
+    "E0327": "reference type is only allowed as a parameter, local, or return type",
     "E0328": "invalid field or payload type",
     "E0329": "invalid dereference",
     "E0401": "use of moved value",
@@ -105,6 +105,7 @@ DIAG_BASE = {
     "E0405": "invalid borrow target",
     "E0406": "cannot assign to reference",
     "E0407": "cannot move out of borrowed content",
+    "E0408": "reference may outlive its target",
     "E0330": "invalid extern declaration",
     "E0331": "invalid spawn or thread operation",
     "E0332": "value is not Send",
@@ -2288,9 +2289,7 @@ class Sema:
         self.funcs[inst_name] = inst
         self.tbind.append(inst.bindings)
         try:
-            self.resolve_type_ref(inst.ret_type, False, True, False)
-            if inst.ret_type.is_ref:
-                self.fail_tok("E0327", inst.ret_type.start_tok)
+            self.resolve_type_ref(inst.ret_type, True, True, False)
             seen = set()
             for p in inst.params:
                 self.resolve_type_ref(p.type_ref, True, False, False)
@@ -2354,6 +2353,25 @@ class Sema:
                 self.borrow_m[sid] -= 1
             else:
                 self.borrow_s[sid] -= 1
+
+    def mark_lexical_borrow(self, sid, is_mut):
+        if is_mut:
+            self.borrow_m[sid] = self.borrow_m.get(sid, 0) + 1
+        else:
+            self.borrow_s[sid] = self.borrow_s.get(sid, 0) + 1
+        self.lex_scopes[-1].append((sid, is_mut))
+
+    def push_scope(self):
+        self.scopes.append({})
+        self.lex_scopes.append([])
+
+    def pop_scope(self):
+        for sid, is_mut in self.lex_scopes.pop():
+            if is_mut:
+                self.borrow_m[sid] -= 1
+            else:
+                self.borrow_s[sid] -= 1
+        self.scopes.pop()
 
     # -- program checking --------------------------------------------------
 
@@ -2453,7 +2471,7 @@ class Sema:
                 plain_funcs.append(fn)
                 self.funcs[fn.name_tok.text] = fn
                 continue
-            self.resolve_type_ref(fn.ret_type, False, True, False)
+            self.resolve_type_ref(fn.ret_type, True, True, False)
             if (not fn.is_drop and
                     (fn.name_tok.text in BUILTIN_NAMES or
                      fn.name_tok.text in self.funcs)):
@@ -2645,6 +2663,8 @@ class Sema:
         self.current_fn = fn
         self.loop_depth = 0
         self.scopes = [{}]
+        self.lex_scopes = [[]]
+        self.ref_external = {}
         self.live = {}
         self.borrow_s = {}
         self.borrow_m = {}
@@ -2660,6 +2680,8 @@ class Sema:
             self.borrow_s[p.sym.id] = 0
             self.borrow_m[p.sym.id] = 0
             self.scopes[0][p.name_tok.text] = p.sym
+            if is_ref_type(getattr(p, "resolved_type", None)):
+                self.ref_external[p.sym.id] = True
         for cl in fn.clauses:
             self.check_contract_clause(fn, cl, True, cl.kind == "ensures")
         for item in fn.body.items:
@@ -2669,10 +2691,10 @@ class Sema:
                 self.fail_tok("E0312", fn.body.close_tok)
 
     def check_block(self, block):
-        self.scopes.append({})
+        self.push_scope()
         for item in block.items:
             self.check_block_item(item)
-        self.scopes.pop()
+        self.pop_scope()
 
     def check_block_item(self, item):
         mark_n = len(self.marks)
@@ -2714,10 +2736,12 @@ class Sema:
             self.live = dict(pre)
         elif isinstance(item, ForStmt):
             pre = self.snap()
-            self.scopes.append({})
+            self.push_scope()
             self.loop_limits.append(Symbol.next_id)
+            init_mark = len(self.marks)
             if item.init is not None:
                 self.check_local_decl(item.init)
+            self.release_marks(init_mark)
             mark_n = len(self.marks)
             self.check(item.cond, "bool", "E0307")
             self.release_marks(mark_n)
@@ -2727,7 +2751,7 @@ class Sema:
                 self.check_stmt(item.step)
             self.loop_depth -= 1
             self.loop_limits.pop()
-            self.scopes.pop()
+            self.pop_scope()
             self.live = dict(pre)
         elif isinstance(item, ReturnStmt):
             ret = self.current_fn.resolved_ret
@@ -2739,6 +2763,20 @@ class Sema:
                     self.fail_tok("E0308", item.tok)
                 else:
                     self.check(item.expr, ret, "E0308")
+                    if is_ref_type(ret):
+                        root = item.expr
+                        while isinstance(root, Group):
+                            root = root.inner
+                        ok = False
+                        if isinstance(root, Var):
+                            sym = self.lookup_value(root.name)
+                            ok = (sym is not None and
+                                  is_ref_type(sym.typ) and
+                                  self.ref_external.get(sym.id, False))
+                        if not ok:
+                            self.fail_pos(
+                                "E0408", item.expr.pos,
+                                detail="returned reference must derive from a reference parameter")
         elif isinstance(item, BreakStmt):
             if self.loop_depth == 0:
                 self.fail_tok("E0309", item.tok)
@@ -2783,17 +2821,41 @@ class Sema:
             self.check_block_item(stmt)
 
     def check_local_decl(self, decl):
-        T = self.resolve_type_ref(decl.type_ref, False, False, False)
+        T = self.resolve_type_ref(decl.type_ref, True, False, False)
         scope = self.scopes[-1]
         name = decl.name_tok.text
         if name in scope:
             self.fail_tok("E0302", decl.name_tok)
         self.check(decl.init, T, "E0304")
+        external = False
+        if is_ref_type(T):
+            root = decl.init
+            while isinstance(root, Group):
+                root = root.inner
+            if isinstance(root, Borrow):
+                op = root.operand
+                if not isinstance(op, Var):
+                    self.fail_pos("E0408", decl.init.pos,
+                                  detail="reference initializer has no valid target")
+                self.mark_lexical_borrow(op.sym.id, root.is_mut)
+                external = False
+            elif isinstance(root, Var):
+                if T[0] == "&mut":
+                    self.fail_pos("E0402", decl.init.pos,
+                                  detail="cannot copy a mutable reference; borrow directly or pass it as a reborrow")
+                src = self.lookup_value(root.name)
+                external = (src is not None and
+                            self.ref_external.get(src.id, False))
+            else:
+                self.fail_pos("E0408", decl.init.pos,
+                              detail="reference local initializer must be a borrow expression or a reference variable")
         sym = Symbol(name, T)
         decl.sym = sym
         self.live[sym.id] = True
         self.borrow_s[sym.id] = 0
         self.borrow_m[sym.id] = 0
+        if is_ref_type(T):
+            self.ref_external[sym.id] = external
         scope[name] = sym
 
     # -- assignments -------------------------------------------------------
@@ -2970,7 +3032,7 @@ class Sema:
                 self.fail_tok("E0326", arm.variant_tok)
             seen[vi] = True
             arm.variant_index = vi
-            self.scopes.append({})
+            self.push_scope()
             arm.bind_syms = []
             for bi, btok in enumerate(arm.bind_toks):
                 if btok.text in self.scopes[-1]:
@@ -2983,7 +3045,7 @@ class Sema:
                 self.scopes[-1][btok.text] = bsym
                 arm.bind_syms.append(bsym)
             self.check_stmt(arm.body)
-            self.scopes.pop()
+            self.pop_scope()
             for k in pre:
                 accum[k] = accum[k] and self.live.get(k, pre[k])
         self.borrow_s[sym.id] -= 1
@@ -3207,23 +3269,28 @@ class Sema:
 
     def synth_deref(self, e):
         op = e.operand
-        if not isinstance(op, Var):
-            self.fail_tok("E0329", e.tok)
-        sym = self.lookup_value(op.name)
-        if sym is None:
-            if self.in_function_namespace(op.name):
-                self.fail_tok("E0316", op.tok)
-            self.fail_tok("E0301", op.tok)
-        if not is_ref_type(sym.typ):
-            self.fail_tok("E0329", e.tok)
-        if self.borrow_m.get(sym.id, 0) > 0:
-            self.fail_tok("E0402", e.tok)
-        base = sym.typ[1]
+        if isinstance(op, Var):
+            sym = self.lookup_value(op.name)
+            if sym is None:
+                if self.in_function_namespace(op.name):
+                    self.fail_tok("E0316", op.tok)
+                self.fail_tok("E0301", op.tok)
+            if not is_ref_type(sym.typ):
+                self.fail_tok("E0329", e.tok)
+            if self.borrow_m.get(sym.id, 0) > 0:
+                self.fail_tok("E0402", e.tok)
+            base = sym.typ[1]
+            op.sym = sym
+            op.typ = sym.typ
+            e.sym = sym
+        else:
+            r = self.synth(op)
+            if r[0] != "real" or not is_ref_type(r[1]):
+                self.fail_tok("E0329", e.tok)
+            base = r[1][1]
+            e.sym = None
         if not is_copy_value_type(base) and not is_ref_type(base):
             self.fail_tok("E0407", e.tok)
-        op.sym = sym
-        op.typ = sym.typ
-        e.sym = sym
         e.typ = base
         return ("real", base)
 
@@ -3506,7 +3573,8 @@ class Sema:
                 self.check_ref_argument(arg, ptype)
             else:
                 self.check(arg, ptype, "E0306")
-        self.release_marks(mark_n)
+        if not is_ref_type(ret_type):
+            self.release_marks(mark_n)
         e.typ = ret_type
         return ("real", ret_type)
 
@@ -4342,7 +4410,7 @@ class Evaluator:
             return EnumVal(e.variant_index, payload)
         if isinstance(e, Unary):
             if e.op == "*":
-                ref = env[e.sym.id].value
+                ref = self.eval_expr(e.operand, env, depth)
                 if not isinstance(ref, Ref):
                     raise AssertionError("deref on non-reference")
                 return ref.cell.value

@@ -574,10 +574,10 @@ status = "accepted"
 
 [[feature]]
 id = "types.references"
-summary = "Reference types only in parameter position; void/reference/field/payload type validation"
+summary = "Reference types valid for parameters, locals, and returns; void/reference/field/payload type validation"
 spec = ["03.1", "06.4", "06.8", "06.9", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/memory/borrows.agr", "tests/conformance/diagnostics/e0327_reference_type_location.agr", "tests/conformance/diagnostics/e0327_return_ref.agr", "tests/conformance/diagnostics/e0328_invalid_field_type.agr", "tests/conformance/diagnostics/e0328_invalid_payload_type.agr"]
+tests = ["tests/conformance/memory/borrows.agr", "tests/conformance/memory/ref_locals.agr", "tests/conformance/memory/ref_returns.agr", "tests/conformance/diagnostics/e0327_reference_type_location.agr", "tests/conformance/diagnostics/e0327_payload_ref.agr", "tests/conformance/diagnostics/e0328_invalid_field_type.agr", "tests/conformance/diagnostics/e0328_invalid_payload_type.agr"]
 status = "accepted"
 
 [[feature]]
@@ -617,7 +617,23 @@ id = "memory.reference_mutation"
 summary = "Mutation through &mut (*r= and r.field=); shared & mutation E0404; reference bindings cannot be assigned E0406; no moving out of borrowed content E0407"
 spec = ["05.3", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/memory/borrows.agr", "tests/conformance/diagnostics/e0404_mutation_through_immutable_ref.agr", "tests/conformance/diagnostics/e0404_deref_shared_ref.agr", "tests/conformance/diagnostics/e0406_cannot_assign_reference.agr", "tests/conformance/diagnostics/e0407_move_out_of_borrowed.agr"]
+tests = ["tests/conformance/memory/borrows.agr", "tests/conformance/memory/ref_locals.agr", "tests/conformance/diagnostics/e0404_mutation_through_immutable_ref.agr", "tests/conformance/diagnostics/e0404_deref_shared_ref.agr", "tests/conformance/diagnostics/e0404_local_ref_field_assign.agr", "tests/conformance/diagnostics/e0406_cannot_assign_reference.agr", "tests/conformance/diagnostics/e0406_cannot_assign_reference_local.agr", "tests/conformance/diagnostics/e0407_move_out_of_borrowed.agr"]
+status = "accepted"
+
+[[feature]]
+id = "memory.reference_locals"
+summary = "Lexically scoped reference locals (&T/&mut T) initialized from borrow expressions or shared reference variables; borrow active to scope end; mutable reference copies rejected; reference bindings immutable"
+spec = ["03.1", "05.2", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/memory/ref_locals.agr", "tests/conformance/diagnostics/e0402_copy_mut_ref_local.agr", "tests/conformance/diagnostics/e0402_mut_borrow_local_conflict.agr", "tests/conformance/diagnostics/e0402_read_mut_borrowed_local.agr", "tests/conformance/diagnostics/e0402_shared_then_mut_local.agr", "tests/conformance/diagnostics/e0403_assign_shared_borrowed_local.agr", "tests/conformance/diagnostics/e0403_field_assign_borrowed_local.agr", "tests/conformance/diagnostics/e0404_local_ref_field_assign.agr", "tests/conformance/diagnostics/e0406_cannot_assign_reference_local.agr"]
+status = "accepted"
+
+[[feature]]
+id = "memory.reference_returns"
+summary = "Functions may return &T/&mut T when the returned reference derives from a reference parameter; local-only or call-result references are E0408; returned borrows stay active through the enclosing statement; dereference/field access on returned references"
+spec = ["04.5", "04.15", "06.2", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/memory/ref_returns.agr", "tests/conformance/diagnostics/e0402_ref_return_borrow_active.agr", "tests/conformance/diagnostics/e0408_return_borrow_local.agr", "tests/conformance/diagnostics/e0408_return_local_ref.agr", "tests/conformance/diagnostics/e0408_ref_local_call_init.agr"]
 status = "accepted"
 
 [[feature]]
@@ -947,10 +963,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0327"
-summary = "Reference type outside parameter type position"
+summary = "Reference type outside parameter, local, or return type position"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0327_reference_type_location.agr", "tests/conformance/diagnostics/e0327_return_ref.agr"]
+tests = ["tests/conformance/diagnostics/e0327_reference_type_location.agr", "tests/conformance/diagnostics/e0327_payload_ref.agr"]
 status = "accepted"
 
 [[feature]]
@@ -982,7 +998,7 @@ id = "diag.E0402"
 summary = "Borrow conflict"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0402_borrow_conflict.agr", "tests/conformance/diagnostics/e0402_mut_borrow_twice.agr", "tests/conformance/diagnostics/e0402_reborrow_mut.agr"]
+tests = ["tests/conformance/diagnostics/e0402_borrow_conflict.agr", "tests/conformance/diagnostics/e0402_mut_borrow_twice.agr", "tests/conformance/diagnostics/e0402_reborrow_mut.agr", "tests/conformance/diagnostics/e0402_copy_mut_ref_local.agr", "tests/conformance/diagnostics/e0402_mut_borrow_local_conflict.agr", "tests/conformance/diagnostics/e0402_read_mut_borrowed_local.agr", "tests/conformance/diagnostics/e0402_shared_then_mut_local.agr", "tests/conformance/diagnostics/e0402_ref_return_borrow_active.agr"]
 status = "accepted"
 
 [[feature]]
@@ -990,7 +1006,7 @@ id = "diag.E0403"
 summary = "Assignment to borrowed value"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0403_assignment_to_borrowed.agr"]
+tests = ["tests/conformance/diagnostics/e0403_assignment_to_borrowed.agr", "tests/conformance/diagnostics/e0403_assign_shared_borrowed_local.agr", "tests/conformance/diagnostics/e0403_field_assign_borrowed_local.agr"]
 status = "accepted"
 
 [[feature]]
@@ -998,7 +1014,7 @@ id = "diag.E0404"
 summary = "Mutation through immutable reference"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0404_mutation_through_immutable_ref.agr", "tests/conformance/diagnostics/e0404_deref_shared_ref.agr"]
+tests = ["tests/conformance/diagnostics/e0404_mutation_through_immutable_ref.agr", "tests/conformance/diagnostics/e0404_deref_shared_ref.agr", "tests/conformance/diagnostics/e0404_local_ref_field_assign.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1014,7 +1030,7 @@ id = "diag.E0406"
 summary = "Cannot assign to reference binding"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0406_cannot_assign_reference.agr"]
+tests = ["tests/conformance/diagnostics/e0406_cannot_assign_reference.agr", "tests/conformance/diagnostics/e0406_cannot_assign_reference_local.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1023,6 +1039,14 @@ summary = "Cannot move out of borrowed content"
 spec = ["09.2", "07.2"]
 grammar_rules = []
 tests = ["tests/conformance/diagnostics/e0407_move_out_of_borrowed.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0408"
+summary = "Reference may outlive its target (escaping return or unprovable reference-local initializer)"
+spec = ["09.2", "07.2"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0408_return_borrow_local.agr", "tests/conformance/diagnostics/e0408_return_local_ref.agr", "tests/conformance/diagnostics/e0408_ref_local_call_init.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1906,12 +1930,12 @@ note = "M4 accepts fixed Copy-scalar arrays, array literals, and bounds-checked 
 
 [[feature]]
 id = "deferred.reference_storage"
-summary = "Reference locals, reference fields/payloads, returning references, storing refs in aggregates"
+summary = "Reference fields/payloads and storing references in aggregates (reference locals and non-escaping reference returns are now accepted)"
 spec = ["00.6", "07.5"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M1 rejects these with E0327/E0405; references live only as parameter views."
+note = "Lexical reference locals (memory.reference_locals) and non-escaping reference returns from reference parameters (memory.reference_returns) are accepted; reference struct fields/payloads and storing refs in aggregates remain rejected with E0327 because aggregate lifetime tracking is not implemented."
 
 [[feature]]
 id = "deferred.string_index_ops"

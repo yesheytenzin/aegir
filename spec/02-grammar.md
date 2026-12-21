@@ -35,7 +35,8 @@ authoritative and this file is defective. Terminal spellings are defined in
   construction and match patterns; struct fields use `.`.
 * Assignment is a **statement form**, not an expression. Its left-hand side is
   an `lvalue`: either a local identifier, a field access chain rooted at an
-  identifier (`p.x`), or a single dereference of a reference parameter (`*r`).
+  identifier (`p.x`), or a single dereference of a local reference variable
+  (`*r`, where `r` is a reference parameter or reference local).
   The parser parses an expression followed by `=` and accepts it as an
   assignment only if the expression has lvalue syntax; otherwise the offending
   `=` or compound operator is reported as `E0202` (expected `;`).
@@ -95,9 +96,10 @@ builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str"
   (`E0202`).
 * A `type` is a built-in type keyword, a user type name (struct or enum), or a
   reference type `&T` / `&mut T`. User names are resolved in the type namespace
-  (§03.9); unknown names are `E0303`. Reference types are permitted only as
-  function parameter types; syntax parses them elsewhere and sema reports
-  `E0327` (§06, §07).
+  (§03.9); unknown names are `E0303`. Reference types are permitted as
+  function parameters, local declaration types, and function return types;
+  syntax parses them elsewhere and sema reports `E0327` for struct fields,
+  enum payloads, cast targets, and generic type arguments (§06, §07).
 * Global variables, constants, non-extern prototypes, methods, and top-level
   statements are not in M2 (`E0204`/`E0201`). `extern "C" type name(params);`
   is the only prototype form (§11).
@@ -137,8 +139,8 @@ empty_stmt     = ";" ;
   `i32 x;` is a syntax error (`E0202` expecting `=` at `;`). There is no
   uninitialized local declaration in M1.
 * A local declaration's type may be a built-in scalar/str, a user struct/enum,
-  or syntactically a reference type; a reference local is rejected by sema
-  (`E0327`).
+  or a reference type `&T`/`&mut T` (reference locals are accepted with
+  lexical borrow and non-escaping rules, §05.2 and §07.2).
 * `return` has an optional expression syntactically; the presence/absence is
   checked against the function's return type in sema (`E0308`, §03.4).
 * A local declaration is only allowed directly inside a block (`block_item`).
@@ -199,7 +201,9 @@ From lowest to highest binding power:
   chain right-to-left (`!-x` parses as `!(-x)`, which is a type error because
   `-x` is not bool; `--x` parses as `-(-x)`; `*r.x` parses as `*(r.x)`).
 * `TYPE` in `as TYPE` and after `&`/`&mut` is parsed by `type`; reference
-  targets in casts are rejected (`E0327`/`E0324`, §03.10).
+  targets in casts are rejected (`E0327`/`E0324`, §03.10), while reference
+  local declarations, reference parameters, and reference returns are accepted
+  subject to §07.2 lifetime rules (`E0408`).
 * A borrow expression syntactically accepts any unary operand, but sema
   requires its operand to be exactly a local variable identifier; other
   operands report `E0405` (§07.2).

@@ -22,9 +22,11 @@ parameters, forward references, the entry point, and the predeclared builtins.
 Syntax: `Type name ( [ Type param { , Type param } ] ) Block`
 
 * `Type` is a built-in type keyword (`void`, `bool`, `i32`, `i64`, `u32`,
-  `u64`, `str`), a user struct/enum type name, or (for parameters only) a
-  reference type `&T`/`&mut T`. Unknown type identifiers are `E0303` at the
-  type token; reference return types are `E0327`.
+  `u64`, `str`), a user struct/enum type name, or a reference type
+  `&T`/`&mut T` (allowed in return, parameter, and local positions; see
+  §07.2). Unknown type identifiers are `E0303` at the type token; reference
+  returns are subject to the non-escaping rules of §07.2 (`E0408` for escaping
+  returns) and are rejected with `E0330` on `extern "C"`/exported functions.
 * A function returns `void` or a value of one non-`void` type (built-in
   scalar/str or user struct/enum). Returning struct/enum moves the returned
   value (§07.1). The return type is fixed; there is no `auto`/inferred return
@@ -121,11 +123,13 @@ true
   conversion at the call boundary (`E0306`, or `E0317` for an out-of-range
   integer literal).
 * A reference parameter `&T` / `&mut T` is allowed where `T` is any non-void
-  value type. It receives a borrowed view of a caller local (`&x`/`&mut x`) or
-  a reborrow of another reference parameter of matching type; reference types
-  are only allowed in parameter position (`E0327` elsewhere). `&T` is
-  read-only; `&mut T` permits mutation of fields or `*r`; the borrow rules are
-  in §07.2.
+  value type. It receives a borrowed view of a caller local (`&x`/`&mut x`),
+  a copy of a shared reference local/parameter of matching type, or a reborrow
+  of another reference parameter of matching type. Reference types are also
+  allowed in local declarations (§05.2) and non-escaping returns (§06.2,
+  §07.2); struct fields, enum payloads, cast targets, and generic type
+  arguments reject them (`E0327`). `&T` is read-only; `&mut T` permits
+  mutation of fields or `*r`; the borrow rules are in §07.2.
 * Parameters are ordinary mutable local variables (as in M0; `mut` is only a
   reference keyword in M1): the body may assign to scalar/user-type parameters
   with `x = expression;` (§05.3). Assigning to a parameter does not affect the
@@ -236,7 +240,8 @@ Rules:
 | duplicate top-level function name or builtin name | `E0302` | second name token |
 | duplicate parameter name | `E0313` | second parameter identifier |
 | unknown type name in return/parameter type | `E0303` | type token |
-| reference type outside parameter (return/local/field/payload) | `E0327` | `&`/type token |
+| reference type outside parameter/local/return (field/payload/cast/type arg) | `E0327` | `&`/type token |
+| reference escaping or unprovable reference-local initializer | `E0408` | expression/initializer start |
 | reference to void or void parameter/local/field/payload | `E0319` | `void`/type token |
 | invalid field/payload type (not Copy scalar) | `E0328` | type token |
 | duplicate type name/field/variant | `E0302` | second name token |
@@ -302,7 +307,7 @@ following declaration-related conditions (full registry in
 | duplicate type name (struct/enum), duplicate struct field, duplicate enum variant, duplicate struct-literal field, duplicate match binding | `E0302` | second name token |
 | unknown user type name anywhere in type position | `E0303` | type token |
 | `void` local/parameter/field/payload or reference to `void` | `E0319` | type/`void` token |
-| reference type outside a parameter type | `E0327` | `&`/type token |
+| reference type outside parameter, local, or return positions | `E0327` | `&`/type token |
 | field or enum payload type is not a Copy scalar built-in | `E0328` | type token |
 | struct/enum field/variant/payload limit exceeded | `E0205` | offending token |
 

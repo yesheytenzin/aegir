@@ -1,0 +1,11 @@
+// test: e0408_return_local_ref
+// expect-error: E0408
+// expect-error-span: 7:12-7:13
+&i32 f() {
+    i32 x = 1;
+    &i32 r = &x;
+    return r;
+}
+i32 main() {
+    return 0;
+}

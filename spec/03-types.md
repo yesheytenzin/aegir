@@ -31,8 +31,8 @@ declarations with the same name in the type namespace collide with `E0302`).
 | `struct Name { ... }` | user-defined product type | fields may be Copy scalars, nested structs/enums, and fixed arrays of those; move-only (§07.1); generic definitions §03.16 |
 | `enum Name { ... }` | user-defined sum type | variants with zero or more payload entries of any non-void value type except `Thread`; move-only (§07.1); generic definitions §03.16 |
 | `Option[T]`, `Result[T, E]` | prelude generic enums | defined in `stdlib/prelude.agr` and auto-imported (§14.2, §18.1) |
-| `&T` | shared reference | read-only view of a parameter target; allowed only as a parameter type; Copy view value, not storable |
-| `&mut T` | unique mutable reference | read-write view of a parameter target; allowed only as a parameter type; Copy view value, not storable |
+| `&T` | shared reference | read-only view of a local or caller target; allowed as a parameter, local, or return type; Copy view value, not storable in aggregates |
+| `&mut T` | unique mutable reference | read-write view of a local or caller target; allowed as a parameter, local, or return type; Copy view value, not storable in aggregates |
 
 * All four integer types have two's-complement representation when stored and
   when passed to functions. Arithmetic semantics are defined in §04.6 (signed
@@ -48,9 +48,11 @@ declarations with the same name in the type namespace collide with `E0302`).
   `atomic`, `buf`, fixed arrays of Copy scalars, and reference view types are
   Copy for ownership purposes; `Thread` is move-only, and structs and enums
   are move-only regardless of field types. A `str` copy shares immutable
-  bytes; a reference view is a temporary/borrowed view that cannot be stored
-  in a local, field, payload, or returned (reference types outside parameters
-  are `E0327`).
+  bytes; a reference view may be bound to a lexically scoped local, passed to a
+  reference parameter, or returned only under the non-escaping rules of §07.2,
+  but cannot be stored in struct fields, enum payloads, arrays, or generic
+  type arguments (`E0327`), and a mutable reference variable cannot be copied
+  into a local (`E0402`).
 * **Production safety typing (M6):** a non-Copy struct may declare one
   `drop Type { ... }` destructor (the type becomes drop-managed, §07.9); the
   destructor body treats `self` as the moved-in value of `Type` (fields read
@@ -65,10 +67,13 @@ declarations with the same name in the type namespace collide with `E0302`).
   targets (§03.10). There is no truthiness: only `bool` is accepted where a
   condition or logical operand is required.
 * Unknown type names in any type position are `E0303` at the type token.
-  Reference types outside function parameters are `E0327` at the `&` token
-  (or type start). `void` in a local/parameter/field/payload position is
-  `E0319`. Wrong generic argument count/kind is `E0342`; array type/length
-  violations are `E0343`.
+  Reference types outside parameters, local declarations, and function return
+  types (struct fields, enum payloads, cast targets, generic type arguments)
+  are `E0327` at the `&` token (or type start). `void` in a
+  local/parameter/field/payload position is `E0319`. Wrong generic argument
+  count/kind is `E0342`; array type/length violations are `E0343`.
+  Escaping/dangling reference returns or unprovable reference-local
+  initializers are `E0408` (§07.2).
 
 ## §03.2 Built-in function signatures
 
@@ -267,11 +272,11 @@ The following contexts supply the expected type and the mismatch code:
 
 | Construct | Requirement | Diagnostic |
 |---|---|---|
-| local declaration `T x = e;` | `T` must resolve to a built-in non-`void` value type or a user struct/enum (reference types are `E0327`); `check(e, T, E0304)` | `E0303` unknown type (at type), `E0327` reference type, `E0319` void type (at type), `E0304` initializer mismatch, `E0317` literal range; duplicate name `E0302` at `x` |
+| local declaration `T x = e;` | `T` must resolve to a built-in non-`void` value type, a user struct/enum, or a reference type `&T`/`&mut T`; `check(e, T, E0304)`; reference initializers must be a borrow expression or shared reference variable and create a lexical borrow (§07.2) | `E0303` unknown type (at type), `E0327` reference in disallowed type position, `E0319` void type (at type), `E0304` initializer mismatch, `E0317` literal range, `E0402` copying a mutable reference, `E0408` unprovable reference initializer; duplicate name `E0302` at `x` |
 | assignment `lvalue = e;` | lvalue must be a local, a field path rooted at a local struct or reference parameter, or `*refparam`; `check(e, type(lvalue), E0311)`; target validation per §03.9/§07 | `E0310` undeclared target, `E0316` function name target, `E0311` mismatch, `E0317` literal range, `E0403` assignment to borrowed value, `E0404` mutation through shared reference, `E0406` assignment to reference binding, `E0322` field on non-struct, `E0329` deref non-reference |
 | compound assignment `lvalue op= e;` | target must be the same lvalue forms and have an integer type; `check(e, type(lvalue), E0314)` | `E0314` non-integer target or mismatch at operator; `E0317` literal range; target validation errors as for assignment |
 | `return;` | allowed only in a `void` function | in a non-void function: `E0308` at `return` |
-| `return e;` | allowed only in a non-void function; `check(e, return_type, E0308)` | in a `void` function: `E0308` at `return`; mismatch `E0308`; literal range `E0317` |
+| `return e;` | allowed only in a non-void function; `check(e, return_type, E0308)`; if the return type is a reference, `e` must be an externally-originated reference variable (§07.2) | in a `void` function: `E0308` at `return`; mismatch `E0308`; literal range `E0317`; escaping reference `E0408` at the expression start |
 | `if (e)` / `while (e)` | `check(e, bool, E0307)` | `E0307` at the condition expression |
 | expression statement `e;` | `synth(e)`; if result is `IntLit(n)` or `Untyped`, `check(e, i32, E0304)` (so `1 + 2;` is valid `i32`, and a literal > 2147483647 reports `E0317`); any real type or `void` is allowed and discarded | mismatch `E0304`; literal range `E0317` |
 | binary arithmetic / relational / equality / logical | operand rules in §03.3 | `E0314` at operator; literal range `E0317` |
@@ -286,12 +291,14 @@ reports the context's mismatch code as described above.
 
 For each `function_decl` in source order:
 
-1. Validate the return type: resolve built-in or user struct/enum type; an
-   unknown name reports `E0303` at the type token. A reference return type is
-   forbidden (`E0327`: reference types are only allowed as parameters).
-   `void` is allowed as a return type for every function except `main`
-   (§06.5); returning a struct/enum value by value is allowed and moves the
-   returned value (§07.1).
+1. Validate the return type: resolve built-in or user struct/enum type or a
+   reference type `&T`/`&mut T` with non-`void` base; an unknown name reports
+   `E0303` at the type token, a reference to `void` is `E0319`. Reference
+   return types are accepted for ordinary defined functions under the
+   non-escaping rules of §07.2 (`E0408` for escaping returns); `extern "C"` and
+   exported functions reject them with `E0330`. `void` is allowed as a return
+   type for every function except `main` (§06.5); returning a struct/enum
+   value by value is allowed and moves the returned value (§07.1).
 2. Check the function name for duplicates against earlier top-level function
    declarations and against the builtin names. A duplicate is `E0302` at
    the second function's name token.
@@ -393,12 +400,12 @@ codes deterministic for tests and agents.
    payload types; struct field types are validated before that field's
    duplicate-name check.
 1. **Signature pass:** for each top-level function in source order: a)
-   resolve return type (`E0303` unknown, `E0327` reference return); b)
+   resolve return type (`E0303` unknown, `E0319` reference-to-void; reference
+   returns are accepted for defined functions, `E0330` for extern/export); b)
    duplicate function name (`E0302`); c) for each parameter left-to-right:
-   resolve type (`E0303` unknown, `E0327` reference outside param is not
-   applicable, `E0319` void / reference-to-void), then duplicate parameter
-   (`E0313`). Token order is return type, function name, parameter
-   types/names.
+   resolve type (`E0303` unknown, `E0319` void / reference-to-void), then
+   duplicate parameter (`E0313`). Token order is return type, function name,
+   parameter types/names.
 2. **Main check:** after all signatures are collected, require a function named
    `main` with return type `i32` and zero parameters (`E0315`; §06.5). Missing
    `main` is reported at line 1, column 1; a wrong signature is reported at the
@@ -504,11 +511,12 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
     borrow of the base permits reading its fields.
 * Field assignment `base.field = rhs;` and compound field assignment
   `base.field op= rhs;` are assignment statements (§05.3).
-  The base must be a local struct variable or a `&mut` reference parameter
-  auto-dereferenced to a struct (shared `&` reference is `E0404`). The base
-  variable must not be moved (`E0401`); a direct local base must not have any
-  active borrow (`E0403`). Unknown field/non-struct/deref errors as above;
-  the RHS is checked with `E0311`.
+  The base must be a local struct variable or a `&mut` reference parameter or
+  `&mut` reference local auto-dereferenced to a struct (shared `&` reference is
+  `E0404`). The base variable must not be moved (`E0401`); a direct local base
+  must not have any active borrow (`E0403`); a reference base must not have a
+  conflicting active borrow on its binding (`E0402`). Unknown
+  field/non-struct/deref errors as above; the RHS is checked with `E0311`.
 
 ### Enum declarations and constructors
 
@@ -588,8 +596,9 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
 | match | local enum scrutinee, valid unique exhaustive arms | `E0326`, `E0323`, `E0325`, `E0302`, `E0401`, `E0402` |
 | cast | integer/bool source, integer target | `E0303`, `E0324`, `E0327`, `E0317` |
 | borrow `&`/`&mut` | operand local identifier, not ref/moved, borrow conflicts | `E0405`, `E0401`, `E0402`, `E0301`, `E0316` |
-| deref `*` | operand local reference parameter; Copy pointee for value read | `E0329`, `E0402`, `E0407`, `E0301`, `E0316` |
-| reference type | only as a parameter type; non-void base | `E0327`, `E0319`, `E0303` |
+| deref `*` | operand any expression of reference type (local/parameter/returned call); Copy pointee for value read | `E0329`, `E0402`, `E0407`, `E0301`, `E0316` |
+| reference type | allowed as parameter, local, or return type; non-void base; not in fields/payloads/casts/type args | `E0327`, `E0319`, `E0303`, `E0408` |
+| reference local / return lifetime | lexical borrow to scope end; returned ref must derive from a reference parameter; mutable ref locals not copyable | `E0402`, `E0408` |
 
 ## §03.12 Semantic diagnostics summary (M1 additions)
 
@@ -612,7 +621,7 @@ M1 adds:
 | `E0324` | invalid cast (source/target type) | `as` token |
 | `E0325` | non-exhaustive match | `match` keyword |
 | `E0326` | invalid match (non-identifier/non-enum scrutinee, duplicate arm, binding arity) | scrutinee start or variant token |
-| `E0327` | reference type is only allowed as a parameter type | `&`/type start |
+| `E0327` | reference type is only allowed as a parameter, local, or return type | `&`/type start |
 | `E0328` | invalid field or payload type (not a Copy scalar built-in) | type token |
 | `E0329` | invalid dereference (non-reference/non-identifier operand) | `*` token |
 | `E0401` | use of moved value (including outer value moved inside loop) | variable/field/pattern use |
@@ -622,6 +631,7 @@ M1 adds:
 | `E0405` | invalid borrow target (non-identifier/non-local or reference variable) | `&` token (or target for ref-to-ref as defined in §07) |
 | `E0406` | cannot assign to reference binding | target identifier |
 | `E0407` | cannot move out of borrowed content (deref of non-Copy value) | `*` token |
+| `E0408` | reference may outlive its target (escaping return or unprovable local initializer) | return expression/initializer start |
 
 Exact positions and messages are normative in `spec/diagnostics.md`.
 

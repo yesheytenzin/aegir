@@ -82,6 +82,7 @@ const char *diag_code_str(DiagCode code) {
     case E0405: return "E0405";
     case E0406: return "E0406";
     case E0407: return "E0407";
+    case E0408: return "E0408";
     case E0330: return "E0330";
     case E0331: return "E0331";
     case E0332: return "E0332";
@@ -144,7 +145,7 @@ const char *diag_base_message(DiagCode code) {
     case E0324: return "invalid cast";
     case E0325: return "non-exhaustive match";
     case E0326: return "invalid match";
-    case E0327: return "reference type is only allowed as a parameter type";
+    case E0327: return "reference type is only allowed as a parameter, local, or return type";
     case E0328: return "invalid field or payload type";
     case E0329: return "invalid dereference";
     case E0401: return "use of moved value";
@@ -154,6 +155,7 @@ const char *diag_base_message(DiagCode code) {
     case E0405: return "invalid borrow target";
     case E0406: return "cannot assign to reference";
     case E0407: return "cannot move out of borrowed content";
+    case E0408: return "reference may outlive its target";
     case E0330: return "invalid extern declaration";
     case E0331: return "invalid spawn or thread operation";
     case E0332: return "value is not Send";

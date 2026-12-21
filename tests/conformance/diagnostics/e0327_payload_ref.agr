@@ -1,0 +1,7 @@
+// test: e0327_payload_ref
+// expect-error: E0327
+// expect-error-span: 4:12-4:13
+enum E { A(&i32) }
+i32 main() {
+    return 0;
+}

@@ -27,7 +27,7 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | `spec/style.md` §16 | canonical formatter rules | guide/tooling |
 | `spec/tooling.md` §17 | fmt/lint/doc/test/lsp/bench/audit/color CLI contracts | CLI reference, guide/tooling |
 | `spec/stdlib.md` §18 | stdlib modules, APIs, conventions | generated stdlib reference, guide/stdlib |
-| `spec/diagnostics.md` §09 | 65 E codes, 14 R traps, 8 W warnings | errors reference (anchors for every code) |
+| `spec/diagnostics.md` §09 | 66 E codes, 14 R traps, 8 W warnings | errors reference (anchors for every code) |
 | `spec/version.md` §V | version alignment, compatibility, history | CHANGELOG, migration notes |
 | `spec/features.toml` | accepted/deferred feature matrix + conformance paths | spec-check |
 | `spec/budgets.toml` | simplicity/compile budgets | spec-check, bench |

@@ -1,0 +1,9 @@
+// test: e0408_ref_local_call_init
+// expect-error: E0408
+// expect-error-span: 7:14-7:15
+&i32 id(&i32 p) { return p; }
+i32 main() {
+    i32 x = 1;
+    &i32 r = id(&x);
+    return 0;
+}

@@ -1,0 +1,9 @@
+// test: e0402_mut_borrow_local_conflict
+// expect-error: E0402
+// expect-error-span: 7:18-7:19
+i32 main() {
+    i32 x = 1;
+    &mut i32 r = &mut x;
+    &mut i32 s = &mut x;
+    return 0;
+}

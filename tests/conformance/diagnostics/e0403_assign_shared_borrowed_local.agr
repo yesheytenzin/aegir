@@ -1,0 +1,9 @@
+// test: e0403_assign_shared_borrowed_local
+// expect-error: E0403
+// expect-error-span: 7:5-7:6
+i32 main() {
+    i32 x = 1;
+    &i32 r = &x;
+    x = 2;
+    return 0;
+}

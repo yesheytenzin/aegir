@@ -159,22 +159,27 @@ normally or after a trap (§08).
     (`E0314`); unsigned negation does not wrap in M1.
 * **Unary `!`** applies only to `bool`: `!true` is `false`, `!false` is
   `true`. It never traps. Any non-bool operand is `E0314`.
-* **Unary `*` (dereference):** the operand MUST be a local reference parameter
-  identifier (`&T` or `&mut T`); otherwise `E0329` at the `*` token (and
-  undeclared names are `E0301`/`E0316`). The result type is `T`; reading a
-  non-Copy `T` (struct/enum) by value is `E0407` at `*`. Reading through `&T`
-  and `&mut T` is allowed, and reading while the reference binding has an
+* **Unary `*` (dereference):** the operand MUST be an expression of reference
+  type (`&T` or `&mut T`): a reference parameter or local identifier, or a
+  call expression returning a reference (e.g. `*same(&x)`); any other operand
+  is `E0329` at the `*` token (and undeclared identifier names are
+  `E0301`/`E0316`). The result type is `T`; reading a non-Copy `T`
+  (struct/enum) by value is `E0407` at `*`. Reading through `&T` and `&mut T`
+  is allowed, and reading a local reference variable while its binding has an
   active mutable borrow is `E0402`. `*r` in assignment-target position is
-  handled by §05.3 and may write through `&mut T` only.
+  handled by §05.3: the parser only accepts a local reference variable `r` as
+  the assignment target and writes through `&mut T` only.
 * **Unary `&` / `&mut` (borrow):** the operand MUST be exactly one local
   variable identifier that is not itself a reference type and not moved;
   otherwise `E0405` at the `&` token (or `E0401` if the target is moved;
   undeclared/function targets use `E0301`/`E0316`). The result type is `&T`
   (shared, read-only) or `&mut T` (unique, mutable) where `T` is the target's
   type. Borrow creation checks conflicts per §07.2 (`E0402` at the `&` token)
-  and creates a temporary borrow (lifetime §07.2). `&T`/`&mut T` are valid only
-  where a reference type is expected (reference parameter arguments; other
-  contexts result in the normal type-mismatch diagnostics).
+  and creates a temporary borrow (lifetime §07.2) or, when used directly as the
+  initializer of a reference local, a lexical borrow lasting to the end of the
+  binding's enclosing scope. `&T`/`&mut T` are valid as reference parameter
+  arguments and reference local initializers; other contexts result in the
+  normal type-mismatch diagnostics.
 
 ## §04.6 Arithmetic operators
 
@@ -285,9 +290,10 @@ Assignment is a statement form (`lvalue = expression;`, §05.3), **not** an
 expression: it produces no value, cannot be chained (`x = y = 1;` is a syntax
 error), and cannot appear inside another expression or as a call argument.
 The lvalue forms are a local identifier, a field chain rooted at an identifier
-(`p.x = v;`), and a dereference of a reference parameter (`*r = v;`; requires
-`&mut`). Compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`) is specified in
-§05.3 and is likewise a statement, not an expression.
+(`p.x = v;`), and a dereference of a local reference variable (`*r = v;`,
+where `r` may be a reference parameter or reference local; requires `&mut`).
+Compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`) is specified in §05.3 and
+is likewise a statement, not an expression.
 
 An expression statement evaluates its expression and discards the result. A
 `void` call is allowed as an expression statement; a non-`void` call, literal
@@ -368,14 +374,23 @@ rejected statically (`E0403`) because it is shared-borrowed for the match.
 ## §04.15 Reference evaluation and dereference
 
 A reference value is a non-owning view of a local variable created by a borrow
-expression and passed to a function parameter. Reading `*r` reads the current
-pointed-to Copy value; writing `*r = v` writes the pointed-to value (requires
-`&mut`). Field access on a reference to a struct auto-dereferences: `r.x`
-reads field `x` of the referenced struct and `r.x = v` mutates it (requires
-`&mut`; shared `&` mutation is `E0404`). References are never null, never
-outlive a call boundary, and cannot be stored, returned, or created to a
-non-local; therefore no dangling reference can be formed in a well-typed M1
-program.
+expression and passed to a function parameter, bound to a lexically scoped
+reference local, or returned from a function under the non-escaping rules of
+§07.2. Reading `*r` reads the current pointed-to Copy value; writing `*r = v`
+writes the pointed-to value (requires `&mut`). Field access on a reference to
+a struct auto-dereferences: `r.x` reads field `x` of the referenced struct and
+`r.x = v` mutates it (requires `&mut`; shared `&` mutation is `E0404`). A
+dereference or field access may be applied to a call returning a reference
+(e.g. `*same(&x)` or `getp(&p).x`).
+
+References are never null. A reference local's lexical borrow keeps its target
+alive and unmodified while the binding is in scope; a returned reference must
+derive from a reference parameter, so its target outlives the call. The
+borrows of reference arguments to a reference-returning call last through the
+end of the enclosing statement, so a returned reference cannot be used after a
+statement or stored into a local. Reference fields/payloads and storing
+references in aggregates remain rejected (`E0327`). Therefore no dangling
+reference can be formed in a well-typed program.
 
 ## §04.16 Concurrency expressions and builtin results
 

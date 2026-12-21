@@ -1,0 +1,60 @@
+// test: ref_returns
+// expect: 5
+// expect: 6
+// expect: 7
+// expect: 7
+// expect: 5
+// expect: 11
+// expect: 7
+struct Point { i32 x; i32 y; }
+
+&i32 same(&i32 p) {
+    return p;
+}
+
+&i32 forward(&i32 p) {
+    &i32 r = p;
+    return r;
+}
+
+&mut i32 pick(&mut i32 p) {
+    return p;
+}
+
+void bump(&mut i32 p) {
+    *p = *p + 1;
+}
+
+i32 add(&i32 a, i32 b) {
+    return *a + b;
+}
+
+&Point getp(&Point p) {
+    return p;
+}
+
+&T ident[T](&T p) {
+    return p;
+}
+
+i32 main() {
+    i32 x = 5;
+    print_i32(*same(&x));
+    print_nl();
+    bump(pick(&mut x));
+    print_i32(x);
+    print_nl();
+    bump(pick(pick(&mut x)));
+    print_i32(x);
+    print_nl();
+    print_i32(*forward(&x));
+    print_nl();
+    Point p = Point { x: 2, y: 3 };
+    print_i32(getp(&p).x + getp(&p).y);
+    print_nl();
+    print_i32(add(same(&x), 4));
+    print_nl();
+    print_i32(*ident[i32](&x));
+    print_nl();
+    return 0;
+}

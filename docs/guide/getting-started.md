@@ -82,7 +82,8 @@ On success `lang check` prints nothing and exits `0`.
 ## Variables and types
 
 M2 has built-in types (`void`, `bool`, `i32`, `i64`, `u32`, `u64`,
-`str`) plus user-defined structs and enums and parameter-only references.
+`str`) plus user-defined structs and enums and shared/mutable references
+(parameters, lexically scoped locals, and non-escaping returns).
 Every local declaration has the form `Type name = expression;`; the type is
 required and the initializer is mandatory.
 
@@ -305,7 +306,7 @@ A normal run exits with `main`'s returned `i32` masked to its low 8 bits:
 
 M1 adds structs (flat Copy scalar fields), enums (Copy scalar payloads),
 exhaustive `match`, explicit `as` casts, and checked moves/borrows with
-parameter-only references. Structs and enums are move-only values; locals and
+references (parameters, lexical locals, and non-escaping returns). Structs and enums are move-only values; locals and
 parameters stay mutable as in M0, and `mut` appears only in `&mut`.
 
 ```agr
@@ -366,11 +367,15 @@ Expected output:
   requires every variant (`E0325`).
 - `as` casts are total bit extend/truncate conversions (`-1 as u32` is
   `4294967295`); invalid source/target types are `E0324`.
-- A parameter can be `&T` (read-only) or `&mut T` (unique mutation). Pass
-  `&x`/`&mut x` at calls; write through `&mut` with `*r = v` or `r.field = v`.
-  Shared borrows forbid mutation/move (`E0402`/`E0403`/`E0404`); a reference
-  binding cannot be assigned (`E0406`); references cannot be stored/returned
-  (`E0327`). Borrows passed as call arguments last for that call only.
+- A parameter or lexically scoped local can be `&T` (read-only) or `&mut T`
+  (unique mutation), and functions may return `&T`/`&mut T` when the result
+  derives from a reference parameter. Pass `&x`/`&mut x` at calls or as
+  reference-local initializers; write through `&mut` with `*r = v` or
+  `r.field = v`. Shared borrows forbid mutation/move (`E0402`/`E0403`/`E0404`);
+  a reference binding cannot be assigned (`E0406`); reference locals keep
+  their borrow until the enclosing block ends; mutable references cannot be
+  copied into locals (`E0402`); escaping returns and unprovable reference
+  initializers are `E0408`; reference fields/payloads remain `E0327`.
 - Using a struct/enum variable by value moves it; reusing it before assignment
   is `E0401`. Assigning a new value reinitializes it. Moving an outer non-Copy
   variable inside a `while` loop is rejected (`E0401`); inner body locals are

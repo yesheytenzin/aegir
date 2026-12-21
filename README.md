@@ -103,8 +103,8 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
 * **Modules and types:** `import a::b;` across entry/stdlib/dependency roots,
   prelude `Option`/`Result`, `void`, `bool`, `i32`/`i64`/`u32`/`u64`, `str`,
   `chan`/`mutex`/`atomic`/`atomic` handles, `Thread`/`buf`, fixed arrays
-  `T[N]`, parameter-only references, generic structs/enums/functions, nested
-  aggregates.
+  `T[N]`, references (parameters, lexical locals, non-escaping returns),
+  generic structs/enums/functions, nested aggregates.
 * **Expressions/statements:** `for`, `while`, `if`/`else`, `match`, arrays and
   indexing, string builtins, `assert`, `eprint_*`, `buf_*`/`slot_*`, contracts
   (`requires`/`ensures`/`invariant`/`decreases`), concurrency, value-only
@@ -117,7 +117,7 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   [`docs/reference/stdlib/`](docs/reference/stdlib/index.md), and executable
   doc examples. `os_channel_*` wrappers are deprecated in favor of `chan_*`
   (`W0200`, `lang fix --rule deprecated-item`) but remain accepted in M5.
-* **Diagnostics:** 65 compile codes (`E0000`–`E0351`), 14 traps
+* **Diagnostics:** 66 compile codes (`E0000`–`E0351`), 14 traps
   (`R0000`–`R0013`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
   registered in [`spec/diagnostics.md`](spec/diagnostics.md) with entries in
   [`docs/reference/errors.md`](docs/reference/errors.md). Bytecode/IR version
@@ -266,7 +266,8 @@ coverage matrix are in [`docs/internals/unsafe-audit.md`](docs/internals/unsafe-
 ## Deferred beyond M5
 
 Match expressions/wildcards/guards, floats, slices/raw pointers, string
-indexing/ordering operators, reference locals/fields, globals/constants,
+indexing/ordering operators, reference fields/payloads and aggregate reference
+storage, globals/constants,
 bitwise/shift operators, exceptions, refinement types, pointer/string/callback
 FFI, generic concurrency payloads/async/select, hosted registry
 protocol/module privacy, formatter config files/additional editors,

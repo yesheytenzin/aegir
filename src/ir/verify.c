@@ -316,7 +316,9 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
         return vfail(err, "return type out of range");
     }
     if (type_kind_of(mod, fn->ret_type) != TY_VOID &&
-        !type_valid_value(mod, fn->ret_type, false)) {
+        !type_valid_value(mod, fn->ret_type,
+                          !is_extern &&
+                              (fn->flags & BC_FUNC_EXPORT) == 0)) {
         return vfail(err, "invalid function return type");
     }
     if (fn->nparams > 255u) {
@@ -329,9 +331,8 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
         return vfail(err, "missing local type table");
     }
     for (j = 0; j < fn->local_count; j++) {
-        /* Source sema restricts reference types to parameters (E0327), but
-         * the optimizer's inliner introduces temporary reference locals for
-         * inlined reference parameters; the verifier accepts them here. */
+        /* Reference-typed locals are valid for source-declared reference
+         * bindings and for the optimizer's inliner temporaries. */
         bool allow_ref = !is_extern;
         if (!type_valid_value(mod, fn->local_types[j], allow_ref)) {
             return vfail(err, "invalid local type");

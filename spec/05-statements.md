@@ -20,8 +20,9 @@ A block is `{` followed by zero or more block items and `}`.
 * Variables declared in a block are fresh bindings each time the block is
   entered (including each `while` iteration); their move state starts unmoved.
   Moving an outer non-Copy variable in a nested block updates the outer
-  binding's move state after the block. Borrow temporary lifetimes are
-  specified in §07.2.
+  binding's move state after the block. Borrow temporary lifetimes and
+  lexical borrows created by reference locals are specified in §07.2; a
+  lexical borrow ends when its binding's enclosing block exits.
 * Values with a `drop` destructor run their destructor on block exit in
   reverse declaration order (production safety, §07.5, §07.9); M1 code
   without `drop` declarations has no implicit cleanup.
@@ -36,10 +37,22 @@ A block is `{` followed by zero or more block items and `}`.
   block. A local's value never changes except by an assignment statement
   naming it.
 * The initializer is mandatory (no default value, no uninitialized locals).
-  The declared type must be a built-in non-`void` value type or a user
-  struct/enum type; reference local types are rejected (`E0327`). The
-  initializer is checked against it with no implicit conversion (`E0304`,
+  The declared type must be a built-in non-`void` value type, a user
+  struct/enum type, or a reference type `&T`/`&mut T`. Reference fields,
+  payloads, and cast/type-argument positions remain `E0327`. The initializer
+  is checked against the declared type with no implicit conversion (`E0304`,
   literal range `E0317`; type errors in the declared type `E0303`/`E0319`).
+* **Reference locals:** for `&T r = init;` or `&mut T r = init;`, `init` MUST
+  be either a borrow expression `&x`/`&mut x` of a non-reference local of type
+  `T`, or (for shared `&T` only) a shared reference variable of the exact same
+  type. A borrow initializer registers a **lexical borrow** on its target that
+  stays active until the end of the enclosing lexical scope of `r` (§07.2);
+  the target cannot be assigned, moved, or conflictingly borrowed during that
+  scope, while reads through `&T` or reads/writes through `&mut T` are allowed.
+  Copying a `&mut T` reference variable into a local is `E0402` at the
+  initializer. Any other reference initializer (for example a call result
+  returning a reference) is `E0408` at the initializer start. A reference
+  local binding itself cannot be assigned (`E0406`).
 * The initializer is evaluated before the new binding enters scope. If the
   initializer is a non-Copy struct/enum variable/value, it is moved into the
   new local (§07.1); the new binding starts unmoved.
@@ -58,12 +71,12 @@ forms are:
 1. **Local identifier** `x = e;` — target resolves in the value namespace to a
    local variable or parameter visible at that point. If not found: function/
    builtin name is `E0316`, otherwise `E0310` (both at the target identifier).
-   A local reference parameter binding cannot be assigned (`E0406` at the
-   target). The target variable must not have any active borrow (`E0403` at the
-   target). Assigning to a moved non-reference local is allowed and
-   reinitializes it (its move state becomes unmoved).
+   A reference parameter or reference local binding cannot be assigned
+   (`E0406` at the target). The target variable must not have any active
+   borrow (`E0403` at the target). Assigning to a moved non-reference local is
+   allowed and reinitializes it (its move state becomes unmoved).
 2. **Field** `base.field = e;` where `base` is a local struct variable or a
-   reference parameter `&T`/`&mut T` auto-dereferenced to a struct.
+   reference parameter/local `&T`/`&mut T` auto-dereferenced to a struct.
    * `base` must resolve to a visible local/parameter (`E0310`/`E0316`); a
      moved base is `E0401` at the base identifier; a non-struct base (or
      reference to non-struct) is `E0322` at the field token; an unknown field
@@ -71,14 +84,18 @@ forms are:
    * Writing through a shared `&T` reference is `E0404` at the target start;
      writing through `&mut T` is allowed.
    * Writing a field of a direct local struct requires the base variable to
-     have no active borrow (`E0403` at the target start).
+     have no active borrow (`E0403` at the target start); writing through a
+     `&mut` reference binding requires no conflicting active borrow on the
+     reference binding itself (`E0402` at the base identifier).
    * Nested struct/enum field chains are allowed; the lvalue target names
      `base.field` where `base` is a local/reference and the final field is
      assigned in place.
-3. **Dereference** `*r = e;` where `r` is a local reference parameter.
-   * `r` must be a local reference parameter (`E0329` if not a reference,
+3. **Dereference** `*r = e;` where `r` is a local reference variable
+   (reference parameter or reference local).
+   * `r` must be a local reference variable (`E0329` if not a reference,
      `E0310`/`E0316` if unresolved); `r` moved is impossible for references
-     but checked as `E0401` defensively.
+     but checked as `E0401` defensively; an active borrow on `r`'s binding is
+     `E0402` at the target start.
    * Writing through shared `&T` is `E0404` at the target start (`*` token);
      writing through `&mut T` is allowed and writes the pointed-to value.
    * The target value type is the reference base type; assigning a struct/enum
@@ -308,9 +325,9 @@ transfer statement.
 | unknown field / missing field / not struct | `E0320` / `E0321` / `E0322` |
 | invalid enum variant / invalid cast | `E0323` / `E0324` |
 | non-exhaustive match / invalid match | `E0325` / `E0326` |
-| reference type outside parameter / invalid field/payload type / invalid deref | `E0327` / `E0328` / `E0329` |
+| reference type outside parameter/local/return / invalid field/payload type / invalid deref | `E0327` / `E0328` / `E0329` |
 | use of moved value / borrow conflict / assignment to borrowed value | `E0401` / `E0402` / `E0403` |
-| mutation through immutable ref / invalid borrow target / assign reference / move out of borrowed content | `E0404` / `E0405` / `E0406` / `E0407` |
+| mutation through immutable ref / invalid borrow target / assign reference / move out of borrowed content / reference lifetime | `E0404` / `E0405` / `E0406` / `E0407` / `E0408` |
 
 ## §05.12 Match statements
 

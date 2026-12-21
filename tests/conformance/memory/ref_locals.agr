@@ -1,0 +1,64 @@
+// test: ref_locals
+// expect: 10
+// expect: 10
+// expect: 10
+// expect: 15
+// expect: 16
+// expect: 17
+// expect: 7
+// expect: 34
+// expect: 34
+struct Point { i32 x; i32 y; }
+
+i32 read_i(&i32 p) {
+    return *p;
+}
+
+void bump(&mut i32 p) {
+    *p = *p + 1;
+}
+
+i32 sum(&Point p) {
+    return p.x + p.y;
+}
+
+i32 main() {
+    i32 x = 10;
+    {
+        &i32 r = &x;
+        &i32 r2 = r;
+        print_i32(*r);
+        print_nl();
+        print_i32(read_i(r2));
+        print_nl();
+        print_i32(x);
+        print_nl();
+    }
+    {
+        &mut i32 m = &mut x;
+        *m = *m + 5;
+        print_i32(*m);
+        print_nl();
+        bump(m);
+        print_i32(*m);
+        print_nl();
+    }
+    x = x + 1;
+    print_i32(x);
+    print_nl();
+    Point pt = Point { x: 3, y: 4 };
+    {
+        &Point pr = &pt;
+        print_i32(pr.x + pr.y);
+        print_nl();
+    }
+    {
+        &mut Point pm = &mut pt;
+        pm.x = 30;
+        print_i32(pm.x + pm.y);
+        print_nl();
+    }
+    print_i32(sum(&pt));
+    print_nl();
+    return 0;
+}

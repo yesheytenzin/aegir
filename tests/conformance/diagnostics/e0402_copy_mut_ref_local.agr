@@ -1,0 +1,9 @@
+// test: e0402_copy_mut_ref_local
+// expect-error: E0402
+// expect-error-span: 5:18-5:19
+void f(&mut i32 p) {
+    &mut i32 r = p;
+}
+i32 main() {
+    return 0;
+}

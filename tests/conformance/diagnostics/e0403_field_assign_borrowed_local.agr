@@ -1,0 +1,10 @@
+// test: e0403_field_assign_borrowed_local
+// expect-error: E0403
+// expect-error-span: 8:5-8:6
+struct Point { i32 x; }
+i32 main() {
+    Point p = Point { x: 1 };
+    &Point r = &p;
+    p.x = 3;
+    return 0;
+}

@@ -105,6 +105,8 @@ typedef struct BorrowRec {
     uint32_t target_slot;
     bool is_mut;
     bool is_match;
+    bool is_lexical;
+    uint32_t scope_depth;
 } BorrowRec;
 
 typedef struct Sema {
@@ -116,6 +118,7 @@ typedef struct Sema {
     size_t scope_count;
     TypeVec local_types;
     U8Vec moved;
+    U8Vec ref_ext;
     BorrowRec *borrows;
     size_t nborrows;
     size_t borrows_cap;
@@ -181,6 +184,27 @@ static bool type_is_ref_id(const Sema *s, TypeId id) {
 
 static bool type_is_ref_mut_id(const Sema *s, TypeId id) {
     return type_kind(s, id) == TY_REF_MUT;
+}
+
+static Expr *unwrap_group_expr(Expr *e) {
+    while (e != NULL && e->kind == EX_GROUP) {
+        e = e->u.group.inner;
+    }
+    return e;
+}
+
+static bool ref_slot_external(const Sema *s, uint32_t slot) {
+    if ((size_t)slot >= s->ref_ext.len) {
+        return false;
+    }
+    return s->ref_ext.items[slot] != 0;
+}
+
+static void set_ref_slot_external(Sema *s, uint32_t slot, bool external) {
+    if ((size_t)slot >= s->ref_ext.len) {
+        internal_error_fatal("bad local slot for reference origin");
+    }
+    s->ref_ext.items[slot] = external ? 1u : 0u;
 }
 
 static bool type_is_copy_id(const Sema *s, TypeId id) {
@@ -1591,7 +1615,7 @@ static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
     sema_push_function(s, fn);
     sema_push_bind(s, tmpl->type_params, args, nargs);
     s->inst_depth++;
-    if (!resolve_type(s, &fn->ret_type, false)) {
+    if (!resolve_type(s, &fn->ret_type, true)) {
         s->inst_depth--;
         sema_pop_bind(s);
         return false;
@@ -1636,9 +1660,24 @@ static void push_scope(Sema *s) {
 }
 
 static void pop_scope(Sema *s) {
+    size_t i;
+    size_t w = 0;
+    uint32_t depth;
     if (s->scope_count == 0) {
         internal_error_fatal("scope stack underflow");
     }
+    depth = (uint32_t)s->scope_count;
+    for (i = 0; i < s->nborrows; i++) {
+        BorrowRec *br = &s->borrows[i];
+        if (br->is_lexical && br->scope_depth == depth) {
+            continue;
+        }
+        if (w != i) {
+            s->borrows[w] = *br;
+        }
+        w++;
+    }
+    s->nborrows = w;
     s->scope_count--;
 }
 
@@ -1694,6 +1733,7 @@ static bool lookup_local(Sema *s, Ident name, TypeId *out_type,
 static void typevec_append(Sema *s, TypeId t) {
     TypeVec *v = &s->local_types;
     U8Vec *m = &s->moved;
+    U8Vec *e = &s->ref_ext;
     if (v->len == v->cap) {
         size_t new_cap = v->cap == 0 ? 8 : v->cap * 2;
         if (new_cap < v->cap) {
@@ -1712,8 +1752,18 @@ static void typevec_append(Sema *s, TypeId t) {
                                          sizeof(uint8_t));
         m->cap = new_cap;
     }
+    if (e->len == e->cap) {
+        size_t new_cap = e->cap == 0 ? 8 : e->cap * 2;
+        if (new_cap < e->cap) {
+            internal_error_fatal("reference origin vector overflow");
+        }
+        e->items = (uint8_t *)arena_grow(s->arena, e->items, e->len, new_cap,
+                                         sizeof(uint8_t));
+        e->cap = new_cap;
+    }
     v->items[v->len++] = t;
     m->items[m->len++] = 0;
+    e->items[e->len++] = 0;
 }
 
 static uint32_t alloc_slot(Sema *s, TypeId t) {
@@ -1763,7 +1813,15 @@ static uint32_t add_borrow(Sema *s, uint32_t slot, bool is_mut, bool is_match) {
     br->target_slot = slot;
     br->is_mut = is_mut;
     br->is_match = is_match;
+    br->is_lexical = false;
+    br->scope_depth = 0;
     return br->id;
+}
+
+static void add_lexical_borrow(Sema *s, uint32_t slot, bool is_mut) {
+    (void)add_borrow(s, slot, is_mut, false);
+    s->borrows[s->nborrows - 1].is_lexical = true;
+    s->borrows[s->nborrows - 1].scope_depth = (uint32_t)s->scope_count;
 }
 
 static void remove_borrow_id(Sema *s, uint32_t id) {
@@ -1781,7 +1839,7 @@ static void clear_temp_borrows(Sema *s) {
     size_t i;
     size_t w = 0;
     for (i = 0; i < s->nborrows; i++) {
-        if (s->borrows[i].is_match) {
+        if (s->borrows[i].is_match || s->borrows[i].is_lexical) {
             if (w != i) {
                 s->borrows[w] = s->borrows[i];
             }
@@ -2551,7 +2609,7 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                 return false;
             }
         }
-        if (s->nborrows > borrow_mark) {
+        if (!type_is_ref_id(s, ret) && s->nborrows > borrow_mark) {
             s->nborrows = borrow_mark;
         }
     }
@@ -2836,29 +2894,41 @@ static bool synth_unary(Sema *s, Expr *e, SType *out) {
         TypeId ty;
         TypeId inner;
         uint32_t slot;
-        if (op == NULL || op->kind != EX_VAR) {
+        if (op == NULL) {
             diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
             return false;
         }
-        if (!lookup_local(s, op->u.var.name, &ty, &slot)) {
-            if (function_name_any(s, op->u.var.name)) {
-                diag_set(s->diag, E0316, op->u.var.name.offset, NULL);
-            } else {
-                diag_set(s->diag, E0301, op->u.var.name.offset, NULL);
+        if (op->kind == EX_VAR) {
+            if (!lookup_local(s, op->u.var.name, &ty, &slot)) {
+                if (function_name_any(s, op->u.var.name)) {
+                    diag_set(s->diag, E0316, op->u.var.name.offset, NULL);
+                } else {
+                    diag_set(s->diag, E0301, op->u.var.name.offset, NULL);
+                }
+                return false;
             }
-            return false;
+            op->local_slot = slot;
+            set_real(op, ty);
+            if (!type_is_ref_id(s, ty)) {
+                diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
+                return false;
+            }
+            if (has_mut_borrow(s, slot)) {
+                diag_set(s->diag, E0402, e->u.unary.op_offset, NULL);
+                return false;
+            }
+            inner = type_def(s, ty)->base;
+        } else {
+            SType opst;
+            if (!synth(s, op, &opst)) {
+                return false;
+            }
+            if (opst.kind != SK_REAL || !type_is_ref_id(s, opst.type)) {
+                diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
+                return false;
+            }
+            inner = type_def(s, opst.type)->base;
         }
-        op->local_slot = slot;
-        set_real(op, ty);
-        if (!type_is_ref_id(s, ty)) {
-            diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
-            return false;
-        }
-        if (has_mut_borrow(s, slot)) {
-            diag_set(s->diag, E0402, e->u.unary.op_offset, NULL);
-            return false;
-        }
-        inner = type_def(s, ty)->base;
         if (!type_is_copy_id(s, inner)) {
             diag_set(s->diag, E0407, e->u.unary.op_offset, NULL);
             return false;
@@ -3410,7 +3480,9 @@ static bool check_local_decl(Sema *s, Stmt *st) {
     TypeRef *tr = &st->u.local.type;
     TypeId t;
     uint32_t slot;
-    if (!resolve_type(s, tr, false)) {
+    bool is_ref;
+    bool ext = false;
+    if (!resolve_type(s, tr, true)) {
         return false;
     }
     t = tr->resolved;
@@ -3425,7 +3497,39 @@ static bool check_local_decl(Sema *s, Stmt *st) {
     if (!check_expr(s, st->u.local.init, t, E0304, SIZE_MAX)) {
         return false;
     }
+    is_ref = type_is_ref_id(s, t);
+    if (is_ref) {
+        Expr *root = unwrap_group_expr(st->u.local.init);
+        if (root != NULL && root->kind == EX_BORROW) {
+            Expr *op = root->u.borrow.operand;
+            if (op == NULL || op->kind != EX_VAR) {
+                diag_set(s->diag, E0408,
+                         st->u.local.init->span.offset,
+                         "reference initializer has no valid target");
+                return false;
+            }
+            add_lexical_borrow(s, op->local_slot,
+                               root->u.borrow.is_mut);
+            ext = false;
+        } else if (root != NULL && root->kind == EX_VAR) {
+            if (type_is_ref_mut_id(s, t)) {
+                diag_set(s->diag, E0402,
+                         st->u.local.init->span.offset,
+                         "cannot copy a mutable reference; borrow directly or pass it as a reborrow");
+                return false;
+            }
+            ext = ref_slot_external(s, root->local_slot);
+        } else {
+            diag_set(s->diag, E0408,
+                     st->u.local.init->span.offset,
+                     "reference local initializer must be a borrow expression or a reference variable");
+            return false;
+        }
+    }
     slot = alloc_slot(s, t);
+    if (is_ref) {
+        set_ref_slot_external(s, slot, ext);
+    }
     scope_add(s, &s->scopes[s->scope_count - 1], st->u.local.name, t, slot);
     st->u.local.slot = slot;
     st->u.local.drop_flag_slot = UINT32_MAX;
@@ -3503,6 +3607,10 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
         if (type_is_ref_id(s, bty)) {
             if (!type_is_ref_mut_id(s, bty)) {
                 diag_set(s->diag, E0404, target->span.offset, NULL);
+                return false;
+            }
+            if (has_borrow_any(s, root_slot)) {
+                diag_set(s->diag, E0402, base->span.offset, NULL);
                 return false;
             }
             struct_id = type_def(s, bty)->base;
@@ -3597,6 +3705,10 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
         }
         if (!type_is_ref_mut_id(s, oty)) {
             diag_set(s->diag, E0404, target->span.offset, NULL);
+            return false;
+        }
+        if (has_borrow_any(s, oslot)) {
+            diag_set(s->diag, E0402, target->u.unary.op_offset, NULL);
             return false;
         }
         if (s->moved.items[oslot]) {
@@ -3877,6 +3989,7 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
                 free(pre_snap);
                 return false;
             }
+            clear_temp_borrows(s);
         }
         if (s->loop_top >= SEMA_MAX_LOOPS) {
             pop_scope(s);
@@ -3970,8 +4083,22 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
             diag_set(s->diag, E0308, st->u.return_s.kw_offset, NULL);
             return false;
         }
-        return check_expr(s, st->u.return_s.value, s->cur_ret, E0308,
-                          SIZE_MAX);
+        if (!check_expr(s, st->u.return_s.value, s->cur_ret, E0308,
+                        SIZE_MAX)) {
+            return false;
+        }
+        if (type_is_ref_id(s, s->cur_ret)) {
+            Expr *root = unwrap_group_expr(st->u.return_s.value);
+            if (root == NULL || root->kind != EX_VAR ||
+                !type_is_ref_id(s, root->resolved_type) ||
+                !ref_slot_external(s, root->local_slot)) {
+                diag_set(s->diag, E0408,
+                         st->u.return_s.value->span.offset,
+                         "returned reference must derive from a reference parameter");
+                return false;
+            }
+        }
+        return true;
     case ST_BREAK:
     case ST_CONTINUE:
         if (s->loop_depth == 0) {
@@ -4220,7 +4347,7 @@ static bool signature_pass(Sema *s) {
                 return false;
             }
         }
-        if (!resolve_type(s, &fn->ret_type, false)) {
+        if (!resolve_type(s, &fn->ret_type, true)) {
             return false;
         }
         fn->ret_type_id = fn->ret_type.resolved;
@@ -4373,6 +4500,9 @@ static bool body_pass(Sema *s) {
         s->moved.items = NULL;
         s->moved.len = 0;
         s->moved.cap = 0;
+        s->ref_ext.items = NULL;
+        s->ref_ext.len = 0;
+        s->ref_ext.cap = 0;
         s->borrows = NULL;
         s->nborrows = 0;
         s->borrows_cap = 0;
@@ -4382,6 +4512,9 @@ static bool body_pass(Sema *s) {
         for (pi = 0; pi < fn->nparams; pi++) {
             TypeId t = fn->params[pi].type.resolved;
             uint32_t slot = alloc_slot(s, t);
+            if (type_is_ref_id(s, t)) {
+                set_ref_slot_external(s, slot, true);
+            }
             scope_add(s, &s->scopes[s->scope_count - 1],
                       fn->params[pi].name, t, slot);
         }

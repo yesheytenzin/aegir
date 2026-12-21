@@ -1,0 +1,10 @@
+// test: e0404_local_ref_field_assign
+// expect-error: E0404
+// expect-error-span: 8:5-8:6
+struct Point { i32 x; }
+i32 main() {
+    Point p = Point { x: 1 };
+    &Point r = &p;
+    r.x = 2;
+    return 0;
+}

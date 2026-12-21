@@ -1,10 +1,11 @@
 # Aegir M2 — Ownership, Moves, References, and Memory Model
 
 This section is normative. M1 keeps M0's value model for scalars/strings and
-adds move-only struct/enum values, explicit shared/mutable references allowed
-only as function parameters, and statically checked move and borrow rules.
-There is no garbage collector, no reference counting, no hidden clone, and no
-escape of references.
+adds move-only struct/enum values, explicit shared/mutable references accepted
+as parameters, lexically scoped locals, and non-escaping returns, and
+statically checked move and borrow rules. There is no garbage collector, no
+reference counting, no hidden clone, and no escape of references to
+callee-local storage.
 
 ## §07.1 Value semantics, Copy types, and moves
 
@@ -13,9 +14,11 @@ escape of references.
   the immutable length-delimited byte sequence (sharing is unobservable
   because strings are immutable). `chan`/`mutex`/`atomic` are Copy Send/Share
   handles: copying the handle aliases one synchronized runtime object.
-  Reference view types (`&T`, `&mut T`) are non-owning Copy views; they are
-  copied/reborrowed only for the duration of an argument call (§07.2) and
-  cannot be stored, assigned, returned, or placed in aggregates.
+  Reference view types (`&T`, `&mut T`) are non-owning Copy views; they may be
+  passed to reference parameters, bound to lexically scoped reference locals,
+  and returned only under the non-escaping rules of §07.2. They cannot be
+  assigned, copied when mutable (`E0402`), or placed in struct fields, enum
+  payloads, arrays, or generic type arguments (`E0327`).
 * **Move-only (non-Copy) types:** every user `struct` and `enum` value, and
   the `Thread` join handle. `Thread` moves behave like aggregate moves; it is
   not Send and is consumed by `join`/`detach` (§10.1). A
@@ -68,16 +71,59 @@ only in mutable reference types `&mut T` and mutable borrow expressions
   `str`, struct, or enum). A reference to `void` is `E0319`; nested references
   are not syntactically constructible in a single `type` production (an `&&`
   lexes as logical AND and is a syntax error in type position).
-* Reference types are **only allowed as function parameter types** (§06.4).
-  A reference in a return type, local declaration type, struct field type,
-  cast target, or enum payload type is rejected with `E0327` at the reference
-  type start (`&`/type token), except reference-to-void which is `E0319`.
+* Reference types are allowed as **function parameter types** (§06.4),
+  **local declaration types** (§05.2), and **function return types** (§06.2).
+  A reference in a struct field type, enum payload type, cast target, or
+  generic type argument is rejected with `E0327` at the reference type start
+  (`&`/type token), except reference-to-void which is `E0319`. `extern "C"` and
+  exported functions reject reference parameter/return types with `E0330`
+  (§11).
 * Functions taking `&T` can read the pointee (scalar `*r` or fields `r.x`);
-  functions taking `&mut T` can also write `*r = v` and `r.x = v`. Writing
-  through a shared `&T` is `E0404` at the assignment target start.
-* Reference parameter bindings themselves cannot be assigned (`r = ...` is
-  `E0406`). Reference values cannot be returned or stored anywhere, so a
-  reference can never outlive the call in which it was passed.
+  functions taking `&mut T` can also write `*r = v` and `r.x = v`. Local
+  reference bindings `&T r = ...`/`&mut T r = ...` have the same read/mutate
+  rules. Writing through a shared `&T` is `E0404` at the assignment target
+  start.
+* Reference parameter and reference local bindings themselves cannot be
+  assigned (`r = ...` is `E0406`). A mutable reference variable cannot be
+  copied into a local declaration (`&mut T r = p;` is `E0402`: borrow directly
+  with `&mut x` or pass `p` as a call reborrow). A shared reference variable
+  may be copied into a local of the same shared reference type; the copy
+  inherits the source's origin.
+* **Reference locals:** a local declaration of type `&T`/`&mut T` MUST be
+  initialized by either:
+  * a borrow expression `&x`/`&mut x` whose operand is a non-reference local
+    variable of type `T` (the reference aliases that local variable; its
+    borrow is a **lexical borrow** active until the end of the enclosing
+    lexical scope of the new binding, including nested blocks), or
+  * a shared reference variable of the exact same type `&T` (a copy of the
+    view; its origin is inherited and its target lifetime is at least the
+    source binding's lexical scope).
+  Any other initializer (a call result returning a reference, a field, etc.)
+  has no provable local lifetime and is rejected with `E0408` at the
+  initializer start. A reference local bound to a local borrow is **local
+  origin**; a reference parameter is **external origin** (its target is caller
+  storage) and a copy of an external reference keeps external origin.
+* **Reference returns:** a function may declare a reference return type
+  `&T`/`&mut T` (non-`void`, non-`extern`/export). A `return r;` expression in
+  such a function MUST be a reference variable (possibly parenthesized) with
+  **external origin**: a reference parameter, or a reference local copied from
+  an external reference parameter. Returning a borrow expression `&x`, a
+  local-origin reference local, or any other reference-valued expression
+  (including a call result) is rejected with `E0408` at the return expression
+  start, because its target is callee-local and would dangle after return.
+  Returning a reference to a by-value parameter's local binding is likewise
+  local origin and rejected.
+* **Reference return uses and temporary borrows:** a call expression whose
+  result type is a reference keeps all borrows created while evaluating its
+  reference arguments active until the end of the enclosing statement (rather
+  than only until the inner call completes). The returned reference may be
+  dereferenced (`*f(&x)`), field-accessed (`f(&s).x`), or passed directly as an
+  argument to another call in the same statement/expression, and nested
+  reference-returning calls are allowed. It cannot be bound to a reference
+  local or returned (both `E0408`). After the enclosing statement completes,
+  the temporary reference is no longer live and the borrow records end.
+  Assignment through a returned reference (`*f(&mut x) = v` or
+  `f(&mut s).x = v`) is not a valid lvalue form in this subset.
 
 ### Borrow expressions and targets
 
@@ -89,9 +135,10 @@ only in mutable reference types `&mut T` and mutable borrow expressions
   non-void type (`E0405` for a reference variable), and must not be moved
   (`E0401` at the target identifier).
 * The result type is the interned reference type `&T` or `&mut T` for the
-  target's declared type `T`. A borrow expression may syntactically appear
-  anywhere an expression is allowed; in practice only function arguments
-  expecting a reference type are well-typed.
+  target's declared type `T`. A borrow expression is well-typed as a call
+  argument expecting the exact reference type or as the initializer of a
+  reference local declaration; in other contexts the normal mismatch
+  diagnostics apply (and the borrow is still checked).
 
 ### Borrow conflicts and lifetimes
 
@@ -100,11 +147,24 @@ temporary lifetimes:
 
 * A borrow expression passed as a call argument is active while evaluating all
   arguments of that call (left-to-right) and during the call, and ends when the
-  call expression completes. A borrow expression in any other expression
-  context is active until the end of its enclosing statement. A borrow used as
-  the condition of `if`/`while` ends before the branch/body executes. A match
-  scrutinee shared borrow (below) lasts for the arm checking/body of that
-  match.
+  call expression completes, except that a call returning a reference retains
+  its argument borrows until the end of the enclosing statement (above). A
+  borrow expression in any other expression context is active until the end of
+  its enclosing statement. A borrow used as the condition of `if`/`while` ends
+  before the branch/body executes. A match scrutinee shared borrow (below)
+  lasts for the arm checking/body of that match.
+* A borrow expression used to initialize a reference local is a **lexical
+  borrow** of its target and stays active until the end of the enclosing
+  lexical scope (block) of the reference local, regardless of the last use of
+  the local; nested blocks end their lexical borrows before the enclosing
+  scope continues. All shared/mutable conflict rules below apply to lexical
+  borrows exactly as to temporary borrows: a shared reference local allows
+  direct reads of its target but blocks assignment, move, and `&mut`; a mutable
+  reference local blocks all direct reads, assignments, moves, and borrows of
+  its target while it is in scope. Access through the reference local itself
+  (`*r`, `r.x`, passing `r` as a reborrow) remains allowed. Multiple shared
+  lexical borrows of the same target may coexist; any mutable borrow requires
+  no other active borrow of the target.
 * While a **shared** borrow of `x` is active:
   * direct reads of `x` (including field reads) are allowed;
   * assigning to `x` or a field of `x`, moving `x`, or creating a mutable
@@ -133,9 +193,12 @@ temporary lifetimes:
   for borrow expressions (or at the variable identifier for a direct read of a
   mutably borrowed variable / reborrow conflict / match scrutinee conflict);
   `E0403` is reported at the assignment target start.
-* Because references cannot escape and every borrow target is a local variable
-  whose mutation/move is blocked while borrowed, no dangling or
-  use-after-free reference can arise in a well-typed program.
+* Because reference locals are lexically scoped, mutable reference values are
+  not copyable into locals, returned references must originate from reference
+  parameters, and every borrow target is a local variable whose
+  mutation/move is blocked while borrowed, no dangling or use-after-free
+  reference can arise in a well-typed program. Reference fields/payloads and
+  storing references in aggregates remain rejected (`E0327`).
 
 ## §07.3 Ownership control flow and loop rules
 
@@ -143,8 +206,9 @@ Move state is checked in static source order per function with deterministic
 conservative merge rules:
 
 * **Blocks:** a block introduces new bindings (unmoved) and, on exit, discards
-  its bindings; moves of outer bindings performed inside the block persist
-  after the block.
+  its bindings, including any lexical borrows created by reference locals
+  declared in the block; moves of outer bindings performed inside the block
+  persist after the block.
 * **`if`:** the condition is checked once (its moves persist); each branch
   starts from the move state after the condition, and after the `if` a
   pre-existing variable is moved if it was moved in either branch (or the
@@ -201,13 +265,20 @@ and creating a `chan`/`mutex`/`atomic` allocates its runtime object.
 ## §07.5 Deferred memory features
 
 Superseded for fixed arrays in M4: arrays of Copy scalars and string/buffer/
-allocation primitives are accepted (§07.8, §03.1, §04.6, §14). Still not
-accepted in this model: slices, raw pointers, reference locals/fields/returns,
-reference containers, RC/Arc, language-level allocators, explicit heap
-allocation, `defer`, interior mutability, generic payload handles,
-pointer/string/callback FFI, and garbage collection (destructors/`drop` and
-annotated `unchecked` blocks are now accepted: §07.9–§07.11) (never in the default model; an opt-in library
-type would be named `Gc[T]` in a later milestone). M2 adds Copy/Send/Share
+allocation primitives are accepted (§07.8, §03.1, §04.6, §14). Reference
+locals and non-escaping reference returns from reference parameters are
+accepted (§07.2); reference fields/payloads and storing references in
+aggregates remain deferred (`E0327`), and binding a call result to a
+reference local, returning a reference-returning call result, copying a
+mutable reference into a local, and assigning through a returned reference
+remain rejected (`E0408` / `E0402` / lvalue grammar). Still not accepted in
+this model:
+slices, raw pointers, reference fields/payloads/containers, RC/Arc,
+language-level allocators, explicit heap allocation, `defer`, interior
+mutability, generic payload handles, pointer/string/callback FFI, and garbage
+collection (destructors/`drop` and annotated `unchecked` blocks are now
+accepted: §07.9–§07.11) (never in the default model; an opt-in library type
+would be named `Gc[T]` in a later milestone). M2 adds Copy/Send/Share
 concurrency handles and value-only `extern "C"` declarations (§10, §11). See
 `spec/00-overview.md` §00.6 and the `deferred` rows in `spec/features.toml`.
 

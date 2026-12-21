@@ -7,6 +7,18 @@ All notable changes to Aegir are documented here. Versions use
 
 ### Added
 
+- Deferred reference-storage subset: lexically scoped reference locals
+  (`&T r = &x;`, `&mut T r = &mut x;`, shared reference copies) with borrows
+  active until the enclosing scope ends, and non-escaping reference returns
+  (`&T`/`&mut T`) whose result must derive from a reference parameter.
+  Borrow rules reuse `E0401`–`E0407`; copying a `&mut` reference into a local
+  is `E0402`, and escaping returns, local-origin returns, or unprovable
+  reference-local initializers are the new `E0408`. Dereference now accepts
+  reference-returning call expressions, and reference-returning calls retain
+  argument borrows through the enclosing statement. Host sema/verifier,
+  VM/native codegen, Python reference interpreter, conformance/negative/parity
+  tests, spec/feature matrix/docs are updated; reference fields/payloads and
+  aggregate reference storage remain deferred (`E0327`).
 - Phase 2 optimizer invariants and equivalence: the typed/bytecode optimizer
   now verifies the module before and after every pass (module-wide inline,
   peephole, DCE, local-copy, and check-elision rounds) and fails closed with an

@@ -51,7 +51,7 @@ explicitly.
 | Syntax/limits | [E0201](#E0201) [E0202](#E0202) [E0203](#E0203) [E0204](#E0204) [E0205](#E0205) |
 | Semantic (M0) | [E0301](#E0301) [E0302](#E0302) [E0303](#E0303) [E0304](#E0304) [E0305](#E0305) [E0306](#E0306) [E0307](#E0307) [E0308](#E0308) [E0309](#E0309) [E0310](#E0310) [E0311](#E0311) [E0312](#E0312) [E0313](#E0313) [E0314](#E0314) [E0315](#E0315) [E0316](#E0316) [E0317](#E0317) [E0318](#E0318) [E0319](#E0319) |
 | Semantic (M1 types/match/casts) | [E0320](#E0320) [E0321](#E0321) [E0322](#E0322) [E0323](#E0323) [E0324](#E0324) [E0325](#E0325) [E0326](#E0326) [E0327](#E0327) [E0328](#E0328) [E0329](#E0329) |
-| Semantic (M1 ownership/borrows) | [E0401](#E0401) [E0402](#E0402) [E0403](#E0403) [E0404](#E0404) [E0405](#E0405) [E0406](#E0406) [E0407](#E0407) |
+| Semantic (ownership/borrows) | [E0401](#E0401) [E0402](#E0402) [E0403](#E0403) [E0404](#E0404) [E0405](#E0405) [E0406](#E0406) [E0407](#E0407) [E0408](#E0408) |
 | Semantic (M2 FFI/spawn/Send) | [E0330](#E0330) [E0331](#E0331) [E0332](#E0332) |
 | Semantic (M3 contracts) | [E0333](#E0333) |
 | Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) |
@@ -1798,39 +1798,37 @@ Expected output:
 7
 ```
 
-### <a id="E0327"></a>E0327 — reference type is only allowed as a parameter type
+### <a id="E0327"></a>E0327 — reference type is only allowed as a parameter, local, or return type
 
-**Base message:** `reference type is only allowed as a parameter type`
+**Base message:** `reference type is only allowed as a parameter, local, or return type`
 
-**Meaning:** a reference type `&T`/`&mut T` appeared in a local declaration,
-function return type, struct field, enum payload, or cast target. References
-may be declared only as function parameter types in M1. Reported at the
+**Meaning:** a reference type `&T`/`&mut T` appeared in a disallowed type
+position: a struct field, enum payload, cast target, or generic type argument.
+References are accepted as function parameters, lexically scoped local
+declarations, and non-escaping function returns (§07.2). Reported at the
 reference type start (`&` token). Spec: §03.1, §06.4, §07.2.
 
-**When it fires:** when resolving a type in a non-parameter position.
+**When it fires:** when resolving a type in a disallowed position.
 
 **Trigger:**
 
 ```agr,expect_error=E0327
+struct S { &i32 r; }
 i32 main() {
-    i32 x = 1;
-    &i32 r = &x;
     return 0;
 }
 ```
 
-**Fix:** take references only as function parameters and pass a borrow at the
-call site.
+**Fix:** store values in aggregates, or keep the reference as a local,
+parameter, or non-escaping return.
 
 ```agr
-void bump(&mut i32 x) {
-    *x = *x + 1;
-}
+struct S { i32 value; }
 
 i32 main() {
-    i32 x = 1;
-    bump(&mut x);
-    print_i32(x);
+    S s = S { value: 5 };
+    &S r = &s;
+    print_i32(r.value);
     print_nl();
     return 0;
 }
@@ -1839,7 +1837,7 @@ i32 main() {
 Expected output:
 
 ```text
-2
+5
 ```
 
 ### <a id="E0328"></a>E0328 — invalid field or payload type
@@ -1886,8 +1884,9 @@ Expected output:
 
 **Base message:** `invalid dereference`
 
-**Meaning:** unary `*` was applied to something other than a local reference
-parameter identifier, or an assignment target `*r` has a non-reference base.
+**Meaning:** unary `*` was applied to an expression that is not a reference
+type, or an assignment target `*r` has a non-reference base. Reference
+operands may be reference parameters/locals or calls returning a reference.
 Reported at the `*` token (unresolved names use `E0301`/`E0316` at the name).
 Spec: §04.5, §04.15, §07.2.
 
@@ -1981,8 +1980,11 @@ Expected output:
 **Meaning:** a borrow creation conflicts with an active borrow (`&mut` with
 any active borrow; `&` with an active `&mut`), a direct read/use conflicts with
 an active mutable borrow, a move conflicts with an active borrow, a reference
-parameter reborrow conflicts, or a match scrutinee has a conflicting mutable
-borrow. Reported at the `&` token or variable identifier. Spec: §07.2.
+parameter/local reborrow conflicts, a `&mut T` reference variable is copied
+into a local declaration, or a match scrutinee has a conflicting mutable
+borrow. Active borrows include temporary call borrows and lexical borrows
+created by reference locals. Reported at the `&` token, variable identifier,
+or reference-local initializer start. Spec: §07.2.
 
 **When it fires:** when checking a borrow, variable read/move, call argument,
 or match scrutinee against active temporary borrows.
@@ -2073,8 +2075,8 @@ Expected output:
 **Base message:** `mutation through immutable reference`
 
 **Meaning:** `*r = ...` or `r.field = ...` writes through a shared `&T`
-reference parameter. Reported at the assignment target start. Spec: §05.3,
-§07.2.
+reference parameter or local reference. Reported at the assignment target
+start. Spec: §05.3, §07.2.
 
 **When it fires:** when checking a dereference or field assignment through a
 shared reference.
@@ -2158,8 +2160,8 @@ Expected output:
 
 **Base message:** `cannot assign to reference`
 
-**Meaning:** an assignment target is a reference parameter variable binding
-(`r = ...`). Reported at the target identifier. Spec: §05.3, §07.2.
+**Meaning:** an assignment target is a reference parameter or reference local
+binding (`r = ...`). Reported at the target identifier. Spec: §05.3, §07.2.
 
 **When it fires:** when checking assignment to a reference-typed binding.
 
@@ -2199,9 +2201,9 @@ Expected output:
 
 **Base message:** `cannot move out of borrowed content`
 
-**Meaning:** dereferencing a `&T`/`&mut T` reference parameter whose inner
-type is non-Copy (struct/enum) in value-reading position. Reported at the `*`
-token. Spec: §04.5, §07.2.
+**Meaning:** dereferencing a `&T`/`&mut T` reference whose inner type is
+non-Copy (struct/enum) in value-reading position. Reported at the `*` token.
+Spec: §04.5, §07.2.
 
 **When it fires:** when checking `*r` value use of a non-Copy pointee.
 
@@ -2238,6 +2240,58 @@ Expected output:
 8
 ```
 
+
+### <a id="E0408"></a>E0408 — reference may outlive its target
+
+**Base message:** `reference may outlive its target`
+
+**Meaning:** a function returning a reference (`&T`/`&mut T`) returned an
+expression that is not an externally-originated reference variable (for
+example `&x` to a callee-local, a reference local bound to a callee-local, or
+a call result), or a reference local initializer was neither a borrow
+expression nor a shared reference variable. Reported at the return expression
+start or initializer start. Spec: §05.2, §07.2.
+
+**When it fires:** when checking a reference return or reference local
+initializer for a provable lifetime.
+
+**Trigger:**
+
+```agr,expect_error=E0408
+&i32 escape() {
+    i32 x = 1;
+    return &x;
+}
+i32 main() {
+    return 0;
+}
+```
+
+**Fix:** return a reference parameter (or a shared reference local copied from
+one), or borrow directly for a reference local.
+
+```agr
+&i32 same(&i32 p) {
+    return p;
+}
+
+i32 main() {
+    i32 x = 7;
+    &i32 r = &x;
+    print_i32(*r);
+    print_nl();
+    print_i32(*same(&x));
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+7
+7
+```
 
 ### <a id="E0330"></a>E0330 — invalid extern declaration
 

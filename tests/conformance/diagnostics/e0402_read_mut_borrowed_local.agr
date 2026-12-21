@@ -1,0 +1,9 @@
+// test: e0402_read_mut_borrowed_local
+// expect-error: E0402
+// expect-error-span: 7:15-7:16
+i32 main() {
+    i32 x = 1;
+    &mut i32 r = &mut x;
+    print_i32(x);
+    return 0;
+}

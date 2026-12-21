@@ -1,0 +1,10 @@
+// test: e0406_cannot_assign_reference_local
+// expect-error: E0406
+// expect-error-span: 8:5-8:6
+i32 main() {
+    i32 x = 1;
+    i32 y = 2;
+    &i32 r = &x;
+    r = &y;
+    return 0;
+}

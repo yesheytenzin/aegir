@@ -1,0 +1,10 @@
+// test: e0408_return_borrow_local
+// expect-error: E0408
+// expect-error-span: 6:12-6:13
+&i32 f() {
+    i32 x = 1;
+    return &x;
+}
+i32 main() {
+    return 0;
+}
