@@ -12,14 +12,14 @@ harness run the checks). Budget increases require explicit justification in
 | Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
 | Keywords | 29 | 31 | 31 | 38 | 38 |
-| Grammar productions | 61 | 63 | 63 | 78 | 80 |
+| Grammar productions | 61 | 63 | 63 | 80 | 80 |
 | Builtin functions | 22 | 34 | 39 | 43 | 43 |
 | Compile diagnostics (`E####`) | 53 | 60 | 61 | 71 | 71 |
 | Runtime traps (`R####`) | 10 | 14 | 14 | 14 | 14 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
 | Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 242 / 11 (253 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 243 / 11 (254 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -55,6 +55,18 @@ budget change: it reuses `postfix_expr`/`relational_expr`, `E0344`/`E0314`,
 and `R0011`, adds one accepted feature row, and leaves interpolation/format
 macros in `deferred.string_index_ops`. Justification is recorded in
 `spec/budgets.toml`.
+
+The string-interpolation slice accepts `$"..."` with literal chunks/brace
+escapes, `{expression}` placeholders, canonical print-style formatting for
+`str`/`bool`/integer/float values, untyped literal defaults, `E0306` for
+unsupported placeholder types, literal-only static lowering, and `R0013`
+length/allocation bounds. It adds two grammar productions
+(`interpolated_string`, `interpolation`, reaching the 80 budget), one appended
+bytecode opcode (`str_from`), and additive runtime helpers (`rt_format_*`/
+`rt_str_from_*`) with no keyword, builtin, diagnostic, trap, warning, or
+prelude budget change. `deferred.string_index_ops` shrinks to printf-style
+format macros/specifiers, and the bootstrap subset continues to exclude
+interpolation. Justification is recorded in `spec/budgets.toml`.
 
 The deferred loop-forms slice adds two keywords (`loop`, `do`), three grammar
 productions (`loop_label`, `loop_stmt`, `do_stmt`), and two compile diagnostics

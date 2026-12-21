@@ -1,0 +1,7 @@
+// test: e0306_interpolation_void
+// expect-error: E0306
+// expect-error-span: 5:24-5:25
+i32 main() {
+    str out = $"value {print_nl()}";
+    return 0;
+}

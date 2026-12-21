@@ -142,8 +142,9 @@ propagation and the enclosing-return `E0348` paths remain unreachable),
 module/block-scope constants (`const`, rejected with subset-only `E0204`; host
 `E0352`), floats (`E0353` and float operand/cast checks), match extensions
 (`E0356` and non-variant patterns), string indexing/ordering (host-only;
-bootstrap rejects `s[i]` with `E0344` and `str` ordering with `E0314`), and
-`loop`/`do` statements and labels (subset-only `E0201`). Package codes
+bootstrap rejects `s[i]` with `E0344` and `str` ordering with `E0314`),
+`$"..."` interpolation (host-only; bootstrap rejects `$"` at the `$` byte),
+and `loop`/`do` statements and labels (subset-only `E0201`). Package codes
 `E0345`/`E0346` are host package-command diagnostics; `langc` has no manifest
 or package resolution, so they are not applicable to the bootstrap CLI (module
 loading only emits `E0340`/`E0341`). Some spans are approximated at the

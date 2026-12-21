@@ -1,0 +1,174 @@
+==================
+string interpolation basics
+==================
+i32 main() {
+    i32 n = 1;
+    str s = $"a {n + 1} b {{x}}";
+    return 0;
+}
+
+---
+
+(source_file
+  (top_decl
+    (function_decl
+      (type
+        (builtin_type))
+      (identifier)
+      (block
+        (local_decl
+          (type
+            (builtin_type))
+          (identifier)
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (int_literal)))))))))))))))
+        (local_decl
+          (type
+            (builtin_type))
+          (identifier)
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (interpolated_string
+                                      (interp_text)
+                                      (interpolation
+                                        (or_expr
+                                          (and_expr
+                                            (equality_expr
+                                              (relational_expr
+                                                (bit_or_expr
+                                                  (bit_xor_expr
+                                                    (bit_and_expr
+                                                      (shift_expr
+                                                        (additive_expr
+                                                          (multiplicative_expr
+                                                            (cast_expr
+                                                              (unary_expr
+                                                                (postfix_expr
+                                                                  (identifier)))))
+                                                          (multiplicative_expr
+                                                            (cast_expr
+                                                              (unary_expr
+                                                                (postfix_expr
+                                                                  (int_literal)))))))))))))))
+                                      (interp_text))))))))))))))))
+        (return_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (int_literal)))))))))))))))))))
+
+==================
+string interpolation nested expression and literal
+==================
+i32 main() {
+    str s = $"outer {$"inner {1}"}";
+    return 0;
+}
+
+---
+
+(source_file
+  (top_decl
+    (function_decl
+      (type
+        (builtin_type))
+      (identifier)
+      (block
+        (local_decl
+          (type
+            (builtin_type))
+          (identifier)
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (interpolated_string
+                                      (interp_text)
+                                      (interpolation
+                                        (or_expr
+                                          (and_expr
+                                            (equality_expr
+                                              (relational_expr
+                                                (bit_or_expr
+                                                  (bit_xor_expr
+                                                    (bit_and_expr
+                                                      (shift_expr
+                                                        (additive_expr
+                                                          (multiplicative_expr
+                                                            (cast_expr
+                                                              (unary_expr
+                                                                (postfix_expr
+                                                                  (interpolated_string
+                                                                    (interp_text)
+                                                                    (interpolation
+                                                                      (or_expr
+                                                                        (and_expr
+                                                                          (equality_expr
+                                                                            (relational_expr
+                                                                              (bit_or_expr
+                                                                                (bit_xor_expr
+                                                                                  (bit_and_expr
+                                                                                    (shift_expr
+                                                                                      (additive_expr
+                                                                                        (multiplicative_expr
+                                                                                          (cast_expr
+                                                                                            (unary_expr
+                                                                                              (postfix_expr
+                                                                                                (int_literal)))))))))))))))))))))))))))))))))))))))))))))
+        (return_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (int_literal)))))))))))))))))))

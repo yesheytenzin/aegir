@@ -1,0 +1,8 @@
+// test: e0306_interpolation_array
+// expect-error: E0306
+// expect-error-span: 6:24-6:25
+i32 main() {
+    i32[2] a = [1, 2];
+    str out = $"value {a}";
+    return 0;
+}

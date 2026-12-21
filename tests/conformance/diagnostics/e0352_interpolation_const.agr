@@ -1,0 +1,7 @@
+// test: e0352_interpolation_const
+// expect-error: E0352
+// expect-error-span: 4:16-4:17
+const C: str = $"value";
+i32 main() {
+    return 0;
+}

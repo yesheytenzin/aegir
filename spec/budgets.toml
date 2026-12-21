@@ -122,8 +122,27 @@
 #     opcodes (`str_get`, `lt_str`/`le_str`/`gt_str`/`ge_str`) and
 #     `rt_str_byte_fast`/`rt_str_cmp` helpers. One accepted feature row
 #     (`semantics.string_index_ops`) is added; `deferred.string_index_ops`
-#     shrinks to interpolation/format macros. The bootstrap subset continues
-#     to exclude the new string operators.
+#     shrinks to interpolation/format macros (interpolation is accepted by the
+#     next slice below). The bootstrap subset continues to exclude the new
+#     string operators.
+#
+# Deferred string interpolation slice update justification
+# (language-blueprint, compiler-frontend, type-system, spec-and-grammar,
+# diagnostics-and-errors, native-codegen, simplicity-guard):
+#   - No keyword, builtin, compile diagnostic, runtime trap, lint warning, or
+#     prelude budget change. String interpolation `$"..."` reuses existing
+#     `str`/print formatting rules, `E0101`/`E0102`/`E0104`/`E0107`/`E0202`/
+#     `E0203`/`E0205`/`E0306`/`E0352`/`E0333`/`R0013` diagnostics/traps, and
+#     existing `str_concat` allocation (`R0013` bounded at 65,535 bytes).
+#   - +2 grammar productions (`interpolated_string`, `interpolation`) => 80
+#     (within max_grammar_productions = 80), extending `string_literal` in
+#     place. It adds one appended bytecode opcode (`str_from`), runtime
+#     format/conversion helpers (`rt_format_bool/i32/i64/u32/u64` and
+#     `rt_str_from_*`; additive ABI, no version bump), and optimizer folding
+#     of constant scalar conversions/concatenations <= 65,535 bytes. One
+#     accepted feature row (`semantics.string_interpolation`) is added;
+#     `deferred.string_index_ops` narrows to printf-style format macros/
+#     specifiers. The bootstrap subset continues to exclude interpolation.
 #
 # M4 update justification (stdlib-design, formatter-and-lint, lsp-and-editors,
 # examples-and-benchmarks-corpus, language-docs, package-manager,

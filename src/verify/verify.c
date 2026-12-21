@@ -2707,6 +2707,14 @@ static bool expr_mutating_call(Verifier *v, Expr *e) {
             }
         }
         return false;
+    case EX_INTERP:
+        for (i = 0; i < e->u.interp.nparts; i++) {
+            if (e->u.interp.parts[i].is_expr &&
+                expr_mutating_call(v, e->u.interp.parts[i].expr)) {
+                return true;
+            }
+        }
+        return false;
     default:
         return false;
     }
@@ -4218,6 +4226,18 @@ static void weval_expr(ExtractCtx *x, FunctionDecl *caller, EntryEnv *ent,
         memset(out, 0, sizeof(*out));
         state_invalidate_all(st, nslots);
         st->unsupported = true;
+        return;
+    }
+    case EX_INTERP: {
+        size_t pi;
+        for (pi = 0; pi < e->u.interp.nparts; pi++) {
+            if (e->u.interp.parts[pi].is_expr) {
+                SymVal tmp;
+                weval_expr(x, caller, ent, st, e->u.interp.parts[pi].expr,
+                           &tmp);
+            }
+        }
+        memset(out, 0, sizeof(*out));
         return;
     }
     case EX_STR:

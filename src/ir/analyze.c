@@ -298,7 +298,7 @@ static bool op_effect(const BcModule *mod, const BcFunction *fn,
     case BC_CONTRACT_CHECK: case BC_FIELD_SET_LOCAL:
         *pops = 1; *pushes = 0; return true;
     case BC_NEG_I32: case BC_NEG_I64: case BC_NEG_F32: case BC_NEG_F64:
-    case BC_NOT_BOOL:
+    case BC_NOT_BOOL: case BC_STR_FROM:
     case BC_FIELD_GET: case BC_ENUM_TAG: case BC_ENUM_PAYLOAD:
     case BC_DEREF_LOAD: case BC_CAST:
         *pops = 1; *pushes = 1; return true;
@@ -1098,6 +1098,9 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
     case BC_STR_GET:
         if (!pop_val(w, &rhs) || !pop_val(w, &lhs)) return false;
         return push_val(w, val_top((TypeId)TID_I32), a->maxd);
+    case BC_STR_FROM:
+        if (!pop_val(w, &lhs)) return false;
+        return push_val(w, val_top((TypeId)TID_STR), a->maxd);
     case BC_AND_I32: case BC_AND_I64:
     case BC_AND_U32: case BC_AND_U64:
     case BC_OR_I32: case BC_OR_I64:

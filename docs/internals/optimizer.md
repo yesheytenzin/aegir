@@ -43,7 +43,13 @@ module:
      bytewise unsigned lexicographic comparison as runtime; a literal string
      push, constant `i64` index, and `str_get` fold to `push_i32` only when
      the index is in range, so out-of-range literal indexing retains its
-     `R0011` trap.
+     `R0011` trap. A scalar constant push followed by `str_from` folds to a
+     module `push_str` using `rt_format_*` canonical text; two literal
+     `push_str` operands followed by `call_builtin str_concat` fold to one
+     `push_str` only when the combined length is `<= 65,535` bytes (larger
+     concatenations are never folded so their `R0013` bound trap remains).
+     Interpolated literals with no placeholder expressions lower directly to a
+     single static `push_str` with no formatting or allocation opcodes.
    * **DCE** (`pass_dce`): reachability from pc 0, removal of unreachable/NOP
      instructions, and jump remapping.
    * **Local copy/constant forwarding and scalar replacement**

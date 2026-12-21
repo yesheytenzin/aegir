@@ -1,0 +1,13 @@
+// test: optimizer string interpolation constant folding (scalar conversions and concat)
+// expect: n=42 b=true f=1.5 nan inf -0
+// expect: x012
+// expect: plain
+i32 main() {
+    print_str($"n={42} b={true} f={1.5} {0.0 / 0.0} {1.0 / 0.0} {-0.0}");
+    print_nl();
+    print_str($"x{0}{1}{2}");
+    print_nl();
+    print_str($"plain");
+    print_nl();
+    return 0;
+}

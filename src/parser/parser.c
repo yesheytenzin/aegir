@@ -67,6 +67,12 @@ typedef struct TypeRefVec {
     size_t cap;
 } TypeRefVec;
 
+typedef struct InterpVec {
+    InterpPart *items;
+    size_t len;
+    size_t cap;
+} InterpVec;
+
 typedef struct ClauseVec {
     ContractClause *items;
     size_t len;
@@ -232,6 +238,19 @@ static void typerefvec_push(Parser *p, TypeRefVec *v, TypeRef item) {
         }
         v->items = (TypeRef *)arena_grow(p->arena, v->items, v->len, new_cap,
                                          sizeof(TypeRef));
+        v->cap = new_cap;
+    }
+    v->items[v->len++] = item;
+}
+
+static void interpvec_push(Parser *p, InterpVec *v, InterpPart item) {
+    if (v->len == v->cap) {
+        size_t new_cap = v->cap == 0 ? 4 : v->cap * 2;
+        if (new_cap < v->cap) {
+            internal_error_fatal("parser vector overflow");
+        }
+        v->items = (InterpPart *)arena_grow(p->arena, v->items, v->len,
+                                            new_cap, sizeof(InterpPart));
         v->cap = new_cap;
     }
     v->items[v->len++] = item;
@@ -621,6 +640,68 @@ static Expr *parse_primary(Parser *p, size_t depth) {
         e->u.str_lit.data = t->str_data;
         e->u.str_lit.len = t->str_len;
         return e;
+    case TK_ISTRING: {
+        const Token *first = peek(p);
+        const Token *chunk = advance(p);
+        InterpVec parts = {NULL, 0, 0};
+        size_t end_off = 0;
+        for (;;) {
+            if (chunk->str_len > 0) {
+                InterpPart ip;
+                memset(&ip, 0, sizeof(ip));
+                ip.is_expr = false;
+                ip.data = chunk->str_data;
+                ip.len = chunk->str_len;
+                interpvec_push(p, &parts, ip);
+            }
+            if (chunk->int_value != 0) {
+                end_off = chunk->span.offset + chunk->span.len;
+                break;
+            }
+            if (peek(p)->kind != TK_LBRACE) {
+                fail(p, E0202, peek(p)->span.offset,
+                     "expected '{' in interpolated string");
+                return NULL;
+            }
+            advance(p);
+            if (depth + 1 > AEGIR_MAX_EXPR_DEPTH) {
+                fail(p, E0205, peek(p)->span.offset,
+                     "expression nesting limit exceeded");
+                return NULL;
+            }
+            {
+                Expr *inner = parse_expression(p, depth + 1);
+                InterpPart ip;
+                if (inner == NULL) {
+                    return NULL;
+                }
+                if (peek(p)->kind != TK_RBRACE) {
+                    fail(p, E0202, peek(p)->span.offset, "expected '}'");
+                    return NULL;
+                }
+                advance(p);
+                memset(&ip, 0, sizeof(ip));
+                ip.is_expr = true;
+                ip.expr = inner;
+                interpvec_push(p, &parts, ip);
+            }
+            if (peek(p)->kind != TK_ISTRING) {
+                fail(p, E0202, peek(p)->span.offset,
+                     "expected interpolated string segment");
+                return NULL;
+            }
+            chunk = advance(p);
+        }
+        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
+        memset(e, 0, sizeof(*e));
+        e->kind = EX_INTERP;
+        e->span.offset = first->span.offset;
+        e->span.len = end_off - first->span.offset;
+        e->u.interp.parts = parts.items;
+        e->u.interp.nparts = parts.len;
+        e->u.interp.quote_offset = first->span.offset + 1u;
+        return e;
+    }
     case TK_IDENT: {
         const Token *name = advance(p);
         TypeRef *targs = NULL;

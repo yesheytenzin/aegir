@@ -1,0 +1,67 @@
+// test: string_interpolation
+// expect: 42 -7 9223372036854775807 -9223372036854775808
+// expect: 4294967295 18446744073709551615
+// expect: true false
+// expect: 1.5 0.100000001 0.10000000000000001
+// expect: nan inf -inf -0
+// expect: a
+// expect: {x}
+// expect: outer inner 42 done
+// expect: 98|3|
+// expect: braced { and }
+// expect: empty:0
+// expect: yes 5
+// expect: lit{eral}
+struct S {
+    i32 x;
+}
+i32 main() {
+    i32 n = 42;
+    i64 imax = 9223372036854775807;
+    i64 imin = -9223372036854775808;
+    u32 umax = 4294967295;
+    u64 u64max = 18446744073709551615;
+    bool t = true;
+    bool f = false;
+    f32 a = 1.5;
+    f32 b = 0.1;
+    f64 d = 0.1;
+    f64 nan_v = 0.0 / 0.0;
+    f64 inf_v = 1.0 / 0.0;
+    f64 ninf_v = -1.0 / 0.0;
+    f64 nz = -0.0;
+    str s = "abc";
+    str x = "x";
+    print_str($"{n} {-7} {imax} {imin}");
+    print_nl();
+    print_str($"{umax} {u64max}");
+    print_nl();
+    print_str($"{t} {f}");
+    print_nl();
+    print_str($"{a} {b} {d}");
+    print_nl();
+    print_str($"{nan_v} {inf_v} {ninf_v} {nz}");
+    print_nl();
+    print_str($"{"a"}");
+    print_nl();
+    print_str($"{{{x}}}");
+    print_nl();
+    print_str($"outer {$"inner {n}"} done");
+    print_nl();
+    print_str($"{s[1]}|{str_len(s)}|");
+    print_nl();
+    print_str($"braced {{ and }}");
+    print_nl();
+    str empty = $"";
+    print_str($"empty:{str_len(empty)}");
+    print_nl();
+    str word = match (n) {
+        42 => "yes",
+        _ => "no"
+    };
+    print_str($"{word} {S { x: 5 }.x}");
+    print_nl();
+    print_str($"lit{{eral}}");
+    print_nl();
+    return 0;
+}

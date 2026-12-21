@@ -1179,6 +1179,12 @@ static void hover_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
             hover_check_expr(c, fn, arm->value, pos, hr);
         }
         break;
+    case EX_INTERP:
+        for (i = 0; i < e->u.interp.nparts; i++) {
+            if (e->u.interp.parts[i].is_expr)
+                hover_check_expr(c, fn, e->u.interp.parts[i].expr, pos, hr);
+        }
+        break;
     default:
         break;
     }
@@ -1446,6 +1452,14 @@ static void find_match_binds_expr(FunctionDecl *fn, const Expr *e,
                                   out_off, out_len, out_type, found, best);
             find_match_binds_expr(fn, arm->value, name, len, before,
                                   out_off, out_len, out_type, found, best);
+        }
+        break;
+    case EX_INTERP:
+        for (i = 0; i < e->u.interp.nparts; i++) {
+            if (e->u.interp.parts[i].is_expr)
+                find_match_binds_expr(fn, e->u.interp.parts[i].expr, name,
+                                      len, before, out_off, out_len, out_type,
+                                      found, best);
         }
         break;
     default:
@@ -1747,6 +1761,12 @@ static void def_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
             if (arm->guard != NULL)
                 def_check_expr(c, fn, arm->guard, pos, dr);
             def_check_expr(c, fn, arm->value, pos, dr);
+        }
+        break;
+    case EX_INTERP:
+        for (i = 0; i < e->u.interp.nparts; i++) {
+            if (e->u.interp.parts[i].is_expr)
+                def_check_expr(c, fn, e->u.interp.parts[i].expr, pos, dr);
         }
         break;
     default:
@@ -2279,6 +2299,14 @@ static void add_match_binds_expr_completion(const AegirCompile *c,
                                             first);
             add_match_binds_expr_completion(c, fn, arm->value, pos, items,
                                             first);
+        }
+        break;
+    case EX_INTERP:
+        for (i = 0; i < e->u.interp.nparts; i++) {
+            if (e->u.interp.parts[i].is_expr)
+                add_match_binds_expr_completion(c, fn,
+                                                e->u.interp.parts[i].expr,
+                                                pos, items, first);
         }
         break;
     default:

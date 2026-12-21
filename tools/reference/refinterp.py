@@ -405,6 +405,9 @@ class Lexer:
             if b == 0x22:  # '"'
                 tokens.append(self.scan_string())
                 continue
+            if b == 0x24 and self.i + 1 < n and data[self.i + 1] == 0x22:
+                self.scan_interp_string(0, tokens)
+                continue
             if is_digit(b):
                 tokens.append(self.scan_number())
                 continue
@@ -603,6 +606,179 @@ class Lexer:
             self.i += nseq
             self.col += nseq
 
+
+    def scan_interp_string(self, depth, out):
+        data = self.data
+        n = self.n
+        dollar_line, dollar_col = self.line, self.col
+        quote_line, quote_col = self.line, self.col + 1
+        dollar_off = self.i
+        if depth > MAX_EXPR_DEPTH:
+            self.error("E0205", dollar_line, dollar_col,
+                       detail="expression nesting depth exceeded")
+        self.i += 2
+        self.col += 2
+        escapes = {ord("n"): 0x0A, ord("t"): 0x09, ord("\\"): 0x5C,
+                   ord('"'): 0x22, ord("0"): 0x00}
+        chunk = bytearray()
+        total = 0
+        tok_line, tok_col, tok_off = dollar_line, dollar_col, dollar_off
+        while True:
+            if self.i >= n:
+                self.error("E0102", quote_line, quote_col)
+            b = data[self.i]
+            if b == 0x22:
+                out.append(Token("ISTRING", "", (bytes(chunk), True),
+                                 tok_line, tok_col, tok_off))
+                self.i += 1
+                self.col += 1
+                return
+            if b == 0x0A or b == 0x0D:
+                self.error("E0102", quote_line, quote_col)
+            if b == 0x5C:
+                bs_line, bs_col = self.line, self.col
+                self.i += 1
+                self.col += 1
+                if self.i >= n:
+                    self.error("E0102", quote_line, quote_col)
+                nb = data[self.i]
+                if nb == 0:
+                    self.error("E0101", bs_line, bs_col + 1)
+                if nb == 0x0A or nb == 0x0D:
+                    self.error("E0102", quote_line, quote_col)
+                if nb in escapes:
+                    if total + len(chunk) + 1 > MAX_STRING:
+                        self.error("E0107", quote_line, quote_col)
+                    chunk.append(escapes[nb])
+                    self.i += 1
+                    self.col += 1
+                    continue
+                self.error("E0104", bs_line, bs_col)
+            if b == 0x7B:
+                if self.i + 1 < n and data[self.i + 1] == 0x7B:
+                    if total + len(chunk) + 1 > MAX_STRING:
+                        self.error("E0107", quote_line, quote_col)
+                    chunk.append(0x7B)
+                    self.i += 2
+                    self.col += 2
+                    continue
+                out.append(Token("ISTRING", "", (bytes(chunk), False),
+                                 tok_line, tok_col, tok_off))
+                total += len(chunk)
+                out.append(Token("PUNCT", "{", None, self.line, self.col,
+                                 self.i))
+                self.i += 1
+                self.col += 1
+                self.scan_interp_expr(out, depth, quote_line, quote_col)
+                tok_line, tok_col, tok_off = self.line, self.col, self.i
+                chunk = bytearray()
+                continue
+            if b == 0x7D:
+                if self.i + 1 < n and data[self.i + 1] == 0x7D:
+                    if total + len(chunk) + 1 > MAX_STRING:
+                        self.error("E0107", quote_line, quote_col)
+                    chunk.append(0x7D)
+                    self.i += 2
+                    self.col += 2
+                    continue
+                self.error("E0101", detail="single '}' in interpolated string; use '}}'")
+            if b == 0 or b < 0x20 or b == 0x7F:
+                self.error("E0101")
+            if b < 0x80:
+                if total + len(chunk) + 1 > MAX_STRING:
+                    self.error("E0107", quote_line, quote_col)
+                chunk.append(b)
+                self.i += 1
+                self.col += 1
+                continue
+            nseq = utf8_seq_len(data, self.i)
+            if nseq is None:
+                self.error("E0101")
+            if total + len(chunk) + nseq > MAX_STRING:
+                self.error("E0107", quote_line, quote_col)
+            chunk.extend(data[self.i:self.i + nseq])
+            self.i += nseq
+            self.col += nseq
+
+    def scan_interp_expr(self, out, depth, quote_line, quote_col):
+        data = self.data
+        n = self.n
+        brace_depth = 0
+        while self.i < n:
+            b = data[self.i]
+            line, col, off = self.line, self.col, self.i
+            if b == 0:
+                self.error("E0101")
+            if b in (0x20, 0x09, 0x0A, 0x0D):
+                self.advance_byte()
+                continue
+            if b == 0x2F:
+                if self.i + 1 < n and data[self.i + 1] == 0x2F:
+                    self.i += 2
+                    self.col += 2
+                    self.scan_line_comment()
+                    continue
+                if self.i + 1 < n and data[self.i + 1] == 0x2A:
+                    self.scan_block_comment(line, col)
+                    continue
+                if self.i + 1 < n and data[self.i + 1] == 0x3D:
+                    self.i += 2
+                    self.col += 2
+                    out.append(Token("PUNCT", "/=", None, line, col, off))
+                    continue
+                self.i += 1
+                self.col += 1
+                out.append(Token("PUNCT", "/", None, line, col, off))
+                continue
+            if b == 0x7D:
+                out.append(Token("PUNCT", "}", None, line, col, off))
+                self.i += 1
+                self.col += 1
+                if brace_depth == 0:
+                    return
+                brace_depth -= 1
+                continue
+            if b == 0x7B:
+                brace_depth += 1
+                out.append(Token("PUNCT", "{", None, line, col, off))
+                self.i += 1
+                self.col += 1
+                continue
+            if b == 0x24 and self.i + 1 < n and data[self.i + 1] == 0x22:
+                self.scan_interp_string(depth + 1, out)
+                continue
+            if b == 0x22:
+                out.append(self.scan_string())
+                continue
+            if is_digit(b):
+                out.append(self.scan_number())
+                continue
+            if is_letter(b):
+                out.append(self.scan_ident())
+                continue
+            three = data[self.i:self.i + 3]
+            if three in (b"<<=", b">>="):
+                self.i += 3
+                self.col += 3
+                out.append(Token("PUNCT", three.decode(), None, line, col,
+                                 off))
+                continue
+            two = data[self.i:self.i + 2]
+            if two in (b"==", b"!=", b"<=", b">=", b"&&", b"||", b"::",
+                       b"=>", b"+=", b"-=", b"*=", b"/=", b"%=", b"<<",
+                       b">>", b"&=", b"|=", b"^="):
+                self.i += 2
+                self.col += 2
+                out.append(Token("PUNCT", two.decode(), None, line, col,
+                                 off))
+                continue
+            if b in b"(){};,+*-%=!<>%.:&[]?@|^~":
+                self.i += 1
+                self.col += 1
+                out.append(Token("PUNCT", chr(b), None, line, col, off))
+                continue
+            self.error("E0101")
+        self.error("E0102", quote_line, quote_col)
 
 # ---------------------------------------------------------------------------
 # AST
@@ -1220,6 +1396,15 @@ class MatchExpr(Expr):
         self.scrutinee = scrutinee
         self.arms = arms
         self.close_tok = close_tok
+
+
+class Interp(Expr):
+    __slots__ = ("parts", "tok")
+
+    def __init__(self, parts, tok):
+        super().__init__((tok.line, tok.col))
+        self.parts = parts
+        self.tok = tok
 
 
 # ---------------------------------------------------------------------------
@@ -2211,6 +2396,32 @@ class Parser:
         if tok.kind == "BOOL":
             self.advance()
             return BoolLit(tok.value, tok)
+        if tok.kind == "ISTRING":
+            first = tok
+            chunk = self.advance()
+            parts = []
+            while True:
+                cdata, final = chunk.value
+                if cdata:
+                    parts.append(("lit", cdata))
+                if final:
+                    break
+                if not self.cur.is_punct("{"):
+                    self.error("E0202", detail="expected '{' in interpolated string")
+                self.advance()
+                if depth + 1 > MAX_EXPR_DEPTH:
+                    self.error("E0205", chunk,
+                               detail="expression nesting depth exceeded")
+                inner = self.parse_expression(depth + 1)
+                if not self.cur.is_punct("}"):
+                    self.error("E0202", detail="expected '}'")
+                self.advance()
+                parts.append(("expr", inner))
+                if self.cur.kind != "ISTRING":
+                    self.error("E0202",
+                               detail="expected interpolated string segment")
+                chunk = self.advance()
+            return Interp(parts, first)
         if tok.kind == "STR":
             self.advance()
             return StrLit(tok.value, tok)
@@ -3813,6 +4024,9 @@ class Sema:
                               Index, ArrayLit, TryExpr, MatchExpr)):
                 self.fail_pos("E0352", e.pos,
                               detail="expression is not a compile-time constant")
+            if isinstance(e, Interp):
+                self.fail_pos("E0352", e.pos,
+                              detail="interpolated string is not a compile-time constant")
             if isinstance(e, Unary) and e.op == "*":
                 self.fail_tok("E0352", e.tok,
                               detail="dereference is not a compile-time constant")
@@ -3824,6 +4038,31 @@ class Sema:
             e.typ = "bool"
             return ("real", "bool")
         if isinstance(e, StrLit):
+            e.typ = "str"
+            return ("real", "str")
+        if isinstance(e, Interp):
+            if self.const_mode:
+                self.fail_pos("E0352", e.pos,
+                              detail="interpolated string is not a compile-time constant")
+            for pkind, pval in e.parts:
+                if pkind != "expr":
+                    continue
+                r = self.synth(pval)
+                if r[0] in ("lit", "untyped"):
+                    self.check(pval, "i32", "E0306")
+                elif r[0] in ("flit", "ufloat"):
+                    self.check(pval, "f64", "E0306")
+                elif r[0] == "real":
+                    T = r[1]
+                    if not (T == "str" or T == "bool" or
+                            is_int_type(T) or is_float_type(T)):
+                        self.fail_pos(
+                            "E0306", pval.pos,
+                            detail="interpolation requires a str, bool, integer, or float value")
+                else:
+                    self.fail_pos(
+                        "E0306", pval.pos,
+                        detail="interpolation requires a str, bool, integer, or float value")
             e.typ = "str"
             return ("real", "str")
         if isinstance(e, Var):
@@ -5645,6 +5884,28 @@ class Evaluator:
             return e.value
         if isinstance(e, StrLit):
             return e.value
+        if isinstance(e, Interp):
+            out = bytearray()
+            for pkind, pval in e.parts:
+                if pkind == "lit":
+                    out.extend(pval)
+                    continue
+                v = self.eval_expr(pval, env, depth)
+                self.set_loc(e.pos[0], e.pos[1])
+                if pval.typ == "str":
+                    text = v
+                elif pval.typ == "bool":
+                    text = b"true" if v else b"false"
+                elif pval.typ in INT_TYPES:
+                    text = str(v).encode("ascii")
+                elif pval.typ in FLOAT_TYPES:
+                    text = format_float(v, pval.typ).encode("ascii")
+                else:
+                    raise AssertionError("bad interpolation value type")
+                out.extend(text)
+                if len(out) > MAX_STRING:
+                    self.trap("R0013", "allocation failed")
+            return bytes(out)
         if isinstance(e, Var):
             if e.is_const:
                 return e.const_value

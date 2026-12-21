@@ -1,0 +1,20 @@
+// test: string interpolation literal escapes and brace escaping
+// expect: line1
+// expect: line2
+// expect: tab:	quote:"slash:\
+// expect: 3
+// expect: {}
+// expect: 1:1
+i32 main() {
+    print_str($"line1\nline2\n");
+    print_str($"tab:\tquote:\"slash:\\");
+    print_nl();
+    print_i64(str_len($"a\0b"));
+    print_nl();
+    print_str($"{{}}");
+    print_nl();
+    str nul = "\0";
+    print_str($"{str_len(nul)}:{str_len(nul)}");
+    print_nl();
+    return 0;
+}

@@ -18,6 +18,7 @@
 #include "lexer/lexer.h"
 #include "parser/parser.h"
 #include "runtime/rt.h"
+#include "sema/sema.h"
 #include "vm/vm.h"
 
 static int failures = 0;
@@ -1909,6 +1910,132 @@ static void test_string_ops(void) {
                           (size_t)(strstr(bad_assign, "[") - bad_assign)));
 }
 
+static void test_string_interpolation(void) {
+    const char *err = NULL;
+    OptStats stats;
+    BcModule *m;
+    VmResult vr;
+    char buf[64];
+    const uint8_t *sp = NULL;
+    uint32_t sn = 0;
+    const char *bad_struct =
+        "struct S { i32 x; }\n"
+        "i32 main() {\n"
+        "    S s = S { x: 1 };\n"
+        "    str out = $\"v {s}\";\n"
+        "    return 0;\n"
+        "}\n";
+    const char *bad_void =
+        "i32 main() {\n"
+        "    str out = $\"v {print_nl()}\";\n"
+        "    return 0;\n"
+        "}\n";
+    const char *bad_range =
+        "i32 main() {\n"
+        "    str out = $\"v {2147483648}\";\n"
+        "    return 0;\n"
+        "}\n";
+
+    CHECK(rt_format_bool(true, buf, sizeof(buf)) == 4u &&
+          memcmp(buf, "true", 4) == 0);
+    CHECK(rt_format_bool(false, buf, sizeof(buf)) == 5u &&
+          memcmp(buf, "false", 5) == 0);
+    CHECK(rt_format_i32(INT32_MIN, buf, sizeof(buf)) == 11u &&
+          memcmp(buf, "-2147483648", 11) == 0);
+    CHECK(rt_format_i64(INT64_MIN, buf, sizeof(buf)) == 20u &&
+          memcmp(buf, "-9223372036854775808", 20) == 0);
+    CHECK(rt_format_u32(UINT32_MAX, buf, sizeof(buf)) == 10u &&
+          memcmp(buf, "4294967295", 10) == 0);
+    CHECK(rt_format_u64(UINT64_MAX, buf, sizeof(buf)) == 20u &&
+          memcmp(buf, "18446744073709551615", 20) == 0);
+    CHECK(rt_format_f32(-0.0f, buf, sizeof(buf)) == 2u &&
+          memcmp(buf, "-0", 2) == 0);
+    CHECK(rt_format_f64(0.0 / 0.0, buf, sizeof(buf)) == 3u &&
+          memcmp(buf, "nan", 3) == 0);
+    rt_str_from_i32(42, &sp, &sn);
+    CHECK(sn == 2u && sp != NULL && memcmp(sp, "42", 2) == 0);
+    rt_str_from_bool(false, &sp, &sn);
+    CHECK(sn == 5u && sp != NULL && memcmp(sp, "false", 5) == 0);
+
+    m = compile_text_module(
+        "i32 side(i32 x) { return x * 2; }\n"
+        "i32 main() {\n"
+        "    i32 n = 21;\n"
+        "    str s = $\"n={n} side={side(n)} {{}} f={1.5} b={true}\";\n"
+        "    str plain = $\"plain\";\n"
+        "    if (!str_eq(s, \"n=21 side=42 {} f=1.5 b=true\")) { return 1; }\n"
+        "    if (!str_eq(plain, \"plain\")) { return 2; }\n"
+        "    return s[0] as i32;\n"
+        "}\n",
+        "unit_interp_ok.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(bc_verify(m, &err));
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 110);
+        destroy_text_module(m);
+    }
+
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    str s = $\"a{1}b{true}c{1.5}\";\n"
+        "    if (!str_eq(s, \"a1btruec1.5\")) { return 1; }\n"
+        "    str t = $\"a{1}b{true}c{1.5}\";\n"
+        "    return str_len(t) as i32;\n"
+        "}\n",
+        "unit_interp_fold.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        uint32_t i;
+        bool saw_from = false;
+        bool saw_concat = false;
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.folded >= 5u);
+        for (i = 0; i < m->funcs[m->main_index].code_len; i++) {
+            const BcInstr *ins = &m->funcs[m->main_index].code[i];
+            if (ins->op == (uint8_t)BC_STR_FROM) {
+                saw_from = true;
+            }
+            if (ins->op == (uint8_t)BC_CALL_BUILTIN &&
+                ins->operand == (uint32_t)BI_STR_CONCAT) {
+                saw_concat = true;
+            }
+        }
+        CHECK(!saw_from);
+        CHECK(!saw_concat);
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 11);
+        destroy_text_module(m);
+    }
+
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    str s = $\"value {42}\";\n"
+        "    return str_len(s) as i32;\n"
+        "}\n",
+        "unit_interp_bounds.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 8);
+        destroy_text_module(m);
+    }
+    CHECK(check_text_diag(bad_struct, "unit_interp_struct.agr", E0306,
+                          (size_t)(strstr(bad_struct, "s}\"") -
+                                   bad_struct)));
+    CHECK(check_text_diag(bad_void, "unit_interp_void.agr", E0306,
+                          (size_t)(strstr(bad_void, "print_nl") -
+                                   bad_void)));
+    CHECK(check_text_diag(bad_range, "unit_interp_range.agr", E0317,
+                          (size_t)(strstr(bad_range, "2147483648") -
+                                   bad_range)));
+}
+
 static void test_match_extensions(void) {
     BcModule *m;
     VmResult vr;
@@ -2148,6 +2275,7 @@ int main(void) {
     test_optimizer_invariants_and_edges();
     test_constants();
     test_string_ops();
+    test_string_interpolation();
     test_loop_forms_runtime();
     test_match_extensions();
     test_source_line_table();

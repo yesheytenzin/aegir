@@ -1,0 +1,11 @@
+// test: e0306_interpolation_type
+// expect-error: E0306
+// expect-error-span: 9:24-9:25
+struct S {
+    i32 x;
+}
+i32 main() {
+    S s = S { x: 1 };
+    str out = $"value {s}";
+    return 0;
+}

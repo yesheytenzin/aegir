@@ -357,6 +357,8 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
                op == BC_LT_STR || op == BC_LE_STR ||
                op == BC_GT_STR || op == BC_GE_STR) {
         net = -1;
+    } else if (op == BC_STR_FROM) {
+        net = 0;
     } else if (op == BC_ARRAY_NEW) {
         net = 1 - (int32_t)mod->types[ins->operand].array_len;
     } else if (op == BC_ARRAY_GET || op == BC_ARRAY_GET_NC ||
@@ -656,6 +658,11 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
                     analysis_free(out); *err = "type stack underflow";
                     return false; }
                 nd -= 2; scratch[nd++] = TID_I32;
+            } else if (op == BC_STR_FROM) {
+                if (nd < 1) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                scratch[nd - 1] = TID_STR;
             } else if (op == BC_ARRAY_NEW) {
                 const BcTypeDef *td = &mod->types[ins.operand];
                 if (nd < (int32_t)td->array_len) { free(scratch);
@@ -944,7 +951,7 @@ static bool instr_may_trap(const BcInstr *ins) {
     case BC_CALL: case BC_CALL_BUILTIN: case BC_SPAWN:
     case BC_CONTRACT_CHECK: case BC_TRAP_INTERNAL:
     case BC_ARRAY_GET: case BC_ARRAY_SET_LOCAL:
-    case BC_STR_GET:
+    case BC_STR_GET: case BC_STR_FROM:
     case BC_SLOT_LOAD: case BC_SLOT_STORE:
         return true;
     default:
@@ -1997,6 +2004,26 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 buf_fmt(b, "    { ag_str ag_sv = ag_s[%d].str; int64_t ag_i = ag_s[%d].i64; ag_s[%d].i32 = rt_str_byte_fast(ag_sv.ptr, ag_sv.len, ag_i); }\n",
                         d - 2, d - 1, d - 2);
                 break;
+            case BC_STR_FROM: {
+                TypeId src = (TypeId)ins.operand;
+                const char *cfn = NULL;
+                const char *field = NULL;
+                if (src == TID_BOOL) { cfn = "rt_str_from_bool"; field = "b"; }
+                else if (src == TID_I32) { cfn = "rt_str_from_i32"; field = "i32"; }
+                else if (src == TID_I64) { cfn = "rt_str_from_i64"; field = "i64"; }
+                else if (src == TID_U32) { cfn = "rt_str_from_u32"; field = "u32"; }
+                else if (src == TID_U64) { cfn = "rt_str_from_u64"; field = "u64"; }
+                else if (src == TID_F32) { cfn = "rt_str_from_f32"; field = "f32"; }
+                else if (src == TID_F64) { cfn = "rt_str_from_f64"; field = "f64"; }
+                if (cfn == NULL || field == NULL) {
+                    analysis_free(&an);
+                    *err = "invalid str_from source type";
+                    return false;
+                }
+                buf_fmt(b, "    { const uint8_t *ag_p = NULL; uint32_t ag_n = 0; %s(ag_s[%d].%s, &ag_p, &ag_n); ag_s[%d].str.ptr = ag_p; ag_s[%d].str.len = ag_n; }\n",
+                        cfn, d - 1, field, d - 1, d - 1);
+                break;
+            }
             case BC_ARRAY_SET_LOCAL:
             case BC_ARRAY_SET_LOCAL_NC: {
                 const BcTypeDef *td = &mod->types[ins.operand];

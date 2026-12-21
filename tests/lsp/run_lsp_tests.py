@@ -857,6 +857,55 @@ i32 main() {
               f"labels={sorted(labels)[:30]}")
         c.notify("textDocument/didClose", {"textDocument": {"uri": match_uri}})
 
+        # 10e. Interpolated string literals: diagnostics, hover/definition/completion.
+        interp_text = (
+            "i32 main() {\n"
+            "    i32 n = 9;\n"
+            "    str s = $\"value {n + 1} and {n * 2}\";\n"
+            "    print_str(s);\n"
+            "    print_nl();\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        interp_path = td / "interp.agr"
+        interp_path.write_text(interp_text, encoding="utf-8")
+        interp_uri = f"file://{interp_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": interp_uri, "languageId": "aegir", "version": 1,
+            "text": interp_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == interp_uri)
+        check("interp-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        ilines = interp_text.splitlines()
+        interp_line = next(i for i, l in enumerate(ilines) if "$\"value" in l)
+        n_col = ilines[interp_line].index("{n + 1}") + 1
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": interp_uri},
+            "position": {"line": interp_line, "character": n_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-interp-placeholder-local",
+              "local `n`" in hv and "i32" in hv, repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": interp_uri},
+            "position": {"line": interp_line, "character": n_col},
+        })
+        res = r.get("result")
+        check("definition-interp-placeholder-local", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line") == 1
+              and res.get("range", {}).get("start", {}).get("character")
+              == ilines[1].index("n"), repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": interp_uri},
+            "position": {"line": interp_line, "character": n_col + 1},
+        })
+        labels = {it.get("label")
+                  for it in (r.get("result") or {}).get("items", [])}
+        check("completion-interp-placeholder-local", "n" in labels,
+              f"labels={sorted(labels)[:30]}")
+        c.notify("textDocument/didClose", {"textDocument": {"uri": interp_uri}})
+
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")
         check("shutdown-result", r.get("result") is None and "error" not in r, repr(r))

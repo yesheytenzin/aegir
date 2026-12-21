@@ -300,7 +300,11 @@ allocation exists only through these documented runtime operations:
 * `str_concat` and `str_slice` allocate immutable string bytes tracked by the
   runtime for the process lifetime (or freed with the runtime arena on VM
   exit); allocation failure or a result longer than 65,535 bytes traps
-  `R0013`.
+  `R0013`. Interpolated string literals (`$"..."`, §04.22) follow the same
+  bound and retention: literal-only interpolation allocates nothing, each
+  non-`str` placeholder converts into one exact-length fresh buffer, and each
+  left-to-right append allocates one fresh combined buffer; exceeding 65,535
+  bytes or allocation failure traps `R0013`.
 * `buf_new`/`buf_reserve`/`buf_free` and `slot_load`/`slot_store` expose a
   Copy handle to runtime-owned slot storage (each slot reserves 16 bytes;
   scalar accesses use the scalar width as stride and `str` uses a 16-byte

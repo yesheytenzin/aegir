@@ -135,6 +135,128 @@ static bool ftok_push(FTokVec *v, FTok t) {
     return true;
 }
 
+/* Advance past an interpolated string literal starting at src[*pos] == '$'.
+ * Updates *line for raw newlines inside interpolation expressions. */
+static bool skip_interp_literal(const char *src, size_t len, size_t *pos,
+                                size_t *line) {
+    size_t p = *pos + 2;
+    bool in_expr = false;
+    size_t brace_depth = 0;
+    while (p < len) {
+        char c = src[p];
+        if (!in_expr) {
+            if (c == '"') {
+                *pos = p + 1;
+                return true;
+            }
+            if (c == '\n' || c == '\r') {
+                return false;
+            }
+            if (c == '\\') {
+                if (p + 1 >= len) {
+                    return false;
+                }
+                if (src[p + 1] == '\n' || src[p + 1] == '\r') {
+                    return false;
+                }
+                p += 2;
+                continue;
+            }
+            if (c == '{') {
+                if (p + 1 < len && src[p + 1] == '{') {
+                    p += 2;
+                    continue;
+                }
+                in_expr = true;
+                brace_depth = 1;
+                p++;
+                continue;
+            }
+            if (c == '}') {
+                if (p + 1 < len && src[p + 1] == '}') {
+                    p += 2;
+                    continue;
+                }
+                return false;
+            }
+            if ((unsigned char)c < 0x20u || c == 0x7F) {
+                return false;
+            }
+            p++;
+            continue;
+        }
+        if (c == '\n') {
+            (*line)++;
+            p++;
+            continue;
+        }
+        if (c == '\r') {
+            p++;
+            continue;
+        }
+        if (c == '/' && p + 1 < len && src[p + 1] == '/') {
+            p += 2;
+            while (p < len && src[p] != '\n') {
+                p++;
+            }
+            continue;
+        }
+        if (c == '/' && p + 1 < len && src[p + 1] == '*') {
+            p += 2;
+            while (p + 1 < len && !(src[p] == '*' && src[p + 1] == '/')) {
+                if (src[p] == '\n') {
+                    (*line)++;
+                }
+                p++;
+            }
+            if (p + 1 >= len) {
+                return false;
+            }
+            p += 2;
+            continue;
+        }
+        if (c == '"') {
+            p++;
+            while (p < len) {
+                if (src[p] == '\\') {
+                    p += 2;
+                    continue;
+                }
+                if (src[p] == '"') {
+                    p++;
+                    break;
+                }
+                if (src[p] == '\n' || src[p] == '\r') {
+                    return false;
+                }
+                p++;
+            }
+            continue;
+        }
+        if (c == '$' && p + 1 < len && src[p + 1] == '"') {
+            if (!skip_interp_literal(src, len, &p, line)) {
+                return false;
+            }
+            continue;
+        }
+        if (c == '{') {
+            brace_depth++;
+            p++;
+            continue;
+        }
+        if (c == '}') {
+            brace_depth--;
+            p++;
+            if (brace_depth == 0) {
+                in_expr = false;
+            }
+            continue;
+        }
+        p++;
+    }
+    return false;
+}
+
 /* Scan raw source into tokens plus comments. Input is expected to be
  * lexically valid; still returns false on a malformed literal/comment so the
  * formatter never emits output for unparseable buffers. */
@@ -183,6 +305,16 @@ static bool scan_tokens(const char *src, size_t len, FTokVec *out) {
             }
             if (!ftok_push(out, (FTok){FK_BLOCK_COMMENT, src + start,
                                        i - start, start_line, line})) {
+                return false;
+            }
+            continue;
+        }
+        if (c == '$' && i + 1 < len && src[i + 1] == '"') {
+            if (!skip_interp_literal(src, len, &i, &line)) {
+                return false;
+            }
+            if (!ftok_push(out, (FTok){FK_STR, src + start, i - start,
+                                       start_line, line})) {
                 return false;
             }
             continue;

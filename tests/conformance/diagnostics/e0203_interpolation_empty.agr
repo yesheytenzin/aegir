@@ -1,0 +1,7 @@
+// test: e0203_interpolation_empty
+// expect-error: E0203
+// expect-error-span: 5:17-5:18
+i32 main() {
+    str s = $"a{}b";
+    return 0;
+}

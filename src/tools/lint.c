@@ -576,6 +576,13 @@ static void lint_expr(LintCtx *x, Expr *e) {
             pop_scope_l(x);
         }
         break;
+    case EX_INTERP:
+        for (i = 0; i < e->u.interp.nparts; i++) {
+            if (e->u.interp.parts[i].is_expr) {
+                lint_expr(x, e->u.interp.parts[i].expr);
+            }
+        }
+        break;
     case EX_INT:
     case EX_FLOAT:
     case EX_BOOL:

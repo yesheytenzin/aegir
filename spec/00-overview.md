@@ -36,16 +36,19 @@ bootstrap (`spec/bootstrap.md` §19). Five bounded file/argument builtins are
 added for the bootstrap lane; the float vertical slice adds IEEE-754
 `f32`/`f64` types, literals, operators, casts, FFI-safe layout, and
 `print_f32`/`print_f64` (§01.11, §03.20, §04.6, §04.12). The deferred string
-slice adds byte-oriented `str` indexing `s[i]` and bytewise lexicographic
-ordering `< <= > >=` on `str` (reusing `E0344`/`E0314`/`R0011`);
-interpolation/format macros remain deferred. Bytecode/IR is
+slice adds byte-oriented `str` indexing `s[i]`, bytewise lexicographic
+ordering `< <= > >=` on `str` (reusing `E0344`/`E0314`/`R0011`), and
+`$"..."` string interpolation with canonical print-style scalar formatting
+(§01.12, §02.14, §03.21, §04.22); format macros/printf-style format
+specifiers remain deferred. Bytecode/IR is
 version 7 and runtime ABI is 5. Full-language self-hosting, LLVM/direct
 backends, and the remaining deferred language features remain deferred; the
-bootstrap subset continues to exclude floats and the new string operators
-(`spec/bootstrap.md` §19.1). The production-track tooling slice adds versioned
-formatter configuration (`lang.fmt.toml`, `spec/tooling.md` §17.1) and
-refreshed source-only editor packages (Vim syntax, Helix, VS Code TextMate
-fallback, Zed, and Emacs) covering the current language surface.
+bootstrap subset continues to exclude floats, `$"..."` interpolation, and the
+new string operators (`spec/bootstrap.md` §19.1). The production-track tooling
+slice adds versioned formatter configuration (`lang.fmt.toml`,
+`spec/tooling.md` §17.1) and refreshed source-only editor packages (Vim syntax,
+Helix, VS Code TextMate fallback, Zed, and Emacs) covering the current
+language surface.
 
 The implementation is a C11 compiler with the M1–M4 front end extended for M5,
 a typed bytecode v7 VM (`lang run`), a native C emitter compiled by the system
@@ -219,7 +222,7 @@ remain deferred here.
 | Control flow | `goto`, `defer`, `for` loop contracts (`loop`, `do ... while`, and labeled `break`/`continue` on all loop forms are accepted in §05.7–§05.8, §05.15–§05.16, and `for` labels in §05.13; match expressions, wildcard/bool/integer patterns, and match guards are accepted in §03.9/§04.14/§05.12) |
 | Declarations | mutable global variables, non-extern function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal (immutable module-scope and block-scope `const NAME: Type = expr;` declarations are accepted, §06.13) |
 | Types | `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, reference fields/payloads and storing references in aggregates, generic channel/mutex/atomic payloads, recursive-by-value aggregates, trait/interface constraints on type parameters (IEEE-754 `f32`/`f64` are accepted in §03.20/§04.6; `str` indexing/ordering are accepted in §03.17/§04.18) |
-| Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, string interpolation/format macros, lambdas/closures (bitwise and shift operators are accepted in §04.20; string indexing/ordering in §04.18) |
+| Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, string format macros/printf-style format specifiers, lambdas/closures (bitwise and shift operators are accepted in §04.20; string indexing/ordering in §04.18; `$"..."` string interpolation in §01.12/§04.22) |
 | Memory/FFI | RC/Arc, allocators as language syntax, `defer`, GC (never in the default model), escaping references, reference fields/payloads and storing references in aggregates, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals and non-escaping reference returns from reference parameters are accepted with E0408 lifetime diagnostics) |
 | Concurrency | Send/Share opt-out/impl traits, generic payload handles, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, non-seq_cst atomic orderings (RAII `MutexGuard` is accepted via `stdlib/sync`) |
 | Errors/verification | exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification (`Result` `?` propagation is accepted) |
@@ -230,7 +233,9 @@ keywords in §01.5 are reserved (M4 appended `import` and `for`; production
 safety adds `drop` and `unchecked`; module/block constants append `const`; floats
 add `f32` and `f64`; deferred loop forms append `loop` and `do`). Match
 extensions add no keywords and two grammar productions (`match_expr`,
-`match_expr_arm`, 78 total), extending `pattern` and `match_arm` in place. New
+`match_expr_arm`, 78 total), extending `pattern` and `match_arm` in place;
+string interpolation adds `interpolated_string` and `interpolation` (80
+total), extending `string_literal` in place and adding no keyword. New
 diagnostic codes append after E0346 (M5 adds `E0347`; production safety adds
 `E0348`–`E0351`; constants add `E0352`; floats add `E0353`; loop forms add
 `E0354`/`E0355`; match extensions add `E0356`), traps after R0013 (none in M5),

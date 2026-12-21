@@ -539,6 +539,239 @@ static bool lex_simple(LexState *ls, size_t *pos) {
     return true;
 }
 
+#define AEGIR_MAX_INTERP_DEPTH 256u
+
+static bool lex_interp_string(LexState *ls, size_t *pos, size_t depth);
+static bool lex_interp_expr(LexState *ls, size_t *pos, size_t quote,
+                            size_t dollar, size_t depth);
+
+static void interp_push_chunk(LexState *ls, size_t start, size_t len,
+                              uint64_t final, const uint8_t *data,
+                              size_t n) {
+    const uint8_t *stored = NULL;
+    if (n > 0) {
+        uint8_t *storage = (uint8_t *)arena_alloc(ls->arena, n);
+        memcpy(storage, data, n);
+        stored = storage;
+    }
+    push_token(ls, TK_ISTRING, start, len, final, stored, n);
+}
+
+static bool interp_can_add(LexState *ls, size_t quote, size_t total,
+                           size_t declen, size_t add) {
+    if (add > AEGIR_MAX_STRING - total - declen) {
+        diag_set(ls->diag, E0107, quote, NULL);
+        return false;
+    }
+    return true;
+}
+
+static bool lex_interp_string(LexState *ls, size_t *pos, size_t depth) {
+    const uint8_t *data = ls->src->data;
+    size_t len = ls->src->len;
+    size_t dollar = *pos;
+    size_t quote = dollar + 1u;
+    size_t p = quote + 1u;
+    size_t chunk_start = dollar;
+    size_t declen = 0;
+    size_t total = 0;
+
+    if (depth > AEGIR_MAX_INTERP_DEPTH) {
+        diag_set(ls->diag, E0205, dollar, NULL);
+        return false;
+    }
+    for (;;) {
+        uint8_t b;
+        if (p >= len) {
+            diag_set(ls->diag, E0102, quote, NULL);
+            return false;
+        }
+        b = data[p];
+        if (b == (uint8_t)'"') {
+            interp_push_chunk(ls, chunk_start, (p + 1u) - chunk_start, 1u,
+                              ls->strbuf, declen);
+            *pos = p + 1u;
+            return true;
+        }
+        if (b == (uint8_t)'\n' || b == (uint8_t)'\r') {
+            diag_set(ls->diag, E0102, quote, NULL);
+            return false;
+        }
+        if (b == (uint8_t)'\\') {
+            size_t bs = p;
+            uint8_t decoded;
+            p++;
+            if (p >= len) {
+                diag_set(ls->diag, E0102, quote, NULL);
+                return false;
+            }
+            b = data[p];
+            if (b == (uint8_t)'\n' || b == (uint8_t)'\r') {
+                diag_set(ls->diag, E0102, quote, NULL);
+                return false;
+            }
+            if (b == 0) {
+                diag_set(ls->diag, E0101, p, NULL);
+                return false;
+            }
+            switch (b) {
+            case (uint8_t)'n': decoded = 0x0Au; break;
+            case (uint8_t)'t': decoded = 0x09u; break;
+            case (uint8_t)'\\': decoded = 0x5Cu; break;
+            case (uint8_t)'"': decoded = 0x22u; break;
+            case (uint8_t)'0': decoded = 0x00u; break;
+            default:
+                diag_set(ls->diag, E0104, bs, NULL);
+                return false;
+            }
+            if (!interp_can_add(ls, quote, total, declen, 1u)) {
+                return false;
+            }
+            ls->strbuf[declen++] = decoded;
+            p++;
+            continue;
+        }
+        if (b == (uint8_t)'{') {
+            if (p + 1u < len && data[p + 1u] == (uint8_t)'{') {
+                if (!interp_can_add(ls, quote, total, declen, 1u)) {
+                    return false;
+                }
+                ls->strbuf[declen++] = (uint8_t)'{';
+                p += 2u;
+                continue;
+            }
+            interp_push_chunk(ls, chunk_start, p - chunk_start, 0u, ls->strbuf,
+                              declen);
+            total += declen;
+            push_token(ls, TK_LBRACE, p, 1u, 0, NULL, 0);
+            p++;
+            if (!lex_interp_expr(ls, &p, quote, dollar, depth)) {
+                return false;
+            }
+            chunk_start = p;
+            declen = 0;
+            continue;
+        }
+        if (b == (uint8_t)'}') {
+            if (p + 1u < len && data[p + 1u] == (uint8_t)'}') {
+                if (!interp_can_add(ls, quote, total, declen, 1u)) {
+                    return false;
+                }
+                ls->strbuf[declen++] = (uint8_t)'}';
+                p += 2u;
+                continue;
+            }
+            diag_set(ls->diag, E0101, p,
+                     "single '}' in interpolated string; use '}}'");
+            return false;
+        }
+        if (b < 0x20u || b == 0x7Fu) {
+            diag_set(ls->diag, E0101, p, NULL);
+            return false;
+        }
+        if (b < 0x80u) {
+            if (!interp_can_add(ls, quote, total, declen, 1u)) {
+                return false;
+            }
+            ls->strbuf[declen++] = b;
+            p++;
+            continue;
+        }
+        {
+            size_t sl = 0;
+            if (!utf8_seq_len(data, len, p, &sl)) {
+                diag_set(ls->diag, E0101, p, NULL);
+                return false;
+            }
+            if (!interp_can_add(ls, quote, total, declen, sl)) {
+                return false;
+            }
+            memcpy(ls->strbuf + declen, data + p, sl);
+            declen += sl;
+            p += sl;
+        }
+    }
+}
+
+static bool lex_interp_expr(LexState *ls, size_t *pos, size_t quote,
+                            size_t dollar, size_t depth) {
+    const uint8_t *data = ls->src->data;
+    size_t len = ls->src->len;
+    size_t p = *pos;
+    size_t brace_depth = 0;
+    (void)dollar;
+    while (p < len) {
+        uint8_t b = data[p];
+        if (b == (uint8_t)' ' || b == (uint8_t)'\t' ||
+            b == (uint8_t)'\n' || b == (uint8_t)'\r') {
+            p++;
+            continue;
+        }
+        if (b == (uint8_t)'/' && p + 1u < len) {
+            if (data[p + 1u] == (uint8_t)'/') {
+                if (!lex_line_comment(ls, &p)) {
+                    return false;
+                }
+                continue;
+            }
+            if (data[p + 1u] == (uint8_t)'*') {
+                if (!lex_block_comment(ls, &p)) {
+                    return false;
+                }
+                continue;
+            }
+        }
+        if (b == (uint8_t)'}') {
+            if (brace_depth == 0) {
+                push_token(ls, TK_RBRACE, p, 1u, 0, NULL, 0);
+                p++;
+                *pos = p;
+                return true;
+            }
+            brace_depth--;
+            push_token(ls, TK_RBRACE, p, 1u, 0, NULL, 0);
+            p++;
+            continue;
+        }
+        if (b == (uint8_t)'{') {
+            brace_depth++;
+            push_token(ls, TK_LBRACE, p, 1u, 0, NULL, 0);
+            p++;
+            continue;
+        }
+        if (b == (uint8_t)'$' && p + 1u < len &&
+            data[p + 1u] == (uint8_t)'"') {
+            if (!lex_interp_string(ls, &p, depth + 1u)) {
+                return false;
+            }
+            continue;
+        }
+        if (b == (uint8_t)'"') {
+            if (!lex_string(ls, &p)) {
+                return false;
+            }
+            continue;
+        }
+        if (is_digit(b)) {
+            if (!lex_number(ls, &p)) {
+                return false;
+            }
+            continue;
+        }
+        if (is_ident_start(b)) {
+            if (!lex_ident_or_keyword(ls, &p)) {
+                return false;
+            }
+            continue;
+        }
+        if (!lex_simple(ls, &p)) {
+            return false;
+        }
+    }
+    diag_set(ls->diag, E0102, quote, NULL);
+    return false;
+}
+
 bool lex_source_ex(const SourceFile *src, Arena *arena, TokenList *out, Diag *diag,
                    size_t base_offset) {
     LexState ls;
@@ -589,6 +822,13 @@ bool lex_source_ex(const SourceFile *src, Arena *arena, TokenList *out, Diag *di
         }
         if (c == (uint8_t)'"') {
             if (!lex_string(&ls, &pos)) {
+                goto done;
+            }
+            continue;
+        }
+        if (c == (uint8_t)'$' && pos + 1u < src->len &&
+            src->data[pos + 1u] == (uint8_t)'"') {
+            if (!lex_interp_string(&ls, &pos, 0)) {
                 goto done;
             }
             continue;

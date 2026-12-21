@@ -492,6 +492,35 @@ fi
 check_rc fmt-stringops-clean 0 "$LANG_BIN" fmt --check "$TMP/stringops.agr"
 check_rc fmt-stringops-run 0 "$LANG_BIN" run "$TMP/stringops.agr"
 if printf 'true\n' | cmp -s - "$TMP/out"; then pass fmt-stringops-roundtrip; else fail fmt-stringops-roundtrip "$(cat "$TMP/out")"; fi
+cat > "$TMP/interpfmt.agr" <<'AGR'
+i32 main(){i32 n=40;str s=$"value {n + 2} {{ok}}";print_str(s);print_nl();return 0;}
+AGR
+check_rc fmt-interp 0 "$LANG_BIN" fmt "$TMP/interpfmt.agr"
+cp "$TMP/interpfmt.agr" "$TMP/interpfmt1.agr"
+check_rc fmt-interp-idempotent 0 "$LANG_BIN" fmt "$TMP/interpfmt.agr"
+if cmp -s "$TMP/interpfmt.agr" "$TMP/interpfmt1.agr" && \
+   grep -F -q '$"value {n + 2} {{ok}}"' "$TMP/interpfmt.agr" && \
+   "$LANG_BIN" fmt --check "$TMP/interpfmt.agr" >/dev/null 2>&1; then
+    pass fmt-interp-roundtrip
+else
+    fail fmt-interp-roundtrip "$(cat "$TMP/interpfmt.agr")"
+fi
+check_rc fmt-interp-run 0 "$LANG_BIN" run "$TMP/interpfmt.agr"
+if printf 'value 42 {ok}\n' | cmp -s - "$TMP/out"; then pass fmt-interp-output; else fail fmt-interp-output "$(cat "$TMP/out")"; fi
+cat > "$TMP/interpopt.agr" <<'AGR'
+i32 main() {
+    print_str($"v={1 + 2} {true}"); print_nl();
+    return 0;
+}
+AGR
+check_rc interp-opt-ir 0 "$LANG_BIN" build --emit=ir -O2 --no-cache "$TMP/interpopt.agr"
+if ! grep -q 'str_from' "$TMP/out" && ! grep -q 'call_builtin 26 ' "$TMP/out" && grep -q 'push_str' "$TMP/out"; then
+    pass interp-opt-fold
+else
+    fail interp-opt-fold "$(grep -E 'str_from|call_builtin|push_str' "$TMP/out" | head -8)"
+fi
+check_rc interp-opt-run 0 "$LANG_BIN" run "$TMP/interpopt.agr"
+if printf 'v=3 true\n' | cmp -s - "$TMP/out"; then pass interp-opt-output; else fail interp-opt-output "$(cat "$TMP/out")"; fi
 for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
     if ! "$LANG_BIN" fmt --check "$f" >/dev/null 2>&1; then fail fmt-corpus-clean "$f"; fi
 done

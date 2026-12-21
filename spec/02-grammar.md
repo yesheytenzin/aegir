@@ -208,6 +208,8 @@ postfix_expr   = primary_expr , { "." , identifier } ;
 primary_expr   = int_literal | bool_literal | string_literal
                | call_expr | variant_expr | struct_lit | spawn_expr
                | match_expr | identifier | "(" , expression , ")" ;
+string_literal = '"' , { string_char | escape } , '"'
+               | interpolated_string ;
 call_expr      = identifier , "(" , [ argument_list ] , ")" ;
 variant_expr   = identifier , "::" , identifier ,
                  [ "(" , [ argument_list ] , ")" ] ;
@@ -634,3 +636,36 @@ Other productions are extended in place:
   `while`. `invariant`/`decreases` after `loop` or `do`/`while (cond)` (or
   directly after `do`) is rejected with `E0355` at the clause keyword;
   `for` contracts remain deferred (`spec/00-overview.md` §00.6).
+
+
+## §02.14 Interpolated string grammar additions
+
+An interpolated string literal is a primary expression. The authoritative
+grammar adds two productions (`interpolated_string`, `interpolation`, for 80
+total):
+
+```ebnf
+string_literal      = '"' , { string_char | escape } , '"'
+                    | interpolated_string ;
+interpolated_string = '$' , '"' ,
+                      { ? interp_char: any Unicode scalar except '"', '\',
+                          '{', '}', LF, CR, and C0 controls 0x00..0x1F, 0x7F ?
+                      | escape | "{{" | "}}" | interpolation } , '"' ;
+interpolation       = "{" , expression , "}" ;
+```
+
+* `primary_expr` includes `string_literal`, so `$"..."` is accepted in every
+  expression position, including inside another placeholder expression and
+  as a call argument, condition, initializer, return value, or match arm.
+* The literal chunks and placeholder braces are lexed into a literal-chunk
+  stream plus ordinary expression tokens; parsing `interpolation` recursively
+  parses one `expression` between `{` and its matching `}`. The placeholder
+  expression is full Aegir expression syntax (no statement, declaration, or
+  assignment form); no format specifiers exist after the expression.
+* Syntax errors in a placeholder use the ordinary `E02xx` codes: empty `{}`
+  is `E0203` at `}`; an extra token before `}` (such as `:`) or malformed
+  token sequence is `E0202` at that token; exceeding expression nesting depth
+  256 (including nested interpolated literals) is `E0205`.
+* Lexical malformations (stray `}`, bad escape, raw control character, raw
+  LF/CR in literal text, unclosed literal/placeholder, or decoded literal
+  chunks over 65,535 bytes) are `E0101`/`E0102`/`E0104`/`E0107` per §01.12.

@@ -1074,6 +1074,23 @@ static Expr *clone_expr(Sema *s, const Expr *in) {
         e->u.match_e.arms = clone_match_arms(s, in->u.match_e.arms,
                                              in->u.match_e.narms);
         break;
+    case EX_INTERP: {
+        size_t i;
+        e->u.interp.nparts = in->u.interp.nparts;
+        e->u.interp.quote_offset = in->u.interp.quote_offset;
+        if (in->u.interp.nparts > 0) {
+            e->u.interp.parts = (InterpPart *)arena_alloc(
+                s->arena, in->u.interp.nparts * sizeof(InterpPart));
+            for (i = 0; i < in->u.interp.nparts; i++) {
+                e->u.interp.parts[i] = in->u.interp.parts[i];
+                if (e->u.interp.parts[i].is_expr) {
+                    e->u.interp.parts[i].expr =
+                        clone_expr(s, in->u.interp.parts[i].expr);
+                }
+            }
+        }
+        break;
+    }
     }
     return e;
 }
@@ -3835,6 +3852,7 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         case EX_ARRAY_LIT:
         case EX_TRY:
         case EX_MATCH:
+        case EX_INTERP:
             diag_set(s->diag, E0352, e->span.offset,
                      "expression is not a compile-time constant");
             return false;
@@ -3982,6 +4000,50 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         return synth_try(s, e, out);
     case EX_MATCH:
         return check_match_expr(s, e, TID_INVALID, out);
+    case EX_INTERP: {
+        size_t i;
+        for (i = 0; i < e->u.interp.nparts; i++) {
+            InterpPart *part = &e->u.interp.parts[i];
+            Expr *pe;
+            SType st;
+            if (!part->is_expr) {
+                continue;
+            }
+            pe = part->expr;
+            if (!synth(s, pe, &st)) {
+                return false;
+            }
+            if (st.kind == SK_INTLIT || st.kind == SK_UNTYPED) {
+                if (!check_expr(s, pe, TID_I32, E0306, SIZE_MAX)) {
+                    return false;
+                }
+            } else if (st.kind == SK_FLOATLIT ||
+                       st.kind == SK_UNTYPED_FLOAT) {
+                if (!check_expr(s, pe, TID_F64, E0306, SIZE_MAX)) {
+                    return false;
+                }
+            } else if (st.kind == SK_REAL) {
+                TypeKind tk = type_kind(s, st.type);
+                if (!(tk == TY_STR || tk == TY_BOOL ||
+                      typekind_is_integer(tk) ||
+                      typekind_is_float(tk))) {
+                    diag_set(s->diag, E0306, pe->span.offset,
+                             "interpolation requires a str, bool, integer, or float value");
+                    return false;
+                }
+                if (!consume_value(s, pe)) {
+                    return false;
+                }
+            } else {
+                diag_set(s->diag, E0306, pe->span.offset,
+                         "interpolation requires a str, bool, integer, or float value");
+                return false;
+            }
+        }
+        set_real(e, TID_STR);
+        *out = make_real(TID_STR);
+        return true;
+    }
     }
     internal_error_fatal("unknown expression kind");
     return false;

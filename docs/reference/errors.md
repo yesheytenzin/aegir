@@ -87,11 +87,13 @@ and detail message; the implementation must be repaired. See
 **Base message:** `invalid character`
 
 **Meaning:** a byte or byte sequence is not valid in its context: an unknown
-punctuation character (e.g. `$`, `#`, `'`, backtick), a non-ASCII byte
-outside a string/comment, invalid UTF-8, a raw NUL byte anywhere, or a raw C0
-control byte inside a string literal. (`.`, `:`, `::`, `=>`, single `&`/`|`,
-`^`, `~`, and the shift/compound-assignment tokens are valid tokens.) Reported
-at the offending byte.
+punctuation character (e.g. standalone `$`, `#`, `'`, backtick), a single `}`
+in interpolated literal text (`$"..."`, where `}}` is the literal escape), a
+non-ASCII byte outside a string/comment, invalid UTF-8, a raw NUL byte
+anywhere, or a raw C0 control byte inside a string or interpolated literal
+chunk. (`.`, `:`, `::`, `=>`, single `&`/`|`, `^`, `~`, the shift/
+compound-assignment tokens, and `$"` starting an interpolated literal are
+valid.) Reported at the offending byte.
 
 **When it fires:** during lexing of the whole file, at the first invalid
 byte/sequence in source order (a lexical error anywhere precedes parse and
@@ -119,18 +121,21 @@ Expected output:
 valid
 ```
 
-Spec: §01.1, §01.8, §01.10.
+Spec: §01.1, §01.8, §01.10, §01.12.
 
 ### <a id="E0102"></a>E0102 — unterminated string literal
 
 **Base message:** `unterminated string literal`
 
 **Meaning:** the closing `"` is missing before EOF or a raw line terminator,
-or a backslash is followed by a line terminator or EOF. Reported at the
-opening `"`.
+or a backslash is followed by a line terminator or EOF. This includes an
+interpolated string literal `$"..."` whose literal text, nested string, or
+`{` placeholder is left unclosed. Reported at the opening `"` of the
+innermost unterminated literal.
 
-**When it fires:** during lexing when a string literal reaches EOF, raw LF/CR,
-or backslash followed by line end/EOF before its closing quote.
+**When it fires:** during lexing when a string or interpolated string literal
+reaches EOF, raw LF/CR in literal text, or backslash followed by line end/EOF
+before its closing quote, or a placeholder reaches EOF before `}`.
 
 **Trigger:**
 
@@ -154,7 +159,7 @@ Expected output:
 hi
 ```
 
-Spec: §01.7.
+Spec: §01.7, §01.12.
 
 ### <a id="E0103"></a>E0103 — unterminated block comment
 
@@ -189,12 +194,12 @@ Spec: §01.4.
 
 **Base message:** `invalid escape sequence`
 
-**Meaning:** inside a string literal, `\` is followed by a byte other than
-`n`, `t`, `\`, `"`, or `0`. Reported at the `\`.
+**Meaning:** inside a string or interpolated literal chunk, `\` is followed
+by a byte other than `n`, `t`, `\`, `"`, or `0`. Reported at the `\`.
 
-**When it fires:** during lexing when a backslash in a string is followed by
-any byte other than the five allowed escape characters (backslash followed by
-EOF/line end is E0102 instead).
+**When it fires:** during lexing when a backslash in a string or
+interpolated literal chunk is followed by any byte other than the five allowed
+escape characters (backslash followed by EOF/line end is E0102 instead).
 
 **Trigger:**
 
@@ -218,7 +223,7 @@ Expected output:
 tab:	quote:"slash:\done
 ```
 
-Spec: §01.7.
+Spec: §01.7, §01.12.
 
 ### <a id="E0105"></a>E0105 — identifier exceeds 255 bytes
 
@@ -297,10 +302,12 @@ Spec: §01.6.
 
 **Meaning:** the decoded value of a string literal is longer than 65,535
 bytes (escapes decode to one byte; UTF-8 characters count by byte length).
-Reported at the opening `"`.
+For an interpolated literal `$"..."`, the sum of all decoded literal chunks
+must also be at most 65,535 bytes. Reported at the opening `"`.
 
-**When it fires:** during lexing when a string literal's decoded byte length
-exceeds 65,535 bytes.
+**When it fires:** during lexing when a string literal's decoded byte length,
+or the total decoded literal chunks of one interpolated literal, exceeds
+65,535 bytes.
 
 **Trigger:** a string literal whose decoded length exceeds 65,535 bytes, for
 example a quoted run of 65,536 `a` characters (tested in
@@ -324,7 +331,7 @@ Expected output:
 hello
 ```
 
-Spec: §01.7, §01.9.
+Spec: §01.7, §01.9, §01.12.
 
 ## Syntax and limits
 
@@ -404,9 +411,10 @@ Spec: §02.7.
 
 **Meaning:** an expression is required but the next token cannot start one:
 after `=`, after a binary/unary operator, after `(`, in an empty call argument
-slot `f(,1)`, or before `)` in an empty condition. (`return;` is parsed as a
-form without a value and is handled by E0308, not E0203.) Reported at the
-offending token or EOF.
+slot `f(,1)`, before `)` in an empty condition, or in an empty interpolation
+placeholder `{}` (reported at `}`). (`return;` is parsed as a form without a
+value and is handled by E0308, not E0203.) Reported at the offending token or
+EOF.
 
 **When it fires:** during parsing when an expression is required and the next
 token is not an expression start.
@@ -484,9 +492,10 @@ Spec: §02.7, §05.6, §06.2.
 
 **Meaning:** a normative implementation limit is exceeded: source file over
 16,777,216 bytes (reported at 1:1), block nesting depth over 256, statement
-nesting depth over 256, expression delimiter/unary depth over 256, or more
-than 255 parameters in one function. Reported at the token that exceeds the
-limit (or 1:1 for file size).
+nesting depth over 256, expression delimiter/unary/interpolation nesting
+depth over 256, or more than 255 parameters in one function. Reported at the
+token that exceeds the limit (or 1:1 for file size; nested `$` for
+interpolation depth).
 
 **When it fires:** during the driver's file-size check or during parsing when
 a nesting/depth/parameter limit would be exceeded.
@@ -510,7 +519,7 @@ i32 main() {
 
 Expected output: none (exit 0).
 
-Spec: §01.9, §02.6.
+Spec: §01.9, §01.12, §02.6.
 
 ## Semantic
 
@@ -717,19 +726,31 @@ Spec: §03.2, §03.3, §06.6.
 
 **Meaning:** a call argument has a different type from the parameter's
 declared type (no implicit conversion; integer literal range errors are E0317
-instead). Reported at the first token of the argument.
+instead), or an interpolated string placeholder expression has a type other
+than `str`, `bool`, `i32`, `i64`, `u32`, `u64`, `f32`, or `f64` (void, arrays,
+structs, enums, references, handles, `Thread`, `buf`; there is no implicit
+conversion). Reported at the first token of the argument or placeholder
+expression.
 
 **When it fires:** during expression checking when an argument's type is not
-identical to the parameter's declared type.
+identical to the parameter's declared type, or when checking a `$"..."` gap
+expression whose type is unsupported.
 
 **Trigger:**
 
 ```agr,expect_error=E0306
-i32 main() { print_i32(true); return 0; }
+i32 main() {
+    print_i32(true);
+    return 0;
+}
 ```
 
+Equivalently, `str s = $"x {print_nl()}";` reports E0306 at the placeholder
+expression.
+
 **Fix:** pass an argument of the exact parameter type (use the matching
-`print_*` builtin for other types).
+`print_*` builtin for other types), or interpolate only a `str`, `bool`,
+integer, or float value (convert explicitly with `as` or a formatting helper).
 
 ```agr
 i32 main() {
@@ -745,7 +766,7 @@ Expected output:
 1
 ```
 
-Spec: §03.3, §03.4.
+Spec: §03.3, §03.4, §03.21.
 
 ### <a id="E0307"></a>E0307 — condition must have type bool
 
@@ -2962,9 +2983,10 @@ Spec: §03.17, §04.18.
 **Base message:** `allocation failed`
 
 **Meaning:** runtime allocation/size failure (`buf_reserve` overflow/OOM,
-`str_concat` > 65,535 bytes or OOM, string/format/collection growth allocation,
-other `rt_alloc_checked` failure). A negative `buf_reserve` capacity is
-`R0010` instead.
+`str_concat` or interpolated string `$"..."` exceeding 65,535 bytes or OOM,
+scalar interpolation formatting failure, string/format/collection growth
+allocation, other `rt_alloc_checked` failure). A negative `buf_reserve`
+capacity is `R0010` instead.
 
 **Trigger (`expect_exit=101`):**
 
@@ -2993,7 +3015,7 @@ i32 main() {
 
 Expected output: `9`.
 
-Spec: §07.7, §04.18.
+Spec: §07.7, §04.18, §04.22.
 
 ### <a id="W0101"></a>W0101 — unused local variable
 

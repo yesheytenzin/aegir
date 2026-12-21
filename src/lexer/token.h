@@ -12,6 +12,7 @@ typedef enum TokenKind {
     TK_INT,
     TK_FLOAT,
     TK_STRING,
+    TK_ISTRING,
     TK_KW_VOID,
     TK_KW_BOOL,
     TK_KW_I32,
@@ -101,8 +102,10 @@ typedef struct Token {
     TokenKind kind;
     Span span;
     uint64_t int_value;    /* TK_INT magnitude 0..2^64-1 */
-    /* TK_STRING decoded bytes, or TK_FLOAT normalized decimal text (underscores
-     * removed); arena-allocated, may be NULL when len is 0. */
+    /* TK_STRING/TK_ISTRING decoded bytes, or TK_FLOAT normalized decimal text
+     * (underscores removed); arena-allocated, may be NULL when len is 0.
+     * For TK_ISTRING, int_value is 1 for the final literal chunk (closed by
+     * `"`) and 0 for a chunk followed by a `{` interpolation placeholder. */
     const uint8_t *str_data;
     size_t str_len;
 } Token;

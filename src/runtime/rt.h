@@ -72,8 +72,14 @@ void rt_print_f32(float v);
 void rt_print_f64(double v);
 void rt_print_nl(void);
 
-/* Deterministic float formatting (canonical nan/inf/-0 and %.9g/%.17g).
- * Returns the byte length written (0 on formatting failure). */
+/* Deterministic formatting shared by print builtins, string interpolation,
+ * and optimizer folding. Returns the byte length written (0 on formatting
+ * failure). Canonical text matches spec §04.4. */
+size_t rt_format_bool(bool v, char *buf, size_t cap);
+size_t rt_format_i32(int32_t v, char *buf, size_t cap);
+size_t rt_format_i64(int64_t v, char *buf, size_t cap);
+size_t rt_format_u32(uint32_t v, char *buf, size_t cap);
+size_t rt_format_u64(uint64_t v, char *buf, size_t cap);
 size_t rt_format_f32(float v, char *buf, size_t cap);
 size_t rt_format_f64(double v, char *buf, size_t cap);
 
@@ -677,6 +683,16 @@ bool rt_str_eq(const uint8_t *a_ptr, uint32_t a_len,
  * or >0 and never traps. */
 int32_t rt_str_cmp(const uint8_t *a_ptr, uint32_t a_len,
                    const uint8_t *b_ptr, uint32_t b_len);
+/* Interpolation scalar-to-str conversion: formats exactly like the matching
+ * print builtin (§04.4) and allocates an exact-length fresh byte buffer.
+ * Traps R0013 when formatting or allocation fails. */
+void rt_str_from_bool(bool v, const uint8_t **out_ptr, uint32_t *out_len);
+void rt_str_from_i32(int32_t v, const uint8_t **out_ptr, uint32_t *out_len);
+void rt_str_from_i64(int64_t v, const uint8_t **out_ptr, uint32_t *out_len);
+void rt_str_from_u32(uint32_t v, const uint8_t **out_ptr, uint32_t *out_len);
+void rt_str_from_u64(uint64_t v, const uint8_t **out_ptr, uint32_t *out_len);
+void rt_str_from_f32(float v, const uint8_t **out_ptr, uint32_t *out_len);
+void rt_str_from_f64(double v, const uint8_t **out_ptr, uint32_t *out_len);
 void rt_assert(bool cond);
 
 /* Process arguments (program arguments exclude argv[0]) and bounded file

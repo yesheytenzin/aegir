@@ -171,7 +171,8 @@ module.exports = grammar({
                                                    seq("[", $._expression, "]"),
                                                    "?")))),
     _primary_expr: $ => choice($.int_literal, $.float_literal, $.bool_literal,
-                               $.string_literal, $.array_literal, $.call_expr,
+                               $.string_literal, $.interpolated_string,
+                               $.array_literal, $.call_expr,
                                $.variant_expr, $.struct_lit, $.spawn_expr,
                                $.match_expr, $.identifier, $.paren_expr),
 
@@ -196,6 +197,13 @@ module.exports = grammar({
     float_literal: $ => token(/[0-9](_?[0-9])*(\.[0-9](_?[0-9])*([eE][+-]?[0-9](_?[0-9])*)?|[eE][+-]?[0-9](_?[0-9])*)/),
     bool_literal: $ => choice("true", "false"),
     string_literal: $ => /"(\\.|[^"\\\n\r])*"/,
+    interpolated_string: $ => seq('$"',
+                                  repeat(choice($.interp_text,
+                                                $.interpolation)),
+                                  '"'),
+    interp_text: $ => token.immediate(
+                         prec(1, /([^"{\\\n\r]|\\.|\{\{|\}\})+|\{\{|\}\}/)),
+    interpolation: $ => seq("{", $._expression, "}"),
     identifier: $ => /[A-Za-z_][A-Za-z0-9_]*/,
 
     line_comment: $ => token(seq("//", /[^\n\r]*/)),

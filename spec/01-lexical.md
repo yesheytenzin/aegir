@@ -209,8 +209,10 @@ escape         = "\\" , ( "n" | "t" | "\\" | '"' | "0" ) ;
 ```
 
 * A string literal begins and ends with `"` (`0x22`). Single quotes are not
-  string delimiters (`'` is `E0101`). There is no string interpolation,
-  raw-string form, or multi-line string form.
+  string delimiters (`'` is `E0101`). There is no raw-string form or
+  multi-line string form. String interpolation uses the distinct interpolated
+  string literal `$"..."` defined in §01.12; ordinary `"..."` literals never
+  interpolate and `{`/`}` are ordinary characters in them.
 * Inside a string literal, an unescaped `"` closes the literal. An unescaped
   LF or CR ends the literal as **unterminated** (`E0102` at the opening quote).
   An unescaped control byte `0x00`–`0x1F` or `0x7F` (including raw tab) is
@@ -292,11 +294,13 @@ Recognition rules:
 * `?` is the postfix error-propagation operator token (§04.19); `@` begins a
   declaration attribute `@repr(c)` (§11.4).
 * There are no tokens for `++`, `--`, `->`, `:=`, `&&=`, `||=`, `>>>`, `'`,
-  `#`, `$`, or backtick. Such bytes (other than the constituent tokens listed
-  above) are `E0101` at the byte. For example `'` is `E0101`, and `~=` lexes
-  as `~` then `=` and is rejected by the parser (`E0202`). `[` and `]` are
-  punctuation tokens used for array types, array literals, indexing, and
-  generic type arguments/parameters.
+  `#`, or backtick. A `$` byte is not a standalone token: `$"` begins an
+  interpolated string literal (§01.12), and any other `$` is `E0101` at the
+  byte. Such bytes (other than the constituent tokens listed above) are
+  `E0101` at the byte. For example `'` is `E0101`, and `~=` lexes as `~` then
+  `=` and is rejected by the parser (`E0202`). `[` and `]` are punctuation
+  tokens used for array types, array literals, indexing, and generic type
+  arguments/parameters.
 * Maximal munch never merges across a comment: `a/*x*/b` is two identifier
   tokens `a`, `b`.
 
@@ -304,7 +308,8 @@ Recognition rules:
 
 The token stream ends with an implicit EOF token whose position is defined in
 §01.2. Token kinds are: keyword/type keyword/bool literal; identifier; integer
-literal; string literal; punctuation/operator; EOF.
+literal; floating-point literal; string literal; interpolated string literal
+chunks and ordinary placeholder tokens (§01.12); punctuation/operator; EOF.
 
 Implementation limits (all normative):
 
@@ -315,6 +320,8 @@ Implementation limits (all normative):
 | integer literal value | `0 .. 2^64-1` | `E0106` at literal start |
 | floating-point literal | finite, nonzero when mathematically nonzero, representable in contextual type | `E0353` at literal start (§01.11) |
 | string literal decoded length | 65,535 bytes | `E0107` at opening quote |
+| interpolated literal total decoded chunks | 65,535 bytes | `E0107` at opening quote |
+| interpolated literal nesting depth | 256 (§02.7) | `E0205` at nested `$` |
 | block nesting depth | 256 (§02.7) | `E0205` |
 | statement nesting depth | 256 (§02.7) | `E0205` |
 | expression delimiter/unary depth | 256 (§02.7) | `E0205` |
@@ -337,13 +344,13 @@ semantic (`E0353`), not a lexical error.
 
 | Code | Name | Condition | Position |
 |---|---|---|---|
-| `E0101` | invalid character | byte/sequence not valid in context; raw NUL; unknown punctuation such as `$`, `#`, backtick, or `'`; non-ASCII outside string/comment; raw control in string; invalid UTF-8 | the offending byte |
-| `E0102` | unterminated string literal | EOF, raw LF/CR, or backslash+line-end/EOF before closing `"` | opening `"` |
+| `E0101` | invalid character | byte/sequence not valid in context; raw NUL; unknown punctuation such as standalone `$`, `#`, backtick, or `'`; non-ASCII outside string/comment; raw control in string; invalid UTF-8; single `}` in interpolated literal text (use `}}`) | the offending byte |
+| `E0102` | unterminated string literal | EOF, raw LF/CR, or backslash+line-end/EOF before closing `"`, including an interpolated literal or placeholder left unclosed | opening `"` |
 | `E0103` | unterminated block comment | EOF before `*/` | opening `/` of `/*` |
-| `E0104` | invalid escape sequence | `\` followed by a byte other than `n t \ " 0` | the `\` |
+| `E0104` | invalid escape sequence | `\` in an ordinary or interpolated literal followed by a byte other than `n t \ " 0` | the `\` |
 | `E0105` | identifier too long | identifier length > 255 bytes | first byte |
 | `E0106` | integer literal out of range | decimal value > 2^64-1 | first digit |
-| `E0107` | string literal too long | decoded length > 65,535 bytes | opening `"` |
+| `E0107` | string literal too long | decoded length > 65,535 bytes (for `$"..."`, total of all decoded literal chunks) | opening `"` |
 
 M2 added `extern`, `spawn`, `chan`, `mutex`, and `atomic`; M3 added
 `requires`, `ensures`, `invariant`, and `decreases`; M4 adds `for` and
@@ -398,3 +405,64 @@ float_literal = digit , { [ "_" ] , digit } ,
   `.5` (`.` is field access; `5` is an integer), `1e` (integer `1` then
   identifier `e`), `0x1.0p0` (`0` then identifier `x1` then `.` then `0p0`),
   `1.5f32` (`1.5` then identifier `f32`, rejected by the parser).
+
+
+## §01.12 Interpolated string literals
+
+An **interpolated string literal** is written `$"` immediately followed by
+literal text and closing `"` (no intervening whitespace): `$"text"`. It
+evaluates to a `str` value (§04.22) and is lexed/parsed as one primary
+expression (grammar additions in §02.14, typing in §03.21). `$` elsewhere is
+still `E0101`; no keyword or identifier character is added.
+
+* **Literal text and escapes.** Literal text chunks outside placeholders use
+  the ordinary string decoding rules of §01.7: `\n`, `\t`, `\\`, `\"`, `\0`
+  decode to LF, tab, backslash, quote, and NUL; raw LF or CR in literal text
+  ends the literal as `E0102` at the opening `"`; raw bytes `0x00`–`0x1F` or
+  `0x7F` are `E0101` at that byte; bytes `>= 0x80` MUST form valid UTF-8
+  (`E0101` at the first invalid byte). Any other backslash escape is
+  `E0104` at the `\`.
+* **Braces and escaping.** In literal text, `{{` denotes one literal `{` byte
+  and `}}` denotes one literal `}` byte (they are not escapes for §01.7 and
+  may appear in any combination, e.g. `$"{{a}}"` produces `{a}`). A single
+  `{` begins an interpolation placeholder; it is not part of the literal
+  bytes. A single `}` in literal text is `E0101` at that byte (use `}}` for a
+  literal brace). Each placeholder has the form `{ expression }` with optional
+  ordinary whitespace/comments around the expression.
+* **Placeholder expressions.** A placeholder contains exactly one Aegir
+  expression (§02.4), parsed recursively at expression nesting depth + 1.
+  The expression's tokens are ordinary expression tokens: nested `{ ... }`
+  braces (struct literals, match expressions) are balanced by the lexer, and
+  ordinary string literals and further interpolated string literals may
+  appear inside. Whitespace and comments inside a placeholder obey ordinary
+  lexical rules (§01.3–§01.4), so a placeholder expression MAY contain LF/CR
+  and comments; raw LF/CR in literal text outside a placeholder remains
+  `E0102`. An empty placeholder `{}` reports `E0203` at its `}`. A malformed
+  expression inside a placeholder reports the ordinary syntax diagnostic
+  (`E0201`–`E0205`) at the offending token; a token that cannot follow the
+  expression before `}` (for example a format-specifier `:` or trailing
+  comma) reports `E0202` at that token. There are no width/precision/alignment
+  format specifiers.
+* **Nesting.** Nested `$"..."` literals inside placeholder expressions are
+  permitted; nested interpolation increments expression nesting depth and a
+  depth greater than 256 is `E0205` at the nested `$`. Unterminated literal
+  text or EOF before the closing `"` (including an unterminated placeholder)
+  is `E0102` at the opening `"` of the innermost unterminated literal.
+* **Size bound.** The total decoded byte length of all literal chunks of one
+  interpolated literal (excluding placeholder source and runtime values) MUST
+  be at most **65,535 bytes**; exceeding it is `E0107` at the opening `"`.
+  Runtime result length is bounded by §04.22 (`R0013`).
+* **Lexical error order and spans.** All §01.10 rules apply; errors are
+  reported at the smallest source byte: `E0101` at the offending byte
+  (including stray `}`), `E0102`/`E0107` at the opening `"`, and `E0104` at
+  the backslash. The lexical token stream contains a sequence of decoded
+  literal-chunk tokens and ordinary tokens for each placeholder expression;
+  the construct has no new reserved keyword.
+
+Examples: `$""` (empty `str`), `$"hello"`, `$"n={n + 1}"`, `$"{{{x}}}"`
+(a literal `{`, the value of `x`, then a literal `}`), `$"a {f(1)} b"`,
+`$"outer {$"inner {x}"}"`, and multiline placeholders such as
+`$"value: {\n  x + 1\n}"` (newlines are inside the placeholder expression).
+Non-examples: `$ "x"` and `$x` (`$` not followed by `"` is `E0101`);
+`$"a } b"` (`E0101` at `}`); `$"a {} b"` (`E0203` at `}`); `$"a{x:2}"`
+(`E0202` at `:`); `"a{x}"` (ordinary literal text, no interpolation).

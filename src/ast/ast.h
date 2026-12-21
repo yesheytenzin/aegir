@@ -129,6 +129,13 @@ typedef struct Expr Expr;
 typedef struct Stmt Stmt;
 typedef struct MatchArm MatchArm;
 
+typedef struct InterpPart {
+    bool is_expr;
+    const uint8_t *data; /* literal chunk bytes when !is_expr */
+    size_t len;
+    Expr *expr;          /* interpolation expression when is_expr */
+} InterpPart;
+
 typedef enum ConstKind {
     CONST_INT = 0,
     CONST_BOOL,
@@ -166,7 +173,8 @@ typedef enum ExprKind {
     EX_INDEX,
     EX_ARRAY_LIT,
     EX_TRY,
-    EX_MATCH
+    EX_MATCH,
+    EX_INTERP
 } ExprKind;
 
 struct Expr {
@@ -306,6 +314,11 @@ struct Expr {
             uint32_t scrutinee_slot;
             bool scrutinee_is_temp;
         } match_e;
+        struct {
+            InterpPart *parts;
+            size_t nparts;
+            size_t quote_offset; /* opening quote byte (span.offset is '$') */
+        } interp;
     } u;
 };
 

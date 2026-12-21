@@ -1,0 +1,7 @@
+// test: e0104_interpolation_escape
+// expect-error: E0104
+// expect-error-span: 5:19-5:20
+i32 main() {
+    str s = $"bad \q escape";
+    return 0;
+}

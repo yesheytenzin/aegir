@@ -588,6 +588,18 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                 return vfail(err, "unexpected instruction operand");
             }
             break;
+        case BC_STR_FROM:
+            if (ins->imm != 0 ||
+                !(ins->operand == (uint32_t)TID_BOOL ||
+                  ins->operand == (uint32_t)TID_I32 ||
+                  ins->operand == (uint32_t)TID_I64 ||
+                  ins->operand == (uint32_t)TID_U32 ||
+                  ins->operand == (uint32_t)TID_U64 ||
+                  ins->operand == (uint32_t)TID_F32 ||
+                  ins->operand == (uint32_t)TID_F64)) {
+                return vfail(err, "invalid string conversion source type");
+            }
+            break;
         case BC_ARRAY_NEW:
             if (ins->operand >= mod->ntypes ||
                 mod->types[ins->operand].kind != (uint32_t)TY_ARRAY ||
@@ -1036,6 +1048,14 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                     goto cleanup;
                 }
                 if (!v_push(&v, &out_head, TID_I32)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_STR_FROM) {
+                if (!v_pop_expect(&v, &out_head, (TypeId)ins->operand, err)) {
+                    goto cleanup;
+                }
+                if (!v_push(&v, &out_head, TID_STR)) {
                     (void)vfail(err, "verifier node overflow");
                     goto cleanup;
                 }

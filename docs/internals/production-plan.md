@@ -27,7 +27,7 @@ Known production gaps from the M5 evaluation:
 - Deferred language surface includes `i8`/`i16`/`u8`/`u16`, `usize`/`isize`,
   mutable globals and non-extern prototypes (immutable module-scope and
   block-scope constants are accepted), reference fields/payloads and aggregate
-  reference storage, string interpolation/format macros, refinement types,
+  reference storage, printf-style format macros/specifiers, refinement types,
   generic concurrency payloads, async/M:N, and traits/interfaces
   (compound/bitwise/shift assignment, integer bitwise/shift operators,
   IEEE-754 `f32`/`f64`, `Result` `?`, `unchecked`, `@repr(c)`/C exports,

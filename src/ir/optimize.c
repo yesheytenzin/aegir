@@ -8,6 +8,7 @@
 #include "common/util.h"
 #include "ir/analyze.h"
 #include "runtime/rt.h"
+#include "sema/sema.h"
 
 typedef struct CodeVec {
     BcInstr *items;
@@ -204,6 +205,55 @@ static bool is_numeric_const_push(BcOp op) {
 static bool is_const_push(BcOp op) {
     return (op >= BC_PUSH_I32 && op <= BC_PUSH_STR) ||
            op == BC_PUSH_F32 || op == BC_PUSH_F64;
+}
+
+static bool opt_intern_string(BcModule *mod, const char *data, size_t len,
+                              uint32_t *out_idx, const char **err) {
+    uint32_t i;
+    BcString *tmp;
+    size_t bytes = 0;
+    if (len > BC_MAX_STRING_LEN) {
+        *err = "optimizer string constant exceeds 65535 bytes";
+        return false;
+    }
+    for (i = 0; i < mod->nstrings; i++) {
+        const BcString *s = &mod->strings[i];
+        if ((size_t)s->len == len &&
+            (len == 0 || (s->data != NULL &&
+                          memcmp(s->data, data, len) == 0))) {
+            *out_idx = i;
+            return true;
+        }
+    }
+    if (mod->nstrings == UINT32_MAX ||
+        util_mul_overflow((size_t)mod->nstrings + 1u, sizeof(BcString),
+                          &bytes)) {
+        *err = "optimizer string table overflow";
+        return false;
+    }
+    tmp = (BcString *)realloc(mod->strings, bytes);
+    if (tmp == NULL) {
+        *err = "out of memory in optimizer string table";
+        return false;
+    }
+    mod->strings = tmp;
+    {
+        BcString *s = &mod->strings[mod->nstrings];
+        s->len = (uint32_t)len;
+        s->data = NULL;
+        if (len > 0) {
+            uint8_t *copy = (uint8_t *)malloc(len);
+            if (copy == NULL) {
+                *err = "out of memory in optimizer string copy";
+                return false;
+            }
+            memcpy(copy, data, len);
+            s->data = copy;
+        }
+        *out_idx = mod->nstrings;
+        mod->nstrings++;
+    }
+    return true;
 }
 
 static int str_bytes_cmp(const BcString *a, const BcString *b) {
@@ -956,6 +1006,103 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
                     if (!cv_push(&out, BC_PUSH_BOOL, 0, r ? 1u : 0u, a.line, a.col, err)) {
                         goto fail;
                     }
+                }
+                stats->folded++;
+                changed = true;
+                i += 3u;
+                continue;
+            }
+        }
+        /* push const ; str_from folding */
+        if (is_const_push(opa) && i + 1u < n &&
+            !target[i + 1u] &&
+            (BcOp)fn->code[i + 1u].op == BC_STR_FROM) {
+            BcInstr f = fn->code[i + 1u];
+            TypeId src = (TypeId)f.operand;
+            bool match = (opa == BC_PUSH_BOOL && src == TID_BOOL) ||
+                         (opa == BC_PUSH_I32 && src == TID_I32) ||
+                         (opa == BC_PUSH_I64 && src == TID_I64) ||
+                         (opa == BC_PUSH_U32 && src == TID_U32) ||
+                         (opa == BC_PUSH_U64 && src == TID_U64) ||
+                         (opa == BC_PUSH_F32 && src == TID_F32) ||
+                         (opa == BC_PUSH_F64 && src == TID_F64);
+            if (match) {
+                char buf[64];
+                size_t blen = 0;
+                if (src == TID_BOOL) {
+                    blen = rt_format_bool(a.imm != 0 ? true : false, buf,
+                                          sizeof(buf));
+                } else if (src == TID_I32) {
+                    blen = rt_format_i32((int32_t)(uint32_t)a.imm, buf,
+                                         sizeof(buf));
+                } else if (src == TID_I64) {
+                    blen = rt_format_i64(bits_i64(a.imm), buf, sizeof(buf));
+                } else if (src == TID_U32) {
+                    blen = rt_format_u32((uint32_t)a.imm, buf, sizeof(buf));
+                } else if (src == TID_U64) {
+                    blen = rt_format_u64(a.imm, buf, sizeof(buf));
+                } else if (src == TID_F32) {
+                    blen = rt_format_f32(rt_f32_from_bits((uint32_t)a.imm),
+                                         buf, sizeof(buf));
+                } else {
+                    blen = rt_format_f64(rt_f64_from_bits(a.imm), buf,
+                                         sizeof(buf));
+                }
+                if (blen == 0) {
+                    goto fail;
+                }
+                {
+                    uint32_t idx = 0;
+                    if (!opt_intern_string(mod, buf, blen, &idx, err)) {
+                        goto fail;
+                    }
+                    map[i] = (int32_t)out.len;
+                    if (!cv_push(&out, BC_PUSH_STR, idx, 0, a.line, a.col,
+                                 err)) {
+                        goto fail;
+                    }
+                }
+                stats->folded++;
+                changed = true;
+                i += 2u;
+                continue;
+            }
+        }
+        /* string literal concatenation folding */
+        if (opa == BC_PUSH_STR && i + 2u < n &&
+            !target[i + 1u] && !target[i + 2u] &&
+            a.operand < mod->nstrings &&
+            (BcOp)fn->code[i + 1u].op == BC_PUSH_STR &&
+            fn->code[i + 1u].operand < mod->nstrings &&
+            (BcOp)fn->code[i + 2u].op == BC_CALL_BUILTIN &&
+            fn->code[i + 2u].operand == (uint32_t)BI_STR_CONCAT) {
+            const BcString *sa = &mod->strings[a.operand];
+            const BcString *sb = &mod->strings[fn->code[i + 1u].operand];
+            uint64_t total = (uint64_t)sa->len + (uint64_t)sb->len;
+            if (total <= BC_MAX_STRING_LEN) {
+                uint8_t *join = NULL;
+                uint32_t idx = 0;
+                if (total > 0) {
+                    join = (uint8_t *)malloc((size_t)total);
+                    if (join == NULL) {
+                        goto fail;
+                    }
+                    if (sa->len > 0 && sa->data != NULL) {
+                        memcpy(join, sa->data, sa->len);
+                    }
+                    if (sb->len > 0 && sb->data != NULL) {
+                        memcpy(join + sa->len, sb->data, sb->len);
+                    }
+                }
+                if (!opt_intern_string(mod, (const char *)join,
+                                       (size_t)total, &idx, err)) {
+                    free(join);
+                    goto fail;
+                }
+                free(join);
+                map[i] = (int32_t)out.len;
+                if (!cv_push(&out, BC_PUSH_STR, idx, 0, a.line, a.col, err)) {
+                    goto fail;
                 }
                 stats->folded++;
                 changed = true;

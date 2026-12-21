@@ -1083,3 +1083,35 @@ typing and representation rules are:
   IEEE operations; division by zero yields IEEE infinities/NaN (§04.6).
   Only literal range/precision failures (`E0353`) and operand/cast type errors
   (`E0314`/`E0324`) diagnose at compile time.
+
+
+## §03.21 Interpolated string typing
+
+The type of an interpolated string literal `$"..."` (§01.12) is `str`
+(Copy scalar, immutable byte string). Each placeholder expression is
+synthesized independently with **no expected contextual type** and checked in
+source order:
+
+* An untyped integer literal expression (including folded `-`, `~`, and
+  arithmetic/bitwise chains of untyped literals) defaults to `i32` and is
+  range-checked with `E0317` at the literal.
+* An untyped floating-point literal expression (including folded `-` and
+  float arithmetic chains) defaults to `f64` with `E0353` on overflow or
+  nonzero underflow.
+* A concretely typed expression MUST have type `str`, `bool`, `i32`, `i64`,
+  `u32`, `u64`, `f32`, or `f64`. Any other result type — `void`, arrays,
+  structs, enums, references, `chan`/`mutex`/`atomic`/`Thread`/`buf` — is
+  `E0306` (`wrong argument type`) at the first token of that expression's
+  span, with detail `interpolation requires a str, bool, integer, or float
+  value`. There is no implicit conversion or formatting call inserted;
+  convert explicitly with `as` or use a string-returning helper.
+* Expression checking otherwise follows ordinary scope, move, borrow, and
+  trap rules (§03.3–§03.6, §07); every allowed value type is Copy, so
+  interpolation reads without moving, and an expression that fails its own
+  semantic check reports its existing `E03xx`/`E04xx` diagnostic.
+* The result is a `str`, usable anywhere `str` is accepted (including nested
+  interpolation, `print_str`, `str_concat`, indexing, ordering, and
+  assignment). Interpolated literals are not compile-time constant
+  expressions: a `const` initializer using one reports `E0352` at `$`
+  (§04.21, §06.13). Contract clauses support only `bool`/integer values and
+  reject interpolation with `E0333` at `$` (§13.5).

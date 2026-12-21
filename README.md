@@ -268,7 +268,7 @@ coverage matrix are in [`docs/internals/unsafe-audit.md`](docs/internals/unsafe-
 
 ## Deferred beyond M5
 
-Slices/raw pointers, string interpolation/format macros, reference
+Slices/raw pointers, printf-style string format macros/specifiers, reference
 fields/payloads and aggregate reference
 storage, mutable globals, exceptions, refinement types, pointer/string/callback
 FFI, generic concurrency payloads/async/select, hosted registry

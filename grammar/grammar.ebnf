@@ -26,8 +26,9 @@
    `IDENT "("` is a call, `IDENT "::"` is an enum variant constructor,
    `IDENT "{"` is a struct literal, `IDENT "[" TYPE... "]"` followed by
    `(`, `{`, or `::` supplies explicit generic type arguments, `[` starts an
-   array literal, `spawn` starts a spawn_expr, and `match "("` starts a
-   match_expr. In pattern position a bare `_` identifier is the wildcard
+   array literal, `spawn` starts a spawn_expr, `match "("` starts a
+   match_expr, and `$"` starts an interpolated string literal (with nested
+   expressions lexed/parsed as ordinary expressions; see spec 01.7/01.12). In pattern position a bare `_` identifier is the wildcard
    pattern, `true`/`false` are bool patterns, an integer literal or `-`
    integer literal is an integer pattern, and `IDENT "::"` starts an enum
    pattern. Local and constant declarations are not statements of their own:
@@ -187,9 +188,14 @@ float_literal      = digit , { [ "_" ] , digit } ,
 
 bool_literal       = "true" | "false" ;
 
-string_literal     = '"' , { string_char | escape } , '"' ;
+string_literal     = '"' , { string_char | escape } , '"'
+                   | interpolated_string ;
 string_char        = ? any Unicode scalar value except '"', '\', LF, CR,
                        and C0 control bytes 0x00..0x1F, 0x7F ?
+interpolated_string = '$' , '"' ,
+                      { ? interp_char: any Unicode scalar value except '"', '\', '{', '}', LF, CR, and C0 control bytes 0x00..0x1F, 0x7F ?
+                      | escape | "{{" | "}}" | interpolation } , '"' ;
+interpolation      = "{" , expression , "}" ;
 escape             = "\\" , ( "n" | "t" | "\\" | "\"" | "0" ) ;
 
 whitespace         = " " | "\t" | "\r" | "\n" ;

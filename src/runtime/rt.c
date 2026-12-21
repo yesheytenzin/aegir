@@ -252,6 +252,72 @@ void rt_print_bool(bool v) {
     }
 }
 
+size_t rt_format_bool(bool v, char *buf, size_t cap) {
+    if (buf == NULL) {
+        return 0;
+    }
+    if (v) {
+        if (cap < 4u) {
+            return 0;
+        }
+        memcpy(buf, "true", 4);
+        return 4u;
+    }
+    if (cap < 5u) {
+        return 0;
+    }
+    memcpy(buf, "false", 5);
+    return 5u;
+}
+
+size_t rt_format_i32(int32_t v, char *buf, size_t cap) {
+    int n;
+    if (buf == NULL || cap == 0) {
+        return 0;
+    }
+    n = snprintf(buf, cap, "%" PRId32, v);
+    if (n < 0 || (size_t)n >= cap) {
+        return 0;
+    }
+    return (size_t)n;
+}
+
+size_t rt_format_i64(int64_t v, char *buf, size_t cap) {
+    int n;
+    if (buf == NULL || cap == 0) {
+        return 0;
+    }
+    n = snprintf(buf, cap, "%" PRId64, v);
+    if (n < 0 || (size_t)n >= cap) {
+        return 0;
+    }
+    return (size_t)n;
+}
+
+size_t rt_format_u32(uint32_t v, char *buf, size_t cap) {
+    int n;
+    if (buf == NULL || cap == 0) {
+        return 0;
+    }
+    n = snprintf(buf, cap, "%" PRIu32, v);
+    if (n < 0 || (size_t)n >= cap) {
+        return 0;
+    }
+    return (size_t)n;
+}
+
+size_t rt_format_u64(uint64_t v, char *buf, size_t cap) {
+    int n;
+    if (buf == NULL || cap == 0) {
+        return 0;
+    }
+    n = snprintf(buf, cap, "%" PRIu64, v);
+    if (n < 0 || (size_t)n >= cap) {
+        return 0;
+    }
+    return (size_t)n;
+}
+
 size_t rt_format_f32(float v, char *buf, size_t cap) {
     int n;
     if (buf == NULL || cap < 4u) {
@@ -1008,6 +1074,97 @@ void rt_str_slice(const uint8_t *ptr, uint32_t len, int64_t start,
     if (out_len != NULL) {
         *out_len = (uint32_t)count;
     }
+}
+
+static void rt_str_from_text(const char *text, size_t len,
+                             const uint8_t **out_ptr, uint32_t *out_len) {
+    uint8_t *buf;
+    if (len > 65535u) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    if (len == 0) {
+        if (out_ptr != NULL) {
+            *out_ptr = NULL;
+        }
+        if (out_len != NULL) {
+            *out_len = 0;
+        }
+        return;
+    }
+    buf = (uint8_t *)rt_track_alloc(len);
+    if (buf == NULL) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    memcpy(buf, text, len);
+    if (out_ptr != NULL) {
+        *out_ptr = buf;
+    }
+    if (out_len != NULL) {
+        *out_len = (uint32_t)len;
+    }
+}
+
+void rt_str_from_bool(bool v, const uint8_t **out_ptr, uint32_t *out_len) {
+    char buf[16];
+    size_t n = rt_format_bool(v, buf, sizeof(buf));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_from_text(buf, n, out_ptr, out_len);
+}
+
+void rt_str_from_i32(int32_t v, const uint8_t **out_ptr, uint32_t *out_len) {
+    char buf[32];
+    size_t n = rt_format_i32(v, buf, sizeof(buf));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_from_text(buf, n, out_ptr, out_len);
+}
+
+void rt_str_from_i64(int64_t v, const uint8_t **out_ptr, uint32_t *out_len) {
+    char buf[32];
+    size_t n = rt_format_i64(v, buf, sizeof(buf));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_from_text(buf, n, out_ptr, out_len);
+}
+
+void rt_str_from_u32(uint32_t v, const uint8_t **out_ptr, uint32_t *out_len) {
+    char buf[32];
+    size_t n = rt_format_u32(v, buf, sizeof(buf));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_from_text(buf, n, out_ptr, out_len);
+}
+
+void rt_str_from_u64(uint64_t v, const uint8_t **out_ptr, uint32_t *out_len) {
+    char buf[32];
+    size_t n = rt_format_u64(v, buf, sizeof(buf));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_from_text(buf, n, out_ptr, out_len);
+}
+
+void rt_str_from_f32(float v, const uint8_t **out_ptr, uint32_t *out_len) {
+    char buf[64];
+    size_t n = rt_format_f32(v, buf, sizeof(buf));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_from_text(buf, n, out_ptr, out_len);
+}
+
+void rt_str_from_f64(double v, const uint8_t **out_ptr, uint32_t *out_len) {
+    char buf[64];
+    size_t n = rt_format_f64(v, buf, sizeof(buf));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_from_text(buf, n, out_ptr, out_len);
 }
 
 void rt_str_concat(const uint8_t *a_ptr, uint32_t a_len,

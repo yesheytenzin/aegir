@@ -23,6 +23,8 @@
 (builtin_type) @type.builtin
 (type (identifier) @type)
 (string_literal) @string
+(interpolated_string) @string
+(interp_text) @string
 (int_literal) @number
 (float_literal) @number
 (bool_literal) @constant.builtin

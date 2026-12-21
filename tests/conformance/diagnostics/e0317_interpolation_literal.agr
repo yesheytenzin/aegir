@@ -1,0 +1,7 @@
+// test: e0317_interpolation_literal
+// expect-error: E0317
+// expect-error-span: 5:24-5:34
+i32 main() {
+    str out = $"value {2147483648}";
+    return 0;
+}

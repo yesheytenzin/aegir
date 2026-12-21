@@ -61,6 +61,41 @@ All notable changes to Aegir are documented here. Versions use
   `spec/diagnostics.md`. Added 19 negative bootstrap fixtures (87 total with
   host/stage diagnostic parity); spec/features docs updated, stage1/stage2/
   stage3 C and stage2/stage3 binaries remain byte-identical.
+- Deferred string interpolation slice: `$"..."` interpolated string literals
+  with literal chunks using ordinary escapes (`\n`, `\t`, `\\`, `\"`, `\0`)
+  plus `{{`/`}}` brace escapes, and `{expression}` placeholders containing any
+  full Aegir expression (nested braces/strings/match expressions and nested
+  `$"..."` up to expression depth 256; empty `{}` is `E0203`, extra tokens such
+  as a `:2` format specifier are `E0202`, stray `}` is `E0101`, unterminated
+  literal/placeholder is `E0102`, bad escape is `E0104`, and total decoded
+  literal chunks over 65,535 bytes are `E0107`). Placeholder expressions are
+  checked with no contextual type: untyped integer/float forms default to
+  `i32`/`f64` (`E0317`/`E0353`), supported Copy scalar values are `str`,
+  `bool`, `i32`, `i64`, `u32`, `u64`, `f32`, `f64`, and other types are
+  `E0306` at the expression start. Values format deterministically using the
+  exact `print_*` canonical rules (raw `str` bytes, `true`/`false`, base-10
+  integers, canonical `nan`/`inf`/`-inf`/`-0` and `%.9g`/`%.17g` floats), with
+  no quoting/escaping/specifiers. Expressions evaluate exactly once
+  left-to-right; result length is bounded at 65,535 bytes and allocation or
+  formatting failure traps `R0013` at `$`. Literal-only interpolation lowers
+  to one static string (zero runtime allocation), a single `str` placeholder
+  is a zero-allocation view, and dynamic parts allocate one fresh buffer per
+  non-`str` conversion plus one per append; the optimizer folds constant
+  scalar conversions (`push_*` + `str_from` -> `push_str`) and literal
+  concatenations up to 65,535 bytes while preserving larger `R0013` bounds.
+  Interpolation in `const` initializers is `E0352` at `$` and in contracts
+  `E0333` at `$`; printf-style format macros/specifiers remain deferred
+  (`deferred.string_index_ops`). Implemented across lexer/token stream,
+  AST/parser/sema, IR lowering with appended bytecode opcode `str_from` and
+  verifier/analyzer/optimizer folding, VM, native C emitter with runtime
+  `rt_format_*`/`rt_str_from_*` helpers (additive ABI, no version bump),
+  Python reference interpreter, formatter token scanning/reindent
+  round-trip, lint/LSP/verifier AST walkers, tree-sitter grammar/queries/
+  corpus, grammar EBNF (two productions, 80 total), spec/features/budgets/
+  diagnostic/error/reference/runtime/ABI/optimizer/bootstrap/coverage docs,
+  and conformance, diagnostic, trap, optimizer, tool/formatter, LSP, and unit
+  tests. The bootstrap subset continues to exclude `$"..."`, and the stage0
+  source pin is refreshed.
 - Deferred string operator slice: string byte indexing `s[i]` and bytewise
   lexicographic ordering comparisons `< <= > >=` on `str`. `s[i]` requires a
   `str` base and `i64` index (`E0344` at `[` for a non-array/non-`str` base or
@@ -80,9 +115,11 @@ All notable changes to Aegir are documented here. Versions use
   Updated formatter/LSP round-trip and hover tests, tree-sitter corpus,
   EBNF/grammar prose, spec/features/budgets/diagnostic/error/reference/runtime/
   ABI/optimizer/bootstrap docs, and added conformance, diagnostic, trap,
-  optimizer, unit, tool, and LSP tests. String interpolation/format macros
-  remain deferred (`deferred.string_index_ops`); the bootstrap subset continues
-  to exclude the new string operators, and the stage0 source pin is refreshed.
+  optimizer, unit, tool, and LSP tests. At this slice string interpolation and
+  format macros remained deferred; the interpolation entry above accepts
+  `$"..."` and printf-style format macros/specifiers remain deferred
+  (`deferred.string_index_ops`). The bootstrap subset continues to exclude the
+  new string operators, and the stage0 source pin is refreshed.
 - Block-scope compile-time constants: `const NAME: Type = expr;` is now a
   `block_item` as well as a top-level declaration. Block constants are
   lexically scoped and shadowable (including module constants, outer block

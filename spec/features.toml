@@ -723,18 +723,18 @@ note = "Internal invariant failure cannot be triggered by a conforming source pr
 
 [[feature]]
 id = "diag.E0101"
-summary = "Invalid character / invalid UTF-8 / raw NUL / raw control in string / single & or |"
-spec = ["09.2", "01.10"]
+summary = "Invalid character / invalid UTF-8 / raw NUL / raw control in string / single & or | / stray } in interpolated string"
+spec = ["09.2", "01.10", "01.12"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0101_invalid_char.agr"]
+tests = ["tests/conformance/diagnostics/e0101_invalid_char.agr", "tests/conformance/diagnostics/e0101_interpolation_stray_brace.agr"]
 status = "accepted"
 
 [[feature]]
 id = "diag.E0102"
-summary = "Unterminated string literal"
-spec = ["09.2", "01.7"]
+summary = "Unterminated string literal (including interpolated literal/placeholder)"
+spec = ["09.2", "01.7", "01.12"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0102_unterminated_string.agr"]
+tests = ["tests/conformance/diagnostics/e0102_unterminated_string.agr", "tests/conformance/diagnostics/e0102_interpolation_unterminated.agr"]
 status = "accepted"
 
 [[feature]]
@@ -747,10 +747,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0104"
-summary = "Invalid string escape sequence"
-spec = ["09.2", "01.7"]
+summary = "Invalid string or interpolated literal escape sequence"
+spec = ["09.2", "01.7", "01.12"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0104_invalid_escape.agr"]
+tests = ["tests/conformance/diagnostics/e0104_invalid_escape.agr", "tests/conformance/diagnostics/e0104_interpolation_escape.agr"]
 status = "accepted"
 
 [[feature]]
@@ -771,10 +771,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0107"
-summary = "String literal decoded length above 65535 bytes"
-spec = ["09.2", "01.7"]
+summary = "String or interpolated literal decoded length/chunks above 65535 bytes"
+spec = ["09.2", "01.7", "01.12"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0107_string_too_long.agr"]
+tests = ["tests/conformance/diagnostics/e0107_string_too_long.agr", "tests/conformance/diagnostics/e0107_interpolation_too_long.agr"]
 status = "accepted"
 
 [[feature]]
@@ -787,18 +787,18 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0202"
-summary = "Expected token (delimiter, keyword, type, identifier, =, etc.)"
-spec = ["09.2", "02.7"]
+summary = "Expected token (delimiter, keyword, type, identifier, =, format specifier, etc.)"
+spec = ["09.2", "02.7", "02.14"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0202_expected_token.agr"]
+tests = ["tests/conformance/diagnostics/e0202_expected_token.agr", "tests/conformance/diagnostics/e0202_interpolation_format_spec.agr"]
 status = "accepted"
 
 [[feature]]
 id = "diag.E0203"
-summary = "Expected expression"
-spec = ["09.2", "02.7"]
+summary = "Expected expression (including empty interpolation placeholder)"
+spec = ["09.2", "02.7", "02.14"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0203_expected_expression.agr"]
+tests = ["tests/conformance/diagnostics/e0203_expected_expression.agr", "tests/conformance/diagnostics/e0203_interpolation_empty.agr"]
 status = "accepted"
 
 [[feature]]
@@ -811,10 +811,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0205"
-summary = "Implementation limit exceeded (file size, nesting, params)"
-spec = ["09.2", "02.6"]
+summary = "Implementation limit exceeded (file size, nesting, interpolation depth, params)"
+spec = ["09.2", "02.6", "01.12"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0205_limit_exceeded.agr", "tests/conformance/diagnostics/e0205_block_nesting.agr"]
+tests = ["tests/conformance/diagnostics/e0205_limit_exceeded.agr", "tests/conformance/diagnostics/e0205_block_nesting.agr", "tests/conformance/diagnostics/e0205_interpolation_depth.agr"]
 status = "accepted"
 
 [[feature]]
@@ -859,10 +859,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0306"
-summary = "Wrong argument type"
-spec = ["09.2", "03.3"]
+summary = "Wrong argument type (calls and unsupported interpolation value types)"
+spec = ["09.2", "03.3", "03.21"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0306_wrong_arg_type.agr"]
+tests = ["tests/conformance/diagnostics/e0306_wrong_arg_type.agr", "tests/conformance/diagnostics/e0306_interpolation_type.agr", "tests/conformance/diagnostics/e0306_interpolation_void.agr", "tests/conformance/diagnostics/e0306_interpolation_array.agr"]
 status = "accepted"
 
 [[feature]]
@@ -950,7 +950,7 @@ id = "diag.E0317"
 summary = "Integer literal out of range for its contextual type"
 spec = ["09.2", "03.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0317_literal_out_of_range.agr", "tests/conformance/diagnostics/e0317_neg_literal_range.agr", "tests/conformance/diagnostics/e0317_const_range.agr", "tests/conformance/diagnostics/e0317_block_const_range.agr", "tests/conformance/diagnostics/e0317_match_pattern_range.agr"]
+tests = ["tests/conformance/diagnostics/e0317_literal_out_of_range.agr", "tests/conformance/diagnostics/e0317_neg_literal_range.agr", "tests/conformance/diagnostics/e0317_const_range.agr", "tests/conformance/diagnostics/e0317_block_const_range.agr", "tests/conformance/diagnostics/e0317_match_pattern_range.agr", "tests/conformance/diagnostics/e0317_interpolation_literal.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1176,7 +1176,7 @@ id = "diag.E0333"
 summary = "Invalid contract expression, scope, or type"
 spec = ["13.5", "13.2", "13.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0333_contract_call.agr", "tests/conformance/diagnostics/e0333_contract_result_requires.agr", "tests/conformance/diagnostics/e0333_contract_decreases_bool.agr", "tests/conformance/diagnostics/e0333_contract_unknown_loop.agr", "tests/conformance/diagnostics/e0333_float_contract.agr", "tests/conformance/diagnostics/e0333_block_const_contract.agr"]
+tests = ["tests/conformance/diagnostics/e0333_contract_call.agr", "tests/conformance/diagnostics/e0333_contract_result_requires.agr", "tests/conformance/diagnostics/e0333_contract_decreases_bool.agr", "tests/conformance/diagnostics/e0333_contract_unknown_loop.agr", "tests/conformance/diagnostics/e0333_float_contract.agr", "tests/conformance/diagnostics/e0333_block_const_contract.agr", "tests/conformance/diagnostics/e0333_interpolation_contract.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1679,10 +1679,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.R0013"
-summary = "Allocation failed trap"
-spec = ["09.3", "07.7"]
+summary = "Allocation failed trap (buffers, str_concat, interpolation formatting/bounds)"
+spec = ["09.3", "07.7", "04.22"]
 grammar_rules = []
-tests = ["tests/conformance/runtime/trap_alloc.agr"]
+tests = ["tests/conformance/runtime/trap_alloc.agr", "tests/conformance/runtime/trap_interpolation_overflow.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1958,7 +1958,7 @@ id = "diag.E0352"
 summary = "Invalid module or block-scope constant declaration or use (non-constant initializer, cycle, unsupported constant type, compile-time trap, assignment to constant)"
 spec = ["09.2", "06.13", "04.21", "03.19"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0352_const_non_constant.agr", "tests/conformance/diagnostics/e0352_const_cycle.agr", "tests/conformance/diagnostics/e0352_const_overflow.agr", "tests/conformance/diagnostics/e0352_const_divzero.agr", "tests/conformance/diagnostics/e0352_const_assign.agr", "tests/conformance/diagnostics/e0352_const_type.agr", "tests/conformance/diagnostics/e0352_block_const_non_constant.agr", "tests/conformance/diagnostics/e0352_block_const_cycle.agr", "tests/conformance/diagnostics/e0352_block_const_overflow.agr", "tests/conformance/diagnostics/e0352_block_const_divzero.agr", "tests/conformance/diagnostics/e0352_block_const_assign.agr", "tests/conformance/diagnostics/e0352_block_const_type.agr"]
+tests = ["tests/conformance/diagnostics/e0352_const_non_constant.agr", "tests/conformance/diagnostics/e0352_const_cycle.agr", "tests/conformance/diagnostics/e0352_const_overflow.agr", "tests/conformance/diagnostics/e0352_const_divzero.agr", "tests/conformance/diagnostics/e0352_const_assign.agr", "tests/conformance/diagnostics/e0352_const_type.agr", "tests/conformance/diagnostics/e0352_block_const_non_constant.agr", "tests/conformance/diagnostics/e0352_block_const_cycle.agr", "tests/conformance/diagnostics/e0352_block_const_overflow.agr", "tests/conformance/diagnostics/e0352_block_const_divzero.agr", "tests/conformance/diagnostics/e0352_block_const_assign.agr", "tests/conformance/diagnostics/e0352_block_const_type.agr", "tests/conformance/diagnostics/e0352_interpolation_const.agr"]
 status = "accepted"
 
 # ---------------------------------------------------------------------------
@@ -1994,7 +1994,7 @@ id = "diag.E0353"
 summary = "Floating-point literal out of range for type"
 spec = ["09.2", "01.11", "03.3", "04.12"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0353_float_overflow_f32.agr", "tests/conformance/diagnostics/e0353_float_overflow_f64.agr", "tests/conformance/diagnostics/e0353_float_underflow_f32.agr", "tests/conformance/diagnostics/e0353_neg_float_overflow.agr"]
+tests = ["tests/conformance/diagnostics/e0353_float_overflow_f32.agr", "tests/conformance/diagnostics/e0353_float_overflow_f64.agr", "tests/conformance/diagnostics/e0353_float_underflow_f32.agr", "tests/conformance/diagnostics/e0353_neg_float_overflow.agr", "tests/conformance/diagnostics/e0353_interpolation_float.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2004,7 +2004,16 @@ spec = ["03.17", "04.18", "03.3", "04.7", "03.15", "04.17"]
 grammar_rules = []
 tests = ["tests/conformance/semantics/string_index.agr", "tests/conformance/semantics/string_ordering.agr", "tests/conformance/optimizer/string_ops_folding.agr", "tests/conformance/runtime/trap_string_index_oob.agr", "tests/conformance/runtime/trap_string_index_negative.agr", "tests/conformance/runtime/trap_string_index_empty.agr", "tests/conformance/diagnostics/e0344_string_index_base.agr", "tests/conformance/diagnostics/e0344_string_index_type.agr", "tests/conformance/diagnostics/e0344_string_index_i32.agr", "tests/conformance/diagnostics/e0344_string_index_assign.agr", "tests/conformance/diagnostics/e0314_string_order_mixed.agr", "tests/conformance/diagnostics/e0314_string_order_bool.agr"]
 status = "accepted"
-note = "VM/native/reference parity, optimizer literal folding, formatter round-trip, LSP hover, tree-sitter corpus, and unit coverage are in tests/run-tests.sh, tests/optimizer, tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, grammar/tree-sitter/test/corpus/string_ops.txt, and tests/unit/test_core.c. String interpolation and format macros remain deferred (deferred.string_index_ops)."
+note = "VM/native/reference parity, optimizer literal folding, formatter round-trip, LSP hover, tree-sitter corpus, and unit coverage are in tests/run-tests.sh, tests/optimizer, tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, grammar/tree-sitter/test/corpus/string_ops.txt, and tests/unit/test_core.c. String interpolation is accepted (semantics.string_interpolation); printf-style format macros/specifiers remain deferred (deferred.string_index_ops)."
+
+[[feature]]
+id = "semantics.string_interpolation"
+summary = "$\"...\" interpolated string literals: literal chunks with ordinary escapes plus {{/}} brace escapes, {expression} placeholders parsed as full expressions, typed str/bool/integer/float values formatted canonically like print_*, untyped literals default i32/f64, unsupported types E0306, literal-only static folding, and R0013 length/allocation bounds"
+spec = ["01.7", "01.12", "02.4", "02.14", "03.17", "03.21", "04.4", "04.21", "04.22", "09.2"]
+grammar_rules = ["interpolated_string", "interpolation"]
+tests = ["tests/conformance/semantics/string_interpolation.agr", "tests/conformance/semantics/string_interpolation_escapes.agr", "tests/conformance/semantics/string_interpolation_eval_order.agr", "tests/conformance/optimizer/string_interpolation_folding.agr", "tests/conformance/runtime/trap_interpolation_overflow.agr"]
+status = "accepted"
+note = "VM/native/reference parity, exact scalar formatting and evaluation order/count, literal-only static lowering, constant conversion/concat optimizer folding (<=65535), formatter round-trip, LSP hover/definition/completion inside placeholders, tree-sitter grammar/queries/corpus (grammar/tree-sitter/test/corpus/string_interpolation.txt), and unit coverage are in tests/run-tests.sh, tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, tests/unit/test_core.c, and grammar/tree-sitter. Printf-style format macros/specifiers remain deferred (deferred.string_index_ops)."
 
 [[feature]]
 id = "diag.E0354"
@@ -2090,12 +2099,12 @@ note = "Lexical reference locals (memory.reference_locals) and non-escaping refe
 
 [[feature]]
 id = "deferred.string_index_ops"
-summary = "String interpolation and format macros (string indexing and ordering comparisons are now accepted)"
+summary = "String format macros/printf-style format specifiers (string indexing, ordering, and $\"...\" interpolation are now accepted)"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "String indexing s[i] and ordering comparisons < <= > >= on str are accepted (semantics.string_index_ops); interpolation and format macros remain deferred."
+note = "String indexing s[i] and ordering comparisons < <= > >= on str (semantics.string_index_ops) and $\"...\" string interpolation (semantics.string_interpolation) are accepted; printf-style format macros/specifiers remain deferred."
 
 [[feature]]
 id = "packages.remote_sources"

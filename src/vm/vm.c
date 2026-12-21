@@ -598,6 +598,11 @@ static bool vm_do_builtin(VmState *vm, const Frame *fr, uint32_t bid,
     case BI_STR_CONCAT: {
         const uint8_t *p = NULL;
         uint32_t n = 0;
+        if ((uint64_t)args[0].v.str.len + (uint64_t)args[1].v.str.len >
+            65535u) {
+            *trap = VM_TRAP_R0013;
+            return false;
+        }
         rt_str_concat(args[0].v.str.data, args[0].v.str.len,
                       args[1].v.str.data, args[1].v.str.len, &p, &n);
         return vm_push(vm, make_str(p, n), trap);
@@ -2548,6 +2553,37 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
             }
             if (!vm_push(&vm, arr.v.agg->fields[(size_t)idxv.v.i64],
                          &trap)) {
+                goto finish;
+            }
+            break;
+        }
+        case BC_STR_FROM: {
+            TypeId src = (TypeId)ins.operand;
+            Value v;
+            const uint8_t *p = NULL;
+            uint32_t n = 0;
+            if (!vm_pop_typed(&vm, fr, src, &v, &trap)) {
+                goto finish;
+            }
+            if (src == TID_BOOL) {
+                rt_str_from_bool(v.v.b, &p, &n);
+            } else if (src == TID_I32) {
+                rt_str_from_i32(v.v.i32, &p, &n);
+            } else if (src == TID_I64) {
+                rt_str_from_i64(v.v.i64, &p, &n);
+            } else if (src == TID_U32) {
+                rt_str_from_u32(v.v.u32, &p, &n);
+            } else if (src == TID_U64) {
+                rt_str_from_u64(v.v.u64, &p, &n);
+            } else if (src == TID_F32) {
+                rt_str_from_f32(v.v.f32, &p, &n);
+            } else if (src == TID_F64) {
+                rt_str_from_f64(v.v.f64, &p, &n);
+            } else {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (!vm_push(&vm, make_str(p, n), &trap)) {
                 goto finish;
             }
             break;

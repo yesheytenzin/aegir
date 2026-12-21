@@ -151,6 +151,7 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "le_str",
     "gt_str",
     "ge_str",
+    "str_from",
 };
 
 const char *bc_op_name(BcOp op) {

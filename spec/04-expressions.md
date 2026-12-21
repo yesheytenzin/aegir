@@ -721,11 +721,11 @@ traps at runtime. The allowed forms are:
 * integer/bool casts `e as T` with §04.12 semantics (never trap).
 
 Anything else — calls, field access, indexing, array literals, struct
-literals/enum constructors, borrows, dereference, `?`, `spawn`, and references
-to local variables or parameters — is rejected with `E0352` at the
-construct's first token (a call reports at its callee identifier; a
-dereference reports at `*`; a local/parameter reference reports at its
-identifier).
+literals/enum constructors, borrows, dereference, `?`, `spawn`, interpolated
+string literals (`$"..."`, at `$`), and references to local variables or
+parameters — is rejected with `E0352` at the construct's first token (a call
+reports at its callee identifier; a dereference reports at `*`; a local/
+parameter reference reports at its identifier).
 
 Evaluation follows the runtime operators exactly, with two differences:
 because evaluation is at compile time, an operation that would trap at runtime
@@ -741,3 +741,80 @@ not evaluated and cannot produce a compile-time trap diagnostic. String
 constants cannot be concatenated or indexed at compile time (`str_concat` is
 a call and indexing is `E0352`); only string literals, other string constants,
 and comparisons (`== != < <= > >=`) between strings are constant string forms.
+
+
+## §04.22 Interpolated string evaluation
+
+An interpolated string literal `$"..."` (§01.12, §03.21) evaluates to a `str`
+byte sequence. Its parts are the decoded literal chunks and the placeholder
+expressions in source order.
+
+* **Evaluation order and count.** Literal chunks contribute their decoded
+  bytes without evaluation. Each placeholder expression is evaluated **exactly
+  once**, strictly left-to-right in source order (not right-to-left and never
+  re-evaluated), followed by formatting and appending its value before the
+  next part. There is no short-circuiting. If evaluating an expression traps,
+  its trap propagates and later expressions are not evaluated; if formatting,
+  appending, or allocation traps `R0013` while processing a part, later
+  expressions are likewise not evaluated.
+* **Formatting rules.** Each placeholder value is formatted with the exact
+  canonical text of the matching `print_*` builtin (§04.4), with no leading or
+  trailing delimiter, quoting, or escaping:
+  * `str`: the exact bytes of the string (length-delimited, including
+    embedded `0x00` and UTF-8 bytes); an empty string contributes zero bytes.
+  * `bool`: `true` or `false`.
+  * `i32`/`i64`: base-10 signed decimal, optional leading `-` for negative
+    values, no `+`, no leading zeros (`0` is `0`), full minimum/maximum range.
+  * `u32`/`u64`: base-10 unsigned decimal, no sign and no leading zeros.
+  * `f32`/`f64`: canonical text `nan` (any NaN), `inf`/`-inf`, `-0` for
+    negative zero, `0` for positive zero, otherwise C-locale `%.9g` (`f32`) or
+    `%.17g` (`f64`) exactly as `print_f32`/`print_f64` (§04.4). Formatting
+    never uses locale-dependent grouping or alternate forms.
+  The formatted scalar text is at most 24 bytes (integers up to 20, `f64`
+  canonical up to 24, `f32` up to 16, `bool` up to 5).
+* **Result construction and bounds.** The result is the concatenation of the
+  literal chunks and formatted placeholder values in source order. The total
+  byte length is the sum of those lengths. If at any append step the
+  cumulative length would exceed **65,535 bytes**, or if formatting or
+  allocation fails, the evaluation traps `R0013`
+  (`runtime error[R0013]: allocation failed`) at the interpolation literal's
+  `$` source position; the partial result is not observable. On success the
+  result length is `0 .. 65,535` bytes. No format-specifier parsing,
+  padding, precision, or runtime type tags exist.
+* **Allocation behavior.** The language exposes the following deterministic
+  costs (unoptimized VM/native/reference execution):
+  * A literal-only interpolated string (no placeholder expressions, including
+    `$""`) is compiled to a single static string literal: **zero** runtime
+    allocations and **zero** formatting work; its bound `<= 65,535` was
+    checked lexically (`E0107`).
+  * A single placeholder whose expression has type `str` yields that same
+    immutable `str` view: **zero** runtime allocations and no copy.
+  * Each placeholder value that is not `str` is formatted into a temporary
+    fixed-size stack buffer (64 bytes, no heap) and copied into one fresh
+    exact-length byte buffer (one allocation of its canonical text length,
+    `1 .. 24` bytes).
+  * Concatenating parts left-to-right allocates one fresh exact-length byte
+    buffer per append (one fresh buffer of the combined length per additional
+    nonempty part; empty literal chunks are skipped). For `P` nonempty parts
+    with `S` non-`str` placeholder values, unoptimized evaluation performs
+    exactly `S + max(0, P - 1)` fresh byte allocations; every `str` value and
+    literal chunk is immutable and no result buffer is mutated after
+    creation. Buffers have the same process-lifetime/runtime-arena retention
+    as `str_concat`/`str_slice` storage (§03.17).
+  * An optimizing backend MAY constant-fold an interpolated literal whose
+    placeholder expressions are compile-time constants (or a concatenation of
+    constant string pieces) into one static string literal when the combined
+    length is `<= 65,535` and no compile-time trap occurs; folded evaluation
+    allocates nothing. Folding MUST NOT remove an interpolation whose combined
+    length exceeds 65,535 bytes (its `R0013` trap is preserved), and never
+    changes the bytes or evaluation order of non-constant expressions.
+* **Trap location.** `R0013` raised by interpolation formatting or
+  concatenation carries the source position of the opening `$` of the
+  interpolated literal as its instruction location; traps raised while
+  evaluating a placeholder expression keep that expression's own location.
+* **No other traps.** Interpolation introduces no arithmetic, bounds, or
+  assertion checks of its own; only `R0013` (size/allocation) and traps from
+  evaluating placeholder expressions can occur.
+
+Example: `$"n={n + 1}, ok={flag}, f={1.5}"` with `n=2`, `flag=true` yields
+`n=3, ok=true, f=1.5`; `$"{{{x}}}"` with `x = 7` yields `{7}`.

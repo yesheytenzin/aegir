@@ -33,7 +33,10 @@ String bytes are stored in a process-lifetime/allocated buffer with explicit
 length; `str` values are immutable views. Arbitrary string bytes (including
 NUL) are valid; `rt_str_eq` compares lengths+bytes; `rt_str_cmp` compares
 unsigned bytes lexicographically (shorter prefix first); `rt_str_byte`/`s[i]`
-return `0..255` at a byte offset (out-of-range traps `R0011`).
+return `0..255` at a byte offset (out-of-range traps `R0011`). Interpolated
+string literals `$"..."` lower to `str_from` (canonical scalar formatting into
+one exact-length fresh buffer) plus `str_concat` calls, with total length
+bounded at 65,535 bytes (`R0013` otherwise).
 
 ## Runtime symbols (ABI 5)
 
@@ -46,11 +49,14 @@ never trap, canonical NaN results), casts,
 traps (`rt_trap`, `rt_trap_at`),
 trap frame/location registration (`rt_frame_enter`, `rt_frame_exit`,
 `rt_set_loc`), printing (`rt_print_i32`, `rt_print_f32`, `rt_print_f64`
-with `rt_format_f32`/`rt_format_f64`, `rt_print_str`, `rt_print_nl`,
-`rt_eprint_*`), allocation/strings/buffers (`rt_str_concat`, `rt_str_slice`,
-`rt_str_cmp`, `rt_str_eq`, `rt_str_byte_fast`, `rt_str_from_i64`,
-`rt_buf_new`, `rt_buf_reserve`, `rt_buf_free`,
-`rt_slot_load`, `rt_slot_store`, `rt_alloc`), concurrency (`rt_chan_*`,
+with the shared `rt_format_bool`/`rt_format_i32`/`rt_format_i64`/
+`rt_format_u32`/`rt_format_u64`/`rt_format_f32`/`rt_format_f64` helpers,
+`rt_print_str`, `rt_print_nl`, `rt_eprint_*`), allocation/strings/buffers
+(`rt_str_concat`, `rt_str_slice`, `rt_str_cmp`, `rt_str_eq`,
+`rt_str_byte_fast`, `rt_str_from_i64`, `rt_str_from_bool`/`_i32`/`_i64`/
+`_u32`/`_u64`/`_f32`/`_f64` interpolation conversions, `rt_buf_new`,
+`rt_buf_reserve`, `rt_buf_free`, `rt_slot_load`, `rt_slot_store`, `rt_alloc`),
+concurrency (`rt_chan_*`,
 `rt_mutex_*`, `rt_atomic_*`, `rt_thread_*`), and FFI argument/return bridging
 helpers. `rt_abi_check(int version)` aborts/reports on mismatch.
 

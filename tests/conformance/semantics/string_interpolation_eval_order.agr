@@ -1,0 +1,18 @@
+// test: string interpolation evaluation order and count
+// expect: 12a1b2c
+// expect: 3434
+// expect: 5611
+i32 side(i32 v) {
+    print_i32(v);
+    return v;
+}
+i32 main() {
+    str out = $"a{side(1)}b{side(2)}c";
+    print_str(out);
+    print_nl();
+    print_str($"{side(3)}{side(4)}");
+    print_nl();
+    print_str($"{side(5) + side(6)}");
+    print_nl();
+    return 0;
+}

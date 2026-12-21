@@ -39,7 +39,10 @@ type-inference binding syntax.
   underflow to zero is `E0353`; `-0.0` is negative zero (`spec/01.11`).
 * Boolean literals are `true`/`false`. String literals use double quotes with
   escapes `\n \t \\ \" \0`; max decoded length 65,535 bytes (`E0107`), raw
-  newlines/controls or bad escapes are `E0102`/`E0104`/`E0101`.
+  newlines/controls or bad escapes are `E0102`/`E0104`/`E0101`. Interpolated
+  string literals `$"..."` add literal chunks with the same escapes plus
+  `{{`/`}}` brace escapes and `{expression}` placeholders (§01.12, §04.22);
+  `$` elsewhere is `E0101`.
 * Punctuation/operators: `( ) { } [ ] ; , . : :: = => + - * / % ! ~ == != < <= > >= && || & | ^ << >> ? @`,
   plus compound-assignment operators `+= -= *= /= %= &= |= ^= <<= >>=`.
   No `++`, `--`, `->`, `:=`, `&&=`, `||=`, or `>>>`. Generic
@@ -225,6 +228,18 @@ i32 main() {
   operands are `E0314`.
 * `assert(bool)->void` traps `R0012` on false.
 * `eprint_str(str)`/`eprint_nl()` write to stderr unbuffered.
+* **String interpolation `$"..."`** (§01.12, §03.21, §04.22): literal text uses
+  ordinary escapes; `{{`/`}}` emit literal braces; `{expr}` inserts one
+  expression. Supported values are `str`, `bool`, integers, and floats
+  formatted exactly like the matching `print_*` builtin (no specifiers/padding
+  and no quoting/escaping of `str` bytes); untyped literals default to
+  `i32`/`f64`; other types are `E0306` at the expression. Expressions evaluate
+  exactly once left-to-right. Literal-only interpolation folds to one static
+  `str`; dynamic interpolation allocates one fresh buffer per non-`str` value
+  and per append, trapping `R0013` if the result exceeds 65,535 bytes or
+  allocation/formatting fails. Interpolation is rejected in `const`
+  initializers (`E0352`) and contract clauses (`E0333`). Printf-style format
+  macros/specifiers remain deferred.
 * `buf_new()->buf`, `buf_reserve(buf,i64)->void` (negative `R0010`,
   overflow/OOM `R0013`), `buf_free(buf)->void`,
   `slot_get_opt[T](buf,i64,i64)->Option[T]`, `slot_try_push[T](buf,i64,i64,T)->i64`,
@@ -446,6 +461,6 @@ See `spec/03-types.md` §03.9, `spec/04-expressions.md` §04.14, and
 
 Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, trait/interface
 constraints and methods, non-Copy generic collections, reference
-fields/payloads and aggregate reference storage, string interpolation/format
-macros, raw pointer/string/slice/callback FFI, ownership transfer, generic
-concurrency payloads, and scoped threads.
+fields/payloads and aggregate reference storage, printf-style string format
+macros/specifiers, raw pointer/string/slice/callback FFI, ownership transfer,
+generic concurrency payloads, and scoped threads.

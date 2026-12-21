@@ -864,6 +864,76 @@ static void lower_expr(Lower *l, Expr *e) {
     case EX_MATCH:
         lower_match_expr(l, e);
         break;
+    case EX_INTERP: {
+        size_t i;
+        bool have_expr = false;
+        size_t total = 0;
+        for (i = 0; i < e->u.interp.nparts; i++) {
+            InterpPart *part = &e->u.interp.parts[i];
+            if (part->is_expr) {
+                have_expr = true;
+            } else {
+                if (part->len > BC_MAX_STRING_LEN - total) {
+                    lower_fail("interpolated literal exceeds 65535 bytes");
+                }
+                total += part->len;
+            }
+        }
+        if (!have_expr) {
+            uint8_t *tmp = NULL;
+            uint32_t idx;
+            if (total > 0) {
+                size_t off = 0;
+                tmp = (uint8_t *)malloc(total);
+                if (tmp == NULL) {
+                    lower_fail("out of memory while lowering");
+                }
+                for (i = 0; i < e->u.interp.nparts; i++) {
+                    InterpPart *part = &e->u.interp.parts[i];
+                    if (part->len > 0) {
+                        memcpy(tmp + off, part->data, part->len);
+                        off += part->len;
+                    }
+                }
+            }
+            idx = add_string(l, tmp, total);
+            free(tmp);
+            set_loc(l, e->span.offset);
+            (void)emit(l, BC_PUSH_STR, idx, 0);
+            break;
+        }
+        {
+            bool have = false;
+            for (i = 0; i < e->u.interp.nparts; i++) {
+                InterpPart *part = &e->u.interp.parts[i];
+                if (!part->is_expr) {
+                    uint32_t idx;
+                    if (part->len == 0) {
+                        continue;
+                    }
+                    idx = add_string(l, part->data, part->len);
+                    set_loc(l, e->span.offset);
+                    (void)emit(l, BC_PUSH_STR, idx, 0);
+                } else {
+                    Expr *pe = part->expr;
+                    lower_expr(l, pe);
+                    if (pe->resolved_type != TID_STR) {
+                        set_loc(l, e->span.offset);
+                        (void)emit(l, BC_STR_FROM,
+                                   (uint32_t)pe->resolved_type, 0);
+                    }
+                }
+                if (have) {
+                    set_loc(l, e->span.offset);
+                    (void)emit(l, BC_CALL_BUILTIN,
+                               (uint32_t)BI_STR_CONCAT, 0);
+                } else {
+                    have = true;
+                }
+            }
+        }
+        break;
+    }
     case EX_TRY: {
         TypeId en_ty = (TypeId)e->try_enum_type;
         TypeId ret_ty = (TypeId)e->try_ret_type;
