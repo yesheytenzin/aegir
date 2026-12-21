@@ -1283,15 +1283,6 @@ void rt_mutex_swap(RtMutex *m, const void *in, void *out) {
 
 /* Atomic ordering codes: 0 relaxed, 1 acquire, 2 release, 3 acq_rel,
  * 4 seq_cst. */
-struct RtAtomic {
-    _Atomic uint64_t v64;
-    _Atomic uint32_t v32;
-    uint32_t width; /* 8, 32, or 64 */
-    pthread_mutex_t wmu;
-    pthread_cond_t wcond;
-    uint64_t wake_gen;
-};
-
 static uint64_t rt_atomic_mask(uint32_t width) {
     if (width == 8u) {
         return UINT64_C(0xFF);
@@ -1305,17 +1296,17 @@ static uint64_t rt_atomic_mask(uint32_t width) {
 static uint64_t rt_atomic_raw_load(RtAtomic *a, int order) {
     if (a->width == 64u) {
         switch (order) {
-        case 0: return (uint64_t)__atomic_load_n(&a->v64, __ATOMIC_RELAXED);
-        case 1: return (uint64_t)__atomic_load_n(&a->v64, __ATOMIC_ACQUIRE);
-        case 4: return (uint64_t)__atomic_load_n(&a->v64, __ATOMIC_SEQ_CST);
+        case 0: return (uint64_t)atomic_load_explicit(&a->v64, memory_order_relaxed);
+        case 1: return (uint64_t)atomic_load_explicit(&a->v64, memory_order_acquire);
+        case 4: return (uint64_t)atomic_load_explicit(&a->v64, memory_order_seq_cst);
         default: break;
         }
     } else {
         uint32_t v;
         switch (order) {
-        case 0: v = __atomic_load_n(&a->v32, __ATOMIC_RELAXED); break;
-        case 1: v = __atomic_load_n(&a->v32, __ATOMIC_ACQUIRE); break;
-        case 4: v = __atomic_load_n(&a->v32, __ATOMIC_SEQ_CST); break;
+        case 0: v = atomic_load_explicit(&a->v32, memory_order_relaxed); break;
+        case 1: v = atomic_load_explicit(&a->v32, memory_order_acquire); break;
+        case 4: v = atomic_load_explicit(&a->v32, memory_order_seq_cst); break;
         default: rt_trap_detail(RT_TRAP_R0000, "invalid atomic load ordering");
         }
         return (uint64_t)v & rt_atomic_mask(a->width);
@@ -1327,17 +1318,17 @@ static void rt_atomic_raw_store(RtAtomic *a, uint64_t bits, int order) {
     bits &= rt_atomic_mask(a->width);
     if (a->width == 64u) {
         switch (order) {
-        case 0: __atomic_store_n(&a->v64, bits, __ATOMIC_RELAXED); return;
-        case 2: __atomic_store_n(&a->v64, bits, __ATOMIC_RELEASE); return;
-        case 4: __atomic_store_n(&a->v64, bits, __ATOMIC_SEQ_CST); return;
+        case 0: atomic_store_explicit(&a->v64, bits, memory_order_relaxed); return;
+        case 2: atomic_store_explicit(&a->v64, bits, memory_order_release); return;
+        case 4: atomic_store_explicit(&a->v64, bits, memory_order_seq_cst); return;
         default: break;
         }
     } else {
         uint32_t v = (uint32_t)bits;
         switch (order) {
-        case 0: __atomic_store_n(&a->v32, v, __ATOMIC_RELAXED); return;
-        case 2: __atomic_store_n(&a->v32, v, __ATOMIC_RELEASE); return;
-        case 4: __atomic_store_n(&a->v32, v, __ATOMIC_SEQ_CST); return;
+        case 0: atomic_store_explicit(&a->v32, v, memory_order_relaxed); return;
+        case 2: atomic_store_explicit(&a->v32, v, memory_order_release); return;
+        case 4: atomic_store_explicit(&a->v32, v, memory_order_seq_cst); return;
         default: break;
         }
     }
@@ -1349,21 +1340,21 @@ static uint64_t rt_atomic_raw_add(RtAtomic *a, uint64_t delta, int order) {
     delta &= mask;
     if (a->width == 64u) {
         switch (order) {
-        case 0: return (uint64_t)__atomic_fetch_add(&a->v64, delta, __ATOMIC_RELAXED);
-        case 1: return (uint64_t)__atomic_fetch_add(&a->v64, delta, __ATOMIC_ACQUIRE);
-        case 2: return (uint64_t)__atomic_fetch_add(&a->v64, delta, __ATOMIC_RELEASE);
-        case 3: return (uint64_t)__atomic_fetch_add(&a->v64, delta, __ATOMIC_ACQ_REL);
-        case 4: return (uint64_t)__atomic_fetch_add(&a->v64, delta, __ATOMIC_SEQ_CST);
+        case 0: return (uint64_t)atomic_fetch_add_explicit(&a->v64, delta, memory_order_relaxed);
+        case 1: return (uint64_t)atomic_fetch_add_explicit(&a->v64, delta, memory_order_acquire);
+        case 2: return (uint64_t)atomic_fetch_add_explicit(&a->v64, delta, memory_order_release);
+        case 3: return (uint64_t)atomic_fetch_add_explicit(&a->v64, delta, memory_order_acq_rel);
+        case 4: return (uint64_t)atomic_fetch_add_explicit(&a->v64, delta, memory_order_seq_cst);
         default: break;
         }
     } else if (a->width == 32u) {
         uint32_t d = (uint32_t)delta;
         switch (order) {
-        case 0: return (uint64_t)__atomic_fetch_add(&a->v32, d, __ATOMIC_RELAXED);
-        case 1: return (uint64_t)__atomic_fetch_add(&a->v32, d, __ATOMIC_ACQUIRE);
-        case 2: return (uint64_t)__atomic_fetch_add(&a->v32, d, __ATOMIC_RELEASE);
-        case 3: return (uint64_t)__atomic_fetch_add(&a->v32, d, __ATOMIC_ACQ_REL);
-        case 4: return (uint64_t)__atomic_fetch_add(&a->v32, d, __ATOMIC_SEQ_CST);
+        case 0: return (uint64_t)atomic_fetch_add_explicit(&a->v32, d, memory_order_relaxed);
+        case 1: return (uint64_t)atomic_fetch_add_explicit(&a->v32, d, memory_order_acquire);
+        case 2: return (uint64_t)atomic_fetch_add_explicit(&a->v32, d, memory_order_release);
+        case 3: return (uint64_t)atomic_fetch_add_explicit(&a->v32, d, memory_order_acq_rel);
+        case 4: return (uint64_t)atomic_fetch_add_explicit(&a->v32, d, memory_order_seq_cst);
         default: break;
         }
     }
@@ -1379,29 +1370,24 @@ static uint64_t rt_atomic_raw_cas(RtAtomic *a, uint64_t expected,
         uint64_t exp = expected;
         switch (order) {
         case 0:
-            (void)__atomic_compare_exchange_n(&a->v64, &exp, desired, 0,
-                                              __ATOMIC_RELAXED,
-                                              __ATOMIC_RELAXED);
+            (void)atomic_compare_exchange_strong_explicit(&a->v64, &exp, desired, memory_order_relaxed,
+                                              memory_order_relaxed);
             return exp;
         case 1:
-            (void)__atomic_compare_exchange_n(&a->v64, &exp, desired, 0,
-                                              __ATOMIC_ACQUIRE,
-                                              __ATOMIC_ACQUIRE);
+            (void)atomic_compare_exchange_strong_explicit(&a->v64, &exp, desired, memory_order_acquire,
+                                              memory_order_acquire);
             return exp;
         case 2:
-            (void)__atomic_compare_exchange_n(&a->v64, &exp, desired, 0,
-                                              __ATOMIC_RELEASE,
-                                              __ATOMIC_RELAXED);
+            (void)atomic_compare_exchange_strong_explicit(&a->v64, &exp, desired, memory_order_release,
+                                              memory_order_relaxed);
             return exp;
         case 3:
-            (void)__atomic_compare_exchange_n(&a->v64, &exp, desired, 0,
-                                              __ATOMIC_ACQ_REL,
-                                              __ATOMIC_ACQUIRE);
+            (void)atomic_compare_exchange_strong_explicit(&a->v64, &exp, desired, memory_order_acq_rel,
+                                              memory_order_acquire);
             return exp;
         case 4:
-            (void)__atomic_compare_exchange_n(&a->v64, &exp, desired, 0,
-                                              __ATOMIC_SEQ_CST,
-                                              __ATOMIC_SEQ_CST);
+            (void)atomic_compare_exchange_strong_explicit(&a->v64, &exp, desired, memory_order_seq_cst,
+                                              memory_order_seq_cst);
             return exp;
         default: break;
         }
@@ -1410,29 +1396,24 @@ static uint64_t rt_atomic_raw_cas(RtAtomic *a, uint64_t expected,
         uint32_t des = (uint32_t)desired;
         switch (order) {
         case 0:
-            (void)__atomic_compare_exchange_n(&a->v32, &exp, des, 0,
-                                              __ATOMIC_RELAXED,
-                                              __ATOMIC_RELAXED);
+            (void)atomic_compare_exchange_strong_explicit(&a->v32, &exp, des, memory_order_relaxed,
+                                              memory_order_relaxed);
             return (uint64_t)exp & mask;
         case 1:
-            (void)__atomic_compare_exchange_n(&a->v32, &exp, des, 0,
-                                              __ATOMIC_ACQUIRE,
-                                              __ATOMIC_ACQUIRE);
+            (void)atomic_compare_exchange_strong_explicit(&a->v32, &exp, des, memory_order_acquire,
+                                              memory_order_acquire);
             return (uint64_t)exp & mask;
         case 2:
-            (void)__atomic_compare_exchange_n(&a->v32, &exp, des, 0,
-                                              __ATOMIC_RELEASE,
-                                              __ATOMIC_RELAXED);
+            (void)atomic_compare_exchange_strong_explicit(&a->v32, &exp, des, memory_order_release,
+                                              memory_order_relaxed);
             return (uint64_t)exp & mask;
         case 3:
-            (void)__atomic_compare_exchange_n(&a->v32, &exp, des, 0,
-                                              __ATOMIC_ACQ_REL,
-                                              __ATOMIC_ACQUIRE);
+            (void)atomic_compare_exchange_strong_explicit(&a->v32, &exp, des, memory_order_acq_rel,
+                                              memory_order_acquire);
             return (uint64_t)exp & mask;
         case 4:
-            (void)__atomic_compare_exchange_n(&a->v32, &exp, des, 0,
-                                              __ATOMIC_SEQ_CST,
-                                              __ATOMIC_SEQ_CST);
+            (void)atomic_compare_exchange_strong_explicit(&a->v32, &exp, des, memory_order_seq_cst,
+                                              memory_order_seq_cst);
             return (uint64_t)exp & mask;
         default: break;
         }
@@ -1455,11 +1436,11 @@ RtAtomic *rt_atomic_create_typed(uint64_t initial_bits, uint32_t width) {
         rt_trap_detail(RT_TRAP_R0000, "atomic wait init failed");
     }
     if (width == 64u) {
-        __atomic_store_n(&a->v64, initial_bits, __ATOMIC_SEQ_CST);
+        atomic_store_explicit(&a->v64, initial_bits, memory_order_seq_cst);
     } else {
-        __atomic_store_n(&a->v32,
+        atomic_store_explicit(&a->v32,
                          (uint32_t)(initial_bits & rt_atomic_mask(width)),
-                         __ATOMIC_SEQ_CST);
+                         memory_order_seq_cst);
     }
     return (RtAtomic *)rt_register(a);
 }

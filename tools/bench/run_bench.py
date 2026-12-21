@@ -96,7 +96,7 @@ def make_medium_package(root, modules=40):
     )
     for i in range(modules):
         (mods / f"m{i}.agr").write_text(
-            f"i32 m{i}(i32 x) {{ return x + 1; }}\n", encoding="utf-8"
+            f"pub i32 m{i}(i32 x) {{ return x + 1; }}\n", encoding="utf-8"
         )
     lines = [f"import mods::m{i};" for i in range(modules)]
     lines.append("i32 main() {")
@@ -144,7 +144,7 @@ def make_dep_dag(root, deps=10):
             f'name = "dep{i}"\nversion = "0.1.0"\n', encoding="utf-8"
         )
         (d / f"dep{i}.agr").write_text(
-            f"i32 dep{i}_value() {{\n    return {i + 1};\n}}\n",
+            f"pub i32 dep{i}_value() {{\n    return {i + 1};\n}}\n",
             encoding="utf-8",
         )
         main_lines.append(f"import dep{i};")
@@ -261,7 +261,7 @@ def measure_compile(lang, td_path, budgets, iterations):
         for k in range(iterations):
             mod = pkg / "mods" / "m0.agr"
             mod.write_text(
-                f"i32 m0(i32 x) {{ return x + {2 + k}; }}\n", encoding="utf-8"
+                f"pub i32 m0(i32 x) {{ return x + {2 + k}; }}\n", encoding="utf-8"
             )
             r = timed_median_ms([lang, "build", "-o", str(mbin)],
                                 cwd=str(pkg), iters=1)

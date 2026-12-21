@@ -20,6 +20,7 @@ fn main() {
         let mut mix = v.wrapping_mul(2654435761).wrapping_add(r & 255);
         for k in 0..256u64 {
             mix = mix.wrapping_mul(131).wrapping_add(key as u64).wrapping_add(k);
+            mix ^= mix >> 7;
         }
         acc = acc.wrapping_add(mix);
         match map_find(&keys, key) {

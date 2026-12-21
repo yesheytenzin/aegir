@@ -36,6 +36,7 @@ int main(void) {
         uint64_t mix = v * UINT64_C(2654435761) + (r & 255);
         for (uint64_t k = 0; k < 256; k++) {
             mix = mix * 131 + (uint64_t)key + k;
+            mix ^= mix >> 7;
         }
         acc += mix;
         if (map_insert(&m, key, (int64_t)(r & 255))) acc += 1000000;

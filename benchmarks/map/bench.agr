@@ -21,6 +21,7 @@ i32 main() {
         u64 k = 0;
         while (k < 256) {
             mix = mix * 131 + (key as u64) + k;
+            mix = mix ^ (mix >> 7);
             k += 1;
         }
         acc = acc + mix;

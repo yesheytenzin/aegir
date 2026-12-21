@@ -2669,8 +2669,14 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 case BI_ATOMIC_LOAD_ORD: {
                     int order = ins.operand == (uint32_t)BI_ATOMIC_LOAD
                                     ? 4 : (int)aux;
-                    buf_fmt(b, "    { uint64_t ag_b = rt_atomic_load_ord(ag_s[%u].atomic, %d);\n",
-                            base, order);
+                    unsigned aw = emit_atomic_width(t);
+                    if (aw == 0u) {
+                        analysis_free(&an);
+                        *err = "invalid atomic payload type";
+                        return false;
+                    }
+                    buf_fmt(b, "    { uint64_t ag_b = rt_atomic_load_inl(ag_s[%u].atomic, %d, %uu);\n",
+                            base, order, aw);
                     emit_assign_bits(b, "ag_b", base, mod, t);
                     buf_str(b, "    }\n");
                     break;
@@ -2679,20 +2685,32 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 case BI_ATOMIC_STORE_ORD: {
                     int order = ins.operand == (uint32_t)BI_ATOMIC_STORE
                                     ? 4 : (int)aux;
+                    unsigned aw = emit_atomic_width(t);
+                    if (aw == 0u) {
+                        analysis_free(&an);
+                        *err = "invalid atomic payload type";
+                        return false;
+                    }
                     buf_str(b, "    { uint64_t ag_b = ");
                     emit_scalar_bits_expr(b, base + 1u, mod, t);
-                    buf_fmt(b, ";\n      rt_atomic_store_ord(ag_s[%u].atomic, ag_b, %d); }\n",
-                            base, order);
+                    buf_fmt(b, ";\n      rt_atomic_store_inl(ag_s[%u].atomic, ag_b, %d, %uu); }\n",
+                            base, order, aw);
                     break;
                 }
                 case BI_ATOMIC_ADD:
                 case BI_ATOMIC_ADD_ORD: {
                     int order = ins.operand == (uint32_t)BI_ATOMIC_ADD
                                     ? 4 : (int)aux;
+                    unsigned aw = emit_atomic_width(t);
+                    if (aw == 0u) {
+                        analysis_free(&an);
+                        *err = "invalid atomic payload type";
+                        return false;
+                    }
                     buf_str(b, "    { uint64_t ag_b = ");
                     emit_scalar_bits_expr(b, base + 1u, mod, t);
-                    buf_fmt(b, ";\n      uint64_t ag_r = rt_atomic_add_ord(ag_s[%u].atomic, ag_b, %d);\n",
-                            base, order);
+                    buf_fmt(b, ";\n      uint64_t ag_r = rt_atomic_add_inl(ag_s[%u].atomic, ag_b, %d, %uu);\n",
+                            base, order, aw);
                     emit_assign_bits(b, "ag_r", base, mod, t);
                     buf_str(b, "    }\n");
                     break;
@@ -2701,12 +2719,18 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 case BI_ATOMIC_CAS_ORD: {
                     int order = ins.operand == (uint32_t)BI_ATOMIC_CAS
                                     ? 4 : (int)aux;
+                    unsigned aw = emit_atomic_width(t);
+                    if (aw == 0u) {
+                        analysis_free(&an);
+                        *err = "invalid atomic payload type";
+                        return false;
+                    }
                     buf_str(b, "    { uint64_t ag_b = ");
                     emit_scalar_bits_expr(b, base + 1u, mod, t);
                     buf_str(b, "; uint64_t ag_d = ");
                     emit_scalar_bits_expr(b, base + 2u, mod, t);
-                    buf_fmt(b, ";\n      uint64_t ag_r = rt_atomic_cas_ord(ag_s[%u].atomic, ag_b, ag_d, %d);\n",
-                            base, order);
+                    buf_fmt(b, ";\n      uint64_t ag_r = rt_atomic_cas_inl(ag_s[%u].atomic, ag_b, ag_d, %d, %uu);\n",
+                            base, order, aw);
                     emit_assign_bits(b, "ag_r", base, mod, t);
                     buf_str(b, "    }\n");
                     break;
