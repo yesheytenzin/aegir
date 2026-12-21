@@ -1,0 +1,11 @@
+// test: for loop decreases must strictly decrease after step
+// expect: 0
+// expect-exit: 101
+// expect-stderr: runtime error[R0009]: decreases violation
+i32 main() {
+    for (i32 i = 0; i < 3; i = i + 1) decreases 5; {
+        print_i32(i);
+        print_nl();
+    }
+    return 0;
+}

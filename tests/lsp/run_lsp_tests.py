@@ -787,6 +787,63 @@ i32 main() {
               {"n", "k", "loop", "do"}.issubset(labels),
               f"labels={sorted(labels)[:30]}")
         c.notify("textDocument/didClose", {"textDocument": {"uri": loop_uri}})
+        # 10e. Defer and for loop contracts: diagnostics, hover, definition, keywords.
+        defer_text = (
+            "i32 f(i32 n) requires n >= 0;\n"
+            "{\n"
+            "    i32 s = 0;\n"
+            "    for (i32 i = 0; i < n; i += 1) invariant i <= n; decreases n - i; {\n"
+            "        defer { s = s + i; }\n"
+            "        defer print_i32(s);\n"
+            "    }\n"
+            "    return s;\n"
+            "}\n"
+            "i32 main() { print_i32(f(4)); print_nl(); return 0; }\n"
+        )
+        defer_path = td / "defer_for.agr"
+        defer_path.write_text(defer_text, encoding="utf-8")
+        defer_uri = f"file://{defer_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": defer_uri, "languageId": "aegir", "version": 1,
+            "text": defer_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == defer_uri)
+        check("defer-for-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        dlines = defer_text.splitlines()
+        clause_line = next(i for i, l in enumerate(dlines) if "decreases n - i" in l)
+        n_col = dlines[clause_line].index("n - i")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": defer_uri},
+            "position": {"line": clause_line, "character": n_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-for-clause-param", "local `n`" in hv and "i32" in hv, repr(r))
+        defer_line = next(i for i, l in enumerate(dlines) if "defer { s = s + i" in l)
+        s_col = dlines[defer_line].index("s = s")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": defer_uri},
+            "position": {"line": defer_line, "character": s_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-defer-local", "local `s`" in hv and "i32" in hv, repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": defer_uri},
+            "position": {"line": clause_line, "character": n_col},
+        })
+        res = r.get("result")
+        check("definition-for-clause-param", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line", -1) == 0,
+              repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": defer_uri},
+            "position": {"line": clause_line, "character": 8},
+        })
+        labels = {it.get("label") for it in (r.get("result") or {}).get("items", [])}
+        check("completion-defer-keyword",
+              {"defer", "for", "invariant", "decreases"}.issubset(labels),
+              f"labels={sorted(labels)[:30]}")
+        c.notify("textDocument/didClose", {"textDocument": {"uri": defer_uri}})
         # 10d. Match extensions: hover/definition inside match expression arms/guards.
         match_text = (
             "enum E { A, B(i32) }\n"

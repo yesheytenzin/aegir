@@ -1,0 +1,10 @@
+// test: for break exits without post-iteration contract checks
+// expect: 0
+i32 main() {
+    for (i32 i = 0; i < 3; i += 1) invariant i == 0; decreases 1; {
+        print_i32(i);
+        print_nl();
+        break;
+    }
+    return 0;
+}

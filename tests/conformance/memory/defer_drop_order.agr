@@ -1,0 +1,34 @@
+// test: defer and destructor cleanup execute interleaved in reverse registration order
+// expect: body drop2 D2 D1 drop1 
+// expect: breakDef drop3 
+// expect: retDef drop4 9
+struct Res { i32 id; }
+drop Res {
+    print_str("drop");
+    print_i32(self.id);
+    print_str(" ");
+}
+i32 helper() {
+    Res _r = Res { id: 4 };
+    defer print_str("retDef ");
+    return 9;
+}
+i32 main() {
+    {
+        Res _a = Res { id: 1 };
+        defer print_str("D1 ");
+        defer print_str("D2 ");
+        Res _b = Res { id: 2 };
+        print_str("body ");
+    }
+    print_nl();
+    loop {
+        Res _c = Res { id: 3 };
+        defer print_str("breakDef ");
+        break;
+    }
+    print_nl();
+    print_i32(helper());
+    print_nl();
+    return 0;
+}

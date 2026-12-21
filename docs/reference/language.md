@@ -20,9 +20,9 @@ type-inference binding syntax.
   block comments (`E0103` if unterminated).
 * Identifiers are ASCII `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, max 255
   bytes (`E0105`); `_` alone is valid.
-* **38 reserved keywords:** `void bool i32 i64 u32 u64 f32 f64 str chan mutex
-  atomic`, `true false`, `if else while for loop do return break continue`,
-  `struct enum match mut as`, `extern spawn`, `drop unchecked`,
+* **39 reserved keywords:** `void bool i32 i64 u32 u64 f32 f64 str chan mutex
+  atomic`, `true false`, `if else while for loop do defer return break
+  continue`, `struct enum match mut as`, `extern spawn`, `drop unchecked`,
   `requires ensures invariant decreases`, `import const`.
   `Thread` and `buf` are predeclared type identifiers (not keywords);
   `Option`/`Result` come from the auto-imported prelude. Builtin function
@@ -258,7 +258,10 @@ i32 main() {
 * `for (init; cond; step) stmt`: `init` is a local declaration or empty `;`,
   `cond` is required and `bool`, `step` is optional (lvalue assignment,
   compound assignment, or expression, no trailing `;`); `continue` jumps to
-  `step`. `for` loop contract clauses remain deferred.
+  `step`. `for` accepts the same `invariant`/`decreases` loop clauses after
+  its header `)`; entry checks run after `init` and before the first condition,
+  and post-iteration checks run after `step` and before the next condition;
+  `break` skips post checks.
 * `loop stmt` is an unconditional infinite loop (`break` exits; `continue`
   starts the next iteration).
 * `do { ... } while (cond);` executes its required block body at least once,
@@ -269,6 +272,15 @@ i32 main() {
   `break name;`/`continue name;` targeting an enclosing labeled loop. A
   duplicate active label, unknown label, or label before a non-loop statement
   is `E0354`; control clauses on `loop`/`do` are rejected with `E0355`.
+* `defer statement` (direct block item only; keyword `defer`) registers its
+  statement/block to run at the end of the innermost enclosing block scope in
+  reverse registration order, interleaved with destructors. Deferred bodies
+  run on block exit, `return`, `break`/`continue`, and `?` (after `ensures` on
+  function exit), run per loop iteration when in a loop body block, read outer
+  values at execution time, and do not run on traps. A deferred body may not
+  transfer control out (`return`/`?`/`break`/`continue` targeting outside),
+  may not reference non-Copy outer locals/params, and `defer` outside a direct
+  block item is `E0357`.
 * `match (scrutinee) { pattern [if guard] => stmt ... }` is an exhausted
   statement over an enum/bool/integer scrutinee; patterns include `_`, bool
   and integer literals (including negative), and `Enum::Variant` with payload
@@ -292,8 +304,8 @@ i32 main() {
 ### Contracts
 
 Functions may carry `requires expr;`/`ensures expr;` clauses after the
-parameter list; only `while` loops may carry `invariant expr;`/`decreases
-expr;` (contracts on `loop`/`do` are `E0355`; `for` contracts are deferred).
+parameter list; `while` and `for` loops may carry `invariant expr;`/`decreases
+expr;` (contracts on `loop`/`do` are `E0355`).
 Clauses are pure boolean/integer linear expressions over parameters/locals and
 `result`/`old(param)` in `ensures` (`E0333` for invalid fragments/types/scope).
 Runtime checks always run: failures trap `R0006` (precondition), `R0007`
@@ -459,7 +471,7 @@ values or an unguarded `_` (integers require an unguarded `_`), else `E0325`.
 See `spec/03-types.md` §03.9, `spec/04-expressions.md` §04.14, and
 `spec/05-statements.md` §05.12.
 
-Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, trait/interface
+Still deferred: `goto`/general statement labels, `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, trait/interface
 constraints and methods, non-Copy generic collections, reference
 fields/payloads and aggregate reference storage, printf-style string format
 macros/specifiers, raw pointer/string/slice/callback FFI, ownership transfer,

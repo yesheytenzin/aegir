@@ -56,7 +56,7 @@ explicitly.
 | Semantic (M3 contracts) | [E0333](#E0333) |
 | Semantic (constants) | [E0352](#E0352) |
 | Semantic (floats) | [E0353](#E0353) |
-| Semantic (loop forms) | [E0354](#E0354) [E0355](#E0355) |
+| Semantic (loop forms/defer) | [E0354](#E0354) [E0355](#E0355) [E0357](#E0357) |
 | Semantic (match extensions) | [E0356](#E0356) |
 | Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) |
 
@@ -3474,15 +3474,14 @@ Expected output: `1`.
 
 Spec: §02.13, §05.8, §05.15, §05.16.
 
-### <a id="E0355"></a>E0355 — contracts are only supported on while loops
+### <a id="E0355"></a>E0355 — contracts are only supported on while and for loops
 
-**Base message:** `contracts are only supported on while loops`
+**Base message:** `contracts are only supported on while and for loops`
 
 **Meaning:** an `invariant` or `decreases` loop contract clause appears on a
 `loop` or `do ... while` statement (directly after `loop`/`do`, or after
-`while (condition)` for `do`). Only `while` supports loop contract clauses in
-this slice; `for` loop contracts remain deferred. Reported at the clause
-keyword (`invariant` or `decreases`).
+`while (condition)` for `do`). Only `while` and `for` support loop contract
+clauses. Reported at the clause keyword (`invariant` or `decreases`).
 
 **When it fires:** during parsing when a loop-clause keyword follows `loop`,
 follows `do`, or follows a `do ... while (condition)` header.
@@ -3498,7 +3497,7 @@ i32 main() {
 }
 ```
 
-**Fix:** put the loop contract on a `while` statement, or remove it.
+**Fix:** put the loop contract on a `while` or `for` statement, or remove it.
 
 ```agr
 i32 main() {
@@ -3513,7 +3512,7 @@ i32 main() {
 
 Expected output: `3`.
 
-Spec: §05.7, §05.15, §05.16, §13.3.
+Spec: §05.7, §05.13, §05.15, §05.16, §13.3.
 
 ### <a id="E0356"></a>E0356 — match arm type mismatch
 
@@ -3562,6 +3561,56 @@ Expected output:
 
 Spec: §03.9, §04.14, §05.12.
 
+### <a id="E0357"></a>E0357 — invalid defer statement
+
+**Base message:** `invalid defer statement`
+
+**Meaning:** a `defer` statement is invalid: it appears outside direct
+block-item position (an unbraced control-flow body, match arm, `for`
+initializer, or as the unbraced body of another `defer`), a deferred body
+contains `return`, `?`, or `break`/`continue` targeting a loop outside that
+deferred body, or the deferred body references a non-Copy local or parameter
+declared outside that deferred body. Reported at the `defer` keyword for
+misplacement, at the control-transfer keyword (`return`/`break`/`continue`) or
+`?` token for control transfers, and at the referenced identifier for a
+non-Copy outer reference.
+
+**When it fires:** during parsing for misplaced `defer`, and during semantic
+checking of a deferred body for control transfers or outer non-Copy
+references.
+
+**Trigger:**
+
+```agr,expect_error=E0357
+i32 main() {
+    defer return 1;
+    return 0;
+}
+```
+
+**Fix:** place `defer` directly in a block and keep the deferred body free of
+transfers that leave it, referencing only Copy outer bindings (or locals
+declared inside the deferred block).
+
+```agr
+i32 main() {
+    i32 n = 1;
+    {
+        defer { print_i32(n); print_nl(); }
+        n = 2;
+    }
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+2
+```
+
+Spec: §02.14, §05.17.
+
 ### <a id="E0347"></a>E0347 — removed or changed syntax
 
 **Base message:** `removed or changed syntax`
@@ -3570,10 +3619,11 @@ Spec: §03.9, §04.14, §05.12.
 later milestone. In M5 this detects M0–M3 source using `for` or `import` as a
 variable, parameter, field, or function name; those keywords were reserved in
 `0.5.0-m4`. Module constants also reserve `const`, production safety reserves
-`drop`/`unchecked`, floats reserve `f32`/`f64`, and loop forms reserve
-`loop`/`do`, so identifiers using those names report `E0347` with a rename
-hint. The detail names the keyword (and version/migration guide where
-applicable).
+`drop`/`unchecked`, floats reserve `f32`/`f64`, loop forms reserve
+`loop`/`do`, and defer reserves `defer`, so identifiers using those names
+report `E0347` with a rename hint. `goto` remains an ordinary identifier in
+this lane (goto is deferred). The detail names the keyword (and
+version/migration guide where applicable).
 
 **Trigger:** `i32 for = 1;` (M3-valid identifier in M4+).
 

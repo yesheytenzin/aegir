@@ -72,9 +72,9 @@ module.exports = grammar({
 
     _statement: $ => choice($.block, $.if_stmt, $.while_stmt, $.for_stmt,
                             $.loop_stmt, $.do_stmt, $.match_stmt,
-                            $.unchecked_stmt, $.return_stmt, $.break_stmt,
-                            $.continue_stmt, $.assign_stmt, $.expr_stmt,
-                            $.empty_stmt),
+                            $.unchecked_stmt, $.defer_stmt, $.return_stmt,
+                            $.break_stmt, $.continue_stmt, $.assign_stmt,
+                            $.expr_stmt, $.empty_stmt),
 
     loop_label: $ => seq($.identifier, ":"),
 
@@ -94,13 +94,14 @@ module.exports = grammar({
                       $._expression, ")", ";"),
 
     unchecked_stmt: $ => seq("unchecked", $.string_literal, $.block),
+    defer_stmt: $ => seq("defer", $._statement),
 
     for_stmt: $ => seq(optional($.loop_label), "for", "(",
                        choice($.local_decl, ";"),
                        $._expression, ";",
                        optional(choice(seq($.lvalue, choice("=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="), $._expression),
                                        $._expression)),
-                       ")", $._statement),
+                       ")", repeat($.loop_clause), $._statement),
 
     match_stmt: $ => prec(1, seq("match", "(", $._expression, ")", "{",
                                  repeat($.match_arm), "}")),

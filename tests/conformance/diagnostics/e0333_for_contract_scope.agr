@@ -1,0 +1,7 @@
+// test: e0333_for_contract_scope
+// expect-error: E0333
+i32 main() {
+    for (i32 i = 0; i < 2; i = i + 1) invariant missing; {
+    }
+    return 0;
+}

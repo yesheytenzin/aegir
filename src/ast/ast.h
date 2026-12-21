@@ -356,7 +356,8 @@ typedef enum StmtKind {
     ST_UNCHECKED,
     ST_CONST,
     ST_LOOP,
-    ST_DO_WHILE
+    ST_DO_WHILE,
+    ST_DEFER
 } StmtKind;
 
 typedef enum PatternKind {
@@ -458,6 +459,8 @@ struct Stmt {
             Expr *cond;
             Stmt *step;
             Stmt *body;
+            ContractClause *clauses;
+            size_t nclauses;
             size_t kw_offset;
             Ident label;
             bool has_label;
@@ -486,6 +489,9 @@ struct Stmt {
             bool has_label;
             uint32_t loop_id;
         } do_s;
+        struct {
+            Stmt *body;
+        } defer_s;
     } u;
 };
 

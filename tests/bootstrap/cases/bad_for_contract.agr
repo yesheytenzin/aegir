@@ -1,0 +1,11 @@
+// bootstrap-expect-error: E0203
+// bootstrap-expect-span: 7:39
+// bootstrap-expect-message: expected expression
+// bootstrap-host-accepts
+// test: bootstrap subset rejects for loop contracts (host accepts)
+i32 main() {
+    for (i32 i = 0; i < 2; i = i + 1) invariant i <= 2; {
+        i = i;
+    }
+    return 0;
+}

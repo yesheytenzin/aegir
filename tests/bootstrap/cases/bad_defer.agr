@@ -1,0 +1,9 @@
+// bootstrap-expect-error: E0303
+// bootstrap-expect-span: 7:5
+// bootstrap-expect-message: unknown type
+// bootstrap-host-accepts
+// test: bootstrap subset rejects defer statements (host accepts)
+i32 main() {
+    defer print_nl();
+    return 0;
+}

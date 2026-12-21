@@ -1,0 +1,6 @@
+// test: e0357_defer_misplaced
+// expect-error: E0357
+i32 main() {
+    if (true) defer print_nl();
+    return 0;
+}

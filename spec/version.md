@@ -58,10 +58,11 @@ Versions use `MAJOR.MINOR.PATCH-mN` for pre-1.0 milestone builds:
     M5 initially added no keywords/grammar; production safety extends the
     surface, deferred declarations add module-scope and block-scope `const` declarations, the
     float slice adds `f32`/`f64` types and float literals, deferred loop
-    forms add `loop`/`do`, labeled loops, and `E0354`/`E0355`, and match
+    forms add `loop`/`do`, labeled loops, and `E0354`/`E0355`, match
     extensions add match expressions, wildcard/bool/integer patterns, and
-    guards (38 keywords, 78 grammar productions, 43 builtins, 71 compile
-    diagnostics).
+    guards, and the defer/for-contracts slice adds `defer`, `defer_stmt`, and
+    `E0356`/`E0357` (39 keywords, 79 grammar productions, 43 builtins, 72
+    compile diagnostics).
   * **Diagnostics/warnings:** `E0347` ("removed or changed syntax") with a
     migration hint for M0–M3 identifiers `for`/`import` reserved in
     `0.5.0-m4`; lint warning `W0200` ("use of deprecated item") with structured
@@ -109,38 +110,42 @@ destructors/RAII, move-out of aggregate fields, annotated `unchecked` blocks
 with `lang audit`/waivers, `@repr(c)` layout attributes, exported `extern "C"`
 definitions with generated C headers, and `stdlib/sync` RAII guards. The
 version string remains `0.6.0-m5` until the milestone integration bumps the
-lane; diagnostics `E0348`–`E0356`, keywords `drop`/`unchecked`/`const`/`f32`/`f64`/
-`loop`/`do`, and grammar productions `attribute`/`drop_decl`/`unchecked_stmt`/
-`const_decl`/`float_literal`/`match_expr`/`match_expr_arm`/`loop_label`/
-`loop_stmt`/`do_stmt` are recorded in `spec/diagnostics.md`,
-`spec/01-lexical.md`, and `grammar/grammar.ebnf`. The deferred declarations
-feature accepts immutable module-scope and lexically scoped block-scope
-`const NAME: Type = expr;` declarations, the float vertical slice adds
-IEEE-754 `f32`/`f64` types, decimal float literals, arithmetic/comparison/cast
-semantics, FFI/layout support, and `print_f32`/`print_f64` (with mutable
-globals and non-extern prototypes still deferred), the deferred loop-forms
-slice accepts `loop statement`, `do block while (condition);`, and loop labels
-with labeled `break`/`continue` on `while`/`for`/`loop`/`do`
-(`spec/05-statements.md` §05.8, §05.15–§05.16; `goto`, `defer`, and `for` loop
-contracts remain deferred, and the bootstrap subset still excludes the new
-loop forms), and match extensions accept match expressions,
-wildcard `_`/bool/integer patterns, and guards with `E0356` for
-match-expression arm type mismatches (`spec/03-types.md` §03.9,
-`spec/04-expressions.md` §04.14, `spec/05-statements.md` §05.12). The deferred
-string slice accepts byte indexing `s[i]` (`i64` index, `i32` byte result,
-`R0011` bounds) and bytewise lexicographic ordering `< <= > >=` on `str`
-(reusing `E0344`/`E0314`), and accepts `$"..."` string interpolation with
-canonical print-style scalar formatting, typed placeholders (`E0306` for
-unsupported types), static literal/entry limits, and `R0013` runtime length/
-allocation bounds (`spec/01-lexical.md` §01.12, `spec/03-types.md` §03.21,
+lane; diagnostics `E0348`–`E0357`, keywords `drop`/`unchecked`/`const`/`f32`/`f64`/
+`loop`/`do`/`defer`, and grammar productions `attribute`/`drop_decl`/
+`unchecked_stmt`/`const_decl`/`float_literal`/`match_expr`/`match_expr_arm`/
+`loop_label`/`loop_stmt`/`do_stmt`/`defer_stmt` are recorded in
+`spec/diagnostics.md`, `spec/01-lexical.md`, and `grammar/grammar.ebnf`. The
+deferred declarations feature accepts immutable module-scope and lexically
+scoped block-scope `const NAME: Type = expr;` declarations, the float vertical
+slice adds IEEE-754 `f32`/`f64` types, decimal float literals,
+arithmetic/comparison/cast semantics, FFI/layout support, and `print_f32`/
+`print_f64` (with mutable globals and non-extern prototypes still deferred),
+the loop-forms slice accepts `loop statement`, `do block while (condition);`,
+and loop labels with labeled `break`/`continue` on `while`/`for`/`loop`/`do`
+(`spec/05-statements.md` §05.8, §05.15–§05.16), the defer/for-contracts slice
+accepts `defer statement` as a direct block item (`spec/02-grammar.md`
+§02.15, `spec/05-statements.md` §05.17) and `invariant`/`decreases` clauses
+on `for` loops (`spec/05-statements.md` §05.13, `spec/contracts.md` §13.3),
+while `goto` remains deferred (`spec/00-overview.md` §00.6) and the bootstrap
+subset still excludes the new loop forms, `defer`, and `for` contracts. Match
+extensions accept match expressions, wildcard `_`/bool/integer patterns, and
+guards with `E0356` for match-expression arm type mismatches
+(`spec/03-types.md` §03.9, `spec/04-expressions.md` §04.14,
+`spec/05-statements.md` §05.12). The deferred string slice accepts byte
+indexing `s[i]` (`i64` index, `i32` byte result, `R0011` bounds) and bytewise
+lexicographic ordering `< <= > >=` on `str` (reusing `E0344`/`E0314`), and
+accepts `$"..."` string interpolation with canonical print-style scalar
+formatting, typed placeholders (`E0306` for unsupported types), static
+literal/entry limits, and `R0013` runtime length/allocation bounds
+(`spec/01-lexical.md` §01.12, `spec/03-types.md` §03.21,
 `spec/04-expressions.md` §04.22), while printf-style format macros/specifiers
-remain deferred (`spec/00-overview.md` §00.6); see
+remain deferred (`spec/00-overview.md` §00.6). The production-track tooling
+slice adds the versioned `lang.fmt.toml` formatter config (`schema = 1`,
+optional `line_width`, discovery/precedence per `spec/tooling.md` §17.1) and
+updated source-only editor packages (Vim syntax, Helix, VS Code TextMate
+fallback, Zed, Emacs) covering the current language surface; see
 `spec/06-declarations.md` §06.13, `spec/04-expressions.md` §04.21, and
-`spec/diagnostics.md`. The production-track tooling slice adds the versioned
-`lang.fmt.toml` formatter config (`schema = 1`, optional `line_width`,
-discovery/precedence per `spec/tooling.md` §17.1) and updated source-only
-editor packages (Vim syntax, Helix, VS Code TextMate fallback, Zed, Emacs)
-covering the current language surface.
+`spec/diagnostics.md`.
 
 ## §V.4 Change history
 
@@ -151,7 +156,7 @@ covering the current language surface.
 | `0.3.0-m2` | 2026-12-17 | M2: verified bytecode/IR v3 with function names/flags and place-stores, native AOT C backend (`lang build`, `lang run --release`, `--emit=c|ir`, `--link`), `librt` runtime ABI, `extern "C"` value-only FFI (E0330), OS-thread concurrency (`spawn`/`Thread`/`chan`/`mutex`/`atomic`, E0331–E0332, R0004–R0005), cheap verified optimizer with identity check elision, fuzzing/property/golden/benchmark/TSan gates, 25 keywords/21 builtins/52 diagnostics/6 traps, updated grammar/spec/docs. |
 | `0.4.0-m3` | 2026-12-18 | M3: contracts (`requires`/`ensures`/`invariant`/`decreases`, E0333, R0006–R0009) with source-located trap stack frames, bytecode v4 line/col tables and `contract_check`, `lang verify` with built-in/external solver, obligation IDs/hashes, waivers, cache, counterexamples, JSON output; `#line`/DWARF debug info and gdb tooling, `-v`/JSON stage timing, JSON diagnostics, security threat model/limits/regression suite, CI/release engineering and mirrored local gates; 29 keywords/58 grammar productions/53 diagnostics/10 traps, updated grammar/spec/docs. |
 | `0.5.0-m4` | 2026-12-18 | M4: modules/imports and package loader, prelude `Option`/`Result`, arrays/indexing, `for`, string builtins, `assert`, `buf`/slot primitives, generics, nested aggregates, E0340–E0346, R0010–R0013; in-language stdlib (`core`, `io`, `math`, `os`, `testing`, `text::string`, `collections::{vec,map,set}`); tools `fmt`/`lint`/`doc`/`test`/`lsp`/`bench` and package commands (`add`/`remove`/`update`/`tree`/`fetch`/`vendor`) with manifest/lock/vendor/offline and content-addressed build cache; lint warnings W0101–W0106/W0199; tree-sitter grammar + editor configs; examples/benchmarks/docs/CI updates; 31 keywords/63 grammar productions/34 builtins/60 diagnostics/14 traps/7 warnings. |
-| `0.6.0-m5` | 2026-12-18 | M5: stability policy (`docs/reference/stability.md`, `spec/compatibility.md`), deprecation marker/`W0200`/`E0347`, `lang fix` codemods, compatibility corpus, migration 0.6.0-m5; agent ergonomics (uniform JSON diagnostics, `version`/`run --json` envelopes, determinism/suggestions/agent harness, complexity report); community/process docs/templates and tested onboarding; five file/arg builtins (39 total), bytecode v6/ABI 4; real self-hosting subset compiler `bootstrap/` with pinned stage0, stage1/stage2/stage3 fixpoint equality, dual stdlib subset, parity tests, and retirement criteria (`spec/bootstrap.md`); 71 compile diagnostics (including E0408, reference locals/non-escaping returns, E0352 module constants, E0353 float literal range, E0354/E0355 loop forms, and E0356 match arm type), 78 grammar productions (including match expressions/guards and loop forms), 14 traps, 8 warnings, 8 prelude items; deferred string interpolation adds `$"..."` with canonical scalar formatting, typed placeholders (`E0306`), `R0013` bounds, and two grammar productions (80 total). |
+| `0.6.0-m5` | 2026-12-18 | M5: stability policy (`docs/reference/stability.md`, `spec/compatibility.md`), deprecation marker/`W0200`/`E0347`, `lang fix` codemods, compatibility corpus, migration 0.6.0-m5; agent ergonomics (uniform JSON diagnostics, `version`/`run --json` envelopes, determinism/suggestions/agent harness, complexity report); community/process docs/templates and tested onboarding; five file/arg builtins (39 total), bytecode v6/ABI 4; real self-hosting subset compiler `bootstrap/` with pinned stage0, stage1/stage2/stage3 fixpoint equality, dual stdlib subset, parity tests, and retirement criteria (`spec/bootstrap.md`); 72 compile diagnostics (including E0408, reference locals/non-escaping returns, E0352 module constants, E0353 float literal range, E0354/E0355 loop forms, E0356 match arm type, and E0357 defer statement), 81 grammar productions (including match expressions/guards, loop forms, interpolation, and defer_stmt), 14 traps, 8 warnings, 8 prelude items. |
 
 ## §V.5 Section numbering stability
 

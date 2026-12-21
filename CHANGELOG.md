@@ -96,6 +96,46 @@ All notable changes to Aegir are documented here. Versions use
   and conformance, diagnostic, trap, optimizer, tool/formatter, LSP, and unit
   tests. The bootstrap subset continues to exclude `$"..."`, and the stage0
   source pin is refreshed.
+- Loop-control-flow completion: `defer` statements and `for` loop contracts.
+  `defer` is a new reserved keyword and `defer_stmt` (`defer statement`) is a
+  direct block item whose body runs at exit of the innermost enclosing block
+  scope in reverse registration order, interleaved with destructors by
+  registration order, on normal fall-through, `return`, `break`/`continue`,
+  and `?` (after `ensures` on function exit), once per loop iteration for
+  loop-body blocks, with late value reads; traps abort immediately and do not
+  run remaining defers/destructors, including traps inside a deferred body.
+  Deferred bodies may not transfer control out (`return`/`?` or
+  `break`/`continue` targeting outside the body), may not reference non-Copy
+  outer locals/params, and misplaced `defer` (unbraced body/arm/initializer)
+  is rejected; all invalid cases report new registered `E0357` at exact spans
+  (`defer` keyword, jump keyword/`?`, or offending identifier). `for` loops
+  now accept existing `invariant`/`decreases` `loop_clause` syntax after the
+  header with `while`-matching runtime and static-verification behavior:
+  `init` runs first, entry checks run before the first condition test,
+  post-iteration checks run after `step` (after body/`continue`) before the
+  next condition, `break` skips post checks, `R0008`/`R0009` trap locations
+  agree, and proof extraction/generalized preservation handles `for` init/step
+  and obligations. Implemented across lexer/keywords, AST, parser, sema
+  (defer restrictions plus `for` clause slots/checks/move state), IR lowering
+  (unified LIFO cleanup entries emitting defer bodies/drop calls at exits and
+  `for` clause checks; no new opcodes/bytecode version/ABI change), VM/native
+  C backend behavior via existing instructions, Python reference interpreter
+  (parser, sema, scoped cleanup entries, `for` clause runtime/checking),
+  verifier/proof extraction, optimizer/equivalence fixtures, formatter
+  round-trip, lint/LSP walkers and completion keywords, tree-sitter
+  grammar/queries/corpus, and grammar EBNF (`defer_stmt`, `for_stmt` clauses).
+  Updated normative spec (new §02.14, §05.17; `for` contracts in §05.13,
+  §13.3; drop/defer ordering in §07.9; deferred §00.6 now only `goto`),
+  feature matrix/budgets, diagnostic registry/error/reference/migration/
+  complexity/bootstrap/pipeline docs, and tests: defer order/control-flow/
+  drop/trap/optimizer parity, `for` contract pass/fail/entry/continue/break/
+  verify/optimizer, negative E0357/E0333/E0347/E0355 diagnostics, unit, tool
+  formatter/lint, LSP hover/definition/completion, tree-sitter corpus, and
+  docs examples. `goto` remains deferred with documented rationale
+  (function-wide label namespace, CFG move/drop/borrow/cleanup dataflow and
+  guaranteed-return/lowering support beyond structured control flow); the
+  bootstrap subset continues to exclude `defer` and `for` loop contracts, and
+  the stage0 source pin was refreshed.
 - Deferred string operator slice: string byte indexing `s[i]` and bytewise
   lexicographic ordering comparisons `< <= > >=` on `str`. `s[i]` requires a
   `str` base and `i64` index (`E0344` at `[` for a non-array/non-`str` base or

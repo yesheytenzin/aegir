@@ -40,8 +40,9 @@ Constraints when editing `bootstrap/`:
 
 * The source must stay within the bootstrap subset (`spec/bootstrap.md`
   §19.1): no generics/type parameters, reference fields/payloads or stored
-  references in aggregates, `loop`/`do ... while` and loop labels/labeled
-  jumps, mutable globals and module/block-scope constants, bitwise/shift
+  references in aggregates, `loop`/`do ... while`, loop labels/labeled jumps,
+  `defer`, `for` loop contracts, mutable globals and module/block-scope
+  constants, bitwise/shift
   operators, floats, or closures. Contracts, enums/`match`, value-only
   `extern "C"`, `spawn`/`Thread`, `drop`/`unchecked`, compound assignment,
   reference locals/borrows, non-escaping reference returns, and borrow/move

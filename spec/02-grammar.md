@@ -18,9 +18,10 @@ authoritative and this file is defective. Terminal spellings are defined in
   | top-level item | `struct` starts `struct_decl`; `enum` starts `enum_decl`; `extern` starts `extern_decl`; `drop` starts `drop_decl`; `const` starts `const_decl`; `builtin_type`, `&`, `IDENT IDENT` or other type-start identifier shapes start `function_decl`; any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
   | after function `)` | zero or more `requires`/`ensures` clauses (`contract_clause`) precede the body block |
   | after while `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
-  | block item | `const` starts `const_decl`; `IDENT ":"` starts a labeled loop (`loop_label`; the next token MUST be `while`, `for`, `loop`, or `do`, else `E0354`); a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `for`, `loop`, `do`, `match`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
-  | statement (non-block body of `if`/`else`/`while`/`for`/`loop`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204` |
-  | after `loop` / `do` keyword | `invariant`/`decreases` are rejected with `E0355` at the clause keyword (contracts are `while`-only); otherwise `loop` takes a `statement` and `do` requires a `block` followed by `while ( expression ) ;` |
+  | after for `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
+  | block item | `const` starts `const_decl`; `defer` starts `defer_stmt`; `IDENT ":"` starts a labeled loop (`loop_label`; the next token MUST be `while`, `for`, `loop`, or `do`, else `E0354`); a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `for`, `loop`, `do`, `match`, `unchecked`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
+  | statement (non-block body of `if`/`else`/`while`/`for`/`loop`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204`; a `defer` statement here is `E0357` (defer is valid only as a direct block item) |
+  | after `loop` / `do` keyword | `invariant`/`decreases` are rejected with `E0355` at the clause keyword (contracts are supported on `while` and `for` only); otherwise `loop` takes a `statement` and `do` requires a `block` followed by `while ( expression ) ;` |
   | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; `match "("` is `match_expr`; other `IDENT` is an identifier expression; integer/float/string/bool literals and `(` select themselves |
   | match arm pattern | `_` is the wildcard pattern; `true`/`false` are bool patterns; an integer literal or `-` integer literal is an integer pattern; `IDENT "::"` is an enum pattern; any other token is `E0201` |
   | unary expression | leading `-`, `!`, `~`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
@@ -28,6 +29,7 @@ authoritative and this file is defective. Terminal spellings are defined in
   | top-level `@` | `@` starts the declaration attribute `@repr(c)` before `struct` (§11.4); any other attribute is `E0351` |
   | top-level `drop` | `drop` starts `drop_decl` (`drop Type { ... }`, §07.9) |
   | statement `unchecked` | `unchecked` starts `unchecked_stmt` (`unchecked "annotation" block`, §05.14) |
+  | block item `defer` | `defer` starts `defer_stmt` (`defer statement`, §05.17); outside direct block-item position it is `E0357` |
   | labeled loop | `IDENT ":"` immediately followed by `while`, `for`, `loop`, or `do` attaches a loop label; any other following token is `E0354` at the label identifier (§05.8) |
 
 * Function calls are syntactically `IDENT "(" ... ")"` only. There are no
@@ -60,7 +62,9 @@ authoritative and this file is defective. Terminal spellings are defined in
 * The block `{ ... }` is a statement and a controlled statement. A declaration
   (`local_decl` or `const_decl`) is a `block_item` only; it cannot be the
   unbraced body of `if`, `else`, `while`, `for`, or `loop`, or an unbraced
-  match arm body.
+  match arm body. A `defer_stmt` is likewise accepted only as a direct block
+  item (it is `E0357` in an unbraced body, match arm, or nested statement
+  position; wrap it in `{ ... }`).
 * A `match` statement is a statement; a `match` expression is a primary
   expression whose arms carry expressions separated by commas. Statement arms
   are separated only by the end of their `statement`; no commas are written
@@ -127,8 +131,9 @@ builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
 block          = "{" , { block_item } , "}" ;
 block_item     = statement | local_decl | const_decl ;
 statement      = block | if_stmt | while_stmt | for_stmt | loop_stmt
-               | do_stmt | match_stmt | return_stmt | break_stmt
-               | continue_stmt | assign_stmt | expr_stmt | empty_stmt ;
+               | do_stmt | match_stmt | unchecked_stmt | defer_stmt
+               | return_stmt | break_stmt | continue_stmt | assign_stmt
+               | expr_stmt | empty_stmt ;
 local_decl     = type , identifier , "=" , expression , ";" ;
 if_stmt        = "if" , "(" , expression , ")" , statement , [ "else" , statement ] ;
 loop_label     = identifier , ":" ;
@@ -136,8 +141,14 @@ while_stmt     = [ loop_label ] , "while" , "(" , expression , ")" ,
                  { loop_clause } , statement ;
 loop_clause    = ( "invariant" | "decreases" ) , expression , ";" ;
 loop_stmt      = [ loop_label ] , "loop" , statement ;
+for_stmt       = [ loop_label ] , "for" , "(" , ( local_decl | ";" ) ,
+                 expression , ";" ,
+                 [ ( lvalue , ( "=" | compound_op ) , expression )
+                 | expression ] , ")" , { loop_clause } , statement ;
 do_stmt        = [ loop_label ] , "do" , block , "while" , "(" ,
                  expression , ")" , ";" ;
+unchecked_stmt = "unchecked" , string_literal , block ;
+defer_stmt     = "defer" , statement ;
 match_stmt     = "match" , "(" , expression , ")" , "{" , { match_arm } , "}" ;
 match_arm      = pattern , [ "if" , expression ] , "=>" , statement ;
 match_expr     = "match" , "(" , expression , ")" , "{" ,
@@ -169,8 +180,13 @@ empty_stmt     = ";" ;
   It is not allowed as the unbraced body of `if`/`else`/`while`/`for`/`loop` or as an
   unbraced match-arm body (`E0204`). A block-scope constant (`const_decl`) is
   likewise allowed only as a `block_item` (not a statement, unbraced body, or
-  `for` initializer; §06.13). `do` always takes a `block`; an unbraced/statement
-  `do` body is `E0202` (expected `{`).
+  `for` initializer; §06.13). A `defer_stmt` (`defer statement`) is allowed only
+  as a direct `block_item` too; any other statement position reports `E0357`
+  at the `defer` keyword, and its body is a `statement` (use a block for a
+  declaration or multiple statements; a declaration body alone is `E0204`).
+  `for` accepts zero or more `loop_clause` entries between its `)` and body
+  statement. `do` always takes a `block`; an unbraced/statement `do` body is
+  `E0202` (expected `{`).
 * A match statement arm body is a `statement`; use a block for multiple
   statements. Statement arms are written without separators: `Pattern =>
   statement Pattern => statement`. The `}` ends the match. Zero arms parse;
@@ -274,7 +290,7 @@ The normative file `grammar/grammar.ebnf` contains exactly these productions:
 |---|---|
 | `program`, `top_decl`, `const_decl`, `extern_decl`, `struct_decl`, `field_decl`, `enum_decl`, `variant_decl`, `function_decl`, `contract_clause`, `param_list`, `param`, `type`, `builtin_type` | §02.2, §02.11, §06, §11, §13 |
 | `block`, `block_item`, `statement` | §02.3 |
-| `local_decl`, `if_stmt`, `loop_label`, `while_stmt`, `loop_clause`, `for_stmt`, `loop_stmt`, `do_stmt`, `match_stmt`, `match_arm`, `match_expr`, `match_expr_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `compound_op`, `expr_stmt`, `empty_stmt` | §02.3, §02.10, §02.13, §05, §13 |
+| `local_decl`, `if_stmt`, `loop_label`, `while_stmt`, `loop_clause`, `for_stmt`, `loop_stmt`, `do_stmt`, `match_stmt`, `match_arm`, `match_expr`, `match_expr_arm`, `pattern`, `defer_stmt`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `compound_op`, `expr_stmt`, `empty_stmt` | §02.3, §02.10, §02.13, §02.14, §05, §13 |
 | `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `bit_or_expr`, `bit_xor_expr`, `bit_and_expr`, `shift_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list` | §02.4, §04, §10 |
 | `int_literal`, `float_literal`, `bool_literal`, `string_literal`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01 |
 
@@ -431,8 +447,9 @@ M3 appends two productions without renaming or removing any M2 production:
   clause expression uses normal expression syntax and is restricted by sema
   (`E0333`).
 * `loop_clause` — `invariant <expression>;` or `decreases <expression>;` after
-  a `while` condition and before its body statement (§13.3). Clause order is
-  free and preserved; multiple clauses of either kind are allowed.
+  a `while` condition or a `for` header `)` and before the loop body statement
+  (§13.3, §05.13). Clause order is free and preserved; multiple clauses of
+  either kind are allowed.
 
 `requires`, `ensures`, `invariant`, and `decreases` are reserved keywords
 (§01.5); in any other position they are unexpected tokens (`E0201`) or
@@ -632,11 +649,10 @@ Other productions are extended in place:
   label before any other token is `E0354` at the label identifier. The
   two-token `IDENT ":"` lookahead is unambiguous because no statement begins
   with an identifier followed by `:` otherwise.
-* Loop contract clauses (`loop_clause`) remain syntactically valid only on
-  `while`. `invariant`/`decreases` after `loop` or `do`/`while (cond)` (or
-  directly after `do`) is rejected with `E0355` at the clause keyword;
-  `for` contracts remain deferred (`spec/00-overview.md` §00.6).
-
+* Loop contract clauses (`loop_clause`) are syntactically valid on `while` and
+  `for` (after the header `)`). `invariant`/`decreases` after `loop` or
+  `do`/`while (cond)` (or directly after `do`) is rejected with `E0355` at the
+  clause keyword. `goto` remains deferred (`spec/00-overview.md` §00.6).
 
 ## §02.14 Interpolated string grammar additions
 
@@ -669,3 +685,32 @@ interpolation       = "{" , expression , "}" ;
 * Lexical malformations (stray `}`, bad escape, raw control character, raw
   LF/CR in literal text, unclosed literal/placeholder, or decoded literal
   chunks over 65,535 bytes) are `E0101`/`E0102`/`E0104`/`E0107` per §01.12.
+* Loop contract clauses (`loop_clause`) are syntactically valid on `while` and
+  `for` (after the header `)`). `invariant`/`decreases` after `loop` or
+  `do`/`while (cond)` (or directly after `do`) is rejected with `E0355` at the
+  clause keyword. `goto` remains deferred (`spec/00-overview.md` §00.6).
+
+## §02.15 `defer` statement grammar addition
+
+The defer slice appends one production without renaming or removing existing
+productions (total **81** productions; budget 81):
+
+```ebnf
+defer_stmt = "defer" , statement ;
+```
+
+* `defer` is a new reserved keyword (§01.5); identifiers named `defer` in
+  earlier source report `E0347` at the identifier position (rename manually;
+  see `docs/guide/migration/0.6.0-m6.md`).
+* A `defer_stmt` is accepted syntactically in statement grammar but the parser
+  accepts it only directly as a block item (function body block, nested block,
+  loop/do/if/else/match-arm/unchecked block item); a `defer` in any unbraced
+  control-body or match-arm statement position, or as the body of another
+  `defer` (without a block), is `E0357` at the `defer` keyword.
+* Its body is a `statement`; `defer { ... }` uses a block for declarations or
+  multiple statements, while `defer expr;` / `defer return;` etc. parse and are
+  then validated by sema (§05.17; `E0357` for control transfer out of the
+  deferred body). A local declaration directly as the defer body is `E0204`.
+* `for_stmt` accepts zero or more `loop_clause` entries after its `)` and
+  before its body statement; `while_stmt` already did. Contracts remain
+  rejected on `loop`/`do` with `E0355`.

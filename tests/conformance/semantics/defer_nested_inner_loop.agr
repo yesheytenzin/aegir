@@ -1,0 +1,27 @@
+// test: nested defer bodies and loops inside deferred bodies
+// expect: loop-defer
+// expect: 2
+// expect: N0N1 N2
+i32 main() {
+    {
+        defer {
+            i32 k = 0;
+            while (true) {
+                k = k + 1;
+                if (k < 2) { continue; }
+                break;
+            }
+            print_i32(k);
+            print_nl();
+        }
+        print_str("loop-defer\n");
+    }
+    {
+        defer {
+            defer print_str(" N2\n");
+            defer print_str("N1");
+            print_str("N0");
+        }
+    }
+    return 0;
+}

@@ -50,10 +50,10 @@ callee-local storage.
   local/argument/field/return directly; they have no binding to mark moved.
   Field access on a temporary struct is allowed; reading its Copy field has no
   move.
-* **No implicit cleanup in M1:** without a `drop` declaration, moving or
-  dropping values has no observable cleanup action and there is no `defer`
-  syntax; production-track Phase 1 adds explicit `drop Type { ... }`
-  destructors (§07.9).
+* **No implicit cleanup without `drop`:** without a `drop` declaration, moving
+  or dropping values has no observable cleanup action. Production-track Phase 1
+  adds explicit `drop Type { ... }` destructors (§07.9) and the `defer`
+  statement for lexical block-exit actions (§05.17).
 
 ## §07.2 Mutability and references
 
@@ -277,10 +277,10 @@ mutable reference into a local, and assigning through a returned reference
 remain rejected (`E0408` / `E0402` / lvalue grammar). Still not accepted in
 this model:
 slices, raw pointers, reference fields/payloads/containers, RC/Arc,
-language-level allocators, explicit heap allocation, `defer`, interior
+language-level allocators, explicit heap allocation, interior
 mutability, generic payload handles, pointer/string/callback FFI, and garbage
-collection (destructors/`drop` and annotated `unchecked` blocks are now
-accepted: §07.9–§07.11) (never in the default model; an opt-in library type
+collection (destructors/`drop`, `defer`, and annotated `unchecked` blocks are
+now accepted: §05.17, §07.9–§07.11) (never in the default model; an opt-in library type
 would be named `Gc[T]` in a later milestone). M2 adds Copy/Send/Share
 concurrency handles and value-only `extern "C"` declarations (§10, §11). See
 `spec/00-overview.md` §00.6 and the `deferred` rows in `spec/features.toml`.
@@ -364,13 +364,16 @@ arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
 * **Destruction points (source-level semantics).** Destruction is
   deterministic and happens exactly once for every still-live owned value:
   * on normal scope exit (block end, `unchecked` block end, function return,
-    loop iteration end) in reverse declaration order, innermost scope first;
+    loop iteration end) in reverse registration/declaration order, innermost
+    scope first, interleaved with `defer` bodies in that same reverse order
+    (§05.17);
   * parameters are destroyed after the body's top-level locals, in reverse
     parameter order (the destructor's own `self` is exempt to avoid recursion);
   * on `return`, on `break`/`continue` leaving scopes, and on `?` early
-    return, all active destructors are run after `ensures` checks and before
-    the value is returned (in reverse declaration order); a trapping `ensures`
-    aborts and therefore skips destructors;
+    return, all active deferred bodies and destructors are run after `ensures`
+    checks and before the value is returned (in reverse registration order);
+    a trapping `ensures`, normal body trap, or trap inside a deferred body
+    aborts and therefore skips remaining deferred bodies and destructors;
   * reassigning a destination binding with `=` destroys its previously live
     value before storing the new value (self-assignment `x = x` moves first,
     so the old value is not destroyed twice and the binding stays live);

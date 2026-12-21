@@ -110,7 +110,8 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   indexing (including `str` byte indexing `s[i]` and bytewise lexicographic
   `< <= > >=` ordering), string/float print builtins (`print_f32`/`print_f64`), `assert`,
   `eprint_*`, `buf_*`/`slot_*`, contracts
-  (`requires`/`ensures`/`invariant`/`decreases`), concurrency, value-only
+  (`requires`/`ensures`/`invariant`/`decreases`), `for` loop contracts,
+  `defer`, concurrency, value-only
   `extern "C"` FFI, plus M5 file/argument builtins (`fs_read_file`,
   `fs_write_file`, `fs_exists`, `arg_count`, `arg_at`). Program arguments after
   `--` are forwarded to `lang run` (VM and native).
@@ -120,7 +121,7 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   [`docs/reference/stdlib/`](docs/reference/stdlib/index.md), and executable
   doc examples. `os_channel_*` wrappers are deprecated in favor of `chan_*`
   (`W0200`, `lang fix --rule deprecated-item`) but remain accepted in M5.
-* **Diagnostics:** 71 compile codes (`E0000`–`E0356`), 14 traps
+* **Diagnostics:** 72 compile codes (`E0000`–`E0357`), 14 traps
   (`R0000`–`R0013`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
   registered in [`spec/diagnostics.md`](spec/diagnostics.md) with entries in
   [`docs/reference/errors.md`](docs/reference/errors.md). Bytecode/IR version

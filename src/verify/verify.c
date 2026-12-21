@@ -3304,12 +3304,39 @@ static void exec_loop_body_stmt(Verifier *v, FunctionDecl *fn, Stmt *st,
     }
 }
 
+typedef struct LoopView {
+    ContractClause *clauses;
+    size_t nclauses;
+    Expr *cond;
+    Stmt *body;
+    Stmt *step;
+} LoopView;
+
+static LoopView loop_view(Stmt *w) {
+    LoopView lv;
+    memset(&lv, 0, sizeof(lv));
+    if (w->kind == ST_WHILE) {
+        lv.clauses = w->u.while_s.clauses;
+        lv.nclauses = w->u.while_s.nclauses;
+        lv.cond = w->u.while_s.cond;
+        lv.body = w->u.while_s.body;
+    } else {
+        lv.clauses = w->u.for_s.clauses;
+        lv.nclauses = w->u.for_s.nclauses;
+        lv.cond = w->u.for_s.cond;
+        lv.body = w->u.for_s.body;
+        lv.step = w->u.for_s.step;
+    }
+    return lv;
+}
+
 static FNode *loop_invariants_conj(Verifier *v, Stmt *w, SymVal *env,
                                    size_t nslots, bool *ok) {
     FNode *all = f_true(v);
+    LoopView lv = loop_view(w);
     size_t ci;
-    for (ci = 0; ci < w->u.while_s.nclauses; ci++) {
-        ContractClause *cl = &w->u.while_s.clauses[ci];
+    for (ci = 0; ci < lv.nclauses; ci++) {
+        ContractClause *cl = &lv.clauses[ci];
         SymVal sv;
         if (cl->kind != CONTRACT_INVARIANT) {
             continue;
@@ -3347,6 +3374,7 @@ static void collect_loop_obligation(ExtractCtx *x, FunctionDecl *fn,
     char *desc;
     const char *kind_name =
         cl->kind == CONTRACT_INVARIANT ? "invariant" : "decreases";
+    LoopView lv = loop_view(w);
     for (si = 0; si < active->n; si++) {
         Outcome *s = &active->items[si];
         SymVal base_val;
@@ -3393,7 +3421,7 @@ static void collect_loop_obligation(ExtractCtx *x, FunctionDecl *fn,
             break;
         }
         v->unsup = NULL;
-        cond_ok = eval_sym_expr(v, w->u.while_s.cond, s->env, nslots,
+        cond_ok = eval_sym_expr(v, lv.cond, s->env, nslots,
                                 &cond_val) &&
                   cond_val.valid && cond_val.is_bool;
         if (!cond_ok) {
@@ -3413,7 +3441,7 @@ static void collect_loop_obligation(ExtractCtx *x, FunctionDecl *fn,
             }
         }
         if (!unsupported) {
-            exec_loop_body_stmt(v, fn, w->u.while_s.body, nslots,
+            exec_loop_body_stmt(v, fn, lv.body, nslots,
                                 &body_states, &cont);
         }
         for (si = 0; si < body_states.n; si++) {
@@ -3422,6 +3450,12 @@ static void collect_loop_obligation(ExtractCtx *x, FunctionDecl *fn,
             }
         }
         olist_free(&body_states);
+        if (!unsupported && lv.step != NULL) {
+            OutcomeList step_cont;
+            olist_init(&step_cont);
+            exec_loop_body_stmt(v, fn, lv.step, nslots, &cont, &step_cont);
+            olist_free(&step_cont);
+        }
         if (v->overflow) {
             v->overflow = false;
             unsupported = true;
@@ -3526,6 +3560,9 @@ static void collect_loops_stmt(ExtractCtx *x, FunctionDecl *fn,
         return;
     case ST_UNCHECKED:
         collect_loops_stmt(x, fn, ent, st->u.unchecked_s.body, active);
+        return;
+    case ST_DEFER:
+        collect_loops_stmt(x, fn, ent, st->u.defer_s.body, active);
         return;
     case ST_EMPTY:
     case ST_CONST:
@@ -3736,8 +3773,38 @@ static void collect_loops_stmt(ExtractCtx *x, FunctionDecl *fn,
     }
     case ST_FOR: {
         OutcomeList nested;
-        i = 0;
-        (void)i;
+        OutcomeList entry_states;
+        size_t ci;
+        char *fname;
+        olist_init(&entry_states);
+        for (i = 0; i < active->n; i++) {
+            Outcome s = active->items[i];
+            s.env = env_copy(v, active->items[i].env, nslots);
+            if (!olist_push(&entry_states, &s)) {
+                v->overflow = true;
+            }
+        }
+        if (!v->overflow && st->u.for_s.init != NULL) {
+            collect_loops_stmt(x, fn, ent, st->u.for_s.init,
+                               &entry_states);
+        }
+        if (st->u.for_s.nclauses > 0 && !v->overflow) {
+            fname = fn_name_str(fn);
+            for (ci = 0; ci < st->u.for_s.nclauses; ci++) {
+                ContractClause *cl = &st->u.for_s.clauses[ci];
+                uint32_t idx;
+                if (cl->kind == CONTRACT_INVARIANT) {
+                    idx = x->loop_inv_count++;
+                } else {
+                    idx = x->loop_dec_count++;
+                }
+                collect_loop_obligation(
+                    x, fn, ent, st, &entry_states, cl, fname, idx,
+                    st->u.for_s.clauses, st->u.for_s.nclauses);
+            }
+            free(fname);
+        }
+        olist_free(&entry_states);
         olist_init(&nested);
         {
             Outcome s;
@@ -4284,6 +4351,9 @@ static void walk_calls_stmt(ExtractCtx *x, FunctionDecl *caller,
         return;
     case ST_UNCHECKED:
         walk_calls_stmt(x, caller, ent, active, st->u.unchecked_s.body);
+        return;
+    case ST_DEFER:
+        walk_calls_stmt(x, caller, ent, active, st->u.defer_s.body);
         return;
     case ST_EMPTY:
     case ST_CONST:

@@ -1,0 +1,13 @@
+// test: a trap in a defer body skips remaining deferred actions
+// expect: body
+// expect: never1
+// expect-exit: 101
+// expect-stderr: runtime error[R0012]: assertion failed
+// expect-trap-location: 9:13 main
+i32 main() {
+    defer print_str("never2\n");
+    defer { assert(false); }
+    defer print_str("never1\n");
+    print_str("body\n");
+    return 0;
+}

@@ -4,6 +4,7 @@
 (while_stmt) @local.scope
 (loop_stmt) @local.scope
 (do_stmt) @local.scope
+(defer_stmt) @local.scope
 (match_arm) @local.scope
 (match_expr_arm) @local.scope
 

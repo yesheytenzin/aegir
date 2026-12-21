@@ -32,7 +32,7 @@ grammar = req(TS / "grammar.js", [
     "match_expr_arm", "contract_clause", "loop_clause", "loop_stmt",
     "do_stmt", "loop_label", "const_decl", "drop_decl",
     "unchecked_stmt", "attribute", "postfix_expr", "float_literal",
-    "string_literal", "line_comment",
+    "defer_stmt", "string_literal", "line_comment",
 ])
 for q in ("highlights.scm", "locals.scm", "folds.scm", "outline.scm"):
     qt = req(TS / "queries" / q, ["@"])
@@ -138,6 +138,8 @@ if tree_sitter:
                 ROOT / "tests/conformance/syntax/do_while.agr",
                 ROOT / "tests/conformance/safety/unchecked_block.agr",
                 ROOT / "tests/conformance/m5/constants_basic.agr",
+                ROOT / "tests/conformance/syntax/defer_stmt.agr",
+                ROOT / "tests/conformance/contracts/for_continue_contracts.agr",
             ]
             for f in parse_targets:
                 r = subprocess.run([tree_sitter, "parse", str(f)], cwd=dst,

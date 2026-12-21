@@ -52,8 +52,10 @@ parse-only (no type checking), and never changes token meaning.
   the literal spans lines.
 * `else` attaches to the closing brace on the same line (`} else {`).
 * Function contract clauses (`requires`/`ensures`) and loop clauses
-  (`invariant`/`decreases`) are emitted at the statement indent, each clause
-  ending with `;` on its own line before the body/statement.
+  (`invariant`/`decreases` on `while`/`for`) are emitted at the statement
+  indent, each clause ending with `;` on its own line before the
+  body/statement. `defer` is emitted as a block item (`defer stmt;` or
+  `defer { ... }`) at the current indent.
 * Formatting is idempotent: `fmt(fmt(x)) == fmt(x)`, and a second pass changes
   nothing. `lang fmt --check` reports files whose canonical form differs
   without writing them (unified diff on stdout, exit 1); parse errors write

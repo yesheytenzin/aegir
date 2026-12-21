@@ -179,6 +179,12 @@ sum is 12
 - Prefix any loop with `name:` and write `break name;`/`continue name;` to
   target an enclosing labeled loop; duplicate/unknown/misplaced labels report
   `E0354`.
+- `while` and `for` loops may carry `invariant expr;`/`decreases expr;`
+  clauses after the header; failures trap `R0008`/`R0009`. `defer stmt;` (or
+  `defer { ... }`) is a direct block item whose body runs when the enclosing
+  block exits, in reverse registration order interleaved with destructors;
+  invalid placement, control transfer out of the deferred body, and non-Copy
+  outer references report `E0357`. `goto` is not supported.
 - `else` binds to the nearest unmatched `if`. Use braces when associating an
   `else` with an outer `if`.
 - Assignment is a statement (`x = expression;`), not an expression; compound

@@ -213,8 +213,9 @@ base_message() {
         E0352) echo "invalid constant declaration or use" ;;
         E0353) echo "floating-point literal out of range for type" ;;
         E0354) echo "invalid loop label" ;;
-        E0355) echo "contracts are only supported on while loops" ;;
+        E0355) echo "contracts are only supported on while and for loops" ;;
         E0356) echo "match arm type mismatch" ;;
+        E0357) echo "invalid defer statement" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;

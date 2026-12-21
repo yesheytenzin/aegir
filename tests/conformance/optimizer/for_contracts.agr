@@ -1,0 +1,21 @@
+// test: optimizer preserves for loop contracts and defaults
+// expect: 0
+// expect: 1
+// expect: 2
+// expect: 3
+// expect: 4
+// expect: 8
+i32 main() {
+    for (i32 i = 0; i < 5; i += 1) invariant i <= 5; decreases 5 - i; {
+        print_i32(i);
+        print_nl();
+    }
+    i32 s = 0;
+    for (i32 j = 0; j < 5; j += 1) invariant j <= 5; decreases 5 - j; {
+        if (j == 2) { continue; }
+        s = s + j;
+    }
+    print_i32(s);
+    print_nl();
+    return 0;
+}

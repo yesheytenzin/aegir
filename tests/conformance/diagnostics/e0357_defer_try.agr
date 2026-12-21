@@ -1,0 +1,7 @@
+// test: e0357_defer_try
+// expect-error: E0357
+Result[i32, i32] f() {
+    defer { i32 v = Result[i32, i32]::Err(1)?; }
+    return Result[i32, i32]::Ok(0);
+}
+i32 main() { return 0; }

@@ -1,0 +1,12 @@
+// test: for loop invariant fails after step before next condition
+// expect: 0
+// expect: 1
+// expect-exit: 101
+// expect-stderr: runtime error[R0008]: loop invariant failed
+i32 main() {
+    for (i32 i = 0; i < 3; i = i + 1) invariant i < 2; decreases 3 - i; {
+        print_i32(i);
+        print_nl();
+    }
+    return 0;
+}

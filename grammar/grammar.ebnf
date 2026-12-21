@@ -15,14 +15,16 @@
    keyword, `&`, or `IDENT` starts a function declaration.
    After a function's `)` or a while's `)` the clause keywords
    `requires`/`ensures` or `invariant`/`decreases` start contract clauses
-   (all clauses precede the body/statement). In a block item position
-   a builtin type keyword, a reference type declaration shape
-   `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts local_decl; `IDENT "="`
+   (all clauses precede the body/statement); after a `for` header `)` the
+   `invariant`/`decreases` keywords start loop clauses before the body. In a
+   block item position a builtin type keyword, a reference type declaration
+   shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts local_decl; `IDENT "="`
    and lvalue assignments start assign_stmt; `IDENT ":"` starts a labeled loop
    (the label MUST be followed by `while`, `for`, `loop`, or `do`, otherwise
-   E0354); other IDENT, `(` starts expr_stmt; `[`, `if`, `while`, `for`,
-   `loop`, `do`, `match`, `return`, `break`, `continue`, `;` select their
-   productions. In expression position
+   E0354); `defer` starts defer_stmt (valid only as a direct block item,
+   E0357 otherwise); other IDENT, `(` starts expr_stmt; `[`, `if`, `while`,
+   `for`, `loop`, `do`, `match`, `return`, `break`, `continue`, `;` select
+   their productions. In expression position
    `IDENT "("` is a call, `IDENT "::"` is an enum variant constructor,
    `IDENT "{"` is a struct literal, `IDENT "[" TYPE... "]"` followed by
    `(`, `{`, or `::` supplies explicit generic type arguments, `[` starts an
@@ -83,6 +85,7 @@ statement          = block
                    | do_stmt
                    | match_stmt
                    | unchecked_stmt
+                   | defer_stmt
                    | return_stmt
                    | break_stmt
                    | continue_stmt
@@ -100,13 +103,14 @@ loop_clause        = ( "invariant" | "decreases" ) , expression , ";" ;
 for_stmt           = [ loop_label ] , "for" , "(" , ( local_decl | ";" ) ,
                      expression , ";" ,
                      [ ( lvalue , ( "=" | compound_op ) , expression )
-                     | expression ] , ")" , statement ;
+                     | expression ] , ")" , { loop_clause } , statement ;
 loop_stmt          = [ loop_label ] , "loop" , statement ;
 do_stmt            = [ loop_label ] , "do" , block , "while" , "(" ,
                      expression , ")" , ";" ;
 match_stmt         = "match" , "(" , expression , ")" , "{" ,
                      { match_arm } , "}" ;
 unchecked_stmt     = "unchecked" , string_literal , block ;
+defer_stmt         = "defer" , statement ;
 match_arm          = pattern , [ "if" , expression ] , "=>" , statement ;
 match_expr         = "match" , "(" , expression , ")" , "{" ,
                      [ match_expr_arm , { "," , match_expr_arm } ] , "}" ;

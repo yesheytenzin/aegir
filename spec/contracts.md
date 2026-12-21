@@ -7,21 +7,24 @@ external solver paths, waivers, proof caching, and the `lang verify` CLI.
 ## §13.1 Scope and design
 
 Aegir contracts are C-family, statement-terminated clauses attached to
-function declarations and `while` statements:
+function declarations, `while` statements, and C-style `for` statements:
 
 ```ebnf
 function_decl   = type , identifier , "(" , [ param_list ] , ")" ,
                   { contract_clause } , block ;
 contract_clause = ( "requires" | "ensures" ) , expression , ";" ;
-while_stmt      = "while" , "(" , expression , ")" , { loop_clause } ,
-                  statement ;
+while_stmt      = [ loop_label ] , "while" , "(" , expression , ")" ,
+                  { loop_clause } , statement ;
+for_stmt        = [ loop_label ] , "for" , "(" , ( local_decl | ";" ) ,
+                  expression , ";" ,
+                  [ ( lvalue , ( "=" | compound_op ) , expression )
+                  | expression ] , ")" , { loop_clause } , statement ;
 loop_clause     = ( "invariant" | "decreases" ) , expression , ";" ;
 ```
 
-Loop contracts are syntactically accepted only on `while` statements; an
+Loop contracts are syntactically accepted on `while` and `for` statements; an
 `invariant`/`decreases` clause on `loop` or `do ... while` is rejected with
-`E0355` at the clause keyword (§05.15–§05.16), and `for` loop contracts remain
-deferred (`spec/00-overview.md` §00.6). There is no module attribute or
+`E0355` at the clause keyword (§05.15–§05.16). There is no module attribute or
 `verify` declaration in M3: the verification mode is selected by the
 `lang verify` command (§13.6). Runtime contract checks
 are configuration-independent (§13.4) so the VM, reference interpreter, and
@@ -62,26 +65,38 @@ native backend have identical observable semantics.
 
 ## §13.3 Loop contracts: `invariant` and `decreases`
 
-* `invariant <expr>;` clauses on a `while` statement MUST have type `bool`.
-  They are evaluated on loop entry (before the first condition test) and after
-  every completed or `continue`-terminated iteration, before the next condition
-  test, in source order among the loop clauses. A false invariant traps `R0008`
-  at the `invariant` keyword location.
+Loop contract clauses are supported on every `while` and `for` statement,
+including nested loops, with the same clause syntax, fragment, types, source
+order, and trap codes:
+
+* `invariant <expr>;` clauses MUST have type `bool`. They are evaluated on loop
+  entry (before the first condition test) and after every completed or
+  `continue`-terminated iteration, before the next condition test, in source
+  order among the loop clauses. A false invariant traps `R0008` at the
+  `invariant` keyword location.
 * `decreases <expr>;` clauses MUST have an integer type (`i32`, `i64`, `u32`,
   or `u64`). On loop entry the measure is evaluated and MUST be `>= 0`; on
   every subsequent iteration step it is re-evaluated and MUST be `>= 0` and
   strictly less than the previous iteration's value. Any violation traps
   `R0009` at the `decreases` keyword location.
 * Loop clause expressions may reference parameters and locals visible at the
-  `while` statement in the current lexical scope. They MUST NOT reference
-  `result` or `old(...)` (only `ensures` has those names). Clause evaluation
-  uses the normal expression evaluation order and trapping rules.
-* Loop clauses are supported on every `while` statement, including nested
-  loops; the loop clause list is evaluated in source order. `break` exits
-  without a post-body step check; `continue` jumps to the post-body step
-  checks before re-testing the condition.
+  loop statement in the current lexical scope; for `for`, the initializer
+  variable is also in scope and its value is established by executing `init`
+  before entry checks. They MUST NOT reference `result` or `old(...)` (only
+  `ensures` has those names). Clause evaluation uses the normal expression
+  evaluation order and trapping rules.
+* Evaluation points:
+  * `while`: on entry before the first condition test; after each normal body
+    completion or `continue`, before the next condition test. `break` exits
+    without a post-body check.
+  * `for`: `init` executes once first; entry checks run after `init` and
+    before the first condition test; after each normal body completion or
+    `continue`, `step` executes (continue jumps to `step`), then post-iteration
+    checks run before the next condition test. `break` exits without post
+    checks; condition-false exit also does not run post checks.
 * Runtime loop checks execute at entry even if the condition is initially
-  false.
+  false. Deferred statements and destructors on loop exit follow §05.17 and
+  §07.9.
 
 ## §13.4 Runtime enforcement and configuration behavior
 

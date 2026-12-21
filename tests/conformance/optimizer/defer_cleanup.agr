@@ -1,0 +1,24 @@
+// test: optimizer preserves deferred cleanup ordering across exits
+// expect: a b D2 D1
+// expect: D2 D1 7
+// expect: D3
+i32 f() {
+    defer print_str("D1 ");
+    defer print_str("D2 ");
+    return 7;
+}
+i32 main() {
+    {
+        defer print_str(" D1");
+        defer print_str(" D2");
+        print_str("a b");
+    }
+    print_nl();
+    print_i32(f());
+    print_nl();
+    {
+        defer { print_str("D3"); print_nl(); }
+        if (true) { return 0; }
+    }
+    return 1;
+}

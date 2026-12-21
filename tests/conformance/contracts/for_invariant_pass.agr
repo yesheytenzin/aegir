@@ -1,0 +1,18 @@
+// test: for loop invariant/decreases pass and verify proved
+// expect: 15
+// verify: proved
+// expect-verify: Vfor_invariant_pass.sum_for.invariant.0=proved
+// expect-verify: Vfor_invariant_pass.sum_for.decreases.0=proved
+i32 sum_for(i32 n) requires n >= 0;
+{
+    i32 s = 0;
+    for (i32 i = 0; i < n; i = i + 1) invariant i >= 0 && i <= n; decreases n - i; {
+        s = s + i;
+    }
+    return s;
+}
+i32 main() {
+    print_i32(sum_for(6));
+    print_nl();
+    return 0;
+}

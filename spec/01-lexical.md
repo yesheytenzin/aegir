@@ -102,13 +102,13 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier; in match pattern position a bare `_` is the wildcard pattern (§03.9).
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **38 keywords** are reserved and MUST NOT be used as identifiers:
+The following **39 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
 | `void` `bool` `i32` `i64` `u32` `u64` `f32` `f64` `str` `chan` `mutex` `atomic` |
 | `true` `false` |
-| `if` `else` `while` `for` `loop` `do` `return` `break` `continue` |
+| `if` `else` `while` `for` `loop` `do` `defer` `return` `break` `continue` |
 | `struct` `enum` `match` `mut` `as` |
 | `extern` `spawn` |
 | `requires` `ensures` `invariant` `decreases` |
@@ -131,15 +131,17 @@ Notes:
   begins a spawn expression `spawn name(args...)` (§10.1).
 * `requires` and `ensures` introduce function contract clauses after a
   function's parameter list; `invariant` and `decreases` introduce loop
-  contract clauses after a `while` condition (§13). They are reserved
-  keywords in all positions. `result` and `old` are *contextual* names inside
+  contract clauses after a `while` condition or a `for` header (§13). They
+  are reserved keywords in all positions. `result` and `old` are *contextual* names inside
   `ensures` clauses, not keywords: `result` remains an ordinary identifier
   outside `ensures`, and `old` is recognized only as `old(param)`.
 * `for` introduces a C-style `for` statement `for (init; cond; step) body`
   (§05.13); `loop` introduces an infinite `loop statement` (§05.15); `do`
-  introduces a post-test `do block while (condition);` loop (§05.16); `import`
-  begins a top-level module import `import a::b;` (§14.1). All are reserved in
-  all positions. Loop labels are contextual `IDENT ":"` before a loop
+  introduces a post-test `do block while (condition);` loop (§05.16); `defer`
+  introduces a deferred statement `defer statement` executed at lexical block
+  exit (§02.14, §05.17); `import` begins a top-level module import
+  `import a::b;` (§14.1). All are reserved in all positions; identifiers named
+  `defer` report `E0347`. Loop labels are contextual `IDENT ":"` before a loop
   statement, not keywords; `break`/`continue` accept an optional label
   identifier (§05.8).
 * `drop` begins a top-level destructor declaration `drop Type { ... }`

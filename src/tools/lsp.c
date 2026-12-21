@@ -1235,13 +1235,20 @@ static void hover_check_stmt(const AegirCompile *c, FunctionDecl *fn,
         break;
     case ST_WHILE:
         hover_check_expr(c, fn, st->u.while_s.cond, pos, hr);
+        for (i = 0; i < st->u.while_s.nclauses; i++)
+            hover_check_expr(c, fn, st->u.while_s.clauses[i].expr, pos, hr);
         hover_check_stmt(c, fn, st->u.while_s.body, pos, hr);
         break;
     case ST_FOR:
         hover_check_stmt(c, fn, st->u.for_s.init, pos, hr);
+        for (i = 0; i < st->u.for_s.nclauses; i++)
+            hover_check_expr(c, fn, st->u.for_s.clauses[i].expr, pos, hr);
         hover_check_expr(c, fn, st->u.for_s.cond, pos, hr);
         hover_check_stmt(c, fn, st->u.for_s.body, pos, hr);
         hover_check_stmt(c, fn, st->u.for_s.step, pos, hr);
+        break;
+    case ST_DEFER:
+        hover_check_stmt(c, fn, st->u.defer_s.body, pos, hr);
         break;
     case ST_LOOP:
         hover_check_stmt(c, fn, st->u.loop_s.body, pos, hr);
@@ -1309,17 +1316,29 @@ static void find_match_binds_stmt(FunctionDecl *fn, const Stmt *st,
     case ST_WHILE:
         find_match_binds_expr(fn, st->u.while_s.cond, name, len, before,
                               out_off, out_len, out_type, found, best);
+        for (i = 0; i < st->u.while_s.nclauses; i++)
+            find_match_binds_expr(fn, st->u.while_s.clauses[i].expr, name,
+                                  len, before, out_off, out_len, out_type,
+                                  found, best);
         find_match_binds_stmt(fn, st->u.while_s.body, name, len, before,
                               out_off, out_len, out_type, found, best);
         break;
     case ST_FOR:
         find_match_binds_stmt(fn, st->u.for_s.init, name, len, before,
                               out_off, out_len, out_type, found, best);
+        for (i = 0; i < st->u.for_s.nclauses; i++)
+            find_match_binds_expr(fn, st->u.for_s.clauses[i].expr, name,
+                                  len, before, out_off, out_len, out_type,
+                                  found, best);
         find_match_binds_expr(fn, st->u.for_s.cond, name, len, before,
                               out_off, out_len, out_type, found, best);
         find_match_binds_stmt(fn, st->u.for_s.step, name, len, before,
                               out_off, out_len, out_type, found, best);
         find_match_binds_stmt(fn, st->u.for_s.body, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case ST_DEFER:
+        find_match_binds_stmt(fn, st->u.defer_s.body, name, len, before,
                               out_off, out_len, out_type, found, best);
         break;
     case ST_RETURN:
@@ -1539,6 +1558,10 @@ static bool find_local_decl(FunctionDecl *fn, const char *name, size_t len,
             case ST_DO_WHILE:
                 if (st->u.do_s.body != NULL && sp < 512)
                     stack[sp++] = st->u.do_s.body;
+                break;
+            case ST_DEFER:
+                if (st->u.defer_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.defer_s.body;
                 break;
             case ST_UNCHECKED:
                 if (st->u.unchecked_s.body != NULL && sp < 512)
@@ -1808,13 +1831,20 @@ static void def_check_stmt(const AegirCompile *c, FunctionDecl *fn, Stmt *st,
         break;
     case ST_WHILE:
         def_check_expr(c, fn, st->u.while_s.cond, pos, dr);
+        for (i = 0; i < st->u.while_s.nclauses; i++)
+            def_check_expr(c, fn, st->u.while_s.clauses[i].expr, pos, dr);
         def_check_stmt(c, fn, st->u.while_s.body, pos, dr);
         break;
     case ST_FOR:
         def_check_stmt(c, fn, st->u.for_s.init, pos, dr);
+        for (i = 0; i < st->u.for_s.nclauses; i++)
+            def_check_expr(c, fn, st->u.for_s.clauses[i].expr, pos, dr);
         def_check_expr(c, fn, st->u.for_s.cond, pos, dr);
         def_check_stmt(c, fn, st->u.for_s.body, pos, dr);
         def_check_stmt(c, fn, st->u.for_s.step, pos, dr);
+        break;
+    case ST_DEFER:
+        def_check_stmt(c, fn, st->u.defer_s.body, pos, dr);
         break;
     case ST_LOOP:
         def_check_stmt(c, fn, st->u.loop_s.body, pos, dr);
@@ -2158,18 +2188,28 @@ static void add_match_binds_stmt_completion(const AegirCompile *c,
     case ST_WHILE:
         add_match_binds_expr_completion(c, fn, st->u.while_s.cond, pos,
                                         items, first);
+        for (i = 0; i < st->u.while_s.nclauses; i++)
+            add_match_binds_expr_completion(
+                c, fn, st->u.while_s.clauses[i].expr, pos, items, first);
         add_match_binds_stmt_completion(c, fn, st->u.while_s.body, pos, items,
                                         first);
         break;
     case ST_FOR:
         add_match_binds_stmt_completion(c, fn, st->u.for_s.init, pos, items,
                                         first);
+        for (i = 0; i < st->u.for_s.nclauses; i++)
+            add_match_binds_expr_completion(
+                c, fn, st->u.for_s.clauses[i].expr, pos, items, first);
         add_match_binds_expr_completion(c, fn, st->u.for_s.cond, pos, items,
                                         first);
         add_match_binds_stmt_completion(c, fn, st->u.for_s.step, pos, items,
                                         first);
         add_match_binds_stmt_completion(c, fn, st->u.for_s.body, pos, items,
                                         first);
+        break;
+    case ST_DEFER:
+        add_match_binds_stmt_completion(c, fn, st->u.defer_s.body, pos,
+                                        items, first);
         break;
     case ST_RETURN:
         add_match_binds_expr_completion(c, fn, st->u.return_s.value, pos,
@@ -2403,6 +2443,10 @@ static void collect_locals_completion(const AegirCompile *c, FunctionDecl *fn,
                 if (st->u.do_s.body != NULL && sp < 512)
                     stack[sp++] = st->u.do_s.body;
                 break;
+            case ST_DEFER:
+                if (st->u.defer_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.defer_s.body;
+                break;
             case ST_UNCHECKED:
                 if (st->u.unchecked_s.body != NULL && sp < 512)
                     stack[sp++] = st->u.unchecked_s.body;
@@ -2523,10 +2567,12 @@ static void handle_completion(Lsp *l, const JVal *id, const JVal *params) {
         }
         {
             static const char *const kws[] = {
-                "if", "else", "while", "for", "loop", "do", "return", "break", "continue",
-                "struct", "enum", "match", "true", "false", "spawn", "as",
-                "i32", "i64", "u32", "u64", "f32", "f64", "bool", "str", "void",
-                "import", "const"
+                "if", "else", "while", "for", "loop", "do", "defer",
+                "return", "break", "continue", "struct", "enum", "match",
+                "true", "false", "spawn", "as", "mut", "extern", "requires",
+                "ensures", "invariant", "decreases", "drop", "unchecked",
+                "i32", "i64", "u32", "u64", "f32", "f64", "bool", "str",
+                "void", "import", "const"
             };
             for (wi = 0; wi < sizeof(kws) / sizeof(kws[0]); wi++) {
                 add_completion(&items, &first, kws[wi], "14", "keyword", 3);

@@ -235,7 +235,7 @@ Execution:
   step check.
 * A `while` statement may be prefixed with a loop label `name:` for labeled
   `break`/`continue` (§05.8). `for`, `loop`, and `do ... while` are defined in
-  §05.13, §05.15, and §05.16. Only `while` supports `invariant`/`decreases`
+  §05.13, §05.15, and §05.16. `while` and `for` support `invariant`/`decreases`
   clauses; clauses on `loop`/`do` are rejected with `E0355` (§05.15–§05.16).
 
 ## §05.8 `break` and `continue`, and loop labels
@@ -266,8 +266,8 @@ of the four forms (`while`, `for`, `loop`, `do ... while`):
   in a loop condition because conditions are expressions, not statements.
 * Both statements always transfer control when executed; they never trap.
   Leaving a loop via `break`, `continue`, or a labeled jump to an outer loop
-  runs destructors for all exited block/loop scopes in reverse declaration
-  order (§07.5).
+  runs deferred statements and destructors for all exited block/loop scopes in
+  reverse registration order (§05.17, §07.9).
 
 ## §05.9 `return` statements
 
@@ -281,9 +281,12 @@ of the four forms (`while`, `for`, `loop`, `do ... while`):
   literal out of range). In a `void` function, `return expression;` is `E0308`
   at the `return` keyword even if the expression itself has type `void`.
 * **Execution:** evaluate the expression (if present) left-to-right per §04.1;
-  if it traps, execution stops and the function does not return. Otherwise
-  leave the current function immediately, discarding its remaining statements
-  and locals, and yield the value (for non-`void`) to the caller.
+  capture the return value (`result`) if any; if evaluation traps, execution
+  stops and the function does not return. Otherwise check `ensures` clauses
+  (§13.2), run all active deferred statements and destructors for exited
+  scopes in reverse registration order (§05.17, §07.9), leave the current
+  function immediately, discarding remaining statements, and yield the captured
+  value (for non-`void`) to the caller.
 * In a `void` function, reaching the end of the body without executing a
   `return;` returns normally with no value. `return;` may be used for an early
   exit.
@@ -311,7 +314,7 @@ The predicate `guarantees_return(S)` for a statement `S` is defined exactly as:
 | `loop B` | **false** (always; even `loop { return x; }` is not analyzed) |
 | `do B while (c)` | **false** (always; even a body that always returns is not analyzed) |
 | `match (e) { P => B, ... }` | **true** iff there is at least one arm and every arm body `B` satisfies `guarantees_return(B) == true` (match is exhaustive; this conservative rule also applies to arms with guards, since all arms return regardless of which is selected) |
-| `LocalDecl`, `AssignStmt`, `ExprStmt`, `EmptyStmt`, `break`, `continue` | **false** |
+| `LocalDecl`, `AssignStmt`, `ExprStmt`, `EmptyStmt`, `break`, `continue`, `defer` | **false** |
 
 A non-`void` function body is a `Block`; it MUST satisfy
 `guarantees_return(body) == true`. Consequences and examples:
@@ -357,6 +360,7 @@ transfer statement.
 | unlabeled `break`/`continue` outside any loop body | `E0309` |
 | duplicate active loop label, unknown labeled jump, or label before a non-loop | `E0354` |
 | loop contract clause on `loop`/`do ... while` | `E0355` |
+| invalid `defer` placement, control transfer out of defer body, or non-Copy outer reference in defer | `E0357` |
 | invalid return form/type | `E0308` |
 | missing guaranteed return | `E0312` |
 | integer literal out of range | `E0317` |
@@ -416,13 +420,42 @@ comma-separated expression arms.
 A `for` statement may be prefixed with a loop label `name:` whose scope is the
 loop body and which is the target of `break name;`/`continue name;` (§05.8);
 `break`/`continue` inside a labeled inner loop may target an enclosing labeled
-`for`. `for` does not support contract clauses (`invariant`/`decreases`) in
-this slice; `for` contracts remain deferred (`spec/00-overview.md` §00.6) and
-are rejected as syntax. Move rules treat a `for` like a `while`: an outer
-non-Copy variable cannot be moved in the initializer/condition/step/body
-(`E0401`). Guaranteed-return analysis treats a `for` statement as never
-guaranteeing return (like `while`), even with a constant condition (`E0312`
-if it is the only statement in a non-void function).
+`for`.
+
+**Loop contracts on `for` (M6):** a `for` statement may carry zero or more
+`invariant <expr>;`/`decreases <expr>;` clauses after its header `)` and
+before its body statement, with the same expression fragment, types
+(`invariant` bool, `decreases` integer), visibility (parameters, the `for`
+initializer variable, and locals visible at the `for` statement, including
+block constants in their enclosing scope), trap codes (`R0008` at the
+`invariant` keyword, `R0009` at the `decreases` keyword), and default
+all-clause source-order evaluation as `while` (§13.3):
+
+1. Execute `init` once in the fresh loop scope.
+2. **Entry check (before the first condition test):** evaluate all loop
+   clauses in source order; each `invariant` MUST be `true` and each
+   `decreases` measure MUST be `>= 0` and is recorded as the previous measure.
+   Entry checks execute even if the condition is initially `false`.
+3. Before each iteration, evaluate `condition`.
+4. Execute the body. `break` targeting this loop exits to after the loop
+   without running post-iteration clause checks; `return`/`?` exit the
+   function and run deferred/destructor cleanup according to §05.9/§05.17.
+5. After normal body completion, or after `continue` (which jumps to the
+   `step`), execute `step` when present.
+6. **Post-iteration check (before the next condition test):** evaluate all
+   loop clauses in source order; each `invariant` MUST be `true` and each
+   `decreases` measure MUST be `>= 0` and strictly less than the previously
+   recorded measure, then becomes the recorded measure. Then go to step 3.
+7. Leaving via `break`, condition false, or loop exhaustion runs the exited
+   `for` scope's deferred statements and destructors (including the initializer
+   variable's destructor, if any) in reverse registration order.
+
+Move rules treat a `for` like a `while`: an outer non-Copy variable cannot be
+moved in the initializer/condition/step/body (`E0401`); the initializer
+variable itself is scoped to the loop and fresh. Guaranteed-return analysis
+treats a `for` statement as never guaranteeing return (like `while`), even
+with a constant condition (`E0312` if it is the only statement in a non-void
+function).
 
 ## §05.14 `unchecked` blocks
 
@@ -476,7 +509,7 @@ infinite loop:
   a `break`).
 * **Contracts:** `loop` does not accept `invariant`/`decreases` clauses; an
   `invariant`/`decreases` token after `loop` is rejected with `E0355` at the
-  clause keyword. Use a `while` loop when contracts are required.
+  clause keyword. Use a `while` or `for` loop when contracts are required.
 * Guaranteed-return analysis treats `loop` as never guaranteeing return
   (`§05.10`, `E0312`).
 * A `loop` statement may be labeled; label scope and `E0354` rules are in
@@ -512,8 +545,96 @@ loop:
   conservatively restored to its pre-loop state after the loop.
 * **Contracts:** `do ... while` does not accept `invariant`/`decreases`
   clauses; an `invariant`/`decreases` token directly after `do` or after
-  `while (condition)` is rejected with `E0355` at the clause keyword.
+  `while (condition)` is rejected with `E0355` at the clause keyword. Use a
+  `while` or `for` loop when contracts are required.
 * Guaranteed-return analysis treats `do ... while` as never guaranteeing
   return (`§05.10`, `E0312`), even though the body executes at least once.
 * A `do ... while` statement may be labeled; label scope and `E0354` rules
   are in §05.8.
+
+## §05.17 `defer` statements
+
+`defer statement` (grammar `defer_stmt`) registers a deferred action for the
+innermost enclosing lexical block scope. The `defer` keyword is reserved
+(§01.5). A `defer` statement is valid only as a direct block item: directly
+inside a function body block, nested `{ ... }` block, loop/do/if/else/match or
+`unchecked` block. A `defer` in any unbraced control-flow body, match-arm
+body, `for` initializer, or other statement position is `E0357` at the `defer`
+keyword (`defer statement is only allowed directly in a block`). The deferred
+body is a `statement`; use `defer { ... }` when locals or multiple statements
+are required (a local declaration directly as the defer body is `E0204`).
+
+**Registration and execution:**
+
+* When control reaches a `defer` statement, its body is registered in the
+  current block scope and is NOT evaluated or executed at that point. The
+  registration order is the dynamic source/control-flow order in which the
+  statement is reached.
+* The innermost enclosing block scope exits on normal fall-through end of the
+  block, `return`, `break`/`continue` leaving the block, `?` error
+  propagation, or loop iteration end. On every such exit that continues
+  program execution, all deferred bodies registered in exited scopes execute
+  in **reverse registration order** (last registered runs first).
+* Deferred bodies are interleaved with destructors of drop-managed locals by
+  registration order: both locals with destructors (registered at their
+  declaration) and `defer` statements (registered when reached) occupy the
+  same scope-exit cleanup list, and the list executes last-registered-first.
+  Thus a `defer` reached after a local declaration runs before that local's
+  destructor, and one reached before it runs after that destructor.
+* Nested scopes execute inner-scope cleanups before outer-scope cleanups:
+  leaving multiple scopes (for example `return` from inside nested blocks, a
+  labeled `break` to an outer loop, or `break`/`continue` across blocks)
+  runs all active deferred bodies and destructors in reverse registration
+  order, innermost scope first.
+* Each loop iteration creates fresh state: a `defer` in a loop body block is
+  registered on every iteration and executes at the end of that iteration
+  (normal fall-through, `continue`, or `break`), before the next iteration.
+  A deferred body registered in an outer block remains active across nested
+  blocks/loops and executes when that outer block exits.
+* On `return` (or `?` propagation), the return/error value is captured first;
+  `ensures` clauses are checked; then all active deferred bodies and
+  destructors run in reverse registration order; then the captured value is
+  returned. A deferred body that the program executes cannot change the
+  already-captured return value. On normal block exit (not a function return)
+  cleanup runs immediately at block exit without checking `ensures`.
+* Deferred bodies may reference variables visible at the `defer` statement and
+  read their values at execution time (late binding): assignments or
+  `defer` registration order that happen before scope exit are observed when
+  the body runs. `defer` bodies may declare and use their own local variables
+  inside `defer { ... }`; nested `defer` statements inside the deferred block
+  are allowed and run when the deferred body's own block ends.
+* **Traps:** a trap in normal code aborts execution immediately; registered
+  deferred bodies and destructors are NOT run. A trap inside a deferred body
+  likewise aborts immediately; remaining deferred bodies and destructors for
+  that unwinding do NOT run. Traps are never catchable or unwound in Aegir.
+* **Restrictions and diagnostics (`E0357`):**
+  * A deferred body MUST NOT transfer control out of itself: `return`,
+    `?`, or `break`/`continue` targeting a loop outside the deferred body is
+    `E0357` at the control-transfer keyword (`return`/`break`/`continue`) or
+    at the `?` token. `break`/`continue` that target a loop wholly defined
+    inside the deferred body are allowed (for example a `while` loop inside
+    `defer { ... }`), and normal fall-through of the deferred body simply
+    completes the deferred action.
+  * Because deferred bodies run later, a deferred body MUST NOT reference
+    (read, assign, borrow, move, or pass) a non-Copy local variable or
+    parameter declared outside the deferred body (structs/enums and other
+    non-Copy owned values); such a reference is `E0357` at the referenced
+    identifier. Copy-valued outer bindings (`bool`, integers, floats, `str`,
+    `chan`/`mutex`/`atomic`, `buf`, fixed arrays of Copy scalars, references)
+    are allowed; non-Copy locals declared inside the deferred body or inside
+    an enclosing deferred body are allowed. This guarantees a deferred body
+    cannot observe a moved or destroyed outer value.
+  * All other type, name-resolution, borrow, and expression rules of ordinary
+    statements apply when the deferred body is checked at its source position
+    (`E0301`, `E0302`, `E0304`, `E0314`, `E0333` if it contains a contract
+    clause, etc.). Type/move/borrow state changes made by a deferred body do
+    not affect the move state of enclosing statements at registration time.
+* `defer` does not guarantee return (`guarantees_return` is false), and a
+  function still requires a structural `return` in non-void functions
+  (`E0312`); a `return` inside a defer body is rejected as above.
+* Implementation: lowering registers a LIFO cleanup entry alongside destructor
+  entries and emits the deferred body (or guarded destructor call) inline at
+  each structured exit point (block end, `break`/`continue`, `return`, `?`).
+  No new bytecode opcode, bytecode format version, or runtime ABI change is
+  introduced; VM, native C emitter, and reference interpreter share identical
+  observable evaluation order and trap behavior.

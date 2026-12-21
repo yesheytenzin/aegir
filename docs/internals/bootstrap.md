@@ -96,7 +96,7 @@ directly. Scalar literal range parity (`u64` max, `i64`/`i32` min) is
 covered by `tests/bootstrap/cases/literals_range.agr`. Contract trap parity is
 checked for `R0006`–`R0009` against host exit status and the first stderr line.
 
-Negative cases (`tests/bootstrap/cases/bad_*.agr`, 87 files) must be rejected
+Negative cases (`tests/bootstrap/cases/bad_*.agr`, 89 files) must be rejected
 cleanly with no emitted C and a deterministic diagnostic block; each carries
 `// bootstrap-expect-error: E####`, `// bootstrap-expect-span: L:C`, and
 `// bootstrap-expect-message: <base message>` directives (plus
@@ -178,20 +178,24 @@ recursive `Send` validation over struct fields and enum payloads, and
 drop/unchecked parity in both host and self-hosted stages.
 
 Remaining language gaps: generics/type parameters (and therefore prelude
+Remaining language gaps: generics/type parameters (and therefore prelude
 `Option`/`Result`, valid `?` propagation, `stdlib/core`, `stdlib/math`,
 `stdlib/text::string`, `stdlib/collections`), reference fields/payloads and
 storing references in aggregates (`E0327`), module/block-scope constants
 (`const`; host `E0352`), floats, match extensions (`E0356` and non-variant
-patterns), string indexing/ordering (`E0344`/`E0314` subset-only), `loop`/`do
-... while` and loop labels/labeled jumps (`loop`/`do` keywords are lexed and
-rejected subset-only with `E0201`), valid `@repr(c)` attribute acceptance
+patterns), string indexing/ordering (`E0344`/`E0314` subset-only), `$"..."` interpolation
+(host-only; bootstrap rejects `$"` at the `$` byte), `loop`/`do ... while`
+statements and loop labels/labeled jumps (`loop`/`do` keywords are lexed and
+rejected subset-only with `E0201`), `defer` statements and `for` loop contracts
+(host-only; bootstrap rejects them), valid `@repr(c)` attribute acceptance
 (validation parity implemented, valid attributes rejected subset-only with
-`E0351`), and the host-only diagnostic features listed above (JSON/colors/
-fixes/warnings and exact detail wording). Diagnostic code/span/base-message
-parity for the implemented subset is covered by the 87 negative fixtures,
-including reference locals/returns, borrow/lifetime conflicts, move-state
-checks, missing returns, function-name misuse, cyclic imports, generic argument
-syntax, reserved identifiers, error propagation, and attributes
+`E0351`), `goto` (deferred in the host language), and the host-only diagnostic
+features listed above (JSON/colors/fixes/warnings and exact detail wording).
+Diagnostic code/span/base-message parity for the implemented subset is covered
+by the 89 negative fixtures, including reference locals/returns, borrow/lifetime
+conflicts, move-state checks, missing returns, function-name misuse, cyclic
+imports, generic argument syntax, reserved identifiers, error propagation, and
+attributes, plus `defer`/`for` contract host-accepts fixtures
 (`tests/bootstrap/cases/ref_locals.agr`, `ref_returns.agr`,
 `tests/conformance/memory/{ref_locals,borrows,moves,field_move}.agr`). Host
 tooling (`lang verify`, `fmt`, `lint`, `doc`, `test`, `lsp`, package commands)

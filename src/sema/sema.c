@@ -76,6 +76,7 @@ const BuiltinSig SEMA_BUILTINS[BI_COUNT] = {
 
 #define SEMA_MAX_SCOPES 260u
 #define SEMA_MAX_LOOPS 260u
+#define SEMA_MAX_DEFERS 260u
 #define SEMA_MAX_AGG 16u
 #define SEMA_MAX_VARIANTS 64u
 
@@ -167,6 +168,11 @@ typedef struct Sema {
     uint32_t loop_ids[SEMA_MAX_LOOPS];
     size_t loop_top;
     uint32_t loop_depth;
+    struct {
+        size_t cutoff;
+        size_t loop_watermark;
+    } defers[SEMA_MAX_DEFERS];
+    size_t defer_top;
     FunctionDecl *cur_fn;
     TypeId cur_ret;
     bool contract_mode;
@@ -454,6 +460,19 @@ static bool type_is_copy_id(const Sema *s, TypeId id) {
         TypeId elem = type_def(s, id)->base;
         return typekind_is_copy_value(type_kind(s, elem));
     }
+    return false;
+}
+
+static bool sema_defer_check_ref(Sema *s, uint32_t slot, TypeId ty,
+                                 size_t offset) {
+    if (s->defer_top == 0) {
+        return true;
+    }
+    if ((size_t)slot >= s->defers[0].cutoff || type_is_copy_id(s, ty)) {
+        return true;
+    }
+    diag_set(s->diag, E0357, offset,
+             "defer body cannot reference a non-Copy outer variable");
     return false;
 }
 
@@ -1193,10 +1212,16 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
         st->u.for_s.cond = clone_expr(s, in->u.for_s.cond);
         st->u.for_s.step = clone_stmt(s, in->u.for_s.step);
         st->u.for_s.body = clone_stmt(s, in->u.for_s.body);
+        st->u.for_s.nclauses = in->u.for_s.nclauses;
+        st->u.for_s.clauses = clone_clauses(
+            s, in->u.for_s.clauses, in->u.for_s.nclauses);
         st->u.for_s.kw_offset = in->u.for_s.kw_offset;
         st->u.for_s.has_label = in->u.for_s.has_label;
         st->u.for_s.label = in->u.for_s.label;
         st->u.for_s.loop_id = in->u.for_s.loop_id;
+        break;
+    case ST_DEFER:
+        st->u.defer_s.body = clone_stmt(s, in->u.defer_s.body);
         break;
     case ST_UNCHECKED:
         st->u.unchecked_s.proof = in->u.unchecked_s.proof;
@@ -3383,6 +3408,10 @@ static bool synth_borrow(Sema *s, Expr *e, SType *out) {
         }
         ty = ent->type;
         slot = ent->slot;
+        if (!sema_defer_check_ref(s, slot, ty,
+                                  op->u.var.name.offset)) {
+            return false;
+        }
     }
     op->local_slot = slot;
     set_real(op, ty);
@@ -3803,6 +3832,11 @@ static bool synth_try(Sema *s, Expr *e, SType *out) {
                  "contract expressions are pure; '?' is not allowed");
         return false;
     }
+    if (s->defer_top > 0) {
+        diag_set(s->diag, E0357, e->u.try_expr.q_offset,
+                 "'?' cannot transfer control out of a defer body");
+        return false;
+    }
     if (!synth(s, op, &opst)) {
         return false;
     }
@@ -3895,6 +3929,10 @@ static bool synth(Sema *s, Expr *e, SType *out) {
             }
             ty = ent->type;
             slot = ent->slot;
+            if (!sema_defer_check_ref(s, slot, ty,
+                                      e->u.var.name.offset)) {
+                return false;
+            }
             e->local_slot = slot;
             if ((size_t)slot >= s->moved.len) {
                 internal_error_fatal("bad local slot");
@@ -5127,6 +5165,9 @@ static bool check_var_for_target(Sema *s, Expr *var, TypeId *out_type,
     }
     ty = ent->type;
     slot = ent->slot;
+    if (!sema_defer_check_ref(s, slot, ty, var->u.var.name.offset)) {
+        return false;
+    }
     var->local_slot = slot;
     set_real(var, ty);
     *out_type = ty;
@@ -5588,6 +5629,10 @@ static bool prepare_match_scrutinee(Sema *s, Expr *scr, size_t kw_offset,
         TypeId ty;
         uint32_t slot;
         if (lookup_local(s, scr->u.var.name, &ty, &slot)) {
+            if (!sema_defer_check_ref(s, slot, ty,
+                                      scr->u.var.name.offset)) {
+                return false;
+            }
             scr->local_slot = slot;
             set_real(scr, ty);
             if (s->moved.items[slot]) {
@@ -5940,19 +5985,55 @@ static bool sema_resolve_jump(Sema *s, Stmt *st) {
             if (s->loop_has_label[i - 1] &&
                 ident_eq(s->loop_labels[i - 1], st->u.jump.label)) {
                 st->u.jump.target_loop_id = s->loop_ids[i - 1];
-                return true;
+                break;
             }
         }
-        diag_set(s->diag, E0354, st->u.jump.label.offset,
-                 "unknown loop label");
-        return false;
+        if (i == 0) {
+            diag_set(s->diag, E0354, st->u.jump.label.offset,
+                     "unknown loop label");
+            return false;
+        }
+    } else {
+        if (s->loop_top == 0 || s->loop_depth == 0) {
+            diag_set(s->diag, E0309, st->u.jump.kw_offset, NULL);
+            return false;
+        }
+        st->u.jump.target_loop_id = s->loop_ids[s->loop_top - 1];
     }
-    if (s->loop_top == 0 || s->loop_depth == 0) {
-        diag_set(s->diag, E0309, st->u.jump.kw_offset, NULL);
-        return false;
+    if (s->defer_top > 0) {
+        size_t target_idx = SIZE_MAX;
+        size_t di;
+        for (di = 0; di < s->loop_top; di++) {
+            if (s->loop_ids[di] == st->u.jump.target_loop_id) {
+                target_idx = di;
+                break;
+            }
+        }
+        if (target_idx == SIZE_MAX ||
+            target_idx < s->defers[s->defer_top - 1].loop_watermark) {
+            diag_set(s->diag, E0357, st->u.jump.kw_offset,
+                     "break or continue cannot transfer control out of a defer body");
+            return false;
+        }
     }
-    st->u.jump.target_loop_id = s->loop_ids[s->loop_top - 1];
     return true;
+}
+
+static bool check_defer(Sema *s, Stmt *st) {
+    size_t cutoff = s->local_types.len;
+    uint8_t *snap = moved_snapshot(s, cutoff);
+    bool ok;
+    if (s->defer_top >= SEMA_MAX_DEFERS) {
+        internal_error_fatal("defer nesting overflow");
+    }
+    s->defers[s->defer_top].cutoff = cutoff;
+    s->defers[s->defer_top].loop_watermark = s->loop_top;
+    s->defer_top++;
+    ok = check_stmt(s, st->u.defer_s.body);
+    s->defer_top--;
+    moved_restore(s, cutoff, snap);
+    free(snap);
+    return ok;
 }
 
 static bool check_stmt_inner(Sema *s, Stmt *st) {
@@ -6005,6 +6086,7 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
     case ST_FOR: {
         size_t pre_len;
         uint8_t *pre_snap;
+        size_t ci;
         pre_len = s->local_types.len;
         if (!sema_enter_loop(s, pre_len, st->u.for_s.has_label,
                              st->u.for_s.label, st->u.for_s.loop_id)) {
@@ -6020,6 +6102,21 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
                 return false;
             }
             clear_temp_borrows(s);
+        }
+        for (ci = 0; ci < st->u.for_s.nclauses; ci++) {
+            ContractClause *cl = &st->u.for_s.clauses[ci];
+            if (!check_contract_clause(s, cl, false, false)) {
+                sema_leave_loop(s);
+                pop_scope(s);
+                free(pre_snap);
+                return false;
+            }
+            cl->index = s->contract_counts[cl->kind]++;
+            if (cl->kind == CONTRACT_DECREASES) {
+                TypeId mt = cl->expr->resolved_type;
+                cl->slot = alloc_slot(s, mt);
+                cl->temp_slot = alloc_slot(s, mt);
+            }
         }
         if (!check_expr(s, st->u.for_s.cond, TID_BOOL, E0307, SIZE_MAX)) {
             sema_leave_loop(s);
@@ -6130,6 +6227,11 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
         return true;
     }
     case ST_RETURN:
+        if (s->defer_top > 0) {
+            diag_set(s->diag, E0357, st->u.return_s.kw_offset,
+                     "return cannot transfer control out of a defer body");
+            return false;
+        }
         if (st->u.return_s.value == NULL) {
             if (s->cur_ret != TID_VOID) {
                 diag_set(s->diag, E0308, st->u.return_s.kw_offset, NULL);
@@ -6160,6 +6262,8 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
     case ST_BREAK:
     case ST_CONTINUE:
         return sema_resolve_jump(s, st);
+    case ST_DEFER:
+        return check_defer(s, st);
     case ST_ASSIGN:
         return check_assign(s, st);
     case ST_EXPR: {
@@ -6548,6 +6652,7 @@ static bool body_pass(Sema *s) {
         s->cur_ret = fn->ret_type_id;
         s->loop_depth = 0;
         s->loop_top = 0;
+        s->defer_top = 0;
         s->scope_count = 0;
         s->contract_mode = false;
         s->contract_ensures = false;

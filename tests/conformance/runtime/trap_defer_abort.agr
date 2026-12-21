@@ -1,0 +1,11 @@
+// test: a trap in normal code aborts without running registered defers
+// expect: before
+// expect-exit: 101
+// expect-stderr: runtime error[R0012]: assertion failed
+// expect-trap-location: 9:5 main
+i32 main() {
+    defer print_str("never\n");
+    print_str("before\n");
+    assert(false);
+    return 0;
+}

@@ -1,0 +1,7 @@
+// test: e0357_defer_return
+// expect-error: E0357
+i32 f() {
+    defer return 1;
+    return 0;
+}
+i32 main() { return f(); }

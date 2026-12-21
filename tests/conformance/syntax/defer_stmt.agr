@@ -1,0 +1,18 @@
+// test: defer statement syntax, execution order, and late value read
+// expect: A
+// expect: B D2 D1
+// expect: 2
+i32 main() {
+    print_str("A");
+    print_nl();
+    {
+        defer print_str(" D1");
+        defer { print_str(" D2"); }
+        print_str("B");
+    }
+    print_nl();
+    i32 x = 1;
+    defer { print_i32(x); print_nl(); }
+    x = 2;
+    return 0;
+}

@@ -1,0 +1,43 @@
+// test: defer across return, break, continue, ?, nested scopes, and loop iterations
+// expect: 0d
+// expect: 1d
+// expect: 2d
+// expect: 123
+// expect: early R2 R1 3
+// expect: P1
+// expect: P2
+Result[i32, i32] fail() {
+    return Result[i32, i32]::Err(5);
+}
+Result[i32, i32] prop() {
+    defer { print_str("P2"); print_nl(); }
+    {
+        defer { print_str("P1"); print_nl(); }
+        i32 v = fail()?;
+        return Result[i32, i32]::Ok(v);
+    }
+}
+i32 early() {
+    defer print_str("R1 ");
+    defer print_str("R2 ");
+    return 3;
+}
+i32 main() {
+    for (i32 i = 0; i < 3; i += 1) {
+        defer { print_i32(i); print_str("d\n"); }
+        if (i == 1) { continue; }
+    }
+    i32 n = 0;
+    loop {
+        defer print_i32(n);
+        n = n + 1;
+        if (n == 2) { continue; }
+        if (n == 3) { break; }
+    }
+    print_nl();
+    print_str("early ");
+    print_i32(early());
+    print_nl();
+    Result[i32, i32] _r = prop();
+    return 0;
+}

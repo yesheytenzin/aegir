@@ -1,6 +1,6 @@
 # Production readiness plan (post-M5)
 
-Status: **Phase 3 fast compile/package architecture landed with item 3 frontend sema scope/declaration/instantiation indexing and line-table scanning (remaining frontend throughput work open); Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, module/block-scope constants, loop forms, match extensions, and string indexing/ordering accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 partial; Phase 4 self-hosting/hardening partial**
+Status: **Phase 3 fast compile/package architecture landed with item 3 frontend sema scope/declaration/instantiation indexing and line-table scanning (remaining frontend throughput work open); Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, module/block-scope constants, loop forms, `defer` and `for` loop contracts, match extensions, string indexing/ordering, and `$"..."` interpolation accepted; `goto` deferred); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 partial; Phase 4 self-hosting/hardening partial**
 Last updated: 2026-12-21
 Starting point: `0.6.0-m5`
 
@@ -31,8 +31,9 @@ Known production gaps from the M5 evaluation:
   generic concurrency payloads, async/M:N, and traits/interfaces
   (compound/bitwise/shift assignment, integer bitwise/shift operators,
   IEEE-754 `f32`/`f64`, `Result` `?`, `unchecked`, `@repr(c)`/C exports,
-  RAII drop/guards, `loop`/`do ... while`/labeled control flow, match
-  expressions/patterns/guards, and `str` indexing/ordering are accepted).
+  RAII drop/guards, `loop`/`do ... while`/labeled control flow, `defer`,
+  `for` loop contracts, match expressions/patterns/guards, and `str`
+  indexing/ordering are accepted; `goto` remains deferred).
 - FFI supports value-only `extern "C"` calls plus `@repr(c)`, C→Aegir exports,
   generated headers, and compiled C interop; pointer/string/slice mapping,
   callbacks, and ownership/allocator transfer remain missing.

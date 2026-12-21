@@ -1664,6 +1664,86 @@ static void test_loop_forms_runtime(void) {
     }
 }
 
+
+static void test_defer_and_for_contracts(void) {
+    const char *ok_src =
+        "i32 main() {\n"
+        "    i32 x = 0;\n"
+        "    {\n"
+        "        defer { x = x + 5; }\n"
+        "        x = x + 1;\n"
+        "    }\n"
+        "    for (i32 i = 0; i < 4; i += 1) invariant i <= 4; decreases 4 - i; {\n"
+        "        if (i == 1) { continue; }\n"
+        "        x = x + i * 10;\n"
+        "        if (i == 3) { break; }\n"
+        "    }\n"
+        "    return x;\n"
+        "}\n";
+    const char *lex_src = "defer";
+    const char *defer_bad =
+        "i32 main() {\n"
+        "    while (true) {\n"
+        "        defer break;\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n";
+    const char *defer_outer =
+        "struct S { i32 x; }\n"
+        "i32 main() {\n"
+        "    S s = S { x: 1 };\n"
+        "    defer print_i32(s.x);\n"
+        "    return 0;\n"
+        "}\n";
+    const char *for_bad =
+        "i32 main() {\n"
+        "    for (i32 i = 0; i < 2; i += 1) decreases true; {\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n";
+    {
+        SourceFile src;
+        Arena arena;
+        TokenList toks;
+        Diag diag;
+        size_t len = strlen(lex_src);
+        uint8_t *bytes = (uint8_t *)malloc(len);
+        CHECK(bytes != NULL);
+        memcpy(bytes, lex_src, len);
+        source_init_take(&src, bytes, len);
+        arena_init(&arena);
+        diag_clear(&diag);
+        memset(&toks, 0, sizeof(toks));
+        CHECK(lex_source(&src, &arena, &toks, &diag));
+        CHECK(toks.count == 2u && toks.items[0].kind == TK_KW_DEFER);
+        token_list_free(&toks);
+        arena_destroy(&arena);
+        source_destroy(&src);
+    }
+    {
+        BcModule *m = compile_text_module(ok_src, "unit_defer_for.agr");
+        VmResult vr;
+        const char *err = NULL;
+        OptStats stats;
+        CHECK(m != NULL);
+        if (m != NULL) {
+            CHECK(bc_verify(m, &err));
+            CHECK(optimize_module(m, 2, true, &stats, &err));
+            vr = vm_run(m);
+            /* x: 1 + defer 5 = 6; loop adds 0*10, skips 1, adds 2*10 and
+             * 3*10 before break = 56. */
+            CHECK(!vr.trapped && vr.exit_value == 56);
+            destroy_text_module(m);
+        }
+    }
+    CHECK(check_text_diag(defer_bad, "unit_defer_bad.agr", E0357,
+                          (size_t)(strstr(defer_bad, "break;") - defer_bad)));
+    CHECK(check_text_diag(defer_outer, "unit_defer_outer.agr", E0357,
+                          (size_t)(strstr(defer_outer, "s.x") - defer_outer)));
+    CHECK(check_text_diag(for_bad, "unit_for_bad.agr", E0333,
+                          (size_t)(strstr(for_bad, "true") - for_bad)));
+}
+
 static void test_constants(void) {
     BcModule *m;
     VmResult vr;
@@ -2277,6 +2357,7 @@ int main(void) {
     test_string_ops();
     test_string_interpolation();
     test_loop_forms_runtime();
+    test_defer_and_for_contracts();
     test_match_extensions();
     test_source_line_table();
     test_sema_indexes();

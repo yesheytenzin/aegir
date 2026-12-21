@@ -1,0 +1,8 @@
+// test: e0357_defer_outer_noncopy
+// expect-error: E0357
+struct S { i32 x; }
+i32 main() {
+    S s = S { x: 1 };
+    defer print_i32(s.x);
+    return 0;
+}

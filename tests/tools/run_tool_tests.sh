@@ -805,6 +805,34 @@ else
 fi
 check_rc fmt-loop-clean 0 "$LANG_BIN" fmt --check "$TMP/loopfmt.agr"
 
+# defer statements and for loop contracts: formatting round-trip and lint.
+cat > "$TMP/deferforfmt.agr" <<'AGR'
+i32 main(){
+i32 s=0;
+for(i32 i=0;i<3;i+=1) invariant i<=3; decreases 3-i; {
+defer {s=s+i;}
+defer print_i32(s);
+}
+return s;
+}
+AGR
+check_rc fmt-defer-for 0 "$LANG_BIN" fmt "$TMP/deferforfmt.agr"
+cp "$TMP/deferforfmt.agr" "$TMP/deferforfmt1.agr"
+check_rc fmt-defer-for-idempotent 0 "$LANG_BIN" fmt "$TMP/deferforfmt.agr"
+if cmp -s "$TMP/deferforfmt.agr" "$TMP/deferforfmt1.agr" && \
+   grep -q 'for (i32 i = 0; i < 3; i += 1) invariant i <= 3;' "$TMP/deferforfmt.agr" && \
+   grep -q 'decreases 3 - i;' "$TMP/deferforfmt.agr" && \
+   grep -q 'defer {' "$TMP/deferforfmt.agr" && \
+   grep -q 'defer print_i32(s);' "$TMP/deferforfmt.agr" && \
+   "$LANG_BIN" fmt --check "$TMP/deferforfmt.agr" >/dev/null 2>&1; then
+    pass fmt-defer-for-roundtrip
+else
+    fail fmt-defer-for-roundtrip "$(cat "$TMP/deferforfmt.agr")"
+fi
+check_rc lint-defer-for 0 "$LANG_BIN" lint tests/conformance/semantics/defer_control_flow.agr
+check_rc lint-for-contracts 0 "$LANG_BIN" lint tests/conformance/contracts/for_invariant_pass.agr
+
+
 # match extensions: wildcard/bool/int patterns, guards, match expression round-trip
 cat > "$TMP/matchfmt.agr" <<'AGR'
 enum E{A,B(i32)}

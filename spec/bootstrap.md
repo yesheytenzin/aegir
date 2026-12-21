@@ -99,9 +99,10 @@ subset**:
   (bootstrap parses attributes only to reproduce host `E0351` validation and
   rejects valid attributes with a subset-only `E0351`), bitwise/shift
   operators, closures/lambdas, `export` definitions, `loop`/`do ... while`
-  statements, loop labels and labeled `break`/`continue`, and host-side
-  tooling (`lang verify`, `fmt`, `lint`, `doc`, `test`, `lsp`, package
-  commands). Package diagnostics `E0345`/`E0346` are host package-command
+  statements, loop labels and labeled `break`/`continue`, `defer` statements,
+  `for` loop contracts (`invariant`/`decreases` on `for`), `goto`, and
+  host-side tooling (`lang verify`, `fmt`, `lint`, `doc`, `test`, `lsp`,
+  package commands). Package diagnostics `E0345`/`E0346` are host package-command
   codes with no manifest/package resolution in `langc`, so they are not
   applicable to the bootstrap CLI. The host compiler remains authoritative
   for the full language and diagnostics.
@@ -189,7 +190,7 @@ attribute validation and subset-only rejection of valid attributes.
 `// bootstrap-expect-error: E####`, `// bootstrap-expect-span: L:C`, and
 `// bootstrap-expect-message: <base message>` directives; `make selfhost-test`
 asserts that host and both self-hosted stages report the same code, span, and
-registered base message (87 negative cases covering `E0101`–`E0106`,
+registered base message (89 negative cases covering `E0101`–`E0106`,
 `E0201`–`E0205`, `E0301`–`E0333`, `E0340`–`E0344`, `E0347`–`E0351`, and
 `E0401`–`E0408`). Subset-only rejections are marked
 `// bootstrap-host-accepts` and use the nearest registered code (for example a
@@ -232,7 +233,7 @@ Phase 4 status against these criteria (2026-12-19 production track):
 
 | Criterion | Status | Evidence |
 |---|---|---|
-| 1. All accepted spec features | Not met | Generics/type parameters (including prelude `Option`/`Result` and valid `?` propagation), reference fields/payloads or aggregate reference storage, module/block constants, floats, and match extensions are absent in `bootstrap/`. Reference locals, non-escaping reference returns, borrow/lifetime conflict checks, move-state checks (`E0401`–`E0408`), missing-return/function-name/cycle/generic-syntax/removed-syntax/error-propagation/attribute diagnostics (`E0312`, `E0316`, `E0340`, `E0342`, `E0347`, `E0348` non-Result path, `E0351`) are implemented with host code/span/base-message parity; diagnostic parity for the implemented subset is enforced by 87 negative cases. Host-only diagnostic features (JSON/colors/fixes/warnings, exact detail wording) remain absent. Contracts, enums/`match`, `extern "C"`, `spawn`/`Thread`, compound assignment, drop/unchecked, reference locals/returns/borrows, and scalar literal range parity are implemented and parity-tested. |
+| 1. All accepted spec features | Not met | Generics/type parameters (including prelude `Option`/`Result` and valid `?` propagation), reference fields/payloads or aggregate reference storage, module/block constants, floats, match extensions, string interpolation, and new loop forms (`loop`/`do`, labeled jumps, `defer`, `for` contracts) are absent in `bootstrap/`. Reference locals, non-escaping reference returns, borrow/lifetime conflict checks, move-state checks (`E0401`–`E0408`), missing-return/function-name/cycle/generic-syntax/removed-syntax/error-propagation/attribute diagnostics (`E0312`, `E0316`, `E0340`, `E0342`, `E0347`, `E0348` non-Result path, `E0351`), and host-accepts subset rejections for new features are implemented with host code/span/base-message parity; diagnostic parity for the implemented subset is enforced by 89 negative cases. Host-only diagnostic features (JSON/colors/fixes/warnings, exact detail wording) remain absent. Contracts, enums/`match`, `extern "C"`, `spawn`/`Thread`, compound assignment, drop/unchecked, reference locals/returns/borrows, and scalar literal range parity are implemented and parity-tested. |
 | 2. Full conformance/tooling parity | Not met | `make selfhost-test` covers subset parity incl. contracts, enums/match, spawn, extern interop, drop/unchecked, compound assignment, reference locals/returns, borrow and move conflicts, literal ranges, trap codes, negative rejection with host diagnostic code/span/base-message parity, determinism, and dual stdlib (`io`/`testing`/`os`); full conformance corpus, `lang verify`, `fmt`/`lint`/`doc`/`test`/`lsp`, package commands, and full stdlib (`core`/`math`/`text`/`collections`) remain host-only. |
 | 3. Reproducible bootstrap from pinned stage0 | Partial | Source pin verification, stage1/stage2/stage3 byte-identical C and binaries, and offline bootstrap from a release tarball are enforced; the build still compiles `src/` to produce the pinned stage0 host compiler. |
 | 4. Two releases built only by self-hosted compiler | Not met | Releases are still built by the host compiler; no self-built release has shipped. |

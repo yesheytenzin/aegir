@@ -66,8 +66,8 @@ The first line's message text is exact:
 | `R0005` | `external call unavailable in VM` | VM/reference execution reaches an `extern "C"` call (native links it) |
 | `R0006` | `precondition failed` | a `requires` clause evaluated false on function entry |
 | `R0007` | `postcondition failed` | an `ensures` clause evaluated false before return |
-| `R0008` | `loop invariant failed` | an `invariant` clause evaluated false at entry or after an iteration |
-| `R0009` | `decreases violation` | a `decreases` measure was negative or did not strictly decrease |
+| `R0008` | `loop invariant failed` | a `while`/`for` `invariant` clause evaluated false at entry or after an iteration |
+| `R0009` | `decreases violation` | a `while`/`for` `decreases` measure was negative or did not strictly decrease |
 
 Exact first lines:
 

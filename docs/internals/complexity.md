@@ -11,15 +11,15 @@ harness run the checks). Budget increases require explicit justification in
 
 | Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
-| Keywords | 29 | 31 | 31 | 38 | 38 |
-| Grammar productions | 61 | 63 | 63 | 80 | 80 |
+| Keywords | 29 | 31 | 31 | 39 | 39 |
+| Grammar productions | 61 | 63 | 63 | 81 | 81 |
 | Builtin functions | 22 | 34 | 39 | 43 | 43 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 71 | 71 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 72 | 72 |
 | Runtime traps (`R####`) | 10 | 14 | 14 | 14 | 14 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
 | Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 243 / 11 (254 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 246 / 11 (257 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -70,12 +70,16 @@ interpolation. Justification is recorded in `spec/budgets.toml`.
 
 The deferred loop-forms slice adds two keywords (`loop`, `do`), three grammar
 productions (`loop_label`, `loop_stmt`, `do_stmt`), and two compile diagnostics
-(`E0354` invalid loop label, `E0355` contracts only on while loops), plus
-accepted rows for `loop`, `do ... while`, labeled loops, and runtime semantics
-while retaining `deferred.loop_forms` for `goto`, `defer`, and `for` loop
-contracts; `while`/`for` productions are extended in place and no builtins,
-traps, warnings, or prelude items are added. Budget justification is recorded
-in `spec/budgets.toml`.
+(`E0354` invalid loop label, `E0355` contracts only on while/for loops), plus
+accepted rows for `loop`, `do ... while`, labeled loops, and runtime semantics;
+`while`/`for` productions are extended in place and no builtins, traps,
+warnings, or prelude items are added. The defer/for-contracts slice adds one
+keyword (`defer`), one grammar production (`defer_stmt`, 79 total), and one
+compile diagnostic (`E0357` invalid defer statement, 72 total), extends
+`for_stmt` in place with `{ loop_clause }`, accepts defer runtime semantics and
+for loop contracts, and retains `deferred.loop_forms` only for `goto` (which
+would require function-wide labels and CFG move/drop/borrow analysis). Budget
+justification is recorded in `spec/budgets.toml`.
 
 Match extensions (deferred match feature) add no keywords and two grammar
 productions (`match_expr`, `match_expr_arm`; `pattern` and `match_arm` are

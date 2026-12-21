@@ -744,6 +744,9 @@ static void lint_stmt(LintCtx *x, Stmt *st, bool control_body) {
         if (st->u.for_s.init != NULL) {
             lint_stmt(x, st->u.for_s.init, false);
         }
+        for (i = 0; i < st->u.for_s.nclauses; i++) {
+            lint_expr(x, st->u.for_s.clauses[i].expr);
+        }
         lint_expr(x, st->u.for_s.cond);
         if (st->u.for_s.body->kind == ST_BLOCK) {
             lint_block(x, st->u.for_s.body, false);
@@ -811,6 +814,9 @@ static void lint_stmt(LintCtx *x, Stmt *st, bool control_body) {
             lint_stmt(x, arm->body, false);
             pop_scope_l(x);
         }
+        break;
+    case ST_DEFER:
+        lint_stmt(x, st->u.defer_s.body, false);
         break;
     case ST_BREAK:
     case ST_CONTINUE:

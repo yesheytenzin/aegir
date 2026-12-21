@@ -35,7 +35,7 @@
 (continue_stmt (identifier) @label)
 
 [
-  "import" "for" "while" "loop" "do" "if" "else" "match" "struct" "enum"
+  "import" "for" "while" "loop" "do" "defer" "if" "else" "match" "struct" "enum"
   "extern" "spawn" "return" "break" "continue" "as" "mut" "requires"
   "ensures" "invariant" "decreases" "drop" "unchecked" "const"
 ] @keyword

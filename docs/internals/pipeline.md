@@ -32,7 +32,7 @@ entry .agr or lang.toml
   │  stdlib/prelude auto-import; entry-relative / stdlib / dependency roots
   │  cycle detection (E0340), missing (E0341), per-module parse+sema into
   │  one shared Program (single namespace; duplicates E0302)
-  ├─ [lexer/lexer] bytes → tokens (38 keywords, [ ] :: import for loop do drop unchecked const f32 f64)
+  ├─ [lexer/lexer] bytes → tokens (39 keywords, [ ] :: import for loop do defer drop unchecked const f32 f64)
   ├─ [parser/parser] tokens → AST (arrays, generics, for, strings, assert)
   └─ [sema/sema] types/builtins (43), generics monomorphization (E0342),
                  arrays (E0343/E0344), calls/control flow/contracts (E0333),

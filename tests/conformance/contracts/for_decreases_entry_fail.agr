@@ -1,0 +1,9 @@
+// test: for loop decreases entry measure must be non-negative
+// expect-exit: 101
+// expect-stderr: runtime error[R0009]: decreases violation
+i32 main() {
+    for (i32 i = 0; i < 3; i = i + 1) invariant true; decreases i - 1; {
+        print_i32(i);
+    }
+    return 0;
+}

@@ -90,7 +90,8 @@ static bool fail_ident_expected(Parser *p, const Token *tok,
         return fail(p, E0347, tok->span.offset,
                     "'const' is a reserved keyword; rename the identifier");
     }
-    if (tok->kind == TK_KW_LOOP || tok->kind == TK_KW_DO) {
+    if (tok->kind == TK_KW_LOOP || tok->kind == TK_KW_DO ||
+        tok->kind == TK_KW_DEFER) {
         size_t local = tok->span.offset - p->base;
         size_t len = tok->span.len;
         char detail[160];
@@ -1242,7 +1243,8 @@ static bool is_local_decl_start(const Parser *p) {
         p->tokens->items[i].kind != TK_KW_FOR &&
         p->tokens->items[i].kind != TK_KW_IMPORT &&
         p->tokens->items[i].kind != TK_KW_LOOP &&
-        p->tokens->items[i].kind != TK_KW_DO) {
+        p->tokens->items[i].kind != TK_KW_DO &&
+        p->tokens->items[i].kind != TK_KW_DEFER) {
         return false;
     }
     return p->tokens->items[i + 1].kind == TK_ASSIGN ||
@@ -1304,6 +1306,24 @@ static Stmt *parse_local_decl(Parser *p) {
 
 static Stmt *parse_statement(Parser *p, size_t depth);
 
+static Stmt *parse_defer(Parser *p, size_t depth) {
+    const Token *kw = peek(p);
+    Stmt *body;
+    Stmt *s;
+    advance(p);
+    body = parse_statement(p, depth + 1);
+    if (body == NULL) {
+        return NULL;
+    }
+    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+    memset(s, 0, sizeof(*s));
+    s->kind = ST_DEFER;
+    s->span.offset = kw->span.offset;
+    s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
+    s->u.defer_s.body = body;
+    return s;
+}
+
 static Stmt *parse_block(Parser *p, size_t block_depth, size_t item_depth) {
     const Token *open = peek(p);
     PtrVec items = {NULL, 0, 0};
@@ -1348,6 +1368,13 @@ static Stmt *parse_block(Parser *p, size_t block_depth, size_t item_depth) {
             ptrvec_push(p, &items, s);
         } else if (is_local_decl_start(p)) {
             Stmt *s = parse_local_decl(p);
+            if (s == NULL) {
+                p->block_depth = old_depth;
+                return NULL;
+            }
+            ptrvec_push(p, &items, s);
+        } else if (t->kind == TK_KW_DEFER) {
+            Stmt *s = parse_defer(p, item_depth);
             if (s == NULL) {
                 p->block_depth = old_depth;
                 return NULL;
@@ -1414,24 +1441,9 @@ static Stmt *parse_if(Parser *p, size_t depth) {
     return s;
 }
 
-static Stmt *parse_while(Parser *p, size_t depth, bool has_label,
-                         Ident label) {
-    const Token *kw = peek(p);
-    Expr *cond;
-    Stmt *body;
-    Stmt *s;
+static bool parse_loop_clauses(Parser *p, ContractClause **out,
+                               size_t *out_n) {
     ClauseVec clauses = {NULL, 0, 0};
-    advance(p);
-    if (!expect_kind(p, TK_LPAREN, "expected '('", NULL)) {
-        return NULL;
-    }
-    cond = parse_expression(p, 0);
-    if (cond == NULL) {
-        return NULL;
-    }
-    if (!expect_kind(p, TK_RPAREN, "expected ')'", NULL)) {
-        return NULL;
-    }
     while (peek(p)->kind == TK_KW_INVARIANT ||
            peek(p)->kind == TK_KW_DECREASES) {
         const Token *ckw = peek(p);
@@ -1445,12 +1457,12 @@ static Stmt *parse_while(Parser *p, size_t depth, bool has_label,
         advance(p);
         expr = parse_expression(p, 0);
         if (expr == NULL) {
-            return NULL;
+            return false;
         }
         semi = peek(p);
         if (semi->kind != TK_SEMI) {
             fail(p, E0202, semi->span.offset, "expected ';'");
-            return NULL;
+            return false;
         }
         advance(p);
         cl.expr = expr;
@@ -1460,12 +1472,46 @@ static Stmt *parse_while(Parser *p, size_t depth, bool has_label,
                       ckw->span.offset;
         clausevec_push(p, &clauses, cl);
     }
-    body = parse_statement(p, depth + 1);
-    if (body == NULL) {
+    *out = NULL;
+    *out_n = 0;
+    if (clauses.len > 0) {
+        size_t bytes = clauses.len * sizeof(ContractClause);
+        ContractClause *copy =
+            (ContractClause *)arena_alloc(p->arena, bytes);
+        memcpy(copy, clauses.items, bytes);
+        *out = copy;
+        *out_n = clauses.len;
+    }
+    return true;
+}
+
+static Stmt *parse_while(Parser *p, size_t depth, bool has_label,
+                         Ident label) {
+    const Token *kw = peek(p);
+    Expr *cond;
+    Stmt *body;
+    Stmt *s;
+    advance(p);
+    if (!expect_kind(p, TK_LPAREN, "expected '('", NULL)) {
+        return NULL;
+    }
+    cond = parse_expression(p, 0);
+    if (cond == NULL) {
+        return NULL;
+    }
+    if (!expect_kind(p, TK_RPAREN, "expected ')'", NULL)) {
         return NULL;
     }
     s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
     memset(s, 0, sizeof(*s));
+    if (!parse_loop_clauses(p, &s->u.while_s.clauses,
+                            &s->u.while_s.nclauses)) {
+        return NULL;
+    }
+    body = parse_statement(p, depth + 1);
+    if (body == NULL) {
+        return NULL;
+    }
     s->kind = ST_WHILE;
     s->span.offset = kw->span.offset;
     s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
@@ -1474,17 +1520,6 @@ static Stmt *parse_while(Parser *p, size_t depth, bool has_label,
     s->u.while_s.has_label = has_label;
     s->u.while_s.label = label;
     s->u.while_s.loop_id = p->next_loop_id++;
-    if (clauses.len > 0) {
-        size_t bytes = clauses.len * sizeof(ContractClause);
-        ContractClause *copy =
-            (ContractClause *)arena_alloc(p->arena, bytes);
-        memcpy(copy, clauses.items, bytes);
-        s->u.while_s.clauses = copy;
-        s->u.while_s.nclauses = clauses.len;
-    } else {
-        s->u.while_s.clauses = NULL;
-        s->u.while_s.nclauses = 0;
-    }
     return s;
 }
 
@@ -2025,12 +2060,16 @@ static Stmt *parse_for(Parser *p, size_t depth, bool has_label,
     if (!expect_kind(p, TK_RPAREN, "expected ')'", NULL)) {
         return NULL;
     }
+    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+    memset(s, 0, sizeof(*s));
+    if (!parse_loop_clauses(p, &s->u.for_s.clauses,
+                            &s->u.for_s.nclauses)) {
+        return NULL;
+    }
     body = parse_statement(p, depth + 1);
     if (body == NULL) {
         return NULL;
     }
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
     s->kind = ST_FOR;
     s->span.offset = kw->span.offset;
     s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
@@ -2054,7 +2093,7 @@ static Stmt *parse_loop(Parser *p, size_t depth, bool has_label,
     if (peek(p)->kind == TK_KW_INVARIANT ||
         peek(p)->kind == TK_KW_DECREASES) {
         fail(p, E0355, peek(p)->span.offset,
-             "contracts are not supported on loop statements; use a while loop");
+             "contracts are not supported on loop statements; use a while or for loop");
         return NULL;
     }
     body = parse_statement(p, depth + 1);
@@ -2083,7 +2122,7 @@ static Stmt *parse_do(Parser *p, size_t depth, bool has_label, Ident label) {
     if (peek(p)->kind == TK_KW_INVARIANT ||
         peek(p)->kind == TK_KW_DECREASES) {
         fail(p, E0355, peek(p)->span.offset,
-             "contracts are not supported on do-while statements; use a while loop");
+             "contracts are not supported on do-while statements; use a while or for loop");
         return NULL;
     }
     body = parse_block(p, p->block_depth + 1, depth + 1);
@@ -2106,7 +2145,7 @@ static Stmt *parse_do(Parser *p, size_t depth, bool has_label, Ident label) {
     if (peek(p)->kind == TK_KW_INVARIANT ||
         peek(p)->kind == TK_KW_DECREASES) {
         fail(p, E0355, peek(p)->span.offset,
-             "contracts are not supported on do-while statements; use a while loop");
+             "contracts are not supported on do-while statements; use a while or for loop");
         return NULL;
     }
     semi = peek(p);
@@ -2167,6 +2206,11 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
         t->kind == TK_KW_ENUM || t->kind == TK_KW_EXTERN ||
         t->kind == TK_KW_CONST) {
         fail(p, E0204, t->span.offset, "declaration not allowed here");
+        return NULL;
+    }
+    if (t->kind == TK_KW_DEFER) {
+        fail(p, E0357, t->span.offset,
+             "defer statement is only allowed directly in a block");
         return NULL;
     }
     if (t->kind == TK_IDENT && peek_at(p, 1)->kind == TK_COLON) {

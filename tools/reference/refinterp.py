@@ -128,8 +128,9 @@ DIAG_BASE = {
     "E0352": "invalid constant declaration or use",
     "E0353": "floating-point literal out of range for type",
     "E0354": "invalid loop label",
-    "E0355": "contracts are only supported on while loops",
+    "E0355": "contracts are only supported on while and for loops",
     "E0356": "match arm type mismatch",
+    "E0357": "invalid defer statement",
 }
 
 BUILTIN_SIGS = {
@@ -209,6 +210,7 @@ KEYWORDS = {
     "while": "KW",
     "loop": "KW",
     "do": "KW",
+    "defer": "KW",
     "return": "KW",
     "break": "KW",
     "continue": "KW",
@@ -1046,6 +1048,14 @@ class EmptyStmt:
         self.tok = tok
 
 
+class DeferStmt:
+    __slots__ = ("kw_tok", "body")
+
+    def __init__(self, kw_tok, body):
+        self.kw_tok = kw_tok
+        self.body = body
+
+
 class IfStmt:
     __slots__ = ("cond", "then_stmt", "else_stmt")
 
@@ -1075,13 +1085,14 @@ class WhileStmt:
 
 
 class ForStmt:
-    __slots__ = ("init", "cond", "step", "body", "label_tok")
+    __slots__ = ("init", "cond", "step", "body", "clauses", "label_tok")
 
-    def __init__(self, init, cond, step, body, label_tok=None):
+    def __init__(self, init, cond, step, body, clauses=None, label_tok=None):
         self.init = init
         self.cond = cond
         self.step = step
         self.body = body
+        self.clauses = clauses if clauses is not None else []
         self.label_tok = label_tok
 
 
@@ -1454,7 +1465,7 @@ class Parser:
                     "E0347",
                     detail="'const' is a reserved keyword; rename the identifier",
                 )
-            if self.cur.is_kw("loop") or self.cur.is_kw("do"):
+            if self.cur.is_kw("loop") or self.cur.is_kw("do") or self.cur.is_kw("defer"):
                 self.error(
                     "E0347",
                     detail=f"'{self.cur.text}' is a reserved keyword; rename the identifier",
@@ -1853,9 +1864,15 @@ class Parser:
             return False
         if toks[i].kind != "IDENT" and not (
                 toks[i].is_kw("for") or toks[i].is_kw("import") or
-                toks[i].is_kw("loop") or toks[i].is_kw("do")):
+                toks[i].is_kw("loop") or toks[i].is_kw("do") or
+                toks[i].is_kw("defer")):
             return False
         return toks[i + 1].is_punct("=") or toks[i + 1].is_punct("(")
+
+    def parse_defer(self, stmt_depth, block_depth):
+        kw = self.advance()
+        body = self.parse_statement(stmt_depth + 1, block_depth)
+        return DeferStmt(kw, body)
 
     def parse_block_item(self, stmt_depth, block_depth):
         if stmt_depth > MAX_STMT_DEPTH:
@@ -1864,6 +1881,8 @@ class Parser:
             return self.parse_statement(stmt_depth, block_depth)
         if self.cur.is_kw("const"):
             return self.parse_const_decl()
+        if self.cur.is_kw("defer"):
+            return self.parse_defer(stmt_depth, block_depth)
         if self.looks_like_ref_local_decl():
             return self.parse_local_decl()
         return self.parse_statement(stmt_depth, block_depth)
@@ -1898,6 +1917,9 @@ class Parser:
                 tok.is_kw("enum") or tok.is_kw("extern") or
                 tok.is_kw("const")):
             self.error("E0204", tok)
+        if tok.is_kw("defer"):
+            self.error("E0357", tok,
+                       detail="defer statement is only allowed directly in a block")
         if tok.kind == "IDENT" and self.peek(1).is_punct(":"):
             label_tok = self.advance()
             self.advance()
@@ -2049,15 +2071,21 @@ class Parser:
         if not self.cur.is_punct(")"):
             step = self.parse_simple_step()
         self.expect_punct(")")
+        clauses = []
+        while self.cur.is_kw("invariant") or self.cur.is_kw("decreases"):
+            tok = self.advance()
+            expr = self.parse_expression(0)
+            self.expect_punct(";")
+            clauses.append(ContractClause(tok.text, expr, tok))
         body = self.parse_statement(stmt_depth + 1, block_depth)
-        return ForStmt(init, cond, step, body, label_tok)
+        return ForStmt(init, cond, step, body, clauses, label_tok)
 
     def parse_loop(self, stmt_depth, block_depth, label_tok=None):
         self.advance()  # loop
         if self.cur.is_kw("invariant") or self.cur.is_kw("decreases"):
             self.error(
                 "E0355", self.cur,
-                detail="contracts are not supported on loop statements; use a while loop")
+                detail="contracts are not supported on loop statements; use a while or for loop")
         body = self.parse_statement(stmt_depth + 1, block_depth)
         return LoopStmt(body, label_tok)
 
@@ -2066,7 +2094,7 @@ class Parser:
         if self.cur.is_kw("invariant") or self.cur.is_kw("decreases"):
             self.error(
                 "E0355", self.cur,
-                detail="contracts are not supported on do-while statements; use a while loop")
+                detail="contracts are not supported on do-while statements; use a while or for loop")
         body = self.parse_block(block_depth + 1, stmt_depth + 1)
         self.expect_kw("while")
         self.expect_punct("(")
@@ -2075,7 +2103,7 @@ class Parser:
         if self.cur.is_kw("invariant") or self.cur.is_kw("decreases"):
             self.error(
                 "E0355", self.cur,
-                detail="contracts are not supported on do-while statements; use a while loop")
+                detail="contracts are not supported on do-while statements; use a while or for loop")
         self.expect_punct(";")
         return DoWhileStmt(body, cond, label_tok)
 
@@ -2926,6 +2954,15 @@ class Sema:
     def restore(self, snap):
         self.live = dict(snap)
 
+    def defer_check_ref(self, sym, tok):
+        if not self.defer_cutoffs:
+            return
+        if (sym.id >= self.defer_cutoffs[0] or
+                is_copy_value_type(sym.typ) or is_ref_type(sym.typ)):
+            return
+        self.fail_tok("E0357", tok,
+                      detail="defer body cannot reference a non-Copy outer variable")
+
     def mark_borrow(self, sid, is_mut):
         if is_mut:
             self.borrow_m[sid] = self.borrow_m.get(sid, 0) + 1
@@ -3420,6 +3457,8 @@ class Sema:
         self.borrow_m = {}
         self.marks = []
         self.loop_limits = []
+        self.defer_cutoffs = []
+        self.defer_loop_watermarks = []
         self.contract_mode = False
         self.contract_ensures = False
         self.contract_fn = None
@@ -3451,12 +3490,23 @@ class Sema:
     def check_jump_label(self, item):
         lbl = item.label_tok
         if lbl is not None:
-            for active in reversed(self.loop_labels):
+            for idx in range(len(self.loop_labels) - 1, -1, -1):
+                active = self.loop_labels[idx]
                 if active is not None and active.text == lbl.text:
+                    if (self.defer_loop_watermarks and
+                            idx < self.defer_loop_watermarks[-1]):
+                        self.fail_tok(
+                            "E0357", item.tok,
+                            detail="break or continue cannot transfer control out of a defer body")
                     return
             self.fail_tok("E0354", lbl, detail="unknown loop label")
         elif self.loop_depth == 0:
             self.fail_tok("E0309", item.tok)
+        elif (self.defer_loop_watermarks and
+              self.loop_depth <= self.defer_loop_watermarks[-1]):
+            self.fail_tok(
+                "E0357", item.tok,
+                detail="break or continue cannot transfer control out of a defer body")
 
     def check_block(self, block):
         self.push_scope()
@@ -3515,6 +3565,8 @@ class Sema:
             if item.init is not None:
                 self.check_local_decl(item.init)
             self.release_marks(init_mark)
+            for cl in item.clauses:
+                self.check_contract_clause(None, cl, False, False)
             mark_n = len(self.marks)
             self.check(item.cond, "bool", "E0307")
             self.release_marks(mark_n)
@@ -3550,7 +3602,23 @@ class Sema:
             self.loop_limits.pop()
             self.loop_labels.pop()
             self.live = dict(pre)
+        elif isinstance(item, DeferStmt):
+            cutoff = Symbol.next_id
+            watermark = len(self.loop_labels)
+            snap = self.snap()
+            self.defer_cutoffs.append(cutoff)
+            self.defer_loop_watermarks.append(watermark)
+            try:
+                self.check_stmt(item.body)
+            finally:
+                self.defer_cutoffs.pop()
+                self.defer_loop_watermarks.pop()
+                self.live = snap
         elif isinstance(item, ReturnStmt):
+            if self.defer_cutoffs:
+                self.fail_tok(
+                    "E0357", item.tok,
+                    detail="return cannot transfer control out of a defer body")
             ret = self.current_fn.resolved_ret
             if item.expr is None:
                 if ret != "void":
@@ -3706,6 +3774,7 @@ class Sema:
                 if self.in_function_namespace(target.name):
                     self.fail_tok("E0316", target.tok)
                 self.fail_tok("E0310", target.tok)
+            self.defer_check_ref(sym, target.tok)
             if is_ref_type(sym.typ):
                 self.fail_tok("E0406", target.tok)
             if self.borrow_s.get(sym.id, 0) > 0 or self.borrow_m.get(sym.id, 0) > 0:
@@ -3733,6 +3802,7 @@ class Sema:
                     self.fail_tok("E0316", base.tok)
                 self.fail_tok("E0310", base.tok)
             rk = root.typ
+            self.defer_check_ref(root, base.tok)
             if is_ref_type(rk) and rk[0] == "&":
                 self.fail_tok("E0404", target.base.tok)
             if is_ref_type(rk) and rk[0] == "&mut":
@@ -3783,6 +3853,7 @@ class Sema:
                 if self.in_function_namespace(base.name):
                     self.fail_tok("E0316", base.tok)
                 self.fail_tok("E0310", base.tok)
+            self.defer_check_ref(root, base.tok)
             if not is_array_type(root.typ):
                 self.fail_tok("E0344", target.bracket_tok,
                               detail="index assignment requires an array variable")
@@ -3808,6 +3879,7 @@ class Sema:
                 if kind is None and self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0310", op.tok)
+            self.defer_check_ref(sym, op.tok)
             if not is_ref_type(sym.typ):
                 self.fail_tok("E0329", target.tok)
             if sym.typ[0] == "&":
@@ -3847,6 +3919,7 @@ class Sema:
         if isinstance(scrut, Var):
             sym = self.lookup_value(scrut.name)
             if sym is not None:
+                self.defer_check_ref(sym, scrut.tok)
                 if is_move_type(sym.typ) and not self.live.get(sym.id, True):
                     self.fail_tok("E0401", scrut.tok)
                 if not self.is_match_scrut_type(sym.typ):
@@ -4080,6 +4153,7 @@ class Sema:
                         detail="local variable is not a compile-time constant")
                 sym = obj
                 ty = sym.typ
+                self.defer_check_ref(sym, e.tok)
                 if self.borrow_m.get(sym.id, 0) > 0:
                     self.fail_tok("E0402", e.tok)
                 if not is_ref_type(ty) and is_move_type(ty):
@@ -4257,6 +4331,7 @@ class Sema:
                 if self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0301", op.tok)
+            self.defer_check_ref(sym, op.tok)
             if is_ref_type(sym.typ):
                 self.fail_tok("E0405", e.amp_tok)
             if is_move_type(sym.typ) and not self.live.get(sym.id, True):
@@ -4276,6 +4351,10 @@ class Sema:
         if isinstance(e, Cast):
             return self.synth_cast(e)
         if isinstance(e, TryExpr):
+            if self.defer_cutoffs:
+                self.fail_tok(
+                    "E0357", e.q_tok,
+                    detail="'?' cannot transfer control out of a defer body")
             r = self.synth(e.operand)
             if r[0] != "real":
                 self.fail_tok("E0348", e.q_tok,
@@ -4374,6 +4453,7 @@ class Sema:
                 if self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0301", op.tok)
+            self.defer_check_ref(sym, op.tok)
             if not is_ref_type(sym.typ):
                 self.fail_tok("E0329", e.tok)
             if self.borrow_m.get(sym.id, 0) > 0:
@@ -4409,6 +4489,7 @@ class Sema:
                     self.fail_tok("E0316", bv.tok)
                 self.fail_tok("E0301", bv.tok)
             vtype = sym.typ
+            self.defer_check_ref(sym, bv.tok)
             if not self.live.get(sym.id, True):
                 self.fail_tok("E0401", bv.tok)
             if self.borrow_m.get(sym.id, 0) > 0:
@@ -5394,7 +5475,10 @@ class Evaluator:
 
     def register_drop(self, sym_id, typ):
         if self.type_needs_drop(typ):
-            self.tls.drop_scopes[-1].append((sym_id, typ))
+            self.tls.drop_scopes[-1].append(("drop", sym_id, typ))
+
+    def register_defer(self, stmt):
+        self.tls.drop_scopes[-1].append(("defer", stmt.body))
 
     def pop_drop_scope(self, env, depth):
         self._init_tls()
@@ -5403,7 +5487,12 @@ class Evaluator:
         scope = self.tls.drop_scopes.pop()
         if getattr(self.tls, "aborting_trap", False):
             return
-        for sid, typ in reversed(scope):
+        for entry in reversed(scope):
+            if entry[0] == "defer":
+                self.exec_stmt(entry[1], env, depth)
+                continue
+            sid = entry[1]
+            typ = entry[2]
             cell = env.get(sid)
             if cell is not None and getattr(cell, "live", True):
                 cell.live = False
@@ -5518,29 +5607,30 @@ class Evaluator:
         self.push_drop_scope()
         completed = False
         try:
-            self.run_requires(main_fn, env, 1)
-            self.push_drop_scope()
-            for item in main_fn.body.items:
-                self.exec_stmt(item, env, 1)
-            self.run_ensures(main_fn, env, 1, None, False)
-            completed = True
-            return 0
-        except ReturnSignal as r:
-            completed = True
-            v = r.value if r.value is not None else 0
-            return v & 0xFF
+            try:
+                self.run_requires(main_fn, env, 1)
+                self.push_drop_scope()
+                for item in main_fn.body.items:
+                    self.exec_stmt(item, env, 1)
+                self.run_ensures(main_fn, env, 1, None, False)
+                completed = True
+                return 0
+            except ReturnSignal as r:
+                completed = True
+                v = r.value if r.value is not None else 0
+                return v & 0xFF
+            finally:
+                if completed:
+                    self.pop_drop_scope(env, 1)
+                    self.pop_drop_scope(env, 1)
+                else:
+                    self.abort_drop_scopes(saved)
+                self.tls.frames.pop()
+                self.tls.fn_stack.pop()
         except Trap as t:
             self.flush_out()
             self.write_trap(t)
             raise
-        finally:
-            if completed:
-                self.pop_drop_scope(env, 1)
-                self.pop_drop_scope(env, 1)
-            else:
-                self.abort_drop_scopes(saved)
-            self.tls.frames.pop()
-            self.tls.fn_stack.pop()
 
     def flush_out(self):
         with self.out_lock:
@@ -5575,7 +5665,8 @@ class Evaluator:
             if fn.is_drop and pi == 0:
                 continue
             if self.type_needs_drop(p.resolved_type):
-                self.tls.drop_scopes[-1].append((p.sym.id, p.resolved_type))
+                self.tls.drop_scopes[-1].append(
+                    ("drop", p.sym.id, p.resolved_type))
         completed = False
         try:
             self.run_requires(fn, new_env, caller_depth + 1)
@@ -5630,6 +5721,8 @@ class Evaluator:
                 self.call_drop(v, et, depth)
         elif isinstance(stmt, UncheckedStmt):
             self.exec_block(stmt.body.items, env, depth)
+        elif isinstance(stmt, DeferStmt):
+            self.register_defer(stmt)
         elif isinstance(stmt, EmptyStmt):
             pass
         elif isinstance(stmt, IfStmt):
@@ -5658,10 +5751,12 @@ class Evaluator:
                 self.run_loop_clauses(stmt, env, depth, prev, False)
         elif isinstance(stmt, ForStmt):
             label = stmt.label_tok.text if stmt.label_tok is not None else None
+            prev = {}
             self.push_drop_scope()
             try:
                 if stmt.init is not None:
                     self.exec_stmt(stmt.init, env, depth)
+                self.run_loop_clauses(stmt, env, depth, prev, True)
                 while True:
                     cond = self.eval_expr(stmt.cond, env, depth)
                     if not cond:
@@ -5677,6 +5772,7 @@ class Evaluator:
                         break
                     if stmt.step is not None:
                         self.exec_stmt(stmt.step, env, depth)
+                    self.run_loop_clauses(stmt, env, depth, prev, False)
             finally:
                 self.pop_drop_scope(env, depth)
         elif isinstance(stmt, LoopStmt):
