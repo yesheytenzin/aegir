@@ -1,0 +1,30 @@
+// test: optimizer parity for slice/pointer bytecode and traps
+// expect: 15
+// expect: 42
+// expect: 7
+i32 main() {
+    i32[4] a = [1, 2, 3, 9];
+    {
+        &[i32] s = &a;
+        i64 i = 0;
+        i32 total = 0;
+        while (i < 4) {
+            total = total + s[i];
+            i = i + 1;
+        }
+        print_i32(total);
+        print_nl();
+    }
+    unchecked "invariant: p covers a" {
+        *mut i32 p = &mut a as *mut i32;
+        p += 2;
+        *p = 42;
+        print_i32(*p);
+        print_nl();
+    }
+    &mut [i32] m = &mut a;
+    m[0] = 7;
+    print_i32(m[0]);
+    print_nl();
+    return 0;
+}

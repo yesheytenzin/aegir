@@ -19,13 +19,13 @@ authoritative and this file is defective. Terminal spellings are defined in
   | after function `)` | zero or more `requires`/`ensures` clauses (`contract_clause`) precede the body block or prototype `;` |
   | after while `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
   | after for `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
-  | block item | `const` starts `const_decl`; `defer` starts `defer_stmt`; `goto` starts `goto_stmt`; `IDENT ":"` starts a labeled statement: if the next token is `while`, `for`, `loop`, or `do` it attaches a `loop_label` to that loop (targetable by `break`/`continue`), otherwise it is a general label (`labeled_stmt`, targetable by `goto`); a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `for`, `loop`, `do`, `match`, `unchecked`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
+  | block item | `const` starts `const_decl`; `defer` starts `defer_stmt`; `goto` starts `goto_stmt`; `IDENT ":"` starts a labeled statement: if the next token is `while`, `for`, `loop`, or `do` it attaches a `loop_label` to that loop (targetable by `break`/`continue`), otherwise it is a general label (`labeled_stmt`, targetable by `goto`); a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, a slice/pointer declaration shape `& [mut] [TYPE] IDENT "="` or `* [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `for`, `loop`, `do`, `match`, `unchecked`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
   | statement (non-block body of `if`/`else`/`while`/`for`/`loop`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum`/`trait`/`impl` declaration here is `E0204`; a `defer` statement here is `E0357` (defer is valid only as a direct block item) |
   | after `loop` / `do` keyword | `invariant`/`decreases` are rejected with `E0355` at the clause keyword (contracts are supported on `while` and `for` only); otherwise `loop` takes a `statement` and `do` requires a `block` followed by `while ( expression ) ;` |
   | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; `match "("` is `match_expr`; other `IDENT` is an identifier expression; integer/float/string/bool literals and `(` select themselves |
   | match arm pattern | `_` is the wildcard pattern; `true`/`false` are bool patterns; an integer literal or `-` integer literal is an integer pattern; `IDENT "::"` is an enum pattern; any other token is `E0201` |
   | unary expression | leading `-`, `!`, `~`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
-  | postfix expression | an expression followed by `.` and an identifier is field access, or a method call when followed by `(` optionally after explicit type arguments (lookahead scans balanced `[...]` then `(`), `[` starts indexing, and `?` is error propagation, repeatedly |
+  | postfix expression | an expression followed by `.` and an identifier is field access, or a method call when followed by `(` optionally after explicit type arguments (lookahead scans balanced `[...]` then `(`), `[` starts indexing or range slicing `[lo..hi]`, and `?` is error propagation, repeatedly |
   | top-level `@` | `@` starts the declaration attribute `@repr(c)` before `struct` (§11.4); any other attribute is `E0351` |
   | top-level `drop` | `drop` starts `drop_decl` (`drop Type { ... }`, §07.9) |
   | statement `unchecked` | `unchecked` starts `unchecked_stmt` (`unchecked "annotation" block`, §05.14) |
@@ -35,20 +35,28 @@ authoritative and this file is defective. Terminal spellings are defined in
 * Function calls are syntactically `IDENT "(" ... ")"` only; trait method
   calls are the static `base.method[types](args)` form (§04.23). There are no
   first-class function values or general callable expressions. Field access
-  `base.field` and method calls are the `.` postfix forms.
+  `base.field`, method calls, indexing/range slicing `base[i]`/`base[lo..hi]`,
+  and `?` are the postfix forms.
 * Enum construction is written `Enum::Variant` (zero payload) or
   `Enum::Variant(args...)` (payload). `::` is reserved for type-to-variant
   construction and match patterns; struct fields use `.`.
 * Assignment is a **statement form**, not an expression. Its left-hand side is
-  an `lvalue`: either a local identifier, a field access chain rooted at an
-  identifier (`p.x`), or a single dereference of a local reference variable
-  (`*r`, where `r` is a reference parameter or reference local).
+  an `lvalue`: a local identifier, a field access chain rooted at an
+  identifier (`p.x`), an index of a local array/mutable-slice variable
+  (`a[i]`/`s[i]`), or a dereference `*e` of a reference local (`*r`) or raw
+  pointer expression (`*p`, `*(p + i)`; pointer dereference requires an
+  enclosing `unchecked` block, §03.22).
   The parser parses an expression followed by `=` and accepts it as an
   assignment only if the expression has lvalue syntax; otherwise the offending
   `=` or compound operator is reported as `E0202` (expected `;`).
   Compound assignment `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`,
   `>>=` is a statement form; no increment/decrement or chained assignment
   exists.
+* The type grammar accepts fixed arrays `T[N]`, references `&T`/`&mut T`
+  (parameters, locals, returns), slices `&[T]`/`&mut [T]` (parameters, locals,
+  returns), and raw pointers `*T`/`*mut T` (any value type position excluding
+  FFI signatures). `&[T]` and `*T` are parsed as type forms, not expressions,
+  in type position.
 * A cast `expression as Type` binds tighter than multiplicative operators and
   looser than unary operators; casts chain left-to-right
   (`x as i32 as i64`).

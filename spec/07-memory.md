@@ -288,12 +288,12 @@ accepted (§07.2); reference fields/payloads and storing references in
 aggregates remain deferred (`E0327`), and binding a call result to a
 reference local, returning a reference-returning call result, copying a
 mutable reference into a local, and assigning through a returned reference
-remain rejected (`E0408` / `E0402` / lvalue grammar). Still not accepted in
-this model:
-slices, raw pointers, reference fields/payloads/containers, RC/Arc,
+remain rejected (`E0408` / `E0402` / lvalue grammar). Reference fields/payloads/containers, RC/Arc,
 language-level allocators, explicit heap allocation, interior
 mutability, generic payload handles, pointer/string/callback FFI, and garbage
-collection (destructors/`drop`, `defer`, and annotated `unchecked` blocks are
+collection remain not accepted in this model (fixed arrays, slices,
+dynamic-array literals, and unchecked-gated raw pointers are accepted, §03.22,
+§07.12) (destructors/`drop`, `defer`, and annotated `unchecked` blocks are
 now accepted: §05.17, §07.9–§07.11) (never in the default model; an opt-in
 library type would be named `Gc[T]` in a later milestone). Mutable module
 globals follow the explicit synchronized cell model of §06.14: atomic scalar
@@ -477,5 +477,71 @@ The reference interpreter applies the same compile-time checks.
   for `stdlib/collections/vec.agr`, plus inline `unchecked` invariant sites
   in `stdlib/collections/map.agr` and `stdlib/collections/set.agr`.
 * New/special code must not bypass this boundary with a second mechanism:
-  raw pointer/FFI/allocator surfaces added later must require `unchecked`
-  with an annotation or approved waiver.
+  raw pointer creation, dereference, stores, and arithmetic require a
+  lexically enclosing `unchecked` block (`E0368` outside) with an annotation
+  or approved waiver (§03.22, §07.12); FFI pointer/slice/callback mapping
+  remains deferred and must also require `unchecked` when added.
+
+
+## §07.12 Slices, raw pointers, and dynamic-array storage
+
+* **Array and slice storage.** Fixed arrays `T[N]` are inline Copy values.
+  Slices `&[T]`/`&mut [T]` are non-owning 16-byte fat-pointer views
+  `{ptr, len}` referencing either a live local fixed array (borrow origin) or
+  runtime-owned slice-literal storage. Slice views do not own or free backing
+  storage and have no hidden clones.
+* **Slice literal ownership.** Each evaluation of a slice-context literal
+  `[e0, ...]` allocates one fresh contiguous backing buffer (`len * sizeof(T)`
+  bytes, `len <= 65,536`) from the runtime's tracked process-lifetime storage
+  pool (the same tracked allocation class as `str_concat`/`str_slice` buffers,
+  freed deterministically at VM/process exit; there is no source-level free
+  for slice literals). Allocation size overflow or allocation failure traps
+  `R0013`; no partial buffer is observable after a trap. Empty literals
+  allocate nothing and yield `{null, 0}`. Storage is never reused while a
+  slice view can alias it, so safe slice reads/writes cannot dangle or
+  use-after-free; all indexing and range operations bounds-check against the
+  view length (`R0010`).
+* **Slice borrow semantics.** Slice borrows from local fixed arrays use the
+  §07.2 borrow machinery: `&arr` is a shared borrow (allows direct array reads,
+  blocks writes/moves/`&mut arr`), `&mut arr` is a unique mutable borrow
+  (blocks all direct access to `arr` except through the slice view). A slice
+  local bound to `&arr`/`&mut arr` or to a slice-local range holds that borrow
+  lexically until the end of its enclosing block; a temporary borrow lasts
+  until the end of its statement/call (or enclosing statement for a
+  slice-returning call). Shared slice copies are allowed; mutable slice copies
+  into a local are `E0402`; conflicting borrows are `E0402`/`E0403`/`E0404`;
+  escaping local-array/slice borrows are `E0408`. Mutable slice ranges
+  (`s[lo..hi]`) reborrow the slice binding like a reference reborrow.
+* **Raw pointer creation and provenance.** `*T`/`*mut T` are nullable Copy
+  machine pointers (8 bytes, 8-byte aligned) with no ownership or destructor.
+  A pointer cast from a reference/slice captures the target address; the
+  source borrow expression itself is subject to §07.2 borrow tracking for its
+  statement, while the resulting raw pointer carries no tracked lifetime.
+  Therefore the caller's `unchecked` invariant MUST prove that any raw pointer
+  used by a dereference/store/arithmetic remains non-null, naturally aligned
+  for `T`, and within a live backing object (or one-past-the-end for
+  arithmetic) for the entire use.
+* **Null/alignment/bounds behavior and UB boundary.**
+  * Null pointers arise only from `0 as *T`/`*mut T` or casting an empty
+    slice. Dereferencing a null pointer or performing pointer arithmetic on it
+    deterministically traps `R0014` in VM, reference, and native backends.
+  * Typed pointer construction and element-stride arithmetic always preserve
+    `alignof(T)`; misaligned pointers are not constructible by well-typed
+    operations.
+  * Slices retain length and bounds checks inside `unchecked`; out-of-range
+    slice index/range traps `R0010` and allocation failure traps `R0013`.
+  * A non-null raw pointer that is dangling (its backing local/allocation
+    ended), out-of-bounds, or outside its provenance object and is then
+    dereferenced or offset is **undefined behavior inside the `unchecked`
+    boundary**; no trap is guaranteed for such accesses. Programs must keep
+    raw pointer uses inside checked/proof-backed bounds; ASan/UBSan runs catch
+    memory errors in native execution.
+* **Cost model.** Slice indexing/range/len and `slice_len` are O(1) checked
+  operations (one bounds compare, no allocation/copy); borrowing `&arr` is O(1)
+  (no copy of elements); a slice literal is O(count) element stores plus one
+  tracked allocation of `count * sizeof(T)` bytes; mutable/immutable slice
+  assignment copies one element; raw pointer cast/arithmetic/dereference/store
+  is O(1) plus explicit null/offset checks (no allocation, borrow-count, or
+  hidden copy); all pointer operations remain confined to audited `unchecked`
+  blocks (`lang audit` reports every site; the checked-in stdlib has no raw
+  pointer sites and its 3 `buf_free` boundary sites are unchanged).

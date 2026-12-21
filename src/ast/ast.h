@@ -30,7 +30,11 @@ typedef enum TypeKind {
     TY_ENUM,
     TY_ARRAY,
     TY_REF_SHARED,
-    TY_REF_MUT
+    TY_REF_MUT,
+    TY_SLICE_SHARED,
+    TY_SLICE_MUT,
+    TY_PTR,
+    TY_PTR_MUT
 } TypeKind;
 
 typedef uint32_t TypeId;
@@ -73,6 +77,18 @@ static inline bool typekind_is_copy_value(TypeKind k) {
            k == TY_ATOMIC || k == TY_BUF;
 }
 
+static inline bool typekind_is_slice(TypeKind k) {
+    return k == TY_SLICE_SHARED || k == TY_SLICE_MUT;
+}
+
+static inline bool typekind_is_ptr(TypeKind k) {
+    return k == TY_PTR || k == TY_PTR_MUT;
+}
+
+static inline bool typekind_is_ref_like(TypeKind k) {
+    return k == TY_REF_SHARED || k == TY_REF_MUT || typekind_is_slice(k);
+}
+
 typedef struct Ident {
     const char *data; /* points into source bytes */
     size_t len;
@@ -100,6 +116,9 @@ typedef struct TypeRef TypeRef;
 struct TypeRef {
     bool is_ref;
     bool ref_mut;
+    bool is_slice;
+    bool is_ptr;
+    bool ptr_mut;
     bool is_named;
     bool is_array;
     uint32_t array_len;
@@ -191,7 +210,8 @@ typedef enum ExprKind {
     EX_TRY,
     EX_MATCH,
     EX_METHOD_CALL,
-    EX_INTERP
+    EX_INTERP,
+    EX_SLICE
 } ExprKind;
 
 struct Expr {
@@ -213,6 +233,9 @@ struct Expr {
     uint32_t variant_index;
     uint32_t array_type;
     bool index_is_str;
+    bool index_is_slice;
+    bool slice_from_array;
+    bool cast_is_null;
     uint32_t call_type_id;
     uint32_t call_aux_type_id;
     uint32_t try_temp_slot;
@@ -315,6 +338,13 @@ struct Expr {
             Expr *index;
             size_t bracket_offset;
         } index;
+        struct {
+            Expr *base;
+            Expr *lo;
+            Expr *hi;
+            size_t bracket_offset;
+            size_t dotdot_offset;
+        } slice;
         struct {
             Expr **items;
             size_t count;

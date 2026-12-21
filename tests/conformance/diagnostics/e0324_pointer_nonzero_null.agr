@@ -1,0 +1,8 @@
+// test: only integer literal zero may cast to a raw pointer
+// expect-error: E0324
+i32 main() {
+    unchecked "proof: mis-typed null" {
+        *i32 p = 1 as *i32;
+    }
+    return 0;
+}

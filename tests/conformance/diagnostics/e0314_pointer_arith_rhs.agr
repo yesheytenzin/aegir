@@ -1,0 +1,10 @@
+// test: pointer arithmetic requires an i64 offset
+// expect-error: E0314
+i32 main() {
+    i32 x = 1;
+    unchecked "proof: pointer arithmetic" {
+        *mut i32 p = &mut x as *mut i32;
+        p = p + (1 as i32);
+    }
+    return 0;
+}

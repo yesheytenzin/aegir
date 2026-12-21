@@ -1,0 +1,7 @@
+// test: slice_len requires a slice argument
+// expect-error: E0306
+i32 main() {
+    i32 x = 1;
+    i64 n = slice_len(x);
+    return 0;
+}

@@ -1,0 +1,9 @@
+// test: shared reference cannot be cast to a mutable raw pointer
+// expect-error: E0324
+i32 main() {
+    i32 x = 1;
+    unchecked "proof: mis-typed cast" {
+        *mut i32 p = &x as *mut i32;
+    }
+    return 0;
+}

@@ -43,8 +43,9 @@ type-inference binding syntax.
   string literals `$"..."` add literal chunks with the same escapes plus
   `{{`/`}}` brace escapes and `{expression}` placeholders (§01.12, §04.22);
   `$` elsewhere is `E0101`.
-* Punctuation/operators: `( ) { } [ ] ; , . : :: = => + - * / % ! ~ == != < <= > >= && || & | ^ << >> ? @`,
+* Punctuation/operators: `( ) { } [ ] ; , . : :: = => + - * / % ! ~ == != < <= > >= && || & | ^ << >> ? @ ..`,
   plus compound-assignment operators `+= -= *= /= %= &= |= ^= <<= >>=`.
+  `..` is the slice-range token in `base[lo..hi]`.
   No `++`, `--`, `->`, `:=`, `&&=`, `||=`, or `>>>`. Generic
   arguments use `[...]` (`Vec[Vec[i32]]`), so `>>` is always a shift token and
   never needs angle-bracket splitting.
@@ -65,7 +66,9 @@ function_decl  = type , identifier , [ generic_params ] , "(" , [ param_list ] ,
 struct_decl    = "struct" , identifier , [ generic_params ] , "{" , field_decl , { field_decl } , "}" ;
 enum_decl      = "enum" , identifier , [ generic_params ] , "{" , variant_decl , { "," , variant_decl } , "}" ;
 generic_params = "[" , identifier , { "," , identifier } , "]" ;
-type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier , [ type_args ] ) ,
+type           = "&" , [ "mut" ] , "[" , type , "]"
+               | "*" , [ "mut" ] , ( builtin_type | identifier , [ type_args ] )
+               | [ "&" , [ "mut" ] ] , ( builtin_type | identifier , [ type_args ] ) ,
                  [ "[" , int_literal , "]" ] ;
 statement      = block | if_stmt | while_stmt | for_stmt | loop_stmt | do_stmt
                | match_stmt | unchecked_stmt | return_stmt | break_stmt
@@ -96,6 +99,8 @@ M4 additions (unchanged in M5) are explained in `spec/02-grammar.md` §02.10.
 | `struct`, `enum` | user product/sum types, generic/nested/recursive (recursive cycles require a terminating enum base case and use pointer-sized boxed values); move-only |
 | `Option[T]`, `Result[T, E]` | prelude generic enums (auto-imported) |
 | `&T`, `&mut T` | shared/mutable references (parameters, lexically scoped locals, and non-escaping returns) |
+| `&[T]`, `&mut [T]` | fat-pointer slice views (16 bytes `{ptr, len}`; `T` Copy scalar/`str`); bounds-checked indexing/range slicing/`slice_len`, slice literals, array borrows; parameters/locals/returns only (not fields/payloads) |
+| `*T`, `*mut T` | nullable Copy raw pointers to Copy scalar/`str`; creation/deref/store/arithmetic require a lexical `unchecked` block (`E0368`); null dereference/arithmetic traps `R0014`; non-null OOB/dangling deref is the documented unchecked UB boundary |
 
 * Struct fields and enum payloads may be nested aggregates/arrays/generic
   types and inhabited recursive aggregates (`Option[Node]`, `List::Cons(i32,
@@ -497,9 +502,20 @@ support; single-file programs need no manifest. See
   `&mut` reference into a local (`E0402`), and assigning through a returned
   reference remain unsupported. Outer non-Copy values cannot move inside
   loops.
-* **Heap:** explicit `str_concat`/string-slice viewing and `buf_*`/`slot_*`
-  primitives; no GC/RC/destructors; allocation failure traps `R0013`; bounds
-  trap `R0010`/`R0011`.
+* **Slices and raw pointers:** `&arr`/`&mut arr` and `&arr[lo..hi]` borrow local
+  fixed arrays as checked slices following reference borrow rules; slice
+  indexing `s[i]` and range slicing `s[lo..hi]` trap `R0010` out of bounds;
+  slice-context literals `[e0, ...]` allocate fresh process-lifetime runtime
+  storage (`R0013` on failure, max 65,536 elements; empty `[]` allowed).
+  `slice_len(s)` returns the dynamic length. Raw pointers are created only
+  inside `unchecked` (`&x as *T`/`&mut x as *mut T`, slice casts, `0 as *T`),
+  dereferenced/stored/written with `*p`/`*p = v`, and offset with `p ± i64`
+  (`p += n`/`p -= n`); any such operation outside `unchecked` is `E0368`, null
+  deref/arithmetic traps `R0014`, and pointer-poison/dangling/OOB use is the
+  `unchecked` UB boundary (no pointer comparisons/casts to integers).
+* **Heap:** explicit `str_concat`/string-slice viewing, slice-literal storage,
+  and `buf_*`/`slot_*` primitives; no GC/RC/destructors; allocation failure
+  traps `R0013`; bounds trap `R0010`/`R0011`.
 * **Concurrency:** `spawn f(args)` creates a move-only `Thread` for a defined
   `void` top-level function; `join`/`detach` consume it. `chan` (bounded/
   unbounded `i64`), `mutex` (OS mutex), and `atomic` (seq_cst `i64`) are Copy
@@ -620,12 +636,14 @@ values or an unguarded `_` (integers require an unguarded `_`), else `E0325`.
 See `spec/03-types.md` §03.9, `spec/04-expressions.md` §04.14, and
 `spec/05-statements.md` §05.12.
 
-Traits/implementations/bounds/method calls report `E0362`–`E0367`; see the
-language reference entries below and `spec/03-types.md` §03.22.
+Traits/implementations/bounds/method calls report `E0362`–`E0367`; slice and
+raw pointer operations report `E0368` outside `unchecked`; see the language
+reference entries below and `spec/03-types.md` §03.22.
 
 Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, associated types,
 higher-kinded generics, generic traits, trait objects, inherent methods,
 non-Copy generic collections, reference fields/payloads and aggregate
 reference storage, printf-style string format macros/specifiers, raw
-pointer/string/slice/callback FFI, ownership transfer,
-generic concurrency payloads, and scoped threads.
+pointer/string/slice/callback FFI (`*T`/`&[T]` signatures are rejected
+`E0330`), ownership transfer, generic concurrency payloads, and scoped
+threads.

@@ -1,0 +1,10 @@
+// test: cannot write through a shared raw pointer
+// expect-error: E0404
+i32 main() {
+    i32 x = 1;
+    unchecked "proof: mis-typed write" {
+        *i32 p = &x as *i32;
+        *p = 2;
+    }
+    return 0;
+}

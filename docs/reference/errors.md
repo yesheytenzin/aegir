@@ -60,8 +60,9 @@ explicitly.
 | Semantic (globals/prototypes) | [E0358](#E0358) [E0359](#E0359) |
 | Semantic (interpolation format) | [E0360](#E0360) |
 | Semantic (traits/constraints) | [E0362](#E0362) [E0363](#E0363) [E0364](#E0364) [E0365](#E0365) [E0366](#E0366) [E0367](#E0367) |
+| Semantic (unsafe boundary) | [E0368](#E0368) |
 | Semantic (match extensions) | [E0356](#E0356) |
-| Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) |
+| Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) [R0010](#R0010) [R0011](#R0011) [R0012](#R0012) [R0013](#R0013) [R0014](#R0014) |
 
 ## Internal
 
@@ -3058,6 +3059,49 @@ Expected output: `9`.
 
 Spec: §07.7, §04.18, §04.22.
 
+### <a id="R0014"></a>R0014 — null pointer dereference
+
+**Base message:** `null pointer dereference`
+
+**Meaning:** dereferencing a null raw pointer (`*p` load or `*p = v` through
+`*mut T`) or applying pointer arithmetic (`p + n`/`p - n`, `+=`/`-=`) to a
+null raw pointer. Null pointers are produced by `0 as *T`/`0 as *mut T` or by
+casting an empty slice to a pointer. The trap is reported at the dereference
+or arithmetic operator. Out-of-bounds or dangling non-null pointer
+dereference is the documented `unchecked` UB boundary, not a defined trap.
+
+**Trigger (`expect_exit=101`):**
+
+```agr
+i32 main() {
+    // expect-exit: 101
+    // expect-stderr: runtime error[R0014]: null pointer dereference
+    unchecked "proof: intentional null pointer for trap test" {
+        *i32 p = 0 as *i32;
+        return *p;
+    }
+    return 0;
+}
+```
+
+**Fix:** establish a non-null valid pointer by construction or invariant
+before dereferencing; never dereference or offset a null pointer.
+
+```agr
+i32 main() {
+    i32 x = 7;
+    unchecked "invariant: p points to live local x" {
+        *i32 p = &x as *i32;
+        print_i32(*p); print_nl(); // expect: 7
+    }
+    return 0;
+}
+```
+
+Expected output: `7`.
+
+Spec: §03.22, §04.23, §07.12, §09.3.
+
 ### <a id="W0101"></a>W0101 — unused local variable
 
 **Base message:** `unused local variable`
@@ -4203,6 +4247,52 @@ i32 main() {
 Expected output: `true`.
 
 Spec: §03.22, §06.16.
+
+### <a id="E0368"></a>E0368 — operation requires unchecked
+
+**Base message:** `operation requires unchecked`
+
+**Meaning:** raw pointer creation (`&x as *T`, `&mut x as *mut T`, a slice cast
+to a raw pointer, or `0 as *T`/`*mut T`), raw pointer dereference (`*p`), a
+write through `*mut T`, or raw pointer arithmetic (`p + n`/`p - n` and
+compound `+=`/`-=`) appears outside an enclosing
+`unchecked "annotation" { ... }` block. The detail names the operation.
+Pointer type declarations, Copy assignment, passing/returning pointer values,
+and reading/writing pointer fields do not themselves require `unchecked`;
+slice operations stay safe and bounds-checked. Reported at the `as`, `*`, or
+arithmetic operator token.
+
+**When it fires:** during semantic checking while no lexically enclosing
+`unchecked` block is active.
+
+**Trigger:**
+
+```agr,expect_error=E0368
+i32 main() {
+    i32 x = 1;
+    *i32 p = &x as *i32;
+    return 0;
+}
+```
+
+**Fix:** move the raw pointer operation into an `unchecked` block with a
+proof/invariant or approved waiver annotation.
+
+```agr
+i32 main() {
+    i32 x = 1;
+    unchecked "invariant: p points to live local x" {
+        *mut i32 p = &mut x as *mut i32;
+        *p = 5;
+        print_i32(x); print_nl(); // expect: 5
+    }
+    return 0;
+}
+```
+
+Expected output: `5`.
+
+Spec: §03.22, §05.14, §07.12, §09.2.
 
 ## See also
 

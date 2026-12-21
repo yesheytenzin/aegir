@@ -34,7 +34,8 @@ typedef enum RtTrap {
     RT_TRAP_R0010,
     RT_TRAP_R0011,
     RT_TRAP_R0012,
-    RT_TRAP_R0013
+    RT_TRAP_R0013,
+    RT_TRAP_R0014
 } RtTrap;
 
 const char *rt_trap_message(RtTrap trap);
@@ -670,6 +671,18 @@ static inline void rt_buf_set_fast(RtBuf *buf, int64_t index, const void *src,
     }
     memcpy(buf->slots + (size_t)index * size, src, size);
 }
+
+/* Raw pointer arithmetic: offset a pointer by n elements of elem_size with
+ * null and overflow checks. Traps R0014 on NULL and R0002 on pointer offset
+ * overflow. */
+void *rt_ptr_add(const void *ptr, int64_t n, size_t elem_size);
+/* Process-lifetime slice backing storage (tracked and freed at exit). Traps
+ * R0013 on size overflow or allocation failure. Returns NULL for count == 0. */
+void *rt_slice_alloc(uint64_t count, size_t elem_size);
+/* Checked raw pointer load/store helpers with NULL trap R0014. The alignment
+ * invariant is guaranteed by typed pointer construction (no misaligned
+ * pointers are constructible in well-typed programs). */
+void rt_ptr_check(const void *ptr);
 
 /* String primitives (UTF-8 bytes; indexing is byte-based). */
 int64_t rt_str_len(const uint8_t *ptr, uint32_t len);

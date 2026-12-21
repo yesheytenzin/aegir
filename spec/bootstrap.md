@@ -87,8 +87,11 @@ subset**:
   borrow rules), floating point,
   string indexing (`s[i]`) and string ordering comparisons (`< <= > >=` on
   `str`; the host accepts them per §03.17/§04.18, while bootstrap rejects
-  them with `E0344`/`E0314`), string interpolation `$"..."` and its format specifiers (host-only per
-  §01.12/§02.16/§04.22; bootstrap rejects the `$"` syntax), slices/raw pointers,
+  them with `E0344`/`E0314`), string interpolation `$"..."` and its format
+  specifiers (host-only per §01.12/§02.16/§04.22; bootstrap rejects the `$"`
+  syntax), slices, slice/pointer types, range slicing, dynamic-array literals,
+  and unchecked raw pointer operations (`&[T]`/`&mut [T]`, `*T`/`*mut T`, `..`,
+  pointer casts/deref/arithmetic are host-only per §03.22/§04.23/§07.12),
   match expressions/wildcard/
   bool/integer patterns/guards (host-only per §03.9; bootstrap accepts only
   statement match over a local enum variable with variant patterns), mutable

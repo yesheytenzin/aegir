@@ -790,14 +790,31 @@ static const char *type_name(const AegirCompile *c, TypeId t) {
     case TY_REF_MUT:
         snprintf(buf, sizeof(buf), "&mut %s", type_name(c, td->base));
         return buf;
+    case TY_SLICE_SHARED:
+        snprintf(buf, sizeof(buf), "&[%s]", type_name(c, td->base));
+        return buf;
+    case TY_SLICE_MUT:
+        snprintf(buf, sizeof(buf), "&mut [%s]", type_name(c, td->base));
+        return buf;
+    case TY_PTR:
+        snprintf(buf, sizeof(buf), "*%s", type_name(c, td->base));
+        return buf;
+    case TY_PTR_MUT:
+        snprintf(buf, sizeof(buf), "*mut %s", type_name(c, td->base));
+        return buf;
     }
     return "?";
 }
 
 static void decl_type_str(StrBuf *b, const TypeRef *tr) {
+    if (tr->is_ptr) {
+        sb_add(b, tr->ptr_mut ? "*mut " : "*",
+               tr->ptr_mut ? 5 : 1);
+    }
     if (tr->is_ref) {
         sb_add(b, "&", 1);
         if (tr->ref_mut) sb_add(b, "mut ", 4);
+        if (tr->is_slice) sb_add(b, "[", 1);
     }
     if (tr->is_named) {
         sb_add(b, tr->name.data, tr->name.len);
@@ -818,6 +835,9 @@ static void decl_type_str(StrBuf *b, const TypeRef *tr) {
         if ((size_t)tr->builtin < sizeof(names) / sizeof(names[0])) {
             sb_add(b, names[tr->builtin], strlen(names[tr->builtin]));
         }
+    }
+    if (tr->is_slice) {
+        sb_add(b, "]", 1);
     }
     if (tr->is_array) {
         char tmp[32];
@@ -1297,6 +1317,11 @@ static void hover_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
         hover_check_expr(c, fn, e->u.index.base, pos, hr);
         hover_check_expr(c, fn, e->u.index.index, pos, hr);
         break;
+    case EX_SLICE:
+        hover_check_expr(c, fn, e->u.slice.base, pos, hr);
+        hover_check_expr(c, fn, e->u.slice.lo, pos, hr);
+        hover_check_expr(c, fn, e->u.slice.hi, pos, hr);
+        break;
     case EX_ARRAY_LIT:
         for (i = 0; i < e->u.array_lit.count; i++)
             hover_check_expr(c, fn, e->u.array_lit.items[i], pos, hr);
@@ -1605,6 +1630,14 @@ static void find_match_binds_expr(FunctionDecl *fn, const Expr *e,
         find_match_binds_expr(fn, e->u.index.base, name, len, before,
                               out_off, out_len, out_type, found, best);
         find_match_binds_expr(fn, e->u.index.index, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case EX_SLICE:
+        find_match_binds_expr(fn, e->u.slice.base, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        find_match_binds_expr(fn, e->u.slice.lo, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        find_match_binds_expr(fn, e->u.slice.hi, name, len, before,
                               out_off, out_len, out_type, found, best);
         break;
     case EX_ARRAY_LIT:
@@ -1988,6 +2021,11 @@ static void def_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
     case EX_INDEX:
         def_check_expr(c, fn, e->u.index.base, pos, dr);
         def_check_expr(c, fn, e->u.index.index, pos, dr);
+        break;
+    case EX_SLICE:
+        def_check_expr(c, fn, e->u.slice.base, pos, dr);
+        def_check_expr(c, fn, e->u.slice.lo, pos, dr);
+        def_check_expr(c, fn, e->u.slice.hi, pos, dr);
         break;
     case EX_ARRAY_LIT:
         for (i = 0; i < e->u.array_lit.count; i++)
@@ -2696,6 +2734,14 @@ static void add_match_binds_expr_completion(const AegirCompile *c,
         add_match_binds_expr_completion(c, fn, e->u.index.base, pos, items,
                                         first);
         add_match_binds_expr_completion(c, fn, e->u.index.index, pos, items,
+                                        first);
+        break;
+    case EX_SLICE:
+        add_match_binds_expr_completion(c, fn, e->u.slice.base, pos, items,
+                                        first);
+        add_match_binds_expr_completion(c, fn, e->u.slice.lo, pos, items,
+                                        first);
+        add_match_binds_expr_completion(c, fn, e->u.slice.hi, pos, items,
                                         first);
         break;
     case EX_ARRAY_LIT:

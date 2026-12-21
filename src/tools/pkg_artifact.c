@@ -300,8 +300,15 @@ static char *a_strndup(const char *s, size_t n) {
 }
 
 static void canon_typeref(const TypeRef *tr, ABuf *b) {
+    if (tr->is_ptr) {
+        ab_puts(b, tr->ptr_mut ? "*mut " : "*");
+    }
     if (tr->is_ref) {
-        ab_puts(b, tr->ref_mut ? "&mut " : "&");
+        if (tr->is_slice) {
+            ab_puts(b, tr->ref_mut ? "&mut [" : "&[");
+        } else {
+            ab_puts(b, tr->ref_mut ? "&mut " : "&");
+        }
     }
     if (!tr->is_named) {
         switch (tr->builtin) {
@@ -333,6 +340,7 @@ static void canon_typeref(const TypeRef *tr, ABuf *b) {
             ab_puts(b, "]");
         }
     }
+    if (tr->is_slice) ab_puts(b, "]");
     if (tr->is_array) ab_fmt(b, "[%u]", (unsigned)tr->array_len);
 }
 
@@ -636,7 +644,13 @@ static bool ast_layout_typeref(LayoutCtx *ctx, const TypeRef *tr, uint64_t *size
                                uint64_t *align, int depth) {
     uint64_t bs = 0, ba = 1;
     if (depth > 20) return false;
-    if (tr->is_ref) {
+    if (tr->is_slice) {
+        bs = AEGIR_LAYOUT_PTR_SIZE * 2u;
+        ba = AEGIR_LAYOUT_PTR_SIZE;
+    } else if (tr->is_ptr) {
+        bs = AEGIR_LAYOUT_PTR_SIZE;
+        ba = AEGIR_LAYOUT_PTR_SIZE;
+    } else if (tr->is_ref) {
         bs = AEGIR_LAYOUT_PTR_SIZE;
         ba = AEGIR_LAYOUT_PTR_SIZE;
     } else if (!tr->is_named) {
@@ -1437,6 +1451,24 @@ static void bc_type_key_rec(const BcModule *mod, TypeId id, ABuf *b,
         return;
     case TY_REF_MUT:
         ab_puts(b, "&mut ");
+        bc_type_key_rec(mod, td->base, b, depth + 1, stack, nstack);
+        return;
+    case TY_SLICE_SHARED:
+        ab_puts(b, "&[");
+        bc_type_key_rec(mod, td->base, b, depth + 1, stack, nstack);
+        ab_puts(b, "]");
+        return;
+    case TY_SLICE_MUT:
+        ab_puts(b, "&mut [");
+        bc_type_key_rec(mod, td->base, b, depth + 1, stack, nstack);
+        ab_puts(b, "]");
+        return;
+    case TY_PTR:
+        ab_puts(b, "*");
+        bc_type_key_rec(mod, td->base, b, depth + 1, stack, nstack);
+        return;
+    case TY_PTR_MUT:
+        ab_puts(b, "*mut ");
         bc_type_key_rec(mod, td->base, b, depth + 1, stack, nstack);
         return;
     default:

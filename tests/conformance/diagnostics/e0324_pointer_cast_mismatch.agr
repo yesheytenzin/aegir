@@ -1,0 +1,9 @@
+// test: raw pointer cast must match the pointee type
+// expect-error: E0324
+i32 main() {
+    i64 x = 1;
+    unchecked "proof: mis-typed cast" {
+        *i32 p = &mut x as *i32;
+    }
+    return 0;
+}

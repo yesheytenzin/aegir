@@ -97,6 +97,7 @@ typedef enum TokenKind {
     TK_OROR,
     TK_AMP,
     TK_DOT,
+    TK_DOTDOT,
     TK_COLON,
     TK_COLONCOLON,
     TK_FATARROW,

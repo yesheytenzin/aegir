@@ -1472,7 +1472,8 @@ static bool inline_pass_function(const BcModule *mod, uint32_t caller_idx,
                             ci_ins.imm = ((uint64_t)field << 32) |
                                          (uint64_t)(slot + base);
                         } else if (cop == BC_ARRAY_SET_LOCAL ||
-                                   cop == BC_ARRAY_SET_LOCAL_NC) {
+                                   cop == BC_ARRAY_SET_LOCAL_NC ||
+                                   cop == BC_MAKE_SLICE) {
                             ci_ins.imm += (uint64_t)base;
                         }
                         if (!cv_push(&out, (BcOp)ci_ins.op, ci_ins.operand,
@@ -1762,7 +1763,8 @@ static bool pass_local_copy(const BcModule *mod, BcFunction *fn,
             op == BC_MAKE_REF || op == BC_DEREF_STORE ||
             op == BC_FIELD_SET_REF || op == BC_FIELD_SET_LOCAL ||
             op == BC_FIELD_SET || op == BC_ARRAY_SET_LOCAL ||
-            op == BC_ARRAY_SET_LOCAL_NC || is_jump(op) ||
+            op == BC_ARRAY_SET_LOCAL_NC || op == BC_SLICE_SET ||
+            is_jump(op) ||
             op == BC_RETURN_VALUE || op == BC_RETURN_VOID ||
             op == BC_TRAP_INTERNAL) {
             memset(info, 0, (size_t)(nl == 0 ? 1u : nl) * sizeof(LocalInfo));

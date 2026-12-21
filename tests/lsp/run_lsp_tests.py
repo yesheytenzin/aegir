@@ -1270,6 +1270,73 @@ i32 main() {
               {"Show", "main"}.issubset(names), repr(names))
         c.notify("textDocument/didClose", {"textDocument": {"uri": trait_uri}})
 
+        # 10f. Slices/raw pointers: diagnostics, hover types, definition,
+        # completion.
+        sp_text = (
+            "i32 sum(&[i32] s) {\n"
+            "    return s[0];\n"
+            "}\n"
+            "i32 main() {\n"
+            "    i32[2] a = [1, 2];\n"
+            "    &[i32] view = &a;\n"
+            "    i32 total = sum(view);\n"
+            "    i32[2] b = [3, 4];\n"
+            "    unchecked \"invariant: p points into b\" {\n"
+            "        *mut i32 p = &mut b as *mut i32;\n"
+            "        *p = 5;\n"
+            "    }\n"
+            "    return total;\n"
+            "}\n"
+        )
+        sp_path = td / "slices_pointers.agr"
+        sp_path.write_text(sp_text, encoding="utf-8")
+        sp_uri = f"file://{sp_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": sp_uri, "languageId": "aegir", "version": 1,
+            "text": sp_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == sp_uri)
+        check("slices-pointers-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        splines = sp_text.splitlines()
+        use_line = next(i for i, l in enumerate(splines) if "sum(view)" in l)
+        use_col = splines[use_line].index("view")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": sp_uri},
+            "position": {"line": use_line, "character": use_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-slice-local", "local `view`" in hv
+              and "&[i32]" in hv, repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": sp_uri},
+            "position": {"line": use_line, "character": use_col},
+        })
+        res = r.get("result")
+        decl_line = next(i for i, l in enumerate(splines) if "view = &a" in l)
+        check("definition-slice-local", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line")
+              == decl_line, repr(r))
+        ptr_line = next(i for i, l in enumerate(splines) if "*p = 5" in l)
+        pcol = splines[ptr_line].index("p =")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": sp_uri},
+            "position": {"line": ptr_line, "character": pcol},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-pointer-local", "local `p`" in hv
+              and "*mut i32" in hv, repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": sp_uri},
+            "position": {"line": use_line, "character": use_col + 1},
+        })
+        labels = {it.get("label")
+                  for it in (r.get("result") or {}).get("items", [])}
+        check("completion-slice-locals",
+              {"view", "a", "sum", "unchecked"}.issubset(labels),
+              f"labels={sorted(labels)[:30]}")
+        c.notify("textDocument/didClose", {"textDocument": {"uri": sp_uri}})
+
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")
         check("shutdown-result", r.get("result") is None and "error" not in r, repr(r))

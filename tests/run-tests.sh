@@ -226,10 +226,12 @@ base_message() {
         E0365) echo "invalid trait implementation or method" ;;
         E0366) echo "unsupported trait or generic constraint form" ;;
         E0367) echo "recursive trait constraint" ;;
+        E0368) echo "operation requires unchecked" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;
         R0013) echo "allocation failed" ;;
+        R0014) echo "null pointer dereference" ;;
         *) echo "" ;;
     esac
 }

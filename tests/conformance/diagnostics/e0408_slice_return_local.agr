@@ -1,0 +1,7 @@
+// test: returning a slice of a local fixed array escapes
+// expect-error: E0408
+&[i32] f() {
+    i32[2] a = [1, 2];
+    return &a;
+}
+i32 main() { return 0; }

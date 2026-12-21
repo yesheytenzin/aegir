@@ -45,8 +45,11 @@ justified by tests, verification, or an explicit waiver.
 * **`unchecked` blocks**: explicit, annotation-gated sites reported by
   `lang audit` and validated against `spec/unchecked-waivers.toml`; the stdlib
   documents its single-owner buffer-release boundaries (the vec waiver plus
-  inline map/set invariants). Raw pointers, C string callback FFI, and
-  ownership transfer remain absent/deferred.
+  inline map/set invariants). Language-level raw pointers (`*T`/`*mut T`) are
+  allowed only for creation/deref/store/arithmetic inside `unchecked`
+  (`E0368` outside), with null traps `R0014` and the documented non-null
+  OOB/dangling UB boundary; C string/slice pointer callback FFI and ownership
+  transfer remain deferred/rejected (`E0330`).
 
 ## Changes to the TCB
 

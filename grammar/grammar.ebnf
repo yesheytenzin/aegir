@@ -20,7 +20,8 @@
    (all clauses precede the body/statement); after a `for` header `)` the
    `invariant`/`decreases` keywords start loop clauses before the body. In a
    block item position a builtin type keyword, a reference type declaration
-   shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts local_decl; `IDENT "="`
+   shape `& [mut] TYPE IDENT "="`, `* [mut] TYPE IDENT "="`, `& [mut] [TYPE] IDENT "="`,
+   or `IDENT IDENT` starts local_decl; `IDENT "="`
    and lvalue assignments start assign_stmt; `IDENT ":"` starts a labeled loop
    (the label MUST be followed by `while`, `for`, `loop`, or `do`, otherwise
    E0354); `defer` starts defer_stmt (valid only as a direct block item,
@@ -81,7 +82,10 @@ function_decl      = type , identifier , [ generic_params ] , "(" ,
 contract_clause    = ( "requires" | "ensures" ) , expression , ";" ;
 param_list         = param , { "," , param } ;
 param              = type , identifier ;
-type               = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ,
+type               = "&" , [ "mut" ] , "[" , type , "]"
+                   | "*" , [ "mut" ] , ( builtin_type | identifier ,
+                     [ type_args ] )
+                   | [ "&" , [ "mut" ] ] , ( builtin_type | identifier ,
                      [ type_args ] ) , [ "[" , int_literal , "]" ] ;
 builtin_type       = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
                    | "f32" | "f64" | "str" | "chan" | "mutex" | "atomic" ;
@@ -140,7 +144,7 @@ assign_stmt        = lvalue , ( "=" | compound_op ) , expression , ";" ;
 compound_op        = "+=" | "-=" | "*=" | "/=" | "%="
                    | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
 lvalue             = identifier , { "." , identifier | "[" , expression , "]" }
-                   | "*" , identifier ;
+                   | "*" , unary_expr ;
 expr_stmt          = expression , ";" ;
 empty_stmt         = ";" ;
 
@@ -164,7 +168,7 @@ unary_expr         = "-" , unary_expr
                    | postfix_expr ;
 postfix_expr       = primary_expr ,
                      { method_call | "." , identifier
-                     | "[" , expression , "]" | "?" } ;
+                     | "[" , expression , [ ".." , expression ] , "]" | "?" } ;
 method_call        = "." , identifier , [ type_args ] ,
                      "(" , [ argument_list ] , ")" ;
 primary_expr       = int_literal

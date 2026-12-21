@@ -7,9 +7,10 @@ conversion anywhere.
 
 ## §03.1 Type universe
 
-M4 types are built-in scalar/string/handle types, predeclared `buf`, user
+M6 types are built-in scalar/string/handle types, predeclared `buf`, user
 defined struct and enum types (including generic definitions and the prelude's
-`Option[T]`/`Result[T, E]`), fixed-length arrays, and reference types. Every
+`Option[T]`/`Result[T, E]`), fixed-length arrays, reference types, fat-pointer
+slice views, and nullable raw pointer types. Every
 type has one identity (structural after declaration collection; two
 declarations with the same name in the type namespace collide with `E0302`).
 
@@ -35,6 +36,10 @@ declarations with the same name in the type namespace collide with `E0302`).
 | `Option[T]`, `Result[T, E]` | prelude generic enums | defined in `stdlib/prelude.agr` and auto-imported (§14.2, §18.1) |
 | `&T` | shared reference | read-only view of a local or caller target; allowed as a parameter, local, or return type; Copy view value, not storable in aggregates |
 | `&mut T` | unique mutable reference | read-write view of a local or caller target; allowed as a parameter, local, or return type; Copy view value, not storable in aggregates |
+| `&[T]` | shared slice view | fat pointer `(ptr, len)` over contiguous `T` elements (`T` Copy scalar or `str`); read-only; bounds-checked indexing/slicing; allowed as parameter/local/return; Copy view, not storable in fields/payloads/generic args (§03.22) |
+| `&mut [T]` | unique mutable slice view | fat pointer `(ptr, len)` permitting element writes; same placement and borrow rules as `&[T]`; cannot be copied into a local (§03.22) |
+| `*T` | shared raw pointer | nullable Copy machine pointer to `T` (Copy scalar or `str`); creation/dereference/arithmetic require `unchecked`; allowed in locals/params/returns/fields/payloads; not FFI-safe (§03.22) |
+| `*mut T` | mutable raw pointer | nullable Copy machine pointer permitting writes through `*p = v`; same rules as `*T` (§03.22) |
 | module `global` storage | explicitly synchronized scalar cell (§06.14) | `global NAME: Type = expr;` where `Type` is `bool`, `i32`, `i64`, `u32`, or `u64`; each access is a sequentially consistent atomic load/store; no address/borrow; flat cross-module value namespace |
 
 * All four integer types have two's-complement representation when stored and
@@ -69,8 +74,9 @@ declarations with the same name in the type namespace collide with `E0302`).
   bytes; a reference view may be bound to a lexically scoped local, passed to a
   reference parameter, or returned only under the non-escaping rules of §07.2,
   but cannot be stored in struct fields, enum payloads, arrays, or generic
-  type arguments (`E0327`), and a mutable reference variable cannot be copied
-  into a local (`E0402`).
+  type arguments (`E0327`), and a mutable reference or slice variable cannot
+  be copied into a local (`E0402`). Raw pointers are Copy values that may be
+  stored in fields/payloads; slices are excluded from FFI signatures (`E0330`).
 * **Production safety typing (M6):** a non-Copy struct may declare one
   `drop Type { ... }` destructor (the type becomes drop-managed, §07.9); the
   destructor body treats `self` as the moved-in value of `Type` (fields read
@@ -96,7 +102,7 @@ declarations with the same name in the type namespace collide with `E0302`).
 
 ## §03.2 Built-in function signatures
 
-Forty-three builtin functions are predeclared in the function namespace
+Forty-four builtin functions are predeclared in the function namespace
 (§06.6):
 
 | Name | Parameters | Return |
@@ -144,6 +150,7 @@ Forty-three builtin functions are predeclared in the function namespace
 | `fs_exists` | `str` | `bool` |
 | `arg_count` | none | `i32` |
 | `arg_at` | `i32` | `str` |
+| `slice_len` | `&[T]` or `&mut [T]` | `i64` (dynamic element count; `E0306` for non-slice) |
 
 Their observable behavior is in §04.4, §04.10, §04.18, §03.17,
 `spec/concurrency.md`, and `spec/stdlib.md`; `join`/`detach` consume (move)
@@ -934,7 +941,7 @@ contiguously.
   are rejected with `E0343` at the type token; `N = 0` or `N > 65536` is
   `E0343` at the `[` token (parsed in `parse_type`).
 * Array values are Copy: assignment, argument passing, and return copy all
-  elements in order. There is no slice type in M4.
+  elements in order. M4 has no slice type; slices are specified in §03.22.
 * The array literal `[e0, e1, ...]` requires an expected array type of the
   same length (`E0344` at `[` otherwise) and each element is checked against
   the element type in source order.
@@ -1299,3 +1306,136 @@ production additions `trait_decl`, `impl_decl`, `bound_list`, `method_call`):
   semantic change, or runtime metadata). Contracts and constant initializers
   reject method calls (`E0333`/`E0352`). Traits are outside the bootstrap
   subset (`spec/bootstrap.md` §19.1).
+
+
+### Slices, raw pointers, and unsafe pointer operations
+
+### Slice types (`&[T]`, `&mut [T]`)
+
+* A slice type is written `&[T]` (shared, read-only view) or `&mut [T]`
+  (unique mutable view), where `T` is a Copy scalar type (`bool`, `i32`,
+  `i64`, `u32`, `u64`, `f32`, `f64`, or `str`). `&[void]` is `E0319` at `void`;
+  any other element type (`struct`, `enum`, array, handle, reference, slice,
+  or pointer) is `E0343` at the element type token. Slice types are allowed as
+  parameter, local declaration, and function return types; a slice in a
+  struct field, enum payload, cast target, or generic type argument is `E0327`
+  at the `&` token (same reference-type placement as §07.2). Slice locals have
+  immutable bindings (`E0406` on assignment).
+* Layout is a 16-byte fat pointer, 8-byte aligned: `{ pointer, i64 length }` with
+  the invariant `length >= 0`; an empty slice has length 0 and null/unspecified
+  data pointer. Shared slices are Copy views; mutable slices are unique views
+  under the same borrow rules as `&mut T` (§07.2, §07.12).
+* Slice creation:
+  * Borrowing a local fixed array `arr: T[N]` with `&arr`/`&mut arr` yields a
+    slice over all `N` elements; borrowing `&arr[lo..hi]`/`&mut arr[lo..hi]`
+    (where `lo`/`hi` are `i64` expressions) yields a slice over the subrange
+    after checking `0 <= lo <= hi <= N` (trap `R0010` on failure). The borrow
+    follows the same lexical/temporary borrow rules and conflicts as reference
+    borrows (§07.2); the array is frozen (mutable borrow blocks all direct
+    access; shared borrow blocks writes/moves/`&mut`) while the borrow lives.
+  * Slicing an existing slice value `s[lo..hi]` (with `lo`/`hi` `i64`, same
+    `0 <= lo <= hi <= slice_len(s)` check trapping `R0010`) yields a view with
+    the same element type and mutability sharing the same backing storage.
+    Slicing a shared slice is read-only and freely repeatable; slicing a
+    mutable slice local reborrows the slice binding (temporary borrow for the
+    enclosing statement, or lexical borrow when used to initialize a slice
+    local) so conflicting uses are `E0402`.
+  * A slice-context array literal `[e0, ...]` with an expected slice type
+    creates a fresh process-lifetime backing allocation (§04.23, §07.12).
+    Empty `[]` is valid for slice types and yields a zero-length slice. A bare
+    fixed array in slice position requires an explicit `&`/`&mut` (`E0344` on
+    the bare array range expression).
+* Slice operations:
+  * `s[i]` requires `s` slice type and `i` `i64`, checks
+    `0 <= i < slice_len(s)` (trap `R0010`), and evaluates to the element `T`.
+  * `s[i] = v` is a lvalue only when `s` is a `&mut [T]` local/parameter
+    slice binding (base must be a variable), the index is `i64`, and `v` has
+    type `T`; shared-slice or shared-slice-range writes are `E0404`, and an
+    active borrow on the slice binding is `E0403`.
+  * `slice_len(s)` is the builtin length query (`&[T]`/`&mut [T]` -> `i64`);
+    a non-slice argument is `E0306`. It performs no allocation and cannot trap.
+  * Slice locals: a slice local must be initialized by a borrow of a local
+    fixed array (`&arr` or `&mut arr[lo..hi]`; local origin), a slice literal
+    (process-lifetime static origin), a slice-range expression over a slice
+    variable (origin inherited from the base variable), or a shared-slice
+    variable copy (`&[T]` from a `&[T]` variable; mutable slice copies are
+    `E0402`). Any other initializer (including a call result) is `E0408` at the
+    initializer start. Slice parameters have external origin.
+  * Returning `&[T]`/`&mut [T]` requires an external-origin slice variable, a
+    slice parameter-derived range `s[lo..hi]`, or a slice literal; returning a
+    local array borrow (`&arr`, `&arr[lo..hi]`), a local-origin slice local,
+    or a call result is `E0408` at the return expression. Slice-returning calls
+    keep argument borrows active until the end of the enclosing statement like
+    reference-returning calls (§07.2).
+
+### Raw pointer types (`*T`, `*mut T`)
+
+* A raw pointer type is written `*T` (read-only through the pointer) or
+  `*mut T` (read-write), where `T` is a Copy scalar type (`bool`, integers,
+  `f32`, `f64`, `str`). `*void` is `E0319`; any other target type is `E0343`
+  at the target type token. Raw pointers are allowed in locals, parameters,
+  returns, struct fields, and enum payloads, but not in arrays/slices (which
+  require Copy scalars) or FFI `extern "C"`/export signatures (`E0330`;
+  pointer/string/slice FFI mapping stays deferred, §11).
+* Raw pointers are nullable Copy machine pointers (8-byte value, 8-byte
+  alignment). A null pointer is produced by casting the integer literal `0`
+  (`0 as *T`/`0 as *mut T`) or casting an empty slice to a pointer. Copying,
+  assigning, passing/returning, and storing pointers in aggregate fields copy
+  the pointer value without reading pointee memory; these operations do not
+  require `unchecked`.
+* **Unchecked boundary:** every raw pointer creation, dereference, write, or
+  arithmetic operation MUST occur lexically inside an
+  `unchecked "annotation" { ... }` block; outside any enclosing `unchecked`
+  block it is `E0368` at the `as`, `*`, or arithmetic operator token. The
+  annotation documents the non-null/valid-provenance/alignment invariant (or
+  approved waiver) just like other `unchecked` sites (§05.14, §07.11).
+* **Creation casts:** `expr as *T` / `expr as *mut T` (only inside `unchecked`)
+  accepts:
+  * a reference `&U`/`&mut U` or slice `&[U]`/`&mut [U]` with `U == T`:
+    producing a pointer to the referenced/first element target. A shared
+    `&U`/`&[U]` may cast only to `*T` (not `*mut T`); a mutable view may cast
+    to `*T` or `*mut T`. Empty slices cast to a null pointer. Mismatched
+    pointee types or shared-to-`*mut` casts are `E0324` at `as`.
+  * the untyped integer literal `0` to `*T`/`*mut T` (null pointer); any other
+    integer literal/value cast to a pointer is `E0324` at `as`.
+  * no pointer-to-pointer, pointer-to-integer, or integer-to-nonzero-pointer
+    casts exist (`E0324`).
+* **Dereference:** rvalue `*p` requires a pointer-typed expression `p`
+  (variables or expressions such as `*(p + i)`), is `E0368` outside
+  `unchecked`, and evaluates to `T` after checking non-null (null traps
+  `R0014`). The parser/lvalue check `*p = v` requires a `*mut T` pointer
+  expression and `v: T`, is `E0368` outside `unchecked`, rejects writes through
+  `*T` with `E0404`, and traps `R0014` if the pointer is null. Pointer values
+  are not references: `&x`/`&mut x` are still the only borrow expressions, and
+  dereferencing a non-pointer/non-reference is `E0329`.
+* **Pointer arithmetic:** `p + n` and `p - n` (and compound `p += n`,
+  `p -= n`) require pointer `p` (`*T` or `*mut T`), integer offset `n` of exact
+  type `i64` (any other RHS type is `E0314`), and an enclosing `unchecked`
+  block (`E0368` outside). The result has the same pointer type and is offset
+  by `n` elements (`n * sizeof(T)` bytes) with checked offset arithmetic
+  (overflow traps `R0002`); null `p` traps `R0014`. No pointer-pointer
+  subtraction or pointer comparisons/ordering are defined (`E0314`).
+* **Null, alignment, bounds, and UB boundary:** a null pointer dereference or
+  null pointer arithmetic deterministically traps `R0014` in VM, reference,
+  and native execution. Typed construction preserves natural alignment for
+  `T` (no well-typed operation can produce a misaligned pointer). Slices keep
+  their length and bounds checks remain active even inside `unchecked`.
+  Dereferencing or offsetting a non-null raw pointer outside its live backing
+  object (dangling, out-of-bounds, or after its storage ends) is **undefined
+  behavior within the `unchecked` boundary** and is the caller's documented
+  proof obligation; the runtime does not guarantee bounds/use-after-free
+  detection for raw pointers. Pointee `T` is Copy, so pointer reads/writes do
+  not move values or run destructors.
+
+### Diagnostics
+
+Slice/pointer misuse reuses `E0303` unknown type, `E0319` void type,
+`E0324` invalid cast, `E0327` reference/slice placement, `E0329` invalid
+dereference, `E0343` invalid slice/pointer element type, `E0344` invalid
+index/range or bare array slicing, `E0306` wrong builtin argument,
+`E0314` invalid pointer arithmetic operand, `E0402`/`E0403`/`E0404`/`E0406`/
+`E0408` slice/pointer borrow/mutation/lifetime rules, `E0330` FFI signature
+restriction, and `E0368` operation outside `unchecked`. Runtime traps are
+`R0010` (slice index/range out of bounds), `R0013` (slice literal allocation),
+`R0002` (pointer arithmetic offset overflow), and `R0014` (null raw pointer
+dereference/arithmetic).

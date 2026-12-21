@@ -412,6 +412,7 @@ static bool scan_tokens(const char *src, size_t len, FTokVec *out) {
                     (a == '|' && (b == '|' || b == '=')) ||
                     (a == '^' && b == '=') ||
                     (a == ':' && b == ':') ||
+                    (a == '.' && b == '.') ||
                     ((a == '+' || a == '-' || a == '*' || a == '/' ||
                       a == '%') && b == '=')) {
                     tlen = 2;
@@ -444,7 +445,8 @@ static bool is_unary_context(const FTok *prev) {
         return true;
     }
     if (prev->kind == FK_WORD && (tok_text_is(prev, "return") ||
-                                  tok_text_is(prev, "case"))) {
+                                  tok_text_is(prev, "case") ||
+                                  tok_text_is(prev, "as"))) {
         return true;
     }
     return false;
@@ -550,7 +552,8 @@ static bool fmt_bracket_needs_space(const FTok *prev, bool prev_unary) {
         return false;
     }
     if (prev->kind == FK_WORD) {
-        return tok_text_is(prev, "return") || tok_text_is(prev, "else");
+        return tok_text_is(prev, "return") || tok_text_is(prev, "else") ||
+               tok_text_is(prev, "mut");
     }
     return false;
 }
@@ -859,6 +862,9 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
             } else {
                 at_line_start = false;
             }
+        } else if (t->kind == FK_PUNCT && tok_text_is(t, "..")) {
+            oline_push(&line, t->s, t->len, false);
+            at_line_start = false;
         } else if (t->kind == FK_PUNCT && tok_text_is(t, ".")) {
             oline_push(&line, t->s, t->len, false);
             at_line_start = false;
@@ -930,7 +936,8 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                     sep = false;
                 } else if (lp->kind == FK_PUNCT &&
                            (tok_text_is(lp, "(") || tok_text_is(lp, "[") ||
-                            tok_text_is(lp, ".") || tok_text_is(lp, "::") ||
+                            tok_text_is(lp, ".") || tok_text_is(lp, "..") ||
+                            tok_text_is(lp, "::") ||
                             (tok_text_is(lp, "&") && prev_unary) ||
                             tok_text_is(lp, "!") ||
                             tok_text_is(lp, "~") || tok_text_is(lp, "@"))) {

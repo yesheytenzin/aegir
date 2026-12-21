@@ -1,0 +1,8 @@
+// test: mutable slice borrow conflicts with an active shared borrow
+// expect-error: E0402
+i32 main() {
+    i32[2] a = [1, 2];
+    &[i32] r = &a;
+    &mut [i32] m = &mut a;
+    return 0;
+}

@@ -32,8 +32,8 @@ entry .agr or lang.toml
   │  stdlib/prelude auto-import; entry-relative / stdlib / dependency roots
   │  cycle detection (E0340), missing (E0341), per-module parse+sema into
   │  one shared Program (single namespace; duplicates E0302)
-  ├─ [lexer/lexer] bytes → tokens (43 keywords, [ ] :: import for loop do defer goto trait impl drop unchecked const global f32 f64)
-  ├─ [parser/parser] tokens → AST (arrays, generics/bounds, traits/impls, method calls, for, strings, assert)
+  ├─ [lexer/lexer] bytes → tokens (43 keywords, [ ] :: .. import for loop do defer goto trait impl drop unchecked const global f32 f64)
+  ├─ [parser/parser] tokens → AST (arrays, generics/bounds, traits/impls, method calls, slices/pointers, for, strings, assert)
   └─ [sema/sema] types/builtins (43), generics monomorphization (E0342),
                  traits/impls/bounds/coherence/static dispatch (E0362-E0367),
                  arrays (E0343/E0344), calls/control flow/contracts (E0333),
@@ -62,8 +62,9 @@ throughput, arena/interner churn, and generic body-clone/typecheck caching.
 
 ```text
 typed AST
-  [ir/lower]   → BcModule v9 (type table incl. Option/Result/generic instances, globals table/flags/init-fini indices
-                 and array types, function name table, module/block constants folded to literals, static/runtime globals,
+  [ir/lower]   → BcModule v9 (type table incl. Option/Result/generic instances, slice/pointer kinds,
+                 globals table/flags/init-fini indices and array types, function name table,
+                 module/block constants folded to literals, static/runtime globals,
                  line/column tables, contract check descriptors, extern decls,
                  string/buffer/array/layout metadata)
   [ir/optimize] → verified passes (small-function inlining, constant folding,
@@ -150,9 +151,10 @@ primitives, threads/channels/mutex/atomics, and float/add IEEE helpers, and trap
 ## Deferred beyond M5
 
 See `spec/00-overview.md` §00.6 and the `deferred.*` rows in
-`spec/features.toml`: LLVM/direct-machine-code backend, slices/pointers/generic
+`spec/features.toml`: LLVM/direct-machine-code backend, generic
 collections of non-Copy types, closures/iterators/operators, traits,
-destructors/allocator interfaces, async/M:N runtime, hosted registry protocol
+destructors/allocator interfaces, pointer/string/slice-mapped FFI callbacks,
+async/M:N runtime, hosted registry protocol
 and module privacy, distributed caches, external package code execution, and
 self-hosting beyond the M0 bootstrap lane. LSP features listed as
 deferred in `spec/tooling.md` (rename/refactor across workspace, semantic

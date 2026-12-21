@@ -1,0 +1,72 @@
+// test: raw pointers created, dereferenced, stored, and offset inside unchecked
+// expect: 10
+// expect: 30
+// expect: 99
+// expect: 8
+// expect: 777
+// expect: 666
+// expect: 33
+// expect: 42
+// expect: 1
+struct Holder {
+    *mut i32 p;
+    i32 tag;
+}
+
+void put(*mut i32 p, i32 v) {
+    unchecked "invariant: p is a valid caller-provided pointer" {
+        *p = v;
+    }
+}
+
+i32 get(*i32 p) {
+    unchecked "invariant: p is a valid caller-provided pointer" {
+        return *p;
+    }
+}
+
+i32 main() {
+    i32 x = 7;
+    unchecked "invariant: pointers stay within live locals/arrays" {
+        i32[3] arr = [10, 20, 30];
+        *mut i32 p = &mut arr as *mut i32;
+        print_i32(*p);
+        print_nl();
+        p = p + 2;
+        print_i32(*p);
+        print_nl();
+        *p = 99;
+        print_i32(arr[2]);
+        print_nl();
+        *mut i32 q = &mut x as *mut i32;
+        *q = *q + 1;
+        print_i32(x);
+        print_nl();
+        p = &mut arr as *mut i32;
+        p += 2;
+        *p = 777;
+        i32 val = *p;
+        print_i32(val);
+        print_nl();
+        *(p - 1) = 666;
+        print_i32(arr[1]);
+        print_nl();
+        i32 y = 5;
+        Holder h = Holder {
+            p: &mut y as *mut i32,
+            tag: 42
+        };
+        *h.p = 33;
+        print_i32(y);
+        print_nl();
+        print_i32(h.tag);
+        print_nl();
+        put(&mut y as *mut i32, 34);
+        i32 z = get(&y as *i32);
+        if (z == 34) {
+            print_i32(z - 33);
+            print_nl();
+        }
+    }
+    return 0;
+}

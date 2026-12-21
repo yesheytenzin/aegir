@@ -2927,6 +2927,99 @@ static void test_traits_constraints(void) {
     }
 }
 
+static void test_slices_pointers(void) {
+    const char *err = NULL;
+    OptStats stats;
+    BcModule *m;
+    VmResult vr;
+    TypeLayout tl;
+    uint32_t i;
+    bool saw_slice = false;
+    bool saw_ptr = false;
+    const char *ok_src =
+        "i32 main() {\n"
+        "    i32[2] a = [10, 20];\n"
+        "    i32 r = 0;\n"
+        "    {\n"
+        "        &[i32] s = &a;\n"
+        "        r = s[0] + s[1];\n"
+        "    }\n"
+        "    unchecked \"invariant: p points into a\" {\n"
+        "        *mut i32 p = &mut a as *mut i32;\n"
+        "        p = p + 1;\n"
+        "        *p = 7;\n"
+        "    }\n"
+        "    return r + a[1];\n"
+        "}\n";
+    const char *trap_src =
+        "i32 main() {\n"
+        "    unchecked \"proof: intentional null deref\" {\n"
+        "        *i32 p = 0 as *i32;\n"
+        "        return *p;\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n";
+    const char *bad_cast =
+        "i32 main() {\n"
+        "    i32 x = 1;\n"
+        "    *i32 p = &x as *i32;\n"
+        "    return 0;\n"
+        "}\n";
+    const char *bad_deref =
+        "i32 f(*i32 p) { return *p; }\n"
+        "i32 main() { return 0; }\n";
+    const char *bad_arith =
+        "void bump(*mut i32 p) {\n"
+        "    p = p + 1;\n"
+        "}\n"
+        "i32 main() { return 0; }\n";
+    m = compile_text_module(ok_src, "unit_slices_pointers.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        for (i = AEGIR_BUILTIN_TYPE_COUNT; i < m->ntypes; i++) {
+            if (m->types[i].kind == (uint32_t)TY_SLICE_SHARED && !saw_slice) {
+                saw_slice = true;
+                CHECK(layout_type(m, i, &tl) && tl.size == 16 && tl.align == 8);
+            }
+            if (m->types[i].kind == (uint32_t)TY_PTR_MUT && !saw_ptr) {
+                saw_ptr = true;
+                CHECK(layout_type(m, i, &tl) && tl.size == 8 && tl.align == 8);
+            }
+        }
+        CHECK(saw_slice && saw_ptr);
+        CHECK(bc_verify(m, &err));
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 37);
+        destroy_text_module(m);
+    }
+    m = compile_text_module(trap_src, "unit_null_pointer_trap.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(vr.trapped && vr.trap == VM_TRAP_R0014);
+        destroy_text_module(m);
+    }
+    CHECK(check_text_diag(bad_cast, "unit_ptr_cast.agr", E0368,
+                          (size_t)(strstr(bad_cast, "as *i32") - bad_cast)));
+    CHECK(check_text_diag(bad_deref, "unit_ptr_deref.agr", E0368,
+                          (size_t)(strstr(bad_deref, "return *p") -
+                                   bad_deref + 7)));
+    CHECK(check_text_diag(bad_arith, "unit_ptr_arith.agr", E0368,
+                          (size_t)(strstr(bad_arith, "+ 1") - bad_arith)));
+    {
+        int arr[2] = {4, 9};
+        void *p;
+        CHECK(rt_ptr_add(&arr[1], -1, sizeof(int)) == (void *)&arr[0]);
+        CHECK(rt_ptr_add(&arr[0], 1, sizeof(int)) == (void *)&arr[1]);
+        p = rt_slice_alloc(3, sizeof(int));
+        CHECK(p != NULL);
+        memset(p, 0, 3 * sizeof(int));
+    }
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -2960,6 +3053,7 @@ int main(void) {
     test_sema_indexes();
     test_globals_prototypes();
     test_traits_constraints();
+    test_slices_pointers();
     if (test_m3_verify_and_spans() != 0) {
         failures++;
     }

@@ -275,7 +275,13 @@ and operator tokens is:
 | `&&` | `\|\|` | `&` | `\|` | `^` | `<<` |
 | `>>` | `+=` | `-=` | `*=` | `/=` | `%=` |
 | `&=` | `\|=` | `^=` | `<<=` | `>>=` | `[` |
-| `]` | `?` | `@` | | | |
+| `]` | `?` | `@` | `..` | | |
+
+`..` is a single two-character punctuation token used only in slice-range
+expressions `base[lo..hi]` (§02.4, §04.23); maximal munch recognizes it before
+`.` (a float literal still requires a digit after `.`, so `1..2` lexes as the
+integer `1`, `..`, and the integer `2`). Slice and raw pointer types reuse
+`&`, `mut`, `[`, `]`, and `*`; no additional keywords are reserved.
 
 Recognition rules:
 

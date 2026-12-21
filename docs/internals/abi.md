@@ -29,6 +29,8 @@ by `rt_abi_check`.
 | recursive aggregate (inhabited cycle) | pointer-sized owned box to the aggregate body (`typedef struct ag_ty_N *ag_ty_N`) | 8 (body laid out with recursive fields as 8-byte pointers) |
 | generic instances | monomorphized concrete layouts | as concrete types |
 | `&T`/`&mut T` | pointer to value (parameters only) | 8 |
+| `&[T]`/`&mut [T]` | `ag_slice { void *ptr; uint64_t len; }` fat pointer | 16 (8-align) |
+| `*T`/`*mut T` | nullable `void*`/typed machine pointer (represented in the `ptr` slot) | 8 (8-align) |
 
 String bytes are stored in a process-lifetime/allocated buffer with explicit
 length; `str` values are immutable views. Arbitrary string bytes (including
@@ -62,7 +64,8 @@ with the shared `rt_format_bool`/`rt_format_i32`/`rt_format_i64`/
 conversions and `rt_format_spec_*` non-allocating helpers, `rt_buf_new`,
 `rt_buf_reserve`, `rt_buf_free`, `rt_slot_load`, `rt_slot_store`, `rt_alloc`,
 `rt_box_alloc` (zeroed tracked box for recursive aggregate bodies, freed at
-process exit; additive ABI surface, version 5 unchanged)),
+process exit; additive ABI surface, version 5 unchanged), `rt_slice_alloc`,
+`rt_ptr_add`, `rt_ptr_check`),
 concurrency (`rt_chan_*`,
 `rt_mutex_*`, `rt_atomic_*`, `rt_thread_*`), global synchronization
 (`rt_global_lock`/`rt_global_unlock`, `rt_atomic_load_f32`/`_store_f32`,
@@ -100,5 +103,8 @@ unbuffered before exiting 101.
 
 Pointers/strings/callbacks in FFI, C calling back into Aegir, ownership
 transfer across FFI, and custom calling conventions remain deferred
-(`spec/00-overview.md` §00.6). Slice/view types are represented only by
-runtime `str`/`buf`/file/argument helpers in M5, not user-visible slice syntax.
+(`spec/00-overview.md` §00.6). Language-level slice views (`&[T]`/`&mut [T]`)
+and raw pointers (`*T`/`*mut T`) are in-language values only (ABI 5 layout
+above, 16-byte `ag_slice` and 8-byte pointer); marshalling pointer/slice/string
+values or callbacks across `extern "C"`/exported signatures remains deferred
+and such signatures are rejected with `E0330`.

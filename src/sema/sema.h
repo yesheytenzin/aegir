@@ -53,6 +53,7 @@ typedef enum BuiltinId {
     BI_ARG_AT,
     BI_SLOT_GET_OPT,
     BI_SLOT_TRY_PUSH,
+    BI_SLICE_LEN,
     BI_COUNT
 } BuiltinId;
 

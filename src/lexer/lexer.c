@@ -494,7 +494,10 @@ static bool lex_simple(LexState *ls, size_t *pos) {
         else if (next == (uint8_t)'>') { kind = TK_FATARROW; tlen = 2; }
         else { kind = TK_ASSIGN; }
         break;
-    case (uint8_t)'.': kind = TK_DOT; break;
+    case (uint8_t)'.':
+        if (next == (uint8_t)'.') { kind = TK_DOTDOT; tlen = 2; }
+        else { kind = TK_DOT; }
+        break;
     case (uint8_t)':':
         if (next == (uint8_t)':') { kind = TK_COLONCOLON; tlen = 2; }
         else { kind = TK_COLON; }

@@ -83,6 +83,7 @@ const char *rt_trap_message(RtTrap trap) {
     case RT_TRAP_R0011: return "string index out of bounds";
     case RT_TRAP_R0012: return "assertion failed";
     case RT_TRAP_R0013: return "allocation failed";
+    case RT_TRAP_R0014: return "null pointer dereference";
     default: return "internal VM error";
     }
 }
@@ -104,6 +105,7 @@ static const char *rt_trap_code(RtTrap trap) {
     case RT_TRAP_R0011: return "R0011";
     case RT_TRAP_R0012: return "R0012";
     case RT_TRAP_R0013: return "R0013";
+    case RT_TRAP_R0014: return "R0014";
     default: return "R0000";
     }
 }
@@ -1116,6 +1118,68 @@ void rt_buf_get(RtBuf *buf, int64_t index, void *dst, size_t size) {
 
 void rt_buf_set(RtBuf *buf, int64_t index, const void *src, size_t size) {
     rt_buf_set_fast(buf, index, src, size);
+}
+
+void *rt_ptr_add(const void *ptr, int64_t n, size_t elem_size) {
+    uint64_t bytes;
+    uintptr_t base;
+    if (ptr == NULL) {
+        rt_trap(RT_TRAP_R0014);
+    }
+    if (elem_size == 0) {
+        rt_trap(RT_TRAP_R0000);
+    }
+    if (n > 0) {
+        uint64_t un = (uint64_t)n;
+        if (un > UINT64_MAX / (uint64_t)elem_size) {
+            rt_trap(RT_TRAP_R0002);
+        }
+        bytes = un * (uint64_t)elem_size;
+        base = (uintptr_t)ptr;
+        if (bytes > (uint64_t)(UINTPTR_MAX - base)) {
+            rt_trap(RT_TRAP_R0002);
+        }
+        return (void *)(base + (uintptr_t)bytes);
+    }
+    {
+        uint64_t mag = (uint64_t)(-(n + 1)) + 1u;
+        if (mag > UINT64_MAX / (uint64_t)elem_size) {
+            rt_trap(RT_TRAP_R0002);
+        }
+        bytes = mag * (uint64_t)elem_size;
+        base = (uintptr_t)ptr;
+        if (bytes > (uint64_t)base) {
+            rt_trap(RT_TRAP_R0002);
+        }
+        return (void *)(base - (uintptr_t)bytes);
+    }
+}
+
+void *rt_slice_alloc(uint64_t count, size_t elem_size) {
+    uint64_t bytes;
+    void *p;
+    if (count == 0) {
+        return NULL;
+    }
+    if (elem_size == 0 || count > UINT64_MAX / (uint64_t)elem_size) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    bytes = count * (uint64_t)elem_size;
+    if (bytes > (uint64_t)SIZE_MAX) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    p = rt_track_alloc((size_t)bytes);
+    if (p == NULL) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    memset(p, 0, (size_t)bytes);
+    return p;
+}
+
+void rt_ptr_check(const void *ptr) {
+    if (ptr == NULL) {
+        rt_trap(RT_TRAP_R0014);
+    }
 }
 
 int64_t rt_str_len(const uint8_t *ptr, uint32_t len) {

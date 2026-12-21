@@ -390,9 +390,11 @@ static bool tag_has_param(const DocInfo *d, const char *pname) {
 /* ---------------- signatures & generation ---------------- */
 
 static void type_to_str(StrBuf *b, const TypeRef *tr) {
+    if (tr->is_ptr) sb_puts(b, tr->ptr_mut ? "*mut " : "*");
     if (tr->is_ref) {
         sb_putc(b, '&');
         if (tr->ref_mut) sb_puts(b, "mut ");
+        if (tr->is_slice) sb_putc(b, '[');
     }
     if (tr->is_named) {
         sb_putn(b, tr->name.data, tr->name.len);
@@ -416,6 +418,7 @@ static void type_to_str(StrBuf *b, const TypeRef *tr) {
             sb_puts(b, "?");
         }
     }
+    if (tr->is_slice) sb_putc(b, ']');
     if (tr->is_array) {
         sb_fmt(b, "[%u]", (unsigned)tr->array_len);
     }

@@ -68,6 +68,11 @@ The first line's message text is exact:
 | `R0007` | `postcondition failed` | an `ensures` clause evaluated false before return |
 | `R0008` | `loop invariant failed` | a `while`/`for` `invariant` clause evaluated false at entry or after an iteration |
 | `R0009` | `decreases violation` | a `while`/`for` `decreases` measure was negative or did not strictly decrease |
+| `R0010` | `array index out of bounds` | array/slice/slot index or slice range out of bounds, or negative `buf_reserve` capacity |
+| `R0011` | `string index out of bounds` | string index/byte/slice offset or count out of bounds |
+| `R0012` | `assertion failed` | `assert` or a stdlib test expectation evaluated false |
+| `R0013` | `allocation failed` | allocation/size/formatting failure (strings, interpolation, buffers, slices, collections) |
+| `R0014` | `null pointer dereference` | raw pointer load/store or pointer arithmetic on a null pointer |
 
 Exact first lines:
 
@@ -82,6 +87,11 @@ runtime error[R0006]: precondition failed
 runtime error[R0007]: postcondition failed
 runtime error[R0008]: loop invariant failed
 runtime error[R0009]: decreases violation
+runtime error[R0010]: array index out of bounds
+runtime error[R0011]: string index out of bounds
+runtime error[R0012]: assertion failed
+runtime error[R0013]: allocation failed
+runtime error[R0014]: null pointer dereference
 runtime error[R0000]: internal VM error
 ```
 

@@ -1,0 +1,10 @@
+// test: slice local cannot be initialized from a call result
+// expect-error: E0408
+&[i32] tail(&[i32] s) {
+    return s[0..1];
+}
+i32 main() {
+    i32[2] a = [1, 2];
+    &[i32] t = tail(&a);
+    return 0;
+}

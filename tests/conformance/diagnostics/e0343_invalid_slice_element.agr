@@ -1,0 +1,7 @@
+// test: slice element type must be a Copy scalar
+// expect-error: E0343
+struct Point { i32 x; }
+i32 main() {
+    &[Point] s = 0;
+    return 0;
+}

@@ -1,0 +1,7 @@
+// test: pointer creation requires unchecked
+// expect-error: E0368
+i32 main() {
+    i32 x = 1;
+    *i32 p = &x as *i32;
+    return 0;
+}

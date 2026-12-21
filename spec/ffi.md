@@ -106,7 +106,10 @@ pthreads and contains no compiler/VM symbols.
   C interop tests (`tests/ffi/run-ffi-tests.sh`) generate the header, compile a
   C helper that includes it, link the helper with `--link`, and verify C
   calling into exported Aegir functions with `@repr(c)` structs by value.
-* **Deferred FFI surface.** Raw pointer types, C string/`str` marshalling
-  helpers, slices, function-pointer callbacks, and allocator/ownership
-  transfer remain deferred (`deferred.ffi_pointers`); when added they must
-  require the `unchecked` boundary (§07.11).
+* **Deferred FFI surface.** Raw pointer, slice, and string marshalling,
+  function-pointer callbacks, and allocator/ownership transfer remain
+  deferred (`deferred.ffi_pointers`). Language-level raw pointer types
+  (`*T`/`*mut T`) and slices (`&[T]`/`&mut [T]`) exist for in-language use
+  (§03.22, §07.12) but an `extern "C"` or exported signature with a pointer or
+  slice type is rejected with `E0330`; when pointer/slice FFI is added its
+  operations must require the `unchecked` boundary (§07.11).

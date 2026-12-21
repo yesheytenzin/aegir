@@ -1,0 +1,17 @@
+// test: optimizer preserves null pointer trap R0014
+// expect-exit: 101
+// expect-stderr: runtime error[R0014]: null pointer dereference
+i32 read(*i32 p) {
+    unchecked "proof: intentionally null dereference trap" {
+        return *p;
+    }
+}
+
+i32 main() {
+    i32 result = 0;
+    unchecked "proof: intentional null dereference trap" {
+        *i32 p = 0 as *i32;
+        result = read(p);
+    }
+    return result;
+}

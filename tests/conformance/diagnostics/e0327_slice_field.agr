@@ -1,0 +1,4 @@
+// test: slice types cannot be stored in struct fields
+// expect-error: E0327
+struct S { &[i32] s; }
+i32 main() { return 0; }

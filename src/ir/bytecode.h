@@ -205,6 +205,15 @@ typedef enum BcOp {
     BC_GLOBAL_LOAD,
     BC_GLOBAL_STORE,
     BC_MAKE_GLOBAL_REF,
+    BC_MAKE_SLICE,
+    BC_SLICE_NEW,
+    BC_SLICE_GET,
+    BC_SLICE_SET,
+    BC_SLICE_RANGE,
+    BC_SLICE_LEN,
+    BC_PTR_NULL,
+    BC_PTR_ADD,
+    BC_PTR_SUB,
     BC_OP_COUNT
 } BcOp;
 

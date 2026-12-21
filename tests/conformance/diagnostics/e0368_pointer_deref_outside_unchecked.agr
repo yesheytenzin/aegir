@@ -1,0 +1,6 @@
+// test: pointer dereference requires unchecked
+// expect-error: E0368
+i32 f(*i32 p) {
+    return *p;
+}
+i32 main() { return 0; }

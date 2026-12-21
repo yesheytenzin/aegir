@@ -155,6 +155,15 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "global_load",
     "global_store",
     "make_global_ref",
+    "make_slice",
+    "slice_new",
+    "slice_get",
+    "slice_set",
+    "slice_range",
+    "slice_len",
+    "ptr_null",
+    "ptr_add",
+    "ptr_sub",
 };
 
 const char *bc_op_name(BcOp op) {
@@ -357,7 +366,7 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
     for (i = 0; i < mod->ntypes; i++) {
         const BcTypeDef *td = &mod->types[i];
         uint32_t j;
-        if (td->kind > (uint32_t)TY_REF_MUT) {
+        if (td->kind > (uint32_t)TY_PTR_MUT) {
             *err = "invalid type kind";
             goto fail;
         }
@@ -423,9 +432,13 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
                 goto fail;
             }
             if ((td->kind == (uint32_t)TY_REF_SHARED ||
-                 td->kind == (uint32_t)TY_REF_MUT) &&
+                 td->kind == (uint32_t)TY_REF_MUT ||
+                 td->kind == (uint32_t)TY_SLICE_SHARED ||
+                 td->kind == (uint32_t)TY_SLICE_MUT ||
+                 td->kind == (uint32_t)TY_PTR ||
+                 td->kind == (uint32_t)TY_PTR_MUT) &&
                 td->base >= mod->ntypes) {
-                *err = "reference base type out of range";
+                *err = "reference or pointer base type out of range";
                 goto fail;
             }
         }
@@ -717,7 +730,7 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             !dec_u32(&b, &td->nvariants, err)) {
             goto fail;
         }
-        if (td->kind > (uint32_t)TY_REF_MUT) {
+        if (td->kind > (uint32_t)TY_PTR_MUT) {
             *err = "invalid type kind";
             goto fail;
         }

@@ -1,0 +1,6 @@
+// test: slice element type cannot be void
+// expect-error: E0319
+i32 main() {
+    &[void] s = 0;
+    return 0;
+}

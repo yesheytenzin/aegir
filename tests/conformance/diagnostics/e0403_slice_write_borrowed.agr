@@ -1,0 +1,8 @@
+// test: array assignment blocked while borrowed by a slice
+// expect-error: E0403
+i32 main() {
+    i32[2] a = [1, 2];
+    &[i32] r = &a;
+    a[0] = 5;
+    return 0;
+}

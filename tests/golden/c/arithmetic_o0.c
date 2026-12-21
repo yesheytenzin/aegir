@@ -11,6 +11,8 @@
 
 typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;
 _Static_assert(sizeof(ag_str) == 16u, "ag_str layout");
+typedef struct ag_slice { void *ptr; uint64_t len; } ag_slice;
+_Static_assert(sizeof(ag_slice) == 16u, "ag_slice layout");
 _Static_assert(AEGIR_RT_ABI_VERSION == 5u, "runtime ABI");
 typedef struct ag_slot_bool { bool v; } ag_slot_bool;
 typedef struct ag_slot_i32 { int32_t v; } ag_slot_i32;
@@ -31,6 +33,7 @@ typedef union ag_val {
     float f32;
     double f64;
     ag_str str;
+    ag_slice slice;
     void *ptr;
     RtChan *chan;
     RtMutex *mutex;

@@ -153,7 +153,13 @@ static void emit_base_type(Buf *b, const BcModule *mod, TypeId id) {
         break;
     case TY_REF_SHARED:
     case TY_REF_MUT:
+    case TY_PTR:
+    case TY_PTR_MUT:
         buf_str(b, "void *");
+        break;
+    case TY_SLICE_SHARED:
+    case TY_SLICE_MUT:
+        buf_str(b, "ag_slice");
         break;
     }
 }
@@ -211,8 +217,15 @@ static void emit_slot(Buf *b, uint32_t idx, const BcModule *mod, TypeId id) {
     if ((size_t)id < (size_t)mod->ntypes) {
         const BcTypeDef *td = &mod->types[id];
         if (td->kind == (uint32_t)TY_REF_SHARED ||
-            td->kind == (uint32_t)TY_REF_MUT) {
+            td->kind == (uint32_t)TY_REF_MUT ||
+            td->kind == (uint32_t)TY_PTR ||
+            td->kind == (uint32_t)TY_PTR_MUT) {
             buf_str(b, "ptr");
+            return;
+        }
+        if (td->kind == (uint32_t)TY_SLICE_SHARED ||
+            td->kind == (uint32_t)TY_SLICE_MUT) {
+            buf_str(b, "slice");
             return;
         }
         if (td->kind == (uint32_t)TY_STRUCT ||
@@ -246,6 +259,22 @@ static bool is_ref_kind(const BcModule *mod, TypeId id) {
     }
     return mod->types[id].kind == (uint32_t)TY_REF_SHARED ||
            mod->types[id].kind == (uint32_t)TY_REF_MUT;
+}
+
+static bool is_slice_kind(const BcModule *mod, TypeId id) {
+    if ((size_t)id >= (size_t)mod->ntypes) {
+        return false;
+    }
+    return mod->types[id].kind == (uint32_t)TY_SLICE_SHARED ||
+           mod->types[id].kind == (uint32_t)TY_SLICE_MUT;
+}
+
+static bool is_ptr_kind(const BcModule *mod, TypeId id) {
+    if ((size_t)id >= (size_t)mod->ntypes) {
+        return false;
+    }
+    return mod->types[id].kind == (uint32_t)TY_PTR ||
+           mod->types[id].kind == (uint32_t)TY_PTR_MUT;
 }
 
 static TypeId find_ref_type(const BcModule *mod, TypeId base, bool is_mut) {
@@ -362,8 +391,19 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
         net = 0;
     } else if (op == BC_ARRAY_NEW) {
         net = 1 - (int32_t)mod->types[ins->operand].array_len;
+    } else if (op == BC_MAKE_SLICE || op == BC_PTR_NULL) {
+        net = 1;
+    } else if (op == BC_SLICE_NEW) {
+        net = 1 - (int32_t)ins->imm;
+    } else if (op == BC_SLICE_RANGE) {
+        net = -2;
+    } else if (op == BC_SLICE_SET) {
+        net = -3;
+    } else if (op == BC_SLICE_LEN) {
+        net = 0;
     } else if (op == BC_ARRAY_GET || op == BC_ARRAY_GET_NC ||
-               op == BC_STR_GET) {
+               op == BC_STR_GET || op == BC_SLICE_GET ||
+               op == BC_PTR_ADD || op == BC_PTR_SUB) {
         net = -1;
     } else if (op == BC_ARRAY_SET_LOCAL || op == BC_ARRAY_SET_LOCAL_NC) {
         net = -2;
@@ -723,6 +763,61 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
                     return false; }
                 nd -= 4;
                 scratch[nd++] = TID_I64;
+            } else if (op == BC_MAKE_SLICE || op == BC_PTR_NULL) {
+                scratch[nd++] = (TypeId)ins.operand;
+            } else if (op == BC_SLICE_NEW) {
+                if (nd < (int32_t)ins.imm) { free(scratch); free(next);
+                    free(queue2); analysis_free(out);
+                    *err = "type stack underflow"; return false; }
+                for (k = 0; k < (uint32_t)ins.imm; k++) {
+                    scratch[nd - 1 - (int32_t)k] = mod->types[ins.operand].base;
+                }
+                nd -= (int32_t)ins.imm;
+                scratch[nd++] = (TypeId)ins.operand;
+            } else if (op == BC_SLICE_GET) {
+                TypeId st;
+                if (nd < 2) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                st = scratch[nd - 2];
+                if ((size_t)st >= mod->ntypes ||
+                    !is_slice_kind(mod, st)) {
+                    free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "invalid slice get type";
+                    return false;
+                }
+                nd -= 2;
+                scratch[nd++] = mod->types[st].base;
+            } else if (op == BC_SLICE_SET) {
+                if (nd < 3) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                nd -= 3;
+            } else if (op == BC_SLICE_RANGE) {
+                TypeId st;
+                if (nd < 3) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                st = scratch[nd - 3];
+                if ((size_t)st >= mod->ntypes ||
+                    !is_slice_kind(mod, st)) {
+                    free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "invalid slice range type";
+                    return false;
+                }
+                nd -= 3;
+                scratch[nd++] = st;
+            } else if (op == BC_SLICE_LEN) {
+                if (nd < 1) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                scratch[nd - 1] = TID_I64;
+            } else if (op == BC_PTR_ADD || op == BC_PTR_SUB) {
+                if (nd < 2) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                nd -= 2;
+                scratch[nd++] = (TypeId)ins.operand;
             } else if (binary_type(op, &(TypeId){0}, &(bool){false})) {
                 TypeId bt;
                 bool is_cmp;
@@ -844,7 +939,8 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
                     return false; }
                 ref_ty = scratch[nd - 1];
                 if ((size_t)ref_ty >= (size_t)mod->ntypes ||
-                    !is_ref_kind(mod, ref_ty)) {
+                    (!is_ref_kind(mod, ref_ty) &&
+                     !is_ptr_kind(mod, ref_ty))) {
                     free(scratch); free(next); free(queue2);
                     analysis_free(out); *err = "deref non-reference";
                     return false;
@@ -989,6 +1085,10 @@ static bool instr_may_trap(const BcInstr *ins) {
     case BC_ARRAY_GET: case BC_ARRAY_SET_LOCAL:
     case BC_STR_GET: case BC_STR_FROM:
     case BC_SLOT_LOAD: case BC_SLOT_STORE:
+    case BC_MAKE_SLICE: case BC_SLICE_NEW: case BC_SLICE_GET:
+    case BC_SLICE_SET: case BC_SLICE_RANGE:
+    case BC_DEREF_LOAD: case BC_DEREF_STORE:
+    case BC_PTR_ADD: case BC_PTR_SUB:
         return true;
     default:
         return false;
@@ -1206,6 +1306,9 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     buf_str(b, "typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;\n");
     buf_fmt(b, "_Static_assert(sizeof(ag_str) == %uu, \"ag_str layout\");\n",
             (unsigned)AEGIR_LAYOUT_STR_SIZE);
+    buf_str(b, "typedef struct ag_slice { void *ptr; uint64_t len; } ag_slice;\n");
+    buf_fmt(b, "_Static_assert(sizeof(ag_slice) == %uu, \"ag_slice layout\");\n",
+            (unsigned)(AEGIR_LAYOUT_PTR_SIZE * 2u));
     buf_str(b, "_Static_assert(AEGIR_RT_ABI_VERSION == 5u, \"runtime ABI\");\n");
     /* Typed slot-buffer element wrappers. The wrapper struct gives the slot
      * memory a type distinct from RtBuf and the union temporaries, so strict
@@ -1351,6 +1454,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                "    float f32;\n"
                "    double f64;\n"
                "    ag_str str;\n"
+               "    ag_slice slice;\n"
                "    void *ptr;\n"
                "    RtChan *chan;\n"
                "    RtMutex *mutex;\n"
@@ -2537,40 +2641,225 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 buf_fmt(b, "    ag_s[%d].ptr = (void *)&ag_l%u;\n", d,
                         (unsigned)ins.operand);
                 break;
+            case BC_MAKE_SLICE: {
+                TypeId st = (TypeId)ins.operand;
+                TypeId at;
+                if ((size_t)st >= mod->ntypes ||
+                    !is_slice_kind(mod, st) ||
+                    ins.imm >= fn->local_count) {
+                    analysis_free(&an);
+                    *err = "invalid slice creation in C emitter";
+                    return false;
+                }
+                at = fn->local_types[ins.imm];
+                if ((size_t)at >= mod->ntypes ||
+                    mod->types[at].kind != (uint32_t)TY_ARRAY) {
+                    analysis_free(&an);
+                    *err = "invalid slice source array in C emitter";
+                    return false;
+                }
+                buf_fmt(b, "    ag_s[%d].slice.ptr = (void *)&ag_l%u.d[0];\n",
+                        d, (unsigned)ins.imm);
+                buf_fmt(b, "    ag_s[%d].slice.len = UINT64_C(%u);\n", d,
+                        (unsigned)mod->types[at].array_len);
+                break;
+            }
+            case BC_SLICE_NEW: {
+                TypeId st = (TypeId)ins.operand;
+                uint32_t count = (uint32_t)ins.imm;
+                TypeId elem;
+                TypeLayout tl;
+                uint32_t k;
+                uint32_t base = (uint32_t)(d - (int32_t)count);
+                if ((size_t)st >= mod->ntypes ||
+                    !is_slice_kind(mod, st)) {
+                    analysis_free(&an);
+                    *err = "invalid slice literal type in C emitter";
+                    return false;
+                }
+                elem = mod->types[st].base;
+                if (!layout_type(mod, elem, &tl)) {
+                    analysis_free(&an);
+                    *err = "invalid slice element layout in C emitter";
+                    return false;
+                }
+                buf_fmt(b, "    { void *ag_p = rt_slice_alloc(UINT64_C(%u), %uu); ",
+                        (unsigned)count, (unsigned)tl.size);
+                emit_value_type(b, mod, elem);
+                buf_str(b, " *ag_d = (");
+                emit_value_type(b, mod, elem);
+                buf_str(b, " *)ag_p; (void)ag_d;\n");
+                for (k = 0; k < count; k++) {
+                    buf_fmt(b, "      ag_d[%u] = ", (unsigned)k);
+                    emit_slot(b, base + k, mod, elem);
+                    buf_str(b, ";\n");
+                }
+                buf_fmt(b, "      ag_s[%u].slice.ptr = ag_p;\n", base);
+                buf_fmt(b, "      ag_s[%u].slice.len = UINT64_C(%u); }\n",
+                        base, (unsigned)count);
+                break;
+            }
+            case BC_SLICE_GET: {
+                TypeId st = stack_type_before(&an, pc, (uint32_t)d, d - 2);
+                TypeId elem;
+                if (st == TID_INVALID || !is_slice_kind(mod, st)) {
+                    analysis_free(&an);
+                    *err = "invalid slice get type in C emitter";
+                    return false;
+                }
+                elem = mod->types[st].base;
+                buf_fmt(b, "    { ag_slice ag_sv = ag_s[%d].slice; int64_t ag_i = ag_s[%d].i64;\n",
+                        d - 2, d - 1);
+                buf_str(b, "      if (ag_i < 0 || (uint64_t)ag_i >= ag_sv.len || ag_sv.ptr == NULL) rt_trap(RT_TRAP_R0010);\n");
+                buf_str(b, "      ");
+                emit_value_type(b, mod, elem);
+                buf_str(b, " ag_t = ((");
+                emit_value_type(b, mod, elem);
+                buf_str(b, " *)ag_sv.ptr)[(size_t)ag_i];\n      ");
+                emit_slot(b, (uint32_t)(d - 2), mod, elem);
+                buf_str(b, " = ag_t; }\n");
+                break;
+            }
             case BC_DEREF_LOAD: {
                 TypeId ref_ty = stack_type_before(&an, pc, (uint32_t)d,
                                                   d - 1);
                 TypeId base;
-                if (ref_ty == TID_INVALID || !is_ref_kind(mod, ref_ty)) {
+                if (ref_ty == TID_INVALID ||
+                    (!is_ref_kind(mod, ref_ty) &&
+                     !is_ptr_kind(mod, ref_ty))) {
                     analysis_free(&an);
                     *err = "invalid deref load type";
                     return false;
                 }
                 base = mod->types[ref_ty].base;
-                buf_str(b, "    { ");
-                emit_value_type(b, mod, base);
-                buf_fmt(b, " ag_t = *(");
-                emit_value_type(b, mod, base);
-                buf_fmt(b, " *)ag_s[%d].ptr; ", d - 1);
-                emit_slot(b, (uint32_t)(d - 1), mod, base);
-                buf_str(b, " = ag_t; }\n");
+                if (is_ptr_kind(mod, ref_ty)) {
+                    buf_str(b, "    { ");
+                    emit_value_type(b, mod, base);
+                    buf_fmt(b, " *ag_p = (");
+                    emit_value_type(b, mod, base);
+                    buf_fmt(b, " *)ag_s[%d].ptr; rt_ptr_check(ag_p); ", d - 1);
+                    emit_slot(b, (uint32_t)(d - 1), mod, base);
+                    buf_str(b, " = *ag_p; }\n");
+                } else {
+                    buf_str(b, "    { ");
+                    emit_value_type(b, mod, base);
+                    buf_fmt(b, " ag_t = *(");
+                    emit_value_type(b, mod, base);
+                    buf_fmt(b, " *)ag_s[%d].ptr; ", d - 1);
+                    emit_slot(b, (uint32_t)(d - 1), mod, base);
+                    buf_str(b, " = ag_t; }\n");
+                }
                 break;
             }
             case BC_DEREF_STORE: {
                 TypeId ref_ty = stack_type_before(&an, pc, (uint32_t)d,
                                                   d - 2);
                 TypeId base;
-                if (ref_ty == TID_INVALID || !is_ref_kind(mod, ref_ty)) {
+                if (ref_ty == TID_INVALID ||
+                    (!is_ref_kind(mod, ref_ty) &&
+                     !is_ptr_kind(mod, ref_ty))) {
                     analysis_free(&an);
                     *err = "invalid deref store type";
                     return false;
                 }
                 base = mod->types[ref_ty].base;
-                buf_str(b, "    *(");
-                emit_value_type(b, mod, base);
-                buf_fmt(b, " *)ag_s[%d].ptr = ", d - 2);
-                emit_slot(b, (uint32_t)(d - 1), mod, base);
-                buf_str(b, ";\n");
+                if (is_ptr_kind(mod, ref_ty)) {
+                    buf_str(b, "    { ");
+                    emit_value_type(b, mod, base);
+                    buf_fmt(b, " *ag_p = (");
+                    emit_value_type(b, mod, base);
+                    buf_fmt(b, " *)ag_s[%d].ptr; rt_ptr_check(ag_p); *ag_p = ",
+                            d - 2);
+                    emit_slot(b, (uint32_t)(d - 1), mod, base);
+                    buf_str(b, "; }\n");
+                } else {
+                    buf_str(b, "    *(");
+                    emit_value_type(b, mod, base);
+                    buf_fmt(b, " *)ag_s[%d].ptr = ", d - 2);
+                    emit_slot(b, (uint32_t)(d - 1), mod, base);
+                    buf_str(b, ";\n");
+                }
+                break;
+            }
+            case BC_SLICE_SET: {
+                TypeId st = stack_type_before(&an, pc, (uint32_t)d, d - 3);
+                TypeId elem;
+                if (st == TID_INVALID || !is_slice_kind(mod, st)) {
+                    analysis_free(&an);
+                    *err = "invalid slice set type in C emitter";
+                    return false;
+                }
+                if (mod->types[st].kind != (uint32_t)TY_SLICE_MUT) {
+                    analysis_free(&an);
+                    *err = "slice write is not mutable";
+                    return false;
+                }
+                elem = mod->types[st].base;
+                buf_fmt(b, "    { ag_slice ag_sv = ag_s[%d].slice; int64_t ag_i = ag_s[%d].i64;\n",
+                        d - 3, d - 2);
+                buf_str(b, "      if (ag_i < 0 || (uint64_t)ag_i >= ag_sv.len || ag_sv.ptr == NULL) rt_trap(RT_TRAP_R0010);\n");
+                buf_str(b, "      ((");
+                emit_value_type(b, mod, elem);
+                buf_str(b, " *)ag_sv.ptr)[(size_t)ag_i] = ");
+                emit_slot(b, (uint32_t)(d - 1), mod, elem);
+                buf_str(b, "; }\n");
+                break;
+            }
+            case BC_SLICE_RANGE: {
+                TypeId st = stack_type_before(&an, pc, (uint32_t)d, d - 3);
+                TypeId elem;
+                TypeLayout tl;
+                if (st == TID_INVALID || !is_slice_kind(mod, st)) {
+                    analysis_free(&an);
+                    *err = "invalid slice range type in C emitter";
+                    return false;
+                }
+                elem = mod->types[st].base;
+                if (!layout_type(mod, elem, &tl)) {
+                    analysis_free(&an);
+                    *err = "invalid slice range element layout";
+                    return false;
+                }
+                buf_fmt(b, "    { ag_slice ag_sv = ag_s[%d].slice; int64_t ag_lo = ag_s[%d].i64; int64_t ag_hi = ag_s[%d].i64;\n",
+                        d - 3, d - 2, d - 1);
+                buf_str(b, "      if (ag_lo < 0 || ag_hi < ag_lo || (uint64_t)ag_hi > ag_sv.len) rt_trap(RT_TRAP_R0010);\n");
+                buf_str(b, "      { void *ag_p = ag_sv.ptr == NULL ? NULL : (void *)((uintptr_t)ag_sv.ptr + (uintptr_t)ag_lo * ");
+                buf_fmt(b, "%uu);\n", (unsigned)tl.size);
+                buf_fmt(b, "        ag_s[%d].slice.ptr = ag_p; ag_s[%d].slice.len = (uint64_t)(ag_hi - ag_lo); } }\n",
+                        d - 3, d - 3);
+                break;
+            }
+            case BC_SLICE_LEN: {
+                buf_fmt(b, "    { uint64_t ag_n = ag_s[%d].slice.len; ag_s[%d].i64 = (int64_t)ag_n; }\n",
+                        d - 1, d - 1);
+                break;
+            }
+            case BC_PTR_NULL:
+                buf_fmt(b, "    ag_s[%d].ptr = NULL;\n", d);
+                break;
+            case BC_PTR_ADD:
+            case BC_PTR_SUB: {
+                TypeId pt = (TypeId)ins.operand;
+                TypeId elem;
+                TypeLayout tl;
+                if ((size_t)pt >= mod->ntypes || !is_ptr_kind(mod, pt)) {
+                    analysis_free(&an);
+                    *err = "invalid pointer arithmetic type in C emitter";
+                    return false;
+                }
+                elem = mod->types[pt].base;
+                if (!layout_type(mod, elem, &tl)) {
+                    analysis_free(&an);
+                    *err = "invalid pointer element layout";
+                    return false;
+                }
+                if (op == BC_PTR_SUB) {
+                    buf_fmt(b, "    { int64_t ag_n = ag_s[%d].i64; if (ag_n == INT64_MIN) rt_trap(RT_TRAP_R0002); ag_s[%d].ptr = rt_ptr_add(ag_s[%d].ptr, -ag_n, %uu); }\n",
+                            d - 1, d - 2, d - 2, (unsigned)tl.size);
+                } else {
+                    buf_fmt(b, "    { int64_t ag_n = ag_s[%d].i64; ag_s[%d].ptr = rt_ptr_add(ag_s[%d].ptr, ag_n, %uu); }\n",
+                            d - 1, d - 2, d - 2, (unsigned)tl.size);
+                }
                 break;
             }
             case BC_CAST: {
@@ -2585,6 +2874,19 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 }
                 sk = (TypeKind)mod->types[src].kind;
                 dk = (TypeKind)mod->types[dst].kind;
+                if (dk == TY_PTR || dk == TY_PTR_MUT) {
+                    if (sk == TY_SLICE_SHARED || sk == TY_SLICE_MUT) {
+                        buf_fmt(b, "    ag_s[%d].ptr = ag_s[%d].slice.ptr;\n",
+                                d - 1, d - 1);
+                    } else if (sk == TY_REF_SHARED || sk == TY_REF_MUT) {
+                        /* reference and raw pointer both live in the ptr slot */
+                    } else {
+                        analysis_free(&an);
+                        *err = "invalid pointer cast source in C emitter";
+                        return false;
+                    }
+                    break;
+                }
                 if (dk != TY_I32 && dk != TY_I64 && dk != TY_U32 &&
                     dk != TY_U64 && dk != TY_F32 && dk != TY_F64) {
                     analysis_free(&an);

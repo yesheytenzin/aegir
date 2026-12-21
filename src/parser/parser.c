@@ -315,7 +315,8 @@ static bool is_builtin_type_token(const Token *t) {
 }
 
 static bool is_type_start_token(const Token *t) {
-    return is_builtin_type_token(t) || t->kind == TK_IDENT || t->kind == TK_AMP;
+    return is_builtin_type_token(t) || t->kind == TK_IDENT ||
+           t->kind == TK_AMP || t->kind == TK_STAR;
 }
 
 static bool is_expr_start_token(const Token *t) {
@@ -408,7 +409,15 @@ static bool parse_type_at(Parser *p, TypeRef *out, size_t depth) {
         return false;
     }
     tr.span = t->span;
-    if (t->kind == TK_AMP) {
+    if (t->kind == TK_STAR) {
+        tr.is_ptr = true;
+        advance(p);
+        if (peek(p)->kind == TK_KW_MUT) {
+            tr.ptr_mut = true;
+            advance(p);
+        }
+        t = peek(p);
+    } else if (t->kind == TK_AMP) {
         tr.is_ref = true;
         advance(p);
         if (peek(p)->kind == TK_KW_MUT) {
@@ -416,6 +425,37 @@ static bool parse_type_at(Parser *p, TypeRef *out, size_t depth) {
             advance(p);
         }
         t = peek(p);
+        if (t->kind == TK_LBRACKET) {
+            TypeRef elem;
+            advance(p);
+            if (depth + 1 > AEGIR_MAX_EXPR_DEPTH) {
+                fail(p, E0205, t->span.offset, "type nesting limit exceeded");
+                return false;
+            }
+            if (!parse_type_at(p, &elem, depth + 1)) {
+                return false;
+            }
+            if (elem.is_ref || elem.is_ptr || elem.is_array ||
+                elem.ntype_args > 0) {
+                return fail(p, E0343, elem.span.offset,
+                            "slice element type must be a Copy scalar");
+            }
+            if (peek(p)->kind != TK_RBRACKET) {
+                return fail(p, E0202, peek(p)->span.offset, "expected ']'");
+            }
+            advance(p);
+            if (peek(p)->kind == TK_LBRACKET) {
+                return fail(p, E0343, peek(p)->span.offset,
+                            "slice types cannot have array suffixes");
+            }
+            tr.is_slice = true;
+            tr.is_named = elem.is_named;
+            tr.name = elem.name;
+            tr.builtin = elem.builtin;
+            tr.base_span = elem.base_span;
+            *out = tr;
+            return true;
+        }
     }
     if (is_builtin_type_token(t)) {
         TypeKind bk;
@@ -433,6 +473,10 @@ static bool parse_type_at(Parser *p, TypeRef *out, size_t depth) {
         return fail(p, E0202, t->span.offset, "expected type");
     }
     if (peek(p)->kind == TK_LBRACKET) {
+        if (tr.is_ptr) {
+            return fail(p, E0343, peek(p)->span.offset,
+                        "pointer types cannot have array or type-argument suffixes");
+        }
         if (tr.is_named && peek_at(p, 1)->kind != TK_INT) {
             if (!parse_type_args(p, &tr.type_args, &tr.ntype_args, depth)) {
                 return false;
@@ -1176,6 +1220,38 @@ static Expr *parse_postfix(Parser *p, size_t depth) {
             if (idx_expr == NULL) {
                 return NULL;
             }
+            if (peek(p)->kind == TK_DOTDOT) {
+                const Token *dd = advance(p);
+                Expr *hi_expr;
+                if (depth + 1 > AEGIR_MAX_EXPR_DEPTH) {
+                    fail(p, E0205, dd->span.offset,
+                         "expression nesting limit exceeded");
+                    return NULL;
+                }
+                hi_expr = parse_expression(p, depth + 1);
+                if (hi_expr == NULL) {
+                    return NULL;
+                }
+                rb = peek(p);
+                if (rb->kind != TK_RBRACKET) {
+                    fail(p, E0202, rb->span.offset, "expected ']'");
+                    return NULL;
+                }
+                advance(p);
+                ix = (Expr *)arena_alloc(p->arena, sizeof(Expr));
+                memset(ix, 0, sizeof(*ix));
+                ix->kind = EX_SLICE;
+                ix->span.offset = e->span.offset;
+                ix->span.len = (rb->span.offset + rb->span.len) -
+                               e->span.offset;
+                ix->u.slice.base = e;
+                ix->u.slice.lo = idx_expr;
+                ix->u.slice.hi = hi_expr;
+                ix->u.slice.bracket_offset = lb->span.offset;
+                ix->u.slice.dotdot_offset = dd->span.offset;
+                e = ix;
+                continue;
+            }
             rb = peek(p);
             if (rb->kind != TK_RBRACKET) {
                 fail(p, E0202, rb->span.offset, "expected ']'");
@@ -1411,10 +1487,46 @@ static bool is_local_decl_start(const Parser *p) {
     if (i >= count) {
         return false;
     }
-    if (p->tokens->items[i].kind == TK_AMP) {
+    if (p->tokens->items[i].kind == TK_STAR) {
         i++;
         if (i < count && p->tokens->items[i].kind == TK_KW_MUT) {
             i++;
+        }
+    } else if (p->tokens->items[i].kind == TK_AMP) {
+        i++;
+        if (i < count && p->tokens->items[i].kind == TK_KW_MUT) {
+            i++;
+        }
+        if (i >= count) {
+            return false;
+        }
+        if (p->tokens->items[i].kind == TK_LBRACKET) {
+            /* slice type &[T] / &mut [T]: skip the bracketed element type */
+            size_t depth = 0;
+            while (i < count) {
+                TokenKind k = p->tokens->items[i].kind;
+                if (k == TK_LBRACKET) {
+                    depth++;
+                } else if (k == TK_RBRACKET) {
+                    depth--;
+                    i++;
+                    if (depth == 0) {
+                        break;
+                    }
+                    continue;
+                } else if (k == TK_EOF) {
+                    return false;
+                }
+                i++;
+            }
+            if (i + 1 >= count) {
+                return false;
+            }
+            if (p->tokens->items[i].kind != TK_IDENT) {
+                return false;
+            }
+            return p->tokens->items[i + 1].kind == TK_ASSIGN ||
+                   p->tokens->items[i + 1].kind == TK_LPAREN;
         }
     }
     if (i >= count) {
@@ -1829,8 +1941,7 @@ static bool expr_is_syntax_lvalue(const Expr *e) {
     case EX_INDEX:
         return expr_is_syntax_lvalue(e->u.index.base);
     case EX_UNARY:
-        return e->u.unary.op == UNARY_DEREF && e->u.unary.operand != NULL &&
-               e->u.unary.operand->kind == EX_VAR;
+        return e->u.unary.op == UNARY_DEREF && e->u.unary.operand != NULL;
     default:
         return false;
     }

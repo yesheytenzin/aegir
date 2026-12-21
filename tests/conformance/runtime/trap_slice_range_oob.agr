@@ -1,0 +1,8 @@
+// test: slice range out of bounds traps R0010
+// expect-exit: 101
+// expect-stderr: runtime error[R0010]: array index out of bounds
+i32 main() {
+    i32[2] a = [1, 2];
+    &[i32] s = &a[0..3];
+    return slice_len(s) as i32;
+}

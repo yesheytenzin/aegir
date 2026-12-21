@@ -213,6 +213,44 @@ All notable changes to Aegir are documented here. Versions use
     notes, goldens, and conformance/diagnostic/optimizer/tool/LSP/package/unit
     tests. Bootstrap subset continues to reject globals and prototypes
     cleanly; stage0 pin refreshed.
+- M6 slices, raw pointers, dynamic-array literals, and unsafe pointer
+  arithmetic (`deferred.slices_pointers` removed): `&[T]`/`&mut [T]` fat-pointer
+  slice views over Copy scalar/`str` elements (16-byte `{ptr,len}` layout,
+  `E0343`/`E0319`/`E0327` element/placement checks), fixed-array borrows
+  `&arr`/`&mut arr` and checked range borrows `&arr[lo..hi]`, slice range
+  slices `s[lo..hi]`, bounds-checked `s[i]`/`s[i] = v` (mutable slice locals,
+  `E0404` shared write, `R0010` bounds), `slice_len` builtin (44 builtins),
+  slice literal allocation/typing/borrowing/return rules (fresh process-lifetime
+  tracked storage, empty `[]`, `R0013`), and dynamic-array literals in slice
+  contexts (max 65,536 elements, `E0344`). Raw pointer types `*T`/`*mut T`
+  (nullable Copy machine pointers, 8-byte layout, allowed in fields/payloads,
+  rejected in FFI signatures `E0330`): explicit casts from references/slices
+  and literal `0` (matched pointee/mutability, `E0324` mismatches), unary
+  dereference/read and `*mut` stores, `p + n`/`p - n` and compound `+=`/`-=`
+  with `i64` offsets and checked overflow (`R0002`); every pointer creation,
+  dereference, store, and arithmetic operation requires a lexical `unchecked`
+  block (`E0368` outside), null dereference/arithmetic traps `R0014` in
+  VM/reference/native, alignment is guaranteed by typed construction, and
+  non-null OOB/dangling dereference is the documented unchecked UB boundary.
+  Implemented across AST/lexer (`..` token)/parser/sema (type resolution,
+  layout, borrow/local/return/assignment rules, unchecked depth), bytecode v9
+  appended type kinds (`TY_SLICE_SHARED/MUT`, `TY_PTR/PTR_MUT`) and opcodes
+  (`make_slice`, `slice_new`, `slice_get`, `slice_set`, `slice_range`,
+  `slice_len`, `ptr_null`, `ptr_add`, `ptr_sub`) with verifier/analyzer/
+  optimizer support (no bounds/null/overflow check elision; inliner slot
+  remap; local-copy invalidation), VM values/allocations/traps, native C
+  emitter/runtime (`ag_slice`, `rt_slice_alloc`, `rt_ptr_add`, `rt_ptr_check`,
+  `rt_trap` R0014), Python reference interpreter, formatter (`..` and
+  pointer/slice type spacing), lint/LSP/package-interface/doc/verify walkers
+  and type printing, tree-sitter grammar/queries/corpus, grammar EBNF
+  (in-place type/postfix/lvalue updates; productions stay 89), specs
+  (§03.22, §04.23, §07.12, updated §01/§02/§03.1/§03.2/§04/§05.14/§07/§08.2/
+  §12.4, §19 subset), diagnostics registry (`E0368`, `R0014`; budgets
+  44 builtins / 89 grammar productions / 83 compile diagnostics / 15 traps),
+  error reference anchors and examples, budgets/complexity/unsafe-audit/ABI/
+  pipeline/production-plan/migration docs, and conformance/trap/optimizer/
+  diagnostic/tool/LSP/docs/unit/stage0-pin updates; deferred
+  `deferred.slices_pointers` row removed.
 - Deferred `compat_tooling` slice: versioned formatter configuration plus
   refreshed and additional editor packages.
   * **`lang.fmt.toml`:** a deterministic, strict line-oriented config subset

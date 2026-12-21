@@ -1,0 +1,8 @@
+// test: cannot write through a shared slice
+// expect-error: E0404
+i32 main() {
+    i32[2] a = [1, 2];
+    &[i32] s = &a;
+    s[0] = 5;
+    return 0;
+}

@@ -13,13 +13,13 @@ harness run the checks). Budget increases require explicit justification in
 |---|---|---|---|---|---|
 | Keywords | 29 | 31 | 31 | 43 | 43 |
 | Grammar productions | 61 | 63 | 63 | 89 | 89 |
-| Builtin functions | 22 | 34 | 39 | 43 | 43 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 82 | 82 |
-| Runtime traps (`R####`) | 10 | 14 | 14 | 14 | 14 |
+| Builtin functions | 22 | 34 | 39 | 44 | 44 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 83 | 83 |
+| Runtime traps (`R####`) | 10 | 14 | 14 | 15 | 15 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
 | Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 266 / 7 (273 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 271 / 6 (277 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -168,3 +168,21 @@ python3 tools/complexity-report.py --markdown
   the bootstrap lane reuse existing language constructs. The warning and
   diagnostic budgets grew by exactly one code each, and prelude items stay at
   eight (Option, Result, and six helpers).
+
+The M6 slices/pointers slice (types.slices, types.raw_pointers,
+memory.dynamic_array_literals, diag.E0368, diag.R0014) adds no reserved
+keywords and no grammar productions: `&[T]`/`&mut [T]` and `*T`/`*mut T`
+extend the existing `type` production in place, `a[lo..hi]` adds the `..`
+punctuation token to `postfix_expr`, and pointer dereference lvalues reuse
+`lvalue`/`unary_expr` (merged grammar productions total 89). It adds one
+builtin (`slice_len` => 44), one compile diagnostic (`E0368` operation
+requires unchecked => 83), and one runtime trap (`R0014` null pointer
+dereference => 15), with no lint warnings or prelude items; slice/pointer
+misuse reuses `E0304`–`E0344`/`E0402`–`E0408`/`E0306`/`E0314`/`E0324`/`E0327`/
+`E0329` and slice bounds/allocation reuse `R0010`/`R0013`. The deferred
+`deferred.slices_pointers` row is removed; five accepted feature rows are
+added (merged total rows 277: 271 accepted / 6 deferred). Bytecode v9 appends
+four type kinds and nine opcodes to the existing 24-byte instruction/header
+encoding without a version bump; the bootstrap subset still excludes slices,
+range slicing, dynamic-array literals, and raw pointer operations. Budget
+justification is recorded in `spec/budgets.toml`.

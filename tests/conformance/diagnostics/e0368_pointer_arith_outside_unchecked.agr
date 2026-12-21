@@ -1,0 +1,6 @@
+// test: pointer arithmetic requires unchecked
+// expect-error: E0368
+void bump(*mut i32 p) {
+    p = p + 1;
+}
+i32 main() { return 0; }

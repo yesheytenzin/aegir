@@ -177,6 +177,16 @@ static bool lower_type_is_ref(const Lower *l, TypeId t) {
     return k == TY_REF_SHARED || k == TY_REF_MUT;
 }
 
+static bool lower_type_is_slice(const Lower *l, TypeId t) {
+    TypeKind k = lower_type_kind(l, t);
+    return k == TY_SLICE_SHARED || k == TY_SLICE_MUT;
+}
+
+static bool lower_type_is_ptr(const Lower *l, TypeId t) {
+    TypeKind k = lower_type_kind(l, t);
+    return k == TY_PTR || k == TY_PTR_MUT;
+}
+
 static TypeId lower_ref_inner(const Lower *l, TypeId t) {
     return l->prog->types[t].base;
 }
@@ -731,6 +741,9 @@ static void lower_expr(Lower *l, Expr *e) {
         }
         set_loc(l, e->u.call.callee.offset);
         if (e->call_is_builtin &&
+            e->call_target == (uint32_t)BI_SLICE_LEN) {
+            (void)emit(l, BC_SLICE_LEN, 0, 0);
+        } else if (e->call_is_builtin &&
             (e->call_target == (uint32_t)BI_SLOT_LOAD ||
              e->call_target == (uint32_t)BI_SLOT_STORE)) {
             if (e->call_target == (uint32_t)BI_SLOT_LOAD) {
@@ -768,7 +781,31 @@ static void lower_expr(Lower *l, Expr *e) {
     }
     case EX_BORROW: {
         Expr *op = e->u.borrow.operand;
-        if (op == NULL || op->kind != EX_VAR) {
+        if (op == NULL) {
+            lower_fail("bad borrow expression during lowering");
+        }
+        if (op->kind == EX_SLICE && op->slice_from_array) {
+            Expr *base = op->u.slice.base;
+            set_loc(l, e->u.borrow.amp_offset);
+            (void)emit(l, BC_MAKE_SLICE, (uint32_t)e->resolved_type,
+                       (uint64_t)op->local_slot);
+            if (base == NULL) {
+                lower_fail("missing array slice base during lowering");
+            }
+            lower_expr(l, op->u.slice.lo);
+            lower_expr(l, op->u.slice.hi);
+            set_loc(l, op->u.slice.bracket_offset);
+            (void)emit(l, BC_SLICE_RANGE, 0, 0);
+            break;
+        }
+        if (op->kind == EX_VAR &&
+            lower_type_kind(l, op->resolved_type) == TY_ARRAY) {
+            set_loc(l, e->u.borrow.amp_offset);
+            (void)emit(l, BC_MAKE_SLICE, (uint32_t)e->resolved_type,
+                       (uint64_t)op->local_slot);
+            break;
+        }
+        if (op->kind != EX_VAR) {
             lower_fail("bad borrow expression during lowering");
         }
         set_loc(l, e->u.borrow.amp_offset);
@@ -827,6 +864,11 @@ static void lower_expr(Lower *l, Expr *e) {
         break;
     }
     case EX_CAST:
+        set_loc(l, e->u.cast.as_offset);
+        if (e->cast_is_null) {
+            (void)emit(l, BC_PTR_NULL, e->cast_target, 0);
+            break;
+        }
         lower_expr(l, e->u.cast.operand);
         set_loc(l, e->u.cast.as_offset);
         (void)emit(l, BC_CAST, e->cast_target, 0);
@@ -955,6 +997,16 @@ static void lower_expr(Lower *l, Expr *e) {
                     op == BIN_DIV || op == BIN_MOD ||
                     op == BIN_BITAND || op == BIN_BITOR ||
                     op == BIN_BITXOR || op == BIN_SHL || op == BIN_SHR) {
+                    if (lower_type_is_ptr(l, acc_ty)) {
+                        if ((op != BIN_ADD && op != BIN_SUB) ||
+                            rhs_ty != TID_I64) {
+                            lower_fail("pointer arithmetic type mismatch");
+                        }
+                        (void)emit(l,
+                                   op == BIN_ADD ? BC_PTR_ADD : BC_PTR_SUB,
+                                   acc_ty, 0);
+                        continue;
+                    }
                     if (acc_ty != rhs_ty ||
                         !typekind_is_numeric_kind(lower_type_kind(l, acc_ty))) {
                         lower_fail("numeric chain type mismatch");
@@ -994,9 +1046,18 @@ static void lower_expr(Lower *l, Expr *e) {
         set_loc(l, e->u.index.bracket_offset);
         if (e->index_is_str) {
             (void)emit(l, BC_STR_GET, 0, 0);
+        } else if (e->index_is_slice) {
+            (void)emit(l, BC_SLICE_GET, 0, 0);
         } else {
             (void)emit(l, BC_ARRAY_GET, e->array_type, 0);
         }
+        break;
+    case EX_SLICE:
+        lower_expr(l, e->u.slice.base);
+        lower_expr(l, e->u.slice.lo);
+        lower_expr(l, e->u.slice.hi);
+        set_loc(l, e->u.slice.bracket_offset);
+        (void)emit(l, BC_SLICE_RANGE, 0, 0);
         break;
     case EX_ARRAY_LIT: {
         size_t i;
@@ -1004,8 +1065,13 @@ static void lower_expr(Lower *l, Expr *e) {
             lower_expr(l, e->u.array_lit.items[i]);
         }
         set_loc(l, e->u.array_lit.lbracket_offset);
-        (void)emit(l, BC_ARRAY_NEW, e->array_type,
-                   (uint64_t)e->u.array_lit.count);
+        if (lower_type_is_slice(l, (TypeId)e->array_type)) {
+            (void)emit(l, BC_SLICE_NEW, e->array_type,
+                       (uint64_t)e->u.array_lit.count);
+        } else {
+            (void)emit(l, BC_ARRAY_NEW, e->array_type,
+                       (uint64_t)e->u.array_lit.count);
+        }
         break;
     }
     case EX_MATCH:
@@ -1138,8 +1204,13 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
     TypeId target_type = target->resolved_type;
     uint32_t temp = st->u.assign.temp_slot;
     uint32_t temp2 = st->u.assign.temp_slot2;
-    BcOp aop = arith_opcode(st->u.assign.op, target_type);
-    if (!typekind_is_numeric_kind(lower_type_kind(l, target_type))) {
+    bool tgt_ptr = lower_type_is_ptr(l, target_type);
+    BcOp aop = tgt_ptr
+                   ? (st->u.assign.op == BIN_ADD ? BC_PTR_ADD : BC_PTR_SUB)
+                   : arith_opcode(st->u.assign.op, target_type);
+    uint32_t aop_operand = tgt_ptr ? (uint32_t)target_type : 0u;
+    if (!tgt_ptr &&
+        !typekind_is_numeric_kind(lower_type_kind(l, target_type))) {
         lower_fail("compound assignment target is not numeric");
     }
     if (target->kind == EX_VAR) {
@@ -1150,13 +1221,13 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
             (void)emit(l, BC_GLOBAL_LOAD, target->global_index, 0);
             (void)emit(l, BC_LOAD, temp, 0);
             set_loc(l, st->u.assign.op_offset);
-            (void)emit(l, aop, 0, 0);
+            (void)emit(l, aop, aop_operand, 0);
             (void)emit(l, BC_GLOBAL_STORE, target->global_index, 0);
         } else {
             (void)emit(l, BC_LOAD, slot, 0);
             (void)emit(l, BC_LOAD, temp, 0);
             set_loc(l, st->u.assign.op_offset);
-            (void)emit(l, aop, 0, 0);
+            (void)emit(l, aop, aop_operand, 0);
             (void)emit(l, BC_STORE, slot, 0);
         }
     } else if (target->kind == EX_FIELD) {
@@ -1181,7 +1252,7 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
                        target->field_index);
             (void)emit(l, BC_LOAD, temp, 0);
             set_loc(l, st->u.assign.op_offset);
-            (void)emit(l, aop, 0, 0);
+            (void)emit(l, aop, aop_operand, 0);
             (void)emit(l, BC_STORE, temp, 0);
             (void)emit(l, BC_LOAD, temp2, 0);
             (void)emit(l, BC_LOAD, temp, 0);
@@ -1219,7 +1290,7 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
                        target->field_index);
             (void)emit(l, BC_LOAD, temp, 0);
             set_loc(l, st->u.assign.op_offset);
-            (void)emit(l, aop, 0, 0);
+            (void)emit(l, aop, aop_operand, 0);
             (void)emit(l, BC_STORE, temp, 0);
             (void)emit(l, BC_LOAD, temp, 0);
             (void)emit(l, BC_FIELD_SET_LOCAL, (uint32_t)struct_id,
@@ -1239,7 +1310,21 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
         (void)emit(l, BC_STORE, temp2, 0);
         lower_expr(l, st->u.assign.value);
         (void)emit(l, BC_STORE, temp, 0);
-        if (base->is_global) {
+        if (target->index_is_slice) {
+            lower_expr(l, base);
+            (void)emit(l, BC_LOAD, temp2, 0);
+            set_loc(l, target->u.index.bracket_offset);
+            (void)emit(l, BC_SLICE_GET, 0, 0);
+            (void)emit(l, BC_LOAD, temp, 0);
+            set_loc(l, st->u.assign.op_offset);
+            (void)emit(l, aop, aop_operand, 0);
+            (void)emit(l, BC_STORE, temp, 0);
+            lower_expr(l, base);
+            (void)emit(l, BC_LOAD, temp2, 0);
+            (void)emit(l, BC_LOAD, temp, 0);
+            set_loc(l, target->u.index.bracket_offset);
+            (void)emit(l, BC_SLICE_SET, 0, 0);
+        } else if (base->is_global) {
             uint32_t btemp = st->u.assign.base_temp_slot;
             if (btemp == UINT32_MAX) {
                 lower_fail("missing compound global array temp");
@@ -1252,7 +1337,7 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
             (void)emit(l, BC_ARRAY_GET, target->array_type, 0);
             (void)emit(l, BC_LOAD, temp, 0);
             set_loc(l, st->u.assign.op_offset);
-            (void)emit(l, aop, 0, 0);
+            (void)emit(l, aop, aop_operand, 0);
             (void)emit(l, BC_STORE, temp, 0);
             (void)emit(l, BC_LOAD, temp2, 0);
             (void)emit(l, BC_STORE, idx_temp, 0);
@@ -1270,7 +1355,7 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
             (void)emit(l, BC_ARRAY_GET, target->array_type, 0);
             (void)emit(l, BC_LOAD, temp, 0);
             set_loc(l, st->u.assign.op_offset);
-            (void)emit(l, aop, 0, 0);
+            (void)emit(l, aop, aop_operand, 0);
             (void)emit(l, BC_STORE, temp, 0);
             (void)emit(l, BC_LOAD, temp2, 0);
             (void)emit(l, BC_STORE, idx_temp, 0);
@@ -1293,7 +1378,7 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
         (void)emit(l, BC_DEREF_LOAD, 0, 0);
         (void)emit(l, BC_LOAD, temp, 0);
         set_loc(l, st->u.assign.op_offset);
-        (void)emit(l, aop, 0, 0);
+        (void)emit(l, aop, aop_operand, 0);
         (void)emit(l, BC_STORE, temp, 0);
         (void)emit(l, BC_LOAD, temp2, 0);
         (void)emit(l, BC_LOAD, temp, 0);
@@ -1387,7 +1472,13 @@ static void lower_assign(Lower *l, Stmt *st) {
         if (base->kind != EX_VAR) {
             lower_fail("array index assignment base is not a variable");
         }
-        if (base->is_global) {
+        if (target->index_is_slice) {
+            lower_expr(l, base);
+            lower_expr(l, target->u.index.index);
+            lower_expr(l, st->u.assign.value);
+            set_loc(l, target->u.index.bracket_offset);
+            (void)emit(l, BC_SLICE_SET, 0, 0);
+        } else if (base->is_global) {
             uint32_t btemp = st->u.assign.base_temp_slot;
             if (btemp == UINT32_MAX) {
                 lower_fail("missing global array assignment temp");

@@ -22,7 +22,8 @@ typedef enum TrapCode {
     VM_TRAP_R0010,
     VM_TRAP_R0011,
     VM_TRAP_R0012,
-    VM_TRAP_R0013
+    VM_TRAP_R0013,
+    VM_TRAP_R0014
 } TrapCode;
 
 typedef struct VmResult {

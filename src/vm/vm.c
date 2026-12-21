@@ -21,11 +21,17 @@
 typedef struct Value Value;
 typedef struct Agg Agg;
 typedef struct VmBuf VmBuf;
+typedef struct VmSliceBuf VmSliceBuf;
 
 struct VmBuf {
     Value *items;
     uint32_t cap;
     VmBuf *next;
+};
+
+struct VmSliceBuf {
+    Value *items;
+    VmSliceBuf *next;
 };
 
 struct Value {
@@ -44,6 +50,14 @@ struct Value {
         } str;
         Agg *agg;
         Value *ref;
+        struct {
+            Value *items;
+            uint64_t len;
+        } slice;
+        struct {
+            Value *base;
+            int64_t index;
+        } ptr;
         RtChan *chan;
         RtMutex *mutex;
         RtAtomic *atomic;
@@ -89,6 +103,7 @@ typedef struct VmState {
     size_t depth;
     Agg *aggs;
     VmBuf *bufs;
+    VmSliceBuf *slices;
 } VmState;
 
 const char *vm_trap_line(TrapCode trap) {
@@ -123,6 +138,8 @@ const char *vm_trap_line(TrapCode trap) {
         return "runtime error[R0012]: assertion failed";
     case VM_TRAP_R0013:
         return "runtime error[R0013]: allocation failed";
+    case VM_TRAP_R0014:
+        return "runtime error[R0014]: null pointer dereference";
     case VM_TRAP_NONE:
     default:
         return "";
@@ -324,6 +341,54 @@ static Value make_ref(TypeId type, Value *target) {
     out.type = type;
     out.v.ref = target;
     return out;
+}
+
+static Value make_slice(TypeId type, Value *items, uint64_t len) {
+    Value out;
+    memset(&out, 0, sizeof(out));
+    out.type = type;
+    out.v.slice.items = items;
+    out.v.slice.len = len;
+    return out;
+}
+
+static Value make_ptr(TypeId type, Value *base, int64_t index) {
+    Value out;
+    memset(&out, 0, sizeof(out));
+    out.type = type;
+    out.v.ptr.base = base;
+    out.v.ptr.index = index;
+    return out;
+}
+
+static Value *vm_alloc_slice_items(VmState *vm, uint64_t count,
+                                   TrapCode *trap) {
+    size_t bytes = 0;
+    Value *items;
+    VmSliceBuf *node;
+    if (count == 0) {
+        return NULL;
+    }
+    if (count > SIZE_MAX / sizeof(Value) ||
+        util_mul_overflow((size_t)count, sizeof(Value), &bytes)) {
+        *trap = VM_TRAP_R0013;
+        return NULL;
+    }
+    items = (Value *)calloc(1, bytes);
+    if (items == NULL) {
+        *trap = VM_TRAP_R0013;
+        return NULL;
+    }
+    node = (VmSliceBuf *)malloc(sizeof(VmSliceBuf));
+    if (node == NULL) {
+        free(items);
+        *trap = VM_TRAP_R0013;
+        return NULL;
+    }
+    node->items = items;
+    node->next = vm->slices;
+    vm->slices = node;
+    return items;
 }
 
 static Value make_chan(RtChan *c) {
@@ -777,6 +842,7 @@ static bool vm_do_builtin(VmState *vm, const Frame *fr, uint32_t bid,
         rt_arg_at(args[0].v.i32, &p, &n);
         return vm_push(vm, make_str(p, n), trap);
     }
+    case BI_SLICE_LEN:
     case BI_COUNT:
     default:
         *trap = VM_TRAP_R0000;
@@ -1456,6 +1522,26 @@ static bool vm_cast(VmState *vm, const Frame *fr, TypeId target,
     }
     sk = vm_kind(vm->mod, v.type);
     tk = vm_kind(vm->mod, target);
+    if (tk == TY_PTR || tk == TY_PTR_MUT) {
+        const BcTypeDef *std = vm_type(vm->mod, v.type);
+        const BcTypeDef *dtd = vm_type(vm->mod, target);
+        Value out;
+        if (std == NULL || dtd == NULL || std->base != dtd->base ||
+            !(sk == TY_REF_SHARED || sk == TY_REF_MUT ||
+              sk == TY_SLICE_SHARED || sk == TY_SLICE_MUT)) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        memset(&out, 0, sizeof(out));
+        out.type = target;
+        if (sk == TY_REF_SHARED || sk == TY_REF_MUT) {
+            out.v.ptr.base = v.v.ref;
+        } else {
+            out.v.ptr.base = v.v.slice.items;
+        }
+        out.v.ptr.index = 0;
+        return vm_push(vm, out, trap);
+    }
     if (sk == TY_F32) {
         float f = v.v.f32;
         if (tk == TY_F32) return vm_push(vm, make_f32(f), trap);
@@ -1696,6 +1782,7 @@ static RtTrap vm_rt_trap(TrapCode trap) {
     case VM_TRAP_R0011: return RT_TRAP_R0011;
     case VM_TRAP_R0012: return RT_TRAP_R0012;
     case VM_TRAP_R0013: return RT_TRAP_R0013;
+    case VM_TRAP_R0014: return RT_TRAP_R0014;
     case VM_TRAP_R0000:
     case VM_TRAP_NONE:
     default:
@@ -1811,7 +1898,9 @@ static bool vm_do_spawn(VmState *vm, const Frame *fr, const BcInstr *ins,
     for (k = 0; k < nargs; k++) {
         TypeKind pk = vm_kind(vm->mod, callee->local_types[k]);
         if (args[k].type != callee->local_types[k] ||
-            pk == TY_REF_SHARED || pk == TY_REF_MUT || pk == TY_THREAD ||
+            pk == TY_REF_SHARED || pk == TY_REF_MUT ||
+            pk == TY_SLICE_SHARED || pk == TY_SLICE_MUT ||
+            pk == TY_PTR || pk == TY_PTR_MUT || pk == TY_THREAD ||
             pk == TY_VOID) {
             *trap = VM_TRAP_R0000;
             return false;
@@ -2677,14 +2766,30 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                 goto finish;
             }
             td = vm_type(module, val.type);
-            if (td == NULL ||
-                (td->kind != (uint32_t)TY_REF_SHARED &&
-                 td->kind != (uint32_t)TY_REF_MUT) ||
-                val.v.ref == NULL || val.v.ref->type != td->base) {
+            if (td == NULL) {
                 trap = VM_TRAP_R0000;
                 goto finish;
             }
-            if (!vm_push(&vm, *val.v.ref, &trap)) {
+            if (td->kind == (uint32_t)TY_REF_SHARED ||
+                td->kind == (uint32_t)TY_REF_MUT) {
+                if (val.v.ref == NULL || val.v.ref->type != td->base) {
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                if (!vm_push(&vm, *val.v.ref, &trap)) {
+                    goto finish;
+                }
+            } else if (td->kind == (uint32_t)TY_PTR ||
+                       td->kind == (uint32_t)TY_PTR_MUT) {
+                if (val.v.ptr.base == NULL) {
+                    trap = VM_TRAP_R0014;
+                    goto finish;
+                }
+                if (!vm_push(&vm, val.v.ptr.base[val.v.ptr.index], &trap)) {
+                    goto finish;
+                }
+            } else {
+                trap = VM_TRAP_R0000;
                 goto finish;
             }
             break;
@@ -2697,13 +2802,26 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                 goto finish;
             }
             td = vm_type(module, rv.type);
-            if (td == NULL || td->kind != (uint32_t)TY_REF_MUT ||
-                rv.v.ref == NULL || rv.v.ref->type != td->base ||
-                val.type != td->base) {
+            if (td == NULL || val.type != td->base) {
                 trap = VM_TRAP_R0000;
                 goto finish;
             }
-            *rv.v.ref = val;
+            if (td->kind == (uint32_t)TY_REF_MUT) {
+                if (rv.v.ref == NULL || rv.v.ref->type != td->base) {
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                *rv.v.ref = val;
+            } else if (td->kind == (uint32_t)TY_PTR_MUT) {
+                if (rv.v.ptr.base == NULL) {
+                    trap = VM_TRAP_R0014;
+                    goto finish;
+                }
+                rv.v.ptr.base[rv.v.ptr.index] = val;
+            } else {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
             break;
         }
         case BC_CAST:
@@ -3030,6 +3148,229 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
             }
             break;
         }
+        case BC_MAKE_SLICE: {
+            const BcTypeDef *std = vm_type(module, (TypeId)ins.operand);
+            const BcTypeDef *atd;
+            TypeId at;
+            Value av;
+            if (std == NULL ||
+                (std->kind != (uint32_t)TY_SLICE_SHARED &&
+                 std->kind != (uint32_t)TY_SLICE_MUT) ||
+                ins.imm >= fr->local_count ||
+                ins.imm >= fn->local_count || fr->locals == NULL) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            at = fn->local_types[ins.imm];
+            atd = vm_type(module, at);
+            if (atd == NULL || atd->kind != (uint32_t)TY_ARRAY ||
+                atd->base != std->base) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            av = fr->locals[ins.imm];
+            if (av.type != at || av.v.agg == NULL ||
+                av.v.agg->type_id != at ||
+                av.v.agg->nfields != atd->array_len) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (!vm_push(&vm, make_slice((TypeId)ins.operand,
+                                         av.v.agg->fields,
+                                         (uint64_t)atd->array_len),
+                         &trap)) {
+                goto finish;
+            }
+            break;
+        }
+        case BC_SLICE_NEW: {
+            const BcTypeDef *std = vm_type(module, (TypeId)ins.operand);
+            uint32_t count = (uint32_t)ins.imm;
+            Value *items;
+            uint32_t ai;
+            if (std == NULL ||
+                (std->kind != (uint32_t)TY_SLICE_SHARED &&
+                 std->kind != (uint32_t)TY_SLICE_MUT) ||
+                count > AEGIR_MAX_ARRAY_LEN) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            items = vm_alloc_slice_items(&vm, (uint64_t)count, &trap);
+            if (count > 0 && items == NULL) {
+                goto finish;
+            }
+            for (ai = count; ai > 0; ai--) {
+                Value ev;
+                if (!vm_pop_typed(&vm, fr, std->base, &ev, &trap)) {
+                    goto finish;
+                }
+                items[ai - 1u] = ev;
+            }
+            if (!vm_push(&vm, make_slice((TypeId)ins.operand, items,
+                                         (uint64_t)count),
+                         &trap)) {
+                goto finish;
+            }
+            break;
+        }
+        case BC_SLICE_RANGE: {
+            Value hiv;
+            Value lov;
+            Value slv;
+            const BcTypeDef *std;
+            uint64_t lo;
+            uint64_t hi;
+            Value *items;
+            if (!vm_pop_typed(&vm, fr, TID_I64, &hiv, &trap) ||
+                !vm_pop_typed(&vm, fr, TID_I64, &lov, &trap) ||
+                !vm_pop_any(&vm, fr, &slv, &trap)) {
+                goto finish;
+            }
+            std = vm_type(module, slv.type);
+            if (std == NULL ||
+                (std->kind != (uint32_t)TY_SLICE_SHARED &&
+                 std->kind != (uint32_t)TY_SLICE_MUT)) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (lov.v.i64 < 0 || hiv.v.i64 < lov.v.i64 ||
+                (uint64_t)hiv.v.i64 > slv.v.slice.len) {
+                trap = VM_TRAP_R0010;
+                goto finish;
+            }
+            lo = (uint64_t)lov.v.i64;
+            hi = (uint64_t)hiv.v.i64;
+            items = (slv.v.slice.items == NULL)
+                        ? NULL
+                        : slv.v.slice.items + (size_t)lo;
+            if (!vm_push(&vm, make_slice(slv.type, items, hi - lo), &trap)) {
+                goto finish;
+            }
+            break;
+        }
+        case BC_SLICE_GET: {
+            Value idxv;
+            Value slv;
+            const BcTypeDef *std;
+            if (!vm_pop_typed(&vm, fr, TID_I64, &idxv, &trap) ||
+                !vm_pop_any(&vm, fr, &slv, &trap)) {
+                goto finish;
+            }
+            std = vm_type(module, slv.type);
+            if (std == NULL ||
+                (std->kind != (uint32_t)TY_SLICE_SHARED &&
+                 std->kind != (uint32_t)TY_SLICE_MUT)) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (idxv.v.i64 < 0 ||
+                (uint64_t)idxv.v.i64 >= slv.v.slice.len ||
+                slv.v.slice.items == NULL) {
+                trap = VM_TRAP_R0010;
+                goto finish;
+            }
+            if (!vm_push(&vm,
+                         slv.v.slice.items[(size_t)idxv.v.i64], &trap)) {
+                goto finish;
+            }
+            break;
+        }
+        case BC_SLICE_SET: {
+            Value slv;
+            Value idxv;
+            const BcTypeDef *std;
+            if (!vm_pop_any(&vm, fr, &val, &trap) ||
+                !vm_pop_typed(&vm, fr, TID_I64, &idxv, &trap) ||
+                !vm_pop_any(&vm, fr, &slv, &trap)) {
+                goto finish;
+            }
+            std = vm_type(module, slv.type);
+            if (std == NULL || std->kind != (uint32_t)TY_SLICE_MUT ||
+                val.type != std->base) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (idxv.v.i64 < 0 ||
+                (uint64_t)idxv.v.i64 >= slv.v.slice.len ||
+                slv.v.slice.items == NULL) {
+                trap = VM_TRAP_R0010;
+                goto finish;
+            }
+            slv.v.slice.items[(size_t)idxv.v.i64] = val;
+            break;
+        }
+        case BC_SLICE_LEN: {
+            Value slv;
+            const BcTypeDef *std;
+            if (!vm_pop_any(&vm, fr, &slv, &trap)) {
+                goto finish;
+            }
+            std = vm_type(module, slv.type);
+            if (std == NULL ||
+                (std->kind != (uint32_t)TY_SLICE_SHARED &&
+                 std->kind != (uint32_t)TY_SLICE_MUT)) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (!vm_push(&vm, make_i64((int64_t)slv.v.slice.len), &trap)) {
+                goto finish;
+            }
+            break;
+        }
+        case BC_PTR_NULL: {
+            const BcTypeDef *ptd = vm_type(module, (TypeId)ins.operand);
+            if (ptd == NULL ||
+                (ptd->kind != (uint32_t)TY_PTR &&
+                 ptd->kind != (uint32_t)TY_PTR_MUT)) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (!vm_push(&vm, make_ptr((TypeId)ins.operand, NULL, 0),
+                         &trap)) {
+                goto finish;
+            }
+            break;
+        }
+        case BC_PTR_ADD:
+        case BC_PTR_SUB: {
+            Value nv;
+            Value pv;
+            const BcTypeDef *ptd;
+            int64_t delta;
+            int64_t new_index;
+            if (!vm_pop_typed(&vm, fr, TID_I64, &nv, &trap) ||
+                !vm_pop_any(&vm, fr, &pv, &trap)) {
+                goto finish;
+            }
+            ptd = vm_type(module, pv.type);
+            if (ptd == NULL ||
+                (ptd->kind != (uint32_t)TY_PTR &&
+                 ptd->kind != (uint32_t)TY_PTR_MUT) ||
+                pv.type != (TypeId)ins.operand) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (pv.v.ptr.base == NULL) {
+                trap = VM_TRAP_R0014;
+                goto finish;
+            }
+            delta = (op == BC_PTR_ADD) ? nv.v.i64
+                      : (nv.v.i64 == INT64_MIN ? INT64_MAX : -nv.v.i64);
+            if (op == BC_PTR_SUB && nv.v.i64 == INT64_MIN) {
+                trap = VM_TRAP_R0002;
+                goto finish;
+            }
+            if (__builtin_add_overflow(pv.v.ptr.index, delta,
+                                       &new_index)) {
+                trap = VM_TRAP_R0002;
+                goto finish;
+            }
+            if (!vm_push(&vm, make_ptr(pv.type, pv.v.ptr.base, new_index),
+                         &trap)) {
+                goto finish;
+            }
+            break;
+        }
         case BC_CONTRACT_CHECK: {
             if (ins.operand > (uint32_t)CONTRACT_DECREASES ||
                 ins.imm != 0u) {
@@ -3134,6 +3475,12 @@ static void vm_cleanup(VmState *vm) {
         free(vm->bufs->items);
         free(vm->bufs);
         vm->bufs = next;
+    }
+    while (vm->slices != NULL) {
+        VmSliceBuf *next = vm->slices->next;
+        free(vm->slices->items);
+        free(vm->slices);
+        vm->slices = next;
     }
     vm->depth = 0;
     vm->sp = 0;

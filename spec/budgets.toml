@@ -252,9 +252,9 @@
 schema = 1
 max_keywords = 43
 max_grammar_productions = 89
-max_builtin_functions = 43
-max_compile_diagnostics = 82
-max_runtime_traps = 14
+max_builtin_functions = 44
+max_compile_diagnostics = 83
+max_runtime_traps = 15
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,
 # measured on the reference workstation; keep generous enough for CI noise).
@@ -298,3 +298,27 @@ vec = 3.20
 strings = 1.25
 generics = 1.25
 hash = 1.25
+
+# M6 slices/pointers/unchecked boundary update justification
+# (compiler-frontend, type-system, language-blueprint, ownership-and-memory-
+# model, simplicity-guard):
+#   - No new keywords or grammar productions: slice types `&[T]`/`&mut [T]` and
+#     raw pointer types `*T`/`*mut T` extend `type` in place; `a[lo..hi]` range
+#     slicing adds the `..` punctuation token inside `postfix_expr`; pointer
+#     dereference lvalues reuse `lvalue`/`unary_expr` (merged grammar
+#     productions total 89, budget 89).
+#   - +1 builtin function (`slice_len(&[T] or &mut [T]) -> i64`) => 44. It is
+#     the minimal explicit length query for fat-pointer slices; no other
+#     pointer/slice intrinsics are added (deref/arithmetic/casting use syntax).
+#   - +1 compile diagnostic (`E0368` operation requires unchecked; merged
+#     compile diagnostics total 83). It
+#     gates raw pointer creation, dereference, stores, and arithmetic to a
+#     lexical `unchecked` block; bad slice/pointer element types reuse E0343/
+#     E0319/E0327, casts reuse E0324, borrow rules reuse E0402/E0403/E0404/
+#     E0406/E0408, and index/range errors reuse E0344/E0306/E0314.
+#   - +1 runtime trap (`R0014` null pointer dereference) => 15. Slice bounds
+#     reuse R0010 and allocation failure reuses R0013; out-of-bounds or
+#     dangling non-null raw pointer dereference is the documented unchecked UB
+#     boundary. No lint warnings or prelude items are added. Bytecode v9 gains
+#     nine appended opcodes and four appended type kinds without changing the
+#     instruction/header encoding size.

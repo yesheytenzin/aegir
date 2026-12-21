@@ -2701,6 +2701,10 @@ static bool expr_mutating_call(Verifier *v, Expr *e) {
     case EX_INDEX:
         return expr_mutating_call(v, e->u.index.base) ||
                expr_mutating_call(v, e->u.index.index);
+    case EX_SLICE:
+        return expr_mutating_call(v, e->u.slice.base) ||
+               expr_mutating_call(v, e->u.slice.lo) ||
+               expr_mutating_call(v, e->u.slice.hi);
     case EX_ARRAY_LIT:
         for (i = 0; i < e->u.array_lit.count; i++) {
             if (expr_mutating_call(v, e->u.array_lit.items[i])) {
@@ -4302,6 +4306,16 @@ static void weval_expr(ExtractCtx *x, FunctionDecl *caller, EntryEnv *ent,
         SymVal tmp;
         weval_expr(x, caller, ent, st, e->u.index.base, &tmp);
         weval_expr(x, caller, ent, st, e->u.index.index, &tmp);
+        return;
+    }
+    case EX_SLICE: {
+        SymVal tmp;
+        weval_expr(x, caller, ent, st, e->u.slice.base, &tmp);
+        weval_expr(x, caller, ent, st, e->u.slice.lo, &tmp);
+        weval_expr(x, caller, ent, st, e->u.slice.hi, &tmp);
+        memset(out, 0, sizeof(*out));
+        state_invalidate_all(st, nslots);
+        st->unsupported = true;
         return;
     }
     case EX_ARRAY_LIT: {

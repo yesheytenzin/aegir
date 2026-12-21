@@ -56,16 +56,22 @@ of `R0005` is the documented VM limitation for `extern` calls.
 Bytecode v9 uses magic `AGRM`, version `9`, and extends the v8 header/layout
 with hidden `init_index`/`fini_index` entries, global `flags`/`init_bits`, and
 the `make_global_ref` opcode; v8 and older modules are rejected by the
-decoder. The 36-byte header is magic `AGRM` (4 bytes), then u32 `version`,
-`nstrings`, `nfuncs`, `main_index`, `ntypes`, `nglobals`, `init_index`,
-`fini_index` (`UINT32_MAX` when absent); the v7 builtin type table
-(`f32`/`f64` ids, float opcodes, and `print_f32`/`print_f64` builtin ids) is
-retained. Sections are encoded in order: strings, types, globals, funcs. Each
-global record is 16 bytes: `type` u32 (storage TypeId: scalar/str/handle/
-array/struct/enum/reference), `flags` u32 (`BC_GLOBAL_ATOMIC` bit 0,
-`BC_GLOBAL_STATIC` bit 1, `BC_GLOBAL_DROP` bit 2), and `init` u64 (canonical
-initializer bits only for static bool/integer globals: bool 0/1; i32/u32 low
-32 two's-complement bits; i64/u64 64 bits; zero otherwise). Each instruction record is 24 bytes: `op` u8, 3 zero padding
+decoder. The slices/pointers slice appends four type kinds
+(`TY_SLICE_SHARED`, `TY_SLICE_MUT`, `TY_PTR`, `TY_PTR_MUT`) and nine opcodes
+(`make_slice`, `slice_new`, `slice_get`, `slice_set`, `slice_range`,
+`slice_len`, `ptr_null`, `ptr_add`, `ptr_sub`) to the same v9 encoding
+(instruction record size and header unchanged); verified modules must pass
+the new operand/type checks in `bc_verify`. The 36-byte header is magic `AGRM`
+(4 bytes), then u32 `version`, `nstrings`, `nfuncs`, `main_index`, `ntypes`,
+`nglobals`, `init_index`, `fini_index` (`UINT32_MAX` when absent); the v7
+builtin type table (`f32`/`f64` ids, float opcodes, and `print_f32`/`print_f64`
+builtin ids) is retained. Sections are encoded in order: strings, types,
+globals, funcs. Each global record is 16 bytes: `type` u32 (storage TypeId:
+scalar/str/handle/array/struct/enum/reference), `flags` u32
+(`BC_GLOBAL_ATOMIC` bit 0, `BC_GLOBAL_STATIC` bit 1, `BC_GLOBAL_DROP` bit 2),
+and `init` u64 (canonical initializer bits only for static bool/integer
+globals: bool 0/1; i32/u32 low 32 two's-complement bits; i64/u64 64 bits; zero
+otherwise). Each instruction record is 24 bytes: `op` u8, 3 zero padding
 bytes, `operand` u32, `imm` u64, `line` u32, `col` u32 (the source line and
 byte column for trap/debug reports; 0 means unknown). Function records carry name (`name_len` u32 <= 255 followed by
 bytes), flags (`u32`; bit 0 `BC_FUNC_EXTERN`, bit 1 `BC_FUNC_EXPORT` for
@@ -290,7 +296,10 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
   `R0002 integer overflow`, `R0003 call depth limit exceeded`,
   `R0004 thread creation failed`, `R0005 external call unavailable in VM`,
   `R0006 precondition failed`, `R0007 postcondition failed`,
-  `R0008 loop invariant failed`, `R0009 decreases violation`. Generated C
+  `R0008 loop invariant failed`, `R0009 decreases violation`,
+  `R0010 array index out of bounds`, `R0011 string index out of bounds`,
+  `R0012 assertion failed`, `R0013 allocation failed`,
+  `R0014 null pointer dereference`. Generated C
   emits trap-frame tracking when `-O0` is selected or `--trap-frames` is
   passed: `rt_frame_enter(func, file)` on activation entry, `rt_set_loc(line,
   col)` before potentially trapping instructions/calls, and
@@ -326,7 +335,15 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
   (no heap), pad according to §04.22, and copy into one exact-length fresh
   allocation of `max(width, core_len)` bytes (trapping `R0013` on allocation
   failure). The non-allocating `rt_format_spec_*` helpers are also used by the
-  optimizer; `rt_str_fmt_str` handles explicit `str` format specs.
+  optimizer; `rt_str_fmt_str` handles explicit `str` format specs. Slice-generated
+  code uses `rt_slice_alloc(count, elem_size)` for slice-literal backing storage
+  (tracked process-lifetime allocation; `R0013` on overflow/OOM, NULL for count
+  0), inline bounds checks trapping `R0010` for index/range, and `rt_slice_len`
+  is read directly from the `ag_slice` descriptor. Raw pointer operations use
+  `rt_ptr_check(ptr)` (null trap `R0014`) before loads/stores and
+  `rt_ptr_add(ptr, n, elem_size)` for `p + n`/`p - n` (null `R0014`, offset
+  overflow `R0002`); the value layout is `ag_slice { void *ptr; uint64_t len; }`
+  (16 bytes, 8-byte align) and raw pointers use the 8-byte `ptr` slot.
   When trap-frame tracking is enabled, `rt_frame_enter`/`rt_frame_leave`
   maintain a `_Thread_local` activation depth (max 1024, trap `R0003`); every
   generated Aegir function (including `main` and spawned workers) enters/leaves,
@@ -368,8 +385,9 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
 `bool` size 1/align 1; `i32`/`u32` 4/4; `i64`/`u64` 8/8; `f32` 4/4; `f64`
 8/8 (`float`/`double` in C, IEEE-754 binary32/binary64); `str` 16/8
 (`const uint8_t *ptr` at offset 0, `uint32_t len` at offset 8, 4 bytes
-padding); `chan`/`mutex`/`atomic`/`Thread`/reference views 8/8 (opaque
-pointers); structs lay fields in declaration order with natural alignment and
+padding); `chan`/`mutex`/`atomic`/`Thread`/reference views/raw pointers
+(`*T`/`*mut T`) 8/8 (opaque pointers); slices (`&[T]`/`&mut [T]`) 16/8
+(`ag_slice { void *ptr; uint64_t len; }`); structs lay fields in declaration order with natural alignment and
 pad the total size to the maximum field alignment; enums have `uint32_t tag`
 at offset 0 followed by the union of variant payload structs (each variant
 pads fields naturally; a zero-payload variant has a 1-byte dummy for C layout),
@@ -378,15 +396,16 @@ offset `align_up(4, union_align)`, and total size padded to
 `max(4, union_align)`. Generated struct/enum typedefs carry `sizeof` and field
 `offsetof` assertions matching this module. Struct field and enum payload
 types are Copy scalars (`bool`/`i32`/`i64`/`u32`/`u64`/`f32`/`f64`/`str`),
-nested structs/enums, fixed arrays of those, or accepted recursive aggregate
-types (§03.1). **Recursive aggregates** (inhabited SCCs with a terminating
-enum base case, `E0328` otherwise) are emitted as pointer-sized boxed values:
-`typedef struct ag_ty_N *ag_ty_N;` plus a complete `struct ag_ty_N` body whose
-recursive fields are pointer-sized; generated code asserts the body size/field
-offsets and `sizeof(ag_ty_N) == 8`, and `struct_new`/`enum_new` allocate the
-body via `rt_box_alloc`. Non-recursive aggregates keep the inline layout
-above, and `Option[T]` remains an inline tagged value unless `T` is recursive.
-FFI structs additionally exclude `str` and require only
+nested structs/enums, fixed arrays of those, raw pointers, or accepted
+recursive aggregate types (§03.1). **Recursive aggregates** (inhabited SCCs
+with a terminating enum base case, `E0328` otherwise) are emitted as
+pointer-sized boxed values: `typedef struct ag_ty_N *ag_ty_N;` plus a complete
+`struct ag_ty_N` body whose recursive fields are pointer-sized; generated code
+asserts the body size/field offsets and `sizeof(ag_ty_N) == 8`, and
+`struct_new`/`enum_new` allocate the body via `rt_box_alloc`. Non-recursive
+aggregates keep the inline layout above, and `Option[T]` remains an inline
+tagged value unless `T` is recursive. Slices are view-only types excluded from
+fields/payloads. FFI structs additionally exclude `str` and require only
 `bool`/integers/`f32`/`f64`/flat structs (§11.2); recursive aggregates are not
 C-compatible (`E0351`).
 

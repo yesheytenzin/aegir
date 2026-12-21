@@ -170,7 +170,7 @@ static bool is_aggregate_field_type(const BcModule *mod, TypeId id) {
     }
     k = type_kind_of(mod, id);
     if (k == TY_VOID || k == TY_REF_SHARED || k == TY_REF_MUT ||
-        k == TY_THREAD) {
+        k == TY_SLICE_SHARED || k == TY_SLICE_MUT || k == TY_THREAD) {
         return false;
     }
     return true;
@@ -199,9 +199,28 @@ static bool type_valid_value(const BcModule *mod, TypeId id, bool allow_ref) {
         {
             TypeKind bk = type_kind_of(mod, td->base);
             if (bk == TY_VOID || bk == TY_REF_SHARED ||
-                bk == TY_REF_MUT) {
+                bk == TY_REF_MUT || bk == TY_SLICE_SHARED ||
+                bk == TY_SLICE_MUT || bk == TY_PTR || bk == TY_PTR_MUT) {
                 return false;
             }
+        }
+        return true;
+    }
+    if (td->kind == (uint32_t)TY_SLICE_SHARED ||
+        td->kind == (uint32_t)TY_SLICE_MUT) {
+        if (!allow_ref) {
+            return false;
+        }
+        if (!type_id_valid(mod, td->base) ||
+            !is_scalar_copy_id(td->base)) {
+            return false;
+        }
+        return true;
+    }
+    if (td->kind == (uint32_t)TY_PTR || td->kind == (uint32_t)TY_PTR_MUT) {
+        if (!type_id_valid(mod, td->base) ||
+            !is_scalar_copy_id(td->base)) {
+            return false;
         }
         return true;
     }
@@ -249,7 +268,7 @@ static bool validate_types(const BcModule *mod, const char **err) {
     }
     for (i = 0; i < mod->ntypes; i++) {
         const BcTypeDef *td = &mod->types[i];
-        if (td->kind > (uint32_t)TY_REF_MUT) {
+        if (td->kind > (uint32_t)TY_PTR_MUT) {
             return vfail(err, "invalid type kind");
         }
         if (i < AEGIR_BUILTIN_TYPE_COUNT) {
@@ -312,8 +331,26 @@ static bool validate_types(const BcModule *mod, const char **err) {
                 return vfail(err, "invalid reference base type");
             }
             bk = type_kind_of(mod, td->base);
-            if (bk == TY_VOID || bk == TY_REF_SHARED || bk == TY_REF_MUT) {
+            if (bk == TY_VOID || bk == TY_REF_SHARED || bk == TY_REF_MUT ||
+                bk == TY_SLICE_SHARED || bk == TY_SLICE_MUT ||
+                bk == TY_PTR || bk == TY_PTR_MUT) {
                 return vfail(err, "invalid reference base type");
+            }
+        } else if (td->kind == (uint32_t)TY_SLICE_SHARED ||
+                   td->kind == (uint32_t)TY_SLICE_MUT) {
+            if (td->nfields != 0 || td->nvariants != 0 ||
+                td->array_len != 0 || td->field_types != NULL ||
+                td->variants != NULL || !type_id_valid(mod, td->base) ||
+                !is_scalar_copy_id(td->base)) {
+                return vfail(err, "invalid slice type definition");
+            }
+        } else if (td->kind == (uint32_t)TY_PTR ||
+                   td->kind == (uint32_t)TY_PTR_MUT) {
+            if (td->nfields != 0 || td->nvariants != 0 ||
+                td->array_len != 0 || td->field_types != NULL ||
+                td->variants != NULL || !type_id_valid(mod, td->base) ||
+                !is_scalar_copy_id(td->base)) {
+                return vfail(err, "invalid pointer type definition");
             }
         } else {
             return vfail(err, "invalid type kind");
@@ -607,13 +644,71 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                 return vfail(err, "unexpected instruction operand");
             }
             break;
-        case BC_CAST:
-            if (ins->imm != 0 || ins->operand >= mod->ntypes ||
-                (!typekind_is_integer(
-                     (TypeKind)mod->types[ins->operand].kind) &&
-                 !typekind_is_float(
-                     (TypeKind)mod->types[ins->operand].kind))) {
+        case BC_CAST: {
+            TypeKind dk;
+            if (ins->imm != 0 || ins->operand >= mod->ntypes) {
                 return vfail(err, "invalid cast target");
+            }
+            dk = (TypeKind)mod->types[ins->operand].kind;
+            if (!typekind_is_integer(dk) && !typekind_is_float(dk) &&
+                dk != TY_PTR && dk != TY_PTR_MUT) {
+                return vfail(err, "invalid cast target");
+            }
+            break;
+        }
+        case BC_MAKE_SLICE: {
+            TypeId st = (TypeId)ins->operand;
+            TypeId at;
+            if (st >= mod->ntypes ||
+                (mod->types[st].kind != (uint32_t)TY_SLICE_SHARED &&
+                 mod->types[st].kind != (uint32_t)TY_SLICE_MUT) ||
+                ins->imm >= fn->local_count) {
+                return vfail(err, "invalid slice creation");
+            }
+            at = fn->local_types[ins->imm];
+            if (at >= mod->ntypes ||
+                mod->types[at].kind != (uint32_t)TY_ARRAY ||
+                mod->types[at].base != mod->types[st].base) {
+                return vfail(err, "invalid slice source array");
+            }
+            break;
+        }
+        case BC_SLICE_NEW:
+            if (ins->operand >= mod->ntypes ||
+                (mod->types[ins->operand].kind !=
+                     (uint32_t)TY_SLICE_SHARED &&
+                 mod->types[ins->operand].kind !=
+                     (uint32_t)TY_SLICE_MUT) ||
+                ins->imm > AEGIR_MAX_ARRAY_LEN) {
+                return vfail(err, "invalid slice literal");
+            }
+            break;
+        case BC_SLICE_GET:
+        case BC_SLICE_SET:
+        case BC_SLICE_RANGE:
+        case BC_SLICE_LEN:
+        case BC_PTR_ADD:
+        case BC_PTR_SUB:
+            if (ins->imm != 0) {
+                return vfail(err, "unexpected instruction immediate");
+            }
+            if (op == BC_PTR_ADD || op == BC_PTR_SUB) {
+                if (ins->operand >= mod->ntypes ||
+                    (mod->types[ins->operand].kind !=
+                         (uint32_t)TY_PTR &&
+                     mod->types[ins->operand].kind !=
+                         (uint32_t)TY_PTR_MUT)) {
+                    return vfail(err, "invalid pointer arithmetic type");
+                }
+            } else if (ins->operand != 0) {
+                return vfail(err, "unexpected instruction operand");
+            }
+            break;
+        case BC_PTR_NULL:
+            if (ins->imm != 0 || ins->operand >= mod->ntypes ||
+                (mod->types[ins->operand].kind != (uint32_t)TY_PTR &&
+                 mod->types[ins->operand].kind != (uint32_t)TY_PTR_MUT)) {
+                return vfail(err, "invalid null pointer type");
             }
             break;
         case BC_FIELD_SET_LOCAL:
@@ -1451,8 +1546,10 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                 td = bc_type(mod, ref_ty);
                 if (td == NULL ||
                     (td->kind != (uint32_t)TY_REF_SHARED &&
-                     td->kind != (uint32_t)TY_REF_MUT)) {
-                    (void)vfail(err, "deref of non-reference");
+                     td->kind != (uint32_t)TY_REF_MUT &&
+                     td->kind != (uint32_t)TY_PTR &&
+                     td->kind != (uint32_t)TY_PTR_MUT)) {
+                    (void)vfail(err, "deref of non-reference or non-pointer");
                     goto cleanup;
                 }
                 out_head = v.nodes[out_head].next;
@@ -1474,8 +1571,9 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                 ref_ty = v.nodes[ref_head].type;
                 td = bc_type(mod, ref_ty);
                 if (td == NULL ||
-                    td->kind != (uint32_t)TY_REF_MUT) {
-                    (void)vfail(err, "write through immutable reference");
+                    (td->kind != (uint32_t)TY_REF_MUT &&
+                     td->kind != (uint32_t)TY_PTR_MUT)) {
+                    (void)vfail(err, "write through immutable reference or pointer");
                     goto cleanup;
                 }
                 if (val_ty != td->base) {
@@ -1486,26 +1584,186 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
             } else if (op == BC_CAST) {
                 TypeId src_ty;
                 TypeKind sk;
+                TypeKind dk;
                 if (out_head < 0) {
                     (void)vfail(err, "stack underflow");
                     goto cleanup;
                 }
-                {
-                    TypeKind dk = type_kind_of(mod, (TypeId)ins->operand);
-                    if (!typekind_is_integer(dk) && !typekind_is_float(dk)) {
-                        (void)vfail(err, "invalid cast target type");
-                        goto cleanup;
-                    }
-                }
+                dk = type_kind_of(mod, (TypeId)ins->operand);
                 src_ty = v.nodes[out_head].type;
                 sk = type_kind_of(mod, src_ty);
-                if (!typekind_is_integer(sk) && sk != TY_BOOL &&
-                    !typekind_is_float(sk)) {
+                if (dk == TY_PTR || dk == TY_PTR_MUT) {
+                    const BcTypeDef *std;
+                    const BcTypeDef *dtd = bc_type(mod, (TypeId)ins->operand);
+                    if (sk != TY_REF_SHARED && sk != TY_REF_MUT &&
+                        sk != TY_SLICE_SHARED && sk != TY_SLICE_MUT) {
+                        (void)vfail(err, "invalid pointer cast operand");
+                        goto cleanup;
+                    }
+                    std = bc_type(mod, src_ty);
+                    if (std == NULL || dtd == NULL ||
+                        std->base != dtd->base) {
+                        (void)vfail(err, "pointer cast element mismatch");
+                        goto cleanup;
+                    }
+                    if (dk == TY_PTR_MUT &&
+                        sk != TY_REF_MUT && sk != TY_SLICE_MUT) {
+                        (void)vfail(err, "mutable pointer from shared view");
+                        goto cleanup;
+                    }
+                } else if (!typekind_is_integer(dk) &&
+                           !typekind_is_float(dk)) {
+                    (void)vfail(err, "invalid cast target type");
+                    goto cleanup;
+                } else if (!typekind_is_integer(sk) && sk != TY_BOOL &&
+                           !typekind_is_float(sk)) {
                     (void)vfail(err, "invalid cast operand type");
                     goto cleanup;
                 }
                 out_head = v.nodes[out_head].next;
                 if (!v_push(&v, &out_head, (TypeId)ins->operand)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_MAKE_SLICE) {
+                if (!v_push(&v, &out_head, (TypeId)ins->operand)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_SLICE_NEW) {
+                const BcTypeDef *td = &mod->types[ins->operand];
+                uint32_t ai;
+                for (ai = 0; ai < (uint32_t)ins->imm; ai++) {
+                    if (!v_pop_expect(&v, &out_head, td->base, err)) {
+                        goto cleanup;
+                    }
+                }
+                if (!v_push(&v, &out_head, (TypeId)ins->operand)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_SLICE_GET) {
+                TypeId sl_ty;
+                const BcTypeDef *td;
+                if (!v_pop_expect(&v, &out_head, TID_I64, err) ||
+                    out_head < 0) {
+                    if (out_head < 0) {
+                        (void)vfail(err, "stack underflow");
+                    }
+                    goto cleanup;
+                }
+                sl_ty = v.nodes[out_head].type;
+                td = bc_type(mod, sl_ty);
+                if (td == NULL ||
+                    (td->kind != (uint32_t)TY_SLICE_SHARED &&
+                     td->kind != (uint32_t)TY_SLICE_MUT)) {
+                    (void)vfail(err, "slice index of non-slice");
+                    goto cleanup;
+                }
+                out_head = v.nodes[out_head].next;
+                if (!v_push(&v, &out_head, td->base)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_SLICE_SET) {
+                TypeId val_ty;
+                TypeId sl_ty;
+                const BcTypeDef *td;
+                int32_t idx_head;
+                int32_t sl_head;
+                if (out_head < 0 || v.nodes[out_head].next < 0 ||
+                    v.nodes[v.nodes[out_head].next].next < 0) {
+                    (void)vfail(err, "stack underflow");
+                    goto cleanup;
+                }
+                val_ty = v.nodes[out_head].type;
+                idx_head = v.nodes[out_head].next;
+                if (v.nodes[idx_head].type != (TypeId)TID_I64) {
+                    (void)vfail(err, "slice index type mismatch");
+                    goto cleanup;
+                }
+                sl_head = v.nodes[idx_head].next;
+                sl_ty = v.nodes[sl_head].type;
+                td = bc_type(mod, sl_ty);
+                if (td == NULL || td->kind != (uint32_t)TY_SLICE_MUT) {
+                    (void)vfail(err, "slice write requires mutable slice");
+                    goto cleanup;
+                }
+                if (val_ty != td->base) {
+                    (void)vfail(err, "slice element type mismatch");
+                    goto cleanup;
+                }
+                out_head = v.nodes[sl_head].next;
+            } else if (op == BC_SLICE_RANGE) {
+                TypeId sl_ty;
+                const BcTypeDef *td;
+                if (!v_pop_expect(&v, &out_head, TID_I64, err) ||
+                    !v_pop_expect(&v, &out_head, TID_I64, err) ||
+                    out_head < 0) {
+                    if (out_head < 0) {
+                        (void)vfail(err, "stack underflow");
+                    }
+                    goto cleanup;
+                }
+                sl_ty = v.nodes[out_head].type;
+                td = bc_type(mod, sl_ty);
+                if (td == NULL ||
+                    (td->kind != (uint32_t)TY_SLICE_SHARED &&
+                     td->kind != (uint32_t)TY_SLICE_MUT)) {
+                    (void)vfail(err, "range on non-slice");
+                    goto cleanup;
+                }
+                out_head = v.nodes[out_head].next;
+                if (!v_push(&v, &out_head, sl_ty)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_SLICE_LEN) {
+                TypeId sl_ty;
+                const BcTypeDef *td;
+                if (out_head < 0) {
+                    (void)vfail(err, "stack underflow");
+                    goto cleanup;
+                }
+                sl_ty = v.nodes[out_head].type;
+                td = bc_type(mod, sl_ty);
+                if (td == NULL ||
+                    (td->kind != (uint32_t)TY_SLICE_SHARED &&
+                     td->kind != (uint32_t)TY_SLICE_MUT)) {
+                    (void)vfail(err, "slice_len on non-slice");
+                    goto cleanup;
+                }
+                out_head = v.nodes[out_head].next;
+                if (!v_push(&v, &out_head, TID_I64)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_PTR_NULL) {
+                if (!v_push(&v, &out_head, (TypeId)ins->operand)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_PTR_ADD || op == BC_PTR_SUB) {
+                TypeId pt;
+                const BcTypeDef *td;
+                if (!v_pop_expect(&v, &out_head, TID_I64, err) ||
+                    out_head < 0) {
+                    if (out_head < 0) {
+                        (void)vfail(err, "stack underflow");
+                    }
+                    goto cleanup;
+                }
+                pt = v.nodes[out_head].type;
+                td = bc_type(mod, pt);
+                if (td == NULL ||
+                    (td->kind != (uint32_t)TY_PTR &&
+                     td->kind != (uint32_t)TY_PTR_MUT) ||
+                    pt != (TypeId)ins->operand) {
+                    (void)vfail(err, "pointer arithmetic type mismatch");
+                    goto cleanup;
+                }
+                out_head = v.nodes[out_head].next;
+                if (!v_push(&v, &out_head, pt)) {
                     (void)vfail(err, "verifier node overflow");
                     goto cleanup;
                 }

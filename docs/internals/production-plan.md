@@ -29,8 +29,9 @@ Known production gaps from the M5 evaluation:
   prototypes are accepted (with dependency-ordered runtime initialization,
   scalar/float/str/handle/aggregate/array/reference storage, drop cleanup,
   restricted single-thread borrows/reference aliases, and alpha-equivalent
-  generic/contract prototype matching), reference fields/payloads and
-  aggregate reference storage, refinement types, generic
+  generic/contract prototype matching), slices/raw pointers, dynamic-array
+  literals, and unchecked-gated pointer arithmetic are accepted, reference
+  fields/payloads and aggregate reference storage, refinement types, generic
   concurrency payloads, async/M:N, and associated types/higher-kinded
   generics/generic traits/trait objects/inherent methods (static-dispatch
   traits, implementations, bounds, supertraits, generic methods, and method

@@ -71,7 +71,8 @@ const BuiltinSig SEMA_BUILTINS[BI_COUNT] = {
     {"slot_try_push", 13, 4, {{TID_BUF, false, false},
                               {TID_I64, false, false},
                               {TID_I64, false, false},
-                              {TID_I64, false, false}}, TID_I64}
+                              {TID_I64, false, false}}, TID_I64},
+    {"slice_len", 9, 1, {{TID_STR, false, false}}, TID_I64}
 };
 
 #define SEMA_MAX_SCOPES 260u
@@ -189,6 +190,7 @@ typedef struct Sema {
     size_t inst_depth;
     bool const_mode;
     uint32_t const_depth;
+    uint32_t unchecked_depth;
     NameMap struct_names;
     NameMap enum_names;
     NameMap func_names;
@@ -439,6 +441,33 @@ static bool type_is_ref_mut_id(const Sema *s, TypeId id) {
     return type_kind(s, id) == TY_REF_MUT;
 }
 
+static bool type_is_slice_id(const Sema *s, TypeId id) {
+    TypeKind k = type_kind(s, id);
+    return k == TY_SLICE_SHARED || k == TY_SLICE_MUT;
+}
+
+static bool type_is_slice_mut_id(const Sema *s, TypeId id) {
+    return type_kind(s, id) == TY_SLICE_MUT;
+}
+
+static bool type_is_ptr_id(const Sema *s, TypeId id) {
+    TypeKind k = type_kind(s, id);
+    return k == TY_PTR || k == TY_PTR_MUT;
+}
+
+static bool type_is_ptr_mut_id(const Sema *s, TypeId id) {
+    return type_kind(s, id) == TY_PTR_MUT;
+}
+
+static bool type_is_ref_like_id(const Sema *s, TypeId id) {
+    return type_is_ref_id(s, id) || type_is_slice_id(s, id);
+}
+
+static bool type_is_mutable_view_id(const Sema *s, TypeId id) {
+    TypeKind k = type_kind(s, id);
+    return k == TY_REF_MUT || k == TY_SLICE_MUT;
+}
+
 static Expr *unwrap_group_expr(Expr *e) {
     while (e != NULL && e->kind == EX_GROUP) {
         e = e->u.group.inner;
@@ -465,7 +494,9 @@ static bool type_is_copy_id(const Sema *s, TypeId id) {
     if (typekind_is_copy_value(k)) {
         return true;
     }
-    if (k == TY_REF_SHARED || k == TY_REF_MUT) {
+    if (k == TY_REF_SHARED || k == TY_REF_MUT ||
+        k == TY_SLICE_SHARED || k == TY_SLICE_MUT ||
+        k == TY_PTR || k == TY_PTR_MUT) {
         return true;
     }
     if (k == TY_ARRAY) {
@@ -497,6 +528,8 @@ static bool type_is_send_id_depth(const Sema *s, TypeId id,
     }
     k = type_kind(s, id);
     if (k == TY_THREAD || k == TY_REF_SHARED || k == TY_REF_MUT ||
+        k == TY_SLICE_SHARED || k == TY_SLICE_MUT ||
+        k == TY_PTR || k == TY_PTR_MUT ||
         k == TY_VOID || k == TY_BUF) {
         return false;
     }
@@ -1162,6 +1195,12 @@ static Expr *clone_expr(Sema *s, const Expr *in) {
         e->u.index.base = clone_expr(s, in->u.index.base);
         e->u.index.index = clone_expr(s, in->u.index.index);
         break;
+    case EX_SLICE:
+        e->u.slice = in->u.slice;
+        e->u.slice.base = clone_expr(s, in->u.slice.base);
+        e->u.slice.lo = clone_expr(s, in->u.slice.lo);
+        e->u.slice.hi = clone_expr(s, in->u.slice.hi);
+        break;
     case EX_ARRAY_LIT: {
         size_t i;
         e->u.array_lit.count = in->u.array_lit.count;
@@ -1435,6 +1474,60 @@ static MatchArm *clone_match_arms(Sema *s, const MatchArm *in, size_t n) {
 
 static TypeId intern_ref(Sema *s, TypeId inner, bool is_mut) {
     TypeKind want = is_mut ? TY_REF_MUT : TY_REF_SHARED;
+    size_t i;
+    TypeDef td;
+    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
+        if (s->prog->types[i].kind == want &&
+            s->prog->types[i].base == inner) {
+            return (TypeId)i;
+        }
+    }
+    if (s->prog->ntypes == s->prog->types_cap) {
+        size_t new_cap = s->prog->types_cap == 0 ? 16 : s->prog->types_cap * 2;
+        if (new_cap < s->prog->types_cap) {
+            internal_error_fatal("type table vector overflow");
+        }
+        s->prog->types = (TypeDef *)arena_grow(
+            s->arena, s->prog->types, s->prog->ntypes, new_cap,
+            sizeof(TypeDef));
+        s->prog->types_cap = new_cap;
+    }
+    memset(&td, 0, sizeof(td));
+    td.kind = want;
+    td.base = inner;
+    s->prog->types[s->prog->ntypes] = td;
+    return (TypeId)s->prog->ntypes++;
+}
+
+static TypeId intern_slice(Sema *s, TypeId inner, bool is_mut) {
+    TypeKind want = is_mut ? TY_SLICE_MUT : TY_SLICE_SHARED;
+    size_t i;
+    TypeDef td;
+    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
+        if (s->prog->types[i].kind == want &&
+            s->prog->types[i].base == inner) {
+            return (TypeId)i;
+        }
+    }
+    if (s->prog->ntypes == s->prog->types_cap) {
+        size_t new_cap = s->prog->types_cap == 0 ? 16 : s->prog->types_cap * 2;
+        if (new_cap < s->prog->types_cap) {
+            internal_error_fatal("type table vector overflow");
+        }
+        s->prog->types = (TypeDef *)arena_grow(
+            s->arena, s->prog->types, s->prog->ntypes, new_cap,
+            sizeof(TypeDef));
+        s->prog->types_cap = new_cap;
+    }
+    memset(&td, 0, sizeof(td));
+    td.kind = want;
+    td.base = inner;
+    s->prog->types[s->prog->ntypes] = td;
+    return (TypeId)s->prog->ntypes++;
+}
+
+static TypeId intern_ptr(Sema *s, TypeId inner, bool is_mut) {
+    TypeKind want = is_mut ? TY_PTR_MUT : TY_PTR;
     size_t i;
     TypeDef td;
     for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
@@ -3224,6 +3317,11 @@ static void walk_global_expr(GlobalWalk *gw, Expr *e) {
             walk_global_expr(gw, e->u.array_lit.items[i]);
         }
         break;
+    case EX_SLICE:
+        walk_global_expr(gw, e->u.slice.base);
+        walk_global_expr(gw, e->u.slice.lo);
+        walk_global_expr(gw, e->u.slice.hi);
+        break;
     case EX_TRY:
         walk_global_expr(gw, e->u.try_expr.operand);
         break;
@@ -4001,6 +4099,46 @@ static TypeId intern_array(Sema *s, TypeId elem, uint32_t len) {
 
 static bool resolve_type(Sema *s, TypeRef *tr, bool allow_ref) {
     TypeId base = TID_INVALID;
+    if (tr->is_slice) {
+        TypeKind ek;
+        if (!allow_ref) {
+            diag_set(s->diag, E0327, tr->span.offset, NULL);
+            return false;
+        }
+        if (!resolve_base_type(s, tr, &base)) {
+            return false;
+        }
+        ek = type_kind(s, base);
+        if (ek == TY_VOID) {
+            diag_set(s->diag, E0319, tr->base_span.offset, NULL);
+            return false;
+        }
+        if (!typekind_is_copy_scalar(ek)) {
+            diag_set(s->diag, E0343, tr->base_span.offset,
+                     "slice element type must be a Copy scalar or str");
+            return false;
+        }
+        tr->resolved = intern_slice(s, base, tr->ref_mut);
+        return true;
+    }
+    if (tr->is_ptr) {
+        TypeKind ek;
+        if (!resolve_base_type(s, tr, &base)) {
+            return false;
+        }
+        ek = type_kind(s, base);
+        if (ek == TY_VOID) {
+            diag_set(s->diag, E0319, tr->base_span.offset, NULL);
+            return false;
+        }
+        if (!typekind_is_copy_scalar(ek)) {
+            diag_set(s->diag, E0343, tr->base_span.offset,
+                     "pointer target type must be a Copy scalar or str");
+            return false;
+        }
+        tr->resolved = intern_ptr(s, base, tr->ptr_mut);
+        return true;
+    }
     if (tr->is_ref) {
         if (!allow_ref) {
             diag_set(s->diag, E0327, tr->span.offset, NULL);
@@ -4265,14 +4403,21 @@ static bool check_array_literal(Sema *s, Expr *e, TypeId want,
     const TypeDef *td;
     TypeId elem;
     size_t i;
-    if (type_kind(s, want) != TY_ARRAY) {
+    TypeKind wk = type_kind(s, want);
+    if (wk != TY_ARRAY && wk != TY_SLICE_SHARED && wk != TY_SLICE_MUT) {
         return report_mismatch(s, e, mismatch, mismatch_pos);
     }
     td = type_def(s, want);
     elem = td->base;
-    if (e->u.array_lit.count != td->array_len) {
+    if (wk == TY_ARRAY) {
+        if (e->u.array_lit.count != td->array_len) {
+            diag_set(s->diag, E0344, e->u.array_lit.lbracket_offset,
+                     "array literal length does not match array type");
+            return false;
+        }
+    } else if (e->u.array_lit.count > AEGIR_MAX_ARRAY_LEN) {
         diag_set(s->diag, E0344, e->u.array_lit.lbracket_offset,
-                 "array literal length does not match array type");
+                 "slice literal exceeds 65536 elements");
         return false;
     }
     for (i = 0; i < e->u.array_lit.count; i++) {
@@ -4479,6 +4624,31 @@ static bool synth_arithmetic_chain(Sema *s, Expr *e, SType *out) {
         SType b;
         if (!synth(s, rhs, &b)) {
             return false;
+        }
+        if (a.kind == SK_REAL && type_is_ptr_id(s, a.type)) {
+            if (op != BIN_ADD && op != BIN_SUB) {
+                diag_set(s->diag, E0314, op_off, NULL);
+                return false;
+            }
+            if (!s->unchecked_depth) {
+                diag_set(s->diag, E0368, op_off,
+                         "pointer arithmetic requires an unchecked block");
+                return false;
+            }
+            if (b.kind == SK_REAL) {
+                if (b.type != TID_I64) {
+                    diag_set(s->diag, E0314, op_off, NULL);
+                    return false;
+                }
+            } else if (b.kind == SK_INTLIT || b.kind == SK_UNTYPED) {
+                if (!check_expr(s, rhs, TID_I64, E0314, op_off)) {
+                    return false;
+                }
+            } else {
+                diag_set(s->diag, E0314, op_off, NULL);
+                return false;
+            }
+            continue;
         }
         if ((a.kind == SK_REAL && !type_is_numeric_id(s, a.type)) ||
             (b.kind == SK_REAL && !type_is_numeric_id(s, b.type))) {
@@ -4711,6 +4881,31 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                  "contract expressions are pure and cannot call functions");
         return false;
     }
+    if (ident_eq_cstr(e->u.call.callee, "slice_len", 9)) {
+        SType ast;
+        if (e->u.call.ntype_args != 0) {
+            diag_set(s->diag, E0342, e->u.call.callee.offset,
+                     "slice_len takes no type arguments");
+            return false;
+        }
+        if (e->u.call.nargs != 1) {
+            diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+            return false;
+        }
+        if (!synth(s, e->u.call.args[0], &ast)) {
+            return false;
+        }
+        if (ast.kind != SK_REAL || !type_is_slice_id(s, ast.type)) {
+            diag_set(s->diag, E0306, e->u.call.args[0]->span.offset,
+                     "slice_len requires a slice argument");
+            return false;
+        }
+        e->call_is_builtin = true;
+        e->call_target = (uint32_t)BI_SLICE_LEN;
+        set_real(e, TID_I64);
+        *out = make_real(TID_I64);
+        return true;
+    }
     if (ident_eq_cstr(e->u.call.callee, "slot_load", 9) ||
         ident_eq_cstr(e->u.call.callee, "slot_store", 10)) {
         bool is_load = ident_eq_cstr(e->u.call.callee, "slot_load", 9);
@@ -4914,16 +5109,16 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
             } else {
                 want = fn->params[i].type.resolved;
             }
-            if (type_is_ref_id(s, want) && arg->kind == EX_VAR) {
+            if (type_is_ref_like_id(s, want) && arg->kind == EX_VAR) {
                 TypeId local_ty;
                 uint32_t slot;
                 ScopeEntry *ent = lookup_scope_value(s, arg->u.var.name);
                 if (ent != NULL && ent->cd == NULL &&
-                    ent->type == want && type_is_ref_id(s, ent->type)) {
+                    ent->type == want && type_is_ref_like_id(s, ent->type)) {
                     bool arg_mut;
                     local_ty = ent->type;
                     slot = ent->slot;
-                    arg_mut = type_is_ref_mut_id(s, local_ty);
+                    arg_mut = type_is_mutable_view_id(s, local_ty);
                     if (arg_mut ? has_borrow_any(s, slot)
                                 : has_mut_borrow(s, slot)) {
                         diag_set(s->diag, E0402, arg->span.offset, NULL);
@@ -4942,7 +5137,7 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                 return false;
             }
         }
-        if (!type_is_ref_id(s, ret) && s->nborrows > borrow_mark) {
+        if (!type_is_ref_like_id(s, ret) && s->nborrows > borrow_mark) {
             s->nborrows = borrow_mark;
         }
     }
@@ -5171,30 +5366,42 @@ static bool synth_field(Sema *s, Expr *e, SType *out) {
 
 static bool synth_borrow(Sema *s, Expr *e, SType *out) {
     Expr *op = e->u.borrow.operand;
+    Expr *base_var = op;
+    bool ranged = false;
     TypeId ty;
     uint32_t slot;
-    TypeId ref_ty;
-    if (op == NULL || op->kind != EX_VAR) {
+    TypeId result_ty;
+    if (op != NULL && op->kind == EX_SLICE) {
+        ranged = true;
+        base_var = op->u.slice.base;
+    }
+    if (op == NULL || base_var == NULL || base_var->kind != EX_VAR) {
         diag_set(s->diag, E0405, e->u.borrow.amp_offset, NULL);
         return false;
     }
     {
-        ScopeEntry *ent = lookup_scope_value(s, op->u.var.name);
+        ScopeEntry *ent = lookup_scope_value(s, base_var->u.var.name);
         if (ent == NULL || ent->cd != NULL) {
             if ((ent != NULL && ent->cd != NULL) ||
-                const_lookup(s, op->u.var.name) != NULL) {
+                const_lookup(s, base_var->u.var.name) != NULL) {
                 diag_set(s->diag, E0405, e->u.borrow.amp_offset,
                          "cannot borrow a constant");
                 return false;
             }
             {
-                GlobalDecl *gd = global_lookup(s, op->u.var.name);
+                GlobalDecl *gd = global_lookup(s, base_var->u.var.name);
                 if (gd != NULL) {
                     TypeId gty = gd->type_id;
+                    if (ranged) {
+                        diag_set(s->diag, E0405, e->u.borrow.amp_offset,
+                                 "slice range borrow requires a fixed array local");
+                        return false;
+                    }
                     if (s->in_global_init &&
                         s->allow_global_borrow_init != UINT32_MAX &&
                         gd->index == s->allow_global_borrow_init) {
-                        if (type_is_ref_id(s, gty)) {
+                        if (type_is_ref_id(s, gty) ||
+                            type_is_slice_id(s, gty)) {
                             diag_set(s->diag, E0405,
                                      e->u.borrow.amp_offset,
                                      "cannot borrow a reference global");
@@ -5205,12 +5412,15 @@ static bool synth_borrow(Sema *s, Expr *e, SType *out) {
                         op->local_slot = UINT32_MAX;
                         set_real(op, gty);
                         ty = gty;
-                        ref_ty = intern_ref(s, ty, e->u.borrow.is_mut);
-                        set_real(e, ref_ty);
-                        *out = make_real(ref_ty);
+                        result_ty = (type_kind(s, ty) == TY_ARRAY)
+                                        ? intern_slice(s, type_def(s, ty)->base,
+                                                       e->u.borrow.is_mut)
+                                        : intern_ref(s, ty, e->u.borrow.is_mut);
+                        set_real(e, result_ty);
+                        *out = make_real(result_ty);
                         return true;
                     }
-                    if (type_is_ref_id(s, gty)) {
+                    if (type_is_ref_id(s, gty) || type_is_slice_id(s, gty)) {
                         diag_set(s->diag, E0405, e->u.borrow.amp_offset,
                                  "cannot borrow a reference global");
                         return false;
@@ -5242,34 +5452,37 @@ static bool synth_borrow(Sema *s, Expr *e, SType *out) {
                     op->global_index = gd->index;
                     op->local_slot = UINT32_MAX;
                     set_real(op, gty);
-                    ref_ty = intern_ref(s, gty, e->u.borrow.is_mut);
-                    set_real(e, ref_ty);
-                    *out = make_real(ref_ty);
+                    result_ty = (type_kind(s, gty) == TY_ARRAY)
+                                    ? intern_slice(s, type_def(s, gty)->base,
+                                                   e->u.borrow.is_mut)
+                                    : intern_ref(s, gty, e->u.borrow.is_mut);
+                    set_real(e, result_ty);
+                    *out = make_real(result_ty);
                     return true;
                 }
             }
-            if (function_name_any(s, op->u.var.name)) {
-                diag_set(s->diag, E0316, op->u.var.name.offset, NULL);
+            if (function_name_any(s, base_var->u.var.name)) {
+                diag_set(s->diag, E0316, base_var->u.var.name.offset, NULL);
             } else {
-                diag_set(s->diag, E0301, op->u.var.name.offset, NULL);
+                diag_set(s->diag, E0301, base_var->u.var.name.offset, NULL);
             }
             return false;
         }
         ty = ent->type;
         slot = ent->slot;
         if (!sema_defer_check_ref(s, slot, ty,
-                                  op->u.var.name.offset)) {
+                                  base_var->u.var.name.offset)) {
             return false;
         }
     }
-    op->local_slot = slot;
-    set_real(op, ty);
-    if (type_is_ref_id(s, ty)) {
+    base_var->local_slot = slot;
+    set_real(base_var, ty);
+    if (type_is_ref_like_id(s, ty)) {
         diag_set(s->diag, E0405, e->u.borrow.amp_offset, NULL);
         return false;
     }
     if (s->moved.items[slot]) {
-        diag_set(s->diag, E0401, op->u.var.name.offset, NULL);
+        diag_set(s->diag, E0401, base_var->u.var.name.offset, NULL);
         return false;
     }
     if (e->u.borrow.is_mut) {
@@ -5282,9 +5495,76 @@ static bool synth_borrow(Sema *s, Expr *e, SType *out) {
         return false;
     }
     (void)add_borrow(s, slot, e->u.borrow.is_mut, false);
-    ref_ty = intern_ref(s, ty, e->u.borrow.is_mut);
-    set_real(e, ref_ty);
-    *out = make_real(ref_ty);
+    if (type_kind(s, ty) == TY_ARRAY) {
+        TypeId elem = type_def(s, ty)->base;
+        if (!typekind_is_copy_scalar(type_kind(s, elem))) {
+            diag_set(s->diag, E0343, base_var->span.offset,
+                     "array element type must be a Copy scalar or str");
+            return false;
+        }
+        result_ty = intern_slice(s, elem, e->u.borrow.is_mut);
+        if (ranged) {
+            if (!check_expr(s, op->u.slice.lo, TID_I64, E0344, SIZE_MAX) ||
+                !check_expr(s, op->u.slice.hi, TID_I64, E0344, SIZE_MAX)) {
+                return false;
+            }
+            op->slice_from_array = true;
+            op->array_type = (uint32_t)ty;
+            op->local_slot = slot;
+            set_real(op, result_ty);
+        }
+    } else {
+        if (ranged) {
+            diag_set(s->diag, E0405, e->u.borrow.amp_offset,
+                     "slice range borrow requires a fixed array local");
+            return false;
+        }
+        result_ty = intern_ref(s, ty, e->u.borrow.is_mut);
+    }
+    set_real(e, result_ty);
+    *out = make_real(result_ty);
+    return true;
+}
+
+static bool synth_slice(Sema *s, Expr *e, SType *out) {
+    Expr *base = e->u.slice.base;
+    SType bst;
+    TypeKind bk;
+    if (!synth(s, base, &bst)) {
+        return false;
+    }
+    if (bst.kind != SK_REAL) {
+        diag_set(s->diag, E0344, e->u.slice.bracket_offset,
+                 "slice range requires a slice value");
+        return false;
+    }
+    bk = type_kind(s, bst.type);
+    if (bk == TY_ARRAY) {
+        diag_set(s->diag, E0344, e->u.slice.bracket_offset,
+                 "fixed array slicing requires an explicit '&' or '&mut'");
+        return false;
+    }
+    if (bk != TY_SLICE_SHARED && bk != TY_SLICE_MUT) {
+        diag_set(s->diag, E0344, e->u.slice.bracket_offset,
+                 "slice range requires a slice value");
+        return false;
+    }
+    if (!check_expr(s, e->u.slice.lo, TID_I64, E0344, SIZE_MAX) ||
+        !check_expr(s, e->u.slice.hi, TID_I64, E0344, SIZE_MAX)) {
+        return false;
+    }
+    if (bk == TY_SLICE_MUT && base->kind == EX_VAR) {
+        uint32_t slot = base->local_slot;
+        if (has_borrow_any(s, slot)) {
+            diag_set(s->diag, E0402, e->u.slice.bracket_offset, NULL);
+            return false;
+        }
+        (void)add_borrow(s, slot, true, false);
+    }
+    e->index_is_slice = true;
+    e->array_type = (uint32_t)bst.type;
+    set_real(e, bst.type);
+    *out = make_real(bst.type);
     return true;
 }
 
@@ -5419,6 +5699,44 @@ static bool synth_cast(Sema *s, Expr *e, SType *out) {
     }
     dst = e->u.cast.type.resolved;
     dk = type_kind(s, dst);
+    if (dk == TY_PTR || dk == TY_PTR_MUT) {
+        TypeId dst_base = type_def(s, dst)->base;
+        if (!s->unchecked_depth) {
+            diag_set(s->diag, E0368, e->u.cast.as_offset,
+                     "raw pointer creation requires an unchecked block");
+            return false;
+        }
+        if (st.kind == SK_INTLIT && !st.lit_neg && st.lit_mag == 0) {
+            set_real(e->u.cast.operand, TID_I64);
+            e->cast_is_null = true;
+        } else if (st.kind == SK_REAL) {
+            TypeKind sk2 = type_kind(s, st.type);
+            bool src_mut;
+            if (sk2 == TY_REF_SHARED || sk2 == TY_SLICE_SHARED) {
+                src_mut = false;
+            } else if (sk2 == TY_REF_MUT || sk2 == TY_SLICE_MUT) {
+                src_mut = true;
+            } else {
+                diag_set(s->diag, E0324, e->u.cast.as_offset, NULL);
+                return false;
+            }
+            if (type_def(s, st.type)->base != dst_base ||
+                (dk == TY_PTR_MUT && !src_mut)) {
+                diag_set(s->diag, E0324, e->u.cast.as_offset, NULL);
+                return false;
+            }
+            set_real(e->u.cast.operand, st.type);
+            src = st.type;
+        } else {
+            diag_set(s->diag, E0324, e->u.cast.as_offset, NULL);
+            return false;
+        }
+        (void)src;
+        e->cast_target = (uint32_t)dst;
+        set_real(e, dst);
+        *out = make_real(dst);
+        return true;
+    }
     if (!typekind_is_integer(dk) && !typekind_is_float(dk)) {
         diag_set(s->diag, E0324, e->u.cast.as_offset, NULL);
         return false;
@@ -5488,6 +5806,8 @@ static bool synth_unary(Sema *s, Expr *e, SType *out) {
         TypeId ty;
         TypeId inner;
         uint32_t slot = UINT32_MAX;
+        bool is_ptr = false;
+        bool is_ref = false;
         if (op == NULL) {
             diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
             return false;
@@ -5499,25 +5819,45 @@ static bool synth_unary(Sema *s, Expr *e, SType *out) {
                 slot = ent->slot;
                 op->local_slot = slot;
                 set_real(op, ty);
-                if (!type_is_ref_id(s, ty)) {
+                if (type_is_ref_id(s, ty)) {
+                    is_ref = true;
+                    if (has_mut_borrow(s, slot)) {
+                        diag_set(s->diag, E0402, e->u.unary.op_offset, NULL);
+                        return false;
+                    }
+                } else if (type_is_ptr_id(s, ty)) {
+                    is_ptr = true;
+                    if (!s->unchecked_depth) {
+                        diag_set(s->diag, E0368, e->u.unary.op_offset,
+                                 "raw pointer dereference requires an unchecked block");
+                        return false;
+                    }
+                } else {
                     diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
-                    return false;
-                }
-                if (has_mut_borrow(s, slot)) {
-                    diag_set(s->diag, E0402, e->u.unary.op_offset, NULL);
                     return false;
                 }
                 inner = type_def(s, ty)->base;
             } else if (ent == NULL || ent->cd != NULL) {
                 GlobalDecl *gd = global_lookup(s, op->u.var.name);
                 if (gd != NULL && ent == NULL && !s->const_mode &&
-                    type_is_ref_id(s, gd->type_id)) {
-                    if (gd->ref_borrowed || gd->ref_borrowed_mut) {
-                        diag_set(s->diag, E0402, op->u.var.name.offset,
-                                 "global is borrowed by a reference global");
-                        return false;
-                    }
+                    (type_is_ref_id(s, gd->type_id) ||
+                     type_is_ptr_id(s, gd->type_id))) {
                     ty = gd->type_id;
+                    if (type_is_ref_id(s, ty)) {
+                        is_ref = true;
+                        if (gd->ref_borrowed || gd->ref_borrowed_mut) {
+                            diag_set(s->diag, E0402, op->u.var.name.offset,
+                                     "global is borrowed by a reference global");
+                            return false;
+                        }
+                    } else {
+                        is_ptr = true;
+                        if (!s->unchecked_depth) {
+                            diag_set(s->diag, E0368, e->u.unary.op_offset,
+                                     "raw pointer dereference requires an unchecked block");
+                            return false;
+                        }
+                    }
                     op->is_global = true;
                     op->global_index = gd->index;
                     op->local_slot = UINT32_MAX;
@@ -5545,9 +5885,21 @@ static bool synth_unary(Sema *s, Expr *e, SType *out) {
             if (!synth(s, op, &opst)) {
                 return false;
             }
-            if (opst.kind != SK_REAL || !type_is_ref_id(s, opst.type)) {
+            if (opst.kind != SK_REAL ||
+                (!type_is_ref_id(s, opst.type) &&
+                 !type_is_ptr_id(s, opst.type))) {
                 diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
                 return false;
+            }
+            if (type_is_ptr_id(s, opst.type)) {
+                if (!s->unchecked_depth) {
+                    diag_set(s->diag, E0368, e->u.unary.op_offset,
+                             "raw pointer dereference requires an unchecked block");
+                    return false;
+                }
+                is_ptr = true;
+            } else {
+                is_ref = true;
             }
             inner = type_def(s, opst.type)->base;
         }
@@ -5556,6 +5908,8 @@ static bool synth_unary(Sema *s, Expr *e, SType *out) {
             return false;
         }
         (void)slot;
+        (void)is_ptr;
+        (void)is_ref;
         set_real(e, inner);
         *out = make_real(inner);
         return true;
@@ -5932,20 +6286,26 @@ static bool synth(Sema *s, Expr *e, SType *out) {
     case EX_INDEX: {
         SType base_st;
         TypeId elem;
+        TypeKind bk;
         if (!synth(s, e->u.index.base, &base_st)) {
             return false;
         }
-        if (base_st.kind != SK_REAL ||
-            (type_kind(s, base_st.type) != TY_ARRAY &&
-             type_kind(s, base_st.type) != TY_STR)) {
+        if (base_st.kind != SK_REAL) {
             diag_set(s->diag, E0344, e->u.index.bracket_offset,
-                     "indexing requires an array or str value");
+                     "indexing requires an array, slice, or str value");
+            return false;
+        }
+        bk = type_kind(s, base_st.type);
+        if (bk != TY_ARRAY && bk != TY_STR &&
+            bk != TY_SLICE_SHARED && bk != TY_SLICE_MUT) {
+            diag_set(s->diag, E0344, e->u.index.bracket_offset,
+                     "indexing requires an array, slice, or str value");
             return false;
         }
         if (!check_expr(s, e->u.index.index, TID_I64, E0344, SIZE_MAX)) {
             return false;
         }
-        if (type_kind(s, base_st.type) == TY_STR) {
+        if (bk == TY_STR) {
             e->index_is_str = true;
             set_real(e, TID_I32);
             *out = make_real(TID_I32);
@@ -5953,10 +6313,15 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         }
         elem = type_def(s, base_st.type)->base;
         e->array_type = (uint32_t)base_st.type;
+        if (bk == TY_SLICE_SHARED || bk == TY_SLICE_MUT) {
+            e->index_is_slice = true;
+        }
         set_real(e, elem);
         *out = make_real(elem);
         return true;
     }
+    case EX_SLICE:
+        return synth_slice(s, e, out);
     case EX_ARRAY_LIT:
         diag_set(s->diag, E0344, e->u.array_lit.lbracket_offset,
                  "array literal requires an array type context");
@@ -7000,6 +7365,7 @@ static bool check_local_decl(Sema *s, Stmt *st) {
     TypeId t;
     uint32_t slot;
     bool is_ref;
+    bool is_slice;
     bool ext = false;
     if (!resolve_type(s, tr, true)) {
         return false;
@@ -7017,6 +7383,7 @@ static bool check_local_decl(Sema *s, Stmt *st) {
         return false;
     }
     is_ref = type_is_ref_id(s, t);
+    is_slice = type_is_slice_id(s, t);
     if (is_ref) {
         Expr *root = unwrap_group_expr(st->u.local.init);
         if (root != NULL && root->kind == EX_BORROW) {
@@ -7051,9 +7418,64 @@ static bool check_local_decl(Sema *s, Stmt *st) {
                      "reference local initializer must be a borrow expression or a reference variable");
             return false;
         }
+    } else if (is_slice) {
+        Expr *root = unwrap_group_expr(st->u.local.init);
+        if (root != NULL && root->kind == EX_BORROW) {
+            Expr *op = root->u.borrow.operand;
+            if (op != NULL && op->kind == EX_VAR &&
+                type_kind(s, op->resolved_type) == TY_ARRAY) {
+                add_lexical_borrow(s, op->local_slot,
+                                   root->u.borrow.is_mut);
+                ext = false;
+            } else if (op != NULL && op->kind == EX_SLICE &&
+                       op->slice_from_array) {
+                add_lexical_borrow(s, op->local_slot,
+                                   root->u.borrow.is_mut);
+                ext = false;
+            } else {
+                diag_set(s->diag, E0408,
+                         st->u.local.init->span.offset,
+                         "slice local initializer must borrow a local fixed array or use a slice literal");
+                return false;
+            }
+        } else if (root != NULL && root->kind == EX_ARRAY_LIT) {
+            ext = true;
+        } else if (root != NULL && root->kind == EX_SLICE) {
+            Expr *base = root->u.slice.base;
+            if (base == NULL || base->kind != EX_VAR ||
+                !type_is_slice_id(s, base->resolved_type)) {
+                diag_set(s->diag, E0408,
+                         st->u.local.init->span.offset,
+                         "slice local initializer must derive from a local slice variable");
+                return false;
+            }
+            if (type_is_slice_mut_id(s, base->resolved_type)) {
+                add_lexical_borrow(s, base->local_slot, true);
+            }
+            ext = ref_slot_external(s, base->local_slot);
+        } else if (root != NULL && root->kind == EX_VAR) {
+            if (type_is_slice_mut_id(s, t)) {
+                diag_set(s->diag, E0402,
+                         st->u.local.init->span.offset,
+                         "cannot copy a mutable slice; borrow or slice directly");
+                return false;
+            }
+            if (type_kind(s, root->resolved_type) != TY_SLICE_SHARED) {
+                diag_set(s->diag, E0408,
+                         st->u.local.init->span.offset,
+                         "slice local initializer must be a slice variable");
+                return false;
+            }
+            ext = ref_slot_external(s, root->local_slot);
+        } else {
+            diag_set(s->diag, E0408,
+                     st->u.local.init->span.offset,
+                     "slice local initializer must be a borrow, slice literal, or slice variable");
+            return false;
+        }
     }
     slot = alloc_slot(s, t);
-    if (is_ref) {
+    if (is_ref || is_slice) {
         set_ref_slot_external(s, slot, ext);
     }
     scope_add(s, &s->scopes[s->scope_count - 1], st->u.local.name, t, slot);
@@ -7151,8 +7573,11 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
         }
         if (target->is_global) {
             TypeId gty = ty;
-            if (type_is_ref_id(s, gty)) {
-                diag_set(s->diag, E0406, target->span.offset, NULL);
+            if (type_is_ref_like_id(s, gty)) {
+                diag_set(s->diag, E0406, target->span.offset,
+                         type_is_slice_id(s, gty)
+                             ? "cannot assign to a slice binding"
+                             : NULL);
                 return false;
             }
             if (has_borrow_any(s, global_borrow_slot(target->global_index))) {
@@ -7162,8 +7587,11 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
             *out_type = ty;
             return true;
         }
-        if (type_is_ref_id(s, ty)) {
-            diag_set(s->diag, E0406, target->span.offset, NULL);
+        if (type_is_ref_like_id(s, ty)) {
+            diag_set(s->diag, E0406, target->span.offset,
+                     type_is_slice_id(s, ty)
+                         ? "cannot assign to a slice binding"
+                         : NULL);
             return false;
         }
         if (has_borrow_any(s, slot)) {
@@ -7259,17 +7687,24 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
         TypeId bty;
         uint32_t bslot;
         TypeId elem;
+        TypeKind bk;
         if (base->kind != EX_VAR) {
             diag_set(s->diag, E0344, target->u.index.bracket_offset,
-                     "index assignment requires an array variable");
+                     "index assignment requires an array or slice variable");
             return false;
         }
         if (!check_var_for_target(s, base, &bty, &bslot)) {
             return false;
         }
-        if (type_kind(s, bty) != TY_ARRAY) {
+        bk = type_kind(s, bty);
+        if (bk != TY_ARRAY && bk != TY_SLICE_MUT && bk != TY_SLICE_SHARED) {
             diag_set(s->diag, E0344, target->u.index.bracket_offset,
-                     "index assignment requires an array variable");
+                     "index assignment requires an array or slice variable");
+            return false;
+        }
+        if (bk == TY_SLICE_SHARED) {
+            diag_set(s->diag, E0404, target->span.offset,
+                     "cannot write through a shared slice");
             return false;
         }
         if (base->is_global) {
@@ -7287,6 +7722,7 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
         }
         elem = type_def(s, bty)->base;
         target->array_type = (uint32_t)bty;
+        target->index_is_slice = (bk == TY_SLICE_MUT);
         set_real(target, elem);
         *out_type = elem;
         return true;
@@ -7296,42 +7732,97 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
         TypeId oty;
         uint32_t oslot;
         if (target->u.unary.op != UNARY_DEREF ||
-            target->u.unary.operand == NULL ||
-            target->u.unary.operand->kind != EX_VAR) {
-            internal_error_fatal("bad deref lvalue");
-        }
-        operand = target->u.unary.operand;
-        if (!check_var_for_target(s, operand, &oty, &oslot)) {
-            return false;
-        }
-        if (!type_is_ref_id(s, oty)) {
+            target->u.unary.operand == NULL) {
             diag_set(s->diag, E0329, target->u.unary.op_offset, NULL);
             return false;
         }
-        if (!type_is_ref_mut_id(s, oty)) {
-            diag_set(s->diag, E0404, target->span.offset, NULL);
-            return false;
-        }
-        if (!operand->is_global && has_borrow_any(s, oslot)) {
-            diag_set(s->diag, E0402, target->u.unary.op_offset, NULL);
-            return false;
-        }
-        if (!operand->is_global && s->moved.items[oslot]) {
-            diag_set(s->diag, E0401, operand->u.var.name.offset, NULL);
-            return false;
-        }
-        if (operand->is_global) {
-            GlobalDecl *ogd = global_lookup(s, operand->u.var.name);
-            if (ogd != NULL &&
-                (ogd->ref_borrowed || ogd->ref_borrowed_mut)) {
-                diag_set(s->diag, E0402, operand->u.var.name.offset,
-                         "global is borrowed by a reference global");
+        operand = target->u.unary.operand;
+        if (operand->kind == EX_VAR) {
+            if (!check_var_for_target(s, operand, &oty, &oslot)) {
                 return false;
             }
+            if (type_is_ref_id(s, oty)) {
+                if (!type_is_ref_mut_id(s, oty)) {
+                    diag_set(s->diag, E0404, target->span.offset, NULL);
+                    return false;
+                }
+                if (!operand->is_global && has_borrow_any(s, oslot)) {
+                    diag_set(s->diag, E0402, target->u.unary.op_offset, NULL);
+                    return false;
+                }
+                if (!operand->is_global && s->moved.items[oslot]) {
+                    diag_set(s->diag, E0401, operand->u.var.name.offset, NULL);
+                    return false;
+                }
+                if (operand->is_global) {
+                    GlobalDecl *ogd = global_lookup(s, operand->u.var.name);
+                    if (ogd != NULL &&
+                        (ogd->ref_borrowed || ogd->ref_borrowed_mut)) {
+                        diag_set(s->diag, E0402, operand->u.var.name.offset,
+                                 "global is borrowed by a reference global");
+                        return false;
+                    }
+                }
+                *out_type = type_def(s, oty)->base;
+                set_real(target, *out_type);
+                return true;
+            }
+            if (type_is_ptr_id(s, oty)) {
+                if (!s->unchecked_depth) {
+                    diag_set(s->diag, E0368,
+                             target->u.unary.op_offset,
+                             "raw pointer write requires an unchecked block");
+                    return false;
+                }
+                if (!type_is_ptr_mut_id(s, oty)) {
+                    diag_set(s->diag, E0404, target->span.offset,
+                             "cannot write through *T; use *mut T");
+                    return false;
+                }
+                if (!operand->is_global && s->moved.items[oslot]) {
+                    diag_set(s->diag, E0401, operand->u.var.name.offset, NULL);
+                    return false;
+                }
+                *out_type = type_def(s, oty)->base;
+                set_real(target, *out_type);
+                return true;
+            }
+            diag_set(s->diag, E0329, target->u.unary.op_offset, NULL);
+            return false;
         }
-        *out_type = type_def(s, oty)->base;
-        set_real(target, *out_type);
-        return true;
+        {
+            SType ost;
+            if (!synth(s, operand, &ost)) {
+                return false;
+            }
+            if (ost.kind == SK_REAL && type_is_ref_id(s, ost.type)) {
+                if (!type_is_ref_mut_id(s, ost.type)) {
+                    diag_set(s->diag, E0404, target->span.offset, NULL);
+                    return false;
+                }
+                *out_type = type_def(s, ost.type)->base;
+                set_real(target, *out_type);
+                return true;
+            }
+            if (ost.kind == SK_REAL && type_is_ptr_id(s, ost.type)) {
+                if (!s->unchecked_depth) {
+                    diag_set(s->diag, E0368,
+                             target->u.unary.op_offset,
+                             "raw pointer write requires an unchecked block");
+                    return false;
+                }
+                if (!type_is_ptr_mut_id(s, ost.type)) {
+                    diag_set(s->diag, E0404, target->span.offset,
+                             "cannot write through *T; use *mut T");
+                    return false;
+                }
+                *out_type = type_def(s, ost.type)->base;
+                set_real(target, *out_type);
+                return true;
+            }
+            diag_set(s->diag, E0329, target->u.unary.op_offset, NULL);
+            return false;
+        }
     }
     default:
         internal_error_fatal("invalid assignment target");
@@ -7361,6 +7852,22 @@ static bool check_assign(Sema *s, Stmt *st) {
         }
     }
     if (st->u.assign.is_compound) {
+        if (type_is_ptr_id(s, target_type)) {
+            if (!s->unchecked_depth) {
+                diag_set(s->diag, E0368, st->u.assign.op_offset,
+                         "pointer arithmetic requires an unchecked block");
+                return false;
+            }
+            if (st->u.assign.op != BIN_ADD && st->u.assign.op != BIN_SUB) {
+                diag_set(s->diag, E0314, st->u.assign.op_offset, NULL);
+                return false;
+            }
+            if (!check_expr(s, st->u.assign.value, TID_I64, E0314,
+                            st->u.assign.op_offset)) {
+                return false;
+            }
+            st->u.assign.temp_slot = alloc_slot(s, TID_I64);
+        } else {
         TypeKind tk = type_kind(s, target_type);
         bool tgt_float = typekind_is_float(tk);
         if (!type_is_integer_id(s, target_type) && !tgt_float) {
@@ -7391,6 +7898,7 @@ static bool check_assign(Sema *s, Stmt *st) {
                    st->u.assign.target->u.unary.op == UNARY_DEREF) {
             st->u.assign.temp_slot2 = alloc_slot(
                 s, st->u.assign.target->u.unary.operand->resolved_type);
+        }
         }
     } else {
         if (!check_expr(s, st->u.assign.value, target_type, E0311,
@@ -8723,6 +9231,31 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
                          "returned reference must derive from a reference parameter");
                 return false;
             }
+        } else if (type_is_slice_id(s, s->cur_ret)) {
+            Expr *root = unwrap_group_expr(st->u.return_s.value);
+            bool ok = false;
+            if (root != NULL && root->kind == EX_ARRAY_LIT) {
+                ok = true;
+            } else if (root != NULL && root->kind == EX_VAR &&
+                       type_is_slice_id(s, root->resolved_type) &&
+                       ref_slot_external(s, root->local_slot)) {
+                ok = true;
+            } else if (root != NULL && root->kind == EX_SLICE) {
+                Expr *base = root->u.slice.base;
+                if (base != NULL && base->kind == EX_VAR &&
+                    type_is_slice_id(s, base->resolved_type) &&
+                    ref_slot_external(s, base->local_slot)) {
+                    ok = true;
+                } else if (base != NULL && base->kind == EX_ARRAY_LIT) {
+                    ok = true;
+                }
+            }
+            if (!ok) {
+                diag_set(s->diag, E0408,
+                         st->u.return_s.value->span.offset,
+                         "returned slice must derive from a slice parameter or slice literal");
+                return false;
+            }
         }
         return true;
     case ST_BREAK:
@@ -8797,7 +9330,12 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
                 return false;
             }
         }
-        return check_stmt(s, st->u.unchecked_s.body);
+        s->unchecked_depth++;
+        {
+            bool ok = check_stmt(s, st->u.unchecked_s.body);
+            s->unchecked_depth--;
+            return ok;
+        }
     }
     case ST_EMPTY:
         return true;
@@ -10562,6 +11100,7 @@ static bool body_pass(Sema *s) {
         s->loop_top = 0;
         s->defer_top = 0;
         s->goto_top = 0;
+        s->unchecked_depth = 0;
         s->scope_count = 0;
         s->contract_mode = false;
         s->contract_ensures = false;
@@ -10584,7 +11123,7 @@ static bool body_pass(Sema *s) {
         for (pi = 0; pi < fn->nparams; pi++) {
             TypeId t = fn->params[pi].type.resolved;
             uint32_t slot = alloc_slot(s, t);
-            if (type_is_ref_id(s, t)) {
+            if (type_is_ref_like_id(s, t)) {
                 set_ref_slot_external(s, slot, true);
             }
             scope_add(s, &s->scopes[s->scope_count - 1],

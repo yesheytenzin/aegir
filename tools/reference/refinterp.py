@@ -141,6 +141,7 @@ DIAG_BASE = {
     "E0365": "invalid trait implementation or method",
     "E0366": "unsupported trait or generic constraint form",
     "E0367": "recursive trait constraint",
+    "E0368": "operation requires unchecked",
 }
 
 BUILTIN_SIGS = {
@@ -187,6 +188,7 @@ BUILTIN_SIGS = {
 
 BUILTIN_NAMES = set(BUILTIN_SIGS) | {
     "slot_load", "slot_store", "slot_get_opt", "slot_try_push",
+    "slice_len",
 }
 
 INT_TYPES = ("i32", "i64", "u32", "u64")
@@ -439,7 +441,7 @@ class Lexer:
                 continue
             two = data[self.i:self.i + 2]
             if two in (b"==", b"!=", b"<=", b">=", b"&&", b"||", b"::", b"=>",
-                       b"+=", b"-=", b"*=", b"/=", b"%=", b"<<", b">>",
+                       b"..", b"+=", b"-=", b"*=", b"/=", b"%=", b"<<", b">>",
                        b"&=", b"|=", b"^="):
                 self.i += 2
                 self.col += 2
@@ -822,10 +824,12 @@ class Lexer:
 
 class TypeRef:
     __slots__ = ("is_ref", "ref_mut", "is_builtin", "name", "token",
-                 "start_tok", "resolved", "type_args", "array_len")
+                 "start_tok", "resolved", "type_args", "array_len",
+                 "is_slice", "is_ptr", "ptr_mut")
 
     def __init__(self, is_ref, ref_mut, is_builtin, name, token, start_tok,
-                 type_args=None, array_len=0):
+                 type_args=None, array_len=0, is_slice=False, is_ptr=False,
+                 ptr_mut=False):
         self.is_ref = is_ref
         self.ref_mut = ref_mut
         self.is_builtin = is_builtin
@@ -835,10 +839,33 @@ class TypeRef:
         self.resolved = None
         self.type_args = type_args if type_args is not None else []
         self.array_len = array_len
+        self.is_slice = is_slice
+        self.is_ptr = is_ptr
+        self.ptr_mut = ptr_mut
 
 
 def is_ref_type(t):
     return isinstance(t, tuple) and t[0] in ("&", "&mut")
+
+
+def is_slice_type(t):
+    return isinstance(t, tuple) and t[0] == "slice"
+
+
+def is_slice_mut_type(t):
+    return is_slice_type(t) and t[2]
+
+
+def is_ptr_type(t):
+    return isinstance(t, tuple) and t[0] == "ptr"
+
+
+def is_ptr_mut_type(t):
+    return is_ptr_type(t) and t[2]
+
+
+def is_ref_like_type(t):
+    return is_ref_type(t) or is_slice_type(t)
 
 
 def is_array_type(t):
@@ -879,11 +906,14 @@ def is_copy_value_type(t):
     if t in ("bool", "i32", "i64", "u32", "u64", "f32", "f64", "str",
              "chan", "mutex", "atomic", "buf"):
         return True
+    if is_ref_like_type(t) or is_ptr_type(t):
+        return True
     return is_array_type(t)
 
 
 def is_send_type(t, structs=None, enums=None, seen=None):
-    if t is None or is_ref_type(t) or t in ("Thread", "void", "buf"):
+    if (t is None or is_ref_like_type(t) or is_ptr_type(t) or
+            t in ("Thread", "void", "buf")):
         return False
     if is_array_type(t):
         return is_send_type(t[1], structs, enums, seen)
@@ -1467,13 +1497,14 @@ class Borrow(Expr):
 
 
 class Cast(Expr):
-    __slots__ = ("operand", "as_tok", "type_ref")
+    __slots__ = ("operand", "as_tok", "type_ref", "null_ptr")
 
     def __init__(self, operand, as_tok, type_ref):
         super().__init__(operand.pos)
         self.operand = operand
         self.as_tok = as_tok
         self.type_ref = type_ref
+        self.null_ptr = False
 
 
 class TryExpr(Expr):
@@ -1528,6 +1559,22 @@ class Index(Expr):
         self.sym = None
         self.array_type = None
         self.str_index = False
+
+
+class SliceExpr(Expr):
+    __slots__ = ("base", "lo", "hi", "bracket_tok", "dotdot_tok",
+                 "array_type", "slice_from_array", "base_sym")
+
+    def __init__(self, base, lo, hi, bracket_tok, dotdot_tok):
+        super().__init__(base.pos)
+        self.base = base
+        self.lo = lo
+        self.hi = hi
+        self.bracket_tok = bracket_tok
+        self.dotdot_tok = dotdot_tok
+        self.array_type = None
+        self.slice_from_array = False
+        self.base_sym = None
 
 
 class ArrayLit(Expr):
@@ -1728,22 +1775,50 @@ class Parser:
         start = self.cur
         is_ref = False
         ref_mut = False
-        if start.is_punct("&"):
+        is_ptr = False
+        ptr_mut = False
+        if start.is_punct("*"):
+            is_ptr = True
+            self.advance()
+            if self.cur.is_kw("mut"):
+                ptr_mut = True
+                self.advance()
+        elif start.is_punct("&"):
             is_ref = True
             self.advance()
             if self.cur.is_kw("mut"):
                 ref_mut = True
                 self.advance()
+            if self.cur.is_punct("["):
+                self.advance()
+                elem = self.parse_type()
+                if (elem.is_ref or elem.is_slice or elem.is_ptr or
+                        elem.array_len):
+                    self.error("E0343", elem.start_tok,
+                               detail="slice element type must be a Copy scalar")
+                if not self.cur.is_punct("]"):
+                    self.error("E0202", detail="expected ']'")
+                self.advance()
+                if self.cur.is_punct("["):
+                    self.error("E0343", self.cur,
+                               detail="slice types cannot have array suffixes")
+                return TypeRef(True, ref_mut, elem.is_builtin, elem.name,
+                               elem.token, start, is_slice=True)
         tok = self.cur
         if tok.kind == "TYPE":
             self.advance()
-            tr = TypeRef(is_ref, ref_mut, True, tok.text, tok, start)
+            tr = TypeRef(is_ref, ref_mut, True, tok.text, tok, start,
+                         is_ptr=is_ptr, ptr_mut=ptr_mut)
         elif tok.kind == "IDENT":
             self.advance()
-            tr = TypeRef(is_ref, ref_mut, False, tok.text, tok, start)
+            tr = TypeRef(is_ref, ref_mut, False, tok.text, tok, start,
+                         is_ptr=is_ptr, ptr_mut=ptr_mut)
         else:
             self.error("E0202", tok, detail="expected type")
         if self.cur.is_punct("["):
+            if is_ptr:
+                self.error("E0343", self.cur,
+                           detail="pointer types cannot have array or type-argument suffixes")
             if tok.kind == "IDENT" and self.peek(1).kind != "INT":
                 tr.type_args = self.parse_type_args()
                 if self.cur.is_punct("[") and self.peek(1).kind != "INT":
@@ -1785,7 +1860,8 @@ class Parser:
         return False
 
     def is_type_start(self, tok):
-        return tok.kind in ("TYPE", "IDENT") or tok.is_punct("&")
+        return (tok.kind in ("TYPE", "IDENT") or tok.is_punct("&") or
+                tok.is_punct("*"))
 
     def parse_program(self):
         funcs = []
@@ -2165,10 +2241,33 @@ class Parser:
         n = len(toks)
         if i >= n:
             return False
-        if toks[i].is_punct("&"):
+        if toks[i].is_punct("*"):
             i += 1
             if i < n and toks[i].is_kw("mut"):
                 i += 1
+        elif toks[i].is_punct("&"):
+            i += 1
+            if i < n and toks[i].is_kw("mut"):
+                i += 1
+            if i < n and toks[i].is_punct("["):
+                depth = 0
+                while i < n:
+                    if toks[i].is_punct("["):
+                        depth += 1
+                    elif toks[i].is_punct("]"):
+                        depth -= 1
+                        i += 1
+                        if depth == 0:
+                            break
+                        continue
+                    elif toks[i].kind == "EOF":
+                        return False
+                    i += 1
+                if i + 1 >= n:
+                    return False
+                return (toks[i].kind == "IDENT" and
+                        (toks[i + 1].is_punct("=") or
+                         toks[i + 1].is_punct("(")))
         if i >= n or (toks[i].kind != "TYPE" and toks[i].kind != "IDENT"):
             return False
         i += 1
@@ -2317,7 +2416,7 @@ class Parser:
         if isinstance(e, Index):
             return self.is_syntax_lvalue(e.base)
         if isinstance(e, Unary) and e.op == "*":
-            return isinstance(e.operand, Var)
+            return True
         return False
 
     def is_compound_op(self, tok):
@@ -2706,6 +2805,12 @@ class Parser:
             else:
                 lb = self.advance()
                 idx = self.parse_expression(depth + 1)
+                if self.cur.is_punct(".."):
+                    dd = self.advance()
+                    hi = self.parse_expression(depth + 1)
+                    self.expect_punct("]")
+                    e = SliceExpr(e, idx, hi, lb, dd)
+                    continue
                 self.expect_punct("]")
                 e = Index(e, idx, lb)
         return e
@@ -3243,6 +3348,7 @@ class Sema:
         self.traits = {}
         self.impls = []
         self.impl_method_instances = {}
+        self.unchecked_depth = 0
 
     def fail(self, code, line, col, detail=None):
         fail(code, line, col, detail)
@@ -3635,6 +3741,32 @@ class Sema:
         return inst.typ
 
     def resolve_type_ref(self, tr, allow_ref, allow_void, scalar_only):
+        if tr.is_slice:
+            if not allow_ref:
+                self.fail_tok("E0327", tr.start_tok)
+            elem_tr = TypeRef(False, False, tr.is_builtin, tr.name,
+                              tr.token, tr.token, type_args=tr.type_args,
+                              array_len=tr.array_len)
+            elem = self.resolve_type_ref(elem_tr, False, False, False)
+            if elem == "void":
+                self.fail_tok("E0319", tr.token)
+            if not is_scalar_type(elem):
+                self.fail_tok("E0343", tr.token,
+                              detail="slice element type must be a Copy scalar or str")
+            tr.resolved = ("slice", elem, tr.ref_mut)
+            return tr.resolved
+        if tr.is_ptr:
+            elem_tr = TypeRef(False, False, tr.is_builtin, tr.name,
+                              tr.token, tr.token, type_args=tr.type_args,
+                              array_len=tr.array_len)
+            elem = self.resolve_type_ref(elem_tr, False, False, False)
+            if elem == "void":
+                self.fail_tok("E0319", tr.token)
+            if not is_scalar_type(elem):
+                self.fail_tok("E0343", tr.token,
+                              detail="pointer target type must be a Copy scalar or str")
+            tr.resolved = ("ptr", elem, tr.ptr_mut)
+            return tr.resolved
         if tr.is_ref and not allow_ref:
             self.fail_tok("E0327", tr.start_tok)
         bound = self.tbind[-1] if self.tbind else {}
@@ -5544,6 +5676,7 @@ class Sema:
         self.contract_mode = False
         self.contract_ensures = False
         self.contract_fn = None
+        self.unchecked_depth = 0
         fn.result_sym = None
         fn.old_syms = {}
         for p in fn.params:
@@ -5551,7 +5684,7 @@ class Sema:
             self.borrow_s[p.sym.id] = 0
             self.borrow_m[p.sym.id] = 0
             self.scopes[0][p.name_tok.text] = p.sym
-            if is_ref_type(getattr(p, "resolved_type", None)):
+            if is_ref_like_type(getattr(p, "resolved_type", None)):
                 self.ref_external[p.sym.id] = True
         for cl in fn.clauses:
             self.check_contract_clause(fn, cl, True, cl.kind == "ensures")
@@ -5741,6 +5874,29 @@ class Sema:
                             self.fail_pos(
                                 "E0408", item.expr.pos,
                                 detail="returned reference must derive from a reference parameter")
+                    elif is_slice_type(ret):
+                        root = item.expr
+                        while isinstance(root, Group):
+                            root = root.inner
+                        ok = isinstance(root, ArrayLit)
+                        if isinstance(root, Var):
+                            sym, kind = self.lookup_lexical(root.name)
+                            ok = (kind == "sym" and
+                                  is_slice_type(sym.typ) and
+                                  self.ref_external.get(sym.id, False))
+                        elif isinstance(root, SliceExpr):
+                            base = root.base
+                            if isinstance(base, Var):
+                                sym, kind = self.lookup_lexical(base.name)
+                                ok = (kind == "sym" and
+                                      is_slice_type(sym.typ) and
+                                      self.ref_external.get(sym.id, False))
+                            elif isinstance(base, ArrayLit):
+                                ok = True
+                        if not ok:
+                            self.fail_pos(
+                                "E0408", item.expr.pos,
+                                detail="returned slice must derive from a slice parameter or slice literal")
         elif isinstance(item, BreakStmt):
             self.check_jump_label(item)
         elif isinstance(item, ContinueStmt):
@@ -5768,7 +5924,11 @@ class Sema:
             if any(c < 0x20 or c == 0x7F for c in item.proof):
                 self.fail_tok("E0350", item.proof_tok,
                               detail="unchecked annotation must be printable")
-            self.check_block(item.body)
+            self.unchecked_depth += 1
+            try:
+                self.check_block(item.body)
+            finally:
+                self.unchecked_depth -= 1
         elif isinstance(item, EmptyStmt):
             pass
         elif isinstance(item, MatchStmt):
@@ -5833,12 +5993,53 @@ class Sema:
             else:
                 self.fail_pos("E0408", decl.init.pos,
                               detail="reference local initializer must be a borrow expression or a reference variable")
+        elif is_slice_type(T):
+            root = decl.init
+            while isinstance(root, Group):
+                root = root.inner
+            if isinstance(root, Borrow):
+                op = root.operand
+                sym = None
+                if isinstance(op, Var):
+                    sym = op.sym
+                elif isinstance(op, SliceExpr) and op.slice_from_array:
+                    sym = op.base_sym
+                if sym is None:
+                    self.fail_pos("E0408", decl.init.pos,
+                                  detail="slice local initializer must borrow a local fixed array or use a slice literal")
+                self.mark_lexical_borrow(sym.id, root.is_mut)
+                external = False
+            elif isinstance(root, ArrayLit):
+                external = True
+            elif isinstance(root, SliceExpr):
+                base = root.base
+                if (not isinstance(base, Var) or base.sym is None or
+                        not is_slice_type(base.sym.typ)):
+                    self.fail_pos("E0408", decl.init.pos,
+                                  detail="slice local initializer must derive from a local slice variable")
+                if is_slice_mut_type(base.sym.typ):
+                    self.mark_lexical_borrow(base.sym.id, True)
+                external = self.ref_external.get(base.sym.id, False)
+            elif isinstance(root, Var):
+                if is_slice_mut_type(T):
+                    self.fail_pos("E0402", decl.init.pos,
+                                  detail="cannot copy a mutable slice; borrow or slice directly")
+                src, skind = self.lookup_lexical(root.name)
+                if (skind != "sym" or src is None or
+                        not is_slice_type(src.typ) or
+                        is_slice_mut_type(src.typ)):
+                    self.fail_pos("E0408", decl.init.pos,
+                                  detail="slice local initializer must be a slice variable")
+                external = self.ref_external.get(src.id, False)
+            else:
+                self.fail_pos("E0408", decl.init.pos,
+                              detail="slice local initializer must be a borrow, slice literal, or slice variable")
         sym = Symbol(name, T)
         decl.sym = sym
         self.live[sym.id] = True
         self.borrow_s[sym.id] = 0
         self.borrow_m[sym.id] = 0
-        if is_ref_type(T):
+        if is_ref_like_type(T):
             self.ref_external[sym.id] = external
         scope[name] = sym
 
@@ -5859,6 +6060,14 @@ class Sema:
 
     def check_assign_rhs(self, target, target_type, rhs, stmt):
         if stmt.op is not None:
+            if is_ptr_type(target_type):
+                if self.unchecked_depth == 0:
+                    self.fail_tok("E0368", stmt.op_tok,
+                                  detail="pointer arithmetic requires an unchecked block")
+                if stmt.op not in ("+", "-"):
+                    self.fail_tok("E0314", stmt.op_tok)
+                self.check(rhs, "i64", "E0314")
+                return
             if is_float_type(target_type):
                 if stmt.op not in ("+", "-", "*", "/"):
                     self.fail_tok("E0314", stmt.op_tok)
@@ -5907,8 +6116,10 @@ class Sema:
                     self.fail_tok("E0316", target.tok)
                 self.fail_tok("E0310", target.tok)
             self.defer_check_ref(sym, target.tok)
-            if is_ref_type(sym.typ):
-                self.fail_tok("E0406", target.tok)
+            if is_ref_like_type(sym.typ):
+                self.fail_tok("E0406", target.tok,
+                              detail="cannot assign to a slice binding"
+                              if is_slice_type(sym.typ) else None)
             if self.borrow_s.get(sym.id, 0) > 0 or self.borrow_m.get(sym.id, 0) > 0:
                 self.fail_tok("E0403", target.tok)
             self.check_assign_rhs(target, sym.typ, rhs, stmt)
@@ -6041,11 +6252,15 @@ class Sema:
                     self.fail_tok("E0316", base.tok)
                 self.fail_tok("E0310", base.tok)
             self.defer_check_ref(root, base.tok)
-            if not is_array_type(root.typ):
+            if is_slice_type(root.typ):
+                if not is_slice_mut_type(root.typ):
+                    self.fail_tok("E0404", base.tok,
+                                  detail="cannot write through a shared slice")
+            elif not is_array_type(root.typ):
                 self.fail_tok("E0344", target.bracket_tok,
-                              detail="index assignment requires an array variable")
+                              detail="index assignment requires an array or slice variable")
             if self.borrow_s.get(root.id, 0) > 0 or self.borrow_m.get(root.id, 0) > 0:
-                self.fail_tok("E0403", target.tok)
+                self.fail_tok("E0403", base.tok)
             self.check(target.idx, "i64", "E0344")
             elem = root.typ[1]
             self.check_assign_rhs(target, elem, rhs, stmt)
@@ -6057,45 +6272,88 @@ class Sema:
             return
         if isinstance(target, Unary) and target.op == "*":
             op = target.operand
-            if not isinstance(op, Var):
-                self.fail_tok("E0329", target.tok)
-            sym, kind = self.lookup_lexical(op.name)
-            if kind != "sym":
-                if kind == "const":
-                    self.fail_tok("E0329", target.tok)
-                gd = self.globals.get(op.name) if kind is None else None
-                if gd is not None:
-                    if gd.ref_borrowed or gd.ref_borrowed_mut:
-                        self.fail_tok("E0402", op.tok,
-                                      detail="global is borrowed by a reference global")
-                    if not is_ref_type(gd.typ):
+            if isinstance(op, Var):
+                sym, kind = self.lookup_lexical(op.name)
+                if kind != "sym":
+                    if kind == "const":
                         self.fail_tok("E0329", target.tok)
-                    if gd.typ[0] != "&mut":
-                        self.fail_tok("E0404", target.tok)
-                    base_t = gd.typ[1]
+                    gd = self.globals.get(op.name) if kind is None else None
+                    if gd is not None:
+                        if gd.ref_borrowed or gd.ref_borrowed_mut:
+                            self.fail_tok("E0402", op.tok,
+                                          detail="global is borrowed by a reference global")
+                        if is_ptr_type(gd.typ):
+                            if self.unchecked_depth == 0:
+                                self.fail_tok("E0368", target.tok,
+                                              detail="raw pointer write requires an unchecked block")
+                            if not is_ptr_mut_type(gd.typ):
+                                self.fail_tok("E0404", target.tok,
+                                              detail="cannot write through *T; use *mut T")
+                            base_t = gd.typ[1]
+                            self.check_assign_rhs(target, base_t, rhs, stmt)
+                            op.is_global = True
+                            op.typ = gd.typ
+                            op.sym = None
+                            target.sym = None
+                            target.typ = base_t
+                            return
+                        if not is_ref_type(gd.typ):
+                            self.fail_tok("E0329", target.tok)
+                        if gd.typ[0] != "&mut":
+                            self.fail_tok("E0404", target.tok)
+                        base_t = gd.typ[1]
+                        self.check_assign_rhs(target, base_t, rhs, stmt)
+                        op.is_global = True
+                        op.typ = gd.typ
+                        op.sym = None
+                        target.sym = None
+                        target.typ = base_t
+                        return
+                    if kind is None and self.in_function_namespace(op.name):
+                        self.fail_tok("E0316", op.tok)
+                    self.fail_tok("E0310", op.tok)
+                self.defer_check_ref(sym, op.tok)
+                if is_ptr_type(sym.typ):
+                    if self.unchecked_depth == 0:
+                        self.fail_tok("E0368", target.tok,
+                                      detail="raw pointer write requires an unchecked block")
+                    if not is_ptr_mut_type(sym.typ):
+                        self.fail_tok("E0404", target.tok,
+                                      detail="cannot write through *T; use *mut T")
+                    base_t = sym.typ[1]
                     self.check_assign_rhs(target, base_t, rhs, stmt)
-                    op.is_global = True
-                    op.typ = gd.typ
-                    op.sym = None
-                    target.sym = None
+                    target.sym = sym
                     target.typ = base_t
+                    op.sym = sym
+                    op.typ = sym.typ
                     return
-                if kind is None and self.in_function_namespace(op.name):
-                    self.fail_tok("E0316", op.tok)
-                self.fail_tok("E0310", op.tok)
-            self.defer_check_ref(sym, op.tok)
-            if not is_ref_type(sym.typ):
+                if not is_ref_type(sym.typ):
+                    self.fail_tok("E0329", target.tok)
+                if sym.typ[0] == "&":
+                    self.fail_tok("E0404", target.tok)
+                if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
+                    self.fail_tok("E0402", target.tok)
+                base_t = sym.typ[1]
+                self.check_assign_rhs(target, base_t, rhs, stmt)
+                target.sym = sym
+                target.typ = base_t
+                op.sym = sym
+                op.typ = sym.typ
+                return
+            r = self.synth(op)
+            if r[0] != "real" or not is_ptr_type(r[1]):
                 self.fail_tok("E0329", target.tok)
-            if sym.typ[0] == "&":
-                self.fail_tok("E0404", target.tok)
-            if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
-                self.fail_tok("E0402", target.tok)
-            base_t = sym.typ[1]
+            if self.unchecked_depth == 0:
+                self.fail_tok("E0368", target.tok,
+                              detail="raw pointer write requires an unchecked block")
+            if not is_ptr_mut_type(r[1]):
+                self.fail_tok("E0404", target.tok,
+                              detail="cannot write through *T; use *mut T")
+            base_t = r[1][1]
             self.check_assign_rhs(target, base_t, rhs, stmt)
-            target.sym = sym
+            op.typ = r[1]
+            target.sym = None
             target.typ = base_t
-            op.sym = sym
-            op.typ = sym.typ
             return
         self.fail_tok("E0310", target.tok)
 
@@ -6301,7 +6559,8 @@ class Sema:
                 self.fail_tok(self.const_error, e.method_tok,
                               detail="method calls are not a compile-time constant")
             if isinstance(e, (Field, VariantCtor, StructLit, Borrow, Spawn,
-                              Index, ArrayLit, TryExpr, MatchExpr)):
+                              Index, ArrayLit, TryExpr, MatchExpr,
+                              SliceExpr)):
                 self.fail_pos(self.const_error, e.pos,
                               detail="expression is not a compile-time constant")
             if isinstance(e, Interp):
@@ -6484,6 +6743,21 @@ class Sema:
             if e.op in ("+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"):
                 lr = self.synth(e.left)
                 rr = self.synth(e.right)
+                if lr[0] == "real" and is_ptr_type(lr[1]):
+                    if e.op not in ("+", "-"):
+                        self.fail_tok("E0314", e.tok)
+                    if self.unchecked_depth == 0:
+                        self.fail_tok("E0368", e.tok,
+                                      detail="pointer arithmetic requires an unchecked block")
+                    if rr[0] == "real":
+                        if rr[1] != "i64":
+                            self.fail_tok("E0314", e.tok)
+                    elif rr[0] in ("lit", "untyped"):
+                        self.check(e.right, "i64", "E0314")
+                    else:
+                        self.fail_tok("E0314", e.tok)
+                    e.typ = lr[1]
+                    return ("real", lr[1])
                 lf = self.is_floatlike(lr)
                 rf = self.is_floatlike(rr)
                 if lf or rf:
@@ -6557,28 +6831,39 @@ class Sema:
             return self.synth_field(e)
         if isinstance(e, Borrow):
             op = e.operand
-            if not isinstance(op, Var):
+            ranged = False
+            base_var = op
+            if isinstance(op, SliceExpr):
+                ranged = True
+                base_var = op.base
+            if not isinstance(base_var, Var):
                 self.fail_tok("E0405", e.amp_tok)
-            sym, kind = self.lookup_lexical(op.name)
+            sym, kind = self.lookup_lexical(base_var.name)
             if kind == "const":
                 self.fail_tok("E0405", e.amp_tok,
                               detail="cannot borrow a constant")
             if kind is None:
-                if op.name in self.consts:
+                if base_var.name in self.consts:
                     self.fail_tok("E0405", e.amp_tok,
                                   detail="cannot borrow a constant")
-                gd = self.globals.get(op.name)
+                gd = self.globals.get(base_var.name)
                 if gd is not None:
+                    if ranged:
+                        self.fail_tok("E0405", e.amp_tok,
+                                      detail="slice range borrow requires a fixed array local")
+                    if is_array_type(gd.typ):
+                        self.fail_tok("E0405", e.amp_tok,
+                                      detail="cannot borrow a global array as a slice")
                     if (self.in_global_init and
-                            self.allow_global_borrow_init == op.name):
-                        if is_ref_type(gd.typ):
+                            self.allow_global_borrow_init == base_var.name):
+                        if is_ref_type(gd.typ) or is_slice_type(gd.typ):
                             self.fail_tok("E0405", e.amp_tok)
-                        op.is_global = True
-                        op.typ = gd.typ
+                        base_var.is_global = True
+                        base_var.typ = gd.typ
                         rtyp = ("&mut" if e.is_mut else "&", gd.typ)
                         e.typ = rtyp
                         return ("real", rtyp)
-                    if is_ref_type(gd.typ):
+                    if is_ref_type(gd.typ) or is_slice_type(gd.typ):
                         self.fail_tok("E0405", e.amp_tok,
                                       detail="cannot borrow a reference global")
                     if self.has_spawn:
@@ -6587,7 +6872,7 @@ class Sema:
                     if gd.ref_borrowed or gd.ref_borrowed_mut:
                         self.fail_tok("E0402", e.amp_tok,
                                       detail="global is borrowed by a reference global")
-                    bid = ("global", op.name)
+                    bid = ("global", base_var.name)
                     if e.is_mut:
                         if self.borrow_m.get(bid, 0) > 0 or self.borrow_s.get(bid, 0) > 0:
                             self.fail_tok("E0402", e.amp_tok)
@@ -6595,19 +6880,19 @@ class Sema:
                         if self.borrow_m.get(bid, 0) > 0:
                             self.fail_tok("E0402", e.amp_tok)
                     self.mark_borrow(bid, e.is_mut)
-                    op.is_global = True
-                    op.typ = gd.typ
+                    base_var.is_global = True
+                    base_var.typ = gd.typ
                     rtyp = ("&mut" if e.is_mut else "&", gd.typ)
                     e.typ = rtyp
                     return ("real", rtyp)
-                if self.in_function_namespace(op.name):
-                    self.fail_tok("E0316", op.tok)
-                self.fail_tok("E0301", op.tok)
-            self.defer_check_ref(sym, op.tok)
-            if is_ref_type(sym.typ):
+                if self.in_function_namespace(base_var.name):
+                    self.fail_tok("E0316", base_var.tok)
+                self.fail_tok("E0301", base_var.tok)
+            self.defer_check_ref(sym, base_var.tok)
+            if is_ref_like_type(sym.typ):
                 self.fail_tok("E0405", e.amp_tok)
             if is_move_type(sym.typ) and not self.live.get(sym.id, True):
-                self.fail_tok("E0401", op.tok)
+                self.fail_tok("E0401", base_var.tok)
             if e.is_mut:
                 if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
                     self.fail_tok("E0402", e.amp_tok)
@@ -6615,9 +6900,25 @@ class Sema:
                 if self.borrow_m.get(sym.id, 0) > 0:
                     self.fail_tok("E0402", e.amp_tok)
             self.mark_borrow(sym.id, e.is_mut)
-            op.sym = sym
-            op.typ = sym.typ
-            rtyp = ("&mut" if e.is_mut else "&", sym.typ)
+            base_var.sym = sym
+            base_var.typ = sym.typ
+            if is_array_type(sym.typ):
+                rtyp = ("slice", sym.typ[1], e.is_mut)
+                if ranged:
+                    self.check(op.lo, "i64", "E0344")
+                    self.check(op.hi, "i64", "E0344")
+                    op.slice_from_array = True
+                    op.array_type = sym.typ
+                    op.base_sym = sym
+                    op.typ = rtyp
+                else:
+                    op.typ = sym.typ
+            else:
+                if ranged:
+                    self.fail_tok("E0405", e.amp_tok,
+                                  detail="slice range borrow requires a fixed array local")
+                rtyp = ("&mut" if e.is_mut else "&", sym.typ)
+                op.typ = sym.typ
             e.typ = rtyp
             return ("real", rtyp)
         if isinstance(e, Cast):
@@ -6671,10 +6972,13 @@ class Sema:
             return self.synth_variant(e)
         if isinstance(e, Spawn):
             return self.synth_spawn(e)
+        if isinstance(e, SliceExpr):
+            return self.synth_slice(e)
         if isinstance(e, Index):
             bst = self.synth(e.base)
             if bst[0] != "real" or not (is_array_type(bst[1]) or
-                                        bst[1] == "str"):
+                                        bst[1] == "str" or
+                                        is_slice_type(bst[1])):
                 self.fail_tok("E0344", e.bracket_tok)
             self.check(e.idx, "i64", "E0344")
             e.sym = None
@@ -6744,24 +7048,61 @@ class Sema:
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0301", op.tok)
             self.defer_check_ref(sym, op.tok)
-            if not is_ref_type(sym.typ):
+            if is_ptr_type(sym.typ):
+                if self.unchecked_depth == 0:
+                    self.fail_tok("E0368", e.tok,
+                                  detail="raw pointer dereference requires an unchecked block")
+                base = sym.typ[1]
+                op.sym = sym
+                op.typ = sym.typ
+                e.sym = sym
+            elif is_ref_type(sym.typ):
+                if self.borrow_m.get(sym.id, 0) > 0:
+                    self.fail_tok("E0402", e.tok)
+                base = sym.typ[1]
+                op.sym = sym
+                op.typ = sym.typ
+                e.sym = sym
+            else:
                 self.fail_tok("E0329", e.tok)
-            if self.borrow_m.get(sym.id, 0) > 0:
-                self.fail_tok("E0402", e.tok)
-            base = sym.typ[1]
-            op.sym = sym
-            op.typ = sym.typ
-            e.sym = sym
         else:
             r = self.synth(op)
-            if r[0] != "real" or not is_ref_type(r[1]):
+            if r[0] != "real" or not (is_ref_type(r[1]) or
+                                       is_ptr_type(r[1])):
                 self.fail_tok("E0329", e.tok)
+            if is_ptr_type(r[1]) and self.unchecked_depth == 0:
+                self.fail_tok("E0368", e.tok,
+                              detail="raw pointer dereference requires an unchecked block")
             base = r[1][1]
             e.sym = None
         if not is_copy_value_type(base) and not is_ref_type(base):
             self.fail_tok("E0407", e.tok)
         e.typ = base
         return ("real", base)
+
+    def synth_slice(self, e):
+        r = self.synth(e.base)
+        if r[0] != "real":
+            self.fail_tok("E0344", e.bracket_tok)
+        bt = r[1]
+        if is_array_type(bt):
+            self.fail_tok("E0344", e.bracket_tok,
+                          detail="fixed array slicing requires an explicit '&' or '&mut'")
+        if not is_slice_type(bt):
+            self.fail_tok("E0344", e.bracket_tok,
+                          detail="slice range requires a slice value")
+        self.check(e.lo, "i64", "E0344")
+        self.check(e.hi, "i64", "E0344")
+        if is_slice_mut_type(bt) and isinstance(e.base, Var):
+            sym = e.base.sym
+            if sym is not None:
+                if (self.borrow_m.get(sym.id, 0) > 0 or
+                        self.borrow_s.get(sym.id, 0) > 0):
+                    self.fail_tok("E0402", e.bracket_tok)
+                self.mark_borrow(sym.id, True)
+        e.typ = bt
+        e.array_type = bt
+        return ("real", bt)
 
     def synth_field(self, e):
         base = e.base
@@ -6877,6 +7218,26 @@ class Sema:
     def synth_cast(self, e):
         r = self.synth(e.operand)
         target = self.resolve_type_ref(e.type_ref, False, True, False)
+        if is_ptr_type(target):
+            if self.unchecked_depth == 0:
+                self.fail_tok("E0368", e.as_tok,
+                              detail="raw pointer creation requires an unchecked block")
+            if r[0] == "lit" and r[1] == 0:
+                e.operand.typ = "i64"
+                e.null_ptr = True
+            elif r[0] == "real" and (is_ref_type(r[1]) or
+                                     is_slice_type(r[1])):
+                sk = r[1]
+                if sk[1] != target[1]:
+                    self.fail_tok("E0324", e.as_tok)
+                src_mut = (sk[0] in ("&mut",) or is_slice_mut_type(sk))
+                if is_ptr_mut_type(target) and not src_mut:
+                    self.fail_tok("E0324", e.as_tok)
+                e.operand.typ = sk
+            else:
+                self.fail_tok("E0324", e.as_tok)
+            e.typ = target
+            return ("real", target)
         if not (is_int_type(target) or is_float_type(target)):
             self.fail_tok("E0324", e.as_tok)
         if r[0] == "lit":
@@ -6948,6 +7309,25 @@ class Sema:
         return ("real", tid)
 
     def check_ref_argument(self, arg, ptype):
+        if is_slice_type(ptype):
+            if isinstance(arg, Var):
+                sym, kind = self.lookup_lexical(arg.name)
+                if (kind == "sym" and sym is not None and
+                        sym.typ == ptype and is_slice_type(sym.typ)):
+                    if is_slice_mut_type(ptype):
+                        if (self.borrow_m.get(sym.id, 0) > 0 or
+                                self.borrow_s.get(sym.id, 0) > 0):
+                            self.fail_tok("E0402", arg.tok)
+                        self.mark_borrow(sym.id, True)
+                    else:
+                        if self.borrow_m.get(sym.id, 0) > 0:
+                            self.fail_tok("E0402", arg.tok)
+                        self.mark_borrow(sym.id, False)
+                    arg.sym = sym
+                    arg.typ = sym.typ
+                    return
+            self.check(arg, ptype, "E0306")
+            return
         want_mut = ptype[0] == "&mut"
         base = ptype[1]
         if isinstance(arg, Borrow):
@@ -7037,6 +7417,19 @@ class Sema:
         return T in ("bool", "i32", "i64", "u32", "u64", "f32", "f64", "str")
 
     def synth_call(self, e):
+        if e.name == "slice_len":
+            if e.type_args:
+                self.fail_tok("E0342", e.tok,
+                              detail="slice_len takes no type arguments")
+            if len(e.args) != 1:
+                self.fail_tok("E0305", e.tok)
+            r = self.synth(e.args[0])
+            if r[0] != "real" or not is_slice_type(r[1]):
+                self.fail_pos("E0306", e.args[0].pos,
+                              detail="slice_len requires a slice argument")
+            e.resolved_name = "slice_len"
+            e.typ = "i64"
+            return ("real", "i64")
         if e.name in ("slot_load", "slot_store"):
             if len(e.type_args) != 1:
                 self.fail_tok("E0342", e.tok,
@@ -7123,11 +7516,11 @@ class Sema:
             self.fail_tok("E0305", e.tok)
         mark_n = len(self.marks)
         for arg, ptype in zip(e.args, param_types):
-            if is_ref_type(ptype):
+            if is_ref_like_type(ptype):
                 self.check_ref_argument(arg, ptype)
             else:
                 self.check(arg, ptype, "E0306")
-        if not is_ref_type(ret_type):
+        if not is_ref_like_type(ret_type):
             self.release_marks(mark_n)
         e.typ = ret_type
         return ("real", ret_type)
@@ -7200,12 +7593,18 @@ class Sema:
         return ("untyped",)
 
     def check_array_lit(self, e, T, C):
-        if not is_array_type(T):
+        if is_array_type(T):
+            elem, n = T[1], T[2]
+            if len(e.items) != n:
+                self.fail_tok("E0344", e.tok,
+                              detail="array literal length does not match array type")
+        elif is_slice_type(T):
+            elem = T[1]
+            if len(e.items) > 65536:
+                self.fail_tok("E0344", e.tok,
+                              detail="slice literal exceeds 65536 elements")
+        else:
             self.fail_pos(C, e.pos)
-        elem, n = T[1], T[2]
-        if len(e.items) != n:
-            self.fail_tok("E0344", e.tok,
-                          detail="array literal length does not match array type")
         for item in e.items:
             self.check(item, elem, C)
         e.array_type = T
@@ -7381,6 +7780,28 @@ class Ref:
     def __init__(self, cell, is_mut):
         self.cell = cell
         self.is_mut = is_mut
+
+
+class SliceVal:
+    __slots__ = ("data", "offset", "length", "is_mut")
+
+    def __init__(self, data, offset, length, is_mut):
+        self.data = data
+        self.offset = offset
+        self.length = length
+        self.is_mut = is_mut
+
+
+class PtrVal:
+    __slots__ = ("cell", "data", "index")
+
+    def __init__(self, cell=None, data=None, index=0):
+        self.cell = cell
+        self.data = data
+        self.index = index
+
+    def is_null(self):
+        return self.cell is None and self.data is None
 
 
 class StructVal:
@@ -7927,6 +8348,10 @@ def copy_value(v):
         return StructVal([copy_value(x) for x in v.fields])
     if isinstance(v, EnumVal):
         return EnumVal(v.tag, [copy_value(x) for x in v.payload])
+    if isinstance(v, SliceVal):
+        return SliceVal(v.data, v.offset, v.length, v.is_mut)
+    if isinstance(v, PtrVal):
+        return PtrVal(v.cell, v.data, v.index)
     if isinstance(v, list):
         return [copy_value(x) for x in v]
     return v
@@ -8412,8 +8837,21 @@ class Evaluator:
         else:
             raise AssertionError("unknown statement in evaluator")
 
+    def ptr_arith(self, p, n, is_sub):
+        if p.is_null():
+            self.trap("R0014", "null pointer dereference")
+        if is_sub and n == -(1 << 63):
+            self.trap("R0002", "integer overflow")
+        delta = -n if is_sub else n
+        idx = p.index + delta
+        if idx < -(1 << 63) or idx > (1 << 63) - 1:
+            self.trap("R0002", "integer overflow")
+        return PtrVal(p.cell, p.data, idx)
+
     def apply_compound(self, op, a, b, typ, tok):
         self.set_loc(tok.line, tok.col)
+        if is_ptr_type(typ):
+            return self.ptr_arith(a, b, op == "-")
         if typ in FLOAT_TYPES:
             return float_binop(op, a, b, typ)
         if op in ("&", "|", "^"):
@@ -8525,6 +8963,15 @@ class Evaluator:
                     root = root.cell.value
             idx = self.eval_expr(target.idx, env, depth)
             rhs = self.eval_expr(stmt.rhs, env, depth)
+            if isinstance(root, SliceVal):
+                if idx < 0 or idx >= root.length:
+                    self.trap("R0010", "array index out of bounds")
+                pos = root.offset + idx
+                if stmt.op is not None:
+                    rhs = self.apply_compound(stmt.op, root.data[pos], rhs,
+                                              target.typ, stmt.op_tok)
+                root.data[pos] = rhs
+                return
             if not isinstance(root, list):
                 raise AssertionError("index assignment on non-array")
             if idx < 0 or idx >= len(root):
@@ -8534,23 +8981,44 @@ class Evaluator:
                                           target.typ, stmt.op_tok)
             root[idx] = rhs
         elif isinstance(target, Unary) and target.op == "*":
-            op = target.operand
-            if (isinstance(op, Var) and getattr(op, "is_global", False) and
-                    op.name in self.globals):
-                ref = self.globals[op.name].cell.value
+            if (isinstance(target.operand, Var) and
+                    getattr(target.operand, "is_global", False) and
+                    target.operand.name in self.globals):
+                holder = self.globals[target.operand.name].cell.value
             else:
-                ref = env[target.sym.id].value
-            if isinstance(ref, Ref):
-                rhs = self.eval_expr(stmt.rhs, env, depth)
+                holder = self.eval_expr(target.operand, env, depth)
+            rhs = self.eval_expr(stmt.rhs, env, depth)
+            if isinstance(holder, Ref):
                 if stmt.op is not None:
-                    rhs = self.apply_compound(stmt.op, ref.cell.value, rhs,
+                    rhs = self.apply_compound(stmt.op, holder.cell.value, rhs,
                                               target.typ, stmt.op_tok)
                 if (self.type_needs_drop(target.typ) and
-                        getattr(ref.cell, "live", True)):
-                    ref.cell.live = False
-                    self.call_drop(ref.cell.value, target.typ, depth)
-                ref.cell.value = rhs
-                ref.cell.live = True
+                        getattr(holder.cell, "live", True)):
+                    holder.cell.live = False
+                    self.call_drop(holder.cell.value, target.typ, depth)
+                holder.cell.value = rhs
+                holder.cell.live = True
+            elif isinstance(holder, PtrVal):
+                if holder.is_null():
+                    self.set_loc(target.tok.line, target.tok.col)
+                    self.trap("R0014", "null pointer dereference")
+                if holder.cell is not None:
+                    if holder.index != 0:
+                        self.trap("R0000", "internal VM error")
+                    if stmt.op is not None:
+                        rhs = self.apply_compound(
+                            stmt.op, holder.cell.value, rhs,
+                            target.typ, stmt.op_tok)
+                    holder.cell.value = rhs
+                    holder.cell.live = True
+                else:
+                    if holder.index < 0 or holder.index >= len(holder.data):
+                        self.trap("R0000", "internal VM error")
+                    if stmt.op is not None:
+                        rhs = self.apply_compound(
+                            stmt.op, holder.data[holder.index], rhs,
+                            target.typ, stmt.op_tok)
+                    holder.data[holder.index] = rhs
             else:
                 raise AssertionError("deref assignment on non-reference")
         else:
@@ -8636,10 +9104,44 @@ class Evaluator:
                 env[e.moved_sym.id].live = False
             return v
         if isinstance(e, Borrow):
-            if getattr(e.operand, "is_global", False):
-                return Ref(self.globals[e.operand.name].cell, e.is_mut)
-            return Ref(env[e.operand.sym.id], e.is_mut)
+            op = e.operand
+            if isinstance(op, Var) and getattr(op, "is_global", False):
+                return Ref(self.globals[op.name].cell, e.is_mut)
+            if isinstance(op, Var) and is_array_type(getattr(op, "typ", None)):
+                arr = env[op.sym.id].value
+                return SliceVal(arr, 0, len(arr), e.is_mut)
+            if isinstance(op, SliceExpr) and op.slice_from_array:
+                arr = env[op.base.sym.id].value
+                lo = self.eval_expr(op.lo, env, depth)
+                hi = self.eval_expr(op.hi, env, depth)
+                self.set_loc(op.bracket_tok.line, op.bracket_tok.col)
+                if lo < 0 or hi < lo or hi > len(arr):
+                    self.trap("R0010", "array index out of bounds")
+                return SliceVal(arr, lo, hi - lo, e.is_mut)
+            return Ref(env[op.sym.id], e.is_mut)
+        if isinstance(e, SliceExpr):
+            base = self.eval_expr(e.base, env, depth)
+            if not isinstance(base, SliceVal):
+                raise AssertionError("slice range on non-slice")
+            lo = self.eval_expr(e.lo, env, depth)
+            hi = self.eval_expr(e.hi, env, depth)
+            self.set_loc(e.bracket_tok.line, e.bracket_tok.col)
+            if lo < 0 or hi < lo or hi > base.length:
+                self.trap("R0010", "array index out of bounds")
+            return SliceVal(base.data, base.offset + lo, hi - lo,
+                            base.is_mut)
         if isinstance(e, Cast):
+            if is_ptr_type(e.typ):
+                if e.null_ptr:
+                    return PtrVal()
+                v = self.eval_expr(e.operand, env, depth)
+                if isinstance(v, Ref):
+                    return PtrVal(cell=v.cell)
+                if isinstance(v, SliceVal):
+                    if v.length == 0:
+                        return PtrVal()
+                    return PtrVal(data=v.data, index=v.offset)
+                raise AssertionError("invalid pointer cast operand")
             v = self.eval_expr(e.operand, env, depth)
             return cast_value(v, e.operand.typ, e.typ)
         if isinstance(e, TryExpr):
@@ -8669,9 +9171,20 @@ class Evaluator:
         if isinstance(e, Unary):
             if e.op == "*":
                 ref = self.eval_expr(e.operand, env, depth)
-                if not isinstance(ref, Ref):
-                    raise AssertionError("deref on non-reference")
-                return ref.cell.value
+                if isinstance(ref, Ref):
+                    return ref.cell.value
+                if isinstance(ref, PtrVal):
+                    if ref.is_null():
+                        self.set_loc(e.tok.line, e.tok.col)
+                        self.trap("R0014", "null pointer dereference")
+                    if ref.cell is not None:
+                        if ref.index != 0:
+                            self.trap("R0000", "internal VM error")
+                        return ref.cell.value
+                    if ref.index < 0 or ref.index >= len(ref.data):
+                        self.trap("R0000", "internal VM error")
+                    return ref.data[ref.index]
+                raise AssertionError("deref on non-reference")
             if e.op == "!":
                 return not self.eval_expr(e.operand, env, depth)
             if e.op == "~":
@@ -8715,6 +9228,10 @@ class Evaluator:
             if e.op == ">=":
                 return a >= b
             T = e.typ
+            if is_ptr_type(T):
+                if isinstance(a, PtrVal) and isinstance(b, int):
+                    return self.ptr_arith(a, b, e.op == "-")
+                raise AssertionError("invalid pointer arithmetic operands")
             if T in FLOAT_TYPES:
                 return float_binop(e.op, a, b, T)
             if e.op in ("&", "|", "^"):
@@ -8784,13 +9301,21 @@ class Evaluator:
                 if idx < 0 or idx >= len(base):
                     self.trap("R0011", "string index out of bounds")
                 return base[idx]
+            if isinstance(base, SliceVal):
+                if idx < 0 or idx >= base.length:
+                    self.trap("R0010", "array index out of bounds")
+                return base.data[base.offset + idx]
             if not isinstance(base, list):
                 raise AssertionError("index on non-array")
             if idx < 0 or idx >= len(base):
                 self.trap("R0010", "array index out of bounds")
             return base[idx]
         if isinstance(e, ArrayLit):
-            return [self.eval_expr(item, env, depth) for item in e.items]
+            items = [self.eval_expr(item, env, depth) for item in e.items]
+            if is_slice_type(getattr(e, "array_type", None)):
+                return SliceVal(items, 0, len(items),
+                                is_slice_mut_type(e.array_type))
+            return items
         if isinstance(e, MethodCall):
             rv = self.eval_expr(e.receiver, env, depth)
             vals = [self.eval_expr(arg, env, depth) for arg in e.args]
@@ -8802,6 +9327,10 @@ class Evaluator:
                 return env[e.old_sym.id].value
             vals = [self.eval_expr(arg, env, depth) for arg in e.args]
             self.set_loc(e.tok.line, e.tok.col)
+            if e.name == "slice_len":
+                if not isinstance(vals[0], SliceVal):
+                    raise AssertionError("slice_len on non-slice")
+                return vals[0].length
             if e.name in ("slot_load", "slot_store"):
                 b = vals[0]
                 idx = vals[1]

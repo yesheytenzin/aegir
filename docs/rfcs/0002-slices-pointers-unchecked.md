@@ -3,35 +3,39 @@
 - **Status:** Accepted
 - **Author(s):** Aegir maintainers (production-track RFC set)
 - **Date:** 2026-12-21
-- **Feature matrix row:** `safety.unchecked_boundary`, `safety.unchecked_report`, `types.arrays`, `memory.heap_buf`, `memory.reference_locals`, `memory.reference_returns`; deferred rows `deferred.slices_pointers`, `deferred.ffi_pointers` (`deferred.string_index_ops` completed by later string-index/interpolation/format-specifier slices)
+- **Feature matrix row:** `types.slices`, `types.raw_pointers`, `memory.dynamic_array_literals`, `safety.unchecked_boundary`, `safety.unchecked_report`, `types.arrays`, `memory.heap_buf`, `memory.reference_locals`, `memory.reference_returns`, `diag.E0368`, `diag.R0014`; deferred rows `deferred.ffi_pointers` (`deferred.string_index_ops` completed by later string-index/interpolation/format-specifier slices)
 - **Affects:** syntax / types / semantics / memory model / tooling / security
 
 ## Summary
 
-Aegir currently has fixed bounds-checked arrays (`T[N]`) and Copy runtime slot
-handles (`buf`), but no user-visible slice or raw-pointer type. Its only
-explicit unsafe-boundary syntax is `unchecked "annotation" { ... }`: it is
-lexically scoped, requires a proof/invariant or registered `waiver: <id>`,
-never disables runtime checks, and is reported by `lang audit`. This RFC
-freezes the accepted `unchecked` boundary, waiver registry, audit report, and
-current array/string/buffer model from
-[`spec/07-memory.md`](../../spec/07-memory.md) §07.11,
+Aegir has fixed bounds-checked arrays (`T[N]`), Copy runtime slot handles
+(`buf`), fat-pointer slices (`&[T]`/`&mut [T]`), nullable Copy raw pointers
+(`*T`/`*mut T`), dynamic-array literals in slice contexts, and the explicit
+unsafe-boundary syntax `unchecked "annotation" { ... }`: it is lexically
+scoped, requires a proof/invariant or registered `waiver: <id>`, never
+disables runtime checks, and is reported by `lang audit`. Raw pointer creation
+casts, dereference, writes, and pointer arithmetic require an enclosing
+`unchecked` block (`E0368` outside), while slice bounds checks remain active
+inside it. This RFC freezes the accepted `unchecked` boundary, waiver registry,
+audit report, and array/slice/pointer/string/buffer model from
+[`spec/07-memory.md`](../../spec/07-memory.md) §07.11–§07.12,
 [`spec/05-statements.md`](../../spec/05-statements.md) §05.14,
-[`spec/03-types.md`](../../spec/03-types.md) §03.15/§03.17, and
-[`spec/tooling.md`](../../spec/tooling.md) §17.9, and explicitly defers slices
-and raw pointers to a future RFC.
+[`spec/03-types.md`](../../spec/03-types.md) §03.15/§03.17/§03.22,
+[`spec/04-expressions.md`](../../spec/04-expressions.md) §04.23, and
+[`spec/tooling.md`](../../spec/tooling.md) §17.9, and records the remaining
+deferral boundary (`deferred.ffi_pointers`).
 
 ## Motivation
 
 Safe code must not reach unsafe behavior implicitly, and every unsafe surface
-must be enumerable and reviewable before slices/pointers or pointer-bearing
-FFI are added. Production Aegir ships runtime/stdlib code that needs a
+must be enumerable and reviewable, including raw pointer operations and
+pointer-bearing FFI. Production Aegir ships runtime/stdlib code that needs a
 documented escape hatch for ownership/aliasing boundaries while preserving all
-bounds/overflow checks; the current `unchecked` block plus waiver registry and
-`lang audit` provide that single mechanism. The production plan asks to
-inventory existing unsafe surfaces (Phase 0 item 5) and then add slices/raw
-pointers only inside this boundary (Phase 1 item 3 and the FFI boundary),
-without inventing a second unsafe syntax.
+bounds/overflow checks; the `unchecked` block plus waiver registry and
+`lang audit` provide that single mechanism. Slices are safe non-owning views
+with checked indexing/slicing; raw pointers, pointer arithmetic, and
+process-lifetime dynamic-array literals extend the same model under the
+`unchecked` boundary without inventing a second unsafe syntax.
 
 ## Guide-level explanation
 
@@ -77,11 +81,19 @@ only stdlib sites are the single-owner buffer release boundaries: the
 `invariant:` sites in `map_free`/`set_free`.
 
 Fixed arrays are safe and Copy for Copy scalar/`str` elements; indexing takes
-an `i64` and traps `R0010` when out of range. There is no slice type or raw
-pointer syntax: `str_slice` returns a bounds-checked view of immutable string
-bytes (`R0011`), and `buf_*`/`slot_*` are runtime-owned slot handles, not
-pointers. Raw pointers, pointer arithmetic, dynamic-array literals, and
-slice-mapped FFI are deferred and must require `unchecked` when added.
+an `i64` and traps `R0010` when out of range. Slices `&[T]`/`&mut [T]` are
+non-owning Copy views into local fixed arrays, other slices, or process-lifetime
+dynamic-array literals; indexing and range slicing are bounds-checked (`R0010`
+on failure), and `slice_len` returns the length. Raw pointers `*T`/`*mut T` are
+nullable Copy machine pointers whose creation casts, dereference, stores, and
+arithmetic require a lexical `unchecked` block (`E0368` outside); null
+dereference or pointer arithmetic traps `R0014`, and non-null dangling,
+out-of-bounds, or after-free use is the documented `unchecked` UB boundary.
+Dynamic-array literals `[e0, ...]` in slice context allocate fresh
+process-lifetime runtime-owned storage. `str_slice` returns a bounds-checked
+view of immutable string bytes (`R0011`), and `buf_*`/`slot_*` remain
+runtime-owned slot handles, not pointers. Pointer/string/slice FFI mapping is
+still deferred (`deferred.ffi_pointers`).
 
 ## Reference-level specification
 
@@ -94,9 +106,9 @@ slice-mapped FFI are deferred and must require `unchecked` when added.
    length (`E0344`); indexing requires `base: T[N]` and an `i64` index
    (`E0344`), evaluates `base` then `index` left-to-right once, and traps
    `R0010` for a negative/out-of-range index before any load/store. Arrays are
-   Copy (element-wise); there is no slice type and no string indexing operator
-   (`deferred.string_index_ops`, subsequently completed by the accepted string
-   indexing/ordering, interpolation, and format-specifier slices).
+   Copy (element-wise); slices are a separate type (§ item 6), string indexing
+   `s[i]` is accepted and bounds-checked (`R0011`), and interpolation/format
+   specifiers are accepted while printf-style format macros remain deferred.
 2. **Strings and buffers.** `str_slice(str, start, count)` returns a view into
    immutable string bytes with bounds traps `R0011` and no allocation.
    `buf_new`/`buf_reserve`/`buf_free` and `slot_load`/`slot_store`/`slot_get_opt`/
@@ -136,7 +148,47 @@ slice-mapped FFI are deferred and must require `unchecked` when added.
    (`path`, `line`, `col`, `kind`, `annotation`, `waiver`, `ok`), `count`,
    `annotated`, `waived`, `invalid`, and `ok` fields, as specified in
    [`spec/tooling.md`](../../spec/tooling.md) §17.9.
-6. **Repository baseline.** The checked-in registry records exactly one
+6. **Slices, raw pointers, and dynamic-array literals (M6).**
+   * Slice types are `&[T]` (shared) or `&mut [T]` (mutable unique view) for
+     Copy scalar/`str` `T`; `&[void]` is `E0319` and invalid elements `E0343`.
+     Slices are allowed as parameter/local/return types, rejected in
+     fields/payloads/casts/generic arguments (`E0327`), and laid out as a
+     16-byte, 8-byte-aligned `{ pointer, i64 length }` fat pointer. Slice
+     locals have immutable bindings (`E0406`); shared slices are Copy, mutable
+     slice copies are `E0402`, and borrows follow §07.2 with escaping
+     `E0408`.
+   * Slice creation uses `&arr`/`&mut arr`, `&arr[lo..hi]`/`&mut arr[lo..hi]`,
+     slice ranges `s[lo..hi]`, or a slice-context dynamic-array literal
+     `[e0, ...]`. Ranges require `0 <= lo <= hi <= len`; indexing requires
+     `0 <= i < len`; violations trap `R0010`. `slice_len(s: &[T]|&mut [T])
+     -> i64` is a non-trapping builtin. Dynamic-array literals allocate fresh
+     process-lifetime runtime-owned storage (0–65,536 elements, allocation
+     failure/limit `R0013`, empty `[]` yields `{null, 0}`), with no source free.
+   * Raw pointer types `*T` (read-only) and `*mut T` (read-write) target Copy
+     scalars/`str`; `*void` is `E0319` and invalid targets `E0343`. Pointers
+     are nullable Copy 8-byte/8-byte-aligned machine values allowed in
+     locals/parameters/returns/fields/payloads, but rejected in FFI signatures
+     (`E0330`). Null is `0 as *T`/`*mut T` or an empty slice cast; otherwise
+     casts require a matching reference/slice pointee/element type, shared
+     views cannot cast to `*mut`, and mismatches/shared-to-mut/nonzero
+     integer casts are `E0324`; no pointer-integer or pointer-pointer casts
+     exist.
+   * Every pointer creation cast, dereference, store, and arithmetic operation
+     requires a lexical `unchecked` block, otherwise `E0368` at the operator.
+     `*p`/`*p = v` evaluate `p` (`*p = v` requires `*mut T`; writing through
+     `*T` is `E0404`) and trap `R0014` when null. `p + i64`, `p - i64`,
+     `p += i64`, and `p -= i64` require an exact `i64` offset (`E0314`),
+     trap `R0014` for null `p`, check offset arithmetic (`R0002`), and yield
+     the same pointer type; no pointer subtraction/comparison exists.
+   * Typed construction/stride preserves `alignof(T)`. Null dereference and
+     null arithmetic trap `R0014` in VM, reference, and native execution.
+     Non-null pointers that are dangling, out-of-bounds, or used after their
+     backing object ends are **undefined behavior inside the `unchecked`
+     boundary**; callers must prove non-null, alignment, provenance, liveness,
+     and in-bounds reachability, and ASan/UBSan runs catch native memory
+     errors. Slice bounds and allocation checks remain active inside
+     `unchecked`.
+7. **Repository baseline.** The checked-in registry records exactly one
    waiver, `stdlib-vec-free-001` (`stdlib/collections/vec.agr`), plus the two
    inline invariant sites in `stdlib/collections/map.agr` and `set.agr`;
    `lang audit stdlib --json` reports `count=3 annotated=2 waived=1 invalid=0
@@ -148,23 +200,27 @@ slice-mapped FFI are deferred and must require `unchecked` when added.
 
 ### Deferred items and open policy decisions
 
-Slices and raw pointers are **not accepted** today (`deferred.slices_pointers`
-in [`spec/features.toml`](../../spec/features.toml); listed in
-[`spec/00-overview.md`](../../spec/00-overview.md) §00.6). The following
-require a future RFC and maintainer sign-off; their syntax and semantics are
-undecided:
+Slices, raw pointers, and dynamic-array literals are accepted
+(`types.slices`, `types.raw_pointers`,
+`memory.dynamic_array_literals`; `deferred.slices_pointers` is removed from
+[`spec/features.toml`](../../spec/features.toml)). The following remain
+deferred and require a future RFC and maintainer sign-off:
 
-* User-visible slice types (length-delimited borrowed views and/or owned
-  dynamic arrays), their type spelling, mutability rules, element-type
-  restrictions, string/indexing interactions, and lifetime integration with
-  RFC [0001](0001-ownership-lifetimes-drop.md).
-* Raw pointer types, pointer arithmetic, nullability/alignment/validity rules,
-  allocation/deallocation APIs, and how pointer operations integrate with the
-  `unchecked` annotation/waiver requirement.
-* Pointer/string/slice marshalling and callbacks in FFI
-  (`deferred.ffi_pointers`, RFC [0004](0004-ffi-contract.md)); any such
-  surface must require the `unchecked` boundary per §07.11.
-* Dynamic-array literals and non-Copy generic collections.
+* Pointer/string/slice marshalling, callbacks, and raw ownership/allocator
+  transfer in FFI (`deferred.ffi_pointers`, RFC
+  [0004](0004-ffi-contract.md)); FFI signatures involving pointers or slices
+  remain `E0330` and any future surface must respect the `unchecked` boundary.
+* Pointer-to-pointer/pointer-to-integer/nonzero-integer-to-pointer casts,
+  pointer subtraction/ordering, and pointer types over non-Copy or generic
+  targets; no such syntax is accepted.
+* Runtime provenance/alignment/out-of-bounds checking for non-null raw
+  pointers beyond deterministic null traps (`R0014`) and retained slice
+  checks (`R0010`); non-null dangling/out-of-bounds use remains documented
+  `unchecked` UB backed by proof/audit and ASan/UBSan.
+* Owning dynamic collections, slice-mapped stdlib APIs, and source-level
+  free/deallocation for dynamic-array literals; literals use process-lifetime
+  runtime-owned storage, and broader allocation/lifetime integration remains
+  with RFC [0001](0001-ownership-lifetimes-drop.md).
 * Whether `lang audit` should later inventory C runtime unsafe sites
   statically; today it scans Aegir `unchecked` blocks only, while the C
   surface is tracked by `unsafe-audit.md`, ASan/UBSan/TSan, fuzzing, and the
@@ -174,34 +230,50 @@ undecided:
 
 Invariants: every accepted `unchecked` site has a non-empty printable
 annotation or a matching valid waiver; safe syntax has no implicit path into
-unchecked behavior; no runtime check is disabled by `unchecked`; every stdlib
-`buf_free` boundary is inside a visible/unchecked site; arrays/strings/buffers
-trap with registered codes (`R0010`–`R0013`).
+unchecked pointer operations; no runtime check is disabled by `unchecked`;
+every stdlib `buf_free` boundary is inside a visible/unchecked site;
+arrays/slices/strings/buffers/pointers follow registered traps (`R0010`,
+`R0011`, `R0013`, `R0014`, plus overflow `R0002`) and borrow diagnostics
+(`E0324`, `E0327`, `E0343`, `E0344`, `E0368`, `E0402`–`E0408`).
 
 * Conformance: `tests/conformance/safety/unchecked_block.agr`,
+  `tests/conformance/safety/pointers_unchecked.agr`,
+  `tests/conformance/memory/slices_basic.agr`,
+  `tests/conformance/memory/dynamic_array_literals.agr`,
+  `tests/conformance/optimizer/slices_pointers.agr`,
   `tests/conformance/types/aggregate_dag.agr`,
   `tests/conformance/m4/arrays_for.agr`, `tests/conformance/m4/strings.agr`,
   `tests/conformance/memory/buf_free_idempotent.agr`,
   `tests/conformance/runtime/trap_array_oob.agr`,
-  `trap_string_oob.agr`, `trap_alloc.agr`.
+  `trap_string_oob.agr`, `trap_alloc.agr`,
+  `trap_slice_index_oob.agr`, `trap_slice_range_oob.agr`,
+  `trap_slice_negative.agr`, `trap_null_pointer.agr`,
+  `trap_null_pointer_arith.agr`.
 * Diagnostics: `tests/conformance/diagnostics/e0350_unchecked_empty.agr`,
-  `e0350_unchecked_nul.agr`, `e0350_unchecked_control.agr`, and the
-  `E0343`/`E0344` array fixtures.
+  `e0350_unchecked_nul.agr`, `e0350_unchecked_control.agr`, the
+  `E0343`/`E0344` array fixtures, and the new `E0306`/`E0314`/`E0324`/
+  `E0327`/`E0343`/`E0344`/`E0368`/`E0402`–`E0408` slice/pointer fixtures.
 * Tool tests: `tests/tools/run_tool_tests.sh` covers `audit-help`,
   `audit-stdlib`, `audit-ok`, `audit-missing-waiver`, `audit-waiver-approved`,
   `audit-bad-registry`, `audit-fake-waiver-path`, `audit-stdlib-deterministic`,
-  malformed/duplicate/missing-path registries, non-printable annotations, and
+  malformed/duplicate/missing-path registries, non-printable annotations,
   the checker enforcing every stdlib `buf_free` lies inside an
-  `unchecked` boundary.
+  `unchecked` boundary, and `slice-fmt`, `slice-fmt-roundtrip`,
+  `slice-fmt-run`, `slice-audit-json`, `slice-audit-json-report`,
+  `slice-lint`, `slice-ir`, and `slice-ir-opcodes`; LSP slice/pointer
+  diagnostics, hover, definition, and completion cases are in
+  `tests/lsp/run_lsp_tests.py`; tree-sitter coverage is in
+  `grammar/tree-sitter/test/corpus/slices_pointers.txt`.
 * Security/sanitizers/fuzzing: `tests/security/run_security_tests.py` covers
   hostile inputs, path/symlink handling, and memory-bound checks under
   ASan/UBSan; `make CONFIG=asan test`, `make tsan-test`, `make fuzz`,
   `make property`, and `make mutation` exercise the corpus and runtime/trap
   expectations. The unsafe inventory and commands are recorded in
   [`unsafe-audit.md`](../internals/unsafe-audit.md) §"Phase 0 safety baseline".
-* Benchmarks: fixed-array indexing and slot buffers remain on the hot paths
-  measured by `make bench-strict`; future slices/pointers must not regress the
-  strict C/Rust budgets in [`spec/budgets.toml`](../../spec/budgets.toml).
+* Benchmarks: fixed-array/slice indexing, slice construction, and raw
+  pointer operations remain on the hot paths measured by `make bench-strict`
+  and must not regress the strict C/Rust budgets in
+  [`spec/budgets.toml`](../../spec/budgets.toml).
 
 ## Alternatives considered
 
@@ -213,10 +285,10 @@ trap with registered codes (`R0010`–`R0013`).
 * **A second unsafe mechanism (attributes, compiler intrinsics, C-style
   `unsafe fn`)** — rejected: one explicit boundary (`unchecked`) plus the
   runtime/TCB inventory avoids overlapping escape hatches.
-* **Slices as the primary array abstraction now** — deferred: adding slice
-  lifetimes and mutability before the ownership/lifetime surface is finalized
-  would duplicate rules; fixed arrays and `buf` suffice for the current
-  surface.
+* **Slices as owning collections or the primary array abstraction** —
+  rejected for this step: slices are non-owning views, fixed arrays remain the
+  inline storage type, and process-lifetime dynamic-array literals cover
+  read-only temporary storage without introducing owning/generic lifetimes.
 * **Waiver-free proof-only annotations** — rejected for stdlib buffer release:
   the runtime handle convention is an ownership invariant that benefits from
   an approved, path-checked waiver registry; inline proofs remain the
@@ -230,8 +302,12 @@ additive CLI subcommand/schema. Existing identifiers named `unchecked` must
 be renamed (`docs/guide/migration/0.6.0-m6.md`). Existing arrays, strings,
 and buffers are unchanged; `unchecked` blocks do not alter runtime semantics.
 The waiver registry is versioned schema 1; malformed or duplicate entries are
-rejected rather than silently ignored. Slices/raw pointers are not accepted
-syntax and remain `deferred.slices_pointers`; adding them later requires a
-new RFC and migration/spec updates. See
+rejected rather than silently ignored. Slices (`&[T]`/`&mut [T]`), raw
+pointers (`*T`/`*mut T`), dynamic-array literals, the `..` range token, and the
+`slice_len` builtin are additive M6 syntax/semantics; `E0368` and `R0014` are
+appended, `deferred.slices_pointers` is removed from the feature matrix, and
+pointer/string/slice FFI mapping remains `deferred.ffi_pointers`. They are
+host-language features and remain excluded from the stage0 self-hosted subset
+([`spec/bootstrap.md`](../../spec/bootstrap.md)). See
 [`spec/compatibility.md`](../../spec/compatibility.md) §20 and
 [`spec/version.md`](../../spec/version.md) §V.3 for the pre-1.0 lane.

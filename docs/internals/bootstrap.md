@@ -33,7 +33,10 @@ build/<config>/            isolated lanes (default BOOT_CONFIG=release)
 Targets: `make stage0` (verify pin, build/copy host compiler), `make stage1`,
 `make stage2`, `make fixpoint`, `make bootstrap` (all), `make selfhost-test`
 (parity/determinism/dual stdlib), `make stage0-update-pin` (deliberate host
-bump). The self-hosted compiler CLI is
+bump). The bootstrap subset excludes slices (`&[T]`/`&mut [T]`), raw pointers
+(`*T`/`*mut T`), range slicing (`..`), dynamic-array literals, and
+unchecked-gated pointer operations; these are host-only features
+(`spec/bootstrap.md` §19). The self-hosted compiler CLI is
 `build/<cfg>/stage{1,2}/langc <entry.agr> [stdlib-root]` and prints C11 to
 stdout; `scripts/bootstrap-build.sh` compiles the emitted C with librt.
 

@@ -194,15 +194,15 @@ normally or after a trap (§08).
   resolved by pushing the context type into `e` before complementing
   (§03.3, §04.20).
 * **Unary `*` (dereference):** the operand MUST be an expression of reference
-  type (`&T` or `&mut T`): a reference parameter or local identifier, or a
-  call expression returning a reference (e.g. `*same(&x)`); any other operand
-  is `E0329` at the `*` token (and undeclared identifier names are
-  `E0301`/`E0316`). The result type is `T`; reading a non-Copy `T`
-  (struct/enum) by value is `E0407` at `*`. Reading through `&T` and `&mut T`
-  is allowed, and reading a local reference variable while its binding has an
-  active mutable borrow is `E0402`. `*r` in assignment-target position is
-  handled by §05.3: the parser only accepts a local reference variable `r` as
-  the assignment target and writes through `&mut T` only.
+  type (`&T` or `&mut T`) or raw pointer type (`*T` or `*mut T`). For a
+  reference, the result is `T`; reading a non-Copy `T` (struct/enum) by value
+  is `E0407` at `*`; reading a local reference variable while its binding has
+  an active mutable borrow is `E0402`; writing through `*r = v` requires
+  `&mut T` (§05.3). For a raw pointer, dereference requires an enclosing
+  `unchecked` block (`E0368` outside), traps `R0014` on a null pointer, and
+  yields the Copy scalar/`str` pointee `T`; a write `*p = v` requires `*mut T`
+  (`E0404` through `*T`), is `E0368` outside `unchecked`, and traps `R0014`
+  on null. Any other operand type/undeclared name is `E0329`/`E0301`/`E0316`.
 * **Unary `&` / `&mut` (borrow):** the operand MUST be exactly one local
   variable identifier that is not itself a reference type and not moved;
   otherwise `E0405` at the `&` token (or `E0401` if the target is moved;
@@ -418,6 +418,9 @@ can only come from defined checks in well-typed programs:
 | `R0003` | call would exceed 1024 active user-function activations | user calls |
 | `R0004` | OS thread creation failed | `spawn` expression |
 | `R0005` | execution reached an `extern "C"` call in the dev VM/reference interpreter | `extern` calls (native links the symbol) |
+| `R0006`–`R0009` | contract/loop clause failures (`precondition`, `postcondition`, `loop invariant`, `decreases`) | defined contract clauses |
+| `R0010` | array/slice index or slice range out of bounds, or negative `buf_reserve` capacity | fixed arrays, slices, slot buffers |
+| `R0014` | null raw pointer dereference or pointer arithmetic | `*T`/`*mut T` operations in `unchecked` |
 
 Floating-point operations (`+`, `-`, `*`, `/`, unary `-`, comparisons, and
 `as` casts involving floats) never trap: IEEE infinity, NaN, signed zero, and
@@ -572,10 +575,12 @@ array value whose elements must match the expected array type's element type
 the opening `[`. An empty literal `[]` is always `E0344` because array lengths
 are at least 1.
 
-`base[index]` evaluates `base`, then `index` (an `i64`). For an array base it
-checks `0 <= index < N` (trapping `R0010` on failure) and loads the element;
-for a `str` base it checks `0 <= index < str_len(base)` (trapping `R0011` on
-failure) and loads the `i32` byte value (§04.18). Indexed assignment
+`base[index]` evaluates `base`, then `index` (an `i64`). For an array, slice,
+or `str` base it checks `0 <= index < length(base)` (trapping `R0010` for
+arrays/slices and `R0011` for `str`) and loads the element; slice lengths are
+dynamic (§04.23). Range slicing `base[lo..hi]` evaluates `base`, then `lo`,
+then `hi` left-to-right and checks `0 <= lo <= hi <= length(base)` (trapping
+`R0010`), yielding a view slice (§04.23). Indexed assignment
 `base[index] = rhs` evaluates `base`, `index`, then `rhs` left-to-right,
 performs the same bounds check (`R0010`), and stores the element; `base` must
 be assignable (a local or `&mut`-reachable aggregate, as for field assignment),
@@ -891,7 +896,7 @@ Example: `$"n={n + 1}, ok={flag}, f={1.5}"` with `n=2`, `flag=true` yields
 `$"{n:05d} {255:X} {d:.2f} {s:>4}"` with `n=-7`, `d=3.14159`, `s="hi"`
 yields `-0007 FF 3.14   hi`.
 
-## §04.23 Trait method calls
+## §04.23 Trait method calls, slice literals, slicing, and raw pointer evaluation
 
 A static method call is a postfix expression (`method_call`, §02.16):
 
@@ -938,3 +943,66 @@ method_call = "." , identifier , [ type_args ] ,
   constant expressions (`E0352` at the method name/expression in constant
   initializers) and not allowed in contract clauses (`E0333` at the method
   name; contracts are pure scalar boolean/integer expressions).
+
+### Slice literals, slicing, and raw pointer evaluation
+
+* **Slice literals.** A non-empty or empty array literal `[e0, ...]` in an
+  expected slice type context (`&[T]` or `&mut [T]`) evaluates its elements
+  left-to-right against `T`, then allocates fresh runtime-owned storage for
+  the elements (`0..65,536` elements; literals with more than 65,536 items are
+  `E0344` at `[`). Allocation failure or size overflow traps `R0013` with the
+  literal's `[` location. The resulting `&[T]`/`&mut [T]` view points at that
+  fresh storage with `len == count`; storage is process-lifetime runtime-owned
+  (tracked and freed at VM/process exit, never freed explicitly in source,
+  §07.12). Every evaluation of a slice literal allocates fresh storage. An
+  empty slice literal `[]` yields `{null, 0}` and performs no allocation. A
+  literal without an expected slice/array type is `E0344` at `[`.
+* **Slice indexing.** `s[i]` evaluates `s`, then `i` (`i64`), traps `R0010`
+  with location at `[` when `i < 0` or `i >= slice_len(s)`, then yields the
+  element. `s[i] = v` (mutable slice local/parameter base) evaluates `base`,
+  `index`, `value` left-to-right, checks the bounds (`R0010`) before storing,
+  and stores `v`. Compound `s[i] += v` evaluates `index` once and `v` once,
+  reads the element after the bounds check, applies the scalar operator, and
+  stores the result.
+* **Slice range slicing.** `s[lo..hi]` evaluates `s`, `lo`, and `hi`
+  left-to-right, requires `lo`/`hi` of type `i64`, and checks
+  `0 <= lo <= hi <= slice_len(s)`; `lo < 0`, `hi < lo`, or `hi > len` traps
+  `R0010` with location at `[`. The result is a view with the same element
+  type and mutability, data pointer offset by `lo` elements, and length
+  `hi - lo`; it shares the source backing storage (writes through a mutable
+  subview are visible through the source/underlying array). Borrowing a fixed
+  array range `&arr[lo..hi]`/`&mut arr[lo..hi]` evaluates `lo`/`hi`
+  left-to-right after establishing the array borrow and applies the same
+  bounds check against `N`.
+* **Borrowing a fixed array as a slice.** `&arr`/`&mut arr` produce a slice
+  view over the local array's `N` elements without copying; `&arr[lo..hi]`
+  produces the checked subview. The borrow records/conflicts are exactly the
+  reference borrow rules of §07.2; the target array is frozen until the
+  borrow ends (temporary to statement end, or lexical for a slice local
+  initialized by the borrow).
+* **`slice_len(s)`** returns the dynamic length as `i64` without allocating
+  or trapping.
+* **Pointer casts.** Inside `unchecked`, `&x as *T`, `&mut x as *mut T`,
+  `&[T]`/`&mut [T]`-typed slice expressions cast to `*T`/`*mut T`, and
+  `0 as *T`/`0 as *mut T` create raw pointers. The cast evaluates its operand
+  once (for a slice, the view's data pointer becomes the result pointer, null
+  for empty slices); mismatched pointee types or shared-to-`*mut` casts are
+  `E0324`, and non-literal/nonzero integer-to-pointer casts are `E0324`.
+  Null pointer values have an unspecified address representation but compare
+  only by their defined operations; no pointer comparisons are provided.
+* **Pointer dereference/store.** `*p` evaluates `p` once, traps `R0014`
+  (`null pointer dereference`, location at `*`) if `p` is null, and loads `T`
+  from the pointee; `*p = v` evaluates `p` then `v` left-to-right, traps
+  `R0014` on null, and stores `v` (`*mut T` only; `E0404` for `*T`). Reading
+  or writing beyond the live object is UB within `unchecked` (§03.22).
+* **Pointer arithmetic.** `p + n`/`p - n` (and `p += n`/`p -= n`) evaluate
+  `p` then `n` (`i64`) once, trap `R0014` if `p` is null, scale `n` by
+  `sizeof(T)`, and trap `R0002` if the element/byte offset computation
+  overflows the signed/pointer range. The result has the type of `p`. Pointer
+  arithmetic is `E0368` outside `unchecked`; RHS types other than `i64`, or
+  pointer-pointer combinations, are `E0314`.
+* **Trap locations and order.** Slice bounds/range traps carry the `[` source
+  location; null pointer dereference/arithmetic traps carry the `*`/operator
+  location; pointer arithmetic overflow carries the operator location. Slice
+  indexing/range expressions evaluate base then indices before any trap;
+  pointer dereference evaluates the pointer before any trap.

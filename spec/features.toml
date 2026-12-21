@@ -2230,6 +2230,46 @@ grammar_rules = []
 tests = ["tests/conformance/diagnostics/e0367_supertrait_cycle.agr", "tests/conformance/diagnostics/e0367_self_supertrait.agr"]
 status = "accepted"
 
+[[feature]]
+id = "types.slices"
+summary = "Slice types &[T]/&mut [T] over Copy scalar/str elements; array borrows, subslicing a[lo..hi], bounds-checked indexing, slice_len, mutable/shared borrow semantics, local/param/return typing, and slice literals"
+spec = ["01.8", "02.4", "03.1", "03.2", "03.15", "03.22", "04.17", "04.23", "05.2", "06.2", "06.4", "07.12"]
+grammar_rules = ["type", "postfix_expr", "array_literal"]
+tests = ["tests/conformance/memory/slices_basic.agr", "tests/conformance/memory/dynamic_array_literals.agr", "tests/conformance/optimizer/slices_pointers.agr", "tests/conformance/optimizer/trap_slice_bounds.agr", "tests/conformance/runtime/trap_slice_index_oob.agr", "tests/conformance/runtime/trap_slice_range_oob.agr", "tests/conformance/runtime/trap_slice_negative.agr", "tests/conformance/diagnostics/e0343_invalid_slice_element.agr", "tests/conformance/diagnostics/e0343_slice_void.agr", "tests/conformance/diagnostics/e0327_slice_field.agr", "tests/conformance/diagnostics/e0344_slice_array_bare.agr", "tests/conformance/diagnostics/e0306_slice_len_non_slice.agr", "tests/conformance/diagnostics/e0402_slice_borrow_conflict.agr", "tests/conformance/diagnostics/e0402_slice_mut_copy.agr", "tests/conformance/diagnostics/e0403_slice_write_borrowed.agr", "tests/conformance/diagnostics/e0404_shared_slice_write.agr", "tests/conformance/diagnostics/e0406_slice_binding_assign.agr", "tests/conformance/diagnostics/e0408_slice_call_init.agr", "tests/conformance/diagnostics/e0408_slice_return_local.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.raw_pointers"
+summary = "Raw pointer types *T/*mut T (nullable Copy machine pointers to Copy scalar/str), explicit casts from references/slices and literal 0, null/alignment/bounds model, and unchecked-gated dereference/store/arithmetic"
+spec = ["01.8", "02.4", "03.1", "03.22", "04.5", "04.23", "05.3", "05.14", "06.2", "06.4", "07.12", "09.2"]
+grammar_rules = ["type", "unary_expr", "lvalue"]
+tests = ["tests/conformance/safety/pointers_unchecked.agr", "tests/conformance/optimizer/trap_null_pointer.agr", "tests/conformance/runtime/trap_null_pointer.agr", "tests/conformance/runtime/trap_null_pointer_arith.agr", "tests/conformance/diagnostics/e0343_invalid_pointer_target.agr", "tests/conformance/diagnostics/e0368_pointer_cast_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_arith_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_deref_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_store_outside_unchecked.agr", "tests/conformance/diagnostics/e0324_pointer_cast_mismatch.agr", "tests/conformance/diagnostics/e0324_pointer_cast_shared_to_mut.agr", "tests/conformance/diagnostics/e0324_pointer_nonzero_null.agr", "tests/conformance/diagnostics/e0404_shared_pointer_write.agr", "tests/conformance/diagnostics/e0314_pointer_arith_rhs.agr"]
+status = "accepted"
+
+[[feature]]
+id = "memory.dynamic_array_literals"
+summary = "Slice-context [e1, ...] literals allocate fresh process-lifetime runtime-owned storage (0..65536 elements, R0013/R0010 bounds) and produce &[T]/&mut [T] views"
+spec = ["03.22", "04.17", "04.23", "07.12"]
+grammar_rules = ["array_literal"]
+tests = ["tests/conformance/memory/dynamic_array_literals.agr", "tests/conformance/memory/slices_basic.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0368"
+summary = "Raw pointer creation, dereference, store, and arithmetic require a lexical unchecked boundary"
+spec = ["03.22", "05.14", "07.12", "09.2"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0368_pointer_cast_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_arith_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_deref_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_store_outside_unchecked.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.R0014"
+summary = "Null raw pointer dereference or pointer arithmetic traps R0014 (exit 101)"
+spec = ["03.22", "04.23", "07.12", "08.2", "09.3"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/trap_null_pointer.agr", "tests/conformance/runtime/trap_null_pointer_arith.agr", "tests/conformance/optimizer/trap_null_pointer.agr"]
+status = "accepted"
+
 # ---------------------------------------------------------------------------
 # Deferred features (not in M4; see spec/00.6)
 # ---------------------------------------------------------------------------
@@ -2252,15 +2292,6 @@ grammar_rules = []
 tests = []
 status = "deferred"
 note = "M6 accepts explicit static traits/interfaces, impl definitions with coherence/overlap rejection, generic bounds on structs/enums/functions/impls/methods, supertraits, generic implementations, method-level type parameters, and trait method calls (syntax.traits_impls, syntax.method_call, semantics.traits); associated type declarations/projections, higher-kinded type applications, generic trait declarations/arguments/implementations, trait objects/dynamic dispatch, and inherent (traitless) methods remain rejected with E0366 and deferred."
-
-[[feature]]
-id = "deferred.slices_pointers"
-summary = "Slices, raw pointers, dynamic-array literals, unsafe pointer arithmetic"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
-note = "M4 accepts fixed Copy-scalar arrays, array literals, and bounds-checked indexing only."
 
 [[feature]]
 id = "deferred.reference_storage"

@@ -142,6 +142,7 @@ Sections of this file are numbered §09.1–§09.6.
 | `E0365` | semantic/trait | `invalid trait implementation or method` | An `impl` names an unknown trait, has an implementation method not present in the trait, is missing a required trait method, has a method signature/bounds that do not match the trait method after `Self` substitution, has duplicate method/parameter names (`E0302`/`E0313`), has an implementation type parameter unused in its target, or a method call has no applicable trait implementation for the receiver or uses the wrong receiver/missing method (`E0366` covers unsupported forms). Reported at the trait identifier, implementation method name, unused parameter, or call method identifier. | trait identifier, method identifier, or parameter identifier | implement exactly the trait's methods with matching signatures/bounds and use a receiver type with a matching implementation | §03.22, §06.16, §04.23 |
 | `E0366` | semantic/trait | `unsupported trait or generic constraint form` | An unsupported trait/constraint form is used: generic trait parameters (`trait T[U]`), generic trait bounds/arguments/implementations (`T: Trait[U]`, `impl Trait[U]`), associated type declarations (`type Item;` in trait/impl) or projections (`Self::Item`), higher-kinded type parameter applications (`T[U]` or a second non-array type bracket), a trait name used as a value type (trait objects), or a blanket implementation whose target is a bare type parameter. Reported at the offending token (`[`, `type`, `::`, type application bracket, trait type token, or target token). | offending token | use supported static traits/bounds; remove generic traits, associated types, trait objects, blanket impls, or higher-kinded applications | §03.22, §06.16, §02.16 |
 | `E0367` | semantic/trait | `recursive trait constraint` | Supertrait declarations form a cycle (reported at the supertrait identifier closing the cycle), or trait bound resolution repeats a `(trait, type)` constraint / exceeds an implementation depth of 64 or target-bound validation depth of 32. | supertrait identifier or offending type/instantiation token | break the supertrait or implementation-bound cycle so bound resolution is acyclic | §03.22, §06.16 |
+| `E0368` | semantic/unsafe | `operation requires unchecked` | A raw pointer creation (`&x as *T`/`*mut T`, slice-to-pointer cast, or `0 as *T`/`*mut T`), dereference (`*p`), write through `*mut T`, or pointer arithmetic (`p + n`/`p - n`, including compound `+=`/`-=`) appears outside an enclosing `unchecked "annotation" { ... }` block. The operation is allowed anywhere lexically inside an `unchecked` block; pointer type declarations, COPY assignment, passing/returning pointer values, and field access to pointer fields do not require `unchecked`. Reported at the `as`, `*`, or arithmetic operator token. | move the operation into an `unchecked` block with a proof/invariant or approved waiver annotation, or remove the pointer operation | §03.22, §05.14, §07.12 |
 
 ## §09.3 Runtime traps (`R####`)
 
@@ -165,6 +166,7 @@ have no source location. Every `R` code has a documentation entry at
 | `R0011` | `string index out of bounds` | `str_byte(s, i)` or string indexing `s[i]` with `i < 0` or `i >= str_len(s)`, or `str_slice(s, start, count)` with `start < 0`, `count < 0`, `start > str_len(s)`, or `count > str_len(s) - start`. | check byte offsets/counts against `str_len(s)` before indexing/slicing | §03.17, §04.18 |
 | `R0012` | `assertion failed` | The `assert(condition)` builtin or a stdlib `testing_expect_*` check is called with `false`. | fix the failing condition or expected test value; use `assert` only for invariants that must hold | §03.17, §04.18 |
 | `R0013` | `allocation failed` | Runtime allocation/size failure: `buf_reserve` with overflowing/OOM size, `str_concat` or interpolated string `$"..."` exceeding 65,535 bytes or OOM, scalar interpolation formatting failure, `str_repeat`/formatting/collection growth allocation failure, or other `rt_alloc_checked` failure. | bound sizes and check counts before growing/concatenating; free buffers and avoid unbounded string building; keep interpolated results within 65,535 bytes | §03.17, §04.18, §04.22, §07.7 |
+| `R0014` | `null pointer dereference` | Dereferencing a null raw pointer (`*p` load or write through `*mut T`) or applying pointer arithmetic (`p + n`/`p - n`, `+=`/`-=`) to a null raw pointer. Null pointers are produced by `0 as *T`/`0 as *mut T` or by casting an empty slice to a pointer; the trap is reported at the dereference/arithmetic operator. Out-of-bounds or dangling non-null pointer dereference is outside the safe contract and is the documented `unchecked` UB boundary rather than a trap. | guard against null by construction or proof, ensure the `unchecked` invariant establishes a non-null valid pointer, and never dereference/offset a null pointer | §03.22, §04.23, §07.12 |
 
 ## §09.4 Code count and coverage
 
@@ -172,8 +174,6 @@ have no source location. Every `R` code has a documentation entry at
   5 syntax (`E0201`–`E0205`) + 41 semantic (`E0301`–`E0319`,
   `E0320`–`E0329`, `E0330`–`E0333`, `E0401`–`E0408`) + 7 M4 module/generic/
   array/package codes (`E0340`–`E0346`) + 1 M5 migration code (`E0347`) +
-  4 Phase 1 safety codes (`E0348`–`E0351`) + 1 constant-declaration/use code
-  (`E0352`) + 1 float literal range code (`E0353`) + 2 loop-form codes
   4 Phase 1 safety codes (`E0348`–`E0351`) + 1 constant-declaration/use code
   (`E0352`) + 1 float literal range code (`E0353`) + 2 loop-form codes
   (`E0354` invalid label, `E0355` contracts only on while/for loops) + 1
@@ -184,14 +184,16 @@ have no source location. Every `R` code has a documentation entry at
   codes (`E0362` invalid trait declaration, `E0363` unsatisfied trait bound,
   `E0364` conflicting trait implementation, `E0365` invalid trait
   implementation or method, `E0366` unsupported trait or generic constraint
-  form, `E0367` recursive trait constraint) = **82 codes**.
-* Runtime trap codes: **14 codes** (`R0000`–`R0013`).
+  form, `E0367` recursive trait constraint) + 1 unsafe-boundary code (`E0368`
+  operation requires unchecked) = **83 codes**.
+* Runtime trap codes: **15 codes** (`R0000`–`R0014`).
 * Lint warning codes: **8 codes** (`W0101`–`W0106`, `W0199`, `W0200`).
 * Runtime traps report source-located Aegir stack frames after the exact
   first line when frame tracking is active (VM/reference and native `-O0` or
   `--trap-frames`) (`runtime error[R####]: <message>`); see §08.2. `R0006`–`R0009`
-  are source-triggerable contract traps and `R0010`–`R0013` are M4 array/
-  string/assert/allocation traps, all covered by conformance tests.
+  are source-triggerable contract traps, `R0010`–`R0013` are M4 array/
+  string/assert/allocation traps, and `R0014` is the M6 null raw-pointer trap,
+  all covered by conformance tests.
 * Coverage: every non-internal `E` code and every source-triggerable `R` code
   has a conformance test path in `spec/features.toml` and a fix example in
   `docs/reference/errors.md`; every `W` code has a conformance lint test and a
@@ -227,6 +229,7 @@ have no source location. Every `R` code has a documentation entry at
 | `docs/reference/errors.md#E0401` .. `#E0408` | move/borrow/reference-lifetime errors |
 | `docs/reference/errors.md#R0000` .. `#R0009` | runtime traps (R0004/R0005 M2; R0006–R0009 contracts M3) |
 | `docs/reference/errors.md#R0010` .. `#R0013` | M4 array/string/assert/allocation traps |
+| `docs/reference/errors.md#R0014` | null raw pointer dereference/arithmetic trap |
 | `docs/reference/errors.md#E0347` | M5 removed/changed syntax |
 | `docs/reference/errors.md#E0352` | module and block-scope constant declaration/use errors |
 | `docs/reference/errors.md#E0353` | float literal range/precision error |
@@ -239,6 +242,7 @@ have no source location. Every `R` code has a documentation entry at
 | `docs/reference/errors.md#E0360` | invalid interpolation format specifier |
 | `docs/reference/errors.md#E0361` | invalid goto statement |
 | `docs/reference/errors.md#E0362` .. `#E0367` | trait declarations, bounds, implementations, dispatch, unsupported forms, and recursive constraints |
+| `docs/reference/errors.md#E0368` | operation requires unchecked |
 | `docs/reference/errors.md#W0101` .. `#W0106`, `#W0199` | M4 lint warnings |
 | `docs/reference/errors.md#W0200` | M5 deprecation warning |
 

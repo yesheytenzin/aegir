@@ -1,0 +1,6 @@
+// test: pointer store requires unchecked
+// expect-error: E0368
+void f(*mut i32 p) {
+    *p = 1;
+}
+i32 main() { return 0; }

@@ -551,6 +551,11 @@ static void lint_expr(LintCtx *x, Expr *e) {
         lint_expr(x, e->u.index.base);
         lint_expr(x, e->u.index.index);
         break;
+    case EX_SLICE:
+        lint_expr(x, e->u.slice.base);
+        lint_expr(x, e->u.slice.lo);
+        lint_expr(x, e->u.slice.hi);
+        break;
     case EX_ARRAY_LIT:
         for (i = 0; i < e->u.array_lit.count; i++) {
             lint_expr(x, e->u.array_lit.items[i]);

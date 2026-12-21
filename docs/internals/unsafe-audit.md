@@ -1,9 +1,11 @@
 # Aegir M5 unsafe / FFI / input-boundary audit
 
-Audit date: 2026-12-18 (M5). This audit covers the M5 toolchain extensions
-(modules/prelude, arrays/strings/buffers/generics, in-language stdlib, fmt/
-lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
-(lexer/parser/sema, bytecode, runtime/FFI, verifier, benchmarks/queries).
+Audit date: 2026-12-21 (M5 + production-track Phase 1 slices/pointers). This
+audit covers the M5 toolchain extensions (modules/prelude,
+arrays/strings/buffers/generics, in-language stdlib, fmt/lint/doc/test/LSP
+tools, packages/vendor/cache) plus production-track slices/raw pointers and
+the M0–M3 surfaces (lexer/parser/sema, bytecode, runtime/FFI, verifier,
+benchmarks/queries).
 
 ## Scope and rules
 
@@ -15,10 +17,15 @@ lint/doc/test/LSP tools, packages/vendor/cache) plus the M0–M3 surfaces
   bytes must be printable (`\n`/control bytes are invalid). The stdlib uses documented buffer-release boundaries
   (`stdlib-vec-free-001` in `stdlib/collections/vec.agr` plus inline
   invariants in `stdlib/collections/map.agr` and
-  `stdlib/collections/set.agr`); raw pointers
-  and pointer/string/callback FFI remain absent, so unchecked blocks do not
-  disable runtime checks. Safe code cannot enter unchecked behavior without
-  the explicit keyword and annotation; no implicit unsafe surface exists.
+  `stdlib/collections/set.agr`). Language-level raw pointers (`*T`/`*mut T`)
+  now exist but every raw pointer creation cast, dereference, write, and
+  pointer arithmetic operation must occur inside a lexical `unchecked` block
+  (`E0368` outside); null dereference/arithmetic traps `R0014`, and dangling/
+  out-of-bounds non-null dereference is the documented `unchecked` UB
+  boundary. The stdlib uses no raw pointers, pointer/string/slice FFI remains
+  rejected (`E0330`), and unchecked blocks never disable runtime checks; safe
+  code cannot enter unchecked behavior without the explicit keyword and
+  annotation, and no implicit unsafe surface exists.
 * `drop` destructors and `Result` `?` propagation are checked/type-safe
   memory operations with hidden boolean drop flags (no new raw operations);
   `@repr(c)`/exported functions remain value-only C ABI with `_Static_assert`
@@ -46,9 +53,10 @@ site, C runtime primitive, FFI surface, or safety gate is added.
 
 | Surface | Sites / code | Boundary and validation |
 |---|---|---|
-| Aegir `unchecked` blocks | Exactly 3 sites in `stdlib/`: `vec_free` in `stdlib/collections/vec.agr` (waiver `stdlib-vec-free-001`), `map_free` in `stdlib/collections/map.agr` (inline `invariant:` annotation), and `set_free` in `stdlib/collections/set.agr` (inline `invariant:` annotation). | `lang audit stdlib --json` reports `count=3`, `annotated=2`, `waived=1`, `invalid=0`, `ok=true`; `lang audit` rejects missing/unprintable/NUL/empty annotations (`E0350`), validates waiver paths exactly against [`spec/unchecked-waivers.toml`](../../spec/unchecked-waivers.toml), and reports every site. All three sites only call `buf_free` at the single-owner ownership boundary and do not disable runtime checks; raw pointers and raw pointer/string/callback FFI do not exist, so safe code cannot reach unchecked behavior implicitly. Coverage: `tests/conformance/safety/unchecked_block.agr`, `tests/conformance/diagnostics/e0350_*.agr`, `tests/tools/run_tool_tests.sh` (`audit-*` cases plus the stdlib `buf_free`-inside-`unchecked` scan). |
+| Aegir `unchecked` blocks | Exactly 3 sites in `stdlib/`: `vec_free` in `stdlib/collections/vec.agr` (waiver `stdlib-vec-free-001`), `map_free` in `stdlib/collections/map.agr` (inline `invariant:` annotation), and `set_free` in `stdlib/collections/set.agr` (inline `invariant:` annotation). | `lang audit stdlib --json` reports `count=3`, `annotated=2`, `waived=1`, `invalid=0`, `ok=true`; `lang audit` rejects missing/unprintable/NUL/empty annotations (`E0350`), validates waiver paths exactly against [`spec/unchecked-waivers.toml`](../../spec/unchecked-waivers.toml), and reports every site. All three sites only call `buf_free` at the single-owner ownership boundary and do not disable runtime checks; raw pointer operations are gated by lexical `unchecked` (`E0368` outside) and the stdlib contains none, and pointer/string/slice FFI remains deferred/rejected (`E0330`), so safe code cannot reach unchecked behavior implicitly. Coverage: `tests/conformance/safety/unchecked_block.agr`, `tests/conformance/safety/pointers_unchecked.agr`, `tests/conformance/diagnostics/e0350_*.agr`, `tests/conformance/diagnostics/e0360_format_*.agr`, `tests/conformance/diagnostics/e0368_pointer_*.agr`, `tests/conformance/runtime/trap_null_pointer*.agr`, `tests/tools/run_tool_tests.sh` (`audit-*` cases plus the stdlib `buf_free`-inside-`unchecked` scan). |
+| Raw pointer operations in Aegir | Conformance-only `unchecked` sites in `tests/conformance/safety/pointers_unchecked.agr` and `tests/conformance/optimizer/slices_pointers.agr`; stdlib uses none. | Every pointer cast (`&x as *T`/`&mut x as *mut T`, slice cast, `0 as *T`), dereference/store (`*p`, `*p = v`), and pointer arithmetic (`p ± n`, `+=`/`-=`) outside `unchecked` is `E0368` at the operator; `slice`/pointer FFI signatures are `E0330`; null deref/arithmetic traps `R0014`; non-null OOB/dangling deref is the documented `unchecked` UB boundary confirmed by ASan/UBSan runs. `lang audit stdlib` still reports the 3 buffer-release sites (`count=3 annotated=2 waived=1 invalid=0 ok=true`). |
 | Runtime C unsafe surface | `src/runtime/rt.c` and `src/runtime/rt.h`: libc allocator wrappers (`malloc`/`calloc`/`free`), raw memory/string copies (`memcpy`/`memset`/`memcmp`), POSIX file-descriptor I/O (`open`/`read`/`write`/`close`), pthreads (`pthread_mutex_t`, `pthread_cond_t`, `pthread_once`, `pthread_create`/`join`/`detach`), C11 `__atomic_*` operations, and `atexit` tracked-object cleanup. | All C unsafe primitives are confined to the runtime library; generated C calls inline checked helpers in `rt.h` (overflow-checked i32/i64/u32/u64 arithmetic and non-trapping IEEE f32/f64 helpers, division/modulo-by-zero and min/-1 traps, array/string/buffer bounds `R0010`/`R0011`, call-depth `R0003`, assertion `R0012`, allocation `R0013`, contract traps `R0006`–`R0009`). Allocation/string/buffer sizes are overflow-checked and NULL-checked; `rt_slice_checked`/`rt_cstr`/buffer cap-and-slot checks validate lengths; interpolation scalar conversion formats into a fixed 64-byte stack buffer and allocates an exact-length buffer (`R0013` on failure), with total interpolation results capped at 65,535 bytes; file paths are bounded to 4096 bytes with embedded-NUL rejection and reads capped at 4 MiB; args are capped at 65535 bytes; runtime objects are mutex-protected and tracked buffers are released at process exit. ABI version 5 (`AEGIR_RT_ABI_VERSION`). There is no `system`/`popen`/shell use. Coverage: unit tests, ASan/UBSan, TSan concurrency suite, security suite, conformance VM/reference/native parity, property differential, and mutation harness trap/source mutants. |
-| FFI and C exports | Value-only `extern "C"` declarations and exported definitions with `@repr(c)` layout; no pointer/string/callback FFI, C→Aegir ownership transfer, or raw external pointer calls in the language yet (deferred per `spec/features.toml`). | `E0330` rejects `&T`/`&mut T`/`str`/aggregate-with-`str`/non-C ABI FFI signatures; `@repr(c)` emits `_Static_assert` layout checks and generated headers; `lang verify` records every `extern "C"` declaration as a waiver. Linked C libraries are trusted once linked (see [`trusted-core.md`](trusted-core.md)); FFI conformance/C-interop tests are in `tests/conformance/ffi/`, `tests/ffi/`, and `tests/security/`. Raw pointer/FFI ownership rules remain a Phase 1 item. |
+| FFI and C exports | Value-only `extern "C"` declarations and exported definitions with `@repr(c)` layout; no pointer/string/slice/callback FFI, C→Aegir ownership transfer, or raw external pointer calls in FFI signatures yet (deferred per `spec/features.toml`). Language-level `*T`/`*mut T` raw pointers exist but are rejected in `extern`/export signatures. | `E0330` rejects `&T`/`&mut T`/`&[T]`/`&mut [T]`/`*T`/`*mut T`/`str`/aggregate-with-`str`/non-C ABI FFI signatures; `@repr(c)` emits `_Static_assert` layout checks and generated headers; `lang verify` records every `extern "C"` declaration as a waiver. Linked C libraries are trusted once linked (see [`trusted-core.md`](trusted-core.md)); FFI conformance/C-interop tests are in `tests/conformance/ffi/`, `tests/ffi/`, and `tests/security/`. Raw pointer/FFI ownership rules remain a Phase 1 item. |
 | Compiler trusted core (C) | `src/lexer`, `src/parser`, `src/ast`, `src/sema`, `src/ir`, `src/codegen`, `src/vm`, `src/verify`, `src/driver/frontend.c`, `src/driver/driver.c`, `src/tools/{fmt,lint,doc,testcmd,lsp,pkg,pkg_archive,pkg_artifact,pkg_semver}.c`, `src/common/*`; bootstrap subset `bootstrap/*.agr` pinned by `bootstrap/stage0/SOURCES.sha256`. | C memory handling in the compiler core is trusted and exercised by the gates below rather than a sandbox: ASan/UBSan + unit/conformance/security/tool/LSP/package suites, libFuzzer targets, typed property differential, deterministic conformance mutation harness, `lang verify` soundness mutations, and `scripts/check-forbidden.sh` (no `system`, `popen`, `gets`, `strcpy`, `strcat`, shell exec variants; native subprocesses use `fork`+`execvp` with explicit argv). Untrusted inputs are bounded per [`security.md`](security.md) (source 16 MiB, manifest 1 MiB, lock 8 MiB, formatter config 64 KiB/1023-byte lines with no symlinks, LSP frames 8 MiB, bytecode/module/package limits). Bootstrap files use fixed tables, length/bounds checks, bounded `fs_read_file`, and no network/shell. |
 | Tooling/test scripts (outside compiled TCB) | `tools/reference/refinterp.py`, `tools/spec-check/check_spec.py`, `tools/bench/run_bench.py`, `tests/properties/gen.py`, `tests/mutation/*`, fuzz harnesses, corpus/security/verify/release/platform harnesses. | Test infrastructure only; failures block gates, but these scripts are not compiled into user programs. `make mutation` self-tests (`tests/mutation/test_harness.py`) verify the mutation harness catches seeded program/diagnostic mutants, detects survivors, and reports usage/baseline errors. |
 
@@ -92,6 +100,7 @@ site, C runtime primitive, FFI surface, or safety gate is added.
 |---|---|---|
 | Modules (`src/driver/frontend.c`) | Import paths, module files, prelude | Identifier-only segments (max segments/depth), cycle detection `E0340`, missing `E0341`, per-module size cap, prelude override only via `AEGIR_STDLIB`, namespace duplicate `E0302`, deterministic order. |
 | Generics/arrays/strings/buffers (`src/sema`, `src/ir`, `src/vm`, `src/runtime`) | Generic arity/depth, array lengths, indices, string slices/bytes, allocation sizes, slot indices | `E0342`–`E0344` compile checks; VM/native/ref parity; traps `R0010`–`R0013`; overflow-checked size math (`util_add_overflow`/`util_mul_overflow`), slot bounds, ASan/UBSan. |
+| Slices/raw pointers (`src/sema`, `src/ir`, `src/vm`, `src/codegen`, `src/runtime`) | Slice element types/counts (<=65,536), index/range bounds, pointer casts/deref/arithmetic, null/offset checks, pointer field Copy values | `E0306`/`E0314`/`E0319`/`E0324`/`E0327`/`E0329`/`E0343`/`E0344`/`E0368`/`E0402`–`E0408` compile checks; VM/reference/native parity incl. `-O0`/`-O2`/`--no-check-elision`/`--trap-frames`; `R0010` slice bounds, `R0013` allocation, `R0002` offset overflow, `R0014` null pointer; ASan/UBSan; documented unchecked UB boundary for non-null OOB/dangling deref. |
 | Stdlib (`stdlib/`) | User calls using stdlib APIs | Written in Aegir; contracts/documented panics; stdlib tests/conformance; DAG check; doc tests; fmt/lint clean; corrupt/negative/OOM paths trap. |
 | Formatter (`src/tools/fmt.c`) | Arbitrary `.agr`/stdin buffers | Lexer-driven trivia/comment preservation; bounded output growth; parse errors write nothing; atomic writes; idempotence + AST-equivalence tests; CRLF/unicode/long-line tests; LSP shares API. |
 | Linter (`src/tools/lint.c`) | Source files + fix edits | Typed AST only; suppressions require reason; rule codes validated (`W0199`, unknown `--allow/deny` usage exit 2); structured fixes tested to compile; atomic `--fix`; JSON schema deterministic. |
@@ -149,10 +158,12 @@ See [`SECURITY.md`](../../SECURITY.md) and
   reject unsupported input with non-zero exit and no emitted C. Stage builds
   invoke `cc` via explicit argv; no network or shell interpolation.
 * **Open/deferred:** full-language self-hosting, LLVM/direct backends, raw
-  pointer/string/callback/ownership-transfer FFI, non-Copy generic
-  collections, associated types/higher-kinded generics/generic traits/trait
-  objects/inherent methods (static-dispatch traits, implementations, bounds,
-  supertraits, generic methods, and method calls are accepted), reference fields/payloads and
+  pointer/string/callback/ownership-transfer FFI (language-level raw pointers
+  and pointer arithmetic are restricted to `unchecked` in-language
+  operations), non-Copy generic collections, associated types/higher-kinded
+  generics/generic traits/trait objects/inherent methods (static-dispatch
+  traits, implementations, bounds, supertraits, generic methods, and method
+  calls are accepted), reference fields/payloads and
   aggregate reference storage, generic concurrency payloads/scoped threads,
   and remaining deferred features
   in `spec/features.toml`; the bootstrap subset limitations are documented in

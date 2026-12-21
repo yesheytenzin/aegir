@@ -1,0 +1,7 @@
+// test: pointer target type must be a Copy scalar
+// expect-error: E0343
+struct Point { i32 x; }
+i32 main() {
+    *Point p = 0;
+    return 0;
+}

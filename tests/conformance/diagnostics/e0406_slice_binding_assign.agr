@@ -1,0 +1,7 @@
+// test: slice bindings cannot be reassigned
+// expect-error: E0406
+i32 main() {
+    &[i32] s = [1, 2];
+    s = [3, 4];
+    return 0;
+}

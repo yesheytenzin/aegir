@@ -1,0 +1,8 @@
+// test: slice index out of bounds traps R0010
+// expect-exit: 101
+// expect-stderr: runtime error[R0010]: array index out of bounds
+i32 main() {
+    &[i32] s = [1, 2];
+    i64 i = 2;
+    return s[i];
+}

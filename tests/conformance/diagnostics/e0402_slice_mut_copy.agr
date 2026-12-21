@@ -1,0 +1,8 @@
+// test: mutable slice binding cannot be copied into a local
+// expect-error: E0402
+i32 main() {
+    i32[2] a = [1, 2];
+    &mut [i32] s = &mut a;
+    &mut [i32] t = s;
+    return 0;
+}

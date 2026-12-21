@@ -294,6 +294,7 @@ static bool op_effect(const BcModule *mod, const BcFunction *fn,
     case BC_PUSH_F32: case BC_PUSH_F64:
     case BC_PUSH_BOOL: case BC_PUSH_STR: case BC_LOAD: case BC_MAKE_REF:
     case BC_MAKE_GLOBAL_REF:
+    case BC_MAKE_SLICE: case BC_PTR_NULL:
         *pops = 0; *pushes = 1; return true;
     case BC_STORE: case BC_POP: case BC_RETURN_VALUE:
     case BC_CONTRACT_CHECK: case BC_FIELD_SET_LOCAL:
@@ -371,6 +372,21 @@ static bool op_effect(const BcModule *mod, const BcFunction *fn,
         *pops = mod->types[ins->operand].array_len;
         *pushes = 1;
         return true;
+    case BC_SLICE_NEW:
+        if (ins->operand >= mod->ntypes) return false;
+        *pops = (uint32_t)ins->imm;
+        *pushes = 1;
+        return true;
+    case BC_SLICE_GET:
+    case BC_PTR_ADD:
+    case BC_PTR_SUB:
+        *pops = 2; *pushes = 1; return true;
+    case BC_SLICE_SET:
+        *pops = 3; *pushes = 0; return true;
+    case BC_SLICE_RANGE:
+        *pops = 3; *pushes = 1; return true;
+    case BC_SLICE_LEN:
+        *pops = 1; *pushes = 1; return true;
     case BC_ARRAY_GET:
     case BC_ARRAY_GET_NC:
         *pops = 2; *pushes = 1; return true;
@@ -1303,6 +1319,50 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
         }
         if (found == (TypeId)TID_INVALID) return false;
         return push_val(w, val_top(found), a->maxd);
+    }
+    case BC_MAKE_SLICE:
+        return push_val(w, val_top((TypeId)ins->operand), a->maxd);
+    case BC_SLICE_NEW: {
+        uint32_t ai;
+        for (ai = 0; ai < (uint32_t)ins->imm; ai++) {
+            if (!pop_any(w)) return false;
+        }
+        return push_val(w, val_top((TypeId)ins->operand), a->maxd);
+    }
+    case BC_SLICE_GET: {
+        TypeId elem;
+        if (!pop_val(w, &rhs) || !pop_val(w, &lhs)) return false;
+        if (lhs.type >= mod->ntypes) return false;
+        elem = mod->types[lhs.type].base;
+        return push_val(w, val_top(elem), a->maxd);
+    }
+    case BC_SLICE_SET:
+        if (!pop_val(w, &out) || !pop_val(w, &rhs) ||
+            !pop_val(w, &lhs)) {
+            return false;
+        }
+        return true;
+    case BC_SLICE_RANGE: {
+        TypeId st;
+        if (!pop_val(w, &out) || !pop_val(w, &rhs) ||
+            !pop_val(w, &lhs)) {
+            return false;
+        }
+        st = lhs.type;
+        if (st >= mod->ntypes) return false;
+        return push_val(w, val_top(st), a->maxd);
+    }
+    case BC_SLICE_LEN:
+        if (!pop_val(w, &lhs)) return false;
+        return push_val(w, val_top((TypeId)TID_I64), a->maxd);
+    case BC_PTR_NULL:
+        return push_val(w, val_top((TypeId)ins->operand), a->maxd);
+    case BC_PTR_ADD:
+    case BC_PTR_SUB: {
+        TypeId pt = (TypeId)ins->operand;
+        if (!pop_val(w, &rhs) || !pop_val(w, &lhs)) return false;
+        if (pt >= mod->ntypes) return false;
+        return push_val(w, val_top(pt), a->maxd);
     }
     case BC_JMP:
         return true;

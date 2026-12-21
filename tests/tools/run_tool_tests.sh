@@ -1090,6 +1090,52 @@ fi
 check_rc lint-recursive 0 "$LANG_BIN" lint "$TMP/recfmt.agr"
 check_rc run-recursive 0 "$LANG_BIN" run "$TMP/recfmt.agr"
 if printf '3\n' | cmp -s - "$TMP/out"; then pass recursive-run-output; else fail recursive-run-output "$(cat "$TMP/out")"; fi
+# ---------------- slices/raw pointers formatter, audit, lint ----------------
+cat > "$TMP/slices_ptrs.agr" <<'AGR'
+// test: slices/pointers formatter round-trip
+i32 main() {
+    i32[3] a = [1, 2, 3];
+    i32 total = 0;
+    {
+        &[i32] s = &a[0..2];
+        total = s[0] + s[1];
+    }
+    unchecked "invariant: p points into a" {
+        *mut i32 p = &mut a as *mut i32;
+        p = p + 1;
+        *p = total;
+    }
+    if (a[1] != 3) {
+        return 1;
+    }
+    return 0;
+}
+AGR
+check_rc slice-fmt 0 "$LANG_BIN" fmt "$TMP/slices_ptrs.agr"
+if "$LANG_BIN" fmt --check "$TMP/slices_ptrs.agr" >/dev/null 2>&1 && \
+   grep -q '&\[i32\] s = &a\[0\.\.2\];' "$TMP/slices_ptrs.agr" && \
+   grep -q '\*mut i32 p = &mut a as \*mut i32;' "$TMP/slices_ptrs.agr"; then
+    pass slice-fmt-roundtrip
+else
+    fail slice-fmt-roundtrip "$(cat "$TMP/slices_ptrs.agr")"
+fi
+check_rc slice-fmt-run 0 "$LANG_BIN" run "$TMP/slices_ptrs.agr"
+check_rc slice-audit-json 0 "$LANG_BIN" audit "$TMP/slices_ptrs.agr" --json
+"$PYTHON" - "$TMP/out" <<'PY' && pass slice-audit-json-report || fail slice-audit-json-report "$(cat "$TMP/out")"
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["schema_version"]==1 and d["count"]==1 and d["annotated"]==1
+assert d["waived"]==0 and d["invalid"]==0 and d["ok"] is True
+assert d["sites"][0]["kind"]=="annotation"
+PY
+check_rc slice-lint 0 "$LANG_BIN" lint "$TMP/slices_ptrs.agr"
+check_rc slice-ir 0 "$LANG_BIN" build --emit=ir --no-cache "$TMP/slices_ptrs.agr"
+if grep -q 'make_slice' "$TMP/out" && grep -q 'ptr_add' "$TMP/out" && \
+   grep -q 'slice_range' "$TMP/out" && grep -q 'ptr_null\|deref_store' "$TMP/out"; then
+    pass slice-ir-opcodes
+else
+    fail slice-ir-opcodes "$(grep -E 'make_slice|slice_|ptr_|deref' "$TMP/out" | head -20)"
+fi
 
 # ---------------- doc ----------------
 check_rc doc-check 0 "$LANG_BIN" doc --check
