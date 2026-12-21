@@ -43,6 +43,7 @@ Python reference interpreter a call to an external declaration traps `R0005`
 the host symbol:
 
 ```agr
+// no_run: requires native `lang build --release` linking of the C library symbol
 extern "C" i32 abs(i32 x);
 
 i32 main() {
@@ -81,8 +82,7 @@ i32 main() {
     Point a = Point { x: 2, y: 3 };
     Point b = Point { x: 5, y: 7 };
     Point c = add_point(a, b);
-    print_i32(c.x + c.y);
-    print_nl();
+    print_i32(c.x + c.y); print_nl(); // expect: 17
     return 0;
 }
 ```

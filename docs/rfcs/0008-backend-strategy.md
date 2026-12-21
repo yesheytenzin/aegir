@@ -52,8 +52,7 @@ For a program such as:
 ```agr
 i32 main() {
     i32 x = 1;
-    print_i32(x + 2);
-    print_nl();
+    print_i32(x + 2); print_nl(); // expect: 3
     return 0;
 }
 ```

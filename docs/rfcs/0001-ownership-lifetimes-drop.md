@@ -45,8 +45,7 @@ struct File {
 }
 
 drop File {
-    print_i32(self.id);
-    print_nl();
+    print_i32(self.id); print_nl(); // expect: 7
 }
 
 i32 consume(File f) {
@@ -56,8 +55,7 @@ i32 consume(File f) {
 i32 main() {
     File a = File { id: 7 };
     File b = a;
-    print_i32(consume(b));
-    print_nl();
+    print_i32(consume(b)); print_nl(); // expect: 7
     return 0;
 }
 ```
@@ -90,8 +88,7 @@ void bump(&mut i32 p) {
 i32 main() {
     i32 x = 5;
     bump(&mut x);
-    print_i32(*forward(&x));
-    print_nl();
+    print_i32(*forward(&x)); print_nl(); // expect: 6
     return 0;
 }
 ```

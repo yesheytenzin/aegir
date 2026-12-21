@@ -66,10 +66,8 @@ i32 show(Result[i32, str] r) {
 }
 
 i32 main() {
-    print_i32(show(twice_plus(32)));
-    print_nl();
-    print_i32(show(twice_plus(7)));
-    print_nl();
+    print_i32(show(twice_plus(32))); print_nl(); // expect: 9
+    print_i32(show(twice_plus(7))); print_nl(); // expect: -1
     return 0;
 }
 ```

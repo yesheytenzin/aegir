@@ -53,8 +53,7 @@ i32 main() {
     atomic a = atomic_create(0);
     Thread t = spawn bump(m, a);
     join(t);
-    print_i64(atomic_load(a));
-    print_nl();
+    print_i64(atomic_load(a)); print_nl(); // expect: 1
     return 0;
 }
 ```

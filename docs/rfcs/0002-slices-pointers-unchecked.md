@@ -51,8 +51,7 @@ i32 f(i32 x) {
 }
 
 i32 main() {
-    print_i32(f(4));
-    print_nl();
+    print_i32(f(4)); print_nl(); // expect: 5
     return 0;
 }
 ```
