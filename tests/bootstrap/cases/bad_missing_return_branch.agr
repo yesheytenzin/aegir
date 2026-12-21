@@ -1,0 +1,9 @@
+// bootstrap-expect-error: E0312
+// bootstrap-expect-span: 8:1
+// bootstrap-expect-message: missing return
+i32 f(i32 x) {
+    if (x > 0) {
+        return 1;
+    }
+}
+i32 main() { return f(0); }

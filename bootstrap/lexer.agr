@@ -11,6 +11,8 @@
 //   64 ensures 65 enum 66 match 67 extern 68 spawn 69 invariant 70 decreases
 //   73 += 74 -= 75 *= 76 /= 77 %= (compound assignment)
 //   78 drop 79 unchecked
+//   80 ? 81 @
+//   82 const 83 loop 84 do
 
 import common;
 
@@ -131,6 +133,15 @@ i64 lex_keyword(str s) {
     }
     if (str_eq(s, "unchecked")) {
         return 79;
+    }
+    if (str_eq(s, "const")) {
+        return 82;
+    }
+    if (str_eq(s, "loop")) {
+        return 83;
+    }
+    if (str_eq(s, "do")) {
+        return 84;
     }
     return 1;
 }
@@ -465,6 +476,10 @@ i64 lex_module(&mut StrTab ss, &mut TokTab tt, str src, str path) {
                     report_at(tt, i, "E0101", "invalid character");
                     return 0 - 1;
                 }
+            } else if (c == 63) {
+                k = 80;
+            } else if (c == 64) {
+                k = 81;
             } else {
                 report_at(tt, i, "E0101", "invalid character");
                 return 0 - 1;

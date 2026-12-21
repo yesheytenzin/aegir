@@ -1,0 +1,8 @@
+// bootstrap-expect-error: E0348
+// bootstrap-expect-span: 6:14
+// bootstrap-expect-message: invalid error propagation
+i32 main() {
+    i32 x = 1;
+    i32 y = x?;
+    return y;
+}

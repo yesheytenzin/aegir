@@ -1,0 +1,8 @@
+// bootstrap-expect-error: E0342
+// bootstrap-expect-span: 6:5
+// bootstrap-expect-message: generic argument mismatch
+struct S { i32 x; }
+i32 main() {
+    S[i32] s = S { x: 1 };
+    return 0;
+}

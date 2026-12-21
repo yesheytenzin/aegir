@@ -1,0 +1,8 @@
+// bootstrap-expect-error: E0342
+// bootstrap-expect-span: 6:11
+// bootstrap-expect-message: generic argument mismatch
+enum E { A }
+i32 main() {
+    E e = E[i32]::A;
+    return 0;
+}

@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0351
+// bootstrap-expect-span: 5:5
+// bootstrap-expect-message: invalid attribute or layout
+@repr(c) struct S {
+    i32[2] a;
+}
+i32 main() { return 0; }

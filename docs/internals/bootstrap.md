@@ -96,13 +96,13 @@ directly. Scalar literal range parity (`u64` max, `i64`/`i32` min) is
 covered by `tests/bootstrap/cases/literals_range.agr`. Contract trap parity is
 checked for `R0006`–`R0009` against host exit status and the first stderr line.
 
-Negative cases (`tests/bootstrap/cases/bad_*.agr`, 68 files) must be rejected
+Negative cases (`tests/bootstrap/cases/bad_*.agr`, 87 files) must be rejected
 cleanly with no emitted C and a deterministic diagnostic block; each carries
 `// bootstrap-expect-error: E####`, `// bootstrap-expect-span: L:C`, and
 `// bootstrap-expect-message: <base message>` directives (plus
 `// bootstrap-host-accepts` for subset-only rejections such as generic
-declarations). Self-hosted diagnostics use the host first-line form and
-1-based byte-column span rendering:
+declarations or valid `@repr(c)` attributes). Self-hosted diagnostics use the
+host first-line form and 1-based byte-column span rendering:
 
 ```text
 <path>:<line>:<col>: error[E####]: <message>
@@ -117,8 +117,17 @@ byte-identical. `make selfhost-test` also runs `lang check` on each invalid
 case and requires the host to report the same code, span, and base message
 (or, for `bootstrap-host-accepts`, requires the host to accept it). Covered
 codes: lexical `E0101`–`E0107`; syntax `E0201`–`E0205`; semantic
-`E0301`–`E0311`, `E0313`–`E0315`, `E0317`–`E0333`; module/array/drop/unchecked
-`E0341`–`E0344`, `E0349`, `E0350`; borrow/move/lifetime `E0401`–`E0408`.
+`E0301`–`E0333`; module/generic/array/drop/unchecked/attribute/migration/
+error-propagation `E0340`–`E0344`, `E0347`–`E0351`; borrow/move/lifetime
+`E0401`–`E0408`. `E0312` missing return uses the closing `}` span; `E0316`
+covers function/builtin names in expression, assignment, borrow, dereference,
+and match scrutinee positions; `E0340` covers cyclic imports; `E0342` covers
+generic argument syntax on non-generic types/functions, `Thread`/`buf`
+arguments, and `slot_load`/`slot_store` arity; `E0347` covers reserved-keyword
+identifier positions; `E0348` rejects `?` after type-checking its operand
+(valid `Result` propagation remains outside the subset); `E0351` reproduces
+attribute syntax/placement/generic/`@repr(c)` field validation and rejects
+valid attributes with a subset-only `E0351`.
 Diagnostics without a source offset (e.g. unreadable module file) use
 `<path>: error[E####]: <message>`; CLI usage errors keep
 `langc: error: usage: ...` and exit 2.
@@ -126,17 +135,23 @@ Diagnostics without a source offset (e.g. unreadable module file) use
 Remaining host-only diagnostic features: `E0000` internal-error rendering,
 `--json`, TTY colors/`--no-color`, help/notes/suggested fixes and structured
 fix ranges, lint warnings (`W####`), multi-span/secondary labels, and exact
-detail wording after a base message for some diagnostics. Host-only checks not
-implemented by the subset compiler include `E0312` missing return, `E0316`
-function name used as a value, `E0340` cyclic import, generic-syntax `E0342`
-errors beyond `slot_load`/`slot_store` type arguments, `E0347` removed syntax,
-`E0348` error propagation, `E0351` attributes, module/block-scope constants (`const`, host-only), string indexing/ordering (host-only; bootstrap rejects `s[i]` with `E0344` and `str` ordering with `E0314`), and package codes
-`E0345`/`E0346`. Some spans are approximated at the enclosing token where the
-bootstrap AST lacks finer provenance (e.g. duplicate match-arm binding reports
-the arm variant token). Subset compile metrics are printed by the lane: the
-bootstrap sources are ~8.4k lines, generated C is ~53.5k lines, and stage builds
-run offline in a few seconds on a developer machine; host `make bench` performs
-the measured compile budget gate.
+detail wording after a base message for some diagnostics. Host-only language
+surfaces not implemented by the subset compiler include full generic
+declarations/instantiation and prelude `Option`/`Result` (so valid `?`
+propagation and the enclosing-return `E0348` paths remain unreachable),
+module/block-scope constants (`const`, rejected with subset-only `E0204`; host
+`E0352`), floats (`E0353` and float operand/cast checks), match extensions
+(`E0356` and non-variant patterns), string indexing/ordering (host-only;
+bootstrap rejects `s[i]` with `E0344` and `str` ordering with `E0314`), and
+`loop`/`do` statements and labels (subset-only `E0201`). Package codes
+`E0345`/`E0346` are host package-command diagnostics; `langc` has no manifest
+or package resolution, so they are not applicable to the bootstrap CLI (module
+loading only emits `E0340`/`E0341`). Some spans are approximated at the
+enclosing token where the bootstrap AST lacks finer provenance (e.g. duplicate
+match-arm binding reports the arm variant token). Subset compile metrics are
+printed by the lane: the bootstrap sources are ~8.4k lines, generated C is
+~53.5k lines, and stage builds run offline in a few seconds on a developer
+machine; host `make bench` performs the measured compile budget gate.
 
 ## Language coverage after Phase 4 bootstrap work
 
@@ -153,6 +168,7 @@ the measured compile budget gate.
 | Reference locals, borrows, and lifetimes | `&T`/`&mut T` locals initialized from borrow expressions (lexical borrow until enclosing scope end) or shared reference copies (external origin inherited); dereference/field read/field mutation/compound assignment and reborrow for reference parameters and locals; shared/mutable exclusivity, direct-read/assignment/move conflict checks, mutable-reference copy rejection, and parenthesized/target rejection (`E0401`–`E0405`). | `tests/bootstrap/cases/ref_locals.agr`, `tests/conformance/memory/ref_locals.agr`, `tests/conformance/memory/borrows.agr` host/stage parity; `bad_borrow_*.agr`, `bad_assign_borrowed_*.agr`, `bad_deref_immut.agr` rejection. |
 | Non-escaping reference returns | Functions may return `&T`/`&mut T` for reference parameters or shared copies of external origin; returning `&x`, local-origin reference locals, or call results is `E0408`, as are unprovable reference-local initializers; returned references can be dereferenced, field-accessed, and reborrowed while argument borrows remain active through the enclosing statement (`E0402`). | `tests/bootstrap/cases/ref_returns.agr` host/stage parity; `bad_ref_return_borrow.agr`, `bad_ref_return_local_origin.agr`, `bad_ref_local_call_init.agr`, `bad_borrow_ref_return_lifetime.agr` rejection. |
 | Move-state checking | Conservative moved tracking with value/field/argument/return consumption, reinitialization on assignment, loop outer-move rejection, branch/match merge, field moves, and move-vs-borrow conflicts (`E0401`, `E0402`, `E0349` drop self/field move). | `tests/conformance/memory/{moves,field_move}.agr`, `tests/bootstrap/cases/drop_moves.agr` host/stage parity; `bad_use_after_move.agr`, `bad_borrow_move_conflict.agr` rejection. |
+| Host-only diagnostic parity | Missing-return (`E0312`), function/builtin name as value/assignment/borrow/deref/match scrutinee (`E0316`), cyclic imports (`E0340`), generic-argument syntax on non-generic types/functions and builtin type arguments (`E0342`), reserved-keyword identifiers (`E0347`), `?` non-Result rejection (`E0348`), and attribute validation (`E0351`, with valid attributes rejected subset-only) use host code/span/base message. | `tests/bootstrap/cases/bad_missing_return*.agr`, `bad_function_*.agr`, `bad_cyclic_import.agr`, `bad_generic_*.agr`, `bad_removed_*.agr`, `bad_error_propagation.agr`, `bad_attribute_*.agr` host/stage parity. |
 
 Language coverage also includes compound assignment (`+=`/`-=`/`*=`/`/=`/`%=`)
 for integer locals/fields/array elements/dereference targets, reference
@@ -161,19 +177,24 @@ recursive `Send` validation over struct fields and enum payloads, and
 drop/unchecked parity in both host and self-hosted stages.
 
 Remaining language gaps: generics/type parameters (and therefore prelude
-`Option`/`Result`, `stdlib/core`, `stdlib/math`, `stdlib/text::string`,
-`stdlib/collections`), reference fields/payloads and storing references in
-aggregates (`E0327`), `loop`/`do ... while` and loop labels/labeled jumps
-(`loop`/`do` keywords and labels are host-only in this slice; bootstrap rejects
-them), and the host-only diagnostic features listed above (JSON/colors/fixes/
-warnings, missing-return/cycle/generic-syntax/attribute checks, and exact
-detail wording). Diagnostic code/span/base-message parity for the implemented
-subset is covered by the 68 negative fixtures, including reference
-locals/returns, borrow/lifetime conflicts, and move-state checks
+`Option`/`Result`, valid `?` propagation, `stdlib/core`, `stdlib/math`,
+`stdlib/text::string`, `stdlib/collections`), reference fields/payloads and
+storing references in aggregates (`E0327`), module/block-scope constants
+(`const`; host `E0352`), floats, match extensions (`E0356` and non-variant
+patterns), string indexing/ordering (`E0344`/`E0314` subset-only), `loop`/`do
+... while` and loop labels/labeled jumps (`loop`/`do` keywords are lexed and
+rejected subset-only with `E0201`), valid `@repr(c)` attribute acceptance
+(validation parity implemented, valid attributes rejected subset-only with
+`E0351`), and the host-only diagnostic features listed above (JSON/colors/
+fixes/warnings and exact detail wording). Diagnostic code/span/base-message
+parity for the implemented subset is covered by the 87 negative fixtures,
+including reference locals/returns, borrow/lifetime conflicts, move-state
+checks, missing returns, function-name misuse, cyclic imports, generic argument
+syntax, reserved identifiers, error propagation, and attributes
 (`tests/bootstrap/cases/ref_locals.agr`, `ref_returns.agr`,
 `tests/conformance/memory/{ref_locals,borrows,moves,field_move}.agr`). Host
 tooling (`lang verify`, `fmt`, `lint`, `doc`, `test`, `lsp`, package commands)
-is not self-hosted.
+is not self-hosted; package codes `E0345`/`E0346` are not applicable to `langc`.
 
 ## Host compiler retirement criteria (not yet met)
 

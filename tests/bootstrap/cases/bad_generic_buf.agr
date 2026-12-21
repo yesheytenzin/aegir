@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0342
+// bootstrap-expect-span: 5:5
+// bootstrap-expect-message: generic argument mismatch
+i32 main() {
+    buf[i32] b = buf_new();
+    return 0;
+}

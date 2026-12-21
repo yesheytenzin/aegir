@@ -104,6 +104,7 @@ run_case field_move_conformance tests/conformance/memory/field_move.agr
 run_case ref_locals tests/bootstrap/cases/ref_locals.agr
 run_case ref_returns tests/bootstrap/cases/ref_returns.agr
 run_case literals_range tests/bootstrap/cases/literals_range.agr
+run_case generic_slot_syntax tests/bootstrap/cases/generic_slot_syntax.agr
 
 # Native FFI parity: extern "C" calls through a C helper object. Host uses
 # `lang build --link`; stages emit C that links the same object.
@@ -173,6 +174,10 @@ done
 
 # Negative subset behavior: both stages reject invalid input cleanly with the
 # host diagnostic code, 1-based line:col span, and registered base message.
+# This includes host-only diagnostic parity fixtures for E0312/E0316
+# (missing return/function name as value), E0340 (cyclic import),
+# E0342 (generic syntax), E0347 (removed syntax), E0348 (? propagation),
+# and E0351 (attributes).
 # Each bad_*.agr carries:
 #   // bootstrap-expect-error: E####
 #   // bootstrap-expect-span: L:C
@@ -268,7 +273,8 @@ for stage in 1 2; do
                    tests/bootstrap/cases/deref_reference.agr \
                    tests/bootstrap/cases/ref_locals.agr \
                    tests/bootstrap/cases/ref_returns.agr \
-                   tests/bootstrap/cases/literals_range.agr; do
+                   tests/bootstrap/cases/literals_range.agr \
+                   tests/bootstrap/cases/generic_slot_syntax.agr; do
         "$compiler" "$detfile" stdlib > "$TMP/det$stage.a"
         "$compiler" "$detfile" stdlib > "$TMP/det$stage.b"
         if ! cmp -s "$TMP/det$stage.a" "$TMP/det$stage.b"; then

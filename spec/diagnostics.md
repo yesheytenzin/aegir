@@ -180,6 +180,16 @@ have no source location. Every `R` code has a documentation entry at
   unit tests, `E0345`/`E0346` by `tests/tools/` package tests, `R0004` is a
   runtime failure path covered by runtime tests/review, and `R0005` is covered
   by the FFI interop test script `tests/ffi/run-ffi-tests.sh` (VM vs native).
+* Bootstrap subset coverage (`spec/bootstrap.md` §19): the self-hosted subset
+  compiler emits host code/span/base-message diagnostics for all lexical and
+  syntax codes, `E0301`–`E0333`, `E0340`–`E0344`, `E0347`–`E0351`, and
+  `E0401`–`E0408` (with `E0348` limited to rejecting type-checked non-`Result`
+  `?` operands because generic `Result` is outside the subset, and valid
+  `@repr(c)` attributes rejected subset-only with `E0351`). `E0345`/`E0346`
+  are package-command diagnostics and do not apply to the `langc` CLI, which
+  has no manifest or package resolver; `E0352`–`E0356` and float/M4-string
+  checks remain host-only where their language features are outside the
+  subset.
 
 ## §09.5 Mapping to documentation
 

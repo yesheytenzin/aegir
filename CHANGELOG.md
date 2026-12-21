@@ -42,6 +42,25 @@ All notable changes to Aegir are documented here. Versions use
     validates all editor files, JSON syntax, and required surface tokens.
     The deferred `deferred.compat_tooling` row is removed in favor of the
     accepted `tooling.fmt_config` row with no language-budget increase.
+- Bootstrap host-diagnostic parity for `E0312` missing return, `E0316`
+  function/builtin name used as a value or assignment/borrow/dereference/match
+  target, `E0340` direct/transitive cyclic imports (plus import depth),
+  `E0342` generic-argument syntax on non-generic types/functions/struct
+  literals/variant constructors and `Thread`/`buf` type arguments,
+  `E0347` reserved-keyword identifiers (`const`/`loop`/`do`/`for`/`import`),
+  `E0348` non-`Result` `?` rejection after operand type-checking, and `E0351`
+  attribute validation (with valid `@repr(c)` structs rejected subset-only
+  and documented). The subset compiler now lexes `?`/`@`/`const`/`loop`/`do`,
+  records block closing-brace spans, checks guaranteed return structurally,
+  tracks module loading state for cycle diagnostics, and reports host
+  code/span/base-message parity for all newly covered checks. Valid generic
+  declarations, valid `Result` propagation, module/block constants, match
+  extensions, floats, valid `@repr(c)` acceptance, and package commands
+  (`E0345`/`E0346`, not applicable to `langc`) remain outside the subset and
+  are documented in `spec/bootstrap.md`, `docs/internals/bootstrap.md`, and
+  `spec/diagnostics.md`. Added 19 negative bootstrap fixtures (87 total with
+  host/stage diagnostic parity); spec/features docs updated, stage1/stage2/
+  stage3 C and stage2/stage3 binaries remain byte-identical.
 - Deferred string operator slice: string byte indexing `s[i]` and bytewise
   lexicographic ordering comparisons `< <= > >=` on `str`. `s[i]` requires a
   `str` base and `i64` index (`E0344` at `[` for a non-array/non-`str` base or

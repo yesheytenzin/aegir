@@ -1,0 +1,5 @@
+// bootstrap-expect-error: E0340
+// bootstrap-expect-span: 4:1
+// bootstrap-expect-message: cyclic import
+import bad_cyclic_import;
+i32 main() { return 0; }

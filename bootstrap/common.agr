@@ -129,6 +129,7 @@ struct CgCtx {
 
 struct ModTab {
     buf paths;
+    buf state;
     i64 n;
 }
 
@@ -289,6 +290,9 @@ str diag_base(str code) {
     if (str_eq(code, "E0311")) {
         return "assignment type mismatch";
     }
+    if (str_eq(code, "E0312")) {
+        return "missing return";
+    }
     if (str_eq(code, "E0313")) {
         return "duplicate parameter";
     }
@@ -297,6 +301,9 @@ str diag_base(str code) {
     }
     if (str_eq(code, "E0315")) {
         return "invalid main function";
+    }
+    if (str_eq(code, "E0316")) {
+        return "function name cannot be used as a variable";
     }
     if (str_eq(code, "E0317")) {
         return "integer literal out of range for type";
@@ -349,6 +356,9 @@ str diag_base(str code) {
     if (str_eq(code, "E0333")) {
         return "invalid contract";
     }
+    if (str_eq(code, "E0340")) {
+        return "cyclic import";
+    }
     if (str_eq(code, "E0341")) {
         return "module not found";
     }
@@ -361,11 +371,20 @@ str diag_base(str code) {
     if (str_eq(code, "E0344")) {
         return "invalid index or size";
     }
+    if (str_eq(code, "E0347")) {
+        return "removed or changed syntax";
+    }
+    if (str_eq(code, "E0348")) {
+        return "invalid error propagation";
+    }
     if (str_eq(code, "E0349")) {
         return "invalid drop declaration";
     }
     if (str_eq(code, "E0350")) {
         return "invalid unchecked boundary";
+    }
+    if (str_eq(code, "E0351")) {
+        return "invalid attribute or layout";
     }
     if (str_eq(code, "E0401")) {
         return "use of moved value";
@@ -953,6 +972,10 @@ void node_set_ty(&mut AstTab at, i64 n, i64 v) {
 
 void node_set_s1(&mut AstTab at, i64 n, i64 v) {
     slot_store[i64](at.s1, n, v);
+}
+
+void node_set_s2(&mut AstTab at, i64 n, i64 v) {
+    slot_store[i64](at.s2, n, v);
 }
 
 // Builtin name table shared by sema/codegen. Order is fixed and mirrored by

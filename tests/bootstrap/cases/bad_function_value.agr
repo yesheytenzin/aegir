@@ -1,0 +1,8 @@
+// bootstrap-expect-error: E0316
+// bootstrap-expect-span: 6:13
+// bootstrap-expect-message: function name cannot be used as a variable
+i32 helper() { return 1; }
+i32 main() {
+    i32 x = helper;
+    return x;
+}

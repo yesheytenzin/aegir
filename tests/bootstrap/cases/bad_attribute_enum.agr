@@ -1,0 +1,5 @@
+// bootstrap-expect-error: E0351
+// bootstrap-expect-span: 4:1
+// bootstrap-expect-message: invalid attribute or layout
+@repr(c) enum E { A }
+i32 main() { return 0; }

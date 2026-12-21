@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0316
+// bootstrap-expect-span: 5:5
+// bootstrap-expect-message: function name cannot be used as a variable
+i32 main() {
+    print_nl = 1;
+    return 0;
+}

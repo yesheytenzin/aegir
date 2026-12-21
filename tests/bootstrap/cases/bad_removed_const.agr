@@ -1,0 +1,5 @@
+// bootstrap-expect-error: E0347
+// bootstrap-expect-span: 4:11
+// bootstrap-expect-message: removed or changed syntax
+i32 f(i32 const) { return 1; }
+i32 main() { return 0; }
