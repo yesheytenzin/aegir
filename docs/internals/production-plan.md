@@ -185,6 +185,16 @@ passes under debug/release/ASan/TSan.
 
 ### Phase 2 — Runtime performance and codegen (M7)
 
+**Status (2026-12-21, items 1–2 partial):** every optimizer pass is verified
+before and after execution with fail-closed pass/function diagnostics; the
+`tests/optimizer/run-optimizer-tests.sh` gate compares optimized vs
+unoptimized behavior and trap parity across VM, reference interpreter, and
+native builds; per-function elided/retained overflow/division/bounds check
+statistics are exposed via `lang build -v` and deterministic `-v --json`
+output. The typed IR remains the existing stack-machine CFG (not SSA/global
+analyses); items 3–6 (C emitter quality, runtime tuning, backend tiering,
+expanded corpus) remain open.
+
 Start IR/codegen work once Phase 1's type/memory RFCs fix the IR shape; do not
 optimize the old emitter against a semantics that will change.
 

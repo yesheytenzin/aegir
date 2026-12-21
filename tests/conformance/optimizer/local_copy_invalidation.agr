@@ -1,0 +1,93 @@
+// test: optimizer local copy forwarding invalidates across branches, loops, fields, arrays, and references
+// expect: 7
+// expect: 2
+// expect: 9
+// expect: 3
+// expect: 9
+// expect: 1
+// expect: 17
+// expect: 10
+// expect: 2
+// expect: 1
+// expect: 3
+// expect: 9
+// expect: 5
+struct P {
+    i32 x;
+    i32 y;
+}
+
+i32 choose(bool f) {
+    i32 c = 1;
+    if (f) {
+        c = 2;
+    }
+    return c;
+}
+
+void bump(&mut i32 x, i32 d) {
+    *x = *x + d;
+}
+
+i32 main() {
+    P a = P {
+        x: 1,
+        y: 2
+    };
+    P b = a;
+    b.x = 7;
+    print_i32(b.x);
+    print_nl();
+    print_i32(b.y);
+    print_nl();
+    P c = P {
+        x: 3,
+        y: 4
+    };
+    P d = c;
+    P e = d;
+    e.y = 9;
+    print_i32(e.y);
+    print_nl();
+    print_i32(e.x);
+    print_nl();
+
+    i32[3] ar = [1, 2, 3];
+    i32[3] br = ar;
+    br[1] = 9;
+    print_i32(br[1]);
+    print_nl();
+    print_i32(br[0]);
+    print_nl();
+    i32[3] cr = [10, 20, 30];
+    i32[3] dr = cr;
+    i32[3] er = dr;
+    er[0] += 7;
+    print_i32(er[0]);
+    print_nl();
+    print_i32(cr[0]);
+    print_nl();
+
+    print_i32(choose(true));
+    print_nl();
+    print_i32(choose(false));
+    print_nl();
+
+    i32 sum = 0;
+    i32 i = 0;
+    while (i < 3) {
+        sum = sum + i;
+        i = i + 1;
+    }
+    print_i32(sum);
+    print_nl();
+
+    i32 z = 5;
+    i32 w = z;
+    bump(&mut z, 4);
+    print_i32(z);
+    print_nl();
+    print_i32(w);
+    print_nl();
+    return 0;
+}

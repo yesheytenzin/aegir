@@ -18,12 +18,29 @@ typedef struct OptStats {
     uint32_t scalar_replaced;
 } OptStats;
 
+/* Check-site accounting for the final bytecode of one function. Elided sites
+ * are `BC_OPF_NOCHECK` overflow/division operations and the `*_NC` fixed-array
+ * opcodes; retained sites are their checked counterparts. */
+typedef struct OptCheckStats {
+    uint32_t overflow_elided;
+    uint32_t overflow_retained;
+    uint32_t div_elided;
+    uint32_t div_retained;
+    uint32_t bounds_elided;
+    uint32_t bounds_retained;
+} OptCheckStats;
+
+/* Deterministically classify every check site in fn->code. Extern functions
+ * and NULL inputs report zero counts. */
+void optimize_check_stats(const BcFunction *fn, OptCheckStats *out);
+
 /* Run the verified optimizer pipeline over a module. opt_level 0 is a no-op;
  * levels >= 1 enable small-function inlining, constant folding, dead-code
  * removal, local copy/constant forwarding (scalar replacement), and (when
  * check_elision is true) proof-backed identity, overflow, division, and array
- * bounds check elision. The IR verifier runs before and after every pass; any
- * failure is reported via *err. */
+ * bounds check elision. The IR verifier runs before and after every pass; a
+ * failure names the pass and function in *err and leaves the caller to fail
+ * closed without emitting code. */
 bool optimize_module(BcModule *mod, int opt_level, bool check_elision,
                      OptStats *stats, const char **err);
 

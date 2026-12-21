@@ -1,0 +1,70 @@
+// test: optimizer check-elision edge cases (branch guards, unsigned division, identity side effects, bool folding)
+// expect: 30
+// expect: -1
+// expect: -1
+// expect: 5
+// expect: 0
+// expect: 7
+// expect: 7
+// expect: 9
+// expect: 0
+// expect: 0
+// expect: 5
+// expect: 0
+// expect: false
+// expect: true
+// expect: 1
+i64 side(i64 x) {
+    print_i64(x);
+    print_nl();
+    return x;
+}
+
+i64 pick(i64 idx, i32[4] a) {
+    if (idx >= 0 && idx < 4) {
+        return a[idx] as i64;
+    }
+    return -1;
+}
+
+u64 udiv_pos(u64 a, u64 b) {
+    if (b > 0) {
+        return a / b;
+    }
+    return 0;
+}
+
+i32 main() {
+    i32[4] a = [10, 20, 30, 40];
+    print_i64(pick(2, a));
+    print_nl();
+    print_i64(pick(-1, a));
+    print_nl();
+    print_i64(pick(4, a));
+    print_nl();
+    print_i64(side(5) * 0);
+    print_nl();
+    print_i64(side(7) / 1);
+    print_nl();
+    print_i64(side(9) % 1);
+    print_nl();
+    i32 minv = -2147483648;
+    print_i32(minv * 0);
+    print_nl();
+    print_i64(udiv_pos(20, 4) as i64);
+    print_nl();
+    print_i64(udiv_pos(20, 0) as i64);
+    print_nl();
+    bool b1 = true;
+    bool b2 = false;
+    bool b3 = b1 == b2;
+    bool b4 = b1 != b2;
+    print_bool(b3);
+    print_nl();
+    print_bool(b4);
+    print_nl();
+    u32 ua = 4294967295;
+    print_u32(ua + 2);
+    print_nl();
+    return 0;
+}

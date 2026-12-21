@@ -55,8 +55,10 @@ typed AST
                  and array types, function name table, constants, globals,
                  line/column tables, contract check descriptors, extern decls,
                  string/buffer/array/layout metadata)
-  [ir/optimize] → verified identity passes (constant folding, simple DCE,
-                 check elision under proofs) when -O1+ and not disabled
+  [ir/optimize] → verified passes (small-function inlining, constant folding,
+                 DCE, local copy/scalar replacement, proof-backed check
+                 elision) when -O1+ and not disabled; module verification runs
+                 before/after every pass and fails closed with E0000 context
   [ir/verify]  → module invariants: function/type indices, CFG targets,
                  abstract stack, local/field indices, string/type refs, call
                  arity/type signatures, extern/contract shapes

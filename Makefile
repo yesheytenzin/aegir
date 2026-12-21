@@ -4,7 +4,7 @@
 #   make                     # build build/release/lang (default)
 #   make CONFIG=debug        # build build/debug/lang
 #   make CONFIG=asan         # build build/asan/lang (ASan + UBSan)
-#   make test                # spec-check + VM/ref/native conformance + FFI + goldens + properties
+#   make test                # spec-check + VM/ref/native conformance + FFI + goldens + optimizer + properties
 #   make unit                # build and run host unit tests
 #   make fuzz                # build and smoke-run libFuzzer targets (clang)
 #   make property            # deterministic random-program property tests
@@ -73,7 +73,7 @@ LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 
 .DELETE_ON_ERROR:
 .PHONY: all debug release asan tsan run test test-vm test-native unit spec-check \
-	fuzz property mutation mutation-full golden-check test-ffi bench bench-report bench-strict tsan-test clean distclean help \
+	fuzz property mutation mutation-full golden-check optimizer-test test-ffi bench bench-report bench-strict tsan-test clean distclean help \
 	verify security debug-test gate ci-local release-dry-run tools-test lsp-test docs-test \
 	stage0 stage1 stage2 fixpoint bootstrap selfhost-test stage0-update-pin \
 	compat-test fix-test agent-test onboarding-test lint-check platform-test release-test
@@ -111,10 +111,11 @@ spec-check: $(BIN) ## Validate spec/feature/grammar/diagnostic/simplicity gates
 	"$(PYTHON)" tools/spec-check/check_spec.py --lang "$(BIN)" --docs
 	"$(PYTHON)" tools/complexity-report.py --check
 
-test: spec-check $(BIN) $(LIBRT) $(SECURITY_HARNESS) ## Run full M5 gates (parity, FFI, goldens, properties, verify, security, debug, examples, tools, LSP, compat, fix, agent, docs)
+test: spec-check $(BIN) $(LIBRT) $(SECURITY_HARNESS) ## Run full M5 gates (parity, FFI, goldens, optimizer, properties, verify, security, debug, examples, tools, LSP, compat, fix, agent, docs)
 	tests/run-tests.sh --ref --native "$(BIN)"
 	tests/ffi/run-ffi-tests.sh "$(BIN)"
 	tests/golden/check-goldens.sh "$(BIN)"
+	tests/optimizer/run-optimizer-tests.sh "$(BIN)"
 	tests/properties/run-properties.sh "$(BIN)"
 	tests/verify/run-verify-tests.sh "$(BIN)"
 	scripts/check-forbidden.sh
@@ -142,6 +143,9 @@ test-ffi: $(BIN) $(LIBRT) ## Run native FFI interop tests
 
 golden-check: $(BIN) ## Check deterministic IR/C golden snapshots
 	tests/golden/check-goldens.sh "$(BIN)"
+
+optimizer-test: $(BIN) $(LIBRT) ## Run optimizer equivalence and trap-preservation tests across engines/modes
+	tests/optimizer/run-optimizer-tests.sh "$(BIN)"
 
 property: $(BIN) $(LIBRT) ## Run deterministic random-program property tests
 	tests/properties/run-properties.sh "$(BIN)"

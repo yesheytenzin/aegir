@@ -1,6 +1,7 @@
 #include "ir/optimize.h"
 
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -595,10 +596,10 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
             }
         }
         /* push const ; binary */
-        if (opa >= BC_PUSH_I32 && opa <= BC_PUSH_U64 && i + 2u < n &&
+        if (opa >= BC_PUSH_I32 && opa <= BC_PUSH_BOOL && i + 2u < n &&
             !target[i + 1u] && !target[i + 2u] &&
             (BcOp)fn->code[i + 1u].op >= BC_PUSH_I32 &&
-            (BcOp)fn->code[i + 1u].op <= BC_PUSH_U64) {
+            (BcOp)fn->code[i + 1u].op <= BC_PUSH_BOOL) {
             BcOp bop = (BcOp)fn->code[i + 2u].op;
             TypeId pty;
             bool pbool;
@@ -1260,6 +1261,51 @@ static bool op_is_overflow_check(BcOp op) {
     }
 }
 
+static bool op_is_div_check(BcOp op) {
+    switch (op) {
+    case BC_DIV_I32: case BC_MOD_I32:
+    case BC_DIV_I64: case BC_MOD_I64:
+    case BC_DIV_U32: case BC_MOD_U32:
+    case BC_DIV_U64: case BC_MOD_U64:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void optimize_check_stats(const BcFunction *fn, OptCheckStats *out) {
+    uint32_t pc;
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (fn == NULL || (fn->flags & BC_FUNC_EXTERN) != 0 || fn->code == NULL) {
+        return;
+    }
+    for (pc = 0; pc < fn->code_len; pc++) {
+        const BcInstr *ins = &fn->code[pc];
+        BcOp op = (BcOp)ins->op;
+        bool nocheck = (ins->operand & BC_OPF_NOCHECK) != 0;
+        if (op == BC_ARRAY_GET || op == BC_ARRAY_SET_LOCAL) {
+            out->bounds_retained++;
+        } else if (op == BC_ARRAY_GET_NC || op == BC_ARRAY_SET_LOCAL_NC) {
+            out->bounds_elided++;
+        } else if (op_is_overflow_check(op)) {
+            if (nocheck) {
+                out->overflow_elided++;
+            } else {
+                out->overflow_retained++;
+            }
+        } else if (op_is_div_check(op)) {
+            if (nocheck) {
+                out->div_elided++;
+            } else {
+                out->div_retained++;
+            }
+        }
+    }
+}
+
 static bool pass_check_elision(const BcModule *mod, BcFunction *fn,
                                OptStats *stats, bool *out_changed,
                                const char **err) {
@@ -1338,9 +1384,39 @@ static bool stats_nonzero(const OptStats *d) {
            d->copies_removed != 0 || d->scalar_replaced != 0;
 }
 
-static bool verify_opt(const BcModule *mod, bool require_main,
-                       const char **err) {
-    return require_main ? bc_verify(mod, err) : bc_verify_library(mod, err);
+static AEGIR_THREAD_LOCAL char opt_verify_err[512];
+
+static const char *stats_phase_name(const char *phase) {
+    return phase != NULL ? phase : "after";
+}
+
+/* Fail closed with a pass/function context when a pass leaves invalid IR.
+ * The returned detail string is static storage valid until the next check. */
+static bool verify_stage(const BcModule *mod, bool require_main,
+                         const char *phase, const char *pass,
+                         const BcFunction *fn, const char **err) {
+    const char *detail = NULL;
+    bool ok = require_main ? bc_verify(mod, &detail)
+                           : bc_verify_library(mod, &detail);
+    if (ok) {
+        return true;
+    }
+    if (fn != NULL) {
+        (void)snprintf(opt_verify_err, sizeof(opt_verify_err),
+                       "optimizer invariant failed: module invalid %s pass "
+                       "'%s' in function '%.*s': %s",
+                       stats_phase_name(phase), pass, (int)fn->name_len,
+                       fn->name != NULL ? (const char *)fn->name : "",
+                       detail != NULL ? detail : "invalid module");
+    } else {
+        (void)snprintf(opt_verify_err, sizeof(opt_verify_err),
+                       "optimizer invariant failed: module invalid %s pass "
+                       "'%s': %s",
+                       stats_phase_name(phase), pass,
+                       detail != NULL ? detail : "invalid module");
+    }
+    *err = opt_verify_err;
+    return false;
 }
 
 static bool optimize_module_impl(BcModule *mod, int opt_level,
@@ -1367,13 +1443,16 @@ static bool optimize_module_impl(BcModule *mod, int opt_level,
         }
         return true;
     }
-    if (!verify_opt(mod, require_main, err)) {
+    if (!verify_stage(mod, require_main, "before", "pipeline", NULL, err)) {
         return false;
     }
     /* Remove unreachable instructions before inlining so copied callee
      * bodies contain only reachable CFG blocks (unreachable blocks in a
      * callee would otherwise be seeded with an empty stack on inline and
      * could disagree with the caller's stack at joins). */
+    if (!verify_stage(mod, require_main, "before", "dce", NULL, err)) {
+        return false;
+    }
     for (fi = 0; fi < mod->nfuncs; fi++) {
         BcFunction *fn = &mod->funcs[fi];
         OptStats before;
@@ -1388,70 +1467,145 @@ static bool optimize_module_impl(BcModule *mod, int opt_level,
         delta = stats_delta(&local, &before);
         add_round_stats(fn, &delta);
     }
-    if (!verify_opt(mod, require_main, err)) {
+    if (!verify_stage(mod, require_main, "after", "dce", NULL, err)) {
         return false;
     }
-    /* Inlining is a module-level pass; verify after every round. */
+    /* Inlining is a module-level pass; verify before and after each round. */
     for (inround = 0; enable_inlining && inround < INLINE_MAX_ROUNDS;
          inround++) {
         bool inchanged = false;
+        if (!verify_stage(mod, require_main, "before", "inline", NULL, err)) {
+            return false;
+        }
         if (!inline_module_round(mod, &local, &inchanged, err)) {
             return false;
         }
-        if (!verify_opt(mod, require_main, err)) {
+        if (!verify_stage(mod, require_main, "after", "inline", NULL, err)) {
             return false;
         }
         if (!inchanged) {
             break;
         }
     }
-    for (fi = 0; fi < mod->nfuncs; fi++) {
-        BcFunction *fn = &mod->funcs[fi];
-        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
-            continue;
+    /* Each function pass runs over the whole module as one verified pass. */
+    for (round = 0; round < 8; round++) {
+        bool round_changed = false;
+        if (!verify_stage(mod, require_main, "before", "peephole", NULL,
+                          err)) {
+            return false;
         }
-        for (round = 0; round < 8; round++) {
-            OptStats before = local;
-            uint32_t before_len = fn->code_len;
+        for (fi = 0; fi < mod->nfuncs; fi++) {
+            BcFunction *fn = &mod->funcs[fi];
+            OptStats before;
+            OptStats delta;
+            uint32_t before_len;
+            if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+                continue;
+            }
+            before = local;
+            before_len = fn->code_len;
             if (!pass_peephole(mod, fn, check_elision, &local, err)) {
                 return false;
             }
-            if (!verify_opt(mod, require_main, err)) {
-                return false;
+            delta = stats_delta(&local, &before);
+            add_round_stats(fn, &delta);
+            if (fn->code_len != before_len || stats_nonzero(&delta)) {
+                round_changed = true;
             }
+        }
+        if (!verify_stage(mod, require_main, "after", "peephole", NULL,
+                          err)) {
+            return false;
+        }
+        if (!verify_stage(mod, require_main, "before", "dce", NULL, err)) {
+            return false;
+        }
+        for (fi = 0; fi < mod->nfuncs; fi++) {
+            BcFunction *fn = &mod->funcs[fi];
+            OptStats before;
+            OptStats delta;
+            uint32_t before_len;
+            if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+                continue;
+            }
+            before = local;
+            before_len = fn->code_len;
             if (!pass_dce(mod, fn, &local, err)) {
                 return false;
             }
-            if (!verify_opt(mod, require_main, err)) {
-                return false;
+            delta = stats_delta(&local, &before);
+            add_round_stats(fn, &delta);
+            if (fn->code_len != before_len || stats_nonzero(&delta)) {
+                round_changed = true;
             }
+        }
+        if (!verify_stage(mod, require_main, "after", "dce", NULL, err)) {
+            return false;
+        }
+        if (!verify_stage(mod, require_main, "before", "local_copy", NULL,
+                          err)) {
+            return false;
+        }
+        for (fi = 0; fi < mod->nfuncs; fi++) {
+            BcFunction *fn = &mod->funcs[fi];
+            OptStats before;
+            OptStats delta;
+            uint32_t before_len;
+            if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+                continue;
+            }
+            before = local;
+            before_len = fn->code_len;
             if (!pass_local_copy(mod, fn, &local, err)) {
                 return false;
             }
-            if (!verify_opt(mod, require_main, err)) {
+            delta = stats_delta(&local, &before);
+            add_round_stats(fn, &delta);
+            if (fn->code_len != before_len || stats_nonzero(&delta)) {
+                round_changed = true;
+            }
+        }
+        if (!verify_stage(mod, require_main, "after", "local_copy", NULL,
+                          err)) {
+            return false;
+        }
+        if (check_elision) {
+            if (!verify_stage(mod, require_main, "before", "check_elision",
+                              NULL, err)) {
                 return false;
             }
-            if (check_elision) {
+            for (fi = 0; fi < mod->nfuncs; fi++) {
+                BcFunction *fn = &mod->funcs[fi];
+                OptStats before;
+                OptStats delta;
+                uint32_t before_len;
                 bool elided_changed = false;
+                if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+                    continue;
+                }
+                before = local;
+                before_len = fn->code_len;
                 if (!pass_check_elision(mod, fn, &local, &elided_changed,
                                         err)) {
                     return false;
                 }
-                (void)elided_changed;
-                if (!verify_opt(mod, require_main, err)) {
-                    return false;
+                delta = stats_delta(&local, &before);
+                add_round_stats(fn, &delta);
+                if (elided_changed || fn->code_len != before_len ||
+                    stats_nonzero(&delta)) {
+                    round_changed = true;
                 }
             }
-            {
-                OptStats delta = stats_delta(&local, &before);
-                add_round_stats(fn, &delta);
-                if (fn->code_len == before_len && !stats_nonzero(&delta)) {
-                    break;
-                }
+            if (!verify_stage(mod, require_main, "after", "check_elision",
+                              NULL, err)) {
+                return false;
             }
         }
+        if (!round_changed) {
+            break;
+        }
     }
-    if (!verify_opt(mod, require_main, err)) {
+    if (!verify_stage(mod, require_main, "after", "pipeline", NULL, err)) {
         return false;
     }
     if (stats != NULL) {

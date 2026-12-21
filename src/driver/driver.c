@@ -176,23 +176,149 @@ static void timing_output(const StageTimes *st, bool verbose, bool json) {
     }
 }
 
+static size_t optimizer_json_name(char *out, size_t cap,
+                                  const uint8_t *name, uint32_t len) {
+    size_t n = 0;
+    uint32_t i;
+    if (cap == 0) {
+        return 0;
+    }
+    out[n++] = '"';
+    for (i = 0; i < len && n + 8u < cap; i++) {
+        unsigned char c = name[i];
+        if (c == '"' || c == '\\') {
+            out[n++] = '\\';
+            out[n++] = (char)c;
+        } else if (c == '\n') {
+            out[n++] = '\\';
+            out[n++] = 'n';
+        } else if (c == '\r') {
+            out[n++] = '\\';
+            out[n++] = 'r';
+        } else if (c == '\t') {
+            out[n++] = '\\';
+            out[n++] = 't';
+        } else if (c < 0x20u || c == 0x7Fu) {
+            n += (size_t)snprintf(out + n, cap - n, "\\u%04x",
+                                  (unsigned)c);
+        } else {
+            out[n++] = (char)c;
+        }
+    }
+    out[n++] = '"';
+    out[n] = '\0';
+    return n;
+}
+
+static void optimizer_check_totals(const BcModule *mod, OptCheckStats *out) {
+    uint32_t fi;
+    memset(out, 0, sizeof(*out));
+    for (fi = 0; fi < mod->nfuncs; fi++) {
+        const BcFunction *fn = &mod->funcs[fi];
+        OptCheckStats cs;
+        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        optimize_check_stats(fn, &cs);
+        out->overflow_elided += cs.overflow_elided;
+        out->overflow_retained += cs.overflow_retained;
+        out->div_elided += cs.div_elided;
+        out->div_retained += cs.div_retained;
+        out->bounds_elided += cs.bounds_elided;
+        out->bounds_retained += cs.bounds_retained;
+    }
+}
+
 static void optimizer_stats_output(const BcModule *mod, const OptStats *stats,
                                    bool verbose, bool json) {
-    char line[768];
+    char line[1024];
+    char name_json[2048];
+    OptCheckStats totals;
     uint32_t fi;
     int n;
-    if (!verbose || json || mod == NULL || stats == NULL) {
+    if (!verbose || mod == NULL || stats == NULL) {
+        return;
+    }
+    optimizer_check_totals(mod, &totals);
+    if (json) {
+        err_str("{\"schema_version\":1,\"optimizer\":{\"totals\":{");
+        n = snprintf(
+            line, sizeof(line),
+            "\"inlined\":%u,\"folded\":%u,\"identity_elided\":%u,"
+            "\"removed\":%u,"
+            "\"overflow_elided\":%u,\"overflow_retained\":%u,"
+            "\"div_elided\":%u,\"div_retained\":%u,"
+            "\"bounds_elided\":%u,\"bounds_retained\":%u,"
+            "\"copies_removed\":%u,\"scalar_replaced\":%u",
+            (unsigned)stats->inlined, (unsigned)stats->folded,
+            (unsigned)stats->elided, (unsigned)stats->removed,
+            (unsigned)totals.overflow_elided,
+            (unsigned)totals.overflow_retained,
+            (unsigned)totals.div_elided, (unsigned)totals.div_retained,
+            (unsigned)totals.bounds_elided,
+            (unsigned)totals.bounds_retained,
+            (unsigned)stats->copies_removed,
+            (unsigned)stats->scalar_replaced);
+        if (n > 0 && (size_t)n < sizeof(line)) {
+            err_str(line);
+        }
+        err_str("},\"functions\":[");
+        {
+            bool first_fn = true;
+            for (fi = 0; fi < mod->nfuncs; fi++) {
+                const BcFunction *fn = &mod->funcs[fi];
+                OptCheckStats cs;
+                if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+                    continue;
+                }
+                optimize_check_stats(fn, &cs);
+                if (!first_fn) {
+                    err_str(",");
+                }
+                first_fn = false;
+                optimizer_json_name(name_json, sizeof(name_json), fn->name,
+                                    fn->name_len);
+                err_str("{\"name\":");
+                err_str(name_json);
+                n = snprintf(
+                    line, sizeof(line),
+                    ",\"index\":%u,\"inlined\":%u,\"folded\":%u,"
+                    "\"identity_elided\":%u,\"removed\":%u,"
+                    "\"overflow_elided\":%u,\"overflow_retained\":%u,"
+                    "\"div_elided\":%u,\"div_retained\":%u,"
+                    "\"bounds_elided\":%u,\"bounds_retained\":%u,"
+                    "\"copies_removed\":%u,\"scalar_replaced\":%u}",
+                    (unsigned)fi, (unsigned)fn->opt_inlined,
+                    (unsigned)fn->opt_folded, (unsigned)fn->opt_elided,
+                    (unsigned)fn->opt_removed,
+                    (unsigned)cs.overflow_elided,
+                    (unsigned)cs.overflow_retained,
+                    (unsigned)cs.div_elided, (unsigned)cs.div_retained,
+                    (unsigned)cs.bounds_elided,
+                    (unsigned)cs.bounds_retained,
+                    (unsigned)fn->opt_copies_removed,
+                    (unsigned)fn->opt_scalar_replaced);
+                if (n > 0 && (size_t)n < sizeof(line)) {
+                    err_str(line);
+                }
+            }
+        }
+        err_str("]}}\n");
         return;
     }
     n = snprintf(line, sizeof(line),
                  "optimizer: total inlined=%u folded=%u identity_elided=%u "
-                 "removed=%u overflow_elided=%u div_elided=%u "
-                 "bounds_elided=%u copies_removed=%u scalar_replaced=%u\n",
+                 "removed=%u overflow_elided=%u overflow_retained=%u "
+                 "div_elided=%u div_retained=%u bounds_elided=%u "
+                 "bounds_retained=%u copies_removed=%u scalar_replaced=%u\n",
                  (unsigned)stats->inlined, (unsigned)stats->folded,
                  (unsigned)stats->elided, (unsigned)stats->removed,
-                 (unsigned)stats->overflow_elided,
-                 (unsigned)stats->div_elided,
-                 (unsigned)stats->bounds_elided,
+                 (unsigned)totals.overflow_elided,
+                 (unsigned)totals.overflow_retained,
+                 (unsigned)totals.div_elided,
+                 (unsigned)totals.div_retained,
+                 (unsigned)totals.bounds_elided,
+                 (unsigned)totals.bounds_retained,
                  (unsigned)stats->copies_removed,
                  (unsigned)stats->scalar_replaced);
     if (n > 0 && (size_t)n < sizeof(line)) {
@@ -200,21 +326,26 @@ static void optimizer_stats_output(const BcModule *mod, const OptStats *stats,
     }
     for (fi = 0; fi < mod->nfuncs; fi++) {
         const BcFunction *fn = &mod->funcs[fi];
+        OptCheckStats cs;
         if ((fn->flags & BC_FUNC_EXTERN) != 0) {
             continue;
         }
+        optimize_check_stats(fn, &cs);
         n = snprintf(line, sizeof(line),
                      "optimizer: fn=%.*s inlined=%u folded=%u "
                      "identity_elided=%u removed=%u overflow_elided=%u "
-                     "div_elided=%u bounds_elided=%u copies_removed=%u "
+                     "overflow_retained=%u div_elided=%u div_retained=%u "
+                     "bounds_elided=%u bounds_retained=%u copies_removed=%u "
                      "scalar_replaced=%u\n",
                      (int)fn->name_len,
                      fn->name != NULL ? (const char *)fn->name : "",
                      (unsigned)fn->opt_inlined, (unsigned)fn->opt_folded,
                      (unsigned)fn->opt_elided, (unsigned)fn->opt_removed,
-                     (unsigned)fn->opt_overflow_elided,
-                     (unsigned)fn->opt_div_elided,
-                     (unsigned)fn->opt_bounds_elided,
+                     (unsigned)cs.overflow_elided,
+                     (unsigned)cs.overflow_retained,
+                     (unsigned)cs.div_elided, (unsigned)cs.div_retained,
+                     (unsigned)cs.bounds_elided,
+                     (unsigned)cs.bounds_retained,
                      (unsigned)fn->opt_copies_removed,
                      (unsigned)fn->opt_scalar_replaced);
         if (n > 0 && (size_t)n < sizeof(line)) {

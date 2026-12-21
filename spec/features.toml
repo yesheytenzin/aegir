@@ -1229,12 +1229,12 @@ note = "Covered by tests/golden/{ir,c} snapshots, tests/ffi/run-ffi-tests.sh, ho
 
 [[feature]]
 id = "tooling.optimizer"
-summary = "Verified CFG optimizer: range/flow proofs (overflow/division/fixed-bounds elision), small-function inlining, folding/DCE, local copy/scalar replacement, per-function stats, --no-check-elision, verifier around passes"
+summary = "Verified CFG optimizer: range/flow proofs (overflow/division/fixed-bounds elision), small-function inlining, folding/DCE, local copy/scalar replacement, per-function check elided/retained stats, --no-check-elision, verifier before/after every pass, trap-preserving equivalence gate"
 spec = ["12.3"]
 grammar_rules = []
-tests = ["tests/conformance/optimizer/check_elision.agr", "tests/conformance/optimizer/aggregate_copy_mutation.agr"]
+tests = ["tests/conformance/optimizer/check_elision.agr", "tests/conformance/optimizer/aggregate_copy_mutation.agr", "tests/conformance/optimizer/local_copy_invalidation.agr", "tests/conformance/optimizer/check_elision_edges.agr", "tests/conformance/optimizer/trap_inline_div.agr", "tests/conformance/optimizer/trap_overflow_branch.agr", "tests/conformance/optimizer/trap_bounds_after_copy.agr", "tests/conformance/optimizer/trap_inline_bounds.agr", "tests/conformance/optimizer/trap_neg_min_inline.agr"]
 status = "accepted"
-note = "Covered by tests/unit/test_core.c (fold/inline/overflow/div/bounds elision, trap preservation, forged-flag rejection), golden optimizer IR/C snapshots, conformance/optimizer parity, property tests, and full conformance parity under -O2."
+note = "Covered by tests/unit/test_core.c (fold/inline/overflow/div/bounds elision, invalid-module fail-closed diagnostics, check-site accounting, aggregate/array mutation invalidation, trap preservation, forged-flag rejection), tests/optimizer/run-optimizer-tests.sh (VM/ref/-O0/-O2/--no-check-elision/--trap-frames equivalence), optimizer IR/C goldens including --no-check-elision/-O0, tests/tools/run_tool_tests.sh stats JSON checks, property tests, and full conformance parity under -O2."
 
 [[feature]]
 id = "tooling.runtime"

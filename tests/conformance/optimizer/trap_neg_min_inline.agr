@@ -1,0 +1,10 @@
+// test: optimizer does not fold INT64_MIN negation after inlining
+// expect-exit: 101
+// expect-stderr: runtime error[R0002]: integer overflow
+i64 neg(i64 x) {
+    return -x;
+}
+
+i32 main() {
+    return neg(-9223372036854775808) as i32;
+}

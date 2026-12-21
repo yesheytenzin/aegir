@@ -1,0 +1,16 @@
+// test: optimizer preserves array bounds trap inside inlined callee
+// expect: 1
+// expect-exit: 101
+// expect-stderr: runtime error[R0010]: array index out of bounds
+i32 get(i64 i) {
+    i32[3] a = [1, 2, 3];
+    return a[i];
+}
+
+i32 main() {
+    print_i32(get(0));
+    print_nl();
+    print_i32(get(5));
+    print_nl();
+    return 0;
+}

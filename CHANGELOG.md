@@ -7,6 +7,21 @@ All notable changes to Aegir are documented here. Versions use
 
 ### Added
 
+- Phase 2 optimizer invariants and equivalence: the typed/bytecode optimizer
+  now verifies the module before and after every pass (module-wide inline,
+  peephole, DCE, local-copy, and check-elision rounds) and fails closed with an
+  `E0000` diagnostic naming the phase, pass, and function if a pass ever
+  produces invalid IR. Boolean constant equality now folds in the peephole
+  pass. Per-function final-module check statistics classify overflow/division/
+  bounds sites as elided or retained, exposed deterministically by
+  `lang build -v` and as a `{"schema_version":1,"optimizer":...}` stderr line
+  with `-v --json` (before timings JSON). Added
+  `tests/optimizer/run-optimizer-tests.sh` (`make optimizer-test`) comparing
+  optimized/unoptimized behavior and trap/frame parity across VM, reference
+  interpreter, and native `-O0`/`-O2`/`--no-check-elision`/`--trap-frames`
+  builds, targeted aggregate/array mutation and check-elision conformance
+  fixtures, invalid-module/stat-accounting unit tests, and `-O0`/
+  `--no-check-elision` optimizer IR/C goldens.
 - Compound assignment language support: `+=`, `-=`, `*=`, `/=`, and `%=` are
   single-token statement forms for integer locals, fields, array elements, and
   dereference targets. Host lexer/parser/sema/IR lowering, checker, VM/native

@@ -108,7 +108,9 @@ The default release pipeline runs deterministic passes over the verified
 typed bytecode/CFG module. `-O0` disables all front-end passes; `-O1`/`-O2`
 run the pipeline below; `-O3` runs the same verified passes and maps only the
 host C compiler flag to `-O3`. The verifier runs before the pipeline, before
-and after every pass, and after the pipeline; any failure is internal `E0000`.
+and after every pass, and after the pipeline; any failure aborts compilation
+with internal `E0000` naming the phase, pass, and (for function passes) the
+function, and no artifact is emitted.
 
 1. **Reachability cleanup:** unreachable instructions and `BC_NOP`s are
    removed and jump targets remapped (DCE), after which the module is verified.
@@ -118,48 +120,61 @@ and after every pass, and after the pipeline; any failure is internal `E0000`.
    appended/remapped, jumps patched, and returns converted to jumps to the
    continuation. Inlining preserves traps and contracts and never crosses
    recursive cycles. `--trap-frames` builds disable inlining so native trap
-   reports keep the exact VM/reference call frames and source locations.
-3. **Peephole constant folding and copy reduction:** constants are folded for
-   unary, binary, cast, and compare operations only when the operation cannot
-   trap; signed overflow and div/mod traps (`R0001`/`R0002`) are preserved.
-   Identity/annihilator elision (when check elision is enabled) removes
-   `x + 0`, `x - 0`, `x * 1`, `x / 1`, and replaces `x * 0`/`x % 1` with
-   `pop x; push 0` of the same integer type; `x / 0`, `x % 0`, `x / -1`,
-   `x % -1` may trap and are never elided. Local constant/copy forwarding and
-   scalar replacement eliminate redundant `load; pop`, self-copies,
-   self-stores, and scalar local copy/constant chains within straight-line
-   regions; state resets at branches, joins, calls, references, and stores.
-   Adjacent constant `push; pop` and dead `NOP`s are removed.
-4. **Dead-code removal:** unreachable instructions after terminators and
-   branches are removed and jump targets remapped.
-5. **Proof-backed check elision** (disabled by `--no-check-elision`): the
-   range/flow analysis in `src/ir/analyze.c` tracks signed/unsigned integer
-   intervals through locals, stack values, casts, arithmetic, comparisons,
-   branch refinements, and fixed-array accesses. It marks proven-safe sites:
-   * signed `neg`/`add`/`sub`/`mul` whose operand intervals prove the result
-     fits the type (`BC_PROOF_OVERFLOW`);
-   * `div`/`mod` whose divisor interval excludes zero and, for signed
-     operations, cannot be `min / -1` or `min % -1` (`BC_PROOF_DIV`);
-   * `array_get`/`array_set_local` whose index interval proves
-     `0 <= i < array_len` (`BC_PROOF_BOUNDS`).
+   reports keep the exact VM/reference call frames and source locations. The
+   module is verified before and after every inline round.
+3. **Verified module rounds (at most 8):** each pass runs over every defined
+   function and the module is verified before and after the pass; a verifier
+   failure names the pass and function in the internal `E0000` diagnostic.
+   * **Peephole constant folding and copy reduction:** constants are folded
+     for unary, binary (including boolean equality), cast, and compare
+     operations only when the operation cannot trap; signed overflow and
+     div/mod traps (`R0001`/`R0002`) are preserved. Identity/annihilator
+     elision (when check elision is enabled) removes `x + 0`, `x - 0`,
+     `x * 1`, `x / 1`, and replaces `x * 0`/`x % 1` with `pop x; push 0` of
+     the same integer type; `x / 0`, `x % 0`, `x / -1`, `x % -1` may trap and
+     are never elided. Local constant/copy forwarding and scalar replacement
+     eliminate redundant `load; pop`, self-copies, self-stores, and scalar
+     local copy/constant chains within straight-line regions; state resets at
+     branches, joins, calls, references, and local field/array stores.
+     Adjacent constant `push; pop` and dead `NOP`s are removed.
+   * **Dead-code removal:** unreachable instructions after terminators and
+     branches are removed and jump targets remapped.
+   * **Proof-backed check elision** (disabled by `--no-check-elision`): the
+     range/flow analysis in `src/ir/analyze.c` tracks signed/unsigned integer
+     intervals through locals, stack values, casts, arithmetic, comparisons,
+     branch refinements, and fixed-array accesses. It marks proven-safe sites:
+     * signed `neg`/`add`/`sub`/`mul` whose operand intervals prove the result
+       fits the type (`BC_PROOF_OVERFLOW`);
+     * `div`/`mod` whose divisor interval excludes zero and, for signed
+       operations, cannot be `min / -1` or `min % -1` (`BC_PROOF_DIV`);
+     * `array_get`/`array_set_local` whose index interval proves
+       `0 <= i < array_len` (`BC_PROOF_BOUNDS`).
 
-   Only these proven sites are rewritten: checked arithmetic/division uses
-   the `BC_OPF_NOCHECK` operand flag (`BC_OPF_NOCHECK = 1`), and proven array
-   accesses become `BC_ARRAY_GET_NC`/`BC_ARRAY_SET_LOCAL_NC`. The verifier
-   does not trust these encodings: if a function contains any flagged or
-   `*_NC` instruction, `bc_verify` re-runs `bc_analyze_checks` and rejects the
-   module unless the matching proof bit is present at that instruction
-   (`unproven check elision`). Unproven operations keep checked runtime
-   helpers and traps. Analysis capacity is bounded (128 locals, 64 stack
-   slots, 2,000,000 state cells, bounded fixpoint iterations); functions over
-   the limits keep all checks. Optimized C emits signed elided operations as
-   defined unsigned wrapping bit operations and direct division/modulo only
-   after the verifier accepted the proof; the VM continues to execute the
-   checked operation as defense in depth.
+     Only these proven sites are rewritten: checked arithmetic/division uses
+     the `BC_OPF_NOCHECK` operand flag (`BC_OPF_NOCHECK = 1`), and proven array
+     accesses become `BC_ARRAY_GET_NC`/`BC_ARRAY_SET_LOCAL_NC`. The verifier
+     does not trust these encodings: if a function contains any flagged or
+     `*_NC` instruction, `bc_verify` re-runs `bc_analyze_checks` and rejects
+     the module unless the matching proof bit is present at that instruction
+     (`unproven check elision`). Unproven operations keep checked runtime
+     helpers and traps. Analysis capacity is bounded (128 locals, 64 stack
+     slots, 2,000,000 state cells, bounded fixpoint iterations); functions
+     over the limits keep all checks. Optimized C emits signed elided operations
+     as defined unsigned wrapping bit operations and direct division/modulo
+     only after the verifier accepted the proof; the VM continues to execute
+     the checked operation as defense in depth.
 
+   Rounds stop when no function code length or optimizer counter changed.
    Elisions, inlining, folding, copy reduction, and removed instructions are
    counted in `OptStats` totals and per-function `BcFunction.opt_*` counters;
-   `lang build -v` prints per-function optimizer statistics to stderr.
+   final-module check sites are additionally classified by
+   `optimize_check_stats` as elided (`BC_OPF_NOCHECK`/`*_NC`) or retained
+   (checked overflow/division/bounds). `lang build -v` prints deterministic
+   `optimizer: total ...` and `optimizer: fn=...` lines to stderr with both
+   `_elided` and `_retained` counts. With `-v --json`, native builds also emit
+   one `{"schema_version":1,"optimizer":{"totals":{...},"functions":[...]}}`
+   line to stderr before the stage-timings JSON object; functions appear in
+   module order and counts describe the final verified module.
 
 Contracts remain runtime-checked in all engines; proof-backed elision above
 does not remove `BC_CONTRACT_CHECK`. Expensive passes such as loop-invariant
@@ -282,15 +297,24 @@ remain bounded by §01.9 limits.
 ## §12.6 Verification gates
 
 * `make unit` covers layout constants, encoder/decoder/verifier rules, VM
-  ops, optimizer fold/elision/trap preservation, emitter determinism/IR dump,
+  ops, optimizer fold/elision/trap preservation, invalid-module fail-closed
+  diagnostics, check-site accounting, emitter determinism/IR dump,
   runtime helpers/concurrency primitives, contract/span traps, obligation
   hashing/waivers, solver and cache behavior under ASan/UBSan.
 * `make test` runs `spec-check`, all conformance programs across VM, reference
   interpreter, and release native backend, FFI interop (`tests/ffi`), golden
-  IR/C snapshots (`tests/golden`), deterministic random-program property tests
-  (`tests/properties`), `lang verify` conformance annotations
+  IR/C snapshots (`tests/golden`), optimizer equivalence and trap-preservation
+  differential tests (`tests/optimizer`), deterministic random-program property
+  tests (`tests/properties`), `lang verify` conformance annotations
   (`tests/verify`), the security regression suite (`tests/security`), and the
   debug/gdb line-mapping test (`tests/debug`).
+* `make optimizer-test` runs
+  `tests/optimizer/run-optimizer-tests.sh` over all
+  `tests/conformance/optimizer/*.agr` fixtures, comparing stdout, exit status,
+  trap first lines, and full trap frames across VM, reference interpreter, and
+  native `-O0`, `-O2`, `-O2 --no-check-elision`, and `-O2 --trap-frames`
+  builds. Optimizer IR/C goldens (`tests/golden/{ir,c}/optimizer_checks*.{ir,c}`)
+  cover optimized, `--no-check-elision`, and `-O0` output for the same input.
 * `make verify` runs `lang verify` over the contract conformance corpus; CI
   runs verify in debug and release configurations.
 * `make fuzz` builds libFuzzer targets (`tests/fuzz`) for lexer, parser,
@@ -344,8 +368,12 @@ verification, optimization, the VM, and the native emitter.
 `lex`, `parse`, `sema`, `ir`, `lower`, `opt`, `verify`, `emit`, `cc`, `link`.
 Each stage prints `timing: <stage> <ms>ms`; stages not executed for a command
 report `0.000ms`. With `-v --json`, stderr receives one machine-readable
-object `{"schema_version":1,"timings":{"lex_ms":0.000,...}}` with the same
-key order; result/diagnostic JSON remains on stdout. Timings are never
+timings object `{"schema_version":1,"timings":{"lex_ms":0.000,...}}` with the
+same key order; result/diagnostic JSON remains on stdout. Native `build` and
+`run --release` with `-v --json` also write one deterministic optimizer
+statistics object (`{"schema_version":1,"optimizer":{"totals":{...},
+"functions":[...]}}`, §12.3) to stderr before that timings object; stdout
+remains the diagnostics JSON. Timings and optimizer statistics are never
 embedded in emitted C, IR, bytecode, or executables and never change artifact
 bytes.
 

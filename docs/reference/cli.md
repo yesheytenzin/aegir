@@ -80,7 +80,11 @@ suggestions for near-miss command names).
   `opt`, `verify`, `emit`, `cc`, `link`); with `--json -v`, timings JSON goes to
   stderr so stdout stays clean. Native `build`/`run --release` `-v` also prints
   deterministic `optimizer: total ...` and per-function `optimizer: fn=...`
-  check-elision/statistics lines (not in JSON mode).
+  lines with inlined/folded/identity-elided/removed/copy/scalar counters and
+  per-check-class `overflow`/`div`/`bounds` `_elided` and `_retained` counts.
+  With `--json -v`, native builds emit one deterministic optimizer-statistics
+  JSON object (`{"schema_version":1,"optimizer":{"totals":{...},
+  "functions":[...]}}`) to stderr before the timings JSON object.
 * `--json` captures program stdout/stderr into one deterministic result
   envelope on stdout: `{"schema_version":1,"diagnostics":[],"exit_code":N,
   "ok":bool,"trapped":bool,"stdout":"...","stderr":"..."}` (compile errors use
@@ -106,8 +110,8 @@ backend (`cc`, or `$CC`, invoked with explicit argv, no shell). Options:
 | `--no-check-elision` | Disable proof-backed identity/overflow/division/bounds check elision (folding/DCE/inlining remain active at `-O>0`). |
 | `--backend=c` | Select the C backend (the only backend in M5; unknown backends are usage errors). |
 | `--link <input>` | Append a C object/static library path to the host link (repeatable, up to 16; used by FFI tests). |
-| `--json` | Emit the versioned JSON diagnostics object on stdout on compile failure, or the empty diagnostics object on success. Cannot combine with `--emit`. |
-| `-v` | Stable-order stage timings to stderr; `--json -v` emits timings JSON on stderr. |
+| `--json` | Emit the versioned JSON diagnostics object on stdout on compile failure, or the empty diagnostics object on success. Cannot combine with `--emit`. Optimizer statistics with `-v` remain on stderr. |
+| `-v` | Stable-order stage timings to stderr; `--json -v` emits timings JSON on stderr after the optimizer-statistics JSON object (native builds). `-v` also prints deterministic optimizer total/per-function lines with `_elided` and `_retained` overflow/division/bounds check counts. |
 | `--locked`, `--offline`, `--features a,b`, `-j N` | Package resolution controls. `-j` schedules independent dependency package artifacts in parallel (default 1); keys/outputs remain deterministic across `-j` values. |
 | `--no-cache` | Bypass reads and writes of the package executable cache (`spec/packages.md` §15.4) and the single-file native object cache (below); the build still compiles and links normally. |
 

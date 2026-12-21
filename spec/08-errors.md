@@ -174,7 +174,8 @@ Stream rules:
   --json` emits it on compile failure, while successful program output remains
   on stdout; `lang verify --json` emits the verification JSON schema on
   success and the diagnostics schema on compile failure. `-v` timing output
-  always goes to stderr and never alters emitted artifacts (see §12.8).
+  and native-build optimizer statistics always go to stderr and never alter
+  emitted artifacts (see §12.8).
 
 ## §08.5 Internal compiler errors
 

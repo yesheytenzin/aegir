@@ -327,6 +327,79 @@ PY
 check_rc proof-json-conflict 2 "$LANG_BIN" build --emit=proof --json "$PROOF_SRC"
 check_rc proof-bad-mode 2 "$LANG_BIN" build --emit=proofs "$PROOF_SRC"
 
+# ---------------- optimizer statistics (-v and -v --json) ----------------
+OPT_SRC="$ROOT/tests/conformance/optimizer/check_elision.agr"
+check_rc optimizer-stats-v 0 "$LANG_BIN" build -v -O2 --no-cache "$OPT_SRC" -o "$TMP/opt_v_bin"
+cp "$TMP/err" "$TMP/opt_v.err"
+"$PYTHON" - "$TMP/opt_v.err" <<'PY' && pass optimizer-stats-v-schema || fail optimizer-stats-v-schema "$(head -c 400 "$TMP/opt_v.err")"
+import sys
+lines = [l.strip() for l in open(sys.argv[1]) if l.startswith("optimizer: ")]
+assert len(lines) >= 3, lines
+total = lines[0]
+for field in ("overflow_elided=2", "overflow_retained=2",
+              "div_elided=2", "div_retained=0",
+              "bounds_elided=2", "bounds_retained=0"):
+    assert field in total, (field, total)
+assert any(l.startswith("optimizer: fn=main ") and "bounds_retained=0" in l for l in lines[1:]), lines
+PY
+check_rc optimizer-stats-json 0 "$LANG_BIN" build -v --json -O2 --no-cache "$OPT_SRC" -o "$TMP/opt_json_bin"
+cp "$TMP/out" "$TMP/opt_json.out"
+cp "$TMP/err" "$TMP/opt_json.err"
+check_rc optimizer-stats-json-repeat 0 "$LANG_BIN" build -v --json -O2 --no-cache "$OPT_SRC" -o "$TMP/opt_json_bin2"
+cp "$TMP/err" "$TMP/opt_json2.err"
+"$PYTHON" - "$TMP/opt_json.out" "$TMP/opt_json.err" "$TMP/opt_json2.err" <<'PY' && pass optimizer-stats-json-schema || fail optimizer-stats-json-schema "$(head -c 400 "$TMP/opt_json.err")"
+import json, sys
+diag = json.load(open(sys.argv[1]))
+assert diag["schema_version"] == 1 and diag["diagnostics"] == []
+l1 = [l for l in open(sys.argv[2]).read().splitlines() if l.strip()]
+l2 = [l for l in open(sys.argv[3]).read().splitlines() if l.strip()]
+assert len(l1) == 2 and len(l2) == 2, (len(l1), len(l2))
+assert l1[0] == l2[0], "optimizer statistics JSON is nondeterministic"
+opt = json.loads(l1[0])
+tmg = json.loads(l1[1])
+assert opt["schema_version"] == 1 and "optimizer" in opt
+assert tmg["schema_version"] == 1 and "timings" in tmg
+o = opt["optimizer"]
+tot = o["totals"]
+assert (tot["overflow_elided"], tot["overflow_retained"]) == (2, 2)
+assert (tot["div_elided"], tot["div_retained"]) == (2, 0)
+assert (tot["bounds_elided"], tot["bounds_retained"]) == (2, 0)
+fns = o["functions"]
+assert [f["index"] for f in fns] == sorted(f["index"] for f in fns)
+assert {"main", "inc", "div_pos", "bounded_inc"} <= {f["name"] for f in fns}
+for key in ("overflow_elided", "overflow_retained", "div_elided",
+            "div_retained", "bounds_elided", "bounds_retained"):
+    assert sum(f[key] for f in fns) == tot[key], key
+main_fn = [f for f in fns if f["name"] == "main"][0]
+assert main_fn["inlined"] >= 1 and main_fn["bounds_elided"] == 2
+PY
+check_rc optimizer-stats-o0 0 "$LANG_BIN" build -v --json -O0 --no-cache "$OPT_SRC" -o "$TMP/opt_o0_bin"
+cp "$TMP/err" "$TMP/opt_o0.err"
+"$PYTHON" - "$TMP/opt_o0.err" <<'PY' && pass optimizer-stats-o0-schema || fail optimizer-stats-o0-schema "$(head -c 400 "$TMP/opt_o0.err")"
+import json, sys
+lines = [l for l in open(sys.argv[1]).read().splitlines() if l.strip()]
+assert len(lines) == 2, lines
+o = json.loads(lines[0])["optimizer"]
+tot = o["totals"]
+assert tot["inlined"] == 0 and tot["bounds_elided"] == 0
+assert tot["div_elided"] == 0 and tot["overflow_elided"] == 0
+assert tot["bounds_retained"] >= 2 and tot["div_retained"] >= 1 and tot["overflow_retained"] >= 2
+for f in o["functions"]:
+    assert f["bounds_elided"] == 0 and f["div_elided"] == 0 and f["overflow_elided"] == 0
+PY
+check_rc optimizer-stats-noelide 0 "$LANG_BIN" build -v --json -O2 --no-check-elision --no-cache "$OPT_SRC" -o "$TMP/opt_ne_bin"
+cp "$TMP/err" "$TMP/opt_ne.err"
+"$PYTHON" - "$TMP/opt_ne.err" <<'PY' && pass optimizer-stats-noelide-schema || fail optimizer-stats-noelide-schema "$(head -c 400 "$TMP/opt_ne.err")"
+import json, sys
+lines = [l for l in open(sys.argv[1]).read().splitlines() if l.strip()]
+o = json.loads(lines[0])["optimizer"]
+tot = o["totals"]
+assert tot["overflow_elided"] == 0 and tot["div_elided"] == 0 and tot["bounds_elided"] == 0
+assert tot["bounds_retained"] >= 2 and tot["div_retained"] >= 1 and tot["overflow_retained"] >= 2
+for f in o["functions"]:
+    assert f["bounds_elided"] == 0 and f["div_elided"] == 0 and f["overflow_elided"] == 0
+PY
+
 # ---------------- fmt ----------------
 cat > "$TMP/raw.agr" <<'AGR'
 // header comment 😀

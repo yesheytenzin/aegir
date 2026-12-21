@@ -15,34 +15,37 @@ module:
 
 1. **Input verification:** `bc_verify` on the incoming module.
 2. **Reachability cleanup:** run the DCE pass over every defined function and
-   verify. Keeping only reachable CFG blocks prevents unreachable trap blocks
-   from creating stack-depth joins when a callee is inlined.
+   verify before/after the pass. Keeping only reachable CFG blocks prevents
+   unreachable trap blocks from creating stack-depth joins when a callee is
+   inlined.
 3. **Small-function inlining:** up to three module rounds. Direct `BC_CALL`
    sites to non-extern, non-recursive callees with at most 64 instructions and
    32 locals are inlined when the caller stays within 4096 instructions and 512
    locals. Locals are appended and remapped; jumps are patched; callee returns
    become jumps to the continuation. `--trap-frames` builds disable inlining so
    trap reports retain exact function frames (VM/reference parity). The module
-   is verified after every round.
-4. **Per-function verified rounds (at most 8):**
+   is verified before and after every round.
+4. **Verified module rounds (at most 8):** each pass runs over every defined
+   function and the whole module is verified before and after the pass. A
+   verification failure returns false with an error naming the phase, pass,
+   and function; the driver (and package artifact builder) aborts with `E0000`
+   and emits no artifact.
    * **Peephole** (`pass_peephole`): constant folding (with overflow-preserving
-     checks), push/pop removal, NOP removal, and identity/annihilator elision
-     (`x + 0`, `x - 0`, `x * 1`, `x / 1`, `x * 0`, `x % 1`).
-   * `bc_verify`.
+     checks and boolean equality folding), push/pop removal, NOP removal, and
+     identity/annihilator elision (`x + 0`, `x - 0`, `x * 1`, `x / 1`,
+     `x * 0`, `x % 1`).
    * **DCE** (`pass_dce`): reachability from pc 0, removal of unreachable/NOP
      instructions, and jump remapping.
-   * `bc_verify`.
    * **Local copy/constant forwarding and scalar replacement**
      (`pass_local_copy`): within straight-line regions, forwards scalar
      constants and copies through local slots, removes `load; pop`,
      self-copies, and self-stores, and resets at branch targets, joins, calls,
-     references, and stores. This is conservative register-like replacement of
-     scalar locals; aggregates are handled by the C compiler.
-   * `bc_verify`.
+     references, and stores (including local struct-field and array-element
+     mutations). This is conservative register-like replacement of scalar
+     locals; aggregates are handled by the C compiler.
    * **Proof-backed check elision** (`pass_check_elision`, disabled by
      `--no-check-elision`): asks `bc_analyze_checks` for proven-safe sites and
      rewrites them to unchecked IR forms (see below).
-   * `bc_verify`.
    Rounds stop when neither code length nor any optimizer counter changed.
 5. **Final verification:** `bc_verify` on the optimized module.
 
@@ -120,11 +123,22 @@ binaries; `-O0`/`--no-check-elision` produce a valid zero-site certificate.
 
 `OptStats` reports module totals (`inlined`, `folded`, `elided`, `removed`,
 `overflow_elided`, `div_elided`, `bounds_elided`, `copies_removed`,
-`scalar_replaced`). Each `BcFunction` records the same counters under
-`opt_*`; `lang build -v` prints `optimizer: fn=<name> ...` lines to stderr
-(never to stdout or `--json -v` timings JSON). These counters account for
-removed checks and are checked by unit, conformance, property, and golden
-tests.
+`scalar_replaced`) and each `BcFunction` records the same counters under
+`opt_*`. `optimize_check_stats` (declared in `src/ir/optimize.h`) additionally
+classifies every final-module check site per function as elided
+(`BC_OPF_NOCHECK` overflow/division or `*_NC` fixed-array access) or retained
+(checked overflow/division/bounds), giving `overflow`, `div`, and `bounds`
+pairs of `_elided`/`_retained` counts.
+
+`lang build -v` prints deterministic `optimizer: total ...` and per-function
+`optimizer: fn=<name> ...` lines to stderr with those check counts. With
+`-v --json`, native builds emit one deterministic optimizer-statistics JSON
+object to stderr before the timings JSON object:
+`{"schema_version":1,"optimizer":{"totals":{...},"functions":[{"name":
+<json-string>,"index":N,...}]}}` in module function order (extern functions
+omitted). Statistics never go to stdout and never change emitted artifacts;
+they are covered by unit tests, tool tests, conformance/equivalence fixtures,
+and golden IR/C snapshots.
 
 ## C emitter quality and runtime lowering
 
@@ -158,17 +172,25 @@ compiled by the host C compiler. Recent lowering improvements:
 
 ## Verification gates
 
-* `make unit` covers layout/bytecode/verifier rules, optimizer folding,
-  identity/overflow/division/bounds elision, trap preservation, inlining,
-  `--no-check-elision`, malicious/forged proof flags rejected by the
-  verifier, deterministic IR/C output, and VM execution results.
-* Golden IR/C snapshots include `tests/golden/inputs/optimizer_checks.agr`
-  (inlining + proof flags + `array_get_nc`) as well as the existing hello and
-  `-O0` arithmetic snapshots.
-* `tests/conformance/optimizer/check_elision.agr` runs under VM, reference
-  interpreter, and native `-O2` parity; the full conformance and 10-seed
-  property suites cover trap behavior and randomized programs across all
-  three engines.
+* `make unit` covers layout/bytecode/verifier rules, optimizer folding
+  (including boolean equality), identity/overflow/division/bounds elision,
+  trap preservation, inlining, `--no-check-elision`, invalid-module
+  fail-closed diagnostics, check-site elided/retained accounting, aggregate
+  field/array mutation invalidation, malicious/forged proof flags rejected by
+  the verifier, deterministic IR/C output, and VM execution results.
+* Golden IR/C snapshots include `tests/golden/inputs/optimizer_checks.agr` at
+  `-O2`, `-O2 --no-check-elision`, and `-O0` (inlining + proof flags +
+  `array_get_nc` vs unoptimized) as well as the existing hello and `-O0`
+  arithmetic snapshots.
+* `tests/optimizer/run-optimizer-tests.sh` (`make optimizer-test`) runs every
+  `tests/conformance/optimizer/*.agr` fixture through VM, reference
+  interpreter, native `-O0`, `-O2`, `-O2 --no-check-elision`, and
+  `-O2 --trap-frames`, enforcing identical stdout/exit status and full
+  trap-frame stderr parity (with the exact trap first line preserved by fast
+  optimized builds). `tests/tools/run_tool_tests.sh` checks deterministic
+  `-v`/`-v --json` optimizer statistics and `--emit=proof` certificates.
+* The full conformance and 10-seed property suites cover trap behavior and
+  randomized programs across all three engines.
 * `make bench` enforces transitional regression ceilings and compile budgets;
   `make bench-strict` enforces the C `-O2` and Rust `-O` production runtime
   targets.

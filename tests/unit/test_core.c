@@ -1052,6 +1052,207 @@ static void test_ffi_verifier_checks(void) {
     bc_module_destroy(&m);
 }
 
+static void test_optimizer_invariants_and_edges(void) {
+    const char *err = NULL;
+    OptStats stats;
+    BcModule *m;
+    VmResult vr;
+    const char *edges_src =
+        "i64 pick(i64 idx, i32[4] a) {\n"
+        "    if (idx >= 0 && idx < 4) { return a[idx] as i64; }\n"
+        "    return -1;\n"
+        "}\n"
+        "i64 div_pos(i64 a, i64 b) {\n"
+        "    if (b > 0) { return a / b; }\n"
+        "    return 0;\n"
+        "}\n"
+        "i64 div_raw(i64 a, i64 b) { return a / b; }\n"
+        "i32 main() {\n"
+        "    i32[4] a = [10, 20, 30, 40];\n"
+        "    return (pick(2, a) + div_pos(14, 2) + div_raw(14, 2)) as i32;\n"
+        "}\n";
+
+    /* Invalid input modules fail closed with a clear optimizer diagnostic. */
+    {
+        BcModule mm = make_minimal_module(0);
+        BcFunction *f = &mm.funcs[0];
+        free(f->code);
+        f->local_count = 1;
+        f->local_types = (TypeId *)calloc(1, sizeof(TypeId));
+        f->local_types[0] = TID_I64;
+        f->code_len = 5;
+        f->code = (BcInstr *)calloc(5, sizeof(BcInstr));
+        set_ins(&f->code[0], BC_LOAD, 0, 0);
+        set_ins(&f->code[1], BC_PUSH_I64, 0, i64_bits(1));
+        set_ins(&f->code[2], BC_ADD_I64, BC_OPF_NOCHECK, 0);
+        set_ins(&f->code[3], BC_CAST, TID_I32, 0);
+        set_ins(&f->code[4], BC_RETURN_VALUE, 0, 0);
+        err = NULL;
+        CHECK(!optimize_module(&mm, 2, true, &stats, &err));
+        CHECK(err != NULL &&
+              strstr(err, "optimizer invariant failed") != NULL &&
+              strstr(err, "before pass 'pipeline'") != NULL &&
+              strstr(err, "unproven check elision") != NULL);
+        destroy_heap_module(&mm);
+    }
+
+    /* Per-function check accounting distinguishes removed and retained sites. */
+    m = compile_text_module(edges_src, "unit_check_stats.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        {
+            uint32_t fi;
+            uint32_t be = 0, br = 0, de = 0, dr = 0;
+            for (fi = 0; fi < m->nfuncs; fi++) {
+                OptCheckStats one;
+                optimize_check_stats(&m->funcs[fi], &one);
+                be += one.bounds_elided;
+                br += one.bounds_retained;
+                de += one.div_elided;
+                dr += one.div_retained;
+            }
+            CHECK(be >= 1u && br >= 1u);
+            CHECK(de >= 1u && dr >= 1u);
+        }
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 44);
+        destroy_text_module(m);
+    }
+    m = compile_text_module(edges_src, "unit_check_stats_noelide.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        uint32_t fi;
+        uint32_t be = 0, de = 0, br = 0, dr = 0;
+        CHECK(optimize_module(m, 2, false, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        for (fi = 0; fi < m->nfuncs; fi++) {
+            OptCheckStats one;
+            optimize_check_stats(&m->funcs[fi], &one);
+            be += one.bounds_elided;
+            de += one.div_elided;
+            br += one.bounds_retained;
+            dr += one.div_retained;
+        }
+        CHECK(be == 0u && de == 0u && br >= 1u && dr >= 1u);
+        destroy_text_module(m);
+    }
+    m = compile_text_module(edges_src, "unit_check_stats_o0.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        uint32_t fi;
+        uint32_t elided = 0, retained = 0;
+        memset(&stats, 0, sizeof(stats));
+        CHECK(optimize_module(m, 0, true, &stats, &err));
+        CHECK(stats.inlined == 0u && stats.folded == 0u);
+        for (fi = 0; fi < m->nfuncs; fi++) {
+            OptCheckStats one;
+            optimize_check_stats(&m->funcs[fi], &one);
+            elided += one.bounds_elided + one.div_elided +
+                      one.overflow_elided;
+            retained += one.bounds_retained + one.div_retained +
+                        one.overflow_retained;
+        }
+        CHECK(elided == 0u && retained >= 2u);
+        destroy_text_module(m);
+    }
+
+    /* Aggregate field and array mutations invalidate copy forwarding. */
+    m = compile_text_module(
+        "struct P { i32 x; i32 y; }\n"
+        "i32 main() {\n"
+        "    P a = P { x: 1, y: 2 };\n"
+        "    P b = a;\n"
+        "    b.y = 9;\n"
+        "    return b.x * 10 + b.y;\n"
+        "}\n",
+        "unit_copy_struct_mutation.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 19);
+        destroy_text_module(m);
+    }
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    i32[3] ar = [1, 2, 3];\n"
+        "    i32[3] br = ar;\n"
+        "    br[0] += 8;\n"
+        "    return br[0] * 10 + br[1];\n"
+        "}\n",
+        "unit_copy_array_mutation.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 92);
+        destroy_text_module(m);
+    }
+
+    /* Boolean constant equality folds instead of leaving dead code. */
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    if (true == false) { return 1; }\n"
+        "    return 0;\n"
+        "}\n",
+        "unit_bool_fold.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        uint32_t pc;
+        bool saw_eq = false;
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.folded >= 1u);
+        for (pc = 0; pc < m->funcs[m->main_index].code_len; pc++) {
+            if (m->funcs[m->main_index].code[pc].op == BC_EQ_BOOL ||
+                m->funcs[m->main_index].code[pc].op == BC_NE_BOOL) {
+                saw_eq = true;
+            }
+        }
+        CHECK(!saw_eq);
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 0);
+        destroy_text_module(m);
+    }
+
+    /* Inlined callees preserve division and overflow traps. */
+    m = compile_text_module(
+        "i64 div_mod(i64 a, i64 b) { return a / b; }\n"
+        "i32 main() { return div_mod(1, 0) as i32; }\n",
+        "unit_inline_trap_div.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.inlined >= 1u);
+        CHECK(!module_has_call_to(m, "div_mod"));
+        vr = vm_run(m);
+        CHECK(vr.trapped && vr.trap == VM_TRAP_R0001_DIV);
+        destroy_text_module(m);
+    }
+    m = compile_text_module(
+        "i64 add_max(i64 x) {\n"
+        "    if (x > 0) { return x + 9223372036854775807; }\n"
+        "    return 0;\n"
+        "}\n"
+        "i32 main() { return add_max(1) as i32; }\n",
+        "unit_inline_trap_overflow.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.inlined >= 1u);
+        CHECK(!module_has_call_to(m, "add_max"));
+        vr = vm_run(m);
+        CHECK(vr.trapped && vr.trap == VM_TRAP_R0002);
+        destroy_text_module(m);
+    }
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -1068,6 +1269,7 @@ int main(void) {
     test_slot_get_opt_sentinel();
     test_ffi_verifier_checks();
     test_optimizer_proofs_and_inlining();
+    test_optimizer_invariants_and_edges();
     if (test_m3_verify_and_spans() != 0) {
         failures++;
     }

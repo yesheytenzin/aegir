@@ -1,0 +1,13 @@
+// test: optimizer does not fold overflowing add after branch refinement and inlining
+// expect-exit: 101
+// expect-stderr: runtime error[R0002]: integer overflow
+i64 add_max(i64 x) {
+    if (x > 0) {
+        return x + 9223372036854775807;
+    }
+    return 0;
+}
+
+i32 main() {
+    return add_max(1) as i32;
+}
