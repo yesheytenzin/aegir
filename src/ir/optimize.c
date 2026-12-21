@@ -8,6 +8,7 @@
 #include "common/format.h"
 #include "common/util.h"
 #include "ir/analyze.h"
+#include "ir/cfg.h"
 #include "runtime/rt.h"
 #include "sema/sema.h"
 
@@ -1841,6 +1842,267 @@ fail:
 }
 
 /* ------------------------------------------------------------------ */
+/* SSA-based constant propagation and dead-store elimination           */
+/* ------------------------------------------------------------------ */
+
+static bool pass_ssa_cfg(const BcModule *mod, BcFunction *fn,
+                         OptStats *stats, bool *out_changed,
+                         const char **err) {
+    IrCfg cfg;
+    IrSsa ssa;
+    bool have_cfg = false;
+    bool have_ssa = false;
+    bool changed = false;
+    uint8_t *del = NULL;
+    uint32_t *map = NULL;
+    CodeVec out;
+    const char *dummy = NULL;
+    memset(&cfg, 0, sizeof(cfg));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&out, 0, sizeof(out));
+    *out_changed = false;
+    if (err == NULL) {
+        err = &dummy;
+    }
+    *err = NULL;
+    if (!ir_cfg_build(mod, fn, &cfg, &ssa, err)) {
+        return false;
+    }
+    have_cfg = true;
+    have_ssa = true;
+    if (ssa.available && ssa.neligible > 0u && ssa.nversions > 0u) {
+        uint32_t nv = ssa.nversions;
+        uint8_t *kind = (uint8_t *)calloc((size_t)nv + 1u, 1u);
+        uint8_t *cop = (uint8_t *)calloc((size_t)nv + 1u, 1u);
+        uint32_t *copnd = (uint32_t *)calloc((size_t)nv + 1u,
+                                             sizeof(uint32_t));
+        uint64_t *cimm = (uint64_t *)calloc((size_t)nv + 1u,
+                                            sizeof(uint64_t));
+        uint32_t pc;
+        if (kind == NULL || cop == NULL || copnd == NULL || cimm == NULL) {
+            free(kind);
+            free(cop);
+            free(copnd);
+            free(cimm);
+            *err = "out of memory in SSA constant propagation";
+            goto fail;
+        }
+        for (uint32_t v = 1u; v <= nv; v++) {
+            const IrSsaVersion *ver = &ssa.versions[v - 1u];
+            if (ver->const_valid) {
+                kind[v] = 1;
+                cop[v] = ver->const_op;
+                copnd[v] = ver->const_operand;
+                cimm[v] = ver->const_imm;
+            }
+        }
+        for (bool progress = true; progress;) {
+            progress = false;
+            for (uint32_t v = 1u; v <= nv; v++) {
+                const IrSsaVersion *ver = &ssa.versions[v - 1u];
+                uint32_t src;
+                if (kind[v] != 0u || !ver->copy_valid) {
+                    continue;
+                }
+                src = ver->copy_src_version;
+                if (src == 0u || src > nv || kind[src] == 0u) {
+                    continue;
+                }
+                if (!local_type_matches_push(fn, ver->slot, (BcOp)cop[src])) {
+                    continue;
+                }
+                kind[v] = 1;
+                cop[v] = cop[src];
+                copnd[v] = copnd[src];
+                cimm[v] = cimm[src];
+                progress = true;
+            }
+        }
+        for (pc = 0; pc < fn->code_len; pc++) {
+            BcInstr *ins = &fn->code[pc];
+            uint32_t slot;
+            uint32_t ei;
+            uint32_t v;
+            BcOp pop;
+            if ((BcOp)ins->op != BC_LOAD) {
+                continue;
+            }
+            slot = ins->operand;
+            if (slot >= ssa.nloc) {
+                continue;
+            }
+            ei = ssa.slot_index[slot];
+            if (ei >= ssa.neligible) {
+                continue;
+            }
+            v = ssa.instrs[pc].use_version;
+            if (v == 0u || v > nv || kind[v] == 0u) {
+                continue;
+            }
+            pop = (BcOp)cop[v];
+            if (!local_type_matches_push(fn, slot, pop)) {
+                continue;
+            }
+            ins->op = (uint8_t)pop;
+            ins->operand = copnd[v];
+            ins->imm = cimm[v];
+            stats->const_propagated++;
+            changed = true;
+        }
+        free(kind);
+        free(cop);
+        free(copnd);
+        free(cimm);
+        if (changed) {
+            ir_cfg_destroy(&cfg);
+            ir_ssa_destroy(&ssa);
+            have_cfg = false;
+            have_ssa = false;
+            if (!ir_cfg_build(mod, fn, &cfg, &ssa, err)) {
+                return false;
+            }
+            have_cfg = true;
+            have_ssa = true;
+        }
+    }
+    if (ssa.available && ssa.neligible > 0u) {
+        uint32_t n = fn->code_len;
+        uint32_t pairs = 0;
+        uint32_t pc;
+        del = (uint8_t *)calloc(n == 0 ? 1u : (size_t)n, 1u);
+        map = (uint32_t *)malloc((n == 0 ? 1u : (size_t)n) *
+                                 sizeof(uint32_t));
+        if (del == NULL || map == NULL) {
+            *err = "out of memory in SSA dead-store elimination";
+            goto fail;
+        }
+        for (pc = 1u; pc < n; pc++) {
+            const BcInstr *ins = &fn->code[pc];
+            const BcInstr *prev = &fn->code[pc - 1u];
+            uint32_t slot;
+            uint32_t b;
+            uint32_t dv;
+            if ((BcOp)ins->op != BC_STORE) {
+                continue;
+            }
+            slot = ins->operand;
+            if (slot >= ssa.nloc ||
+                ssa.slot_index[slot] >= ssa.neligible) {
+                continue;
+            }
+            b = cfg.pc_block[pc];
+            if (!cfg.blocks[b].reachable ||
+                cfg.pc_block[pc - 1u] != b) {
+                continue;
+            }
+            if (!is_const_push((BcOp)prev->op) &&
+                (BcOp)prev->op != BC_LOAD) {
+                continue;
+            }
+            dv = ssa.instrs[pc].def_version;
+            if (dv == 0u || dv > ssa.nversions ||
+                ssa.versions[dv - 1u].use_count != 0u) {
+                continue;
+            }
+            if (del[pc - 1u] || del[pc]) {
+                continue;
+            }
+            del[pc - 1u] = 1;
+            del[pc] = 1;
+            pairs++;
+        }
+        if (pairs > 0u) {
+            uint32_t i;
+            for (pc = 0; pc < n; pc++) {
+                map[pc] = UINT32_MAX;
+            }
+            for (pc = 0; pc < n; pc++) {
+                const BcInstr *ins = &fn->code[pc];
+                if (del[pc]) {
+                    continue;
+                }
+                map[pc] = out.len;
+                if (!cv_push(&out, (BcOp)ins->op, ins->operand, ins->imm,
+                             ins->line, ins->col, err)) {
+                    goto fail;
+                }
+            }
+            for (pc = 0; pc < n; pc++) {
+                uint32_t j;
+                if (!del[pc]) {
+                    continue;
+                }
+                j = pc + 1u;
+                while (j < n && del[j]) {
+                    j++;
+                }
+                if (j >= n || map[j] == UINT32_MAX) {
+                    *err = "SSA dead-store deletion removed function tail";
+                    goto fail;
+                }
+                map[pc] = map[j];
+            }
+            for (i = 0; i < out.len; i++) {
+                uint32_t old;
+                BcInstr *ins = &out.items[i];
+                if (!is_jump((BcOp)ins->op)) {
+                    continue;
+                }
+                old = ins->operand;
+                if (old >= n || map[old] == UINT32_MAX ||
+                    map[old] >= out.len) {
+                    *err = "invalid jump target after SSA dead-store removal";
+                    goto fail;
+                }
+                ins->operand = map[old];
+            }
+            free(fn->code);
+            fn->code = out.items;
+            fn->code_len = out.len;
+            out.items = NULL;
+            out.len = 0;
+            out.cap = 0;
+            stats->dead_stores += pairs;
+            changed = true;
+        }
+        free(del);
+        free(map);
+        del = NULL;
+        map = NULL;
+    }
+    if (changed) {
+        ir_cfg_destroy(&cfg);
+        ir_ssa_destroy(&ssa);
+        have_cfg = false;
+        have_ssa = false;
+        if (!ir_cfg_build(mod, fn, &cfg, &ssa, err)) {
+            return false;
+        }
+        have_cfg = true;
+        have_ssa = true;
+    }
+    if (have_cfg) {
+        ir_cfg_destroy(&cfg);
+    }
+    if (have_ssa) {
+        ir_ssa_destroy(&ssa);
+    }
+    *out_changed = changed;
+    return true;
+fail:
+    free(del);
+    free(map);
+    free(out.items);
+    if (have_cfg) {
+        ir_cfg_destroy(&cfg);
+    }
+    if (have_ssa) {
+        ir_ssa_destroy(&ssa);
+    }
+    return false;
+}
+
+/* ------------------------------------------------------------------ */
 /* Proof-backed check elision                                          */
 /* ------------------------------------------------------------------ */
 
@@ -1972,6 +2234,8 @@ static void add_round_stats(BcFunction *fn, const OptStats *delta) {
     fn->opt_bounds_elided += delta->bounds_elided;
     fn->opt_copies_removed += delta->copies_removed;
     fn->opt_scalar_replaced += delta->scalar_replaced;
+    fn->opt_const_propagated += delta->const_propagated;
+    fn->opt_dead_stores += delta->dead_stores;
 }
 
 static OptStats stats_delta(const OptStats *after, const OptStats *before) {
@@ -1986,6 +2250,9 @@ static OptStats stats_delta(const OptStats *after, const OptStats *before) {
     d.bounds_elided = after->bounds_elided - before->bounds_elided;
     d.copies_removed = after->copies_removed - before->copies_removed;
     d.scalar_replaced = after->scalar_replaced - before->scalar_replaced;
+    d.const_propagated = after->const_propagated -
+                         before->const_propagated;
+    d.dead_stores = after->dead_stores - before->dead_stores;
     return d;
 }
 
@@ -1993,7 +2260,8 @@ static bool stats_nonzero(const OptStats *d) {
     return d->folded != 0 || d->elided != 0 || d->removed != 0 ||
            d->inlined != 0 || d->overflow_elided != 0 ||
            d->div_elided != 0 || d->bounds_elided != 0 ||
-           d->copies_removed != 0 || d->scalar_replaced != 0;
+           d->copies_removed != 0 || d->scalar_replaced != 0 ||
+           d->const_propagated != 0 || d->dead_stores != 0;
 }
 
 static AEGIR_THREAD_LOCAL char opt_verify_err[512];
@@ -2178,6 +2446,35 @@ static bool optimize_module_impl(BcModule *mod, int opt_level,
             }
         }
         if (!verify_stage(mod, require_main, "after", "local_copy", NULL,
+                          err)) {
+            return false;
+        }
+        if (!verify_stage(mod, require_main, "before", "ssa_cfg", NULL,
+                          err)) {
+            return false;
+        }
+        for (fi = 0; fi < mod->nfuncs; fi++) {
+            BcFunction *fn = &mod->funcs[fi];
+            OptStats before;
+            OptStats delta;
+            uint32_t before_len;
+            bool ssa_changed = false;
+            if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+                continue;
+            }
+            before = local;
+            before_len = fn->code_len;
+            if (!pass_ssa_cfg(mod, fn, &local, &ssa_changed, err)) {
+                return false;
+            }
+            delta = stats_delta(&local, &before);
+            add_round_stats(fn, &delta);
+            if (ssa_changed || fn->code_len != before_len ||
+                stats_nonzero(&delta)) {
+                round_changed = true;
+            }
+        }
+        if (!verify_stage(mod, require_main, "after", "ssa_cfg", NULL,
                           err)) {
             return false;
         }

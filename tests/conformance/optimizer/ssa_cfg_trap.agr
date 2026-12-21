@@ -1,0 +1,11 @@
+// test: optimizer SSA dead-store and constant propagation preserve traps
+// expect-exit: 101
+// expect-stderr: runtime error[R0001]: division by zero
+i32 main() {
+    i32 x = 1;
+    x = 2;
+    i64 a = 10;
+    i64 b = 0;
+    print_i64(a / b);
+    return x;
+}

@@ -1,6 +1,6 @@
 # Production readiness plan (post-M5)
 
-Status: **Phase 3 fast compile/package architecture landed with item 3 frontend sema scope/declaration/instantiation indexing and line-table scanning (remaining frontend throughput work open); Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, module/block-scope constants, loop forms, `defer` and `for` loop contracts, match extensions, string indexing/ordering, `$"..."` interpolation and per-placeholder format specifiers, inhabited recursive aggregates with boxed layout, and `goto`/general statement labels accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 partial; Phase 4 self-hosting/hardening partial**
+Status: **Phase 3 fast compile/package architecture landed with item 3 frontend sema scope/declaration/instantiation indexing and line-table scanning (remaining frontend throughput work open); Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, module/block-scope constants, loop forms, `defer` and `for` loop contracts, match extensions, string indexing/ordering, `$"..."` interpolation and per-placeholder format specifiers, inhabited recursive aggregates with boxed layout, and `goto`/general statement labels accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 in progress (verifier-checked CFG/SSA IR layer, dominators/natural loops/SSA def-use, dominance-based constant propagation and dead-store elimination landed; remaining analyses/optimizations open); Phase 4 self-hosting/hardening partial**
 Last updated: 2026-12-21
 Starting point: `0.6.0-m5`
 
@@ -254,15 +254,30 @@ passes under debug/release/ASan/TSan.
 
 ### Phase 2 — Runtime performance and codegen (M7)
 
-**Status (2026-12-21, items 1–2 partial):** every optimizer pass is verified
-before and after execution with fail-closed pass/function diagnostics; the
-`tests/optimizer/run-optimizer-tests.sh` gate compares optimized vs
+**Status (2026-12-21, items 1–2 in progress):** every optimizer pass is
+verified before and after execution with fail-closed pass/function diagnostics;
+the `tests/optimizer/run-optimizer-tests.sh` gate compares optimized vs
 unoptimized behavior and trap parity across VM, reference interpreter, and
 native builds; per-function elided/retained overflow/division/bounds check
 statistics are exposed via `lang build -v` and deterministic `-v --json`
-output. The typed IR remains the existing stack-machine CFG (not SSA/global
-analyses); items 3–6 (C emitter quality, runtime tuning, backend tiering,
-expanded corpus) remain open.
+output. A verifier-checked deterministic CFG/SSA IR layer
+(`src/ir/cfg.h`/`src/ir/cfg.c`) is derived from verified bytecode: basic
+blocks with successor/predecessor edges, reverse postorder, immediate
+dominators, natural loops (headers/latches/bodies/depth), and SSA entry/phi/
+store versions with use counts and constant/copy metadata for non-escaped
+scalar Copy locals (bounded at 128 locals/512 blocks/65,536 cells/65,536
+instructions with conservative `ssa.available=false` fallback). `ir_cfg_build`
+validates invariants and `ir_cfg_verify` rebuilds/compares against bytecode;
+`lang build --emit=cfg` exposes the deterministic CFG/SSA dump with goldens.
+The optimizer added an SSA/CFG pass enabling dominance-based constant
+propagation (direct and copy chains, phi versions conservatively unknown) and
+dead scalar-store elimination with jump remapping, rebuilding/re-verifying the
+CFG/SSA view around rewrites, with `const_propagated`/`dead_stores` counters.
+Remaining item 1–2 gaps: escape/alias analysis, SSA/global range and
+check-elision improvements, SSA scalar replacement of aggregates, loop
+optimizations/GVN, explicit copy/ownership lowering, and inlining heuristics
+beyond the current small-function threshold; items 3–6 (C emitter quality,
+runtime tuning, backend tiering, expanded corpus) remain open.
 
 Start IR/codegen work once Phase 1's type/memory RFCs fix the IR shape; do not
 optimize the old emitter against a semantics that will change.

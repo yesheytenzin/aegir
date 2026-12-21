@@ -34,6 +34,8 @@ check ir/optimizer_checks_noelide.ir "$SCRIPT_DIR/ir/optimizer_checks_noelide.ir
 check c/optimizer_checks_noelide.c "$SCRIPT_DIR/c/optimizer_checks_noelide.c" --emit=c -O2 --no-check-elision tests/golden/inputs/optimizer_checks.agr
 check ir/optimizer_checks_o0.ir "$SCRIPT_DIR/ir/optimizer_checks_o0.ir" --emit=ir -O0 tests/golden/inputs/optimizer_checks.agr
 check c/optimizer_checks_o0.c "$SCRIPT_DIR/c/optimizer_checks_o0.c" --emit=c -O0 tests/golden/inputs/optimizer_checks.agr
+check cfg/cfg_ssa_o0.cfg "$SCRIPT_DIR/cfg/cfg_ssa_o0.cfg" --emit=cfg -O0 tests/golden/inputs/cfg_ssa.agr
+check cfg/cfg_ssa_o2.cfg "$SCRIPT_DIR/cfg/cfg_ssa_o2.cfg" --emit=cfg -O2 tests/golden/inputs/cfg_ssa.agr
 if [ "$failed" -eq 0 ]; then
     exit 0
 fi

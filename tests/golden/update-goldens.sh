@@ -15,4 +15,7 @@ cd "$ROOT"
 "$LANG_BIN" build --emit=c -O2 --no-check-elision tests/golden/inputs/optimizer_checks.agr > tests/golden/c/optimizer_checks_noelide.c
 "$LANG_BIN" build --emit=ir -O0 tests/golden/inputs/optimizer_checks.agr > tests/golden/ir/optimizer_checks_o0.ir
 "$LANG_BIN" build --emit=c -O0 tests/golden/inputs/optimizer_checks.agr > tests/golden/c/optimizer_checks_o0.c
+mkdir -p tests/golden/cfg
+"$LANG_BIN" build --emit=cfg -O0 tests/golden/inputs/cfg_ssa.agr > tests/golden/cfg/cfg_ssa_o0.cfg
+"$LANG_BIN" build --emit=cfg -O2 tests/golden/inputs/cfg_ssa.agr > tests/golden/cfg/cfg_ssa_o2.cfg
 echo "goldens: updated"

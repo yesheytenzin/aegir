@@ -12,6 +12,7 @@
 #include "common/source.h"
 #include "common/util.h"
 #include "ir/bytecode.h"
+#include "ir/cfg.h"
 #include "driver/frontend.h"
 #include "ir/layout.h"
 #include "ir/lower.h"
@@ -1902,6 +1903,259 @@ static void test_defer_and_for_contracts(void) {
                           (size_t)(strstr(for_bad, "true") - for_bad)));
 }
 
+static BcFunction *find_function_named(BcModule *m, const char *name) {
+    uint32_t i;
+    size_t len = strlen(name);
+    for (i = 0; i < m->nfuncs; i++) {
+        BcFunction *fn = &m->funcs[i];
+        if ((size_t)fn->name_len == len && fn->name != NULL &&
+            memcmp(fn->name, name, len) == 0) {
+            return fn;
+        }
+    }
+    return NULL;
+}
+
+static void test_cfg_ssa_layer(void) {
+    const char *err = NULL;
+    OptStats stats;
+    BcModule *m;
+    VmResult vr;
+    IrCfg cfg;
+    IrSsa ssa;
+    char *t1 = NULL;
+    char *t2 = NULL;
+    size_t l1 = 0;
+    size_t l2 = 0;
+
+    m = compile_text_module(
+        "i64 sum_to(i64 n) {\n"
+        "    i64 acc = 0;\n"
+        "    i64 i = 0;\n"
+        "    while (i < n) {\n"
+        "        acc += i;\n"
+        "        i += 1;\n"
+        "    }\n"
+        "    return acc;\n"
+        "}\n"
+        "i32 main() { return sum_to(4) as i32; }\n",
+        "unit_cfg_loop.agr");
+    CHECK(m != NULL);
+    if (m == NULL) {
+        return;
+    }
+    CHECK(bc_verify(m, &err));
+    {
+        BcFunction *fn = find_function_named(m, "sum_to");
+        CHECK(fn != NULL);
+        if (fn != NULL) {
+            uint32_t i;
+            bool saw_phi = false;
+            CHECK(ir_cfg_build(m, fn, &cfg, &ssa, &err));
+            CHECK(ir_cfg_verify(m, fn, &cfg, &ssa, &err));
+            CHECK(cfg.nblocks > 1u);
+            CHECK(cfg.nloops >= 1u);
+            CHECK(cfg.rpo_blocks[0] == 0u);
+            CHECK(ssa.available == 1u && ssa.neligible >= 3u &&
+                  ssa.neligible <= fn->local_count);
+            CHECK(ssa.nversions > ssa.neligible);
+            for (i = 0; i < cfg.nloops; i++) {
+                CHECK(cfg.blocks[cfg.loops[i].header].is_loop_header == 1u);
+                CHECK(cfg.blocks[cfg.loops[i].header].loop_depth >= 1u);
+                CHECK(cfg.loops[i].nlatches >= 1u);
+                CHECK(cfg.loops[i].nbody >= 1u);
+            }
+            for (i = 0; i < cfg.nblocks; i++) {
+                CHECK(ssa.blocks[i].nphis <= ssa.neligible);
+                if (ssa.blocks[i].nphis > 0u) {
+                    saw_phi = true;
+                }
+            }
+            CHECK(saw_phi);
+
+            /* Deterministic textual CFG/SSA form. */
+            CHECK(ir_cfg_format_module(m, &t1, &l1, &err));
+            CHECK(t1 != NULL && strstr(t1, "cfg version 1") != NULL &&
+                  strstr(t1, "ssa_entry") != NULL &&
+                  strstr(t1, "phi slot=") != NULL);
+            CHECK(ir_cfg_format_module(m, &t2, &l2, &err));
+            CHECK(l1 == l2 && memcmp(t1, t2, l1) == 0);
+            free(t1);
+            free(t2);
+            t1 = NULL;
+            t2 = NULL;
+
+            /* Corrupted CFG block bounds are rejected. */
+            {
+                uint32_t saved = cfg.blocks[0].end_pc;
+                cfg.blocks[0].end_pc = saved + 1u;
+                err = NULL;
+                CHECK(!ir_cfg_verify(m, fn, &cfg, &ssa, &err));
+                CHECK(err != NULL);
+                cfg.blocks[0].end_pc = saved;
+                CHECK(ir_cfg_verify(m, fn, &cfg, &ssa, &err));
+            }
+            /* Corrupted successor target is rejected. */
+            if (cfg.blocks[0].nsucc > 0u) {
+                uint32_t saved = cfg.blocks[0].succ[0].target;
+                cfg.blocks[0].succ[0].target =
+                    saved == 0u ? 1u : 0u;
+                err = NULL;
+                CHECK(!ir_cfg_verify(m, fn, &cfg, &ssa, &err));
+                cfg.blocks[0].succ[0].target = saved;
+                CHECK(ir_cfg_verify(m, fn, &cfg, &ssa, &err));
+            }
+            /* Corrupted dominator is rejected. */
+            {
+                uint32_t target = cfg.nblocks > 1u ? 1u : 0u;
+                uint32_t saved = cfg.blocks[target].idom;
+                cfg.blocks[target].idom = cfg.nblocks;
+                err = NULL;
+                CHECK(!ir_cfg_verify(m, fn, &cfg, &ssa, &err));
+                cfg.blocks[target].idom = saved;
+                CHECK(ir_cfg_verify(m, fn, &cfg, &ssa, &err));
+            }
+            /* Corrupted phi incoming and load use versions are rejected. */
+            {
+                uint32_t bi;
+                bool mutated = false;
+                for (bi = 0; bi < ssa.nblocks && !mutated; bi++) {
+                    IrSsaBlock *blk = &ssa.blocks[bi];
+                    if (blk->nphis > 0u && blk->phis[0].nincoming > 0u) {
+                        uint32_t saved = blk->phis[0].incoming[0];
+                        blk->phis[0].incoming[0] =
+                            saved == 1u ? 0u : 1u;
+                        err = NULL;
+                        CHECK(!ir_cfg_verify(m, fn, &cfg, &ssa, &err));
+                        blk->phis[0].incoming[0] = saved;
+                        CHECK(ir_cfg_verify(m, fn, &cfg, &ssa, &err));
+                        mutated = true;
+                    }
+                }
+                CHECK(mutated);
+            }
+            {
+                uint32_t pc;
+                bool mutated = false;
+                for (pc = 0; pc < fn->code_len && !mutated; pc++) {
+                    if (ssa.instrs[pc].use_version != 0u) {
+                        uint32_t saved = ssa.instrs[pc].use_version;
+                        ssa.instrs[pc].use_version =
+                            saved >= ssa.nversions ? 0u : ssa.nversions + 1u;
+                        err = NULL;
+                        CHECK(!ir_cfg_verify(m, fn, &cfg, &ssa, &err));
+                        ssa.instrs[pc].use_version = saved;
+                        CHECK(ir_cfg_verify(m, fn, &cfg, &ssa, &err));
+                        mutated = true;
+                    }
+                }
+                CHECK(mutated);
+            }
+            ir_cfg_destroy(&cfg);
+            ir_ssa_destroy(&ssa);
+        }
+    }
+    destroy_text_module(m);
+
+    /* Malformed bytecode jump targets fail CFG construction closed. */
+    {
+        BcModule mm = make_minimal_module(0);
+        BcFunction *f = &mm.funcs[0];
+        free(f->code);
+        f->code_len = 2;
+        f->code = (BcInstr *)calloc(2, sizeof(BcInstr));
+        set_ins(&f->code[0], BC_JMP, 99, 0);
+        set_ins(&f->code[1], BC_RETURN_VALUE, 0, 0);
+        err = NULL;
+        CHECK(!ir_cfg_build(&mm, f, &cfg, &ssa, &err));
+        CHECK(err != NULL && strstr(err, "jump target") != NULL);
+        destroy_heap_module(&mm);
+    }
+    /* Bounded SSA analysis is unavailable above 128 locals; CFG still
+     * builds and verifies and optimizations retain checked behavior. */
+    {
+        BcModule mm = make_minimal_module(0);
+        BcFunction *f = &mm.funcs[0];
+        uint32_t i;
+        free(f->code);
+        f->ret_type = TID_VOID;
+        f->local_count = 129;
+        f->local_types = (TypeId *)calloc(129, sizeof(TypeId));
+        for (i = 0; i < 129; i++) {
+            f->local_types[i] = TID_I32;
+        }
+        f->code_len = 1;
+        f->code = (BcInstr *)calloc(1, sizeof(BcInstr));
+        set_ins(&f->code[0], BC_RETURN_VOID, 0, 0);
+        CHECK(bc_verify_library(&mm, &err));
+        CHECK(ir_cfg_build(&mm, f, &cfg, &ssa, &err));
+        CHECK(ssa.available == 0u && ssa.nversions == 0u);
+        CHECK(ir_cfg_verify(&mm, f, &cfg, &ssa, &err));
+        ir_cfg_destroy(&cfg);
+        ir_ssa_destroy(&ssa);
+        destroy_heap_module(&mm);
+    }
+
+    /* SSA constant propagation through a copy across a branch join and
+     * dead-store elimination preserve behavior and report counters. */
+    m = compile_text_module(
+        "i32 copy_join(bool flag) {\n"
+        "    i32 x = 12;\n"
+        "    i32 y = x;\n"
+        "    if (flag) {\n"
+        "        print_i32(0);\n"
+        "        print_nl();\n"
+        "    }\n"
+        "    return y;\n"
+        "}\n"
+        "i32 dead_branch(bool flag, i32 v) {\n"
+        "    i32 unused = 99;\n"
+        "    if (flag) {\n"
+        "        unused = 7;\n"
+        "    }\n"
+        "    return v;\n"
+        "}\n"
+        "i32 main() {\n"
+        "    print_i32(copy_join(true));\n"
+        "    print_nl();\n"
+        "    print_i32(copy_join(false));\n"
+        "    print_nl();\n"
+        "    return dead_branch(true, 6);\n"
+        "}\n",
+        "unit_ssa_opt.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        memset(&stats, 0, sizeof(stats));
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.const_propagated >= 2u);
+        CHECK(stats.dead_stores >= 2u);
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 6);
+        destroy_text_module(m);
+    }
+    /* Traps around SSA-eliminated stores are preserved. */
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    i32 x = 1;\n"
+        "    x = 2;\n"
+        "    i64 a = 10;\n"
+        "    i64 b = 0;\n"
+        "    print_i64(a / b);\n"
+        "    return x;\n"
+        "}\n",
+        "unit_ssa_trap.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        memset(&stats, 0, sizeof(stats));
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(vr.trapped && vr.trap == VM_TRAP_R0001_DIV);
+        destroy_text_module(m);
+    }
+}
+
 static void test_constants(void) {
     BcModule *m;
     VmResult vr;
@@ -3042,6 +3296,7 @@ int main(void) {
     test_float_optimizer();
     test_optimizer_proofs_and_inlining();
     test_optimizer_invariants_and_edges();
+    test_cfg_ssa_layer();
     test_constants();
     test_string_ops();
     test_string_interpolation();

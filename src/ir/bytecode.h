@@ -281,6 +281,8 @@ typedef struct BcFunction {
     uint32_t opt_bounds_elided;
     uint32_t opt_copies_removed;
     uint32_t opt_scalar_replaced;
+    uint32_t opt_const_propagated;
+    uint32_t opt_dead_stores;
 } BcFunction;
 
 typedef struct BcGlobal {

@@ -3,7 +3,8 @@
 The normative rules for the optimizer are in
 [`spec/runtime.md` §12.3](../../spec/runtime.md). This page records the
 implementation, analyses, assumptions, and verification strategy in
-[`src/ir/optimize.c`](../../src/ir/optimize.c) and
+[`src/ir/optimize.c`](../../src/ir/optimize.c),
+[`src/ir/cfg.c`](../../src/ir/cfg.c), and
 [`src/ir/analyze.c`](../../src/ir/analyze.c).
 
 ## Pipeline
@@ -61,6 +62,19 @@ module:
      references, and stores (including local struct-field and array-element
      mutations). This is conservative register-like replacement of scalar
      locals; aggregates are handled by the C compiler.
+   * **SSA/CFG constant propagation and dead-store elimination**
+     (`pass_ssa_cfg`, `src/ir/cfg.c`): builds and validates the CFG/SSA view
+     of each defined function (basic blocks, predecessor/successor edges,
+     reverse postorder, immediate dominators, natural loops, SSA versions/
+     phis/use counts for non-escaped scalar Copy locals). Loads whose reaching
+     SSA version is a constant directly or through copy chains are rewritten
+     to equivalent constant pushes with the load's source span; phi versions
+     are conservatively unknown. If anything changed, the view is rebuilt and
+     re-validated. Dead scalar stores paired immediately with a pure
+     constant/load producer and whose version has zero uses (including phi
+     incoming uses) are then deleted with jump-target remapping, followed by
+     another rebuild/validation. Escaped, reference, and aggregate locals are
+     excluded; producer patterns never include trapping/effectful operations.
    * **Proof-backed check elision** (`pass_check_elision`, disabled by
      `--no-check-elision`): asks `bc_analyze_checks` for proven-safe sites and
      rewrites them to unchecked IR forms (see below).
@@ -71,6 +85,40 @@ module:
 `-O1`/`-O2` run the pipeline; `-O2` is the default for `lang build` and
 `--release`. `-O3` runs the same verified front-end passes and only raises the
 host C compiler flag to `-O3`.
+
+## CFG/SSA IR layer (`src/ir/cfg.c`)
+
+Typed bytecode v9 remains the encoded executable artifact; the CFG/SSA layer
+is a deterministic, verifier-checked analysis view constructed from verified
+bytecode and consumed by the optimizer and `lang build --emit=cfg`:
+
+* `IrCfg` partitions the instruction range into basic blocks with explicit
+  fallthrough/jump/branch edges, inverse sorted predecessor lists, reachability
+  flags, reverse-postorder indices, immediate dominators, and natural loops
+  (dominator header, latches, predecessor-closed body, loop depth/header flags).
+* `IrSsa` versions scalar Copy locals (`bool`/`i32`/`i64`/`u32`/`u64`/`f32`/
+  `f64`/`str`) not escaped by `make_ref`: entry versions, dominance-frontier
+  phi nodes with incoming versions aligned to reachable predecessors in sorted
+  predecessor order, store definitions, load uses, per-block entry/exit
+  versions, version use counts (instruction + phi incoming), and direct
+  constant/copy definition metadata. Reference, aggregate, array, and escaped
+  locals remain unversioned.
+* Structural validation (`ir_cfg_build` and the stricter `ir_cfg_verify`,
+  which rebuilds and compares against verified bytecode) checks block/pc
+  partition, edge kinds against control instructions, successor/predecessor
+  bijection, reachability/RPO, dominator validity and predecessor dominance,
+  natural-loop consistency, SSA eligibility/indexing, version uniqueness and
+  definition sites, constant/copy metadata, dominance of uses and phi
+  operands, entry/exit replay, phi edge consistency, and exact use counts.
+  Malformed state fails closed with internal `E0000`.
+* SSA construction is bounded (at most 128 locals, 512 blocks, 65,536
+  local-block cells, 65,536 instructions, and no incoming edge to the entry
+  block); larger functions get `ssa.available = false` with all checks
+  retained. CFG construction remains available for any verified function.
+* `lang build --emit=cfg` prints the verified deterministic CFG/SSA dump
+  (including per-function blocks, dom/rpo/loops, edge kinds, phis,
+  def/use/const/copy annotations, and entry versions) without invoking `cc` or
+  the cache; goldens live under `tests/golden/cfg/`.
 
 ## Range/flow analysis (`src/ir/analyze.c`)
 
@@ -146,22 +194,24 @@ binaries; `-O0`/`--no-check-elision` produce a valid zero-site certificate.
 
 `OptStats` reports module totals (`inlined`, `folded`, `elided`, `removed`,
 `overflow_elided`, `div_elided`, `bounds_elided`, `copies_removed`,
-`scalar_replaced`) and each `BcFunction` records the same counters under
-`opt_*`. `optimize_check_stats` (declared in `src/ir/optimize.h`) additionally
+`scalar_replaced`, `const_propagated`, `dead_stores`) and each `BcFunction`
+records the same counters under `opt_*`. `optimize_check_stats` (declared in
+`src/ir/optimize.h`) additionally
 classifies every final-module check site per function as elided
 (`BC_OPF_NOCHECK` overflow/division or `*_NC` fixed-array access) or retained
 (checked overflow/division/bounds), giving `overflow`, `div`, and `bounds`
 pairs of `_elided`/`_retained` counts.
 
 `lang build -v` prints deterministic `optimizer: total ...` and per-function
-`optimizer: fn=<name> ...` lines to stderr with those check counts. With
+`optimizer: fn=<name> ...` lines to stderr with those check counts and SSA
+`const_propagated`/`dead_stores` counters. With
 `-v --json`, native builds emit one deterministic optimizer-statistics JSON
 object to stderr before the timings JSON object:
 `{"schema_version":1,"optimizer":{"totals":{...},"functions":[{"name":
 <json-string>,"index":N,...}]}}` in module function order (extern functions
 omitted). Statistics never go to stdout and never change emitted artifacts;
 they are covered by unit tests, tool tests, conformance/equivalence fixtures,
-and golden IR/C snapshots.
+and golden IR/C/CFG snapshots.
 
 ## C emitter quality and runtime lowering
 
@@ -200,10 +250,14 @@ compiled by the host C compiler. Recent lowering improvements:
   trap preservation, inlining, `--no-check-elision`, invalid-module
   fail-closed diagnostics, check-site elided/retained accounting, aggregate
   field/array mutation invalidation, malicious/forged proof flags rejected by
-  the verifier, deterministic IR/C output, and VM execution results.
-* Golden IR/C snapshots include `tests/golden/inputs/optimizer_checks.agr` at
+  the verifier, CFG/SSA structural validation and malformed-view rejection,
+  SSA constant propagation/dead-store counters, bounded SSA fallback, forged
+  CFG/SSA field rejection, deterministic CFG/SSA dumps, deterministic IR/C
+  output, and VM execution results.
+* Golden IR/C/CFG snapshots include `tests/golden/inputs/optimizer_checks.agr` at
   `-O2`, `-O2 --no-check-elision`, and `-O0` (inlining + proof flags +
-  `array_get_nc` vs unoptimized) as well as the existing hello and `-O0`
+  `array_get_nc` vs unoptimized), `tests/golden/inputs/cfg_ssa.agr` at `-O0`
+  and `-O2` under `tests/golden/cfg/`, and the existing hello and `-O0`
   arithmetic snapshots.
 * `tests/optimizer/run-optimizer-tests.sh` (`make optimizer-test`) runs every
   `tests/conformance/optimizer/*.agr` fixture through VM, reference
@@ -220,12 +274,19 @@ compiled by the host C compiler. Recent lowering improvements:
 
 ## Limits and deferred work
 
-The optimizer remains a bounded, deterministic stack-machine CFG optimizer
-rather than a full SSA/global optimizer: there is no loop-invariant code
-motion, global value numbering, auto-vectorization, cross-function inlining
-beyond the small-function threshold, or general slot-capacity proof analysis
-across aggregate/alias state (slot accesses keep checked runtime helpers).
-Slot-bounds proofs are limited to fixed arrays; runtime slot buffers remain
+The optimizer includes a bounded, deterministic CFG/SSA view over verified
+stack-machine bytecode with blocks, domination, natural loops, SSA def-use,
+dominance-based constant propagation (including copy chains), and dead-store
+elimination for non-escaped scalar Copy locals; every pass remains verified
+before/after with fail-closed `E0000` diagnostics. It is not a full SSA codegen
+IR replacement: SSA is versioned incrementally per pass (derived from and
+lowered back into bytecode), phi versions are conservatively unknown for
+constant propagation, and reference/aggregate/escaped storage stays outside
+SSA. Still deferred: escape/alias analysis, SSA scalar replacement of
+aggregates, loop-invariant code motion, global value numbering,
+auto-vectorization, broader cross-block check-elision proofs, ownership-lowering
+IR, and cross-function inlining beyond the small-function threshold. Slot
+bounds proofs remain limited to fixed arrays; runtime slot buffers stay
 capacity-checked. The optional heavier backend/PGO/LTO tiering design is
 documented in [`backend-tiering.md`](backend-tiering.md); LLVM is not part of
 the default build path.

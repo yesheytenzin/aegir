@@ -1,0 +1,29 @@
+i32 copy_join(bool flag) {
+    i32 x = 12;
+    i32 y = x;
+    if (flag) {
+        print_i32(0);
+        print_nl();
+    }
+    return y;
+}
+i64 sum_to(i64 n) {
+    i64 acc = 0;
+    i64 i = 0;
+    while (i < n) {
+        acc += i;
+        i += 1;
+    }
+    return acc;
+}
+i32 main() {
+    i32 dead = 99;
+    dead = 7;
+    if (dead > 0) {
+        print_i32(copy_join(false));
+        print_nl();
+        print_i64(sum_to(4));
+        print_nl();
+    }
+    return 0;
+}

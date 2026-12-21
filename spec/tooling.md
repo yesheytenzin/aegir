@@ -300,6 +300,15 @@ to stdout instead of C/IR/header output and without invoking `cc`, a toolchain,
 or creating a temporary executable. It cannot combine with `-o` or `--json`,
 and `--emit proof` is accepted.
 
+**CFG/SSA dump (`--emit=cfg`):** runs the same verified pipeline, then prints
+the deterministic textual CFG/SSA view of §12.2 to stdout, verifying each
+defined function's CFG/SSA against verified bytecode before printing. It is
+byte-identical across runs, invokes no `cc`, creates no temp executable, does
+not read or write the build cache, cannot combine with `-o`/`--json`, and
+`--emit cfg` is accepted. The view is derived from the final bytecode at the
+selected `-On` level (`-O0` shows unoptimized CFG/SSA; `-O2` shows the
+optimized CFG/SSA after SSA constant propagation/dead-store elimination).
+
 * **Identity:** `{"schema_version":1,"format":"aegir-proof-certificate",
   "compiler_version":"<version>","ir_version":6,"ir_sha256":"<hex>",
   "module":{"functions":N,"main_index":M},
@@ -346,7 +355,7 @@ use the executable cache in §15.4 of `spec/packages.md`.
   fresh.
 * **Location and layout:** `<cwd>/build/<config>/cache/<key>.o` and
   `<key>.meta` (`schema=1`, `key`, `sha256`, `size`); `$LANG_CACHE` overrides
-  the cache directory. `--emit=c|ir|header|proof` neither reads nor writes the
+  the cache directory. `--emit=c|ir|header|proof|cfg` neither reads nor writes the
   cache and invokes no C compiler. `--no-cache` bypasses all cache reads and
   writes and leaves the cache directory untouched.
 * **Hit/miss semantics:** a hit requires readable regular (non-symlink) files,

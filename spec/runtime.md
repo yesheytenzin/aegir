@@ -38,9 +38,10 @@ artifacts), then:
 The default output path is `build/<config>/<stem>` (`config` is `debug` for
 `-O0`, otherwise `release`); `-o <path>` overrides it. `--emit=c` prints the
 generated C to stdout, `--emit=ir` prints the stable textual IR disassembly,
+`--emit=cfg` prints the verified deterministic CFG/SSA view (§12.2),
 `--emit=header` prints the generated C header (§11.4), and `--emit=proof`
 prints the deterministic JSON proof-carrying IR certificate (§17.10 of
-`spec/tooling.md`); all four do not invoke the C compiler. `--backend=c` is the
+`spec/tooling.md`); all five do not invoke the C compiler. `--backend=c` is the
 only backend in M2 (other backend names are usage errors, exit 2). `--link`
 may be repeated up to 16 times.
 
@@ -203,6 +204,62 @@ The disassembler format is `ir version 9 main=<m> nfuncs=<n> ntypes=<t> nstrings
 `%04u: <op> <operand> <imm> @<line>:<col>` lines; it is deterministic and used
 for goldens (`tests/golden/ir/`).
 
+### CFG/SSA IR layer (`src/ir/cfg.c`)
+
+The typed bytecode remains the encoded/executable artifact and bytecode v9 is
+unchanged. `ir_cfg_build`, `ir_cfg_verify`, and `ir_cfg_format_module`
+construct, structurally verify, and deterministically dump a derived CFG/SSA
+view consumed by the optimizer and `--emit=cfg`:
+
+* **CFG:** the instruction range is partitioned into contiguous basic blocks
+  (leaders: pc 0, jump targets, and instructions after jumps/terminators).
+  Each block records inclusive pc bounds, reachability, up to two successor
+  edges (`fallthrough`, `jump`, `branch_true`, `branch_false`) with the
+  controlling pc, inverse sorted unique predecessor edges, immediate
+  dominator, reverse-postorder index, loop depth, and loop-header flag.
+  Branch target and fallthrough edges collapsing to the same target are
+  canonicalized to one branch edge. Natural loops are computed from
+  reachable dominator backedges, grouped by header, with sorted latches and
+  predecessor-closed sorted body blocks.
+* **SSA:** scalar Copy locals (`bool`, `i32`, `i64`, `u32`, `u64`, `f32`,
+  `f64`, `str`) that never have `make_ref` taken are versioned; entry
+  versions cover parameters/initial slots, dominance-frontier phi nodes carry
+  one incoming version per reachable predecessor in predecessor order,
+  `store` instructions define fresh versions, and `load` instructions record
+  the reaching version. Versions record defining block/pc, use counts
+  (instruction uses plus phi incoming uses), and direct constant
+  (`push` immediately before `store`) or copy (`load` immediately before
+  `store`) metadata. Reference, aggregate, array, and escaped locals remain
+  versionless and conservative optimization barriers.
+* **Verifier invariants:** `ir_cfg_build` validates the constructed view and
+  `ir_cfg_verify` additionally rebuilds the expected view from verified
+  bytecode and rejects any mismatch. Checks cover block coverage/partition,
+  pc-to-block map, successor/predecessor bijection and edge kinds against
+  control instructions, reachability, reverse-postorder permutation,
+  dominator validity and predecessor dominance, natural-loop latches/headers/
+  dominance/closure/depth, SSA eligibility and slot indexing, version
+  uniqueness and definition locations, constant/copy metadata against
+  preceding instructions, dominance of uses and phi operands, block entry/
+  exit replay, phi edge consistency, and exact version use counts. Malformed
+  CFG/SSA fields fail closed with an internal `E0000`.
+* **Bounds:** SSA construction is enabled only for functions with at most 128
+  locals, 512 basic blocks, 65,536 block/local cells, 65,536 instructions,
+  and no incoming edge to the entry block; outside these limits
+  `ssa.available` is false and no SSA optimization runs (the CFG is still
+  built and verified, and all runtime checks remain). This keeps compile time
+  bounded and deterministic.
+* **Dump (`--emit=cfg`):** prints `cfg version 1 ir_version 9 main=<i>
+  nfuncs=<n>`, then per defined function `func <i> name=<name> flags=<f>
+  nparams=<n> locals=<n> ret=<r> blocks=<b> loops=<l> ssa=<0|1> versions=<n>`,
+  `ssa_entry slot=<s> v=<v> param=<0|1>` lines, `block <id> pc=<start>..<end>
+  reachable=<0|1> idom=<id|-> rpo=<n|-> depth=<d> header=<0|1>` lines,
+  per-block `succ`/`pred` edge lines, `phi slot=<s> v=<v> in=(<pred>:<v>,...)`
+  lines, `use`/`def` instruction annotations (including `const=<op> ...` or
+  `copy=slot<s>:v<v>` metadata), and `loop header=<h> latches=(...)
+  body=(...)` lines; extern functions print `func ... extern`. The dump is
+  byte-identical across runs, never invokes `cc`, and never reads/writes the
+  build cache.
+
 ## §12.3 Optimizer (`-O1`/`-O2`, default `-O2`)
 
 The default release pipeline runs deterministic passes over the verified
@@ -255,6 +312,19 @@ function, and no artifact is emitted.
      propagation); state resets at branches, joins, calls, references, and
      local field/array stores. Adjacent constant `push; pop` and dead `NOP`s
      are removed.
+   * **SSA/CFG constant propagation and dead-store elimination:** builds and
+     verifies the CFG/SSA view of §12.2 for each reachable function, resolves
+     constant versions directly and through copy chains (phi versions are
+     conservatively unknown), and rewrites `BC_LOAD` of an eligible scalar
+     local to an equivalent constant `push` with the same source span when
+     its reaching SSA version is proven constant and type-compatible. After
+     any rewrite the CFG/SSA view is rebuilt and re-verified. It then removes
+     dead scalar-local stores (`push`/`load; store`) whose SSA version has zero
+     uses including phi incoming uses, remaps jump targets, and rebuilds/
+     re-verifies the CFG/SSA view; producer instructions are limited to pure
+     constant pushes and loads so traps and effects are preserved. Escaped,
+     reference, and aggregate locals remain excluded. Counters
+     `const_propagated` and `dead_stores` report rewrites/removals.
    * **Dead-code removal:** unreachable instructions after terminators and
      branches are removed and jump targets remapped.
    * **Proof-backed check elision** (disabled by `--no-check-elision`): the
@@ -286,13 +356,16 @@ function, and no artifact is emitted.
      the checked operation as defense in depth.
 
    Rounds stop when no function code length or optimizer counter changed.
-   Elisions, inlining, folding, copy reduction, and removed instructions are
-   counted in `OptStats` totals and per-function `BcFunction.opt_*` counters;
+   Elisions, inlining, folding, copy reduction, SSA constant propagation,
+   dead-store removal, and removed instructions are counted in `OptStats`
+   totals (`const_propagated`, `dead_stores`, and the existing counters) and
+   per-function `BcFunction.opt_*` counters;
    final-module check sites are additionally classified by
    `optimize_check_stats` as elided (`BC_OPF_NOCHECK`/`*_NC`) or retained
    (checked overflow/division/bounds). `lang build -v` prints deterministic
    `optimizer: total ...` and `optimizer: fn=...` lines to stderr with both
-   `_elided` and `_retained` counts. With `-v --json`, native builds also emit
+   `_elided` and `_retained` counts and the SSA counters. With `-v --json`,
+   native builds also emit
    one `{"schema_version":1,"optimizer":{"totals":{...},"functions":[...]}}`
    line to stderr before the stage-timings JSON object; functions appear in
    module order and counts describe the final verified module.
@@ -306,11 +379,12 @@ as lowered and execute unchanged so pending-exception branches and cleanup
 ordering are never reordered or eliminated. This is a deliberate soundness
 slice (non-exception functions keep full optimization). Expensive passes such as loop-invariant
 code motion, cross-function inlining beyond the small-function threshold,
-SSA-based global value numbering, auto-vectorization, and slot-capacity
-elision across aggregate alias state are deferred; the host C compiler
-performs the remaining local optimization. Backend tiering (optional
-LLVM/PGO/LTO for peak hot code) is documented in
-`docs/internals/backend-tiering.md` and never replaces the default C path.
+global value numbering, SSA scalar replacement of aggregates, escape/alias
+analysis, auto-vectorization, and slot-capacity elision across aggregate alias
+state remain deferred; the host C compiler performs the remaining local
+optimization. Backend tiering (optional LLVM/PGO/LTO for peak hot code) is
+documented in `docs/internals/backend-tiering.md` and never replaces the
+default C path.
 
 ## §12.4 Runtime (`librt`) ABI and memory layout
 
@@ -495,7 +569,8 @@ remain bounded by §01.9 limits.
 ## §12.6 Verification gates
 
 * `make unit` covers layout constants, encoder/decoder/verifier rules, VM
-  ops, optimizer fold/elision/trap preservation, invalid-module fail-closed
+  ops, optimizer fold/elision/trap preservation, CFG/SSA structural
+  invariants and malformed-view rejection, invalid-module fail-closed
   diagnostics, check-site accounting, emitter determinism/IR dump,
   runtime helpers/concurrency primitives, contract/span traps, obligation
   hashing/waivers, solver and cache behavior under ASan/UBSan.
@@ -535,7 +610,7 @@ remain bounded by §01.9 limits.
 
 ## §12.7 Debug information and source mapping
 
-Bytecode v8 instructions carry source line/column spans from lowering through
+Bytecode v9 instructions carry source line/column spans from lowering through
 verification, optimization, the VM, and the native emitter.
 
 * **C emitter:** emits `#line <line> "<source-path>"` directives before

@@ -127,9 +127,6 @@ static int32_t ag_fn_1(void) {
       ag_t.d[3] = ag_s[3].i32;
       ag_s[0].a15 = ag_t; }
     ag_l0 = ag_s[0].a15;
-#line 9 "tests/golden/inputs/optimizer_checks.agr"
-    ag_s[0].i64 = rt_bits_i64(UINT64_C(0x0000000000000002));
-    ag_l1 = ag_s[0].i64;
 #line 10 "tests/golden/inputs/optimizer_checks.agr"
     ag_s[0].a15 = ag_l0;
     ag_s[1].i64 = rt_bits_i64(UINT64_C(0x0000000000000002));
@@ -137,25 +134,23 @@ static int32_t ag_fn_1(void) {
     { uint64_t ag_raw = 0;
       ag_raw = (uint64_t)(int64_t)ag_s[0].i32;
       ag_s[0].i64 = rt_bits_i64(ag_raw); }
-    ag_s[1].i64 = rt_bits_i64(UINT64_C(0x0000000000000009));
-    ag_l3 = ag_s[1].i64;
     ag_l2 = ag_s[0].i64;
 #line 2 "tests/golden/inputs/optimizer_checks.agr"
     ag_s[0].i64 = ag_l2;
     ag_s[1].i64 = rt_bits_i64(UINT64_C(0x0000000000000009));
     ag_s[0].b = (ag_s[0].i64 < ag_s[1].i64);
-    if (!ag_s[0].b) goto L23;
+    if (!ag_s[0].b) goto L19;
 #line 3 "tests/golden/inputs/optimizer_checks.agr"
     ag_s[0].i64 = ag_l2;
     ag_s[1].i64 = rt_bits_i64(UINT64_C(0x0000000000000001));
     ag_s[0].i64 = (int64_t)((uint64_t)ag_s[0].i64 + (uint64_t)ag_s[1].i64);
-    goto L25;
+    goto L21;
 #line 5 "tests/golden/inputs/optimizer_checks.agr"
-L23: ;
+L19: ;
     ag_s[0].i64 = rt_bits_i64(UINT64_C(0x0000000000000000));
-    goto L25;
+    goto L21;
 #line 10 "tests/golden/inputs/optimizer_checks.agr"
-L25: ;
+L21: ;
     rt_print_i64(ag_s[0].i64);
     rt_print_nl();
 #line 11 "tests/golden/inputs/optimizer_checks.agr"

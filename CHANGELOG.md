@@ -40,6 +40,37 @@ All notable changes to Aegir are documented here. Versions use
   `deferred.reference_storage` row is removed; the bootstrap subset compiler
   continues to reject reference storage (`E0327`) and is documented as a
   subset gap. The stage0 source pin is refreshed.
+- Phase 2 items 1–2 progress — verifier-checked CFG/SSA IR layer and initial
+  SSA optimizations (`tooling.ir_cfg_ssa`, `tooling.optimizer`): added
+  deterministic `src/ir/cfg.h`/`src/ir/cfg.c` derived from verified bytecode
+  (bytecode remains v9 and runtime ABI 5; no encoded format/opcode change).
+  The CFG partitions code into basic blocks with fallthrough/jump/branch
+  edges, sorted inverse predecessor lists, reachability, reverse postorder,
+  immediate dominators, and natural loops (headers/latches/body/depth). SSA
+  versions non-escaped scalar Copy locals (`bool`/`i32`/`i64`/`u32`/`u64`/
+  `f32`/`f64`/`str`) with entry versions, dominance-frontier phis aligned to
+  reachable predecessors, store defs/load uses, block entry/exit versions,
+  use counts, and direct constant/copy metadata. `ir_cfg_build` validates
+  structural invariants and `ir_cfg_verify` rebuilds/compares against bytecode
+  (rejecting malformed/corrupted CFG/SSA views); SSA is bounded to 128
+  locals/512 blocks/65,536 cells/65,536 instructions/entry without incoming
+  edges with conservative `available=false` fallback. Added deterministic
+  `lang build --emit=cfg` dump with `tests/golden/cfg/` snapshots, plus an
+  optimizer `ssa_cfg` pass performing dominance-based constant propagation
+  (direct and copy chains; phi versions conservative) and dead scalar-store
+  elimination with jump remapping, rebuilding/re-verifying CFG/SSA around
+  rewrites and preserving traps/behavior across VM/reference/native and
+  `-O0`/`-O2`/`--no-check-elision`/`--trap-frames`; exposed
+  `const_propagated`/`dead_stores` in `-v` and `-v --json` stats. Added unit
+  tests for CFG/SSA invariants, malformed CFG/SSA/bytecode rejection,
+  determinism, bounded fallback, SSA stats, and trap preservation; optimizer
+  conformance fixtures `ssa_cfg_opt.agr`/`ssa_cfg_trap.agr`; tool tests for
+  `--emit=cfg`; and updated spec/runtime/tooling/CLI/optimizer/pipeline/
+  production-plan/feature/complexity docs. Remaining Phase 2 gaps: escape/
+  alias analysis, SSA/global range and check-elision improvements, SSA scalar
+  replacement of aggregates, loop optimizations/GVN, copy/ownership lowering,
+  inlining heuristics beyond small functions, C emitter/runtime/backend-tiering
+  items 3–6. Refreshed `bootstrap/stage0/SOURCES.sha256`.
 
 - Recursive aggregate definitions (`deferred.recursive_aggregates`,
   narrowed to trait/interface bounds only): user `struct`/`enum` types may

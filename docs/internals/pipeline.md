@@ -70,11 +70,17 @@ typed AST
                  line/column tables, contract check descriptors, extern decls,
                  string/buffer/array/layout metadata, static fn args erased to dummy bools,
                  inline throw/try cleanup handlers with throw/exc_check/exc_take/zero)
-  [ir/optimize] → verified passes (small-function inlining, constant folding,
+  [ir/cfg]     → verifier-checked CFG/SSA view of verified bytecode: basic blocks,
+                 successors/predecessors, reverse postorder, immediate dominators,
+                 natural loops, SSA versions/phis/use counts/const-copy facts for
+                 non-escaped scalar Copy locals (bounded; `--emit=cfg`)
+  [ir/optimize] → verified passes (SSA constant propagation and dead-store
+                 elimination, small-function inlining, constant folding,
                  DCE, local copy/scalar replacement, proof-backed check
                  elision; exception-containing functions are conservatively
                  skipped) when -O1+ and not disabled; module verification runs
-                 before/after every pass and fails closed with E0000 context
+                 before/after every pass and fails closed with E0000 context;
+                 CFG/SSA is rebuilt and structurally verified around SSA rewrites
   [ir/verify]  → module invariants: function/type indices, CFG targets,
                  abstract stack, local/field indices, string/type refs, call
                  arity/type signatures, extern/contract shapes, exception
@@ -85,7 +91,7 @@ typed AST
 
 `lang check` stops after sema. `lang run` builds/verifies the module and runs
 the VM; `lang verify` extracts obligations from contracts before lowering
-(§13); `lang build` emits native C (or IR/C with `--emit`).
+(§13); `lang build` emits native C (or IR/C/CFG from `--emit`).
 
 ## Native backend
 
@@ -143,7 +149,8 @@ helpers, and trap frames (ABI version 5).
 ## Tests and gates
 
 * `make unit` — host unit tests (including manifest/lock/SHA-256/LSP/frontend
-  helpers, bytecode v9, optimizer, solver).
+  helpers, bytecode v9, CFG/SSA structural validation and malformed-view
+  rejection, optimizer, solver).
 * `make spec-check` — feature/grammar/keyword/builtin/diagnostic/trap/warning
   budgets, docs anchors, deferred probes, docs-mode check.
 * `make CONFIG=<cfg> test` — spec-check, VM/reference/native parity, FFI,

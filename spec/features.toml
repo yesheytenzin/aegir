@@ -1358,12 +1358,21 @@ note = "Covered by tests/golden/{ir,c} snapshots, tests/ffi/run-ffi-tests.sh, ho
 
 [[feature]]
 id = "tooling.optimizer"
-summary = "Verified CFG optimizer: range/flow proofs (overflow/division/fixed-bounds elision), small-function inlining, folding/DCE, local copy/scalar replacement, per-function check elided/retained stats, --no-check-elision, verifier before/after every pass, trap-preserving equivalence gate"
+summary = "Verified CFG optimizer with derived SSA layer: range/flow proofs (overflow/division/fixed-bounds elision), SSA dominance constant propagation and dead-store elimination, small-function inlining, folding/DCE, local copy/scalar replacement, per-function check elided/retained and SSA stats, --no-check-elision, verifier before/after every pass, trap-preserving equivalence gate"
 spec = ["12.3"]
 grammar_rules = []
-tests = ["tests/conformance/optimizer/check_elision.agr", "tests/conformance/optimizer/aggregate_copy_mutation.agr", "tests/conformance/optimizer/local_copy_invalidation.agr", "tests/conformance/optimizer/check_elision_edges.agr", "tests/conformance/optimizer/trap_inline_div.agr", "tests/conformance/optimizer/trap_overflow_branch.agr", "tests/conformance/optimizer/trap_bounds_after_copy.agr", "tests/conformance/optimizer/trap_inline_bounds.agr", "tests/conformance/optimizer/trap_neg_min_inline.agr", "tests/conformance/optimizer/bitwise_folding.agr", "tests/conformance/optimizer/match_expr_folding.agr", "tests/conformance/optimizer/for_contracts.agr", "tests/conformance/optimizer/defer_cleanup.agr", "tests/conformance/runtime/bitwise_shift_literal_trap.agr"]
+tests = ["tests/conformance/optimizer/check_elision.agr", "tests/conformance/optimizer/aggregate_copy_mutation.agr", "tests/conformance/optimizer/local_copy_invalidation.agr", "tests/conformance/optimizer/check_elision_edges.agr", "tests/conformance/optimizer/trap_inline_div.agr", "tests/conformance/optimizer/trap_overflow_branch.agr", "tests/conformance/optimizer/trap_bounds_after_copy.agr", "tests/conformance/optimizer/trap_inline_bounds.agr", "tests/conformance/optimizer/trap_neg_min_inline.agr", "tests/conformance/optimizer/bitwise_folding.agr", "tests/conformance/optimizer/match_expr_folding.agr", "tests/conformance/optimizer/for_contracts.agr", "tests/conformance/optimizer/defer_cleanup.agr", "tests/conformance/optimizer/ssa_cfg_opt.agr", "tests/conformance/optimizer/ssa_cfg_trap.agr", "tests/conformance/runtime/bitwise_shift_literal_trap.agr"]
 status = "accepted"
-note = "Covered by tests/unit/test_core.c (fold/inline/overflow/div/bounds elision, invalid-module fail-closed diagnostics, check-site accounting, aggregate/array mutation invalidation, trap preservation, forged-flag rejection), tests/optimizer/run-optimizer-tests.sh (VM/ref/-O0/-O2/--no-check-elision/--trap-frames equivalence), optimizer IR/C goldens including --no-check-elision/-O0, tests/tools/run_tool_tests.sh stats JSON checks, property tests, and full conformance parity under -O2."
+note = "Covered by tests/unit/test_core.c (fold/inline/overflow/div/bounds elision, CFG/SSA validation and malformed-view rejection, SSA constant propagation/dead-store counters, bounded SSA fallback, invalid-module fail-closed diagnostics, check-site accounting, aggregate/array mutation invalidation, trap preservation, forged-flag rejection, deterministic CFG/SSA dumps), tests/optimizer/run-optimizer-tests.sh (VM/ref/-O0/-O2/--no-check-elision/--trap-frames equivalence over all fixtures), optimizer IR/C and CFG goldens (`tests/golden/cfg/`), tests/tools/run_tool_tests.sh stats JSON/--emit=cfg checks, property tests, and full conformance parity under -O2."
+
+[[feature]]
+id = "tooling.ir_cfg_ssa"
+summary = "Verifier-checked deterministic CFG/SSA IR layer over typed bytecode: basic blocks, successor/predecessor edges, reverse postorder, immediate dominators, natural loops, SSA versions/phis/use counts/const-copy metadata for scalar Copy locals, bounded SSA fallback, --emit=cfg deterministic dump"
+spec = ["12.2", "12.3"]
+grammar_rules = []
+tests = ["tests/conformance/optimizer/ssa_cfg_opt.agr", "tests/conformance/optimizer/ssa_cfg_trap.agr"]
+status = "accepted"
+note = "Covered by tests/unit/test_core.c (CFG/SSA construction, invariant validation, malformed CFG/SSA and bytecode rejection, determinism, >128-local fallback), tests/golden/cfg/{cfg_ssa_o0,cfg_ssa_o2}.cfg via tests/golden/check-goldens.sh, tests/tools/run_tool_tests.sh (--emit=cfg schema/determinism/no-cc/conflict/output), and docs under spec/runtime.md §12.2/§12.3 and docs/internals/optimizer.md."
 
 [[feature]]
 id = "tooling.runtime"
@@ -1376,12 +1385,12 @@ note = "Covered by host unit tests in tests/unit/test_core.c, conformance trap t
 
 [[feature]]
 id = "tooling.cli_build"
-summary = "CLI build/run --release/emit/optimization/check-elision/link flags and exit-code behavior"
+summary = "CLI build/run --release/emit (c|ir|header|proof|cfg)/optimization/check-elision/link flags and exit-code behavior"
 spec = ["12.1", "08.4"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by tests/ffi/run-ffi-tests.sh, tests/golden/check-goldens.sh, and tests/run-tests.sh --native."
+note = "Covered by tests/ffi/run-ffi-tests.sh, tests/golden/check-goldens.sh, tests/tools/run_tool_tests.sh (including --emit=cfg), and tests/run-tests.sh --native."
 
 [[feature]]
 id = "tooling.fuzz_property_bench"

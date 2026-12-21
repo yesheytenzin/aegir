@@ -19,7 +19,7 @@ harness run the checks). Budget increases require explicit justification in
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 22 | 22 |
 | Stdlib declarations | 0 | 88 | 88 | 104 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 278 / 5 (283 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 279 / 5 (284 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -112,7 +112,7 @@ notation (`f`/`e`/`E`/`g`/`G`), canonical special values, single evaluation,
 and `R0013` bounds. It adds one grammar production (`format_spec`, total 83)
 and one compile diagnostic (`E0360` invalid format specifier, total 75) with
 no keyword, builtin, runtime trap, lint warning, or prelude budget change;
-bytecode stays v8 (`str_from` imm carries packed spec bits) and runtime ABI
+bytecode stays at the current version (`str_from` imm carries packed spec bits) and runtime ABI
 stays 5 with additive `rt_format_spec_*`/`rt_str_fmt_*` helpers. It adds
 `semantics.string_format_specifiers` and `diag.E0360` rows and removes
 `deferred.string_index_ops`; the bootstrap subset still excludes
@@ -147,6 +147,13 @@ bytecode opcode, builtin, trap, lint warning, or prelude item. Associated
 types, higher-kinded generics, generic traits/arguments, trait objects, and
 inherent methods remain deferred (`deferred.generic_constraints`). Budget
 justification is recorded in `spec/budgets.toml`.
+
+Phase 2 items 1–2 add no language syntax, grammar production, builtin,
+diagnostic, trap, warning, or prelude budget change: the verifier-checked
+CFG/SSA IR layer (`src/ir/cfg.c`), dominance-based constant propagation and
+dead-store elimination, `--emit=cfg` dump, and the accepted
+`tooling.ir_cfg_ssa` row (`tooling.optimizer`/`tooling.cli_build` updated) are
+compiler/tooling capabilities over existing bytecode v9 and runtime ABI 5.
 
 Match extensions (deferred match feature) add no keywords and two grammar
 productions (`match_expr`, `match_expr_arm`; `pattern` and `match_arm` are
@@ -201,7 +208,7 @@ slice/pointer
 misuse reuses `E0304`–`E0344`/`E0402`–`E0408`/`E0306`/`E0314`/`E0324`/`E0327`/
 `E0329` and slice bounds/allocation reuse `R0010`/`R0013`. The deferred
 `deferred.slices_pointers` row is removed; five accepted feature rows are
-added (the final merged matrix has 283 rows: 278 accepted / 5 deferred).
+added (the final merged matrix has 284 rows: 279 accepted / 5 deferred).
 Bytecode v9 appends
 four type kinds and nine opcodes to the existing 24-byte instruction/header
 encoding without a version bump; the bootstrap subset still excludes slices,

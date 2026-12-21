@@ -169,7 +169,7 @@ parallel package scheduling.
 ## §15.4 Content-addressed build cache
 
 `lang build` and `lang run --release` use a content-addressed executable cache
-when building a package (except `--emit=c|ir|header|proof`, `--no-cache`, and
+when building a package (except `--emit=c|ir|header|proof|cfg`, `--no-cache`, and
 output paths under `build/verify`). Single-file (non-package) native builds
 use the separate object cache in `spec/tooling.md` §17.11:
 

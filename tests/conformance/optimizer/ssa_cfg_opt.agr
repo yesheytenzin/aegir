@@ -1,0 +1,48 @@
+// test: optimizer SSA constant propagation and dead-store elimination
+// expect: 0
+// expect: 12
+// expect: 12
+// expect: 6
+// expect: 45
+// expect: 81
+i32 copy_join(bool flag) {
+    i32 x = 12;
+    i32 y = x;
+    if (flag) {
+        print_i32(0);
+        print_nl();
+    }
+    return y;
+}
+i32 dead_branch(bool flag, i32 v) {
+    i32 unused = 99;
+    if (flag) {
+        unused = 7;
+    }
+    return v;
+}
+void bump(&mut i32 x) {
+    *x = *x + 1;
+}
+i32 main() {
+    print_i32(copy_join(true));
+    print_nl();
+    print_i32(copy_join(false));
+    print_nl();
+    print_i32(dead_branch(true, 6));
+    print_nl();
+    i32 sum = 0;
+    i32 i = 0;
+    while (i < 10) {
+        sum += i;
+        i += 1;
+    }
+    print_i32(sum);
+    print_nl();
+    i32 z = 40;
+    i32 w = z;
+    bump(&mut z);
+    print_i32(w + z);
+    print_nl();
+    return 0;
+}

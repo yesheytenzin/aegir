@@ -30,6 +30,7 @@
 #include "common/source.h"
 #include "common/util.h"
 #include "ir/bytecode.h"
+#include "ir/cfg.h"
 #include "ir/lower.h"
 #include "ir/optimize.h"
 #include "ir/proof.h"
@@ -60,7 +61,7 @@ static const char *const HELP_TEXT =
     "usage:\n"
     "  lang run <file.agr> [--release] [--json] [-v] [--locked]\n"
     "           [--offline] [--no-cache] [--features a,b] [-- args...]\n"
-    "  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof] [-O0..-O3]\n"
+    "  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg] [-O0..-O3]\n"
     "             [--release] [--trap-frames] [--no-check-elision] [--backend=c]\n"
     "             [--link <obj-or-lib>] [--json] [-v] [--locked]\n"
     "             [--offline] [--no-cache] [--features a,b] [-j N]\n"
@@ -250,7 +251,8 @@ static void optimizer_stats_output(const BcModule *mod, const OptStats *stats,
             "\"overflow_elided\":%u,\"overflow_retained\":%u,"
             "\"div_elided\":%u,\"div_retained\":%u,"
             "\"bounds_elided\":%u,\"bounds_retained\":%u,"
-            "\"copies_removed\":%u,\"scalar_replaced\":%u",
+            "\"copies_removed\":%u,\"scalar_replaced\":%u,"
+            "\"const_propagated\":%u,\"dead_stores\":%u",
             (unsigned)stats->inlined, (unsigned)stats->folded,
             (unsigned)stats->elided, (unsigned)stats->removed,
             (unsigned)totals.overflow_elided,
@@ -259,7 +261,9 @@ static void optimizer_stats_output(const BcModule *mod, const OptStats *stats,
             (unsigned)totals.bounds_elided,
             (unsigned)totals.bounds_retained,
             (unsigned)stats->copies_removed,
-            (unsigned)stats->scalar_replaced);
+            (unsigned)stats->scalar_replaced,
+            (unsigned)stats->const_propagated,
+            (unsigned)stats->dead_stores);
         if (n > 0 && (size_t)n < sizeof(line)) {
             err_str(line);
         }
@@ -288,7 +292,8 @@ static void optimizer_stats_output(const BcModule *mod, const OptStats *stats,
                     "\"overflow_elided\":%u,\"overflow_retained\":%u,"
                     "\"div_elided\":%u,\"div_retained\":%u,"
                     "\"bounds_elided\":%u,\"bounds_retained\":%u,"
-                    "\"copies_removed\":%u,\"scalar_replaced\":%u}",
+                    "\"copies_removed\":%u,\"scalar_replaced\":%u,"
+                    "\"const_propagated\":%u,\"dead_stores\":%u}",
                     (unsigned)fi, (unsigned)fn->opt_inlined,
                     (unsigned)fn->opt_folded, (unsigned)fn->opt_elided,
                     (unsigned)fn->opt_removed,
@@ -298,7 +303,9 @@ static void optimizer_stats_output(const BcModule *mod, const OptStats *stats,
                     (unsigned)cs.bounds_elided,
                     (unsigned)cs.bounds_retained,
                     (unsigned)fn->opt_copies_removed,
-                    (unsigned)fn->opt_scalar_replaced);
+                    (unsigned)fn->opt_scalar_replaced,
+                    (unsigned)fn->opt_const_propagated,
+                    (unsigned)fn->opt_dead_stores);
                 if (n > 0 && (size_t)n < sizeof(line)) {
                     err_str(line);
                 }
@@ -311,7 +318,8 @@ static void optimizer_stats_output(const BcModule *mod, const OptStats *stats,
                  "optimizer: total inlined=%u folded=%u identity_elided=%u "
                  "removed=%u overflow_elided=%u overflow_retained=%u "
                  "div_elided=%u div_retained=%u bounds_elided=%u "
-                 "bounds_retained=%u copies_removed=%u scalar_replaced=%u\n",
+                 "bounds_retained=%u copies_removed=%u scalar_replaced=%u "
+                 "const_propagated=%u dead_stores=%u\n",
                  (unsigned)stats->inlined, (unsigned)stats->folded,
                  (unsigned)stats->elided, (unsigned)stats->removed,
                  (unsigned)totals.overflow_elided,
@@ -321,7 +329,9 @@ static void optimizer_stats_output(const BcModule *mod, const OptStats *stats,
                  (unsigned)totals.bounds_elided,
                  (unsigned)totals.bounds_retained,
                  (unsigned)stats->copies_removed,
-                 (unsigned)stats->scalar_replaced);
+                 (unsigned)stats->scalar_replaced,
+                 (unsigned)stats->const_propagated,
+                 (unsigned)stats->dead_stores);
     if (n > 0 && (size_t)n < sizeof(line)) {
         err_str(line);
     }
@@ -337,7 +347,7 @@ static void optimizer_stats_output(const BcModule *mod, const OptStats *stats,
                      "identity_elided=%u removed=%u overflow_elided=%u "
                      "overflow_retained=%u div_elided=%u div_retained=%u "
                      "bounds_elided=%u bounds_retained=%u copies_removed=%u "
-                     "scalar_replaced=%u\n",
+                     "scalar_replaced=%u const_propagated=%u dead_stores=%u\n",
                      (int)fn->name_len,
                      fn->name != NULL ? (const char *)fn->name : "",
                      (unsigned)fn->opt_inlined, (unsigned)fn->opt_folded,
@@ -348,7 +358,9 @@ static void optimizer_stats_output(const BcModule *mod, const OptStats *stats,
                      (unsigned)cs.bounds_elided,
                      (unsigned)cs.bounds_retained,
                      (unsigned)fn->opt_copies_removed,
-                     (unsigned)fn->opt_scalar_replaced);
+                     (unsigned)fn->opt_scalar_replaced,
+                     (unsigned)fn->opt_const_propagated,
+                     (unsigned)fn->opt_dead_stores);
         if (n > 0 && (size_t)n < sizeof(line)) {
             err_str(line);
         }
@@ -444,7 +456,7 @@ static int usage_error_quoted(const char *prefix, const char *tok,
     static const char *const flags[] = {
         "--release", "--json", "-v", "--locked", "--offline", "--no-cache",
         "--features", "--emit", "--emit=c", "--emit=ir", "--emit=header",
-        "--emit=proof", "-o", "--link",
+        "--emit=proof", "--emit=cfg", "-o", "--link",
         "--backend=c", "--trap-frames", "--no-check-elision", "--check", "--stdin",
         "--line-width", "--config", "--no-config", "--fix", "--allow",
         "--deny", "--rule", "--write",
@@ -625,7 +637,7 @@ static int run_vm_file(const char *path, StageTimes *st) {
 typedef struct BuildOptions {
     const char *input;
     const char *output;
-    const char *emit; /* "c", "ir", or NULL */
+    const char *emit; /* "c", "ir", "header", "proof", "cfg", or NULL */
     int opt_level;
     bool check_elision;
     bool trap_frames;
@@ -2181,6 +2193,20 @@ static int build_native(BuildOptions *bo, bool run_after,
         result = 0;
         goto done;
     }
+    if (bo->emit != NULL && strcmp(bo->emit, "cfg") == 0) {
+        if (!ir_cfg_format_module(mod, &c_text, &c_len, &err)) {
+            timing_add(st, STAGE_EMIT, t0);
+            internal_error_report(err != NULL ? err : "CFG/SSA dump failed");
+            goto done;
+        }
+        timing_add(st, STAGE_EMIT, t0);
+        if (!io_write_all(1, c_text, c_len)) {
+            result = 1;
+            goto done;
+        }
+        result = 0;
+        goto done;
+    }
     if (bo->emit == NULL) {
         selfd = self_dir();
         if (!locate_runtime(selfd, &inc_dir, &rt_lib, &rt_src)) {
@@ -2402,6 +2428,9 @@ static int cmd_build(int argc, char **argv) {
         } else if (strcmp(tok, "--emit=proof") == 0) {
             bo.emit = "proof";
             i++;
+        } else if (strcmp(tok, "--emit=cfg") == 0) {
+            bo.emit = "cfg";
+            i++;
         } else if (strcmp(tok, "--emit") == 0) {
             if (i + 1 >= argc) {
                 return usage_error("missing argument for '--emit'");
@@ -2414,6 +2443,8 @@ static int cmd_build(int argc, char **argv) {
                 bo.emit = "header";
             } else if (strcmp(argv[i + 1], "proof") == 0) {
                 bo.emit = "proof";
+            } else if (strcmp(argv[i + 1], "cfg") == 0) {
+                bo.emit = "cfg";
             } else {
                 return usage_error_quoted("unknown emit mode '", argv[i + 1],
                                           "'");

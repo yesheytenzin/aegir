@@ -3,7 +3,7 @@ lang - Aegir compiler, VM, native C backend, and toolchain (M5)
 usage:
   lang run <file.agr> [--release] [--json] [-v] [--locked]
            [--offline] [--no-cache] [--features a,b] [-- args...]
-  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof] [-O0..-O3]
+  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg] [-O0..-O3]
              [--release] [--trap-frames] [--no-check-elision] [--backend=c]
              [--link <obj-or-lib>] [--json] [-v] [--locked]
              [--offline] [--no-cache] [--features a,b] [-j N]

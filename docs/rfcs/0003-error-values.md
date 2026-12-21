@@ -295,7 +295,7 @@ The normative rules are [`spec/03-types.md`](../../spec/03-types.md) §03.18 and
 9. **Lowering and parity.** `?` and `drop` lower entirely to existing verified
    opcodes; static `fn` parameters erase to dummy `bool` slots and direct
    `BC_CALL`s; exceptions append `BC_THROW`, `BC_EXC_CHECK`, `BC_EXC_TAKE`,
-   and `BC_ZERO` to bytecode v8 (additive, no version bump). The verifier
+   and `BC_ZERO` to bytecode v9 (additive, no version bump). The verifier
    validates operands, handler targets, stack consistency, and exception-only
    CFG edges. Optimizer proof analysis and rewrite passes conservatively skip
    functions containing exception opcodes. VM, native, and Python reference

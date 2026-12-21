@@ -175,8 +175,8 @@ Stream rules:
 * `lang check` prints **nothing** to stdout on success. On failure the
   diagnostic block (§08.3) goes to stderr; stdout remains empty.
 * `lang build` behaves like `lang check` for diagnostics; on success it prints
-  nothing (unless `--emit=c|ir|header|proof` writes the generated C/IR/header/
-  certificate to stdout) and exits 0 on successful native installation.
+  nothing (unless `--emit=c|ir|header|proof|cfg` writes the generated C/IR/header/
+  certificate/CFG-SSA dump to stdout) and exits 0 on successful native installation.
 * `lang run` compiles first; on compile failure the diagnostic goes to stderr
   (`stdout` empty) and exit is 1. On success only program output goes to stdout
   (from print builtins); a runtime trap prints its `runtime error[R####]` line
@@ -249,7 +249,7 @@ For a well-typed M1 program that stays within the documented limits:
 
 `lang version` and `lang --help` always exit 0 on success; extra/unknown
 arguments are usage errors exiting 2. `lang build` options (`-o`,
-`--emit=c|ir|header|proof`, `-O0..-O3`, `--release`, `--no-check-elision`,
+`--emit=c|ir|header|proof|cfg`, `-O0..-O3`, `--release`, `--no-check-elision`,
 `--backend=c`, `--link <input>`) and `lang run --release` are specified in
 §12.1 and `docs/reference/cli.md`.
 

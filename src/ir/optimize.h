@@ -16,6 +16,8 @@ typedef struct OptStats {
     uint32_t bounds_elided;
     uint32_t copies_removed;
     uint32_t scalar_replaced;
+    uint32_t const_propagated;
+    uint32_t dead_stores;
 } OptStats;
 
 /* Check-site accounting for the final bytecode of one function. Elided sites

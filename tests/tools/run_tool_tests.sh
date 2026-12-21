@@ -268,8 +268,8 @@ assert d["optimization"] == {"opt_level": 2, "check_elision": True}
 assert d["module"]["functions"] >= 4
 s = d["summary"]
 assert s["elided_sites"] == s["overflow"] + s["div"] + s["bounds"]
-assert s["elided_sites"] >= 6
-assert s["overflow"] >= 2 and s["div"] >= 2 and s["bounds"] >= 2
+assert s["elided_sites"] >= 4
+assert s["overflow"] >= 1 and s["div"] >= 1 and s["bounds"] >= 2
 assert s["functions_with_elisions"] == len(d["functions"])
 idxs = [fn["index"] for fn in d["functions"]]
 assert idxs == sorted(idxs) and len(set(idxs)) == len(idxs)
@@ -299,10 +299,12 @@ for fn in d["functions"]:
         if isinstance(site["line"], int) and isinstance(site["col"], int):
             has_source_pos = True
 assert seen == {"overflow": s["overflow"], "div": s["div"], "bounds": s["bounds"]}
+assert all(v >= 1 for v in seen.values())
 assert has_source_pos
 assert {"div_pos", "bounded_inc", "main"} <= names
 main_fn = [fn for fn in d["functions"] if fn["name"] == "main"][0]
-assert {site["proof"] for site in main_fn["elided_sites"]} == {"overflow", "div", "bounds"}
+assert {site["proof"] for site in main_fn["elided_sites"]} == {"bounds"}
+assert len(main_fn["elided_sites"]) == 2
 PY
 check_rc proof-emit-space 0 "$LANG_BIN" build --emit proof -O2 "$PROOF_SRC"
 if cmp -s "$TMP/out" "$TMP/proof_o2.json"; then pass proof-emit-space-same; else fail proof-emit-space-same; fi
@@ -327,6 +329,29 @@ PY
 check_rc proof-json-conflict 2 "$LANG_BIN" build --emit=proof --json "$PROOF_SRC"
 check_rc proof-bad-mode 2 "$LANG_BIN" build --emit=proofs "$PROOF_SRC"
 
+# ---------------- CFG/SSA dump (--emit=cfg) ----------------
+CFG_SRC="$ROOT/tests/golden/inputs/cfg_ssa.agr"
+check_rc cfg-o2 0 "$LANG_BIN" build --emit=cfg -O2 --no-cache "$CFG_SRC"
+cp "$TMP/out" "$TMP/cfg_o2.txt"
+check_rc cfg-o2-repeat 0 "$LANG_BIN" build --emit=cfg -O2 --no-cache "$CFG_SRC"
+if cmp -s "$TMP/out" "$TMP/cfg_o2.txt"; then pass cfg-deterministic; else fail cfg-deterministic; fi
+if head -n 1 "$TMP/cfg_o2.txt" | grep -q '^cfg version 1 ir_version 9 ' && \
+   grep -q 'phi slot=' "$TMP/cfg_o2.txt" && \
+   grep -q 'loop header=' "$TMP/cfg_o2.txt" && \
+   grep -q 'ssa_entry slot=' "$TMP/cfg_o2.txt"; then
+    pass cfg-schema
+else
+    fail cfg-schema "$(head -c 400 "$TMP/cfg_o2.txt")"
+fi
+check_rc cfg-emit-space 0 "$LANG_BIN" build --emit cfg -O2 --no-cache "$CFG_SRC"
+if cmp -s "$TMP/out" "$TMP/cfg_o2.txt"; then pass cfg-emit-space-same; else fail cfg-emit-space-same; fi
+check_rc cfg-o0 0 "$LANG_BIN" build --emit=cfg -O0 --no-cache "$CFG_SRC"
+if cmp -s "$TMP/out" "$TMP/cfg_o2.txt"; then fail cfg-o0-differs; else pass cfg-o0-differs; fi
+if (cd "$TMP" && env CC=/bin/false "$LANG_BIN" build --emit=cfg -O2 "$CFG_SRC" > "$TMP/cfg_nocc.txt" 2>"$TMP/cfg_nocc.err") && cmp -s "$TMP/cfg_o2.txt" "$TMP/cfg_nocc.txt" && [ ! -e "$TMP/build" ]; then pass cfg-no-cc; else fail cfg-no-cc "$(cat "$TMP/cfg_nocc.err")"; fi
+check_rc cfg-json-conflict 2 "$LANG_BIN" build --emit=cfg --json "$CFG_SRC"
+check_rc cfg-output-conflict 2 "$LANG_BIN" build --emit=cfg -o "$TMP/cfg_out" "$CFG_SRC"
+check_rc cfg-bad-mode 2 "$LANG_BIN" build --emit=cfgs "$CFG_SRC"
+
 # ---------------- optimizer statistics (-v and -v --json) ----------------
 OPT_SRC="$ROOT/tests/conformance/optimizer/check_elision.agr"
 check_rc optimizer-stats-v 0 "$LANG_BIN" build -v -O2 --no-cache "$OPT_SRC" -o "$TMP/opt_v_bin"
@@ -336,9 +361,10 @@ import sys
 lines = [l.strip() for l in open(sys.argv[1]) if l.startswith("optimizer: ")]
 assert len(lines) >= 3, lines
 total = lines[0]
-for field in ("overflow_elided=2", "overflow_retained=2",
-              "div_elided=2", "div_retained=0",
-              "bounds_elided=2", "bounds_retained=0"):
+for field in ("overflow_elided=1", "overflow_retained=2",
+              "div_elided=1", "div_retained=0",
+              "bounds_elided=2", "bounds_retained=0",
+              "const_propagated=3", "dead_stores=5"):
     assert field in total, (field, total)
 assert any(l.startswith("optimizer: fn=main ") and "bounds_retained=0" in l for l in lines[1:]), lines
 PY
@@ -361,14 +387,16 @@ assert opt["schema_version"] == 1 and "optimizer" in opt
 assert tmg["schema_version"] == 1 and "timings" in tmg
 o = opt["optimizer"]
 tot = o["totals"]
-assert (tot["overflow_elided"], tot["overflow_retained"]) == (2, 2)
-assert (tot["div_elided"], tot["div_retained"]) == (2, 0)
+assert (tot["overflow_elided"], tot["overflow_retained"]) == (1, 2)
+assert (tot["div_elided"], tot["div_retained"]) == (1, 0)
 assert (tot["bounds_elided"], tot["bounds_retained"]) == (2, 0)
+assert tot["const_propagated"] >= 1 and tot["dead_stores"] >= 1
 fns = o["functions"]
 assert [f["index"] for f in fns] == sorted(f["index"] for f in fns)
 assert {"main", "inc", "div_pos", "bounded_inc"} <= {f["name"] for f in fns}
 for key in ("overflow_elided", "overflow_retained", "div_elided",
-            "div_retained", "bounds_elided", "bounds_retained"):
+            "div_retained", "bounds_elided", "bounds_retained",
+            "const_propagated", "dead_stores"):
     assert sum(f[key] for f in fns) == tot[key], key
 main_fn = [f for f in fns if f["name"] == "main"][0]
 assert main_fn["inlined"] >= 1 and main_fn["bounds_elided"] == 2
@@ -384,8 +412,10 @@ tot = o["totals"]
 assert tot["inlined"] == 0 and tot["bounds_elided"] == 0
 assert tot["div_elided"] == 0 and tot["overflow_elided"] == 0
 assert tot["bounds_retained"] >= 2 and tot["div_retained"] >= 1 and tot["overflow_retained"] >= 2
+assert tot["const_propagated"] == 0 and tot["dead_stores"] == 0
 for f in o["functions"]:
     assert f["bounds_elided"] == 0 and f["div_elided"] == 0 and f["overflow_elided"] == 0
+    assert f["const_propagated"] == 0 and f["dead_stores"] == 0
 PY
 check_rc optimizer-stats-noelide 0 "$LANG_BIN" build -v --json -O2 --no-check-elision --no-cache "$OPT_SRC" -o "$TMP/opt_ne_bin"
 cp "$TMP/err" "$TMP/opt_ne.err"
@@ -396,6 +426,7 @@ o = json.loads(lines[0])["optimizer"]
 tot = o["totals"]
 assert tot["overflow_elided"] == 0 and tot["div_elided"] == 0 and tot["bounds_elided"] == 0
 assert tot["bounds_retained"] >= 2 and tot["div_retained"] >= 1 and tot["overflow_retained"] >= 2
+assert tot["const_propagated"] >= 1 and tot["dead_stores"] >= 1
 for f in o["functions"]:
     assert f["bounds_elided"] == 0 and f["div_elided"] == 0 and f["overflow_elided"] == 0
 PY
