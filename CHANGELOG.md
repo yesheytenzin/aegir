@@ -213,6 +213,7 @@ All notable changes to Aegir are documented here. Versions use
 - `@repr(c)` struct attributes (`E0351`), C-layout validation and `_Static_assert` assertions, `extern "C"` Aegir function definitions exported to C, and `lang build --emit=header` generated C headers; compiled C->Aegir interop tests in `tests/ffi/run-ffi-tests.sh`.
 - `stdlib/sync` RAII `MutexGuard` (`mutex_guard`) built on `drop`, with concurrency/TSan conformance coverage (`tests/conformance/concurrency/guard_sync.agr`).
 - New spec sections §03.18, §04.19, §05.14, §07.9–§07.11, §10.5, §11.4, §12.10, §17.9, §18.6; grammar productions `attribute`, `drop_decl`, `unchecked_stmt`; keywords `drop`/`unchecked`; diagnostics `E0348`–`E0351`; budgets updated to 33 keywords, 66 grammar productions, 65 compile diagnostics; migration guide `docs/guide/migration/0.6.0-m6.md` and compatibility §20.7; updated internals/complexity/security/unsafe-audit/trusted-core docs, reference docs, and CLI/help snapshot.
+- Production-scope RFC set documented as accepted in `docs/rfcs/` (0001 ownership/lifetimes/`Drop`, 0002 slices/pointers/`unchecked`, 0003 error values/`?`, 0004 FFI contract, 0005 generic constraints/traits/monomorphization, 0006 concurrency, 0007 packages/separate compilation/caching/security, 0008 backend strategy), with the RFC index and production-plan Phase 0 item 4 status updated; each RFC records current accepted semantics separately from deferred/post-1.0 items and open policy decisions requiring maintainer sign-off.
 
 ### Remaining deferred
 

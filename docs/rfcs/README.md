@@ -33,3 +33,16 @@ package, or process changes before or with their implementation.
 | RFC | Status | Topic |
 |---|---|---|
 | [0000-template](0000-template.md) | template | RFC template |
+| [0001](0001-ownership-lifetimes-drop.md) | Accepted | Ownership, lifetimes, moves, references (`E0408`), and deterministic `Drop`/RAII; deferred reference storage and allocators |
+| [0002](0002-slices-pointers-unchecked.md) | Accepted | Slices/pointers deferral, fixed arrays, `unchecked` boundary, waiver registry, and `lang audit` |
+| [0003](0003-error-values.md) | Accepted | Error values, prelude `Result[T, E]`/`Option[T]`, and `?` propagation; exceptions/combinators deferred |
+| [0004](0004-ffi-contract.md) | Accepted | Value-only `extern "C"` FFI, `@repr(c)` layout, C→Aegir exports, and generated headers; pointer/string/callback FFI deferred |
+| [0005](0005-generics-traits.md) | Accepted | Explicit generic declarations, cached monomorphization, and deferred static-dispatch constraints/traits |
+| [0006](0006-concurrency.md) | Accepted | 1:1 OS threads, `Send`/`Share`, channels/mutex/atomics, RAII `MutexGuard`; generic payloads/scoped threads/async deferred |
+| [0007](0007-packages-separate-compilation.md) | Accepted | Packages, lock/vendor/offline/audit, supply-chain hardening, separate compilation artifacts, and caches; module privacy/hosted registry deferred |
+| [0008](0008-backend-strategy.md) | Accepted | Default C emitter/VM, verified optimizer/check elision, optional LLVM/PGO/LTO/direct-codegen deferrals |
+
+The production-scope RFC set (0001–0008) records the implemented production
+semantics and their explicit deferral boundaries. Each RFC separates accepted
+current behavior from deferred items and open policy decisions that require
+maintainer sign-off and a future RFC before implementation.

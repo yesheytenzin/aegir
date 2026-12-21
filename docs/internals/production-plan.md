@@ -1,6 +1,6 @@
 # Production readiness plan (post-M5)
 
-Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, and module constants accepted); Phase 0 measurement and safety baseline landed (production-scope RFCs open); Phase 2 items 1–2 partial; Phase 4 self-hosting/hardening partial**
+Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, and module constants accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 partial; Phase 4 self-hosting/hardening partial**
 Last updated: 2026-12-21
 Starting point: `0.6.0-m5`
 
@@ -105,10 +105,10 @@ whole-program optimization. Initial budgets, calibrated after Phase 0:
 
 ### Phase 0 — Measurement, scope freeze, and profiling (first sprint)
 
-**Status:** measurement/benchmark implementation, profiling slice, and the
+**Status:** measurement/benchmark implementation, profiling slice, the
 safety baseline (item 5: unsafe-surface inventory, sanitizer/fuzzer/property
-coverage record, and deterministic conformance mutation harness) are landed.
-Production-scope RFC approval (item 4) remains open. Do this before
+coverage record, and deterministic conformance mutation harness), and the
+production-scope RFC set (item 4) are documented. Do this before
 optimizing the emitter or adding the large safety surface.
 
 1. **Fix the benchmark gate.** Scale the runtime corpus above the timing floor
@@ -125,6 +125,23 @@ optimizing the emitter or adding the large safety surface.
    FFI, generic constraints/traits, concurrency payloads/guards, packages/
    separate compilation, and backend strategy. Explicitly list post-1.0
    deferrals (for example tracing GC, macros, and async/M:N core syntax).
+
+   **Item 4 status (2026-12-21): documented.** The accepted production-scope
+   RFC set is recorded in [`docs/rfcs/`](../rfcs/README.md) (0001 ownership/
+   lifetimes/`Drop`, 0002 slices/pointers/`unchecked`, 0003 error values/`?`,
+   0004 FFI contract, 0005 generic constraints/traits/monomorphization, 0006
+   concurrency payloads/guards/threading, 0007 packages/separate compilation/
+   caching/security, 0008 backend strategy). Each RFC separates accepted
+   current semantics (grounded in `spec/`, `spec/features.toml`, diagnostics,
+   and conformance/tool/security tests) from explicitly deferred/post-1.0
+   items and policy decisions still needing maintainer sign-off before a
+   future RFC: aggregate reference storage/partial moves/allocators; slice and
+   raw-pointer syntax; exceptions/error combinators/conversions; pointer/
+   string/callback FFI and ownership transfer; trait/constraint syntax and
+   coherence; generic concurrency payloads, scoped threads, and async/M:N;
+   module privacy, hosted registry, semver unions, and distributed caches;
+   optional LLVM/PGO/LTO/direct-codegen flags and IR/SSA migration triggers.
+   No deferred item is presented as accepted.
 5. **Establish the safety baseline.** Inventory existing `unchecked` surfaces
    (C runtime/stdlib/compiler), add progress/preservation property tests,
    mutation-test the conformance corpus, and record sanitizer/fuzzer coverage.
