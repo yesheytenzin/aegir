@@ -1,3 +1,6 @@
+// bootstrap-expect-error: E0350
+// bootstrap-expect-span: 5:15
+// bootstrap-expect-message: invalid unchecked boundary
 i32 main() {
     unchecked "" {
         i32 x = 1;

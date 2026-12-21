@@ -85,6 +85,10 @@ struct AstTab {
     buf s2;
     i64 n;
     i64 err;
+    buf off;
+    buf foff;
+    buf poff;
+    buf retoff;
 }
 
 struct SemaCtx {
@@ -187,24 +191,249 @@ i64 src_line(str src, i64 offset) {
     return line;
 }
 
-void report_path(str path, str src, i64 offset, str msg) {
-    str line = num_str(src_line(src, offset));
-    str full = str_concat(path, str_concat(":", str_concat(line, str_concat(": error: ", msg))));
+i64 src_line_start(str src, i64 line) {
+    i64 cur = 1;
+    i64 i = 0;
+    i64 n = str_len(src);
+    while (i < n && cur < line) {
+        if (str_byte(src, i) == 10) {
+            cur = cur + 1;
+        }
+        i = i + 1;
+    }
+    return i;
+}
+
+i64 src_line_end(str src, i64 start) {
+    i64 n = str_len(src);
+    i64 i = start;
+    while (i < n && str_byte(src, i) != 10 && str_byte(src, i) != 13) {
+        i = i + 1;
+    }
+    return i;
+}
+
+// Registered base message for each stable host diagnostic code emitted by
+// the self-hosted subset compiler (mirrors spec/diagnostics.md).
+str diag_base(str code) {
+    if (str_eq(code, "E0101")) {
+        return "invalid character";
+    }
+    if (str_eq(code, "E0102")) {
+        return "unterminated string literal";
+    }
+    if (str_eq(code, "E0103")) {
+        return "unterminated block comment";
+    }
+    if (str_eq(code, "E0104")) {
+        return "invalid escape sequence";
+    }
+    if (str_eq(code, "E0105")) {
+        return "identifier exceeds 255 bytes";
+    }
+    if (str_eq(code, "E0106")) {
+        return "integer literal out of range";
+    }
+    if (str_eq(code, "E0107")) {
+        return "string literal exceeds 65535 bytes";
+    }
+    if (str_eq(code, "E0201")) {
+        return "unexpected token";
+    }
+    if (str_eq(code, "E0202")) {
+        return "expected token";
+    }
+    if (str_eq(code, "E0203")) {
+        return "expected expression";
+    }
+    if (str_eq(code, "E0204")) {
+        return "declaration not allowed here";
+    }
+    if (str_eq(code, "E0205")) {
+        return "limit exceeded";
+    }
+    if (str_eq(code, "E0301")) {
+        return "unknown identifier";
+    }
+    if (str_eq(code, "E0302")) {
+        return "duplicate declaration";
+    }
+    if (str_eq(code, "E0303")) {
+        return "unknown type";
+    }
+    if (str_eq(code, "E0304")) {
+        return "type mismatch in initializer";
+    }
+    if (str_eq(code, "E0305")) {
+        return "wrong number of arguments";
+    }
+    if (str_eq(code, "E0306")) {
+        return "wrong argument type";
+    }
+    if (str_eq(code, "E0307")) {
+        return "condition must have type bool";
+    }
+    if (str_eq(code, "E0308")) {
+        return "invalid return";
+    }
+    if (str_eq(code, "E0309")) {
+        return "break or continue outside loop";
+    }
+    if (str_eq(code, "E0310")) {
+        return "assignment to undeclared variable";
+    }
+    if (str_eq(code, "E0311")) {
+        return "assignment type mismatch";
+    }
+    if (str_eq(code, "E0313")) {
+        return "duplicate parameter";
+    }
+    if (str_eq(code, "E0314")) {
+        return "invalid operand type for operator";
+    }
+    if (str_eq(code, "E0315")) {
+        return "invalid main function";
+    }
+    if (str_eq(code, "E0317")) {
+        return "integer literal out of range for type";
+    }
+    if (str_eq(code, "E0318")) {
+        return "unknown function";
+    }
+    if (str_eq(code, "E0319")) {
+        return "void is only valid as a function return type";
+    }
+    if (str_eq(code, "E0320")) {
+        return "unknown field";
+    }
+    if (str_eq(code, "E0321")) {
+        return "missing field in struct literal";
+    }
+    if (str_eq(code, "E0322")) {
+        return "not a struct";
+    }
+    if (str_eq(code, "E0323")) {
+        return "invalid enum variant";
+    }
+    if (str_eq(code, "E0324")) {
+        return "invalid cast";
+    }
+    if (str_eq(code, "E0325")) {
+        return "non-exhaustive match";
+    }
+    if (str_eq(code, "E0326")) {
+        return "invalid match";
+    }
+    if (str_eq(code, "E0327")) {
+        return "reference type is only allowed as a parameter type";
+    }
+    if (str_eq(code, "E0328")) {
+        return "invalid field or payload type";
+    }
+    if (str_eq(code, "E0329")) {
+        return "invalid dereference";
+    }
+    if (str_eq(code, "E0330")) {
+        return "invalid extern declaration";
+    }
+    if (str_eq(code, "E0331")) {
+        return "invalid spawn or thread operation";
+    }
+    if (str_eq(code, "E0332")) {
+        return "value is not Send";
+    }
+    if (str_eq(code, "E0333")) {
+        return "invalid contract";
+    }
+    if (str_eq(code, "E0341")) {
+        return "module not found";
+    }
+    if (str_eq(code, "E0342")) {
+        return "generic argument mismatch";
+    }
+    if (str_eq(code, "E0343")) {
+        return "invalid array or aggregate type";
+    }
+    if (str_eq(code, "E0344")) {
+        return "invalid index or size";
+    }
+    if (str_eq(code, "E0349")) {
+        return "invalid drop declaration";
+    }
+    if (str_eq(code, "E0350")) {
+        return "invalid unchecked boundary";
+    }
+    if (str_eq(code, "E0404")) {
+        return "mutation through immutable reference";
+    }
+    if (str_eq(code, "E0405")) {
+        return "invalid borrow target";
+    }
+    if (str_eq(code, "E0406")) {
+        return "cannot assign to reference";
+    }
+    if (str_eq(code, "E0407")) {
+        return "cannot move out of borrowed content";
+    }
+    return "error";
+}
+
+// Self-hosted diagnostics mirror the host's first-line form and span
+// rendering: "path:line:col: error[E####]: message" with 1-based byte columns
+// plus source/caret lines. Negative offsets render a path-level diagnostic.
+void report_diag(str path, str src, i64 offset, str code, str msg) {
+    if (offset < 0 || str_len(src) == 0) {
+        str pth = path;
+        if (str_len(pth) == 0) {
+            pth = "langc";
+        }
+        str full = str_concat(pth, str_concat(": error[", str_concat(code, str_concat("]: ", msg))));
+        eprint_str(full);
+        eprint_nl();
+        return;
+    }
+    i64 line = src_line(src, offset);
+    i64 lstart = src_line_start(src, line);
+    i64 col = offset - lstart + 1;
+    if (col < 1) {
+        col = 1;
+    }
+    str head = str_concat(path, str_concat(":", str_concat(num_str(line), ":")));
+    str full = str_concat(head, str_concat(num_str(col), str_concat(": error[", str_concat(code,
+        str_concat("]: ", msg)))));
     eprint_str(full);
+    eprint_nl();
+    i64 lend = src_line_end(src, lstart);
+    eprint_str("  ");
+    eprint_str(str_slice(src, lstart, lend - lstart));
+    eprint_nl();
+    str prefix = "";
+    i64 i = lstart;
+    while (i < offset && i < lend) {
+        if (str_byte(src, i) == 9) {
+            prefix = str_concat(prefix, "\t");
+        } else {
+            prefix = str_concat(prefix, " ");
+        }
+        i = i + 1;
+    }
+    eprint_str("  ");
+    eprint_str(prefix);
+    eprint_str("^");
     eprint_nl();
 }
 
-void report_at(&mut TokTab tt, i64 offset, str msg) {
+void report_at(&mut TokTab tt, i64 offset, str code, str msg) {
     str p = tt.path;
     str s = tt.src;
-    report_path(p, s, offset, msg);
+    report_diag(p, s, offset, code, msg);
 }
 
-void perr(&mut TokTab tt, &mut AstTab at, i64 offset, str msg) {
+void perr(&mut TokTab tt, &mut AstTab at, i64 offset, str code, str msg) {
     at.err = 1;
     str p = tt.path;
     str src = tt.src;
-    report_path(p, src, offset, msg);
+    report_diag(p, src, offset, code, msg);
 }
 
 // Type table. Builtin type ids 0..10 match the host's primitive order:
@@ -570,9 +799,41 @@ i64 list_get(&mut ListTab lt, i64 idx) {
     return slot_load[i64](lt.items, idx);
 }
 
-// AST node storage.
-i64 ast_add(&mut AstTab at, i64 kind, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 ty, i64 s1, i64
-    s2) {
+void ast_meta_put(buf b, i64 idx, i64 v) {
+    buf_reserve(b, idx + 1);
+    slot_store[i64](b, idx, v);
+}
+
+i64 ast_meta_get(buf b, i64 idx) {
+    if (idx < 0) {
+        return 0 - 1;
+    }
+    return slot_load[i64](b, idx);
+}
+
+// Pack a declaration's name and secondary (type) source offsets into one i64.
+// 2^25 is larger than the 16 MiB source limit, so both halves decode exactly.
+i64 span_pack(i64 main_off, i64 sub_off) {
+    return (main_off + 1) * 33554432 + (sub_off + 1);
+}
+
+i64 span_main(i64 packed) {
+    if (packed < 0) {
+        return 0 - 1;
+    }
+    return (packed / 33554432) - 1;
+}
+
+i64 span_sub(i64 packed) {
+    if (packed < 0) {
+        return 0 - 1;
+    }
+    return (packed % 33554432) - 1;
+}
+
+// AST node storage. `off` is the primary source byte offset of the node.
+i64 ast_add(&mut AstTab at, i64 kind, i64 off, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 ty,
+    i64 s1, i64 s2) {
     i64 idx = at.n;
     i64 slot = idx + 1;
     buf_reserve(at.kind, slot);
@@ -585,6 +846,7 @@ i64 ast_add(&mut AstTab at, i64 kind, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, 
     buf_reserve(at.ty, slot);
     buf_reserve(at.s1, slot);
     buf_reserve(at.s2, slot);
+    buf_reserve(at.off, slot);
     slot_store[i64](at.kind, idx, kind);
     slot_store[i64](at.a, idx, a);
     slot_store[i64](at.b, idx, b);
@@ -595,12 +857,17 @@ i64 ast_add(&mut AstTab at, i64 kind, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, 
     slot_store[i64](at.ty, idx, ty);
     slot_store[i64](at.s1, idx, s1);
     slot_store[i64](at.s2, idx, s2);
+    slot_store[i64](at.off, idx, off);
     at.n = idx + 1;
     return idx;
 }
 
 i64 node_kind(&mut AstTab at, i64 n) {
     return slot_load[i64](at.kind, n);
+}
+
+i64 node_off(&mut AstTab at, i64 n) {
+    return slot_load[i64](at.off, n);
 }
 
 i64 node_a(&mut AstTab at, i64 n) {
@@ -657,6 +924,10 @@ void node_set_d(&mut AstTab at, i64 n, i64 v) {
 
 void node_set_e(&mut AstTab at, i64 n, i64 v) {
     slot_store[i64](at.e, n, v);
+}
+
+void node_set_f(&mut AstTab at, i64 n, i64 v) {
+    slot_store[i64](at.f, n, v);
 }
 
 void node_set_ty(&mut AstTab at, i64 n, i64 v) {

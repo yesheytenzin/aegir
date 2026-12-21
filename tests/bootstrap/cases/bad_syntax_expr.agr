@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0203
+// bootstrap-expect-span: 5:13
+// bootstrap-expect-message: expected expression
+i32 main() {
+    i32 x = ;
+    return 0;
+}

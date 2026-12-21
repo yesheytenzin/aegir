@@ -1,0 +1,6 @@
+// bootstrap-expect-error: E0315
+// bootstrap-expect-span: 4:5
+// bootstrap-expect-message: invalid main function
+i64 main() {
+    return 0;
+}

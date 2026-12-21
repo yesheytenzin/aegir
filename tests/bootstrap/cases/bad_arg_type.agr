@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0306
+// bootstrap-expect-span: 6:14
+// bootstrap-expect-message: wrong argument type
+i32 f(i32 x) { return x; }
+i32 main() {
+    return f("no");
+}

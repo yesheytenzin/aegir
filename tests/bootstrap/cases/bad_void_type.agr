@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0319
+// bootstrap-expect-span: 5:5
+// bootstrap-expect-message: void is only valid as a function return type
+i32 main() {
+    void x = 1;
+    return 0;
+}

@@ -1,3 +1,6 @@
+// bootstrap-expect-error: E0325
+// bootstrap-expect-span: 10:5
+// bootstrap-expect-message: non-exhaustive match
 enum E {
     A,
     B

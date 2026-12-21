@@ -1,0 +1,9 @@
+// bootstrap-expect-error: E0307
+// bootstrap-expect-span: 5:9
+// bootstrap-expect-message: condition must have type bool
+i32 main() {
+    if (1) {
+        return 0;
+    }
+    return 0;
+}

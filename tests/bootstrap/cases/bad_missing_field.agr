@@ -1,0 +1,11 @@
+// bootstrap-expect-error: E0321
+// bootstrap-expect-span: 9:11
+// bootstrap-expect-message: missing field in struct literal
+struct S {
+    i32 x;
+    i32 y;
+}
+i32 main() {
+    S s = S { x: 1 };
+    return 0;
+}

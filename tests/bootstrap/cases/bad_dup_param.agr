@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0313
+// bootstrap-expect-span: 4:18
+// bootstrap-expect-message: duplicate parameter
+i32 f(i32 x, i32 x) {
+    return x;
+}
+i32 main() { return f(1, 2); }

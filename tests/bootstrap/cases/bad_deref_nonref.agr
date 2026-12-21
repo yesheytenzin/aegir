@@ -1,3 +1,6 @@
+// bootstrap-expect-error: E0329
+// bootstrap-expect-span: 5:12
+// bootstrap-expect-message: invalid dereference
 i32 bad(i32 x) {
     return *x;
 }

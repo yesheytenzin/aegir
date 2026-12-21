@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0308
+// bootstrap-expect-span: 5:12
+// bootstrap-expect-message: invalid return
+i32 f() {
+    return "no";
+}
+i32 main() { return 0; }

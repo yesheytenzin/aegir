@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0328
+// bootstrap-expect-span: 5:5
+// bootstrap-expect-message: invalid field or payload type
+struct S {
+    S x;
+}
+i32 main() { return 0; }

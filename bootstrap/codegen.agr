@@ -694,7 +694,8 @@ i64 cg_expr(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft
             print_str(");\n");
         } else if (ty == 5) {
             print_str(".u64 = UINT64_C(");
-            print_i64(val);
+            u64 uv = val as u64;
+            print_u64(uv);
             print_str(");\n");
         } else {
             print_str(".i32 = 0;\n");
@@ -895,6 +896,30 @@ i64 cg_expr(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft
             print_str(" *)ag_t");
             print_i64(ot);
             print_str(".ptr);\n");
+            return r;
+        }
+        if (op == 1 && node_kind(at, operand) == 1) {
+            i64 val = node_a(at, operand);
+            i64 r = cg_new_temp(cg);
+            print_str("    ag_t");
+            print_i64(r);
+            if (ty == 2) {
+                if (val == 2147483648) {
+                    print_str(".i32 = (-2147483647 - 1);\n");
+                } else {
+                    print_str(".i32 = INT32_C(-");
+                    print_i64(val);
+                    print_str(");\n");
+                }
+            } else {
+                if (val < 0) {
+                    print_str(".i64 = INT64_MIN;\n");
+                } else {
+                    print_str(".i64 = INT64_C(-");
+                    print_i64(val);
+                    print_str(");\n");
+                }
+            }
             return r;
         }
         i64 t = cg_expr(ss, tyt, st, ft, lt, at, cg, operand);

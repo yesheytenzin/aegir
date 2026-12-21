@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0344
+// bootstrap-expect-span: 6:13
+// bootstrap-expect-message: invalid index or size
+i32 main() {
+    i32 x = 1;
+    return x[0];
+}

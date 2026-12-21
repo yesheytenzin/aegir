@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0349
+// bootstrap-expect-span: 6:6
+// bootstrap-expect-message: invalid drop declaration
+struct S { i32 x; }
+drop S { print_nl(); }
+drop S { print_nl(); }
+i32 main() { return 0; }

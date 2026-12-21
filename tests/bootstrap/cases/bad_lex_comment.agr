@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0103
+// bootstrap-expect-span: 5:5
+// bootstrap-expect-message: unterminated block comment
+i32 main() {
+    /* unterminated
+    return 0;
+}

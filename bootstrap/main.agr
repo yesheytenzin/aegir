@@ -69,10 +69,7 @@ void path_add(&mut ModTab mt, str path) {
 }
 
 void module_error(str path, str msg) {
-    eprint_str(path);
-    eprint_str(": error: ");
-    eprint_str(msg);
-    eprint_nl();
+    report_diag(path, "", 0 - 1, "E0341", str_concat("module not found: ", msg));
 }
 
 // Load, lex, resolve imports, and parse one module. Returns 0 or -1.
@@ -98,7 +95,7 @@ i64 load_module(str path, str entry_dir, str stdlib_root, &mut ModTab mt, &mut S
         i64 p = scan + 1;
         if (tok_kind_m(tt, p) != 1) {
             i64 off = tok_start_m(tt, p);
-            report_path(tt.path, tt.src, off, "expected module name");
+            report_diag(tt.path, tt.src, off, "E0202", "expected token: expected module name");
             buf_free(pending);
             return 0 - 1;
         }
@@ -108,7 +105,7 @@ i64 load_module(str path, str entry_dir, str stdlib_root, &mut ModTab mt, &mut S
             p = p + 1;
             if (tok_kind_m(tt, p) != 1) {
                 i64 off = tok_start_m(tt, p);
-                report_path(tt.path, tt.src, off, "expected module path segment");
+                report_diag(tt.path, tt.src, off, "E0202", "expected token: expected module path segment");
                 buf_free(pending);
                 return 0 - 1;
             }
@@ -117,7 +114,7 @@ i64 load_module(str path, str entry_dir, str stdlib_root, &mut ModTab mt, &mut S
         }
         if (tok_kind_m(tt, p) != 16) {
             i64 off = tok_start_m(tt, p);
-            report_path(tt.path, tt.src, off, "expected ';' after import");
+            report_diag(tt.path, tt.src, off, "E0202", "expected token: expected ';' after import");
             buf_free(pending);
             return 0 - 1;
         }
@@ -125,7 +122,7 @@ i64 load_module(str path, str entry_dir, str stdlib_root, &mut ModTab mt, &mut S
         str resolved = resolve_module(entry_dir, stdlib_root, rel);
         if (str_eq(resolved, "")) {
             i64 off = tok_start_m(tt, scan);
-            report_path(tt.path, tt.src, off, "module not found");
+            report_diag(tt.path, tt.src, off, "E0341", str_concat("module not found: ", rel));
             buf_free(pending);
             return 0 - 1;
         }
@@ -235,7 +232,11 @@ i32 main() {
         s1: buf_new(),
         s2: buf_new(),
         n: 0,
-        err: 0
+        err: 0,
+        off: buf_new(),
+        foff: buf_new(),
+        poff: buf_new(),
+        retoff: buf_new()
     };
     ModTab mt = ModTab {
         paths: buf_new(),

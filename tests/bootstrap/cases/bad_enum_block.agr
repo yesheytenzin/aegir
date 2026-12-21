@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0204
+// bootstrap-expect-span: 5:5
+// bootstrap-expect-message: declaration not allowed here
+i32 main() {
+    enum E { A }
+    return 0;
+}

@@ -1,0 +1,10 @@
+// bootstrap-expect-error: E0323
+// bootstrap-expect-span: 8:14
+// bootstrap-expect-message: invalid enum variant
+enum E {
+    A
+}
+i32 main() {
+    E e = E::B;
+    return 0;
+}

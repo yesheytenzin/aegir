@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0317
+// bootstrap-expect-span: 5:13
+// bootstrap-expect-message: integer literal out of range for type
+i32 main() {
+    i32 x = 2147483648;
+    return 0;
+}

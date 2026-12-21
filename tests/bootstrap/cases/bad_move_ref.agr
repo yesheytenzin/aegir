@@ -1,0 +1,11 @@
+// bootstrap-expect-error: E0407
+// bootstrap-expect-span: 8:11
+// bootstrap-expect-message: cannot move out of borrowed content
+struct S {
+    i32 x;
+}
+i32 f(&S s) {
+    S y = *s;
+    return 0;
+}
+i32 main() { return 0; }

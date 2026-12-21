@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0327
+// bootstrap-expect-span: 5:5
+// bootstrap-expect-message: reference type is only allowed as a parameter type
+i32 main() {
+    &i32 x = 1;
+    return 0;
+}

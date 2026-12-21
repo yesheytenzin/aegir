@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0102
+// bootstrap-expect-span: 5:13
+// bootstrap-expect-message: unterminated string literal
+i32 main() {
+    str s = "abc
+    return 0;
+}

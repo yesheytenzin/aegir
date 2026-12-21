@@ -1,0 +1,16 @@
+// test: scalar literal range parity (u64 max, i64 min, i32 min)
+// expect: 18446744073709551615
+// expect: -9223372036854775808
+// expect: -2147483648
+i32 main() {
+    u64 a = 18446744073709551615;
+    i64 b = -9223372036854775808;
+    i32 c = -2147483648;
+    print_u64(a);
+    print_nl();
+    print_i64(b);
+    print_nl();
+    print_i32(c);
+    print_nl();
+    return 0;
+}

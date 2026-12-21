@@ -1,0 +1,8 @@
+// bootstrap-expect-error: E0302
+// bootstrap-expect-span: 6:9
+// bootstrap-expect-message: duplicate declaration
+i32 main() {
+    i32 x = 1;
+    i32 x = 2;
+    return x;
+}

@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0309
+// bootstrap-expect-span: 5:5
+// bootstrap-expect-message: break or continue outside loop
+i32 main() {
+    break;
+    return 0;
+}

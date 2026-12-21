@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0303
+// bootstrap-expect-span: 5:5
+// bootstrap-expect-message: unknown type
+struct S {
+    Nope x;
+}
+i32 main() { return 0; }

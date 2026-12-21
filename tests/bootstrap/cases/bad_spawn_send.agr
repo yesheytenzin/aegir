@@ -1,3 +1,6 @@
+// bootstrap-expect-error: E0332
+// bootstrap-expect-span: 13:29
+// bootstrap-expect-message: value is not Send
 struct Holder {
     buf b;
 }

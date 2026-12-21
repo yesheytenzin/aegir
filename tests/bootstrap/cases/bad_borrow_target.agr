@@ -1,0 +1,8 @@
+// bootstrap-expect-error: E0405
+// bootstrap-expect-span: 7:14
+// bootstrap-expect-message: invalid borrow target
+i32 f(&i32 x) { return 0; }
+i32 main() {
+    i32 x = 1;
+    return f(&(x + 1));
+}

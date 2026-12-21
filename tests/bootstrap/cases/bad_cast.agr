@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0324
+// bootstrap-expect-span: 6:14
+// bootstrap-expect-message: invalid cast
+i32 main() {
+    str s = "x";
+    return s as i32;
+}

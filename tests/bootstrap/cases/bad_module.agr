@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0341
+// bootstrap-expect-span: 4:1
+// bootstrap-expect-message: module not found
+import missing;
+i32 main() {
+    return 0;
+}

@@ -1,0 +1,6 @@
+// bootstrap-expect-error: E0318
+// bootstrap-expect-span: 5:12
+// bootstrap-expect-message: unknown function
+i32 main() {
+    return nope();
+}

@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0343
+// bootstrap-expect-span: 5:8
+// bootstrap-expect-message: invalid array or aggregate type
+i32 main() {
+    i32[0] a = [0];
+    return 0;
+}

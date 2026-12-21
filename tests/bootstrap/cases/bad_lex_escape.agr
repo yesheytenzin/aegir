@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0104
+// bootstrap-expect-span: 5:15
+// bootstrap-expect-message: invalid escape sequence
+i32 main() {
+    str s = "a\qb";
+    return 0;
+}

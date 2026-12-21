@@ -1,0 +1,6 @@
+// bootstrap-expect-error: E0315
+// bootstrap-expect-span: 1:1
+// bootstrap-expect-message: invalid main function
+i32 f() {
+    return 0;
+}

@@ -1,0 +1,8 @@
+// bootstrap-expect-error: E0320
+// bootstrap-expect-span: 7:14
+// bootstrap-expect-message: unknown field
+struct S { i32 x; }
+i32 main() {
+    S s = S { x: 1 };
+    return s.y;
+}

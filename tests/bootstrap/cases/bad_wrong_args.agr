@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0305
+// bootstrap-expect-span: 6:12
+// bootstrap-expect-message: wrong number of arguments
+i32 f(i32 x) { return x; }
+i32 main() {
+    return f();
+}

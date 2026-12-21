@@ -1,0 +1,6 @@
+// bootstrap-expect-error: E0301
+// bootstrap-expect-span: 5:12
+// bootstrap-expect-message: unknown identifier
+i32 main() {
+    return y;
+}

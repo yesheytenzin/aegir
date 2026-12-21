@@ -1,3 +1,6 @@
+// bootstrap-expect-error: E0331
+// bootstrap-expect-span: 8:22
+// bootstrap-expect-message: invalid spawn or thread operation
 i32 f() {
     return 1;
 }

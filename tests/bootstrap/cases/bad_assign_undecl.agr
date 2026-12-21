@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0310
+// bootstrap-expect-span: 5:5
+// bootstrap-expect-message: assignment to undeclared variable
+i32 main() {
+    x = 1;
+    return 0;
+}

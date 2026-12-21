@@ -6,37 +6,59 @@
 
 import common;
 
-void sema_fail(&mut AstTab at, str msg) {
+void sema_fail(&TokTab tt, &mut AstTab at, i64 offset, str code, str msg) {
     at.err = 1;
-    eprint_str("langc: error: ");
-    eprint_str(msg);
-    eprint_nl();
+    report_diag(tt.path, tt.src, offset, code, msg);
+}
+
+str sema_ident_code(&mut SemaCtx sc) {
+    if (sc.in_contract != 0) {
+        return "E0333";
+    }
+    return "E0301";
+}
+
+str sema_ident_msg(&mut SemaCtx sc) {
+    if (sc.in_contract != 0) {
+        return "invalid contract: contract expression references an unknown name";
+    }
+    return "unknown identifier";
+}
+
+i64 sema_call_off(&mut AstTab at, i64 e) {
+    if (node_kind(at, e) == 5 && node_d(at, e) == 3) {
+        return node_f(at, e);
+    }
+    return node_off(at, e);
 }
 
 bool sema_int_fits(i64 val, i64 neg, i64 ty) {
     if (ty == 2) {
         if (neg != 0) {
-            return val <= 2147483648;
+            return val >= 0 && val <= 2147483648;
         }
-        return val <= 2147483647;
+        return val >= 0 && val <= 2147483647;
     }
     if (ty == 3) {
         if (neg != 0) {
-            return val <= 9223372036854775807;
+            if (val >= 0) {
+                return true;
+            }
+            return val + 9223372036854775807 == 0 - 1;
         }
-        return val <= 9223372036854775807;
+        return val >= 0;
     }
     if (ty == 4) {
         if (neg != 0) {
             return false;
         }
-        return val <= 4294967295;
+        return val >= 0 && val <= 4294967295;
     }
     if (ty == 5) {
         if (neg != 0) {
             return false;
         }
-        return val >= 0;
+        return true;
     }
     return false;
 }
@@ -164,7 +186,7 @@ bool sema_type_is_send(&mut TypeTab tyt, &mut StructTab st, i64 ty) {
 }
 
 bool sema_check_expr(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
-    ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 want) {
+    ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 want, str ecode) {
     if (at.err != 0) {
         return false;
     }
@@ -173,7 +195,9 @@ bool sema_check_expr(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTa
         i64 alen = type_alen(tyt, want);
         i64 count = node_b(at, node);
         if (count != alen) {
-            sema_fail(at, "array literal length does not match expected type");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0344",
+                "invalid index or size: array literal length does not match expected type");
             return false;
         }
         i64 elem = type_base(tyt, want);
@@ -181,7 +205,7 @@ bool sema_check_expr(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTa
         i64 i = 0;
         while (i < count) {
             i64 item = list_get(lt, start + i);
-            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, item, elem)) {
+            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, item, elem, ecode)) {
                 return false;
             }
             i = i + 1;
@@ -190,7 +214,9 @@ bool sema_check_expr(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTa
         return true;
     }
     if (k == 13) {
-        sema_fail(at, "array literal requires an expected array type");
+        i64 diag_off = node_off(at, node);
+        sema_fail(tt, at, diag_off, "E0344",
+            "invalid index or size: array literal requires an expected array type");
         return false;
     }
     i64 t = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, node);
@@ -199,30 +225,34 @@ bool sema_check_expr(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTa
     }
     if (t < 0) {
         if (want < 0) {
-            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, node, 2);
+            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, node, 2, ecode);
             return at.err == 0;
         }
         if (!type_is_int(type_kind(tyt, want))) {
-            sema_fail(at, "type mismatch in integer literal context");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, ecode, diag_base(ecode));
             return false;
         }
-        sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, node, want);
+        sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, node, want, ecode);
         return at.err == 0;
     }
     if (want >= 0 && t != want) {
-        sema_fail(at, "type mismatch");
+        i64 diag_off = node_off(at, node);
+        sema_fail(tt, at, diag_off, ecode, diag_base(ecode));
         return false;
     }
     return true;
 }
 
 void sema_coerce(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
-    &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 target) {
+    &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 target, str ecode) {
     i64 k = node_kind(at, node);
     if (k == 1) {
         i64 val = node_a(at, node);
         if (!sema_int_fits(val, 0, target)) {
-            sema_fail(at, "integer literal out of range for type");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0317",
+                "integer literal out of range for type");
             return;
         }
         node_set_ty(at, node, target);
@@ -234,12 +264,14 @@ void sema_coerce(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st
             if (node_kind(at, operand) == 1) {
                 i64 val = node_a(at, operand);
                 if (!sema_int_fits(val, 1, target)) {
-                    sema_fail(at, "integer literal out of range for type");
+                    i64 diag_off = node_off(at, operand);
+                    sema_fail(tt, at, diag_off, "E0317",
+                        "integer literal out of range for type");
                     return;
                 }
                 node_set_ty(at, operand, target);
             } else {
-                sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, operand, target);
+                sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, operand, target, ecode);
                 if (at.err != 0) {
                     return;
                 }
@@ -253,11 +285,11 @@ void sema_coerce(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st
         if (op >= 9 && op <= 13) {
             i64 left = node_a(at, node);
             i64 right = node_b(at, node);
-            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, left, target);
+            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, left, target, ecode);
             if (at.err != 0) {
                 return;
             }
-            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, right, target);
+            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, right, target, ecode);
             if (at.err != 0) {
                 return;
             }
@@ -266,7 +298,8 @@ void sema_coerce(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st
         }
     }
     if (node_ty(at, node) != target) {
-        sema_fail(at, "cannot coerce expression to expected integer type");
+        i64 diag_off = node_off(at, node);
+        sema_fail(tt, at, diag_off, ecode, diag_base(ecode));
     }
 }
 
@@ -274,10 +307,12 @@ bool sema_check_field_literal(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut
     FuncTab ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 tyid) {
     i64 names_start = node_c(at, node);
     i64 vals_start = node_a(at, node);
+    i64 offs_start = node_d(at, node);
     i64 count = node_b(at, node);
     i64 si = struct_idx_by_ty(st, tyid);
     if (si < 0) {
-        sema_fail(at, "invalid struct type");
+        i64 diag_off = node_off(at, node);
+        sema_fail(tt, at, diag_off, "E0322", "not a struct: invalid struct type");
         return false;
     }
     i64 ffirst = slot_load[i64](st.ffirst, si);
@@ -288,19 +323,22 @@ bool sema_check_field_literal(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut
         i64 j = 0;
         while (j < i) {
             if (list_get(lt, names_start + j) == fname) {
-                sema_fail(at, "duplicate field in struct literal");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, list_get(lt, offs_start + i), "E0302",
+                    "duplicate declaration: duplicate field in struct literal");
                 return false;
             }
             j = j + 1;
         }
         i64 fidx = struct_field_idx(st, tyid, fname);
         if (fidx < 0) {
-            sema_fail(at, "unknown field in struct literal");
+            sema_fail(tt, at, list_get(lt, offs_start + i), "E0320",
+                "unknown field: unknown field in struct literal");
             return false;
         }
         i64 fty = slot_load[i64](st.ftype, ffirst + fidx);
         i64 val = list_get(lt, vals_start + i);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, val, fty)) {
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, val, fty, "E0304")) {
             return false;
         }
         i = i + 1;
@@ -317,7 +355,8 @@ bool sema_check_field_literal(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut
             q = q + 1;
         }
         if (!found) {
-            sema_fail(at, "missing field in struct literal");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0321", "missing field in struct literal");
             return false;
         }
         f = f + 1;
@@ -330,18 +369,21 @@ bool sema_check_builtin(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
     i64 start = node_a(at, node);
     i64 nargs = node_b(at, node);
     if (nargs < 0) {
-        sema_fail(at, "invalid call");
+        i64 diag_off = node_off(at, node);
+        sema_fail(tt, at, diag_off, "E0306", "wrong argument type: invalid call");
         return false;
     }
     if (bid == 28 || bid == 29) {
         i64 targ = node_e(at, node);
         if (targ < 0) {
-            sema_fail(at, "slot_load/slot_store require one type argument");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0342", "generic argument mismatch: slot_load/slot_store require one type argument");
             return false;
         }
         i64 tk = type_kind(tyt, targ);
         if (!type_is_scalar(tk)) {
-            sema_fail(at, "slot type must be a Copy scalar or str");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0343", "invalid array or aggregate type: slot type must be a Copy scalar or str");
             return false;
         }
         i64 want_n = 2;
@@ -349,20 +391,21 @@ bool sema_check_builtin(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
             want_n = 3;
         }
         if (nargs != want_n) {
-            sema_fail(at, "wrong number of arguments");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0305", "wrong number of arguments");
             return false;
         }
         i64 a0 = list_get(lt, start);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a0, 10)) {
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a0, 10, "E0306")) {
             return false;
         }
         i64 a1 = list_get(lt, start + 1);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a1, 3)) {
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a1, 3, "E0306")) {
             return false;
         }
         if (bid == 29) {
             i64 a2 = list_get(lt, start + 2);
-            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a2, targ)) {
+            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a2, targ, "E0306")) {
                 return false;
             }
             node_set_c(at, node, 29);
@@ -550,28 +593,30 @@ bool sema_check_builtin(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
         has_t0 = true;
         ret = 0;
     } else {
-        sema_fail(at, "unknown builtin in bootstrap subset");
+        i64 diag_off = node_off(at, node);
+        sema_fail(tt, at, diag_off, "E0318", "unknown function: unknown builtin in bootstrap subset");
         return false;
     }
     if (nargs != want_n) {
-        sema_fail(at, "wrong number of arguments");
+        i64 diag_off = node_off(at, node);
+        sema_fail(tt, at, diag_off, "E0305", "wrong number of arguments");
         return false;
     }
     if (has_t0) {
         i64 a0 = list_get(lt, start);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a0, t0)) {
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a0, t0, "E0306")) {
             return false;
         }
     }
     if (has_t1) {
         i64 a1 = list_get(lt, start + 1);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a1, t1)) {
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a1, t1, "E0306")) {
             return false;
         }
     }
     if (has_t2) {
         i64 a2 = list_get(lt, start + 2);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a2, t2)) {
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a2, t2, "E0306")) {
             return false;
         }
     }
@@ -594,7 +639,8 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
     }
     if (k == 3) {
         if (sc.in_contract != 0) {
-            sema_fail(at, "string literals are not allowed in contracts");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0333", "invalid contract: string literals are not allowed in contracts");
             return 0;
         }
         node_set_ty(at, node, 6);
@@ -605,7 +651,8 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         if (sc.in_ensures != 0 && str_id_is(ss, name, "result")) {
             i64 rk = type_kind(tyt, sc.curret);
             if (!type_is_contract_scalar(rk)) {
-                sema_fail(at, "result is not available for this return type");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0333", "invalid contract: result is not available for this return type");
                 return 0;
             }
             node_set_a(at, node, 0 - 2);
@@ -614,12 +661,14 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         }
         i64 slot = sema_lookup(sc, name);
         if (slot < 0) {
-            sema_fail(at, "unknown variable");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, sema_ident_code(sc), sema_ident_msg(sc));
             return 0;
         }
         i64 ty = sema_local_type(sc, slot);
         if (sc.in_contract != 0 && !type_is_contract_scalar(type_kind(tyt, ty))) {
-            sema_fail(at, "contract variables must have a bool or integer type");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0333", "invalid contract: contract variables must have a bool or integer type");
             return 0;
         }
         node_set_a(at, node, slot);
@@ -633,23 +682,27 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
             i64 start = node_a(at, node);
             i64 nargs = node_b(at, node);
             if (nargs != 1) {
-                sema_fail(at, "old() requires exactly one parameter name");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0333", "invalid contract: old() requires exactly one parameter name");
                 return 0;
             }
             i64 arg = list_get(lt, start);
             if (node_kind(at, arg) != 4) {
-                sema_fail(at, "old() argument must be a parameter name");
+                i64 diag_off = node_off(at, arg);
+                sema_fail(tt, at, diag_off, "E0333", "invalid contract: old() argument must be a parameter name");
                 return 0;
             }
             i64 aname = node_s1(at, arg);
             i64 pslot = sema_lookup(sc, aname);
             if (pslot < 0 || pslot >= sc.curpn) {
-                sema_fail(at, "old() argument must be a parameter");
+                i64 diag_off = node_off(at, arg);
+                sema_fail(tt, at, diag_off, "E0333", "invalid contract: old() requires a parameter name");
                 return 0;
             }
             i64 pty = sema_local_type(sc, pslot);
             if (!type_is_contract_scalar(type_kind(tyt, pty))) {
-                sema_fail(at, "old() parameter must have a bool or integer type");
+                i64 diag_off = node_off(at, arg);
+                sema_fail(tt, at, diag_off, "E0333", "invalid contract: old() parameter must have a bool or integer type");
                 return 0;
             }
             i64 os = slot_load[i64](ft.old_start, sc.curfn);
@@ -672,43 +725,51 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
             return pty;
         }
         if (sc.in_contract != 0) {
-            sema_fail(at, "function calls are not allowed in contracts");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0333", "invalid contract: function calls are not allowed in contracts");
             return 0;
         }
         if (is_spawn == 3) {
             if (builtin_lookup(ss, name) >= 0) {
-                sema_fail(at, "spawn target must be a defined function");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0331", "invalid spawn or thread operation: spawn target must be a defined function");
                 return 0;
             }
             i64 sfi = func_find(ft, name);
             if (sfi < 0) {
-                sema_fail(at, "unknown spawn target function");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0318", "unknown function: unknown spawn target function");
                 return 0;
             }
             if (slot_load[i64](ft.is_extern, sfi) != 0 || slot_load[i64](ft.body, sfi) < 0) {
-                sema_fail(at, "spawn target must be a defined function");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0331", "invalid spawn or thread operation: spawn target must be a defined function");
                 return 0;
             }
             if (slot_load[i64](ft.ret, sfi) != 0) {
-                sema_fail(at, "spawn target must return void");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0331", "invalid spawn or thread operation: spawn target must return void");
                 return 0;
             }
             i64 sstart = node_a(at, node);
             i64 snargs = node_b(at, node);
             i64 spn = slot_load[i64](ft.pn, sfi);
             if (snargs != spn) {
-                sema_fail(at, "wrong number of arguments");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0305", "wrong number of arguments");
                 return 0;
             }
             i64 si = 0;
             while (si < spn) {
                 i64 spty = func_param_type(ft, sfi, si);
+                i64 sarg = list_get(lt, sstart + si);
                 if (!sema_type_is_send(tyt, st, spty)) {
-                    sema_fail(at, "spawn argument type is not Send");
+                    i64 diag_off = node_off(at, sarg);
+                    sema_fail(tt, at, diag_off, "E0332",
+                        "value is not Send: spawn argument type is not Send");
                     return 0;
                 }
-                i64 sarg = list_get(lt, sstart + si);
-                if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, sarg, spty)) {
+                if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, sarg, spty, "E0306")) {
                     return 0;
                 }
                 si = si + 1;
@@ -722,21 +783,23 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         i64 fi = func_find(ft, name);
         if (fi >= 0) {
             if (node_e(at, node) >= 0) {
-                sema_fail(at, "type arguments on non-generic function");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0342", "generic argument mismatch: function is not generic");
                 return 0;
             }
             i64 start = node_a(at, node);
             i64 nargs = node_b(at, node);
             i64 pn = slot_load[i64](ft.pn, fi);
             if (nargs != pn) {
-                sema_fail(at, "wrong number of arguments");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0305", "wrong number of arguments");
                 return 0;
             }
             i64 i = 0;
             while (i < pn) {
                 i64 pty = func_param_type(ft, fi, i);
                 i64 pnode = list_get(lt, start + i);
-                if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, pnode, pty)) {
+                if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, pnode, pty, "E0306")) {
                     return 0;
                 }
                 i = i + 1;
@@ -749,7 +812,8 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         }
         i64 bid = builtin_lookup(ss, name);
         if (bid < 0) {
-            sema_fail(at, "unknown function");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0318", "unknown function");
             return 0;
         }
         if (!sema_check_builtin(ss, tt, tyt, st, ft, lt, at, sc, node, bid)) {
@@ -762,11 +826,13 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         i64 operand = node_a(at, node);
         if (op == 3) {
             if (sc.in_contract != 0) {
-                sema_fail(at, "dereference is not allowed in contracts");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0333", "invalid contract: dereference is not allowed in contracts");
                 return 0;
             }
             if (node_kind(at, operand) != 4) {
-                sema_fail(at, "dereference requires a reference parameter");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0329", "invalid dereference: dereference requires a reference parameter");
                 return 0;
             }
             i64 t = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, operand);
@@ -775,19 +841,21 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
             }
             i64 tk = type_kind(tyt, t);
             if (!type_is_ref(tk)) {
-                sema_fail(at, "dereference requires a reference operand");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0329", "invalid dereference: dereference requires a reference operand");
                 return 0;
             }
             i64 inner = type_base(tyt, t);
             if (inner < 1 || inner > 6) {
-                sema_fail(at, "cannot move a non-Copy value out of a reference");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0407", "cannot move out of borrowed content: cannot move a non-Copy value out of a reference");
                 return 0;
             }
             node_set_ty(at, node, inner);
             return inner;
         }
         if (op == 2) {
-            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, operand, 1)) {
+            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, operand, 1, "E0314")) {
                 return 0;
             }
             node_set_ty(at, node, 1);
@@ -803,7 +871,8 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         }
         i64 tk = type_kind(tyt, t);
         if (!type_is_signed(tk)) {
-            sema_fail(at, "unary minus requires a signed integer operand");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0314", "invalid operand type for operator: unary minus requires a signed integer operand");
             return 0;
         }
         node_set_ty(at, node, t);
@@ -814,10 +883,10 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         i64 left = node_a(at, node);
         i64 right = node_b(at, node);
         if (op == 1 || op == 2) {
-            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, left, 1)) {
+            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, left, 1, "E0314")) {
                 return 0;
             }
-            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, right, 1)) {
+            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, right, 1, "E0314")) {
                 return 0;
             }
             node_set_ty(at, node, 1);
@@ -833,11 +902,11 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         }
         if (tl < 0 && tr < 0) {
             if (op == 3 || op == 4 || op == 5 || op == 6 || op == 7 || op == 8) {
-                sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, left, 2);
+                sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, left, 2, "E0314");
                 if (at.err != 0) {
                     return 0;
                 }
-                sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, right, 2);
+                sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, right, 2, "E0314");
                 if (at.err != 0) {
                     return 0;
                 }
@@ -849,33 +918,37 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         }
         if (tl < 0) {
             if (!type_is_int(type_kind(tyt, tr))) {
-                sema_fail(at, "invalid operand type for operator");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0314", "invalid operand type for operator");
                 return 0;
             }
-            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, left, tr);
+            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, left, tr, "E0314");
             if (at.err != 0) {
                 return 0;
             }
             tl = tr;
         } else if (tr < 0) {
             if (!type_is_int(type_kind(tyt, tl))) {
-                sema_fail(at, "invalid operand type for operator");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0314", "invalid operand type for operator");
                 return 0;
             }
-            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, right, tl);
+            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, right, tl, "E0314");
             if (at.err != 0) {
                 return 0;
             }
             tr = tl;
         }
         if (tl != tr) {
-            sema_fail(at, "operand type mismatch");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0314", "invalid operand type for operator: operand type mismatch");
             return 0;
         }
         i64 tk = type_kind(tyt, tl);
         if (op == 3 || op == 4) {
             if (!type_is_int(tk) && tl != 1 && tl != 6) {
-                sema_fail(at, "invalid operand type for equality");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0314", "invalid operand type for operator: invalid operand type for equality");
                 return 0;
             }
             node_set_ty(at, node, 1);
@@ -883,14 +956,16 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         }
         if (op >= 5 && op <= 8) {
             if (!type_is_int(tk)) {
-                sema_fail(at, "invalid operand type for relational operator");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0314", "invalid operand type for operator: invalid operand type for relational operator");
                 return 0;
             }
             node_set_ty(at, node, 1);
             return 1;
         }
         if (!type_is_int(tk)) {
-            sema_fail(at, "invalid operand type for arithmetic operator");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0314", "invalid operand type for operator: invalid operand type for arithmetic operator");
             return 0;
         }
         node_set_ty(at, node, tl);
@@ -898,7 +973,8 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
     }
     if (k == 8) {
         if (sc.in_contract != 0) {
-            sema_fail(at, "field access is not allowed in contracts");
+            i64 diag_off = node_f(at, node);
+            sema_fail(tt, at, diag_off, "E0333", "invalid contract: field access is not allowed in contracts");
             return 0;
         }
         i64 base = node_a(at, node);
@@ -907,7 +983,8 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
             return 0;
         }
         if (bt < 0) {
-            sema_fail(at, "field access on untyped literal");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0322", "not a struct: field access on untyped literal");
             return 0;
         }
         i64 bk = type_kind(tyt, bt);
@@ -916,13 +993,15 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
             bk = type_kind(tyt, bt);
         }
         if (bk != 11) {
-            sema_fail(at, "field access on non-struct");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0322", "not a struct");
             return 0;
         }
         i64 fname = node_s1(at, node);
         i64 fidx = struct_field_idx(st, bt, fname);
         if (fidx < 0) {
-            sema_fail(at, "unknown field");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0320", "unknown field");
             return 0;
         }
         i64 fty = struct_field_type(st, bt, fidx);
@@ -932,23 +1011,27 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
     }
     if (k == 9) {
         if (sc.in_contract != 0) {
-            sema_fail(at, "borrows are not allowed in contracts");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0333", "invalid contract: borrows are not allowed in contracts");
             return 0;
         }
         i64 operand = node_a(at, node);
         if (node_kind(at, operand) != 4) {
-            sema_fail(at, "borrow target must be a local variable");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0405", "invalid borrow target: borrow target must be a local variable");
             return 0;
         }
         i64 name = node_s1(at, operand);
         i64 slot = sema_lookup(sc, name);
         if (slot < 0) {
-            sema_fail(at, "unknown borrow target");
+            i64 diag_off = node_off(at, operand);
+            sema_fail(tt, at, diag_off, "E0301", "unknown identifier: unknown borrow target");
             return 0;
         }
         i64 oty = sema_local_type(sc, slot);
         if (type_is_ref(type_kind(tyt, oty))) {
-            sema_fail(at, "cannot borrow a reference");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0405", "invalid borrow target: cannot borrow a reference");
             return 0;
         }
         node_set_a(at, operand, slot);
@@ -959,14 +1042,16 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
     }
     if (k == 10) {
         if (sc.in_contract != 0) {
-            sema_fail(at, "casts are not allowed in contracts");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0333", "invalid contract: casts are not allowed in contracts");
             return 0;
         }
         i64 operand = node_a(at, node);
         i64 target = node_b(at, node);
         i64 tk = type_kind(tyt, target);
         if (!type_is_int(tk)) {
-            sema_fail(at, "invalid cast target");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0324", "invalid cast: invalid cast target");
             return 0;
         }
         i64 t = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, operand);
@@ -974,14 +1059,15 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
             return 0;
         }
         if (t < 0) {
-            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, operand, target);
+            sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, operand, target, "E0324");
             if (at.err != 0) {
                 return 0;
             }
         } else {
             i64 ok = type_kind(tyt, t);
             if (!type_is_int(ok) && t != 1) {
-                sema_fail(at, "invalid cast operand");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0324", "invalid cast: invalid cast operand");
                 return 0;
             }
         }
@@ -990,13 +1076,15 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
     }
     if (k == 11) {
         if (sc.in_contract != 0) {
-            sema_fail(at, "struct literals are not allowed in contracts");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0333", "invalid contract: struct literals are not allowed in contracts");
             return 0;
         }
         i64 name = node_s1(at, node);
         i64 si = struct_find(st, name);
         if (si < 0) {
-            sema_fail(at, "unknown struct type in literal");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0303", "unknown type: unknown struct type in literal");
             return 0;
         }
         i64 tyid = slot_load[i64](st.ty, si);
@@ -1008,7 +1096,8 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
     }
     if (k == 12) {
         if (sc.in_contract != 0) {
-            sema_fail(at, "indexing is not allowed in contracts");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0333", "invalid contract: indexing is not allowed in contracts");
             return 0;
         }
         i64 base = node_a(at, node);
@@ -1017,11 +1106,12 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
             return 0;
         }
         if (bt < 0 || type_kind(tyt, bt) != 12) {
-            sema_fail(at, "indexing requires an array");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0344", "invalid index or size: indexing requires an array value");
             return 0;
         }
         i64 idx = node_b(at, node);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, idx, 3)) {
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, idx, 3, "E0344")) {
             return 0;
         }
         i64 elem = type_base(tyt, bt);
@@ -1030,24 +1120,28 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
     }
     if (k == 14) {
         if (sc.in_contract != 0) {
-            sema_fail(at, "enum constructors are not allowed in contracts");
+            i64 diag_off = node_f(at, node);
+            sema_fail(tt, at, diag_off, "E0333", "invalid contract: enum constructors are not allowed in contracts");
             return 0;
         }
         i64 tname = node_s1(at, node);
         i64 si = struct_find(st, tname);
         if (si < 0) {
-            sema_fail(at, "unknown enum type in constructor");
+            i64 diag_off = node_f(at, node);
+            sema_fail(tt, at, diag_off, "E0303", "unknown type: unknown enum type in constructor");
             return 0;
         }
         i64 tyid = slot_load[i64](st.ty, si);
         if (struct_is_enum(st, tyid) == 0) {
-            sema_fail(at, "constructor type is not an enum");
+            i64 diag_off = node_f(at, node);
+            sema_fail(tt, at, diag_off, "E0323", "invalid enum variant: constructor type is not an enum");
             return 0;
         }
         i64 vname = node_s2(at, node);
         i64 local = enum_variant_local_find(st, tyid, vname);
         if (local < 0) {
-            sema_fail(at, "unknown enum variant");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0323", "invalid enum variant: unknown enum variant");
             return 0;
         }
         i64 first = struct_entry_first(st, tyid);
@@ -1055,7 +1149,8 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         i64 argc = enum_variant_arity(st, vidx);
         i64 nargs = node_b(at, node);
         if (nargs != argc) {
-            sema_fail(at, "wrong number of enum constructor arguments");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0323", "invalid enum variant: wrong number of enum constructor arguments");
             return 0;
         }
         i64 start = node_a(at, node);
@@ -1063,7 +1158,7 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         while (ai < argc) {
             i64 arg = list_get(lt, start + ai);
             i64 pty = enum_variant_argtype(st, vidx, ai);
-            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, arg, pty)) {
+            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, arg, pty, "E0306")) {
                 return 0;
             }
             ai = ai + 1;
@@ -1073,7 +1168,8 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         node_set_ty(at, node, tyid);
         return tyid;
     }
-    sema_fail(at, "unsupported expression in bootstrap subset");
+    i64 diag_off = node_off(at, node);
+    sema_fail(tt, at, diag_off, "E0201", "unexpected token: unsupported expression in bootstrap subset");
     return 0;
 }
 
@@ -1084,12 +1180,14 @@ bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
         i64 name = node_s1(at, target);
         i64 slot = sema_lookup(sc, name);
         if (slot < 0) {
-            sema_fail(at, "assignment to undeclared variable");
+            i64 diag_off = node_off(at, target);
+            sema_fail(tt, at, diag_off, "E0310", "assignment to undeclared variable");
             return false;
         }
         i64 ty = sema_local_type(sc, slot);
         if (type_is_ref(type_kind(tyt, ty))) {
-            sema_fail(at, "cannot assign to a reference binding");
+            i64 diag_off = node_off(at, target);
+            sema_fail(tt, at, diag_off, "E0406", "cannot assign to reference");
             return false;
         }
         node_set_a(at, target, slot);
@@ -1099,7 +1197,8 @@ bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
     if (k == 8) {
         i64 base = node_a(at, target);
         if (node_kind(at, base) != 4) {
-            sema_fail(at, "field assignment base must be a variable");
+            i64 diag_off = node_off(at, target);
+            sema_fail(tt, at, diag_off, "E0322", "not a struct: field assignment base must be a variable");
             return false;
         }
         i64 bt = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, base);
@@ -1111,16 +1210,19 @@ bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
             bt = type_base(tyt, bt);
             bk = type_kind(tyt, bt);
         } else if (bk == 14) {
-            sema_fail(at, "mutation through an immutable reference");
+            i64 diag_off = node_f(at, target);
+            sema_fail(tt, at, diag_off, "E0404", "mutation through immutable reference");
             return false;
         }
         if (bk != 11) {
-            sema_fail(at, "field assignment on non-struct");
+            i64 diag_off = node_f(at, target);
+            sema_fail(tt, at, diag_off, "E0322", "not a struct: field assignment on non-struct");
             return false;
         }
         i64 fidx = struct_field_idx(st, bt, node_s1(at, target));
         if (fidx < 0) {
-            sema_fail(at, "unknown field in assignment");
+            i64 diag_off = node_off(at, target);
+            sema_fail(tt, at, diag_off, "E0320", "unknown field: unknown field in assignment");
             return false;
         }
         i64 fty = struct_field_type(st, bt, fidx);
@@ -1131,7 +1233,8 @@ bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
     if (k == 12) {
         i64 base = node_a(at, target);
         if (node_kind(at, base) != 4) {
-            sema_fail(at, "index assignment requires an array variable");
+            i64 diag_off = node_off(at, target);
+            sema_fail(tt, at, diag_off, "E0344", "invalid index or size: index assignment requires an array variable");
             return false;
         }
         i64 bt = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, base);
@@ -1139,11 +1242,12 @@ bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
             return false;
         }
         if (bt < 0 || type_kind(tyt, bt) != 12) {
-            sema_fail(at, "index assignment requires an array variable");
+            i64 diag_off = node_off(at, target);
+            sema_fail(tt, at, diag_off, "E0344", "invalid index or size: index assignment requires an array variable");
             return false;
         }
         i64 tindex = node_b(at, target);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, tindex, 3)) {
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, tindex, 3, "E0344")) {
             return false;
         }
         i64 elem = type_base(tyt, bt);
@@ -1153,7 +1257,8 @@ bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
     if (k == 6 && node_b(at, target) == 3) {
         i64 operand = node_a(at, target);
         if (node_kind(at, operand) != 4) {
-            sema_fail(at, "dereference assignment requires a reference parameter");
+            i64 diag_off = node_off(at, target);
+            sema_fail(tt, at, diag_off, "E0329", "invalid dereference: dereference assignment requires a reference parameter");
             return false;
         }
         i64 t = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, operand);
@@ -1162,18 +1267,21 @@ bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
         }
         i64 tk = type_kind(tyt, t);
         if (!type_is_ref(tk)) {
-            sema_fail(at, "dereference assignment requires a reference operand");
+            i64 diag_off = node_off(at, target);
+            sema_fail(tt, at, diag_off, "E0329", "invalid dereference: dereference assignment requires a reference operand");
             return false;
         }
         if (tk == 14) {
-            sema_fail(at, "mutation through an immutable reference");
+            i64 diag_off = node_off(at, target);
+            sema_fail(tt, at, diag_off, "E0404", "mutation through immutable reference");
             return false;
         }
         i64 inner = type_base(tyt, t);
         node_set_ty(at, target, inner);
         return true;
     }
-    sema_fail(at, "invalid assignment target");
+    i64 diag_off = node_off(at, target);
+    sema_fail(tt, at, diag_off, "E0311", "assignment type mismatch: invalid assignment target");
     return false;
 }
 
@@ -1181,7 +1289,8 @@ bool sema_match(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
     &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node) {
     i64 scrut = node_a(at, node);
     if (node_kind(at, scrut) != 4) {
-        sema_fail(at, "match scrutinee must be a local variable");
+        i64 diag_off = node_off(at, scrut);
+        sema_fail(tt, at, diag_off, "E0326", "invalid match: match scrutinee must be a local variable");
         return false;
     }
     i64 sty = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, scrut);
@@ -1189,7 +1298,8 @@ bool sema_match(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
         return false;
     }
     if (sty < 0 || type_kind(tyt, sty) != 15 || struct_is_enum(st, sty) == 0) {
-        sema_fail(at, "match scrutinee must have enum type");
+        i64 diag_off = node_off(at, scrut);
+        sema_fail(tt, at, diag_off, "E0326", "invalid match: match scrutinee must have enum type");
         return false;
     }
     i64 first = struct_entry_first(st, sty);
@@ -1208,19 +1318,22 @@ bool sema_match(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
     while (ai < acount) {
         i64 arm = list_get(lt, astart + ai);
         if (node_s1(at, arm) != ename) {
-            sema_fail(at, "match arm enum does not match scrutinee");
+            i64 diag_off = node_f(at, arm);
+            sema_fail(tt, at, diag_off, "E0323", "invalid enum variant: match arm enum does not match scrutinee");
             buf_free(covered);
             return false;
         }
         i64 vname = node_s2(at, arm);
         i64 local = enum_variant_local_find(st, sty, vname);
         if (local < 0) {
-            sema_fail(at, "unknown enum variant in match arm");
+            i64 diag_off = node_off(at, arm);
+            sema_fail(tt, at, diag_off, "E0323", "invalid enum variant: unknown enum variant in match arm");
             buf_free(covered);
             return false;
         }
         if (slot_load[i64](covered, local) != 0) {
-            sema_fail(at, "duplicate match arm");
+            i64 diag_off = node_off(at, arm);
+            sema_fail(tt, at, diag_off, "E0326", "invalid match: duplicate match arm");
             buf_free(covered);
             return false;
         }
@@ -1229,7 +1342,8 @@ bool sema_match(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
         i64 argc = enum_variant_arity(st, vidx);
         i64 nbind = node_d(at, arm);
         if (nbind != argc) {
-            sema_fail(at, "match arm binding count does not match payload");
+            i64 diag_off = node_off(at, arm);
+            sema_fail(tt, at, diag_off, "E0326", "invalid match: match arm binding count does not match payload");
             buf_free(covered);
             return false;
         }
@@ -1240,7 +1354,8 @@ bool sema_match(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
             i64 bj = 0;
             while (bj < bi) {
                 if (list_get(lt, bstart + bj) == bname) {
-                    sema_fail(at, "duplicate binding name in match arm");
+                    i64 diag_off = node_off(at, arm);
+                    sema_fail(tt, at, diag_off, "E0302", "duplicate declaration: duplicate binding name in match arm");
                     buf_free(covered);
                     return false;
                 }
@@ -1275,7 +1390,8 @@ bool sema_match(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
     ci = 0;
     while (ci < vcount) {
         if (slot_load[i64](covered, ci) == 0) {
-            sema_fail(at, "non-exhaustive match");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0325", "non-exhaustive match");
             buf_free(covered);
             return false;
         }
@@ -1310,16 +1426,18 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
     if (k == 21) {
         i64 ty = node_ty(at, node);
         if (!sema_type_ok_value(tyt, ty, 0)) {
-            sema_fail(at, "invalid local variable type");
+            i64 diag_off = node_f(at, node);
+            sema_fail(tt, at, diag_off, "E0319", "void is only valid as a function return type: invalid local variable type");
             return false;
         }
         i64 name = node_s1(at, node);
         if (sema_lookup_current(sc, name) >= 0) {
-            sema_fail(at, "duplicate local declaration");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0302", "duplicate declaration: duplicate local declaration");
             return false;
         }
         i64 init = node_a(at, node);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, init, ty)) {
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, init, ty, "E0304")) {
             return false;
         }
         i64 slot = sema_add_local(sc, name, ty);
@@ -1330,7 +1448,7 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         i64 cond = node_a(at, node);
         i64 then_s = node_b(at, node);
         i64 else_s = node_c(at, node);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cond, 1)) {
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cond, 1, "E0307")) {
             return false;
         }
         if (!sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, then_s)) {
@@ -1346,7 +1464,7 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
     if (k == 23) {
         i64 cond = node_a(at, node);
         i64 body = node_b(at, node);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cond, 1)) {
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cond, 1, "E0307")) {
             return false;
         }
         i64 cstart = node_c(at, node);
@@ -1361,7 +1479,7 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
             i64 ck = node_b(at, cn);
             i64 cexpr = node_a(at, cn);
             if (ck == 2) {
-                if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cexpr, 1)) {
+                if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cexpr, 1, "E0333")) {
                     sc.in_contract = prev_c;
                     sc.in_ensures = prev_e;
                     return false;
@@ -1375,7 +1493,7 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
                     return false;
                 }
                 if (t < 0) {
-                    sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, cexpr, 2);
+                    sema_coerce(ss, tt, tyt, st, ft, lt, at, sc, cexpr, 2, "E0333");
                     t = 2;
                 }
                 if (at.err != 0) {
@@ -1384,7 +1502,8 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
                     return false;
                 }
                 if (!type_is_int(type_kind(tyt, t))) {
-                    sema_fail(at, "decreases expression must have integer type");
+                    i64 diag_off = node_off(at, cexpr);
+                    sema_fail(tt, at, diag_off, "E0333", "invalid contract: decreases requires an integer expression");
                     sc.in_contract = prev_c;
                     sc.in_ensures = prev_e;
                     return false;
@@ -1412,7 +1531,7 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
                 return false;
             }
         }
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cond, 1)) {
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cond, 1, "E0307")) {
             sema_scope_exit(sc);
             return false;
         }
@@ -1429,21 +1548,24 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         i64 expr = node_a(at, node);
         if (sc.curret == 0) {
             if (expr >= 0) {
-                sema_fail(at, "void function cannot return a value");
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0308", "invalid return: void function cannot return a value");
                 return false;
             }
             return true;
         }
         if (expr < 0) {
-            sema_fail(at, "non-void function must return a value");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0308", "invalid return: non-void function must return a value");
             return false;
         }
         i64 want = sc.curret;
-        return sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, expr, want);
+        return sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, expr, want, "E0308");
     }
     if (k == 26 || k == 27) {
         if (sc.loops == 0) {
-            sema_fail(at, "break or continue outside loop");
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0309", "break or continue outside loop");
             return false;
         }
         return true;
@@ -1457,22 +1579,24 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         i64 op = node_c(at, node);
         if (op != 0) {
             if (!type_is_int(type_kind(tyt, ty))) {
-                sema_fail(at, "compound assignment requires an integer target");
+                i64 diag_off = node_f(at, node);
+                sema_fail(tt, at, diag_off, "E0314", "invalid operand type for operator: compound assignment requires an integer target");
                 return false;
             }
         }
         i64 rhs = node_b(at, node);
-        return sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, rhs, ty);
+        return sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, rhs, ty, "E0311");
     }
     if (k == 29) {
         i64 e = node_a(at, node);
-        sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, e, 0 - 1);
+        sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, e, 0 - 1, "E0304");
         if (at.err != 0) {
             return false;
         }
         i64 et = node_ty(at, e);
         if (et >= 0 && type_kind(tyt, et) == 16) {
-            sema_fail(at, "Thread expression must be bound and joined or detached");
+            i64 diag_off = sema_call_off(at, e);
+            sema_fail(tt, at, diag_off, "E0331", "invalid spawn or thread operation: Thread expression must be bound and joined or detached");
             return false;
         }
         return true;
@@ -1487,7 +1611,8 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         i64 ub = node_b(at, node);
         return sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, ub);
     }
-    sema_fail(at, "unsupported statement in bootstrap subset");
+    i64 diag_off = node_off(at, node);
+    sema_fail(tt, at, diag_off, "E0201", "unexpected token: unsupported statement in bootstrap subset");
     return false;
 }
 
@@ -1531,7 +1656,8 @@ bool sema_extern(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st
     &mut ListTab lt, &mut AstTab at, i64 fi) {
     i64 ret = slot_load[i64](ft.ret, fi);
     if (!sema_ffi_type_ok(tyt, st, ret, 1)) {
-        sema_fail(at, "extern return type is not C-compatible");
+        i64 diag_off = span_sub(ast_meta_get(at.retoff, fi));
+        sema_fail(tt, at, diag_off, "E0330", "invalid extern declaration: extern return type is not C-compatible");
         return false;
     }
     i64 pn = slot_load[i64](ft.pn, fi);
@@ -1539,7 +1665,8 @@ bool sema_extern(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st
     while (i < pn) {
         i64 pty = func_param_type(ft, fi, i);
         if (!sema_ffi_type_ok(tyt, st, pty, 0)) {
-            sema_fail(at, "extern parameter type is not C-compatible");
+            i64 diag_off = ast_meta_get(at.poff, slot_load[i64](ft.pfirst, fi) + i);
+            sema_fail(tt, at, diag_off, "E0330", "invalid extern declaration: extern parameter type is not C-compatible");
             return false;
         }
         i = i + 1;
@@ -1552,7 +1679,8 @@ bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab 
     i64 ret = slot_load[i64](ft.ret, fi);
     if (ret != 0) {
         if (!sema_type_ok_value(tyt, ret, 0)) {
-            sema_fail(at, "invalid function return type");
+            i64 diag_off = span_sub(ast_meta_get(at.retoff, fi));
+            sema_fail(tt, at, diag_off, "E0319", "void is only valid as a function return type: invalid function return type");
             return false;
         }
     }
@@ -1576,7 +1704,8 @@ bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab 
         i64 pname = func_param_name(ft, fi, i);
         i64 pty = func_param_type(ft, fi, i);
         if (!sema_type_ok_value(tyt, pty, 1)) {
-            sema_fail(at, "invalid parameter type");
+            i64 diag_off = ast_meta_get(at.poff, slot_load[i64](ft.pfirst, fi) + i);
+            sema_fail(tt, at, diag_off, "E0319", "void is only valid as a function return type: invalid parameter type");
             return false;
         }
         sema_add_local(&mut sc, pname, pty);
@@ -1597,7 +1726,7 @@ bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab 
             i64 cexpr = node_a(at, cn);
             sc.in_contract = 1;
             sc.in_ensures = ckind;
-            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, &mut sc, cexpr, 1)) {
+            if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, &mut sc, cexpr, 1, "E0333")) {
                 buf_free(sc.lname);
                 buf_free(sc.lty);
                 buf_free(sc.scopes);
@@ -1618,7 +1747,8 @@ bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab 
         if (s0 >= 0) {
             i64 sty = sema_local_type(&mut sc, s0);
             if (type_kind(tyt, sty) != 11) {
-                sema_fail(at, "drop target must be a struct");
+                i64 diag_off = ast_meta_get(at.poff, slot_load[i64](ft.pfirst, fi));
+                sema_fail(tt, at, diag_off, "E0349", "invalid drop declaration: drop target must be a struct");
                 buf_free(sc.lname);
                 buf_free(sc.lty);
                 buf_free(sc.scopes);
@@ -1679,11 +1809,13 @@ i64 sema_program(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st
                 "drop$")) {
                 i64 dty = func_param_type(ft, dfi, 0);
                 if (type_kind(tyt, dty) != 11 || struct_is_enum(st, dty) != 0) {
-                    sema_fail(at, "drop target must be a non-generic struct");
+                    i64 diag_off = ast_meta_get(at.poff, slot_load[i64](ft.pfirst, dfi));
+                    sema_fail(tt, at, diag_off, "E0349", "invalid drop declaration: drop target must be a non-generic struct");
                     return 0 - 1;
                 }
                 if (struct_drop_fn(st, dty) >= 0) {
-                    sema_fail(at, "duplicate drop declaration");
+                    i64 diag_off = ast_meta_get(at.poff, slot_load[i64](ft.pfirst, dfi));
+                    sema_fail(tt, at, diag_off, "E0349", "invalid drop declaration: duplicate drop declaration");
                     return 0 - 1;
                 }
                 struct_set_drop_fn(st, dty, dfi);
@@ -1706,7 +1838,7 @@ i64 sema_program(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st
                     i64 pty = enum_variant_argtype(st, vidx, ai);
                     i64 pk = type_kind(tyt, pty);
                     if (pk < 1 || pk > 6) {
-                        sema_fail(at, "enum payload type must be a Copy scalar");
+                        sema_fail(tt, at, 0 - 1, "E0328", "invalid field or payload type: enum payload type must be a Copy scalar");
                         return 0 - 1;
                     }
                     ai = ai + 1;
@@ -1718,15 +1850,18 @@ i64 sema_program(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st
                 i64 fty = slot_load[i64](st.ftype, ffirst + f);
                 i64 fk = type_kind(tyt, fty);
                 if (fk == 0) {
-                    sema_fail(at, "void is not a valid struct field type");
+                    i64 diag_off = ast_meta_get(at.foff, ffirst + f);
+                    sema_fail(tt, at, diag_off, "E0319", "void is only valid as a function return type");
                     return 0 - 1;
                 }
                 if (fk == 16) {
-                    sema_fail(at, "Thread is not a valid struct field type");
+                    i64 diag_off = ast_meta_get(at.foff, ffirst + f);
+                    sema_fail(tt, at, diag_off, "E0343", "invalid array or aggregate type: Thread cannot be stored in an aggregate");
                     return 0 - 1;
                 }
                 if (sema_type_has_drop(tyt, st, fty, 0)) {
-                    sema_fail(at, "drop types cannot be stored in aggregates");
+                    i64 diag_off = ast_meta_get(at.foff, ffirst + f);
+                    sema_fail(tt, at, diag_off, "E0349", "invalid drop declaration: drop types cannot be stored in aggregates");
                     return 0 - 1;
                 }
                 f = f + 1;
@@ -1740,7 +1875,9 @@ i64 sema_program(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st
         i64 name = slot_load[i64](ft.name, fi);
         i64 is_ext = slot_load[i64](ft.is_extern, fi);
         if (str_id_is(ss, name, "main") && is_ext != 0) {
-            sema_fail(at, "main must be a defined function");
+            i64 diag_off = span_main(ast_meta_get(at.retoff, fi));
+            sema_fail(tt, at, diag_off, "E0315",
+                "invalid main function: main must be a defined function");
             return 0 - 1;
         }
         if (is_ext != 0) {
@@ -1754,13 +1891,17 @@ i64 sema_program(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st
         }
         if (str_id_is(ss, name, "main") && is_ext == 0) {
             if (main_idx >= 0) {
-                sema_fail(at, "duplicate main function");
+                i64 diag_off = span_main(ast_meta_get(at.retoff, fi));
+                sema_fail(tt, at, diag_off, "E0302",
+                    "duplicate declaration: duplicate main function");
                 return 0 - 1;
             }
             i64 ret = slot_load[i64](ft.ret, fi);
             i64 pn = slot_load[i64](ft.pn, fi);
             if (ret != 2 || pn != 0) {
-                sema_fail(at, "main must be i32 main()");
+                i64 diag_off = span_main(ast_meta_get(at.retoff, fi));
+                sema_fail(tt, at, diag_off, "E0315",
+                    "invalid main function: main must be i32 main()");
                 return 0 - 1;
             }
             main_idx = fi;
@@ -1768,7 +1909,7 @@ i64 sema_program(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st
         fi = fi + 1;
     }
     if (main_idx < 0) {
-        sema_fail(at, "missing i32 main()");
+        sema_fail(tt, at, 0, "E0315", "invalid main function: missing main");
         return 0 - 1;
     }
     ft.main_idx = main_idx;

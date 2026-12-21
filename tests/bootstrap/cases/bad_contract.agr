@@ -1,3 +1,6 @@
+// bootstrap-expect-error: E0333
+// bootstrap-expect-span: 7:23
+// bootstrap-expect-message: invalid contract
 i32 helper(i32 x) {
     return x;
 }

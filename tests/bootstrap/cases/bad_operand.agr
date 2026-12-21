@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0314
+// bootstrap-expect-span: 6:14
+// bootstrap-expect-message: invalid operand type for operator
+i32 main() {
+    str s = "a";
+    return s + s;
+}

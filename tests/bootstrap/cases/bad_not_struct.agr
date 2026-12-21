@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0322
+// bootstrap-expect-span: 6:14
+// bootstrap-expect-message: not a struct
+i32 main() {
+    i32 x = 1;
+    return x.f;
+}

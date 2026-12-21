@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0106
+// bootstrap-expect-span: 5:13
+// bootstrap-expect-message: integer literal out of range
+i32 main() {
+    u64 x = 18446744073709551616;
+    return 0;
+}

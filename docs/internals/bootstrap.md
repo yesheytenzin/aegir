@@ -87,19 +87,53 @@ host `lang fmt --check`, `lang lint`, and `lang doc --check` also cover those
 modules. Subset conformance cases (`hello`, arithmetic, arrays/for, strings,
 nested structs, structs, os channels, stdlib subset, enums/`match`, contracts,
 spawn, `drop`/`unchecked`, compound assignment, scalar reference dereference,
-and native `extern "C"` interop through `extern_helper.c`) must match
-host stdout and exit status, with stage1/stage2 C byte-identical. Contract
-trap parity is checked for `R0006`–`R0009` against host exit status and the
-first stderr line; negative cases (`bad_type`, `bad_feature`, `bad_enum_match`,
-`bad_contract`, `bad_extern`, `bad_spawn`, `bad_spawn_send`, `bad_deref_immut`,
-`bad_deref_nonref`, `bad_drop_aggregate`, `bad_unchecked_empty`) must be
-rejected cleanly with no emitted C. Self-hosted errors report
-`langc: error: <message>` (module:line when available) with identical
-accept/reject behavior; full host diagnostic codes/spans remain normative.
-Subset compile metrics are printed by the lane: the bootstrap sources are
-~7.0k lines, generated C is ~41k lines, and stage builds run offline in a few
-seconds on a developer machine; host `make bench` performs the measured compile
-budget gate.
+scalar literal ranges, and native `extern "C"` interop through
+`extern_helper.c`) must match host stdout and exit status, with stage1/stage2 C
+byte-identical. Scalar literal range parity (`u64` max, `i64`/`i32` min) is
+covered by `tests/bootstrap/cases/literals_range.agr`. Contract trap parity is
+checked for `R0006`–`R0009` against host exit status and the first stderr line.
+
+Negative cases (`tests/bootstrap/cases/bad_*.agr`, 55 files) must be rejected
+cleanly with no emitted C and a deterministic diagnostic block; each carries
+`// bootstrap-expect-error: E####`, `// bootstrap-expect-span: L:C`, and
+`// bootstrap-expect-message: <base message>` directives (plus
+`// bootstrap-host-accepts` for subset-only rejections such as generic
+declarations). Self-hosted diagnostics use the host first-line form and
+1-based byte-column span rendering:
+
+```text
+<path>:<line>:<col>: error[E####]: <message>
+  <source line>
+  <caret prefix>^
+```
+
+`<message>` begins with the registered base message from
+`spec/diagnostics.md` (an optional `: <detail>` suffix may differ from the
+host). Rejection exits 1, writes nothing to stdout, and stage1/stage2 stderr is
+byte-identical. `make selfhost-test` also runs `lang check` on each invalid
+case and requires the host to report the same code, span, and base message
+(or, for `bootstrap-host-accepts`, requires the host to accept it). Covered
+codes: lexical `E0101`–`E0107`; syntax `E0201`–`E0205`; semantic
+`E0301`–`E0311`, `E0313`–`E0315`, `E0317`–`E0333`; module/array/drop/unchecked
+`E0341`–`E0344`, `E0349`, `E0350`; borrow/move `E0404`–`E0407`. Diagnostics
+without a source offset (e.g. unreadable module file) use
+`<path>: error[E####]: <message>`; CLI usage errors keep
+`langc: error: usage: ...` and exit 2.
+
+Remaining host-only diagnostic features: `E0000` internal-error rendering,
+`--json`, TTY colors/`--no-color`, help/notes/suggested fixes and structured
+fix ranges, lint warnings (`W####`), multi-span/secondary labels, and exact
+detail wording after a base message for some diagnostics. Host-only checks not
+implemented by the subset compiler include `E0312` missing return, `E0316`
+function name used as a value, `E0340` cyclic import, generic-syntax `E0342`
+errors beyond `slot_load`/`slot_store` type arguments, `E0347` removed syntax,
+`E0348` error propagation, `E0351` attributes, and package codes
+`E0345`/`E0346`. Some spans are approximated at the enclosing token where the
+bootstrap AST lacks finer provenance (e.g. duplicate match-arm binding reports
+the arm variant token). Subset compile metrics are printed by the lane: the
+bootstrap sources are ~7.6k lines, generated C is ~48k lines, and stage builds
+run offline in a few seconds on a developer machine; host `make bench` performs
+the measured compile budget gate.
 
 ## Language coverage after Phase 4 bootstrap work
 
@@ -122,11 +156,14 @@ self-hosted stages.
 
 Remaining language gaps: generics/type parameters (and therefore prelude
 `Option`/`Result`, `stdlib/core`, `stdlib/math`, `stdlib/text::string`,
-`stdlib/collections`), reference locals and returns, full diagnostic
-codes/spans, and move/borrow checking; scalar `*p` reads/writes through
-parameter references are now included (`tests/bootstrap/cases/deref_reference.agr`). Host tooling
-(`lang verify`, `fmt`, `lint`, `doc`, `test`, `lsp`, package commands) is not
-self-hosted.
+`stdlib/collections`), reference locals and returns, move/borrow checking, and
+the host-only diagnostic features listed above (JSON/colors/fixes/warnings,
+missing-return/cycle/generic-syntax/attribute checks, and exact detail wording).
+Diagnostic code/span/base-message parity for the implemented subset is covered
+by the 55 negative fixtures, and scalar `*p` reads/writes through parameter
+references are included (`tests/bootstrap/cases/deref_reference.agr`). Host
+tooling (`lang verify`, `fmt`, `lint`, `doc`, `test`, `lsp`, package commands)
+is not self-hosted.
 
 ## Host compiler retirement criteria (not yet met)
 

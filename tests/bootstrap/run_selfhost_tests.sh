@@ -97,6 +97,7 @@ run_case eval_order tests/bootstrap/cases/eval_order.agr
 run_case drop_unchecked tests/bootstrap/cases/drop_unchecked.agr
 run_case drop_moves tests/bootstrap/cases/drop_moves.agr
 run_case deref_reference tests/bootstrap/cases/deref_reference.agr
+run_case literals_range tests/bootstrap/cases/literals_range.agr
 
 # Native FFI parity: extern "C" calls through a C helper object. Host uses
 # `lang build --link`; stages emit C that links the same object.
@@ -164,20 +165,72 @@ for spec in "requires_fail tests/conformance/contracts/requires_fail.agr R0006" 
     done
 done
 
-# Negative subset behavior: both stages reject invalid input cleanly.
-for bad in bad_type bad_feature bad_enum_match bad_contract bad_extern bad_spawn bad_spawn_send bad_deref_immut bad_deref_nonref bad_drop_aggregate bad_unchecked_empty; do
+# Negative subset behavior: both stages reject invalid input cleanly with the
+# host diagnostic code, 1-based line:col span, and registered base message.
+# Each bad_*.agr carries:
+#   // bootstrap-expect-error: E####
+#   // bootstrap-expect-span: L:C
+#   // bootstrap-expect-message: <registered base message>
+# and optionally // bootstrap-host-accepts for subset-only rejections (the
+# host accepts the construct, e.g. generics, but the bootstrap subset does not).
+for file in tests/bootstrap/cases/bad_*.agr; do
+    name=$(basename "$file" .agr)
+    code=$(sed -n 's|^// bootstrap-expect-error: ||p' "$file" | head -n1)
+    span=$(sed -n 's|^// bootstrap-expect-span: ||p' "$file" | head -n1)
+    base=$(sed -n 's|^// bootstrap-expect-message: ||p' "$file" | head -n1)
+    if [ -z "$code" ] || [ -z "$span" ] || [ -z "$base" ]; then
+        fail "$name-directives" "missing bootstrap-expect-* directives"
+        continue
+    fi
+    prefix="$file:$span: error[$code]: $base"
+    host_accepts=0
+    if grep -q '^// bootstrap-host-accepts$' "$file"; then
+        host_accepts=1
+    fi
+    set +e
+    "$LANG_BIN" check "$file" > "$TMP/$name.host.out" 2> "$TMP/$name.host.err"
+    host_rc=$?
+    set -e
+    if [ "$host_accepts" -eq 0 ]; then
+        if [ "$host_rc" = "0" ]; then
+            fail "$name-host-reject" "host accepted invalid subset case"
+        elif [ -s "$TMP/$name.host.out" ]; then
+            fail "$name-host-reject" "host wrote stdout on rejection"
+        elif ! head -n1 "$TMP/$name.host.err" | grep -qF "$prefix"; then
+            fail "$name-host-reject" "host diagnostic differs: $(head -n1 "$TMP/$name.host.err")"
+        else
+            pass "$name-host-diagnostic"
+        fi
+    else
+        if [ "$host_rc" != "0" ]; then
+            fail "$name-host-accepts" "host rejected subset-only case: $(head -n1 "$TMP/$name.host.err")"
+        else
+            pass "$name-host-accepts"
+        fi
+    fi
     for stage in 1 2; do
         if [ "$stage" = "1" ]; then compiler="$STAGE1"; else compiler="$STAGE2"; fi
         set +e
-        "$compiler" "tests/bootstrap/cases/$bad.agr" stdlib > "$TMP/$bad.stage$stage.c" 2> "$TMP/$bad.stage$stage.err"
+        "$compiler" "$file" stdlib > "$TMP/$name.stage$stage.c" 2> "$TMP/$name.stage$stage.err"
         rc=$?
         set -e
-        if [ "$rc" != "0" ] && [ ! -s "$TMP/$bad.stage$stage.c" ] && grep -q "error" "$TMP/$bad.stage$stage.err"; then
-            pass "$bad-stage$stage"
+        if [ "$rc" = "0" ]; then
+            fail "$name-stage$stage" "expected nonzero exit"
+        elif [ -s "$TMP/$name.stage$stage.c" ]; then
+            fail "$name-stage$stage" "emitted C on rejection"
+        elif ! head -n1 "$TMP/$name.stage$stage.err" | grep -qF "$prefix"; then
+            fail "$name-stage$stage" "diagnostic differs: $(head -n1 "$TMP/$name.stage$stage.err")"
+        elif [ "$(wc -l < "$TMP/$name.stage$stage.err")" -ne 3 ]; then
+            fail "$name-stage$stage" "expected 3-line diagnostic block"
         else
-            fail "$bad-stage$stage" "rc=$rc err=$(head -1 "$TMP/$bad.stage$stage.err")"
+            pass "$name-stage$stage"
         fi
     done
+    if [ -f "$TMP/$name.stage1.err" ] && [ -f "$TMP/$name.stage2.err" ] && cmp -s "$TMP/$name.stage1.err" "$TMP/$name.stage2.err"; then
+        pass "$name-stage-diagnostic-parity"
+    else
+        fail "$name-stage-diagnostic-parity" "stage1/stage2 diagnostics differ"
+    fi
 done
 
 # Dual stdlib compilation: supported stdlib modules format/lint/doc under the
@@ -206,7 +259,8 @@ for stage in 1 2; do
                    tests/bootstrap/cases/eval_order.agr \
                    tests/bootstrap/cases/drop_unchecked.agr \
                    tests/bootstrap/cases/drop_moves.agr \
-                   tests/bootstrap/cases/deref_reference.agr; do
+                   tests/bootstrap/cases/deref_reference.agr \
+                   tests/bootstrap/cases/literals_range.agr; do
         "$compiler" "$detfile" stdlib > "$TMP/det$stage.a"
         "$compiler" "$detfile" stdlib > "$TMP/det$stage.b"
         if ! cmp -s "$TMP/det$stage.a" "$TMP/det$stage.b"; then

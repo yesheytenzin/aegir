@@ -1,0 +1,14 @@
+// bootstrap-expect-error: E0326
+// bootstrap-expect-span: 11:12
+// bootstrap-expect-message: invalid match
+enum E {
+    A
+}
+i32 main() {
+    E e = E::A;
+    match (e) {
+        E::A => { }
+        E::A => { }
+    }
+    return 0;
+}

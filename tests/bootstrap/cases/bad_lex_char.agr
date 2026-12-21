@@ -1,0 +1,6 @@
+// bootstrap-expect-error: E0101
+// bootstrap-expect-span: 5:5
+// bootstrap-expect-message: invalid character
+i32 main() {
+    $ return 0;
+}
