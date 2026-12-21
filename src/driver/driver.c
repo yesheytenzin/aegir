@@ -747,6 +747,52 @@ static bool ensure_parent_dirs(const char *path) {
     return true;
 }
 
+static bool write_generated_c_file(const char *path, const char *data,
+                                   size_t len) {
+    static const char prefix[] = "#line 1 \"/aegir-generated.c\"\n";
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    bool ok = true;
+    size_t off = 0;
+    if (fd < 0) {
+        return false;
+    }
+    while (off < sizeof(prefix) - 1u) {
+        ssize_t n = write(fd, prefix + off, sizeof(prefix) - 1u - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            ok = false;
+            break;
+        }
+        if (n == 0) {
+            ok = false;
+            break;
+        }
+        off += (size_t)n;
+    }
+    off = 0;
+    while (ok && off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            ok = false;
+            break;
+        }
+        if (n == 0) {
+            ok = false;
+            break;
+        }
+        off += (size_t)n;
+    }
+    if (close(fd) != 0) {
+        ok = false;
+    }
+    return ok;
+}
+
 static bool write_file(const char *path, const char *data, size_t len) {
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     bool ok = true;
@@ -967,6 +1013,20 @@ static char *cc_include_dir_arg(const char *include_dir) {
     return xstrdup(include_dir);
 }
 
+static char *path_absolute_copy(const char *path) {
+    char cwd[PATH_MAX];
+    if (path == NULL) {
+        return NULL;
+    }
+    if (path[0] == '/') {
+        return xstrdup(path);
+    }
+    if (getcwd(cwd, sizeof(cwd)) == NULL) {
+        return xstrdup(path);
+    }
+    return path_join(cwd, path);
+}
+
 static char *flag_with_path(const char *flag, const char *path) {
     size_t need = strlen(flag) + strlen(path) + 1u;
     char *out = (char *)xmalloc_or_fatal(need);
@@ -1055,12 +1115,15 @@ static void append_cc_feature_args(char *argv[], int *n, const BuildOptions *bo,
         argv[(*n)++] = xstrdup("-flto");
     }
     if (bo->pgo_generate != NULL && bo->pgo_generate[0] != '\0') {
-        argv[(*n)++] = flag_with_path("-fprofile-generate=",
-                                      bo->pgo_generate);
+        char *pgo_gen_abs = path_absolute_copy(bo->pgo_generate);
+        argv[(*n)++] = flag_with_path("-fprofile-generate=", pgo_gen_abs);
+        free(pgo_gen_abs);
         argv[(*n)++] = flag_with_path("-fprofile-prefix-path=", tmpdir);
     }
     if (compile && bo->pgo_use != NULL && bo->pgo_use[0] != '\0') {
-        argv[(*n)++] = flag_with_path("-fprofile-use=", bo->pgo_use);
+        char *pgo_use_abs = path_absolute_copy(bo->pgo_use);
+        argv[(*n)++] = flag_with_path("-fprofile-use=", pgo_use_abs);
+        free(pgo_use_abs);
         argv[(*n)++] = flag_with_path("-fprofile-prefix-path=", tmpdir);
         argv[(*n)++] = xstrdup("-fprofile-correction");
     }
@@ -1153,14 +1216,14 @@ static int invoke_cc_link(const char *obj_path, const char *out_path,
     argv[n++] = xstrdup("-fsanitize=thread");
 #endif
     append_cc_feature_args(argv, &n, bo, tmpdir, false);
-    argv[n++] = xstrdup(obj_path);
+    argv[n++] = path_absolute_copy(obj_path);
     if (rt_lib != NULL) {
-        argv[n++] = xstrdup(rt_lib);
+        argv[n++] = path_absolute_copy(rt_lib);
     } else {
-        argv[n++] = xstrdup(rt_src);
+        argv[n++] = path_absolute_copy(rt_src);
     }
     for (i = 0; (size_t)i < nlinks && n < MAX_ARGS - 6; i++) {
-        argv[n++] = xstrdup(links[i]);
+        argv[n++] = path_absolute_copy(links[i]);
     }
     argv[n++] = xstrdup("-pthread");
     argv[n++] = xstrdup("-o");
@@ -2517,7 +2580,7 @@ static int build_native(BuildOptions *bo, bool run_after,
         }
         gen_c = path_join(tmpdir, "gen.c");
         gen_obj = path_join(tmpdir, "gen.o");
-        if (!write_file(gen_c, c_text, c_len)) {
+        if (!write_generated_c_file(gen_c, c_text, c_len)) {
             err_str("lang: error: cannot write generated C\n");
             goto done;
         }
@@ -2542,7 +2605,6 @@ static int build_native(BuildOptions *bo, bool run_after,
             }
         }
         out_path = path_join(tmpdir, "aegir_prog");
-        out_tmp = path_join(tmpdir, "aegir_prog.tmp");
     } else {
         out_path = bo->output != NULL ? xstrdup(bo->output)
                                       : default_output_path(bo->input,
