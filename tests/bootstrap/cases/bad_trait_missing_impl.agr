@@ -1,0 +1,6 @@
+// bootstrap-expect-error: E0363
+// bootstrap-expect-span: 6:26
+// bootstrap-expect-message: unsatisfied trait bound
+trait Show { str show(Self v); }
+str f[T: Show](T x) { return x.show(); }
+i32 main() { print_str(f[i32](1)); return 0; }

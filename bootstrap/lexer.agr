@@ -13,6 +13,7 @@
 //   78 drop 79 unchecked
 //   80 ? 81 @
 //   82 const 83 loop 84 do 85 goto 86 pub
+//   87 trait 88 impl 89 fn
 
 import common;
 
@@ -148,6 +149,15 @@ pub i64 lex_keyword(str s) {
     }
     if (str_eq(s, "pub")) {
         return 86;
+    }
+    if (str_eq(s, "trait")) {
+        return 87;
+    }
+    if (str_eq(s, "impl")) {
+        return 88;
+    }
+    if (str_eq(s, "fn")) {
+        return 89;
     }
     return 1;
 }

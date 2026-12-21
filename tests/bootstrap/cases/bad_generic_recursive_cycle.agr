@@ -1,0 +1,8 @@
+// bootstrap-expect-error: E0328
+// bootstrap-expect-span: 4:17
+// bootstrap-expect-message: invalid field or payload type
+struct Bad[T] { Bad[T] next; }
+i32 f(Bad[i32] b) { return 0; }
+i32 main() {
+    return 0;
+}

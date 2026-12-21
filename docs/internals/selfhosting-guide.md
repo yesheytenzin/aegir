@@ -29,34 +29,36 @@ keeping spec, host, bootstrap, tests, and docs in lockstep.
 
 | Stage | File | Notes |
 |---|---|---|
-| shared tables/helpers | `bootstrap/common.agr` | Flat structs with `buf`/`str` fields (<=16 fields), node/type/string tables, enum/variant tables, contract/old-snapshot ranges, `num_str`, builtin names |
-| lexer | `bootstrap/lexer.agr` | Keyword/operator/punctuation token kinds, predeclared `Thread`/`buf`; identifiers and decoded string literals interned in `StrTab`; token arrays in `TokTab` |
-| parser | `bootstrap/parser.agr` | Recursive descent with `Cursor`; AST nodes as parallel columns in `AstTab`; child/name/contract lists in `ListTab`; enums/match, contracts, `extern "C"`, `spawn`, and enum constructors; imports must precede declarations |
-| sema | `bootstrap/sema.agr` | Scopes/slots and packed reference/move state in `SemaCtx`; type checks, literal coercion, struct/enum/field/ref/array/call/spawn/extern/contract resolution, borrow/lifetime/move conflict checks, exhaustive match and Send checks; unsupported constructs fail cleanly |
-| C backend | `bootstrap/codegen.agr` | Typed union temporaries (`ag_val ag_tN`), deterministic `if`/`goto` control flow (short-circuit, `for`/`while` continue/step, contract checks and loop measures), enum tagged unions, extern prototypes/calls, spawn trampolines, bounds checks, builtins via `librt` |
-| CLI/loader | `bootstrap/main.agr` | `langc <entry.agr> [stdlib-root]`; module resolution/dedup; emits C to stdout |
+| shared tables/helpers | `bootstrap/common.agr` | Flat structs with `buf`/`str` fields (<=16 fields), node/type/string tables, enum/variant tables, generic/trait/impl/monomorphization metadata in `TypeTab.gen`, contract/old-snapshot ranges, `num_str`, builtin names |
+| lexer | `bootstrap/lexer.agr` | Keyword/operator/punctuation token kinds (including `pub`/`trait`/`impl`/`fn`; token kinds `pub`=86, `trait`=87, `impl`=88, `fn`=89), predeclared `Thread`/`buf`; identifiers and decoded string literals interned in `StrTab`; token arrays in `TokTab` |
+| parser | `bootstrap/parser.agr` | Recursive descent with `Cursor` and active type-parameter scope; AST nodes as parallel columns in `AstTab`; child/name/contract/type-arg lists in `ListTab`; generics/bounds, traits/impls, method calls, enums/match, contracts, `extern "C"`, `spawn`, and enum constructors; imports must precede declarations |
+| sema | `bootstrap/sema.agr` | Scopes/slots and packed reference/move state in `SemaCtx`; type checks, literal coercion, generic instantiations and cached monomorphization, AST clone/substitution for generic bodies, trait/supertrait bound solving and coherence, static method dispatch, Option/Result `?` propagation, struct/enum/field/ref/array/call/spawn/extern/contract resolution, borrow/lifetime/move conflict checks, exhaustive match and Send checks; unsupported constructs fail cleanly |
+| C backend | `bootstrap/codegen.agr` | Typed union temporaries (`ag_val ag_tN`), deterministic `if`/`goto` control flow (short-circuit, `for`/`while` continue/step, contract checks and loop measures), dependency-ordered aggregate typedefs, enum tagged unions, generic function/method instances, `slot_get_opt`/`slot_try_push` and Result `?` early returns, extern prototypes/calls, spawn trampolines, bounds checks, builtins via `librt` |
+| CLI/loader | `bootstrap/main.agr` | `langc <entry.agr> [stdlib-root]`; module resolution/dedup, auto-loads `stdlib/prelude.agr`; emits C to stdout |
 
 Constraints when editing `bootstrap/`:
 
 * The source must stay within the bootstrap subset (`spec/bootstrap.md`
-  §19.1): no generics/type parameters, reference fields/payloads or stored
-  references in aggregates (accepted by the host compiler, outside the
-  bootstrap subset), `loop`/`do ... while`, loop labels/labeled jumps,
-  `defer`, `for` loop contracts, mutable globals (including runtime
-  initialization, scalar/float/str/handle/aggregate/array/reference storage,
-  drop cleanup, restricted borrows and reference aliases), generic/contract-
-  bearing prototypes, and static traits/impls/bounds/method calls (host-only;
-  all mutable globals, non-extern prototypes, traits, and generic constraints
-  remain host-only), module/block-scope
-  constants, bitwise/shift
-  operators, floats, or closures. Contracts, enums/`match`, value-only
-  `extern "C"`, `spawn`/`Thread`, `drop`/`unchecked`, compound assignment,
-  reference locals/borrows, non-escaping reference returns, and borrow/move
-  conflict checks are available to compiled programs and may be used by the
-  compiler source, although the current source stays conservative. Use `buf`
-  buffers for dynamic scratch, flat structs (<=16 fields) for state, `&mut`
-  refs as parameters (or lexically scoped reference locals when needed), and
-  explicit types/initializers.
+  §19.1). The subset supports contracts, enums/`match`, value-only `extern
+  "C"`, `spawn`/`Thread`, `drop`/`unchecked`, compound assignment, reference
+  locals/borrows, non-escaping reference returns, borrow/move conflict checks,
+  explicit generic type parameters with monomorphization, static traits/impls/
+  bounds/method dispatch, prelude Option/Result with `?` propagation, and the
+  generic `core`/`math`/`text::string`/`collections` stdlib subset. It does not
+  include reference fields/payloads or stored references in aggregates,
+  inhabited recursive aggregates/boxed layout, `loop`/`do ... while`, loop
+  labels/labeled jumps, `defer`, `for` loop contracts, runtime-initialized/
+  non-scalar mutable globals, non-extern prototypes or explicit `global`
+  declarations, generic/contract-bearing prototypes, module/block-scope
+  constants, bitwise/shift operators, floats, closures, `goto`/general labels,
+  match extensions/non-local scrutinees, error values/typed exceptions, the
+  concurrency extension (`chan[T]`/`mutex[T]`/`atomic[T]` payloads, ordering/
+  fence builtins, `select`, `scope`, `async`/`await`), valid `@repr(c)`
+  attribute acceptance, or host module privacy/`E0371` enforcement. The current
+  compiler source stays conservative and uses only simple non-generic structs/
+  functions/contracts, `buf` buffers for dynamic scratch, flat structs (<=16
+  fields) for state, `&mut` refs as parameters (or lexically scoped reference
+  locals when needed), and explicit types/initializers.
 * Keep the host compiler build warning-free and `lang fmt --check`/`lang lint`
   clean on `bootstrap/*.agr`; run those checks in `make gate`.
 * Do not add compiler-private C helpers: use documented builtins/librt. Any
@@ -67,15 +69,20 @@ Constraints when editing `bootstrap/`:
 
 ## Dual stdlib and parity
 
-`tests/bootstrap/cases/stdlib_subset.agr` imports the supported stdlib subset
-modules (`io`, `testing`, `os`). `make selfhost-test` compiles/runs it under
+`tests/bootstrap/cases/stdlib_subset.agr` and
+`tests/bootstrap/cases/stdlib_generics.agr` import the supported stdlib subset
+modules (`prelude`, `io`, `testing`, `os`, `core`, `math`, `text::string`, and
+`collections/{vec,map,set}`). `make selfhost-test` compiles/runs them under
 stage1 and stage2, compares emitted C, and checks host fmt/lint/doc. Additional
-parity cases cover enums/match, contracts (including trap-code parity),
-`spawn`, `drop`/`unchecked`, compound assignment, reference locals/returns,
-borrow and move conflicts, scalar reference dereference, native `extern "C"`
-interop, negative rejection (including invalid dereference/borrow/drop-aggregate/
-unchecked cases), and deterministic C emission. To expand std support, first ensure the module uses only subset
-features, then add it to the dual compile/check matrix and update
-`spec/bootstrap.md` §19.4 and `docs/internals/bootstrap.md` (honestly noting
-unsupported modules such as generics-heavy `core`/prelude/collections and
-`math`/`text::string` that depend on generic `Option`).
+parity cases cover generics/monomorphization, trait bounds/supertraits/
+dispatch, prelude Option/Result and `?` propagation, collections, enums/match,
+contracts (including trap-code parity), `spawn`, `drop`/`unchecked`, compound
+assignment, reference locals/returns, borrow and move conflicts, scalar
+reference dereference, native `extern "C"` interop, negative rejection
+(including invalid dereference/borrow/drop-aggregate/unchecked/trait/generic
+cases), and deterministic C emission. To expand std support, first ensure the
+module uses only subset features, then add it to the dual compile/check matrix
+and update `spec/bootstrap.md` §19.4 and `docs/internals/bootstrap.md` (honestly
+noting unsupported modules/features such as inhabited recursive aggregates,
+reference storage, constants, floats, match extensions, and interpolation).
+Modules may rely on the auto-loaded prelude `Option`/`Result`.

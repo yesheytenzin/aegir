@@ -143,6 +143,33 @@ All notable changes to Aegir are documented here. Versions use
   verifier/analyzer/optimizer/proof, formatter/LSP/lint/doc/pkg
   interfaces/artifacts/tree-sitter/editors, spec/grammar/features/budgets/
   diagnostics/docs, and conformance/Tsan tests. Runtime ABI bumps to 6.
+- Bootstrap Phase 4 generics/prelude/collections closure: `bootstrap/` now
+  implements explicit generic type parameters (up to 8 per declaration with
+  `P: Trait + ...` bounds) on structs, enums, functions, implementations, and
+  methods; deterministic cached monomorphization with depth-32 rejection
+  (`E0343`), type substitution into signatures/fields/payloads/contracts and
+  deep-cloned generic function/method bodies; static traits with supertraits,
+  `Self` method declarations, signature matching after `Self`/parameter
+  substitution, coherence/unification overlap rejection, concrete and symbolic
+  target-bound checking, and direct static method dispatch (`E0362`–`E0367`
+  host code/span/base-message parity); auto-loaded `stdlib/prelude.agr`
+  providing `Option[T]`/`Result[T,E]` and all host prelude helpers; valid
+  postfix `?` Result propagation with operand consumption and early
+  return/ensures/drop cleanup; new `slot_get_opt[T]`/`slot_try_push[T]`
+  builtins; and compilation/parity for the generic stdlib subset
+  `core`/`math`/`text::string`/`collections/{vec,map,set}`. Updated lexer
+  (`pub`/`trait`/`impl`/`fn` reserved keywords; token kinds `pub`=86, `trait`=87,
+  `impl`=88, `fn`=89 merged with HEAD), parser (generic args/type-parameter
+  scopes, trait/impl/method syntax, method-call postfix), sema, C backend
+  (dependency-ordered aggregate typedefs, generic instances, method calls,
+  Result early returns, slot option intrinsics), tests (`generics_prelude`,
+  `stdlib_generics`, generic/trait/stdlib conformance parity, 18 new negative
+  fixtures covering E0328/E0348/E0349/E0362–E0367; removed obsolete
+  `bad_feature`), and `spec/bootstrap.md`/`docs/internals/bootstrap.md`/
+  selfhosting guide/features/production-plan docs. Inhabited recursive
+  aggregates/boxed layout remain outside the bootstrap subset and are rejected
+  cleanly with `E0328`; host tooling/other deferred surfaces remain host-side.
+
 - Recursive aggregate definitions (`deferred.recursive_aggregates`,
   narrowed to trait/interface bounds only): user `struct`/`enum` types may
   participate in direct, mutual, and generic by-value recursion when the

@@ -1,0 +1,5 @@
+// bootstrap-expect-error: E0362
+// bootstrap-expect-span: 4:15
+// bootstrap-expect-message: invalid trait declaration
+struct Box[T: Nope] { T value; }
+i32 main() { return 0; }

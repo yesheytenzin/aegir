@@ -54,17 +54,23 @@ Known production gaps from the M5 evaluation:
   HTTPS/TLS CA pin/bearer auth, bounded redirects, cache `.sha256` sidecars and
   offline tree-hash verification, deterministic lock/vendor/offline/audit),
   deterministic semver, checksums/signatures, explicit `pub` module
-  privacy/exports (`E0368`, `pub`-only package interfaces), per-package
+  privacy/exports (`E0371`, `pub`-only package interfaces), per-package
   interfaces/artifacts, monomorphization caching, parallel DAG builds, and
   explicit rejection of arbitrary/declarative build scripts and hooks
   (`E0345`); publisher/advisory registry APIs, semver `||` unions,
   distributed caches, and full-language self-hosting remain deferred.
 - The bootstrap compiler covers a subset and now emits host diagnostic codes
-  and spans for detected errors; full-language self-hosting (generics/prelude/
-  collections; the bootstrap subset also rejects reference fields/payloads and
-  aggregate reference storage, which the host accepts), tools/LSP/verify on
-  stage1/stage2, and host-compiler retirement remain
-  deferred.
+  and spans for detected errors; it implements explicit generics/type
+  parameters with monomorphization, static traits/bounds/dispatch, the
+  auto-loaded prelude Option/Result with `?` propagation, and the generic
+  `core`/`math`/`text::string`/`collections` stdlib subset. Full-language
+  self-hosting (inhabited recursive aggregates/boxed layout, reference
+  fields/payloads and aggregate reference storage, module/block constants,
+  non-extern prototypes/globals and runtime-initialized mutable globals,
+  floats, match/interpolation/loop/defer/goto forms, error values/typed
+  exceptions, the concurrency extension with `E0372`/`E0373`, module privacy/
+  `E0371` enforcement, tools/LSP/verify/package commands on stage1/stage2),
+  and host-compiler retirement remain deferred.
 - Verification is bounded to the supported linear/bool fragment; unsupported
   formulas return `unknown`.
 - The original benchmark gate used a 10 ms absolute floor and tiny workloads
@@ -345,7 +351,7 @@ with optional CA pin and bearer auth from env/bounded token file via transient
 0600 curl config, bounds/redirect-scheme policy, `.sha256` index/archive cache
 sidecars, refresh and atomic rollback, offline locked tree-hash verification,
 deterministic lock/vendor/offline/audit integration), explicit `pub` module
-privacy/exports (`E0368`, pub-only interface descriptors, `pub` parsed/skipped
+privacy/exports (`E0371`, pub-only interface descriptors, `pub` parsed/skipped
 by the bootstrap subset), and the normative no-build-script policy (all
 `build`/`scripts`/`hooks` keys and tables rejected `E0345` with security
 non-execution tests). Remaining Phase 3 work is frontend throughput (item 3)
@@ -400,14 +406,21 @@ without claiming completion:
   reference locals, non-escaping reference returns, borrow/lifetime and
   move-state conflict checks (`E0401`–`E0408`), dereference reads/writes,
   host-accepts rejection for `defer`/`for` contracts and restricted
-  globals/prototypes, and host diagnostic codes/spans for detected errors;
-  parity tests cover host output/exit status, trap codes, extern C helper
-  interop, negative rejection, diagnostics, determinism, and stage1/stage2
-  byte-identical C;
+  globals/prototypes, explicit generics/type parameters and monomorphization,
+  static traits/bounds/supertraits/method dispatch, auto-loaded prelude
+  Option/Result with valid `?` propagation, generic core/math/string/
+  collections stdlib subset, and host diagnostic codes/spans for detected
+  errors; parity tests cover host output/exit status, trap codes, extern C
+  helper interop, negative rejection, diagnostics, determinism, and
+  stage1/stage2 byte-identical C;
   stage1/stage2/stage3 fixpoint and stage2/stage3 binary equality remain
   enforced. Host retirement criteria (1), (2), and (4) remain unmet
-  (generics/prelude/collections, bootstrap-subset reference storage, full
-  diagnostics/tool parity, no self-built releases);
+  (inhabited recursive aggregates/boxed layout, reference fields/payloads and
+  aggregate reference storage, constants/prototypes/globals, runtime-
+  initialized mutable globals, floats, match/interpolation/loop/defer/goto
+  forms, error values/typed exceptions, the concurrency extension with
+  `E0372`/`E0373`, module privacy/`E0371` enforcement, full diagnostics/tool
+  parity, no self-built releases);
   criterion (3) is partial (pinned stage0→stage1→stage2→stage3 reproducible,
   stage0 still from host compiler); criterion (5) rollback plan is documented.
   Exact evidence is in `spec/bootstrap.md` §19.5 and

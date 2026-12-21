@@ -1,0 +1,5 @@
+// bootstrap-expect-error: E0365
+// bootstrap-expect-span: 4:6
+// bootstrap-expect-message: invalid trait implementation or method
+impl Nope for i32 { }
+i32 main() { return 0; }

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Self-hosting parity tests: host vs stage1 vs stage2 on the documented
-# bootstrap subset, plus dual stdlib compilation (io, testing, os).
+# bootstrap subset, plus dual stdlib compilation (prelude, io, testing, os,
+# core, math, text::string, and collections).
 # Usage: run_selfhost_tests.sh [--cfg release]
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -105,6 +106,16 @@ run_case ref_locals tests/bootstrap/cases/ref_locals.agr
 run_case ref_returns tests/bootstrap/cases/ref_returns.agr
 run_case literals_range tests/bootstrap/cases/literals_range.agr
 run_case generic_slot_syntax tests/bootstrap/cases/generic_slot_syntax.agr
+run_case generics_prelude tests/bootstrap/cases/generics_prelude.agr
+run_case stdlib_generics tests/bootstrap/cases/stdlib_generics.agr
+run_case generics_option_result tests/conformance/m4/generics_option_result.agr
+run_case traits_basic tests/conformance/semantics/traits_basic.agr
+run_case trait_generic_bounds tests/conformance/semantics/trait_generic_bounds.agr
+run_case trait_move_dispatch tests/conformance/semantics/trait_move_dispatch.agr
+run_case drop_raii tests/conformance/memory/drop_raii.agr
+run_case stdlib_vec tests/conformance/stdlib/vec.agr
+run_case stdlib_map_set tests/conformance/stdlib/map_set.agr
+run_case stdlib_string_math tests/conformance/stdlib/string_math.agr
 
 # Native FFI parity: extern "C" calls through a C helper object. Host uses
 # `lang build --link`; stages emit C that links the same object.
@@ -247,7 +258,10 @@ done
 # Dual stdlib compilation: supported stdlib modules format/lint/doc under the
 # host toolchain and compile through both self-hosted stages above (the
 # stdlib_subset case imports the actual stdlib/io, stdlib/testing, stdlib/os).
-for f in stdlib/io/mod.agr stdlib/testing/mod.agr stdlib/os/mod.agr; do
+for f in stdlib/io/mod.agr stdlib/testing/mod.agr stdlib/os/mod.agr \
+         stdlib/core/mod.agr stdlib/math/mod.agr stdlib/text/string.agr \
+         stdlib/collections/vec.agr stdlib/collections/map.agr \
+         stdlib/collections/set.agr stdlib/prelude.agr; do
     if "$LANG_BIN" fmt --check "$f" >/dev/null 2>&1 && "$LANG_BIN" lint "$f" >/dev/null 2>&1; then
         pass "dual-stdlib-host-$(basename "$(dirname "$f")")"
     else
@@ -274,7 +288,17 @@ for stage in 1 2; do
                    tests/bootstrap/cases/ref_locals.agr \
                    tests/bootstrap/cases/ref_returns.agr \
                    tests/bootstrap/cases/literals_range.agr \
-                   tests/bootstrap/cases/generic_slot_syntax.agr; do
+                   tests/bootstrap/cases/generic_slot_syntax.agr \
+                   tests/bootstrap/cases/generics_prelude.agr \
+                   tests/bootstrap/cases/stdlib_generics.agr \
+                   tests/conformance/m4/generics_option_result.agr \
+                   tests/conformance/semantics/traits_basic.agr \
+                   tests/conformance/semantics/trait_generic_bounds.agr \
+                   tests/conformance/semantics/trait_move_dispatch.agr \
+                   tests/conformance/memory/drop_raii.agr \
+                   tests/conformance/stdlib/vec.agr \
+                   tests/conformance/stdlib/map_set.agr \
+                   tests/conformance/stdlib/string_math.agr; do
         "$compiler" "$detfile" stdlib > "$TMP/det$stage.a"
         "$compiler" "$detfile" stdlib > "$TMP/det$stage.b"
         if ! cmp -s "$TMP/det$stage.a" "$TMP/det$stage.b"; then

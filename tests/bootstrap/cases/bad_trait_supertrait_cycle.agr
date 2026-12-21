@@ -1,0 +1,6 @@
+// bootstrap-expect-error: E0367
+// bootstrap-expect-span: 5:10
+// bootstrap-expect-message: recursive trait constraint
+trait A: B { }
+trait B: A { }
+i32 main() { return 0; }

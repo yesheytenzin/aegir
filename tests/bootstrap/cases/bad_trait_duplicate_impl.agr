@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0364
+// bootstrap-expect-span: 6:6
+// bootstrap-expect-message: conflicting trait implementation
+trait Show { str show(Self v); }
+impl Show for i32 { str show(i32 v) { return "a"; } }
+impl Show for i32 { str show(i32 v) { return "b"; } }
+i32 main() { return 0; }

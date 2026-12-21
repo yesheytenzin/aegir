@@ -1,0 +1,93 @@
+// test: bootstrap generics, trait bounds, dispatch, and prelude Option/Result helpers
+// expect: five
+// expect: yes
+// expect: 7
+// expect: false
+// expect: true
+// expect: true
+// expect: true
+// expect: 4
+// expect: 4
+// expect: 9
+// expect: true
+// expect: 7
+trait Show {
+    str show(Self v);
+}
+impl Show for i32 {
+    str show(i32 v) {
+        if (v == 5) { return "five"; }
+        return "other";
+    }
+}
+impl Show for bool {
+    str show(bool v) {
+        if (v) { return "yes"; }
+        return "no";
+    }
+}
+trait Eq {
+    bool eq(Self a, Self b);
+}
+impl Eq for i32 {
+    bool eq(i32 a, i32 b) { return a == b; }
+}
+trait Ordered: Eq {
+    bool less(Self a, Self b);
+}
+impl Ordered for i32 {
+    bool less(i32 a, i32 b) { return a < b; }
+}
+struct Box[T: Show] {
+    T value;
+}
+impl[T: Show] Show for Box[T] {
+    str show(Box[T] b) { return b.value.show(); }
+}
+trait Convert {
+    i64 to_i64[U](Self v, U tag);
+}
+impl Convert for i32 {
+    i64 to_i64[U](i32 v, U tag) { return v as i64; }
+}
+str tag[T: Show](T v) { return v.show(); }
+bool ordered[T: Ordered](T a, T b) {
+    if (a.less(b)) { return true; }
+    return a.eq(b);
+}
+Option[i32] checked(i32 v) {
+    if (v > 0) { return Option[i32]::Some(v); }
+    return Option[i32]::None;
+}
+Result[i32, str] parse_pos(i32 v) {
+    if (v <= 0) { return Result[i32, str]::Err("bad"); }
+    return Result[i32, str]::Ok(v + 1);
+}
+Result[i32, str] twice(i32 v) {
+    i32 x = parse_pos(v)?;
+    i32 y = parse_pos(x)?;
+    return Result[i32, str]::Ok(y);
+}
+i32 main() {
+    Box[i32] b = Box[i32] { value: 5 };
+    print_str(b.show()); print_nl();
+    print_str(tag[bool](true)); print_nl();
+    Option[i32] o = checked(7);
+    print_i32(option_unwrap_or[i32](o, 0)); print_nl();
+    print_bool(option_is_some[i32](checked(0))); print_nl();
+    Option[i32] n = Option[i32]::None;
+    print_bool(option_is_none[i32](n)); print_nl();
+    Result[i32, str] r = Result[i32, str]::Ok(3);
+    print_bool(result_is_ok[i32, str](r)); print_nl();
+    Result[i32, str] e = Result[i32, str]::Err("x");
+    print_bool(result_is_err[i32, str](e)); print_nl();
+    Result[i32, str] e2 = Result[i32, str]::Err("x");
+    print_i32(result_unwrap_or[i32, str](e2, 4)); print_nl();
+    Result[i32, str] t = twice(2);
+    print_i32(result_unwrap_or[i32, str](t, 0)); print_nl();
+    Result[i32, str] bad = twice(-1);
+    print_i32(result_unwrap_or[i32, str](bad, 9)); print_nl();
+    print_bool(ordered[i32](1, 2)); print_nl();
+    print_i64((7 as i32).to_i64[bool](true)); print_nl();
+    return 0;
+}

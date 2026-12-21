@@ -1,0 +1,8 @@
+// bootstrap-expect-error: E0364
+// bootstrap-expect-span: 7:6
+// bootstrap-expect-message: conflicting trait implementation
+trait Show { str show(Self v); }
+struct Box[T] { T value; }
+impl[T] Show for Box[T] { str show(Box[T] b) { return "a"; } }
+impl Show for Box[i32] { str show(Box[i32] b) { return "b"; } }
+i32 main() { return 0; }

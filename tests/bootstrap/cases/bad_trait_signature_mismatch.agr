@@ -1,0 +1,6 @@
+// bootstrap-expect-error: E0365
+// bootstrap-expect-span: 5:25
+// bootstrap-expect-message: invalid trait implementation or method
+trait Show { str show(Self v); }
+impl Show for i32 { str show(i64 v) { return "a"; } }
+i32 main() { return 0; }

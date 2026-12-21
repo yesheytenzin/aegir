@@ -1,0 +1,51 @@
+// test: bootstrap generic stdlib subset (core, math, string, collections)
+// expect: 42
+// expect: 5
+// expect: 9
+// expect: 9
+// expect: 6
+// expect: 9
+// expect: ababab
+// expect: true
+// expect: -123
+// expect: 321
+// expect: 2
+// expect: 20
+// expect: 7
+// expect: true
+import core;
+import math;
+import text::string;
+import collections::vec;
+import collections::map;
+import collections::set;
+i32 main() {
+    Option[i32] v = core_i64_to_i32(42);
+    print_i32(option_unwrap_or[i32](v, 0)); print_nl();
+    Option[i64] sum = core_i64_checked_add(2, 3);
+    print_i64(option_unwrap_or[i64](sum, 0)); print_nl();
+    print_i64(core_clamp_i64(12, 0, 9)); print_nl();
+    print_i64(core_abs_i64(-9)); print_nl();
+    print_u64(math_gcd_u64(48, 18)); print_nl();
+    print_u64(math_isqrt_u64(99)); print_nl();
+    print_str(str_repeat("ab", 3)); print_nl();
+    print_bool(str_contains("aegir", "egi")); print_nl();
+    print_str(str_from_i64(-123)); print_nl();
+    Option[i64] parsed = str_parse_i64("321");
+    print_i64(option_unwrap_or[i64](parsed, 0)); print_nl();
+    Vec[i32] vec = vec_new[i32]();
+    vec_push[i32](&mut vec, 10);
+    vec_push[i32](&mut vec, 20);
+    print_i64(vec_len[i32](&vec)); print_nl();
+    print_i32(option_unwrap_or[i32](vec_get[i32](&vec, 1), 0)); print_nl();
+    Map[str, i32] m = map_new[str, i32]();
+    map_insert[str, i32](&mut m, "k", 7);
+    print_i32(option_unwrap_or[i32](map_get[str, i32](&m, "k"), 0)); print_nl();
+    Set[i32] s = set_new[i32]();
+    set_insert[i32](&mut s, 5);
+    print_bool(set_contains[i32](&s, 5)); print_nl();
+    vec_free[i32](&mut vec);
+    map_free[str, i32](&mut m);
+    set_free[i32](&mut s);
+    return 0;
+}

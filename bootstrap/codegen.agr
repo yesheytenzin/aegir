@@ -564,6 +564,76 @@ pub i64 cg_builtin_call(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mu
         print_str("    rt_thread_detach(ag_t");
         print_i64(a0);
         print_str(".thread);\n");
+    } else if (bid == 39) {
+        i64 targ = node_e(at, node);
+        i64 opt = node_ty(at, node);
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 a2 = slot_load[i64](ids, 2);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        i64 some_name = str_intern(ss, "Some");
+        i64 none_name = str_intern(ss, "None");
+        i64 some_idx = enum_variant_local_find(st, opt, some_name);
+        i64 none_idx = enum_variant_local_find(st, opt, none_name);
+        if (some_idx < 0) {
+            some_idx = 1;
+        }
+        if (none_idx < 0) {
+            none_idx = 0;
+        }
+        print_str("    { ag_ty_");
+        print_i64(opt);
+        print_str(" ag_o = {0};\n      ag_o.tag = ");
+        print_i64(none_idx);
+        print_str(";\n      RtBuf *ag_b_raw = ag_t");
+        print_i64(a0);
+        print_str(".buf;\n      const RtBuf *ag_b = (ag_b_raw != NULL) ? ag_b_raw : &(const RtBuf){ NULL, 0u };\n      uint8_t *ag_slots = ag_b->slots;\n      int64_t ag_i = ag_t");
+        print_i64(a1);
+        print_str(".i64;\n      int64_t ag_l = ag_t");
+        print_i64(a2);
+        print_str(".i64;\n      uint64_t ag_cap = (uint64_t)ag_b->cap;\n      uint64_t ag_lim = ag_l > 0 ? (uint64_t)ag_l : 0u;\n      if (ag_lim > ag_cap) ag_lim = ag_cap;\n      if ((uint64_t)ag_i < ag_lim) {\n        ");
+        cg_ctype(tyt, targ);
+        print_str(" ag_v = *((const ");
+        cg_ctype(tyt, targ);
+        print_str(" *)(ag_slots + (size_t)ag_i * sizeof(");
+        cg_ctype(tyt, targ);
+        print_str(")));\n        ag_o.tag = ");
+        print_i64(some_idx);
+        print_str(";\n        ag_o.u.v");
+        print_i64(some_idx);
+        print_str(".f0 = ag_v;\n      }\n      ag_t");
+        print_i64(r);
+        print_str(".");
+        cg_member(tyt, opt);
+        print_str(" = ag_o; }\n");
+    } else if (bid == 40) {
+        i64 targ = node_e(at, node);
+        i64 a0 = slot_load[i64](ids, 0);
+        i64 a1 = slot_load[i64](ids, 1);
+        i64 a2 = slot_load[i64](ids, 2);
+        i64 a3 = slot_load[i64](ids, 3);
+        i64 r = cg_new_temp(cg);
+        out = r;
+        print_str("    { ");
+        cg_ctype(tyt, targ);
+        print_str(" ag_v = ag_t");
+        print_i64(a3);
+        print_str(".");
+        cg_member(tyt, targ);
+        print_str(";\n      RtBuf *ag_b = ag_t");
+        print_i64(a0);
+        print_str(".buf;\n      uint8_t *ag_slots = (ag_b != NULL) ? ag_b->slots : NULL;\n      int64_t ag_i = ag_t");
+        print_i64(a1);
+        print_str(".i64;\n      int64_t ag_c = ag_t");
+        print_i64(a2);
+        print_str(".i64;\n      uint64_t ag_cap = (ag_b != NULL) ? (uint64_t)ag_b->cap : 0u;\n      uint64_t ag_lim = ag_c > 0 ? (uint64_t)ag_c : 0u;\n      if (ag_lim > ag_cap) ag_lim = ag_cap;\n      int64_t ag_r = -1;\n      if ((uint64_t)ag_i < ag_lim) {\n        *(( ");
+        cg_ctype(tyt, targ);
+        print_str(" *)(ag_slots + (size_t)ag_i * sizeof(");
+        cg_ctype(tyt, targ);
+        print_str("))) = ag_v;\n        ag_r = ag_i + 1;\n      }\n      ag_t");
+        print_i64(r);
+        print_str(".i64 = ag_r; }\n");
     }
     buf_free(ids);
     return out;
@@ -1268,6 +1338,106 @@ pub i64 cg_expr(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTa
             print_str(";\n");
             i = i + 1;
         }
+        buf_free(ids);
+        return r;
+    }
+    if (k == 15) {
+        i64 operand = node_a(at, node);
+        i64 ety = node_c(at, node);
+        i64 rty = node_d(at, node);
+        i64 oklo = node_s1(at, node);
+        i64 errlo = node_s2(at, node);
+        i64 okty = node_ty(at, node);
+        i64 otid = cg_expr(ss, tyt, st, ft, lt, at, cg, operand);
+        i64 r = cg_new_temp(cg);
+        print_str("    if (ag_t");
+        print_i64(otid);
+        print_str(".");
+        cg_member(tyt, ety);
+        print_str(".tag == ");
+        print_i64(errlo);
+        print_str(") {\n");
+        if (cg.has_ensures != 0) {
+            print_str("    ag_rv = ag_t");
+            print_i64(otid);
+            print_str(";\n");
+            cg_emit_ensures(ss, tyt, st, ft, lt, at, cg);
+        }
+        i64 dsave = cg.dcount;
+        cg_emit_all_drops(cg, st, tyt);
+        cg.dcount = dsave;
+        if (cg.has_ensures != 0) {
+            print_str("    return ag_rv.");
+            cg_member(tyt, rty);
+            print_str(";\n");
+        } else {
+            print_str("    return ag_t");
+            print_i64(otid);
+            print_str(".");
+            cg_member(tyt, ety);
+            print_str(";\n");
+        }
+        print_str("    }\n    ag_t");
+        print_i64(r);
+        print_str(".");
+        cg_member(tyt, okty);
+        print_str(" = ag_t");
+        print_i64(otid);
+        print_str(".");
+        cg_member(tyt, ety);
+        print_str(".u.v");
+        print_i64(oklo);
+        print_str(".f0;\n");
+        return r;
+    }
+    if (k == 35) {
+        i64 fi = node_s2(at, node);
+        i64 ret = slot_load[i64](ft.ret, fi);
+        i64 nargs = node_c(at, node);
+        i64 recv_node = node_a(at, node);
+        i64 rtid = cg_expr(ss, tyt, st, ft, lt, at, cg, recv_node);
+        buf ids = buf_new();
+        ast_meta_put(ids, 0, rtid);
+        i64 ai = 0;
+        while (ai < nargs) {
+            i64 argn = list_get(lt, node_b(at, node) + ai);
+            i64 atid = cg_expr(ss, tyt, st, ft, lt, at, cg, argn);
+            ast_meta_put(ids, ai + 1, atid);
+            ai = ai + 1;
+        }
+        cg_move_expr_source(st, at, recv_node);
+        ai = 0;
+        while (ai < nargs) {
+            i64 argn = list_get(lt, node_b(at, node) + ai);
+            cg_move_expr_source(st, at, argn);
+            ai = ai + 1;
+        }
+        i64 r = 0 - 1;
+        if (ret != 0) {
+            r = cg_new_temp(cg);
+            print_str("    ag_t");
+            print_i64(r);
+            print_str(".");
+            cg_member(tyt, ret);
+            print_str(" = ");
+        } else {
+            print_str("    ");
+        }
+        print_str("ag_fn_");
+        print_i64(fi);
+        print_str("(");
+        i64 firstp = slot_load[i64](ft.pfirst, fi);
+        i64 pi = 0;
+        while (pi < nargs + 1) {
+            if (pi > 0) {
+                print_str(", ");
+            }
+            i64 pt = slot_load[i64](ft.ptype, firstp + pi);
+            i64 tid = slot_load[i64](ids, pi);
+            cg_print_arg_value(tyt, tid, pt);
+            pi = pi + 1;
+        }
+        print_str(");\n");
         buf_free(ids);
         return r;
     }
@@ -1980,6 +2150,120 @@ pub void cg_stmt(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncT
     cg.ddepth = cg.ddepth - 1;
 }
 
+pub void cg_emit_agg_def(&mut TypeTab tyt, &mut StructTab st, i64 id, buf state) {
+    if (id < 0 || id >= tyt.n) {
+        return;
+    }
+    i64 k = type_kind(tyt, id);
+    if (k != 11 && k != 15) {
+        return;
+    }
+    i64 stt = slot_load[i64](state, id);
+    if (stt != 0) {
+        return;
+    }
+    slot_store[i64](state, id, 1);
+    i64 si = struct_idx_by_ty(st, id);
+    if (k == 11) {
+        if (si >= 0) {
+            i64 ffirst = slot_load[i64](st.ffirst, si);
+            i64 fcount = slot_load[i64](st.fcount, si);
+            i64 f = 0;
+            while (f < fcount) {
+                i64 fty = slot_load[i64](st.ftype, ffirst + f);
+                i64 fk = type_kind(tyt, fty);
+                if (fk == 11 || fk == 15) {
+                    cg_emit_agg_def(tyt, st, fty, state);
+                }
+                f = f + 1;
+            }
+        }
+        print_str("typedef struct ag_ty_");
+        print_i64(id);
+        print_str(" {\n");
+        if (si >= 0) {
+            i64 ffirst = slot_load[i64](st.ffirst, si);
+            i64 fcount = slot_load[i64](st.fcount, si);
+            i64 f = 0;
+            while (f < fcount) {
+                i64 fty = slot_load[i64](st.ftype, ffirst + f);
+                print_str("    ");
+                cg_ctype(tyt, fty);
+                print_str(" f");
+                print_i64(f);
+                print_str(";\n");
+                f = f + 1;
+            }
+        }
+        print_str("} ag_ty_");
+        print_i64(id);
+        print_str(";\n");
+    } else {
+        if (si >= 0) {
+            i64 first = slot_load[i64](st.ffirst, si);
+            i64 vcount = slot_load[i64](st.fcount, si);
+            i64 v = 0;
+            while (v < vcount) {
+                i64 vidx = first + v;
+                i64 argc = enum_variant_arity(st, vidx);
+                i64 ai = 0;
+                while (ai < argc) {
+                    i64 pty = enum_variant_argtype(st, vidx, ai);
+                    i64 pk = type_kind(tyt, pty);
+                    if (pk == 11 || pk == 15) {
+                        cg_emit_agg_def(tyt, st, pty, state);
+                    }
+                    ai = ai + 1;
+                }
+                v = v + 1;
+            }
+        }
+        i64 first = struct_entry_first(st, id);
+        i64 vcount = struct_entry_count(st, id);
+        i64 anyp = 0;
+        i64 v = 0;
+        while (v < vcount) {
+            if (enum_variant_arity(st, first + v) > 0) {
+                anyp = 1;
+            }
+            v = v + 1;
+        }
+        print_str("typedef struct ag_ty_");
+        print_i64(id);
+        print_str(" {\n    int32_t tag;\n");
+        if (anyp != 0) {
+            print_str("    union {\n");
+            v = 0;
+            while (v < vcount) {
+                i64 vidx = first + v;
+                i64 argc = enum_variant_arity(st, vidx);
+                if (argc > 0) {
+                    print_str("        struct {");
+                    i64 ai = 0;
+                    while (ai < argc) {
+                        i64 pty = enum_variant_argtype(st, vidx, ai);
+                        print_str(" ");
+                        cg_ctype(tyt, pty);
+                        print_str(" f");
+                        print_i64(ai);
+                        print_str(";");
+                        ai = ai + 1;
+                    }
+                    print_str(" } v");
+                    print_i64(v);
+                    print_str(";\n");
+                }
+                v = v + 1;
+            }
+            print_str("    } u;\n");
+        }
+        print_str("} ag_ty_");
+        print_i64(id);
+        print_str(";\n");
+    }
+    slot_store[i64](state, id, 2);
+}
+
 pub void cg_type_defs(&mut TypeTab tyt, &mut StructTab st) {
     i64 i = 12;
     while (i < tyt.n) {
@@ -1999,75 +2283,24 @@ pub void cg_type_defs(&mut TypeTab tyt, &mut StructTab st) {
         }
         i = i + 1;
     }
+    buf state = buf_new();
+    if (tyt.n > 0) {
+        buf_reserve(state, tyt.n);
+        i64 si = 0;
+        while (si < tyt.n) {
+            slot_store[i64](state, si, 0);
+            si = si + 1;
+        }
+    }
     i = 12;
     while (i < tyt.n) {
         i64 k = type_kind(tyt, i);
-        if (k == 11) {
-            i64 si = struct_idx_by_ty(st, i);
-            i64 ffirst = slot_load[i64](st.ffirst, si);
-            i64 fcount = slot_load[i64](st.fcount, si);
-            print_str("typedef struct ag_ty_");
-            print_i64(i);
-            print_str(" {\n");
-            i64 f = 0;
-            while (f < fcount) {
-                i64 fty = slot_load[i64](st.ftype, ffirst + f);
-                print_str("    ");
-                cg_ctype(tyt, fty);
-                print_str(" f");
-                print_i64(f);
-                print_str(";\n");
-                f = f + 1;
-            }
-            print_str("} ag_ty_");
-            print_i64(i);
-            print_str(";\n");
-        } else if (k == 15) {
-            i64 first = struct_entry_first(st, i);
-            i64 vcount = struct_entry_count(st, i);
-            i64 anyp = 0;
-            i64 v = 0;
-            while (v < vcount) {
-                if (enum_variant_arity(st, first + v) > 0) {
-                    anyp = 1;
-                }
-                v = v + 1;
-            }
-            print_str("typedef struct ag_ty_");
-            print_i64(i);
-            print_str(" {\n    int32_t tag;\n");
-            if (anyp != 0) {
-                print_str("    union {\n");
-                v = 0;
-                while (v < vcount) {
-                    i64 vidx = first + v;
-                    i64 argc = enum_variant_arity(st, vidx);
-                    if (argc > 0) {
-                        print_str("        struct {");
-                        i64 ai = 0;
-                        while (ai < argc) {
-                            i64 pty = enum_variant_argtype(st, vidx, ai);
-                            print_str(" ");
-                            cg_ctype(tyt, pty);
-                            print_str(" f");
-                            print_i64(ai);
-                            print_str(";");
-                            ai = ai + 1;
-                        }
-                        print_str(" } v");
-                        print_i64(v);
-                        print_str(";\n");
-                    }
-                    v = v + 1;
-                }
-                print_str("    } u;\n");
-            }
-            print_str("} ag_ty_");
-            print_i64(i);
-            print_str(";\n");
+        if (k == 11 || k == 15) {
+            cg_emit_agg_def(tyt, st, i, state);
         }
         i = i + 1;
     }
+    buf_free(state);
 }
 
 pub void cg_union(&mut TypeTab tyt) {
@@ -2263,6 +2496,11 @@ pub void cg_function(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut F
     print_str("}\n\n");
 }
 
+pub bool cg_fn_skip(&mut TypeTab tyt, i64 fi) {
+    i64 role = gen_fnmeta_get(tyt, fi, 0);
+    return role == 2 || role == 4 || role == 5;
+}
+
 pub void cg_program(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab
     lt, &mut AstTab at) {
     CgCtx cg = CgCtx {
@@ -2297,7 +2535,7 @@ pub void cg_program(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut Fu
     }
     fi = 0;
     while (fi < ft.n) {
-        if (slot_load[i64](ft.is_extern, fi) == 0) {
+        if (slot_load[i64](ft.is_extern, fi) == 0 && !cg_fn_skip(tyt, fi)) {
             cg_signature(tyt, ft, fi, 0);
             print_str(";\n");
         }
@@ -2305,7 +2543,8 @@ pub void cg_program(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut Fu
     }
     fi = 0;
     while (fi < ft.n) {
-        if (slot_load[i64](ft.is_spawned, fi) != 0 && slot_load[i64](ft.is_extern, fi) == 0) {
+        if (slot_load[i64](ft.is_spawned, fi) != 0 && slot_load[i64](ft.is_extern, fi) == 0 &&
+            !cg_fn_skip(tyt, fi)) {
             i64 pn = slot_load[i64](ft.pn, fi);
             i64 pfirst = slot_load[i64](ft.pfirst, fi);
             print_str("typedef struct ag_spawn_args_");
@@ -2352,7 +2591,7 @@ pub void cg_program(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut Fu
     print_str("\n");
     fi = 0;
     while (fi < ft.n) {
-        if (slot_load[i64](ft.is_extern, fi) == 0) {
+        if (slot_load[i64](ft.is_extern, fi) == 0 && !cg_fn_skip(tyt, fi)) {
             cg_function(ss, tyt, st, ft, lt, at, &mut cg, fi);
         }
         fi = fi + 1;
@@ -2362,7 +2601,7 @@ pub void cg_program(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut Fu
     print_str("    rt_set_program_args(argc, argv);\n");
     fi = 0;
     while (fi < ft.n) {
-        if (slot_load[i64](ft.is_extern, fi) == 0) {
+        if (slot_load[i64](ft.is_extern, fi) == 0 && !cg_fn_skip(tyt, fi)) {
             print_str("    (void)&ag_fn_");
             print_i64(fi);
             print_str(";\n");

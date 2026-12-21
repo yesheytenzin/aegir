@@ -1,0 +1,18 @@
+// bootstrap-expect-error: E0349
+// bootstrap-expect-span: 14:5
+// bootstrap-expect-message: invalid drop declaration
+struct Res {
+    i32 id;
+}
+drop Res {
+    print_i32(self.id);
+}
+struct Box[T] {
+    T v;
+}
+struct Holder {
+    Box[Res] b;
+}
+i32 main() {
+    return 0;
+}

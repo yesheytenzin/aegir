@@ -1,0 +1,8 @@
+// bootstrap-expect-error: E0342
+// bootstrap-expect-span: 6:13
+// bootstrap-expect-message: generic argument mismatch
+T id[T](T x) { return x; }
+i32 main() {
+    i32 x = id(1);
+    return x;
+}

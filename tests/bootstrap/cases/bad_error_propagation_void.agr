@@ -1,0 +1,10 @@
+// bootstrap-expect-error: E0348
+// bootstrap-expect-span: 6:14
+// bootstrap-expect-message: invalid error propagation
+void f() {
+    Result[i32, str] r = Result[i32, str]::Ok(1);
+    i32 y = r?;
+}
+i32 main() {
+    return 0;
+}

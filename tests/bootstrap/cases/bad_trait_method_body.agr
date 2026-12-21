@@ -1,0 +1,7 @@
+// bootstrap-expect-error: E0362
+// bootstrap-expect-span: 5:9
+// bootstrap-expect-message: invalid trait declaration
+trait Show {
+    str show(Self v) { return "x"; }
+}
+i32 main() { return 0; }

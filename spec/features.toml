@@ -1857,12 +1857,12 @@ status = "accepted"
 
 [[feature]]
 id = "bootstrap.subset_compiler"
-summary = "Self-hosting subset compiler in bootstrap/ (lexer/parser/sema/codegen/main) with contracts, enums/match, value-only extern C, spawn/Thread, compound assignment, reference locals/returns and borrow/move checks, drop/unchecked, host-code/span/base-message diagnostic parity for E0312/E0316/E0340/E0342/E0347/E0348/E0351, staged stage0->stage1->stage2 with pinned host stage0"
+summary = "Self-hosting subset compiler in bootstrap/ (lexer/parser/sema/codegen/main) with contracts, enums/match, value-only extern C, spawn/Thread, compound assignment, reference locals/returns and borrow/move checks, drop/unchecked, explicit generics/type parameters with monomorphization, static traits/bounds/supertraits/method dispatch, auto-loaded prelude Option/Result with valid ? propagation, generic core/math/string/collections stdlib subset, host-code/span/base-message diagnostic parity for E0312/E0316/E0328/E0340/E0342/E0347/E0348/E0349/E0351/E0362-E0367, staged stage0->stage1->stage2 with pinned host stage0"
 spec = ["19.1", "19.2"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by make stage0/stage1/stage2/bootstrap and tests/bootstrap/run_selfhost_tests.sh; subset cases are under tests/bootstrap/cases (including enums_match, contracts, spawn, compound_assignment, ref_locals, ref_returns, deref_reference, drop_unchecked, extern_interop, and 87 negative cases including bad_spawn_send, bad_deref_immut, bad_deref_nonref, bad_borrow_*, bad_ref_*, bad_drop_aggregate, bad_unchecked_empty, bad_missing_return*, bad_function_*, bad_cyclic_import, bad_generic_*, bad_removed_*, bad_error_propagation, and bad_attribute_*)."
+note = "Covered by make stage0/stage1/stage2/bootstrap and tests/bootstrap/run_selfhost_tests.sh; subset cases are under tests/bootstrap/cases (including generics_prelude, stdlib_generics, enums_match, contracts, spawn, compound_assignment, ref_locals, ref_returns, deref_reference, drop_unchecked, extern_interop, and 109 negative cases including bad_spawn_send, bad_deref_immut, bad_deref_nonref, bad_borrow_*, bad_ref_*, bad_drop_aggregate, bad_unchecked_empty, bad_missing_return*, bad_function_*, bad_cyclic_import, bad_generic_*, bad_trait_*, bad_removed_*, bad_error_propagation*, and bad_attribute_*)."
 
 [[feature]]
 id = "bootstrap.fixpoint"
@@ -1875,12 +1875,12 @@ note = "Covered by make fixpoint (scripts/bootstrap-build.sh) and deterministic 
 
 [[feature]]
 id = "bootstrap.dual_stdlib"
-summary = "Dual stdlib compilation of the supported subset (io/testing/os) by host and self-hosted compilers with parity tests"
+summary = "Dual stdlib compilation of the supported subset (prelude, io, testing, os, core, math, text::string, collections vec/map/set) by host and self-hosted compilers with parity tests"
 spec = ["19.4"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by tests/bootstrap/cases/stdlib_subset.agr in tests/bootstrap/run_selfhost_tests.sh plus host fmt/lint/doc checks."
+note = "Covered by tests/bootstrap/cases/stdlib_subset.agr and stdlib_generics.agr in tests/bootstrap/run_selfhost_tests.sh plus host fmt/lint/doc checks over all supported modules."
 
 [[feature]]
 id = "bootstrap.retirement_plan"
@@ -2481,7 +2481,7 @@ spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn/drop/unchecked/compound-assignment/reference-locals-returns/borrow-and-move-check coverage, dual stdlib subset, and host code/span/base-message diagnostic parity for ast-level checks including E0312/E0316/E0340/E0342/E0347/E0348/E0351; generics/prelude/collections and valid ? propagation, module/block constants, floats, match extensions, valid @repr(c) acceptance, host-only diagnostic rendering/tooling parity (JSON/fixes/warnings/tools/lsp/verify on stage1/2), package commands, host retirement, and LLVM/direct backends remain deferred (spec 19.5-19.6)."
+note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn/drop/unchecked/compound-assignment/reference-locals-returns/borrow-and-move-check coverage, explicit generics/type parameters with monomorphization, static traits/bounds/supertraits/method dispatch, auto-loaded prelude Option/Result and valid ? propagation, generic core/math/string/collections stdlib subset, and host code/span/base-message diagnostic parity for ast-level checks including E0312/E0316/E0328/E0340/E0342/E0347/E0348/E0349/E0351/E0362-E0367; inhabited recursive aggregates/boxed layout, reference fields/payloads and aggregate reference storage, module/block constants, prototypes/globals, floats, match extensions/non-local scrutinees, string indexing/ordering, interpolation/format specifiers, loop/defer/goto forms, valid @repr(c) acceptance, host-only diagnostic rendering/tooling parity (JSON/fixes/warnings/tools/lsp/verify on stage1/2), package commands, host retirement, and LLVM/direct backends remain deferred (spec 19.5-19.6)."
 
 [[feature]]
 id = "packages.separate_compilation"

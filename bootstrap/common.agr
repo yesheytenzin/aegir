@@ -22,11 +22,35 @@ pub struct TokTab {
     str path;
 }
 
+// Generic/trait/impl metadata. All mutable counts live in `state` slots so
+// this struct stays a flat value type (bootstrap subset structs).
+// state slots: 0 ntparams, 1 nbounds, 2 ntemplates, 3 ndecl, 4 nvar,
+// 5 ntraits, 6 nimpls, 7 nfnmeta, 8 nsmeta, 9 ncache, 10 ncargs,
+// 11 naargs, 12 nmrefs, 13 inst_depth, 14 self_tid.
+pub struct GenTab {
+    buf tp;
+    buf bnd;
+    buf tmpl;
+    buf tdecl;
+    buf tvar;
+    buf tr;
+    buf im;
+    buf fnmeta;
+    buf smeta;
+    buf cache;
+    buf cargs;
+    buf app;
+    buf aargs;
+    buf mrefs;
+    buf state;
+}
+
 pub struct TypeTab {
     buf kind;
     buf base;
     buf alen;
     i64 n;
+    GenTab gen;
 }
 
 pub struct StructTab {
@@ -135,6 +159,9 @@ pub struct ModTab {
 
 pub struct Cursor {
     i64 pos;
+    buf gnames;
+    buf gtypes;
+    i64 gn;
 }
 
 // String table access and interning (strings is a buf of str slots).
@@ -386,6 +413,24 @@ pub str diag_base(str code) {
     if (str_eq(code, "E0351")) {
         return "invalid attribute or layout";
     }
+    if (str_eq(code, "E0362")) {
+        return "invalid trait declaration";
+    }
+    if (str_eq(code, "E0363")) {
+        return "unsatisfied trait bound";
+    }
+    if (str_eq(code, "E0364")) {
+        return "conflicting trait implementation";
+    }
+    if (str_eq(code, "E0365")) {
+        return "invalid trait implementation or method";
+    }
+    if (str_eq(code, "E0366")) {
+        return "unsupported trait or generic constraint form";
+    }
+    if (str_eq(code, "E0367")) {
+        return "recursive trait constraint";
+    }
     if (str_eq(code, "E0401")) {
         return "use of moved value";
     }
@@ -476,6 +521,355 @@ pub void perr(&mut TokTab tt, &mut AstTab at, i64 offset, str code, str msg) {
 // 0 void, 1 bool, 2 i32, 3 i64, 4 u32, 5 u64, 6 str, 7 chan, 8 mutex,
 // 9 atomic, 10 buf. User types start at 11. Kind codes: 11 struct,
 // 12 array, 13 &mut, 14 &.
+pub i64 gen_state_get(&mut TypeTab tyt, i64 idx) {
+    return slot_load[i64](tyt.gen.state, idx);
+}
+
+pub void gen_state_set(&mut TypeTab tyt, i64 idx, i64 v) {
+    ast_meta_put(tyt.gen.state, idx, v);
+}
+
+pub i64 gen_tp_add(&mut TypeTab tyt, i64 name, i64 off, i64 flags) {
+    i64 row = gen_state_get(tyt, 0);
+    i64 base = row * 6;
+    buf_reserve(tyt.gen.tp, base + 6);
+    slot_store[i64](tyt.gen.tp, base + 0, name);
+    slot_store[i64](tyt.gen.tp, base + 1, off);
+    slot_store[i64](tyt.gen.tp, base + 2, flags);
+    slot_store[i64](tyt.gen.tp, base + 3, 0);
+    slot_store[i64](tyt.gen.tp, base + 4, 0);
+    slot_store[i64](tyt.gen.tp, base + 5, 0 - 1);
+    gen_state_set(tyt, 0, row + 1);
+    return row;
+}
+
+pub i64 gen_tp_get(&mut TypeTab tyt, i64 row, i64 col) {
+    return slot_load[i64](tyt.gen.tp, row * 6 + col);
+}
+
+pub void gen_tp_set(&mut TypeTab tyt, i64 row, i64 col, i64 v) {
+    slot_store[i64](tyt.gen.tp, row * 6 + col, v);
+}
+
+pub i64 gen_bnd_add(&mut TypeTab tyt, i64 name, i64 off) {
+    i64 row = gen_state_get(tyt, 1);
+    i64 base = row * 2;
+    buf_reserve(tyt.gen.bnd, base + 2);
+    slot_store[i64](tyt.gen.bnd, base + 0, name);
+    slot_store[i64](tyt.gen.bnd, base + 1, off);
+    gen_state_set(tyt, 1, row + 1);
+    return row;
+}
+
+pub i64 gen_bnd_get(&mut TypeTab tyt, i64 row, i64 col) {
+    return slot_load[i64](tyt.gen.bnd, row * 2 + col);
+}
+
+pub i64 gen_tmpl_add(&mut TypeTab tyt, i64 kind, i64 name, i64 name_off, i64 tp_start, i64 tp_count) {
+    i64 row = gen_state_get(tyt, 2);
+    i64 base = row * 9;
+    buf_reserve(tyt.gen.tmpl, base + 9);
+    slot_store[i64](tyt.gen.tmpl, base + 0, kind);
+    slot_store[i64](tyt.gen.tmpl, base + 1, name);
+    slot_store[i64](tyt.gen.tmpl, base + 2, name_off);
+    slot_store[i64](tyt.gen.tmpl, base + 3, tp_start);
+    slot_store[i64](tyt.gen.tmpl, base + 4, tp_count);
+    slot_store[i64](tyt.gen.tmpl, base + 5, 0);
+    slot_store[i64](tyt.gen.tmpl, base + 6, 0);
+    slot_store[i64](tyt.gen.tmpl, base + 7, 0);
+    slot_store[i64](tyt.gen.tmpl, base + 8, 0);
+    gen_state_set(tyt, 2, row + 1);
+    return row;
+}
+
+pub i64 gen_tmpl_get(&mut TypeTab tyt, i64 row, i64 col) {
+    return slot_load[i64](tyt.gen.tmpl, row * 9 + col);
+}
+
+pub void gen_tmpl_set(&mut TypeTab tyt, i64 row, i64 col, i64 v) {
+    slot_store[i64](tyt.gen.tmpl, row * 9 + col, v);
+}
+
+pub i64 gen_tmpl_find(&mut TypeTab tyt, i64 name) {
+    i64 n = gen_state_get(tyt, 2);
+    i64 i = 0;
+    while (i < n) {
+        if (gen_tmpl_get(tyt, i, 1) == name) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+pub i64 gen_tdecl_add(&mut TypeTab tyt, i64 name, i64 ty, i64 name_off, i64 ty_off) {
+    i64 row = gen_state_get(tyt, 3);
+    i64 base = row * 4;
+    buf_reserve(tyt.gen.tdecl, base + 4);
+    slot_store[i64](tyt.gen.tdecl, base + 0, name);
+    slot_store[i64](tyt.gen.tdecl, base + 1, ty);
+    slot_store[i64](tyt.gen.tdecl, base + 2, name_off);
+    slot_store[i64](tyt.gen.tdecl, base + 3, ty_off);
+    gen_state_set(tyt, 3, row + 1);
+    return row;
+}
+
+pub i64 gen_tdecl_get(&mut TypeTab tyt, i64 row, i64 col) {
+    return slot_load[i64](tyt.gen.tdecl, row * 4 + col);
+}
+
+pub i64 gen_tvar_add(&mut TypeTab tyt, i64 name, i64 off, i64 pstart, i64 pcount) {
+    i64 row = gen_state_get(tyt, 4);
+    i64 base = row * 4;
+    buf_reserve(tyt.gen.tvar, base + 4);
+    slot_store[i64](tyt.gen.tvar, base + 0, name);
+    slot_store[i64](tyt.gen.tvar, base + 1, off);
+    slot_store[i64](tyt.gen.tvar, base + 2, pstart);
+    slot_store[i64](tyt.gen.tvar, base + 3, pcount);
+    gen_state_set(tyt, 4, row + 1);
+    return row;
+}
+
+pub i64 gen_tvar_get(&mut TypeTab tyt, i64 row, i64 col) {
+    return slot_load[i64](tyt.gen.tvar, row * 4 + col);
+}
+
+pub i64 gen_tr_add(&mut TypeTab tyt, i64 name, i64 name_off, i64 kw_off) {
+    i64 row = gen_state_get(tyt, 5);
+    i64 base = row * 8;
+    buf_reserve(tyt.gen.tr, base + 8);
+    i64 i = 0;
+    while (i < 8) {
+        slot_store[i64](tyt.gen.tr, base + i, 0);
+        i = i + 1;
+    }
+    slot_store[i64](tyt.gen.tr, base + 0, name);
+    slot_store[i64](tyt.gen.tr, base + 1, name_off);
+    slot_store[i64](tyt.gen.tr, base + 2, kw_off);
+    gen_state_set(tyt, 5, row + 1);
+    return row;
+}
+
+pub i64 gen_tr_get(&mut TypeTab tyt, i64 row, i64 col) {
+    return slot_load[i64](tyt.gen.tr, row * 8 + col);
+}
+
+pub void gen_tr_set(&mut TypeTab tyt, i64 row, i64 col, i64 v) {
+    slot_store[i64](tyt.gen.tr, row * 8 + col, v);
+}
+
+pub i64 gen_tr_find(&mut TypeTab tyt, i64 name) {
+    i64 n = gen_state_get(tyt, 5);
+    i64 i = 0;
+    while (i < n) {
+        if (gen_tr_get(tyt, i, 0) == name) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+pub i64 gen_im_add(&mut TypeTab tyt, i64 trait_name, i64 trait_off, i64 kw_off) {
+    i64 row = gen_state_get(tyt, 6);
+    i64 base = row * 11;
+    buf_reserve(tyt.gen.im, base + 11);
+    i64 i = 0;
+    while (i < 11) {
+        slot_store[i64](tyt.gen.im, base + i, 0);
+        i = i + 1;
+    }
+    slot_store[i64](tyt.gen.im, base + 0, trait_name);
+    slot_store[i64](tyt.gen.im, base + 1, trait_off);
+    slot_store[i64](tyt.gen.im, base + 2, 0 - 1);
+    slot_store[i64](tyt.gen.im, base + 7, 0 - 1);
+    slot_store[i64](tyt.gen.im, base + 8, 0 - 1);
+    slot_store[i64](tyt.gen.im, base + 10, kw_off);
+    gen_state_set(tyt, 6, row + 1);
+    return row;
+}
+
+pub i64 gen_im_get(&mut TypeTab tyt, i64 row, i64 col) {
+    return slot_load[i64](tyt.gen.im, row * 11 + col);
+}
+
+pub void gen_im_set(&mut TypeTab tyt, i64 row, i64 col, i64 v) {
+    slot_store[i64](tyt.gen.im, row * 11 + col, v);
+}
+
+pub i64 gen_fnmeta_add(&mut TypeTab tyt, i64 role, i64 tp_start, i64 tp_count, i64 trait_fi, i64
+    impl_idx, i64 origin) {
+    i64 row = gen_state_get(tyt, 7);
+    i64 base = row * 6;
+    buf_reserve(tyt.gen.fnmeta, base + 6);
+    slot_store[i64](tyt.gen.fnmeta, base + 0, role);
+    slot_store[i64](tyt.gen.fnmeta, base + 1, tp_start);
+    slot_store[i64](tyt.gen.fnmeta, base + 2, tp_count);
+    slot_store[i64](tyt.gen.fnmeta, base + 3, trait_fi);
+    slot_store[i64](tyt.gen.fnmeta, base + 4, impl_idx);
+    slot_store[i64](tyt.gen.fnmeta, base + 5, origin);
+    gen_state_set(tyt, 7, row + 1);
+    return row;
+}
+
+pub i64 gen_fnmeta_get(&mut TypeTab tyt, i64 fi, i64 col) {
+    i64 n = gen_state_get(tyt, 7);
+    if (fi < 0 || fi >= n) {
+        if (col == 0) {
+            return 0;
+        }
+        return 0 - 1;
+    }
+    return slot_load[i64](tyt.gen.fnmeta, fi * 6 + col);
+}
+
+pub void gen_fnmeta_set(&mut TypeTab tyt, i64 fi, i64 col, i64 v) {
+    slot_store[i64](tyt.gen.fnmeta, fi * 6 + col, v);
+}
+
+pub i64 gen_smeta_add(&mut TypeTab tyt, i64 role, i64 tmpl_id) {
+    i64 row = gen_state_get(tyt, 8);
+    i64 base = row * 4;
+    buf_reserve(tyt.gen.smeta, base + 4);
+    slot_store[i64](tyt.gen.smeta, base + 0, role);
+    slot_store[i64](tyt.gen.smeta, base + 1, tmpl_id);
+    slot_store[i64](tyt.gen.smeta, base + 2, 0);
+    slot_store[i64](tyt.gen.smeta, base + 3, 0);
+    gen_state_set(tyt, 8, row + 1);
+    return row;
+}
+
+pub i64 gen_smeta_get(&mut TypeTab tyt, i64 si, i64 col) {
+    i64 n = gen_state_get(tyt, 8);
+    if (si < 0 || si >= n) {
+        return 0;
+    }
+    return slot_load[i64](tyt.gen.smeta, si * 4 + col);
+}
+
+pub void gen_smeta_set(&mut TypeTab tyt, i64 si, i64 col, i64 v) {
+    slot_store[i64](tyt.gen.smeta, si * 4 + col, v);
+}
+
+pub i64 gen_cache_get(&mut TypeTab tyt, i64 row, i64 col) {
+    return slot_load[i64](tyt.gen.cache, row * 5 + col);
+}
+
+pub void gen_cache_set(&mut TypeTab tyt, i64 row, i64 col, i64 v) {
+    slot_store[i64](tyt.gen.cache, row * 5 + col, v);
+}
+
+pub i64 gen_carg_add(&mut TypeTab tyt, i64 v) {
+    i64 idx = gen_state_get(tyt, 10);
+    buf_reserve(tyt.gen.cargs, idx + 1);
+    slot_store[i64](tyt.gen.cargs, idx, v);
+    gen_state_set(tyt, 10, idx + 1);
+    return idx;
+}
+
+pub i64 gen_carg_get(&mut TypeTab tyt, i64 idx) {
+    return slot_load[i64](tyt.gen.cargs, idx);
+}
+
+pub i64 gen_cache_find(&mut TypeTab tyt, i64 kind, i64 tmpl, i64 arg_start, i64 arg_count) {
+    i64 n = gen_state_get(tyt, 9);
+    i64 i = 0;
+    while (i < n) {
+        if (gen_cache_get(tyt, i, 0) == kind && gen_cache_get(tyt, i, 1) == tmpl &&
+            gen_cache_get(tyt, i, 3) == arg_count) {
+            i64 cs = gen_cache_get(tyt, i, 2);
+            i64 j = 0;
+            bool same = true;
+            while (j < arg_count) {
+                if (gen_carg_get(tyt, cs + j) != gen_carg_get(tyt, arg_start + j)) {
+                    same = false;
+                }
+                j = j + 1;
+            }
+            if (same) {
+                return i;
+            }
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+pub i64 gen_cache_add(&mut TypeTab tyt, i64 kind, i64 tmpl, i64 arg_start, i64 arg_count, i64 res) {
+    i64 row = gen_state_get(tyt, 9);
+    i64 base = row * 5;
+    buf_reserve(tyt.gen.cache, base + 5);
+    slot_store[i64](tyt.gen.cache, base + 0, kind);
+    slot_store[i64](tyt.gen.cache, base + 1, tmpl);
+    slot_store[i64](tyt.gen.cache, base + 2, arg_start);
+    slot_store[i64](tyt.gen.cache, base + 3, arg_count);
+    slot_store[i64](tyt.gen.cache, base + 4, res);
+    gen_state_set(tyt, 9, row + 1);
+    return row;
+}
+
+pub i64 gen_aarg_add(&mut TypeTab tyt, i64 ty, i64 off) {
+    i64 idx = gen_state_get(tyt, 11);
+    i64 base = idx * 2;
+    buf_reserve(tyt.gen.aargs, base + 2);
+    slot_store[i64](tyt.gen.aargs, base + 0, ty);
+    slot_store[i64](tyt.gen.aargs, base + 1, off);
+    gen_state_set(tyt, 11, idx + 1);
+    return idx;
+}
+
+pub i64 gen_aarg_get(&mut TypeTab tyt, i64 idx, i64 col) {
+    return slot_load[i64](tyt.gen.aargs, idx * 2 + col);
+}
+
+pub i64 gen_mref_add(&mut TypeTab tyt, i64 fi) {
+    i64 idx = gen_state_get(tyt, 12);
+    buf_reserve(tyt.gen.mrefs, idx + 1);
+    slot_store[i64](tyt.gen.mrefs, idx, fi);
+    gen_state_set(tyt, 12, idx + 1);
+    return idx;
+}
+
+pub i64 gen_mref_get(&mut TypeTab tyt, i64 idx) {
+    return slot_load[i64](tyt.gen.mrefs, idx);
+}
+
+pub void gen_app_set(&mut TypeTab tyt, i64 ty, i64 col, i64 v) {
+    slot_store[i64](tyt.gen.app, ty * 4 + col, v);
+}
+
+pub i64 gen_app_get(&mut TypeTab tyt, i64 ty, i64 col) {
+    return slot_load[i64](tyt.gen.app, ty * 4 + col);
+}
+
+pub void gen_init(&mut TypeTab tyt) {
+    i64 i = 0;
+    while (i < 24) {
+        ast_meta_put(tyt.gen.state, i, 0);
+        i = i + 1;
+    }
+}
+
+pub void gen_init_self(&mut TypeTab tyt) {
+    i64 self_row = gen_tp_add(tyt, 0, 0, 1);
+    i64 self_tid = type_add_raw(tyt, 17, self_row, 0);
+    gen_tp_set(tyt, self_row, 5, self_tid);
+    gen_state_set(tyt, 14, self_tid);
+}
+
+pub i64 type_add_param(&mut TypeTab tyt, i64 row) {
+    return type_add_raw(tyt, 17, row, 0);
+}
+
+pub i64 type_add_app(&mut TypeTab tyt, i64 tmpl, i64 arg_start, i64 arg_count, i64 off) {
+    i64 id = type_add_raw(tyt, 18, 0, 0);
+    gen_app_set(tyt, id, 0, tmpl);
+    gen_app_set(tyt, id, 1, arg_start);
+    gen_app_set(tyt, id, 2, arg_count);
+    gen_app_set(tyt, id, 3, off);
+    return id;
+}
+
 pub i64 type_add_raw(&mut TypeTab tyt, i64 k, i64 base, i64 alen) {
     i64 idx = tyt.n;
     buf_reserve(tyt.kind, idx + 1);
@@ -484,17 +878,25 @@ pub i64 type_add_raw(&mut TypeTab tyt, i64 k, i64 base, i64 alen) {
     slot_store[i64](tyt.kind, idx, k);
     slot_store[i64](tyt.base, idx, base);
     slot_store[i64](tyt.alen, idx, alen);
+    i64 abase = idx * 4;
+    buf_reserve(tyt.gen.app, abase + 4);
+    slot_store[i64](tyt.gen.app, abase + 0, 0 - 1);
+    slot_store[i64](tyt.gen.app, abase + 1, 0);
+    slot_store[i64](tyt.gen.app, abase + 2, 0);
+    slot_store[i64](tyt.gen.app, abase + 3, 0);
     tyt.n = idx + 1;
     return idx;
 }
 
 pub void type_init(&mut TypeTab tyt) {
+    gen_init(tyt);
     i64 i = 0;
     while (i <= 10) {
         type_add_raw(tyt, i, 0, 0);
         i = i + 1;
     }
     type_add_raw(tyt, 16, 0, 0);
+    gen_init_self(tyt);
 }
 
 pub i64 type_kind(&mut TypeTab tyt, i64 ty) {
@@ -556,6 +958,81 @@ pub bool type_is_ref(i64 k) {
 
 pub bool type_is_contract_scalar(i64 k) {
     return k >= 1 && k <= 5;
+}
+
+pub bool type_reaches_agg(&mut TypeTab tyt, &mut StructTab st, i64 from, i64 target, buf seen) {
+    if (from < 0 || from >= tyt.n) {
+        return false;
+    }
+    if (slot_load[i64](seen, from) != 0) {
+        return false;
+    }
+    slot_store[i64](seen, from, 1);
+    i64 k = type_kind(tyt, from);
+    if (k == 11) {
+        i64 si = struct_idx_by_ty(st, from);
+        if (si < 0) {
+            return false;
+        }
+        i64 ffirst = slot_load[i64](st.ffirst, si);
+        i64 fcount = slot_load[i64](st.fcount, si);
+        i64 f = 0;
+        while (f < fcount) {
+            i64 fty = slot_load[i64](st.ftype, ffirst + f);
+            if (fty == target) {
+                return true;
+            }
+            i64 fk = type_kind(tyt, fty);
+            if ((fk == 11 || fk == 15) && type_reaches_agg(tyt, st, fty, target, seen)) {
+                return true;
+            }
+            f = f + 1;
+        }
+        return false;
+    }
+    if (k == 15) {
+        i64 first = struct_entry_first(st, from);
+        i64 vcount = struct_entry_count(st, from);
+        i64 v = 0;
+        while (v < vcount) {
+            i64 vidx = first + v;
+            i64 argc = enum_variant_arity(st, vidx);
+            i64 ai = 0;
+            while (ai < argc) {
+                i64 pty = enum_variant_argtype(st, vidx, ai);
+                if (pty == target) {
+                    return true;
+                }
+                i64 pk = type_kind(tyt, pty);
+                if ((pk == 11 || pk == 15) && type_reaches_agg(tyt, st, pty, target, seen)) {
+                    return true;
+                }
+                ai = ai + 1;
+            }
+            v = v + 1;
+        }
+        return false;
+    }
+    return false;
+}
+
+pub bool type_is_recursive(&mut TypeTab tyt, &mut StructTab st, i64 id) {
+    i64 k = type_kind(tyt, id);
+    if (k != 11 && k != 15) {
+        return false;
+    }
+    buf seen = buf_new();
+    if (tyt.n > 0) {
+        buf_reserve(seen, tyt.n);
+        i64 i = 0;
+        while (i < tyt.n) {
+            slot_store[i64](seen, i, 0);
+            i = i + 1;
+        }
+    }
+    bool out = type_reaches_agg(tyt, st, id, id, seen);
+    buf_free(seen);
+    return out;
 }
 
 // Struct table.
@@ -847,6 +1324,20 @@ pub i64 ast_meta_get(buf b, i64 idx) {
     return slot_load[i64](b, idx);
 }
 
+pub i64 targs_start(i64 packed) {
+    if (packed < 0) {
+        return 0 - 1;
+    }
+    return span_main(packed);
+}
+
+pub i64 targs_count(i64 packed) {
+    if (packed < 0) {
+        return 0;
+    }
+    return span_sub(packed);
+}
+
 // Pack a declaration's name and secondary (type) source offsets into one i64.
 // 2^25 is larger than the 16 MiB source limit, so both halves decode exactly.
 pub i64 span_pack(i64 main_off, i64 sub_off) {
@@ -982,7 +1473,7 @@ pub void node_set_s2(&mut AstTab at, i64 n, i64 v) {
 // sema/codegen switches.
 pub void builtin_init(&mut StrTab ss) {
     i64 i = 0;
-    while (i < 39) {
+    while (i < 41) {
         buf_reserve(ss.bid, i + 1);
         i = i + 1;
     }
@@ -1025,11 +1516,13 @@ pub void builtin_init(&mut StrTab ss) {
     slot_store[i64](ss.bid, 36, str_intern(ss, "arg_at"));
     slot_store[i64](ss.bid, 37, str_intern(ss, "join"));
     slot_store[i64](ss.bid, 38, str_intern(ss, "detach"));
+    slot_store[i64](ss.bid, 39, str_intern(ss, "slot_get_opt"));
+    slot_store[i64](ss.bid, 40, str_intern(ss, "slot_try_push"));
 }
 
 pub i64 builtin_lookup(&mut StrTab ss, i64 name_id) {
     i64 i = 0;
-    while (i < 39) {
+    while (i < 41) {
         if (slot_load[i64](ss.bid, i) == name_id) {
             return i;
         }
