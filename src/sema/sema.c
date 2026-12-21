@@ -86,10 +86,17 @@ typedef struct ScopeEntry {
     ConstDecl *cd; /* non-NULL for a block-scope constant */
 } ScopeEntry;
 
+typedef struct ScopeSlot {
+    Ident name;
+    size_t index;
+} ScopeSlot;
+
 typedef struct Scope {
     ScopeEntry *entries;
     size_t len;
     size_t cap;
+    ScopeSlot *slots;
+    size_t slot_cap;
 } Scope;
 
 typedef struct TypeVec {
@@ -112,6 +119,33 @@ typedef struct BorrowRec {
     bool is_lexical;
     uint32_t scope_depth;
 } BorrowRec;
+
+/* Deterministic open-addressing indexes over source declarations and
+ * monomorphized instances. They replace linear scans in the typechecking hot
+ * path while preserving first-match behavior and declaration order. */
+typedef struct NameSlot {
+    Ident name;
+    void *item;
+} NameSlot;
+
+typedef struct NameMap {
+    NameSlot *slots;
+    size_t cap;
+    size_t len;
+} NameMap;
+
+typedef struct InstSlot {
+    const void *tmpl;
+    const TypeId *args;
+    size_t nargs;
+    void *item;
+} InstSlot;
+
+typedef struct InstMap {
+    InstSlot *slots;
+    size_t cap;
+    size_t len;
+} InstMap;
 
 typedef struct Sema {
     Program *prog;
@@ -147,6 +181,13 @@ typedef struct Sema {
     size_t inst_depth;
     bool const_mode;
     uint32_t const_depth;
+    NameMap struct_names;
+    NameMap enum_names;
+    NameMap func_names;
+    NameMap template_names;
+    InstMap struct_insts;
+    InstMap enum_insts;
+    InstMap func_insts;
 } Sema;
 
 typedef struct ConstValue {
@@ -183,6 +224,168 @@ static bool ident_eq(Ident a, Ident b) {
 
 static bool ident_eq_cstr(Ident a, const char *s, size_t n) {
     return a.len == n && memcmp(a.data, s, n) == 0;
+}
+
+static uint64_t ident_hash(Ident name) {
+    uint64_t h = UINT64_C(1469598103934665603);
+    size_t i;
+    for (i = 0; i < name.len; i++) {
+        h ^= (uint64_t)(uint8_t)name.data[i];
+        h *= UINT64_C(1099511628211);
+    }
+    h ^= (uint64_t)name.len;
+    h *= UINT64_C(1099511628211);
+    return h;
+}
+
+static uint64_t inst_hash(const void *tmpl, const TypeId *args, size_t nargs) {
+    uint64_t h = UINT64_C(1469598103934665603);
+    size_t i;
+    h ^= (uint64_t)(uintptr_t)tmpl;
+    h *= UINT64_C(1099511628211);
+    h ^= (uint64_t)nargs;
+    h *= UINT64_C(1099511628211);
+    for (i = 0; i < nargs; i++) {
+        h ^= (uint64_t)args[i];
+        h *= UINT64_C(1099511628211);
+    }
+    return h;
+}
+
+static void name_map_grow(Sema *s, NameMap *m) {
+    size_t new_cap = m->cap == 0 ? 16u : m->cap * 2u;
+    NameSlot *fresh;
+    size_t i;
+    size_t mask;
+    if (new_cap < m->cap || new_cap > SIZE_MAX / sizeof(NameSlot)) {
+        internal_error_fatal("symbol table capacity overflow");
+    }
+    fresh = (NameSlot *)arena_alloc(s->arena, new_cap * sizeof(NameSlot));
+    mask = new_cap - 1u;
+    for (i = 0; i < m->cap; i++) {
+        size_t j;
+        if (m->slots[i].item == NULL) {
+            continue;
+        }
+        j = (size_t)ident_hash(m->slots[i].name) & mask;
+        while (fresh[j].item != NULL) {
+            j = (j + 1u) & mask;
+        }
+        fresh[j] = m->slots[i];
+    }
+    m->slots = fresh;
+    m->cap = new_cap;
+}
+
+/* Inserts the first declaration for a name; later duplicates keep the
+ * original first-match lookup semantics. */
+static void name_map_insert(Sema *s, NameMap *m, Ident name, void *item) {
+    size_t mask;
+    size_t i;
+    if (m->cap == 0 || (m->len + 1u) * 2u > m->cap) {
+        name_map_grow(s, m);
+    }
+    mask = m->cap - 1u;
+    i = (size_t)ident_hash(name) & mask;
+    while (m->slots[i].item != NULL) {
+        if (ident_eq(m->slots[i].name, name)) {
+            return;
+        }
+        i = (i + 1u) & mask;
+    }
+    m->slots[i].name = name;
+    m->slots[i].item = item;
+    m->len++;
+}
+
+static void *name_map_get(const NameMap *m, Ident name) {
+    size_t mask;
+    size_t i;
+    if (m->cap == 0) {
+        return NULL;
+    }
+    mask = m->cap - 1u;
+    i = (size_t)ident_hash(name) & mask;
+    while (m->slots[i].item != NULL) {
+        if (ident_eq(m->slots[i].name, name)) {
+            return m->slots[i].item;
+        }
+        i = (i + 1u) & mask;
+    }
+    return NULL;
+}
+
+static void inst_map_grow(Sema *s, InstMap *m) {
+    size_t new_cap = m->cap == 0 ? 16u : m->cap * 2u;
+    InstSlot *fresh;
+    size_t i;
+    size_t mask;
+    if (new_cap < m->cap || new_cap > SIZE_MAX / sizeof(InstSlot)) {
+        internal_error_fatal("instantiation table capacity overflow");
+    }
+    fresh = (InstSlot *)arena_alloc(s->arena, new_cap * sizeof(InstSlot));
+    mask = new_cap - 1u;
+    for (i = 0; i < m->cap; i++) {
+        size_t j;
+        if (m->slots[i].item == NULL) {
+            continue;
+        }
+        j = (size_t)inst_hash(m->slots[i].tmpl, m->slots[i].args,
+                              m->slots[i].nargs) &
+            mask;
+        while (fresh[j].item != NULL) {
+            j = (j + 1u) & mask;
+        }
+        fresh[j] = m->slots[i];
+    }
+    m->slots = fresh;
+    m->cap = new_cap;
+}
+
+static void inst_map_insert(Sema *s, InstMap *m, const void *tmpl,
+                            const TypeId *args, size_t nargs, void *item) {
+    size_t mask;
+    size_t i;
+    if (m->cap == 0 || (m->len + 1u) * 2u > m->cap) {
+        inst_map_grow(s, m);
+    }
+    mask = m->cap - 1u;
+    i = (size_t)inst_hash(tmpl, args, nargs) & mask;
+    while (m->slots[i].item != NULL) {
+        InstSlot *slot = &m->slots[i];
+        if (slot->tmpl == tmpl && slot->nargs == nargs &&
+            (nargs == 0 ||
+             memcmp(slot->args, args, nargs * sizeof(TypeId)) == 0)) {
+            return;
+        }
+        i = (i + 1u) & mask;
+    }
+    m->slots[i].tmpl = tmpl;
+    m->slots[i].args = args;
+    m->slots[i].nargs = nargs;
+    m->slots[i].item = item;
+    m->len++;
+}
+
+static void *inst_map_get(const InstMap *m, const void *tmpl,
+                          const TypeId *args, size_t nargs) {
+    size_t mask;
+    size_t i;
+    if (m->cap == 0) {
+        return NULL;
+    }
+    mask = m->cap - 1u;
+    i = (size_t)inst_hash(tmpl, args, nargs) & mask;
+    while (m->slots[i].item != NULL) {
+        InstSlot *slot = &m->slots[i];
+        if (slot->tmpl == tmpl && slot->nargs == nargs &&
+            (nargs == 0 ||
+             memcmp(slot->args, args, nargs * sizeof(TypeId)) == 0)) {
+            return slot->item;
+        }
+        i = (i + 1u) & mask;
+    }
+    return NULL;
 }
 
 static const TypeDef *type_def(const Sema *s, TypeId id) {
@@ -1080,36 +1283,32 @@ static bool resolve_type(Sema *s, TypeRef *tr, bool allow_ref);
 
 static bool type_decl_lookup(const Sema *s, Ident name, StructDecl **out_s,
                              EnumDecl **out_e, bool *out_is_struct) {
-    size_t i;
-    for (i = 0; i < s->prog->nstructs; i++) {
-        StructDecl *sd = s->prog->structs[i];
-        if (sd->origin == NULL && ident_eq(sd->name, name)) {
-            if (out_s != NULL) {
-                *out_s = sd;
-            }
-            if (out_e != NULL) {
-                *out_e = NULL;
-            }
-            if (out_is_struct != NULL) {
-                *out_is_struct = true;
-            }
-            return true;
+    StructDecl *sd = (StructDecl *)name_map_get(&s->struct_names, name);
+    EnumDecl *ed;
+    if (sd != NULL) {
+        if (out_s != NULL) {
+            *out_s = sd;
         }
+        if (out_e != NULL) {
+            *out_e = NULL;
+        }
+        if (out_is_struct != NULL) {
+            *out_is_struct = true;
+        }
+        return true;
     }
-    for (i = 0; i < s->prog->nenums; i++) {
-        EnumDecl *ed = s->prog->enums[i];
-        if (ed->origin == NULL && ident_eq(ed->name, name)) {
-            if (out_s != NULL) {
-                *out_s = NULL;
-            }
-            if (out_e != NULL) {
-                *out_e = ed;
-            }
-            if (out_is_struct != NULL) {
-                *out_is_struct = false;
-            }
-            return true;
+    ed = (EnumDecl *)name_map_get(&s->enum_names, name);
+    if (ed != NULL) {
+        if (out_s != NULL) {
+            *out_s = NULL;
         }
+        if (out_e != NULL) {
+            *out_e = ed;
+        }
+        if (out_is_struct != NULL) {
+            *out_is_struct = false;
+        }
+        return true;
     }
     return false;
 }
@@ -1143,16 +1342,6 @@ static bool sema_push_enum(Sema *s, EnumDecl *ed) {
         s->prog->enums_cap = new_cap;
     }
     s->prog->enums[s->prog->nenums++] = ed;
-    return true;
-}
-
-static bool type_args_match(const TypeId *a, const TypeId *b, size_t n) {
-    size_t i;
-    for (i = 0; i < n; i++) {
-        if (a[i] != b[i]) {
-            return false;
-        }
-    }
     return true;
 }
 
@@ -1200,11 +1389,11 @@ static bool instantiate_struct(Sema *s, StructDecl *tmpl, TypeId *args,
         diag_set(s->diag, E0343, off, "generic instantiation depth exceeded");
         return false;
     }
-    for (i = 0; i < s->prog->nstructs; i++) {
-        StructDecl *cand = s->prog->structs[i];
-        if (cand->origin == tmpl && cand->ntype_args == nargs &&
-            type_args_match(cand->type_arg_ids, args, nargs)) {
-            *out = cand->type_id;
+    {
+        StructDecl *existing = (StructDecl *)inst_map_get(
+            &s->struct_insts, tmpl, args, nargs);
+        if (existing != NULL) {
+            *out = existing->type_id;
             return true;
         }
     }
@@ -1235,6 +1424,8 @@ static bool instantiate_struct(Sema *s, StructDecl *tmpl, TypeId *args,
     if (!sema_push_struct(s, sd)) {
         internal_error_fatal("struct vector overflow");
     }
+    inst_map_insert(s, &s->struct_insts, tmpl, sd->type_arg_ids,
+                    sd->ntype_args, sd);
     sema_push_bind(s, tmpl->type_params, args, nargs);
     s->inst_depth++;
     for (i = 0; i < sd->nfields; i++) {
@@ -1281,11 +1472,11 @@ static bool instantiate_enum(Sema *s, EnumDecl *tmpl, TypeId *args,
         diag_set(s->diag, E0343, off, "generic instantiation depth exceeded");
         return false;
     }
-    for (i = 0; i < s->prog->nenums; i++) {
-        EnumDecl *cand = s->prog->enums[i];
-        if (cand->origin == tmpl && cand->ntype_args == nargs &&
-            type_args_match(cand->type_arg_ids, args, nargs)) {
-            *out = cand->type_id;
+    {
+        EnumDecl *existing = (EnumDecl *)inst_map_get(
+            &s->enum_insts, tmpl, args, nargs);
+        if (existing != NULL) {
+            *out = existing->type_id;
             return true;
         }
     }
@@ -1325,6 +1516,8 @@ static bool instantiate_enum(Sema *s, EnumDecl *tmpl, TypeId *args,
     if (!sema_push_enum(s, ed)) {
         internal_error_fatal("enum vector overflow");
     }
+    inst_map_insert(s, &s->enum_insts, tmpl, ed->type_arg_ids,
+                    ed->ntype_args, ed);
     sema_push_bind(s, tmpl->type_params, args, nargs);
     s->inst_depth++;
     for (i = 0; i < ed->nvariants; i++) {
@@ -1667,27 +1860,11 @@ static bool builtin_lookup(Ident name, BuiltinId *out_id) {
 }
 
 static FunctionDecl *function_lookup(const Sema *s, Ident name) {
-    size_t i;
-    for (i = 0; i < s->prog->nfuncs; i++) {
-        FunctionDecl *fn = s->prog->funcs[i];
-        if (!fn->is_template && fn->origin == NULL &&
-            ident_eq(fn->name, name)) {
-            return fn;
-        }
-    }
-    return NULL;
+    return (FunctionDecl *)name_map_get(&s->func_names, name);
 }
 
 static FunctionDecl *function_template_lookup(const Sema *s, Ident name) {
-    size_t i;
-    for (i = 0; i < s->prog->nfuncs; i++) {
-        FunctionDecl *fn = s->prog->funcs[i];
-        if (fn->is_template && fn->origin == NULL &&
-            ident_eq(fn->name, name)) {
-            return fn;
-        }
-    }
-    return NULL;
+    return (FunctionDecl *)name_map_get(&s->template_names, name);
 }
 
 static ConstDecl *const_lookup(const Sema *s, Ident name) {
@@ -1740,11 +1917,11 @@ static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
                  "generic instantiation depth exceeded");
         return false;
     }
-    for (i = 0; i < s->prog->nfuncs; i++) {
-        FunctionDecl *cand = s->prog->funcs[i];
-        if (cand->origin == tmpl && cand->ntype_args == nargs &&
-            type_args_match(cand->type_arg_ids, args, nargs)) {
-            *out = cand;
+    {
+        FunctionDecl *existing = (FunctionDecl *)inst_map_get(
+            &s->func_insts, tmpl, args, nargs);
+        if (existing != NULL) {
+            *out = existing;
             return true;
         }
     }
@@ -1780,6 +1957,8 @@ static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
     fn->result_slot = UINT32_MAX;
     fn->ret_type_id = TID_INVALID;
     sema_push_function(s, fn);
+    inst_map_insert(s, &s->func_insts, tmpl, fn->type_arg_ids,
+                    fn->ntype_args, fn);
     sema_push_bind(s, tmpl->type_params, args, nargs);
     s->inst_depth++;
     if (!resolve_type(s, &fn->ret_type, true)) {
@@ -1816,6 +1995,89 @@ static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
     sema_pop_bind(s);
     *out = fn;
     return true;
+}
+
+#define SEMA_SCOPE_INDEX_MIN 12u
+
+static void scope_index_rebuild(Sema *s, Scope *sc, size_t new_cap) {
+    ScopeSlot *fresh;
+    size_t i;
+    if (new_cap < 16u) {
+        new_cap = 16u;
+    }
+    if (new_cap > SIZE_MAX / sizeof(ScopeSlot)) {
+        internal_error_fatal("scope index capacity overflow");
+    }
+    fresh = (ScopeSlot *)arena_alloc(s->arena, new_cap * sizeof(ScopeSlot));
+    for (i = 0; i < sc->len; i++) {
+        size_t mask = new_cap - 1u;
+        size_t j = (size_t)ident_hash(sc->entries[i].name) & mask;
+        while (fresh[j].name.data != NULL) {
+            if (ident_eq(fresh[j].name, sc->entries[i].name)) {
+                fresh[j].index = i;
+                j = SIZE_MAX;
+                break;
+            }
+            j = (j + 1u) & mask;
+        }
+        if (j != SIZE_MAX) {
+            fresh[j].name = sc->entries[i].name;
+            fresh[j].index = i;
+        }
+    }
+    sc->slots = fresh;
+    sc->slot_cap = new_cap;
+}
+
+static void scope_index_put(Scope *sc, Ident name, size_t index) {
+    size_t mask;
+    size_t i;
+    if (sc->slot_cap == 0) {
+        return;
+    }
+    mask = sc->slot_cap - 1u;
+    i = (size_t)ident_hash(name) & mask;
+    while (sc->slots[i].name.data != NULL) {
+        if (ident_eq(sc->slots[i].name, name)) {
+            sc->slots[i].index = index;
+            return;
+        }
+        i = (i + 1u) & mask;
+    }
+    sc->slots[i].name = name;
+    sc->slots[i].index = index;
+}
+
+static bool scope_index_get(const Scope *sc, Ident name, size_t *out_index) {
+    size_t mask;
+    size_t i;
+    if (sc->slot_cap == 0) {
+        return false;
+    }
+    mask = sc->slot_cap - 1u;
+    i = (size_t)ident_hash(name) & mask;
+    while (sc->slots[i].name.data != NULL) {
+        if (ident_eq(sc->slots[i].name, name)) {
+            *out_index = sc->slots[i].index;
+            return true;
+        }
+        i = (i + 1u) & mask;
+    }
+    return false;
+}
+
+static void scope_index_add(Sema *s, Scope *sc, Ident name, size_t index) {
+    if (sc->slot_cap == 0) {
+        if (sc->len > SEMA_SCOPE_INDEX_MIN) {
+            scope_index_rebuild(s, sc, 32u);
+        }
+        return;
+    }
+    if ((sc->len + 1u) * 2u > sc->slot_cap) {
+        scope_index_rebuild(s, sc, sc->slot_cap * 2u);
+        return;
+    }
+    scope_index_put(sc, name, index);
 }
 
 static void push_scope(Sema *s) {
@@ -1864,6 +2126,7 @@ static void scope_add(Sema *s, Scope *sc, Ident name, TypeId type,
     sc->entries[sc->len].slot = slot;
     sc->entries[sc->len].cd = NULL;
     sc->len++;
+    scope_index_add(s, sc, name, sc->len - 1u);
 }
 
 static void scope_add_const(Sema *s, Scope *sc, Ident name, TypeId type,
@@ -1882,15 +2145,18 @@ static void scope_add_const(Sema *s, Scope *sc, Ident name, TypeId type,
     sc->entries[sc->len].slot = UINT32_MAX;
     sc->entries[sc->len].cd = cd;
     sc->len++;
+    scope_index_add(s, sc, name, sc->len - 1u);
 }
 
-static ScopeEntry *scope_find_current(Sema *s, Ident name) {
-    Scope *sc;
+static ScopeEntry *scope_lookup_entry(Scope *sc, Ident name) {
+    size_t idx;
     size_t i;
-    if (s->scope_count == 0) {
+    if (sc->slot_cap != 0) {
+        if (scope_index_get(sc, name, &idx) && idx < sc->len) {
+            return &sc->entries[idx];
+        }
         return NULL;
     }
-    sc = &s->scopes[s->scope_count - 1];
     for (i = sc->len; i > 0; i--) {
         if (ident_eq(sc->entries[i - 1].name, name)) {
             return &sc->entries[i - 1];
@@ -1899,15 +2165,19 @@ static ScopeEntry *scope_find_current(Sema *s, Ident name) {
     return NULL;
 }
 
+static ScopeEntry *scope_find_current(Sema *s, Ident name) {
+    if (s->scope_count == 0) {
+        return NULL;
+    }
+    return scope_lookup_entry(&s->scopes[s->scope_count - 1], name);
+}
+
 static ScopeEntry *lookup_scope_value(Sema *s, Ident name) {
     size_t si;
     for (si = s->scope_count; si > 0; si--) {
-        Scope *sc = &s->scopes[si - 1];
-        size_t i;
-        for (i = sc->len; i > 0; i--) {
-            if (ident_eq(sc->entries[i - 1].name, name)) {
-                return &sc->entries[i - 1];
-            }
+        ScopeEntry *ent = scope_lookup_entry(&s->scopes[si - 1], name);
+        if (ent != NULL) {
+            return ent;
         }
     }
     return NULL;
@@ -6309,6 +6579,39 @@ static bool body_pass(Sema *s) {
     return true;
 }
 
+static void sema_build_index(Sema *s) {
+    size_t i;
+    for (i = 0; i < s->prog->nstructs; i++) {
+        StructDecl *sd = s->prog->structs[i];
+        if (sd->origin == NULL) {
+            name_map_insert(s, &s->struct_names, sd->name, sd);
+        } else {
+            inst_map_insert(s, &s->struct_insts, sd->origin,
+                            sd->type_arg_ids, sd->ntype_args, sd);
+        }
+    }
+    for (i = 0; i < s->prog->nenums; i++) {
+        EnumDecl *ed = s->prog->enums[i];
+        if (ed->origin == NULL) {
+            name_map_insert(s, &s->enum_names, ed->name, ed);
+        } else {
+            inst_map_insert(s, &s->enum_insts, ed->origin,
+                            ed->type_arg_ids, ed->ntype_args, ed);
+        }
+    }
+    for (i = 0; i < s->prog->nfuncs; i++) {
+        FunctionDecl *fn = s->prog->funcs[i];
+        if (fn->origin != NULL) {
+            inst_map_insert(s, &s->func_insts, fn->origin,
+                            fn->type_arg_ids, fn->ntype_args, fn);
+        } else if (fn->is_template) {
+            name_map_insert(s, &s->template_names, fn->name, fn);
+        } else {
+            name_map_insert(s, &s->func_names, fn->name, fn);
+        }
+    }
+}
+
 static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
                             Diag *diag, bool require_main) {
     Sema s;
@@ -6317,6 +6620,7 @@ static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
     s.src = src;
     s.arena = arena;
     s.diag = diag;
+    sema_build_index(&s);
     if (!check_type_decls(&s)) {
         return false;
     }

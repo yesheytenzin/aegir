@@ -1,6 +1,6 @@
 # Production readiness plan (post-M5)
 
-Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, module/block-scope constants, loop forms, match extensions, and string indexing/ordering accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 partial; Phase 4 self-hosting/hardening partial**
+Status: **Phase 3 fast compile/package architecture landed with item 3 frontend sema scope/declaration/instantiation indexing and line-table scanning (remaining frontend throughput work open); Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, module/block-scope constants, loop forms, match extensions, and string indexing/ordering accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 partial; Phase 4 self-hosting/hardening partial**
 Last updated: 2026-12-21
 Starting point: `0.6.0-m5`
 
@@ -267,6 +267,19 @@ and trap-preservation tests pass; check-elision reports account for removed
 checks.
 
 ### Phase 3 — Fast compile and package architecture (M8)
+
+**Status (2026-12-21, item 3 partial):** the semantic front end now indexes
+source declarations (`struct`/`enum`/function/template names), monomorphized
+struct/enum/function instances by template and concrete type arguments, and
+scope identifiers above 12 entries with deterministic open-addressing tables
+instead of linear scans; first-match order, shadowing, and instantiation
+reuse are preserved and covered by unit tests. Source line tables use
+`memchr` with exact-size allocation (BOM/CRLF/empty semantics unchanged).
+Local measurement (`tools/bench/run_bench.py --compile`, generic-heavy check)
+improved generic-heavy `lang check` from ~1.59 ms to ~1.50 ms and reduced
+in-process sema time for that probe from ~0.30 ms to ~0.21 ms. Remaining
+Phase 3 item 3 work: parser/lexer throughput, arena/interning churn, generic
+body clone/typecheck caching, and per-LOC/scaling reporting.
 
 1. **Separate compilation.** Define stable per-package interface descriptors
    (exports, types, generic signatures, ABI/layout hashes) and emit/cache

@@ -1977,6 +1977,154 @@ static void test_match_extensions(void) {
                           (size_t)(strrchr(dup_src, '_') - dup_src)));
 }
 
+static void test_source_line_table(void) {
+    {
+        static const char text[] = "one\ntwo\r\nthree\n";
+        size_t len = strlen(text);
+        uint8_t *buf = (uint8_t *)xmalloc_or_fatal(len);
+        SourceFile src;
+        size_t line = 0, col = 0, start = 0, end = 0;
+        memcpy(buf, text, len);
+        source_init_take(&src, buf, len);
+        CHECK(src.content_start == 0);
+        CHECK(src.line_count == 4);
+        CHECK(src.line_starts[0] == 0);
+        CHECK(src.line_starts[1] == 4);
+        CHECK(src.line_starts[2] == 9);
+        CHECK(src.line_starts[3] == 15);
+        source_position(&src, 0, &line, &col);
+        CHECK(line == 1 && col == 1);
+        source_position(&src, 8, &line, &col);
+        CHECK(line == 2 && col == 5);
+        source_position(&src, len, &line, &col);
+        CHECK(line == 4 && col == 1);
+        source_line_bounds(&src, 2, &start, &end);
+        CHECK(start == 4 && end == 7);
+        source_line_bounds(&src, 3, &start, &end);
+        CHECK(start == 9 && end == 14);
+        source_destroy(&src);
+    }
+    {
+        static const uint8_t bom[] = {0xEF, 0xBB, 0xBF, 'a', '\n', 'b'};
+        uint8_t *buf = (uint8_t *)xmalloc_or_fatal(sizeof(bom));
+        SourceFile src;
+        size_t line = 0, col = 0;
+        memcpy(buf, bom, sizeof(bom));
+        source_init_take(&src, buf, sizeof(bom));
+        CHECK(src.content_start == 3);
+        CHECK(src.line_count == 2);
+        CHECK(src.line_starts[0] == 3);
+        CHECK(src.line_starts[1] == 5);
+        source_position(&src, 3, &line, &col);
+        CHECK(line == 1 && col == 1);
+        source_position(&src, 5, &line, &col);
+        CHECK(line == 2 && col == 1);
+        source_destroy(&src);
+    }
+    {
+        SourceFile src;
+        source_init_take(&src, NULL, 0);
+        CHECK(src.line_count == 1 && src.line_starts != NULL);
+        CHECK(src.line_starts[0] == 0);
+        source_destroy(&src);
+    }
+    {
+        size_t len = 512u * 2u;
+        size_t i;
+        uint8_t *buf = (uint8_t *)xmalloc_or_fatal(len);
+        SourceFile src;
+        for (i = 0; i < len; i += 2) {
+            buf[i] = (uint8_t)'a';
+            buf[i + 1] = (uint8_t)'\n';
+        }
+        source_init_take(&src, buf, len);
+        CHECK(src.line_count == 513u);
+        CHECK(src.line_starts[0] == 0);
+        CHECK(src.line_starts[512] == 1024u);
+        source_destroy(&src);
+    }
+}
+
+static void test_sema_indexes(void) {
+    const char *src =
+        "struct Box[T] { T value; }\n"
+        "T bump[T](Box[T] b, T d) { return b.value + d; }\n"
+        "i32 main() {\n"
+        "    i32 s = 0;\n"
+        "    i32 v0 = 1;\n"
+        "    i32 v1 = 2;\n"
+        "    i32 v2 = 0;\n"
+        "    i32 v3 = 0;\n"
+        "    i32 v4 = 0;\n"
+        "    i32 v5 = 0;\n"
+        "    i32 v6 = 0;\n"
+        "    i32 v7 = 0;\n"
+        "    i32 v8 = 0;\n"
+        "    i32 v9 = 0;\n"
+        "    i32 v10 = 0;\n"
+        "    i32 v11 = 0;\n"
+        "    i32 v12 = 0;\n"
+        "    i32 v13 = 0;\n"
+        "    i32 v14 = 0;\n"
+        "    i32 v15 = 0;\n"
+        "    s = s + v0;\n"
+        "    s = s + v1;\n"
+        "    s = s + v2;\n"
+        "    s = s + v3;\n"
+        "    s = s + v4;\n"
+        "    s = s + v5;\n"
+        "    s = s + v6;\n"
+        "    s = s + v7;\n"
+        "    s = s + v8;\n"
+        "    s = s + v9;\n"
+        "    s = s + v10;\n"
+        "    s = s + v11;\n"
+        "    s = s + v12;\n"
+        "    s = s + v13;\n"
+        "    s = s + v14;\n"
+        "    s = s + v15;\n"
+        "    {\n"
+        "        i32 s = 7;\n"
+        "        s = s + 1;\n"
+        "        i32 v0 = 100;\n"
+        "        s = s + v0;\n"
+        "        assert(s == 108);\n"
+        "    }\n"
+        "    Box[i32] a = Box[i32] { value: s };\n"
+        "    s = bump[i32](a, 1);\n"
+        "    Box[i32] a2 = Box[i32] { value: s };\n"
+        "    i32 q = bump[i32](a2, 2);\n"
+        "    s = s + q;\n"
+        "    Box[i64] b = Box[i64] { value: 10 };\n"
+        "    i64 z = bump[i64](b, 5);\n"
+        "    s = s + (z as i32);\n"
+        "    return s;\n"
+        "}\n";
+    BcModule *m = compile_text_module(src, "unit_sema_indexes.agr");
+    const char *err = NULL;
+    VmResult vr;
+    CHECK(m != NULL);
+    if (m == NULL) {
+        return;
+    }
+    CHECK(bc_verify(m, &err));
+    vr = vm_run(m);
+    CHECK(!vr.trapped && vr.exit_value == 25);
+    {
+        unsigned instances = 0;
+        uint32_t i;
+        for (i = 0; i < m->nfuncs; i++) {
+            if (m->funcs[i].name_len == 4 &&
+                memcmp(m->funcs[i].name, "bump", 4) == 0 &&
+                m->funcs[i].nparams == 2) {
+                instances++;
+            }
+        }
+        CHECK(instances == 2);
+    }
+    destroy_text_module(m);
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -2002,6 +2150,8 @@ int main(void) {
     test_string_ops();
     test_loop_forms_runtime();
     test_match_extensions();
+    test_source_line_table();
+    test_sema_indexes();
     if (test_m3_verify_and_spans() != 0) {
         failures++;
     }

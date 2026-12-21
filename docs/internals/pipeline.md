@@ -47,6 +47,16 @@ already the entry. Packages configure include roots, compiler-version checks,
 features (`--features`), lock verification (`--locked`), vendor preference,
 and offline mode; no code is ever fetched or executed at build-script time.
 
+Compile-path lookups stay deterministic and linear-scan-free on hot paths:
+sema indexes source type/function/template names and monomorphized
+struct/enum/function instances in open-addressing tables keyed by name or
+`(template, type-args)` while preserving first-declaration and reuse
+semantics; scopes above 12 entries maintain a per-scope identifier hash index
+that preserves lexical shadowing and reverse declaration order. Source line
+tables are built with `memchr` and a single exact allocation (retaining
+BOM/CRLF/trailing-newline positions). Phase 3 item 3 still tracks parser/lexer
+throughput, arena/interner churn, and generic body-clone/typecheck caching.
+
 ## IR, optimizer, bytecode v7
 
 ```text

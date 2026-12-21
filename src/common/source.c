@@ -7,37 +7,53 @@
 #include "common/diag.h"
 #include "common/util.h"
 
-static void push_line_start(SourceFile *src, size_t off) {
-    if (src->line_count == src->line_cap) {
-        size_t new_cap = src->line_cap == 0 ? 64 : src->line_cap * 2;
-        size_t bytes = 0;
-        if (new_cap < src->line_cap || util_mul_overflow(new_cap, sizeof(size_t), &bytes)) {
-            internal_error_fatal("allocation size overflow");
-        }
-        src->line_starts = (size_t *)xrealloc_or_fatal(src->line_starts, bytes);
-        src->line_cap = new_cap;
-    }
-    src->line_starts[src->line_count++] = off;
-}
-
 void source_init_take(SourceFile *src, uint8_t *data, size_t len) {
-    size_t i;
+    size_t content_start = 0;
+    size_t count = 1;
+    size_t off;
+    size_t bytes = 0;
+    size_t *starts;
+    if (len >= 3 && data != NULL && data[0] == 0xEF && data[1] == 0xBB &&
+        data[2] == 0xBF) {
+        content_start = 3;
+    }
     src->data = data;
     src->len = len;
+    src->content_start = content_start;
     src->line_starts = NULL;
     src->line_count = 0;
     src->line_cap = 0;
-    if (len >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF) {
-        src->content_start = 3;
-    } else {
-        src->content_start = 0;
+    off = content_start;
+    while (off < len) {
+        const uint8_t *nl = (const uint8_t *)memchr(data + off, '\n',
+                                                    len - off);
+        if (nl == NULL) {
+            break;
+        }
+        count++;
+        off = (size_t)(nl - data) + 1u;
     }
-    push_line_start(src, src->content_start);
-    for (i = src->content_start; i < len; i++) {
-        if (data[i] == 0x0A) {
-            push_line_start(src, i + 1);
+    if (util_mul_overflow(count, sizeof(size_t), &bytes)) {
+        internal_error_fatal("allocation size overflow");
+    }
+    starts = (size_t *)xmalloc_or_fatal(bytes);
+    starts[0] = content_start;
+    {
+        size_t idx = 1;
+        off = content_start;
+        while (off < len) {
+            const uint8_t *nl = (const uint8_t *)memchr(data + off, '\n',
+                                                        len - off);
+            if (nl == NULL) {
+                break;
+            }
+            off = (size_t)(nl - data) + 1u;
+            starts[idx++] = off;
         }
     }
+    src->line_starts = starts;
+    src->line_count = count;
+    src->line_cap = count;
 }
 
 void source_destroy(SourceFile *src) {

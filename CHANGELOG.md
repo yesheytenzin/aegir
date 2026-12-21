@@ -285,6 +285,21 @@ All notable changes to Aegir are documented here. Versions use
 - Frontend hot-path reduction: stdlib and entry directories resolved once per
   compilation instead of per import, interface descriptor parse caching by
   source hash, and cached dependency package artifacts.
+- Frontend compile-path indexing and line-table scanning (Phase 3 item 3):
+  sema builds deterministic open-addressing name tables for source structs,
+  enums, functions, and generic templates plus template/type-argument tables
+  for monomorphized structs/enums/functions, preserving first-match
+  declaration order and reuse of identical instances. Scopes larger than 12
+  entries get a per-scope identifier hash index that preserves lexical
+  shadowing; source line tables are built with `memchr` and exact-size
+  allocation while keeping BOM/CRLF/trailing-newline spans identical.
+  Unit tests cover line tables (multi-line, CRLF, BOM, empty, 512 lines) and
+  large-scope/shadowing/generic-instance behavior; local `lang check`
+  generic-heavy compile benchmark improved (~1.59 ms -> ~1.50 ms) and sema
+  time in-process fell from ~0.30 ms to ~0.21 ms for the generic probe, with
+  unchanged emitted C for the benchmark corpus; the stage0 source pin is
+  refreshed. Parser/lexer throughput, arena/interning churn, and generic
+  body-clone caching remain Phase 3 item 3 work.
 - `spec/budgets.toml` tightened to production compile targets (hello check
   <10 ms, native hello build <100 ms, cold stdlib/medium/generic <1 s, cache
   hit <100 ms, incremental edit <200 ms) with justification.
