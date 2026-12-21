@@ -3,21 +3,23 @@
 - **Status:** Accepted
 - **Author(s):** Aegir maintainers (production-track RFC set)
 - **Date:** 2026-12-21
-- **Feature matrix row:** `memory.value_categories`, `memory.moves`, `memory.branches_loops`, `memory.borrows`, `memory.reference_mutation`, `memory.reference_locals`, `memory.reference_returns`, `memory.drop_raii`, `memory.field_move`, `memory.no_gc_cost_model`; deferred row `deferred.reference_storage`
+- **Feature matrix row:** `memory.value_categories`, `memory.moves`, `memory.branches_loops`, `memory.borrows`, `memory.reference_mutation`, `memory.reference_locals`, `memory.reference_returns`, `memory.reference_storage`, `memory.drop_raii`, `memory.field_move`, `memory.no_gc_cost_model`
 - **Affects:** types / semantics / memory model / stdlib / internals
 
 ## Summary
 
 Aegir's memory model is value semantics with explicit moves, deterministic
-`drop` destructors (RAII), and non-escaping lexical reference views. There is
-no tracing garbage collector, no reference counting, no hidden clone, and no
+`drop` destructors (RAII), non-escaping lexical reference views, and reference
+storage in struct fields, enum payloads, fixed reference arrays, and generic
+aggregates under conservative lexical-origin/lifetime rules. There is no
+tracing garbage collector, no reference counting, no hidden clone, and no
 implicit cleanup. This RFC freezes the accepted rules that are already
 normative in [`spec/07-memory.md`](../../spec/07-memory.md) (especially
 §07.1–§07.3, §07.8–§07.10) and [`spec/03-types.md`](../../spec/03-types.md)
-§03.18, together with `E0408` and the reference-local/reference-return subset,
-and records what remains explicitly deferred: reference storage in
-aggregates, non-conservative field moves/drop glue, explicit allocator/arena
-interfaces, and optional `Rc`/`Arc`/`Gc` library types.
+§03.18, together with `E0408`, the reference-local/reference-return subset,
+and stored-reference origin/capability rules, and records what remains
+explicitly deferred: non-conservative partial moves/drop glue, explicit
+allocator/arena interfaces, and optional `Rc`/`Arc`/`Gc` library types.
 
 ## Motivation
 
@@ -110,9 +112,12 @@ The rules a user must remember are:
   (`E0349`).
 * Move-out of a non-Copy field marks the whole root moved; moving a field out
   of a reference is `E0407` and out of a drop-managed value is `E0349`.
-* Reference fields, payloads, and aggregate storage remain rejected
-  (`E0327`); the supported reference forms are parameters, locals, and
-  non-escaping returns.
+* References may be stored in struct fields, enum payloads, fixed reference
+  arrays (`&T[N]`/`&mut T[N]`), and generic aggregates under the lexical-origin
+  and capability-consumption rules of §07.2; reference fields cannot appear in
+  drop-managed structs (`E0349`) and reference-containing types are not Send.
+  Escaping returns/stores remain `E0408`; casts/constants/globals/slot type
+  arguments remain `E0327`.
 
 ## Reference-level specification
 
@@ -131,9 +136,11 @@ the grammar productions are in [`grammar/grammar.ebnf`](../../grammar/grammar.eb
    Copy scalar/`str` elements. User `struct`/`enum` values and `Thread` are
    move-only. `&T`/`&mut T` are non-owning Copy views whose use is restricted
    to parameters, lexically scoped locals, and non-escaping returns; they
-   cannot be assigned, cannot be stored in fields, payloads, arrays, or
-   generic arguments (`E0327`), and a mutable reference cannot be copied into
-   a local (`E0402`). A shared reference copy inherits its source's origin.
+   cannot be assigned as bindings, cannot be copied when mutable (`E0402`), or
+   placed in casts/constants/globals/slot type arguments (`E0327`); they may be
+   stored in fields, payloads, reference arrays, and generic arguments under
+   the lexical-origin rules of §07.2 (`E0408` for escapes). A shared reference
+   copy inherits its source's origin.
 2. **Moves and state.** A value is moved in consuming contexts: local
    initializers, assignment RHS, by-value call arguments, `return`, and
    discarded non-Copy expression statements. The moved binding is unusable
@@ -202,11 +209,12 @@ The following are **not** accepted in the current model. They require a
 future RFC/design review and maintainer sign-off before implementation; their
 syntax and details are undecided:
 
-* Reference fields, enum payloads, arrays of references, and generic reference
-  storage (`deferred.reference_storage`, currently `E0327`). Aggregate
-  lifetime tracking/borrow checking is not implemented. Binding a call result
-  to a reference local, returning a call result, copying a `&mut` reference
-  into a local, and assigning through a returned reference remain rejected.
+* Binding a call result returning a reference to a reference local, returning
+  a call result reference, copying a `&mut` reference into a local, and
+  assigning through a returned reference remain rejected (`E0408`/`E0402`);
+  reference storage itself is accepted under the conservative lexical rules of
+  §07.2 (reference fields/payloads, reference arrays, generic reference
+  storage, mutable-capability consumption, and drop/defer/Send restrictions).
 * Partial moves and field-level drop glue, including moving fields out of
   aggregates without marking the whole root moved, and destructors on
   aggregate fields (`E0349` today).
@@ -265,7 +273,8 @@ reassignment, `return`, `break`, `continue`, `?`, and `ensures` ordering).
 * **Full Rust-style explicit lifetime parameters** — rejected for the current
   surface: lexical borrows plus external-origin reference returns cover
   production needs without adding lifetime syntax; aggregate reference
-  storage would need a future lifetime design.
+  storage is governed by conservative lexical-origin/lifetime rules in §07.2,
+  with explicit rejected escape forms (`E0408`).
 * **`defer` statements instead of `drop`** — rejected: `drop` gives
   type-directed, move-aware, zero-overhead deterministic cleanup and powers
   RAII guards; `defer` remains deferred in `spec/00-overview.md` §00.6.

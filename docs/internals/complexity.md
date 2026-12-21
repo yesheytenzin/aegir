@@ -19,7 +19,7 @@ harness run the checks). Budget increases require explicit justification in
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
 | Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 271 / 6 (277 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 272 / 5 (277 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -27,11 +27,13 @@ compile diagnostics (`E0348`–`E0351`), and the `sync` stdlib module; `?` and
 `@repr(c)` reuse existing/member syntax and no builtins, traps, warnings, or
 prelude items are added. Compound assignment adds one grammar production
 (`compound_op`) and reuses `E0314`/`E0317` plus the existing `R0001`/`R0002`
-traps. The deferred reference-storage subset accepts lexically scoped
-reference locals and non-escaping reference returns, adding one compile
-diagnostic (`E0408`) and two accepted feature rows while reusing existing
-`&`/`&mut` syntax and `E0401`–`E0407`; reference fields/payloads and aggregate
-reference storage remain deferred. The float slice adds two keywords
+traps. The reference-storage slice accepts lexically scoped reference locals,
+non-escaping reference returns, and stored references in fields/payloads/
+arrays/generic aggregates under the lexical-origin/lifetime rules of §07.2,
+adding one compile diagnostic (`E0408`) and three accepted feature rows while
+reusing existing `&`/`&mut` syntax and `E0401`–`E0407` (no keyword/grammar/builtin/diagnostic/trap/warning/prelude budget
+increase; one accepted `memory.reference_storage` row replaces the deferred
+row). The float slice adds two keywords
 (`f32`/`f64`), two print builtins (`print_f32`/`print_f64`), one diagnostic
 (`E0353`), one grammar production (`float_literal`), and four accepted feature
 rows while removing `deferred.floats`; budget justification is recorded in

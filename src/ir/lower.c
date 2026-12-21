@@ -1234,7 +1234,7 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
         Expr *base = target->u.field.base;
         TypeId base_ty = base->resolved_type;
         TypeId struct_id;
-        if (base->kind != EX_VAR) {
+        if (base->kind != EX_VAR && !lower_type_is_ref(l, base_ty)) {
             lower_fail("field assignment base is not a variable");
         }
         if (lower_type_is_ref(l, base_ty)) {
@@ -1437,9 +1437,6 @@ static void lower_assign(Lower *l, Stmt *st) {
         Expr *base = target->u.field.base;
         TypeId base_ty = base->resolved_type;
         TypeId struct_id;
-        if (base->kind != EX_VAR) {
-            lower_fail("field assignment base is not a variable");
-        }
         if (lower_type_is_ref(l, base_ty)) {
             struct_id = lower_ref_inner(l, base_ty);
             lower_expr(l, base);
@@ -1461,6 +1458,9 @@ static void lower_assign(Lower *l, Stmt *st) {
             (void)emit(l, BC_LOAD, btemp, 0);
             (void)emit(l, BC_GLOBAL_STORE, base->global_index, 0);
         } else {
+            if (base->kind != EX_VAR) {
+                lower_fail("field assignment base is not a variable");
+            }
             struct_id = base_ty;
             lower_expr(l, st->u.assign.value);
             (void)emit(l, BC_FIELD_SET_LOCAL, (uint32_t)struct_id,

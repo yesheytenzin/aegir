@@ -1,0 +1,11 @@
+// test: reference_storage_through_ref
+// expect-error: E0408
+// expect-error-span: 7:11-7:12
+struct S { &mut i32 r; }
+void f(&mut S p) {
+    i32 x = 1;
+    p.r = &mut x;
+}
+i32 main() {
+    return 0;
+}

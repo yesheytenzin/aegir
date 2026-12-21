@@ -550,6 +550,50 @@ else
 fi
 check_rc fmtspec-opt-run 0 "$LANG_BIN" run "$TMP/fmtspecopt.agr"
 if printf 'v=0003  true\n' | cmp -s - "$TMP/out"; then pass fmtspec-opt-output; else fail fmtspec-opt-output "$(cat "$TMP/out")"; fi
+# Reference storage: formatting/idempotence, lint, and VM/native/ref parity.
+cat > "$TMP/refstoragefmt.agr" <<'AGR'
+struct RefBox { &i32[2] arr; &mut i32 r; }
+enum RefEnum { A(&i32), B }
+enum MutRefEnum { A(&mut i32), B }
+struct Box[T] { T v; }
+i32 read_box(&mut Box[&i32] b) { return *b.v; }
+i32 main() {
+    i32 x = 1;
+    i32 y = 2;
+    RefBox rb = RefBox { arr: [&x, &x], r: &mut y };
+    *rb.r = 3;
+    print_i32(*rb.arr[1]); print_nl();
+    Box[&i32] b = Box[&i32] { v: &x };
+    print_i32(read_box(&mut b)); print_nl();
+    RefEnum e = RefEnum::A(&x);
+    match (e) {
+        RefEnum::A(v) => { print_i32(*v); print_nl(); }
+        RefEnum::B => { return 1; }
+    }
+    return 0;
+}
+AGR
+check_rc fmt-refstorage 0 "$LANG_BIN" fmt "$TMP/refstoragefmt.agr"
+cp "$TMP/refstoragefmt.agr" "$TMP/refstoragefmt1.agr"
+check_rc fmt-refstorage-idempotent 0 "$LANG_BIN" fmt "$TMP/refstoragefmt.agr"
+if cmp -s "$TMP/refstoragefmt.agr" "$TMP/refstoragefmt1.agr" && \
+   grep -q '&i32\[2\] arr;' "$TMP/refstoragefmt.agr" && \
+   grep -q '&mut i32 r;' "$TMP/refstoragefmt.agr" && \
+   grep -q 'A(&mut i32),' "$TMP/refstoragefmt.agr" && \
+   grep -q 'RefBox rb = RefBox {' "$TMP/refstoragefmt.agr" && \
+   grep -q 'Box\[&i32\] b = Box\[&i32\] {' "$TMP/refstoragefmt.agr" && \
+   "$LANG_BIN" fmt --check "$TMP/refstoragefmt.agr" >/dev/null 2>&1; then
+    pass fmt-refstorage-roundtrip
+else
+    fail fmt-refstorage-roundtrip "$(cat "$TMP/refstoragefmt.agr")"
+fi
+check_rc lint-refstorage 0 "$LANG_BIN" lint "$TMP/refstoragefmt.agr"
+check_rc run-refstorage 0 "$LANG_BIN" run "$TMP/refstoragefmt.agr"
+if printf '1\n1\n1\n' | cmp -s - "$TMP/out"; then pass refstorage-vm-output; else fail refstorage-vm-output "$(cat "$TMP/out")"; fi
+check_rc build-refstorage 0 "$LANG_BIN" build -O2 --no-cache "$TMP/refstoragefmt.agr" -o "$TMP/refstoragefmt.bin"
+"$TMP/refstoragefmt.bin" > "$TMP/refstoragefmt.native.out" 2>"$TMP/refstoragefmt.native.err" || true
+if printf '1\n1\n1\n' | cmp -s - "$TMP/refstoragefmt.native.out"; then pass refstorage-native-output; else fail refstorage-native-output "$(cat "$TMP/refstoragefmt.native.out") $(cat "$TMP/refstoragefmt.native.err")"; fi
+if "$PYTHON" tools/reference/refinterp.py run "$TMP/refstoragefmt.agr" > "$TMP/refstoragefmt.ref.out" 2>/dev/null && printf '1\n1\n1\n' | cmp -s - "$TMP/refstoragefmt.ref.out"; then pass refstorage-ref-parity; else fail refstorage-ref-parity "$(cat "$TMP/refstoragefmt.ref.out" 2>/dev/null)"; fi
 for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
     if ! "$LANG_BIN" fmt --check "$f" >/dev/null 2>&1; then fail fmt-corpus-clean "$f"; fi
 done

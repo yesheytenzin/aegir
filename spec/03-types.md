@@ -30,12 +30,12 @@ declarations with the same name in the type namespace collide with `E0302`).
 | `atomic` | atomic i64 handle | Copy Send/Share sequentially consistent 64-bit atomic (§10.3) |
 | `Thread` | thread join handle | predeclared type name (not a keyword); move-only, not Send, consumed by `join`/`detach` (§10.1) |
 | `buf` | runtime slot buffer handle | predeclared type name (not a keyword); Copy handle (not Send) created by `buf_new`, used by `collections` (§03.17, §07.7) |
-| `T[N]` | fixed-length array | N in 1..65,536; element type must be a Copy scalar (`bool`/integers/`f32`/`f64`/`str`), never `void`, arrays, references, `Thread`, or user aggregates (`E0343`); Copy value; §03.15 |
-| `struct Name { ... }` | user-defined product type | fields may be Copy scalars, nested structs/enums, fixed arrays of those, and inhabited recursive aggregate types (boxed pointer-sized values, §03.1/§07.8); move-only (§07.1); generic definitions §03.16 |
-| `enum Name { ... }` | user-defined sum type | variants with zero or more payload entries of any non-void value type except `Thread`, including inhabited recursive aggregate types; move-only (§07.1); generic definitions §03.16 |
+| `T[N]` | fixed-length array | N in 1..65,536; element type may be a Copy scalar (`bool`/integers/`f32`/`f64`/`str`) or a reference type (`&T`/`&mut T`, lexed as `&T[N]`/`&mut T[N]`); never `void`, arrays, `Thread`, or user aggregates (`E0343`); Copy for scalar/str elements, move-only for reference elements; §03.15 |
+| `struct Name { ... }` | user-defined product type | fields may be Copy scalars, nested structs/enums, fixed arrays of those, references (`&T`/`&mut T`, with §07.2 lexical-origin rules; drop-managed structs cannot contain references, `E0349`), and inhabited recursive aggregate types (boxed pointer-sized values, §03.1/§07.8); move-only (§07.1); generic definitions §03.16 |
+| `enum Name { ... }` | user-defined sum type | variants with zero or more payload entries of any non-void value type except `Thread`, including references (with §07.2 lexical-origin rules) and inhabited recursive aggregate types; move-only (§07.1); generic definitions §03.16 |
 | `Option[T]`, `Result[T, E]` | prelude generic enums | defined in `stdlib/prelude.agr` and auto-imported (§14.2, §18.1) |
-| `&T` | shared reference | read-only view of a local or caller target; allowed as a parameter, local, or return type; Copy view value, not storable in aggregates |
-| `&mut T` | unique mutable reference | read-write view of a local or caller target; allowed as a parameter, local, or return type; Copy view value, not storable in aggregates |
+| `&T` | shared reference | read-only view of a local or caller target; allowed as a parameter, local, return, struct field, enum payload, array element (`&T[N]`), or generic type argument; Copy non-owning view subject to §07.2 lexical-origin rules |
+| `&mut T` | unique mutable reference | read-write view of a local or caller target; allowed in the same positions; Copy view that cannot be copied from a reference place (`E0402`) and is consumed/reborrowed under §07.2 |
 | `&[T]` | shared slice view | fat pointer `(ptr, len)` over contiguous `T` elements (`T` Copy scalar or `str`); read-only; bounds-checked indexing/slicing; allowed as parameter/local/return; Copy view, not storable in fields/payloads/generic args (§03.22) |
 | `&mut [T]` | unique mutable slice view | fat pointer `(ptr, len)` permitting element writes; same placement and borrow rules as `&[T]`; cannot be copied into a local (§03.22) |
 | `*T` | shared raw pointer | nullable Copy machine pointer to `T` (Copy scalar or `str`); creation/dereference/arithmetic require `unchecked`; allowed in locals/params/returns/fields/payloads; not FFI-safe (§03.22) |
@@ -48,35 +48,43 @@ declarations with the same name in the type namespace collide with `E0302`).
   semantics are defined in §04.20. `f32`/`f64` are IEEE-754 binary32/binary64
   values whose operations never trap; semantics are in §03.20 and §04.6.
 * **Field and payload types:** allow nested structs/enums, arrays, generic
-  instantiations, and recursive aggregate definitions. A by-value recursive
-  cycle (direct or indirect through struct fields/enum payloads, including
-  generic instantiations) is accepted only when its strongly connected
-  aggregate component is **inhabited**: it has a finite construction path,
-  which requires an enum in the cycle with at least one terminating variant
-  (nullary, or whose payloads do not lead back into the cycle), such as
-  prelude `Option[T]::None`. Accepted recursive aggregate types use **boxed
-  indirection**: every value of a recursive aggregate type (any concrete
-  struct/enum whose field/payload graph reaches itself) is a pointer-sized
-  owned box to its aggregate body; fields/payloads of such a type are
-  pointer-sized (LP64 8/8). Cycles with no finite construction path
+  instantiations, references (`&T`/`&mut T`), and recursive aggregate
+  definitions. A by-value recursive cycle (direct or indirect through struct
+  fields/enum payloads, including generic instantiations) is accepted only
+  when its strongly connected aggregate component is **inhabited**: it has a
+  finite construction path, which requires an enum in the cycle with at least
+  one terminating variant (nullary, or whose payloads do not lead back into
+  the cycle), such as prelude `Option[T]::None`. Accepted recursive aggregate
+  types use **boxed indirection**: every value of a recursive aggregate type
+  (any concrete struct/enum whose field/payload graph reaches itself) is a
+  pointer-sized owned box to its aggregate body; fields/payloads of such a
+  type are pointer-sized (LP64 8/8). Cycles with no finite construction path
   (struct-only cycles, enums whose every variant is recursive, and generic
   instantiations thereof) have infinite size/construction depth and are
   rejected with `E0328` at the offending field/payload type token. `Thread`
-  is rejected with `E0343`; `void` with `E0319`; references with `E0327`.
-  Arrays may only have Copy scalar element types (§03.15); array fields
-  therefore have Copy-scalar elements. A drop-managed type cannot be stored
-  directly or transitively in fields/payloads (`E0349`), which also rejects a
-  `drop`-managed recursive type's own recursive fields.
+  is rejected with `E0343`; `void` with `E0319`; references remain rejected
+  only in cast targets, constants/globals, and explicit slot builtin type
+  arguments (`E0327`), while struct fields, enum payloads, reference arrays
+  (`&T[N]`/`&mut T[N]`), and generic type arguments accept references under
+  the lexical-origin rules of §07.2. Arrays may only have Copy scalar/`str`
+  or reference element types (§03.15); reference arrays are move-only. A
+  drop-managed type cannot be stored directly or transitively in
+  fields/payloads (`E0349`), which also rejects a `drop`-managed recursive
+  type's own recursive fields, and a drop-managed struct cannot contain
+  references directly or transitively (`E0349`).
 * **Copy vs move types:** `bool`, all integer types, `f32`, `f64`, `str`,
-  `chan`, `mutex`, `atomic`, `buf`, fixed arrays of Copy scalars, and reference
-  view types are Copy for ownership purposes; `Thread` is move-only, and structs and enums
-  are move-only regardless of field types. A `str` copy shares immutable
-  bytes; a reference view may be bound to a lexically scoped local, passed to a
-  reference parameter, or returned only under the non-escaping rules of §07.2,
-  but cannot be stored in struct fields, enum payloads, arrays, or generic
-  type arguments (`E0327`), and a mutable reference or slice variable cannot
-  be copied into a local (`E0402`). Raw pointers are Copy values that may be
-  stored in fields/payloads; slices are excluded from FFI signatures (`E0330`).
+  `chan`, `mutex`, `atomic`, `buf`, fixed arrays of Copy scalars/`str`, and
+  reference view types are Copy for ownership purposes; `Thread`, fixed arrays
+  of references (`&T[N]`/`&mut T[N]`), and structs and enums are move-only
+  regardless of field types. A `str` copy shares immutable bytes; a reference
+  view may be bound to a lexically scoped local, passed to a reference
+  parameter, returned under the non-escaping rules of §07.2, or stored in
+  struct fields, enum payloads, arrays, and generic type arguments under the
+  lexical-origin/borrow rules of §07.2. A mutable reference variable or
+  reference place cannot be copied (`E0402`); mutable-reference capabilities
+  can be consumed into stored reference positions instead. Raw pointers are
+  Copy values that may be stored in fields/payloads; slices are excluded from
+  FFI signatures (`E0330`).
 * **Production safety typing (M6):** a non-Copy struct may declare one
   `drop Type { ... }` destructor (the type becomes drop-managed, §07.9); the
   destructor body treats `self` as the moved-in value of `Type` (fields read
@@ -92,13 +100,14 @@ declarations with the same name in the type namespace collide with `E0302`).
   is no truthiness: only `bool` is accepted where a condition or logical
   operand is required.
 * Unknown type names in any type position are `E0303` at the type token.
-  Reference types outside parameters, local declarations, and function return
-  types (struct fields, enum payloads, cast targets, generic type arguments)
-  are `E0327` at the `&` token (or type start). `void` in a
+  Reference types outside parameters, local declarations, function returns,
+  struct fields, enum payloads, array element types, and generic type
+  arguments (cast targets, constant/global types, explicit slot builtin type
+  arguments) are `E0327` at the `&` token (or type start). `void` in a
   local/parameter/field/payload position is `E0319`. Wrong generic argument
   count/kind is `E0342`; array type/length violations are `E0343`.
-  Escaping/dangling reference returns or unprovable reference-local
-  initializers are `E0408` (§07.2).
+  Escaping/dangling reference returns, out-of-scope reference storage, or
+  unprovable reference-local initializers are `E0408` (§07.2).
 
 ## §03.2 Built-in function signatures
 
@@ -369,12 +378,12 @@ The following contexts supply the expected type and the mismatch code:
 
 | Construct | Requirement | Diagnostic |
 |---|---|---|
-| local declaration `T x = e;` | `T` must resolve to a built-in non-`void` value type (including `f32`/`f64`), a user struct/enum, or a reference type `&T`/`&mut T`; `check(e, T, E0304)`; reference initializers must be a borrow expression or shared reference variable and create a lexical borrow (§07.2) | `E0303` unknown type (at type), `E0327` reference in disallowed type position, `E0319` void type (at type), `E0304` initializer mismatch, `E0317`/`E0353` literal range, `E0402` copying a mutable reference, `E0408` unprovable reference initializer; duplicate name `E0302` at `x` |
+| local declaration `T x = e;` | `T` must resolve to a built-in non-`void` value type (including `f32`/`f64`), a user struct/enum, a fixed array, or a reference type; `check(e, T, E0304)`; reference initializers must be a borrow expression or shared reference place of provable origin; reference-containing aggregates track local/external origin and lexical borrows (§07.2) | `E0303` unknown type (at type), `E0327` reference in disallowed type position, `E0319` void type (at type), `E0304` initializer mismatch, `E0317`/`E0353` literal range, `E0402` copying a mutable reference, `E0408` unprovable reference initializer; duplicate name `E0302` at `x` |
 | module or block constant `const NAME: T = e;` | top-level or direct `block_item`; `T` must resolve to `bool`, `i32`, `i64`, `u32`, `u64`, or `str`; `check(e, T, E0304)`; `e` must be a constant expression (§04.21, §06.13) | `E0303` unknown type, `E0319` void, `E0327` reference, `E0352` unsupported type/non-constant/cycle/trap, `E0304` initializer mismatch, `E0317` literal range, `E0302` same-scope/module duplicate (module constants also conflict with function/builtin names) |
-| assignment `lvalue = e;` | lvalue must be a local, a field path rooted at a local struct or reference parameter, or `*refparam`; `check(e, type(lvalue), E0311)`; target validation per §03.9/§07 | `E0310` undeclared target, `E0316` function name target, `E0311` mismatch, `E0317` literal range, `E0403` assignment to borrowed value, `E0404` mutation through shared reference, `E0406` assignment to reference binding, `E0322` field on non-struct, `E0329` deref non-reference |
+| assignment `lvalue = e;` | lvalue must be a local, a field path rooted at a local struct or mutable reference place (including reference-typed field paths), an array element of a local array, or a dereference of a mutable-reference place; `check(e, type(lvalue), E0311)`; reference-containing RHS values follow origin/scope rules and cannot be stored through reference-typed bases (§07.2) | `E0310` undeclared target, `E0316` function name target, `E0311` mismatch, `E0317` literal range, `E0403` assignment to borrowed value, `E0404` mutation through shared reference, `E0406` assignment to reference binding, `E0408` reference escape through reference, `E0322` field on non-struct, `E0329` deref non-reference |
 | compound assignment `lvalue op= e;` | `op=` is one of `+= -= *= /= %= &= \|= ^= <<= >>=`; target must be the same lvalue forms and have an integer or float type; float targets allow only `+ - * /`; `check(e, type(lvalue), E0314)` | `E0314` non-numeric target, float `%`/bitwise/shift, or mismatch at operator; `E0317`/`E0353` literal range; target validation errors as for assignment |
 | `return;` | allowed only in a `void` function | in a non-void function: `E0308` at `return` |
-| `return e;` | allowed only in a non-void function; `check(e, return_type, E0308)`; if the return type is a reference, `e` must be an externally-originated reference variable (§07.2) | in a `void` function: `E0308` at `return`; mismatch `E0308`; literal range `E0317`; escaping reference `E0408` at the expression start |
+| `return e;` | allowed only in a non-void function; `check(e, return_type, E0308)`; if the return type is a reference, `e` must be an externally-originated reference place; if the return type is an aggregate containing references, `e` must have no local-origin references (§07.2) | in a `void` function: `E0308` at `return`; mismatch `E0308`; literal range `E0317`; escaping reference `E0408` at the expression start |
 | `if (e)` / `while (e)` | `check(e, bool, E0307)` | `E0307` at the condition expression |
 | match guard `pattern if e` | `check(e, bool, E0307)` | `E0307` at the guard expression start |
 | match expression arm value | each arm value has the match result type; when an expected type is supplied it becomes the result type, otherwise the first concrete arm type; untyped literal arms are checked against that type (§03.9) | `E0356` at the offending arm expression start |
@@ -514,12 +523,13 @@ codes deterministic for tests and agents.
    declarations in source order and reject duplicate type names (`E0302` at
    the second name). (b) traverse type declarations in source order and
    validate every struct field / enum variant and payload left-to-right:
-   resolve the type (`E0303` unknown; `E0327` reference field/payload;
-   `E0319` void field/payload), reject an uninhabited recursive aggregate
-   cycle (`E0328`), reject duplicate field/variant names (`E0302`). Enum
-   duplicate variant names are checked at the variant name before resolving
-   that variant's payload types; struct field types are validated before that
-   field's duplicate-name check.
+   resolve the type (`E0303` unknown; `E0319` void field/payload; references
+   are accepted with §07.2 stored-reference rules), reject an uninhabited
+   recursive aggregate cycle (`E0328`), reject duplicate field/variant names
+   (`E0302`) and drop/reference restrictions (`E0349`). Enum duplicate variant
+   names are checked at the variant name before resolving that variant's
+   payload types; struct field types are validated before that field's
+   duplicate-name check.
 1. **Signature pass:** for each top-level function/prototype in source order:
    a)
    resolve return type (`E0303` unknown, `E0319` reference-to-void; reference
@@ -640,10 +650,14 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
 
 * `struct Name { Type f; ... }` declares a product type with 1..16 fields.
   Every field type MUST be a Copy scalar (`bool`, `i32`, `i64`, `u32`, `u64`,
-  `f32`, `f64`, `str`), nested struct, enum, fixed array of those, or an
+  `f32`, `f64`, `str`), nested struct, enum, fixed array of those, references
+  (`&T`/`&mut T`), reference arrays (`&T[N]`), generic instantiations, or an
   accepted recursive aggregate type (§03.1); recursive definitions require a
   terminating enum base case and use boxed values, while uninhabited cycles
-  are `E0328`. `void` is `E0319` and references are `E0327`. Duplicate field
+  are `E0328`. `void` is `E0319`; references remain rejected only in cast
+  targets, constants/globals, and explicit slot builtin type arguments
+  (`E0327`). A drop-managed struct cannot contain references or drop-managed
+  fields (`E0349`); reference fields follow §07.2. Duplicate field
   names are `E0302` at the second field name. Duplicate type names in the
   type namespace are `E0302` at the second type declaration.
 * Struct literal `Name { f: e, ... }`:
@@ -660,36 +674,48 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
     fields (including `f32`/`f64`) are copied, so reading a field expression
     never moves its source variable.
   * Result type is the struct type. A struct value is move-only (§07.1).
+    Reference fields follow the stored-reference origin rules of §07.2; a
+    `&mut T` field initializer must be a fresh borrow expression or consume a
+    mutable-reference place.
 * Field access `base.field`:
   * `base` is evaluated as a place for a variable/struct or a value for a
     temporary. If `base` has a reference type `&S`/`&mut S`, it is
     automatically dereferenced to `S` (no explicit `*` needed).
   * The base type must be a struct (or a reference to one) after auto-deref,
     otherwise `E0322` at the field token. The field must exist (`E0320` at the
-    field token). The result has the declared Copy scalar field type.
+    field token). The result has the declared field type (including reference
+    types and reference-containing aggregates).
   * Field read does not move the struct; it requires the base variable not
     moved (`E0401`) and not currently mutably borrowed (`E0402`). A shared
-    borrow of the base permits reading its fields.
+    borrow of the base permits reading its fields, except that reading a field
+    whose type contains `&mut` through a shared `&` base is `E0404` and while
+    the base holder has any active borrow is `E0402` (§07.2).
 * Field assignment `base.field = rhs;` and compound field assignment
   `base.field op= rhs;` are assignment statements (§05.3).
-  The base must be a local struct variable or a `&mut` reference parameter or
-  `&mut` reference local auto-dereferenced to a struct (shared `&` reference is
-  `E0404`). The base variable must not be moved (`E0401`); a direct local base
+  The base must be a local struct variable, an auto-dereferenced `&mut`
+  reference, or a `&mut`-reference-typed field/element/deref place (shared `&`
+  reference is `E0404`; assignment through a returned call reference is
+  `E0408`). The base variable must not be moved (`E0401`); a direct local base
   must not have any active borrow (`E0403`); a reference base must not have a
-  conflicting active borrow on its binding (`E0402`). Unknown
-  field/non-struct/deref errors as above; the RHS is checked with `E0311`.
+  conflicting active borrow on its binding (`E0402`). Storing a
+  reference-containing RHS through a reference-typed base is `E0408`
+  (§07.2). Unknown field/non-struct/deref errors as above; the RHS is checked
+  with `E0311`.
 
 ### Enum declarations and constructors
 
 * `enum Name { V, V2(Type, ...), ... }` declares a sum type with 1..64
   variants and 0..16 payload entries per variant (Copy scalars including
-  `f32`/`f64`, nested structs/enums, fixed arrays, or accepted recursive
-  aggregate types; `E0319`/`E0327`/`E0328`). Recursive enum definitions are
-  accepted when at least one variant provides a finite terminating base case
-  (for example a nullary variant such as `Nil`/`None`); an enum whose every
-  variant leads recursively back into an uninhabited cycle is `E0328`.
-  Duplicate variant names are `E0302` at the second variant name; duplicate
-  type names are `E0302` at the second type declaration.
+  `f32`/`f64`, nested structs/enums, fixed arrays, references, reference
+  arrays, generic instantiations, or accepted recursive aggregate types;
+  `E0319`/`E0328`). Recursive enum definitions are accepted when at least one
+  variant provides a finite terminating base case (for example a nullary
+  variant such as `Nil`/`None`); an enum whose every variant leads recursively
+  back into an uninhabited cycle is `E0328`; `void` is `E0319`, `Thread`
+  `E0343`, and reference payloads follow §07.2, with generic instantiation
+  depth > 32 `E0343`. Duplicate variant names are `E0302` at the second
+  variant name; duplicate type names are `E0302` at the second type
+  declaration.
 * Constructor `Name::V` (zero payload) or `Name::V(arg, ...)`:
   * `Name` must resolve to an enum in the type namespace; unknown type is
     `E0303` at the name token; a struct/non-enum is `E0323` at the name token.
@@ -698,7 +724,9 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
     variant token); each argument is checked against the corresponding
     payload type (`E0306` argument mismatch, `E0317`/`E0353` literal range).
   * Arguments are evaluated left-to-right and the resulting enum value has the
-    enum type. It is move-only (§07.1).
+    enum type. It is move-only (§07.1). Reference payloads follow §07.2;
+    `&mut T` payloads require fresh borrow expressions or consumed mutable
+    reference places.
 
 ### Match typing (statements and expressions)
 
@@ -731,7 +759,9 @@ expression):
     MUST equal the variant payload count (`E0326` at the variant token);
     duplicate binding names in one arm are `E0302` at the second binding
     token. If there are bindings, each is a fresh local variable of the
-    corresponding Copy payload type, scoped to that arm's guard and body
+    corresponding payload type (reference/aggregate payload bindings inherit
+    the scrutinee origin; a binding whose type contains `&mut` is `E0402`),
+    scoped to that arm's guard and body
     (after the arm ends, earlier bindings are visible again).
   * A pattern whose kind is incompatible with the scrutinee type reports
     `E0326` at the pattern start token (enum name token for enum patterns).
@@ -814,17 +844,17 @@ expression):
 
 | Construct | Requirement | Diagnostics |
 |---|---|---|
-| struct declaration | fields scalar/nested/recursive-aggregate, unique field/type names, 1..16; recursive cycles need a terminating enum base case | `E0303`, `E0319`, `E0327`, `E0328`, `E0302`, `E0205` |
-| enum declaration | variants 1..64, payloads scalar/nested/recursive-aggregate ≤16, unique names; uninhabited recursive cycles rejected | `E0303`, `E0319`, `E0327`, `E0328`, `E0302`, `E0205` |
+| struct declaration | fields scalar/nested/recursive-aggregate/reference, unique field/type names, 1..16; recursive cycles need a terminating enum base case | `E0303`, `E0319`, `E0327`, `E0328`, `E0302`, `E0205` |
+| enum declaration | variants 1..64, payloads scalar/nested/recursive-aggregate/reference ≤16, unique names; uninhabited recursive cycles rejected | `E0303`, `E0319`, `E0327`, `E0328`, `E0302`, `E0205` |
 | struct literal | struct type, all fields once, field types | `E0303`, `E0322`, `E0320`, `E0321`, `E0302`, `E0304`, `E0317` |
 | field access/assign | struct or `&`/`&mut` to struct, field exists, mutable where needed | `E0322`, `E0320`, `E0401`, `E0402`, `E0403`, `E0404`, `E0329` |
 | enum constructor | enum type, variant exists, arg count/types | `E0303`, `E0323`, `E0305`, `E0306`, `E0317` |
 | match statement/expression | enum/bool/integer scrutinee, compatible valid unique exhaustive arms, bool guards, consistent non-void expression arm types | `E0326`, `E0323`, `E0325`, `E0302`, `E0307`, `E0317`, `E0356`, `E0401`, `E0402` |
 | cast | bool/integer/float source, integer/float target | `E0303`, `E0324`, `E0327`, `E0317`, `E0353` |
 | borrow `&`/`&mut` | operand local identifier, not ref/moved, borrow conflicts | `E0405`, `E0401`, `E0402`, `E0301`, `E0316` |
-| deref `*` | operand any expression of reference type (local/parameter/returned call); Copy pointee for value read | `E0329`, `E0402`, `E0407`, `E0301`, `E0316` |
-| reference type | allowed as parameter, local, or return type; non-void base; not in fields/payloads/casts/type args | `E0327`, `E0319`, `E0303`, `E0408` |
-| reference local / return lifetime | lexical borrow to scope end; returned ref must derive from a reference parameter; mutable ref locals not copyable | `E0402`, `E0408` |
+| deref `*` | operand any expression of reference type (local/parameter/field/element/returned call); Copy pointee for value read | `E0329`, `E0402`, `E0407`, `E0301`, `E0316` |
+| reference type | allowed as parameter, local, return, field, payload, array element (`&T[N]`), or generic type argument; non-void base; cast/constant/global/slot-type-arg uses `E0327` | `E0327`, `E0319`, `E0303`, `E0408` |
+| reference local / return / storage lifetime | lexical borrow to scope end; returned ref/aggregate must have external origin; mutable refs not copyable; stored references tracked by local/external origins | `E0402`, `E0408` |
 
 ## §03.12 Semantic diagnostics summary (M1 additions)
 
@@ -849,7 +879,7 @@ M1 adds:
 | `E0324` | invalid cast (source/target type) | `as` token |
 | `E0325` | non-exhaustive match | `match` keyword |
 | `E0326` | invalid match (unsupported scrutinee type, duplicate/unreachable arm, incompatible pattern kind, binding arity) | scrutinee start, pattern token, or variant token |
-| `E0327` | reference type is only allowed as a parameter, local, or return type | `&`/type start |
+| `E0327` | reference type in a disallowed type position (cast target, constant/global type, explicit slot builtin type argument) | `&`/type start |
 | `E0328` | invalid field or payload type (uninhabited recursive aggregate cycle / infinite size) | type token |
 | `E0329` | invalid dereference (non-reference/non-identifier operand) | `*` token |
 | `E0401` | use of moved value (including outer value moved inside loop) | variable/field/pattern use |
@@ -859,7 +889,7 @@ M1 adds:
 | `E0405` | invalid borrow target (non-identifier/non-local or reference variable) | `&` token (or target for ref-to-ref as defined in §07) |
 | `E0406` | cannot assign to reference binding | target identifier |
 | `E0407` | cannot move out of borrowed content (deref of non-Copy value) | `*` token |
-| `E0408` | reference may outlive its target (escaping return or unprovable local initializer) | return expression/initializer start |
+| `E0408` | reference may outlive its target (escaping return, escaping stored reference/aggregate, storing through reference, or unprovable local initializer) | return/initializer/assignment RHS start |
 | `E0353` | floating-point literal overflows to infinity or nonzero underflows to zero in its contextual `f32`/`f64` type | literal start (including folded `-`) |
 | `E0356` | match arm type mismatch (void arm, inconsistent arm expression type, or mismatch with expected result type) | arm expression start |
 | `E0358` | invalid global declaration or use (unsupported/thread-restricted type or alias, compile-time trap, invalid spawn/cycle in initializer) | type token, offending initializer/alias/call/identifier |
@@ -932,16 +962,21 @@ semantics are in `spec/ffi.md`.
 
 M4 adds fixed-length arrays `T[N]` where `N` is a decimal integer literal in
 `1..65,536` and `T` is a Copy scalar type (`bool`, `i32`, `i64`, `u32`,
-`u64`, `f32`, `f64`, or `str`). An array value stores exactly `N` elements
-contiguously.
+`u64`, `f32`, `f64`, or `str`) or a reference type (`&T`/`&mut T`, written
+`&T[N]`/`&mut T[N]`). An array value stores exactly `N` elements contiguously.
 
 * Array types may appear as local/parameter/return/field/payload types and
-  as the element type's array suffix (`i32[4]`, `Inner[2]`). Arrays of
-  arrays, arrays of references, arrays of aggregates, and arrays of `void`
-  are rejected with `E0343` at the type token; `N = 0` or `N > 65536` is
-  `E0343` at the `[` token (parsed in `parse_type`).
-* Array values are Copy: assignment, argument passing, and return copy all
-  elements in order. M4 has no slice type; slices are specified in §03.22.
+  as the element type's array suffix (`i32[4]`, `Inner[2]`, `&i32[2]`).
+  Arrays of arrays, arrays of non-reference aggregates, arrays of `Thread`,
+  and arrays of `void` are rejected with `E0343` at the type token; `N = 0` or
+  `N > 65536` is `E0343` at the `[` token (parsed in `parse_type`).
+* Arrays of Copy scalars/`str` are Copy: assignment, argument passing, and
+  return copy all elements in order. `&T[N]`/`&mut T[N]` denotes a fixed
+  array of `N` references to `T` (references to arrays are not constructible)
+  and is move-only: moving transfers the reference views and source use is
+  `E0401`; element reads yield a reference value and element stores follow
+  the `&mut` storage/consumption rules of §07.2. Slice types are specified
+  in §03.22.
 * The array literal `[e0, e1, ...]` requires an expected array type of the
   same length (`E0344` at `[` otherwise) and each element is checked against
   the element type in source order.
@@ -994,10 +1029,12 @@ monomorphization**:
   while an uninhabited concrete instantiation (for example `Bad[T]` with a
   direct `Bad[T]` field used as `Bad[i32]`) is `E0328` at the template field
   token.
-* Type arguments may themselves be arrays, references only where references
-  are otherwise allowed (parameters), or instantiated user types, subject to
-  the same field/array restrictions. `Option[i32]` and `Result[i32, str]` are
-  ordinary prelude generic enums (§14.2).
+* Type arguments may themselves be arrays, references (e.g. `Box[&i32]`,
+  `Option[&i32]`, including stored-reference aggregates), or instantiated
+  user types, subject to the same field/payload/array and stored-reference
+  rules; substitutions are checked after monomorphization and inherit §07.2
+  origin/lifetime rules. `Option[i32]` and `Result[i32, str]` are ordinary
+  prelude generic enums (§14.2).
 * Generic function bodies are typechecked once per concrete instance;
   diagnostics inside a template are reported against the originating source
   span. Generic monomorphization is deterministic and does not allocate

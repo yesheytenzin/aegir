@@ -95,21 +95,23 @@ M4 additions (unchanged in M5) are explained in `spec/02-grammar.md` §02.10.
 | `chan`, `mutex`, `atomic` | Copy Send/Share concurrency handles |
 | `Thread` | predeclared move-only, non-Send thread handle (not storable in aggregates) |
 | `buf` | predeclared Copy handle to a runtime slot buffer (`buf_*` primitives) |
-| `T[N]` | fixed array of Copy scalar/`str` elements, 1..65,536; Copy |
-| `struct`, `enum` | user product/sum types, generic/nested/recursive (recursive cycles require a terminating enum base case and use pointer-sized boxed values); move-only |
+| `T[N]` | fixed array of Copy scalar/`str` or reference elements (`&T[N]`/`&mut T[N]`), 1..65,536; Copy for scalar/str elements, move-only for reference elements |
+| `struct`, `enum` | user product/sum types, generic/nested/recursive (recursive cycles require a terminating enum base case and use pointer-sized boxed values); fields/payloads may hold references with §07.2 lexical-origin rules (drop-managed structs cannot contain references, `E0349`); move-only |
 | `Option[T]`, `Result[T, E]` | prelude generic enums (auto-imported) |
-| `&T`, `&mut T` | shared/mutable references (parameters, lexically scoped locals, and non-escaping returns) |
+| `&T`, `&mut T` | shared/mutable references (parameters, lexically scoped locals, non-escaping returns, struct fields, enum payloads, reference arrays, and generic arguments; §07.2 lexical-origin rules) |
 | `&[T]`, `&mut [T]` | fat-pointer slice views (16 bytes `{ptr, len}`; `T` Copy scalar/`str`); bounds-checked indexing/range slicing/`slice_len`, slice literals, array borrows; parameters/locals/returns only (not fields/payloads) |
 | `*T`, `*mut T` | nullable Copy raw pointers to Copy scalar/`str`; creation/deref/store/arithmetic require a lexical `unchecked` block (`E0368`); null dereference/arithmetic traps `R0014`; non-null OOB/dangling deref is the documented unchecked UB boundary |
 
 * Struct fields and enum payloads may be nested aggregates/arrays/generic
-  types and inhabited recursive aggregates (`Option[Node]`, `List::Cons(i32,
-  List)`, mutually recursive structs/enums, generic recursive types).
-  Recursive aggregate values use one pointer-sized owned box per value and are
-  move-only; a by-value cycle with no terminating enum base case is `E0328`,
-  generic instantiation depth > 32 is `E0343`, `void` is `E0319`, references
-  are `E0327`, `Thread` is `E0343`, and drop-managed types (including a
-  recursive type's own field) are `E0349`.
+  types, references (`&T`/`&mut T`; drop-managed structs cannot contain
+  references, `E0349`), and inhabited recursive aggregates (`Option[Node]`,
+  `List::Cons(i32, List)`, mutually recursive structs/enums, generic recursive
+  types). Recursive aggregate values use one pointer-sized owned box per value
+  and are move-only; a by-value cycle with no terminating enum base case is
+  `E0328`, generic instantiation depth > 32 is `E0343`, `void` is `E0319`,
+  `Thread` is `E0343`, and drop-managed types (including a recursive type's
+  own field) are `E0349`. References remain rejected in cast targets,
+  constants/globals, and explicit slot builtin type arguments (`E0327`).
 * Casts `x as T` are total and never trap (`E0324` for invalid source/target):
   integer/bool bit extension/truncation (untyped literal uses target if it
   fits, else `i32`), bool/integer -> `f32`/`f64` (round-to-nearest-even),
@@ -304,9 +306,9 @@ i32 main() {
   (`s[i] = v` is `E0344`).
 * Unary `-` (signed ints/literals and `f32`/`f64`; flips the float sign bit
   including `-0.0`), `!` (bool), `~` (integer bitwise complement; floats are
-  `E0314`), `*` (reference deref of a reference variable or
-  reference-returning call), `&`/`&mut` (borrow a local for a call or
-  reference-local initializer).
+  `E0314`), `*` (reference deref of a reference variable, field/element, or
+  reference-returning call), `&`/`&mut` (borrow a local for a call,
+  reference-local initializer, or stored-reference construction).
 * Binary precedence (high to low): postfix, unary, `as`, `* / %`, `+ -`,
   `<< >>`, `&`, `^`, `|`, `< <= > >=`, `== !=`, `&&`, `||`. All evaluation is
   left-to-right. `+ - * /` also apply to `f32`/`f64` with IEEE semantics
@@ -487,19 +489,24 @@ support; single-file programs need no manifest. See
 ## Memory model, concurrency, FFI
 
 * **Copy types:** scalars (including `f32`/`f64`), `str`,
-  `chan`/`mutex`/`atomic`/`buf`, fixed arrays of Copy scalars, references.
-  **Move-only:** structs, enums, `Thread`.
-  Moving transfers ownership; use-after-move is `E0401`.
+  `chan`/`mutex`/`atomic`/`buf`, fixed arrays of Copy scalars, references (as
+  views). **Move-only:** structs, enums, `Thread`, and fixed arrays of
+  references (`&T[N]`/`&mut T[N]`). Moving transfers ownership; use-after-move
+  is `E0401`.
 * **References:** `&T`/`&mut T` may be function parameters, lexically scoped
-  locals (`&i32 r = &x;`), or non-escaping returns (`&i32 f(&i32 p) { return
-  p; }`). Borrow rules enforce no aliasing mutable borrows or mutation of
+  locals (`&i32 r = &x;`), non-escaping returns (`&i32 f(&i32 p) { return
+  p; }`), struct fields, enum payloads, reference arrays, and generic
+  arguments. Borrow rules enforce no aliasing mutable borrows or mutation of
   borrowed/immutable values (`E0402`–`E0407`); reference locals hold their
   lexical borrow until the enclosing scope ends, mutable references cannot be
-  copied into locals, and escaping/dangling returns or unprovable local
-  initializers are `E0408`. Reference fields/payloads and storing references
-  in aggregates remain rejected (`E0327`); binding a call result to a
-  reference local, returning a reference-returning call result, copying a
-  `&mut` reference into a local (`E0402`), and assigning through a returned
+  copied (`E0402`) but can be consumed/reborrowed, and escaping requests
+  (local-origin returns/stores, storing through a reference, unprovable
+  reference initializers) are `E0408`. Stored references promote lexical
+  borrows or consume mutable holder capabilities; `&mut` fields cannot be
+  read through shared references (`E0404`), drop-managed structs cannot
+  contain references (`E0349`), and reference-containing types are not Send
+  (`E0332`). Binding a call result returning a reference to a reference local,
+  returning a call result reference, and assigning through a returned
   reference remain unsupported. Outer non-Copy values cannot move inside
   loops.
 * **Slices and raw pointers:** `&arr`/`&mut arr` and `&arr[lo..hi]` borrow local
@@ -642,8 +649,7 @@ reference entries below and `spec/03-types.md` §03.22.
 
 Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, associated types,
 higher-kinded generics, generic traits, trait objects, inherent methods,
-non-Copy generic collections, reference fields/payloads and aggregate
-reference storage, printf-style string format macros/specifiers, raw
+non-Copy generic collections, printf-style string format macros/specifiers, raw
 pointer/string/slice/callback FFI (`*T`/`&[T]` signatures are rejected
 `E0330`), ownership transfer, generic concurrency payloads, and scoped
 threads.

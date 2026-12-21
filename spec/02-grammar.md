@@ -41,22 +41,23 @@ authoritative and this file is defective. Terminal spellings are defined in
   `Enum::Variant(args...)` (payload). `::` is reserved for type-to-variant
   construction and match patterns; struct fields use `.`.
 * Assignment is a **statement form**, not an expression. Its left-hand side is
-  an `lvalue`: a local identifier, a field access chain rooted at an
-  identifier (`p.x`), an index of a local array/mutable-slice variable
-  (`a[i]`/`s[i]`), or a dereference `*e` of a reference local (`*r`) or raw
-  pointer expression (`*p`, `*(p + i)`; pointer dereference requires an
-  enclosing `unchecked` block, §03.22).
+  an `lvalue`: a local identifier, a postfix field/index access chain rooted at
+  an identifier (`p.x`, `a[i]`, `p.arr[i]`), or a dereference `*e` of a
+  reference place (`*r`, `*s.r`, `*p.m.x`, `**r`) or raw pointer expression
+  (`*p`, `*(p + i)`; pointer dereference requires an enclosing `unchecked`
+  block, §03.22).
   The parser parses an expression followed by `=` and accepts it as an
   assignment only if the expression has lvalue syntax; otherwise the offending
   `=` or compound operator is reported as `E0202` (expected `;`).
   Compound assignment `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`,
   `>>=` is a statement form; no increment/decrement or chained assignment
   exists.
-* The type grammar accepts fixed arrays `T[N]`, references `&T`/`&mut T`
-  (parameters, locals, returns), slices `&[T]`/`&mut [T]` (parameters, locals,
-  returns), and raw pointers `*T`/`*mut T` (any value type position excluding
-  FFI signatures). `&[T]` and `*T` are parsed as type forms, not expressions,
-  in type position.
+* The type grammar accepts fixed arrays `T[N]` (including reference arrays
+  `&T[N]`/`&mut T[N]`), references `&T`/`&mut T` (parameters, locals, returns,
+  struct fields, enum payloads, reference arrays, and generic arguments),
+  slices `&[T]`/`&mut [T]` (parameters, locals, returns), and raw pointers
+  `*T`/`*mut T` (any value type position excluding FFI signatures). `&[T]`
+  and `*T` are parsed as type forms, not expressions, in type position.
 * A cast `expression as Type` binds tighter than multiplicative operators and
   looser than unary operators; casts chain left-to-right
   (`x as i32 as i64`).
@@ -128,9 +129,11 @@ bound_list     = identifier , { "+" , identifier } ;
 * A `type` is a built-in type keyword, a user type name (struct or enum), or a
   reference type `&T` / `&mut T`. User names are resolved in the type namespace
   (§03.9); unknown names are `E0303`. Reference types are permitted as
-  function parameters, local declaration types, and function return types;
-  syntax parses them elsewhere and sema reports `E0327` for struct fields,
-  enum payloads, cast targets, and generic type arguments (§06, §07).
+  function parameters, local declaration types, function return types, struct
+  fields, enum payloads, array elements (`&T[N]`/`&mut T[N]` is a fixed array
+  of references), and generic type arguments; syntax parses them elsewhere and
+  sema reports `E0327` for remaining disallowed positions (cast targets,
+  constant/global types, explicit slot builtin type arguments) (§06, §07).
 * Trait/implementation declarations and trait method calls are accepted
   (§02.16, §03.22, §06.16, §04.23); inherent (traitless) methods, trait
   objects, top-level statements, and legacy `type name = expr;` global-variable
@@ -188,7 +191,8 @@ continue_stmt  = "continue" , [ identifier ] , ";" ;
 assign_stmt    = lvalue , ( "=" | compound_op ) , expression , ";" ;
 compound_op    = "+=" | "-=" | "*=" | "/=" | "%="
                | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
-lvalue         = identifier , { "." , identifier } | "*" , identifier ;
+lvalue         = identifier , { "." , identifier | "[" , expression , "]" }
+               | "*" , unary_expr ;
 expr_stmt      = expression , ";" ;
 empty_stmt     = ";" ;
 ```
@@ -291,8 +295,9 @@ From lowest to highest binding power:
   `-x` is not bool; `--x` parses as `-(-x)`; `*r.x` parses as `*(r.x)`).
 * `TYPE` in `as TYPE` and after `&`/`&mut` is parsed by `type`; reference
   targets in casts are rejected (`E0327`/`E0324`, §03.10), while reference
-  local declarations, reference parameters, and reference returns are accepted
-  subject to §07.2 lifetime rules (`E0408`).
+  local declarations, parameters, returns, fields, payloads, reference arrays,
+  and generic arguments are accepted subject to §07.2 lifetime rules
+  (`E0408`).
 * A borrow expression syntactically accepts any unary operand, but sema
   requires its operand to be exactly a local variable identifier; other
   operands report `E0405` (§07.2).
@@ -518,10 +523,12 @@ Other productions are extended in place:
 * `type` accepts optional `type_args` after a named type and an optional
   `[ int_literal ]` array suffix after any base type, including named,
   builtin, and generic-instantiated types (`Inner[4]`, `Option[i32][2]`).
-  References may not have an array base (`E0343`).
+  An array suffix after a reference type (`&T[N]`/`&mut T[N]`) denotes a
+  fixed array of `N` references (§03.15).
 * `postfix_expr` accepts both `. identifier` and `[ expression ]` (array or
   `str` indexing; `str` indexing is read-only), in any left-to-right chain.
-* `lvalue` accepts indexing through array bases (`a[i] = v`, `p.arr[i] = v`);
+* `lvalue` accepts postfix field/index chains rooted at an identifier and
+  recursive `*` dereferences of an lvalue (`*r = v`, `*s.r = v`, `**p = v`);
   string indexing is not assignable (`E0344`).
 * `call_expr`, `variant_expr`, and `struct_lit` accept optional `type_args`
   after the identifier. A trailing `[` after an identifier is parsed as

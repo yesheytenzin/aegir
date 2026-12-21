@@ -747,7 +747,9 @@ static void send_notification(const char *method, const char *params_json,
 /* ------------------------------------------------------------------ */
 
 static const char *type_name(const AegirCompile *c, TypeId t) {
-    static char buf[64];
+    static char bufs[16][256];
+    static unsigned next_buf = 0;
+    char *buf = bufs[next_buf++ % 16u];
     const TypeDef *td;
     if (t == TID_INVALID || (size_t)t >= c->prog->ntypes) return "?";
     td = &c->prog->types[t];
@@ -768,39 +770,79 @@ static const char *type_name(const AegirCompile *c, TypeId t) {
     case TY_BUF: return "buf";
     case TY_STRUCT:
         if (td->st != NULL) {
-            snprintf(buf, sizeof(buf), "%.*s", (int)td->st->name.len,
-                     td->st->name.data);
+            const StructDecl *sd = td->st;
+            if (sd->origin != NULL && sd->ntype_args > 0 &&
+                sd->type_arg_ids != NULL) {
+                size_t off;
+                uint32_t i;
+                off = (size_t)snprintf(buf, 256, "%.*s[",
+                                       (int)sd->name.len,
+                                       (const char *)sd->name.data);
+                for (i = 0; i < sd->ntype_args && off < 255u; i++) {
+                    const char *arg = type_name(c, sd->type_arg_ids[i]);
+                    off += (size_t)snprintf(buf + off, 256u - off, "%s%s",
+                                            i > 0 ? ", " : "", arg);
+                    if (off >= 255u) break;
+                }
+                if (off < 255u) {
+                    (void)snprintf(buf + off, 256u - off, "]");
+                }
+                buf[255] = '\0';
+                return buf;
+            }
+            snprintf(buf, 256, "%.*s", (int)sd->name.len,
+                     (const char *)sd->name.data);
             return buf;
         }
         return "struct";
     case TY_ENUM:
         if (td->en != NULL) {
-            snprintf(buf, sizeof(buf), "%.*s", (int)td->en->name.len,
-                     td->en->name.data);
+            const EnumDecl *ed = td->en;
+            if (ed->origin != NULL && ed->ntype_args > 0 &&
+                ed->type_arg_ids != NULL) {
+                size_t off;
+                uint32_t i;
+                off = (size_t)snprintf(buf, 256, "%.*s[",
+                                       (int)ed->name.len,
+                                       (const char *)ed->name.data);
+                for (i = 0; i < ed->ntype_args && off < 255u; i++) {
+                    const char *arg = type_name(c, ed->type_arg_ids[i]);
+                    off += (size_t)snprintf(buf + off, 256u - off, "%s%s",
+                                            i > 0 ? ", " : "", arg);
+                    if (off >= 255u) break;
+                }
+                if (off < 255u) {
+                    (void)snprintf(buf + off, 256u - off, "]");
+                }
+                buf[255] = '\0';
+                return buf;
+            }
+            snprintf(buf, 256, "%.*s", (int)ed->name.len,
+                     (const char *)ed->name.data);
             return buf;
         }
         return "enum";
     case TY_ARRAY:
-        snprintf(buf, sizeof(buf), "%s[%u]", type_name(c, td->base),
+        snprintf(buf, 256, "%s[%u]", type_name(c, td->base),
                  td->array_len);
         return buf;
     case TY_REF_SHARED:
-        snprintf(buf, sizeof(buf), "&%s", type_name(c, td->base));
+        snprintf(buf, 256, "&%s", type_name(c, td->base));
         return buf;
     case TY_REF_MUT:
-        snprintf(buf, sizeof(buf), "&mut %s", type_name(c, td->base));
+        snprintf(buf, 256, "&mut %s", type_name(c, td->base));
         return buf;
     case TY_SLICE_SHARED:
-        snprintf(buf, sizeof(buf), "&[%s]", type_name(c, td->base));
+        snprintf(buf, 256, "&[%s]", type_name(c, td->base));
         return buf;
     case TY_SLICE_MUT:
-        snprintf(buf, sizeof(buf), "&mut [%s]", type_name(c, td->base));
+        snprintf(buf, 256, "&mut [%s]", type_name(c, td->base));
         return buf;
     case TY_PTR:
-        snprintf(buf, sizeof(buf), "*%s", type_name(c, td->base));
+        snprintf(buf, 256, "*%s", type_name(c, td->base));
         return buf;
     case TY_PTR_MUT:
-        snprintf(buf, sizeof(buf), "*mut %s", type_name(c, td->base));
+        snprintf(buf, 256, "*mut %s", type_name(c, td->base));
         return buf;
     }
     return "?";

@@ -1337,6 +1337,55 @@ i32 main() {
               f"labels={sorted(labels)[:30]}")
         c.notify("textDocument/didClose", {"textDocument": {"uri": sp_uri}})
 
+        # 10f. Stored references in struct fields/enum payloads/arrays/generics.
+        ref_text = (
+            "struct RefBox { &i32[2] arr; &mut i32 r; }\n"
+            "enum RefEnum { A(&i32), B }\n"
+            "struct Box[T] { T v; }\n"
+            "i32 main() {\n"
+            "    i32 x = 1;\n"
+            "    i32 y = 2;\n"
+            "    RefBox rb = RefBox { arr: [&x, &x], r: &mut y };\n"
+            "    Box[&i32] b = Box[&i32] { v: &x };\n"
+            "    RefEnum e = RefEnum::A(&x);\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        ref_path = td / "refstorage.agr"
+        ref_path.write_text(ref_text, encoding="utf-8")
+        ref_uri = f"file://{ref_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": ref_uri, "languageId": "aegir", "version": 1,
+            "text": ref_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == ref_uri)
+        check("refstorage-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        rlines = ref_text.splitlines()
+        rb_col = rlines[6].index("rb")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": ref_uri},
+            "position": {"line": 6, "character": rb_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-refstorage-aggregate-local", "local `rb`" in hv
+              and "RefBox" in hv, repr(r))
+        b_col = rlines[7].index("b =")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": ref_uri},
+            "position": {"line": 7, "character": b_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-refstorage-generic-local", "local `b`" in hv
+              and "Box[&i32]" in hv, repr(r))
+        r = c.request("textDocument/formatting", {
+            "textDocument": {"uri": ref_uri}})
+        edits = r.get("result")
+        check("refstorage-formatting",
+              isinstance(edits, list) and len(edits) >= 1 and
+              "&i32[2] arr;" in edits[0].get("newText", ""), repr(r))
+        c.notify("textDocument/didClose", {"textDocument": {"uri": ref_uri}})
+
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")
         check("shutdown-result", r.get("result") is None and "error" not in r, repr(r))

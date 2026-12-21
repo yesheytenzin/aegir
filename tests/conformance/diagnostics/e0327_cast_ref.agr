@@ -1,0 +1,8 @@
+// test: e0327_cast_ref
+// expect-error: E0327
+// expect-error-span: 6:14-6:15
+i32 main() {
+    i32 x = 1;
+    x = x as &i32;
+    return 0;
+}

@@ -152,12 +152,14 @@ true
   integer literal).
 * A reference parameter `&T` / `&mut T` is allowed where `T` is any non-void
   value type. It receives a borrowed view of a caller local (`&x`/`&mut x`),
-  a copy of a shared reference local/parameter of matching type, or a reborrow
-  of another reference parameter of matching type. Reference types are also
-  allowed in local declarations (§05.2) and non-escaping returns (§06.2,
-  §07.2); struct fields, enum payloads, cast targets, and generic type
-  arguments reject them (`E0327`). `&T` is read-only; `&mut T` permits
-  mutation of fields or `*r`; the borrow rules are in §07.2.
+  a shared reference place of matching type (variable/field/element/deref), or
+  a reborrow of another reference parameter of matching type. Reference types
+  are also allowed in local declarations (§05.2), non-escaping returns (§06.2,
+  §07.2), struct fields, enum payloads, reference arrays (`&T[N]`), and
+  generic type arguments; cast targets, constant/global types, and explicit
+  slot builtin type arguments reject them (`E0327`). `&T` is read-only;
+  `&mut T` permits mutation of fields or `*r`; the borrow and stored-reference
+  rules are in §07.2.
 * Parameters are ordinary mutable local variables (as in M0; `mut` is only a
   reference keyword in M1): the body may assign to scalar/user-type parameters
   with `x = expression;` (§05.3). Assigning to a parameter does not affect the
@@ -268,8 +270,8 @@ Rules:
 | duplicate top-level function name or builtin name | `E0302` | second name token |
 | duplicate parameter name | `E0313` | second parameter identifier |
 | unknown type name in return/parameter type | `E0303` | type token |
-| reference type outside parameter/local/return (field/payload/cast/type arg) | `E0327` | `&`/type token |
-| reference escaping or unprovable reference-local initializer | `E0408` | expression/initializer start |
+| reference type outside allowed parameter/local/return/field/payload/array/generic positions (cast/constant/global/slot type arg) | `E0327` | `&`/type token |
+| reference escaping, escaping stored reference, or unprovable reference-local initializer | `E0408` | expression/initializer/assignment RHS start |
 | reference to void or void parameter/local/field/payload | `E0319` | `void`/type token |
 | uninhabited recursive aggregate cycle (infinite-size field/payload graph) | `E0328` | field/payload type token closing the cycle |
 | duplicate type name/field/variant | `E0302` | second name token |
@@ -295,12 +297,15 @@ Syntax: `struct Name { Type field; ... }` (§02.2).
   more). Each field is `Type name;`; field names MUST be unique (`E0302` at the
   second duplicate field name).
 * Field types MUST be built-in Copy scalars (`bool`, `i32`, `i64`, `u32`,
-  `u64`, `f32`, `f64`, `str`), nested structs/enums, fixed arrays of those, or
-  inhabited recursive aggregate types (cycles with a terminating enum base
-  case such as `Option[T]::None`, using boxed pointer-sized layout per
-  §03.1/§07.8); unknown names `E0303`; reference types `E0327`; `void`
+  `u64`, `f32`, `f64`, `str`), nested structs/enums, fixed arrays of those,
+  references (`&T`/`&mut T`), reference arrays (`&T[N]`), generic
+  instantiations, or inhabited recursive aggregate types (cycles with a
+  terminating enum base case such as `Option[T]::None`, using boxed
+  pointer-sized layout per §03.1/§07.8); unknown names `E0303`; `void`
   `E0319`; `Thread` `E0343`; uninhabited recursive aggregate cycles `E0328`;
-  generic instantiation depth > 32 `E0343` (at the type token).
+  generic instantiation depth > 32 `E0343` (at the type token). A drop-managed
+  struct cannot contain references or drop-managed fields (`E0349`);
+  reference fields follow §07.2.
 * A struct value is move-only (non-Copy). It is constructed with a struct
   literal (§03.9), fields are read/updated with `.` (`p.x`), and fields are
   Copy scalars. Passing/assigning/returning a struct value moves it.
@@ -319,10 +324,11 @@ Syntax: `enum Name { Variant, Variant(Type, ...), ... }` (§02.2).
 * A variant has zero or more payload entries (parentheses with at least one
   `type`, at most 16, `E0205` at the 17th payload type token). Payload types
   MUST be built-in Copy scalars (`bool`, `i32`, `i64`, `u32`, `u64`, `f32`,
-  `f64`, `str`), nested structs/enums, fixed arrays of those, or inhabited
-  recursive aggregate types (at least one terminating enum variant in the
-  cycle); unknown `E0303`; reference `E0327`; `void` `E0319`; uninhabited
-  recursive cycles `E0328`; `Thread` `E0343`; instantiation depth `E0343`.
+  `f64`, `str`), nested structs/enums, fixed arrays of those, references,
+  reference arrays, generic instantiations, or inhabited recursive aggregate
+  types (at least one terminating enum variant in the cycle); unknown `E0303`;
+  `void` `E0319`; uninhabited recursive cycles `E0328`; `Thread` `E0343`;
+  instantiation depth `E0343`; references follow §07.2.
 * Construct a value with `Name::Variant` (zero payload) or
   `Name::Variant(arg, ...)` (matching payload count/types; `E0323` unknown
   variant/non-enum type, `E0305` wrong argument count, `E0306`/`E0317` arg
@@ -343,7 +349,7 @@ following declaration-related conditions (full registry in
 | duplicate type name (struct/enum), duplicate struct field, duplicate enum variant, duplicate struct-literal field, duplicate match binding | `E0302` | second name token |
 | unknown user type name anywhere in type position | `E0303` | type token |
 | `void` local/parameter/field/payload or reference to `void` | `E0319` | type/`void` token |
-| reference type outside parameter, local, or return positions | `E0327` | `&`/type token |
+| reference type outside allowed parameter/local/return/field/payload/array/generic positions (cast/constant/global/slot type arg) | `E0327` | `&`/type token |
 | uninhabited recursive aggregate cycle (infinite-size field/payload graph) | `E0328` | field/payload type token closing the cycle |
 | struct/enum field/variant/payload limit exceeded | `E0205` | offending token |
 
@@ -663,7 +669,7 @@ form (§06.11).
   `E0313` duplicate parameter names, `E0205` >255 parameters, reference
   returns/params permitted). Generic prototypes validate every `TypeRef`
   structurally against the prototype's type parameters, known structs/enums/
-  builtins, array element Copy-scalar/str rules, and reference restrictions
+  builtins, array element Copy-scalar/str or reference rules, and reference restrictions
   (`E0303`/`E0319`/`E0327`/`E0342`/`E0343`). Contract clauses are accepted on
   both generic and non-generic prototypes; each clause is matched later and
   need not be type-checked separately when it matches a definition clause

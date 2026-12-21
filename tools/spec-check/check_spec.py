@@ -282,7 +282,6 @@ def main():
     # Deferred probes against the compiler when supplied.
     probes = {
         "global_var": "i32 g = 1; i32 main() { return 0; }",
-        "reference_field": "struct S { &i32 r; } i32 main() { return 0; }",
         "slice_type": "i32 main() { i32[] a = [1]; return 0; }",
         "pointer_type": "i32 main() { *i32 p = 0; return 0; }",
         "extern_str": 'extern "C" str f(); i32 main() { return 0; }',

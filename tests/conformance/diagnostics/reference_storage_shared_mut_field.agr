@@ -1,0 +1,11 @@
+// test: reference_storage_shared_mut_field
+// expect-error: E0404
+// expect-error-span: 9:8-9:9
+struct M { &mut i32 r; }
+i32 main() {
+    i32 x = 1;
+    M m = M { r: &mut x };
+    &M p = &m;
+    *p.r = 2;
+    return 0;
+}

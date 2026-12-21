@@ -1,0 +1,10 @@
+// test: reference_storage_assign_borrowed
+// expect-error: E0403
+// expect-error-span: 8:5-8:6
+struct S { &i32 r; }
+i32 main() {
+    i32 x = 1;
+    S s = S { r: &x };
+    x = 2;
+    return 0;
+}

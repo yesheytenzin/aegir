@@ -1,0 +1,11 @@
+// test: reference_storage_mut_field_conflict
+// expect-error: E0402
+// expect-error-span: 9:12-9:13
+struct M { &mut i32 r; }
+void g(&mut i32 a, &mut i32 b) { }
+i32 main() {
+    i32 x = 1;
+    M m = M { r: &mut x };
+    g(m.r, m.r);
+    return 0;
+}

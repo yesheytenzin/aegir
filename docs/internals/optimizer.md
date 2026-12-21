@@ -127,9 +127,10 @@ retain their checked helpers/traps (`R0001`/`R0002`/`R0010`).
 Inlining preserves traps and contracts: trap instructions are never moved
 past observable operations, `BC_TRAP_INTERNAL` discards the operand stack (it
 is terminal), and `--trap-frames` builds skip inlining to keep exact stack
-frames. The verifier permits reference-typed locals for source-declared
-reference bindings and for inlining temporaries; reference fields/payloads
-remain rejected by sema (`E0327`).
+frames. The verifier permits reference-typed locals, fields, enum payloads, reference
+arrays, and generic reference storage for source-declared references and
+inlining temporaries; sema enforces the lexical-origin/lifetime rules of
+§07.2 (`E0408`/`E0402`/`E0404`).
 
 `lang build --emit=proof` exposes the verified elisions as a deterministic,
 content-hashed JSON certificate (`src/ir/proof.c`). After the final `bc_verify`,

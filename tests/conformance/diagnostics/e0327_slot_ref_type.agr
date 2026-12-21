@@ -1,0 +1,7 @@
+// test: e0327_slot_ref_type
+// expect-error: E0327
+// expect-error-span: 6:22-6:23
+i32 main() {
+    buf b = buf_new();
+    return slot_load[&i32](b, 0);
+}

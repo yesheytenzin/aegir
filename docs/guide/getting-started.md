@@ -391,15 +391,21 @@ Expected output:
   `spec/03-types.md` §03.9 and `spec/05-statements.md` §05.12.
 - `as` casts are total bit extend/truncate conversions (`-1 as u32` is
   `4294967295`); invalid source/target types are `E0324`.
-- A parameter or lexically scoped local can be `&T` (read-only) or `&mut T`
-  (unique mutation), and functions may return `&T`/`&mut T` when the result
-  derives from a reference parameter. Pass `&x`/`&mut x` at calls or as
-  reference-local initializers; write through `&mut` with `*r = v` or
-  `r.field = v`. Shared borrows forbid mutation/move (`E0402`/`E0403`/`E0404`);
-  a reference binding cannot be assigned (`E0406`); reference locals keep
-  their borrow until the enclosing block ends; mutable references cannot be
-  copied into locals (`E0402`); escaping returns and unprovable reference
-  initializers are `E0408`; reference fields/payloads remain `E0327`.
+- A parameter, lexically scoped local, struct field, enum payload, fixed
+  array element (`&T[N]`/`&mut T[N]`), or generic argument can be `&T`
+  (read-only) or `&mut T` (unique mutation), and functions may return
+  `&T`/`&mut T` or reference-containing aggregates when results derive from
+  reference parameters/external places. Pass `&x`/`&mut x` at calls or as
+  reference-local initializers; write through `&mut` with `*r = v`,
+  `r.field = v`, or reference field paths. Shared borrows forbid
+  mutation/move (`E0402`/`E0403`/`E0404`); a reference binding cannot be
+  assigned (`E0406`); reference locals keep their borrow until the enclosing
+  block ends; mutable references cannot be copied (`E0402`) but can be
+  consumed into stored fields and reborrowed; escaping returns/stores and
+  unprovable reference initializers are `E0408`; drop-managed structs cannot
+  contain references (`E0349`); reference-containing aggregates are not Send
+  (`E0332`); references remain `E0327` only in casts, constants/globals, and
+  explicit slot builtin type arguments.
 - Using a struct/enum variable by value moves it; reusing it before assignment
   is `E0401`. Assigning a new value reinitializes it. Moving an outer non-Copy
   variable inside a loop (`while`/`for`/`loop`/`do`) is rejected (`E0401`);

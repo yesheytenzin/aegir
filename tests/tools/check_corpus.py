@@ -149,6 +149,8 @@ if tree_sitter:
                 ROOT / "tests/conformance/semantics/goto_basic.agr",
                 ROOT / "tests/conformance/semantics/goto_cleanup.agr",
                 ROOT / "tests/conformance/semantics/traits_basic.agr",
+                ROOT / "tests/conformance/memory/reference_storage.agr",
+                ROOT / "tests/conformance/memory/reference_storage_move.agr",
             ]
             for f in parse_targets:
                 r = subprocess.run([tree_sitter, "parse", str(f)], cwd=dst,

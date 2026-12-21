@@ -1,0 +1,10 @@
+// test: reference_storage_mut_ref_copy
+// expect-error: E0402
+// expect-error-span: 8:18-8:19
+struct M { &mut i32 r; }
+i32 main() {
+    i32 x = 1;
+    M m = M { r: &mut x };
+    &mut i32 q = m.r;
+    return 0;
+}

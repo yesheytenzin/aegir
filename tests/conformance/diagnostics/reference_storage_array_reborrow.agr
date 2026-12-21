@@ -1,0 +1,11 @@
+// test: reference_storage_array_reborrow
+// expect-error: E0402
+// expect-error-span: 9:13-9:14
+void g(&mut i32 a, &mut i32 b) { }
+i32 main() {
+    i32 x = 1;
+    i32 y = 2;
+    &mut i32[2] a = [&mut x, &mut y];
+    g(a[0], a[0]);
+    return 0;
+}

@@ -19,6 +19,15 @@
 #     constraint form, `E0367` recursive trait constraint) => 80. No new
 #     builtins, traps, lint warnings, or prelude items are added; lowering
 #     emits ordinary direct calls with no new bytecode opcode or ABI change.
+
+# Reference-storage slice (0.6.0-m5) update justification:
+#   - accepts reference fields/payloads, fixed reference arrays
+#     (&T[N]/&mut T[N] as move-only values), and generic reference storage with
+#     lexical-origin/lifetime checks; no new keyword, grammar production,
+#     builtin, diagnostic, trap, warning, or prelude item is added.
+#   - removes deferred.reference_storage and adds accepted
+#     memory.reference_storage, reusing &/&mut/type syntax and
+#     E0327/E0342/E0349/E0357/E0401-E0408.
 #
 # Deferred declarations slice (globals/prototypes) update justification
 # (compiler-frontend, type-system, spec-and-grammar, diagnostics-and-errors,

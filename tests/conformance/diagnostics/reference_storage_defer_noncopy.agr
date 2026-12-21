@@ -1,0 +1,10 @@
+// test: reference_storage_defer_noncopy
+// expect-error: E0357
+// expect-error-span: 8:24-8:25
+struct S { &i32 r; }
+i32 main() {
+    i32 x = 1;
+    S s = S { r: &x };
+    defer { print_i32(*s.r); print_nl(); }
+    return 0;
+}

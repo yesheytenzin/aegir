@@ -169,11 +169,19 @@ static bool is_aggregate_field_type(const BcModule *mod, TypeId id) {
         return false;
     }
     k = type_kind_of(mod, id);
-    if (k == TY_VOID || k == TY_REF_SHARED || k == TY_REF_MUT ||
-        k == TY_SLICE_SHARED || k == TY_SLICE_MUT || k == TY_THREAD) {
+    if (k == TY_VOID || k == TY_SLICE_SHARED || k == TY_SLICE_MUT ||
+        k == TY_THREAD) {
         return false;
     }
     return true;
+}
+
+static bool is_array_elem_type(const BcModule *mod, TypeId id) {
+    TypeKind k = type_kind_of(mod, id);
+    if (is_scalar_copy_id(id)) {
+        return true;
+    }
+    return k == TY_REF_SHARED || k == TY_REF_MUT;
 }
 
 static bool type_valid_value(const BcModule *mod, TypeId id, bool allow_ref) {
@@ -316,7 +324,7 @@ static bool validate_types(const BcModule *mod, const char **err) {
                 !type_id_valid(mod, td->base)) {
                 return vfail(err, "invalid array type definition");
             }
-            if (!is_scalar_copy_id(td->base)) {
+            if (!is_array_elem_type(mod, td->base)) {
                 return vfail(err, "invalid array element type");
             }
         } else if (td->kind == (uint32_t)TY_REF_SHARED ||

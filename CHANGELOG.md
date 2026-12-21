@@ -7,6 +7,40 @@ All notable changes to Aegir are documented here. Versions use
 
 ### Added
 
+- Reference storage in aggregates (`memory.reference_storage`): references
+  (`&T`/`&mut T`) may now be stored in struct fields, enum payloads, fixed
+  reference arrays (`&T[N]`/`&mut T[N]`, lexed as an array of N references and
+  treated as a move-only value), and generic type arguments (monomorphized
+  `Box[&i32]`, `Option[&i32]`, generic functions). Conservative lexical
+  lifetime/origin tracking prevents dangling references: aggregate values
+  carry local/external origin and a shortest-borrow scope; storing a
+  reference-containing value promotes reachable borrow expressions to lexical
+  borrows, requires target-binding scope containment (outer-assignment and
+  escaping returns/stores are `E0408`), and consumes mutable-reference holder
+  capabilities (`p.m`, `m.r`, `a[i]`) with a lexical mutable borrow blocking
+  holder reuse (`E0402`). Stored `&mut` fields cannot be read through shared
+  references (`E0404`), match payload bindings containing `&mut` are rejected
+  (`E0402`), drop-managed structs cannot contain references (`E0349`), and
+  reference-containing aggregates are not Send (`E0332`) or FFI-safe
+  (`E0330`/`E0351`). `&T`/`&mut T` copies initialize only from shared
+  reference places with provable origin, `defer` rejects non-Copy reference
+  aggregates (`E0357`), reference returns/fields may derive from external
+  reference parameters/places, and field assignment/compound assignment and
+  dereference lvalues accept reference-typed paths (`p.m.x = ...`,
+  `*s.r = ...`). `E0327` is narrowed to cast targets, constant/global types,
+  and explicit slot builtin type arguments. Implemented across parser lvalue
+  syntax, AST/sema origin/scope/borrow/capability checks, generic
+  monomorphization, IR verifier/analyzer/optimizer/lowering extension (no new
+  opcode or bytecode version; existing ref/aggregate opcodes and pointer-sized
+  layout), VM/native C emitter/runtime layout, Python reference interpreter
+  parity, formatter/LSP/lint/package normalization, tree-sitter grammar/
+  queries/corpus, spec/features/budgets/diagnostics/reference/runtime/
+  optimizer/coverage/bootstrap/README/CHANGELOG docs, and conformance/
+  diagnostic/tool/LSP/optimizer/unit tests. The deferred
+  `deferred.reference_storage` row is removed; the bootstrap subset compiler
+  continues to reject reference storage (`E0327`) and is documented as a
+  subset gap. The stage0 source pin is refreshed.
+
 - Recursive aggregate definitions (`deferred.recursive_aggregates`,
   narrowed to trait/interface bounds only): user `struct`/`enum` types may
   participate in direct, mutual, and generic by-value recursion when the
@@ -568,7 +602,8 @@ All notable changes to Aegir are documented here. Versions use
   argument borrows through the enclosing statement. Host sema/verifier,
   VM/native codegen, Python reference interpreter, conformance/negative/parity
   tests, spec/feature matrix/docs are updated; reference fields/payloads and
-  aggregate reference storage remain deferred (`E0327`).
+  aggregate reference storage were deferred at that slice and are now accepted
+  (see the reference-storage entry above).
 - Phase 2 optimizer invariants and equivalence: the typed/bytecode optimizer
   now verifies the module before and after every pass (module-wide inline,
   peephole, DCE, local-copy, and check-elision rounds) and fails closed with an

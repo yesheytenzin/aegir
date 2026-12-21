@@ -1,7 +1,0 @@
-// test: e0327_reference_type_location
-// expect-error: E0327
-// expect-error-span: 4:12-4:13
-struct S { &i32 r; }
-i32 main() {
-    return 0;
-}

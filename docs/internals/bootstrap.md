@@ -141,7 +141,8 @@ fix ranges, lint warnings (`W####`), multi-span/secondary labels, and exact
 Remaining language gaps: generics/type parameters (and therefore prelude
 `Option`/`Result`, valid `?` propagation, `stdlib/core`, `stdlib/math`,
 `stdlib/text::string`, `stdlib/collections`), reference fields/payloads and
-storing references in aggregates (`E0327`), module/block-scope constants
+storing references in aggregates in the bootstrap subset (the host compiler
+accepts them per §07.2; bootstrap still reports `E0327`), module/block-scope constants
 (`const`; host `E0352`), floats, match extensions (`E0356` and non-variant
 patterns), string indexing/ordering (`E0344`/`E0314` subset-only), `$"..."` interpolation/format specifiers
 (host-only; bootstrap rejects `$"` at the `$` byte), `loop`/`do ... while`
@@ -193,7 +194,8 @@ Remaining language gaps: generics/type parameters (and therefore prelude
 Remaining language gaps: generics/type parameters (and therefore prelude
 `Option`/`Result`, valid `?` propagation, `stdlib/core`, `stdlib/math`,
 `stdlib/text::string`, `stdlib/collections`), reference fields/payloads and
-storing references in aggregates (`E0327`), module/block-scope constants
+storing references in aggregates in the bootstrap subset (the host compiler
+accepts them per §07.2; bootstrap still reports `E0327`), module/block-scope constants
 (`const`; host `E0352`), floats, match extensions (`E0356` and non-variant
 patterns), string indexing/ordering (`E0344`/`E0314` subset-only), `$"..."` interpolation
 and format specifiers (host-only; bootstrap rejects `$"` at the `$` byte), `loop`/`do ... while`

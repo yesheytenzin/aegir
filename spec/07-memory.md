@@ -2,9 +2,10 @@
 
 This section is normative. M1 keeps M0's value model for scalars/strings and
 adds move-only struct/enum values, explicit shared/mutable references accepted
-as parameters, lexically scoped locals, and non-escaping returns, and
-statically checked move and borrow rules. There is no garbage collector, no
-reference counting, no hidden clone, and no escape of references to
+as parameters, lexically scoped locals, non-escaping returns, and references
+stored in struct fields, enum payloads, fixed arrays, and generic aggregates,
+and statically checked move and borrow rules. There is no garbage collector,
+no reference counting, no hidden clone, and no escape of references to
 callee-local storage.
 
 ## §07.1 Value semantics, Copy types, and moves
@@ -16,23 +17,27 @@ callee-local storage.
   handles: copying the handle aliases one synchronized runtime object.
   Reference view types (`&T`, `&mut T`) are non-owning Copy views; they may be
   passed to reference parameters, bound to lexically scoped reference locals,
-  and returned only under the non-escaping rules of §07.2. They cannot be
-  assigned, copied when mutable (`E0402`), or placed in struct fields, enum
-  payloads, arrays, or generic type arguments (`E0327`). Module-scope mutable
-  globals (§06.14) hold explicit synchronized scalar atoms (`bool`/integers/
-  `f32`/`f64`, seq-cst load/store) or synchronized non-scalar values (`str`,
-  handles, Copy arrays, Send aggregates, and single-thread reference aliases).
-  Non-Copy aggregate globals are owned static cells: reading one by value is
-  `E0401`; field/index reads and assignments, whole replacement, borrowing in
-  no-`spawn` programs, and reverse-order drop cleanup on normal exit are
-  supported.
-* **Move-only (non-Copy) types:** every user `struct` and `enum` value, and
-  the `Thread` join handle. `Thread` moves behave like aggregate moves; it is
-  not Send and is consumed by `join`/`detach` (§10.1). Values of recursive
-  aggregate types (any struct/enum participating in an inhabited recursive
-  cycle, §03.1, §07.8) are owned pointer-sized boxes: construction allocates
-  one boxed body, moving or reassigning transfers the box pointer in O(1),
-  and no clone/deep copy is inserted. A
+  returned under the non-escaping rules of §07.2, and stored in struct fields,
+  enum payloads, fixed reference arrays, and generic aggregates under the
+  lexical origin/borrow rules of §07.2. They cannot be assigned as reference
+  locals, copied when mutable (`E0402`), or placed in casts, constants,
+  globals, or explicit slot builtin type arguments (`E0327`). Module-scope
+  mutable globals (§06.14) hold explicit synchronized scalar atoms
+  (`bool`/integers/`f32`/`f64`, seq-cst load/store) or synchronized non-scalar
+  values (`str`, handles, Copy arrays, Send aggregates, and single-thread
+  reference aliases). Non-Copy aggregate globals are owned static cells:
+  reading one by value is `E0401`; field/index reads and assignments, whole
+  replacement, borrowing in no-`spawn` programs, and reverse-order drop
+  cleanup on normal exit are supported.
+* **Move-only (non-Copy) types:** every user `struct` and `enum` value, the
+  `Thread` join handle, and fixed arrays whose element type is a reference
+  (`&T[N]`/`&mut T[N]`). Fixed arrays of Copy scalars/`str` remain Copy.
+  `Thread` moves behave like aggregate moves; it is not Send and is consumed
+  by `join`/`detach` (§10.1). Values of recursive aggregate types (any
+  struct/enum participating in an inhabited recursive cycle, §03.1, §07.8)
+  are owned pointer-sized boxes: construction allocates one boxed body,
+  moving or reassigning transfers the box pointer in O(1), and no clone/deep
+  copy is inserted. A
   value is **moved** when used by value in a consuming context:
   * a local declaration initializer (`T x = v;` where `v` is a variable
     expression of non-Copy type),
@@ -83,12 +88,16 @@ only in mutable reference types `&mut T` and mutable borrow expressions
   are not syntactically constructible in a single `type` production (an `&&`
   lexes as logical AND and is a syntax error in type position).
 * Reference types are allowed as **function parameter types** (§06.4),
-  **local declaration types** (§05.2), and **function return types** (§06.2).
-  A reference in a struct field type, enum payload type, cast target, or
-  generic type argument is rejected with `E0327` at the reference type start
-  (`&`/type token), except reference-to-void which is `E0319`. `extern "C"` and
-  exported functions reject reference parameter/return types with `E0330`
-  (§11).
+  **local declaration types** (§05.2), **function return types** (§06.2),
+  **struct field types** (§03.9), **enum payload types** (§03.9), **fixed
+  array element types** (`&T[N]`/`&mut T[N]` denotes a fixed array of `N`
+  references to `T`; §03.15), and **generic type arguments** (§03.16). A
+  reference to `void` is `E0319`; a reference type in a cast target, constant
+  or global type, or explicit slot builtin type argument is rejected with
+  `E0327` at the reference type start (`&`/type token). `extern "C"` and
+  exported functions reject reference parameter/return types, including
+  reference-containing aggregates, with `E0330` (§11). Arrays containing
+  reference elements are move-only as values (§07.1).
 * Functions taking `&T` can read the pointee (scalar `*r` or fields `r.x`);
   functions taking `&mut T` can also write `*r = v` and `r.x = v`. Local
   reference bindings `&T r = ...`/`&mut T r = ...` have the same read/mutate
@@ -106,24 +115,86 @@ only in mutable reference types `&mut T` and mutable borrow expressions
     variable of type `T` (the reference aliases that local variable; its
     borrow is a **lexical borrow** active until the end of the enclosing
     lexical scope of the new binding, including nested blocks), or
-  * a shared reference variable of the exact same type `&T` (a copy of the
-    view; its origin is inherited and its target lifetime is at least the
-    source binding's lexical scope).
-  Any other initializer (a call result returning a reference, a field, etc.)
-  has no provable local lifetime and is rejected with `E0408` at the
-  initializer start. A reference local bound to a local borrow is **local
-  origin**; a reference parameter is **external origin** (its target is caller
-  storage) and a copy of an external reference keeps external origin.
+  * a shared reference place expression of the exact same type `&T` — a
+    shared reference variable, shared-reference field `s.r`, array element
+    `a[i]`, or dereference of a shared-reference-typed place — provided its
+    origin can be proved and its type is not `&mut T`; the copy inherits the
+    source's origin and lifetime bounds.
+  Any other initializer (a call result returning a reference, `&mut T` copy,
+  etc.) has no provable local lifetime and is rejected with `E0408` at the
+  initializer start. A reference local bound to a local borrow or local-origin
+  place is **local origin**; a reference parameter or reference field/element
+  of external origin is **external origin** (its target is caller storage) and
+  a copy of an external reference keeps external origin.
+* **Stored references (fields, payloads, arrays, generics):** values whose
+  type contains a reference (`type_contains_ref`) carry the union of their
+  contained reference origins.
+  * A **local-origin** reference value is valid only while its target local
+    binding is lexically borrowed; storing it in an aggregate or reference
+    local promotes every fresh borrow expression `&x`/`&mut x` reachable in the
+    stored expression to a **lexical borrow** lasting until the end of the
+    enclosing lexical scope (or longer when a mutable-holder capability is
+    consumed, below). A `&mut T` stored in a struct field, enum payload,
+    array element, or local reference binding must be produced by a fresh
+    borrow expression `&mut x` or consumed from a mutable-reference place;
+    existing mutable-reference values cannot be copied (`E0402`).
+  * **Storing into a local binding or local aggregate:** a local-origin value
+    may be assigned or moved only to a target whose declaration scope is at
+    least as long-lived as the shortest target borrow (scope-containment
+    check); storing a fresh local borrow into an outer binding from an inner
+    block, or returning an aggregate containing a local-origin reference, is
+    `E0408`. Copying/moving an aggregate containing only external-origin
+    references is allowed. A derived aggregate value has **external origin**
+    only when all contained references have external origin; a struct literal,
+    enum payload, array literal, match-expression result, call result, or
+    assignment inherits the union of local origins of its operands.
+  * **Consuming mutable capabilities:** initializing a `&mut T` field/element
+    or passing a mutable-reference place expression (`p.m`, `m.r`, `a[i]`) to
+    a call that produces a stored reference consumes the holder's capability
+    by adding a lexical mutable borrow on the holder binding for the remainder
+    of its scope. Reusing the holder (reading, writing, moving, or passing it
+    again) is `E0402`. A fresh call result stored into an aggregate promotes
+    reachable `&mut`/`&` argument borrows and holder capabilities exactly as a
+    directly constructed aggregate.
+  * **Access rules:** reading a field/element whose type contains `&mut`
+    through a shared reference (`&S`/`&T`) is `E0404`; reading it while the
+    owning holder has any active borrow is `E0402`. Reading or reborrowing a
+    shared reference field is allowed under shared borrows. Field assignment
+    and compound assignment accept reference-typed base paths (`p.a.x = ...`,
+    `b.p.x += ...`, `*s.r = ...`) as mutable-reference places, but storing a
+    reference-containing value through any reference-typed base or pointee
+    (`*p = S { r: ... }`, `p.r = ...` where `p` is a reference) is `E0408`,
+    because the target storage is outside the current frame. Moving a
+    non-Copy field out of a local aggregate containing references moves the
+    whole root binding (`E0401` on later use); moving out of a reference is
+    `E0407`.
+  * **Match:** matching a local enum containing references borrows it shared
+    for the arm duration. Payload bindings of reference/aggregate type inherit
+    the scrutinee origin and lifetime bounds; binding a payload whose type
+    contains a mutable reference is `E0402` because the scrutinee is
+    shared-borrowed.
+  * **Drops, `defer`, FFI, and Send/Share:** a drop-managed struct (a `drop`
+    declaration) cannot contain references directly or transitively (`E0349`),
+    so no destructor can observe a dead referent. Plain (non-drop) aggregates
+    containing references have no destructor and require no drop glue.
+    `defer` bodies cannot reference non-Copy outer aggregates (including
+    reference-containing structs/enums and reference arrays) (`E0357`).
+    Types containing references are **not Send**, so they cannot cross
+    `spawn` (`E0332`), and they are not FFI-safe (`E0330`/`E0351`).
 * **Reference returns:** a function may declare a reference return type
-  `&T`/`&mut T` (non-`void`, non-`extern`/export). A `return r;` expression in
-  such a function MUST be a reference variable (possibly parenthesized) with
-  **external origin**: a reference parameter, or a reference local copied from
-  an external reference parameter. Returning a borrow expression `&x`, a
-  local-origin reference local, or any other reference-valued expression
-  (including a call result) is rejected with `E0408` at the return expression
-  start, because its target is callee-local and would dangle after return.
-  Returning a reference to a by-value parameter's local binding is likewise
-  local origin and rejected.
+  `&T`/`&mut T` (non-`void`, non-`extern`/export). A `return e;` expression in
+  such a function MUST be a reference place expression with **external
+  origin**: a reference parameter, a reference local copied from an external
+  reference parameter, or a field/element/deref place whose contained origin
+  is external. Returning a borrow expression `&x`, a local-origin reference
+  local, or any other reference-valued expression (including a call result) is
+  rejected with `E0408` at the return expression start, because its target is
+  callee-local and would dangle after return. Returning a reference to a
+  by-value parameter's local binding is likewise local origin and rejected.
+  A function whose return type is an aggregate containing references may
+  return a value only when the expression has no local-origin references
+  (external origin or no references actually held); otherwise `E0408` at the
+  return expression start.
 * **Reference return uses and temporary borrows:** a call expression whose
   result type is a reference keeps all borrows created while evaluating its
   reference arguments active until the end of the enclosing statement (rather
@@ -207,10 +278,13 @@ temporary lifetimes:
   `E0403` is reported at the assignment target start.
 * Because reference locals are lexically scoped, mutable reference values are
   not copyable into locals, returned references must originate from reference
-  parameters, and every borrow target is a local variable whose
-  mutation/move is blocked while borrowed, no dangling or use-after-free
-  reference can arise in a well-typed program. Reference fields/payloads and
-  storing references in aggregates remain rejected (`E0327`).
+  parameters (or external reference-containing parameters), stored references
+  are promoted to lexical borrows or consumed capabilities, and every borrow
+  target is a local variable whose mutation/move is blocked while borrowed, no
+  dangling or use-after-free reference can arise in a well-typed program.
+  Reference fields, payloads, reference arrays, and generic reference storage
+  follow these same conservative lexical rules; unsupported escape forms are
+  rejected `E0408`.
 
 ## §07.3 Ownership control flow and loop rules
 
@@ -265,6 +339,7 @@ inline and only trap on defined conditions):
 | field access `base.field` | O(1) field lookup after optional O(1) auto-deref |
 | enum tag test / payload extraction (match) | O(1) tag compare; O(1) per bound payload Copy value |
 | borrow creation `&x` / `&mut x` | O(1), no allocation; reference is a pointer-sized view |
+| reference field/payload/element read or store | O(1) pointer-sized value copy; no allocation |
 | dereference `*r` / field mutation through ref | O(1) |
 | cast `as` | O(1) bit extend/truncate or IEEE numeric conversion; no trap |
 | module global read/write/compound (`global_*`) | O(1) sequentially consistent atomic load/store; no allocation, lock, or hidden copy |
@@ -281,17 +356,19 @@ and creating a `chan`/`mutex`/`atomic` allocates its runtime object.
 
 ## §07.5 Deferred memory features
 
-Superseded for fixed arrays in M4: arrays of Copy scalars and string/buffer/
+Superseded for fixed arrays in M4: fixed arrays of Copy scalars/`str` and
+fixed arrays of references (`&T[N]`/`&mut T[N]`, move-only), string/buffer/
 allocation primitives are accepted (§07.8, §03.1, §04.6, §14). Reference
 locals and non-escaping reference returns from reference parameters are
-accepted (§07.2); reference fields/payloads and storing references in
-aggregates remain deferred (`E0327`), and binding a call result to a
-reference local, returning a reference-returning call result, copying a
-mutable reference into a local, and assigning through a returned reference
-remain rejected (`E0408` / `E0402` / lvalue grammar). Reference fields/payloads/containers, RC/Arc,
-language-level allocators, explicit heap allocation, interior
-mutability, generic payload handles, pointer/string/callback FFI, and garbage
-collection remain not accepted in this model (fixed arrays, slices,
+accepted (§07.2), and reference storage in struct fields, enum payloads,
+fixed reference arrays, and generic aggregates is accepted with the lexical
+scope/origin rules of §07.2. Binding a call result returning a reference to
+a reference local, returning a call result reference, copying a mutable
+reference into a local, and assigning through a returned reference remain
+rejected (`E0408` / `E0402` / lvalue grammar). Still not accepted in this
+model: reference-counted containers, RC/Arc, language-level allocators,
+explicit heap allocation, interior mutability, generic payload handles,
+pointer/string/callback FFI, and garbage collection (fixed arrays, slices,
 dynamic-array literals, and unchecked-gated raw pointers are accepted, §03.22,
 §07.12) (destructors/`drop`, `defer`, and annotated `unchecked` blocks are
 now accepted: §05.17, §07.9–§07.11) (never in the default model; an opt-in
@@ -386,7 +463,11 @@ arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
   `Thread`/reference leaves are `Send` (§03.13, §10.1).
 * Fixed arrays of Copy scalars are Copy values and may live in locals,
   parameters, returns, and aggregate fields; copying an array copies its
-  elements. Arrays of move-only user types are not in M4 (`E0343`).
+  elements. Fixed arrays of references (`&T[N]`/`&mut T[N]`) are move-only
+  aggregate values; indexing yields a reference value and the array element
+  type participates in the stored-reference origin/borrow rules of §07.2.
+  Arrays of user aggregates, `Thread`, and nested arrays remain rejected
+  (`E0343`).
 
 ## §07.9 Destructors (`drop`) and deterministic RAII
 
@@ -404,8 +485,10 @@ arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
   rejected directly or transitively (nested struct/enum/array fields,
   generic instantiations, and recursive self-fields) as struct field/enum
   payload types (`E0349`) so no implicit recursive drop glue allocates or
-  hides work. A moved-out field of a drop-managed value is likewise rejected
-  (`E0349`).
+  hides work. A drop-managed struct also cannot contain reference fields
+  directly or transitively (`E0349`), so a destructor cannot observe a
+  referent destroyed earlier in reverse declaration order. A moved-out field
+  of a drop-managed value is likewise rejected (`E0349`).
 * **Destruction points (source-level semantics).** Destruction is
   deterministic and happens exactly once for every still-live owned value:
   * on normal scope exit (block end, `unchecked` block end, function return,

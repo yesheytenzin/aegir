@@ -100,7 +100,14 @@ User struct/enum/array/reference types follow at IDs >= 14. The type table
 may encode recursive aggregate definitions (a bytecode round trip preserves
 them without a version bump); verified modules contain only inhabited cycles
 with a terminating enum base case, and `struct`/`enum` values in such cycles
-are pointer-sized boxes in the typed layout (§12.4). Bitwise and shift
+are pointer-sized boxes in the typed layout (§12.4). Reference fields, enum
+payloads, and array elements use the same 8/8 pointer-sized view layout and
+the existing `make_ref`/`deref_load`/`deref_store`/`field_get`/
+`field_set_local`/`field_set_ref`/`enum_payload`/`array_get`/`array_set_local`
+instructions; no new opcode or bytecode version bump is introduced for
+reference storage (cell-stored references point to their target local slot;
+the lexical checks are compile-time only, matching VM/reference/native
+execution). Bitwise and shift
 instructions append typed opcodes `and_*`/`or_*`/`xor_*`/`shl_*`/`shr_*` and
 unary `bitnot_*` for `i32`/`i64`/`u32`/`u64`; `shl_*`/`shr_*` trap `R0002`
 for an out-of-range count and are never check-elided. Float opcodes are
@@ -152,8 +159,11 @@ for `old(param)` entry snapshots, `result`, and loop `decreases` previous/temp
 values; hidden slots never appear in source syntax. The verifier validates:
 
 * 14 builtin type definitions and well-formed struct/enum/reference/array
-  types, including uninhabited recursive aggregate cycle rejection (`E0328`
-  semantics) and recursive boxed-layout validity;
+* 14 builtin type definitions and well-formed struct/enum/reference/array
+  types (references permitted as struct field/enum payload/array element
+  types and valid reference bases; `Thread`/void still rejected in
+  aggregates), including uninhabited recursive aggregate cycle rejection
+  (`E0328` semantics) and recursive boxed-layout validity;
 * function names/flags, extern signature shape/FFI-safe types, defined code
   presence, parameter/local type validity, FFI-safe float/integer/bool
   signatures, and `main` being defined `i32()`;
@@ -555,5 +565,7 @@ model, TCB, and audit scope.
   -Werror`.
 * **Reference parity:** the Python reference interpreter implements `?`,
   moves/drop flags, field move-out, `drop` declarations, `@repr(c)` field
-  validation, `unchecked` annotations, and exported function bodies so VM,
-  reference, and native outputs agree for all new conformance tests.
+  validation, `unchecked` annotations, exported function bodies, and the
+  lexical-origin/borrow/capability checks for references stored in struct
+  fields/enum payloads/reference arrays/generic aggregates so VM, reference,
+  and native outputs agree for all conformance tests.

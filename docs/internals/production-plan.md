@@ -30,9 +30,8 @@ Known production gaps from the M5 evaluation:
   scalar/float/str/handle/aggregate/array/reference storage, drop cleanup,
   restricted single-thread borrows/reference aliases, and alpha-equivalent
   generic/contract prototype matching), slices/raw pointers, dynamic-array
-  literals, and unchecked-gated pointer arithmetic are accepted, reference
-  fields/payloads and aggregate reference storage, refinement types, generic
-  concurrency payloads, async/M:N, and associated types/higher-kinded
+  literals, and unchecked-gated pointer arithmetic are accepted, refinement
+  types, generic concurrency payloads, async/M:N, and associated types/higher-kinded
   generics/generic traits/trait objects/inherent methods (static-dispatch
   traits, implementations, bounds, supertraits, generic methods, and method
   calls are accepted; compound/bitwise/shift assignment, integer bitwise/shift
@@ -52,8 +51,9 @@ Known production gaps from the M5 evaluation:
   protocol, module privacy, and arbitrary build scripts remain open/deferred.
 - The bootstrap compiler covers a subset and now emits host diagnostic codes
   and spans for detected errors; full-language self-hosting (generics/prelude/
-  collections, reference fields/payloads and aggregate reference storage),
-  tools/LSP/verify on stage1/stage2, and host-compiler retirement remain
+  collections; the bootstrap subset also rejects reference fields/payloads and
+  aggregate reference storage, which the host accepts), tools/LSP/verify on
+  stage1/stage2, and host-compiler retirement remain
   deferred.
 - Verification is bounded to the supported linear/bool fragment; unsupported
   formulas return `unknown`.
@@ -148,7 +148,7 @@ optimizing the emitter or adding the large safety surface.
    current semantics (grounded in `spec/`, `spec/features.toml`, diagnostics,
    and conformance/tool/security tests) from explicitly deferred/post-1.0
    items and policy decisions still needing maintainer sign-off before a
-   future RFC: aggregate reference storage/partial moves/allocators; slice and
+   future RFC: partial moves/allocators; slice and
    raw-pointer syntax; exceptions/error combinators/conversions; pointer/
    string/callback FFI and ownership transfer; associated types, higher-kinded
    generics, generic traits, trait objects, and inherent methods (accepted
@@ -192,17 +192,18 @@ aggregate-cycle checks, `@repr(c)`/C exports/headers, RAII `MutexGuard`,
 match expressions/patterns/guards, string indexing/ordering comparisons and
 interpolation, module/block-scope constants, and explicit sequentially
 consistent atomic scalar module globals with signature-only non-extern
-prototypes are implemented and tested, including runtime-initialized/
-non-scalar/reference global storage, dependency ordering, drop cleanup,
-restricted borrows/reference aliases, generic/contract-bearing prototype
-matching, and static-dispatch generic constraints/traits (declarations,
-implementations with coherence/overlap rejection, bounds on structs/enums/
-functions/impls/methods, supertraits, generic implementations/methods, and
-static method calls; associated types, higher-kinded generics, generic traits,
-trait objects, and inherent methods remain deferred). Reference fields/payloads
-and aggregate reference storage, pointer/string/callback FFI and ownership
-transfer, generic concurrency payloads/scoped threads, and parts of the
-soundness/mutation campaign remain open.
+  prototypes are implemented and tested, including runtime-initialized/
+  non-scalar/reference global storage, dependency ordering, drop cleanup,
+  restricted borrows/reference aliases, generic/contract-bearing prototype
+  matching, reference storage in struct fields/enum payloads/reference
+  arrays/generic aggregates, and static-dispatch generic constraints/traits
+  (declarations, implementations with coherence/overlap rejection, bounds on
+  structs/enums/functions/impls/methods, supertraits, generic
+  implementations/methods, and static method calls; associated types,
+  higher-kinded generics, generic traits, trait objects, and inherent methods
+  remain deferred). Pointer/string/callback FFI and ownership transfer,
+  generic concurrency payloads/scoped threads, and parts of the
+  soundness/mutation campaign remain open.
 
 Goal: Rust-equivalent safety guarantees in safe code, with one explicit unsafe
 boundary. Do not add a second overlapping ownership or error mechanism.
@@ -212,7 +213,9 @@ boundary. Do not add a second overlapping ownership or error mechanism.
    `Drop`/RAII, non-escaping references governed by lexical/lifetime borrow
    checking, optional explicit `Rc`/`Arc` library types, no tracing GC.
    References in locals, fields, and returns are accepted only where the rules
-   prove non-escaping/valid; unsafe escape requires `unchecked`.
+   prove non-escaping/valid; unsafe escape requires `unchecked`. Implemented
+   via lexical borrow promotion, origin/lifetime scope containment, and
+   capability consumption for stored references (§07.2).
 2. **Resource management and cost model.** Implement `Drop`/destructors,
    move-out from aggregates and fields, non-Copy generic collections,
    explicit allocator/arena interfaces, and documented copy/allocation costs.
@@ -345,8 +348,8 @@ without claiming completion:
   byte-identical C;
   stage1/stage2/stage3 fixpoint and stage2/stage3 binary equality remain
   enforced. Host retirement criteria (1), (2), and (4) remain unmet
-  (generics/prelude/collections, reference fields/payloads and aggregate
-  reference storage, full diagnostics/tool parity, no self-built releases);
+  (generics/prelude/collections, bootstrap-subset reference storage, full
+  diagnostics/tool parity, no self-built releases);
   criterion (3) is partial (pinned stage0→stage1→stage2→stage3 reproducible,
   stage0 still from host compiler); criterion (5) rollback plan is documented.
   Exact evidence is in `spec/bootstrap.md` §19.5 and

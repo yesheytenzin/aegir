@@ -467,6 +467,49 @@ def test_trait_interfaces_mono(td: pathlib.Path) -> None:
           r.returncode == 0 and r2.returncode == 0 and arts4 == arts5,
           r.stderr + r2.stderr)
 
+def test_reference_storage_pkg(td: pathlib.Path) -> None:
+    root = td / "refstorage"
+    lib = make_path_pkg(root, "lib", files={"lib.agr": (
+        "struct Ref { &i32 r; i32 tag; }\n"
+        "struct Box[T] { T v; }\n"
+        "Ref wrap(&i32 p) {\n"
+        "    return Ref { r: p, tag: 4 };\n"
+        "}\n"
+        "i32 read_ref(Ref x) {\n"
+        "    return *x.r + x.tag;\n"
+        "}\n"
+        "i32 read_box(&mut Box[&i32] b) {\n"
+        "    return *b.v;\n"
+        "}\n")})
+    app = root / "app"
+    write(app / "lang.toml",
+          'name = "refapp"\nversion = "0.1.0"\nentry = "main.agr"\n\n'
+          '[dependencies]\nlib = { path = "../lib" }\n')
+    write(app / "main.agr",
+          "import lib;\n"
+          "i32 main() {\n"
+          "    i32 x = 5;\n"
+          "    Ref r = wrap(&x);\n"
+          "    print_i32(read_ref(r)); print_nl();\n"
+          "    Box[&i32] b = Box[&i32] { v: &x };\n"
+          "    print_i32(read_box(&mut b)); print_nl();\n"
+          "    return 0;\n"
+          "}\n")
+    r = run([LANG, "build", "-j1"], cwd=app)
+    check("refstorage_pkg_build", r.returncode == 0, r.stderr)
+    ifaces = sorted((app / "build/release/artifacts/interfaces").glob("*.iface"))
+    texts = [p.read_text(encoding="utf-8") for p in ifaces]
+    check("refstorage_pkg_interface",
+          any("export struct Ref { &i32 r; i32 tag }" in x for x in texts)
+          and any("export fn read_box(&mut Box[&i32]) -> i32" in x
+                  for x in texts)
+          and any("export struct Ref layout size=16 align=8" in x
+                  for x in texts), "\n".join(texts)[:500])
+    if r.returncode == 0:
+        out = run([str(app / "build/release/main")])
+        check("refstorage_pkg_output", out.stdout == "9\n5\n",
+              out.stdout + out.stderr)
+
 
 def test_parallel_determinism(td: pathlib.Path) -> None:
     root = td / "par"
@@ -765,6 +808,7 @@ def main() -> int:
         td = pathlib.Path(tdname)
         test_artifacts(td)
         test_trait_interfaces_mono(td)
+        test_reference_storage_pkg(td)
         test_parallel_determinism(td)
         test_git(td)
         test_registry(td)

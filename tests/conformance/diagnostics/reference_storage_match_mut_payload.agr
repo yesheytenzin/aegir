@@ -1,0 +1,13 @@
+// test: reference_storage_match_mut_payload
+// expect-error: E0402
+// expect-error-span: 9:14-9:15
+enum E { A(&mut i32), B }
+i32 main() {
+    i32 x = 1;
+    E e = E::A(&mut x);
+    match (e) {
+        E::A(v) => { *v = 2; }
+        E::B => { }
+    }
+    return 0;
+}

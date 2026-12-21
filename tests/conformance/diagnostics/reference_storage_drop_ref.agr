@@ -1,0 +1,10 @@
+// test: reference_storage_drop_ref
+// expect-error: E0349
+// expect-error-span: 4:12-4:13
+struct S { &i32 r; }
+drop S {
+    print_i32(*self.r);
+}
+i32 main() {
+    return 0;
+}

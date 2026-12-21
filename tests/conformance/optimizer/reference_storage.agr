@@ -1,0 +1,20 @@
+// test: stored references under optimizer inline/local-copy/check-elision modes
+// expect: 15
+// expect: 6
+struct Ref { &i32 r; }
+struct Mut { &mut i32 m; }
+
+i32 add_ref(&i32 p) {
+    return *p + 1;
+}
+
+i32 main() {
+    i32 x = 5;
+    i32 y = 10;
+    Ref r = Ref { r: &x };
+    Mut m = Mut { m: &mut y };
+    *m.m = *m.m + *r.r;
+    print_i32(*m.m); print_nl();
+    print_i32(add_ref(&x)); print_nl();
+    return 0;
+}

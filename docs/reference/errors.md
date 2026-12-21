@@ -1866,10 +1866,12 @@ Expected output:
 
 **Base message:** `reference type is only allowed as a parameter, local, or return type`
 
-**Meaning:** a reference type `&T`/`&mut T` appeared in a disallowed type
-position: a struct field, enum payload, cast target, or generic type argument.
-References are accepted as function parameters, lexically scoped local
-declarations, and non-escaping function returns (§07.2). Reported at the
+**Meaning:** a reference type `&T`/`&mut T` appeared in a remaining
+disallowed type position: a cast target, constant or global declaration type,
+or explicit slot builtin type argument. References are accepted as function
+parameters, lexically scoped local declarations, non-escaping returns, struct
+fields, enum payloads, reference-array elements (`&T[N]`), and generic type
+arguments subject to the lexical-origin rules of §07.2. Reported at the
 reference type start (`&` token). Spec: §03.1, §06.4, §07.2.
 
 **When it fires:** when resolving a type in a disallowed position.
@@ -1877,22 +1879,23 @@ reference type start (`&` token). Spec: §03.1, §06.4, §07.2.
 **Trigger:**
 
 ```agr,expect_error=E0327
-struct S { &i32 r; }
 i32 main() {
+    i32 x = 1;
+    x = x as &i32;
     return 0;
 }
 ```
 
-**Fix:** store values in aggregates, or keep the reference as a local,
-parameter, or non-escaping return.
+**Fix:** use references in allowed binding/field/payload/array/generic
+positions, and cast only between scalar numeric types.
 
 ```agr
-struct S { i32 value; }
+struct Ref { &i32 r; }
 
 i32 main() {
-    S s = S { value: 5 };
-    &S r = &s;
-    print_i32(r.value);
+    i32 x = 5;
+    Ref s = Ref { r: &x };
+    print_i32(*s.r);
     print_nl();
     return 0;
 }
@@ -2073,11 +2076,15 @@ Expected output:
 **Meaning:** a borrow creation conflicts with an active borrow (`&mut` with
 any active borrow; `&` with an active `&mut`), a direct read/use conflicts with
 an active mutable borrow, a move conflicts with an active borrow, a reference
-parameter/local reborrow conflicts, a `&mut T` reference variable is copied
-into a local declaration, or a match scrutinee has a conflicting mutable
-borrow. Active borrows include temporary call borrows and lexical borrows
-created by reference locals. Reported at the `&` token, variable identifier,
-or reference-local initializer start. Spec: §07.2.
+parameter/local/field reborrow conflicts, a `&mut T` reference variable or
+place is copied instead of borrowed/reborrowed, a stored mutable-reference
+capability/holder is reused or duplicated, a mutable-reference-containing
+field/element is read while its holder is borrowed, or a match scrutinee has a
+conflicting mutable borrow/payload binding. Active borrows include temporary
+call borrows, lexical borrows created by reference locals, and lexical
+borrows promoted when references are stored in aggregates. Reported at the
+`&` token, variable identifier, field/element token, initializer start, or
+matching binding. Spec: §07.2.
 
 **When it fires:** when checking a borrow, variable read/move, call argument,
 or match scrutinee against active temporary borrows.
@@ -2168,8 +2175,9 @@ Expected output:
 **Base message:** `mutation through immutable reference`
 
 **Meaning:** `*r = ...` or `r.field = ...` writes through a shared `&T`
-reference parameter or local reference. Reported at the assignment target
-start. Spec: §05.3, §07.2.
+reference parameter/local, or a field/element whose type contains `&mut` is
+accessed through a shared `&` reference. Reported at the assignment target
+start or field token. Spec: §05.3, §07.2.
 
 **When it fires:** when checking a dereference or field assignment through a
 shared reference.
@@ -2341,14 +2349,18 @@ Expected output:
 **Base message:** `reference may outlive its target`
 
 **Meaning:** a function returning a reference (`&T`/`&mut T`) returned an
-expression that is not an externally-originated reference variable (for
-example `&x` to a callee-local, a reference local bound to a callee-local, or
-a call result), or a reference local initializer was neither a borrow
-expression nor a shared reference variable. Reported at the return expression
-start or initializer start. Spec: §05.2, §07.2.
+expression that is not an externally-originated reference place (for example
+`&x` to a callee-local, a local-origin reference local, a call result, or a
+place through a returned reference); an aggregate return or assignment stored
+a local-origin reference in a binding whose lifetime exceeds the borrow or
+through a reference-typed base/pointee; or a reference local initializer was
+neither a borrow expression nor a provable shared reference place. Reported
+at the return expression start, local initializer start, or assignment RHS
+start. Spec: §05.2, §05.3, §07.2.
 
-**When it fires:** when checking a reference return or reference local
-initializer for a provable lifetime.
+**When it fires:** when checking a reference/aggregate return, stored
+reference assignment/local initializer, or reference local initializer for a
+provable lifetime.
 
 **Trigger:**
 
@@ -2817,13 +2829,15 @@ Spec: §03.16, §06.12.
 
 **Base message:** `invalid array or aggregate type`
 
-**Meaning:** array length is 0 or > 65,536, element type is not a Copy scalar
-(`bool`/integers/`str`), arrays are nested/reference/void, `Thread` is stored
-directly or nested in an aggregate (struct field or enum payload), or generic
-instantiation depth exceeds 32. Reported at the type/`[`/instantiation.
+**Meaning:** array length is 0 or > 65,536, element type is neither a Copy
+scalar (`bool`/integers/`str`) nor a reference type (`&T`/`&mut T`), arrays
+are nested/void, `Thread` is stored directly or nested in an aggregate
+(struct field or enum payload), or generic instantiation depth exceeds 32.
+Reported at the type/`[`/instantiation.
 
-**Fix:** use a fixed array of a Copy scalar with length 1..65536, do not store
-`Thread` in aggregates, and avoid unbounded generic recursion.
+**Fix:** use a fixed array of a Copy scalar or reference with length
+1..65536, do not store `Thread` in aggregates, and avoid unbounded generic
+recursion.
 
 ```agr
 i32 main() {
@@ -3321,12 +3335,14 @@ non-generic struct, duplicates an existing destructor for that type, moves
 `self` in its body, moves a field out of a drop-typed value, or a struct
 field/enum payload directly or transitively (nested aggregates, generic
 instantiations, or a recursive aggregate's own cycle) stores a type that has a
-destructor (drop-typed values live in locals, parameters, and returns in this
-model).
+destructor, or a drop-managed struct contains a reference directly or
+transitively (drop-typed values live in locals, parameters, and returns in
+this model; references cannot be destructor fields).
 
 **Fix:** declare one destructor per non-generic struct; in the destructor read
 fields through `self.field` and call helpers with Copy fields; keep drop-typed
-values out of aggregate fields/payloads.
+values out of aggregate fields/payloads and references out of drop-managed
+structs.
 
 ```agr
 struct Res { i32 id; }

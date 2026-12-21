@@ -1,0 +1,11 @@
+// test: reference_storage_use_after_move
+// expect-error: E0401
+// expect-error-span: 9:16-9:17
+struct S { &i32 r; }
+i32 main() {
+    i32 x = 1;
+    S a = S { r: &x };
+    S b = a;
+    print_i32(*a.r);
+    return 0;
+}

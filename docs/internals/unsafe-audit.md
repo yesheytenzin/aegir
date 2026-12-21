@@ -163,9 +163,10 @@ See [`SECURITY.md`](../../SECURITY.md) and
   operations), non-Copy generic collections, associated types/higher-kinded
   generics/generic traits/trait objects/inherent methods (static-dispatch
   traits, implementations, bounds, supertraits, generic methods, and method
-  calls are accepted), reference fields/payloads and
-  aggregate reference storage, generic concurrency payloads/scoped threads,
-  and remaining deferred features
+  calls are accepted), generic concurrency payloads/scoped threads
+  (host-accepted reference storage in fields/payloads/arrays/generic
+  aggregates follows the lexical-origin rules of §07.2 and is outside the
+  bootstrap subset), and remaining deferred features
   in `spec/features.toml`; the bootstrap subset limitations are documented in
   `spec/bootstrap.md` §19 rather than silently accepted. `lang audit` reports
   all unchecked sites and the checked-in waiver registry is validated by tool

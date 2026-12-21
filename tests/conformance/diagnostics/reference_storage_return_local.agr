@@ -1,0 +1,11 @@
+// test: reference_storage_return_local
+// expect-error: E0408
+// expect-error-span: 7:12-7:13
+struct S { &i32 r; }
+S bad() {
+    i32 x = 1;
+    return S { r: &x };
+}
+i32 main() {
+    return 0;
+}

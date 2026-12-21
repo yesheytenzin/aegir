@@ -534,21 +534,27 @@ rejected statically (`E0403`) because it is shared-borrowed for the match.
 
 A reference value is a non-owning view of a local variable created by a borrow
 expression and passed to a function parameter, bound to a lexically scoped
-reference local, or returned from a function under the non-escaping rules of
-§07.2. Reading `*r` reads the current pointed-to Copy value; writing `*r = v`
-writes the pointed-to value (requires `&mut`). Field access on a reference to
-a struct auto-dereferences: `r.x` reads field `x` of the referenced struct and
-`r.x = v` mutates it (requires `&mut`; shared `&` mutation is `E0404`). A
-dereference or field access may be applied to a call returning a reference
-(e.g. `*same(&x)` or `getp(&p).x`).
+reference local, stored in struct fields/enum payloads/reference arrays/generic
+aggregates, or returned from a function under the non-escaping rules of §07.2.
+Reading `*r` reads the current pointed-to Copy value; writing `*r = v` writes
+the pointed-to value (requires `&mut`). Field access on a reference to a struct
+auto-dereferences: `r.x` reads field `x` of the referenced struct and `r.x = v`
+mutates it (requires `&mut`; shared `&` mutation is `E0404`). Reference-typed
+field/index/deref paths can themselves be dereferenced or assigned (`*s.r = v`,
+`p.m.x = v`, `a[i] = &mut x`) subject to §07.2 capability/consumption and
+storage-origin rules. A dereference or field access may be applied to a call
+returning a reference (e.g. `*same(&x)` or `getp(&p).x`).
 
 References are never null. A reference local's lexical borrow keeps its target
 alive and unmodified while the binding is in scope; a returned reference must
-derive from a reference parameter, so its target outlives the call. The
-borrows of reference arguments to a reference-returning call last through the
-end of the enclosing statement, so a returned reference cannot be used after a
-statement or stored into a local. Reference fields/payloads and storing
-references in aggregates remain rejected (`E0327`). Therefore no dangling
+derive from a reference parameter or external place, so its target outlives
+the call. Stored references in aggregates are promoted to lexical borrows or
+consume mutable-reference holder capabilities; aggregate values carry
+local/external origin and cannot escape their target scope (`E0408`). The
+borrows of reference arguments to a reference-returning/reference-containing
+call last through the end of the enclosing statement (and are promoted to
+lexical borrows when the result is stored), so a returned reference cannot be
+used after a statement or stored into a reference local. Therefore no dangling
 reference can be formed in a well-typed program.
 
 ## §04.16 Concurrency expressions and builtin results

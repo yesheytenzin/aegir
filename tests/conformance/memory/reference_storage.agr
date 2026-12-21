@@ -1,0 +1,109 @@
+// test: reference storage in struct fields, enum payloads, arrays, generics, and nested aggregates
+// expect: 5
+// expect: 7
+// expect: 5
+// expect: 5
+// expect: 5
+// expect: 5
+// expect: 7
+// expect: 7
+// expect: 0
+// expect: 5
+// expect: 7
+// expect: 5
+// expect: 3
+// expect: 15
+// expect: 2
+// expect: 20
+// expect: 15
+// expect: 15
+// expect: 4
+struct Pair {
+    &i32 a;
+    &i32 b;
+}
+
+struct MutBox {
+    &mut i32 r;
+    i32 tag;
+}
+
+struct Box[T] {
+    T v;
+}
+
+enum RefEnum {
+    Shared(&i32),
+    Empty
+}
+
+struct Holder {
+    Pair pair;
+    i32 n;
+}
+
+&i32 pick(&Pair p) {
+    return p.a;
+}
+
+Pair make_pair(&i32 a, &i32 b) {
+    return Pair { a: a, b: b };
+}
+
+i32 sum_box(&mut Box[&i32] b) {
+    return *b.v;
+}
+
+i32 main() {
+    i32 x = 5;
+    i32 y = 7;
+    Pair p = Pair { a: &x, b: &y };
+    print_i32(*p.a); print_nl();
+    print_i32(*p.b); print_nl();
+    print_i32(*pick(&p)); print_nl();
+    {
+        Box[&i32] b = Box[&i32] { v: &x };
+        print_i32(*b.v); print_nl();
+        print_i32(sum_box(&mut b)); print_nl();
+        &i32[2] arr = [&x, &y];
+        print_i32(*arr[0]); print_nl();
+        print_i32(*arr[1]); print_nl();
+        RefEnum shared = RefEnum::Shared(&y);
+        match (shared) {
+            RefEnum::Shared(v) => { print_i32(*v); print_nl(); }
+            RefEnum::Empty => { print_i32(0); print_nl(); }
+        }
+        RefEnum empty = RefEnum::Empty;
+        match (empty) {
+            RefEnum::Shared(v) => { print_i32(*v); print_nl(); }
+            RefEnum::Empty => { print_i32(0); print_nl(); }
+        }
+        Pair q = make_pair(&x, &y);
+        print_i32(*q.a); print_nl();
+        print_i32(*q.b); print_nl();
+        Holder h = Holder { pair: Pair { a: &x, b: &y }, n: 3 };
+        print_i32(*h.pair.a); print_nl();
+        print_i32(h.n); print_nl();
+    }
+    i32 z = 10;
+    {
+        MutBox m = MutBox { r: &mut z, tag: 1 };
+        *m.r = *m.r + 5;
+        m.tag = 2;
+        print_i32(*m.r); print_nl();
+        print_i32(m.tag); print_nl();
+        i32 w = 20;
+        m.r = &mut w;
+        *m.r = 20;
+        print_i32(*m.r); print_nl();
+    }
+    print_i32(z); print_nl();
+    {
+        MutBox m = MutBox { r: &mut z, tag: 1 };
+        i32 w = 4;
+        print_i32(*m.r); print_nl();
+        *m.r = 15;
+        print_i32(w); print_nl();
+    }
+    return 0;
+}

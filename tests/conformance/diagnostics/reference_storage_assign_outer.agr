@@ -1,0 +1,14 @@
+// test: reference_storage_assign_outer
+// expect-error: E0408
+// expect-error-span: 11:17-11:18
+struct S { &i32 r; }
+i32 main() {
+    i32 x = 1;
+    i32 y = 2;
+    S outer = S { r: &x };
+    {
+        S inner = S { r: &y };
+        outer = inner;
+    }
+    return 0;
+}

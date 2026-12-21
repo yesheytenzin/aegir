@@ -1,0 +1,12 @@
+// test: reference_storage_consume_reuse
+// expect-error: E0402
+// expect-error-span: 10:6-10:7
+struct M { &mut i32 r; }
+struct N { &mut i32 r; }
+i32 main() {
+    i32 x = 1;
+    M m = M { r: &mut x };
+    N n = N { r: m.r };
+    *m.r = 2;
+    return 0;
+}

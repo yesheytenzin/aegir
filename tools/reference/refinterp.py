@@ -875,6 +875,8 @@ def is_array_type(t):
 def is_move_type(t):
     if t == "Thread":
         return True
+    if isinstance(t, tuple) and t[0] == "array":
+        return is_ref_type(t[1])
     return isinstance(t, tuple) and t[0] in ("struct", "enum")
 
 
@@ -908,7 +910,9 @@ def is_copy_value_type(t):
         return True
     if is_ref_like_type(t) or is_ptr_type(t):
         return True
-    return is_array_type(t)
+    if is_array_type(t):
+        return is_copy_value_type(t[1]) and not is_ref_type(t[1])
+    return False
 
 
 def is_send_type(t, structs=None, enums=None, seen=None):
@@ -3428,6 +3432,252 @@ class Sema:
                 seen.discard(t)
         return False
 
+    def type_contains_ref(self, t, want_mut=False, seen=None):
+        if t is None:
+            return False
+        if is_ref_type(t):
+            return t[0] == "&mut" if want_mut else True
+        if is_array_type(t):
+            return self.type_contains_ref(t[1], want_mut, seen)
+        if is_struct_type(t) or is_enum_type(t):
+            if seen is None:
+                seen = set()
+            if t in seen:
+                return False
+            seen.add(t)
+            try:
+                if is_struct_type(t):
+                    sd = self.structs.get(t[1])
+                    if sd is None:
+                        return False
+                    return any(self.type_contains_ref(
+                        fd.type_ref.resolved, want_mut, seen)
+                        for fd in sd.fields)
+                ed = self.enums.get(t[1])
+                if ed is None:
+                    return False
+                return any(self.type_contains_ref(ptr.resolved, want_mut, seen)
+                           for vd in ed.variants for ptr in vd.payload)
+            finally:
+                seen.discard(t)
+        return False
+
+    def type_contains_mut_ref(self, t):
+        return self.type_contains_ref(t, True)
+
+    def slot_scope_get(self, sid):
+        return self.slot_scopes.get(sid, len(self.scopes))
+
+    def slot_ref_scope_get(self, sid):
+        return self.slot_ref_scopes.get(sid, len(self.scopes))
+
+    def mark_lexical_borrow_at(self, sid, is_mut, depth):
+        if is_mut:
+            self.borrow_m[sid] = self.borrow_m.get(sid, 0) + 1
+        else:
+            self.borrow_s[sid] = self.borrow_s.get(sid, 0) + 1
+        idx = max(0, min(depth - 1, len(self.lex_scopes) - 1))
+        self.lex_scopes[idx].append((sid, is_mut))
+
+    def expr_ref_origin(self, e):
+        if e is None or getattr(e, "typ", None) is None:
+            return (False, False, 0)
+        T = e.typ
+        if not self.type_contains_ref(T):
+            return (False, False, 0)
+        cur = len(self.scopes)
+        if isinstance(e, Group):
+            return self.expr_ref_origin(e.inner)
+        if isinstance(e, Var):
+            sym = e.sym
+            if sym is None:
+                return (True, True, cur)
+            if self.ref_external.get(sym.id, False):
+                return (True, False, 0)
+            scope = self.slot_ref_scope_get(sym.id)
+            return (True, True, scope if scope else cur)
+        if isinstance(e, Borrow):
+            return (True, True, cur)
+        if isinstance(e, (Field, Index)):
+            base = e.base
+            o = self.expr_ref_origin(base)
+            if o[0]:
+                return o
+            return (True, True, cur)
+        if isinstance(e, Unary) and e.op == "*":
+            o = self.expr_ref_origin(e.operand)
+            if o[0]:
+                return o
+            return (True, True, cur)
+        if isinstance(e, StructLit):
+            has = False
+            local = False
+            scope = 0
+            for fi in e.fields:
+                o = self.expr_ref_origin(fi.value)
+                if o[0]:
+                    has = True
+                    if o[1]:
+                        local = True
+                        scope = max(scope, o[2])
+            if not has:
+                return (True, True, cur)
+            return (True, local, scope)
+        if isinstance(e, VariantCtor):
+            has = False
+            local = False
+            scope = 0
+            for arg in e.args:
+                o = self.expr_ref_origin(arg)
+                if o[0]:
+                    has = True
+                    if o[1]:
+                        local = True
+                        scope = max(scope, o[2])
+            return (has, local, scope)
+        if isinstance(e, ArrayLit):
+            has = False
+            local = False
+            scope = 0
+            for item in e.items:
+                o = self.expr_ref_origin(item)
+                if o[0]:
+                    has = True
+                    if o[1]:
+                        local = True
+                        scope = max(scope, o[2])
+            if not has:
+                return (True, True, cur)
+            return (True, local, scope)
+        if isinstance(e, Call):
+            has = False
+            local = False
+            scope = 0
+            for arg in e.args:
+                o = self.expr_ref_origin(arg)
+                if o[0]:
+                    has = True
+                    if o[1]:
+                        local = True
+                        scope = max(scope, o[2])
+            if not has:
+                return (True, True, cur)
+            return (True, local, scope)
+        if isinstance(e, MatchExpr):
+            has = False
+            local = False
+            scope = 0
+            for arm in e.arms:
+                o = self.expr_ref_origin(arm.value)
+                if o[0]:
+                    has = True
+                    if o[1]:
+                        local = True
+                        scope = max(scope, o[2])
+            return (has, local, scope)
+        if isinstance(e, TryExpr):
+            o = self.expr_ref_origin(e.operand)
+            if o[0]:
+                return o
+            return (True, True, cur)
+        return (False, False, 0)
+
+    def expr_ref_holder_slot(self, e):
+        while isinstance(e, Group):
+            e = e.inner
+        if isinstance(e, Var):
+            obj, kind = self.lookup_lexical(e.name)
+            return obj if kind == "sym" else None
+        if isinstance(e, (Field, Index)):
+            return self.expr_ref_holder_slot(e.base)
+        if isinstance(e, Unary) and e.op == "*":
+            return self.expr_ref_holder_slot(e.operand)
+        return None
+
+    def expr_place_has_call(self, e):
+        while isinstance(e, Group):
+            e = e.inner
+        if e is None:
+            return False
+        if isinstance(e, Call):
+            return True
+        if isinstance(e, (Field, Index)):
+            return self.expr_place_has_call(e.base)
+        if isinstance(e, Unary) and e.op == "*":
+            return self.expr_place_has_call(e.operand)
+        return False
+
+    def consume_mut_ref_value(self, e, pos):
+        root = e
+        while isinstance(root, Group):
+            root = root.inner
+        if root is None or not is_ref_type(getattr(root, "typ", None)) or root.typ[0] != "&mut":
+            return
+        if isinstance(root, Borrow):
+            return
+        holder = self.expr_ref_holder_slot(root)
+        if holder is not None:
+            if self.borrow_s.get(holder.id, 0) > 0 or self.borrow_m.get(holder.id, 0) > 0:
+                self.fail_pos("E0402", pos)
+            self.mark_lexical_borrow_at(holder.id, True, self.slot_scope_get(holder.id))
+            return
+        self.fail_pos("E0402", pos,
+                      detail="cannot copy a mutable reference; borrow directly or pass it as a reborrow")
+
+    def promote_stored_refs(self, e):
+        if e is None or getattr(e, "typ", None) is None:
+            return
+        if isinstance(e, Group):
+            self.promote_stored_refs(e.inner)
+        elif isinstance(e, Borrow):
+            op = e.operand
+            if isinstance(op, Var) and op.sym is not None:
+                self.mark_lexical_borrow(op.sym.id, e.is_mut)
+        elif isinstance(e, StructLit):
+            for fi in e.fields:
+                if fi.value is not None and self.type_contains_ref(fi.value.typ):
+                    self.promote_stored_refs(fi.value)
+        elif isinstance(e, VariantCtor):
+            for arg in e.args:
+                if arg is not None and self.type_contains_ref(arg.typ):
+                    self.promote_stored_refs(arg)
+        elif isinstance(e, ArrayLit):
+            for item in e.items:
+                if item is not None and self.type_contains_ref(item.typ):
+                    self.promote_stored_refs(item)
+        elif isinstance(e, (Field, Index)):
+            if self.type_contains_ref(e.typ):
+                self.promote_stored_refs(e.base)
+        elif isinstance(e, Unary) and e.op == "*":
+            if self.type_contains_ref(e.typ):
+                self.promote_stored_refs(e.operand)
+        elif isinstance(e, Call):
+            if not self.type_contains_ref(e.typ):
+                return
+            for arg in e.args:
+                if arg is None or not self.type_contains_ref(getattr(arg, "typ", None)):
+                    continue
+                root = arg
+                while isinstance(root, Group):
+                    root = root.inner
+                if (root is not None and is_ref_type(getattr(root, "typ", None)) and
+                        root.typ[0] == "&mut" and not isinstance(root, Borrow)):
+                    holder = self.expr_ref_holder_slot(root)
+                    if holder is not None:
+                        self.mark_lexical_borrow_at(holder.id, True,
+                                                    self.slot_scope_get(holder.id))
+                self.promote_stored_refs(arg)
+        elif isinstance(e, MatchExpr):
+            if self.type_contains_ref(e.scrutinee.typ):
+                self.promote_stored_refs(e.scrutinee)
+            for arm in e.arms:
+                if arm.value is not None and self.type_contains_ref(arm.value.typ):
+                    self.promote_stored_refs(arm.value)
+        elif isinstance(e, TryExpr):
+            if (self.type_contains_ref(e.typ) or
+                    self.type_contains_ref(e.operand.typ)):
+                self.promote_stored_refs(e.operand)
+
     def type_reaches(self, t, target, seen=None):
         if t == target:
             return True
@@ -3711,7 +3961,9 @@ class Sema:
                 if kind == "struct":
                     seen = set()
                     for fd in inst.fields:
-                        self.resolve_type_ref(fd.type_ref, False, False, False)
+                        self.resolve_type_ref(fd.type_ref, True, False, False)
+                        if is_slice_type(fd.type_ref.resolved):
+                            self.fail_tok("E0327", fd.type_ref.start_tok)
                         self.check_type_aggregate_tree(
                             fd.type_ref.resolved, fd.type_ref.token)
                         if fd.name_tok.text in seen:
@@ -3727,7 +3979,9 @@ class Sema:
                             self.fail_tok("E0302", vd.name_tok)
                         seen.add(vd.name_tok.text)
                         for ptr in vd.payload:
-                            self.resolve_type_ref(ptr, False, False, False)
+                            self.resolve_type_ref(ptr, True, False, False)
+                            if is_slice_type(ptr.resolved):
+                                self.fail_tok("E0327", ptr.start_tok)
                             self.check_type_aggregate_tree(ptr.resolved, ptr.token)
                             if self.type_contains_drop(ptr.resolved):
                                 self.fail_tok("E0349", ptr.token,
@@ -3799,7 +4053,7 @@ class Sema:
                 self.fail_tok("E0342", tr.token)
             arg_types = []
             for a in tr.type_args:
-                arg_types.append(self.resolve_type_ref(a, False, False, False))
+                arg_types.append(self.resolve_type_ref(a, allow_ref, False, False))
             self.check_generic_bounds(tmpl.type_params, arg_types,
                                       tr.type_args, tr.token)
             base = self.instantiate_type(tr.name, arg_types, tr.token)
@@ -3809,18 +4063,23 @@ class Sema:
             base = self.types[tr.name]
         else:
             self.fail_tok("E0303", tr.token)
-        if tr.array_len:
-            if base not in ("bool", "i32", "i64", "u32", "u64", "f32",
-                            "f64", "str"):
-                self.fail_tok("E0343", tr.token)
-            base = ("array", base, tr.array_len)
         if tr.is_ref:
-            if isinstance(base, tuple) and base[0] == "array":
-                self.fail_tok("E0343", tr.start_tok)
             if base == "void":
                 self.fail_tok("E0319", tr.token)
-            tr.resolved = ("&mut", base) if tr.ref_mut else ("&", base)
+            elem = ("&mut", base) if tr.ref_mut else ("&", base)
+            if tr.array_len:
+                if tr.array_len == 0 or tr.array_len > 65536:
+                    self.fail_tok("E0343", tr.start_tok,
+                                  detail="array length must be 1..65536")
+                tr.resolved = ("array", elem, tr.array_len)
+            else:
+                tr.resolved = elem
         else:
+            if tr.array_len:
+                if not (base in ("bool", "i32", "i64", "u32", "u64", "f32",
+                                 "f64", "str") or is_ref_type(base)):
+                    self.fail_tok("E0343", tr.token)
+                base = ("array", base, tr.array_len)
             tr.resolved = base
         if scalar_only:
             if tr.resolved == "void":
@@ -3882,7 +4141,7 @@ class Sema:
                 self.fail_tok("E0342", err_tok)
             arg_types = []
             for a in type_args:
-                arg_types.append(self.resolve_type_ref(a, False, False, False))
+                arg_types.append(self.resolve_type_ref(a, True, False, False))
             self.check_generic_bounds(tmpl.type_params, arg_types,
                                       type_args, err_tok)
             tid = self.instantiate_type(tok.text, arg_types, err_tok)
@@ -5097,12 +5356,14 @@ class Sema:
             if kind == "struct":
                 seen_fields = set()
                 for fd in decl.fields:
-                    self.resolve_type_ref(fd.type_ref, False, False, False)
+                    self.resolve_type_ref(fd.type_ref, True, False, False)
+                    if is_slice_type(fd.type_ref.resolved):
+                        self.fail_tok("E0327", fd.type_ref.start_tok)
                     self.check_type_aggregate_tree(
                         fd.type_ref.resolved, fd.type_ref.token)
                     if decl.repr_c and not is_ffi_safe_type(
                             fd.type_ref.resolved, self.structs):
-                        self.fail_tok("E0351", fd.type_ref.token,
+                        self.fail_tok("E0351", fd.type_ref.start_tok,
                                       detail="repr(c) struct fields must be C-compatible")
                     if fd.name_tok.text in seen_fields:
                         self.fail_tok("E0302", fd.name_tok)
@@ -5114,7 +5375,9 @@ class Sema:
                         self.fail_tok("E0302", vd.name_tok)
                     seen_variants.add(vd.name_tok.text)
                     for ptr in vd.payload:
-                        self.resolve_type_ref(ptr, False, False, False)
+                        self.resolve_type_ref(ptr, True, False, False)
+                        if is_slice_type(ptr.resolved):
+                            self.fail_tok("E0327", ptr.start_tok)
                         self.check_type_aggregate_tree(ptr.resolved, ptr.token)
 
         self.check_aggregate_cycles()
@@ -5143,7 +5406,7 @@ class Sema:
                     self.fail_tok("E0330", fn.abi_tok)
                 if fn.ret_type.is_ref:
                     self.fail_tok("E0330", fn.ret_type.start_tok)
-                self.resolve_type_ref(fn.ret_type, False, True, False)
+                self.resolve_type_ref(fn.ret_type, True, True, False)
                 ret = fn.ret_type.resolved
                 if ret != "void" and not is_ffi_safe_type(ret, self.structs):
                     self.fail_tok("E0330", fn.ret_type.token)
@@ -5153,7 +5416,7 @@ class Sema:
                 for p in fn.params:
                     if p.type_ref.is_ref:
                         self.fail_tok("E0330", p.type_ref.start_tok)
-                    self.resolve_type_ref(p.type_ref, False, False, False)
+                    self.resolve_type_ref(p.type_ref, True, False, False)
                     ptyp = p.type_ref.resolved
                     if ptyp == "void" or not is_ffi_safe_type(ptyp, self.structs):
                         self.fail_tok("E0330", p.type_ref.token)
@@ -5222,6 +5485,10 @@ class Sema:
                 if self.type_contains_drop(fd.type_ref.resolved):
                     self.fail_tok("E0349", fd.type_ref.token,
                                   detail="drop types cannot be stored in aggregates")
+                if (sd.drop_fn is not None and
+                        self.type_contains_ref(fd.type_ref.resolved)):
+                    self.fail_tok("E0349", fd.type_ref.start_tok,
+                                  detail="drop-managed types cannot contain references")
         for ed in list(self.enums.values()):
             if getattr(ed, "type_params", None) and ed.typ not in self.type_origins:
                 continue
@@ -5665,6 +5932,8 @@ class Sema:
         self.const_scopes = [{}]
         self.lex_scopes = [[]]
         self.ref_external = {}
+        self.slot_scopes = {}
+        self.slot_ref_scopes = {}
         self.live = {}
         self.borrow_s = {}
         self.borrow_m = {}
@@ -5684,7 +5953,10 @@ class Sema:
             self.borrow_s[p.sym.id] = 0
             self.borrow_m[p.sym.id] = 0
             self.scopes[0][p.name_tok.text] = p.sym
-            if is_ref_like_type(getattr(p, "resolved_type", None)):
+            self.slot_scopes[p.sym.id] = len(self.scopes)
+            self.slot_ref_scopes[p.sym.id] = len(self.scopes)
+            if (is_ref_like_type(getattr(p, "resolved_type", None)) or
+                    self.type_contains_ref(getattr(p, "resolved_type", None))):
                 self.ref_external[p.sym.id] = True
         for cl in fn.clauses:
             self.check_contract_clause(fn, cl, True, cl.kind == "ensures")
@@ -5864,12 +6136,14 @@ class Sema:
                         root = item.expr
                         while isinstance(root, Group):
                             root = root.inner
-                        ok = False
-                        if isinstance(root, Var) and not getattr(root, "is_global", False):
-                            sym, kind = self.lookup_lexical(root.name)
-                            ok = (kind == "sym" and
-                                  is_ref_type(sym.typ) and
-                                  self.ref_external.get(sym.id, False))
+                        origin = self.expr_ref_origin(root)
+                        place = (root is not None and
+                                 not self.expr_place_has_call(root) and
+                                 (isinstance(root, (Var, Field, Index)) or
+                                  (isinstance(root, Unary) and root.op == "*")))
+                        ok = (place and not getattr(root, "is_global", False) and
+                              is_ref_type(getattr(root, "typ", None)) and
+                              origin[0] and not origin[1])
                         if not ok:
                             self.fail_pos(
                                 "E0408", item.expr.pos,
@@ -5897,6 +6171,12 @@ class Sema:
                             self.fail_pos(
                                 "E0408", item.expr.pos,
                                 detail="returned slice must derive from a slice parameter or slice literal")
+                    elif self.type_contains_ref(ret):
+                        origin = self.expr_ref_origin(item.expr)
+                        if origin[0] and origin[1]:
+                            self.fail_pos(
+                                "E0408", item.expr.pos,
+                                detail="returned value may contain a reference to local storage")
         elif isinstance(item, BreakStmt):
             self.check_jump_label(item)
         elif isinstance(item, ContinueStmt):
@@ -5966,6 +6246,8 @@ class Sema:
             self.fail_tok("E0302", decl.name_tok)
         self.check(decl.init, T, "E0304")
         external = False
+        local_ref_scope = len(self.scopes)
+        has_ref = is_ref_like_type(T) or self.type_contains_ref(T)
         if is_ref_type(T):
             root = decl.init
             while isinstance(root, Group):
@@ -5980,16 +6262,18 @@ class Sema:
                                   detail="reference local cannot borrow a global variable")
                 self.mark_lexical_borrow(op.sym.id, root.is_mut)
                 external = False
-            elif isinstance(root, Var):
-                if T[0] == "&mut":
-                    self.fail_pos("E0402", decl.init.pos,
-                                  detail="cannot copy a mutable reference; borrow directly or pass it as a reborrow")
-                if getattr(root, "is_global", False):
-                    external = True
-                else:
-                    src, skind = self.lookup_lexical(root.name)
-                    external = (skind == "sym" and
-                                self.ref_external.get(src.id, False))
+            elif T[0] == "&mut":
+                self.fail_pos("E0402", decl.init.pos,
+                              detail="cannot copy a mutable reference; borrow directly or pass it as a reborrow")
+            elif (isinstance(root, (Var, Field, Index)) or
+                  (isinstance(root, Unary) and root.op == "*")):
+                origin = self.expr_ref_origin(root)
+                if not origin[0]:
+                    self.fail_pos("E0408", decl.init.pos,
+                                  detail="reference local initializer must be a borrow expression or a reference variable")
+                external = not origin[1]
+                if origin[1]:
+                    local_ref_scope = origin[2] or len(self.scopes)
             else:
                 self.fail_pos("E0408", decl.init.pos,
                               detail="reference local initializer must be a borrow expression or a reference variable")
@@ -6034,12 +6318,22 @@ class Sema:
             else:
                 self.fail_pos("E0408", decl.init.pos,
                               detail="slice local initializer must be a borrow, slice literal, or slice variable")
+        elif self.type_contains_ref(T):
+            origin = self.expr_ref_origin(decl.init)
+            self.promote_stored_refs(decl.init)
+            if origin[0] and origin[1]:
+                external = False
+                local_ref_scope = origin[2] or len(self.scopes)
+            else:
+                external = True
         sym = Symbol(name, T)
         decl.sym = sym
         self.live[sym.id] = True
         self.borrow_s[sym.id] = 0
         self.borrow_m[sym.id] = 0
-        if is_ref_like_type(T):
+        self.slot_scopes[sym.id] = len(self.scopes)
+        self.slot_ref_scopes[sym.id] = local_ref_scope
+        if has_ref:
             self.ref_external[sym.id] = external
         scope[name] = sym
 
@@ -6086,6 +6380,93 @@ class Sema:
             return
         self.check(rhs, target_type, "E0311")
 
+    def check_ref_assignment_storage(self, target, target_type, rhs):
+        if rhs is None:
+            return
+        target_ref = is_ref_type(target_type)
+        if not (target_ref or self.type_contains_ref(target_type)):
+            return
+        self.promote_stored_refs(rhs)
+        if target_ref and target_type[0] == "&mut":
+            self.consume_mut_ref_value(rhs, rhs.pos)
+        origin = self.expr_ref_origin(rhs)
+        if origin[0] and origin[1]:
+            if isinstance(target, Var):
+                sym = target.sym
+                if (target.is_global or is_ref_type(target_type) or
+                        sym is None):
+                    self.fail_pos("E0408", rhs.pos,
+                                  detail="cannot store a reference to a local in this target")
+                if self.slot_scope_get(sym.id) < origin[2]:
+                    self.fail_pos("E0408", rhs.pos,
+                                  detail="reference may outlive its target")
+                self.ref_external[sym.id] = False
+                return
+            if isinstance(target, Field):
+                base = target.base
+                while isinstance(base, Group):
+                    base = base.inner
+                if (not isinstance(base, Var) or base.sym is None or
+                        is_ref_type(base.sym.typ)):
+                    self.fail_pos(
+                        "E0408", rhs.pos,
+                        detail="cannot store a local reference through a reference or outer aggregate")
+                if self.slot_scope_get(base.sym.id) < origin[2]:
+                    self.fail_pos("E0408", rhs.pos,
+                                  detail="reference may outlive its target")
+                self.ref_external[base.sym.id] = False
+                return
+            if isinstance(target, Index):
+                base = target.base
+                while isinstance(base, Group):
+                    base = base.inner
+                if (not isinstance(base, Var) or base.sym is None or
+                        is_ref_type(base.sym.typ)):
+                    self.fail_pos(
+                        "E0408", rhs.pos,
+                        detail="cannot store a local reference through a reference or outer aggregate")
+                if self.slot_scope_get(base.sym.id) < origin[2]:
+                    self.fail_pos("E0408", rhs.pos,
+                                  detail="reference may outlive its target")
+                self.ref_external[base.sym.id] = False
+                return
+            self.fail_pos(
+                "E0408", rhs.pos,
+                detail="cannot store a reference to local storage through a reference")
+        if origin[0]:
+            if isinstance(target, Var):
+                sym = target.sym
+                if (sym is not None and not target.is_global and
+                        not is_ref_type(target_type)):
+                    self.ref_external[sym.id] = True
+                return
+            if isinstance(target, Field):
+                base = target.base
+                while isinstance(base, Group):
+                    base = base.inner
+                if (not isinstance(base, Var) or base.sym is None or
+                        is_ref_type(base.sym.typ)):
+                    self.fail_pos(
+                        "E0408", rhs.pos,
+                        detail="cannot store a reference value through a reference")
+                return
+            if isinstance(target, Index):
+                base = target.base
+                while isinstance(base, Group):
+                    base = base.inner
+                if (not isinstance(base, Var) or base.sym is None or
+                        is_ref_type(base.sym.typ)):
+                    self.fail_pos(
+                        "E0408", rhs.pos,
+                        detail="cannot store a reference value through a reference")
+                return
+            self.fail_pos(
+                "E0408", rhs.pos,
+                detail="cannot store a reference value through a reference")
+        if (isinstance(target, Var) and target.sym is not None and
+                not target.is_global and not is_ref_type(target_type)):
+            self.ref_external[target.sym.id] = True
+
     def check_assign(self, stmt):
         target = stmt.target
         rhs = stmt.rhs
@@ -6111,6 +6492,7 @@ class Sema:
                     self.check_assign_rhs(target, gd.typ, rhs, stmt)
                     target.is_global = True
                     target.typ = gd.typ
+                    self.check_ref_assignment_storage(target, gd.typ, rhs)
                     return
                 if self.in_function_namespace(target.name):
                     self.fail_tok("E0316", target.tok)
@@ -6125,77 +6507,95 @@ class Sema:
             self.check_assign_rhs(target, sym.typ, rhs, stmt)
             target.sym = sym
             target.typ = sym.typ
+            self.check_ref_assignment_storage(target, sym.typ, rhs)
             self.live[sym.id] = True
             return
         if isinstance(target, Field):
             base = target.base
             while isinstance(base, Group):
                 base = base.inner
+            root = None
+            bty = None
             if not isinstance(base, Var):
-                self.fail_tok("E0322", target.field_tok)
-            root, kind = self.lookup_lexical(base.name)
-            if kind == "const":
-                self.fail_tok("E0352", base.tok,
-                              detail="cannot assign to constant")
-            if kind is None:
-                if base.name in self.consts:
-                    self.fail_tok("E0352", base.tok,
-                                  detail="cannot assign to constant")
-                gd = self.globals.get(base.name)
-                if gd is not None:
-                    if gd.ref_borrowed or gd.ref_borrowed_mut:
-                        self.fail_tok("E0402", base.tok,
-                                      detail="global is borrowed by a reference global")
-                    rk = gd.typ
-                    if is_ref_type(rk) and rk[0] == "&":
-                        self.fail_tok("E0404", target.base.tok)
-                    if is_ref_type(rk):
-                        struct_tid = rk[1]
-                    else:
-                        bid = ("global", base.name)
-                        if self.borrow_s.get(bid, 0) > 0 or self.borrow_m.get(bid, 0) > 0:
-                            self.fail_tok("E0403", target.base.tok)
-                        struct_tid = rk
-                    if not is_struct_type(struct_tid):
-                        self.fail_tok("E0322", target.field_tok)
-                    base.is_global = True
-                    base.typ = rk
-                    base.sym = None
-                    sd = self.structs[struct_tid[1]]
-                    idx = None
-                    for i, fd in enumerate(sd.fields):
-                        if fd.name_tok.text == target.field_tok.text:
-                            idx = i
-                            break
-                    if idx is None:
-                        self.fail_tok("E0320", target.field_tok)
-                    ftype = sd.fields[idx].type_ref.resolved
-                    self.check_assign_rhs(target, ftype, rhs, stmt)
-                    target.sym = None
-                    target.field_index = idx
-                    target.typ = ftype
-                    return
-                if self.in_function_namespace(base.name):
-                    self.fail_tok("E0316", base.tok)
-                self.fail_tok("E0310", base.tok)
-            rk = root.typ
-            self.defer_check_ref(root, base.tok)
-            if is_ref_type(rk) and rk[0] == "&":
-                self.fail_tok("E0404", target.base.tok)
-            if is_ref_type(rk) and rk[0] == "&mut":
-                if self.borrow_m.get(root.id, 0) > 0 or self.borrow_s.get(root.id, 0) > 0:
-                    self.fail_tok("E0402", target.base.tok)
-                struct_tid = rk[1]
+                if self.expr_place_has_call(target.base):
+                    self.fail_pos("E0408", target.pos,
+                                  detail="cannot assign through a returned reference")
+                bst = self.synth(target.base)
+                if bst[0] != "real" or not is_ref_type(bst[1]):
+                    self.fail_tok("E0322", target.field_tok)
+                if bst[1][0] == "&":
+                    self.fail_pos("E0404", target.pos)
+                bty = bst[1]
+                struct_tid = bty[1]
                 if not is_struct_type(struct_tid):
                     self.fail_tok("E0322", target.field_tok)
-            elif is_struct_type(rk):
-                if not self.live.get(root.id, True):
-                    self.fail_tok("E0401", target.base.tok)
-                if self.borrow_m.get(root.id, 0) > 0 or self.borrow_s.get(root.id, 0) > 0:
-                    self.fail_tok("E0403", target.base.tok)
-                struct_tid = rk
+                target.base.typ = bty
             else:
-                self.fail_tok("E0322", target.field_tok)
+                root, kind = self.lookup_lexical(base.name)
+                if kind == "const":
+                    self.fail_tok("E0352", base.tok,
+                                  detail="cannot assign to constant")
+                if kind is None:
+                    if base.name in self.consts:
+                        self.fail_tok("E0352", base.tok,
+                                      detail="cannot assign to constant")
+                    gd = self.globals.get(base.name)
+                    if gd is not None:
+                        if gd.ref_borrowed or gd.ref_borrowed_mut:
+                            self.fail_tok("E0402", base.tok,
+                                          detail="global is borrowed by a reference global")
+                        rk = gd.typ
+                        if is_ref_type(rk) and rk[0] == "&":
+                            self.fail_tok("E0404", target.base.tok)
+                        if is_ref_type(rk):
+                            struct_tid = rk[1]
+                        else:
+                            bid = ("global", base.name)
+                            if self.borrow_s.get(bid, 0) > 0 or self.borrow_m.get(bid, 0) > 0:
+                                self.fail_tok("E0403", target.base.tok)
+                            struct_tid = rk
+                        if not is_struct_type(struct_tid):
+                            self.fail_tok("E0322", target.field_tok)
+                        base.is_global = True
+                        base.typ = rk
+                        base.sym = None
+                        sd = self.structs[struct_tid[1]]
+                        idx = None
+                        for i, fd in enumerate(sd.fields):
+                            if fd.name_tok.text == target.field_tok.text:
+                                idx = i
+                                break
+                        if idx is None:
+                            self.fail_tok("E0320", target.field_tok)
+                        ftype = sd.fields[idx].type_ref.resolved
+                        self.check_assign_rhs(target, ftype, rhs, stmt)
+                        target.sym = None
+                        target.field_index = idx
+                        target.typ = ftype
+                        self.check_ref_assignment_storage(target, ftype, rhs)
+                        return
+                    if self.in_function_namespace(base.name):
+                        self.fail_tok("E0316", base.tok)
+                    self.fail_tok("E0310", base.tok)
+                rk = root.typ
+                bty = rk
+                self.defer_check_ref(root, base.tok)
+                if is_ref_type(rk) and rk[0] == "&":
+                    self.fail_tok("E0404", target.base.tok)
+                if is_ref_type(rk) and rk[0] == "&mut":
+                    if self.borrow_m.get(root.id, 0) > 0 or self.borrow_s.get(root.id, 0) > 0:
+                        self.fail_tok("E0402", target.base.tok)
+                    struct_tid = rk[1]
+                    if not is_struct_type(struct_tid):
+                        self.fail_tok("E0322", target.field_tok)
+                elif is_struct_type(rk):
+                    if not self.live.get(root.id, True):
+                        self.fail_tok("E0401", target.base.tok)
+                    if self.borrow_m.get(root.id, 0) > 0 or self.borrow_s.get(root.id, 0) > 0:
+                        self.fail_tok("E0403", target.base.tok)
+                    struct_tid = rk
+                else:
+                    self.fail_tok("E0322", target.field_tok)
             sd = self.structs[struct_tid[1]]
             idx = None
             for i, fd in enumerate(sd.fields):
@@ -6209,8 +6609,10 @@ class Sema:
             target.sym = root
             target.field_index = idx
             target.typ = ftype
-            base.sym = root
-            base.typ = root.typ
+            if isinstance(base, Var) and root is not None:
+                base.sym = root
+                base.typ = root.typ
+            self.check_ref_assignment_storage(target, ftype, rhs)
             return
         if isinstance(target, Index):
             base = target.base
@@ -6218,7 +6620,7 @@ class Sema:
                 base = base.inner
             if not isinstance(base, Var):
                 self.fail_tok("E0344", target.bracket_tok,
-                              detail="index assignment requires an array variable")
+                              detail="index assignment requires an array or slice variable")
             root, kind = self.lookup_lexical(base.name)
             if kind == "const":
                 self.fail_tok("E0352", base.tok,
@@ -6247,6 +6649,7 @@ class Sema:
                     target.sym = None
                     target.array_type = gd.typ
                     target.typ = elem
+                    self.check_ref_assignment_storage(target, elem, rhs)
                     return
                 if self.in_function_namespace(base.name):
                     self.fail_tok("E0316", base.tok)
@@ -6269,6 +6672,7 @@ class Sema:
             target.typ = elem
             base.sym = root
             base.typ = root.typ
+            self.check_ref_assignment_storage(target, elem, rhs)
             return
         if isinstance(target, Unary) and target.op == "*":
             op = target.operand
@@ -6308,6 +6712,7 @@ class Sema:
                         op.sym = None
                         target.sym = None
                         target.typ = base_t
+                        self.check_ref_assignment_storage(target, base_t, rhs)
                         return
                     if kind is None and self.in_function_namespace(op.name):
                         self.fail_tok("E0316", op.tok)
@@ -6339,21 +6744,34 @@ class Sema:
                 target.typ = base_t
                 op.sym = sym
                 op.typ = sym.typ
+                self.check_ref_assignment_storage(target, base_t, rhs)
                 return
+            if self.expr_place_has_call(op):
+                self.fail_pos("E0408", target.pos,
+                              detail="cannot assign through a returned reference")
             r = self.synth(op)
-            if r[0] != "real" or not is_ptr_type(r[1]):
+            if r[0] != "real" or not (is_ref_type(r[1]) or is_ptr_type(r[1])):
                 self.fail_tok("E0329", target.tok)
-            if self.unchecked_depth == 0:
-                self.fail_tok("E0368", target.tok,
-                              detail="raw pointer write requires an unchecked block")
-            if not is_ptr_mut_type(r[1]):
-                self.fail_tok("E0404", target.tok,
-                              detail="cannot write through *T; use *mut T")
+            if is_ptr_type(r[1]):
+                if self.unchecked_depth == 0:
+                    self.fail_tok("E0368", target.tok,
+                                  detail="raw pointer write requires an unchecked block")
+                if not is_ptr_mut_type(r[1]):
+                    self.fail_tok("E0404", target.tok,
+                                  detail="cannot write through *T; use *mut T")
+                base_t = r[1][1]
+                self.check_assign_rhs(target, base_t, rhs, stmt)
+                op.typ = r[1]
+                target.sym = None
+                target.typ = base_t
+                return
+            if r[1][0] == "&":
+                self.fail_tok("E0404", target.tok)
             base_t = r[1][1]
             self.check_assign_rhs(target, base_t, rhs, stmt)
-            op.typ = r[1]
             target.sym = None
             target.typ = base_t
+            self.check_ref_assignment_storage(target, base_t, rhs)
             return
         self.fail_tok("E0310", target.tok)
 
@@ -6407,6 +6825,19 @@ class Sema:
                 self.consume_expr_value(scrut)
             if not self.is_match_scrut_type(scrut_ty):
                 self.fail_pos("E0326", scrut.pos)
+        if self.type_contains_ref(scrut_ty):
+            if local_sym is not None:
+                local = not self.ref_external.get(local_sym.id, False)
+                rs = self.slot_ref_scope_get(local_sym.id) if local else 0
+                scr_orig = (True, local, rs if rs else len(self.scopes))
+            else:
+                o = self.expr_ref_origin(scrut)
+                if not o[0]:
+                    scr_orig = (True, True, len(self.scopes))
+                else:
+                    scr_orig = o
+        else:
+            scr_orig = (False, False, 0)
         if scrut_ty == "bool":
             cov = {"kind": "bool", "bools": {False: False, True: False},
                    "wild": False}
@@ -6485,6 +6916,11 @@ class Sema:
                     self.fail_tok("E0326", pat.variant_tok)
                 if len(pat.bind_toks) != len(vd.payload):
                     self.fail_tok("E0326", pat.variant_tok)
+                for bi, btok in enumerate(pat.bind_toks):
+                    if self.type_contains_mut_ref(vd.payload[bi].resolved):
+                        self.fail_tok(
+                            "E0402", btok,
+                            detail="cannot bind a mutable reference through a shared match scrutinee")
                 if not guarded:
                     cov["seen"][vi] = True
             self.push_scope()
@@ -6499,6 +6935,12 @@ class Sema:
                     self.live[bsym.id] = True
                     self.borrow_s[bsym.id] = 0
                     self.borrow_m[bsym.id] = 0
+                    self.slot_scopes[bsym.id] = len(self.scopes)
+                    local = (not scr_orig[0]) or scr_orig[1]
+                    rs = scr_orig[2] if local and scr_orig[2] else len(self.scopes)
+                    self.slot_ref_scopes[bsym.id] = rs
+                    if self.type_contains_ref(btyp):
+                        self.ref_external[bsym.id] = not local
                     self.scopes[-1][btok.text] = bsym
                     pat.bind_syms.append(bsym)
             if arm.guard is not None:
@@ -6975,7 +7417,22 @@ class Sema:
         if isinstance(e, SliceExpr):
             return self.synth_slice(e)
         if isinstance(e, Index):
-            bst = self.synth(e.base)
+            if isinstance(e.base, Var):
+                base = e.base
+                sym, kind = self.lookup_lexical(base.name)
+                if kind == "sym":
+                    self.defer_check_ref(sym, base.tok)
+                    if is_move_type(sym.typ) and not self.live.get(sym.id, True):
+                        self.fail_tok("E0401", base.tok)
+                    if self.borrow_m.get(sym.id, 0) > 0:
+                        self.fail_tok("E0402", base.tok)
+                    base.sym = sym
+                    base.typ = sym.typ
+                    bst = ("real", sym.typ)
+                else:
+                    bst = self.synth(e.base)
+            else:
+                bst = self.synth(e.base)
             if bst[0] != "real" or not (is_array_type(bst[1]) or
                                         bst[1] == "str" or
                                         is_slice_type(bst[1])):
@@ -6988,6 +7445,12 @@ class Sema:
             else:
                 e.array_type = bst[1]
                 e.typ = bst[1][1]
+                if self.type_contains_mut_ref(e.typ):
+                    holder = self.expr_ref_holder_slot(e.base)
+                    if (holder is not None and
+                            (self.borrow_s.get(holder.id, 0) > 0 or
+                             self.borrow_m.get(holder.id, 0) > 0)):
+                        self.fail_pos("E0402", e.base.pos)
             return ("real", e.typ)
         if isinstance(e, ArrayLit):
             self.fail_tok("E0344", e.tok)
@@ -7162,7 +7625,8 @@ class Sema:
             bst = self.synth(base)
             if bst[0] != "real":
                 self.fail_tok("E0322", e.field_tok)
-            struct_tid = bst[1]
+            vtype = bst[1]
+            struct_tid = vtype
             if is_ref_type(struct_tid):
                 struct_tid = struct_tid[1]
             if not is_struct_type(struct_tid):
@@ -7176,6 +7640,15 @@ class Sema:
         if idx is None:
             self.fail_tok("E0320", e.field_tok)
         ftype = sd.fields[idx].type_ref.resolved
+        if (is_ref_type(vtype) and vtype[0] == "&" and
+                self.type_contains_mut_ref(ftype)):
+            self.fail_tok("E0404", e.field_tok)
+        if self.type_contains_mut_ref(ftype):
+            holder = self.expr_ref_holder_slot(e.base)
+            if (holder is not None and
+                    (self.borrow_s.get(holder.id, 0) > 0 or
+                     self.borrow_m.get(holder.id, 0) > 0)):
+                self.fail_tok("E0402", e.field_tok)
         e.field_index = idx
         e.typ = ftype
         return ("real", ftype)
@@ -7280,6 +7753,8 @@ class Sema:
             seen[idx] = True
             ftype = sd.fields[idx].type_ref.resolved
             self.check(fi.value, ftype, "E0304")
+            if is_ref_type(ftype) and ftype[0] == "&mut":
+                self.consume_mut_ref_value(fi.value, fi.value.pos)
             fi.field_index = idx
         for seen_flag in seen:
             if not seen_flag:
@@ -7304,6 +7779,8 @@ class Sema:
             self.fail_tok("E0305", e.variant_tok)
         for arg, ptr in zip(e.args, vd.payload):
             self.check(arg, ptr.resolved, "E0306")
+            if is_ref_type(ptr.resolved) and ptr.resolved[0] == "&mut":
+                self.consume_mut_ref_value(arg, arg.pos)
         e.variant_index = vi
         e.typ = tid
         return ("real", tid)
@@ -7411,6 +7888,26 @@ class Sema:
                 arg.sym = sym
                 arg.typ = sym.typ
                 return
+        root = arg
+        while isinstance(root, Group):
+            root = root.inner
+        if (isinstance(root, (Var, Field, Index)) or
+                (isinstance(root, Unary) and root.op == "*")):
+            r = self.synth(arg)
+            if r[0] == "real" and r[1] == ptype:
+                holder = self.expr_ref_holder_slot(root)
+                if holder is not None:
+                    if want_mut:
+                        if (self.borrow_m.get(holder.id, 0) > 0 or
+                                self.borrow_s.get(holder.id, 0) > 0):
+                            self.fail_pos("E0402", arg.pos)
+                    else:
+                        if self.borrow_m.get(holder.id, 0) > 0:
+                            self.fail_pos("E0402", arg.pos)
+                    self.mark_borrow(holder.id, want_mut)
+                arg.typ = ptype
+                return
+            self.fail_pos("E0306", arg.pos)
         self.check(arg, ptype, "E0306")
 
     def is_slot_scalar(self, T):
@@ -7491,7 +7988,7 @@ class Sema:
                 self.fail_tok("E0342", e.tok)
             arg_types = []
             for tr in e.type_args:
-                arg_types.append(self.resolve_type_ref(tr, False, False, False))
+                arg_types.append(self.resolve_type_ref(tr, True, False, False))
             self.check_generic_bounds(tmpl.type_params, arg_types,
                                       e.type_args, e.tok)
             inst = self.instantiate_function(e.name, arg_types)
@@ -7520,7 +8017,7 @@ class Sema:
                 self.check_ref_argument(arg, ptype)
             else:
                 self.check(arg, ptype, "E0306")
-        if not is_ref_like_type(ret_type):
+        if not (is_ref_like_type(ret_type) or self.type_contains_ref(ret_type)):
             self.release_marks(mark_n)
         e.typ = ret_type
         return ("real", ret_type)
@@ -7607,6 +8104,8 @@ class Sema:
             self.fail_pos(C, e.pos)
         for item in e.items:
             self.check(item, elem, C)
+            if is_ref_type(elem) and elem[0] == "&mut":
+                self.consume_mut_ref_value(item, item.pos)
         e.array_type = T
         e.typ = T
 
@@ -8935,16 +9434,19 @@ class Evaluator:
             cell.value = rhs
             cell.live = True
         elif isinstance(target, Field):
-            if getattr(target.base, "is_global", False):
+            if (isinstance(target.base, Var) and
+                    getattr(target.base, "is_global", False) and
+                    target.base.name in self.globals):
                 gcell = self.globals[target.base.name].cell
                 root = gcell.value
                 if isinstance(root, Ref):
                     root = root.cell.value
             else:
-                cell = env[target.sym.id]
-                root = cell.value
+                root = self.eval_expr(target.base, env, depth)
                 if isinstance(root, Ref):
                     root = root.cell.value
+            if not isinstance(root, StructVal):
+                raise AssertionError("field assignment on non-struct")
             rhs = self.eval_expr(stmt.rhs, env, depth)
             if stmt.op is not None:
                 rhs = self.apply_compound(

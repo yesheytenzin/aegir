@@ -13,6 +13,8 @@ module.exports = grammar({
     [$.type, $._primary_expr, $.call_expr, $.variant_expr, $.struct_lit],
     [$.type, $._primary_expr],
     [$.lvalue, $._primary_expr],
+    [$.lvalue, $.unary_expr],
+    [$.lvalue, $.postfix_expr],
     [$._primary_expr, $.call_expr, $.variant_expr, $.struct_lit],
     [$.if_stmt],
     [$.method_call, $.postfix_expr],

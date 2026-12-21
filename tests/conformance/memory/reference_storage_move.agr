@@ -1,0 +1,73 @@
+// test: moving, reassigning, field-moving, and returning aggregates containing references
+// expect: 8
+// expect: 9
+// expect: 8
+// expect: 9
+// expect: 8
+// expect: 8
+// expect: 8
+// expect: 4
+// expect: 9
+// expect: 9
+// expect: 6
+// expect: 8
+// test: moving, reassigning, field-moving, and returning aggregates containing references
+struct S { &i32 r; }
+struct Inner { S s; i32 tag; }
+struct Outer { Inner inner; i32 n; }
+struct Box[T] { T v; }
+struct M { &mut i32 r; }
+struct N { &mut i32 r; }
+
+S id(S s) {
+    return s;
+}
+
+S wrap(&i32 p) {
+    S s = S { r: p };
+    return s;
+}
+
+&i32 field_of(S s) {
+    return s.r;
+}
+
+S make_both(&i32 p, &i32 q) {
+    S a = S { r: p };
+    return id(a);
+}
+
+i32 main() {
+    i32 x = 8;
+    i32 y = 9;
+    {
+        S a = S { r: &x };
+        S b = a;
+        print_i32(*b.r); print_nl();
+        b = S { r: &y };
+        print_i32(*b.r); print_nl();
+        S c = id(S { r: &x });
+        print_i32(*c.r); print_nl();
+        S d = wrap(&y);
+        print_i32(*d.r); print_nl();
+        print_i32(*field_of(S { r: &x })); print_nl();
+        print_i32(*make_both(&x, &y).r); print_nl();
+        Outer o = Outer { inner: Inner { s: S { r: &x }, tag: 4 }, n: 2 };
+        Inner moved = o.inner;
+        print_i32(*moved.s.r); print_nl();
+        print_i32(moved.tag); print_nl();
+        Box[S] box = Box[S] { v: S { r: &y } };
+        print_i32(*box.v.r); print_nl();
+        S moved_box = box.v;
+        print_i32(*moved_box.r); print_nl();
+    }
+    {
+        i32 z = 1;
+        M m = M { r: &mut z };
+        N n = N { r: m.r };
+        *n.r = 6;
+        print_i32(*n.r); print_nl();
+    }
+    print_i32(x); print_nl();
+    return 0;
+}
