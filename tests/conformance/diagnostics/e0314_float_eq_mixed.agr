@@ -1,0 +1,8 @@
+// test: e0314_float_eq_mixed
+// expect-error: E0314
+// expect-error-span: 6:16-6:18
+i32 main() {
+    f64 x = 1.5;
+    bool b = x == 1;
+    return 0;
+}

@@ -31,10 +31,14 @@ module:
    and function; the driver (and package artifact builder) aborts with `E0000`
    and emits no artifact.
    * **Peephole** (`pass_peephole`): constant folding (with overflow- and
-     invalid-shift-count-preserving checks) for arithmetic, bitwise, shift,
-     unary, cast, and comparison operations, including boolean equality
-     folding, push/pop removal, NOP removal, and identity/annihilator elision
-     (`x + 0`, `x - 0`, `x * 1`, `x / 1`, `x * 0`, `x % 1`).
+     invalid-shift-count-preserving checks) for integer and IEEE float
+     arithmetic/bitwise/shift/unary/cast/comparison operations, including
+     boolean equality folding, push/pop removal, NOP removal, and integer
+     identity/annihilator elision (`x + 0`, `x - 0`, `x * 1`, `x / 1`,
+     `x * 0`, `x % 1`). Float constants are folded with the same
+     round-to-nearest-even, canonical NaN, signed-zero, and non-trapping
+     division-by-zero helpers as runtime execution; float identities are
+     never elided.
    * **DCE** (`pass_dce`): reachability from pc 0, removal of unreachable/NOP
      instructions, and jump remapping.
    * **Local copy/constant forwarding and scalar replacement**
@@ -70,8 +74,9 @@ for one function:
   (`BC_MAKE_REF`) or reference parameters are marked escaped and stay at full
   type range; builtins/calls also never refine through escaped state.
 * **Transfer functions:** constant pushes, loads/stores, casts, arithmetic,
-  bitwise/shift (conservatively full result intervals, never proof-elided),
-  comparisons, arrays (including fixed-length index bounds), structs/enums,
+  bitwise/shift and float operations (conservatively full result intervals,
+  never proof-elided), comparisons, arrays (including fixed-length index
+  bounds), structs/enums,
   calls/builtins, spawn, contracts, slot operations, and returns.
 * **Proof bits:**
   * `BC_PROOF_OVERFLOW` for signed `neg`/`add`/`sub`/`mul` whose operand
@@ -91,8 +96,9 @@ for one function:
 Elided arithmetic/division uses the `BC_OPF_NOCHECK` operand flag on the
 original instruction. Elided fixed-array accesses use the dedicated
 `BC_ARRAY_GET_NC` and `BC_ARRAY_SET_LOCAL_NC` opcodes (still typed by the
-array `TypeId`). The opcode names are appended to bytecode v6; existing opcode
-numbers and encoded module layout are unchanged.
+array `TypeId`). The opcode names are appended to bytecode v7 (float opcodes
+are also appended); existing opcode numbers and encoded module layout are
+unchanged for earlier instructions.
 
 `bc_verify` does not trust the flag: whenever a function contains any flagged
 instruction or `*_NC` array opcode, it re-runs `bc_analyze_checks` on the

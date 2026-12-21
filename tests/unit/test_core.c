@@ -7,6 +7,7 @@
 #include "codegen/emit_c.h"
 #include "common/arena.h"
 #include "common/diag.h"
+#include "common/float.h"
 #include "common/source.h"
 #include "common/util.h"
 #include "ir/bytecode.h"
@@ -529,6 +530,8 @@ static void test_layout(void) {
     CHECK(layout_struct_field(&m, AEGIR_BUILTIN_TYPE_COUNT, 2, &off, NULL)
           && off == 16);
     CHECK(layout_type(&m, TID_STR, &tl) && tl.size == 16 && tl.align == 8);
+    CHECK(layout_type(&m, TID_F32, &tl) && tl.size == 4 && tl.align == 4);
+    CHECK(layout_type(&m, TID_F64, &tl) && tl.size == 8 && tl.align == 8);
     m.types[AEGIR_BUILTIN_TYPE_COUNT + 1u].kind = (uint32_t)TY_ENUM;
     m.types[AEGIR_BUILTIN_TYPE_COUNT + 1u].nvariants = 2;
     m.types[AEGIR_BUILTIN_TYPE_COUNT + 1u].variants =
@@ -584,7 +587,7 @@ static void test_optimizer_and_emitter(void) {
     CHECK(bc_format_ir(&m, &ir1, &in1, &err));
     CHECK(bc_format_ir(&m, &ir2, &in2, &err));
     CHECK(in1 == in2 && memcmp(ir1, ir2, in1) == 0);
-    CHECK(strstr(ir1, "ir version 6") != NULL);
+    CHECK(strstr(ir1, "ir version 7") != NULL);
     free(c1);
     free(c2);
     free(ir1);
@@ -912,6 +915,138 @@ static void test_bitwise_optimizer(void) {
         CHECK(stats.folded == 0u);
         vr = vm_run(m);
         CHECK(vr.trapped && vr.trap == VM_TRAP_R0002);
+        destroy_text_module(m);
+    }
+}
+
+static void test_float_lex_parse_runtime(void) {
+    const char *lex_src = "1.5 1e10 1_000.25 1.5E-3 1e 0.0";
+    {
+        SourceFile src;
+        Arena arena;
+        TokenList toks;
+        Diag diag;
+        size_t len = strlen(lex_src);
+        uint8_t *bytes = (uint8_t *)malloc(len);
+        CHECK(bytes != NULL);
+        memcpy(bytes, lex_src, len);
+        source_init_take(&src, bytes, len);
+        arena_init(&arena);
+        diag_clear(&diag);
+        memset(&toks, 0, sizeof(toks));
+        CHECK(lex_source(&src, &arena, &toks, &diag));
+        CHECK(toks.count == 8u);
+        if (toks.count == 8u) {
+            CHECK(toks.items[0].kind == TK_FLOAT);
+            CHECK(toks.items[1].kind == TK_FLOAT);
+            CHECK(toks.items[2].kind == TK_FLOAT);
+            CHECK(toks.items[2].str_len == 7u &&
+                  memcmp(toks.items[2].str_data, "1000.25", 7) == 0);
+            CHECK(toks.items[3].kind == TK_FLOAT);
+            CHECK(toks.items[4].kind == TK_INT);
+            CHECK(toks.items[5].kind == TK_IDENT);
+            CHECK(toks.items[6].kind == TK_FLOAT);
+            CHECK(toks.items[7].kind == TK_EOF);
+        }
+        token_list_free(&toks);
+        arena_destroy(&arena);
+        source_destroy(&src);
+    }
+    {
+        uint64_t bits = 0;
+        uint64_t expect = (uint64_t)aegir_f32_to_bits(0.1f);
+        CHECK(aegir_float_literal_parse((const uint8_t *)"0.1", 3, true, &bits));
+        CHECK(bits == expect);
+        CHECK(!aegir_float_literal_parse((const uint8_t *)"1e40", 4, true, &bits));
+        CHECK(!aegir_float_literal_parse((const uint8_t *)"1e-46", 5, true, &bits));
+        CHECK(!aegir_float_literal_parse((const uint8_t *)"1e400", 5, false, &bits));
+        CHECK(!aegir_float_literal_parse((const uint8_t *)"1e-400", 6, false, &bits));
+        CHECK(aegir_float_literal_parse((const uint8_t *)"0.0", 3, false, &bits));
+        CHECK(bits == 0u);
+        CHECK(aegir_float_literal_parse((const uint8_t *)"5e-324", 6, false, &bits));
+        CHECK(bits != 0u);
+    }
+    {
+        char buf[64];
+        CHECK(rt_add_f32(1.5f, 2.25f) == 3.75f);
+        CHECK(rt_mul_f64(2.0, 3.5) == 7.0);
+        CHECK(rt_div_f64(1.0, 0.0) == (1.0 / 0.0));
+        CHECK(isnan(rt_div_f64(0.0, 0.0)));
+        CHECK(rt_f64_to_i32(-2.9) == -2);
+        CHECK(rt_f64_to_i32(1e30) == INT32_MAX);
+        CHECK(rt_f64_to_i32(-1e30) == INT32_MIN);
+        CHECK(rt_f64_to_i32(0.0 / 0.0) == 0);
+        CHECK(rt_f64_to_u64(-1.5) == 0u);
+        CHECK(rt_f64_to_i64(-1e30) == INT64_MIN);
+        CHECK(rt_format_f32(0.1f, buf, sizeof(buf)) == 11u &&
+              memcmp(buf, "0.100000001", 11) == 0);
+        CHECK(rt_format_f64(0.0 / 0.0, buf, sizeof(buf)) == 3u &&
+              memcmp(buf, "nan", 3) == 0);
+        CHECK(rt_format_f64(-0.0, buf, sizeof(buf)) == 2u &&
+              memcmp(buf, "-0", 2) == 0);
+        CHECK(rt_format_f32(1.0f / 0.0f, buf, sizeof(buf)) == 3u &&
+              memcmp(buf, "inf", 3) == 0);
+    }
+    {
+        BcModule *m = compile_text_module(
+            "i32 main() {\n"
+            "    f64 a = 1.5 + 2.25;\n"
+            "    f32 b = 1.0 / 3.0;\n"
+            "    f64 z = 0.0 / 0.0;\n"
+            "    f64 nz = -0.0;\n"
+            "    f64 inf = 1.0 / 0.0;\n"
+            "    if (a != 3.75) { return 1; }\n"
+            "    if (b != 0.333333343) { return 2; }\n"
+            "    if (z == z) { return 3; }\n"
+            "    if (!(z != z)) { return 4; }\n"
+            "    if (!(nz == 0.0)) { return 5; }\n"
+            "    if (!(inf > 1.0e300)) { return 6; }\n"
+            "    if ((-2.9) as i32 != -2) { return 7; }\n"
+            "    if ((1e30) as i32 != 2147483647) { return 8; }\n"
+            "    return 0;\n"
+            "}\n",
+            "unit_float_semantics.agr");
+        VmResult vr;
+        CHECK(m != NULL);
+        if (m != NULL) {
+            CHECK(bc_verify(m, NULL));
+            vr = vm_run(m);
+            CHECK(!vr.trapped && vr.exit_value == 0);
+            destroy_text_module(m);
+        }
+    }
+}
+
+static void test_float_optimizer(void) {
+    const char *err = NULL;
+    OptStats stats;
+    BcModule *m;
+    VmResult vr;
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    f64 a = (1.5 + 2.25) * 2.0;\n"
+        "    f32 b = 0.1 + 0.2;\n"
+        "    f64 z = 0.0 / 0.0;\n"
+        "    f64 inf = 1.0 / 0.0;\n"
+        "    f64 n = -0.0;\n"
+        "    i32 c = 1.5 as f64 as i32;\n"
+        "    if (a != 7.5) { return 1; }\n"
+        "    if (b != 0.300000012) { return 2; }\n"
+        "    if (z == z) { return 3; }\n"
+        "    if (!(z != z)) { return 4; }\n"
+        "    if (!(inf > 1.0e300)) { return 5; }\n"
+        "    if (!(n == 0.0)) { return 6; }\n"
+        "    if (c != 1) { return 7; }\n"
+        "    return 0;\n"
+        "}\n",
+        "unit_float_fold.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        CHECK(stats.folded >= 6u);
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 0);
         destroy_text_module(m);
     }
 }
@@ -1537,6 +1672,8 @@ int main(void) {
     test_ffi_verifier_checks();
     test_bitwise_lex_parse();
     test_bitwise_optimizer();
+    test_float_lex_parse_runtime();
+    test_float_optimizer();
     test_optimizer_proofs_and_inlining();
     test_optimizer_invariants_and_edges();
     test_constants();

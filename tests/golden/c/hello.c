@@ -10,12 +10,14 @@
 
 typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;
 _Static_assert(sizeof(ag_str) == 16u, "ag_str layout");
-_Static_assert(AEGIR_RT_ABI_VERSION == 4u, "runtime ABI");
+_Static_assert(AEGIR_RT_ABI_VERSION == 5u, "runtime ABI");
 typedef struct ag_slot_bool { bool v; } ag_slot_bool;
 typedef struct ag_slot_i32 { int32_t v; } ag_slot_i32;
 typedef struct ag_slot_i64 { int64_t v; } ag_slot_i64;
 typedef struct ag_slot_u32 { uint32_t v; } ag_slot_u32;
 typedef struct ag_slot_u64 { uint64_t v; } ag_slot_u64;
+typedef struct ag_slot_f32 { float v; } ag_slot_f32;
+typedef struct ag_slot_f64 { double v; } ag_slot_f64;
 typedef struct ag_slot_str { ag_str v; } ag_slot_str;
 
 static const uint8_t ag_strtab_0[13] = {0x68, 0x65, 0x6C, 0x6C, 0x6F, 0x2C, 0x20, 0x77, 0x6F, 0x72, 0x6C, 0x64, 0x21};
@@ -27,6 +29,8 @@ typedef union ag_val {
     int64_t i64;
     uint32_t u32;
     uint64_t u64;
+    float f32;
+    double f64;
     ag_str str;
     void *ptr;
     RtChan *chan;

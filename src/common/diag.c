@@ -100,6 +100,7 @@ const char *diag_code_str(DiagCode code) {
     case E0350: return "E0350";
     case E0351: return "E0351";
     case E0352: return "E0352";
+    case E0353: return "E0353";
     }
     return "";
 }
@@ -174,6 +175,7 @@ const char *diag_base_message(DiagCode code) {
     case E0350: return "invalid unchecked boundary";
     case E0351: return "invalid attribute or layout";
     case E0352: return "invalid constant declaration or use";
+    case E0353: return "floating-point literal out of range for type";
     }
     return "";
 }

@@ -101,12 +101,14 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
 ## Language surface (M5 = M4 surface + M5 additions)
 
 * **Modules and types:** `import a::b;` across entry/stdlib/dependency roots,
-  prelude `Option`/`Result`, `void`, `bool`, `i32`/`i64`/`u32`/`u64`, `str`,
-  `chan`/`mutex`/`atomic`/`atomic` handles, `Thread`/`buf`, fixed arrays
+  prelude `Option`/`Result`, `void`, `bool`, `i32`/`i64`/`u32`/`u64`,
+  `f32`/`f64`, `str`, `chan`/`mutex`/`atomic`/`atomic` handles, `Thread`/`buf`,
+  fixed arrays
   `T[N]`, references (parameters, lexical locals, non-escaping returns),
   generic structs/enums/functions, nested aggregates.
 * **Expressions/statements:** `for`, `while`, `if`/`else`, `match`, arrays and
-  indexing, string builtins, `assert`, `eprint_*`, `buf_*`/`slot_*`, contracts
+  indexing, string/float print builtins (`print_f32`/`print_f64`), `assert`,
+  `eprint_*`, `buf_*`/`slot_*`, contracts
   (`requires`/`ensures`/`invariant`/`decreases`), concurrency, value-only
   `extern "C"` FFI, plus M5 file/argument builtins (`fs_read_file`,
   `fs_write_file`, `fs_exists`, `arg_count`, `arg_at`). Program arguments after
@@ -117,11 +119,11 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   [`docs/reference/stdlib/`](docs/reference/stdlib/index.md), and executable
   doc examples. `os_channel_*` wrappers are deprecated in favor of `chan_*`
   (`W0200`, `lang fix --rule deprecated-item`) but remain accepted in M5.
-* **Diagnostics:** 67 compile codes (`E0000`–`E0352`), 14 traps
+* **Diagnostics:** 68 compile codes (`E0000`–`E0353`), 14 traps
   (`R0000`–`R0013`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
   registered in [`spec/diagnostics.md`](spec/diagnostics.md) with entries in
   [`docs/reference/errors.md`](docs/reference/errors.md). Bytecode/IR version
-  is **6**; runtime ABI is **4**.
+  is **7**; runtime ABI is **5**.
 
 ## Tooling
 
@@ -265,7 +267,7 @@ coverage matrix are in [`docs/internals/unsafe-audit.md`](docs/internals/unsafe-
 
 ## Deferred beyond M5
 
-Match expressions/wildcards/guards, floats, slices/raw pointers, string
+Match expressions/wildcards/guards, slices/raw pointers, string
 indexing/ordering operators, reference fields/payloads and aggregate reference
 storage, mutable globals, exceptions, refinement types, pointer/string/callback
 FFI, generic concurrency payloads/async/select, hosted registry

@@ -553,6 +553,7 @@ static void lint_expr(LintCtx *x, Expr *e) {
         lint_expr(x, e->u.try_expr.operand);
         break;
     case EX_INT:
+    case EX_FLOAT:
     case EX_BOOL:
     case EX_STR:
         break;

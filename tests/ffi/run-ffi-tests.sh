@@ -88,6 +88,41 @@ else
     failed=$((failed + 1))
 fi
 
+# 5b. Float ABI: float/double extern calls, @repr(c) float struct, C->Aegir
+# export header/prototype, and VM/native parity checks.
+"$LANG_BIN" check "$SCRIPT_DIR/float_ffi_tour.agr"
+"$LANG_BIN" build "$SCRIPT_DIR/float_ffi_tour.agr" --emit=header > "$TMP/float_ffi_tour.h"
+if grep -q "double ffi_export_mix(float x, double y);" "$TMP/float_ffi_tour.h" && \
+   grep -q "float x;" "$TMP/float_ffi_tour.h" && \
+   grep -q "double y;" "$TMP/float_ffi_tour.h" && \
+   grep -q "_Static_assert(sizeof(FloatPair) == 16u" "$TMP/float_ffi_tour.h"; then
+    echo "PASS ffi/float_header_generate"
+else
+    echo "FAIL ffi/float_header_generate"
+    failed=$((failed + 1))
+fi
+if "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Werror -I"$TMP" -c "$SCRIPT_DIR/float_helper.c" -o "$TMP/float_helper.o" && \
+   "$LANG_BIN" build "$SCRIPT_DIR/float_ffi_tour.agr" --link "$TMP/float_helper.o" -o "$TMP/float_ffi_tour"; then
+    cat > "$TMP/float_expected" <<'EOT'
+3
+0.75
+3.5
+4.25
+10
+10
+EOT
+    if "$TMP/float_ffi_tour" > "$TMP/float_out" 2> "$TMP/float_err" && \
+       cmp -s "$TMP/float_out" "$TMP/float_expected" && [ ! -s "$TMP/float_err" ]; then
+        echo "PASS ffi/float_native_call"
+    else
+        echo "FAIL ffi/float_native_call"
+        failed=$((failed + 1))
+    fi
+else
+    echo "FAIL ffi/float_native_build"
+    failed=$((failed + 1))
+fi
+
 # 6. Release binary contains no compiler/VM symbols.
 if command -v nm >/dev/null 2>&1; then
     if nm "$TMP/ffi_tour" 2>/dev/null | grep -Eq ' (vm_run|bc_decode|lex_source|parse_source|sema_check)$'; then

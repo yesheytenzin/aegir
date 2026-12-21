@@ -43,6 +43,8 @@ static const char *keyword_for(const uint8_t *s, size_t len, TokenKind *out) {
         {"i64", 3, TK_KW_I64},
         {"u32", 3, TK_KW_U32},
         {"u64", 3, TK_KW_U64},
+        {"f32", 3, TK_KW_F32},
+        {"f64", 3, TK_KW_F64},
         {"str", 3, TK_KW_STR},
         {"true", 4, TK_KW_TRUE},
         {"false", 5, TK_KW_FALSE},
@@ -348,30 +350,75 @@ static bool lex_string(LexState *ls, size_t *pos) {
     }
 }
 
+static size_t scan_digit_group(const uint8_t *data, size_t len, size_t p) {
+    while (p < len) {
+        uint8_t c = data[p];
+        if (is_digit(c)) {
+            p++;
+        } else if (c == (uint8_t)'_' && p + 1 < len &&
+                   is_digit(data[p + 1])) {
+            p++;
+        } else {
+            break;
+        }
+    }
+    return p;
+}
+
 static bool lex_number(LexState *ls, size_t *pos) {
     const uint8_t *data = ls->src->data;
     size_t len = ls->src->len;
     size_t start = *pos;
-    size_t p = *pos;
+    size_t p = scan_digit_group(data, len, start);
+    size_t int_end = p;
+    bool is_float = false;
     uint64_t value = 0;
-    while (p < len) {
-        uint8_t c = data[p];
-        if (is_digit(c)) {
+    size_t i;
+
+    if (p + 1u < len && data[p] == (uint8_t)'.' &&
+        is_digit(data[p + 1])) {
+        is_float = true;
+        p = scan_digit_group(data, len, p + 1u);
+    }
+    if (p < len && (data[p] == (uint8_t)'e' || data[p] == (uint8_t)'E')) {
+        size_t q = p + 1u;
+        if (q < len && (data[q] == (uint8_t)'+' || data[q] == (uint8_t)'-')) {
+            q++;
+        }
+        if (q < len && is_digit(data[q])) {
+            is_float = true;
+            p = scan_digit_group(data, len, q);
+        }
+    }
+    if (is_float) {
+        size_t raw_len = p - start;
+        uint8_t *norm = (uint8_t *)arena_alloc(ls->arena, raw_len);
+        size_t n = 0;
+        for (i = start; i < p; i++) {
+            if (data[i] != (uint8_t)'_') {
+                norm[n++] = data[i];
+            }
+        }
+        push_token(ls, TK_FLOAT, start, raw_len, 0, norm, n);
+        *pos = p;
+        return true;
+    }
+    for (i = start; i < int_end; i++) {
+        uint8_t c = data[i];
+        if (c == (uint8_t)'_') {
+            continue;
+        }
+        {
             uint64_t digit = (uint64_t)(c - (uint8_t)'0');
             if (value > (UINT64_MAX - digit) / 10u) {
                 diag_set(ls->diag, E0106, start, NULL);
                 return false;
             }
             value = value * 10u + digit;
-            p++;
-        } else if (c == (uint8_t)'_' && p + 1 < len && is_digit(data[p + 1])) {
-            p++;
-        } else {
-            break;
         }
     }
-    push_token(ls, TK_INT, start, p - start, value, NULL, 0);
-    *pos = p;
+    push_token(ls, TK_INT, start, int_end - start, value, NULL, 0);
+    *pos = int_end;
     return true;
 }
 

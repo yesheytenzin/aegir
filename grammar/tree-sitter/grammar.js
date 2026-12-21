@@ -65,7 +65,7 @@ module.exports = grammar({
                    optional($.type_args),
                    optional(seq("[", $.int_literal, "]"))),
     builtin_type: $ => choice("void", "bool", "i32", "i64", "u32", "u64",
-                              "str", "chan", "mutex", "atomic"),
+                              "f32", "f64", "str", "chan", "mutex", "atomic"),
 
     block: $ => seq("{", repeat($._block_item), "}"),
     _block_item: $ => choice($._statement, $.local_decl),
@@ -148,7 +148,7 @@ module.exports = grammar({
                                      repeat(choice(seq(".", $.identifier),
                                                    seq("[", $._expression, "]"),
                                                    "?")))),
-    _primary_expr: $ => choice($.int_literal, $.bool_literal,
+    _primary_expr: $ => choice($.int_literal, $.float_literal, $.bool_literal,
                                $.string_literal, $.array_literal, $.call_expr,
                                $.variant_expr, $.struct_lit, $.spawn_expr,
                                $.identifier, $.paren_expr),
@@ -171,6 +171,7 @@ module.exports = grammar({
     paren_expr: $ => seq("(", $._expression, ")"),
 
     int_literal: $ => /[0-9](_?[0-9])*/,
+    float_literal: $ => token(/[0-9](_?[0-9])*(\.[0-9](_?[0-9])*([eE][+-]?[0-9](_?[0-9])*)?|[eE][+-]?[0-9](_?[0-9])*)/),
     bool_literal: $ => choice("true", "false"),
     string_literal: $ => /"(\\.|[^"\\\n\r])*"/,
     identifier: $ => /[A-Za-z_][A-Za-z0-9_]*/,

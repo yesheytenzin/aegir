@@ -17,6 +17,8 @@ typedef enum TypeKind {
     TY_I64,
     TY_U32,
     TY_U64,
+    TY_F32,
+    TY_F64,
     TY_STR,
     TY_CHAN,
     TY_MUTEX,
@@ -38,6 +40,8 @@ typedef uint32_t TypeId;
 #define TID_I64 ((TypeId)TY_I64)
 #define TID_U32 ((TypeId)TY_U32)
 #define TID_U64 ((TypeId)TY_U64)
+#define TID_F32 ((TypeId)TY_F32)
+#define TID_F64 ((TypeId)TY_F64)
 #define TID_STR ((TypeId)TY_STR)
 #define TID_CHAN ((TypeId)TY_CHAN)
 #define TID_MUTEX ((TypeId)TY_MUTEX)
@@ -46,7 +50,7 @@ typedef uint32_t TypeId;
 #define TID_BUF ((TypeId)TY_BUF)
 #define TID_INVALID UINT32_MAX
 
-#define AEGIR_BUILTIN_TYPE_COUNT 12u
+#define AEGIR_BUILTIN_TYPE_COUNT 14u
 #define AEGIR_MAX_GENERIC_PARAMS 8u
 #define AEGIR_MAX_ARRAY_LEN 65536u
 
@@ -54,8 +58,13 @@ static inline bool typekind_is_integer(TypeKind k) {
     return k == TY_I32 || k == TY_I64 || k == TY_U32 || k == TY_U64;
 }
 
+static inline bool typekind_is_float(TypeKind k) {
+    return k == TY_F32 || k == TY_F64;
+}
+
 static inline bool typekind_is_copy_scalar(TypeKind k) {
-    return k == TY_BOOL || typekind_is_integer(k) || k == TY_STR;
+    return k == TY_BOOL || typekind_is_integer(k) || typekind_is_float(k) ||
+           k == TY_STR;
 }
 
 static inline bool typekind_is_copy_value(TypeKind k) {
@@ -136,6 +145,7 @@ typedef struct FieldInit {
 
 typedef enum ExprKind {
     EX_INT = 0,
+    EX_FLOAT,
     EX_BOOL,
     EX_STR,
     EX_VAR,
@@ -163,6 +173,8 @@ struct Expr {
     bool has_int_const;
     bool int_const_neg;
     uint64_t int_const_mag;
+    bool has_float_const;
+    uint64_t float_const_bits;
     uint32_t local_slot;
     bool call_is_builtin;
     uint32_t call_target;
@@ -188,6 +200,10 @@ struct Expr {
         struct {
             uint64_t value; /* magnitude 0..2^64-1 */
         } int_lit;
+        struct {
+            const uint8_t *text; /* normalized decimal literal, no underscores */
+            size_t len;
+        } float_lit;
         struct {
             bool value;
         } bool_lit;

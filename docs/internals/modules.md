@@ -35,7 +35,7 @@ LSP.
 * **Prelude:** `Option[T]`/`Result[T, E]` and helpers are ordinary source
   functions compiled with the program; no special compiler cases are needed
   beyond generic monomorphization.
-* **Bytecode v6:** lowered modules include array/place ops, generic aggregate
+* **Bytecode v7:** lowered modules include array/place ops, generic aggregate
   layouts, string/buf/slot builtins, and the new trap paths; verifier/decoder
   reject mismatched versions.
 

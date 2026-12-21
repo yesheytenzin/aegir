@@ -78,6 +78,13 @@ value and is Copy).
   errors (`E0317` or, above `2^64−1`, `E0106`); they never trap at runtime.
   The bit pattern within the type is the two's-complement encoding of the
   value.
+* **Floating-point literals** (§01.11) produce an IEEE-754 `f32` or `f64`
+  value determined by context and rounded from the decimal value with
+  round-to-nearest-even (§03.3). A literal whose rounded magnitude is infinite
+  or a nonzero decimal that rounds to zero is a compile-time `E0353` at the
+  literal token; subnormal results and negative zero are valid. Values are
+  never computed with host excess precision and never depend on the literal's
+  original spelling beyond its exact decimal magnitude.
 * **Bool literals** produce `true` or `false` of type `bool`.
 * **String literals** produce a `str` value whose bytes are the decoded
   literal (§01.7). No terminating NUL is added; embedded `\0` bytes are part
@@ -129,8 +136,8 @@ restrictions beyond the runtime call-depth limit.
 
 ## §04.4 Builtin output
 
-The seven print builtins write bytes to **standard output** in the following exact
-format. They never write to standard error, never add a trailing newline
+The nine print builtins write bytes to **standard output** in the following
+exact format. They never write to standard error, never add a trailing newline
 except `print_nl`, and return `void`.
 
 | Builtin | Output |
@@ -139,6 +146,8 @@ except `print_nl`, and return `void`.
 | `print_i64(v)` | same as `print_i32` for all `i64` values, including `-9223372036854775808` and `9223372036854775807`. |
 | `print_u32(v)` | `v` in base 10 with no sign and no leading zeros; `0` prints `0`; maximum `4294967295`. |
 | `print_u64(v)` | `v` in base 10 with no sign and no leading zeros; maximum `18446744073709551615`. |
+| `print_f32(v)` | canonical decimal text: NaN (any sign/payload) prints `nan`; positive/negative infinity print `inf`/`-inf`; negative zero prints `-0`, positive zero prints `0`; every other finite value prints with C-locale `%.9g` (9 significant digits, lowercase `e`, two-digit signed exponent, trailing zeros removed). Examples: `1.5` -> `1.5`, `0.1` -> `0.100000001`, `1.0 / 3.0` -> `0.333333343`, `-0.0` -> `-0`. |
+| `print_f64(v)` | same canonical rules with C-locale `%.17g` (17 significant digits). Examples: `0.1` -> `0.10000000000000001`, `1e20` -> `1e+20`, `1.0 / 3.0` -> `0.33333333333333331`, `-0.0` -> `-0`. |
 | `print_str(s)` | the exact bytes of `s` (length-delimited; may include `0x00` and UTF-8 bytes); no quotes, no escaping, no added newline. An empty string writes nothing. |
 | `print_bool(b)` | exactly `true` (4 bytes) or `false` (5 bytes). |
 | `print_nl()` | exactly one LF byte (`0x0A`). |
@@ -151,8 +160,8 @@ normally or after a trap (§08).
 
 ## §04.5 Unary operators
 
-* **Unary `-`** applies only to `i32` or `i64` (or an untyped integer literal,
-  folded per §03.3):
+* **Unary `-`** applies to `i32`/`i64`, `f32`/`f64` (or an untyped
+  integer/float literal, folded per §03.3):
   * For an untyped integer literal expression, `-` folds into a negative
     literal value; no runtime negation occurs and no overflow is possible at
     that step (range checking happens against the context type).
@@ -160,12 +169,17 @@ normally or after a trap (§08).
     `v` equals the minimum value of its type (`-2^31` for `i32`, `-2^63` for
     `i64`), the mathematical result is not representable and the operation
     traps with `R0002`. Otherwise the result is the exact negation.
+  * For `f32`/`f64`, unary `-` negates the IEEE value by flipping its sign bit:
+    it never traps, maps `+0.0` to `-0.0` (and `-0.0` to `+0.0`), negates
+    infinities, and leaves NaN a NaN (the folded literal form handles `-0.0`
+    and negative literals identically).
   * Unary `-` on `u32`/`u64`/`bool`/`str`/`void` is a compile-time error
-    (`E0314`); unsigned negation does not wrap in M1.
+    (`E0314`); unsigned negation does not wrap.
 * **Unary `!`** applies only to `bool`: `!true` is `false`, `!false` is
   `true`. It never traps. Any non-bool operand is `E0314`.
 * **Unary `~` (bitwise complement)** applies only to integer operands
-  (`i32`, `i64`, `u32`, `u64`); any non-integer operand is `E0314` at `~`.
+  (`i32`, `i64`, `u32`, `u64`); any non-integer operand (including `f32`/`f64`)
+  is `E0314` at `~`.
   The result has the operand's type: every bit of the `N`-bit two's-complement
   representation is inverted (`~0i32 == -1`, `~0u32 == 4294967295`,
   `~0u64 == 18446744073709551615`). It never traps and has no side effect
@@ -196,11 +210,13 @@ normally or after a trap (§08).
 
 ## §04.6 Arithmetic operators
 
-`+`, `-`, `*`, `/`, `%` require both operands to have the same integer type
-after literal resolution (§03.3); `i32`/`i64`/`u32`/`u64` operands of mixed
-types are `E0314`, as are any `bool`, `str`, or `void` operands. Evaluation
-order is left operand then right operand (§04.1); traps occur at the operation
-when both operand values have been computed.
+`+`, `-`, `*`, `/`, `%` require both operands to have the same integer or
+float type after literal resolution (§03.3): mixed `i32`/`i64`/`u32`/`u64`,
+mixed `f32`/`f64`, mixed integers and floats, and any `bool`, `str`, `void`, or
+aggregate operands are `E0314`. `%` accepts integer operands only; float `%`
+is `E0314`. Evaluation order is left operand then right operand (§04.1);
+integer traps occur at the operation when both operand values have been
+computed. Floating-point operations never trap.
 
 ### Signed integers (`i32`, `i64`)
 
@@ -239,24 +255,76 @@ unsigned integers in `[0, M-1]`.
   for `%`). No other overflow is possible; `u32`/`u64` division never traps
   `R0002`.
 
+### Floating-point arithmetic (`f32`, `f64`)
+
+The types, literals, and casts are specified in §03.20, §01.11, and §04.12;
+this section defines operation semantics. All implementations MUST provide
+IEEE-754 binary32/binary64 arithmetic with the default round-to-nearest,
+ties-to-even rounding direction and gradual underflow (subnormals); no
+rounding-mode control, floating-point exception flags, fast-math relaxation,
+fused multiply-add, or reassociation is observable. Every `+`, `-`, `*`, `/`
+rounds the exact mathematical result once to the operand/target type.
+
+* **`a + b`, `a - b`, `a * b`, `a / b`:** the result is the correctly rounded
+  IEEE binary32/binary64 sum, difference, product, or quotient. Evaluation is
+  left-to-right; both operands are always evaluated and no float operation
+  traps (`R0001`/`R0002` apply only to integer operands).
+* **Division by zero:** for `a / b` with `b == ±0.0`:
+  * if `a` is nonzero finite or infinite, the result is `+∞` or `-∞` with
+    sign equal to the XOR of the operand signs (`1.0 / 0.0 == inf`,
+    `1.0 / -0.0 == -inf`, `-1.0 / 0.0 == -inf`, `-1.0 / -0.0 == inf`);
+  * if `a` is `±0.0` or NaN, the result is NaN (`0.0 / 0.0` is NaN; NaN
+    propagates).
+* **NaN:** invalid operations (`0/0`, `∞/∞`, `∞ - ∞`, `0 * ∞`, etc.) and
+  propagation of an existing NaN produce a quiet NaN. NaN payload/sign bits
+  are not observable through language operations: any NaN prints `nan`,
+  compares false with every ordered operator, is unequal to itself under
+  `==` (`nan != nan` is `true`), and converts to integer zero. Infinity
+  arithmetic follows IEEE (`∞ + finite == ∞`, `finite / ∞ == ±0.0`,
+  `∞ / finite == ±∞`, `∞ / ∞ == NaN`).
+* **Signed zero:** `-0.0` is distinct from `+0.0` for multiplication, division,
+  and printing, but `-0.0 == 0.0` is `true` and `-0.0 < 0.0` is `false`.
+  Unary minus flips the sign bit; `(-0.0) + 0.0` is `+0.0`, `(-0.0) + (-0.0)`
+  is `-0.0`, and division/multiplication signs follow IEEE sign rules (e.g.
+  `0.0 / -1.0 == -0.0`, `-1.0 * 0.0 == -0.0`).
+* **Precision examples (`f32`):** binary32 has a 24-bit significand
+  (7–9 decimal digits); e.g. `16777217.0` rounds to `16777216`, `0.1` is
+  `0.100000001`, and `1.0 / 3.0` is `0.333333343`. For `f64` (53-bit
+  significand, 15–17 decimal digits), `0.1` is `0.10000000000000001` and
+  `1.0 / 3.0` is `0.33333333333333331`. Finite overflow produces `±∞` and
+  underflow produces subnormals or `±0.0`; neither is a trap. Literal overflow
+  and nonzero-literal underflow are instead rejected at compile time with
+  `E0353` (§01.11).
+* **No `%` or bitwise operators:** `%`, `&`, `|`, `^`, `<<`, `>>`, and `~`
+  are compile-time `E0314` errors on any float operand. Use explicit `as`
+  casts to convert between integer and float domains.
+
 ## §04.7 Comparisons and equality
 
-* **Relational `< <= > >=`** require two operands of the same integer type
-  after literal resolution (§03.3). Signed types compare mathematically
-  (e.g. `-1 < 0` is true); unsigned types compare mathematically
-  (e.g. `u32 4294967295 > 0` is true). They produce `bool`, never trap, and
-  have no side effects other than operand evaluation. Mixed types, `bool`
-  operands, and `str` operands are `E0314`. Both operands are always evaluated
-  (left then right) before the comparison result is produced.
+* **Relational `< <= > >=`** require two operands of the same integer or
+  float type after literal resolution (§03.3). Signed integer types compare
+  mathematically (e.g. `-1 < 0` is true); unsigned integer types compare
+  mathematically (e.g. `u32 4294967295 > 0` is true). Floats compare by IEEE
+  order: any ordered comparison with NaN is `false`; `-0.0` equals `+0.0`;
+  `-∞ < finite < +∞`. They produce `bool`, never trap, and have no side
+  effects other than operand evaluation. Mixed types (including integer vs
+  float and `f32` vs `f64`), `bool` operands, and `str` operands are `E0314`.
+  Both operands are always evaluated (left then right) before the comparison
+  result is produced.
 * **Equality `== !=`** produce `bool` and never trap. Valid operand pairs:
   * integers of the same type after literal resolution (including a literal
     unified to the other operand's type), compared mathematically — signed and
     unsigned values of the same type compare by value;
+  * floats of the same type after literal resolution: IEEE equality (`-0.0 ==
+    0.0` is `true`; any NaN is unequal to everything, so `nan == nan` is
+    `false` while `nan != nan` is `true`; infinities compare equal to
+    same-signed infinities);
   * `bool` with `bool` (`true == false` is `false`, `true != false` is `true`).
   * `str` with `str`: byte-wise equality on the decoded bytes, never traps.
   * All other pairs are compile-time errors `E0314`: mixing `bool` and
-    integers, comparing any integer types of different types, comparing `str`
-    with a non-`str`, or comparing `void`.
+    numbers, comparing integers with floats, comparing any integer or float
+    types of different types, comparing `str` with a non-`str`, or comparing
+    `void`.
   Both operands are always evaluated (left then right).
 
 ## §04.8 Logical operators (short-circuit)
@@ -297,6 +365,8 @@ Examples:
 * `p.x + 1` reads field `x` first (postfix binds tightest).
 * `-1 as u32` is `(-1) as u32` (unary binds tighter than `as`), yielding
   `4294967295`; `x as i32 as i64` is `(x as i32) as i64`.
+* `-1.5 * 2.0` is `-(1.5) * 2.0` (`-3.0`); `1.0 / 0.0 + 1.0` is `(+inf) + 1.0`
+  (`+inf`); `0.0 / 0.0 == 0.0` is `false` (NaN equality).
 * `*r.x` parses as `*(r.x)` and is rejected by sema (`E0329`) because `r.x` is
   not a reference; `(*r).x` dereferences first and accesses a field.
 
@@ -336,11 +406,20 @@ can only come from defined checks in well-typed programs:
 | `R0004` | OS thread creation failed | `spawn` expression |
 | `R0005` | execution reached an `extern "C"` call in the dev VM/reference interpreter | `extern` calls (native links the symbol) |
 
+Floating-point operations (`+`, `-`, `*`, `/`, unary `-`, comparisons, and
+`as` casts involving floats) never trap: IEEE infinity, NaN, signed zero, and
+saturating float-to-integer conversions are defined values. `R0001`/`R0002`
+apply only to integer arithmetic and shift counts.
+
 Compile-time errors never produce a trap, and runtime traps never produce a
 compile-time diagnostic. `lang check` never executes code and therefore never
 traps.
 
 ## §04.12 Cast semantics
+
+All scalar `as` casts are total, deterministic, and never trap.
+
+### Integer/bool to integer bit-preserving conversions
 
 Given a source value `v` with integer or `bool` type `S` and target integer
 type `T`, `v as T` is defined exactly by bit extension/truncation:
@@ -360,7 +439,43 @@ type `T`, `v as T` is defined exactly by bit extension/truncation:
 Examples: `-1` (`i32`) `as u32` -> `4294967295`; `-1` (`i32`) `as u64` ->
 `18446744073709551615`; `4294967295u32 as i32` -> `-1`; `4294967296i64 as
 i32` -> `0`; `4294967295u32 as i64` -> `4294967295`; `true as i32` -> `1`;
-`false as u64` -> `0`. Casts never trap; there is no checked/cast-to-Option.
+`false as u64` -> `0`.
+
+### Integer/bool to float conversions
+
+`v as f32` / `v as f64` converts `bool` `true`/`false` to `1.0`/`0.0` and an
+integer value to the nearest representable IEEE binary32/binary64 value with
+round-to-nearest, ties-to-even. All 64-bit integer values are within the
+finite range of both formats; conversion never traps and is exact when the
+integer is representable (e.g. all `i32`/`u32` values are exact in `f64` and
+all `i32`/`u32` values up to 2^24 are exact in `f32`). The sign of a negative
+nonzero integer is preserved; zero converts to `+0.0`.
+
+### Float to float conversions
+
+`f32 as f64` is exact (binary32 is a subset of binary64). `f64 as f32` rounds
+to nearest binary32, ties-to-even, with gradual underflow to subnormals/`±0.0`
+and IEEE overflow to `±∞` (never a trap); NaN stays NaN and the sign of zero
+is preserved. Same-type float casts are identity casts. Examples:
+`16777217.0 as f64 as f32` rounds to `16777216.0`; a large finite `f64` such
+as `1e300` cast `as f32` yields `inf`.
+
+### Float to integer conversions
+
+`v as T` for integer target `T` is saturating and total:
+
+* if `v` is NaN, the result is `0`;
+* otherwise let `t = trunc(v)` (toward zero). If `t < min(T)`, the result is
+  `min(T)`; if `t > max(T)`, the result is `max(T)`; otherwise the result is
+  `t` converted to `T`;
+* infinities therefore saturate to `max(T)` for `+∞` and `min(T)` for `-∞`;
+  negative values below the unsigned range saturate to `0`; values in
+  `(-1.0, 1.0)` truncate to `0` (preserving no sign, i.e. integer zero).
+
+Examples: `2.9 as i32` -> `2`; `-2.9 as i32` -> `-2`; `(0.0 / 0.0) as i32` ->
+`0`; `1e30 as i32` -> `2147483647`; `(-1.5) as u64` -> `0`; `(1e30) as i64`
+-> `9223372036854775807`; `(-1e30) as i64` -> `-9223372036854775808`. Casts
+never trap; there is no checked/cast-to-Option.
 
 ## §04.13 Struct and enum values
 
@@ -493,10 +608,11 @@ only through explicit return/drop/ensures steps.
 ## §04.20 Bitwise and shift operators
 
 Binary bitwise `&`, `|`, `^`, shifts `<<`, `>>`, and unary `~` apply to
-integer operands only. Both operands of a binary operator MUST have the same
-integer type after literal resolution (§03.3): mixed `i32`/`i64`/`u32`/`u64`,
-`bool`, `str`, `void`, or aggregates are `E0314` at the operator. Operands are
-evaluated left-to-right (§04.1); bitwise operations never trap.
+integer operands only; any `f32`/`f64` operand is `E0314` at the operator.
+Both operands of a binary operator MUST have the same integer type after
+literal resolution (§03.3): mixed `i32`/`i64`/`u32`/`u64`, `bool`, `str`,
+`void`, or aggregates are `E0314` at the operator. Operands are evaluated
+left-to-right (§04.1); bitwise operations never trap.
 
 ### Bitwise operations
 

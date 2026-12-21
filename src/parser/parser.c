@@ -242,6 +242,8 @@ static bool builtin_type_from_token(TokenKind kind, TypeKind *out) {
     case TK_KW_I64: *out = TY_I64; return true;
     case TK_KW_U32: *out = TY_U32; return true;
     case TK_KW_U64: *out = TY_U64; return true;
+    case TK_KW_F32: *out = TY_F32; return true;
+    case TK_KW_F64: *out = TY_F64; return true;
     case TK_KW_STR: *out = TY_STR; return true;
     case TK_KW_CHAN: *out = TY_CHAN; return true;
     case TK_KW_MUTEX: *out = TY_MUTEX; return true;
@@ -262,6 +264,7 @@ static bool is_type_start_token(const Token *t) {
 static bool is_expr_start_token(const Token *t) {
     switch (t->kind) {
     case TK_INT:
+    case TK_FLOAT:
     case TK_STRING:
     case TK_KW_TRUE:
     case TK_KW_FALSE:
@@ -574,6 +577,15 @@ static Expr *parse_primary(Parser *p, size_t depth) {
         e->kind = EX_INT;
         e->span = t->span;
         e->u.int_lit.value = t->int_value;
+        return e;
+    case TK_FLOAT:
+        advance(p);
+        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
+        memset(e, 0, sizeof(*e));
+        e->kind = EX_FLOAT;
+        e->span = t->span;
+        e->u.float_lit.text = t->str_data;
+        e->u.float_lit.len = t->str_len;
         return e;
     case TK_KW_TRUE:
     case TK_KW_FALSE:

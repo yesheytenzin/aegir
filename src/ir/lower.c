@@ -136,6 +136,10 @@ static void patch(Lower *l, uint32_t idx, uint32_t target) {
     l->code.items[idx].operand = target;
 }
 
+static bool typekind_is_numeric_kind(TypeKind k) {
+    return typekind_is_integer(k) || typekind_is_float(k);
+}
+
 static TypeKind lower_type_kind(const Lower *l, TypeId t) {
     if ((size_t)t >= l->prog->ntypes) {
         lower_fail("type id out of range during lowering");
@@ -282,27 +286,50 @@ static void emit_int_const(Lower *l, TypeId t, bool neg, uint64_t mag) {
     lower_fail("integer constant with non-integer type");
 }
 
+static void emit_float_const(Lower *l, TypeId t, uint64_t bits) {
+    if (t == TID_F32) {
+        if (bits > UINT64_C(0xFFFFFFFF)) {
+            lower_fail("f32 constant bits out of range during lowering");
+        }
+        (void)emit(l, BC_PUSH_F32, 0, bits);
+        return;
+    }
+    if (t == TID_F64) {
+        (void)emit(l, BC_PUSH_F64, 0, bits);
+        return;
+    }
+    lower_fail("floating constant with non-float type");
+}
+
 static BcOp arith_opcode(BinOp op, TypeId t) {
     if (op == BIN_ADD) {
         if (t == TID_I32) return BC_ADD_I32;
         if (t == TID_I64) return BC_ADD_I64;
         if (t == TID_U32) return BC_ADD_U32;
         if (t == TID_U64) return BC_ADD_U64;
+        if (t == TID_F32) return BC_ADD_F32;
+        if (t == TID_F64) return BC_ADD_F64;
     } else if (op == BIN_SUB) {
         if (t == TID_I32) return BC_SUB_I32;
         if (t == TID_I64) return BC_SUB_I64;
         if (t == TID_U32) return BC_SUB_U32;
         if (t == TID_U64) return BC_SUB_U64;
+        if (t == TID_F32) return BC_SUB_F32;
+        if (t == TID_F64) return BC_SUB_F64;
     } else if (op == BIN_MUL) {
         if (t == TID_I32) return BC_MUL_I32;
         if (t == TID_I64) return BC_MUL_I64;
         if (t == TID_U32) return BC_MUL_U32;
         if (t == TID_U64) return BC_MUL_U64;
+        if (t == TID_F32) return BC_MUL_F32;
+        if (t == TID_F64) return BC_MUL_F64;
     } else if (op == BIN_DIV) {
         if (t == TID_I32) return BC_DIV_I32;
         if (t == TID_I64) return BC_DIV_I64;
         if (t == TID_U32) return BC_DIV_U32;
         if (t == TID_U64) return BC_DIV_U64;
+        if (t == TID_F32) return BC_DIV_F32;
+        if (t == TID_F64) return BC_DIV_F64;
     } else if (op == BIN_MOD) {
         if (t == TID_I32) return BC_MOD_I32;
         if (t == TID_I64) return BC_MOD_I64;
@@ -334,13 +361,21 @@ static BcOp arith_opcode(BinOp op, TypeId t) {
         if (t == TID_U32) return BC_SHR_U32;
         if (t == TID_U64) return BC_SHR_U64;
     }
-    lower_fail("invalid integer operator");
+    lower_fail("invalid arithmetic operator");
     return BC_NOP;
 }
 
 static BcOp rel_opcode(BinOp op, TypeId t) {
     bool is_signed = (t == TID_I32 || t == TID_I64);
     bool is_32 = (t == TID_I32 || t == TID_U32);
+    if (t == TID_F32 || t == TID_F64) {
+        bool f32 = (t == TID_F32);
+        if (op == BIN_LT) return f32 ? BC_LT_F32 : BC_LT_F64;
+        if (op == BIN_LE) return f32 ? BC_LE_F32 : BC_LE_F64;
+        if (op == BIN_GT) return f32 ? BC_GT_F32 : BC_GT_F64;
+        if (op == BIN_GE) return f32 ? BC_GE_F32 : BC_GE_F64;
+        lower_fail("invalid float relational operator");
+    }
     if (op == BIN_LT) {
         if (is_signed) return is_32 ? BC_LT_I32 : BC_LT_I64;
         return is_32 ? BC_LT_U32 : BC_LT_U64;
@@ -368,6 +403,8 @@ static BcOp eq_opcode(BinOp op, TypeId t) {
     if (t == TID_U64) return is_eq ? BC_EQ_U64 : BC_NE_U64;
     if (t == TID_BOOL) return is_eq ? BC_EQ_BOOL : BC_NE_BOOL;
     if (t == TID_STR) return is_eq ? BC_EQ_STR : BC_NE_STR;
+    if (t == TID_F32) return is_eq ? BC_EQ_F32 : BC_NE_F32;
+    if (t == TID_F64) return is_eq ? BC_EQ_F64 : BC_NE_F64;
     lower_fail("invalid equality operand type");
 }
 
@@ -467,6 +504,14 @@ static void lower_expr(Lower *l, Expr *e) {
                        e->int_const_mag);
         return;
     }
+    if (e->has_float_const) {
+        if ((size_t)e->resolved_type >= l->prog->ntypes &&
+            e->resolved_type != TID_INVALID) {
+            lower_fail("float constant expression has no resolved type");
+        }
+        emit_float_const(l, e->resolved_type, e->float_const_bits);
+        return;
+    }
     if (e->is_const) {
         if (e->const_kind == CONST_BOOL) {
             emit_push_bool(l, e->const_bool);
@@ -483,6 +528,8 @@ static void lower_expr(Lower *l, Expr *e) {
     switch (e->kind) {
     case EX_INT:
         lower_fail("integer literal was not annotated as a constant");
+    case EX_FLOAT:
+        lower_fail("floating-point literal was not annotated as a constant");
     case EX_BOOL:
         emit_push_bool(l, e->u.bool_lit.value);
         break;
@@ -626,6 +673,10 @@ static void lower_expr(Lower *l, Expr *e) {
                 (void)emit(l, BC_NEG_I32, 0, 0);
             } else if (e->resolved_type == TID_I64) {
                 (void)emit(l, BC_NEG_I64, 0, 0);
+            } else if (e->resolved_type == TID_F32) {
+                (void)emit(l, BC_NEG_F32, 0, 0);
+            } else if (e->resolved_type == TID_F64) {
+                (void)emit(l, BC_NEG_F64, 0, 0);
             } else {
                 lower_fail("unary minus with invalid resolved type");
             }
@@ -715,21 +766,25 @@ static void lower_expr(Lower *l, Expr *e) {
                     op == BIN_BITAND || op == BIN_BITOR ||
                     op == BIN_BITXOR || op == BIN_SHL || op == BIN_SHR) {
                     if (acc_ty != rhs_ty ||
+                        !typekind_is_numeric_kind(lower_type_kind(l, acc_ty))) {
+                        lower_fail("numeric chain type mismatch");
+                    }
+                    if (op == BIN_MOD &&
                         !typekind_is_integer(lower_type_kind(l, acc_ty))) {
-                        lower_fail("integer chain type mismatch");
+                        lower_fail("modulo chain requires integer operands");
                     }
                     (void)emit(l, arith_opcode(op, acc_ty), 0, 0);
                 } else if (op == BIN_LT || op == BIN_LE || op == BIN_GT ||
                            op == BIN_GE) {
                     if (acc_ty != rhs_ty ||
-                        !typekind_is_integer(lower_type_kind(l, acc_ty))) {
+                        !typekind_is_numeric_kind(lower_type_kind(l, acc_ty))) {
                         lower_fail("relational chain type mismatch");
                     }
                     (void)emit(l, rel_opcode(op, acc_ty), 0, 0);
                     acc_ty = TID_BOOL;
                 } else if (op == BIN_EQ || op == BIN_NE) {
                     if (acc_ty != rhs_ty ||
-                        (!typekind_is_integer(lower_type_kind(l, acc_ty)) &&
+                        (!typekind_is_numeric_kind(lower_type_kind(l, acc_ty)) &&
                          acc_ty != TID_BOOL && acc_ty != TID_STR)) {
                         lower_fail("equality chain type mismatch");
                     }
@@ -813,8 +868,8 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
     uint32_t temp = st->u.assign.temp_slot;
     uint32_t temp2 = st->u.assign.temp_slot2;
     BcOp aop = arith_opcode(st->u.assign.op, target_type);
-    if (!typekind_is_integer(lower_type_kind(l, target_type))) {
-        lower_fail("compound assignment target is not an integer");
+    if (!typekind_is_numeric_kind(lower_type_kind(l, target_type))) {
+        lower_fail("compound assignment target is not numeric");
     }
     if (target->kind == EX_VAR) {
         uint32_t slot = target->local_slot;

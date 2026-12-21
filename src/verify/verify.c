@@ -4466,6 +4466,8 @@ static bool type_ffi_safe_prog(const Program *prog, TypeId t) {
     case TY_I64:
     case TY_U32:
     case TY_U64:
+    case TY_F32:
+    case TY_F64:
         return true;
     case TY_STRUCT: {
         size_t i;
@@ -4480,7 +4482,8 @@ static bool type_ffi_safe_prog(const Program *prog, TypeId t) {
             }
             fk = prog->types[ft].kind;
             if (!(fk == TY_BOOL || fk == TY_I32 || fk == TY_I64 ||
-                  fk == TY_U32 || fk == TY_U64)) {
+                  fk == TY_U32 || fk == TY_U64 || fk == TY_F32 ||
+                  fk == TY_F64)) {
                 return false;
             }
         }

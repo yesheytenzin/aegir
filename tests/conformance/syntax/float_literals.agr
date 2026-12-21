@@ -1,0 +1,34 @@
+// test: floating-point literal syntax, underscores, exponents, and field access
+// expect: 0
+// expect: 1.5
+// expect: 1000.25
+// expect: 100
+// expect: 150
+// expect: 602.21407599999998
+// expect: 2.5
+struct S { f64 x; }
+i32 main() {
+    f32 a = 0.0;
+    f64 b = 1.5;
+    f64 c = 1_000.25;
+    f64 d = 1e2;
+    f64 e = 1.5E2;
+    f64 f = 6.022_140_76e2;
+    S s = S { x: 2.5 };
+    f64 g = s.x;
+    print_f32(a);
+    print_nl();
+    print_f64(b);
+    print_nl();
+    print_f64(c);
+    print_nl();
+    print_f64(d);
+    print_nl();
+    print_f64(e);
+    print_nl();
+    print_f64(f);
+    print_nl();
+    print_f64(g);
+    print_nl();
+    return 0;
+}

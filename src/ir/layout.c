@@ -39,10 +39,18 @@ bool layout_type(const BcModule *mod, TypeId id, TypeLayout *out) {
         out->size = AEGIR_LAYOUT_I32_SIZE;
         out->align = AEGIR_LAYOUT_I32_ALIGN;
         return true;
+    case TY_F32:
+        out->size = AEGIR_LAYOUT_F32_SIZE;
+        out->align = AEGIR_LAYOUT_F32_ALIGN;
+        return true;
     case TY_I64:
     case TY_U64:
         out->size = AEGIR_LAYOUT_I64_SIZE;
         out->align = AEGIR_LAYOUT_I64_ALIGN;
+        return true;
+    case TY_F64:
+        out->size = AEGIR_LAYOUT_F64_SIZE;
+        out->align = AEGIR_LAYOUT_F64_ALIGN;
         return true;
     case TY_STR:
         out->size = AEGIR_LAYOUT_STR_SIZE;

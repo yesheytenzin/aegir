@@ -20,8 +20,8 @@ type-inference binding syntax.
   block comments (`E0103` if unterminated).
 * Identifiers are ASCII `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, max 255
   bytes (`E0105`); `_` alone is valid.
-* **34 reserved keywords:** `void bool i32 i64 u32 u64 str chan mutex atomic`,
-  `true false`, `if else while for return break continue`,
+* **36 reserved keywords:** `void bool i32 i64 u32 u64 f32 f64 str chan mutex
+  atomic`, `true false`, `if else while for return break continue`,
   `struct enum match mut as`, `extern spawn`, `drop unchecked`,
   `requires ensures invariant decreases`, `import const`.
   `Thread` and `buf` are predeclared type identifiers (not keywords);
@@ -30,12 +30,19 @@ type-inference binding syntax.
 * Integer literals are decimal `[0-9](_?[0-9])*`, value `0..2^64-1` (`E0106`),
   contextually typed with range checks (`E0317`); unary `-` on a literal folds
   before range check so `-9223372036854775808` fits `i64`.
+* Floating-point literals are decimal digits with either a fractional part
+  (`.` followed by a digit) and/or an exponent (`e`/`E`, optional sign,
+  digits), with underscores only between digits: `1.5`, `1_000.25`, `1e10`,
+  `1.5E-3`. There is no suffix, hex float, or literal `nan`/`inf`; `.` remains
+  field access (`p.x`, `1.x` is not a float). Literals are contextually typed
+  to `f32`/`f64` with round-to-nearest-even; overflow to infinity or nonzero
+  underflow to zero is `E0353`; `-0.0` is negative zero (`spec/01.11`).
 * Boolean literals are `true`/`false`. String literals use double quotes with
   escapes `\n \t \\ \" \0`; max decoded length 65,535 bytes (`E0107`), raw
   newlines/controls or bad escapes are `E0102`/`E0104`/`E0101`.
 * Punctuation/operators: `( ) { } [ ] ; , . : :: = => + - * / % ! ~ == != < <= > >= && || & | ^ << >> ? @`,
   plus compound-assignment operators `+= -= *= /= %= &= |= ^= <<= >>=`.
-  No `++`, `--`, `->`, `:=`, `&&=`, `||=`, `>>>`, or float tokens. Generic
+  No `++`, `--`, `->`, `:=`, `&&=`, `||=`, or `>>>`. Generic
   arguments use `[...]` (`Vec[Vec[i32]]`), so `>>` is always a shift token and
   never needs angle-bracket splitting.
 * Limits: file 16 MiB, block/statement/expression depth 256, 255 parameters,
@@ -72,6 +79,7 @@ M4 additions (unchanged in M5) are explained in `spec/02-grammar.md` §02.10.
 |---|---|
 | `void` | function return only (`E0319` elsewhere) |
 | `bool`, `i32`, `i64`, `u32`, `u64` | Copy scalars; no implicit conversions; signed overflow and invalid shift counts trap `R0002`, unsigned arithmetic wraps; bitwise ops `& \| ^ ~` use two's-complement bits (§04.20) |
+| `f32`, `f64` | IEEE-754 binary32/binary64 Copy Send scalars; contextual decimal literals, `+ - * /`, unary `-`, comparisons; division by zero yields IEEE inf/NaN and never traps; no `%`/bitwise/logical ops; `==`/`!=`/ordering follow IEEE NaN and signed-zero rules (§03.20, §04.6) |
 | `str` | immutable byte string (len 0..65,535), Copy; operations via builtins |
 | `chan`, `mutex`, `atomic` | Copy Send/Share concurrency handles |
 | `Thread` | predeclared move-only, non-Send thread handle (not storable in aggregates) |
@@ -84,12 +92,16 @@ M4 additions (unchanged in M5) are explained in `spec/02-grammar.md` §02.10.
 * Struct fields and enum payloads may be nested aggregates/arrays/generic
   types but not by-value recursive (`E0328`/`E0343`), `void` (`E0319`),
   references (`E0327`), or `Thread` (`E0343`).
-* Casts `x as T` truncate/extend integers or convert `bool` to integer; no
-  strings/aggregates; casts never trap (`E0324` for invalid source/target).
-  An untyped integer literal cast uses the target type when its value fits,
-  otherwise the `i32` default (so `-1 as u32` -> `4294967295`).
-* `==`/`!=` work on integers and bools; `<` etc are integer-only; `str`
-  equality uses `str_eq`; structs/enums/arrays have no equality operators.
+* Casts `x as T` are total and never trap (`E0324` for invalid source/target):
+  integer/bool bit extension/truncation (untyped literal uses target if it
+  fits, else `i32`), bool/integer -> `f32`/`f64` (round-to-nearest-even),
+  `f32` <-> `f64`, and `f32`/`f64` -> integer (truncate toward zero, clamp to
+  target range, NaN -> 0). No strings/aggregates.
+* `==`/`!=` work on integers, floats, bools, and strings; `< <= > >=` work on
+  integers and floats; float NaN is unequal to everything (ordered comparisons
+  false), and `-0.0 == 0.0`; `str` equality uses `str_eq`; structs/enums/arrays
+  have no equality operators. No implicit conversion between `f32`/`f64` or
+  integers/floats (`E0314`).
 
 ### Generics
 
@@ -143,15 +155,19 @@ const READY: bool = LIMIT > 0 && NAME == "aegir";
 * Postfix `.field` and `[index]` in any chain (`a.b[i].c`), auto-dereferencing
   references for field access. Arrays index with an `i64` (`E0344` otherwise);
   out-of-range traps `R0010`.
-* Unary `-` (signed ints/literals), `!` (bool), `~` (integer bitwise
-  complement), `*` (reference deref of a reference variable or
+* Unary `-` (signed ints/literals and `f32`/`f64`; flips the float sign bit
+  including `-0.0`), `!` (bool), `~` (integer bitwise complement; floats are
+  `E0314`), `*` (reference deref of a reference variable or
   reference-returning call), `&`/`&mut` (borrow a local for a call or
   reference-local initializer).
 * Binary precedence (high to low): postfix, unary, `as`, `* / %`, `+ -`,
   `<< >>`, `&`, `^`, `|`, `< <= > >=`, `== !=`, `&&`, `||`. All evaluation is
-  left-to-right. Bitwise `& | ^ ~` operate on two's-complement bits without
-  trapping; `<<` discards high bits, signed `>>` is arithmetic, unsigned `>>`
-  is logical, and a shift count outside `0..width-1` traps `R0002`.
+  left-to-right. `+ - * /` also apply to `f32`/`f64` with IEEE semantics
+  (including non-trapping division by zero and canonical NaN); `%`, bitwise,
+  and shifts require matching integer types. Bitwise `& | ^ ~` operate on
+  two's-complement bits without trapping; `<<` discards high bits, signed `>>`
+  is arithmetic, unsigned `>>` is logical, and a shift count outside
+  `0..width-1` traps `R0002`.
 * Array literals `[e0, e1, ...]` require an expected `T[N]` context with the
   same length (`E0344` otherwise).
 * Assignment is a statement, not an expression; targets are locals, field
@@ -204,9 +220,10 @@ i32 main() {
   functions must structurally guarantee a return (`E0312`; `while`/`for`
   never guarantee it).
 * Assignments (`lvalue = expr;`) and compound assignments (`lvalue += expr;`,
-  `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`; integer targets
-  only, with §04.6/§04.20 trap rules), expression statements (`expr;`), and
-  empty `;` complete the statement set.
+  `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`; `f32`/`f64` targets
+  allow only `+= -= *= /=`, integer targets allow all with §04.6/§04.20 trap
+  rules), expression statements (`expr;`), and empty `;` complete the statement
+  set.
 
 ### Contracts
 
@@ -240,8 +257,9 @@ support; single-file programs need no manifest. See
 
 ## Memory model, concurrency, FFI
 
-* **Copy types:** scalars, `str`, `chan`/`mutex`/`atomic`/`buf`, fixed arrays
-  of Copy scalars, references. **Move-only:** structs, enums, `Thread`.
+* **Copy types:** scalars (including `f32`/`f64`), `str`,
+  `chan`/`mutex`/`atomic`/`buf`, fixed arrays of Copy scalars, references.
+  **Move-only:** structs, enums, `Thread`.
   Moving transfers ownership; use-after-move is `E0401`.
 * **References:** `&T`/`&mut T` may be function parameters, lexically scoped
   locals (`&i32 r = &x;`), or non-escaping returns (`&i32 f(&i32 p) { return
@@ -264,9 +282,9 @@ support; single-file programs need no manifest. See
   Send/Share handles (`spec/concurrency.md` §10). Non-Send `spawn` arguments
   are `E0332`.
 * **FFI:** `extern "C" Type name(params);` accepts only value-compatible
-  types (`bool`/integers, flat such structs, optional void return) under the
-  native backend; VM calls trap `R0005`; invalid signatures are `E0330`
-  (`spec/ffi.md` §11).
+  types (`bool`/integers/`f32`/`f64`, flat such structs, optional void return)
+  under the native backend (`f32`->`float`, `f64`->`double`); VM calls trap
+  `R0005`; invalid signatures are `E0330` (`spec/ffi.md` §11).
 
 ## Standard library
 
@@ -332,7 +350,32 @@ Module constants (`const NAME: Type = expr;`) are described above under
 Module constants; mutable global variables, block-scope constants, and
 non-extern prototypes remain deferred (`E0204`).
 
-Still deferred: trait/interface constraints and methods, non-Copy generic
-collections, reference fields/payloads and aggregate reference storage, raw
-pointer/string/slice/callback FFI, ownership transfer, generic concurrency
-payloads, and scoped threads.
+## Float additions
+
+IEEE-754 `f32`/`f64` are accepted across the host stack (VM, reference
+interpreter, native C backend):
+
+* **Types and literals:** `f32` and `f64` are Copy Send scalars valid in
+  locals, parameters, returns, struct fields, enum payloads, fixed arrays,
+  references, generic type arguments, and `slot_load`/`slot_store`; layout is
+  4/4 and 8/8 bytes and FFI maps them to C `float`/`double`. Decimal float
+  literals are contextually typed with round-to-nearest-even and `E0353` on
+  overflow/underflow-to-zero; there are no implicit conversions (`E0314`).
+* **Operations and runtime:** `+ - * /`, unary `-`, `== != < <= > >=` (NaN
+  unequal/false, `-0.0 == 0.0`), and compound `+= -= *= /=`. Division by zero
+  yields IEEE `±inf`/NaN and never traps; `0.0/0.0` is NaN; `-0.0` prints
+  `-0`. `print_f32`/`print_f64` print canonical `nan`/`inf`/`-inf`/`-0` or
+  `%.9g`/`%.17g` text (§04.4). Optimizer constant folding preserves IEEE
+  NaN/-0/inf/division semantics and never elides float identities.
+* **Casts:** bool/integer/float -> integer/float with total semantics:
+  round-to-nearest integer->float, exact `f32`<->`f64`/overflow-to-inf,
+  truncating saturating float->integer with NaN -> 0 (§04.12).
+* **Excluded:** floats are rejected in contract clauses (`E0333`), and the
+  bootstrap subset compiler continues to exclude them (`spec/bootstrap.md`
+  §19.1). `%`/bitwise/shift/logical operators reject float operands (`E0314`).
+
+Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, trait/interface
+constraints and methods, non-Copy generic collections, reference
+fields/payloads and aggregate reference storage, raw pointer/string/slice/
+callback FFI, ownership transfer, generic concurrency payloads, and scoped
+threads.

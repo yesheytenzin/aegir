@@ -1,0 +1,49 @@
+// test: float compound assignment on locals, fields, arrays, and references
+// expect: 1.625
+// expect: 0.300000012
+// expect: 1.5
+// expect: 6
+// expect: 1.5
+// expect: 0.5
+// expect: 7.5
+// expect: inf
+struct S { f64 v; f32 f; }
+void bump(&mut f64 p, f64 d) {
+    *p += d;
+}
+i32 main() {
+    f64 x = 1.5;
+    x += 2.25;
+    x -= 0.5;
+    x *= 2.0;
+    x /= 4.0;
+    print_f64(x);
+    print_nl();
+    f32 y = 0.1;
+    y += 0.2;
+    print_f32(y);
+    print_nl();
+    S s = S { v: 1.0, f: 2.0 };
+    s.v += 0.5;
+    s.f *= 3.0;
+    print_f64(s.v);
+    print_nl();
+    print_f32(s.f);
+    print_nl();
+    f64[2] arr = [1.0, 2.0];
+    arr[1] /= 4.0;
+    arr[0] += arr[1];
+    print_f64(arr[0]);
+    print_nl();
+    print_f64(arr[1]);
+    print_nl();
+    f64 z = 5.0;
+    bump(&mut z, 2.5);
+    print_f64(z);
+    print_nl();
+    f32 q = 1.0;
+    q /= 0.0;
+    print_f32(q);
+    print_nl();
+    return 0;
+}

@@ -1,0 +1,103 @@
+// test: IEEE f32/f64 arithmetic, NaN, signed zero, infinity, and comparisons
+// expect: 3.75
+// expect: -0.75
+// expect: 3.375
+// expect: 0.66666666666666663
+// expect: -1.5
+// expect: 0.300000012
+// expect: 0.30000000000000004
+// expect: 16777216
+// expect: inf
+// expect: -inf
+// expect: nan
+// expect: -inf
+// expect: -0
+// expect: 0
+// expect: -0
+// expect: -0
+// expect: true
+// expect: false
+// expect: false
+// expect: true
+// expect: false
+// expect: false
+// expect: false
+// expect: false
+// expect: true
+// expect: true
+// expect: -2.5
+// expect: 0
+i32 main() {
+    f64 a = 1.5;
+    f64 b = 2.25;
+    print_f64(a + b);
+    print_nl();
+    print_f64(a - b);
+    print_nl();
+    print_f64(a * b);
+    print_nl();
+    print_f64(a / b);
+    print_nl();
+    print_f64(-a);
+    print_nl();
+    f32 x = 0.1;
+    f32 y = 0.2;
+    print_f32(x + y);
+    print_nl();
+    f64 xd = 0.1;
+    f64 yd = 0.2;
+    print_f64(xd + yd);
+    print_nl();
+    f32 big = 16777216.0;
+    print_f32(big + 1.0);
+    print_nl();
+    f64 one = 1.0;
+    f64 zero = 0.0;
+    f64 nzero = -0.0;
+    f64 inf = one / zero;
+    f64 ninf = -one / zero;
+    f64 nan = zero / zero;
+    print_f64(inf);
+    print_nl();
+    print_f64(ninf);
+    print_nl();
+    print_f64(nan);
+    print_nl();
+    print_f64(1.0 / nzero);
+    print_nl();
+    print_f64(nzero);
+    print_nl();
+    print_f64(0.0);
+    print_nl();
+    print_f64(-1.0 * 0.0);
+    print_nl();
+    print_f64(0.0 / -1.0);
+    print_nl();
+    print_bool(-0.0 == 0.0);
+    print_nl();
+    print_bool(-0.0 < 0.0);
+    print_nl();
+    print_bool(nan == nan);
+    print_nl();
+    print_bool(nan != nan);
+    print_nl();
+    print_bool(nan < 1.0);
+    print_nl();
+    print_bool(nan <= 1.0);
+    print_nl();
+    print_bool(nan > 1.0);
+    print_nl();
+    print_bool(nan >= 1.0);
+    print_nl();
+    print_bool(inf > 1.0e300);
+    print_nl();
+    print_bool(ninf < -1.0e300);
+    print_nl();
+    f64 neg = -2.5;
+    print_f64(neg);
+    print_nl();
+    f32 tiny = 1e-45;
+    print_f32(tiny / 2.0);
+    print_nl();
+    return 0;
+}

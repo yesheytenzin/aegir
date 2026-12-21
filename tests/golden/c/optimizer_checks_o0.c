@@ -10,16 +10,18 @@
 
 typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;
 _Static_assert(sizeof(ag_str) == 16u, "ag_str layout");
-_Static_assert(AEGIR_RT_ABI_VERSION == 4u, "runtime ABI");
+_Static_assert(AEGIR_RT_ABI_VERSION == 5u, "runtime ABI");
 typedef struct ag_slot_bool { bool v; } ag_slot_bool;
 typedef struct ag_slot_i32 { int32_t v; } ag_slot_i32;
 typedef struct ag_slot_i64 { int64_t v; } ag_slot_i64;
 typedef struct ag_slot_u32 { uint32_t v; } ag_slot_u32;
 typedef struct ag_slot_u64 { uint64_t v; } ag_slot_u64;
+typedef struct ag_slot_f32 { float v; } ag_slot_f32;
+typedef struct ag_slot_f64 { double v; } ag_slot_f64;
 typedef struct ag_slot_str { ag_str v; } ag_slot_str;
 
-typedef struct ag_ty_12 { int32_t d[4]; } ag_ty_12;
-_Static_assert(sizeof(ag_ty_12) == 16u, "array layout");
+typedef struct ag_ty_14 { int32_t d[4]; } ag_ty_14;
+_Static_assert(sizeof(ag_ty_14) == 16u, "array layout");
 
 typedef union ag_val {
     bool b;
@@ -27,6 +29,8 @@ typedef union ag_val {
     int64_t i64;
     uint32_t u32;
     uint64_t u64;
+    float f32;
+    double f64;
     ag_str str;
     void *ptr;
     RtChan *chan;
@@ -34,7 +38,7 @@ typedef union ag_val {
     RtAtomic *atomic;
     RtThread *thread;
     RtBuf *buf;
-    ag_ty_12 a12;
+    ag_ty_14 a14;
 } ag_val;
 
 
@@ -75,7 +79,7 @@ static int32_t ag_fn_1(void) {
     rt_frame_enter("main", "tests/golden/inputs/optimizer_checks.agr");
     ag_val ag_s[4] = {0};
     (void)ag_s;
-    ag_ty_12 ag_l0 = {0};
+    ag_ty_14 ag_l0 = {0};
     (void)ag_l0;
     int64_t ag_l1 = {0};
     (void)ag_l1;
@@ -84,21 +88,21 @@ static int32_t ag_fn_1(void) {
     ag_s[1].i32 = rt_bits_i32(0x00000002U);
     ag_s[2].i32 = rt_bits_i32(0x00000003U);
     ag_s[3].i32 = rt_bits_i32(0x00000004U);
-    { ag_ty_12 ag_t = {0};
+    { ag_ty_14 ag_t = {0};
       ag_t.d[0] = ag_s[0].i32;
       ag_t.d[1] = ag_s[1].i32;
       ag_t.d[2] = ag_s[2].i32;
       ag_t.d[3] = ag_s[3].i32;
-      ag_s[0].a12 = ag_t; }
-    ag_l0 = ag_s[0].a12;
+      ag_s[0].a14 = ag_t; }
+    ag_l0 = ag_s[0].a14;
 #line 9 "tests/golden/inputs/optimizer_checks.agr"
     ag_s[0].i64 = rt_bits_i64(UINT64_C(0x0000000000000002));
     ag_l1 = ag_s[0].i64;
 #line 10 "tests/golden/inputs/optimizer_checks.agr"
-    ag_s[0].a12 = ag_l0;
+    ag_s[0].a14 = ag_l0;
     ag_s[1].i64 = ag_l1;
     rt_set_loc(10, 28);
-    { ag_ty_12 ag_t = ag_s[0].a12; int64_t ag_i = ag_s[1].i64; if (ag_i < 0 || (uint64_t)ag_i >= 4u) rt_trap(RT_TRAP_R0010); ag_s[0].i32 = ag_t.d[ag_i]; }
+    { ag_ty_14 ag_t = ag_s[0].a14; int64_t ag_i = ag_s[1].i64; if (ag_i < 0 || (uint64_t)ag_i >= 4u) rt_trap(RT_TRAP_R0010); ag_s[0].i32 = ag_t.d[ag_i]; }
     { uint64_t ag_raw = 0;
       ag_raw = (uint64_t)(int64_t)ag_s[0].i32;
       ag_s[0].i64 = rt_bits_i64(ag_raw); }

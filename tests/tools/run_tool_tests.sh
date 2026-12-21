@@ -259,7 +259,7 @@ d = json.load(open(sys.argv[1]))
 assert d["schema_version"] == 1
 assert d["format"] == "aegir-proof-certificate"
 assert d["compiler_version"] == open("VERSION").read().strip()
-assert d["ir_version"] == 6
+assert d["ir_version"] == 7
 sha = d["ir_sha256"]
 assert isinstance(sha, str) and len(sha) == 64
 assert all(c in "0123456789abcdef" for c in sha)
@@ -463,6 +463,19 @@ else
     fail fmt-bitwise-idempotent-same "$(cat "$TMP/bitwise.agr")"
 fi
 check_rc fmt-bitwise-clean 0 "$LANG_BIN" fmt --check "$TMP/bitwise.agr"
+printf 'i32 main(){f32 a=1.5e2;f64 b=1_000.25;f64 c=-b/a;print_f64(c);print_nl();return 0;}\n' > "$TMP/float.agr"
+check_rc fmt-float 0 "$LANG_BIN" fmt "$TMP/float.agr"
+cp "$TMP/float.agr" "$TMP/float1.agr"
+check_rc fmt-float-idempotent 0 "$LANG_BIN" fmt "$TMP/float.agr"
+if cmp -s "$TMP/float.agr" "$TMP/float1.agr" && \
+   grep -q 'f32 a = 1.5e2;' "$TMP/float.agr" && \
+   grep -q 'f64 b = 1_000.25;' "$TMP/float.agr" && \
+   grep -q 'f64 c = -b / a;' "$TMP/float.agr"; then
+    pass fmt-float-idempotent-same
+else
+    fail fmt-float-idempotent-same "$(cat "$TMP/float.agr")"
+fi
+check_rc fmt-float-clean 0 "$LANG_BIN" fmt --check "$TMP/float.agr"
 for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
     if ! "$LANG_BIN" fmt --check "$f" >/dev/null 2>&1; then fail fmt-corpus-clean "$f"; fi
 done

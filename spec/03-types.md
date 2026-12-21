@@ -21,13 +21,15 @@ declarations with the same name in the type namespace collide with `E0302`).
 | `i64` | signed 64-bit integer | −9,223,372,036,854,775,808 .. 9,223,372,036,854,775,807; Copy |
 | `u32` | unsigned 32-bit integer | 0 .. 4,294,967,295; Copy |
 | `u64` | unsigned 64-bit integer | 0 .. 18,446,744,073,709,551,615; Copy |
+| `f32` | IEEE-754 binary32 float | finite/subnormal/±0/±infinity/NaN; round-to-nearest-even; Copy; §03.20, §04.6 |
+| `f64` | IEEE-754 binary64 float | finite/subnormal/±0/±infinity/NaN; round-to-nearest-even; Copy; §03.20, §04.6 |
 | `str` | immutable byte string | byte sequence of length 0 .. 65,535; Copy; allocates only via `str_concat`/`str_slice` |
 | `chan` | channel handle | Copy Send/Share handle carrying `i64` messages (§10.2) |
 | `mutex` | mutex handle | Copy Send/Share OS mutex handle (§10.3) |
 | `atomic` | atomic i64 handle | Copy Send/Share sequentially consistent 64-bit atomic (§10.3) |
 | `Thread` | thread join handle | predeclared type name (not a keyword); move-only, not Send, consumed by `join`/`detach` (§10.1) |
 | `buf` | runtime slot buffer handle | predeclared type name (not a keyword); Copy handle (not Send) created by `buf_new`, used by `collections` (§03.17, §07.7) |
-| `T[N]` | fixed-length array | N in 1..65,536; element type must be a Copy scalar (`bool`/integers/`str`), never `void`, arrays, references, `Thread`, or user aggregates (`E0343`); Copy value; §03.15 |
+| `T[N]` | fixed-length array | N in 1..65,536; element type must be a Copy scalar (`bool`/integers/`f32`/`f64`/`str`), never `void`, arrays, references, `Thread`, or user aggregates (`E0343`); Copy value; §03.15 |
 | `struct Name { ... }` | user-defined product type | fields may be Copy scalars, nested structs/enums, and fixed arrays of those; move-only (§07.1); generic definitions §03.16 |
 | `enum Name { ... }` | user-defined sum type | variants with zero or more payload entries of any non-void value type except `Thread`; move-only (§07.1); generic definitions §03.16 |
 | `Option[T]`, `Result[T, E]` | prelude generic enums | defined in `stdlib/prelude.agr` and auto-imported (§14.2, §18.1) |
@@ -37,7 +39,8 @@ declarations with the same name in the type namespace collide with `E0302`).
 * All four integer types have two's-complement representation when stored and
   when passed to functions. Arithmetic semantics are defined in §04.6 (signed
   overflow traps; unsigned arithmetic wraps modulo `2^N`); bitwise and shift
-  semantics are defined in §04.20.
+  semantics are defined in §04.20. `f32`/`f64` are IEEE-754 binary32/binary64
+  values whose operations never trap; semantics are in §03.20 and §04.6.
 * **Field and payload types:** M4 allows nested structs/enums, arrays, and
   generic instantiations in fields and payloads (recursive-by-value
   aggregates are rejected with `E0328`; `Thread` is rejected with `E0343`).
@@ -45,9 +48,9 @@ declarations with the same name in the type namespace collide with `E0302`).
   (`E0327`). Arrays may only have Copy scalar element types (§03.15); array
   fields therefore have Copy-scalar elements. A drop-managed type cannot be
   stored directly or transitively in fields/payloads (`E0349`).
-* **Copy vs move types:** `bool`, all integer types, `str`, `chan`, `mutex`,
-  `atomic`, `buf`, fixed arrays of Copy scalars, and reference view types are
-  Copy for ownership purposes; `Thread` is move-only, and structs and enums
+* **Copy vs move types:** `bool`, all integer types, `f32`, `f64`, `str`,
+  `chan`, `mutex`, `atomic`, `buf`, fixed arrays of Copy scalars, and reference
+  view types are Copy for ownership purposes; `Thread` is move-only, and structs and enums
   are move-only regardless of field types. A `str` copy shares immutable
   bytes; a reference view may be bound to a lexically scoped local, passed to a
   reference parameter, or returned only under the non-escaping rules of §07.2,
@@ -63,10 +66,11 @@ declarations with the same name in the type namespace collide with `E0302`).
   applies only to non-generic structs whose fields are C-compatible (`E0351`,
   §11.4).
 * **No implicit conversions** between any types, including integer
-  widths/signedness, `bool`/integers, `str`, references, and user types.
-  Explicit `as` casts are defined only for integer/bool sources to integer
-  targets (§03.10). There is no truthiness: only `bool` is accepted where a
-  condition or logical operand is required.
+  widths/signedness, `f32`/`f64`, integers/floats, `bool`/numbers, `str`,
+  references, and user types. Explicit `as` casts are defined for
+  bool/integer/float scalar sources to integer/float targets (§03.10). There
+  is no truthiness: only `bool` is accepted where a condition or logical
+  operand is required.
 * Unknown type names in any type position are `E0303` at the type token.
   Reference types outside parameters, local declarations, and function return
   types (struct fields, enum payloads, cast targets, generic type arguments)
@@ -78,7 +82,7 @@ declarations with the same name in the type namespace collide with `E0302`).
 
 ## §03.2 Built-in function signatures
 
-Thirty-nine builtin functions are predeclared in the function namespace
+Forty-three builtin functions are predeclared in the function namespace
 (§06.6):
 
 | Name | Parameters | Return |
@@ -87,6 +91,8 @@ Thirty-nine builtin functions are predeclared in the function namespace
 | `print_i64` | `i64` | `void` |
 | `print_u32` | `u32` | `void` |
 | `print_u64` | `u64` | `void` |
+| `print_f32` | `f32` | `void` |
+| `print_f64` | `f64` | `void` |
 | `print_str` | `str` | `void` |
 | `print_bool` | `bool` | `void` |
 | `print_nl` | none | `void` |
@@ -132,38 +138,54 @@ call (so `&mut` rules of §07.2 apply). Builtins are functions, not values:
 they cannot be assigned, passed, or used as expressions except as the callee
 of a `call_expr`.
 
-## §03.3 Typing rules and untyped integer literals
+## §03.3 Typing rules and untyped literals
 
-An integer literal token has no intrinsic width or signedness. During type
-checking, expressions are typed by two mutually recursive functions:
+An integer or floating-point literal token has no intrinsic width or
+signedness. During type checking, expressions are typed by two mutually
+recursive functions:
 
 * `synth(e)` returns either a real type, the pseudo-type **`IntLit(n)`** for an
-  untyped integer literal expression with mathematical value `n`, or
-  **`Untyped`** for a composite expression made only of untyped integer
-  literals (such as `1 + 2`), or reports the indicated diagnostic.
+  untyped integer literal expression with mathematical value `n`,
+  **`FloatLit(lexeme, sign)`** for an untyped floating-point literal expression
+  with normalized decimal lexeme and folded sign, **`Untyped`** for a
+  composite expression made only of untyped integer literals (such as
+  `1 + 2`), or **`UntypedFloat`** for a composite expression made only of
+  untyped float literals (such as `1.5 + 2.25`), or reports the indicated
+  diagnostic.
 * `check(e, T, C)` checks `e` against an expected real type `T`, reporting
-  diagnostic `C` (supplied by the context) for a non-integer type mismatch and
-  `E0317` for an integer literal value outside `T`'s range.
+  diagnostic `C` (supplied by the context) for a non-numeric type mismatch,
+  `E0317` for an integer literal value outside `T`'s integer range, and `E0353`
+  for a floating-point literal that overflows to infinity or a nonzero value
+  that underflows to zero in `T`.
 
-`IntLit(n)` and `Untyped` are **not** real types: they MUST NOT appear as the
-type of a variable, parameter, return value, or argument after checking. Every
-expression that reaches an observable position (initializer, assignment,
-argument, return, condition, expression statement) is resolved to a real type
-by `synth`/`check`; an `Untyped` expression in an expression statement defaults
-to `i32` (§03.4).
+`IntLit(n)`, `FloatLit`, `Untyped`, and `UntypedFloat` are **not** real types:
+they MUST NOT appear as the type of a variable, parameter, return value, or
+argument after checking. Every expression that reaches an observable position
+(initializer, assignment, argument, return, condition, expression statement)
+is resolved to a real type by `synth`/`check`; an `Untyped` expression in an
+expression statement defaults to `i32`, and an `UntypedFloat` expression in an
+expression statement defaults to `f64` (§03.4).
 
 ### Literal and unary rules
 
 1. **Integer literal token** with decoded value `n` (`0 ≤ n ≤ 2^64−1`):
-   `synth = IntLit(n)`.
+   `synth = IntLit(n)`. **Floating-point literal token** (§01.11) with
+   normalized decimal lexeme: `synth = FloatLit(lexeme, +)`.
 2. **Parenthesized** `( e )`: same `synth`/`check` as `e` (parentheses only
    group).
 3. **Unary `-`**:
    * If `synth(operand)` is `IntLit(n)`, the result is `IntLit(-n)`
      (mathematically, no wrapping; `- -1` is `IntLit(1)` and
      `-9223372036854775808` is `IntLit(-9223372036854775808)`).
-   * If `synth(operand)` is `Untyped`, the result is `Untyped`.
-   * If `synth(operand)` is `i32` or `i64`, the result is that same type.
+   * If `synth(operand)` is `FloatLit(lexeme, sign)`, the result is
+     `FloatLit(lexeme, !sign)`; the folded sign is applied after rounding to the
+     contextual float type, so `-0.0` yields negative zero and a folded range
+     diagnostic `E0353` is reported at the leading `-` token.
+   * If `synth(operand)` is `Untyped`, the result is `Untyped`; if it is
+     `UntypedFloat`, the result is `UntypedFloat`.
+   * If `synth(operand)` is `i32` or `i64`, the result is that same type. If it
+     is `f32` or `f64`, the result is that same type and the operation negates
+     the IEEE value (flipping the sign bit, including for `-0.0` and NaN).
    * Otherwise (including `u32`, `u64`, `bool`, `str`, `void`) the rule fails
      at the `-` token with `E0314` (invalid operand type for operator).
 4. **Unary `!`**: `check(operand, bool, E0314)`; result `bool`.
@@ -217,28 +239,52 @@ shift, relational, and equality operators on integer operands:
 | `IntLit(n)` | `IntLit(m)` or either `Untyped` and the other `IntLit`/`Untyped` | `Untyped` (value information is not needed beyond literal range checking; if the value is later needed, it is checked in context) |
 | anything else (bool, str, void, non-integer) | any | error `E0314` at the operator |
 
+**Floating-point unification** `unify_float(A, B)` is used by arithmetic,
+relational, and equality operators on floating-point operands:
+
+| `A` | `B` | Result |
+|---|---|---|
+| real float `T` | real float `T` | `T` |
+| real float `T` | real float `U`, `T ≠ U` | error `E0314` at the operator |
+| real float `T` | `FloatLit`/`UntypedFloat` | check against `T` (`E0353` on range); result `T` |
+| `FloatLit`/`UntypedFloat` | real float `T` | check against `T` (`E0353` on range); result `T` |
+| `FloatLit`/`UntypedFloat` | `FloatLit`/`UntypedFloat` | `UntypedFloat` |
+| floats mixed with integers or any non-float type | any | error `E0314` at the operator |
+
 **Arithmetic `+ - * / %` and bitwise/shift `& | ^ << >>`**:
-`unify_int(synth(lhs), synth(rhs))`; if it succeeds with real type `T`, the
-result is `T`; if both operands are untyped (`IntLit`/`Untyped`), the result is
-`Untyped`. Both operands MUST be integer types of the same type after
-resolution (so a shift count must have the same type as the shifted operand);
-anything else is `E0314` at the operator. Bitwise and shift result semantics
-are in §04.20.
+For integer operands, `unify_int(synth(lhs), synth(rhs))`; if it succeeds with
+real type `T`, the result is `T`; if both operands are untyped
+(`IntLit`/`Untyped`), the result is `Untyped`. For floating-point operands,
+only `+`, `-`, `*`, and `/` are allowed: `unify_float` resolves the operands,
+giving real type `T` (`f32`/`f64`) or `UntypedFloat`; `%`, `&`, `|`, `^`, `<<`,
+and `>>` on any float operand (or mixing integers and floats) are `E0314` at
+the operator. Both operands MUST have the same type after resolution (so a
+shift count must have the same type as the shifted operand); anything else is
+`E0314` at the operator. Float semantics are in §04.6; bitwise and shift
+result semantics are in §04.20.
 
 **Relational `< <= > >=`**:
-`unify_int(synth(lhs), synth(rhs))`; both operands MUST be integers (not
-bool, not str). If the unified result is `Untyped`, both operands are
-additionally checked as `i32` (a literal outside `i32` range reports `E0317` at
-that literal). Result: `bool`.
+For integer operands, `unify_int(synth(lhs), synth(rhs))`; both operands MUST
+be integers of one type (not bool, not str). For floating-point operands,
+`unify_float`; both operands MUST be floats of one type. If the unified result
+is `Untyped`, both operands are additionally checked as `i32` (a literal
+outside `i32` range reports `E0317` at that literal); if it is `UntypedFloat`,
+both operands are checked as `f64` (`E0353` on range). Mixing integers and
+floats is `E0314`. Result: `bool`.
 
 **Equality `== !=`**:
 * `bool == bool`, `bool != bool`: result `bool`.
 * Integer operands: `unify_int(synth(lhs), synth(rhs))`; if both are untyped,
   both are checked as `i32` (`E0317` if out of range); result `bool`.
+* Floating-point operands: `unify_float(synth(lhs), synth(rhs))`; if both are
+  untyped, both are checked as `f64` (`E0353` if out of range); result `bool`.
+  NaN is unequal to every value including itself (`==` false, `!=` true);
+  `-0.0 == 0.0` is true.
 * `str == str`, `str != str`: byte-wise equality (`str_eq` semantics); result
   `bool`.
-* `bool` vs integer (or any other mixed pair), `str` vs a non-`str` type,
-  `void` vs anything, or any pair not listed: `E0314` at the operator.
+* `bool` vs integer/float (or any other mixed pair), integer vs float, `str`
+  vs a non-`str` type, `void` vs anything, or any pair not listed: `E0314` at
+  the operator.
 
 **Logical `&& ||`**:
 `check(lhs, bool, E0314)`; `check(rhs, bool, E0314)`; result `bool`. Evaluation
@@ -249,7 +295,15 @@ short-circuits per §04.8.
 1. If `synth(e)` is `IntLit(n)`:
    * if `T` is an integer type: succeed iff `min(T) ≤ n ≤ max(T)`, else
      `E0317` at the start of `e`;
-   * otherwise (T is `bool`, `str`, or `void`): report `C` at the start of `e`.
+   * otherwise (T is `bool`, `str`, `void`, or a float type): report `C` at
+     the start of `e`.
+   If `synth(e)` is `FloatLit(lexeme, sign)`:
+   * if `T` is `f32` or `f64`: round the decimal lexeme to `T` with
+     round-to-nearest-even and apply the folded sign; if the rounded magnitude
+     is infinite or a nonzero decimal rounds to zero, report `E0353` at the
+     literal start (`-` token for a folded leading minus); otherwise the
+     expression has type `T`;
+   * otherwise report `C` at the start of `e`.
 2. If `synth(e)` is `Untyped`:
    * if `T` is an integer type: recursively push `T` down into the untyped
      expression:
@@ -262,14 +316,24 @@ short-circuits per §04.8.
      * any other untyped form cannot occur (literals are `IntLit`).
      On success the expression has type `T`.
    * otherwise report `C` at the start of `e`.
+   If `synth(e)` is `UntypedFloat`:
+   * if `T` is `f32` or `f64`: push `T` down through parenthesized/folded
+     expressions and the binary `+ - * /` and unary `-` nodes of the
+     expression, checking every constituent literal against `T` (`E0353` on
+     range); on success the expression has type `T`;
+   * otherwise report `C` at the start of `e`.
 3. If `synth(e)` is a real type `S`: succeed iff `S = T`, else report `C` at
    the start of `e`. In particular a `void` call used where a value of type `T`
    is required reports `C` (or `E0306`/`E0308`/`E0311`/`E0304`/`E0307` as
    supplied by the context; `E0314` as an operator operand).
 4. `C` is never used for range errors: integer-literal range errors are always
-   `E0317` at the literal token.
+   `E0317` and floating-point-literal range/precision errors are always
+   `E0353`, at the literal token.
 
-Examples (all valid): `i32 x = 1 + 2;` checks `1+2` against `i32`;
+Examples (all valid): `f32 x = 1.5;` checks the literal against `f32`;
+`f64 y = (1.0 + 2.0) * 3.0;` pushes `f64` into the untyped float expression;
+`f32 z = 1.0e40;` is `E0353` (overflow); `f64 w = 1;` is `E0304` (no implicit
+integer-to-float conversion); `i32 x = 1 + 2;` checks `1+2` against `i32`;
 `i64 y = 3; u64 z = 18446744073709551615;` literals check against their
 declared types; `i32 a = 1; i64 b = a + 2;` is **invalid** (`a + 2` types to
 `i32`, then initializer `i64` vs `i32` reports `E0304` at `a + 2`);
@@ -282,16 +346,16 @@ The following contexts supply the expected type and the mismatch code:
 
 | Construct | Requirement | Diagnostic |
 |---|---|---|
-| local declaration `T x = e;` | `T` must resolve to a built-in non-`void` value type, a user struct/enum, or a reference type `&T`/`&mut T`; `check(e, T, E0304)`; reference initializers must be a borrow expression or shared reference variable and create a lexical borrow (§07.2) | `E0303` unknown type (at type), `E0327` reference in disallowed type position, `E0319` void type (at type), `E0304` initializer mismatch, `E0317` literal range, `E0402` copying a mutable reference, `E0408` unprovable reference initializer; duplicate name `E0302` at `x` |
+| local declaration `T x = e;` | `T` must resolve to a built-in non-`void` value type (including `f32`/`f64`), a user struct/enum, or a reference type `&T`/`&mut T`; `check(e, T, E0304)`; reference initializers must be a borrow expression or shared reference variable and create a lexical borrow (§07.2) | `E0303` unknown type (at type), `E0327` reference in disallowed type position, `E0319` void type (at type), `E0304` initializer mismatch, `E0317`/`E0353` literal range, `E0402` copying a mutable reference, `E0408` unprovable reference initializer; duplicate name `E0302` at `x` |
 | module constant `const NAME: T = e;` | top-level only; `T` must resolve to `bool`, `i32`, `i64`, `u32`, `u64`, or `str`; `check(e, T, E0304)`; `e` must be a constant expression (§04.21, §06.13) | `E0303` unknown type, `E0319` void, `E0327` reference, `E0352` unsupported type/non-constant/cycle/trap, `E0304` initializer mismatch, `E0317` literal range, `E0302` duplicate/builtin/function name |
 | assignment `lvalue = e;` | lvalue must be a local, a field path rooted at a local struct or reference parameter, or `*refparam`; `check(e, type(lvalue), E0311)`; target validation per §03.9/§07 | `E0310` undeclared target, `E0316` function name target, `E0311` mismatch, `E0317` literal range, `E0403` assignment to borrowed value, `E0404` mutation through shared reference, `E0406` assignment to reference binding, `E0322` field on non-struct, `E0329` deref non-reference |
-| compound assignment `lvalue op= e;` | `op=` is one of `+= -= *= /= %= &= \|= ^= <<= >>=`; target must be the same lvalue forms and have an integer type; `check(e, type(lvalue), E0314)` | `E0314` non-integer target or mismatch at operator; `E0317` literal range; target validation errors as for assignment |
+| compound assignment `lvalue op= e;` | `op=` is one of `+= -= *= /= %= &= \|= ^= <<= >>=`; target must be the same lvalue forms and have an integer or float type; float targets allow only `+ - * /`; `check(e, type(lvalue), E0314)` | `E0314` non-numeric target, float `%`/bitwise/shift, or mismatch at operator; `E0317`/`E0353` literal range; target validation errors as for assignment |
 | `return;` | allowed only in a `void` function | in a non-void function: `E0308` at `return` |
 | `return e;` | allowed only in a non-void function; `check(e, return_type, E0308)`; if the return type is a reference, `e` must be an externally-originated reference variable (§07.2) | in a `void` function: `E0308` at `return`; mismatch `E0308`; literal range `E0317`; escaping reference `E0408` at the expression start |
 | `if (e)` / `while (e)` | `check(e, bool, E0307)` | `E0307` at the condition expression |
-| expression statement `e;` | `synth(e)`; if result is `IntLit(n)` or `Untyped`, `check(e, i32, E0304)` (so `1 + 2;` is valid `i32`, and a literal > 2147483647 reports `E0317`); any real type or `void` is allowed and discarded | mismatch `E0304`; literal range `E0317` |
-| binary arithmetic / bitwise / shift / relational / equality / logical | operand rules in §03.3 and §04.20 | `E0314` at operator; literal range `E0317` |
-| call argument | `check(arg, param_type, E0306)` | `E0306`, or `E0317` for integer literal range |
+| expression statement `e;` | `synth(e)`; if result is `IntLit(n)` or `Untyped`, `check(e, i32, E0304)` (so `1 + 2;` is valid `i32`, and a literal > 2147483647 reports `E0317`); if result is `FloatLit` or `UntypedFloat`, `check(e, f64, E0304)` (so `1.5;` is valid `f64`, and an out-of-range float reports `E0353`); any real type or `void` is allowed and discarded | mismatch `E0304`; literal range `E0317`/`E0353` |
+| binary arithmetic / bitwise / shift / relational / equality / logical | operand rules in §03.3, §04.6, §04.20 | `E0314` at operator; literal range `E0317`/`E0353` |
+| call argument | `check(arg, param_type, E0306)` | `E0306`, or `E0317`/`E0353` for literal range |
 | condition / logical operand / `!` operand | must be `bool` | `E0307` for conditions; `E0314` for `!`, `&&`, `||` operands |
 
 A `void`-typed call may appear only as the whole expression of an expression
@@ -507,9 +571,9 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
 ### Struct declarations and values
 
 * `struct Name { Type f; ... }` declares a product type with 1..16 fields.
-  Every field type MUST be a built-in Copy scalar type (`bool`, `i32`, `i64`,
-  `u32`, `u64`, `str`); `void` is `E0319`, references are `E0327`, and user
-  types/nested aggregates are `E0328`. Duplicate field names are `E0302` at
+  Every field type MUST be a Copy scalar (`bool`, `i32`, `i64`, `u32`, `u64`,
+  `f32`, `f64`, `str`), nested struct, enum, or fixed array of those; `void`
+  is `E0319` and references are `E0327`. Duplicate field names are `E0302` at
   the second field name. Duplicate type names in the type namespace are
   `E0302` at the second type declaration.
 * Struct literal `Name { f: e, ... }`:
@@ -522,8 +586,9 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
     any order; expressions are evaluated in **source order**, then stored into
     the struct value so the resulting field order follows the declaration.
   * Each field expression is checked against that field's declared type
-    (`E0304` initializer mismatch, `E0317` literal range). All field types are
-    Copy, so reading a field expression never moves its source variable.
+    (`E0304` initializer mismatch, `E0317`/`E0353` literal range). Copy scalar
+    fields (including `f32`/`f64`) are copied, so reading a field expression
+    never moves its source variable.
   * Result type is the struct type. A struct value is move-only (§07.1).
 * Field access `base.field`:
   * `base` is evaluated as a place for a variable/struct or a value for a
@@ -547,8 +612,8 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
 ### Enum declarations and constructors
 
 * `enum Name { V, V2(Type, ...), ... }` declares a sum type with 1..64
-  variants and 0..16 Copy scalar payload entries per variant. Payload types
-  obey the same Copy scalar rule as struct fields (`E0319`/`E0327`/`E0328`).
+  variants and 0..16 payload entries per variant (Copy scalars including
+  `f32`/`f64`, nested structs/enums, or fixed arrays; `E0319`/`E0327`/`E0328`).
   Duplicate variant names are `E0302` at the second variant name; duplicate
   type names are `E0302` at the second type declaration.
 * Constructor `Name::V` (zero payload) or `Name::V(arg, ...)`:
@@ -557,7 +622,7 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
   * Variant `V` must belong to that enum (`E0323` at the variant token).
   * Argument count must equal the variant payload count (`E0305` at the
     variant token); each argument is checked against the corresponding
-    payload type (`E0306` argument mismatch, `E0317` literal range).
+    payload type (`E0306` argument mismatch, `E0317`/`E0353` literal range).
   * Arguments are evaluated left-to-right and the resulting enum value has the
     enum type. It is move-only (§07.1).
 
@@ -597,18 +662,27 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
 `expression as Type` is an explicit total conversion:
 
 * The operand is typed first. An untyped integer literal/expression operand
-  defaults to `i32` (with `E0317` range check against `i32`). A real operand
-  MUST have an integer type (`i32`/`i64`/`u32`/`u64`) or `bool`; any other
-  source type (`str`, struct, enum, reference, `void`) is `E0324` at the `as`
-  token.
+  defaults to `i32` (with `E0317` range check against `i32`) unless the target
+  is an integer type and the literal fits it (existing integer-literal rule).
+  An untyped floating-point literal/expression operand is checked directly
+  against the target type when the target is `f32`/`f64` (with `E0353` range
+  check), and defaults to `f64` when the target is an integer type. A real
+  operand MUST have an integer type (`i32`/`i64`/`u32`/`u64`), a float type
+  (`f32`/`f64`), or `bool`; any other source type (`str`, struct, enum,
+  reference, `void`) is `E0324` at the `as` token.
 * The target type is then resolved: unknown names are `E0303`; reference
-  targets are `E0327`; any resolved target whose kind is not an integer type
-  (including `bool`, `str`, `void`, structs/enums) is `E0324` at the `as`
-  token.
-* Allowed conversions: any integer type or `bool` -> any integer type. `bool`
-  converts to `0`/`1`; integer conversions follow the exact bit/truncation rule
-  in §04.12. Casts never trap and adjust the static type to the target.
-* The result is a Copy scalar integer; casting to `bool` is not allowed.
+  targets are `E0327`; any resolved target whose kind is not an integer or
+  float type (including `bool`, `str`, `void`, structs/enums) is `E0324` at
+  the `as` token.
+* Allowed conversions: any integer/`bool`/`f32`/`f64` scalar source to any
+  integer/`f32`/`f64` target. `bool` converts to `0`/`1`; integer conversions
+  follow the exact bit/truncation rule in §04.12; integer-to-float and
+  float-to-float conversions use IEEE round-to-nearest-even; float-to-integer
+  conversions truncate toward zero and saturate to the target range with NaN
+  mapping to zero (§04.12). Casts never trap and adjust the static type to the
+  target.
+* The result is a Copy scalar integer or float; casting to `bool` is not
+  allowed.
 
 ## §03.11 Typing summary for new expressions and statements
 
@@ -620,7 +694,7 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
 | field access/assign | struct or `&`/`&mut` to struct, field exists, mutable where needed | `E0322`, `E0320`, `E0401`, `E0402`, `E0403`, `E0404`, `E0329` |
 | enum constructor | enum type, variant exists, arg count/types | `E0303`, `E0323`, `E0305`, `E0306`, `E0317` |
 | match | local enum scrutinee, valid unique exhaustive arms | `E0326`, `E0323`, `E0325`, `E0302`, `E0401`, `E0402` |
-| cast | integer/bool source, integer target | `E0303`, `E0324`, `E0327`, `E0317` |
+| cast | bool/integer/float source, integer/float target | `E0303`, `E0324`, `E0327`, `E0317`, `E0353` |
 | borrow `&`/`&mut` | operand local identifier, not ref/moved, borrow conflicts | `E0405`, `E0401`, `E0402`, `E0301`, `E0316` |
 | deref `*` | operand any expression of reference type (local/parameter/returned call); Copy pointee for value read | `E0329`, `E0402`, `E0407`, `E0301`, `E0316` |
 | reference type | allowed as parameter, local, or return type; non-void base; not in fields/payloads/casts/type args | `E0327`, `E0319`, `E0303`, `E0408` |
@@ -658,6 +732,7 @@ M1 adds:
 | `E0406` | cannot assign to reference binding | target identifier |
 | `E0407` | cannot move out of borrowed content (deref of non-Copy value) | `*` token |
 | `E0408` | reference may outlive its target (escaping return or unprovable local initializer) | return expression/initializer start |
+| `E0353` | floating-point literal overflows to infinity or nonzero underflows to zero in its contextual `f32`/`f64` type | literal start (including folded `-`) |
 
 Exact positions and messages are normative in `spec/diagnostics.md`.
 
@@ -700,8 +775,8 @@ An `extern_decl` is checked in the signature pass after type declarations:
 2. Duplicate function/builtin name is `E0302` at the name.
 3. Return type: unknown names are `E0303`; reference return is `E0330` at the
    `&`/type start; `void` is allowed; any non-`void` type must be FFI-safe
-   (`bool`, integers, or a struct whose fields are all `bool`/integers),
-   otherwise `E0330` at the type token.
+   (`bool`, integers, `f32`/`f64`, or a struct whose fields are all
+   `bool`/integers/floats), otherwise `E0330` at the type token.
 4. Parameters left-to-right: unknown names `E0303`; reference types `E0330` at
    the type start; `void`/non-FFI-safe types (including `str`, handles,
    `Thread`, enums) `E0330` at the type token; duplicate parameter name
@@ -716,7 +791,8 @@ semantics are in `spec/ffi.md`.
 
 M4 adds fixed-length arrays `T[N]` where `N` is a decimal integer literal in
 `1..65,536` and `T` is a Copy scalar type (`bool`, `i32`, `i64`, `u32`,
-`u64`, or `str`). An array value stores exactly `N` elements contiguously.
+`u64`, `f32`, `f64`, or `str`). An array value stores exactly `N` elements
+contiguously.
 
 * Array types may appear as local/parameter/return/field/payload types and
   as the element type's array suffix (`i32[4]`, `Inner[2]`). Arrays of
@@ -871,3 +947,38 @@ the registry (§09.2): `E0352` for non-constant initializers, cycles,
 unsupported constant types, compile-time arithmetic/shift traps, and
 immutable-use violations; `E0302`/`E0303`/`E0304`/`E0317`/`E0319`/`E0327` reuse
 the existing declaration/typing codes.
+
+## §03.20 Floating-point types (`f32`/`f64`)
+
+`f32` and `f64` denote IEEE-754 binary32 and binary64 values (§04.6). Their
+typing and representation rules are:
+
+* **Copy/Send/value model:** both are Copy scalars and Send/Share values;
+  assignment, parameter passing, returns, and aggregate copies copy the
+  IEEE bit pattern (including `-0.0`, infinities, and NaN payloads as
+  values; NaN payload/sign is not observable). They may be locals, parameters,
+  returns, struct fields, enum payloads, fixed-array element types
+  (`f32[N]`/`f64[N]`), reference bases (`&f32`, `&mut f64`), generic type
+  arguments, and `slot_load`/`slot_store` element types. They are never
+  `void`, `Thread`, or drop-managed.
+* **Layout:** `f32` is 4 bytes with 4-byte alignment; `f64` is 8 bytes with
+  8-byte alignment (LP64/C ABI, §12.4). `@repr(c)` structs and `extern "C"`
+  signatures accept `f32` (C `float`) and `f64` (C `double`); `@repr(c)`
+  layout checks and generated C headers use those C types.
+* **No implicit conversion:** `f32` and `f64` are distinct types; there is no
+  implicit widening, narrowing, or integer/float conversion. Use `as` (§03.10,
+  §04.12). Literals are untyped and resolved contextually (§01.11, §03.3).
+* **Operators:** `+ - * /`, unary `-`, and `== != < <= > >=` are defined for
+  both types; `%`, bitwise/shift, unary `~`, and logical `!`/`&&`/`||` reject
+  floats (`E0314`). Compound assignment supports `+= -= *= /=` on float
+  lvalues; `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=` reject float targets.
+* **Contracts/verification:** contract expressions remain restricted to `bool`
+  and integer values (`E0333`); float literals, variables, parameters, and
+  results are not accepted in `requires`/`ensures`/`invariant`/`decreases` or
+  static verification. Floats are supported in the host compiler's VM,
+  reference interpreter, and native C backend; the bootstrap subset excludes
+  them (§19.1).
+* **No implicit traps/diagnostics:** all well-typed float operations are total
+  IEEE operations; division by zero yields IEEE infinities/NaN (§04.6).
+  Only literal range/precision failures (`E0353`) and operand/cast type errors
+  (`E0314`/`E0324`) diagnose at compile time.

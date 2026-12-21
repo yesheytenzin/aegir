@@ -34,6 +34,8 @@ struct Value {
         int64_t i64;
         uint32_t u32;
         uint64_t u64;
+        float f32;
+        double f64;
         bool b;
         struct {
             const uint8_t *data;
@@ -216,6 +218,22 @@ static Value make_u64(uint64_t v) {
     memset(&out, 0, sizeof(out));
     out.type = TID_U64;
     out.v.u64 = v;
+    return out;
+}
+
+static Value make_f32(float v) {
+    Value out;
+    memset(&out, 0, sizeof(out));
+    out.type = TID_F32;
+    out.v.f32 = v;
+    return out;
+}
+
+static Value make_f64(double v) {
+    Value out;
+    memset(&out, 0, sizeof(out));
+    out.type = TID_F64;
+    out.v.f64 = v;
     return out;
 }
 
@@ -423,6 +441,26 @@ static bool vm_print_u64(uint64_t v, TrapCode *trap) {
     return vm_write_stdout(buf, (size_t)n, trap);
 }
 
+static bool vm_print_f32(float v, TrapCode *trap) {
+    char buf[64];
+    size_t n = rt_format_f32(v, buf, sizeof(buf));
+    if (n == 0) {
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
+    return vm_write_stdout(buf, n, trap);
+}
+
+static bool vm_print_f64(double v, TrapCode *trap) {
+    char buf[64];
+    size_t n = rt_format_f64(v, buf, sizeof(buf));
+    if (n == 0) {
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
+    return vm_write_stdout(buf, n, trap);
+}
+
 static bool vm_do_builtin(VmState *vm, const Frame *fr, uint32_t bid,
                           TrapCode *trap) {
     const BuiltinSig *sig;
@@ -457,6 +495,10 @@ static bool vm_do_builtin(VmState *vm, const Frame *fr, uint32_t bid,
         return vm_print_u32(args[0].v.u32, trap);
     case BI_PRINT_U64:
         return vm_print_u64(args[0].v.u64, trap);
+    case BI_PRINT_F32:
+        return vm_print_f32(args[0].v.f32, trap);
+    case BI_PRINT_F64:
+        return vm_print_f64(args[0].v.f64, trap);
     case BI_PRINT_STR:
         return vm_write_stdout(args[0].v.str.data, args[0].v.str.len, trap);
     case BI_PRINT_BOOL:
@@ -1187,6 +1229,132 @@ static bool vm_bitnot_u64(VmState *vm, const Frame *fr, TrapCode *trap) {
     return vm_push(vm, make_u64(~v.v.u64), trap);
 }
 
+static bool vm_arith_float32(VmState *vm, const Frame *fr, BcOp op,
+                             TrapCode *trap) {
+    Value lv;
+    Value rv;
+    float a;
+    float b;
+    float r;
+    if (!vm_pop_typed(vm, fr, TID_F32, &rv, trap) ||
+        !vm_pop_typed(vm, fr, TID_F32, &lv, trap)) {
+        return false;
+    }
+    a = lv.v.f32;
+    b = rv.v.f32;
+    if (op == BC_ADD_F32) {
+        r = rt_add_f32(a, b);
+    } else if (op == BC_SUB_F32) {
+        r = rt_sub_f32(a, b);
+    } else if (op == BC_MUL_F32) {
+        r = rt_mul_f32(a, b);
+    } else if (op == BC_DIV_F32) {
+        r = rt_div_f32(a, b);
+    } else {
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
+    return vm_push(vm, make_f32(r), trap);
+}
+
+static bool vm_arith_float64(VmState *vm, const Frame *fr, BcOp op,
+                             TrapCode *trap) {
+    Value lv;
+    Value rv;
+    double a;
+    double b;
+    double r;
+    if (!vm_pop_typed(vm, fr, TID_F64, &rv, trap) ||
+        !vm_pop_typed(vm, fr, TID_F64, &lv, trap)) {
+        return false;
+    }
+    a = lv.v.f64;
+    b = rv.v.f64;
+    if (op == BC_ADD_F64) {
+        r = rt_add_f64(a, b);
+    } else if (op == BC_SUB_F64) {
+        r = rt_sub_f64(a, b);
+    } else if (op == BC_MUL_F64) {
+        r = rt_mul_f64(a, b);
+    } else if (op == BC_DIV_F64) {
+        r = rt_div_f64(a, b);
+    } else {
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
+    return vm_push(vm, make_f64(r), trap);
+}
+
+static bool vm_cmp_float32(VmState *vm, const Frame *fr, BcOp op,
+                           TrapCode *trap) {
+    Value lv;
+    Value rv;
+    float a;
+    float b;
+    bool res;
+    if (!vm_pop_typed(vm, fr, TID_F32, &rv, trap) ||
+        !vm_pop_typed(vm, fr, TID_F32, &lv, trap)) {
+        return false;
+    }
+    a = lv.v.f32;
+    b = rv.v.f32;
+    switch (op) {
+    case BC_EQ_F32: res = a == b; break;
+    case BC_NE_F32: res = a != b; break;
+    case BC_LT_F32: res = a < b; break;
+    case BC_LE_F32: res = a <= b; break;
+    case BC_GT_F32: res = a > b; break;
+    case BC_GE_F32: res = a >= b; break;
+    default:
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
+    return vm_push(vm, make_bool(res), trap);
+}
+
+static bool vm_cmp_float64(VmState *vm, const Frame *fr, BcOp op,
+                           TrapCode *trap) {
+    Value lv;
+    Value rv;
+    double a;
+    double b;
+    bool res;
+    if (!vm_pop_typed(vm, fr, TID_F64, &rv, trap) ||
+        !vm_pop_typed(vm, fr, TID_F64, &lv, trap)) {
+        return false;
+    }
+    a = lv.v.f64;
+    b = rv.v.f64;
+    switch (op) {
+    case BC_EQ_F64: res = a == b; break;
+    case BC_NE_F64: res = a != b; break;
+    case BC_LT_F64: res = a < b; break;
+    case BC_LE_F64: res = a <= b; break;
+    case BC_GT_F64: res = a > b; break;
+    case BC_GE_F64: res = a >= b; break;
+    default:
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
+    return vm_push(vm, make_bool(res), trap);
+}
+
+static bool vm_neg_float32(VmState *vm, const Frame *fr, TrapCode *trap) {
+    Value v;
+    if (!vm_pop_typed(vm, fr, TID_F32, &v, trap)) {
+        return false;
+    }
+    return vm_push(vm, make_f32(rt_neg_f32(v.v.f32)), trap);
+}
+
+static bool vm_neg_float64(VmState *vm, const Frame *fr, TrapCode *trap) {
+    Value v;
+    if (!vm_pop_typed(vm, fr, TID_F64, &v, trap)) {
+        return false;
+    }
+    return vm_push(vm, make_f64(rt_neg_f64(v.v.f64)), trap);
+}
+
 static bool vm_cast(VmState *vm, const Frame *fr, TypeId target,
                     TrapCode *trap) {
     Value v;
@@ -1197,6 +1365,49 @@ static bool vm_cast(VmState *vm, const Frame *fr, TypeId target,
         return false;
     }
     sk = vm_kind(vm->mod, v.type);
+    tk = vm_kind(vm->mod, target);
+    if (sk == TY_F32) {
+        float f = v.v.f32;
+        if (tk == TY_F32) return vm_push(vm, make_f32(f), trap);
+        if (tk == TY_F64) {
+            return vm_push(vm, make_f64(rt_f64_from_f32(f)), trap);
+        }
+        if (tk == TY_I32) {
+            return vm_push(vm, make_i32(rt_f32_to_i32(f)), trap);
+        }
+        if (tk == TY_U32) {
+            return vm_push(vm, make_u32(rt_f32_to_u32(f)), trap);
+        }
+        if (tk == TY_I64) {
+            return vm_push(vm, make_i64(rt_f32_to_i64(f)), trap);
+        }
+        if (tk == TY_U64) {
+            return vm_push(vm, make_u64(rt_f32_to_u64(f)), trap);
+        }
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
+    if (sk == TY_F64) {
+        double d = v.v.f64;
+        if (tk == TY_F64) return vm_push(vm, make_f64(d), trap);
+        if (tk == TY_F32) {
+            return vm_push(vm, make_f32(rt_f32_from_f64(d)), trap);
+        }
+        if (tk == TY_I32) {
+            return vm_push(vm, make_i32(rt_f64_to_i32(d)), trap);
+        }
+        if (tk == TY_U32) {
+            return vm_push(vm, make_u32(rt_f64_to_u32(d)), trap);
+        }
+        if (tk == TY_I64) {
+            return vm_push(vm, make_i64(rt_f64_to_i64(d)), trap);
+        }
+        if (tk == TY_U64) {
+            return vm_push(vm, make_u64(rt_f64_to_u64(d)), trap);
+        }
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
     switch (sk) {
     case TY_BOOL:
         raw = v.v.b ? 1u : 0u;
@@ -1219,7 +1430,34 @@ static bool vm_cast(VmState *vm, const Frame *fr, TypeId target,
         *trap = VM_TRAP_R0000;
         return false;
     }
-    tk = vm_kind(vm->mod, target);
+    if (tk == TY_F32 || tk == TY_F64) {
+        bool is32 = (tk == TY_F32);
+        float fv;
+        double dv;
+        switch (sk) {
+        case TY_BOOL:
+            fv = v.v.b ? 1.0f : 0.0f;
+            dv = v.v.b ? 1.0 : 0.0;
+            break;
+        case TY_I32:
+            fv = rt_f32_from_i32(v.v.i32);
+            dv = rt_f64_from_i32(v.v.i32);
+            break;
+        case TY_I64:
+            fv = rt_f32_from_i64(v.v.i64);
+            dv = rt_f64_from_i64(v.v.i64);
+            break;
+        case TY_U32:
+            fv = rt_f32_from_u32(v.v.u32);
+            dv = rt_f64_from_u32(v.v.u32);
+            break;
+        default:
+            fv = rt_f32_from_u64(v.v.u64);
+            dv = rt_f64_from_u64(v.v.u64);
+            break;
+        }
+        return vm_push(vm, is32 ? make_f32(fv) : make_f64(dv), trap);
+    }
     if (tk == TY_I32) {
         uint32_t low = (uint32_t)(raw & UINT32_MAX);
         int32_t s;
@@ -1606,6 +1844,21 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                 goto finish;
             }
             break;
+        case BC_PUSH_F32:
+            if (ins.imm > UINT64_C(0xFFFFFFFF)) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (!vm_push(&vm, make_f32(rt_f32_from_bits((uint32_t)ins.imm)),
+                         &trap)) {
+                goto finish;
+            }
+            break;
+        case BC_PUSH_F64:
+            if (!vm_push(&vm, make_f64(rt_f64_from_bits(ins.imm)), &trap)) {
+                goto finish;
+            }
+            break;
         case BC_PUSH_BOOL:
             if (ins.imm > 1u) {
                 trap = VM_TRAP_R0000;
@@ -1673,6 +1926,16 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
             break;
         case BC_NEG_I64:
             if (!vm_neg_signed64(&vm, fr, &trap)) {
+                goto finish;
+            }
+            break;
+        case BC_NEG_F32:
+            if (!vm_neg_float32(&vm, fr, &trap)) {
+                goto finish;
+            }
+            break;
+        case BC_NEG_F64:
+            if (!vm_neg_float64(&vm, fr, &trap)) {
                 goto finish;
             }
             break;
@@ -1794,6 +2057,42 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
         case BC_GT_U64:
         case BC_GE_U64:
             if (!vm_cmp_unsigned64(&vm, fr, op, &trap)) {
+                goto finish;
+            }
+            break;
+        case BC_ADD_F32:
+        case BC_SUB_F32:
+        case BC_MUL_F32:
+        case BC_DIV_F32:
+            if (!vm_arith_float32(&vm, fr, op, &trap)) {
+                goto finish;
+            }
+            break;
+        case BC_ADD_F64:
+        case BC_SUB_F64:
+        case BC_MUL_F64:
+        case BC_DIV_F64:
+            if (!vm_arith_float64(&vm, fr, op, &trap)) {
+                goto finish;
+            }
+            break;
+        case BC_EQ_F32:
+        case BC_NE_F32:
+        case BC_LT_F32:
+        case BC_LE_F32:
+        case BC_GT_F32:
+        case BC_GE_F32:
+            if (!vm_cmp_float32(&vm, fr, op, &trap)) {
+                goto finish;
+            }
+            break;
+        case BC_EQ_F64:
+        case BC_NE_F64:
+        case BC_LT_F64:
+        case BC_LE_F64:
+        case BC_GT_F64:
+        case BC_GE_F64:
+            if (!vm_cmp_float64(&vm, fr, op, &trap)) {
                 goto finish;
             }
             break;

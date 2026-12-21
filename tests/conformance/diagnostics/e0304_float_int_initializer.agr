@@ -1,0 +1,7 @@
+// test: e0304_float_int_initializer
+// expect-error: E0304
+// expect-error-span: 5:13-5:16
+i32 main() {
+    i32 x = 1.5;
+    return 0;
+}

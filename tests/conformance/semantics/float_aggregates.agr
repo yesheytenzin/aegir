@@ -1,0 +1,47 @@
+// test: floats in structs, enums, arrays, references, generics, and slot buffers
+// expect: 3.25
+// expect: 4
+// expect: 4.5
+// expect: 7.5
+// expect: 5
+// expect: -1.25
+// expect: 3.5
+struct Box[T] { T v; }
+enum E { A(f64), B }
+f64 read_ref(&f64 p) {
+    return *p;
+}
+i32 main() {
+    Box[f64] box = Box[f64] { v: 3.25 };
+    print_f64(box.v);
+    print_nl();
+    f32[3] a = [1.0, 2.0, 3.0];
+    print_f32(a[0] + a[2]);
+    print_nl();
+    E e = E::A(4.5);
+    match (e) {
+        E::A(v) => { print_f64(v); print_nl(); }
+        E::B => { print_f64(0.0); print_nl(); }
+    }
+    f64 m = 7.5;
+    print_f64(read_ref(&m));
+    print_nl();
+    f32 fm = 2.5;
+    &mut f32 r = &mut fm;
+    *r *= 2.0;
+    print_f32(*r);
+    print_nl();
+    buf b64 = buf_new();
+    buf_reserve(b64, 1);
+    slot_store[f64](b64, 0, -1.25);
+    print_f64(slot_load[f64](b64, 0));
+    print_nl();
+    buf_free(b64);
+    buf b32 = buf_new();
+    buf_reserve(b32, 1);
+    slot_store[f32](b32, 0, 3.5);
+    print_f32(slot_load[f32](b32, 0));
+    print_nl();
+    buf_free(b32);
+    return 0;
+}

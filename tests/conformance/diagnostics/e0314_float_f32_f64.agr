@@ -1,0 +1,9 @@
+// test: e0314_float_f32_f64
+// expect-error: E0314
+// expect-error-span: 7:15-7:16
+i32 main() {
+    f32 a = 1.0;
+    f64 b = 2.0;
+    f64 c = a + b;
+    return 0;
+}

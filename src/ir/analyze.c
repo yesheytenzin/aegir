@@ -291,12 +291,14 @@ static bool op_effect(const BcModule *mod, const BcFunction *fn,
     case BC_NOP:
         *pops = 0; *pushes = 0; return true;
     case BC_PUSH_I32: case BC_PUSH_I64: case BC_PUSH_U32: case BC_PUSH_U64:
+    case BC_PUSH_F32: case BC_PUSH_F64:
     case BC_PUSH_BOOL: case BC_PUSH_STR: case BC_LOAD: case BC_MAKE_REF:
         *pops = 0; *pushes = 1; return true;
     case BC_STORE: case BC_POP: case BC_RETURN_VALUE:
     case BC_CONTRACT_CHECK: case BC_FIELD_SET_LOCAL:
         *pops = 1; *pushes = 0; return true;
-    case BC_NEG_I32: case BC_NEG_I64: case BC_NOT_BOOL:
+    case BC_NEG_I32: case BC_NEG_I64: case BC_NEG_F32: case BC_NEG_F64:
+    case BC_NOT_BOOL:
     case BC_FIELD_GET: case BC_ENUM_TAG: case BC_ENUM_PAYLOAD:
     case BC_DEREF_LOAD: case BC_CAST:
         *pops = 1; *pushes = 1; return true;
@@ -317,6 +319,12 @@ static bool op_effect(const BcModule *mod, const BcFunction *fn,
     case BC_EQ_U64: case BC_NE_U64: case BC_LT_U64: case BC_LE_U64:
     case BC_GT_U64: case BC_GE_U64:
     case BC_EQ_BOOL: case BC_NE_BOOL: case BC_EQ_STR: case BC_NE_STR:
+    case BC_ADD_F32: case BC_SUB_F32: case BC_MUL_F32: case BC_DIV_F32:
+    case BC_ADD_F64: case BC_SUB_F64: case BC_MUL_F64: case BC_DIV_F64:
+    case BC_EQ_F32: case BC_NE_F32: case BC_LT_F32: case BC_LE_F32:
+    case BC_GT_F32: case BC_GE_F32:
+    case BC_EQ_F64: case BC_NE_F64: case BC_LT_F64: case BC_LE_F64:
+    case BC_GT_F64: case BC_GE_F64:
         *pops = 2; *pushes = 1; return true;
     case BC_JMP: case BC_RETURN_VOID: case BC_TRAP_INTERNAL:
         *pops = 0; *pushes = 0; return true;
@@ -917,6 +925,10 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
     case BC_PUSH_U64:
         return push_val(w, val_int((TypeId)TID_U64, iv_const_u(ins->imm)),
                         a->maxd);
+    case BC_PUSH_F32:
+        return push_val(w, val_top((TypeId)TID_F32), a->maxd);
+    case BC_PUSH_F64:
+        return push_val(w, val_top((TypeId)TID_F64), a->maxd);
     case BC_PUSH_BOOL:
         return push_val(w, val_top((TypeId)TID_BOOL), a->maxd);
     case BC_PUSH_STR:
@@ -981,6 +993,24 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
         }
         return push_val(w, out, a->maxd);
     }
+    case BC_NEG_F32:
+        if (!pop_val(w, &lhs)) return false;
+        return push_val(w, val_top((TypeId)TID_F32), a->maxd);
+    case BC_NEG_F64:
+        if (!pop_val(w, &lhs)) return false;
+        return push_val(w, val_top((TypeId)TID_F64), a->maxd);
+    case BC_ADD_F32: case BC_SUB_F32: case BC_MUL_F32: case BC_DIV_F32:
+        if (!pop_val(w, &rhs) || !pop_val(w, &lhs)) return false;
+        return push_val(w, val_top((TypeId)TID_F32), a->maxd);
+    case BC_ADD_F64: case BC_SUB_F64: case BC_MUL_F64: case BC_DIV_F64:
+        if (!pop_val(w, &rhs) || !pop_val(w, &lhs)) return false;
+        return push_val(w, val_top((TypeId)TID_F64), a->maxd);
+    case BC_EQ_F32: case BC_NE_F32: case BC_LT_F32: case BC_LE_F32:
+    case BC_GT_F32: case BC_GE_F32:
+    case BC_EQ_F64: case BC_NE_F64: case BC_LT_F64: case BC_LE_F64:
+    case BC_GT_F64: case BC_GE_F64:
+        if (!pop_val(w, &rhs) || !pop_val(w, &lhs)) return false;
+        return push_val(w, val_top((TypeId)TID_BOOL), a->maxd);
     case BC_NOT_BOOL:
         if (!pop_val(w, &lhs)) return false;
         return push_val(w, val_top((TypeId)TID_BOOL), a->maxd);

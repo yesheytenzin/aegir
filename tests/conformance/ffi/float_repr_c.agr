@@ -1,0 +1,18 @@
+// test: float @repr(c) layout, exported extern "C" functions, and value ABI
+// expect: 1.5
+// expect: 2.25
+// expect: 3.75
+@repr(c) struct Vec2 { f32 x; f64 y; }
+extern "C" f64 mix(f32 x, f64 y) {
+    return (x as f64) + y;
+}
+i32 main() {
+    Vec2 v = Vec2 { x: 1.5, y: 2.25 };
+    print_f32(v.x);
+    print_nl();
+    print_f64(v.y);
+    print_nl();
+    print_f64(mix(v.x, v.y));
+    print_nl();
+    return 0;
+}

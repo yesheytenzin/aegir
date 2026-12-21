@@ -9,8 +9,8 @@ callee-local storage.
 
 ## §07.1 Value semantics, Copy types, and moves
 
-* **Copy types:** `bool`, `i32`, `i64`, `u32`, `u64`, `str`, `chan`, `mutex`,
-  and `atomic`. Copying a scalar copies its value; copying a `str` copies/share
+* **Copy types:** `bool`, `i32`, `i64`, `u32`, `u64`, `f32`, `f64`, `str`,
+  `chan`, `mutex`, and `atomic`. Copying a scalar copies its value; copying a `str` copies/share
   the immutable length-delimited byte sequence (sharing is unobservable
   because strings are immutable). `chan`/`mutex`/`atomic` are Copy Send/Share
   handles: copying the handle aliases one synchronized runtime object.
@@ -67,8 +67,8 @@ only in mutable reference types `&mut T` and mutable borrow expressions
 ### Reference types and where they are allowed
 
 * A reference type is `&T` (shared, read-only view) or `&mut T` (unique,
-  read-write view), where `T` is any non-`void` value type (built-in scalar,
-  `str`, struct, or enum). A reference to `void` is `E0319`; nested references
+  read-write view), where `T` is any non-`void` value type (built-in scalar
+  including `f32`/`f64`, `str`, struct, or enum). A reference to `void` is `E0319`; nested references
   are not syntactically constructible in a single `type` production (an `&&`
   lexes as logical AND and is a syntax error in type position).
 * Reference types are allowed as **function parameter types** (§06.4),
@@ -242,7 +242,7 @@ inline and only trap on defined conditions):
 
 | Operation | M2 model |
 |---|---|
-| Copy scalar read/write/assign/pass (`bool`, integers) | O(1) value copy; no allocation |
+| Copy scalar read/write/assign/pass (`bool`, integers, `f32`/`f64`) | O(1) value copy; no allocation |
 | `str` copy/pass/print | O(1) descriptor copy; `print_str` O(byte length) |
 | struct/enum construction (`struct_new`/`enum_new`) | O(number of fields/payload entries); value stored as one aggregate record; no per-field heap box |
 | moving a struct/enum (assign/init/arg/return/discard) | O(1) ownership transfer; no deep copy, no clone, no hidden reference-count op |
@@ -250,7 +250,7 @@ inline and only trap on defined conditions):
 | enum tag test / payload extraction (match) | O(1) tag compare; O(1) per bound payload Copy value |
 | borrow creation `&x` / `&mut x` | O(1), no allocation; reference is a pointer-sized view |
 | dereference `*r` / field mutation through ref | O(1) |
-| cast `as` | O(1) bit extend/truncate; no trap |
+| cast `as` | O(1) bit extend/truncate or IEEE numeric conversion; no trap |
 | function call | O(1) frame setup plus O(locals) zero-init; max 1024 active frames (`R0003`) |
 | loop/branch move checks | compile-time O(1) per variable use; no runtime move checks in release semantics |
 | memory reclamation | no tracing GC, no RC; the VM uses a per-run arena for aggregate values reclaimed on VM exit (unobservable, deterministic); native uses value layout/stack frames per §12.4; concurrency handles stay reachable until process exit |
@@ -396,7 +396,8 @@ its fields is `E0401`, and it cannot be moved inside a loop per §07.3).
 Moving a field out of a reference (`&T`/`&mut T`) is `E0407`; moving a field
 out of a drop-managed struct is `E0349`; nested/indirect field roots other
 than a local variable identifier are `E0407`. Copy-scalar fields (`bool`,
-integers, `str`, handles, arrays of Copy scalars) never move the aggregate.
+integers, `f32`/`f64`, `str`, handles, arrays of Copy scalars) never move the
+aggregate.
 The reference interpreter applies the same compile-time checks.
 
 ## §07.11 Unchecked boundary, waivers, and audit

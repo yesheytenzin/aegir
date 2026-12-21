@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "common/float.h"
 #include "common/util.h"
 
 const BuiltinSig SEMA_BUILTINS[BI_COUNT] = {
@@ -12,6 +13,8 @@ const BuiltinSig SEMA_BUILTINS[BI_COUNT] = {
     {"print_i64", 9, 1, {{TID_I64, false, false}}, TID_VOID},
     {"print_u32", 9, 1, {{TID_U32, false, false}}, TID_VOID},
     {"print_u64", 9, 1, {{TID_U64, false, false}}, TID_VOID},
+    {"print_f32", 9, 1, {{TID_F32, false, false}}, TID_VOID},
+    {"print_f64", 9, 1, {{TID_F64, false, false}}, TID_VOID},
     {"print_str", 9, 1, {{TID_STR, false, false}}, TID_VOID},
     {"print_bool", 10, 1, {{TID_BOOL, false, false}}, TID_VOID},
     {"print_nl", 8, 0, {{0, false, false}}, TID_VOID},
@@ -154,7 +157,9 @@ typedef struct ConstValue {
 typedef enum STypeKind {
     SK_REAL = 0,
     SK_INTLIT,
-    SK_UNTYPED
+    SK_FLOATLIT,
+    SK_UNTYPED,
+    SK_UNTYPED_FLOAT
 } STypeKind;
 
 typedef struct SType {
@@ -163,6 +168,9 @@ typedef struct SType {
     bool lit_neg;
     uint64_t lit_mag;
     size_t lit_pos;
+    const uint8_t *flit_text;
+    size_t flit_len;
+    bool flit_neg;
 } SType;
 
 static bool ident_eq(Ident a, Ident b) {
@@ -186,6 +194,15 @@ static TypeKind type_kind(const Sema *s, TypeId id) {
 
 static bool type_is_integer_id(const Sema *s, TypeId id) {
     return typekind_is_integer(type_kind(s, id));
+}
+
+static bool type_is_float_id(const Sema *s, TypeId id) {
+    return typekind_is_float(type_kind(s, id));
+}
+
+static bool type_is_numeric_id(const Sema *s, TypeId id) {
+    TypeKind k = type_kind(s, id);
+    return typekind_is_integer(k) || typekind_is_float(k);
 }
 
 static bool type_is_ref_id(const Sema *s, TypeId id) {
@@ -676,6 +693,9 @@ static Expr *clone_expr(Sema *s, const Expr *in) {
     switch (in->kind) {
     case EX_INT:
         e->u.int_lit.value = in->u.int_lit.value;
+        break;
+    case EX_FLOAT:
+        e->u.float_lit = in->u.float_lit;
         break;
     case EX_BOOL:
         e->u.bool_lit.value = in->u.bool_lit.value;
@@ -1398,7 +1418,7 @@ static bool type_is_ffi_safe_depth(const Sema *s, TypeId id,
         return false;
     }
     k = type_kind(s, id);
-    if (k == TY_BOOL || typekind_is_integer(k)) {
+    if (k == TY_BOOL || typekind_is_integer(k) || typekind_is_float(k)) {
         return true;
     }
     if (k == TY_STRUCT) {
@@ -1459,6 +1479,26 @@ static void set_const_lit(Expr *e, TypeId t, bool neg, uint64_t mag) {
     e->int_const_mag = mag;
 }
 
+static bool parse_float_for_type(TypeId t, const uint8_t *text, size_t len,
+                                 bool neg, uint64_t *bits_out) {
+    uint64_t bits = 0;
+    if (!aegir_float_literal_parse(text, len, t == TID_F32, &bits)) {
+        return false;
+    }
+    if (neg) {
+        bits |= (t == TID_F32) ? UINT64_C(0x80000000)
+                               : UINT64_C(0x8000000000000000);
+    }
+    *bits_out = bits;
+    return true;
+}
+
+static void set_float_const(Expr *e, TypeId t, uint64_t bits) {
+    e->resolved_type = t;
+    e->has_float_const = true;
+    e->float_const_bits = bits;
+}
+
 static SType make_real(TypeId t) {
     SType out;
     memset(&out, 0, sizeof(out));
@@ -1481,6 +1521,25 @@ static SType make_intlit(bool neg, uint64_t mag, size_t pos) {
     out.lit_neg = (mag == 0) ? false : neg;
     out.lit_mag = mag;
     out.lit_pos = pos;
+    return out;
+}
+
+static SType make_floatlit(const uint8_t *text, size_t len, bool neg,
+                           size_t pos) {
+    SType out;
+    memset(&out, 0, sizeof(out));
+    out.kind = SK_FLOATLIT;
+    out.lit_pos = pos;
+    out.flit_text = text;
+    out.flit_len = len;
+    out.flit_neg = neg;
+    return out;
+}
+
+static SType make_untyped_float(void) {
+    SType out;
+    memset(&out, 0, sizeof(out));
+    out.kind = SK_UNTYPED_FLOAT;
     return out;
 }
 
@@ -2146,6 +2205,43 @@ static bool check_untyped(Sema *s, Expr *e, TypeId want, DiagCode mismatch,
     }
 }
 
+static bool check_untyped_float(Sema *s, Expr *e, TypeId want,
+                                DiagCode mismatch, size_t mismatch_pos) {
+    switch (e->kind) {
+    case EX_GROUP:
+        if (!check_expr(s, e->u.group.inner, want, mismatch, mismatch_pos)) {
+            return false;
+        }
+        set_real(e, want);
+        return true;
+    case EX_CHAIN: {
+        size_t i;
+        if (!check_expr(s, e->u.chain.first, want, mismatch, mismatch_pos)) {
+            return false;
+        }
+        for (i = 0; i < e->u.chain.count; i++) {
+            if (!check_expr(s, e->u.chain.rest[i], want, mismatch,
+                            mismatch_pos)) {
+                return false;
+            }
+        }
+        set_real(e, want);
+        return true;
+    }
+    case EX_UNARY:
+        if (e->u.unary.op != UNARY_NEG) {
+            return report_mismatch(s, e, mismatch, mismatch_pos);
+        }
+        if (!check_expr(s, e->u.unary.operand, want, mismatch, mismatch_pos)) {
+            return false;
+        }
+        set_real(e, want);
+        return true;
+    default:
+        return report_mismatch(s, e, mismatch, mismatch_pos);
+    }
+}
+
 static bool check_array_literal(Sema *s, Expr *e, TypeId want,
                                 DiagCode mismatch, size_t mismatch_pos) {
     const TypeDef *td;
@@ -2206,6 +2302,25 @@ static bool check_expr(Sema *s, Expr *e, TypeId want, DiagCode mismatch,
         }
         return check_untyped(s, e, want, mismatch, mismatch_pos);
     }
+    if (st.kind == SK_FLOATLIT) {
+        if (type_is_float_id(s, want)) {
+            uint64_t bits = 0;
+            if (!parse_float_for_type(want, st.flit_text, st.flit_len,
+                                      st.flit_neg, &bits)) {
+                diag_set(s->diag, E0353, st.lit_pos, NULL);
+                return false;
+            }
+            set_float_const(e, want, bits);
+            return true;
+        }
+        return report_mismatch(s, e, mismatch, mismatch_pos);
+    }
+    if (st.kind == SK_UNTYPED_FLOAT) {
+        if (!type_is_float_id(s, want)) {
+            return report_mismatch(s, e, mismatch, mismatch_pos);
+        }
+        return check_untyped_float(s, e, want, mismatch, mismatch_pos);
+    }
     if (st.type == want) {
         set_real(e, st.type);
         return consume_value(s, e);
@@ -2220,6 +2335,15 @@ static bool stype_is_real_int(const Sema *s, const SType *x) {
 static bool stype_is_intlike(const Sema *s, const SType *x) {
     return stype_is_real_int(s, x) || x->kind == SK_INTLIT ||
            x->kind == SK_UNTYPED;
+}
+
+static bool stype_is_real_float(const Sema *s, const SType *x) {
+    return x->kind == SK_REAL && type_is_float_id(s, x->type);
+}
+
+static bool stype_is_floatlike(const Sema *s, const SType *x) {
+    return stype_is_real_float(s, x) || x->kind == SK_FLOATLIT ||
+           x->kind == SK_UNTYPED_FLOAT;
 }
 
 static bool unify_int_pair(Sema *s, Expr *lexpr, const SType *a, Expr *rexpr,
@@ -2264,6 +2388,48 @@ static bool unify_int_pair(Sema *s, Expr *lexpr, const SType *a, Expr *rexpr,
     return false;
 }
 
+static bool unify_float_pair(Sema *s, Expr *lexpr, const SType *a,
+                             Expr *rexpr, const SType *b, size_t op_off,
+                             TypeId *out_ty, bool *out_untyped) {
+    if ((a->kind == SK_REAL && !type_is_float_id(s, a->type)) ||
+        (b->kind == SK_REAL && !type_is_float_id(s, b->type))) {
+        diag_set(s->diag, E0314, op_off, NULL);
+        return false;
+    }
+    if (stype_is_real_float(s, a) && stype_is_real_float(s, b)) {
+        if (a->type != b->type) {
+            diag_set(s->diag, E0314, op_off, NULL);
+            return false;
+        }
+        *out_ty = a->type;
+        *out_untyped = false;
+        return true;
+    }
+    if (stype_is_real_float(s, a)) {
+        if (!check_expr(s, rexpr, a->type, E0314, op_off)) {
+            return false;
+        }
+        *out_ty = a->type;
+        *out_untyped = false;
+        return true;
+    }
+    if (stype_is_real_float(s, b)) {
+        if (!check_expr(s, lexpr, b->type, E0314, op_off)) {
+            return false;
+        }
+        *out_ty = b->type;
+        *out_untyped = false;
+        return true;
+    }
+    if (stype_is_floatlike(s, a) && stype_is_floatlike(s, b)) {
+        *out_ty = TID_INVALID;
+        *out_untyped = true;
+        return true;
+    }
+    diag_set(s->diag, E0314, op_off, NULL);
+    return false;
+}
+
 static bool synth_arithmetic_chain(Sema *s, Expr *e, SType *out) {
     Expr *first = e->u.chain.first;
     SType a;
@@ -2274,14 +2440,52 @@ static bool synth_arithmetic_chain(Sema *s, Expr *e, SType *out) {
     for (i = 0; i < e->u.chain.count; i++) {
         Expr *rhs = e->u.chain.rest[i];
         size_t op_off = e->u.chain.ops[i].offset;
+        BinOp op = e->u.chain.ops[i].op;
         SType b;
         if (!synth(s, rhs, &b)) {
             return false;
         }
-        if ((a.kind == SK_REAL && !type_is_integer_id(s, a.type)) ||
-            (b.kind == SK_REAL && !type_is_integer_id(s, b.type))) {
+        if ((a.kind == SK_REAL && !type_is_numeric_id(s, a.type)) ||
+            (b.kind == SK_REAL && !type_is_numeric_id(s, b.type))) {
             diag_set(s->diag, E0314, op_off, NULL);
             return false;
+        }
+        if (stype_is_floatlike(s, &a) || stype_is_floatlike(s, &b)) {
+            if (!(stype_is_floatlike(s, &a) && stype_is_floatlike(s, &b))) {
+                diag_set(s->diag, E0314, op_off, NULL);
+                return false;
+            }
+            if (op != BIN_ADD && op != BIN_SUB && op != BIN_MUL &&
+                op != BIN_DIV) {
+                diag_set(s->diag, E0314, op_off, NULL);
+                return false;
+            }
+            if (stype_is_real_float(s, &a) && stype_is_real_float(s, &b)) {
+                if (a.type != b.type) {
+                    diag_set(s->diag, E0314, op_off, NULL);
+                    return false;
+                }
+            } else if (stype_is_real_float(s, &a)) {
+                if (!check_expr(s, rhs, a.type, E0314, op_off)) {
+                    return false;
+                }
+            } else if (stype_is_real_float(s, &b)) {
+                TypeId want = b.type;
+                size_t j;
+                if (!check_expr(s, first, want, E0314, op_off)) {
+                    return false;
+                }
+                for (j = 0; j < i; j++) {
+                    if (!check_expr(s, e->u.chain.rest[j], want, E0314,
+                                    op_off)) {
+                        return false;
+                    }
+                }
+                a = make_real(want);
+            } else {
+                a = make_untyped_float();
+            }
+            continue;
         }
         if (stype_is_real_int(s, &a) && stype_is_real_int(s, &b)) {
             if (a.type != b.type) {
@@ -2311,13 +2515,20 @@ static bool synth_arithmetic_chain(Sema *s, Expr *e, SType *out) {
                 }
             }
             a = make_real(want);
-        } else {
+        } else if (stype_is_intlike(s, &a) && stype_is_intlike(s, &b)) {
             a = make_untyped();
+        } else {
+            diag_set(s->diag, E0314, op_off, NULL);
+            return false;
         }
     }
     if (a.kind == SK_REAL) {
         set_real(e, a.type);
         *out = a;
+        return true;
+    }
+    if (a.kind == SK_UNTYPED_FLOAT) {
+        *out = make_untyped_float();
         return true;
     }
     *out = make_untyped();
@@ -2364,6 +2575,23 @@ static bool synth_rel_eq_chain(Sema *s, Expr *e, bool is_equality,
                         return false;
                     }
                 }
+            } else if (stype_is_floatlike(s, &left) &&
+                       stype_is_floatlike(s, &b)) {
+                TypeId ty = TID_INVALID;
+                bool untyped = false;
+                if (!unify_float_pair(s, left_expr, &left, rhs, &b, op_off,
+                                      &ty, &untyped)) {
+                    return false;
+                }
+                if (untyped) {
+                    if (left_expr == NULL) {
+                        internal_error_fatal("unexpected left operand");
+                    }
+                    if (!check_expr(s, left_expr, TID_F64, E0314, op_off) ||
+                        !check_expr(s, rhs, TID_F64, E0314, op_off)) {
+                        return false;
+                    }
+                }
             } else {
                 diag_set(s->diag, E0314, op_off, NULL);
                 return false;
@@ -2382,6 +2610,23 @@ static bool synth_rel_eq_chain(Sema *s, Expr *e, bool is_equality,
                     }
                     if (!check_expr(s, left_expr, TID_I32, E0314, op_off) ||
                         !check_expr(s, rhs, TID_I32, E0314, op_off)) {
+                        return false;
+                    }
+                }
+            } else if (stype_is_floatlike(s, &left) &&
+                       stype_is_floatlike(s, &b)) {
+                TypeId ty = TID_INVALID;
+                bool untyped = false;
+                if (!unify_float_pair(s, left_expr, &left, rhs, &b, op_off,
+                                      &ty, &untyped)) {
+                    return false;
+                }
+                if (untyped) {
+                    if (left_expr == NULL) {
+                        internal_error_fatal("unexpected left operand");
+                    }
+                    if (!check_expr(s, left_expr, TID_F64, E0314, op_off) ||
+                        !check_expr(s, rhs, TID_F64, E0314, op_off)) {
                         return false;
                     }
                 }
@@ -2878,7 +3123,8 @@ static bool synth_cast(Sema *s, Expr *e, SType *out) {
         return false;
     }
     dst = e->u.cast.type.resolved;
-    if (!typekind_is_integer(type_kind(s, dst))) {
+    dk = type_kind(s, dst);
+    if (!typekind_is_integer(dk) && !typekind_is_float(dk)) {
         diag_set(s->diag, E0324, e->u.cast.as_offset, NULL);
         return false;
     }
@@ -2902,11 +3148,26 @@ static bool synth_cast(Sema *s, Expr *e, SType *out) {
             return false;
         }
         src = TID_I32;
+    } else if (st.kind == SK_FLOATLIT) {
+        TypeId chosen = type_is_float_id(s, dst) ? dst : TID_F64;
+        if (!check_expr(s, e->u.cast.operand, chosen, E0324,
+                        e->u.cast.as_offset)) {
+            return false;
+        }
+        src = chosen;
+    } else if (st.kind == SK_UNTYPED_FLOAT) {
+        TypeId chosen = type_is_float_id(s, dst) ? dst : TID_F64;
+        if (!check_expr(s, e->u.cast.operand, chosen, E0324,
+                        e->u.cast.as_offset)) {
+            return false;
+        }
+        src = chosen;
     } else if (st.kind == SK_REAL) {
         src = st.type;
         set_real(e->u.cast.operand, src);
         sk = type_kind(s, src);
-        if (!typekind_is_integer(sk) && sk != TY_BOOL) {
+        if (!typekind_is_integer(sk) && sk != TY_BOOL &&
+            !typekind_is_float(sk)) {
             diag_set(s->diag, E0324, e->u.cast.as_offset, NULL);
             return false;
         }
@@ -2915,12 +3176,8 @@ static bool synth_cast(Sema *s, Expr *e, SType *out) {
         return false;
     }
     sk = type_kind(s, src);
-    dk = type_kind(s, dst);
-    if (!typekind_is_integer(dk)) {
-        diag_set(s->diag, E0324, e->u.cast.as_offset, NULL);
-        return false;
-    }
-    if (!typekind_is_integer(sk) && sk != TY_BOOL) {
+    if (!typekind_is_integer(sk) && sk != TY_BOOL &&
+        !typekind_is_float(sk)) {
         diag_set(s->diag, E0324, e->u.cast.as_offset, NULL);
         return false;
     }
@@ -2995,8 +3252,22 @@ static bool synth_unary(Sema *s, Expr *e, SType *out) {
             *out = make_untyped();
             return true;
         }
+        if (a.kind == SK_FLOATLIT) {
+            *out = make_floatlit(a.flit_text, a.flit_len, !a.flit_neg,
+                                 e->u.unary.op_offset);
+            return true;
+        }
+        if (a.kind == SK_UNTYPED_FLOAT) {
+            *out = make_untyped_float();
+            return true;
+        }
         if (a.kind == SK_REAL &&
             (a.type == TID_I32 || a.type == TID_I64)) {
+            set_real(e, a.type);
+            *out = a;
+            return true;
+        }
+        if (a.kind == SK_REAL && type_is_float_id(s, a.type)) {
             set_real(e, a.type);
             *out = a;
             return true;
@@ -3176,6 +3447,10 @@ static bool synth(Sema *s, Expr *e, SType *out) {
     switch (e->kind) {
     case EX_INT:
         *out = make_intlit(false, e->u.int_lit.value, e->span.offset);
+        return true;
+    case EX_FLOAT:
+        *out = make_floatlit(e->u.float_lit.text, e->u.float_lit.len, false,
+                             e->span.offset);
         return true;
     case EX_BOOL:
         set_real(e, TID_BOOL);
@@ -4478,7 +4753,15 @@ static bool check_assign(Sema *s, Stmt *st) {
         return false;
     }
     if (st->u.assign.is_compound) {
-        if (!type_is_integer_id(s, target_type)) {
+        TypeKind tk = type_kind(s, target_type);
+        bool tgt_float = typekind_is_float(tk);
+        if (!type_is_integer_id(s, target_type) && !tgt_float) {
+            diag_set(s->diag, E0314, st->u.assign.op_offset, NULL);
+            return false;
+        }
+        if (tgt_float && st->u.assign.op != BIN_ADD &&
+            st->u.assign.op != BIN_SUB && st->u.assign.op != BIN_MUL &&
+            st->u.assign.op != BIN_DIV) {
             diag_set(s->diag, E0314, st->u.assign.op_offset, NULL);
             return false;
         }
@@ -4971,7 +5254,7 @@ static bool check_type_decls(Sema *s) {
                     !type_is_ffi_safe(s, fd->type.resolved)) {
                     diag_set(s->diag, E0351, fd->type.span.offset,
                              "repr(c) struct fields must be C-compatible "
-                             "bool/integer or flat struct values");
+                             "bool/integer/float or flat struct values");
                     return false;
                 }
                 for (fj = 0; fj < fi; fj++) {

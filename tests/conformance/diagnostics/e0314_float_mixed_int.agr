@@ -1,0 +1,7 @@
+// test: e0314_float_mixed_int
+// expect-error: E0314
+// expect-error-span: 5:17-5:18
+i32 main() {
+    f64 x = 1.0 + 1;
+    return 0;
+}

@@ -55,6 +55,7 @@ explicitly.
 | Semantic (M2 FFI/spawn/Send) | [E0330](#E0330) [E0331](#E0331) [E0332](#E0332) |
 | Semantic (M3 contracts) | [E0333](#E0333) |
 | Semantic (constants) | [E0352](#E0352) |
+| Semantic (floats) | [E0353](#E0353) |
 | Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) |
 
 ## Internal
@@ -1021,15 +1022,19 @@ Spec: §03.5, §06.4.
 **Base message:** `invalid operand type for operator`
 
 **Meaning:** an operator's operand type(s) violate the typing rules:
-arithmetic or bitwise/shift (`& | ^ << >>`) on non-integers or mixed integer
-types; unary `~` on non-integers; unary `-` on `u32`/`u64`/`bool`/`str`/`void`;
-`!`/`&&`/`||` on non-`bool`; `< <= > >=` on non-integers or `str`;
-`== !=` on mixed types, `str` vs non-`str`, or `bool` vs integer; any operator
-on `void`; a compound assignment whose target is not an integer or whose RHS
-does not match the target integer type. Reported at the operator token.
+arithmetic or bitwise/shift (`& | ^ << >>`) on non-numeric or mixed types;
+`%`, bitwise/shift, or unary `~` on floats; `*`/`/`/`+`/`-` mixing integers and
+floats or `f32` and `f64`; unary `-` on `u32`/`u64`/`bool`/`str`/`void`;
+`!`/`&&`/`||` on non-`bool`; `< <= > >=` on non-numeric, mixed numeric types,
+or `str`/`bool`; `== !=` on mixed types (including integer/float and
+`f32`/`f64`), `str` vs non-`str`, or `bool` vs numbers; any operator on `void`;
+a compound assignment whose target is not numeric, a float target with
+`%=`/bitwise/shift, or a RHS that does not match the target type. Reported at
+the operator token.
 
 **When it fires:** during expression checking when operand types fail the
-operator's typing rule (including mixing two distinct real integer types).
+operator's typing rule (including mixing two distinct real integer/float types
+or an integer with a float).
 
 **Trigger:**
 
@@ -1037,8 +1042,9 @@ operator's typing rule (including mixing two distinct real integer types).
 i32 main() { i32 x = true + 1; return 0; }
 ```
 
-**Fix:** give both operands valid types for the operator (same integer type
-for arithmetic/bitwise/shift/relational/equality, `bool` for `!`/`&&`/`||`).
+**Fix:** give both operands valid types for the operator (same integer/float
+type for arithmetic/relational/equality; integers for `%`, bitwise/shift, and
+`~`; `bool` for `!`/`&&`/`||`; convert explicitly with `as`).
 
 ```agr
 i32 main() {
@@ -1677,11 +1683,11 @@ Expected output:
 
 **Base message:** `invalid cast`
 
-**Meaning:** `as` was used with a source type other than an integer or `bool`,
-or a target type that is not an integer type (targets `bool`, `str`, `void`,
-structs, and enums are invalid). Reference targets report `E0327`; unknown
-target type names report `E0303`. Reported at the `as` token. Spec: §03.10,
-§04.12.
+**Meaning:** `as` was used with a source type other than a scalar integer,
+`f32`/`f64`, or `bool`, or a target type that is not an integer or `f32`/`f64`
+type (targets `bool`, `str`, `void`, structs, and enums are invalid).
+Reference targets report `E0327`; unknown target type names report `E0303`.
+Reported at the `as` token. Spec: §03.10, §04.12.
 
 **When it fires:** during semantic checking of a cast expression.
 
@@ -1695,8 +1701,8 @@ i32 main() {
 }
 ```
 
-**Fix:** cast only between integers or from `bool` to an integer; use explicit
-operations/fields for other conversions.
+**Fix:** cast only between scalar bool/integer/float types (to an integer or
+float target); use explicit operations/fields for other conversions.
 
 ```agr
 i32 main() {
@@ -3331,6 +3337,45 @@ true
 ```
 
 Spec: §06.13, §04.21, §03.19.
+
+### <a id="E0353"></a>E0353 — floating-point literal out of range for type
+
+**Base message:** `floating-point literal out of range for type`
+
+**Meaning:** a decimal floating-point literal resolved to `f32` or `f64`
+(including a folded leading `-`) has a correctly rounded value that overflows
+to infinity, or a nonzero mathematical value that rounds to zero (underflow)
+in the contextual type. `0.0`, `-0.0`, subnormals, and intermediate rounding
+within the finite/subnormal range are valid. Reported at the literal token
+(including the `-` token of a folded negated literal). Spec: §01.11, §03.3,
+§04.12.
+
+**When it fires:** during contextual literal checking against a float type.
+
+**Trigger:**
+
+```agr,expect_error=E0353
+i32 main() {
+    f32 x = 1e40;
+    return 0;
+}
+```
+
+**Fix:** choose a magnitude representable in the target type, use `f64` when a
+wider range is needed, or construct the value with an explicit cast/conversion.
+
+```agr
+i32 main() {
+    f32 x = 1.5;
+    print_f32(x);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output: `1.5`.
+
+Spec: §01.11, §03.3, §04.12.
 
 ### <a id="E0347"></a>E0347 — removed or changed syntax
 

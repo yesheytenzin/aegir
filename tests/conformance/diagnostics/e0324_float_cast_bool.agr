@@ -1,0 +1,8 @@
+// test: e0324_float_cast_bool
+// expect-error: E0324
+// expect-error-span: 6:16-6:18
+i32 main() {
+    f64 x = 1.5;
+    bool b = x as bool;
+    return 0;
+}

@@ -1,0 +1,100 @@
+// test: explicit casts between bool/integers/floats with IEEE and saturating rules
+// expect: 42
+// expect: 42
+// expect: 1
+// expect: 0
+// expect: 1.8446744073709552e+19
+// expect: -9.2233720368547758e+18
+// expect: 2
+// expect: -2
+// expect: 0
+// expect: 2147483647
+// expect: -2147483648
+// expect: 0
+// expect: 0
+// expect: 4294967295
+// expect: 9223372036854775807
+// expect: -9223372036854775808
+// expect: 18446744073709551615
+// expect: -9223372036854775808
+// expect: 0.100000001
+// expect: 0.10000000149011612
+// expect: inf
+// expect: 0
+// expect: 16777216
+// expect: 4294967296
+// expect: 1
+// expect: 1.5
+i32 main() {
+    f64 a = 42 as f64;
+    f32 b = 42 as f32;
+    f64 c = true as f64;
+    f64 d = false as f64;
+    u64 bigu = 18446744073709551615;
+    i64 negi = -9223372036854775808;
+    f64 big = bigu as f64;
+    f64 neg = negi as f64;
+    print_f64(a);
+    print_nl();
+    print_f32(b);
+    print_nl();
+    print_f64(c);
+    print_nl();
+    print_f64(d);
+    print_nl();
+    print_f64(big);
+    print_nl();
+    print_f64(neg);
+    print_nl();
+    print_i32(2.9 as i32);
+    print_nl();
+    print_i32(-2.9 as i32);
+    print_nl();
+    f64 nan = 0.0 / 0.0;
+    f64 inf = 1.0 / 0.0;
+    print_i32(nan as i32);
+    print_nl();
+    print_i32(1e30 as i32);
+    print_nl();
+    print_i32(-1e30 as i32);
+    print_nl();
+    print_u64((-1.5) as u64);
+    print_nl();
+    print_u32((-1.0) as u32);
+    print_nl();
+    print_u32((1e30) as u32);
+    print_nl();
+    print_i64((1e30) as i64);
+    print_nl();
+    print_i64((-1e30) as i64);
+    print_nl();
+    print_u64(inf as u64);
+    print_nl();
+    print_i64((-inf) as i64);
+    print_nl();
+    f64 fromf32 = 0.1;
+    f32 rounded = fromf32 as f32;
+    print_f32(rounded);
+    print_nl();
+    f64 widened = rounded as f64;
+    print_f64(widened);
+    print_nl();
+    f64 huge = 1e300;
+    f32 over = huge as f32;
+    print_f32(over);
+    print_nl();
+    f64 small = 1e-300;
+    print_f32(small as f32);
+    print_nl();
+    print_f32(16777217 as f32);
+    print_nl();
+    i64 wide = 4294967296;
+    print_f64(wide as f64);
+    print_nl();
+    f32 rf = 1.5;
+    print_i32(rf as i32);
+    print_nl();
+    print_f64(rf as f64);
+    print_nl();
+    return 0;
+}

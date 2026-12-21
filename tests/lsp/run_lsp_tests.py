@@ -221,6 +221,45 @@ def main() -> int:
         wnames = [s.get("name") for s in ws] if isinstance(ws, list) else []
         check("workspace-symbols", "add" in wnames, repr(wnames))
 
+        # 4b. float types/literals hover and completion.
+        float_uri = f"file://{td}/float.agr"
+        float_text = (
+            "i32 main() {\n"
+            "    f32 v = 1.5e2;\n"
+            "    print_f32(v);\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": float_uri, "languageId": "aegir", "version": 1,
+            "text": float_text,
+        }})
+        fnote = c.wait_notification(
+            "textDocument/publishDiagnostics",
+            lambda m: m["params"]["uri"] == float_uri)
+        check("float-didopen-clean", fnote is not None
+              and fnote["params"]["diagnostics"] == [], repr(fnote))
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": float_uri},
+            "position": {"line": 1, "character": 8},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-float-local", "local `v`" in hv and "f32" in hv, repr(r))
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": float_uri},
+            "position": {"line": 1, "character": 13},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-float-literal", "f32" in hv, repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": float_uri},
+            "position": {"line": 2, "character": 4},
+        })
+        fitems = (r.get("result") or {}).get("items", [])
+        flabels = {it.get("label") for it in fitems}
+        check("completion-float-types", {"f32", "f64"}.issubset(flabels),
+              f"labels={sorted(flabels)[:20]}")
+
         # 5. formatting: unformatted -> edit; formatted -> []; parse error -> [].
         unfmt = "i32 main(){i32 x=1;return x;}\n"
         fmt_uri = f"file://{td}/fmt.agr"

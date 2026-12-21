@@ -3,20 +3,31 @@
 # An increase requires an explicit RFC/complexity-report justification per
 # .agents/skills/simplicity-guard/SKILL.md.
 #
-# Deferred declarations (module constants) update justification
-# (compiler-frontend, type-system, spec-and-grammar, simplicity-guard):
-#   - +1 reserved keyword (`const`) => 34. It is the minimum syntax for
-#     immutable module-scope compile-time constants `const NAME: Type = expr;`
-#     with mandatory explicit types; mutable globals and block-scope constants
-#     remain deferred (E0204), and the bootstrap subset still rejects const.
-#   - +1 grammar production (`const_decl`) => 72 (budget 80). All other syntax
-#     reuses the existing `expression`, `type`, and identifier productions.
-#   - +1 compile diagnostic (`E0352` invalid constant declaration or use) => 67.
-#     It covers non-constant initializers, cycles, unsupported constant types,
+# Deferred declarations and floats update justifications
+# (compiler-frontend, type-system, spec-and-grammar, native-codegen,
+# simplicity-guard):
+#   - +1 reserved keyword (`const`) => 34; +2 float keywords (`f32`, `f64`)
+#     => 36. `const` is the minimum syntax for immutable module-scope
+#     compile-time constants `const NAME: Type = expr;` with mandatory explicit
+#     types; mutable globals and block-scope constants remain deferred (E0204),
+#     and the bootstrap subset still rejects const. `f32`/`f64` mirror the
+#     integer scalar type keywords with no contextual parsing.
+#   - +1 grammar production (`const_decl`) => 72; +1 float production
+#     (`float_literal`) => 73 (budget 80). All other syntax reuses existing
+#     `expression`, `type`, `primary_expr`, and identifier productions.
+#   - +2 builtin functions (`print_f32`, `print_f64`) => 43. They are the
+#     minimal explicit output primitives needed to observe float values;
+#     formatting is canonical and shared by VM/native/ref.
+#   - +2 compile diagnostics: `E0352` invalid constant declaration or use =>
+#     67, and `E0353` float literal out of range for type => 68. `E0352` covers
+#     non-constant initializers, cycles, unsupported constant types,
 #     compile-time arithmetic traps, and assignment to constants; duplicate,
 #     unknown-type, mismatch, range, void, and reference errors reuse
-#     E0302/E0303/E0304/E0317/E0319/E0327/E0405/E0329. No new builtins, traps,
-#     lint warnings, or prelude items are added.
+#     E0302/E0303/E0304/E0317/E0319/E0327/E0405/E0329. `E0353` covers float
+#     overflow/underflow-to-zero; E0314 and E0324 cover float operands/casts.
+#   - no new traps (`R####`), lint warnings, or prelude items: floats follow
+#     IEEE division-by-zero/NaN semantics without traps and are not accepted in
+#     contract clauses (E0333).
 #
 # Deferred reference-storage subset update justification
 # (ownership-and-memory-model, type-system, simplicity-guard):
@@ -94,10 +105,10 @@
 #     package hashing/caching outside the cold hello path; `lang check` still
 #     stays well under 500 ms and native hello build under 5000 ms.
 schema = 1
-max_keywords = 34
+max_keywords = 36
 max_grammar_productions = 80
-max_builtin_functions = 41
-max_compile_diagnostics = 67
+max_builtin_functions = 43
+max_compile_diagnostics = 68
 max_runtime_traps = 14
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,

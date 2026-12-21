@@ -11,15 +11,15 @@ harness run the checks). Budget increases require explicit justification in
 
 | Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
-| Keywords | 29 | 31 | 31 | 33 | 34 |
-| Grammar productions | 61 | 63 | 63 | 71 | 80 |
-| Builtin functions | 22 | 34 | 39 | 41 | 41 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 66 | 67 |
+| Keywords | 29 | 31 | 31 | 36 | 36 |
+| Grammar productions | 61 | 63 | 63 | 73 | 80 |
+| Builtin functions | 22 | 34 | 39 | 43 | 43 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 68 | 68 |
 | Runtime traps (`R####`) | 10 | 14 | 14 | 14 | 14 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
-| Stdlib declarations | 0 | 88 | 88 | 83 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 222 / 15 (237 total) | tracked |
+| Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 231 / 13 (244 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -31,7 +31,10 @@ traps. The deferred reference-storage subset accepts lexically scoped
 reference locals and non-escaping reference returns, adding one compile
 diagnostic (`E0408`) and two accepted feature rows while reusing existing
 `&`/`&mut` syntax and `E0401`–`E0407`; reference fields/payloads and aggregate
-reference storage remain deferred. Justification is recorded in
+reference storage remain deferred. The float slice adds two keywords
+(`f32`/`f64`), two print builtins (`print_f32`/`print_f64`), one diagnostic
+(`E0353`), one grammar production (`float_literal`), and four accepted feature
+rows while removing `deferred.floats`; budget justification is recorded in
 `spec/budgets.toml`.
 
 Module constants (deferred declarations feature) add one keyword (`const`),

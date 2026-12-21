@@ -166,6 +166,8 @@ static bool type_valid_value(const BcModule *mod, TypeId id, bool allow_ref) {
            td->kind == (uint32_t)TY_I64 ||
            td->kind == (uint32_t)TY_U32 ||
            td->kind == (uint32_t)TY_U64 ||
+           td->kind == (uint32_t)TY_F32 ||
+           td->kind == (uint32_t)TY_F64 ||
            td->kind == (uint32_t)TY_STR ||
            td->kind == (uint32_t)TY_CHAN ||
            td->kind == (uint32_t)TY_MUTEX ||
@@ -285,7 +287,7 @@ static bool is_ffi_safe_id_depth(const BcModule *mod, TypeId id,
         return false;
     }
     k = type_kind_of(mod, id);
-    if (k == TY_BOOL || typekind_is_integer(k)) {
+    if (k == TY_BOOL || typekind_is_integer(k) || typekind_is_float(k)) {
         return true;
     }
     if (k == TY_STRUCT) {
@@ -422,6 +424,16 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                 return vfail(err, "u32 constant out of range");
             }
             break;
+        case BC_PUSH_F32:
+            if (ins->operand != 0 || ins->imm > UINT32_MAX) {
+                return vfail(err, "f32 constant out of range");
+            }
+            break;
+        case BC_PUSH_F64:
+            if (ins->operand != 0) {
+                return vfail(err, "invalid push operand");
+            }
+            break;
         case BC_PUSH_BOOL:
             if (ins->operand != 0 || ins->imm > 1u) {
                 return vfail(err, "invalid bool constant");
@@ -528,8 +540,10 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
             break;
         case BC_CAST:
             if (ins->imm != 0 || ins->operand >= mod->ntypes ||
-                !typekind_is_integer(
-                    (TypeKind)mod->types[ins->operand].kind)) {
+                (!typekind_is_integer(
+                     (TypeKind)mod->types[ins->operand].kind) &&
+                 !typekind_is_float(
+                     (TypeKind)mod->types[ins->operand].kind))) {
                 return vfail(err, "invalid cast target");
             }
             break;
@@ -651,6 +665,17 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
         case BC_DIV_U64: case BC_MOD_U64:
             if (ins->imm != 0 ||
                 (ins->operand != 0 && ins->operand != BC_OPF_NOCHECK)) {
+                return vfail(err, "unexpected instruction operand");
+            }
+            break;
+        case BC_NEG_F32: case BC_NEG_F64:
+        case BC_ADD_F32: case BC_SUB_F32: case BC_MUL_F32: case BC_DIV_F32:
+        case BC_ADD_F64: case BC_SUB_F64: case BC_MUL_F64: case BC_DIV_F64:
+        case BC_EQ_F32: case BC_NE_F32: case BC_LT_F32: case BC_LE_F32:
+        case BC_GT_F32: case BC_GE_F32:
+        case BC_EQ_F64: case BC_NE_F64: case BC_LT_F64: case BC_LE_F64:
+        case BC_GT_F64: case BC_GE_F64:
+            if (ins->operand != 0 || ins->imm != 0) {
                 return vfail(err, "unexpected instruction operand");
             }
             break;
@@ -806,6 +831,20 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                     (void)vfail(err, "verifier node overflow");
                     goto cleanup;
                 }
+            } else if (op == BC_PUSH_F32) {
+                if (ins->imm > UINT64_C(0xFFFFFFFF)) {
+                    (void)vfail(err, "invalid f32 literal bits");
+                    goto cleanup;
+                }
+                if (!v_push(&v, &out_head, TID_F32)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_PUSH_F64) {
+                if (!v_push(&v, &out_head, TID_F64)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
             } else if (op == BC_PUSH_BOOL) {
                 if (!v_push(&v, &out_head, TID_BOOL)) {
                     (void)vfail(err, "verifier node overflow");
@@ -843,6 +882,51 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                     goto cleanup;
                 }
                 if (!v_push(&v, &out_head, TID_I64)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_NEG_F32) {
+                if (!v_pop_expect(&v, &out_head, TID_F32, err)) {
+                    goto cleanup;
+                }
+                if (!v_push(&v, &out_head, TID_F32)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_NEG_F64) {
+                if (!v_pop_expect(&v, &out_head, TID_F64, err)) {
+                    goto cleanup;
+                }
+                if (!v_push(&v, &out_head, TID_F64)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op >= BC_ADD_F32 && op <= BC_GE_F64) {
+                TypeId fty;
+                bool cmp;
+                if (op == BC_ADD_F32 || op == BC_SUB_F32 ||
+                    op == BC_MUL_F32 || op == BC_DIV_F32 ||
+                    op == BC_EQ_F32 || op == BC_NE_F32 ||
+                    op == BC_LT_F32 || op == BC_LE_F32 ||
+                    op == BC_GT_F32 || op == BC_GE_F32) {
+                    fty = TID_F32;
+                    cmp = !(op >= BC_ADD_F32 && op <= BC_DIV_F32);
+                } else if (op == BC_ADD_F64 || op == BC_SUB_F64 ||
+                           op == BC_MUL_F64 || op == BC_DIV_F64 ||
+                           op == BC_EQ_F64 || op == BC_NE_F64 ||
+                           op == BC_LT_F64 || op == BC_LE_F64 ||
+                           op == BC_GT_F64 || op == BC_GE_F64) {
+                    fty = TID_F64;
+                    cmp = !(op >= BC_ADD_F64 && op <= BC_DIV_F64);
+                } else {
+                    (void)vfail(err, "invalid float opcode");
+                    goto cleanup;
+                }
+                if (!v_pop_expect(&v, &out_head, fty, err) ||
+                    !v_pop_expect(&v, &out_head, fty, err)) {
+                    goto cleanup;
+                }
+                if (!v_push(&v, &out_head, cmp ? (TypeId)TID_BOOL : fty)) {
                     (void)vfail(err, "verifier node overflow");
                     goto cleanup;
                 }
@@ -1257,9 +1341,17 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                     (void)vfail(err, "stack underflow");
                     goto cleanup;
                 }
+                {
+                    TypeKind dk = type_kind_of(mod, (TypeId)ins->operand);
+                    if (!typekind_is_integer(dk) && !typekind_is_float(dk)) {
+                        (void)vfail(err, "invalid cast target type");
+                        goto cleanup;
+                    }
+                }
                 src_ty = v.nodes[out_head].type;
                 sk = type_kind_of(mod, src_ty);
-                if (!typekind_is_integer(sk) && sk != TY_BOOL) {
+                if (!typekind_is_integer(sk) && sk != TY_BOOL &&
+                    !typekind_is_float(sk)) {
                     (void)vfail(err, "invalid cast operand type");
                     goto cleanup;
                 }

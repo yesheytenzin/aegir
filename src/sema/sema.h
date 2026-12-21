@@ -14,6 +14,8 @@ typedef enum BuiltinId {
     BI_PRINT_I64,
     BI_PRINT_U32,
     BI_PRINT_U64,
+    BI_PRINT_F32,
+    BI_PRINT_F64,
     BI_PRINT_STR,
     BI_PRINT_BOOL,
     BI_PRINT_NL,

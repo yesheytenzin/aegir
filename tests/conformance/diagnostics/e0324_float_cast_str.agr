@@ -1,0 +1,8 @@
+// test: e0324_float_cast_str
+// expect-error: E0324
+// expect-error-span: 6:15-6:17
+i32 main() {
+    str s = "1.5";
+    f64 x = s as f64;
+    return 0;
+}

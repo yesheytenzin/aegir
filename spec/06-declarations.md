@@ -24,7 +24,7 @@ parameters, forward references, the entry point, and the predeclared builtins.
 Syntax: `Type name ( [ Type param { , Type param } ] ) Block`
 
 * `Type` is a built-in type keyword (`void`, `bool`, `i32`, `i64`, `u32`,
-  `u64`, `str`), a user struct/enum type name, or a reference type
+  `u64`, `f32`, `f64`, `str`), a user struct/enum type name, or a reference type
   `&T`/`&mut T` (allowed in return, parameter, and local positions; see
   §07.2). Unknown type identifiers are `E0303` at the type token; reference
   returns are subject to the non-escaping rules of §07.2 (`E0408` for escaping
@@ -271,10 +271,10 @@ Syntax: `struct Name { Type field; ... }` (§02.2).
 * A struct MUST have 1..16 fields (`E0205` at the 17th field's type token if
   more). Each field is `Type name;`; field names MUST be unique (`E0302` at the
   second duplicate field name).
-* Field types MUST be built-in Copy scalar types (`bool`, `i32`, `i64`, `u32`,
-  `u64`, `str`): unknown names `E0303`; reference types `E0327`; `void`
-  `E0319`; user/nested types `E0328` (all at the type token). In particular
-  there are no recursive or nested aggregate fields in M1.
+* Field types MUST be built-in Copy scalars (`bool`, `i32`, `i64`, `u32`,
+  `u64`, `f32`, `f64`, `str`), nested structs/enums, or fixed arrays of those;
+  unknown names `E0303`; reference types `E0327`; `void` `E0319`; `Thread` and
+  recursive-by-value aggregates `E0328`/`E0343` (at the type token).
 * A struct value is move-only (non-Copy). It is constructed with a struct
   literal (§03.9), fields are read/updated with `.` (`p.x`), and fields are
   Copy scalars. Passing/assigning/returning a struct value moves it.
@@ -292,9 +292,9 @@ Syntax: `enum Name { Variant, Variant(Type, ...), ... }` (§02.2).
   Variant names MUST be unique (`E0302` at the second duplicate variant name).
 * A variant has zero or more payload entries (parentheses with at least one
   `type`, at most 16, `E0205` at the 17th payload type token). Payload types
-  MUST be built-in Copy scalar types (`bool`, `i32`, `i64`, `u32`, `u64`,
-  `str`): unknown `E0303`; reference `E0327`; `void` `E0319`; user/nested type
-  `E0328`.
+  MUST be built-in Copy scalars (`bool`, `i32`, `i64`, `u32`, `u64`, `f32`,
+  `f64`, `str`), nested structs/enums, or fixed arrays of those; unknown
+  `E0303`; reference `E0327`; `void` `E0319`; recursive/`Thread` `E0328`/`E0343`.
 * Construct a value with `Name::Variant` (zero payload) or
   `Name::Variant(arg, ...)` (matching payload count/types; `E0323` unknown
   variant/non-enum type, `E0305` wrong argument count, `E0306`/`E0317` arg

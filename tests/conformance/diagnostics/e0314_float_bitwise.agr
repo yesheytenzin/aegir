@@ -1,0 +1,8 @@
+// test: e0314_float_bitwise
+// expect-error: E0314
+// expect-error-span: 6:15-6:16
+i32 main() {
+    f64 x = 1.5;
+    f64 y = x & 2.5;
+    return 0;
+}

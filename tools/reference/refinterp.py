@@ -16,11 +16,14 @@ CLI (mirrors docs/reference/cli.md):
 from __future__ import annotations
 
 import copy
+import math
 import os
 import pathlib
+import struct
 import sys
 import threading
 from collections import deque
+from fractions import Fraction
 
 sys.setrecursionlimit(60000)
 
@@ -123,6 +126,7 @@ DIAG_BASE = {
     "E0350": "invalid unchecked boundary",
     "E0351": "invalid attribute or layout",
     "E0352": "invalid constant declaration or use",
+    "E0353": "floating-point literal out of range for type",
 }
 
 BUILTIN_SIGS = {
@@ -130,6 +134,8 @@ BUILTIN_SIGS = {
     "print_i64": (["i64"], "void"),
     "print_u32": (["u32"], "void"),
     "print_u64": (["u64"], "void"),
+    "print_f32": (["f32"], "void"),
+    "print_f64": (["f64"], "void"),
     "print_str": (["str"], "void"),
     "print_bool": (["bool"], "void"),
     "print_nl": ([], "void"),
@@ -172,8 +178,9 @@ BUILTIN_NAMES = set(BUILTIN_SIGS) | {
 INT_TYPES = ("i32", "i64", "u32", "u64")
 SIGNED_TYPES = ("i32", "i64")
 UNSIGNED_TYPES = ("u32", "u64")
-TYPE_NAMES = {"void", "bool", "i32", "i64", "u32", "u64", "str",
-              "chan", "mutex", "atomic"}
+FLOAT_TYPES = ("f32", "f64")
+TYPE_NAMES = {"void", "bool", "i32", "i64", "u32", "u64", "f32", "f64",
+              "str", "chan", "mutex", "atomic"}
 
 TYPE_RANGES = {
     "i32": (-(1 << 31), (1 << 31) - 1),
@@ -189,6 +196,8 @@ KEYWORDS = {
     "i64": "TYPE",
     "u32": "TYPE",
     "u64": "TYPE",
+    "f32": "TYPE",
+    "f64": "TYPE",
     "str": "TYPE",
     "true": "BOOL",
     "false": "BOOL",
@@ -392,7 +401,7 @@ class Lexer:
                 tokens.append(self.scan_string())
                 continue
             if is_digit(b):
-                tokens.append(self.scan_int())
+                tokens.append(self.scan_number())
                 continue
             if is_letter(b):
                 tokens.append(self.scan_ident())
@@ -479,32 +488,58 @@ class Lexer:
             return Token("TYPE", text, None, line, col, start)
         return Token("KW", text, None, line, col, start)
 
-    def scan_int(self):
+    def scan_number(self):
         data = self.data
         n = self.n
         start = self.i
         line, col = self.line, self.col
+
+        def scan_group(p):
+            while p < n:
+                b = data[p]
+                if is_digit(b):
+                    p += 1
+                elif b == 0x5F and p + 1 < n and is_digit(data[p + 1]):
+                    p += 1
+                else:
+                    break
+            return p
+
+        p = scan_group(start)
+        int_end = p
+        is_float = False
+        if p + 1 < n and data[p] == 0x2E and is_digit(data[p + 1]):
+            is_float = True
+            p = scan_group(p + 1)
+        if p < n and data[p] in (0x65, 0x45):
+            q = p + 1
+            if q < n and data[q] in (0x2B, 0x2D):
+                q += 1
+            if q < n and is_digit(data[q]):
+                is_float = True
+                p = scan_group(q)
+        if is_float:
+            text = bytes(ch for ch in data[start:p]
+                         if ch != 0x5F).decode("ascii")
+            self.col += p - self.i
+            self.i = p
+            return Token("FLOAT", text, text, line, col, start)
         val = 0
         overflow = False
-        while self.i < n:
-            b = data[self.i]
-            if is_digit(b):
-                d = b - 48
-                if not overflow:
-                    if val > (MAX_INT - d) // 10:
-                        overflow = True
-                    else:
-                        val = val * 10 + d
-                self.i += 1
-                self.col += 1
-            elif b == 0x5F and self.i + 1 < n and is_digit(data[self.i + 1]):
-                self.i += 1
-                self.col += 1
-            else:
-                break
+        for b in data[start:int_end]:
+            if b == 0x5F:
+                continue
+            d = b - 48
+            if not overflow:
+                if val > (MAX_INT - d) // 10:
+                    overflow = True
+                else:
+                    val = val * 10 + d
         if overflow:
             self.error("E0106", line, col)
-        text = data[start:self.i].decode("ascii")
+        self.col += int_end - self.i
+        self.i = int_end
+        text = data[start:int_end].decode("ascii")
         return Token("INT", text, val, line, col, start)
 
     def scan_string(self):
@@ -612,12 +647,20 @@ def ref_base(t):
     return t[1]
 
 
+def is_float_type(t):
+    return t in FLOAT_TYPES
+
+
+def is_numeric_type(t):
+    return is_int_type(t) or is_float_type(t)
+
+
 def is_scalar_type(t):
-    return t in ("bool", "i32", "i64", "u32", "u64", "str")
+    return t in ("bool", "i32", "i64", "u32", "u64", "f32", "f64", "str")
 
 
 def is_copy_value_type(t):
-    if t in ("bool", "i32", "i64", "u32", "u64", "str",
+    if t in ("bool", "i32", "i64", "u32", "u64", "f32", "f64", "str",
              "chan", "mutex", "atomic", "buf"):
         return True
     return is_array_type(t)
@@ -655,7 +698,7 @@ def is_send_type(t, structs=None, enums=None, seen=None):
 
 
 def is_ffi_safe_type(t, structs):
-    if t in ("bool", "i32", "i64", "u32", "u64"):
+    if t in ("bool", "i32", "i64", "u32", "u64", "f32", "f64"):
         return True
     if is_struct_type(t):
         sd = structs.get(t[1])
@@ -914,11 +957,12 @@ class FieldInit:
 
 
 class Expr:
-    __slots__ = ("pos", "typ")
+    __slots__ = ("pos", "typ", "folded_float")
 
     def __init__(self, pos):
         self.pos = pos
         self.typ = None
+        self.folded_float = None
 
 
 class IntLit(Expr):
@@ -927,6 +971,15 @@ class IntLit(Expr):
     def __init__(self, value, tok):
         super().__init__((tok.line, tok.col))
         self.value = value
+        self.tok = tok
+
+
+class FloatLit(Expr):
+    __slots__ = ("text", "tok")
+
+    def __init__(self, text, tok):
+        super().__init__((tok.line, tok.col))
+        self.text = text
         self.tok = tok
 
 
@@ -1245,7 +1298,7 @@ class Parser:
         return tr
 
     def can_start_expr(self, tok):
-        if tok.kind in ("INT", "STR", "BOOL", "IDENT"):
+        if tok.kind in ("INT", "FLOAT", "STR", "BOOL", "IDENT"):
             return True
         if tok.is_kw("spawn"):
             return True
@@ -1977,6 +2030,9 @@ class Parser:
         if tok.kind == "INT":
             self.advance()
             return IntLit(tok.value, tok)
+        if tok.kind == "FLOAT":
+            self.advance()
+            return FloatLit(tok.text, tok)
         if tok.kind == "BOOL":
             self.advance()
             return BoolLit(tok.value, tok)
@@ -2395,7 +2451,8 @@ class Sema:
         else:
             self.fail_tok("E0303", tr.token)
         if tr.array_len:
-            if base not in ("bool", "i32", "i64", "u32", "u64", "str"):
+            if base not in ("bool", "i32", "i64", "u32", "u64", "f32",
+                            "f64", "str"):
                 self.fail_tok("E0343", tr.token)
             base = ("array", base, tr.array_len)
         if tr.is_ref:
@@ -2409,7 +2466,8 @@ class Sema:
         if scalar_only:
             if tr.resolved == "void":
                 self.fail_tok("E0319", tr.token)
-            if tr.resolved not in ("bool", "i32", "i64", "u32", "u64", "str"):
+            if tr.resolved not in ("bool", "i32", "i64", "u32", "u64",
+                                   "f32", "f64", "str"):
                 self.fail_tok("E0328", tr.token)
         return tr.resolved
 
@@ -3074,6 +3132,8 @@ class Sema:
             r = self.synth(item.expr)
             if r[0] in ("lit", "untyped"):
                 self.check(item.expr, "i32", "E0304")
+            elif r[0] in ("flit", "ufloat"):
+                self.check(item.expr, "f64", "E0304")
             else:
                 if isinstance(item.expr, Field):
                     self.consume_field_value(item.expr)
@@ -3147,7 +3207,10 @@ class Sema:
 
     def check_assign_rhs(self, target, target_type, rhs, stmt):
         if stmt.op is not None:
-            if not is_int_type(target_type):
+            if is_float_type(target_type):
+                if stmt.op not in ("+", "-", "*", "/"):
+                    self.fail_tok("E0314", stmt.op_tok)
+            elif not is_int_type(target_type):
                 self.fail_tok("E0314", stmt.op_tok)
             try:
                 self.check(rhs, target_type, "E0314")
@@ -3364,6 +3427,8 @@ class Sema:
                               detail="dereference is not a compile-time constant")
         if isinstance(e, IntLit):
             return ("lit", e.value)
+        if isinstance(e, FloatLit):
+            return ("flit", e.text, False)
         if isinstance(e, BoolLit):
             e.typ = "bool"
             return ("real", "bool")
@@ -3440,10 +3505,14 @@ class Sema:
             if r[0] == "lit":
                 e.folded_int = -r[1]
                 return ("lit", e.folded_int)
+            if r[0] == "flit":
+                return ("flit", r[1], not r[2])
             if r[0] == "untyped":
                 return ("untyped",)
+            if r[0] == "ufloat":
+                return ("ufloat",)
             T = r[1]
-            if T in SIGNED_TYPES:
+            if T in SIGNED_TYPES or T in FLOAT_TYPES:
                 e.typ = T
                 return ("real", T)
             self.fail_tok("E0314", e.tok)
@@ -3456,6 +3525,18 @@ class Sema:
             if e.op in ("+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"):
                 lr = self.synth(e.left)
                 rr = self.synth(e.right)
+                lf = self.is_floatlike(lr)
+                rf = self.is_floatlike(rr)
+                if lf or rf:
+                    if not (lf and rf):
+                        self.fail_tok("E0314", e.tok)
+                    if e.op not in ("+", "-", "*", "/"):
+                        self.fail_tok("E0314", e.tok)
+                    res = self.unify_float(e.left, lr, e.right, rr, e.tok)
+                    if res[0] == "real":
+                        e.typ = res[1]
+                        return res
+                    return ("ufloat",)
                 res = self.unify_int(e.left, lr, e.right, rr, e.tok)
                 if res[0] == "real":
                     e.typ = res[1]
@@ -3464,10 +3545,20 @@ class Sema:
             if e.op in ("<", "<=", ">", ">="):
                 lr = self.synth(e.left)
                 rr = self.synth(e.right)
-                res = self.unify_int(e.left, lr, e.right, rr, e.tok)
-                if res[0] == "untyped":
-                    self.check(e.left, "i32", "E0314")
-                    self.check(e.right, "i32", "E0314")
+                lf = self.is_floatlike(lr)
+                rf = self.is_floatlike(rr)
+                if lf or rf:
+                    if not (lf and rf):
+                        self.fail_tok("E0314", e.tok)
+                    res = self.unify_float(e.left, lr, e.right, rr, e.tok)
+                    if res[0] == "ufloat":
+                        self.check(e.left, "f64", "E0314")
+                        self.check(e.right, "f64", "E0314")
+                else:
+                    res = self.unify_int(e.left, lr, e.right, rr, e.tok)
+                    if res[0] == "untyped":
+                        self.check(e.left, "i32", "E0314")
+                        self.check(e.right, "i32", "E0314")
                 e.typ = "bool"
                 return ("real", "bool")
             if e.op in ("==", "!="):
@@ -3479,10 +3570,20 @@ class Sema:
                 if lr == ("real", "str") and rr == ("real", "str"):
                     e.typ = "bool"
                     return ("real", "bool")
-                res = self.unify_int(e.left, lr, e.right, rr, e.tok)
-                if res[0] == "untyped":
-                    self.check(e.left, "i32", "E0314")
-                    self.check(e.right, "i32", "E0314")
+                lf = self.is_floatlike(lr)
+                rf = self.is_floatlike(rr)
+                if lf or rf:
+                    if not (lf and rf):
+                        self.fail_tok("E0314", e.tok)
+                    res = self.unify_float(e.left, lr, e.right, rr, e.tok)
+                    if res[0] == "ufloat":
+                        self.check(e.left, "f64", "E0314")
+                        self.check(e.right, "f64", "E0314")
+                else:
+                    res = self.unify_int(e.left, lr, e.right, rr, e.tok)
+                    if res[0] == "untyped":
+                        self.check(e.left, "i32", "E0314")
+                        self.check(e.right, "i32", "E0314")
                 e.typ = "bool"
                 return ("real", "bool")
         if isinstance(e, Group):
@@ -3708,20 +3809,26 @@ class Sema:
     def synth_cast(self, e):
         r = self.synth(e.operand)
         target = self.resolve_type_ref(e.type_ref, False, True, False)
-        if not is_int_type(target):
+        if not (is_int_type(target) or is_float_type(target)):
             self.fail_tok("E0324", e.as_tok)
         if r[0] == "lit":
-            src = target if range_ok(r[1], target) else "i32"
+            src = target if is_int_type(target) and range_ok(r[1], target) else "i32"
             self.check(e.operand, src, "E0324")
         elif r[0] == "untyped":
             self.check(e.operand, "i32", "E0324")
             src = "i32"
+        elif r[0] == "flit":
+            src = target if is_float_type(target) else "f64"
+            self.check(e.operand, src, "E0324")
+        elif r[0] == "ufloat":
+            src = target if is_float_type(target) else "f64"
+            self.check(e.operand, src, "E0324")
         else:
             src = r[1]
-            if not (is_int_type(src) or src == "bool"):
+            if not (is_int_type(src) or src == "bool" or is_float_type(src)):
                 self.fail_tok("E0324", e.as_tok)
         e.operand.typ = src
-        if not (is_int_type(src) or src == "bool"):
+        if not (is_int_type(src) or src == "bool" or is_float_type(src)):
             self.fail_tok("E0324", e.as_tok)
         e.typ = target
         return ("real", target)
@@ -3818,7 +3925,7 @@ class Sema:
         self.check(arg, ptype, "E0306")
 
     def is_slot_scalar(self, T):
-        return T in ("bool", "i32", "i64", "u32", "u64", "str")
+        return T in ("bool", "i32", "i64", "u32", "u64", "f32", "f64", "str")
 
     def synth_call(self, e):
         if e.name in ("slot_load", "slot_store"):
@@ -3914,6 +4021,36 @@ class Sema:
         e.typ = ret_type
         return ("real", ret_type)
 
+    def is_floatlike(self, r):
+        return ((r[0] == "real" and r[1] in FLOAT_TYPES) or
+                r[0] in ("flit", "ufloat"))
+
+    def unify_float(self, lhs, lr, rhs, rr, op_tok):
+        def cat(r):
+            if r[0] == "real":
+                return "float" if r[1] in FLOAT_TYPES else "other"
+            return r[0]
+
+        lc = cat(lr)
+        rc = cat(rr)
+        if lc not in ("float", "flit", "ufloat"):
+            self.fail_tok("E0314", op_tok)
+        if rc not in ("float", "flit", "ufloat"):
+            self.fail_tok("E0314", op_tok)
+        if lc == "float" and rc == "float":
+            if lr[1] != rr[1]:
+                self.fail_tok("E0314", op_tok)
+            return ("real", lr[1])
+        if lc == "float":
+            T = lr[1]
+            self.check(rhs, T, "E0314")
+            return ("real", T)
+        if rc == "float":
+            T = rr[1]
+            self.check(lhs, T, "E0314")
+            return ("real", T)
+        return ("ufloat",)
+
     def unify_int(self, lhs, lr, rhs, rr, op_tok):
         def cat(r):
             if r[0] == "real":
@@ -3981,9 +4118,26 @@ class Sema:
             else:
                 self.fail_pos(C, e.pos)
             return
+        if r[0] == "flit":
+            if T in FLOAT_TYPES:
+                val = parse_float_literal(r[1], T, r[2])
+                if val is None:
+                    self.fail_pos("E0353", e.pos)
+                e.typ = T
+                e.folded_float = val
+            else:
+                self.fail_pos(C, e.pos)
+            return
         if r[0] == "untyped":
             if is_int_type(T):
                 self.check_untyped(e, T, C)
+                e.typ = T
+            else:
+                self.fail_pos(C, e.pos)
+            return
+        if r[0] == "ufloat":
+            if T in FLOAT_TYPES:
+                self.check_untyped_float(e, T, C)
                 e.typ = T
             else:
                 self.fail_pos(C, e.pos)
@@ -4013,6 +4167,23 @@ class Sema:
             e.typ = T
             return
         raise AssertionError("unexpected untyped expression")
+
+    def check_untyped_float(self, e, T, C):
+        if isinstance(e, Group):
+            self.check(e.inner, T, C)
+            e.typ = T
+            return
+        if (isinstance(e, Binary) and
+                e.op in ("+", "-", "*", "/")):
+            self.check(e.left, T, C)
+            self.check(e.right, T, C)
+            e.typ = T
+            return
+        if isinstance(e, Unary) and e.op == "-":
+            self.check(e.operand, T, C)
+            e.typ = T
+            return
+        raise AssertionError("unexpected untyped float expression")
 
 
 def guarantees_return(stmt):
@@ -4105,19 +4276,249 @@ MASK64 = (1 << 64) - 1
 MASK32 = (1 << 32) - 1
 
 
+def _decimal_fraction(text):
+    if "e" in text or "E" in text:
+        idx = text.find("e") if "e" in text else text.find("E")
+        mant = text[:idx]
+        exp = int(text[idx + 1:])
+    else:
+        mant = text
+        exp = 0
+    if "." in mant:
+        ip, fp = mant.split(".")
+        digits = ip + fp
+        exp -= len(fp)
+    else:
+        digits = mant
+    trimmed = digits.lstrip("0")
+    if not trimmed:
+        return Fraction(0, 1), False
+    trailing = len(trimmed) - len(trimmed.rstrip("0"))
+    if trailing:
+        trimmed = trimmed[:-trailing]
+        exp += trailing
+    n = int(trimmed)
+    if exp >= 0:
+        return Fraction(n * (10 ** exp), 1), True
+    return Fraction(n, 10 ** (-exp)), True
+
+
+def _f32_bits_nonneg(fr):
+    """Round a positive Fraction to binary32; returns (status, bits)."""
+    num = fr.numerator
+    den = fr.denominator
+    e = num.bit_length() - den.bit_length()
+    if e >= 0:
+        if num < (den << e):
+            e -= 1
+    else:
+        if (num << (-e)) < den:
+            e -= 1
+    if e > 127:
+        return ("overflow", 0)
+    q = max(e - 23, -149)
+    if q >= 0:
+        scaled = fr / (1 << q)
+    else:
+        scaled = fr * (1 << (-q))
+    n = scaled.numerator
+    d = scaled.denominator
+    quo, rem = divmod(n, d)
+    twice = rem << 1
+    if twice > d or (twice == d and (quo & 1)):
+        quo += 1
+    if quo == 0:
+        return ("underflow", 0)
+    if q == -149 and quo < (1 << 23):
+        bits = quo
+        return ("ok", bits)
+    if quo >= (1 << 24):
+        quo >>= 1
+        q += 1
+    exp_unbiased = q + 23
+    if exp_unbiased > 127:
+        return ("overflow", 0)
+    bits = ((exp_unbiased + 127) << 23) | (quo & ((1 << 23) - 1))
+    return ("ok", bits)
+
+
+def _f32_from_bits(bits):
+    return struct.unpack("<f", struct.pack("<I", bits & 0xFFFFFFFF))[0]
+
+
+def _f32_value_from_fraction(fr):
+    if fr == 0:
+        return 0.0
+    neg = fr < 0
+    if neg:
+        fr = -fr
+    status, bits = _f32_bits_nonneg(fr)
+    if status == "overflow":
+        return float("-inf") if neg else float("inf")
+    if status == "underflow":
+        return -0.0 if neg else 0.0
+    if neg:
+        bits |= 0x80000000
+    return _f32_from_bits(bits)
+
+
+def _to_f32_value(v):
+    if isinstance(v, int):
+        if v == 0:
+            return 0.0
+        return _f32_value_from_fraction(Fraction(v, 1))
+    if math.isnan(v):
+        return float("nan")
+    if math.isinf(v):
+        return float("-inf") if v < 0 else float("inf")
+    if v == 0.0:
+        return v
+    return _f32_value_from_fraction(Fraction.from_float(v))
+
+
+def parse_float_literal(text, target, neg):
+    fr, nonzero = _decimal_fraction(text)
+    if target == "f32":
+        if not nonzero:
+            return -0.0 if neg else 0.0
+        status, bits = _f32_bits_nonneg(fr)
+        if status != "ok":
+            return None
+        if neg:
+            bits |= 0x80000000
+        return _f32_from_bits(bits)
+    if not nonzero:
+        return -0.0 if neg else 0.0
+    try:
+        val = float(text)
+    except ValueError:
+        return None
+    if math.isinf(val) or math.isnan(val) or val == 0.0:
+        return None
+    return -val if neg else val
+
+
+def _f64_div(a, b):
+    if b == 0.0:
+        if math.isnan(a) or a == 0.0:
+            return float("nan")
+        sign = math.copysign(1.0, a) != math.copysign(1.0, b)
+        return float("-inf") if sign else float("inf")
+    return a / b
+
+
+def _f32_binop(op, a, b):
+    if math.isnan(a) or math.isnan(b):
+        return float("nan")
+    if math.isinf(a) or math.isinf(b):
+        if op == "/":
+            r = _f64_div(a, b)
+        elif op == "+":
+            r = a + b
+        elif op == "-":
+            r = a - b
+        else:
+            r = a * b
+        return _to_f32_value(r)
+    if op == "/":
+        if b == 0.0:
+            if a == 0.0:
+                return float("nan")
+            sign = math.copysign(1.0, a) != math.copysign(1.0, b)
+            return float("-inf") if sign else float("inf")
+        if a == 0.0:
+            sign = math.copysign(1.0, a) != math.copysign(1.0, b)
+            return -0.0 if sign else 0.0
+        return _f32_value_from_fraction(
+            Fraction.from_float(a) / Fraction.from_float(b))
+    if op == "+":
+        r = a + b
+        if r == 0.0:
+            return r
+        return _f32_value_from_fraction(
+            Fraction.from_float(a) + Fraction.from_float(b))
+    if op == "-":
+        r = a - b
+        if r == 0.0:
+            return r
+        return _f32_value_from_fraction(
+            Fraction.from_float(a) - Fraction.from_float(b))
+    if op == "*":
+        if a == 0.0 or b == 0.0:
+            sign = math.copysign(1.0, a) != math.copysign(1.0, b)
+            return -0.0 if sign else 0.0
+        return _f32_value_from_fraction(
+            Fraction.from_float(a) * Fraction.from_float(b))
+    raise AssertionError("bad f32 op")
+
+
+def float_binop(op, a, b, typ):
+    if typ == "f32":
+        return _f32_binop(op, a, b)
+    if op == "/":
+        return _f64_div(a, b)
+    if op == "+":
+        return a + b
+    if op == "-":
+        return a - b
+    if op == "*":
+        return a * b
+    raise AssertionError("bad float op")
+
+
+def _float_to_int(v, target):
+    if math.isnan(v):
+        return 0
+    lo, hi = TYPE_RANGES[target]
+    if math.isinf(v):
+        return hi if v > 0 else lo
+    t = math.trunc(v)
+    if t < lo:
+        return lo
+    if t > hi:
+        return hi
+    return t
+
+
+def format_float(v, typ):
+    if math.isnan(v):
+        return "nan"
+    if math.isinf(v):
+        return "-inf" if v < 0 else "inf"
+    if typ == "f32":
+        return "%.9g" % v
+    return "%.17g" % v
+
+
 def cast_value(v, src_t, dst_t):
+    if is_float_type(src_t):
+        if dst_t == "f64":
+            return float(v)
+        if dst_t == "f32":
+            return v if src_t == "f32" else _to_f32_value(v)
+        if is_int_type(dst_t):
+            return _float_to_int(v, dst_t)
+        raise AssertionError("bad cast target")
     if src_t == "bool":
-        bits = 1 if v else 0
-    elif src_t == "i32":
-        bits = v & MASK64
-    elif src_t == "i64":
-        bits = v & MASK64
-    elif src_t == "u32":
-        bits = v & MASK32
-    elif src_t == "u64":
-        bits = v & MASK64
+        iv = 1 if v else 0
+    elif src_t in INT_TYPES:
+        iv = v
     else:
         raise AssertionError("bad cast source")
+    if is_float_type(dst_t):
+        if dst_t == "f32":
+            return _to_f32_value(iv)
+        return float(iv)
+    if src_t == "bool":
+        bits = iv
+    elif src_t == "i32":
+        bits = iv & MASK64
+    elif src_t == "i64":
+        bits = iv & MASK64
+    elif src_t == "u32":
+        bits = iv & MASK32
+    else:
+        bits = iv & MASK64
     if dst_t == "i32":
         x = bits & MASK32
         return x - (1 << 32) if x >= (1 << 31) else x
@@ -4618,6 +5019,8 @@ class Evaluator:
 
     def apply_compound(self, op, a, b, typ, tok):
         self.set_loc(tok.line, tok.col)
+        if typ in FLOAT_TYPES:
+            return float_binop(op, a, b, typ)
         if op in ("&", "|", "^"):
             ba = int_bits(a, typ)
             bb = int_bits(b, typ)
@@ -4730,8 +5133,12 @@ class Evaluator:
             raise AssertionError("unknown assignment target")
 
     def eval_expr(self, e, env, depth):
+        if e.folded_float is not None:
+            return e.folded_float
         if isinstance(e, IntLit):
             return e.value
+        if isinstance(e, FloatLit):
+            raise AssertionError("unresolved float literal")
         if isinstance(e, BoolLit):
             return e.value
         if isinstance(e, StrLit):
@@ -4803,6 +5210,8 @@ class Evaluator:
             v = self.eval_expr(e.operand, env, depth)
             self.set_loc(e.tok.line, e.tok.col)
             T = e.typ
+            if T in FLOAT_TYPES:
+                return -v
             lo, hi = TYPE_RANGES[T]
             if v == lo:
                 self.trap("R0002", "integer overflow")
@@ -4834,6 +5243,8 @@ class Evaluator:
             if e.op == ">=":
                 return a >= b
             T = e.typ
+            if T in FLOAT_TYPES:
+                return float_binop(e.op, a, b, T)
             if e.op in ("&", "|", "^"):
                 ba = int_bits(a, T)
                 bb = int_bits(b, T)
@@ -4967,6 +5378,12 @@ class Evaluator:
     def call_builtin(self, name, vals):
         if name in ("print_i32", "print_i64", "print_u32", "print_u64"):
             self.emit_out(str(vals[0]).encode("ascii"))
+            return None
+        if name == "print_f32":
+            self.emit_out(format_float(vals[0], "f32").encode("ascii"))
+            return None
+        if name == "print_f64":
+            self.emit_out(format_float(vals[0], "f64").encode("ascii"))
             return None
         if name == "print_bool":
             self.emit_out(b"true" if vals[0] else b"false")

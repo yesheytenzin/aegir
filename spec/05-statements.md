@@ -37,11 +37,12 @@ A block is `{` followed by zero or more block items and `}`.
   block. A local's value never changes except by an assignment statement
   naming it.
 * The initializer is mandatory (no default value, no uninitialized locals).
-  The declared type must be a built-in non-`void` value type, a user
-  struct/enum type, or a reference type `&T`/`&mut T`. Reference fields,
-  payloads, and cast/type-argument positions remain `E0327`. The initializer
-  is checked against the declared type with no implicit conversion (`E0304`,
-  literal range `E0317`; type errors in the declared type `E0303`/`E0319`).
+  The declared type must be a built-in non-`void` value type (including
+  `f32`/`f64`), a user struct/enum type, or a reference type `&T`/`&mut T`.
+  Reference fields, payloads, and cast/type-argument positions remain `E0327`.
+  The initializer is checked against the declared type with no implicit
+  conversion (`E0304`, integer literal range `E0317`, float literal range
+  `E0353`; type errors in the declared type `E0303`/`E0319`).
 * **Reference locals:** for `&T r = init;` or `&mut T r = init;`, `init` MUST
   be either a borrow expression `&x`/`&mut x` of a non-reference local of type
   `T`, or (for shared `&T` only) a shared reference variable of the exact same
@@ -103,8 +104,8 @@ forms are:
      owned value.
 
 The RHS is checked against the target's declared/inner type with `E0311` for
-non-integer mismatch and `E0317` for an integer literal out of range. No
-implicit conversion is performed. For a non-Copy struct/enum RHS variable, the
+type mismatch, `E0317` for an integer literal out of range, and `E0353` for a
+floating-point literal out of range. No implicit conversion is performed. For a non-Copy struct/enum RHS variable, the
 RHS is moved (§07.1).
 
 **Evaluation order:** the target place is resolved first (no user-visible
@@ -122,17 +123,24 @@ consumes and reinitializes the same binding with no observable change);
 `lvalue /= e;`, `lvalue %= e;`, `lvalue &= e;`, `lvalue |= e;`,
 `lvalue ^= e;`, `lvalue <<= e;`, and `lvalue >>= e;` are statement forms. The
 target is resolved first and must have an integer type (`i32`, `i64`, `u32`,
-`u64`); otherwise `E0314` is reported at the compound operator. The RHS is
-checked against that same integer type with mismatch code `E0314` at the
-operator token (literal range errors remain `E0317`). Semantics evaluate the
-RHS once, read the current target value, apply the operation with the trap
-rules of §04.6 for arithmetic (`+`, `-`, `*`, `/`, `%`: signed overflow
-`R0002`, division/modulo by zero `R0001`, unsigned wrapping) or §04.20 for
-bitwise/shift (`&`, `|`, `^` never trap; `<<`/`>>` trap `R0002` when the shift
-count is negative or `>= width`), and store the result. For field, index, and
-dereference targets the place (base, index, or reference) is evaluated once;
-an index target evaluates the index, then the RHS, then checks bounds (`R0010`)
-before storing. No `++`/`--` operators exist.
+`u64`) or a floating-point type (`f32`, `f64`); otherwise `E0314` is reported
+at the compound operator. A float target permits only `+=`, `-=`, `*=`, and
+`/=`; `%=`, `&=`, `|=`, `^=`, `<<=`, and `>>=` with a float target are
+`E0314`. The RHS is checked against that same target type with mismatch code
+`E0314` at the operator token (literal range errors remain `E0317` for
+integers and `E0353` for floats). Semantics evaluate the RHS once, read the
+current target value, apply the operation, and store the result:
+
+* for integer arithmetic (`+`, `-`, `*`, `/`, `%`): signed overflow `R0002`,
+  division/modulo by zero `R0001`, unsigned wrapping; for bitwise/shift
+  (`&`, `|`, `^`, `<<`, `>>`): never trap except shift-count `R0002`;
+* for `f32`/`f64` (`+`, `-`, `*`, `/`): IEEE round-to-nearest-even arithmetic
+  of §04.6, never trapping (IEEE infinity/NaN/negative zero results are
+  stored normally).
+
+For field, index, and dereference targets the place (base, index, or
+reference) is evaluated once; an index target evaluates the index, then the
+RHS, then checks bounds (`R0010`) before storing. No `++`/`--` operators exist.
 
 ## §05.4 Expression statements
 
@@ -146,7 +154,9 @@ before storing. No `++`/`--` operators exist.
   the context's mismatch code (§03.4).
 * An untyped integer expression in an expression statement is checked against
   `i32` (`Untyped` defaults to `i32`; a literal outside `i32` range is
-  `E0317`). For example `1 + 2;` is valid, `4294967295;` is `E0317`.
+  `E0317`). For example `1 + 2;` is valid, `4294967295;` is `E0317`. An
+  untyped float expression is checked against `f64` (`UntypedFloat` defaults
+  to `f64`; an out-of-range literal is `E0353`), so `1.5;` is valid `f64`.
 * Discarding a non-Copy struct/enum value expression (e.g. a bare variable
   `p;`) consumes/moves it from its binding (§07.1).
 * A `Thread`-typed expression statement (for example `spawn worker();` or a
@@ -325,6 +335,7 @@ transfer statement.
 | invalid return form/type | `E0308` |
 | missing guaranteed return | `E0312` |
 | integer literal out of range | `E0317` |
+| floating-point literal out of range | `E0353` |
 | unknown field / missing field / not struct | `E0320` / `E0321` / `E0322` |
 | invalid enum variant / invalid cast | `E0323` / `E0324` |
 | non-exhaustive match / invalid match | `E0325` / `E0326` |

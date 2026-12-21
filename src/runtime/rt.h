@@ -1,6 +1,7 @@
 #ifndef AEGIR_RUNTIME_RT_H
 #define AEGIR_RUNTIME_RT_H
 
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -8,7 +9,7 @@
 
 /* Public runtime ABI (versioned). Generated release programs and the
  * development VM both link this runtime. See docs/internals/abi.md. */
-#define AEGIR_RT_ABI_VERSION 4u
+#define AEGIR_RT_ABI_VERSION 5u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define AEGIR_RT_NORETURN __attribute__((noreturn))
@@ -67,7 +68,14 @@ void rt_print_u32(uint32_t v);
 void rt_print_u64(uint64_t v);
 void rt_print_str(const uint8_t *data, uint32_t len);
 void rt_print_bool(bool v);
+void rt_print_f32(float v);
+void rt_print_f64(double v);
 void rt_print_nl(void);
+
+/* Deterministic float formatting (canonical nan/inf/-0 and %.9g/%.17g).
+ * Returns the byte length written (0 on formatting failure). */
+size_t rt_format_f32(float v, char *buf, size_t cap);
+size_t rt_format_f64(double v, char *buf, size_t cap);
 
 /* Allocator hooks (default malloc/free wrapper, thread-safe, overflow and
  * NULL checked). rt_alloc(0) behaves as a non-NULL 0-byte allocation.
@@ -353,6 +361,216 @@ static inline uint64_t rt_shr_u64(uint64_t a, uint64_t b) {
         rt_trap(RT_TRAP_R0002);
     }
     return a >> b;
+}
+
+/* IEEE-754 binary32/binary64 helpers used by generated C, the VM, and the
+ * optimizer. Floating arithmetic never traps: division by zero yields IEEE
+ * infinities/NaN; NaN results are canonicalized so behavior is
+ * deterministic across hosts/backends. Sign bits (including -0.0) follow
+ * IEEE rules. */
+static inline uint32_t rt_f32_bits(float v) {
+    uint32_t bits;
+    memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+static inline float rt_f32_from_bits(uint32_t bits) {
+    float v;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+static inline uint64_t rt_f64_bits(double v) {
+    uint64_t bits;
+    memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+static inline double rt_f64_from_bits(uint64_t bits) {
+    double v;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+static inline float rt_f32_nan(void) {
+    return rt_f32_from_bits(UINT32_C(0x7FC00000));
+}
+
+static inline double rt_f64_nan(void) {
+    return rt_f64_from_bits(UINT64_C(0x7FF8000000000000));
+}
+
+static inline float rt_neg_f32(float a) {
+    return rt_f32_from_bits(rt_f32_bits(a) ^ UINT32_C(0x80000000));
+}
+
+static inline double rt_neg_f64(double a) {
+    return rt_f64_from_bits(rt_f64_bits(a) ^ UINT64_C(0x8000000000000000));
+}
+
+static inline float rt_add_f32(float a, float b) {
+    float r = a + b;
+    return isnan(r) ? rt_f32_nan() : r;
+}
+
+static inline float rt_sub_f32(float a, float b) {
+    float r = a - b;
+    return isnan(r) ? rt_f32_nan() : r;
+}
+
+static inline float rt_mul_f32(float a, float b) {
+    float r = a * b;
+    return isnan(r) ? rt_f32_nan() : r;
+}
+
+static inline float rt_div_f32(float a, float b) {
+    if (b == 0.0f) {
+        if (isnan(a) || a == 0.0f) {
+            return rt_f32_nan();
+        }
+        return ((rt_f32_bits(a) ^ rt_f32_bits(b)) & UINT32_C(0x80000000)) != 0u
+                   ? -INFINITY
+                   : INFINITY;
+    }
+    {
+        float r = a / b;
+        return isnan(r) ? rt_f32_nan() : r;
+    }
+}
+
+static inline double rt_add_f64(double a, double b) {
+    double r = a + b;
+    return isnan(r) ? rt_f64_nan() : r;
+}
+
+static inline double rt_sub_f64(double a, double b) {
+    double r = a - b;
+    return isnan(r) ? rt_f64_nan() : r;
+}
+
+static inline double rt_mul_f64(double a, double b) {
+    double r = a * b;
+    return isnan(r) ? rt_f64_nan() : r;
+}
+
+static inline double rt_div_f64(double a, double b) {
+    if (b == 0.0) {
+        if (isnan(a) || a == 0.0) {
+            return rt_f64_nan();
+        }
+        return ((rt_f64_bits(a) ^ rt_f64_bits(b)) &
+                UINT64_C(0x8000000000000000)) != 0u
+                   ? -INFINITY
+                   : INFINITY;
+    }
+    {
+        double r = a / b;
+        return isnan(r) ? rt_f64_nan() : r;
+    }
+}
+
+static inline int32_t rt_f64_to_i32(double v) {
+    if (isnan(v)) {
+        return 0;
+    }
+    if (v < -2147483648.0) {
+        return INT32_MIN;
+    }
+    if (v > 2147483647.0) {
+        return INT32_MAX;
+    }
+    return (int32_t)v;
+}
+
+static inline uint32_t rt_f64_to_u32(double v) {
+    if (isnan(v) || v < 0.0) {
+        return 0u;
+    }
+    if (v > 4294967295.0) {
+        return UINT32_MAX;
+    }
+    return (uint32_t)v;
+}
+
+static inline int64_t rt_f64_to_i64(double v) {
+    if (isnan(v)) {
+        return 0;
+    }
+    if (v >= 9223372036854775808.0) {
+        return INT64_MAX;
+    }
+    if (v < -9223372036854775808.0) {
+        return INT64_MIN;
+    }
+    return (int64_t)v;
+}
+
+static inline uint64_t rt_f64_to_u64(double v) {
+    if (isnan(v) || v <= 0.0) {
+        return 0u;
+    }
+    if (v >= 18446744073709551616.0) {
+        return UINT64_MAX;
+    }
+    return (uint64_t)v;
+}
+
+static inline int32_t rt_f32_to_i32(float v) {
+    return rt_f64_to_i32((double)v);
+}
+
+static inline uint32_t rt_f32_to_u32(float v) {
+    return rt_f64_to_u32((double)v);
+}
+
+static inline int64_t rt_f32_to_i64(float v) {
+    return rt_f64_to_i64((double)v);
+}
+
+static inline uint64_t rt_f32_to_u64(float v) {
+    return rt_f64_to_u64((double)v);
+}
+
+static inline float rt_f32_from_i32(int32_t v) {
+    return (float)v;
+}
+
+static inline float rt_f32_from_i64(int64_t v) {
+    return (float)v;
+}
+
+static inline float rt_f32_from_u32(uint32_t v) {
+    return (float)v;
+}
+
+static inline float rt_f32_from_u64(uint64_t v) {
+    return (float)v;
+}
+
+static inline double rt_f64_from_i32(int32_t v) {
+    return (double)v;
+}
+
+static inline double rt_f64_from_i64(int64_t v) {
+    return (double)v;
+}
+
+static inline double rt_f64_from_u32(uint32_t v) {
+    return (double)v;
+}
+
+static inline double rt_f64_from_u64(uint64_t v) {
+    return (double)v;
+}
+
+static inline float rt_f32_from_f64(double v) {
+    float r = (float)v;
+    return isnan(r) ? rt_f32_nan() : r;
+}
+
+static inline double rt_f64_from_f32(float v) {
+    double r = (double)v;
+    return isnan(r) ? rt_f64_nan() : r;
 }
 
 /* Concurrency primitives (1:1 OS threads, C11 atomics, pthread mutex/cond). */

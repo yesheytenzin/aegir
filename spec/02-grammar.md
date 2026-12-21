@@ -20,7 +20,7 @@ authoritative and this file is defective. Terminal spellings are defined in
   | after while `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
   | block item | a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `match`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
   | statement (non-block body of `if`/`while`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204` |
-  | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; other `IDENT` is an identifier expression; literals and `(` select themselves |
+  | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; other `IDENT` is an identifier expression; integer/float/string/bool literals and `(` select themselves |
   | unary expression | leading `-`, `!`, `~`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
   | postfix expression | an expression followed by `.` and an identifier is field access, `[` starts indexing, and `?` is error propagation, repeatedly |
   | top-level `@` | `@` starts the declaration attribute `@repr(c)` before `struct` (§11.4); any other attribute is `E0351` |
@@ -87,8 +87,8 @@ contract_clause = ( "requires" | "ensures" ) , expression , ";" ;
 param_list     = param , { "," , param } ;
 param          = type , identifier ;
 type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ;
-builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str"
-               | "chan" | "mutex" | "atomic" ;
+builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
+               | "f32" | "f64" | "str" | "chan" | "mutex" | "atomic" ;
 ```
 
 * A file is a single module consisting of zero or more top-level function and
@@ -201,15 +201,15 @@ From lowest to highest binding power:
 | 1 (lowest) | `\|\|` | left | bool operands; bool result; short-circuit |
 | 2 | `&&` | left | bool operands; bool result; short-circuit |
 | 3 | `==` `!=` | left | bool or same integer type (literals contextual); bool result |
-| 4 | `<` `<=` `>` `>=` | left | same integer type (literals contextual); bool result |
+| 4 | `<` `<=` `>` `>=` | left | same integer or float type (literals contextual); bool result; float NaN compares false with every ordered operator |
 | 5 | `\|` | left | same integer type (literals contextual); that type result (§04.20) |
 | 6 | `^` | left | same integer type (literals contextual); that type result (§04.20) |
 | 7 | `&` | left | same integer type (literals contextual); that type result (§04.20) |
 | 8 | `<<` `>>` | left | same integer type (literals contextual); that type result; shift count must be in `0..width-1` or traps `R0002` (§04.20) |
-| 9 | `+` `-` | left | same integer type; that type result |
-| 10 | `*` `/` `%` | left | same integer type; that type result |
-| 11 | `as Type` | left | integer/bool source to integer target; target type (§03.10) |
-| 12 | unary `-` `!` `~` `*` `&` `&mut` | right (prefix) | `-`: signed integer; `!`: bool; `~`: integer; `*`: reference deref; `&`/`&mut`: borrow expression (§04.5, §04.20, §07) |
+| 9 | `+` `-` | left | same integer or float type; that type result |
+| 10 | `*` `/` `%` | left | same integer or float type for `*`/`/`; `%` integers only; that type result |
+| 11 | `as Type` | left | bool/integer/float source to integer/float target; target type (§03.10) |
+| 12 | unary `-` `!` `~` `*` `&` `&mut` | right (prefix) | `-`: signed integer or float; `!`: bool; `~`: integer; `*`: reference deref; `&`/`&mut`: borrow expression (§04.5, §04.20, §07) |
 | 13 (highest) | primary, call, variant, struct literal, field `.`, `( ... )` | — | as specified |
 
 * All binary operators are left-associative. Unary operators are prefix and
@@ -235,7 +235,9 @@ From lowest to highest binding power:
   order.
 * Constant folding is not required at compile time; the only compile-time
   literal rule is range checking against the contextual type (§03.3). `1 / 0`
-  is a well-typed expression that traps at runtime if evaluated (`R0001`).
+  is a well-typed expression that traps at runtime if evaluated (`R0001`);
+  floating-point division by zero is well-typed and produces IEEE infinity or
+  NaN without trapping (§04.6).
 
 ## §02.5 Grammar productions summary
 
@@ -247,7 +249,7 @@ The normative file `grammar/grammar.ebnf` contains exactly these productions:
 | `block`, `block_item`, `statement` | §02.3 |
 | `local_decl`, `if_stmt`, `while_stmt`, `loop_clause`, `match_stmt`, `match_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `compound_op`, `expr_stmt`, `empty_stmt` | §02.3, §05, §13 |
 | `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `bit_or_expr`, `bit_xor_expr`, `bit_and_expr`, `shift_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list` | §02.4, §04, §10 |
-| `int_literal`, `bool_literal`, `string_literal`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01 |
+| `int_literal`, `float_literal`, `bool_literal`, `string_literal`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01 |
 
 ## §02.6 Parser limits
 
@@ -520,3 +522,36 @@ const_decl = "const" , identifier , ":" , type , "=" , expression , ";" ;
 * Mutable global variables (`type name = expr;`), non-extern function
   prototypes, and block-scope constants remain deferred (`E0204`); only
   immutable compile-time module constants are accepted.
+
+## §02.12 Floating-point grammar additions
+
+The float feature extends existing productions without adding new lookahead or
+precedence levels (total **73** productions):
+
+```ebnf
+builtin_type = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "f32"
+             | "f64" | "str" | "chan" | "mutex" | "atomic" ;
+primary_expr = int_literal | float_literal | bool_literal | string_literal
+             | array_literal | call_expr | variant_expr | struct_lit
+             | spawn_expr | identifier | "(" , expression , ")" ;
+```
+
+`float_literal` is the lexical production defined normatively in §01.11 and
+reproduced in `grammar/grammar.ebnf`:
+
+```ebnf
+float_literal = digit , { [ "_" ] , digit } ,
+                ( "." , digit , { [ "_" ] , digit }
+                  , [ ( "e" | "E" ) , [ "+" | "-" ] , digit ,
+                      { [ "_" ] , digit } ]
+                | ( "e" | "E" ) , [ "+" | "-" ] , digit ,
+                  { [ "_" ] , digit } ) ;
+```
+
+`f32` and `f64` are built-in type keywords like the integer keywords, so they
+are recognized as `builtin_type` in every `type` position with no new
+lookahead. A float literal token starts with a digit and contains either a
+fraction followed by a digit or an exponent, so `.` field access (`p.x`), `.5`
+(`.` then integer), and `1.x` (`1`, `.`, `x`) remain unambiguous. Float
+literals are primary expressions; operators, casts, compound assignment, and
+declarations use the existing productions unchanged.

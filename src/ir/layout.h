@@ -16,8 +16,12 @@
 #define AEGIR_LAYOUT_BOOL_ALIGN 1u
 #define AEGIR_LAYOUT_I32_SIZE 4u
 #define AEGIR_LAYOUT_I32_ALIGN 4u
+#define AEGIR_LAYOUT_F32_SIZE 4u
+#define AEGIR_LAYOUT_F32_ALIGN 4u
 #define AEGIR_LAYOUT_I64_SIZE 8u
 #define AEGIR_LAYOUT_I64_ALIGN 8u
+#define AEGIR_LAYOUT_F64_SIZE 8u
+#define AEGIR_LAYOUT_F64_ALIGN 8u
 
 typedef struct TypeLayout {
     uint32_t size;

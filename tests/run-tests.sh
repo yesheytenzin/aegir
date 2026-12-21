@@ -211,6 +211,7 @@ base_message() {
         E0350) echo "invalid unchecked boundary" ;;
         E0351) echo "invalid attribute or layout" ;;
         E0352) echo "invalid constant declaration or use" ;;
+        E0353) echo "floating-point literal out of range for type" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;

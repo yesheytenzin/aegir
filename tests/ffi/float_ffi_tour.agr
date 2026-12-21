@@ -1,0 +1,30 @@
+@repr(c) struct FloatPair {
+    f32 x;
+    f64 y;
+}
+
+extern "C" f64 ffi_scale(f32 x, f64 y);
+extern "C" f32 ffi_addf(f32 a, f32 b);
+extern "C" FloatPair ffi_pair(f32 x, f64 y);
+extern "C" f64 c_call_float_export(f32 x, f64 y);
+
+extern "C" f64 ffi_export_mix(f32 x, f64 y) {
+    return (x as f64) * y;
+}
+
+i32 main() {
+    print_f64(ffi_scale(1.5, 2.0));
+    print_nl();
+    print_f32(ffi_addf(0.5, 0.25));
+    print_nl();
+    FloatPair p = ffi_pair(3.5, 4.25);
+    print_f32(p.x);
+    print_nl();
+    print_f64(p.y);
+    print_nl();
+    print_f64(ffi_export_mix(2.5, 4.0));
+    print_nl();
+    print_f64(c_call_float_export(2.5, 4.0));
+    print_nl();
+    return 0;
+}

@@ -21,6 +21,7 @@
 (builtin_type) @type.builtin
 (string_literal) @string
 (int_literal) @number
+(float_literal) @number
 (bool_literal) @constant.builtin
 (type_args (type (identifier) @type))
 (generic_params (identifier) @type.parameter)

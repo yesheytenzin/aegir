@@ -1,0 +1,7 @@
+// test: e0353_float_underflow_f32
+// expect-error: E0353
+// expect-error-span: 5:13-5:18
+i32 main() {
+    f32 x = 1e-46;
+    return 0;
+}

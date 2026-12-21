@@ -138,6 +138,8 @@ static void emit_base_type(Buf *b, const BcModule *mod, TypeId id) {
     case TY_I64: buf_str(b, "int64_t"); break;
     case TY_U32: buf_str(b, "uint32_t"); break;
     case TY_U64: buf_str(b, "uint64_t"); break;
+    case TY_F32: buf_str(b, "float"); break;
+    case TY_F64: buf_str(b, "double"); break;
     case TY_STR: buf_str(b, "ag_str"); break;
     case TY_CHAN: buf_str(b, "RtChan *"); break;
     case TY_MUTEX: buf_str(b, "RtMutex *"); break;
@@ -178,6 +180,8 @@ static const char *slot_wrapper_name(const BcModule *mod, TypeId st) {
     case TY_I64: return "ag_slot_i64";
     case TY_U32: return "ag_slot_u32";
     case TY_U64: return "ag_slot_u64";
+    case TY_F32: return "ag_slot_f32";
+    case TY_F64: return "ag_slot_f64";
     case TY_STR: return "ag_slot_str";
     default: return NULL;
     }
@@ -224,6 +228,8 @@ static void emit_slot(Buf *b, uint32_t idx, const BcModule *mod, TypeId id) {
     case TY_I64: buf_str(b, "i64"); break;
     case TY_U32: buf_str(b, "u32"); break;
     case TY_U64: buf_str(b, "u64"); break;
+    case TY_F32: buf_str(b, "f32"); break;
+    case TY_F64: buf_str(b, "f64"); break;
     case TY_STR: buf_str(b, "str"); break;
     case TY_CHAN: buf_str(b, "chan"); break;
     case TY_MUTEX: buf_str(b, "mutex"); break;
@@ -307,6 +313,16 @@ static bool binary_type(const BcOp op, TypeId *ty, bool *is_cmp) {
     case BC_EQ_U64: case BC_NE_U64: case BC_LT_U64: case BC_LE_U64:
     case BC_GT_U64: case BC_GE_U64:
         *ty = TID_U64; *is_cmp = true; return true;
+    case BC_ADD_F32: case BC_SUB_F32: case BC_MUL_F32: case BC_DIV_F32:
+        *ty = TID_F32; *is_cmp = false; return true;
+    case BC_ADD_F64: case BC_SUB_F64: case BC_MUL_F64: case BC_DIV_F64:
+        *ty = TID_F64; *is_cmp = false; return true;
+    case BC_EQ_F32: case BC_NE_F32: case BC_LT_F32: case BC_LE_F32:
+    case BC_GT_F32: case BC_GE_F32:
+        *ty = TID_F32; *is_cmp = true; return true;
+    case BC_EQ_F64: case BC_NE_F64: case BC_LT_F64: case BC_LE_F64:
+    case BC_GT_F64: case BC_GE_F64:
+        *ty = TID_F64; *is_cmp = true; return true;
     default:
         return false;
     }
@@ -324,13 +340,15 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
     *out_target = 0;
     if (op == BC_NOP) {
         net = 0;
-    } else if (op >= BC_PUSH_I32 && op <= BC_PUSH_STR) {
+    } else if ((op >= BC_PUSH_I32 && op <= BC_PUSH_STR) ||
+               op == BC_PUSH_F32 || op == BC_PUSH_F64) {
         net = 1;
     } else if (op == BC_LOAD) {
         net = 1;
     } else if (op == BC_STORE || op == BC_POP) {
         net = -1;
-    } else if (op == BC_NEG_I32 || op == BC_NEG_I64 || op == BC_NOT_BOOL ||
+    } else if (op == BC_NEG_I32 || op == BC_NEG_I64 ||
+               op == BC_NEG_F32 || op == BC_NEG_F64 || op == BC_NOT_BOOL ||
                op == BC_BITNOT_I32 || op == BC_BITNOT_I64 ||
                op == BC_BITNOT_U32 || op == BC_BITNOT_U64) {
         net = 0;
@@ -598,6 +616,8 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
             } else if (op == BC_PUSH_I64) { scratch[nd++] = TID_I64;
             } else if (op == BC_PUSH_U32) { scratch[nd++] = TID_U32;
             } else if (op == BC_PUSH_U64) { scratch[nd++] = TID_U64;
+            } else if (op == BC_PUSH_F32) { scratch[nd++] = TID_F32;
+            } else if (op == BC_PUSH_F64) { scratch[nd++] = TID_F64;
             } else if (op == BC_PUSH_BOOL) { scratch[nd++] = TID_BOOL;
             } else if (op == BC_PUSH_STR) { scratch[nd++] = TID_STR;
             } else if (op == BC_LOAD) {
@@ -609,6 +629,8 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
                 nd--;
             } else if (op == BC_NEG_I32) { scratch[nd - 1] = TID_I32;
             } else if (op == BC_NEG_I64) { scratch[nd - 1] = TID_I64;
+            } else if (op == BC_NEG_F32) { scratch[nd - 1] = TID_F32;
+            } else if (op == BC_NEG_F64) { scratch[nd - 1] = TID_F64;
             } else if (op == BC_BITNOT_I32) { scratch[nd - 1] = TID_I32;
             } else if (op == BC_BITNOT_I64) { scratch[nd - 1] = TID_I64;
             } else if (op == BC_BITNOT_U32) { scratch[nd - 1] = TID_U32;
@@ -983,7 +1005,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     buf_str(b, "typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;\n");
     buf_fmt(b, "_Static_assert(sizeof(ag_str) == %uu, \"ag_str layout\");\n",
             (unsigned)AEGIR_LAYOUT_STR_SIZE);
-    buf_str(b, "_Static_assert(AEGIR_RT_ABI_VERSION == 4u, \"runtime ABI\");\n");
+    buf_str(b, "_Static_assert(AEGIR_RT_ABI_VERSION == 5u, \"runtime ABI\");\n");
     /* Typed slot-buffer element wrappers. The wrapper struct gives the slot
      * memory a type distinct from RtBuf and the union temporaries, so strict
      * aliasing lets the C compiler keep RtBuf->slots/cap cached across loops
@@ -993,6 +1015,8 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                "typedef struct ag_slot_i64 { int64_t v; } ag_slot_i64;\n"
                "typedef struct ag_slot_u32 { uint32_t v; } ag_slot_u32;\n"
                "typedef struct ag_slot_u64 { uint64_t v; } ag_slot_u64;\n"
+               "typedef struct ag_slot_f32 { float v; } ag_slot_f32;\n"
+               "typedef struct ag_slot_f64 { double v; } ag_slot_f64;\n"
                "typedef struct ag_slot_str { ag_str v; } ag_slot_str;\n");
     if (module_uses_slot_get_opt(mod)) {
         /* Empty-buffer sentinel for slot_get_opt's NULL handle path. */
@@ -1107,6 +1131,8 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                "    int64_t i64;\n"
                "    uint32_t u32;\n"
                "    uint64_t u64;\n"
+               "    float f32;\n"
+               "    double f64;\n"
                "    ag_str str;\n"
                "    void *ptr;\n"
                "    RtChan *chan;\n"
@@ -1326,6 +1352,14 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 buf_fmt(b, "    ag_s[%d].u64 = UINT64_C(0x%016" PRIX64 ");\n",
                         d, bits_to_u64(ins.imm));
                 break;
+            case BC_PUSH_F32:
+                buf_fmt(b, "    ag_s[%d].f32 = rt_f32_from_bits(UINT32_C(0x%08" PRIX32 "));\n",
+                        d, (uint32_t)ins.imm);
+                break;
+            case BC_PUSH_F64:
+                buf_fmt(b, "    ag_s[%d].f64 = rt_f64_from_bits(UINT64_C(0x%016" PRIX64 "));\n",
+                        d, bits_to_u64(ins.imm));
+                break;
             case BC_PUSH_BOOL:
                 buf_fmt(b, "    ag_s[%d].b = %s;\n", d,
                         ins.imm != 0 ? "true" : "false");
@@ -1367,6 +1401,14 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                             d - 1, d - 1);
                 }
                 break;
+            case BC_NEG_F32:
+                buf_fmt(b, "    ag_s[%d].f32 = rt_neg_f32(ag_s[%d].f32);\n",
+                        d - 1, d - 1);
+                break;
+            case BC_NEG_F64:
+                buf_fmt(b, "    ag_s[%d].f64 = rt_neg_f64(ag_s[%d].f64);\n",
+                        d - 1, d - 1);
+                break;
             case BC_NOT_BOOL:
                 buf_fmt(b, "    ag_s[%d].b = !ag_s[%d].b;\n", d - 1, d - 1);
                 break;
@@ -1390,6 +1432,47 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                         d - 2, d - 2, op == BC_EQ_BOOL ? "==" : "!=",
                         d - 1);
                 break;
+            case BC_ADD_F32: case BC_SUB_F32: case BC_MUL_F32:
+            case BC_DIV_F32: {
+                const char *helper = op == BC_ADD_F32 ? "rt_add_f32" :
+                                     op == BC_SUB_F32 ? "rt_sub_f32" :
+                                     op == BC_MUL_F32 ? "rt_mul_f32" :
+                                                        "rt_div_f32";
+                buf_fmt(b, "    ag_s[%d].f32 = %s(ag_s[%d].f32, ag_s[%d].f32);\n",
+                        d - 2, helper, d - 2, d - 1);
+                break;
+            }
+            case BC_ADD_F64: case BC_SUB_F64: case BC_MUL_F64:
+            case BC_DIV_F64: {
+                const char *helper = op == BC_ADD_F64 ? "rt_add_f64" :
+                                     op == BC_SUB_F64 ? "rt_sub_f64" :
+                                     op == BC_MUL_F64 ? "rt_mul_f64" :
+                                                        "rt_div_f64";
+                buf_fmt(b, "    ag_s[%d].f64 = %s(ag_s[%d].f64, ag_s[%d].f64);\n",
+                        d - 2, helper, d - 2, d - 1);
+                break;
+            }
+            case BC_EQ_F32: case BC_NE_F32: case BC_LT_F32:
+            case BC_LE_F32: case BC_GT_F32: case BC_GE_F32:
+            case BC_EQ_F64: case BC_NE_F64: case BC_LT_F64:
+            case BC_LE_F64: case BC_GT_F64: case BC_GE_F64: {
+                bool is32 = op == BC_EQ_F32 || op == BC_NE_F32 ||
+                            op == BC_LT_F32 || op == BC_LE_F32 ||
+                            op == BC_GT_F32 || op == BC_GE_F32;
+                const char *f = is32 ? "f32" : "f64";
+                const char *cop;
+                switch (op) {
+                case BC_EQ_F32: case BC_EQ_F64: cop = "=="; break;
+                case BC_NE_F32: case BC_NE_F64: cop = "!="; break;
+                case BC_LT_F32: case BC_LT_F64: cop = "<"; break;
+                case BC_LE_F32: case BC_LE_F64: cop = "<="; break;
+                case BC_GT_F32: case BC_GT_F64: cop = ">"; break;
+                default: cop = ">="; break;
+                }
+                buf_fmt(b, "    ag_s[%d].b = (ag_s[%d].%s %s ag_s[%d].%s);\n",
+                        d - 2, d - 2, f, cop, d - 1, f);
+                break;
+            }
             case BC_ADD_I32: case BC_SUB_I32: case BC_MUL_I32:
             case BC_DIV_I32: case BC_MOD_I32:
             case BC_ADD_I64: case BC_SUB_I64: case BC_MUL_I64:
@@ -1593,6 +1676,12 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                     break;
                 case BI_PRINT_U64:
                     buf_fmt(b, "    rt_print_u64(ag_s[%u].u64);\n", base);
+                    break;
+                case BI_PRINT_F32:
+                    buf_fmt(b, "    rt_print_f32(ag_s[%u].f32);\n", base);
+                    break;
+                case BI_PRINT_F64:
+                    buf_fmt(b, "    rt_print_f64(ag_s[%u].f64);\n", base);
                     break;
                 case BI_PRINT_STR:
                     buf_fmt(b, "    rt_print_str(ag_s[%u].str.ptr, ag_s[%u].str.len);\n",
@@ -2071,8 +2160,63 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             case BC_CAST: {
                 TypeId src = stack_type_before(&an, pc, (uint32_t)d, d - 1);
                 TypeId dst = (TypeId)ins.operand;
+                TypeKind sk;
+                TypeKind dk;
+                if (src == TID_INVALID || (size_t)dst >= mod->ntypes) {
+                    analysis_free(&an);
+                    *err = "invalid cast types in C emitter";
+                    return false;
+                }
+                sk = (TypeKind)mod->types[src].kind;
+                dk = (TypeKind)mod->types[dst].kind;
+                if (dk != TY_I32 && dk != TY_I64 && dk != TY_U32 &&
+                    dk != TY_U64 && dk != TY_F32 && dk != TY_F64) {
+                    analysis_free(&an);
+                    *err = "invalid cast target in C emitter";
+                    return false;
+                }
+                if (sk == TY_F32 || sk == TY_F64) {
+                    const char *sf = sk == TY_F32 ? "f32" : "f64";
+                    const char *sname = sk == TY_F32 ? "rt_f32_to" : "rt_f64_to";
+                    if (dk == TY_F32) {
+                        if (sk == TY_F32) {
+                            buf_fmt(b, "    ag_s[%d].f32 = ag_s[%d].f32;\n",
+                                    d - 1, d - 1);
+                        } else {
+                            buf_fmt(b, "    ag_s[%d].f32 = rt_f32_from_f64(ag_s[%d].f64);\n",
+                                    d - 1, d - 1);
+                        }
+                    } else if (dk == TY_F64) {
+                        if (sk == TY_F64) {
+                            buf_fmt(b, "    ag_s[%d].f64 = ag_s[%d].f64;\n",
+                                    d - 1, d - 1);
+                        } else {
+                            buf_fmt(b, "    ag_s[%d].f64 = rt_f64_from_f32(ag_s[%d].f32);\n",
+                                    d - 1, d - 1);
+                        }
+                    } else if (dk == TY_I32) {
+                        buf_fmt(b, "    ag_s[%d].i32 = %s_i32(ag_s[%d].%s);\n",
+                                d - 1, sname, d - 1, sf);
+                    } else if (dk == TY_I64) {
+                        buf_fmt(b, "    ag_s[%d].i64 = %s_i64(ag_s[%d].%s);\n",
+                                d - 1, sname, d - 1, sf);
+                    } else if (dk == TY_U32) {
+                        buf_fmt(b, "    ag_s[%d].u32 = %s_u32(ag_s[%d].%s);\n",
+                                d - 1, sname, d - 1, sf);
+                    } else {
+                        buf_fmt(b, "    ag_s[%d].u64 = %s_u64(ag_s[%d].%s);\n",
+                                d - 1, sname, d - 1, sf);
+                    }
+                    break;
+                }
+                if (sk != TY_BOOL && sk != TY_I32 && sk != TY_I64 &&
+                    sk != TY_U32 && sk != TY_U64) {
+                    analysis_free(&an);
+                    *err = "invalid cast source in C emitter";
+                    return false;
+                }
                 buf_str(b, "    { uint64_t ag_raw = 0;\n");
-                switch ((TypeKind)src) {
+                switch (sk) {
                 case TY_BOOL:
                     buf_fmt(b, "      ag_raw = ag_s[%d].b ? 1u : 0u;\n", d - 1);
                     break;
@@ -2085,15 +2229,23 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 case TY_U32:
                     buf_fmt(b, "      ag_raw = (uint64_t)ag_s[%d].u32;\n", d - 1);
                     break;
-                case TY_U64:
+                default:
                     buf_fmt(b, "      ag_raw = ag_s[%d].u64;\n", d - 1);
                     break;
-                default:
-                    analysis_free(&an);
-                    *err = "invalid cast source in C emitter";
-                    return false;
                 }
-                switch ((TypeKind)dst) {
+                if (dk == TY_F32 || dk == TY_F64) {
+                    bool signed_src = sk == TY_I32 || sk == TY_I64;
+                    const char *conv = dk == TY_F32
+                                           ? (signed_src ? "rt_f32_from_i64"
+                                                         : "rt_f32_from_u64")
+                                           : (signed_src ? "rt_f64_from_i64"
+                                                         : "rt_f64_from_u64");
+                    buf_fmt(b, "      ag_s[%d].%s = %s(%sag_raw); }\n",
+                            d - 1, dk == TY_F32 ? "f32" : "f64", conv,
+                            signed_src ? "(int64_t)" : "");
+                    break;
+                }
+                switch (dk) {
                 case TY_I32:
                     buf_fmt(b, "      ag_s[%d].i32 = rt_bits_i32((uint32_t)ag_raw); }\n", d - 1);
                     break;
@@ -2103,13 +2255,9 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 case TY_U32:
                     buf_fmt(b, "      ag_s[%d].u32 = (uint32_t)ag_raw; }\n", d - 1);
                     break;
-                case TY_U64:
+                default:
                     buf_fmt(b, "      ag_s[%d].u64 = ag_raw; }\n", d - 1);
                     break;
-                default:
-                    analysis_free(&an);
-                    *err = "invalid cast target in C emitter";
-                    return false;
                 }
                 break;
             }
@@ -2213,6 +2361,8 @@ static bool header_c_type(Buf *b, const Program *prog, TypeId id) {
     case TY_I64: name = "int64_t"; break;
     case TY_U32: name = "uint32_t"; break;
     case TY_U64: name = "uint64_t"; break;
+    case TY_F32: name = "float"; break;
+    case TY_F64: name = "double"; break;
     case TY_STRUCT: {
         const StructDecl *sd = prog->types[id].st;
         if (sd == NULL) {

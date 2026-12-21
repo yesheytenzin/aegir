@@ -1,0 +1,10 @@
+// test: e0306_float_arg_mismatch
+// expect-error: E0306
+// expect-error-span: 8:17-8:18
+f64 g(f64 x) {
+    return x;
+}
+i32 main() {
+    print_f64(g(1));
+    return 0;
+}

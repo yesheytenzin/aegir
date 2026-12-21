@@ -1,4 +1,4 @@
-ir version 6 main=0 nfuncs=7 ntypes=12 nstrings=0
+ir version 7 main=0 nfuncs=7 ntypes=14 nstrings=0
 type 0 kind=0 base=0 fields=0 variants=0
 type 1 kind=1 base=0 fields=0 variants=0
 type 2 kind=2 base=0 fields=0 variants=0
@@ -11,6 +11,8 @@ type 8 kind=8 base=0 fields=0 variants=0
 type 9 kind=9 base=0 fields=0 variants=0
 type 10 kind=10 base=0 fields=0 variants=0
 type 11 kind=11 base=0 fields=0 variants=0
+type 12 kind=12 base=0 fields=0 variants=0
+type 13 kind=13 base=0 fields=0 variants=0
 func 0 name=main flags=0 nparams=0 locals=3 ret=2
   local 0 type=2
   local 1 type=2
@@ -21,7 +23,7 @@ func 0 name=main flags=0 nparams=0 locals=3 ret=2
   0003: mul_i32 0 0 @7:21
   0004: add_i32 0 0 @7:17
   0005: call_builtin 0 0 @7:5
-  0006: call_builtin 6 0 @8:5
+  0006: call_builtin 8 0 @8:5
   0007: push_i32 0 7 @9:13
   0008: store 0 0 @9:13
   0009: push_i32 0 2 @10:13
@@ -30,12 +32,12 @@ func 0 name=main flags=0 nparams=0 locals=3 ret=2
   0012: load 1 0 @11:19
   0013: div_i32 0 0 @11:17
   0014: call_builtin 0 0 @11:5
-  0015: call_builtin 6 0 @12:5
+  0015: call_builtin 8 0 @12:5
   0016: push_i32 0 18446744073709551609 @13:15
   0017: load 1 0 @13:20
   0018: div_i32 0 0 @13:18
   0019: call_builtin 0 0 @13:5
-  0020: call_builtin 6 0 @14:5
+  0020: call_builtin 8 0 @14:5
   0021: push_u32 0 0 @15:13
   0022: store 2 0 @15:13
   0023: load 2 0 @16:9
@@ -44,7 +46,7 @@ func 0 name=main flags=0 nparams=0 locals=3 ret=2
   0026: store 2 0 @16:11
   0027: load 2 0 @17:15
   0028: call_builtin 2 0 @17:5
-  0029: call_builtin 6 0 @18:5
+  0029: call_builtin 8 0 @18:5
   0030: push_i32 0 0 @19:12
   0031: return_value 0 0 @19:12
   0032: trap_internal 0 0 @19:12

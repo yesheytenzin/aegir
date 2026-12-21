@@ -33,12 +33,15 @@ process/templates and a tested onboarding walkthrough, and a real self-hosting
 **subset** compiler under `bootstrap/` with pinned stage0, stage1/stage2/stage3
 fixpoint equality, dual stdlib subset compilation, and reproducible offline
 bootstrap (`spec/bootstrap.md` §19). Five bounded file/argument builtins are
-added for the bootstrap lane. Bytecode/IR is version 6 and runtime ABI is 4.
-Full-language self-hosting, LLVM/direct backends, and the previously deferred
-language features remain deferred.
+added for the bootstrap lane; the float vertical slice adds IEEE-754
+`f32`/`f64` types, literals, operators, casts, FFI-safe layout, and
+`print_f32`/`print_f64` (§01.11, §03.20, §04.6, §04.12). Bytecode/IR is
+version 7 and runtime ABI is 5. Full-language self-hosting, LLVM/direct
+backends, and the remaining deferred language features remain deferred; the
+bootstrap subset continues to exclude floats (`spec/bootstrap.md` §19.1).
 
 The implementation is a C11 compiler with the M1–M4 front end extended for M5,
-a typed bytecode v6 VM (`lang run`), a native C emitter compiled by the system
+a typed bytecode v7 VM (`lang run`), a native C emitter compiled by the system
 `cc` (`lang build`), an independent Python reference interpreter, a `librt`
 runtime shared by the VM and native code, a verifier module (`src/verify`),
 tool modules (`src/tools`), an in-repo stdlib written in Aegir (`stdlib/`),
@@ -90,12 +93,12 @@ in RFC 2119.
    arithmetic either has a defined result or traps. There is no implicit
    numeric conversion, no truthiness, no `null`, no garbage collector, and no
    undefined behavior in well-typed programs.
-3. **Small, machine-checkable surface.** M5 plus production safety and deferred
-   declarations has 34 keywords, 10 built-in type
+3. **Small, machine-checkable surface.** M5 plus production safety, deferred
+   declarations, and floats has 36 keywords, 12 built-in type
    keywords (plus predeclared `Thread`/`buf` identifiers and prelude
    `Option`/`Result`), structs/enums (generic and nested), fixed arrays,
    references (parameters, lexically scoped locals, and non-escaping returns),
-   module-scope compile-time constants, 41 runtime builtins, 67 compile-time
+   module-scope compile-time constants, 43 runtime builtins, 68 compile-time
    diagnostic codes, 14 runtime trap codes, and 8 lint warning codes
    (`spec/diagnostics.md`), governed by `spec/budgets.toml`.
 4. **Fast feedback for agents and tools.** Diagnostics are stable, code-tagged,
@@ -133,10 +136,10 @@ A program is compiled in-process as follows (normative details in §08.1,
    the first semantic error, report it and stop.
 5. **Lower** the typed AST to a typed module with its type table, function
    names/flags, contract checks, source line/column spans, and bytecode
-   version 6.
+   version 7.
 6. **Verify** the module; run the cheap verified optimizer at `-O1` or above
    (default `-O2` for native builds, verifier around every pass).
-7. **Dev path (`lang run`):** encode the module to bytecode v6, decode it
+7. **Dev path (`lang run`):** encode the module to bytecode v7, decode it
    (bounds-checked), verify the decoded module, and execute it on the
    stack-based VM starting at `main`.
 8. **Native path (`lang build`, `lang run --release`):** emit deterministic
@@ -167,6 +170,7 @@ standard library under `stdlib/` (`spec/stdlib.md` §18):
 ```
 print_i32(i32) -> void      print_i64(i64) -> void
 print_u32(u32) -> void      print_u64(u64) -> void
+print_f32(f32) -> void      print_f64(f64) -> void
 print_str(str) -> void      print_bool(bool) -> void
 print_nl() -> void
 chan_create(i32) -> chan    chan_send(chan, i64) -> bool
@@ -206,20 +210,22 @@ remain deferred here.
 |---|---|
 | Control flow | `loop`, `do`/`while`, labeled `break`/`continue`, `goto`, `defer`, match as an expression, wildcard/bool/integer patterns, match guards, `for` contracts/labels |
 | Declarations | mutable global variables, non-extern function prototypes, block-scope constants, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal (immutable module-scope `const NAME: Type = expr;` declarations are accepted, §06.13) |
-| Types | floats (`f32`/`f64`), `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, string indexing/ordering comparisons, reference fields/payloads and storing references in aggregates, generic channel/mutex/atomic payloads, recursive-by-value aggregates, trait/interface constraints on type parameters |
+| Types | `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, string indexing/ordering comparisons, reference fields/payloads and storing references in aggregates, generic channel/mutex/atomic payloads, recursive-by-value aggregates, trait/interface constraints on type parameters (IEEE-754 `f32`/`f64` are accepted in §03.20/§04.6) |
 | Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, string operators outside the builtin primitives, lambdas/closures (bitwise and shift operators are accepted in §04.20) |
 | Memory/FFI | RC/Arc, allocators as language syntax, `defer`, GC (never in the default model), escaping references, reference fields/payloads and storing references in aggregates, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals and non-escaping reference returns from reference parameters are accepted with E0408 lifetime diagnostics) |
 | Concurrency | Send/Share opt-out/impl traits, generic payload handles, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, non-seq_cst atomic orderings (RAII `MutexGuard` is accepted via `stdlib/sync`) |
 | Errors/verification | exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification (`Result` `?` propagation is accepted) |
 | Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, distributed/remote caches/full-language self-hosting/host-compiler removal, hosted registry protocol/module privacy, formatter config files/additional editor packages (separate per-package artifacts, monomorphization cache, git/registry source fetch, semver solving, and signed release metadata are accepted in production-track Phase 3) |
 
-Reserved words for remaining deferred features are not added; only the 34
+Reserved words for remaining deferred features are not added; only the 36
 keywords in §01.5 are reserved (M4 appended `import` and `for`; production
-safety adds `drop` and `unchecked`; module constants append `const`). New
-diagnostic codes append after E0346 (M5 adds `E0347`; module constants add
-`E0352`), traps after R0013 (none in M5), and lint warnings after W0199 (M5
-adds `W0200`); existing codes keep their meaning. M5 adds the five
-file/argument builtins listed in §03.2.
+safety adds `drop` and `unchecked`; module constants append `const`; floats
+add `f32` and `f64`). New diagnostic codes append after E0346 (M5 adds
+`E0347`; production safety adds `E0348`–`E0351`; module constants add `E0352`;
+floats add `E0353`), traps after R0013 (none in M5), and lint warnings after
+W0199 (M5 adds `W0200`); existing codes keep their meaning. M5 adds the five
+file/argument builtins and floats add `print_f32`/`print_f64` (43 builtins
+total in §03.2).
 
 ## §00.7 Document map
 
@@ -236,7 +242,7 @@ file/argument builtins listed in §03.2.
 | `spec/08-errors.md` | diagnostic rendering, streams, exit codes, traps, build/backend errors |
 | `spec/concurrency.md` | M2 threads, channels, mutexes, atomics, Send/Share, trap-in-thread policy (§10) |
 | `spec/ffi.md` | M2 `extern "C"` declarations, types, layout, ownership and safety (§11) |
-| `spec/runtime.md` | native pipeline, bytecode v6, optimizer, librt ABI, layout, debug info, timing, security/gates (§12) |
+| `spec/runtime.md` | native pipeline, bytecode v7, optimizer, librt ABI, layout, debug info, timing, security/gates (§12) |
 | `spec/contracts.md` | contracts, runtime enforcement, verification obligations, solvers, waivers, cache, `lang verify` (§13) |
 | `spec/modules.md` | modules/imports, resolver search order, prelude auto-import, module limits (§14) |
 | `spec/packages.md` | `lang.toml`, `lang.lock`, resolution/vendor/offline, package commands, build cache (§15) |

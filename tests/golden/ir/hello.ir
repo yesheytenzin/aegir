@@ -1,4 +1,4 @@
-ir version 6 main=0 nfuncs=7 ntypes=12 nstrings=1
+ir version 7 main=0 nfuncs=7 ntypes=14 nstrings=1
 type 0 kind=0 base=0 fields=0 variants=0
 type 1 kind=1 base=0 fields=0 variants=0
 type 2 kind=2 base=0 fields=0 variants=0
@@ -11,11 +11,13 @@ type 8 kind=8 base=0 fields=0 variants=0
 type 9 kind=9 base=0 fields=0 variants=0
 type 10 kind=10 base=0 fields=0 variants=0
 type 11 kind=11 base=0 fields=0 variants=0
+type 12 kind=12 base=0 fields=0 variants=0
+type 13 kind=13 base=0 fields=0 variants=0
 string 0 len=13
 func 0 name=main flags=0 nparams=0 locals=0 ret=2
   0000: push_str 0 0 @4:15
-  0001: call_builtin 4 0 @4:5
-  0002: call_builtin 6 0 @5:5
+  0001: call_builtin 6 0 @4:5
+  0002: call_builtin 8 0 @5:5
   0003: push_i32 0 0 @6:12
   0004: return_value 0 0 @6:12
 func 1 name=option_is_some flags=0 nparams=0 locals=0 ret=0

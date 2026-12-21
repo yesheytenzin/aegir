@@ -1,4 +1,4 @@
-ir version 6 main=1 nfuncs=8 ntypes=13 nstrings=0
+ir version 7 main=1 nfuncs=8 ntypes=15 nstrings=0
 type 0 kind=0 base=0 fields=0 variants=0
 type 1 kind=1 base=0 fields=0 variants=0
 type 2 kind=2 base=0 fields=0 variants=0
@@ -11,7 +11,9 @@ type 8 kind=8 base=0 fields=0 variants=0
 type 9 kind=9 base=0 fields=0 variants=0
 type 10 kind=10 base=0 fields=0 variants=0
 type 11 kind=11 base=0 fields=0 variants=0
-type 12 kind=14 base=2 fields=0 variants=0
+type 12 kind=12 base=0 fields=0 variants=0
+type 13 kind=13 base=0 fields=0 variants=0
+type 14 kind=16 base=2 fields=0 variants=0
 func 0 name=bounded_inc flags=0 nparams=2 locals=2 ret=3
   local 0 type=3
   local 1 type=3
@@ -26,7 +28,7 @@ func 0 name=bounded_inc flags=0 nparams=2 locals=2 ret=3
   0008: push_i64 0 0 @5:12
   0009: return_value 0 0 @5:12
 func 1 name=main flags=0 nparams=0 locals=4 ret=2
-  local 0 type=12
+  local 0 type=14
   local 1 type=3
   local 2 type=3
   local 3 type=3
@@ -34,13 +36,13 @@ func 1 name=main flags=0 nparams=0 locals=4 ret=2
   0001: push_i32 0 2 @8:20
   0002: push_i32 0 3 @8:23
   0003: push_i32 0 4 @8:26
-  0004: array_new 12 4 @8:16
+  0004: array_new 14 4 @8:16
   0005: store 0 0 @8:16
   0006: push_i64 0 2 @9:13
   0007: store 1 0 @9:13
   0008: load 0 0 @10:27
   0009: push_i64 0 2 @10:29
-  0010: array_get 12 0 @10:28
+  0010: array_get 14 0 @10:28
   0011: cast 3 0 @10:32
   0012: push_i64 0 9 @10:40
   0013: store 3 0 @10:15
@@ -56,7 +58,7 @@ func 1 name=main flags=0 nparams=0 locals=4 ret=2
   0023: push_i64 0 0 @5:12
   0024: jmp 25 0 @5:12
   0025: call_builtin 1 0 @10:5
-  0026: call_builtin 6 0 @10:45
+  0026: call_builtin 8 0 @10:45
   0027: push_i32 0 0 @11:12
   0028: return_value 0 0 @11:12
 func 2 name=option_is_some flags=0 nparams=0 locals=0 ret=0

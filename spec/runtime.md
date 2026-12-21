@@ -1,7 +1,8 @@
 # Aegir M5 — Native Backend, Runtime ABI, and IR
 
-This section is normative for M5 (superseding M3/M4 additions; M5 bytecode v6
-and ABI 4 extend the same contract; M5 adds file/argument runtime helpers). It defines the release native pipeline, the
+This section is normative for M5 (superseding M3/M4 additions; bytecode v7
+and ABI 5 extend the same contract; v7 adds IEEE-754 float types/opcodes and
+`print_f32`/`print_f64`; M5 adds file/argument runtime helpers). It defines the release native pipeline, the
 versioned IR/bytecode, the runtime library (`librt`) ABI, memory layout, the
 small verified optimizer, debug information, stage timing, and the M3
 verification/security gates.
@@ -12,7 +13,7 @@ verification/security gates.
 `lang run`/`lang check` (on the first diagnostic it exits 1 with no backend
 artifacts), then:
 
-1. **Lower** the typed AST to the typed module/bytecode version 6
+1. **Lower** the typed AST to the typed module/bytecode version 7
    (`ir_lower_program`).
 2. **Verify** the IR/bytecode (`bc_verify`); failure is internal `E0000`.
 3. **Optimize** when the optimization level is >= 1 (`-O1`/`-O2`/`-O3`,
@@ -47,12 +48,13 @@ and removes temporary files. Native and VM/ref observables (stdout bytes,
 stderr bytes, exit code) MUST agree for every conformance program; observance
 of `R0005` is the documented VM limitation for `extern` calls.
 
-## §12.2 IR / bytecode version 6
+## §12.2 IR / bytecode version 7
 
-Bytecode v6 uses magic `AGRM`, version `6`, and extends the v5 header/layout
-with array/generic/monomorphized aggregate type descriptors, string/buffer/
-allocator/file/argument runtime helpers and M5 builtins; v5 modules are rejected by the
-decoder
+Bytecode v7 uses magic `AGRM`, version `7`, and extends the v6 header/layout
+with `f32`/`f64` builtin type descriptors and float opcodes (`push_f32`,
+`push_f64`, `neg_f32`/`neg_f64`, `add_*`/`sub_*`/`mul_*`/`div_*`, and
+`eq_*`/`ne_*`/`lt_*`/`le_*`/`gt_*`/`ge_*` for `f32`/`f64`) plus the
+`print_f32`/`print_f64` builtin ids; v6 modules are rejected by the decoder
 (`nstrings`, `nfuncs`, `main_index`, `ntypes`). Each instruction record is 24
 bytes: `op` u8, 3 zero padding bytes, `operand` u32, `imm` u64, `line` u32,
 `col` u32 (the source line and byte column for trap/debug reports; 0 means
@@ -60,7 +62,7 @@ unknown). Function records carry name (`name_len` u32 <= 255 followed by
 bytes), flags (`u32`; bit 0 `BC_FUNC_EXTERN`, bit 1 `BC_FUNC_EXPORT` for
 exported `extern "C"` definitions), and local types; an extern function has
 `code_len = 0` and no code, while an export function has normal code. The
-builtin type table contains 11 entries:
+builtin type table contains 14 entries:
 
 | ID | Kind | Size/align (bytes) |
 |---|---|---|
@@ -70,16 +72,25 @@ builtin type table contains 11 entries:
 | 3 | `i64` | 8/8 |
 | 4 | `u32` | 4/4 |
 | 5 | `u64` | 8/8 |
-| 6 | `str` | 16/8 (`ptr` 8 + `len` u32 + 4 pad) |
-| 7 | `chan` | 8/8 |
-| 8 | `mutex` | 8/8 |
-| 9 | `atomic` | 8/8 |
-| 10 | `Thread` | 8/8 |
+| 6 | `f32` | 4/4 |
+| 7 | `f64` | 8/8 |
+| 8 | `str` | 16/8 (`ptr` 8 + `len` u32 + 4 pad) |
+| 9 | `chan` | 8/8 |
+| 10 | `mutex` | 8/8 |
+| 11 | `atomic` | 8/8 |
+| 12 | `Thread` | 8/8 |
+| 13 | `buf` | 8/8 |
 
-User struct/enum/reference types follow at IDs >= 11. Bitwise and shift
+User struct/enum/array/reference types follow at IDs >= 14. Bitwise and shift
 instructions append typed opcodes `and_*`/`or_*`/`xor_*`/`shl_*`/`shr_*` and
 unary `bitnot_*` for `i32`/`i64`/`u32`/`u64`; `shl_*`/`shr_*` trap `R0002`
-for an out-of-range count and are never check-elided. M2 instructions are
+for an out-of-range count and are never check-elided. Float opcodes are
+appended after the integer bitwise/bitnot group: `push_f32`/`push_f64` (imm
+holds the raw IEEE bit pattern; `push_f32` imm is zero-extended 32-bit),
+`neg_f32`/`neg_f64`, binary arithmetic `add`/`sub`/`mul`/`div` for `f32` and
+`f64`, and comparisons `eq`/`ne`/`lt`/`le`/`gt`/`ge` returning `bool`. Float
+opcodes never trap and are never check-elided; `cast` accepts float sources
+and integer/float targets with IEEE/saturating semantics (§04.12). M2 instructions are
 `field_set_local` (local struct field store without
 copying), `field_set_ref` (field store through `&mut` reference), and `spawn`
 (operand function index, imm argument count; pushes `Thread`). M3/M4 add
@@ -90,9 +101,11 @@ builtin IDs. Contract checks are lowered from clauses with hidden local slots
 for `old(param)` entry snapshots, `result`, and loop `decreases` previous/temp
 values; hidden slots never appear in source syntax. The verifier validates:
 
-* 11 builtin type definitions and well-formed struct/enum/reference types;
+* 14 builtin type definitions and well-formed struct/enum/reference/array
+  types;
 * function names/flags, extern signature shape/FFI-safe types, defined code
-  presence, parameter/local type validity, and `main` being defined `i32()`;
+  presence, parameter/local type validity, FFI-safe float/integer/bool
+  signatures, and `main` being defined `i32()`;
 * every instruction's operand/imm ranges and opcode-specific type rules;
 * CFG stack-depth/type consistency, definite non-empty stack at joins,
   terminators, no fallthrough, return type/stack emptiness, `spawn` target
@@ -102,7 +115,7 @@ values; hidden slots never appear in source syntax. The verifier validates:
 * decoder bounds/limits on arbitrary byte input (counts validated against
   remaining input, string/name limits, trailing-byte rejection).
 
-The disassembler format is `ir version 6 ...`, `type ...`, `string ...`,
+The disassembler format is `ir version 7 ...`, `type ...`, `string ...`,
 `func ...`, `local ...`, and `%04u: <op> <operand> <imm> @<line>:<col>`
 lines; it is deterministic and used for goldens (`tests/golden/ir/`).
 
@@ -130,24 +143,32 @@ function, and no artifact is emitted.
    function and the module is verified before and after the pass; a verifier
    failure names the pass and function in the internal `E0000` diagnostic.
    * **Peephole constant folding and copy reduction:** constants are folded
-     for unary, binary (including arithmetic, bitwise, shift, and boolean
-     equality), cast, and compare operations only when the operation cannot
-     trap; signed overflow, div/mod, and out-of-range shift-count traps
-     (`R0001`/`R0002`) are preserved. Identity/annihilator elision (when check
-     elision is enabled) removes `x + 0`, `x - 0`, `x * 1`, `x / 1`, and
-     replaces `x * 0`/`x % 1` with `pop x; push 0` of the same integer type;
-     `x / 0`, `x % 0`, `x / -1`, `x % -1` may trap and are never elided.
+     for unary, binary (including arithmetic, bitwise, shift, float, and
+     boolean equality), cast, and compare operations only when the operation
+     cannot trap; signed overflow, div/mod, and out-of-range shift-count traps
+     (`R0001`/`R0002`) are preserved. Float constant folding uses the same
+     IEEE round-to-nearest-even operations, canonical NaN results, signed-zero
+     rules, and non-trapping division-by-zero results as runtime execution;
+     float identities are never elided (no `x + 0.0`/`x * 1.0` rewrite because
+     of signed zero, infinities, and NaN). Identity/annihilator elision (when
+     check elision is enabled) removes integer `x + 0`, `x - 0`, `x * 1`,
+     `x / 1`, and replaces integer `x * 0`/`x % 1` with `pop x; push 0` of
+     the same integer type; `x / 0`, `x % 0`, `x / -1`, `x % -1` may trap and
+     are never elided.
      Local constant/copy forwarding and scalar replacement eliminate redundant
      `load; pop`, self-copies, self-stores, and scalar local copy/constant
-     chains within straight-line regions; state resets at branches, joins,
-     calls, references, and local field/array stores. Adjacent constant
-     `push; pop` and dead `NOP`s are removed.
+     chains within straight-line regions (including bit-exact float constant
+     propagation); state resets at branches, joins, calls, references, and
+     local field/array stores. Adjacent constant `push; pop` and dead `NOP`s
+     are removed.
    * **Dead-code removal:** unreachable instructions after terminators and
      branches are removed and jump targets remapped.
    * **Proof-backed check elision** (disabled by `--no-check-elision`): the
      range/flow analysis in `src/ir/analyze.c` tracks signed/unsigned integer
      intervals through locals, stack values, casts, arithmetic, bitwise/shift
-     operations (conservatively full result intervals), comparisons, branch
+     operations (conservatively full result intervals; float opcodes always
+     produce conservative top values and never receive proof bits),
+     comparisons, branch
      refinements, and fixed-array accesses. It marks proven-safe sites:
      * signed `neg`/`add`/`sub`/`mul` whose operand intervals prove the result
        fits the type (`BC_PROOF_OVERFLOW`);
@@ -194,7 +215,7 @@ LLVM/PGO/LTO for peak hot code) is documented in
 ## §12.4 Runtime (`librt`) ABI and memory layout
 
 The runtime is a compiler-independent C11 library (`src/runtime/rt.c`,
-installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 4`):
+installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
 
 * **Startup/exit:** generated C defines `int main(int argc, char **argv)` and
   calls the generated `i32 main` function; no interpreter/VM initialization,
@@ -227,7 +248,14 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 4`):
   unsigned bit patterns; unsigned `+ - *` are emitted as C unsigned wrapping
   arithmetic. Division/modulo by zero, signed `min / -1` / `min % -1`, and
   invalid shift counts trap `R0001`/`R0002`; unsigned arithmetic and bitwise
-  ops never trap `R0002` otherwise.
+  ops never trap `R0002` otherwise. Float-generated code uses inline
+  IEEE-754 helpers `rt_add_f32`/`rt_sub_f32`/`rt_mul_f32`/`rt_div_f32`
+  (and `f64` variants), `rt_neg_f32`/`rt_neg_f64`, bit constructors
+  `rt_f32_from_bits`/`rt_f64_from_bits`, and total cast helpers
+  (`rt_f32_to_i32`, `rt_f64_to_i64`, `rt_f32_from_i64`, `rt_f32_from_f64`,
+  etc.); they never trap, canonicalize NaN results, and preserve signed zero
+  and IEEE infinity/division-by-zero semantics. `print_f32`/`print_f64` use
+  `rt_format_f32`/`rt_format_f64` for the exact §04.4 canonical output.
   When trap-frame tracking is enabled, `rt_frame_enter`/`rt_frame_leave`
   maintain a `_Thread_local` activation depth (max 1024, trap `R0003`); every
   generated Aegir function (including `main` and spawned workers) enters/leaves,
@@ -262,7 +290,8 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 4`):
   enforced by test harnesses.
 
 **Memory layout (LP64 target; asserted by generated C `_Static_assert`):**
-`bool` size 1/align 1; `i32`/`u32` 4/4; `i64`/`u64` 8/8; `str` 16/8
+`bool` size 1/align 1; `i32`/`u32` 4/4; `i64`/`u64` 8/8; `f32` 4/4; `f64`
+8/8 (`float`/`double` in C, IEEE-754 binary32/binary64); `str` 16/8
 (`const uint8_t *ptr` at offset 0, `uint32_t len` at offset 8, 4 bytes
 padding); `chan`/`mutex`/`atomic`/`Thread`/reference views 8/8 (opaque
 pointers); structs lay fields in declaration order with natural alignment and
@@ -273,8 +302,10 @@ with union alignment equal to the maximum payload field alignment, payload
 offset `align_up(4, union_align)`, and total size padded to
 `max(4, union_align)`. Generated struct/enum typedefs carry `sizeof` and field
 `offsetof` assertions matching this module. Struct field and enum payload
-types remain restricted to `bool`/`i32`/`i64`/`u32`/`u64`/`str` (E0328); FFI
-structs additionally exclude `str` (§11.2).
+types are Copy scalars (`bool`/`i32`/`i64`/`u32`/`u64`/`f32`/`f64`/`str`),
+nested structs/enums, or fixed arrays of those; FFI structs additionally
+exclude `str` and require only `bool`/integers/`f32`/`f64`/flat structs
+(§11.2).
 
 **Slot buffers (`buf`):** `buf_new` creates a zeroed empty handle;
 `buf_reserve(buf, capacity)` reserves `capacity` slots of
@@ -282,14 +313,15 @@ structs additionally exclude `str` (§11.2).
 zeroing on the default allocator path; negative capacity traps `R0010` and
 overflow/out-of-memory traps `R0013`. `slot_load[T]`/`slot_store[T]` access
 each slot at stride `sizeof(T)` for Copy scalars (`bool`/`i32`/`i64`/`u32`/
-`u64`) or 16 bytes for `str`, and bounds-check against the buffer capacity
+`u64`/`f32`/`f64`) or 16 bytes for `str`, and bounds-check against the buffer
+capacity
 (`R0010`); capacity greater than zero implies storage is allocated. All
 accesses to one buffer must use the same element type `T` (as guaranteed by
 `Vec`/`Map`/`Set`): mixing element types or widths on one buffer is outside
 the supported contract (the VM traps `R0000` when a load observes a stored
 element of another type, and generated C's typed slot accesses assume the
 single-type invariant). `buf_free` releases storage idempotently. These
-layouts are internal to generated C and `librt` (runtime ABI 4).
+layouts are internal to generated C and `librt` (runtime ABI 5).
 
 ## §12.5 Security, determinism, and resource bounds
 
@@ -343,7 +375,7 @@ remain bounded by §01.9 limits.
 
 ## §12.7 Debug information and source mapping
 
-Bytecode v6 instructions carry source line/column spans from lowering through
+Bytecode v7 instructions carry source line/column spans from lowering through
 verification, optimization, the VM, and the native emitter.
 
 * **C emitter:** emits `#line <line> "<source-path>"` directives before

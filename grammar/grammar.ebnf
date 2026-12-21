@@ -63,8 +63,8 @@ param_list         = param , { "," , param } ;
 param              = type , identifier ;
 type               = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ,
                      [ type_args ] ) , [ "[" , int_literal , "]" ] ;
-builtin_type       = "void" | "bool" | "i32" | "i64" | "u32" | "u64" | "str"
-                   | "chan" | "mutex" | "atomic" ;
+builtin_type       = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
+                   | "f32" | "f64" | "str" | "chan" | "mutex" | "atomic" ;
 
 block              = "{" , { block_item } , "}" ;
 block_item         = statement | local_decl ;
@@ -129,6 +129,7 @@ postfix_expr       = primary_expr ,
                      { "." , identifier | "[" , expression , "]"
                      | "?" } ;
 primary_expr       = int_literal
+                   | float_literal
                    | bool_literal
                    | string_literal
                    | array_literal
@@ -156,6 +157,15 @@ digit              = "0" .. "9" ;
 
 int_literal        = digit , { [ "_" ] , digit } ;
 (* decimal only; underscores only between digits; value 0..2^64-1 *)
+
+float_literal      = digit , { [ "_" ] , digit } ,
+                     ( "." , digit , { [ "_" ] , digit }
+                       , [ ( "e" | "E" ) , [ "+" | "-" ] , digit ,
+                           { [ "_" ] , digit } ]
+                     | ( "e" | "E" ) , [ "+" | "-" ] , digit ,
+                       { [ "_" ] , digit } ) ;
+(* decimal only; at least a fractional digit or exponent; underscores only
+   between digits; resolved contextually to f32/f64 (spec 01.11) *)
 
 bool_literal       = "true" | "false" ;
 

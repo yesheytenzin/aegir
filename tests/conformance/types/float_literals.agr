@@ -1,0 +1,40 @@
+// test: floating-point literal rounding, subnormals, bounds, and negative zero
+// expect: 3.40282347e+38
+// expect: 1.40129846e-45
+// expect: 1.7976931348623157e+308
+// expect: 4.9406564584124654e-324
+// expect: 16777216
+// expect: 16777217
+// expect: 16777216
+// expect: -0
+// expect: 0
+i32 main() {
+    f32 fmax = 3.4028235e38;
+    f32 fmin = 1e-45;
+    f64 dmax = 1.7976931348623157e308;
+    f64 dmin = 5e-324;
+    f32 fround = 16777217.0;
+    f64 dround = 16777217.0;
+    f32 narrow = 16777217.0;
+    f64 nz = -0.0;
+    f64 z = 0e999;
+    print_f32(fmax);
+    print_nl();
+    print_f32(fmin);
+    print_nl();
+    print_f64(dmax);
+    print_nl();
+    print_f64(dmin);
+    print_nl();
+    print_f32(fround);
+    print_nl();
+    print_f64(dround);
+    print_nl();
+    print_f32(narrow);
+    print_nl();
+    print_f64(nz);
+    print_nl();
+    print_f64(z);
+    print_nl();
+    return 0;
+}

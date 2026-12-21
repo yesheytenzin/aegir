@@ -1,0 +1,46 @@
+// test: optimizer float constant folding preserves IEEE NaN, -0, inf, and div-by-zero
+// expect: 7.5
+// expect: 0.300000012
+// expect: nan
+// expect: inf
+// expect: -inf
+// expect: -0
+// expect: -0
+// expect: false
+// expect: true
+// expect: true
+// expect: 1
+// expect: -1
+// expect: 16777216
+// expect: nan
+i32 main() {
+    print_f64((1.5 + 2.25) * 2.0);
+    print_nl();
+    print_f32(0.1 + 0.2);
+    print_nl();
+    print_f64(0.0 / 0.0);
+    print_nl();
+    print_f64(1.0 / 0.0);
+    print_nl();
+    print_f64(-1.0 / 0.0);
+    print_nl();
+    print_f64(-0.0);
+    print_nl();
+    print_f64(-1.0 * 0.0);
+    print_nl();
+    print_bool(0.0 / 0.0 == 0.0 / 0.0);
+    print_nl();
+    print_bool(0.0 / 0.0 != 0.0 / 0.0);
+    print_nl();
+    print_bool(-0.0 == 0.0);
+    print_nl();
+    print_i32(1.5 as i32);
+    print_nl();
+    print_i32((-1.5) as i32);
+    print_nl();
+    print_f32(16777217.0);
+    print_nl();
+    print_f64(0.0 / 0.0 + 1.0);
+    print_nl();
+    return 0;
+}

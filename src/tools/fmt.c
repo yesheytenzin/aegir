@@ -220,6 +220,29 @@ static bool scan_tokens(const char *src, size_t len, FTokVec *out) {
                    (is_digit_c((unsigned char)src[i]) || src[i] == '_')) {
                 i++;
             }
+            if (i + 1 < len && src[i] == '.' &&
+                is_digit_c((unsigned char)src[i + 1])) {
+                i++;
+                while (i < len &&
+                       (is_digit_c((unsigned char)src[i]) ||
+                        src[i] == '_')) {
+                    i++;
+                }
+            }
+            if (i < len && (src[i] == 'e' || src[i] == 'E')) {
+                size_t q = i + 1;
+                if (q < len && (src[q] == '+' || src[q] == '-')) {
+                    q++;
+                }
+                if (q < len && is_digit_c((unsigned char)src[q])) {
+                    i = q + 1;
+                    while (i < len &&
+                           (is_digit_c((unsigned char)src[i]) ||
+                            src[i] == '_')) {
+                        i++;
+                    }
+                }
+            }
             if (!ftok_push(out, (FTok){FK_NUM, src + start, i - start,
                                        start_line, line})) {
                 return false;

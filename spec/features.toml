@@ -78,7 +78,7 @@ status = "accepted"
 
 [[feature]]
 id = "lex.keywords"
-summary = "34 reserved keywords: 10 type names, true/false, if/else/while/for/return/break/continue, struct/enum/match/mut/as, extern/spawn, requires/ensures/invariant/decreases, import, drop/unchecked, const"
+summary = "36 reserved keywords: 12 type names (including f32/f64), true/false, if/else/while/for/return/break/continue, struct/enum/match/mut/as, extern/spawn, requires/ensures/invariant/decreases, import, drop/unchecked, const"
 spec = ["01.5"]
 grammar_rules = ["builtin_type", "bool_literal"]
 tests = ["tests/conformance/syntax/keywords.agr"]
@@ -250,10 +250,10 @@ status = "accepted"
 
 [[feature]]
 id = "syntax.primary"
-summary = "Primary expressions: literals, call, identifier, parenthesized expression"
-spec = ["02.4"]
+summary = "Primary expressions: integer/float/bool/string literals, call, identifier, parenthesized expression"
+spec = ["02.4", "01.11"]
 grammar_rules = ["primary_expr"]
-tests = ["tests/conformance/types/literals_context.agr"]
+tests = ["tests/conformance/types/literals_context.agr", "tests/conformance/syntax/float_literals.agr"]
 status = "accepted"
 
 [[feature]]
@@ -302,18 +302,18 @@ status = "accepted"
 
 [[feature]]
 id = "types.literal_context"
-summary = "Contextual typing of integer literals and folded negated literals with range checks"
+summary = "Contextual typing of integer and floating-point literals and folded negated literals with range checks"
 spec = ["03.3", "03.4"]
 grammar_rules = []
-tests = ["tests/conformance/types/literals_context.agr", "tests/conformance/types/literal_bounds.agr", "tests/conformance/types/unary.agr"]
+tests = ["tests/conformance/types/literals_context.agr", "tests/conformance/types/literal_bounds.agr", "tests/conformance/types/unary.agr", "tests/conformance/types/float_literals.agr"]
 status = "accepted"
 
 [[feature]]
 id = "types.no_implicit_conversion"
-summary = "No implicit conversions between integer widths, signedness, bool, str, or void"
+summary = "No implicit conversions between integer widths, signedness, f32/f64, integers and floats, bool, str, or void"
 spec = ["03.1", "03.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0304_initializer_mismatch.agr", "tests/conformance/diagnostics/e0306_wrong_arg_type.agr", "tests/conformance/diagnostics/e0311_assign_type_mismatch.agr"]
+tests = ["tests/conformance/diagnostics/e0304_initializer_mismatch.agr", "tests/conformance/diagnostics/e0306_wrong_arg_type.agr", "tests/conformance/diagnostics/e0311_assign_type_mismatch.agr", "tests/conformance/diagnostics/e0304_float_int_initializer.agr", "tests/conformance/diagnostics/e0304_float_from_int_initializer.agr", "tests/conformance/diagnostics/e0306_float_arg_mismatch.agr"]
 status = "accepted"
 
 [[feature]]
@@ -378,10 +378,10 @@ status = "accepted"
 
 [[feature]]
 id = "semantics.assignment"
-summary = "Simple assignment and compound assignment (+=, -=, *=, /=, %=, &=, |=, ^=, <<=, >>=) for integer targets; self-assignment; checked traps"
+summary = "Simple assignment and compound assignment (+=, -=, *=, /=, %=, &=, |=, ^=, <<=, >>=) for integer/float targets; self-assignment; checked traps"
 spec = ["05.3", "03.4", "04.6", "04.20"]
 grammar_rules = ["compound_op"]
-tests = ["tests/conformance/semantics/assignment.agr", "tests/conformance/semantics/compound_assignment.agr", "tests/conformance/semantics/bitwise_compound_assignment.agr", "tests/conformance/runtime/compound_assignment_trap.agr", "tests/conformance/diagnostics/e0314_compound_target.agr", "tests/conformance/diagnostics/e0314_compound_rhs.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_target.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_rhs.agr"]
+tests = ["tests/conformance/semantics/assignment.agr", "tests/conformance/semantics/compound_assignment.agr", "tests/conformance/semantics/bitwise_compound_assignment.agr", "tests/conformance/semantics/float_compound_assignment.agr", "tests/conformance/runtime/compound_assignment_trap.agr", "tests/conformance/diagnostics/e0314_compound_target.agr", "tests/conformance/diagnostics/e0314_compound_rhs.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_target.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_rhs.agr", "tests/conformance/diagnostics/e0314_float_compound_op.agr", "tests/conformance/diagnostics/e0314_float_compound_rhs.agr"]
 status = "accepted"
 
 [[feature]]
@@ -426,10 +426,10 @@ status = "accepted"
 
 [[feature]]
 id = "semantics.builtins"
-summary = "Seven print builtins and exact stdout formatting, no implicit conversion"
+summary = "Nine print builtins (integer/float/bool/string) and exact stdout formatting, no implicit conversion"
 spec = ["03.2", "04.4", "06.6"]
 grammar_rules = []
-tests = ["tests/conformance/syntax/builtins.agr", "tests/conformance/types/print_formats.agr", "tests/conformance/runtime/print_i64_min.agr", "tests/conformance/semantics/shadow_builtin.agr"]
+tests = ["tests/conformance/syntax/builtins.agr", "tests/conformance/types/print_formats.agr", "tests/conformance/runtime/print_i64_min.agr", "tests/conformance/semantics/shadow_builtin.agr", "tests/conformance/semantics/float_arithmetic.agr"]
 status = "accepted"
 
 [[feature]]
@@ -582,10 +582,10 @@ status = "accepted"
 
 [[feature]]
 id = "types.casts"
-summary = "Total explicit casts integer<->integer and bool->integer with sign/zero extension and low-bit truncation"
+summary = "Total explicit casts bool/integer/float to integer/float: bit extension/truncation, IEEE int<->float and f32<->f64, saturating float->int, NaN->0"
 spec = ["03.10", "04.12"]
 grammar_rules = []
-tests = ["tests/conformance/types/casts.agr", "tests/conformance/diagnostics/e0324_invalid_cast.agr"]
+tests = ["tests/conformance/types/casts.agr", "tests/conformance/diagnostics/e0324_invalid_cast.agr", "tests/conformance/semantics/float_casts.agr", "tests/conformance/diagnostics/e0324_float_cast_bool.agr", "tests/conformance/diagnostics/e0324_float_cast_str.agr"]
 status = "accepted"
 
 [[feature]]
@@ -798,7 +798,7 @@ id = "diag.E0304"
 summary = "Initializer type mismatch"
 spec = ["09.2", "03.4"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0304_initializer_mismatch.agr", "tests/conformance/diagnostics/e0304_const_mismatch.agr"]
+tests = ["tests/conformance/diagnostics/e0304_initializer_mismatch.agr", "tests/conformance/diagnostics/e0304_const_mismatch.agr", "tests/conformance/diagnostics/e0304_float_int_initializer.agr", "tests/conformance/diagnostics/e0304_float_from_int_initializer.agr"]
 status = "accepted"
 
 [[feature]]
@@ -878,7 +878,7 @@ id = "diag.E0314"
 summary = "Invalid operator operand types"
 spec = ["09.2", "03.3", "04.20"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0314_operator_operands.agr", "tests/conformance/diagnostics/e0314_compound_target.agr", "tests/conformance/diagnostics/e0314_compound_rhs.agr", "tests/conformance/diagnostics/e0314_bitwise_mixed.agr", "tests/conformance/diagnostics/e0314_bitwise_bool.agr", "tests/conformance/diagnostics/e0314_bitwise_not_operand.agr", "tests/conformance/diagnostics/e0314_bitwise_shift_mixed.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_target.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_rhs.agr"]
+tests = ["tests/conformance/diagnostics/e0314_operator_operands.agr", "tests/conformance/diagnostics/e0314_compound_target.agr", "tests/conformance/diagnostics/e0314_compound_rhs.agr", "tests/conformance/diagnostics/e0314_bitwise_mixed.agr", "tests/conformance/diagnostics/e0314_bitwise_bool.agr", "tests/conformance/diagnostics/e0314_bitwise_not_operand.agr", "tests/conformance/diagnostics/e0314_bitwise_shift_mixed.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_target.agr", "tests/conformance/diagnostics/e0314_compound_bitwise_rhs.agr", "tests/conformance/diagnostics/e0314_float_mixed_int.agr", "tests/conformance/diagnostics/e0314_float_f32_f64.agr", "tests/conformance/diagnostics/e0314_float_mod.agr", "tests/conformance/diagnostics/e0314_float_bitwise.agr", "tests/conformance/diagnostics/e0314_float_unary_bitnot.agr", "tests/conformance/diagnostics/e0314_float_eq_mixed.agr", "tests/conformance/diagnostics/e0314_float_compound_op.agr", "tests/conformance/diagnostics/e0314_float_compound_rhs.agr"]
 status = "accepted"
 
 [[feature]]
@@ -958,7 +958,7 @@ id = "diag.E0324"
 summary = "Invalid cast source or target type"
 spec = ["09.2", "03.10"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0324_invalid_cast.agr"]
+tests = ["tests/conformance/diagnostics/e0324_invalid_cast.agr", "tests/conformance/diagnostics/e0324_float_cast_bool.agr", "tests/conformance/diagnostics/e0324_float_cast_str.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1128,7 +1128,7 @@ id = "diag.E0333"
 summary = "Invalid contract expression, scope, or type"
 spec = ["13.5", "13.2", "13.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0333_contract_call.agr", "tests/conformance/diagnostics/e0333_contract_result_requires.agr", "tests/conformance/diagnostics/e0333_contract_decreases_bool.agr", "tests/conformance/diagnostics/e0333_contract_unknown_loop.agr"]
+tests = ["tests/conformance/diagnostics/e0333_contract_call.agr", "tests/conformance/diagnostics/e0333_contract_result_requires.agr", "tests/conformance/diagnostics/e0333_contract_decreases_bool.agr", "tests/conformance/diagnostics/e0333_contract_unknown_loop.agr", "tests/conformance/diagnostics/e0333_float_contract.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1905,6 +1905,42 @@ tests = ["tests/conformance/diagnostics/e0352_const_non_constant.agr", "tests/co
 status = "accepted"
 
 # ---------------------------------------------------------------------------
+# Float vertical slice (IEEE-754 f32/f64)
+# ---------------------------------------------------------------------------
+
+[[feature]]
+id = "syntax.float_literals"
+summary = "IEEE-754 f32/f64 type keywords and decimal floating-point literals (digits with fractional part and/or exponent, underscores), resolved contextually; . remains field access"
+spec = ["01.11", "02.4", "02.12", "03.3", "03.20"]
+grammar_rules = ["float_literal", "builtin_type", "primary_expr"]
+tests = ["tests/conformance/syntax/float_literals.agr", "tests/conformance/types/float_literals.agr", "tests/conformance/diagnostics/e0353_float_overflow_f32.agr", "tests/conformance/diagnostics/e0353_float_overflow_f64.agr", "tests/conformance/diagnostics/e0353_float_underflow_f32.agr", "tests/conformance/diagnostics/e0353_neg_float_overflow.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.floats"
+summary = "IEEE-754 f32/f64 Copy/Send scalars: round-to-nearest literal typing, no implicit conversions, struct/enum/array/reference/generic/slot support, @repr(c)/FFI float/double layout, explicit total casts, and contract exclusion (E0333)"
+spec = ["01.11", "03.1", "03.3", "03.10", "03.14", "03.15", "03.20", "04.12", "11.2"]
+grammar_rules = []
+tests = ["tests/conformance/semantics/float_casts.agr", "tests/conformance/semantics/float_aggregates.agr", "tests/conformance/ffi/float_repr_c.agr", "tests/conformance/diagnostics/e0304_float_int_initializer.agr", "tests/conformance/diagnostics/e0304_float_from_int_initializer.agr", "tests/conformance/diagnostics/e0306_float_arg_mismatch.agr", "tests/conformance/diagnostics/e0324_float_cast_bool.agr", "tests/conformance/diagnostics/e0324_float_cast_str.agr", "tests/conformance/diagnostics/e0333_float_contract.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.float_arithmetic"
+summary = "IEEE-754 f32/f64 + - * /, unary -, comparisons/equality (NaN unequal, -0.0==0.0, ordered NaN false), non-trapping division-by-zero inf/NaN, compound += -= *= /=, and optimizer folding preserving NaN/-0/inf"
+spec = ["04.5", "04.6", "04.7", "04.11", "04.12", "05.3", "03.20"]
+grammar_rules = ["unary_expr", "additive_expr", "multiplicative_expr", "relational_expr", "equality_expr", "compound_op"]
+tests = ["tests/conformance/semantics/float_arithmetic.agr", "tests/conformance/semantics/float_compound_assignment.agr", "tests/conformance/optimizer/float_folding.agr", "tests/conformance/runtime/float_division_zero.agr", "tests/conformance/diagnostics/e0314_float_mixed_int.agr", "tests/conformance/diagnostics/e0314_float_f32_f64.agr", "tests/conformance/diagnostics/e0314_float_mod.agr", "tests/conformance/diagnostics/e0314_float_bitwise.agr", "tests/conformance/diagnostics/e0314_float_unary_bitnot.agr", "tests/conformance/diagnostics/e0314_float_eq_mixed.agr", "tests/conformance/diagnostics/e0314_float_compound_op.agr", "tests/conformance/diagnostics/e0314_float_compound_rhs.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0353"
+summary = "Floating-point literal out of range for type"
+spec = ["09.2", "01.11", "03.3", "04.12"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0353_float_overflow_f32.agr", "tests/conformance/diagnostics/e0353_float_overflow_f64.agr", "tests/conformance/diagnostics/e0353_float_underflow_f32.agr", "tests/conformance/diagnostics/e0353_neg_float_overflow.agr"]
+status = "accepted"
+
+# ---------------------------------------------------------------------------
 # Deferred features (not in M4; see spec/00.6)
 # ---------------------------------------------------------------------------
 
@@ -1952,14 +1988,6 @@ grammar_rules = []
 tests = []
 status = "deferred"
 note = "M4 generics support explicit unconstrained type parameters with cached monomorphization."
-
-[[feature]]
-id = "deferred.floats"
-summary = "Floating-point types f32/f64"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
 
 [[feature]]
 id = "deferred.slices_pointers"

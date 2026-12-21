@@ -36,11 +36,12 @@ The signature of an `extern` function MUST use only C-compatible M2 types,
 otherwise `E0330` at the offending return/parameter type:
 
 * `void` is allowed only as the return type;
-* `bool`, `i32`, `i64`, `u32`, `u64` map directly to C `bool`, `int32_t`,
-  `int64_t`, `uint32_t`, `uint64_t` (LP64);
-* a user `struct` whose fields are all `bool`, `i32`, `i64`, `u32`, or `u64`
-  is passed/returned by value using the C struct layout of §12.4; a struct
-  containing `str` (or any other non-C type) is rejected with `E0330`;
+* `bool`, `i32`, `i64`, `u32`, `u64`, `f32`, `f64` map directly to C `bool`,
+  `int32_t`, `int64_t`, `uint32_t`, `uint64_t`, `float`, `double` (LP64);
+* a user `struct` whose fields are all `bool`, `i32`, `i64`, `u32`, `u64`,
+  `f32`, or `f64` is passed/returned by value using the C struct layout of
+  §12.4; a struct containing `str` (or any other non-C type) is rejected with
+  `E0330`;
 * `str`, `chan`, `mutex`, `atomic`, `Thread`, reference types `&T`/`&mut T`,
   enum types, and `void` parameters are rejected with `E0330` in an `extern`
   signature;
@@ -88,8 +89,8 @@ pthreads and contains no compiler/VM symbols.
   declaration attribute (`attribute` grammar; `@repr(c)` is spelled with
   identifier tokens `repr` and `c`). It is valid only on non-generic structs;
   invalid placement/name/arguments or a field type outside the C-compatible
-  value predicate (`bool`, integer scalars, nested flat structs; array fields
-  are not accepted) is `E0351`.
+  value predicate (`bool`, integer and `f32`/`f64` scalars, nested flat
+  structs; array fields are not accepted) is `E0351`.
   Struct layout is already declaration-order LP64 C layout (§12.4); the
   attribute makes the C-layout promise explicit and the compiler emits
   `_Static_assert` checks for size, alignment, and field offsets in generated

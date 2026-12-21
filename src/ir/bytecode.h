@@ -43,7 +43,7 @@
  *       imm           u64
  */
 
-#define BC_VERSION 6u
+#define BC_VERSION 7u
 #define BC_INSTR_SIZE 24u
 #define BC_HEADER_SIZE 24u
 #define BC_MAX_STRING_LEN 65535u
@@ -165,6 +165,30 @@ typedef enum BcOp {
     BC_BITNOT_I64,
     BC_BITNOT_U32,
     BC_BITNOT_U64,
+    BC_PUSH_F32,
+    BC_PUSH_F64,
+    BC_NEG_F32,
+    BC_NEG_F64,
+    BC_ADD_F32,
+    BC_SUB_F32,
+    BC_MUL_F32,
+    BC_DIV_F32,
+    BC_ADD_F64,
+    BC_SUB_F64,
+    BC_MUL_F64,
+    BC_DIV_F64,
+    BC_EQ_F32,
+    BC_NE_F32,
+    BC_LT_F32,
+    BC_LE_F32,
+    BC_GT_F32,
+    BC_GE_F32,
+    BC_EQ_F64,
+    BC_NE_F64,
+    BC_LT_F64,
+    BC_LE_F64,
+    BC_GT_F64,
+    BC_GE_F64,
     BC_OP_COUNT
 } BcOp;
 

@@ -10,9 +10,9 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | Spec | Normative scope | Docs |
 |---|---|---|
 | `spec/00-overview.md` | goals, M5 model, deferred §00.6, conformance | README, guide index |
-| `spec/01-lexical.md` | bytes, keywords (34), literals, punctuation, limits | language reference |
+| `spec/01-lexical.md` | bytes, keywords (36), integer/float/string literals, punctuation, limits | language reference |
 | `spec/02-grammar.md` | grammar conventions, expressions, M2–M5 additions | language reference, `grammar.ebnf` |
-| `spec/03-types.md` | types, builtins (41), arrays, generics, casts, match, scopes, production safety typing | language reference, stdlib |
+| `spec/03-types.md` | types, builtins (43), arrays, generics, casts, match, scopes, production safety typing | language reference, stdlib |
 | `spec/04-expressions.md` | evaluation, arithmetic/bitwise/shift operators and traps, aggregates, arrays, strings | language reference |
 | `spec/05-statements.md` | blocks, assignment, control flow, `for`, match | language reference |
 | `spec/06-declarations.md` | functions, structs, enums, generics, extern, main, module constants | language reference |
@@ -20,7 +20,7 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | `spec/08-errors.md` | phases, diagnostics, traps, exit codes, JSON | errors, CLI |
 | `spec/concurrency.md` §10 | threads/channels/mutex/atomics, Send/Share | language reference |
 | `spec/ffi.md` §11 | value-only `extern "C"`, ABI/layout/safety | language reference |
-| `spec/runtime.md` §12 | native pipeline, bytecode v6, optimizer, librt, timing, security | internals/pipeline, optimizer, abi |
+| `spec/runtime.md` §12 | native pipeline, bytecode v7, optimizer, librt, timing, security | internals/pipeline, optimizer, abi |
 | `spec/contracts.md` §13 | contracts, obligations, solvers, waivers, verify, traps | guide/tooling, errors |
 | `spec/modules.md` §14 | imports/resolution, prelude, module limits | guide/modules, internals/modules |
 | `spec/packages.md` §15 | manifest, lock, resolver, vendor/offline, cache | guide/modules, internals/packages |

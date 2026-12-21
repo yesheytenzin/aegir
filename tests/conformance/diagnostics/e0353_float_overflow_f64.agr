@@ -1,0 +1,7 @@
+// test: e0353_float_overflow_f64
+// expect-error: E0353
+// expect-error-span: 5:13-5:18
+i32 main() {
+    f64 x = 1e400;
+    return 0;
+}

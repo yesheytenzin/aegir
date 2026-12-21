@@ -252,6 +252,74 @@ void rt_print_bool(bool v) {
     }
 }
 
+size_t rt_format_f32(float v, char *buf, size_t cap) {
+    int n;
+    if (buf == NULL || cap < 4u) {
+        return 0;
+    }
+    if (isnan(v)) {
+        memcpy(buf, "nan", 4);
+        return 3u;
+    }
+    if (isinf(v)) {
+        const char *s = ((rt_f32_bits(v) >> 31) != 0u) ? "-inf" : "inf";
+        size_t len = strlen(s);
+        if (cap < len + 1u) {
+            return 0;
+        }
+        memcpy(buf, s, len + 1u);
+        return len;
+    }
+    n = snprintf(buf, cap, "%.9g", (double)v);
+    if (n < 0 || (size_t)n >= cap) {
+        return 0;
+    }
+    return (size_t)n;
+}
+
+size_t rt_format_f64(double v, char *buf, size_t cap) {
+    int n;
+    if (buf == NULL || cap < 4u) {
+        return 0;
+    }
+    if (isnan(v)) {
+        memcpy(buf, "nan", 4);
+        return 3u;
+    }
+    if (isinf(v)) {
+        const char *s = ((rt_f64_bits(v) >> 63) != 0u) ? "-inf" : "inf";
+        size_t len = strlen(s);
+        if (cap < len + 1u) {
+            return 0;
+        }
+        memcpy(buf, s, len + 1u);
+        return len;
+    }
+    n = snprintf(buf, cap, "%.17g", v);
+    if (n < 0 || (size_t)n >= cap) {
+        return 0;
+    }
+    return (size_t)n;
+}
+
+void rt_print_f32(float v) {
+    char buf[64];
+    size_t n = rt_format_f32(v, buf, sizeof(buf));
+    if (n == 0) {
+        rt_trap_detail(RT_TRAP_R0000, "print formatting failed");
+    }
+    rt_write_or_trap(buf, n);
+}
+
+void rt_print_f64(double v) {
+    char buf[64];
+    size_t n = rt_format_f64(v, buf, sizeof(buf));
+    if (n == 0) {
+        rt_trap_detail(RT_TRAP_R0000, "print formatting failed");
+    }
+    rt_write_or_trap(buf, n);
+}
+
 void rt_print_nl(void) {
     rt_write_or_trap("\n", 1);
 }

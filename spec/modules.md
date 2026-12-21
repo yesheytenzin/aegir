@@ -78,7 +78,7 @@ simply disables the prelude (programs not using it still compile).
 ## §14.3 Module compilation, package artifacts, and cache keys
 
 Modules are compiled together into one typed program for a compilation unit
-(bytecode v6 module and native C translation unit). Within that unit every
+(bytecode v7 module and native C translation unit). Within that unit every
 module file is lexed and parsed once, deduplicated by canonical path; the
 stdlib and entry directories are resolved once per compilation rather than
 per import. A lexical or syntax error in any module is reported with that

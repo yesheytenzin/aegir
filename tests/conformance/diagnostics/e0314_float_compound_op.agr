@@ -1,0 +1,8 @@
+// test: e0314_float_compound_op
+// expect-error: E0314
+// expect-error-span: 6:7-6:9
+i32 main() {
+    f64 x = 1.5;
+    x %= 2.0;
+    return 0;
+}

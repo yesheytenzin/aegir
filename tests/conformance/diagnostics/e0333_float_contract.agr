@@ -1,0 +1,9 @@
+// test: e0333_float_contract
+// expect-error: E0333
+// expect-error-span: 4:24-4:25
+f64 id(f64 x) requires x > 0.0; {
+    return x;
+}
+i32 main() {
+    return 0;
+}

@@ -758,6 +758,8 @@ static const char *type_name(const AegirCompile *c, TypeId t) {
     case TY_I64: return "i64";
     case TY_U32: return "u32";
     case TY_U64: return "u64";
+    case TY_F32: return "f32";
+    case TY_F64: return "f64";
     case TY_STR: return "str";
     case TY_CHAN: return "chan";
     case TY_MUTEX: return "mutex";
@@ -810,8 +812,8 @@ static void decl_type_str(StrBuf *b, const TypeRef *tr) {
         }
     } else {
         static const char *const names[] = {
-            "void", "bool", "i32", "i64", "u32", "u64", "str", "chan",
-            "mutex", "atomic", "Thread", "buf"
+            "void", "bool", "i32", "i64", "u32", "u64", "f32", "f64", "str",
+            "chan", "mutex", "atomic", "Thread", "buf"
         };
         if ((size_t)tr->builtin < sizeof(names) / sizeof(names[0])) {
             sb_add(b, names[tr->builtin], strlen(names[tr->builtin]));
@@ -1062,8 +1064,8 @@ static void hover_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
                              (int)e->u.var.name.len, e->u.var.name.data, tn);
                 hover_set(hr, e->span.len, tmp, (size_t)n);
             }
-        } else if (e->kind == EX_INT || e->kind == EX_BOOL ||
-                   e->kind == EX_STR) {
+        } else if (e->kind == EX_INT || e->kind == EX_FLOAT ||
+                   e->kind == EX_BOOL || e->kind == EX_STR) {
             char tmp[128];
             const char *tn = type_name(c, e->resolved_type);
             int n = snprintf(tmp, sizeof(tmp), "`%s`", tn);
@@ -2008,8 +2010,8 @@ static void handle_completion(Lsp *l, const JVal *id, const JVal *params) {
             static const char *const kws[] = {
                 "if", "else", "while", "for", "return", "break", "continue",
                 "struct", "enum", "match", "true", "false", "spawn", "as",
-                "i32", "i64", "u32", "u64", "bool", "str", "void", "import",
-                "const"
+                "i32", "i64", "u32", "u64", "f32", "f64", "bool", "str", "void",
+                "import", "const"
             };
             for (wi = 0; wi < sizeof(kws) / sizeof(kws[0]); wi++) {
                 add_completion(&items, &first, kws[wi], "14", "keyword", 3);

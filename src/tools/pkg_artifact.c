@@ -311,6 +311,8 @@ static void canon_typeref(const TypeRef *tr, ABuf *b) {
         case TY_I64: ab_puts(b, "i64"); break;
         case TY_U32: ab_puts(b, "u32"); break;
         case TY_U64: ab_puts(b, "u64"); break;
+        case TY_F32: ab_puts(b, "f32"); break;
+        case TY_F64: ab_puts(b, "f64"); break;
         case TY_STR: ab_puts(b, "str"); break;
         case TY_CHAN: ab_puts(b, "chan"); break;
         case TY_MUTEX: ab_puts(b, "mutex"); break;
@@ -504,6 +506,8 @@ static bool ast_layout_typeref(LayoutCtx *ctx, const TypeRef *tr, uint64_t *size
         case TY_BOOL: bs = AEGIR_LAYOUT_BOOL_SIZE; ba = AEGIR_LAYOUT_BOOL_ALIGN; break;
         case TY_I32: case TY_U32: bs = AEGIR_LAYOUT_I32_SIZE; ba = AEGIR_LAYOUT_I32_ALIGN; break;
         case TY_I64: case TY_U64: bs = AEGIR_LAYOUT_I64_SIZE; ba = AEGIR_LAYOUT_I64_ALIGN; break;
+        case TY_F32: bs = AEGIR_LAYOUT_F32_SIZE; ba = AEGIR_LAYOUT_F32_ALIGN; break;
+        case TY_F64: bs = AEGIR_LAYOUT_F64_SIZE; ba = AEGIR_LAYOUT_F64_ALIGN; break;
         case TY_STR: bs = AEGIR_LAYOUT_STR_SIZE; ba = AEGIR_LAYOUT_STR_ALIGN; break;
         case TY_CHAN: case TY_MUTEX: case TY_ATOMIC: case TY_THREAD: case TY_BUF:
             bs = AEGIR_LAYOUT_PTR_SIZE; ba = AEGIR_LAYOUT_PTR_SIZE; break;
@@ -1109,6 +1113,8 @@ static const char *bc_builtin_name(TypeKind k) {
     case TY_I64: return "i64";
     case TY_U32: return "u32";
     case TY_U64: return "u64";
+    case TY_F32: return "f32";
+    case TY_F64: return "f64";
     case TY_STR: return "str";
     case TY_CHAN: return "chan";
     case TY_MUTEX: return "mutex";

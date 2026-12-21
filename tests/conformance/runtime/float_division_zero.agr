@@ -1,0 +1,15 @@
+// test: floating-point division by zero is IEEE inf/NaN and never traps
+// expect: inf
+// expect: -inf
+// expect: nan
+i32 main() {
+    f64 zero = 0.0;
+    f64 nil = -0.0;
+    print_f64(1.0 / zero);
+    print_nl();
+    print_f64(1.0 / nil);
+    print_nl();
+    print_f64(nil / zero);
+    print_nl();
+    return 0;
+}

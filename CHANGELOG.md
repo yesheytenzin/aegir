@@ -20,9 +20,9 @@ All notable changes to Aegir are documented here. Versions use
   are visible across loaded modules in the flat namespace (duplicates `E0302`),
   share the function/builtin namespace, can be shadowed by locals, and are
   immutable (assignment `E0352`, borrow `E0405`, dereference `E0329`); they work
-  in contracts, loop clauses, and all value positions. Added `const` keyword
-  (34 keywords), `const_decl` production (72 productions), and `E0352` (67
-  compile diagnostics), with budget justifications. Host lexer/parser/AST/sema/
+  in contracts, loop clauses, and all value positions. Added the `const`
+  keyword, the `const_decl` production, and `E0352`, with budget
+  justifications. Host lexer/parser/AST/sema/
   evaluator/lowering, verifier, lint/LSP/doc/package-interface walkers (LSP
   hover/definition/completion/symbols and interface descriptor invalidation),
   Python reference interpreter, formatter round-trip, tree-sitter grammar/
@@ -30,6 +30,30 @@ All notable changes to Aegir are documented here. Versions use
   conformance/diagnostic/unit/tool/LSP tests updated. Mutable global variables,
   block-scope constants, and non-extern prototypes remain deferred (`E0204`);
   the bootstrap subset still rejects module constants.
+- IEEE-754 floating-point vertical slice (`f32`/`f64`): two new built-in type
+  keywords, decimal floating-point literals with fractional/exponent forms and
+  underscores (contextually typed; no suffix/inf/nan spellings; `.` remains
+  field access), round-to-nearest-even literal conversion with `E0353` on
+  overflow or nonzero underflow-to-zero, `+ - * /`, unary `-`, comparisons and
+  equality (NaN unequal/ordered-false, `-0.0 == 0.0`), non-trapping IEEE
+  division-by-zero infinities/NaN, compound `+= -= *= /=`, explicit total
+  casts (bool/int/float to int/float with saturating float-to-int and NaN->0),
+  Copy/Send scalar support in structs/enums/arrays/references/generics/slots,
+  `@repr(c)`/`extern "C"` `float`/`double` layout and headers, and
+  `print_f32`/`print_f64` canonical output (`nan`/`inf`/`-inf`/`-0` or
+  `%.9g`/`%.17g`). Implemented across lexer/AST/parser/sema, bytecode v7
+  opcodes + verifier/analyzer/optimizer (constant folding preserves IEEE
+  NaN/-0/inf/div-by-zero semantics and never elides float identities), VM,
+  native C emitter/runtime helpers (ABI 5), Python reference interpreter
+  (exact binary32 rounding), formatter, LSP/tool type names, tree-sitter
+  grammar/corpus, EBNF/spec/diagnostic/feature/budget/docs, and conformance,
+  diagnostic, optimizer, FFI, unit, formatter, and tree-sitter tests.
+  Contracts remain bool/integer only (`E0333`), and the bootstrap subset
+  continues to exclude floats (`spec/bootstrap.md` §19.1). Budgets with
+  justification: +2 keywords (`f32`/`f64`), +2 builtins (`print_f32`/
+  `print_f64`), +1 diagnostic (`E0353`), +1 grammar production (`float_literal`);
+  combined totals are 36 keywords, 73 grammar productions, 43 builtins, and 68
+  compile diagnostics.
 - Deferred reference-storage subset: lexically scoped reference locals
   (`&T r = &x;`, `&mut T r = &mut x;`, shared reference copies) with borrows
   active until the enclosing scope ends, and non-escaping reference returns

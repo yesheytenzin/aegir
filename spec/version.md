@@ -15,8 +15,8 @@ and the normative compatibility rules are [`spec/compatibility.md`](compatibilit
 | Compiler/CLI version (`lang version`) | `aegir 0.6.0-m5` |
 | Milestone | M5 (maturity) |
 | Feature statuses in `spec/features.toml` | `accepted` (implemented in M5) or `deferred` (not in M5) |
-| Bytecode/IR version | `6` |
-| Runtime ABI version | `4` |
+| Bytecode/IR version | `7` |
+| Runtime ABI version | `5` |
 
 `lang version` MUST print exactly one line to standard output:
 
@@ -56,8 +56,9 @@ Versions use `MAJOR.MINOR.PATCH-mN` for pre-1.0 milestone builds:
     `fs_exists`, `arg_count`, `arg_at`) for the self-hosting bootstrap lane;
     args after `--` in `lang run` are exposed through `arg_count`/`arg_at`.
     M5 initially added no keywords/grammar; production safety extends the
-    surface, and deferred declarations add module `const` declarations (34
-    keywords, 72 grammar productions, 67 compile diagnostics).
+    surface, deferred declarations add module `const` declarations, and the
+    float slice adds `f32`/`f64` types and float literals (36 keywords, 73
+    grammar productions, 43 builtins, 68 compile diagnostics).
   * **Diagnostics/warnings:** `E0347` ("removed or changed syntax") with a
     migration hint for M0–M3 identifiers `for`/`import` reserved in
     `0.5.0-m4`; lint warning `W0200` ("use of deprecated item") with structured
@@ -75,9 +76,10 @@ Versions use `MAJOR.MINOR.PATCH-mN` for pre-1.0 milestone builds:
     equality, deterministic C emission, dual stdlib subset compilation, and
     parity tests. Full-language self-hosting remains deferred
     (`spec/bootstrap.md` §19).
-  * **Bytecode/IR is version 5→6** (builtin ids appended; v5 modules are
-    rejected by the decoder); runtime ABI is version **4** (file/argument
-    helpers and ABI assert/header alignment). Recompile stale artifacts.
+  * **Bytecode/IR is version 7** (v6 modules are rejected by the decoder;
+    float builtin type ids, float opcodes, and `print_f32`/`print_f64` builtin
+    ids are appended); runtime ABI is version **5** (float runtime/formatting
+    helpers and canonical float output). Recompile stale artifacts.
 * Within `0.6.0-m5`, implementations MUST conform exactly to this
   specification. Any divergence is an implementation bug and MUST be fixed in
   the implementation or, if the spec is defective, the spec must be amended
@@ -104,15 +106,16 @@ destructors/RAII, move-out of aggregate fields, annotated `unchecked` blocks
 with `lang audit`/waivers, `@repr(c)` layout attributes, exported `extern "C"`
 definitions with generated C headers, and `stdlib/sync` RAII guards. The
 version string remains `0.6.0-m5` until the milestone integration bumps the
-lane; diagnostics `E0348`–`E0351`, keywords `drop`/`unchecked`, and grammar
-productions `attribute`/`drop_decl`/`unchecked_stmt` are recorded in
-`spec/diagnostics.md`, `spec/01-lexical.md`, and
-`grammar/grammar.ebnf`. The deferred declarations feature additionally accepts
-immutable module-scope `const NAME: Type = expr;` declarations, adding the
-`const` keyword, the `const_decl` production, and diagnostics `E0352` (with
-mutable globals, block-scope constants, and prototypes still deferred); see
-`spec/06-declarations.md` §06.13, `spec/04-expressions.md` §04.21, and
-`spec/diagnostics.md`.
+lane; diagnostics `E0348`–`E0353`, keywords `drop`/`unchecked`/`const`/`f32`/`f64`,
+and grammar productions `attribute`/`drop_decl`/`unchecked_stmt`/`const_decl`/
+`float_literal` are recorded in `spec/diagnostics.md`, `spec/01-lexical.md`,
+and `grammar/grammar.ebnf`. The deferred declarations feature accepts
+immutable module-scope `const NAME: Type = expr;` declarations, and the float
+vertical slice adds IEEE-754 `f32`/`f64` types, decimal float literals,
+arithmetic/comparison/cast semantics, FFI/layout support, and
+`print_f32`/`print_f64` (with mutable globals, block-scope constants, and
+prototypes still deferred); see `spec/06-declarations.md` §06.13,
+`spec/04-expressions.md` §04.21, and `spec/diagnostics.md`.
 
 ## §V.4 Change history
 
@@ -123,7 +126,7 @@ mutable globals, block-scope constants, and prototypes still deferred); see
 | `0.3.0-m2` | 2026-12-17 | M2: verified bytecode/IR v3 with function names/flags and place-stores, native AOT C backend (`lang build`, `lang run --release`, `--emit=c|ir`, `--link`), `librt` runtime ABI, `extern "C"` value-only FFI (E0330), OS-thread concurrency (`spawn`/`Thread`/`chan`/`mutex`/`atomic`, E0331–E0332, R0004–R0005), cheap verified optimizer with identity check elision, fuzzing/property/golden/benchmark/TSan gates, 25 keywords/21 builtins/52 diagnostics/6 traps, updated grammar/spec/docs. |
 | `0.4.0-m3` | 2026-12-18 | M3: contracts (`requires`/`ensures`/`invariant`/`decreases`, E0333, R0006–R0009) with source-located trap stack frames, bytecode v4 line/col tables and `contract_check`, `lang verify` with built-in/external solver, obligation IDs/hashes, waivers, cache, counterexamples, JSON output; `#line`/DWARF debug info and gdb tooling, `-v`/JSON stage timing, JSON diagnostics, security threat model/limits/regression suite, CI/release engineering and mirrored local gates; 29 keywords/58 grammar productions/53 diagnostics/10 traps, updated grammar/spec/docs. |
 | `0.5.0-m4` | 2026-12-18 | M4: modules/imports and package loader, prelude `Option`/`Result`, arrays/indexing, `for`, string builtins, `assert`, `buf`/slot primitives, generics, nested aggregates, E0340–E0346, R0010–R0013; in-language stdlib (`core`, `io`, `math`, `os`, `testing`, `text::string`, `collections::{vec,map,set}`); tools `fmt`/`lint`/`doc`/`test`/`lsp`/`bench` and package commands (`add`/`remove`/`update`/`tree`/`fetch`/`vendor`) with manifest/lock/vendor/offline and content-addressed build cache; lint warnings W0101–W0106/W0199; tree-sitter grammar + editor configs; examples/benchmarks/docs/CI updates; 31 keywords/63 grammar productions/34 builtins/60 diagnostics/14 traps/7 warnings. |
-| `0.6.0-m5` | 2026-12-18 | M5: stability policy (`docs/reference/stability.md`, `spec/compatibility.md`), deprecation marker/`W0200`/`E0347`, `lang fix` codemods, compatibility corpus, migration 0.6.0-m5; agent ergonomics (uniform JSON diagnostics, `version`/`run --json` envelopes, determinism/suggestions/agent harness, complexity report); community/process docs/templates and tested onboarding; five file/arg builtins (39 total), bytecode v6/ABI 4; real self-hosting subset compiler `bootstrap/` with pinned stage0, stage1/stage2/stage3 fixpoint equality, dual stdlib subset, parity tests, and retirement criteria (`spec/bootstrap.md`); 67 compile diagnostics (including E0408, reference locals/non-escaping returns, and E0352 module constants), 14 traps, 8 warnings, 8 prelude items. |
+| `0.6.0-m5` | 2026-12-18 | M5: stability policy (`docs/reference/stability.md`, `spec/compatibility.md`), deprecation marker/`W0200`/`E0347`, `lang fix` codemods, compatibility corpus, migration 0.6.0-m5; agent ergonomics (uniform JSON diagnostics, `version`/`run --json` envelopes, determinism/suggestions/agent harness, complexity report); community/process docs/templates and tested onboarding; five file/arg builtins (39 total), bytecode v6/ABI 4; real self-hosting subset compiler `bootstrap/` with pinned stage0, stage1/stage2/stage3 fixpoint equality, dual stdlib subset, parity tests, and retirement criteria (`spec/bootstrap.md`); 68 compile diagnostics (including E0408, reference locals/non-escaping returns, E0352 module constants, and E0353 float literal range), 14 traps, 8 warnings, 8 prelude items. |
 
 ## §V.5 Section numbering stability
 

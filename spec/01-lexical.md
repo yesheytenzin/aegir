@@ -102,11 +102,11 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier.
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **34 keywords** are reserved and MUST NOT be used as identifiers:
+The following **36 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
-| `void` `bool` `i32` `i64` `u32` `u64` `str` `chan` `mutex` `atomic` |
+| `void` `bool` `i32` `i64` `u32` `u64` `f32` `f64` `str` `chan` `mutex` `atomic` |
 | `true` `false` |
 | `if` `else` `while` `for` `return` `break` `continue` |
 | `struct` `enum` `match` `mut` `as` |
@@ -117,8 +117,8 @@ The following **34 keywords** are reserved and MUST NOT be used as identifiers:
 
 Notes:
 
-* `void`, `bool`, `i32`, `i64`, `u32`, `u64`, `str`, `chan`, `mutex`, and
-  `atomic` are lexed as **built-in type keywords** (they are the
+* `void`, `bool`, `i32`, `i64`, `u32`, `u64`, `f32`, `f64`, `str`, `chan`,
+  `mutex`, and `atomic` are lexed as **built-in type keywords** (they are the
   `builtin_type` production). They cannot appear as variable, parameter, or
   function identifiers. `chan` (Copy handle of `i64` messages), `mutex`, and
   `atomic` are the M2 concurrency handle types (§03.13, §10).
@@ -170,8 +170,10 @@ digit       = "0".."9" ;
 ```
 
 * Integer literals are **decimal only**. There are no hexadecimal (`0x`),
-  octal (`0o` or leading-zero), binary (`0b`), floating-point, or character
-  literals in M1. Leading zeros are decimal zeros: `007` has value 7.
+  octal (`0o` or leading-zero), binary (`0b`), or character literals. Leading
+  zeros are decimal zeros: `007` has value 7. Decimal scalars containing a
+  fractional part or exponent are floating-point literals (§01.11), not
+  integer literals.
 * An underscore `_` MAY separate two digits; `_` is not permitted before the
   first digit, after the last digit, or doubled. The regex is exactly
   `[0-9](_?[0-9])*`. Because tokenization is maximal-munch, malformed forms
@@ -267,8 +269,10 @@ Recognition rules:
   `a <= b` is one `<=` token.
 * `:` is one token; `::` is one token (maximal munch before `:`). `:` is used
   in struct literal fields; `::` separates an enum type from a variant.
-* `.` is one token used for field access (`p.x`); it is not a floating-point
-  point.
+* `.` is one token used for field access (`p.x`). When a `.` immediately
+  follows the integer part of a decimal literal and is immediately followed by
+  a digit, it is scanned as part of a single floating-point literal token
+  (§01.11); a standalone or trailing `.` is always the field-access token.
 * `&&` is one token (logical AND); `||` is one token (logical OR). A single
   `&` is a token used as the prefix borrow/reference token (`&x`, `&mut x`)
   and as the infix bitwise AND operator; its role is determined by expression
@@ -304,6 +308,7 @@ Implementation limits (all normative):
 | source file size | 16,777,216 bytes | `E0205` at 1:1 |
 | identifier length | 255 bytes | `E0105` at identifier start |
 | integer literal value | `0 .. 2^64-1` | `E0106` at literal start |
+| floating-point literal | finite, nonzero when mathematically nonzero, representable in contextual type | `E0353` at literal start (§01.11) |
 | string literal decoded length | 65,535 bytes | `E0107` at opening quote |
 | block nesting depth | 256 (§02.7) | `E0205` |
 | statement nesting depth | 256 (§02.7) | `E0205` |
@@ -322,6 +327,8 @@ Lexing is done for the whole file before parsing. The lexer MUST report the
 lexical error with the smallest byte offset (the first error in source order)
 and stop. A lexical error anywhere in the file therefore takes precedence over
 any syntax or semantic error, even if an earlier parse error would exist.
+Floating-point literal range/precision checking is contextual and therefore
+semantic (`E0353`), not a lexical error.
 
 | Code | Name | Condition | Position |
 |---|---|---|---|
@@ -335,5 +342,54 @@ any syntax or semantic error, even if an earlier parse error would exist.
 
 M2 added `extern`, `spawn`, `chan`, `mutex`, and `atomic`; M3 added
 `requires`, `ensures`, `invariant`, and `decreases`; M4 adds `for` and
-`import` and the `[`/`]` punctuation tokens. No lexical error codes were added
-after M0; all new reserved words and tokens are listed in §01.5/§01.8.
+`import` and the `[`/`]` punctuation tokens; the float feature adds the
+`f32`/`f64` type keywords and the `TK_FLOAT` literal token (§01.11). No lexical
+error codes were added after M0; all new reserved words and tokens are listed
+in §01.5/§01.8.
+
+## §01.11 Floating-point literals
+
+Floating-point literals are decimal tokens for the IEEE-754 `f32` (binary32)
+and `f64` (binary64) types (§03.20). The grammar is:
+
+```ebnf
+float_literal = digit , { [ "_" ] , digit } ,
+                ( "." , digit , { [ "_" ] , digit }
+                  , [ ( "e" | "E" ) , [ "+" | "-" ] , digit ,
+                      { [ "_" ] , digit } ]
+                | ( "e" | "E" ) , [ "+" | "-" ] , digit ,
+                  { [ "_" ] , digit } ) ;
+```
+
+* A floating-point literal MUST contain either a decimal point followed by at
+  least one digit, or an exponent (`e`/`E`, optional sign, at least one digit),
+  or both. A digit followed by `.` and a non-digit is **not** a float token:
+  `1.x` lexes as `1`, `.`, `x`; `1.` lexes as `1`, `.`; `1e` lexes as `1`, `e`
+  (so field access and identifiers are never captured by a float literal).
+* Underscores MAY separate two digits in the integer, fractional, and exponent
+  digit groups; underscores are not permitted at the start/end of a group or
+  doubled (the integer rule of §01.6 applies to each group). The token's
+  normalized decimal text removes underscores.
+* There is **no** literal suffix, no hexadecimal float literal, and no literal
+  spelling for infinity, NaN, or negative zero. A leading `-` is the unary
+  operator `-` (§04.5), which folds into a negated literal as specified in
+  §03.3; `-0.0` therefore denotes negative zero.
+* Floating-point literals have no intrinsic width: during type checking a
+  literal is resolved contextually to `f32` or `f64` (§03.3). Conversion from
+  the decimal mathematical value to the contextual IEEE type uses
+  round-to-nearest, ties-to-even. A literal whose correctly rounded result is
+  infinite (overflow) or whose nonzero mathematical value rounds to zero
+  (underflow) is rejected with `E0353` at the literal token (including a folded
+  leading `-`). Subnormal results, intermediate rounding, and negative zero are
+  valid; precision loss within the representable range is not a diagnostic.
+* A floating-point literal defaults to `f64` only when it appears in an
+  expression statement or as an untyped operand of a relational/equality
+  operator (§03.3, §03.4); in all other positions an expected `f32`/`f64` type
+  is supplied by the declaration, assignment, argument, field, or operator
+  context. There are no implicit conversions between floats and integers or
+  between `f32` and `f64` (explicit `as` casts are defined in §04.12).
+* Examples: `0.0`, `1.5`, `1_000.25`, `1e10`, `1.5E-3`, `6.022_140_76e23`
+  (normalized `6.02214076e23`). Non-examples: `1.` (not a float token),
+  `.5` (`.` is field access; `5` is an integer), `1e` (integer `1` then
+  identifier `e`), `0x1.0p0` (`0` then identifier `x1` then `.` then `0p0`),
+  `1.5f32` (`1.5` then identifier `f32`, rejected by the parser).

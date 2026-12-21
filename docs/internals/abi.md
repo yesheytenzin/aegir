@@ -4,9 +4,10 @@ This page describes the M5 native ABI. Normative rules are in
 [`spec/ffi.md`](../../spec/ffi.md) §11 and
 [`spec/runtime.md`](../../spec/runtime.md) §12.
 
-`AEGIR_RT_ABI_VERSION` is `4` in M5 (bumped from M4 for the M5 file/argument runtime
-entry points for strings/buffers/arrays/allocator hooks and expanded trap
-codes). The ABI version is compiled into `librt.a` and emitted C; mismatches
+`AEGIR_RT_ABI_VERSION` is `5` (bumped from 4 for the float runtime/formatting
+helpers and canonical `print_f32`/`print_f64` output; ABI 4 added the M5
+file/argument runtime entry points for strings/buffers/arrays/allocator hooks
+and expanded trap codes). The ABI version is compiled into `librt.a` and emitted C; mismatches
 are rejected at link time by a static assertion in generated C and at runtime
 by `rt_abi_check`.
 
@@ -18,6 +19,8 @@ by `rt_abi_check`.
 | `bool` | `uint8_t` holding `0`/`1` | 1 |
 | `i32`/`u32` | `int32_t`/`uint32_t` | 4 |
 | `i64`/`u64` | `int64_t`/`uint64_t` | 8 |
+| `f32` | `float` (IEEE-754 binary32) | 4 |
+| `f64` | `double` (IEEE-754 binary64) | 8 |
 | `str` | `ag_str { const uint8_t *ptr; int64_t len; }` | 16 (8-align) |
 | `chan`, `mutex`, `atomic`, `buf` | pointer/handle-sized `void*`/struct handles | 8 |
 | `T[N]` | C array member `T f[N]` | element alignment |
@@ -30,14 +33,18 @@ String bytes are stored in a process-lifetime/allocated buffer with explicit
 length; `str` values are immutable views. Arbitrary string bytes (including
 NUL) are valid; `str_eq` compares lengths+bytes; `str_byte` returns `0..255`.
 
-## Runtime symbols (ABI 4)
+## Runtime symbols (ABI 5)
 
 Stable exported `librt` entry points include checked arithmetic helpers
 (`rt_add_i32`, `rt_div_i64`, ...), inline shift helpers
-(`rt_shl_i32`/`rt_shr_i64`, ...; out-of-range counts trap `R0002`), casts,
+(`rt_shl_i32`/`rt_shr_i64`, ...; out-of-range counts trap `R0002`), inline
+IEEE float helpers (`rt_add_f32`/`rt_div_f64`/`rt_neg_f32`, bit constructors,
+and total `rt_f32_to_i32`/`rt_f64_to_i32`/`rt_f32_from_f64` cast helpers;
+never trap, canonical NaN results), casts,
 traps (`rt_trap`, `rt_trap_at`),
 trap frame/location registration (`rt_frame_enter`, `rt_frame_exit`,
-`rt_set_loc`), printing (`rt_print_i32`, `rt_print_str`, `rt_print_nl`,
+`rt_set_loc`), printing (`rt_print_i32`, `rt_print_f32`, `rt_print_f64`
+with `rt_format_f32`/`rt_format_f64`, `rt_print_str`, `rt_print_nl`,
 `rt_eprint_*`), allocation/strings/buffers (`rt_str_concat`, `rt_str_slice`,
 `rt_str_from_i64`, `rt_buf_new`, `rt_buf_reserve`, `rt_buf_free`,
 `rt_slot_load`, `rt_slot_store`, `rt_alloc`), concurrency (`rt_chan_*`,
@@ -47,11 +54,13 @@ helpers. `rt_abi_check(int version)` aborts/reports on mismatch.
 ## FFI (`extern "C"`)
 
 Only value-compatible C layouts are accepted (`E0330` otherwise): `void`
-(return only), `bool`, integers, and flat structs composed only of those
-(C-compatible layout, fields in source order); no pointers, strings,
+(return only), `bool`, integers, `f32` (`float`), `f64` (`double`), and flat
+structs composed only of those (C-compatible layout, fields in source order);
+no pointers, strings,
 references, arrays, enums with payloads, channels, mutexes, atomics, buffers,
 callbacks, or generic extern functions. `bool` is normalized at ABI boundaries
-(`uint8_t` 0/1); integers use their C fixed-width types. `extern` functions
+(`uint8_t` 0/1); integers and floats use their C fixed-width/IEEE types
+(`float`/`double`). `extern` functions
 are called directly in native builds; in the VM they trap `R0005` unless
 implemented as builtins. Host C links via `lang build --link <obj-or-lib>`
 passed to the C compiler driver without a shell. `lang verify` records every

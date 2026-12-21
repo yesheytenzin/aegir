@@ -7,6 +7,7 @@
 
 #include "common/util.h"
 #include "ir/analyze.h"
+#include "runtime/rt.h"
 
 typedef struct CodeVec {
     BcInstr *items;
@@ -195,6 +196,107 @@ static bool push_const_op(BcOp op, TypeId *out_ty, bool *is_bool) {
     }
 }
 
+static bool is_numeric_const_push(BcOp op) {
+    return op == BC_PUSH_I32 || op == BC_PUSH_I64 || op == BC_PUSH_U32 ||
+           op == BC_PUSH_U64 || op == BC_PUSH_F32 || op == BC_PUSH_F64;
+}
+
+static bool is_const_push(BcOp op) {
+    return (op >= BC_PUSH_I32 && op <= BC_PUSH_STR) ||
+           op == BC_PUSH_F32 || op == BC_PUSH_F64;
+}
+
+static bool fold_float_binary(BcOp op, const BcInstr *a, const BcInstr *b,
+                              BcOp *out_op, uint64_t *out_imm, bool *folded) {
+    bool is32;
+    bool is32_op = op == BC_ADD_F32 || op == BC_SUB_F32 ||
+                   op == BC_MUL_F32 || op == BC_DIV_F32 ||
+                   op == BC_EQ_F32 || op == BC_NE_F32 ||
+                   op == BC_LT_F32 || op == BC_LE_F32 ||
+                   op == BC_GT_F32 || op == BC_GE_F32;
+    bool is64_op = op == BC_ADD_F64 || op == BC_SUB_F64 ||
+                   op == BC_MUL_F64 || op == BC_DIV_F64 ||
+                   op == BC_EQ_F64 || op == BC_NE_F64 ||
+                   op == BC_LT_F64 || op == BC_LE_F64 ||
+                   op == BC_GT_F64 || op == BC_GE_F64;
+    if (is32_op) {
+        is32 = true;
+    } else if (is64_op) {
+        is32 = false;
+    } else {
+        return false;
+    }
+    if (is32) {
+        float x;
+        float y;
+        float r;
+        if (a->op != (uint8_t)BC_PUSH_F32 || b->op != (uint8_t)BC_PUSH_F32) {
+            return true;
+        }
+        x = rt_f32_from_bits((uint32_t)a->imm);
+        y = rt_f32_from_bits((uint32_t)b->imm);
+        if (op == BC_EQ_F32 || op == BC_NE_F32 || op == BC_LT_F32 ||
+            op == BC_LE_F32 || op == BC_GT_F32 || op == BC_GE_F32) {
+            bool cmp = op == BC_EQ_F32 ? (x == y)
+                       : op == BC_NE_F32 ? (x != y)
+                       : op == BC_LT_F32 ? (x < y)
+                       : op == BC_LE_F32 ? (x <= y)
+                       : op == BC_GT_F32 ? (x > y) : (x >= y);
+            *out_op = BC_PUSH_BOOL;
+            *out_imm = cmp ? 1u : 0u;
+            *folded = true;
+            return true;
+        }
+        if (op == BC_ADD_F32) {
+            r = rt_add_f32(x, y);
+        } else if (op == BC_SUB_F32) {
+            r = rt_sub_f32(x, y);
+        } else if (op == BC_MUL_F32) {
+            r = rt_mul_f32(x, y);
+        } else {
+            r = rt_div_f32(x, y);
+        }
+        *out_op = BC_PUSH_F32;
+        *out_imm = (uint64_t)rt_f32_bits(r);
+        *folded = true;
+        return true;
+    } else {
+        double x;
+        double y;
+        double r;
+        if (a->op != (uint8_t)BC_PUSH_F64 || b->op != (uint8_t)BC_PUSH_F64) {
+            return true;
+        }
+        x = rt_f64_from_bits(a->imm);
+        y = rt_f64_from_bits(b->imm);
+        if (op == BC_EQ_F64 || op == BC_NE_F64 || op == BC_LT_F64 ||
+            op == BC_LE_F64 || op == BC_GT_F64 || op == BC_GE_F64) {
+            bool cmp = op == BC_EQ_F64 ? (x == y)
+                       : op == BC_NE_F64 ? (x != y)
+                       : op == BC_LT_F64 ? (x < y)
+                       : op == BC_LE_F64 ? (x <= y)
+                       : op == BC_GT_F64 ? (x > y) : (x >= y);
+            *out_op = BC_PUSH_BOOL;
+            *out_imm = cmp ? 1u : 0u;
+            *folded = true;
+            return true;
+        }
+        if (op == BC_ADD_F64) {
+            r = rt_add_f64(x, y);
+        } else if (op == BC_SUB_F64) {
+            r = rt_sub_f64(x, y);
+        } else if (op == BC_MUL_F64) {
+            r = rt_mul_f64(x, y);
+        } else {
+            r = rt_div_f64(x, y);
+        }
+        *out_op = BC_PUSH_F64;
+        *out_imm = rt_f64_bits(r);
+        *folded = true;
+        return true;
+    }
+}
+
 static bool is_zero_const(const BcInstr *ins) {
     BcOp op = (BcOp)ins->op;
     if (op == BC_PUSH_I32 || op == BC_PUSH_I64 || op == BC_PUSH_U32 ||
@@ -231,6 +333,9 @@ static bool fold_binary(BcOp op, TypeId ty, const BcInstr *a,
     int64_t bv = 0;
     (void)ty;
     *folded = false;
+    if (fold_float_binary(op, a, b, out_op, out_imm, folded)) {
+        return true;
+    }
     if (!pop_const_i64(a, &av) || !pop_const_i64(b, &bv)) {
         return true;
     }
@@ -541,6 +646,15 @@ static bool fold_unary(BcOp op, const BcInstr *a, BcOp *out_op,
         *out_op = BC_PUSH_U64;
         *out_imm = ~a->imm;
         *folded = true;
+    } else if (op == BC_NEG_F32 && (BcOp)a->op == BC_PUSH_F32) {
+        *out_op = BC_PUSH_F32;
+        *out_imm = (uint64_t)rt_f32_bits(
+            rt_neg_f32(rt_f32_from_bits((uint32_t)a->imm)));
+        *folded = true;
+    } else if (op == BC_NEG_F64 && (BcOp)a->op == BC_PUSH_F64) {
+        *out_op = BC_PUSH_F64;
+        *out_imm = rt_f64_bits(rt_neg_f64(rt_f64_from_bits(a->imm)));
+        *folded = true;
     }
     return true;
 }
@@ -551,7 +665,43 @@ static bool fold_cast(const BcInstr *a, uint32_t target, BcOp *out_op,
     TypeId src_ty = TID_VOID;
     bool is_bool = false;
     uint64_t raw = 0;
+    bool src_is_f32 = ((BcOp)a->op == BC_PUSH_F32);
+    bool src_is_f64 = ((BcOp)a->op == BC_PUSH_F64);
     *folded = false;
+    if (src_is_f32 || src_is_f64) {
+        float fv = src_is_f32 ? rt_f32_from_bits((uint32_t)a->imm) : 0.0f;
+        double dv = src_is_f64 ? rt_f64_from_bits(a->imm) : (double)fv;
+        if (target == TID_F32) {
+            float r = src_is_f32 ? fv : rt_f32_from_f64(dv);
+            *out_op = BC_PUSH_F32;
+            *out_imm = (uint64_t)rt_f32_bits(r);
+        } else if (target == TID_F64) {
+            double r = src_is_f64 ? dv : rt_f64_from_f32(fv);
+            *out_op = BC_PUSH_F64;
+            *out_imm = rt_f64_bits(r);
+        } else if (target == TID_I32) {
+            *out_op = BC_PUSH_I32;
+            *out_imm = i64_bits((int64_t)(src_is_f32
+                                              ? rt_f32_to_i32(fv)
+                                              : rt_f64_to_i32(dv)));
+        } else if (target == TID_I64) {
+            *out_op = BC_PUSH_I64;
+            *out_imm = i64_bits(src_is_f32 ? rt_f32_to_i64(fv)
+                                           : rt_f64_to_i64(dv));
+        } else if (target == TID_U32) {
+            *out_op = BC_PUSH_U32;
+            *out_imm = (uint64_t)(src_is_f32 ? rt_f32_to_u32(fv)
+                                             : rt_f64_to_u32(dv));
+        } else if (target == TID_U64) {
+            *out_op = BC_PUSH_U64;
+            *out_imm = src_is_f32 ? rt_f32_to_u64(fv)
+                                  : rt_f64_to_u64(dv);
+        } else {
+            return true;
+        }
+        *folded = true;
+        return true;
+    }
     if (!push_const_op((BcOp)a->op, &src_ty, &is_bool)) {
         return true;
     }
@@ -568,6 +718,40 @@ static bool fold_cast(const BcInstr *a, uint32_t target, BcOp *out_op,
         } else {
             raw = a->imm;
         }
+    }
+    if (target == TID_F32 || target == TID_F64) {
+        bool f32 = (target == TID_F32);
+        float fr;
+        double dr;
+        if (is_bool) {
+            fr = raw != 0u ? 1.0f : 0.0f;
+            dr = raw != 0u ? 1.0 : 0.0;
+        } else if (src_ty == TID_I32) {
+            int32_t v = (int32_t)(uint32_t)a->imm;
+            fr = rt_f32_from_i32(v);
+            dr = rt_f64_from_i32(v);
+        } else if (src_ty == TID_I64) {
+            int64_t v = bits_i64(a->imm);
+            fr = rt_f32_from_i64(v);
+            dr = rt_f64_from_i64(v);
+        } else if (src_ty == TID_U32) {
+            uint32_t v = (uint32_t)a->imm;
+            fr = rt_f32_from_u32(v);
+            dr = rt_f64_from_u32(v);
+        } else {
+            uint64_t v = a->imm;
+            fr = rt_f32_from_u64(v);
+            dr = rt_f64_from_u64(v);
+        }
+        if (f32) {
+            *out_op = BC_PUSH_F32;
+            *out_imm = (uint64_t)rt_f32_bits(fr);
+        } else {
+            *out_op = BC_PUSH_F64;
+            *out_imm = rt_f64_bits(dr);
+        }
+        *folded = true;
+        return true;
     }
     if (target == TID_I32) {
         *out_op = BC_PUSH_I32;
@@ -674,15 +858,16 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
             continue;
         }
         /* push const ; pop */
-        if (opa >= BC_PUSH_I32 && opa <= BC_PUSH_STR && i + 1u < n &&
+        if (is_const_push(opa) && i + 1u < n &&
             !target[i + 1u] && (BcOp)fn->code[i + 1u].op == BC_POP) {
             changed = true;
             i += 2u;
             continue;
         }
         /* push const ; cast target */
-        if (opa >= BC_PUSH_I32 && opa <= BC_PUSH_BOOL && i + 1u < n &&
-            !target[i + 1u] &&
+        if (((opa >= BC_PUSH_I32 && opa <= BC_PUSH_BOOL) ||
+             opa == BC_PUSH_F32 || opa == BC_PUSH_F64) &&
+            i + 1u < n && !target[i + 1u] &&
             (BcOp)fn->code[i + 1u].op == BC_CAST) {
             BcOp rop;
             uint64_t rimm;
@@ -701,8 +886,9 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
             }
         }
         /* push const ; unary */
-        if (opa >= BC_PUSH_I32 && opa <= BC_PUSH_BOOL && i + 1u < n &&
-            !target[i + 1u]) {
+        if (((opa >= BC_PUSH_I32 && opa <= BC_PUSH_BOOL) ||
+             opa == BC_PUSH_F32 || opa == BC_PUSH_F64) &&
+            i + 1u < n && !target[i + 1u]) {
             BcOp bop = (BcOp)fn->code[i + 1u].op;
             BcOp rop;
             uint64_t rimm;
@@ -720,19 +906,16 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
             }
         }
         /* push const ; binary */
-        if (opa >= BC_PUSH_I32 && opa <= BC_PUSH_BOOL && i + 2u < n &&
+        if (is_numeric_const_push(opa) && i + 2u < n &&
             !target[i + 1u] && !target[i + 2u] &&
-            (BcOp)fn->code[i + 1u].op >= BC_PUSH_I32 &&
-            (BcOp)fn->code[i + 1u].op <= BC_PUSH_BOOL) {
+            is_numeric_const_push((BcOp)fn->code[i + 1u].op)) {
             BcOp bop = (BcOp)fn->code[i + 2u].op;
-            TypeId pty;
-            bool pbool;
-            if (push_const_op(opa, &pty, &pbool) && !pbool) {
+            {
                 BcOp rop;
                 uint64_t rimm;
                 bool folded = false;
-                (void)fold_binary(bop, pty, &a, &fn->code[i + 1u], &rop,
-                                  &rimm, &folded);
+                (void)fold_binary(bop, TID_VOID, &a, &fn->code[i + 1u],
+                                  &rop, &rimm, &folded);
                 if (folded) {
                     map[i] = (int32_t)out.len;
                     if (!cv_push(&out, rop, 0, rimm, a.line, a.col, err)) {
@@ -744,10 +927,13 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
                     continue;
                 }
             }
+        }
+        if (opa == BC_PUSH_BOOL && i + 2u < n &&
+            !target[i + 1u] && !target[i + 2u] &&
+            (BcOp)fn->code[i + 1u].op == BC_PUSH_BOOL) {
+            BcOp bop = (BcOp)fn->code[i + 2u].op;
             /* bool equality constant folding */
-            if (opa == BC_PUSH_BOOL && (BcOp)fn->code[i + 1u].op ==
-                                           BC_PUSH_BOOL &&
-                (bop == BC_EQ_BOOL || bop == BC_NE_BOOL)) {
+            if (bop == BC_EQ_BOOL || bop == BC_NE_BOOL) {
                 map[i] = (int32_t)out.len;
                 {
                     bool r = bop == BC_EQ_BOOL ? (a.imm == fn->code[i + 1u].imm)
@@ -1127,7 +1313,8 @@ static bool inline_module_round(BcModule *mod, OptStats *stats,
 
 static bool is_push_const(BcOp op) {
     return op == BC_PUSH_I32 || op == BC_PUSH_I64 || op == BC_PUSH_U32 ||
-           op == BC_PUSH_U64 || op == BC_PUSH_BOOL || op == BC_PUSH_STR;
+           op == BC_PUSH_U64 || op == BC_PUSH_BOOL || op == BC_PUSH_STR ||
+           op == BC_PUSH_F32 || op == BC_PUSH_F64;
 }
 
 static bool local_type_matches_push(const BcFunction *fn, uint32_t slot,
@@ -1137,6 +1324,8 @@ static bool local_type_matches_push(const BcFunction *fn, uint32_t slot,
     if (op == BC_PUSH_I64) return t == (TypeId)TID_I64;
     if (op == BC_PUSH_U32) return t == (TypeId)TID_U32;
     if (op == BC_PUSH_U64) return t == (TypeId)TID_U64;
+    if (op == BC_PUSH_F32) return t == (TypeId)TID_F32;
+    if (op == BC_PUSH_F64) return t == (TypeId)TID_F64;
     if (op == BC_PUSH_BOOL) return t == (TypeId)TID_BOOL;
     if (op == BC_PUSH_STR) return t == (TypeId)TID_STR;
     return false;

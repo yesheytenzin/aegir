@@ -15,7 +15,7 @@ under the existing design-review process.
 ## Current baseline
 
 Aegir M5 has a working lexer/parser/sema pipeline, typed IR and verifier,
-bytecode v6 VM, native C backend (`cc -O2`), runtime ABI v4, contracts and
+bytecode v7 VM, native C backend (`cc -O2`), runtime ABI v5, contracts and
 `lang verify`, deterministic formatting/linting/fix/LSP/tooling, path packages
 with vendor/offline/cache, a self-hosting subset compiler with a stage0→stage1→
 stage2/3 fixpoint, and a full local gate (`make gate` / `scripts/ci-local.sh`).
@@ -23,12 +23,13 @@ stage2/3 fixpoint, and a full local gate (`make gate` / `scripts/ci-local.sh`).
 Known production gaps from the M5 evaluation:
 
 - Version `0.6.0-m5` is pre-1.0 with no cross-milestone source guarantees.
-- Deferred language surface includes floats, mutable globals/block-scope
-  constants (immutable module constants are accepted), reference
-  locals/fields, richer strings, refinement types, generic concurrency
+- Deferred language surface includes `i8`/`i16`/`u8`/`u16`, `usize`/`isize`,
+  mutable globals and block-scope constants (immutable module constants are
+  accepted), reference fields/payloads and aggregate reference storage,
+  richer strings, refinement types, generic concurrency
   payloads, async/M:N, and traits/interfaces (compound/bitwise/shift
-  assignment, integer bitwise/shift operators, `Result` `?`, `unchecked`,
-  `@repr(c)`/C exports, and RAII drop/guards are accepted).
+  assignment, integer bitwise/shift operators, IEEE-754 `f32`/`f64`, `Result`
+  `?`, `unchecked`, `@repr(c)`/C exports, and RAII drop/guards are accepted).
 - FFI is value-only `extern "C"`; pointer/string/callback FFI, C→Aegir exports,
   and ownership transfer across the boundary are missing.
 - Packages support path dependencies only; no git/registry fetch, version
