@@ -1,0 +1,8 @@
+// test: e0329_block_const_deref
+// expect-error: E0329
+// expect-error-span: 6:5-6:6
+i32 main() {
+    const X: i32 = 1;
+    *X;
+    return 0;
+}

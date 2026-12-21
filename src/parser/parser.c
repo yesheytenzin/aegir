@@ -1147,6 +1147,7 @@ static bool is_local_decl_start(const Parser *p) {
 }
 
 static Stmt *parse_block(Parser *p, size_t block_depth, size_t item_depth);
+static ConstDecl *parse_const_decl(Parser *p);
 
 static Stmt *parse_local_decl(Parser *p) {
     const Token *start = peek(p);
@@ -1229,7 +1230,20 @@ static Stmt *parse_block(Parser *p, size_t block_depth, size_t item_depth) {
             p->block_depth = old_depth;
             return NULL;
         }
-        if (is_local_decl_start(p)) {
+        if (t->kind == TK_KW_CONST) {
+            ConstDecl *cd = parse_const_decl(p);
+            Stmt *s;
+            if (cd == NULL) {
+                p->block_depth = old_depth;
+                return NULL;
+            }
+            s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+            memset(s, 0, sizeof(*s));
+            s->kind = ST_CONST;
+            s->span = cd->span;
+            s->u.const_stmt.decl = cd;
+            ptrvec_push(p, &items, s);
+        } else if (is_local_decl_start(p)) {
             Stmt *s = parse_local_decl(p);
             if (s == NULL) {
                 p->block_depth = old_depth;

@@ -1,6 +1,6 @@
 # Production readiness plan (post-M5)
 
-Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, and module constants accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 partial; Phase 4 self-hosting/hardening partial**
+Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, and module/block-scope constants accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 partial; Phase 4 self-hosting/hardening partial**
 Last updated: 2026-12-21
 Starting point: `0.6.0-m5`
 
@@ -25,8 +25,9 @@ Known production gaps from the M5 evaluation:
 
 - Version `0.6.0-m5` is pre-1.0 with no cross-milestone source guarantees.
 - Deferred language surface includes `i8`/`i16`/`u8`/`u16`, `usize`/`isize`,
-  mutable globals and block-scope constants (immutable module constants are
-  accepted), reference fields/payloads and aggregate reference storage,
+  mutable globals and non-extern prototypes (immutable module-scope and
+  block-scope constants are accepted), reference fields/payloads and aggregate
+  reference storage,
   richer strings, refinement types, generic concurrency
   payloads, async/M:N, and traits/interfaces (compound/bitwise/shift
   assignment, integer bitwise/shift operators, IEEE-754 `f32`/`f64`, `Result`

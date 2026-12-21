@@ -608,6 +608,65 @@ i32 main() {
         hv = (r.get("result") or {}).get("contents", {}).get("value", "")
         check("hover-string-order", "bool" in hv, repr(r))
         c.notify("textDocument/didClose", {"textDocument": {"uri": str_uri}})
+        # 10d. Block-scope constants: hover/definition/completion.
+        bconst_text = (
+            "const MAX: i32 = 10;\n"
+            "i32 main() {\n"
+            "    const STEP: i32 = 5;\n"
+            "    i32 v = MAX + STEP;\n"
+            "    return v;\n"
+            "}\n"
+        )
+        bconst_path = td / "blockconsts.agr"
+        bconst_path.write_text(bconst_text, encoding="utf-8")
+        bconst_uri = f"file://{bconst_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": bconst_uri, "languageId": "aegir", "version": 1,
+            "text": bconst_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == bconst_uri)
+        check("block-const-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        blines = bconst_text.splitlines()
+        decl_line = next(i for i, l in enumerate(blines)
+                         if "const STEP" in l)
+        use_line = next(i for i, l in enumerate(blines)
+                        if "MAX + STEP" in l)
+        step_col = blines[use_line].index("STEP")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": bconst_uri},
+            "position": {"line": use_line, "character": step_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-block-const-reference",
+              "const `STEP`" in hv and "i32" in hv and "5" in hv, repr(r))
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": bconst_uri},
+            "position": {"line": decl_line,
+                         "character": blines[decl_line].index("STEP")},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-block-const-declaration",
+              "const `STEP`" in hv and "i32" in hv, repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": bconst_uri},
+            "position": {"line": use_line, "character": step_col},
+        })
+        res = r.get("result")
+        check("definition-block-const", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line") == decl_line
+              and res.get("range", {}).get("start", {}).get("character")
+              == blines[decl_line].index("STEP"), repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": bconst_uri},
+            "position": {"line": use_line, "character": step_col + 1},
+        })
+        labels = {it.get("label")
+                  for it in (r.get("result") or {}).get("items", [])}
+        check("completion-block-const-names",
+              {"MAX", "STEP", "const"}.issubset(labels),
+              f"labels={sorted(labels)[:30]}")
+        c.notify("textDocument/didClose", {"textDocument": {"uri": bconst_uri}})
 
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")

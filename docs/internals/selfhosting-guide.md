@@ -40,7 +40,7 @@ Constraints when editing `bootstrap/`:
 
 * The source must stay within the bootstrap subset (`spec/bootstrap.md`
   §19.1): no generics/type parameters, reference locals/fields/returns,
-  mutable globals/module constants, bitwise/shift operators, floats, or
+  mutable globals/constants (module or block scope), bitwise/shift operators, floats, or
   closures. Contracts, enums/`match`, value-only `extern "C"`,
   `spawn`/`Thread`, `drop`/`unchecked`, compound assignment, and scalar `*p`
   parameter-reference dereference are available to compiled programs and may

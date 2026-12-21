@@ -78,6 +78,8 @@ typedef struct Ident {
     size_t offset; /* token start offset */
 } Ident;
 
+typedef struct ConstDecl ConstDecl;
+
 typedef struct TypeRef TypeRef;
 
 struct TypeRef {
@@ -192,6 +194,7 @@ struct Expr {
     uint32_t try_err_variant;
     bool moved_out;
     bool is_const;
+    ConstDecl *const_ref;
     ConstKind const_kind;
     bool const_bool;
     const uint8_t *const_str_data;
@@ -328,7 +331,8 @@ typedef enum StmtKind {
     ST_EMPTY,
     ST_MATCH,
     ST_FOR,
-    ST_UNCHECKED
+    ST_UNCHECKED,
+    ST_CONST
 } StmtKind;
 
 typedef struct MatchArm {
@@ -417,6 +421,9 @@ struct Stmt {
             size_t proof_offset;
             Stmt *body;
         } unchecked_s;
+        struct {
+            ConstDecl *decl;
+        } const_stmt;
     } u;
 };
 
@@ -521,7 +528,7 @@ typedef struct ImportDecl {
     size_t end_offset;
 } ImportDecl;
 
-typedef struct ConstDecl {
+struct ConstDecl {
     Ident name;
     size_t name_offset;
     size_t kw_offset;
@@ -538,7 +545,7 @@ typedef struct ConstDecl {
     const uint8_t *str_data;
     size_t str_len;
     uint8_t eval_state; /* 0 unvisited, 1 visiting, 2 evaluated */
-} ConstDecl;
+};
 
 typedef enum TopItemKind {
     TOP_FUNCTION = 0,

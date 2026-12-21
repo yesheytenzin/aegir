@@ -1,0 +1,7 @@
+// test: e0317_block_const_range
+// expect-error: E0317
+// expect-error-span: 5:20-5:21
+i32 main() {
+    const X: i32 = 2147483648;
+    return 0;
+}

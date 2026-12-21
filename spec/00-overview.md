@@ -213,7 +213,7 @@ remain deferred here.
 | Area | Deferred items |
 |---|---|
 | Control flow | `loop`, `do`/`while`, labeled `break`/`continue`, `goto`, `defer`, match as an expression, wildcard/bool/integer patterns, match guards, `for` contracts/labels |
-| Declarations | mutable global variables, non-extern function prototypes, block-scope constants, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal (immutable module-scope `const NAME: Type = expr;` declarations are accepted, §06.13) |
+| Declarations | mutable global variables, non-extern function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal (immutable module-scope and block-scope `const NAME: Type = expr;` declarations are accepted, §06.13) |
 | Types | `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, reference fields/payloads and storing references in aggregates, generic channel/mutex/atomic payloads, recursive-by-value aggregates, trait/interface constraints on type parameters (IEEE-754 `f32`/`f64` are accepted in §03.20/§04.6; `str` indexing/ordering are accepted in §03.17/§04.18) |
 | Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, string interpolation/format macros, lambdas/closures (bitwise and shift operators are accepted in §04.20; string indexing/ordering in §04.18) |
 | Memory/FFI | RC/Arc, allocators as language syntax, `defer`, GC (never in the default model), escaping references, reference fields/payloads and storing references in aggregates, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals and non-escaping reference returns from reference parameters are accepted with E0408 lifetime diagnostics) |
@@ -223,9 +223,9 @@ remain deferred here.
 
 Reserved words for remaining deferred features are not added; only the 36
 keywords in §01.5 are reserved (M4 appended `import` and `for`; production
-safety adds `drop` and `unchecked`; module constants append `const`; floats
+safety adds `drop` and `unchecked`; constants append `const`; floats
 add `f32` and `f64`). New diagnostic codes append after E0346 (M5 adds
-`E0347`; production safety adds `E0348`–`E0351`; module constants add `E0352`;
+`E0347`; production safety adds `E0348`–`E0351`; constants add `E0352`;
 floats add `E0353`), traps after R0013 (none in M5), and lint warnings after
 W0199 (M5 adds `W0200`); existing codes keep their meaning. M5 adds the five
 file/argument builtins and floats add `print_f32`/`print_f64` (43 builtins

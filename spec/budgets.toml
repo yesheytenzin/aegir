@@ -7,14 +7,17 @@
 # (compiler-frontend, type-system, spec-and-grammar, native-codegen,
 # simplicity-guard):
 #   - +1 reserved keyword (`const`) => 34; +2 float keywords (`f32`, `f64`)
-#     => 36. `const` is the minimum syntax for immutable module-scope
-#     compile-time constants `const NAME: Type = expr;` with mandatory explicit
-#     types; mutable globals and block-scope constants remain deferred (E0204),
-#     and the bootstrap subset still rejects const. `f32`/`f64` mirror the
+#     => 36. `const` is the minimum syntax for immutable module-scope and
+#     block-scope compile-time constants `const NAME: Type = expr;` with
+#     mandatory explicit types; mutable globals and non-extern prototypes
+#     remain deferred (E0204), and the bootstrap subset still rejects const.
+#     Block-scope constants reuse the same keyword, production, and E0352
+#     diagnostics with no additional budget surface. `f32`/`f64` mirror the
 #     integer scalar type keywords with no contextual parsing.
 #   - +1 grammar production (`const_decl`) => 72; +1 float production
-#     (`float_literal`) => 73 (budget 80). All other syntax reuses existing
-#     `expression`, `type`, `primary_expr`, and identifier productions.
+#     (`float_literal`) => 73 (budget 80). `const_decl` is used at top level
+#     and as a `block_item`; all other syntax reuses existing `expression`,
+#     `type`, `primary_expr`, and identifier productions.
 #   - +2 builtin functions (`print_f32`, `print_f64`) => 43. They are the
 #     minimal explicit output primitives needed to observe float values;
 #     formatting is canonical and shared by VM/native/ref.

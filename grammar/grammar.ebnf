@@ -24,9 +24,9 @@
    `IDENT "("` is a call, `IDENT "::"` is an enum variant constructor,
    `IDENT "{"` is a struct literal, `IDENT "[" TYPE... "]"` followed by
    `(`, `{`, or `::` supplies explicit generic type arguments, `[` starts an
-   array literal, and `spawn` starts a spawn_expr. Local declarations are not
-   statements of their own: they are block_items and are rejected as unbraced
-   if/while/for bodies (E0204).
+   array literal, and `spawn` starts a spawn_expr. Local and constant
+   declarations are not statements of their own: they are block_items and are
+   rejected as unbraced if/else/while/for bodies (E0204).
    `buf` is a predeclared type identifier and `Thread` is a predeclared handle
    type identifier (neither is a keyword). `Option`/`Result` come from the
    auto-imported prelude module (spec/modules.md §14).
@@ -67,7 +67,7 @@ builtin_type       = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
                    | "f32" | "f64" | "str" | "chan" | "mutex" | "atomic" ;
 
 block              = "{" , { block_item } , "}" ;
-block_item         = statement | local_decl ;
+block_item         = statement | local_decl | const_decl ;
 statement          = block
                    | if_stmt
                    | while_stmt

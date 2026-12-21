@@ -1,0 +1,41 @@
+// test: block-scope constant lexical shadowing of module constants and locals
+// expect: 1
+// expect: 2
+// expect: 20
+// expect: 3
+// expect: 2
+// expect: 1
+// expect: 10
+// expect: 4
+const MODE: i32 = 1;
+
+i32 main() {
+    i32 value = 10;
+    print_i32(MODE);
+    print_nl();
+    {
+        const MODE: i32 = 2;
+        const value: i32 = 20;
+        print_i32(MODE);
+        print_nl();
+        print_i32(value);
+        print_nl();
+        {
+            const MODE: i32 = 3;
+            print_i32(MODE);
+            print_nl();
+        }
+        print_i32(MODE);
+        print_nl();
+    }
+    print_i32(MODE);
+    print_nl();
+    print_i32(value);
+    print_nl();
+    if (true) {
+        const INNER: i32 = 4;
+        print_i32(INNER);
+        print_nl();
+    }
+    return 0;
+}

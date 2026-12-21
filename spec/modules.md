@@ -37,7 +37,10 @@ import collections::vec;
   Module constants are therefore exported/importable exactly like functions
   and types: any loaded module may reference any other module's constant by
   name, and there is no `pub`/visibility modifier; internal-only items are a
-  naming convention (prefix `_` or module prefix).
+  naming convention (prefix `_` or module prefix). Block-scope constants
+  (§06.13) are local to their block/function and are never exported or part of
+  a module interface; a block constant may reference imported module constants
+  in its initializer.
 * The same canonical file imported more than once is loaded once (dedup by
   `realpath`); an explicit `import prelude;` when the prelude is already
   auto-imported is a no-op. A module that (directly or transitively) imports

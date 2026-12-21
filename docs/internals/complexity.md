@@ -37,13 +37,17 @@ reference storage remain deferred. The float slice adds two keywords
 rows while removing `deferred.floats`; budget justification is recorded in
 `spec/budgets.toml`.
 
-Module constants (deferred declarations feature) add one keyword (`const`),
-one grammar production (`const_decl`), and one compile diagnostic (`E0352`
-invalid constant declaration or use); constants reuse existing literal/type/
-expression productions and `E0302`/`E0303`/`E0304`/`E0317`/`E0319`/`E0327`/
-`E0405`/`E0329`, with no new builtins, traps, lint warnings, or prelude items.
-Mutable global variables, block-scope constants, and prototypes remain
-deferred. Justification is recorded in `spec/budgets.toml`.
+Module and block-scope constants (deferred declarations feature) add one
+keyword (`const`), one grammar production (`const_decl`, reused as a top-level
+item and a `block_item`), and one compile diagnostic (`E0352` invalid constant
+declaration or use); constants reuse existing literal/type/expression
+productions and `E0302`/`E0303`/`E0304`/`E0317`/`E0319`/`E0327`/`E0405`/
+`E0329`, with no new builtins, traps, lint warnings, or prelude items. Block
+constants add lexical scoping/shadowing and ordered evaluation semantics on
+the same syntax without additional grammar, keyword, diagnostic, or runtime
+surface. Mutable global variables and non-extern prototypes remain deferred
+(mutable globals lack a safe shared-mutable storage and initialization-order
+model under `spawn`). Justification is recorded in `spec/budgets.toml`.
 
 The deferred string-index/ordering slice accepts `s[i]` and `str` ordering
 comparisons with zero keyword/grammar/builtin/diagnostic/trap/warning/prelude

@@ -1,0 +1,7 @@
+// test: e0327_block_const_ref
+// expect-error: E0327
+// expect-error-span: 5:14-5:15
+i32 main() {
+    const X: &i32 = 1;
+    return 0;
+}

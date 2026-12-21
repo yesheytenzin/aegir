@@ -15,7 +15,7 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | `spec/03-types.md` | types, builtins (43), arrays, generics, casts, match, scopes, production safety typing | language reference, stdlib |
 | `spec/04-expressions.md` | evaluation, arithmetic/bitwise/shift operators and traps, aggregates, arrays, strings | language reference |
 | `spec/05-statements.md` | blocks, assignment, control flow, `for`, match | language reference |
-| `spec/06-declarations.md` | functions, structs, enums, generics, extern, main, module constants | language reference |
+| `spec/06-declarations.md` | functions, structs, enums, generics, extern, main, module and block constants | language reference |
 | `spec/07-memory.md` | Copy/move, borrows, cost model, Send/Share, heap, aggregates | language reference, internals/memory |
 | `spec/08-errors.md` | phases, diagnostics, traps, exit codes, JSON | errors, CLI |
 | `spec/concurrency.md` §10 | threads/channels/mutex/atomics, Send/Share | language reference |

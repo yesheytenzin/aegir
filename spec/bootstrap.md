@@ -22,7 +22,7 @@ subset**:
   writes/compound assignment for `&mut` parameters (reference locals/fields/
   returns remain outside the subset).
 * Top-level functions (no generics, type parameters, global variables,
-  module constants, nested functions, overloading, or traits), local declarations
+  module or block constants, nested functions, overloading, or traits), local declarations
   with initializers, `if`/`else`, `while`, C-style `for`, `return`, `break`,
   `continue`, `match` statements over local enum variables with exhaustive
   variant patterns and payload bindings, `unchecked "annotation" { ... }`
@@ -76,8 +76,8 @@ subset**:
   string indexing (`s[i]`) and string ordering comparisons (`< <= > >=` on
   `str`; the host accepts them per §03.17/§04.18, while bootstrap rejects
   them with `E0344`/`E0314`), slices/raw pointers, mutable globals and module
-  `const` declarations
-  (the host accepts module constants per §06.13; bootstrap rejects them),
+  `const` declarations (module-scope and block-scope; the host accepts
+  constants per §06.13 and bootstrap rejects them),
   bitwise/shift operators,
   closures/lambdas, `export` definitions, and host-side tooling (`lang verify`, `fmt`,
   `lint`, `doc`, `test`, `lsp`, package commands). The host compiler remains

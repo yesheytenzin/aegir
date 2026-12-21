@@ -11,9 +11,10 @@ parameters, forward references, the entry point, and the predeclared builtins.
   other declaration in that file, regardless of order.
 * The top level contains function/extern/drop definitions and user type
   declarations (`struct_decl`, `enum_decl`) as well as immutable module
-  constants (`const_decl`, §06.13). Mutable global variables and non-extern
-  prototypes are still rejected (`E0204`, §02.7). Top-level statements and
-  expressions are not allowed (`E0201`).
+  constants (`const_decl`, §06.13). Blocks may also declare block-scope
+  constants (`const_decl` as a `block_item`, §06.13). Mutable global variables
+  and non-extern prototypes are still rejected (`E0204`, §02.7). Top-level
+  statements and expressions are not allowed (`E0201`).
 * No declaration is required to be "exported"; all functions, types, and
   module constants are visible across loaded modules in the single program
   namespace (§14.1). The only externally visible function is the entry point
@@ -354,67 +355,127 @@ A bodyless non-extern prototype remains `E0204`.
   (§14.2). An explicit `import prelude;` is harmless; importing the same
   module twice loads it once.
 
-## §06.13 Module constants
+## §06.13 Module and block-scope constants
 
-Syntax: `const NAME : Type = expression ;` at top level (`const_decl`,
-§02.11). Constants are immutable compile-time declarations; they are not
-runtime storage and are folded into literal values at every use.
+Syntax: `const NAME : Type = expression ;` (`const_decl`, §02.11). A constant
+declaration is either a top-level item or a `block_item` directly inside a
+block. It is a declaration, not a statement: an unbraced `if`/`else`/`while`/
+`for`/match-arm body containing `const` is `E0204` at `const`, and a `for`
+initializer accepts only a `local_decl` (`E0202` at `const`). Constants are
+immutable compile-time declarations; they are not runtime storage and are
+folded into literal values at every use.
 
 * **Type:** the type is mandatory and must resolve to `bool`, `i32`, `i64`,
   `u32`, `u64`, or `str`. Unknown names are `E0303`; `void` is `E0319`;
   references `&T`/`&mut T` are `E0327`; any other resolved type (array,
   struct, enum, handle) is `E0352` at the type's first token.
-* **Name:** top-level constant names share one namespace with functions and
-  builtins. A duplicate name is `E0302` at the second declaration's name token
-  (in program/source order across all loaded modules, §14.1). A local
-  declaration may shadow a constant inside its scope (§03.6).
+* **Module constant names:** top-level constant names share one namespace with
+  functions and builtins. A duplicate name is `E0302` at the second
+  declaration's name token (in program/source order across all loaded modules,
+  §14.1). A local variable or block constant may shadow a module constant in
+  value position inside its scope (§03.6).
+* **Block constant names:** a block constant lives in the value namespace and
+  is lexically scoped from its declaration to the end of the enclosing block.
+  It may shadow a module constant, an outer block constant, or a local
+  variable/parameter in an enclosing scope; nested blocks may shadow it in
+  turn. Declaring a block constant with the same name as a parameter, local,
+  or earlier block constant in the same block scope is `E0302` at the second
+  name token. Unlike module constants, block constants do not share the
+  top-level function namespace: a block constant may reuse a function/builtin
+  name in value position (calls still resolve only the function namespace,
+  §03.6). A block constant is not exported and is not part of a package
+  interface descriptor.
 * **Initializer type:** `check(init, Type, E0304)` — the initializer must have
   exactly the declared type; integer literals are range-checked with `E0317`.
 * **Allowed constant expressions:** integer/bool/string literals,
-  parenthesized expressions, references to other module constants (including
-  imported ones, regardless of declaration order), unary `-`, `!`, `~`,
-  binary `+ - * / %`, `& | ^ << >>`, comparisons `< <= > >= == !=`,
-  short-circuit logical `&& ||`, and integer/bool casts `as`. No other forms
-  are constant expressions: calls (including builtins), field access,
-  indexing, array literals, struct literals/enum constructors, borrows,
-  dereference, `?`, and `spawn` are rejected with `E0352` at the construct's
-  first token (a call reports at its callee identifier; a dereference reports
-  at `*`). String constants support literals/other constants and `==`/`!=`
-  only.
-* **Evaluation:** constants are evaluated in source order after type
-  declarations and function signatures, with recursive dependency resolution.
-  Referencing a constant that is currently being evaluated is a cycle:
-  `E0352` at the referencing identifier ("cyclic constant declaration"); self
-  reference is the same cycle (`const X: i32 = X;`). Dependency chains deeper
-  than 256 report `E0352`.
+  parenthesized expressions, references to other constants, unary `-`, `!`,
+  `~`, binary `+ - * / %`, `& | ^ << >>`, comparisons `< <= > >= == !=`,
+  short-circuit logical `&& ||`, and integer/bool casts `as` (§04.21). No
+  other forms are constant expressions: calls (including builtins), field
+  access, indexing, array literals, struct literals/enum constructors,
+  borrows, dereference, `?`, and `spawn` are rejected with `E0352` at the
+  construct's first token (a call reports at its callee identifier; a
+  dereference reports at `*`). String constants support literals/other
+  constants and `==`/`!=` only. Local variables and parameters are not
+  constant expressions: referencing one in any constant initializer is
+  `E0352` at the identifier. A block constant may reference any module
+  constant (including imported ones, in any order) and any block constant
+  visible at that point: earlier declarations in the same block and
+  constants in enclosing blocks.
+* **Evaluation and ordering:**
+  * Module constants are validated and evaluated in source order after type
+    declarations and function signatures, with recursive on-demand dependency
+    resolution, so module constants may reference each other in any order
+    (including forward and imported references). Referencing a module
+    constant currently being evaluated is a cycle: `E0352` at the referencing
+    identifier ("cyclic constant declaration"); self-reference is the same
+    cycle (`const X: i32 = X;`). Dependency chains deeper than 256 report
+    `E0352`.
+  * Block constants are validated and evaluated at their declaration point in
+    source order during the function body pass, after all module constants are
+    available. A block constant's own name is in scope in its initializer, so
+    self-reference is a cycle `E0352` at the referencing identifier and it
+    shadows any same-named enclosing binding in its initializer. Forward
+    references to a later block constant in the same block are not allowed:
+    the name is not yet in scope, so it resolves to a visible outer/module
+    binding of that name if one exists, otherwise `E0301` (or `E0316` when it
+    names a function/builtin) at the identifier. Dependency chains deeper
+    than 256 report `E0352`.
+  * A block constant declaration produces no runtime code and has no
+    per-iteration or per-call initialization effect when placed inside a loop
+    or nested block; each textual declaration is evaluated once at compile
+    time and folded at its uses.
 * **Constant arithmetic:** operations follow the exact runtime semantics of
   §04.5–§04.8, §04.12, and §04.20: signed `i32`/`i64` overflow, division or
   modulo by zero, signed `min / -1` and `min % -1`, and out-of-range shift
-  counts are compile-time errors `E0352` at the operator (or `-`/`*`) token;
+  counts are compile-time errors `E0352` at the operator (or `-`/`~`) token;
   unsigned arithmetic wraps; bitwise/shift bit semantics and casts match
   runtime; logical `&&`/`||` short-circuit so an unevaluated operand does not
   trigger a trap; `==`/`!=` compare decoded string bytes byte-wise. Traps
   never become runtime traps because evaluation happens at compile time.
-* **Use:** a constant name in value position resolves to its typed value after
-  locals are searched (§03.6); its `str` value is copied, never moved, and it
-  has no address (borrowing a constant is `E0405` at `&`; dereferencing one is
-  `E0329`; assigning one is `E0352` at the target identifier; using a constant
-  as a callee is `E0318`). Constants may be used in contracts when their type
-  is `bool` or an integer (`str` constants in contracts are `E0333`), in loop
-  clauses, conditions, arguments, initializers, struct fields, and array
-  indices exactly like literals.
+* **Use:** a module constant name in value position resolves after locals and
+  block constants are searched (§03.6); a block constant resolves by lexical
+  scope (innermost enclosing block outward) before module constants. A
+  constant reference is a Copy value whose `str` value is copied, never moved,
+  and it has no address (borrowing a constant is `E0405` at `&`; dereferencing
+  one is `E0329`; assigning one is `E0352` at the target identifier; using a
+  constant as a callee is `E0318` unless a function of that name exists, since
+  callees resolve only in the function namespace). Constants may be used in
+  conditions, arguments, initializers, struct fields, array indices, and loop
+  clauses exactly like literals.
+* **Contracts:** module constants of type `bool` or integer may be used in
+  function contract clauses (`requires`/`ensures`) and loop clauses
+  (`invariant`/`decreases`); `str` constants in contracts are `E0333`
+  (§13). Function contract clauses are checked before the function body, so
+  block constants are not visible there; only module constants, parameters,
+  `result`, and `old(...)` may be referenced. Loop clauses are checked in the
+  enclosing block scope during the body pass, so block constants declared
+  earlier in that block (or an enclosing block) are visible under the same
+  `bool`/integer rule (`str` block constants in loop clauses are `E0333`).
 * **Representation/backends:** the program/bytecode module contains no
-  constant records; every reference is lowered to the corresponding literal
-  push (`i32`/`i64`/`u32`/`u64`, `bool`, or `str` table entry), so VM,
-  native C, reference interpreter, optimizer, analyzer, and verifier observe
-  only literals. Package interface descriptors include constant names, types,
-  and initializer source text so constant changes invalidate dependents.
-* **Visibility/modules:** constants follow the same flat namespace as all
-  other module declarations: every loaded module's constants are visible to
-  every other module (including entry and stdlib/prelude), there is no
+  constant records and block constants emit no bytecode instructions; every
+  reference is lowered to the corresponding literal push (`i32`/`i64`/`u32`/
+  `u64`, `bool`, or `str` table entry), so VM, native C, reference
+  interpreter, optimizer, analyzer, and verifier observe only literals.
+  Package interface descriptors include module constant names, types, and
+  initializer source text so module constant changes invalidate dependents;
+  block constants are local and absent from package interfaces.
+* **Visibility/modules:** module constants follow the same flat namespace as
+  all other module declarations: every loaded module's constants are visible
+  to every other module (including entry and stdlib/prelude), there is no
   `pub`/visibility modifier, and duplicate names across modules are `E0302`.
-  No mutable globals or hidden global state are introduced; mutable global
-  variables and block-scope constants remain deferred (`E0204`).
-* **Bootstrap:** module constants are outside the `spec/bootstrap.md` §19.1
-  subset; the host compiler accepts them and the self-hosted subset compiler
-  rejects them cleanly (non-zero exit/diagnostic).
+  Block constants are visible only within their containing block in one
+  function body; no mutable globals or hidden global state are introduced.
+* **Bootstrap:** module and block constants are outside the
+  `spec/bootstrap.md` §19.1 subset; the host compiler accepts them and the
+  self-hosted subset compiler rejects them cleanly (non-zero exit/diagnostic).
+* **Deferred declarations:** mutable module-scope global variables and
+  non-extern function prototypes remain deferred (`E0204`, §02.7). Mutable
+  globals are intentionally deferred: Aegir's concurrency model has `spawn`
+  with Send values and no shared mutable global storage, data-race rule,
+  cross-module initialization order, or global borrow tracking; adding mutable
+  globals safely would require defined atomic/guard and initialization
+  semantics rather than hidden shared state. Non-extern prototypes remain
+  deferred because functions are always defined by a body in M5's
+  signature-plus-body model with no separate linkage/forward-declaration
+  namespace.

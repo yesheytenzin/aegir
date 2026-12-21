@@ -1,0 +1,87 @@
+// test: block-scope constants evaluation, folding, lexical shadowing, loops, and loop contracts
+// expect: 10
+// expect: 8
+// expect: 3
+// expect: 4
+// expect: 3
+// expect: 10
+// expect: 7
+// expect: ok
+// expect: true
+// expect: 4294967295
+// expect: 9223372036854775808
+// expect: 15
+// expect: 3
+// expect: 7
+const OUTER: i32 = 7;
+
+i32 plus_one(i32 v) {
+    return v + 1;
+}
+
+i32 templ[T](T ignored) {
+    const K: i32 = 6;
+    return plus_one(K);
+}
+
+i32 main() {
+    const BASE: i32 = 8;
+    const TWO: i32 = 2;
+    const DOUBLE: i32 = BASE + TWO;
+    const TEXT: str = "ok";
+    const READY: bool = TEXT == "ok" && false == false;
+    const WRAP: u32 = 0 - 1;
+    const WIDE: u64 = 9223372036854775808;
+    const SHORT: bool = false && (1 / 0 == 0);
+
+    print_i32(DOUBLE);
+    print_nl();
+    {
+        const BASE: i32 = 3;
+        print_i32(BASE + BASE + TWO);
+        print_nl();
+        print_i32(BASE);
+        print_nl();
+        {
+            const BASE: i32 = 4;
+            print_i32(BASE);
+            print_nl();
+        }
+        print_i32(BASE);
+        print_nl();
+    }
+    print_i32(DOUBLE);
+    print_nl();
+    print_i32(OUTER);
+    print_nl();
+    print_str(TEXT);
+    print_nl();
+    print_bool(READY && !SHORT);
+    print_nl();
+    print_u32(WRAP);
+    print_nl();
+    print_u64(WIDE);
+    print_nl();
+
+    i32 total = 0;
+    for (i32 i = 0; i < 3; i += 1) {
+        const STEP: i32 = 5;
+        total += STEP;
+    }
+    print_i32(total);
+    print_nl();
+
+    const LIMIT: i32 = 3;
+    i32 count = 0;
+    while (count < LIMIT) invariant count <= LIMIT;
+    decreases LIMIT - count; {
+        const INNER: i32 = 1;
+        count += INNER;
+    }
+    print_i32(count);
+    print_nl();
+
+    print_i32(templ[i32](0));
+    print_nl();
+    return 0;
+}

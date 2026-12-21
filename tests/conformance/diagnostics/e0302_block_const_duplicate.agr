@@ -1,0 +1,8 @@
+// test: e0302_block_const_duplicate
+// expect-error: E0302
+// expect-error-span: 6:11-6:12
+i32 main() {
+    const X: i32 = 1;
+    const X: i32 = 2;
+    return 0;
+}

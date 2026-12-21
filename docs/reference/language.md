@@ -119,34 +119,48 @@ type arguments (`Pair[i32]`, `first_of[i32](p)`, `Maybe[i32]::Present(3)`).
 Instances are monomorphized and cached; wrong/missing arguments are `E0342`;
 instantiation depth is capped (`E0343`). `extern` functions cannot be generic.
 
-### Module constants
+### Constants (module and block scope)
 
-Top-level immutable compile-time constants use explicit types and literal or
-constant-expression initializers (`spec/03-types.md` §03.19, §04.21,
-§06-declarations.md §06.13):
+Immutable compile-time constants use explicit types and literal or
+constant-expression initializers at top level and as a direct block item
+(`spec/03-types.md` §03.19, §04.21, §06-declarations.md §06.13):
 
 ```agr
 const LIMIT: i32 = 100;
 const DOUBLE: i32 = LIMIT * 2;
 const NAME: str = "aegir";
 const READY: bool = LIMIT > 0 && NAME == "aegir";
+
+i32 main() {
+    const STEP: i32 = DOUBLE / 10; // 20
+    print_i32(STEP); print_nl();    // expect: 20
+    return 0;
+}
 ```
 
 * Supported types: `bool`, `i32`, `i64`, `u32`, `u64`, `str`.
-* Initializers may use literals, other constants (in any order, including
-  imported ones), parentheses, unary `-`/`!`/`~`, binary arithmetic/bitwise/
-  shift/comparison/equality/logical operators, short-circuit `&&`/`||`, and
-  integer/bool casts (`as`). Calls, fields, indexing, arrays, structs/enums,
-  borrows, dereference, `?`, and `spawn` are `E0352`.
+* Initializers may use literals, other visible constants (module constants
+  including imported ones in any order; earlier block constants in the same
+  or enclosing block, or the constant itself as a cycle error), parentheses,
+  unary `-`/`!`/`~`, binary arithmetic/bitwise/shift/comparison/equality/
+  logical operators, short-circuit `&&`/`||`, and integer/bool casts (`as`).
+  Calls, fields, indexing, arrays, structs/enums, borrows, dereference, `?`,
+  `spawn`, and local/parameter references are `E0352`.
 * Values are evaluated at compile time and folded into literals at each use;
   they have no runtime storage or initialization. Signed overflow, divide/
   modulo by zero, and bad shift counts are compile-time `E0352` (unsigned
   arithmetic wraps as usual); short-circuiting skips unevaluated operands.
 * Constants are immutable: assignment is `E0352`, borrowing is `E0405`,
-  dereference is `E0329`. Locals may shadow constants. Constant names share
-  one flat namespace with functions/builtins and are visible across all
-  loaded modules (duplicates are `E0302`). Mutable global variables and
-  block-scope constants remain deferred (`E0204`).
+  dereference is `E0329`. Module constant names share one flat namespace with
+  functions/builtins and are visible across all loaded modules (duplicates are
+  `E0302`). Block constants are lexically scoped and shadowable (including
+  shadowing module constants, outer block constants, and locals); duplicate
+  names in the same block are `E0302`, later block constants are not in scope
+  (forward references are `E0301`/`E0316`), and block constants may reuse
+  function/builtin names in value position. Block constants are visible in
+  loop clauses in their enclosing block but not in function contract clauses
+  (checked before the body). Mutable global variables and non-extern
+  prototypes remain deferred (`E0204`).
 
 ## Expressions
 
@@ -358,9 +372,9 @@ These additions extend M5 without changing existing programs:
 * **RAII guard:** `import sync;` provides `MutexGuard`/`mutex_guard(mutex)`;
   dropping the move-only guard unlocks the mutex (`stdlib/sync`).
 
-Module constants (`const NAME: Type = expr;`) are described above under
-Module constants; mutable global variables, block-scope constants, and
-non-extern prototypes remain deferred (`E0204`).
+Module and block constants (`const NAME: Type = expr;`) are described above
+under Constants; mutable global variables and non-extern prototypes remain
+deferred (`E0204`).
 
 ## Float additions
 

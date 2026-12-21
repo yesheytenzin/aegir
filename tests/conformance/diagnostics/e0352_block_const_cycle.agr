@@ -1,0 +1,7 @@
+// test: e0352_block_const_cycle
+// expect-error: E0352
+// expect-error-span: 5:20-5:21
+i32 main() {
+    const X: i32 = X;
+    return 0;
+}

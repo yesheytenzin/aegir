@@ -440,9 +440,12 @@ Spec: §02.7.
 
 **Meaning:** a declaration appears in a position that does not allow it:
 top-level global variables (`i32 x = 1;` or `i32 x;`), bodyless function
-prototypes (`i32 f();`), nested functions inside a block, or a local
-declaration as the unbraced body of `if`/`else`/`while`. Reported at the
-identifier, `;`, or first token of the declaration per §02.7.
+prototypes (`i32 f();`), nested functions inside a block, or a declaration
+(`i32 x = 1;`, `const X: i32 = 1;`, struct/enum, etc.) as the unbraced body of
+`if`/`else`/`while`/`for` or a match arm, or `const` where only a statement is
+allowed. `const` as a direct block item is accepted as a block-scope constant
+(§06.13). Reported at the identifier, `;`, or first token of the declaration
+per §02.7.
 
 **When it fires:** during parsing when a declaration form appears in one of
 those four forbidden positions.
@@ -514,9 +517,11 @@ Spec: §01.9, §02.6.
 **Base message:** `unknown identifier`
 
 **Meaning:** an identifier used as a value does not resolve to any visible
-local or parameter and is not a function/builtin name (a function name used as
-a value is E0316). This includes using a variable before its declaration point
-or outside its scope. Reported at the identifier.
+local, block constant, or module constant and is not a function/builtin name
+(a function name used as a value is E0316). This includes using a variable
+before its declaration point or outside its scope, and referencing a later
+block constant in the same block before that declaration is in scope (§06.13).
+Reported at the identifier.
 
 **When it fires:** during semantic checking of a value-position identifier
 that is not found in any visible block scope.
@@ -552,11 +557,13 @@ Spec: §03.3, §03.6.
 
 **Base message:** `duplicate declaration`
 
-**Meaning:** a local variable is redeclared in the same block scope
-(including a parameter name at the top level of the function body), or two
-top-level functions share a name, or a function has a builtin's name. Reported
-at the second declaration's identifier. Inner-block shadowing is **allowed**
-and is not E0302.
+**Meaning:** a local variable or block constant is redeclared in the same
+block scope (including a parameter name at the top level of the function
+body), or two top-level functions share a name, or a function has a builtin's
+name, or a module constant duplicates a function/builtin/module constant name.
+Reported at the second declaration's identifier. Inner-block shadowing
+(including a block constant shadowing a module constant or outer local) is
+**allowed** and is not E0302.
 
 **When it fires:** during the signature pass for duplicate top-level/builtin
 function names, or during the body pass when a local declaration duplicates a
@@ -3286,18 +3293,21 @@ Spec: §11.4.
 
 **Base message:** `invalid constant declaration or use`
 
-**Meaning:** a module-scope constant declaration `const NAME: Type = expr;`
-is invalid or a constant is used mutably:
+**Meaning:** a module-scope or block-scope constant declaration
+`const NAME: Type = expr;` is invalid or a constant is used mutably:
 
 * the declared type is not `bool`, `i32`, `i64`, `u32`, `u64`, or `str`
   (arrays, structs, enums, and handles are rejected; `void` is `E0319` and a
   reference type is `E0327`);
 * the initializer is not a compile-time constant expression: calls (including
   builtins), field access, indexing, array/struct literals, enum constructors,
-  borrows, dereference, `?`, and `spawn` are rejected;
+  borrows, dereference, `?`, `spawn`, and local/parameter references are
+  rejected;
 * the initializer references a constant that is currently being evaluated
-  (cyclic dependency, including self-reference), or a dependency chain exceeds
-  256;
+  (a module-constant cycle, or direct self-reference in a block constant), or
+  a dependency chain exceeds 256; a later block constant in the same block is
+  not in scope and reports `E0301` (or `E0316` for a function/builtin name),
+  not `E0352`;
 * constant arithmetic or a shift would trap at runtime (signed overflow,
   division/modulo by zero, `min / -1`, or an out-of-range/negative shift
   count) — reported at the operator token;
@@ -3309,8 +3319,9 @@ Type mismatches (`E0304`), literal range errors (`E0317`), unknown types
 borrowing a constant (`E0405`) use their existing codes. Where `E0352` is
 reported: unsupported constant type at the type's first token; non-constant
 expression at its first token (a call at its callee identifier, a dereference
-at `*`); cyclic reference at the referencing identifier; compile-time trap at
-the operator/`-` token; constant assignment at the target identifier.
+at `*`, a local/parameter reference at its identifier); cyclic reference at
+the referencing identifier; compile-time trap at the operator/`-` token;
+constant assignment at the target identifier.
 
 **Fix:** declare the constant with a supported scalar type and a constant
 expression, break cycles, use representable arithmetic/shift operands, and

@@ -673,6 +673,14 @@ static void lint_stmt(LintCtx *x, Stmt *st, bool control_body) {
         lint_expr(x, st->u.local.init);
         break;
     }
+    case ST_CONST: {
+        ConstDecl *cd = st->u.const_stmt.decl;
+        if (cd != NULL) {
+            scope_add_l(x, cd->name);
+            lint_expr(x, cd->init);
+        }
+        break;
+    }
     case ST_IF:
         lint_expr(x, st->u.if_s.cond);
         if (st->u.if_s.then_stmt != NULL &&

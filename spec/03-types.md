@@ -349,7 +349,7 @@ The following contexts supply the expected type and the mismatch code:
 | Construct | Requirement | Diagnostic |
 |---|---|---|
 | local declaration `T x = e;` | `T` must resolve to a built-in non-`void` value type (including `f32`/`f64`), a user struct/enum, or a reference type `&T`/`&mut T`; `check(e, T, E0304)`; reference initializers must be a borrow expression or shared reference variable and create a lexical borrow (§07.2) | `E0303` unknown type (at type), `E0327` reference in disallowed type position, `E0319` void type (at type), `E0304` initializer mismatch, `E0317`/`E0353` literal range, `E0402` copying a mutable reference, `E0408` unprovable reference initializer; duplicate name `E0302` at `x` |
-| module constant `const NAME: T = e;` | top-level only; `T` must resolve to `bool`, `i32`, `i64`, `u32`, `u64`, or `str`; `check(e, T, E0304)`; `e` must be a constant expression (§04.21, §06.13) | `E0303` unknown type, `E0319` void, `E0327` reference, `E0352` unsupported type/non-constant/cycle/trap, `E0304` initializer mismatch, `E0317` literal range, `E0302` duplicate/builtin/function name |
+| module or block constant `const NAME: T = e;` | top-level or direct `block_item`; `T` must resolve to `bool`, `i32`, `i64`, `u32`, `u64`, or `str`; `check(e, T, E0304)`; `e` must be a constant expression (§04.21, §06.13) | `E0303` unknown type, `E0319` void, `E0327` reference, `E0352` unsupported type/non-constant/cycle/trap, `E0304` initializer mismatch, `E0317` literal range, `E0302` same-scope/module duplicate (module constants also conflict with function/builtin names) |
 | assignment `lvalue = e;` | lvalue must be a local, a field path rooted at a local struct or reference parameter, or `*refparam`; `check(e, type(lvalue), E0311)`; target validation per §03.9/§07 | `E0310` undeclared target, `E0316` function name target, `E0311` mismatch, `E0317` literal range, `E0403` assignment to borrowed value, `E0404` mutation through shared reference, `E0406` assignment to reference binding, `E0322` field on non-struct, `E0329` deref non-reference |
 | compound assignment `lvalue op= e;` | `op=` is one of `+= -= *= /= %= &= \|= ^= <<= >>=`; target must be the same lvalue forms and have an integer or float type; float targets allow only `+ - * /`; `check(e, type(lvalue), E0314)` | `E0314` non-numeric target, float `%`/bitwise/shift, or mismatch at operator; `E0317`/`E0353` literal range; target validation errors as for assignment |
 | `return;` | allowed only in a `void` function | in a non-void function: `E0308` at `return` |
@@ -403,30 +403,40 @@ lists.
    is a scope that also contains the function's parameters. Parameters are
    considered declared, in parameter order, at the start of the body block.
    There is no function-outer scope for locals.
-2. **Local declarations** appear only as `block_item`s directly inside a
-   block. A local variable's scope begins **after its declaration statement
-   finishes** (i.e., at the next statement in the same block), not inside its
-   own initializer. Therefore `i32 x = x + 1;` in a block where an outer `x`
-   exists reads the outer `x`; with no outer `x` the initializer reports
-   `E0301` (self-reference does not see the new binding). This guarantees no
-   uninitialized local read.
+2. **Local declarations and block constants** appear only as `block_item`s
+   directly inside a block. A local variable's scope begins **after its
+   declaration statement finishes** (i.e., at the next statement in the same
+   block), not inside its own initializer. Therefore `i32 x = x + 1;` in a
+   block where an outer `x` exists reads the outer `x`; with no outer `x` the
+   initializer reports `E0301` (self-reference does not see the new binding).
+   This guarantees no uninitialized local read. A block constant
+   (`const NAME: T = e;`, §06.13) is also declared at its statement and is
+   visible after it, but its own name is in scope in its initializer so
+   self-reference is a constant cycle `E0352` (unlike a local initializer).
 3. **Duplicate declarations in the same scope are forbidden:** declaring a
-   local with the same name as a parameter (at the top level of the body block)
-   or as an earlier local in the same block is `E0302` at the second
-   declaration's identifier. Duplicate parameters are `E0313` (§03.5).
+   local or block constant with the same name as a parameter (at the top level
+   of the body block), as an earlier local, or as an earlier block constant in
+   the same block is `E0302` at the second declaration's identifier. Duplicate
+   parameters are `E0313` (§03.5).
 4. **Shadowing in an inner scope is allowed:** a nested block may declare a
-   local with the same name as a local or parameter in an enclosing scope. All
-   references after the inner declaration resolve to the inner variable; after
-   the inner block exits, the outer variable is visible again.
+   local or block constant with the same name as a local, block constant, or
+   parameter in an enclosing scope. All references after the inner declaration
+   resolve to the inner binding; after the inner block exits, the outer binding
+   is visible again. A block constant may also shadow a module constant; the
+   shadowing binding's initializer sees the new (self) name, not the shadowed
+   binding (§06.13).
 5. **Name resolution for value references** searches the innermost enclosing
-   block scope outward to the function body scope. Parameters and locals live
-   in this one value namespace. If no local is found, a top-level module
-   constant name resolves to its immutable typed value (§06.13); a local
-   declaration with the same name shadows the constant. Top-level functions
-   and builtins live in a separate **function namespace** and are **not** found
-   by value lookup; a bare function name used where a value is required is
-   `E0316` (unless a local or constant with that name shadows it, in which case
-   the local/constant is found).
+   block scope outward to the function body scope. Parameters, locals, and
+   block constants share this one value namespace (within a scope a duplicate
+   binding is `E0302`; inner scopes shadow outer ones). If no block binding is
+   found, a top-level module constant name resolves to its immutable typed
+   value (§06.13); a local or block constant with the same name shadows it.
+   Top-level functions and builtins live in a separate **function namespace**
+   and are **not** found by value lookup; a bare function name used where a
+   value is required is `E0316` (unless a local, block constant, or module
+   constant with that name shadows it, in which case the value binding is
+   found; a block constant may reuse a function/builtin name in value
+   position).
 6. **Name resolution for calls** (`identifier (...)`) searches only the
    function namespace (builtins + top-level functions), never locals. A local
    variable named `print_nl` or `add` does not change what `print_nl(...)` or
@@ -437,10 +447,13 @@ lists.
    one user-type namespace; duplicate type names report `E0302` at the second
    declaration, §03.9). Local variables/functions cannot shadow type names in
    type position. An unknown identifier in type position is `E0303`.
-8. There are no block-level type, function, or constant declarations; nested
-   functions and nested `struct`/`enum`/`const` declarations are `E0204`.
-   Module constants cannot be reassigned (`E0352`), borrowed (`E0405`), or
-   dereferenced (`E0329`), and using one as a call callee is `E0318`.
+8. There are no block-level type or function declarations; nested functions
+   and nested `struct`/`enum` declarations are `E0204`. Block-scope constants
+   are allowed as `block_item`s (§06.13) and are declarations, not statements:
+   `const` as an unbraced body or in a `for` initializer is rejected (`E0204`/
+   `E0202`). Constants (module or block) cannot be reassigned (`E0352`),
+   borrowed (`E0405`), or dereferenced (`E0329`), and using one as a call
+   callee is `E0318` when no function of that name exists.
 9. Each variable binding has its own move state and borrow records (§07). A
    shadowing declaration in an inner block creates a fresh binding whose move
    state starts unmoved; after the inner block exits the outer binding's move
@@ -488,16 +501,17 @@ codes deterministic for tests and agents.
    resolve type (`E0303` unknown, `E0319` void / reference-to-void), then
    duplicate parameter (`E0313`). Token order is return type, function name,
    parameter types/names.
-2. **Constant pass:** (a) traverse top-level module constants in source order,
-   resolve each declared type (`E0303` unknown, `E0319` void, `E0327`
-   reference, `E0352` unsupported constant type), and check duplicate names
-   against builtins, functions, and earlier constants (`E0302`); (b) evaluate
-   each initializer in source order: `check(init, T, E0304)` restricted to
-   constant expressions (§04.21, §06.13), with on-demand evaluation of
-   referenced constants (any order), cycle detection (`E0352` at the
-   referencing identifier), and compile-time trap errors (`E0352` at the
-   operator/`-` token). Function signatures are already collected so
-   const/function name conflicts report at the second declaration.
+2. **Constant pass:** check top-level module constants only. (a) Traverse
+   them in source order, resolve each declared type (`E0303` unknown, `E0319`
+   void, `E0327` reference, `E0352` unsupported constant type), and check
+   duplicate names against builtins, functions, and earlier constants
+   (`E0302`); (b) evaluate each initializer in source order:
+   `check(init, T, E0304)` restricted to constant expressions (§04.21,
+   §06.13), with on-demand evaluation of referenced module constants (any
+   order), cycle detection (`E0352` at the referencing identifier), and
+   compile-time trap errors (`E0352` at the operator/`-`/`~` token). Function
+   signatures are already collected so const/function name conflicts report at
+   the second declaration. Block constants are checked in the body pass below.
 3. **Main check:** after all signatures and constants are collected, require a
    function named `main` with return type `i32` and zero parameters (`E0315`;
    §06.5). Missing `main` is reported at line 1, column 1; a wrong signature is
@@ -510,6 +524,13 @@ codes deterministic for tests and agents.
      name in the current block scope (`E0302`), then check the initializer with
      the variable not yet in scope (recursive expression checks), then
      `check(init, T, E0304)`, then insert the variable into the current scope.
+   * `ConstDecl` (block constant): validate declared type (`E0303`/`E0319`/
+     `E0327`/`E0352`), check duplicate name in the current block scope
+     (`E0302`), insert the constant into the current scope in the unvisited
+     state, then check/evaluate its initializer under constant-expression
+     rules (`E0304`/`E0317`/`E0352`; self-reference is a cycle `E0352`, a
+     later block constant is not in scope, and local/parameter references are
+     `E0352`). The constant is then immutable and folded at all uses (§06.13).
    * `AssignStmt`: resolve the target identifier in the value namespace
      (`E0310` if not found; `E0316` if it is a function/builtin name and not
      shadowed by a local), then check the RHS with `check(rhs, type(x),
@@ -948,24 +969,30 @@ The M4 builtin functions added in §03.2 have the following typing:
   rejected. Inside Aegir an exported function is callable like any defined
   function; in generated C it is non-`static` with the exact name.
 
-## §03.19 Module constant typing
+## §03.19 Module and block constant typing
 
-Module constants (`const NAME: T = e;`, §06.13) have explicit scalar types
-`bool`, `i32`, `i64`, `u32`, `u64`, or `str` (never inferred, never `void`,
-never a reference/array/aggregate/handle). Their initializer is checked against
-`T` with `check(e, T, E0304)` and must be a constant expression (§04.21):
-integer/bool/str literals, constant names, parentheses, unary `-`/`!`/`~`,
-binary arithmetic/bitwise/shift/comparison/equality/logical operators, and
-integer/bool casts `as`. Constant references synthesize as real values of the
-referenced constant's declared type; no untyped/literal pseudo-type survives a
-constant reference. A constant reference in value position is a Copy value
-that never moves or borrows; locals shadow constants. Contract clauses (§13)
-may reference `bool`/integer constants as pure constants (`str` constants in
+Constants (`const NAME: T = e;`, module-scope or block-scope, §06.13) have
+explicit scalar types `bool`, `i32`, `i64`, `u32`, `u64`, or `str` (never
+inferred, never `void`, never a reference/array/aggregate/handle). Their
+initializer is checked against `T` with `check(e, T, E0304)` and must be a
+constant expression (§04.21): integer/bool/str literals, constant names
+(module constants in any order; block constants visible lexically), parentheses,
+unary `-`/`!`/`~`, binary arithmetic/bitwise/shift/comparison/equality/logical
+operators, and integer/bool casts `as`. Constant references synthesize as real
+values of the referenced constant's declared type; no untyped/literal
+pseudo-type survives a constant reference. A constant reference in value
+position is a Copy value that never moves or borrows; locals and block
+constants shadow module constants. Module constants are visible in all contract
+clauses when `bool`/integer; block constants are visible in loop clauses inside
+their enclosing block, not in function contract clauses (`str` constants in
 contracts are `E0333`). All constant evaluation diagnostics are in §06.13 and
-the registry (§09.2): `E0352` for non-constant initializers, cycles,
-unsupported constant types, compile-time arithmetic/shift traps, and
-immutable-use violations; `E0302`/`E0303`/`E0304`/`E0317`/`E0319`/`E0327` reuse
-the existing declaration/typing codes.
+the registry (§09.2): `E0352` for non-constant initializers (including
+local/parameter references), cycles, unsupported constant types, compile-time
+arithmetic/shift traps, and immutable-use violations; `E0302`/`E0303`/`E0304`/
+`E0317`/`E0319`/`E0327` reuse the existing declaration/typing codes. Block
+constants are strictly ordered (no forward references; later names are not in
+scope) and are not exported across modules; module constants allow forward and
+imported references and participate in package interface descriptors.
 
 ## §03.20 Floating-point types (`f32`/`f64`)
 

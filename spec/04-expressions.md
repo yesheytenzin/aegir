@@ -682,14 +682,18 @@ Examples: `i32 1 + 2 << 3 == 24`, `i32 -1 & 255 == 255`, `i32 ~0 == -1`,
 
 ## §04.21 Compile-time constant expressions
 
-A constant expression is the initializer of a top-level `const` declaration
-(§06.13). Its value is computed at compile time and folded into a literal at
-every reference; it has no runtime evaluation cost and never traps at runtime.
-The allowed forms are:
+A constant expression is the initializer of a module-scope or block-scope
+`const` declaration (§06.13). Its value is computed at compile time and folded
+into a literal at every reference; it has no runtime evaluation cost and never
+traps at runtime. The allowed forms are:
 
 * integer, boolean, and string literals (`§04.2`);
-* a reference to another module constant (including imported constants, in any
-  declaration order; cycles are `E0352`);
+* a reference to a constant visible at that point: a module constant
+  (including imported constants, in any declaration order; module cycles are
+  `E0352`), or a block constant visible lexically (an earlier declaration in
+  the same or an enclosing block; a block constant's own name is in scope so
+  self-reference is a cycle `E0352`, and a later block constant is not in
+  scope, §06.13);
 * parenthesized constant expressions (`§04.9`);
 * unary `-`, `!`, `~` and binary `+ - * / %`, `& | ^ << >>`, `< <= > >= ==
   !=`, `&& ||` with the same precedence, associativity, typing, and untyped
@@ -698,9 +702,11 @@ The allowed forms are:
 * integer/bool casts `e as T` with §04.12 semantics (never trap).
 
 Anything else — calls, field access, indexing, array literals, struct
-literals/enum constructors, borrows, dereference, `?`, and `spawn` — is
-rejected with `E0352` at the construct's first token (a call reports at its
-callee identifier; a dereference reports at `*`).
+literals/enum constructors, borrows, dereference, `?`, `spawn`, and references
+to local variables or parameters — is rejected with `E0352` at the
+construct's first token (a call reports at its callee identifier; a
+dereference reports at `*`; a local/parameter reference reports at its
+identifier).
 
 Evaluation follows the runtime operators exactly, with two differences:
 because evaluation is at compile time, an operation that would trap at runtime

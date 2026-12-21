@@ -39,8 +39,9 @@ are dispatched from `src/driver/driver.c` and documented normatively in
 * `@deprecated` doc tags drive `W0200` with a structured callee replacement;
   `E0347` is emitted by the parser for prior-milestone identifiers that became
   reserved keywords (`for`, `import`) and for identifiers named `const`; module
-  constants are visible to LSP hover/definition/completion/symbols and package
-  interface descriptors.
+  constants are visible to LSP hover/definition/completion/symbols (block-scope
+  constants to hover/definition/completion in their function) and package
+  interface descriptors include module constants.
 * `lang version --json` and `lang run --json` result envelopes are in
   `src/driver/driver.c`; unknown option suggestions use the same Levenshtein
   helper as command suggestions.

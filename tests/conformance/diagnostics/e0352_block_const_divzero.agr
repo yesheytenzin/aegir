@@ -1,0 +1,7 @@
+// test: e0352_block_const_divzero
+// expect-error: E0352
+// expect-error-span: 5:22-5:23
+i32 main() {
+    const X: i32 = 1 / 0;
+    return 0;
+}

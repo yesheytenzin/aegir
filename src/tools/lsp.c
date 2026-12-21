@@ -1045,8 +1045,11 @@ static void hover_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
     if (pos >= e->span.offset && pos < e->span.offset + e->span.len) {
         if (e->kind == EX_VAR) {
             if (e->is_const) {
-                ConstDecl *cd = find_const_decl(c, e->u.var.name.data,
-                                                e->u.var.name.len);
+                ConstDecl *cd = e->const_ref;
+                if (cd == NULL) {
+                    cd = find_const_decl(c, e->u.var.name.data,
+                                         e->u.var.name.len);
+                }
                 if (cd != NULL) {
                     StrBuf cb;
                     memset(&cb, 0, sizeof(cb));
@@ -1194,6 +1197,22 @@ static void hover_check_stmt(const AegirCompile *c, FunctionDecl *fn,
         }
         hover_check_expr(c, fn, st->u.local.init, pos, hr);
         break;
+    case ST_CONST: {
+        ConstDecl *cd = st->u.const_stmt.decl;
+        if (cd != NULL) {
+            if (pos >= cd->kw_offset &&
+                pos < cd->span.offset + cd->span.len) {
+                StrBuf cb;
+                memset(&cb, 0, sizeof(cb));
+                const_hover_str(&cb, c, cd);
+                hover_set(hr, cd->name.len,
+                          cb.data != NULL ? cb.data : "", cb.len);
+                free(cb.data);
+            }
+            hover_check_expr(c, fn, cd->init, pos, hr);
+        }
+        break;
+    }
     case ST_IF:
         hover_check_expr(c, fn, st->u.if_s.cond, pos, hr);
         hover_check_stmt(c, fn, st->u.if_s.then_stmt, pos, hr);
@@ -1277,6 +1296,8 @@ static bool find_local_decl(FunctionDecl *fn, const char *name, size_t len,
                     found = true;
                 }
                 break;
+            case ST_CONST:
+                break;
             case ST_IF:
                 if (st->u.if_s.then_stmt != NULL && sp < 512)
                     stack[sp++] = st->u.if_s.then_stmt;
@@ -1343,6 +1364,20 @@ static void def_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
         if (e->kind == EX_VAR) {
             size_t off = 0, len = 0;
             TypeId t = TID_INVALID;
+            if (e->is_const) {
+                ConstDecl *cd = e->const_ref;
+                if (cd == NULL) {
+                    cd = find_const_decl(c, e->u.var.name.data,
+                                         e->u.var.name.len);
+                }
+                if (cd != NULL) {
+                    dr->found = true;
+                    dr->offset = cd->name_offset;
+                    dr->len = cd->name.len;
+                    dr->is_local = false;
+                    return;
+                }
+            }
             if (find_local_decl(fn, e->u.var.name.data, e->u.var.name.len,
                                 pos, &off, &len, &t)) {
                 dr->found = true;
@@ -1510,6 +1545,21 @@ static void def_check_stmt(const AegirCompile *c, FunctionDecl *fn, Stmt *st,
     case ST_LOCAL:
         def_check_expr(c, fn, st->u.local.init, pos, dr);
         break;
+    case ST_CONST: {
+        ConstDecl *cd = st->u.const_stmt.decl;
+        if (cd != NULL) {
+            if (pos >= cd->name_offset &&
+                pos < cd->name_offset + cd->name.len) {
+                dr->found = true;
+                dr->offset = cd->name_offset;
+                dr->len = cd->name.len;
+                dr->is_local = true;
+                return;
+            }
+            def_check_expr(c, fn, cd->init, pos, dr);
+        }
+        break;
+    }
     case ST_IF:
         def_check_expr(c, fn, st->u.if_s.cond, pos, dr);
         def_check_stmt(c, fn, st->u.if_s.then_stmt, pos, dr);
@@ -1872,6 +1922,22 @@ static void collect_locals_completion(const AegirCompile *c, FunctionDecl *fn,
                     add_completion(items, first, nm, "6", type_name(c, t), 1);
                 }
                 break;
+            case ST_CONST: {
+                ConstDecl *cd = st->u.const_stmt.decl;
+                if (cd != NULL && cd->name_offset <= pos &&
+                    cd->name.len < 255) {
+                    char nm[256];
+                    StrBuf csig;
+                    memcpy(nm, cd->name.data, cd->name.len);
+                    nm[cd->name.len] = '\0';
+                    memset(&csig, 0, sizeof(csig));
+                    const_sig_str(&csig, c, cd);
+                    add_completion(items, first, nm, "21",
+                                   csig.data != NULL ? csig.data : "", 1);
+                    free(csig.data);
+                }
+                break;
+            }
             case ST_IF:
                 if (st->u.if_s.then_stmt != NULL && sp < 512)
                     stack[sp++] = st->u.if_s.then_stmt;

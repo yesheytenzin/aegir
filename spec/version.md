@@ -56,7 +56,7 @@ Versions use `MAJOR.MINOR.PATCH-mN` for pre-1.0 milestone builds:
     `fs_exists`, `arg_count`, `arg_at`) for the self-hosting bootstrap lane;
     args after `--` in `lang run` are exposed through `arg_count`/`arg_at`.
     M5 initially added no keywords/grammar; production safety extends the
-    surface, deferred declarations add module `const` declarations, and the
+    surface, deferred declarations add module-scope and block-scope `const` declarations, and the
     float slice adds `f32`/`f64` types and float literals (36 keywords, 73
     grammar productions, 43 builtins, 68 compile diagnostics).
   * **Diagnostics/warnings:** `E0347` ("removed or changed syntax") with a
@@ -110,11 +110,12 @@ lane; diagnostics `E0348`–`E0353`, keywords `drop`/`unchecked`/`const`/`f32`/`
 and grammar productions `attribute`/`drop_decl`/`unchecked_stmt`/`const_decl`/
 `float_literal` are recorded in `spec/diagnostics.md`, `spec/01-lexical.md`,
 and `grammar/grammar.ebnf`. The deferred declarations feature accepts
-immutable module-scope `const NAME: Type = expr;` declarations, and the float
-vertical slice adds IEEE-754 `f32`/`f64` types, decimal float literals,
+immutable module-scope and lexically scoped block-scope
+`const NAME: Type = expr;` declarations, and the float vertical slice adds
+IEEE-754 `f32`/`f64` types, decimal float literals,
 arithmetic/comparison/cast semantics, FFI/layout support, and
-`print_f32`/`print_f64` (with mutable globals, block-scope constants, and
-prototypes still deferred); see `spec/06-declarations.md` §06.13,
+`print_f32`/`print_f64` (with mutable globals and non-extern prototypes still
+deferred); see `spec/06-declarations.md` §06.13,
 `spec/04-expressions.md` §04.21, and `spec/diagnostics.md`. The deferred
 string slice accepts byte indexing `s[i]` (`i64` index, `i32` byte result,
 `R0011` bounds) and bytewise lexicographic ordering `< <= > >=` on `str`

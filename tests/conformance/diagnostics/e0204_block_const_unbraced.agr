@@ -1,0 +1,7 @@
+// test: e0204_block_const_unbraced
+// expect-error: E0204
+// expect-error-span: 5:15-5:16
+i32 main() {
+    if (true) const X: i32 = 1;
+    return 0;
+}

@@ -1618,6 +1618,8 @@ class Parser:
             self.error("E0205", detail="statement nesting depth exceeded")
         if self.cur.is_punct("{"):
             return self.parse_statement(stmt_depth, block_depth)
+        if self.cur.is_kw("const"):
+            return self.parse_const_decl()
         if self.looks_like_ref_local_decl():
             return self.parse_local_decl()
         return self.parse_statement(stmt_depth, block_depth)
@@ -2139,6 +2141,7 @@ class Sema:
         self.enums = {}
         self.types = {}
         self.scopes = []
+        self.const_scopes = []
         self.current_fn = None
         self.loop_depth = 0
         self.live = {}
@@ -2563,6 +2566,7 @@ class Sema:
 
     def push_scope(self):
         self.scopes.append({})
+        self.const_scopes.append({})
         self.lex_scopes.append([])
 
     def pop_scope(self):
@@ -2572,6 +2576,15 @@ class Sema:
             else:
                 self.borrow_s[sid] -= 1
         self.scopes.pop()
+        self.const_scopes.pop()
+
+    def lookup_lexical(self, name):
+        for si in range(len(self.scopes) - 1, -1, -1):
+            if name in self.const_scopes[si]:
+                return (self.const_scopes[si][name], "const")
+            if name in self.scopes[si]:
+                return (self.scopes[si][name], "sym")
+        return (None, None)
 
     # -- program checking --------------------------------------------------
 
@@ -2913,18 +2926,24 @@ class Sema:
                 e.sym = fn.result_sym
                 e.typ = ret
                 return
-            sym = self.lookup_value(e.name)
-            if sym is None:
-                cd = self.consts.get(e.name)
-                if cd is None:
+            obj, kind = self.lookup_lexical(e.name)
+            if kind == "sym":
+                sym = obj
+                if not (sym.typ == "bool" or is_int_type(sym.typ)):
                     self.fail_pos("E0333", e.pos)
+                e.sym = sym
+                e.typ = sym.typ
+                return
+            if kind == "const":
+                cd = obj
                 if not (cd.typ == "bool" or is_int_type(cd.typ)):
                     self.fail_pos("E0333", e.pos)
                 return
-            if not (sym.typ == "bool" or is_int_type(sym.typ)):
+            cd = self.consts.get(e.name)
+            if cd is None:
                 self.fail_pos("E0333", e.pos)
-            e.sym = sym
-            e.typ = sym.typ
+            if not (cd.typ == "bool" or is_int_type(cd.typ)):
+                self.fail_pos("E0333", e.pos)
             return
         if isinstance(e, Call):
             if not (function_clause and is_ensures and e.name == "old"
@@ -3008,6 +3027,7 @@ class Sema:
         self.current_fn = fn
         self.loop_depth = 0
         self.scopes = [{}]
+        self.const_scopes = [{}]
         self.lex_scopes = [[]]
         self.ref_external = {}
         self.live = {}
@@ -3049,6 +3069,8 @@ class Sema:
     def _check_block_item(self, item):
         if isinstance(item, LocalDecl):
             self.check_local_decl(item)
+        elif isinstance(item, ConstDecl):
+            self.check_block_const(item)
         elif isinstance(item, Block):
             self.check_block(item)
         elif isinstance(item, IfStmt):
@@ -3114,8 +3136,8 @@ class Sema:
                             root = root.inner
                         ok = False
                         if isinstance(root, Var):
-                            sym = self.lookup_value(root.name)
-                            ok = (sym is not None and
+                            sym, kind = self.lookup_lexical(root.name)
+                            ok = (kind == "sym" and
                                   is_ref_type(sym.typ) and
                                   self.ref_external.get(sym.id, False))
                         if not ok:
@@ -3190,8 +3212,8 @@ class Sema:
                 if T[0] == "&mut":
                     self.fail_pos("E0402", decl.init.pos,
                                   detail="cannot copy a mutable reference; borrow directly or pass it as a reborrow")
-                src = self.lookup_value(root.name)
-                external = (src is not None and
+                src, skind = self.lookup_lexical(root.name)
+                external = (skind == "sym" and
                             self.ref_external.get(src.id, False))
             else:
                 self.fail_pos("E0408", decl.init.pos,
@@ -3204,6 +3226,19 @@ class Sema:
         if is_ref_type(T):
             self.ref_external[sym.id] = external
         scope[name] = sym
+
+    def check_block_const(self, decl):
+        T = self.resolve_type_ref(decl.type_ref, False, False, False)
+        if T not in ("bool", "i32", "i64", "u32", "u64", "str"):
+            self.fail_tok("E0352", decl.type_ref.start_tok,
+                          detail="constant type must be bool, integer, or str")
+        decl.typ = T
+        name = decl.name_tok.text
+        if name in self.scopes[-1] or name in self.const_scopes[-1]:
+            self.fail_tok("E0302", decl.name_tok)
+        self.const_scopes[-1][name] = decl
+        decl.state = 0
+        self.eval_const_decl(decl)
 
     # -- assignments -------------------------------------------------------
 
@@ -3231,8 +3266,11 @@ class Sema:
         target = stmt.target
         rhs = stmt.rhs
         if isinstance(target, Var):
-            sym = self.lookup_value(target.name)
-            if sym is None:
+            sym, kind = self.lookup_lexical(target.name)
+            if kind == "const":
+                self.fail_tok("E0352", target.tok,
+                              detail="cannot assign to constant")
+            if kind is None:
                 if target.name in self.consts:
                     self.fail_tok("E0352", target.tok,
                                   detail="cannot assign to constant")
@@ -3254,8 +3292,11 @@ class Sema:
                 base = base.inner
             if not isinstance(base, Var):
                 self.fail_tok("E0322", target.field_tok)
-            root = self.lookup_value(base.name)
-            if root is None:
+            root, kind = self.lookup_lexical(base.name)
+            if kind == "const":
+                self.fail_tok("E0352", base.tok,
+                              detail="cannot assign to constant")
+            if kind is None:
                 if base.name in self.consts:
                     self.fail_tok("E0352", base.tok,
                                   detail="cannot assign to constant")
@@ -3302,8 +3343,11 @@ class Sema:
             if not isinstance(base, Var):
                 self.fail_tok("E0344", target.bracket_tok,
                               detail="index assignment requires an array variable")
-            root = self.lookup_value(base.name)
-            if root is None:
+            root, kind = self.lookup_lexical(base.name)
+            if kind == "const":
+                self.fail_tok("E0352", base.tok,
+                              detail="cannot assign to constant")
+            if kind is None:
                 if base.name in self.consts:
                     self.fail_tok("E0352", base.tok,
                                   detail="cannot assign to constant")
@@ -3328,9 +3372,11 @@ class Sema:
             op = target.operand
             if not isinstance(op, Var):
                 self.fail_tok("E0329", target.tok)
-            sym = self.lookup_value(op.name)
-            if sym is None:
-                if self.in_function_namespace(op.name):
+            sym, kind = self.lookup_lexical(op.name)
+            if kind != "sym":
+                if kind == "const":
+                    self.fail_tok("E0329", target.tok)
+                if kind is None and self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0310", op.tok)
             if not is_ref_type(sym.typ):
@@ -3354,9 +3400,11 @@ class Sema:
         scr = stmt.scrutinee
         if not isinstance(scr, Var):
             self.fail_pos("E0326", scr.pos)
-        sym = self.lookup_value(scr.name)
-        if sym is None:
-            if self.in_function_namespace(scr.name):
+        sym, kind = self.lookup_lexical(scr.name)
+        if kind != "sym":
+            if kind == "const":
+                self.fail_pos("E0326", scr.pos)
+            if kind is None and self.in_function_namespace(scr.name):
                 self.fail_tok("E0316", scr.tok)
             self.fail_tok("E0301", scr.tok)
         if is_move_type(sym.typ) and not self.live.get(sym.id, True):
@@ -3444,42 +3492,58 @@ class Sema:
             if e.is_const:
                 e.typ = e.typ
                 return ("real", e.typ)
-            sym = self.lookup_value(e.name)
-            if sym is None:
-                cd = self.consts.get(e.name)
-                if cd is not None:
-                    if cd.state == 1:
-                        self.fail_tok("E0352", e.tok,
-                                      detail="cyclic constant declaration")
-                    if cd.state != 2:
-                        self.eval_const_decl(cd)
-                    e.is_const = True
-                    e.const_value = cd.value
-                    e.typ = cd.typ
-                    return ("real", cd.typ)
-                if self.in_function_namespace(e.name):
-                    self.fail_tok("E0316", e.tok)
-                self.fail_tok("E0301", e.tok)
-            ty = sym.typ
-            if self.borrow_m.get(sym.id, 0) > 0:
-                self.fail_tok("E0402", e.tok)
-            if not is_ref_type(ty) and is_move_type(ty):
-                if (self.current_fn is not None and self.current_fn.is_drop
-                        and self.current_fn.params and
-                        sym is self.current_fn.params[0].sym):
-                    self.fail_tok("E0349", e.tok,
-                                  detail="cannot move self in a drop body")
-                if not self.live.get(sym.id, True):
-                    self.fail_tok("E0401", e.tok)
-                if self.loop_limits and sym.id < self.loop_limits[-1]:
-                    self.fail_tok("E0401", e.tok)
-                if self.borrow_s.get(sym.id, 0) > 0:
+            obj, kind = self.lookup_lexical(e.name)
+            if kind == "sym":
+                if self.const_mode:
+                    self.fail_tok(
+                        "E0352", e.tok,
+                        detail="local variable is not a compile-time constant")
+                sym = obj
+                ty = sym.typ
+                if self.borrow_m.get(sym.id, 0) > 0:
                     self.fail_tok("E0402", e.tok)
-                self.live[sym.id] = False
-                e.moved_out = True
-            e.sym = sym
-            e.typ = ty
-            return ("real", ty)
+                if not is_ref_type(ty) and is_move_type(ty):
+                    if (self.current_fn is not None and self.current_fn.is_drop
+                            and self.current_fn.params and
+                            sym is self.current_fn.params[0].sym):
+                        self.fail_tok("E0349", e.tok,
+                                      detail="cannot move self in a drop body")
+                    if not self.live.get(sym.id, True):
+                        self.fail_tok("E0401", e.tok)
+                    if self.loop_limits and sym.id < self.loop_limits[-1]:
+                        self.fail_tok("E0401", e.tok)
+                    if self.borrow_s.get(sym.id, 0) > 0:
+                        self.fail_tok("E0402", e.tok)
+                    self.live[sym.id] = False
+                    e.moved_out = True
+                e.sym = sym
+                e.typ = ty
+                return ("real", ty)
+            if kind == "const":
+                cd = obj
+                if cd.state == 1:
+                    self.fail_tok("E0352", e.tok,
+                                  detail="cyclic constant declaration")
+                if cd.state != 2:
+                    self.eval_const_decl(cd)
+                e.is_const = True
+                e.const_value = cd.value
+                e.typ = cd.typ
+                return ("real", cd.typ)
+            cd = self.consts.get(e.name)
+            if cd is not None:
+                if cd.state == 1:
+                    self.fail_tok("E0352", e.tok,
+                                  detail="cyclic constant declaration")
+                if cd.state != 2:
+                    self.eval_const_decl(cd)
+                e.is_const = True
+                e.const_value = cd.value
+                e.typ = cd.typ
+                return ("real", cd.typ)
+            if self.in_function_namespace(e.name):
+                self.fail_tok("E0316", e.tok)
+            self.fail_tok("E0301", e.tok)
         if isinstance(e, Call):
             if self.contract_mode:
                 if e.is_old:
@@ -3602,8 +3666,11 @@ class Sema:
             op = e.operand
             if not isinstance(op, Var):
                 self.fail_tok("E0405", e.amp_tok)
-            sym = self.lookup_value(op.name)
-            if sym is None:
+            sym, kind = self.lookup_lexical(op.name)
+            if kind == "const":
+                self.fail_tok("E0405", e.amp_tok,
+                              detail="cannot borrow a constant")
+            if kind is None:
                 if op.name in self.consts:
                     self.fail_tok("E0405", e.amp_tok,
                                   detail="cannot borrow a constant")
@@ -3713,8 +3780,10 @@ class Sema:
     def synth_deref(self, e):
         op = e.operand
         if isinstance(op, Var):
-            sym = self.lookup_value(op.name)
-            if sym is None:
+            sym, kind = self.lookup_lexical(op.name)
+            if kind == "const":
+                self.fail_tok("E0329", e.tok)
+            if kind is None:
                 if op.name in self.consts:
                     self.fail_tok("E0329", e.tok)
                 if self.in_function_namespace(op.name):
@@ -3745,8 +3814,10 @@ class Sema:
         while isinstance(bv, Group):
             bv = bv.inner
         if isinstance(bv, Var):
-            sym = self.lookup_value(bv.name)
-            if sym is None:
+            sym, kind = self.lookup_lexical(bv.name)
+            if kind == "const":
+                self.fail_tok("E0322", e.field_tok)
+            if kind is None:
                 if bv.name in self.consts:
                     self.fail_tok("E0322", e.field_tok)
                 if self.in_function_namespace(bv.name):
@@ -3796,8 +3867,8 @@ class Sema:
             b = b.inner
         if not isinstance(b, Var):
             self.fail_pos("E0407", e.pos)
-        sym = self.lookup_value(b.name)
-        if sym is None:
+        sym, kind = self.lookup_lexical(b.name)
+        if kind != "sym":
             self.fail_tok("E0301", b.tok)
         if not is_struct_type(sym.typ):
             if is_ref_type(sym.typ):
@@ -3896,8 +3967,14 @@ class Sema:
             op = arg.operand
             if not isinstance(op, Var):
                 self.fail_tok("E0405", arg.amp_tok)
-            sym = self.lookup_value(op.name)
-            if sym is None:
+            sym, kind = self.lookup_lexical(op.name)
+            if kind == "const":
+                self.fail_tok("E0405", arg.amp_tok,
+                              detail="cannot borrow a constant")
+            if kind is None:
+                if op.name in self.consts:
+                    self.fail_tok("E0405", arg.amp_tok,
+                                  detail="cannot borrow a constant")
                 if self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0301", op.tok)
@@ -3919,8 +3996,9 @@ class Sema:
             arg.typ = ptype
             return
         if isinstance(arg, Var):
-            sym = self.lookup_value(arg.name)
-            if sym is not None and sym.typ == ptype and is_ref_type(sym.typ):
+            sym, kind = self.lookup_lexical(arg.name)
+            if (kind == "sym" and sym is not None and
+                    sym.typ == ptype and is_ref_type(sym.typ)):
                 if want_mut:
                     if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
                         self.fail_tok("E0402", arg.tok)
@@ -4946,6 +5024,8 @@ class Evaluator:
             v = self.eval_expr(stmt.init, env, depth)
             env[stmt.sym.id] = Cell(v)
             self.register_drop(stmt.sym.id, stmt.sym.typ)
+        elif isinstance(stmt, ConstDecl):
+            pass
         elif isinstance(stmt, AssignStmt):
             self.exec_assign(stmt, env, depth)
         elif isinstance(stmt, ExprStmt):

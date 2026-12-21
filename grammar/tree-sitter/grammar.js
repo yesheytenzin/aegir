@@ -68,7 +68,7 @@ module.exports = grammar({
                               "f32", "f64", "str", "chan", "mutex", "atomic"),
 
     block: $ => seq("{", repeat($._block_item), "}"),
-    _block_item: $ => choice($._statement, $.local_decl),
+    _block_item: $ => choice($._statement, $.local_decl, $.const_decl),
 
     _statement: $ => choice($.block, $.if_stmt, $.while_stmt, $.for_stmt,
                             $.match_stmt, $.unchecked_stmt, $.return_stmt,

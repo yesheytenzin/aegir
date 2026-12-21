@@ -52,7 +52,7 @@ and offline mode; no code is ever fetched or executed at build-script time.
 ```text
 typed AST
   [ir/lower]   → BcModule v7 (type table incl. Option/Result/generic instances
-                 and array types, function name table, module constants folded to literals, globals,
+                 and array types, function name table, module/block constants folded to literals, globals,
                  line/column tables, contract check descriptors, extern decls,
                  string/buffer/array/layout metadata)
   [ir/optimize] → verified passes (small-function inlining, constant folding,

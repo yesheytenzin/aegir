@@ -143,9 +143,11 @@ Notes:
   block `unchecked "annotation" { ... }` (§05.14, §07.11). Both are reserved
   in all positions; identifiers named `drop` or `unchecked` from earlier
   milestones are renamed (see `docs/guide/migration/0.6.0-m6.md`).
-* `const` begins a module-scope compile-time constant declaration
-  `const NAME: Type = expr;` (§02.11, §06.13). It is reserved in all
-  positions; `const` inside a block is `E0204`.
+* `const` begins a compile-time constant declaration
+  `const NAME: Type = expr;` at top level or as a block item (§02.11,
+  §06.13). It is reserved in all positions; `const` in a statement position
+  (unbraced body, `for` initializer, or standalone statement) is `E0204`, and
+  an identifier named `const` is `E0347`.
 * `Thread` and `buf` are **predeclared type names** (identifiers resolved in
   the type namespace, not keywords, §03.13, §03.17). A user `struct`/`enum`
   named `Thread` or `buf` is `E0302`. They remain usable as value/function/

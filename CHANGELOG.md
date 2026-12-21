@@ -29,6 +29,26 @@ All notable changes to Aegir are documented here. Versions use
   optimizer, unit, tool, and LSP tests. String interpolation/format macros
   remain deferred (`deferred.string_index_ops`); the bootstrap subset continues
   to exclude the new string operators, and the stage0 source pin is refreshed.
+- Block-scope compile-time constants: `const NAME: Type = expr;` is now a
+  `block_item` as well as a top-level declaration. Block constants are
+  lexically scoped and shadowable (including module constants, outer block
+  constants, and locals), evaluated in declaration order at compile time,
+  folded to literals at every use (no runtime storage/bytecode), and use the
+  same types, constant expressions, and diagnostics as module constants
+  (including self-reference cycle `E0352`; a conflicting duplicate in the same
+  block is `E0302`; a forward reference to a later block constant is not in
+  scope and reports `E0301`/`E0316`; local/parameter references are `E0352`).
+  Block constants are visible in loop clauses in their enclosing block (bool/
+  integer only, `str` is `E0333`) but not in function contracts (checked
+  before the body), and are not exported across modules/package interfaces.
+  Host sema/AST/lowering/verifier walkers, Python reference interpreter,
+  formatter, lint/LSP hover-definition-completion walkers, tree-sitter
+  grammar/queries/corpus, grammar EBNF, specs/features/budgets/errors/docs,
+  conformance/diagnostic/unit/tool/LSP tests are updated. Mutable global
+  variables and non-extern prototypes remain deferred (`E0204`); mutable
+  globals stay deferred because the concurrency model has no shared-mutable
+  global storage/data-race rule, cross-module initialization order, or global
+  borrow tracking. Bootstrap subset still rejects module and block constants.
 - Deferred declarations (module constants): top-level immutable compile-time
   constants `const NAME: Type = expr;` with mandatory explicit types (`bool`,
   `i32`, `i64`, `u32`, `u64`, `str`). Supported initializers are literals,
@@ -49,9 +69,9 @@ All notable changes to Aegir are documented here. Versions use
   hover/definition/completion/symbols and interface descriptor invalidation),
   Python reference interpreter, formatter round-trip, tree-sitter grammar/
   queries/corpus, grammar EBNF, specs/features/budgets/errors/language docs,
-  conformance/diagnostic/unit/tool/LSP tests updated. Mutable global variables,
-  block-scope constants, and non-extern prototypes remain deferred (`E0204`);
-  the bootstrap subset still rejects module constants.
+  conformance/diagnostic/unit/tool/LSP tests updated. Mutable global variables
+  and non-extern prototypes remain deferred (`E0204`); the bootstrap subset
+  still rejects module and block-scope constants.
 - IEEE-754 floating-point vertical slice (`f32`/`f64`): two new built-in type
   keywords, decimal floating-point literals with fractional/exponent forms and
   underscores (contextually typed; no suffix/inf/nan spellings; `.` remains

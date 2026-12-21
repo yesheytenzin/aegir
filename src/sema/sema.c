@@ -83,6 +83,7 @@ typedef struct ScopeEntry {
     Ident name;
     TypeId type;
     uint32_t slot;
+    ConstDecl *cd; /* non-NULL for a block-scope constant */
 } ScopeEntry;
 
 typedef struct Scope {
@@ -862,6 +863,25 @@ static Expr *clone_expr(Sema *s, const Expr *in) {
     return e;
 }
 
+static ConstDecl *clone_const_decl(Sema *s, const ConstDecl *in) {
+    ConstDecl *cd;
+    if (in == NULL) {
+        return NULL;
+    }
+    cd = (ConstDecl *)arena_alloc(s->arena, sizeof(ConstDecl));
+    memset(cd, 0, sizeof(*cd));
+    cd->name = in->name;
+    cd->name_offset = in->name_offset;
+    cd->kw_offset = in->kw_offset;
+    cd->span = in->span;
+    cd->type = clone_typeref(s, &in->type);
+    cd->init = clone_expr(s, in->init);
+    cd->index = in->index;
+    cd->type_id = TID_INVALID;
+    cd->eval_state = 0;
+    return cd;
+}
+
 static Stmt *clone_stmt(Sema *s, const Stmt *in) {
     Stmt *st;
     size_t i;
@@ -972,6 +992,9 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
         st->u.unchecked_s.kw_offset = in->u.unchecked_s.kw_offset;
         st->u.unchecked_s.proof_offset = in->u.unchecked_s.proof_offset;
         st->u.unchecked_s.body = clone_stmt(s, in->u.unchecked_s.body);
+        break;
+    case ST_CONST:
+        st->u.const_stmt.decl = clone_const_decl(s, in->u.const_stmt.decl);
         break;
     }
     return st;
@@ -1790,6 +1813,25 @@ static void scope_add(Sema *s, Scope *sc, Ident name, TypeId type,
     sc->entries[sc->len].name = name;
     sc->entries[sc->len].type = type;
     sc->entries[sc->len].slot = slot;
+    sc->entries[sc->len].cd = NULL;
+    sc->len++;
+}
+
+static void scope_add_const(Sema *s, Scope *sc, Ident name, TypeId type,
+                            ConstDecl *cd) {
+    if (sc->len == sc->cap) {
+        size_t new_cap = sc->cap == 0 ? 8 : sc->cap * 2;
+        if (new_cap < sc->cap) {
+            internal_error_fatal("scope capacity overflow");
+        }
+        sc->entries = (ScopeEntry *)arena_grow(
+            s->arena, sc->entries, sc->len, new_cap, sizeof(ScopeEntry));
+        sc->cap = new_cap;
+    }
+    sc->entries[sc->len].name = name;
+    sc->entries[sc->len].type = type;
+    sc->entries[sc->len].slot = UINT32_MAX;
+    sc->entries[sc->len].cd = cd;
     sc->len++;
 }
 
@@ -1808,21 +1850,29 @@ static ScopeEntry *scope_find_current(Sema *s, Ident name) {
     return NULL;
 }
 
-static bool lookup_local(Sema *s, Ident name, TypeId *out_type,
-                         uint32_t *out_slot) {
+static ScopeEntry *lookup_scope_value(Sema *s, Ident name) {
     size_t si;
     for (si = s->scope_count; si > 0; si--) {
         Scope *sc = &s->scopes[si - 1];
         size_t i;
         for (i = sc->len; i > 0; i--) {
             if (ident_eq(sc->entries[i - 1].name, name)) {
-                *out_type = sc->entries[i - 1].type;
-                *out_slot = sc->entries[i - 1].slot;
-                return true;
+                return &sc->entries[i - 1];
             }
         }
     }
-    return false;
+    return NULL;
+}
+
+static bool lookup_local(Sema *s, Ident name, TypeId *out_type,
+                         uint32_t *out_slot) {
+    ScopeEntry *ent = lookup_scope_value(s, name);
+    if (ent == NULL || ent->cd != NULL) {
+        return false;
+    }
+    *out_type = ent->type;
+    *out_slot = ent->slot;
+    return true;
 }
 
 static void typevec_append(Sema *s, TypeId t) {
@@ -2875,9 +2925,13 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
             if (type_is_ref_id(s, want) && arg->kind == EX_VAR) {
                 TypeId local_ty;
                 uint32_t slot;
-                if (lookup_local(s, arg->u.var.name, &local_ty, &slot) &&
-                    local_ty == want && type_is_ref_id(s, local_ty)) {
-                    bool arg_mut = type_is_ref_mut_id(s, local_ty);
+                ScopeEntry *ent = lookup_scope_value(s, arg->u.var.name);
+                if (ent != NULL && ent->cd == NULL &&
+                    ent->type == want && type_is_ref_id(s, ent->type)) {
+                    bool arg_mut;
+                    local_ty = ent->type;
+                    slot = ent->slot;
+                    arg_mut = type_is_ref_mut_id(s, local_ty);
                     if (arg_mut ? has_borrow_any(s, slot)
                                 : has_mut_borrow(s, slot)) {
                         diag_set(s->diag, E0402, arg->span.offset, NULL);
@@ -2959,16 +3013,22 @@ static bool synth_borrow(Sema *s, Expr *e, SType *out) {
         diag_set(s->diag, E0405, e->u.borrow.amp_offset, NULL);
         return false;
     }
-    if (!lookup_local(s, op->u.var.name, &ty, &slot)) {
-        if (const_lookup(s, op->u.var.name) != NULL) {
-            diag_set(s->diag, E0405, e->u.borrow.amp_offset,
-                     "cannot borrow a constant");
-        } else if (function_name_any(s, op->u.var.name)) {
-            diag_set(s->diag, E0316, op->u.var.name.offset, NULL);
-        } else {
-            diag_set(s->diag, E0301, op->u.var.name.offset, NULL);
+    {
+        ScopeEntry *ent = lookup_scope_value(s, op->u.var.name);
+        if (ent == NULL || ent->cd != NULL) {
+            if ((ent != NULL && ent->cd != NULL) ||
+                const_lookup(s, op->u.var.name) != NULL) {
+                diag_set(s->diag, E0405, e->u.borrow.amp_offset,
+                         "cannot borrow a constant");
+            } else if (function_name_any(s, op->u.var.name)) {
+                diag_set(s->diag, E0316, op->u.var.name.offset, NULL);
+            } else {
+                diag_set(s->diag, E0301, op->u.var.name.offset, NULL);
+            }
+            return false;
         }
-        return false;
+        ty = ent->type;
+        slot = ent->slot;
     }
     op->local_slot = slot;
     set_real(op, ty);
@@ -3201,8 +3261,10 @@ static bool synth_unary(Sema *s, Expr *e, SType *out) {
             return false;
         }
         if (op->kind == EX_VAR) {
-            if (!lookup_local(s, op->u.var.name, &ty, &slot)) {
-                if (const_lookup(s, op->u.var.name) != NULL) {
+            ScopeEntry *ent = lookup_scope_value(s, op->u.var.name);
+            if (ent == NULL || ent->cd != NULL) {
+                if ((ent != NULL && ent->cd != NULL) ||
+                    const_lookup(s, op->u.var.name) != NULL) {
                     diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
                 } else if (function_name_any(s, op->u.var.name)) {
                     diag_set(s->diag, E0316, op->u.var.name.offset, NULL);
@@ -3211,6 +3273,8 @@ static bool synth_unary(Sema *s, Expr *e, SType *out) {
                 }
                 return false;
             }
+            ty = ent->type;
+            slot = ent->slot;
             op->local_slot = slot;
             set_real(op, ty);
             if (!type_is_ref_id(s, ty)) {
@@ -3466,7 +3530,15 @@ static bool synth(Sema *s, Expr *e, SType *out) {
     case EX_VAR: {
         TypeId ty;
         uint32_t slot;
-        if (lookup_local(s, e->u.var.name, &ty, &slot)) {
+        ScopeEntry *ent = lookup_scope_value(s, e->u.var.name);
+        if (ent != NULL && ent->cd == NULL) {
+            if (s->const_mode) {
+                diag_set(s->diag, E0352, e->u.var.name.offset,
+                         "local variable is not a compile-time constant");
+                return false;
+            }
+            ty = ent->type;
+            slot = ent->slot;
             e->local_slot = slot;
             if ((size_t)slot >= s->moved.len) {
                 internal_error_fatal("bad local slot");
@@ -3481,6 +3553,13 @@ static bool synth(Sema *s, Expr *e, SType *out) {
             }
             set_real(e, ty);
             *out = make_real(ty);
+            return true;
+        }
+        if (ent != NULL && ent->cd != NULL) {
+            if (!resolve_const_ref(s, e, ent->cd)) {
+                return false;
+            }
+            *out = make_real(ent->cd->type_id);
             return true;
         }
         {
@@ -4158,6 +4237,7 @@ static bool resolve_const_ref(Sema *s, Expr *e, ConstDecl *cd) {
         return false;
     }
     e->is_const = true;
+    e->const_ref = cd;
     e->const_kind = cd->value_kind;
     e->resolved_type = cd->type_id;
     if (cd->value_kind == CONST_INT) {
@@ -4287,8 +4367,6 @@ static bool contract_prewalk(Sema *s, FunctionDecl *fn, Expr *e,
         return contract_prewalk(s, fn, e->u.group.inner, function_clause,
                                 is_ensures);
     case EX_VAR: {
-        TypeId ty;
-        uint32_t slot;
         if (function_clause && ident_eq_cstr(e->u.var.name, "result", 6)) {
             if (!is_ensures) {
                 diag_set(s->diag, E0333, e->span.offset,
@@ -4311,13 +4389,24 @@ static bool contract_prewalk(Sema *s, FunctionDecl *fn, Expr *e,
             e->u.var.name = synth_ident(s, "result", 0);
             return true;
         }
-        if (lookup_local(s, e->u.var.name, &ty, &slot)) {
-            if (!contract_type_ok(s, ty)) {
-                diag_set(s->diag, E0333, e->span.offset,
-                         "contract expressions support only bool and integer values");
-                return false;
+        {
+            ScopeEntry *ent = lookup_scope_value(s, e->u.var.name);
+            if (ent != NULL && ent->cd == NULL) {
+                if (!contract_type_ok(s, ent->type)) {
+                    diag_set(s->diag, E0333, e->span.offset,
+                             "contract expressions support only bool and integer values");
+                    return false;
+                }
+                return true;
             }
-            return true;
+            if (ent != NULL && ent->cd != NULL) {
+                if (!contract_type_ok(s, ent->cd->type_id)) {
+                    diag_set(s->diag, E0333, e->span.offset,
+                             "contract expressions support only bool and integer values");
+                    return false;
+                }
+                return true;
+            }
         }
         {
             ConstDecl *cd = const_lookup(s, e->u.var.name);
@@ -4583,15 +4672,48 @@ static bool check_local_decl(Sema *s, Stmt *st) {
     return true;
 }
 
+static bool check_const_stmt(Sema *s, Stmt *st) {
+    ConstDecl *cd = st->u.const_stmt.decl;
+    TypeKind k;
+    if (cd == NULL) {
+        internal_error_fatal("missing block constant declaration");
+    }
+    if (!resolve_type(s, &cd->type, false)) {
+        return false;
+    }
+    k = type_kind(s, cd->type.resolved);
+    if (k == TY_VOID) {
+        diag_set(s->diag, E0319, cd->type.span.offset, NULL);
+        return false;
+    }
+    if (!(k == TY_BOOL || typekind_is_integer(k) || k == TY_STR)) {
+        diag_set(s->diag, E0352, cd->type.span.offset,
+                 "constant type must be bool, integer, or str");
+        return false;
+    }
+    cd->type_id = cd->type.resolved;
+    if (scope_find_current(s, cd->name) != NULL) {
+        diag_set(s->diag, E0302, cd->name_offset, NULL);
+        return false;
+    }
+    scope_add_const(s, &s->scopes[s->scope_count - 1], cd->name,
+                    cd->type_id, cd);
+    cd->eval_state = 0;
+    return eval_const_decl(s, cd);
+}
+
 static bool check_var_for_target(Sema *s, Expr *var, TypeId *out_type,
                                  uint32_t *out_slot) {
     TypeId ty;
     uint32_t slot;
+    ScopeEntry *ent;
     if (var->kind != EX_VAR) {
         internal_error_fatal("bad lvalue base expression");
     }
-    if (!lookup_local(s, var->u.var.name, &ty, &slot)) {
-        if (const_lookup(s, var->u.var.name) != NULL) {
+    ent = lookup_scope_value(s, var->u.var.name);
+    if (ent == NULL || ent->cd != NULL) {
+        if ((ent != NULL && ent->cd != NULL) ||
+            const_lookup(s, var->u.var.name) != NULL) {
             diag_set(s->diag, E0352, var->u.var.name.offset,
                      "cannot assign to constant");
         } else if (function_name_any(s, var->u.var.name)) {
@@ -4601,6 +4723,8 @@ static bool check_var_for_target(Sema *s, Expr *var, TypeId *out_type,
         }
         return false;
     }
+    ty = ent->type;
+    slot = ent->slot;
     var->local_slot = slot;
     set_real(var, ty);
     *out_type = ty;
@@ -4851,13 +4975,20 @@ static bool check_match(Sema *s, Stmt *st) {
                                              : st->u.match_s.kw_offset, NULL);
         return false;
     }
-    if (!lookup_local(s, scr->u.var.name, &sty, &sslot)) {
-        if (function_name_any(s, scr->u.var.name)) {
-            diag_set(s->diag, E0316, scr->u.var.name.offset, NULL);
-        } else {
-            diag_set(s->diag, E0301, scr->u.var.name.offset, NULL);
+    {
+        ScopeEntry *ent = lookup_scope_value(s, scr->u.var.name);
+        if (ent == NULL || ent->cd != NULL) {
+            if (ent != NULL && ent->cd != NULL) {
+                diag_set(s->diag, E0326, scr->span.offset, NULL);
+            } else if (function_name_any(s, scr->u.var.name)) {
+                diag_set(s->diag, E0316, scr->u.var.name.offset, NULL);
+            } else {
+                diag_set(s->diag, E0301, scr->u.var.name.offset, NULL);
+            }
+            return false;
         }
-        return false;
+        sty = ent->type;
+        sslot = ent->slot;
     }
     scr->local_slot = sslot;
     set_real(scr, sty);
@@ -4999,6 +5130,8 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
         return true;
     case ST_LOCAL:
         return check_local_decl(s, st);
+    case ST_CONST:
+        return check_const_stmt(s, st);
     case ST_IF: {
         size_t pre_len;
         uint8_t *pre_snap;

@@ -1,0 +1,8 @@
+// test: e0301_block_const_forward
+// expect-error: E0301
+// expect-error-span: 5:20-5:21
+i32 main() {
+    const X: i32 = Y;
+    const Y: i32 = 2;
+    return X;
+}

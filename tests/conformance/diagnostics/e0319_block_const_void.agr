@@ -1,0 +1,7 @@
+// test: e0319_block_const_void
+// expect-error: E0319
+// expect-error-span: 5:14-5:18
+i32 main() {
+    const X: void = 1;
+    return 0;
+}

@@ -18,7 +18,7 @@ authoritative and this file is defective. Terminal spellings are defined in
   | top-level item | `struct` starts `struct_decl`; `enum` starts `enum_decl`; `extern` starts `extern_decl`; `drop` starts `drop_decl`; `const` starts `const_decl`; `builtin_type`, `&`, `IDENT IDENT` or other type-start identifier shapes start `function_decl`; any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
   | after function `)` | zero or more `requires`/`ensures` clauses (`contract_clause`) precede the body block |
   | after while `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
-  | block item | a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `match`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
+  | block item | `const` starts `const_decl`; a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `match`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
   | statement (non-block body of `if`/`while`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204` |
   | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; other `IDENT` is an identifier expression; integer/float/string/bool literals and `(` select themselves |
   | unary expression | leading `-`, `!`, `~`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
@@ -55,8 +55,9 @@ authoritative and this file is defective. Terminal spellings are defined in
   `else` whose controlled statement is another `if_stmt`; there is no separate
   `elif` form.
 * The block `{ ... }` is a statement and a controlled statement. A declaration
-  is a `block_item` only; it cannot be the unbraced body of `if` or `while`, or
-  an unbraced match arm body.
+  (`local_decl` or `const_decl`) is a `block_item` only; it cannot be the
+  unbraced body of `if`, `else`, `while`, or `for`, or an unbraced match arm
+  body.
 * A `match` statement is a statement, not an expression. Its scrutinee is an
   expression syntactically; sema requires it to be a local enum variable
   (§03.11). Match arms are separated only by the end of their `statement`; no
@@ -117,7 +118,7 @@ builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
 
 ```ebnf
 block          = "{" , { block_item } , "}" ;
-block_item     = statement | local_decl ;
+block_item     = statement | local_decl | const_decl ;
 statement      = block | if_stmt | while_stmt | match_stmt | return_stmt
                | break_stmt | continue_stmt | assign_stmt | expr_stmt
                | empty_stmt ;
@@ -150,8 +151,10 @@ empty_stmt     = ";" ;
 * `return` has an optional expression syntactically; the presence/absence is
   checked against the function's return type in sema (`E0308`, §03.4).
 * A local declaration is only allowed directly inside a block (`block_item`).
-  It is not allowed as the unbraced body of `if`/`while` or as an unbraced
-  match-arm body (`E0204`).
+  It is not allowed as the unbraced body of `if`/`else`/`while`/`for` or as an
+  unbraced match-arm body (`E0204`). A block-scope constant (`const_decl`) is
+  likewise allowed only as a `block_item` (not a statement, unbraced body, or
+  `for` initializer; §06.13).
 * A `match` arm body is a `statement`; use a block for multiple statements.
   Arms are written without separators: `Pattern => statement Pattern =>
   statement`. The `}` ends the match. Zero arms parse; sema then reports
@@ -300,8 +303,9 @@ The parser requires a specific token, keyword, type, or identifier and the
 next token is different (including EOF). The message MAY name the required
 token. Cases include:
 
-* missing `;` at the end of `local_decl`, `assign_stmt`, `expr_stmt`,
-  `return_stmt`, `break_stmt`, or `continue_stmt`; e.g. `return 0 }` ->
+* missing `;` at the end of `local_decl`, `const_decl`, `assign_stmt`,
+  `expr_stmt`, `return_stmt`, `break_stmt`, or `continue_stmt`;
+  e.g. `return 0 }` ->
   `E0202` at `}` (expected `;`);
 * missing `)` after a call argument list, parameter list, condition, or match
   scrutinee;
@@ -344,16 +348,19 @@ A declaration form appears where it is not permitted:
 1. **Global variable:** at top level, `type identifier` followed by `=` or `;`
    (e.g. `i32 x = 1;`). Reported at the identifier. Only functions,
    `struct`/`enum`/`drop`/`extern`, and `const` declarations may appear at top
-   level. A `const` declaration inside a block is also `E0204` at `const`.
+   level. A `const` declaration inside a block is accepted as a `block_item`
+   (§06.13); `const` in a non-block statement position (an unbraced body,
+   `for` initializer, or standalone statement) is rejected as below.
 2. **Function prototype / bodyless function:** at top level, after
    `type identifier ( ... )`, the next token is `;` instead of `{`. Reported
    at the `;`. Function prototypes are not in M1; every function has a body.
 3. **Nested function:** inside a block, `type identifier` is followed by `(`
    rather than `=`. Reported at the identifier.
 4. **Declaration as unbraced body:** in the statement position that is the
-   unbraced body of `if`, `else`, `while`, or a match arm, a declaration
-   (`local_decl` shape or `struct`/`enum`) appears. Reported at the first token
-   of the declaration. Wrap the declaration in `{ ... }`.
+   unbraced body of `if`, `else`, `while`, `for`, or a match arm, a declaration
+   (`local_decl` or `const_decl` shape, `struct`/`enum`, or other declaration
+   keyword) appears. Reported at the first token of the declaration. Wrap the
+   declaration in `{ ... }`.
 
 ### `E0205` — limit exceeded
 
@@ -455,9 +462,11 @@ Other productions are extended in place:
 
 Lookahead for `is_local_decl_start` skips balanced `[...]` type-argument and
 array-suffix token groups (`IDENT IDENT`, `Option[i32] x = ...`,
-`i32[4] a = ...`). `for` is recognized wherever a statement may begin, and a
-local declaration in a `for` initializer is allowed only in the initializer
-position (an unbraced `for` body declaration is still `E0204`).
+`i32[4] a = ...`). `const` is a distinct keyword token handled before the
+identifier/local-declaration shapes in block item position. `for` is recognized
+wherever a statement may begin, and a local declaration in a `for` initializer
+is allowed only in the initializer position (`const` is not accepted in a `for`
+initializer; unbraced `for` body declarations are still `E0204`).
 
 ## §02.8 Production safety grammar additions (M6)
 
@@ -492,22 +501,24 @@ postfix_expr   = primary_expr ,
   interleaved with `.`/`[`; `x?` and `f()?` are valid, `?` alone is not an
   expression (§04.19).
 
-## §02.11 Module constants (deferred declarations)
+## §02.11 Constants (module-scope and block-scope)
 
-The deferred declarations feature adds one top-level production without
-renaming or removing existing productions:
+The constants feature uses one production, available both at top level and as
+a `block_item`, without renaming or removing existing productions:
 
 ```ebnf
 top_decl   = function_decl | extern_decl | struct_decl | enum_decl
            | drop_decl | const_decl ;
+block_item = statement | local_decl | const_decl ;
 const_decl = "const" , identifier , ":" , type , "=" , expression , ";" ;
 ```
 
 * `const` is a reserved keyword (§01.5). At top level it always starts a
-  `const_decl`; inside a block or in any other statement position it is
-  `E0204` at `const` (`const` is a declaration, not a statement). A missing
-  `:`, `=`, or `;` is `E0202` at the offending token; a missing initializer
-  expression is `E0203`.
+  `const_decl`; in a block item position it starts a block-scope `const_decl`;
+  in any other statement position (unbraced body, `for` initializer, or
+  standalone statement) it is `E0204` at `const` (`const` is a declaration,
+  not a statement). A missing `:`, `=`, or `;` is `E0202` at the offending
+  token; a missing initializer expression is `E0203`.
 * The constant type is required (no inference) and must name one of the
   built-in Copy scalar value types `bool`, `i32`, `i64`, `u32`, `u64`, or
   `str` (§06.13). `void` is `E0319`; a reference type `&T`/`&mut T` is
@@ -515,14 +526,16 @@ const_decl = "const" , identifier , ":" , type , "=" , expression , ";" ;
   type's first token. Unknown type names are `E0303`.
 * The initializer is a constant expression over literals, parentheses,
   unary `-`/`!`/`~`, binary arithmetic/bitwise/shift/comparison/equality/
-  logical operators, `as` integer/bool casts, and references to other
-  module constants (including imported constants). Calls, fields, indexing,
-  arrays, structs/enums, constructors, borrows, dereferences, `?`, and
-  `spawn` are rejected with `E0352` at the offending construct (§04.21,
-  §06.13).
-* Mutable global variables (`type name = expr;`), non-extern function
-  prototypes, and block-scope constants remain deferred (`E0204`); only
-  immutable compile-time module constants are accepted.
+  logical operators, `as` integer/bool casts, and references to visible
+  constants: module constants (including imported constants, any order) and,
+  inside a block, earlier block constants in the same or enclosing blocks
+  (self-reference is a cycle; later block constants are not in scope). Calls,
+  fields, indexing, arrays, structs/enums, constructors, borrows,
+  dereferences, `?`, `spawn`, and local/parameter references are rejected with
+  `E0352` at the offending construct (§04.21, §06.13).
+* Mutable global variables (`type name = expr;`) and non-extern function
+  prototypes remain deferred (`E0204`); only immutable compile-time constants
+  (module-scope and block-scope) are accepted.
 
 ## §02.12 Floating-point grammar additions
 

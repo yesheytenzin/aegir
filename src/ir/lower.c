@@ -1414,6 +1414,8 @@ static void lower_stmt(Lower *l, Stmt *st) {
     case ST_UNCHECKED:
         lower_stmt(l, st->u.unchecked_s.body);
         break;
+    case ST_CONST:
+        break;
     case ST_EMPTY:
         break;
     }

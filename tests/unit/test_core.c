@@ -1653,6 +1653,76 @@ static void test_constants(void) {
                           (size_t)(strstr("const X: i32 = 2147483648;\n",
                                           "2147483648") -
                                    "const X: i32 = 2147483648;\n")));
+
+    {
+        const char *block_src =
+            "i32 main() {\n"
+            "    const B: i32 = 21 * 2;\n"
+            "    { const B: i32 = 7; if (B != 7) { return 1; } }\n"
+            "    return B;\n"
+            "}\n";
+        const char *block_nonconst_src =
+            "i32 main() {\n"
+            "    i32 x = 1;\n"
+            "    const X: i32 = x;\n"
+            "    return 0;\n"
+            "}\n";
+        const char *block_cycle_src =
+            "i32 main() {\n"
+            "    const X: i32 = X;\n"
+            "    return 0;\n"
+            "}\n";
+        const char *block_forward_src =
+            "i32 main() {\n"
+            "    const X: i32 = Y;\n"
+            "    const Y: i32 = 2;\n"
+            "    return X;\n"
+            "}\n";
+        const char *block_dup_src =
+            "i32 main() {\n"
+            "    const X: i32 = 1;\n"
+            "    const X: i32 = 2;\n"
+            "    return 0;\n"
+            "}\n";
+        const char *block_overflow_src =
+            "i32 main() {\n"
+            "    const X: i32 = 2147483647 + 1;\n"
+            "    return 0;\n"
+            "}\n";
+        m = compile_text_module(block_src, "unit_block_constants_ok.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            CHECK(bc_verify(m, &err));
+            CHECK(optimize_module(m, 2, true, &stats, &err));
+            CHECK(bc_verify(m, &err));
+            vr = vm_run(m);
+            CHECK(!vr.trapped && vr.exit_value == 42);
+            destroy_text_module(m);
+        }
+        CHECK(check_text_diag(block_nonconst_src,
+                              "unit_block_const_nonconst.agr", E0352,
+                              (size_t)(strstr(block_nonconst_src, "x;\n"
+                                              "    return") -
+                                       block_nonconst_src)));
+        CHECK(check_text_diag(block_cycle_src,
+                              "unit_block_const_cycle.agr", E0352,
+                              (size_t)(strstr(block_cycle_src, "X;\n"
+                                              "    return") -
+                                       block_cycle_src)));
+        CHECK(check_text_diag(block_forward_src,
+                              "unit_block_const_forward.agr", E0301,
+                              (size_t)(strstr(block_forward_src, "Y;\n"
+                                              "    const Y") -
+                                       block_forward_src)));
+        CHECK(check_text_diag(block_dup_src,
+                              "unit_block_const_dup.agr", E0302,
+                              (size_t)(strstr(block_dup_src, "X: i32 = 2") -
+                                       block_dup_src)));
+        CHECK(check_text_diag(block_overflow_src,
+                              "unit_block_const_overflow.agr", E0352,
+                              (size_t)(strstr(block_overflow_src, "+ 1") -
+                                       block_overflow_src)));
+    }
 }
 
 static void test_string_ops(void) {

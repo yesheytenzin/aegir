@@ -2801,6 +2801,7 @@ static void exec_ensures_stmt(Verifier *v, FunctionDecl *fn, Stmt *st,
                           done);
         return;
     case ST_EMPTY:
+    case ST_CONST:
         return;
     case ST_LOCAL:
         for (i = 0; i < active->n; i++) {
@@ -3139,6 +3140,7 @@ static void exec_loop_body_stmt(Verifier *v, FunctionDecl *fn, Stmt *st,
                             cont);
         return;
     case ST_EMPTY:
+    case ST_CONST:
         return;
     case ST_LOCAL:
         for (i = 0; i < active->n; i++) {
@@ -3503,6 +3505,7 @@ static void collect_loops_stmt(ExtractCtx *x, FunctionDecl *fn,
         collect_loops_stmt(x, fn, ent, st->u.unchecked_s.body, active);
         return;
     case ST_EMPTY:
+    case ST_CONST:
         return;
     case ST_LOCAL:
         for (i = 0; i < active->n; i++) {
@@ -4203,6 +4206,7 @@ static void walk_calls_stmt(ExtractCtx *x, FunctionDecl *caller,
         walk_calls_stmt(x, caller, ent, active, st->u.unchecked_s.body);
         return;
     case ST_EMPTY:
+    case ST_CONST:
         return;
     case ST_LOCAL:
         for (i = 0; i < active->n; i++) {
