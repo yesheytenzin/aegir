@@ -609,8 +609,8 @@ pub i64 sema_resolve_concrete(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut
     return ty;
 }
 
-pub i64 sema_subst_resolve(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
-    ft, &mut ListTab lt, &mut AstTab at, i64 ty, buf mapbuf, i64 off) {
+pub i64 sema_subst_resolve(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
+    FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 ty, buf mapbuf, i64 off) {
     i64 k = type_kind(tyt, ty);
     if (k == 17) {
         i64 row = type_base(tyt, ty);
@@ -963,9 +963,9 @@ pub i64 sema_instantiate_type(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut
     return tyid;
 }
 
-pub bool sema_symbolic_satisfies_trait(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
-    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 impl_row, i64 arg_ty, i64 want_name, i64
-    off, i64 depth) {
+pub bool sema_symbolic_satisfies_trait(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab
+    st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 impl_row, i64 arg_ty, i64 want_name,
+    i64 off, i64 depth) {
     if (depth > 32) {
         sema_fail(tt, at, off, "E0367", "recursive trait constraint");
         return false;
@@ -1043,8 +1043,9 @@ pub bool sema_symbolic_satisfies_trait(&mut StrTab ss, &TokTab tt, &mut TypeTab 
     return false;
 }
 
-pub bool sema_validate_target_bounds(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
-    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 impl_row, i64 ty, i64 off, i64 depth) {
+pub bool sema_validate_target_bounds(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab
+    st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 impl_row, i64 ty, i64 off, i64 depth)
+    {
     if (depth > 32) {
         sema_fail(tt, at, off, "E0367", "recursive trait constraint");
         return false;
@@ -1208,7 +1209,8 @@ pub void sema_ref_init(&mut SemaCtx sc) {
     slot_store[i64](sc.loop_lim, 0, 0);
 }
 
-pub void sema_borrow_add(&mut SemaCtx sc, i64 slot, i64 is_mut, i64 is_lex, i64 lex_depth, i64 is_match) {
+pub void sema_borrow_add(&mut SemaCtx sc, i64 slot, i64 is_mut, i64 is_lex, i64 lex_depth, i64
+    is_match) {
     i64 n = slot_load[i64](sc.borrows, 0);
     i64 id = slot_load[i64](sc.borrows, 1);
     slot_store[i64](sc.borrows, 1, id + 1);
@@ -1626,8 +1628,8 @@ pub bool sema_check_call_arg(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut 
     return sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, arg, want, "E0306");
 }
 
-pub bool sema_check_expr(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
-    ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 want, str ecode) {
+pub bool sema_check_expr(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
+    FuncTab ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 want, str ecode) {
     if (at.err != 0) {
         return false;
     }
@@ -1688,8 +1690,8 @@ pub bool sema_check_expr(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Stru
     return at.err == 0;
 }
 
-pub void sema_coerce(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
-    &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 target, str ecode) {
+pub void sema_coerce(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
+    ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 target, str ecode) {
     i64 k = node_kind(at, node);
     if (k == 1) {
         i64 val = node_a(at, node);
@@ -1745,8 +1747,8 @@ pub void sema_coerce(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTa
     }
 }
 
-pub bool sema_check_field_literal(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
-    FuncTab ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 tyid) {
+pub bool sema_check_field_literal(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 tyid) {
     i64 names_start = node_c(at, node);
     i64 vals_start = node_a(at, node);
     i64 offs_start = node_d(at, node);
@@ -3393,8 +3395,8 @@ pub bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut S
     return false;
 }
 
-pub bool sema_match(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
-    &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node) {
+pub bool sema_match(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
+    ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node) {
     i64 scrut = node_a(at, node);
     if (node_kind(at, scrut) != 4) {
         i64 diag_off = node_off(at, scrut);
@@ -3577,8 +3579,8 @@ pub bool sema_match(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab
     return true;
 }
 
-pub bool sema_stmt_inner(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
-    ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node) {
+pub bool sema_stmt_inner(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
+    FuncTab ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node) {
     if (at.err != 0) {
         return false;
     }
@@ -3975,8 +3977,8 @@ pub bool sema_ffi_type_ok(&mut TypeTab tyt, &mut StructTab st, i64 ty, i64 allow
     return false;
 }
 
-pub bool sema_extern(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
-    &mut ListTab lt, &mut AstTab at, i64 fi) {
+pub bool sema_extern(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
+    ft, &mut ListTab lt, &mut AstTab at, i64 fi) {
     i64 ret = slot_load[i64](ft.ret, fi);
     if (!sema_ffi_type_ok(tyt, st, ret, 1)) {
         i64 diag_off = span_sub(ast_meta_get(at.retoff, fi));
@@ -3999,8 +4001,8 @@ pub bool sema_extern(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTa
     return true;
 }
 
-pub bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
-    &mut ListTab lt, &mut AstTab at, i64 fi) {
+pub bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
+    ft, &mut ListTab lt, &mut AstTab at, i64 fi) {
     i64 ret = slot_load[i64](ft.ret, fi);
     if (ret != 0) {
         if (!sema_type_ok_value(tyt, ret, 1)) {
@@ -4373,8 +4375,8 @@ pub bool sema_trait_cycle_dfs(&mut TypeTab tyt, i64 row, buf state, &TokTab tt, 
     return true;
 }
 
-pub bool sema_generics_validate(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
-    FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+pub bool sema_generics_validate(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 ntr = gen_state_get(tyt, 5);
     i64 i = 0;
     while (i < ntr) {
@@ -4656,8 +4658,8 @@ pub bool sema_generics_validate(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &m
     return true;
 }
 
-pub i64 sema_clone_targs(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
-    ft, &mut ListTab lt, &mut AstTab at, i64 packed, buf mapbuf) {
+pub i64 sema_clone_targs(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
+    FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 packed, buf mapbuf) {
     if (packed < 0) {
         return 0 - 1;
     }
@@ -4713,8 +4715,8 @@ pub i64 sema_clone_node_list(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut 
     return ns;
 }
 
-pub i64 sema_clone_clauses(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
-    ft, &mut ListTab lt, &mut AstTab at, i64 cstart, i64 ccount, buf mapbuf) {
+pub i64 sema_clone_clauses(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
+    FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 cstart, i64 ccount, buf mapbuf) {
     buf tmp = buf_new();
     i64 i = 0;
     while (i < ccount) {
@@ -4752,8 +4754,8 @@ pub i64 sema_clone_contracts(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut 
     return ast_add(at, 34, goff, nstart, ccount, 0, 0, 0, 0, 0, 0, 0);
 }
 
-pub i64 sema_clone_node(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
-    ft, &mut ListTab lt, &mut AstTab at, i64 n, buf mapbuf) {
+pub i64 sema_clone_node(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
+    FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 n, buf mapbuf) {
     if (n < 0) {
         return n;
     }
@@ -5131,9 +5133,9 @@ pub i64 sema_instantiate_func(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut
     return fi;
 }
 
-pub i64 sema_instantiate_method(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
-    FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 impl_row, i64 tmpl_mfi, i64 recv_ty, buf bind,
-    buf margs, i64 nmargs, i64 site_off) {
+pub i64 sema_instantiate_method(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 impl_row, i64 tmpl_mfi, i64 recv_ty, buf
+    bind, buf margs, i64 nmargs, i64 site_off) {
     i64 impl_tp_start = gen_im_get(tyt, impl_row, 3);
     i64 impl_tp_count = gen_im_get(tyt, impl_row, 4);
     i64 meth_tp_start = gen_fnmeta_get(tyt, tmpl_mfi, 1);
@@ -5275,8 +5277,8 @@ pub i64 sema_instantiate_method(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &m
     return fi;
 }
 
-pub bool sema_resolve_function_sig(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
-    FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 fi) {
+pub bool sema_resolve_function_sig(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
+    &mut FuncTab ft, &mut ListTab lt, &mut AstTab at, i64 fi) {
     i64 old_ret = slot_load[i64](ft.ret, fi);
     i64 ret_off = span_sub(ast_meta_get(at.retoff, fi));
     i64 new_ret = sema_resolve_concrete(ss, tt, tyt, st, ft, lt, at, old_ret, ret_off);
@@ -5300,8 +5302,8 @@ pub bool sema_resolve_function_sig(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt,
     return true;
 }
 
-pub i64 sema_program(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
-    &mut ListTab lt, &mut AstTab at) {
+pub i64 sema_program(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
+    ft, &mut ListTab lt, &mut AstTab at) {
     /* Register destructors first so aggregate field checks see drop-managed
      * target types regardless of source declaration order. */
     i64 dfi = 0;

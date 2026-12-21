@@ -86,8 +86,8 @@ pub void module_error(str path, str msg) {
 }
 
 // Load, lex, resolve imports, and parse one module. Returns 0 or -1.
-pub i64 load_module(str path, str entry_dir, str stdlib_root, i64 depth, &mut ModTab mt, &mut StrTab ss,
-    &mut TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab lt, &mut
+pub i64 load_module(str path, str entry_dir, str stdlib_root, i64 depth, &mut ModTab mt, &mut StrTab
+    ss, &mut TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab lt, &mut
     AstTab at) {
     if (path_state(mt, path) >= 0) {
         return 0;

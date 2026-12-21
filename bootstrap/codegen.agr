@@ -166,8 +166,8 @@ pub void cg_lvalue(&mut TypeTab tyt, &mut StructTab st, &mut AstTab at, i64 node
     print_i64(fidx);
 }
 
-pub buf cg_eval_args(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab
-    lt, &mut AstTab at, &mut CgCtx cg, i64 node) {
+pub buf cg_eval_args(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut
+    ListTab lt, &mut AstTab at, &mut CgCtx cg, i64 node) {
     i64 start = node_a(at, node);
     i64 n = node_b(at, node);
     buf ids = buf_new();
@@ -682,7 +682,8 @@ pub void cg_emit_drop_temp(&mut TypeTab tyt, &mut StructTab st, i64 tid, i64 ty)
     print_str(");\n");
 }
 
-pub void cg_emit_drop_pointer(&mut CgCtx cg, &mut TypeTab tyt, &mut StructTab st, i64 rtid, i64 ty) {
+pub void cg_emit_drop_pointer(&mut CgCtx cg, &mut TypeTab tyt, &mut StructTab st, i64 rtid, i64 ty)
+    {
     i64 dfn = struct_drop_fn(st, ty);
     if (dfn < 0) {
         return;
@@ -741,8 +742,8 @@ pub void cg_emit_all_drops(&mut CgCtx cg, &mut StructTab st, &mut TypeTab tyt) {
     cg_emit_drops_to(cg, st, tyt, 0);
 }
 
-pub i64 cg_field_read(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab
-    lt, &mut AstTab at, &mut CgCtx cg, i64 node) {
+pub i64 cg_field_read(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut
+    ListTab lt, &mut AstTab at, &mut CgCtx cg, i64 node) {
     i64 base = node_a(at, node);
     i64 bty = node_ty(at, base);
     i64 fidx = node_b(at, node);
@@ -775,8 +776,8 @@ pub i64 cg_field_read(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut 
     return r;
 }
 
-pub i64 cg_expr(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab lt,
-    &mut AstTab at, &mut CgCtx cg, i64 node) {
+pub i64 cg_expr(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab
+    lt, &mut AstTab at, &mut CgCtx cg, i64 node) {
     i64 k = node_kind(at, node);
     if (k == 1) {
         i64 val = node_a(at, node);
@@ -1490,8 +1491,8 @@ pub void cg_emit_ensures(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &m
     }
 }
 
-pub void cg_emit_while_checks(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut
-    ListTab lt, &mut AstTab at, &mut CgCtx cg, i64 cstart, i64 ccount, i64 clabel, i64 step) {
+pub void cg_emit_while_checks(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
+    &mut ListTab lt, &mut AstTab at, &mut CgCtx cg, i64 cstart, i64 ccount, i64 clabel, i64 step) {
     i64 ci = 0;
     while (ci < ccount) {
         i64 cn = list_get(lt, cstart + ci);
@@ -1551,8 +1552,8 @@ pub void cg_emit_while_checks(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab s
     }
 }
 
-pub void cg_stmt_impl(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab
-    lt, &mut AstTab at, &mut CgCtx cg, i64 node) {
+pub void cg_stmt_impl(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut
+    ListTab lt, &mut AstTab at, &mut CgCtx cg, i64 node) {
     i64 k = node_kind(at, node);
     if (k == 20) {
         i64 start = node_a(at, node);
@@ -2143,8 +2144,8 @@ pub void cg_stmt_impl(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut 
     }
 }
 
-pub void cg_stmt(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab lt,
-    &mut AstTab at, &mut CgCtx cg, i64 node) {
+pub void cg_stmt(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab
+    lt, &mut AstTab at, &mut CgCtx cg, i64 node) {
     cg.ddepth = cg.ddepth + 1;
     cg_stmt_impl(ss, tyt, st, ft, lt, at, cg, node);
     cg.ddepth = cg.ddepth - 1;
@@ -2380,8 +2381,8 @@ pub void cg_extern_signature(&mut StrTab ss, &mut TypeTab tyt, &mut FuncTab ft, 
     print_str(")");
 }
 
-pub void cg_function(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab
-    lt, &mut AstTab at, &mut CgCtx cg, i64 fi) {
+pub void cg_function(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut
+    ListTab lt, &mut AstTab at, &mut CgCtx cg, i64 fi) {
     i64 ret = slot_load[i64](ft.ret, fi);
     i64 pn = slot_load[i64](ft.pn, fi);
     i64 pfirst = slot_load[i64](ft.pfirst, fi);
@@ -2501,8 +2502,8 @@ pub bool cg_fn_skip(&mut TypeTab tyt, i64 fi) {
     return role == 2 || role == 4 || role == 5;
 }
 
-pub void cg_program(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab
-    lt, &mut AstTab at) {
+pub void cg_program(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut
+    ListTab lt, &mut AstTab at) {
     CgCtx cg = CgCtx {
         lend: buf_new(),
         lstep: buf_new(),

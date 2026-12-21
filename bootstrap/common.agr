@@ -565,7 +565,8 @@ pub i64 gen_bnd_get(&mut TypeTab tyt, i64 row, i64 col) {
     return slot_load[i64](tyt.gen.bnd, row * 2 + col);
 }
 
-pub i64 gen_tmpl_add(&mut TypeTab tyt, i64 kind, i64 name, i64 name_off, i64 tp_start, i64 tp_count) {
+pub i64 gen_tmpl_add(&mut TypeTab tyt, i64 kind, i64 name, i64 name_off, i64 tp_start, i64 tp_count)
+    {
     i64 row = gen_state_get(tyt, 2);
     i64 base = row * 9;
     buf_reserve(tyt.gen.tmpl, base + 9);
@@ -1359,8 +1360,8 @@ pub i64 span_sub(i64 packed) {
 }
 
 // AST node storage. `off` is the primary source byte offset of the node.
-pub i64 ast_add(&mut AstTab at, i64 kind, i64 off, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 ty, i64
-    s1, i64 s2) {
+pub i64 ast_add(&mut AstTab at, i64 kind, i64 off, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 ty,
+    i64 s1, i64 s2) {
     i64 idx = at.n;
     i64 slot = idx + 1;
     buf_reserve(at.kind, slot);
