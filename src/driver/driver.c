@@ -1166,7 +1166,7 @@ static int invoke_cc_link(const char *obj_path, const char *out_path,
     argv[n++] = xstrdup("-o");
     argv[n++] = xstrdup(out_path);
     argv[n] = NULL;
-    rc = run_process(argv);
+    rc = run_process_cwd(argv, tmpdir);
     for (i = 0; i < n; i++) {
         free(argv[i]);
     }
@@ -2551,30 +2551,18 @@ static int build_native(BuildOptions *bo, bool run_after,
             err_str("lang: error: cannot create output directory\n");
             goto done;
         }
-        {
-            const char *slash = strrchr(out_path, '/');
-            if (slash != NULL) {
-                size_t dlen = (size_t)(slash - out_path) + 1u;
-                size_t tail = strlen(slash + 1);
-                char *dirpart = (char *)xmalloc_or_fatal(dlen + 1u);
-                char *tmpname;
-                memcpy(dirpart, out_path, dlen);
-                dirpart[dlen] = '\0';
-                tmpname = (char *)xmalloc_or_fatal(dlen + 1u + tail + 16u);
-                sprintf(tmpname, "%s.%s.tmp.%ld", dirpart, slash + 1,
-                        (long)getpid());
-                out_tmp = tmpname;
-                free(dirpart);
-            } else {
-                size_t tail = strlen(out_path);
-                out_tmp = (char *)xmalloc_or_fatal(tail + 24u);
-                sprintf(out_tmp, "%s.tmp.%ld", out_path, (long)getpid());
-            }
+    }
+    if (tmpdir == NULL) {
+        tmpdir = make_temp_dir();
+        if (tmpdir == NULL) {
+            err_str("lang: error: cannot create temporary directory\n");
+            goto done;
         }
     }
+    out_tmp = path_join(tmpdir, "aegir_link_out");
     t0 = timing_now_ms();
-    rc = invoke_cc_link(cache_hit ? cache_obj : gen_obj, out_tmp, rt_lib,
-                        rt_src, bo->links, bo->nlinks, bo, tmpdir);
+    rc = invoke_cc_link(cache_hit ? cache_obj : gen_obj, "aegir_link_out",
+                        rt_lib, rt_src, bo->links, bo->nlinks, bo, tmpdir);
     timing_add(st, STAGE_LINK, t0);
     if (rc != 0) {
         if (rc == 127) {
@@ -2584,7 +2572,12 @@ static int build_native(BuildOptions *bo, bool run_after,
         }
         goto done;
     }
-    if (rename(out_tmp, out_path) != 0) {
+    if (run_after) {
+        if (rename(out_tmp, out_path) != 0) {
+            err_str("lang: error: cannot write output executable\n");
+            goto done;
+        }
+    } else if (!copy_binary_atomic(out_tmp, out_path)) {
         err_str("lang: error: cannot write output executable\n");
         goto done;
     }
