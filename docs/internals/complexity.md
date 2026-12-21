@@ -12,14 +12,14 @@ harness run the checks). Budget increases require explicit justification in
 | Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
 | Keywords | 29 | 31 | 31 | 40 | 40 |
-| Grammar productions | 61 | 63 | 63 | 82 | 82 |
+| Grammar productions | 61 | 63 | 63 | 83 | 83 |
 | Builtin functions | 22 | 34 | 39 | 43 | 43 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 74 | 74 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 75 | 75 |
 | Runtime traps (`R####`) | 10 | 14 | 14 | 14 | 14 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
 | Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 251 / 11 (262 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 253 / 10 (263 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -60,8 +60,8 @@ The deferred string-index/ordering slice accepts `s[i]` and `str` ordering
 comparisons with zero keyword/grammar/builtin/diagnostic/trap/warning/prelude
 budget change: it reuses `postfix_expr`/`relational_expr`, `E0344`/`E0314`,
 and `R0011`, adds one accepted feature row, and leaves interpolation/format
-macros in `deferred.string_index_ops`. Justification is recorded in
-`spec/budgets.toml`.
+specifiers in `deferred.string_index_ops` (completed by the format-specifier
+slice below). Justification is recorded in `spec/budgets.toml`.
 
 The string-interpolation slice accepts `$"..."` with literal chunks/brace
 escapes, `{expression}` placeholders, canonical print-style formatting for
@@ -72,7 +72,21 @@ length/allocation bounds. It adds two grammar productions
 bytecode opcode (`str_from`), and additive runtime helpers (`rt_format_*`/
 `rt_str_from_*`) with no keyword, builtin, diagnostic, trap, warning, or
 prelude budget change. `deferred.string_index_ops` shrinks to printf-style
-format macros/specifiers, and the bootstrap subset continues to exclude
+format macros/specifiers (completed by the format-specifier slice below), and
+the bootstrap subset continues to exclude interpolation. Justification is
+recorded in `spec/budgets.toml`.
+
+The string format-specifier slice accepts `{expr:spec}` placeholders with
+alignment (`<`/`>`/`^`), sign (`+`/`-`), zero/space padding, width `1..65535`,
+float precision `0..64`, integer radix/uppercase (`d`/`x`/`X`/`o`/`b`), float
+notation (`f`/`e`/`E`/`g`/`G`), canonical special values, single evaluation,
+and `R0013` bounds. It adds one grammar production (`format_spec`, total 83)
+and one compile diagnostic (`E0360` invalid format specifier, total 75) with
+no keyword, builtin, runtime trap, lint warning, or prelude budget change;
+bytecode stays v8 (`str_from` imm carries packed spec bits) and runtime ABI
+stays 5 with additive `rt_format_spec_*`/`rt_str_fmt_*` helpers. It adds
+`semantics.string_format_specifiers` and `diag.E0360` rows and removes
+`deferred.string_index_ops`; the bootstrap subset still excludes
 interpolation. Justification is recorded in `spec/budgets.toml`.
 
 The deferred loop-forms slice adds two keywords (`loop`, `do`), three grammar

@@ -739,10 +739,10 @@ note = "Internal invariant failure cannot be triggered by a conforming source pr
 
 [[feature]]
 id = "diag.E0101"
-summary = "Invalid character / invalid UTF-8 / raw NUL / raw control in string / single & or | / stray } in interpolated string"
+summary = "Invalid character / invalid UTF-8 / raw NUL / raw control in string / single & or | / stray } in interpolated string / invalid format-specifier byte"
 spec = ["09.2", "01.10", "01.12"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0101_invalid_char.agr", "tests/conformance/diagnostics/e0101_interpolation_stray_brace.agr"]
+tests = ["tests/conformance/diagnostics/e0101_invalid_char.agr", "tests/conformance/diagnostics/e0101_interpolation_stray_brace.agr", "tests/conformance/diagnostics/e0101_interpolation_format_char.agr"]
 status = "accepted"
 
 [[feature]]
@@ -803,10 +803,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0202"
-summary = "Expected token (delimiter, keyword, type, identifier, =, format specifier, etc.)"
+summary = "Expected token (delimiter, keyword, type, identifier, =, placeholder terminator, etc.)"
 spec = ["09.2", "02.7", "02.14"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0202_expected_token.agr", "tests/conformance/diagnostics/e0202_interpolation_format_spec.agr"]
+tests = ["tests/conformance/diagnostics/e0202_expected_token.agr", "tests/conformance/diagnostics/e0202_interpolation_expr.agr"]
 status = "accepted"
 
 [[feature]]
@@ -878,7 +878,7 @@ id = "diag.E0306"
 summary = "Wrong argument type (calls and unsupported interpolation value types)"
 spec = ["09.2", "03.3", "03.21"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0306_wrong_arg_type.agr", "tests/conformance/diagnostics/e0306_interpolation_type.agr", "tests/conformance/diagnostics/e0306_interpolation_void.agr", "tests/conformance/diagnostics/e0306_interpolation_array.agr"]
+tests = ["tests/conformance/diagnostics/e0306_wrong_arg_type.agr", "tests/conformance/diagnostics/e0306_interpolation_type.agr", "tests/conformance/diagnostics/e0306_interpolation_void.agr", "tests/conformance/diagnostics/e0306_interpolation_array.agr", "tests/conformance/diagnostics/e0306_interpolation_format_type.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2079,7 +2079,7 @@ spec = ["03.17", "04.18", "03.3", "04.7", "03.15", "04.17"]
 grammar_rules = []
 tests = ["tests/conformance/semantics/string_index.agr", "tests/conformance/semantics/string_ordering.agr", "tests/conformance/optimizer/string_ops_folding.agr", "tests/conformance/runtime/trap_string_index_oob.agr", "tests/conformance/runtime/trap_string_index_negative.agr", "tests/conformance/runtime/trap_string_index_empty.agr", "tests/conformance/diagnostics/e0344_string_index_base.agr", "tests/conformance/diagnostics/e0344_string_index_type.agr", "tests/conformance/diagnostics/e0344_string_index_i32.agr", "tests/conformance/diagnostics/e0344_string_index_assign.agr", "tests/conformance/diagnostics/e0314_string_order_mixed.agr", "tests/conformance/diagnostics/e0314_string_order_bool.agr"]
 status = "accepted"
-note = "VM/native/reference parity, optimizer literal folding, formatter round-trip, LSP hover, tree-sitter corpus, and unit coverage are in tests/run-tests.sh, tests/optimizer, tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, grammar/tree-sitter/test/corpus/string_ops.txt, and tests/unit/test_core.c. String interpolation is accepted (semantics.string_interpolation); printf-style format macros/specifiers remain deferred (deferred.string_index_ops)."
+note = "VM/native/reference parity, optimizer literal folding, formatter round-trip, LSP hover, tree-sitter corpus, and unit coverage are in tests/run-tests.sh, tests/optimizer, tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, grammar/tree-sitter/test/corpus/string_ops.txt, and tests/unit/test_core.c. String interpolation (semantics.string_interpolation) and format specifiers (semantics.string_format_specifiers) are accepted; no separate printf-style format macros are added."
 
 [[feature]]
 id = "semantics.string_interpolation"
@@ -2088,7 +2088,24 @@ spec = ["01.7", "01.12", "02.4", "02.14", "03.17", "03.21", "04.4", "04.21", "04
 grammar_rules = ["interpolated_string", "interpolation"]
 tests = ["tests/conformance/semantics/string_interpolation.agr", "tests/conformance/semantics/string_interpolation_escapes.agr", "tests/conformance/semantics/string_interpolation_eval_order.agr", "tests/conformance/optimizer/string_interpolation_folding.agr", "tests/conformance/runtime/trap_interpolation_overflow.agr"]
 status = "accepted"
-note = "VM/native/reference parity, exact scalar formatting and evaluation order/count, literal-only static lowering, constant conversion/concat optimizer folding (<=65535), formatter round-trip, LSP hover/definition/completion inside placeholders, tree-sitter grammar/queries/corpus (grammar/tree-sitter/test/corpus/string_interpolation.txt), and unit coverage are in tests/run-tests.sh, tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, tests/unit/test_core.c, and grammar/tree-sitter. Printf-style format macros/specifiers remain deferred (deferred.string_index_ops)."
+note = "VM/native/reference parity, exact scalar formatting and evaluation order/count, literal-only static lowering, constant conversion/concat optimizer folding (<=65535), formatter round-trip, LSP hover/definition/completion inside placeholders, tree-sitter grammar/queries/corpus (grammar/tree-sitter/test/corpus/string_interpolation.txt), and unit coverage are in tests/run-tests.sh, tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, tests/unit/test_core.c, and grammar/tree-sitter. Optional format specifiers are accepted under semantics.string_format_specifiers."
+
+[[feature]]
+id = "semantics.string_format_specifiers"
+summary = "Interpolation format specifiers {expr:spec}: optional align (< > ^), sign (+ -), zero/space padding, width 1..65535, float precision 0..64, integer radix/uppercase (d x X o b), float notation (f e E g G), typed compatibility E0360, single evaluation and R0013 bounds"
+spec = ["01.12", "02.14", "03.21", "04.22", "09.2"]
+grammar_rules = ["format_spec", "interpolation", "interpolated_string"]
+tests = ["tests/conformance/semantics/string_format_specifiers.agr", "tests/conformance/semantics/string_format_eval_order.agr", "tests/conformance/optimizer/string_format_folding.agr", "tests/conformance/runtime/trap_format_overflow.agr"]
+status = "accepted"
+note = "VM/native/reference parity, exact padding/sign/radix/precision/notation and special values, single-evaluation order, constant formatting optimizer folding (<=65535), formatter round-trip, LSP hover/definition/completion inside formatted placeholders, tree-sitter grammar/queries/corpus, and unit coverage are in tests/run-tests.sh, tests/optimizer, tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, tests/unit/test_core.c, and grammar/tree-sitter."
+
+[[feature]]
+id = "diag.E0360"
+summary = "Invalid interpolation format specifier (malformed syntax, width/precision range, flag combinations, or incompatible placeholder value type)"
+spec = ["09.2", "01.12", "02.14", "03.21", "04.22"]
+grammar_rules = ["format_spec"]
+tests = ["tests/conformance/diagnostics/e0360_format_unknown_type.agr", "tests/conformance/diagnostics/e0360_format_empty.agr", "tests/conformance/diagnostics/e0360_format_width_zero.agr", "tests/conformance/diagnostics/e0360_format_width_lead.agr", "tests/conformance/diagnostics/e0360_format_width_range.agr", "tests/conformance/diagnostics/e0360_format_precision_range.agr", "tests/conformance/diagnostics/e0360_format_precision_missing.agr", "tests/conformance/diagnostics/e0360_format_zero_align.agr", "tests/conformance/diagnostics/e0360_format_trailing.agr", "tests/conformance/diagnostics/e0360_format_type_mismatch.agr", "tests/conformance/diagnostics/e0360_format_precision_int.agr", "tests/conformance/diagnostics/e0360_format_sign_str.agr", "tests/conformance/diagnostics/e0360_format_zero_str.agr"]
+status = "accepted"
 
 [[feature]]
 id = "diag.E0354"
@@ -2179,15 +2196,6 @@ grammar_rules = []
 tests = []
 status = "deferred"
 note = "Lexical reference locals (memory.reference_locals) and non-escaping reference returns from reference parameters (memory.reference_returns) are accepted; reference struct fields/payloads and storing refs in aggregates remain rejected with E0327 because aggregate lifetime tracking is not implemented."
-
-[[feature]]
-id = "deferred.string_index_ops"
-summary = "String format macros/printf-style format specifiers (string indexing, ordering, and $\"...\" interpolation are now accepted)"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
-note = "String indexing s[i] and ordering comparisons < <= > >= on str (semantics.string_index_ops) and $\"...\" string interpolation (semantics.string_interpolation) are accepted; printf-style format macros/specifiers remain deferred."
 
 [[feature]]
 id = "packages.remote_sources"

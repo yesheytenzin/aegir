@@ -107,6 +107,7 @@ const char *diag_code_str(DiagCode code) {
     case E0357: return "E0357";
     case E0358: return "E0358";
     case E0359: return "E0359";
+    case E0360: return "E0360";
     }
     return "";
 }
@@ -188,6 +189,7 @@ const char *diag_base_message(DiagCode code) {
     case E0357: return "invalid defer statement";
     case E0358: return "invalid global declaration or use";
     case E0359: return "invalid function prototype";
+    case E0360: return "invalid format specifier";
     }
     return "";
 }

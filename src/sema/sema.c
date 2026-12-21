@@ -4051,6 +4051,29 @@ static bool synth_try(Sema *s, Expr *e, SType *out) {
     return true;
 }
 
+static bool validate_interp_format(Sema *s, TypeId ty, FormatSpec *fmt) {
+    FmtValueKind kind;
+    size_t bad = 0;
+    const char *detail = NULL;
+    if (!fmt->present) {
+        return true;
+    }
+    switch (type_kind(s, ty)) {
+    case TY_STR: kind = FMT_VAL_STR; break;
+    case TY_BOOL: kind = FMT_VAL_BOOL; break;
+    case TY_I32: case TY_I64: kind = FMT_VAL_SIGNED; break;
+    case TY_U32: case TY_U64: kind = FMT_VAL_UNSIGNED; break;
+    case TY_F32: case TY_F64: kind = FMT_VAL_FLOAT; break;
+    default:
+        return true;
+    }
+    if (!fmt_spec_validate_kind(fmt, kind, &bad, &detail)) {
+        diag_set(s->diag, E0360, bad, detail);
+        return false;
+    }
+    return true;
+}
+
 static bool synth(Sema *s, Expr *e, SType *out) {
     if (s->const_mode) {
         switch (e->kind) {
@@ -4241,6 +4264,7 @@ static bool synth(Sema *s, Expr *e, SType *out) {
             InterpPart *part = &e->u.interp.parts[i];
             Expr *pe;
             SType st;
+            TypeId actual = TID_INVALID;
             if (!part->is_expr) {
                 continue;
             }
@@ -4252,11 +4276,13 @@ static bool synth(Sema *s, Expr *e, SType *out) {
                 if (!check_expr(s, pe, TID_I32, E0306, SIZE_MAX)) {
                     return false;
                 }
+                actual = pe->resolved_type;
             } else if (st.kind == SK_FLOATLIT ||
                        st.kind == SK_UNTYPED_FLOAT) {
                 if (!check_expr(s, pe, TID_F64, E0306, SIZE_MAX)) {
                     return false;
                 }
+                actual = pe->resolved_type;
             } else if (st.kind == SK_REAL) {
                 TypeKind tk = type_kind(s, st.type);
                 if (!(tk == TY_STR || tk == TY_BOOL ||
@@ -4266,12 +4292,16 @@ static bool synth(Sema *s, Expr *e, SType *out) {
                              "interpolation requires a str, bool, integer, or float value");
                     return false;
                 }
-                if (!consume_value(s, pe)) {
-                    return false;
-                }
+                actual = st.type;
             } else {
                 diag_set(s->diag, E0306, pe->span.offset,
                          "interpolation requires a str, bool, integer, or float value");
+                return false;
+            }
+            if (!validate_interp_format(s, actual, &part->fmt)) {
+                return false;
+            }
+            if (st.kind == SK_REAL && !consume_value(s, pe)) {
                 return false;
             }
         }

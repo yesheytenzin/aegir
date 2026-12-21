@@ -265,16 +265,35 @@ i32 main() {
 * `eprint_str(str)`/`eprint_nl()` write to stderr unbuffered.
 * **String interpolation `$"..."`** (§01.12, §03.21, §04.22): literal text uses
   ordinary escapes; `{{`/`}}` emit literal braces; `{expr}` inserts one
-  expression. Supported values are `str`, `bool`, integers, and floats
-  formatted exactly like the matching `print_*` builtin (no specifiers/padding
-  and no quoting/escaping of `str` bytes); untyped literals default to
-  `i32`/`f64`; other types are `E0306` at the expression. Expressions evaluate
-  exactly once left-to-right. Literal-only interpolation folds to one static
-  `str`; dynamic interpolation allocates one fresh buffer per non-`str` value
-  and per append, trapping `R0013` if the result exceeds 65,535 bytes or
-  allocation/formatting fails. Interpolation is rejected in `const`
-  initializers (`E0352`) and contract clauses (`E0333`). Printf-style format
-  macros/specifiers remain deferred.
+  expression. Supported values are `str`, `bool`, integers, and floats;
+  without a format specifier they format exactly like the matching `print_*`
+  builtin (no quoting/escaping of `str` bytes). Untyped literals default to
+  `i32`/`f64`; other types are `E0306` at the expression.
+* **Format specifiers** inside placeholders: `{expr:spec}` with
+  `spec = [[align][sign][0][width][.precision][type]]` (§02.16):
+  * align `<` left, `>` right, `^` center (default right for numeric, left
+    for `str`/`bool`); space padding unless zero flag;
+  * sign `+` explicit leading `+` on nonnegative numerics, `-` default;
+  * zero flag `0` pads numerics with zeros after any sign (requires width);
+  * width `1..65535` (`max(width, len)`; core never truncated);
+  * precision `0..64` for floats (also requires a float value);
+  * integer types `d` decimal, `x`/`X` lower/upper hex, `o` octal, `b`
+    binary (negative signed prints `-` plus magnitude; no prefixes);
+  * float types `f` fixed, `e`/`E` scientific, `g`/`G` general (default
+    precision 6; no type + no precision = canonical `print_f*`; no type +
+    precision = general with N significant digits; specials always
+    `nan`/`inf`/`-inf`; `-0.0` keeps `-`);
+  * `str`/`bool` accept absent type or `s`; integers accept absent or
+    `d x X o b`; floats accept absent or `f e E g G`; incompatible or
+    malformed specifiers are `E0360` at the offending byte (invalid lexical
+    specifier byte such as space is `E0101`).
+  Expressions evaluate exactly once left-to-right and formatting follows
+  evaluation. Literal-only interpolation folds to one static `str`; default
+  non-`str` values and any formatted placeholder allocate one fresh exact
+  buffer, plus one per append, trapping `R0013` if the result exceeds 65,535
+  bytes or allocation/formatting fails. Interpolation is rejected in `const`
+  initializers (`E0352`) and contract clauses (`E0333`). There are no separate
+  printf-style format macros or print-prefix format overloads.
 * `buf_new()->buf`, `buf_reserve(buf,i64)->void` (negative `R0010`,
   overflow/OOM `R0013`), `buf_free(buf)->void`,
   `slot_get_opt[T](buf,i64,i64)->Option[T]`, `slot_try_push[T](buf,i64,i64,T)->i64`,
@@ -509,6 +528,5 @@ See `spec/03-types.md` §03.9, `spec/04-expressions.md` §04.14, and
 
 Still deferred: `goto`/general statement labels, `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, trait/interface
 constraints and methods, non-Copy generic collections, reference
-fields/payloads and aggregate reference storage, printf-style string format
-macros/specifiers, raw pointer/string/slice/callback FFI, ownership transfer,
+fields/payloads and aggregate reference storage, raw pointer/string/slice/callback FFI, ownership transfer,
 generic concurrency payloads, and scoped threads.

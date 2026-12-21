@@ -140,7 +140,7 @@ Remaining language gaps: generics/type parameters (and therefore prelude
 `stdlib/text::string`, `stdlib/collections`), reference fields/payloads and
 storing references in aggregates (`E0327`), module/block-scope constants
 (`const`; host `E0352`), floats, match extensions (`E0356` and non-variant
-patterns), string indexing/ordering (`E0344`/`E0314` subset-only), `$"..."` interpolation
+patterns), string indexing/ordering (`E0344`/`E0314` subset-only), `$"..."` interpolation/format specifiers
 (host-only; bootstrap rejects `$"` at the `$` byte), `loop`/`do ... while`
 statements and loop labels/labeled jumps (`loop`/`do` keywords are lexed and
 rejected subset-only with `E0201`), `defer` statements and `for` loop contracts
@@ -187,7 +187,7 @@ Remaining language gaps: generics/type parameters (and therefore prelude
 storing references in aggregates (`E0327`), module/block-scope constants
 (`const`; host `E0352`), floats, match extensions (`E0356` and non-variant
 patterns), string indexing/ordering (`E0344`/`E0314` subset-only), `$"..."` interpolation
-(host-only; bootstrap rejects `$"` at the `$` byte), `loop`/`do ... while`
+and format specifiers (host-only; bootstrap rejects `$"` at the `$` byte), `loop`/`do ... while`
 statements and loop labels/labeled jumps (`loop`/`do` keywords are lexed and
 rejected subset-only with `E0201`), `defer` statements and `for` loop contracts
 (host-only; bootstrap rejects them), valid `@repr(c)` attribute acceptance

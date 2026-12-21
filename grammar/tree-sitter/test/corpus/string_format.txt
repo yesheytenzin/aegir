@@ -1,0 +1,68 @@
+==================
+string interpolation format specifier
+==================
+i32 main() {
+    str s = $"a {n:04d} b";
+    return 0;
+}
+
+---
+
+(source_file
+  (top_decl
+    (function_decl
+      (type
+        (builtin_type))
+      (identifier)
+      (block
+        (local_decl
+          (type
+            (builtin_type))
+          (identifier)
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (interpolated_string
+                                      (interp_text)
+                                      (interpolation
+                                        (or_expr
+                                          (and_expr
+                                            (equality_expr
+                                              (relational_expr
+                                                (bit_or_expr
+                                                  (bit_xor_expr
+                                                    (bit_and_expr
+                                                      (shift_expr
+                                                        (additive_expr
+                                                          (multiplicative_expr
+                                                            (cast_expr
+                                                              (unary_expr
+                                                                (postfix_expr
+                                                                  (identifier))))))))))))))
+                                        (format_spec))
+                                      (interp_text))))))))))))))))
+        (return_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (int_literal)))))))))))))))))))

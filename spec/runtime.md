@@ -105,12 +105,19 @@ then `str`, pushes `i32`; traps `R0011` out of range), and `lt_str`/`le_str`/
 `gt_str`/`ge_str` (pop two `str`, push `bool`; bytewise unsigned lexicographic
 ordering); `eq_str`/`ne_str` retain string equality. These string opcodes never
 trap except `str_get` bounds and are never check-elided. String interpolation
-adds the appended opcode `str_from` (operand = source builtin TypeId `bool`,
-`i32`, `i64`, `u32`, `u64`, `f32`, or `f64`; imm = 0; pops that scalar and
-pushes `str` formatted with §04.4 canonical rules into one fresh exact-length
-buffer, trapping `R0013` on allocation failure). Literal-only interpolation
-lowers to a single `push_str`; dynamic interpolation lowers to `str_from` for
-non-`str` parts and `call_builtin` `str_concat` for left-to-right appends.
+adds the appended opcode `str_from` (operand = source builtin TypeId `str`,
+`bool`, `i32`, `i64`, `u32`, `u64`, `f32`, or `f64`; imm = packed
+`FormatSpec` bits or 0 for the canonical default; pops that value and pushes
+`str` formatted according to §04.22 into one fresh exact-length buffer,
+trapping `R0013` on allocation failure). The packed format-spec fields are
+alignment (bits 0–1), sign (2–3), zero flag (4), precision-present (5), width
+(6–21, 1..65535), precision (22–29, 0..64), and type (30–33, enum per
+`common/format.h`); bits 34–63 are zero. The verifier rejects reserved bits,
+invalid flag/range combinations, or a specifier incompatible with the source
+TypeId. Literal-only interpolation lowers to a single `push_str`; dynamic
+interpolation lowers to `str_from` for non-`str` parts (and for any explicit
+format specifier, including a `str` placeholder with a specifier), plus
+`call_builtin` `str_concat` for left-to-right appends.
 M2 instructions are
 `field_set_local` (local struct field store without
 copying), `field_set_ref` (field store through `&mut` reference), and `spawn`
@@ -181,8 +188,9 @@ function, and no artifact is emitted.
      its `R0011` trap is retained. String comparisons fold only for two
      module string-literal pushes; literal `str_get` folds only when the
      constant byte index is within the literal byte length. A scalar constant
-     push followed by `str_from` folds to `push_str` with `rt_format_*`
-     canonical text; two literal `push_str` pushes followed by `call_builtin`
+     push (or literal `str` push with an explicit format specifier) followed
+     by `str_from` folds to `push_str` using the same `rt_format_*`/`rt_format_spec_*`
+     canonical or formatted/padded text; two literal `push_str` pushes followed by `call_builtin`
      `str_concat` fold to one `push_str` only when the combined length is
      `<= 65,535` bytes (larger results are never folded so `R0013` remains).
      Float constant folding uses the same
@@ -300,8 +308,12 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
   shared `rt_format_bool`/`rt_format_i32`/`rt_format_i64`/`rt_format_u32`/
   `rt_format_u64`/`rt_format_f32`/`rt_format_f64` helpers for the exact §04.4
   canonical output; `rt_str_from_bool`/`_i32`/`_i64`/`_u32`/`_u64`/`_f32`/
-  `_f64` format into a 64-byte stack buffer and copy into one exact-length
-  fresh allocation (trapping `R0013` on failure).
+  `_f64` (canonical, spec 0) and `rt_str_fmt_*`/`rt_format_spec_*` (packed
+  format specifier) format a scalar core into a 512-byte stack buffer
+  (no heap), pad according to §04.22, and copy into one exact-length fresh
+  allocation of `max(width, core_len)` bytes (trapping `R0013` on allocation
+  failure). The non-allocating `rt_format_spec_*` helpers are also used by the
+  optimizer; `rt_str_fmt_str` handles explicit `str` format specs.
   When trap-frame tracking is enabled, `rt_frame_enter`/`rt_frame_leave`
   maintain a `_Thread_local` activation depth (max 1024, trap `R0003`); every
   generated Aegir function (including `main` and spawned workers) enters/leaves,

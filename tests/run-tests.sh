@@ -218,6 +218,7 @@ base_message() {
         E0357) echo "invalid defer statement" ;;
         E0358) echo "invalid global declaration or use" ;;
         E0359) echo "invalid function prototype" ;;
+        E0360) echo "invalid format specifier" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;

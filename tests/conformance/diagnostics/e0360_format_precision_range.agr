@@ -1,0 +1,10 @@
+// test: e0360_format_precision_range
+// expect-error: E0360
+// expect-error-span: 8:19-8:20
+i32 main() {
+    i32 x = 1;
+    str s = "hi";
+    f64 d = 1.0;
+    str t = $"{d:.65f}";
+    return 0;
+}

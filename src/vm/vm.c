@@ -2684,20 +2684,22 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
             if (!vm_pop_typed(&vm, fr, src, &v, &trap)) {
                 goto finish;
             }
-            if (src == TID_BOOL) {
-                rt_str_from_bool(v.v.b, &p, &n);
+            if (src == TID_STR) {
+                rt_str_fmt_str(v.v.str.data, v.v.str.len, ins.imm, &p, &n);
+            } else if (src == TID_BOOL) {
+                rt_str_fmt_bool(v.v.b, ins.imm, &p, &n);
             } else if (src == TID_I32) {
-                rt_str_from_i32(v.v.i32, &p, &n);
+                rt_str_fmt_i32(v.v.i32, ins.imm, &p, &n);
             } else if (src == TID_I64) {
-                rt_str_from_i64(v.v.i64, &p, &n);
+                rt_str_fmt_i64(v.v.i64, ins.imm, &p, &n);
             } else if (src == TID_U32) {
-                rt_str_from_u32(v.v.u32, &p, &n);
+                rt_str_fmt_u32(v.v.u32, ins.imm, &p, &n);
             } else if (src == TID_U64) {
-                rt_str_from_u64(v.v.u64, &p, &n);
+                rt_str_fmt_u64(v.v.u64, ins.imm, &p, &n);
             } else if (src == TID_F32) {
-                rt_str_from_f32(v.v.f32, &p, &n);
+                rt_str_fmt_f32(v.v.f32, ins.imm, &p, &n);
             } else if (src == TID_F64) {
-                rt_str_from_f64(v.v.f64, &p, &n);
+                rt_str_fmt_f64(v.v.f64, ins.imm, &p, &n);
             } else {
                 trap = VM_TRAP_R0000;
                 goto finish;

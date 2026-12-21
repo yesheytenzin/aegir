@@ -953,10 +953,13 @@ static void lower_expr(Lower *l, Expr *e) {
                 } else {
                     Expr *pe = part->expr;
                     lower_expr(l, pe);
-                    if (pe->resolved_type != TID_STR) {
+                    if (pe->resolved_type != TID_STR || part->fmt.present) {
                         set_loc(l, e->span.offset);
                         (void)emit(l, BC_STR_FROM,
-                                   (uint32_t)pe->resolved_type, 0);
+                                   (uint32_t)pe->resolved_type,
+                                   part->fmt.present
+                                       ? fmt_spec_pack(&part->fmt)
+                                       : 0u);
                     }
                 }
                 if (have) {

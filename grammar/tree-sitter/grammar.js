@@ -207,7 +207,9 @@ module.exports = grammar({
                                   '"'),
     interp_text: $ => token.immediate(
                          prec(1, /([^"{\\\n\r]|\\.|\{\{|\}\})+|\{\{|\}\}/)),
-    interpolation: $ => seq("{", $._expression, "}"),
+    interpolation: $ => seq("{", $._expression,
+                             optional(seq(":", $.format_spec)), "}"),
+    format_spec: $ => token.immediate(/[!-z~]+/),
     identifier: $ => /[A-Za-z_][A-Za-z0-9_]*/,
 
     line_comment: $ => token(seq("//", /[^\n\r]*/)),

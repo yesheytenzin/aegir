@@ -958,7 +958,7 @@ i32 main() {
         interp_text = (
             "i32 main() {\n"
             "    i32 n = 9;\n"
-            "    str s = $\"value {n + 1} and {n * 2}\";\n"
+            "    str s = $\"value {n + 1:04d} and {n * 2}\";\n"
             "    print_str(s);\n"
             "    print_nl();\n"
             "    return 0;\n"
@@ -976,7 +976,7 @@ i32 main() {
               and note["params"]["diagnostics"] == [], repr(note))
         ilines = interp_text.splitlines()
         interp_line = next(i for i, l in enumerate(ilines) if "$\"value" in l)
-        n_col = ilines[interp_line].index("{n + 1}") + 1
+        n_col = ilines[interp_line].index("{n + 1") + 1
         r = c.request("textDocument/hover", {
             "textDocument": {"uri": interp_uri},
             "position": {"line": interp_line, "character": n_col},
@@ -1002,6 +1002,25 @@ i32 main() {
         check("completion-interp-placeholder-local", "n" in labels,
               f"labels={sorted(labels)[:30]}")
         c.notify("textDocument/didClose", {"textDocument": {"uri": interp_uri}})
+        badfmt_text = (
+            "i32 main() {\n"
+            "    bool b = true;\n"
+            "    str s = $\"v={b:d}\";\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        badfmt_path = td / "badfmt.agr"
+        badfmt_path.write_text(badfmt_text, encoding="utf-8")
+        badfmt_uri = f"file://{badfmt_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": badfmt_uri, "languageId": "aegir", "version": 1,
+            "text": badfmt_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == badfmt_uri)
+        bdiags = note["params"]["diagnostics"] if note else []
+        check("interp-format-diagnostic", len(bdiags) == 1
+              and bdiags[0].get("code") == "E0360", repr(bdiags))
+        c.notify("textDocument/didClose", {"textDocument": {"uri": badfmt_uri}})
         # 10e. Module globals and non-extern prototypes: hover/definition/
         # completion/documentSymbol.
         glob_text = (

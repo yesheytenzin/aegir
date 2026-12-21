@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "common/format.h"
 #include "common/util.h"
 #include "ir/analyze.h"
 #include "runtime/rt.h"
@@ -1025,37 +1026,78 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
                          (opa == BC_PUSH_U32 && src == TID_U32) ||
                          (opa == BC_PUSH_U64 && src == TID_U64) ||
                          (opa == BC_PUSH_F32 && src == TID_F32) ||
-                         (opa == BC_PUSH_F64 && src == TID_F64);
-            if (match) {
-                char buf[64];
+                         (opa == BC_PUSH_F64 && src == TID_F64) ||
+                         (opa == BC_PUSH_STR && src == TID_STR);
+            if (match && fmt_spec_valid_bits(f.imm)) {
+                FormatSpec sp = fmt_spec_unpack(f.imm);
+                uint8_t *fbuf = NULL;
+                size_t fcap = 0;
                 size_t blen = 0;
-                if (src == TID_BOOL) {
-                    blen = rt_format_bool(a.imm != 0 ? true : false, buf,
-                                          sizeof(buf));
-                } else if (src == TID_I32) {
-                    blen = rt_format_i32((int32_t)(uint32_t)a.imm, buf,
-                                         sizeof(buf));
-                } else if (src == TID_I64) {
-                    blen = rt_format_i64(bits_i64(a.imm), buf, sizeof(buf));
-                } else if (src == TID_U32) {
-                    blen = rt_format_u32((uint32_t)a.imm, buf, sizeof(buf));
-                } else if (src == TID_U64) {
-                    blen = rt_format_u64(a.imm, buf, sizeof(buf));
-                } else if (src == TID_F32) {
-                    blen = rt_format_f32(rt_f32_from_bits((uint32_t)a.imm),
-                                         buf, sizeof(buf));
+                if (src == TID_STR) {
+                    const BcString *ss;
+                    if (a.operand >= mod->nstrings) {
+                        goto fail;
+                    }
+                    ss = &mod->strings[a.operand];
+                    fcap = (size_t)ss->len;
+                    if (sp.present && (size_t)sp.width > fcap) {
+                        fcap = (size_t)sp.width;
+                    }
+                    if (fcap > 0) {
+                        fbuf = (uint8_t *)malloc(fcap);
+                        if (fbuf == NULL) {
+                            goto fail;
+                        }
+                        blen = rt_format_spec_str(ss->data, ss->len, f.imm,
+                                                  (char *)fbuf, fcap);
+                        if (blen != fcap) {
+                            free(fbuf);
+                            goto fail;
+                        }
+                    }
                 } else {
-                    blen = rt_format_f64(rt_f64_from_bits(a.imm), buf,
-                                         sizeof(buf));
-                }
-                if (blen == 0) {
-                    goto fail;
+                    fcap = (sp.present && (size_t)sp.width > 512u)
+                               ? (size_t)sp.width : 512u;
+                    fbuf = (uint8_t *)malloc(fcap);
+                    if (fbuf == NULL) {
+                        goto fail;
+                    }
+                    if (src == TID_BOOL) {
+                        blen = rt_format_spec_bool(a.imm != 0 ? true : false,
+                                                   f.imm, (char *)fbuf, fcap);
+                    } else if (src == TID_I32) {
+                        blen = rt_format_spec_i32((int32_t)(uint32_t)a.imm,
+                                                  f.imm, (char *)fbuf, fcap);
+                    } else if (src == TID_I64) {
+                        blen = rt_format_spec_i64(bits_i64(a.imm), f.imm,
+                                                  (char *)fbuf, fcap);
+                    } else if (src == TID_U32) {
+                        blen = rt_format_spec_u32((uint32_t)a.imm, f.imm,
+                                                  (char *)fbuf, fcap);
+                    } else if (src == TID_U64) {
+                        blen = rt_format_spec_u64(a.imm, f.imm,
+                                                  (char *)fbuf, fcap);
+                    } else if (src == TID_F32) {
+                        blen = rt_format_spec_f32(
+                            rt_f32_from_bits((uint32_t)a.imm), f.imm,
+                            (char *)fbuf, fcap);
+                    } else {
+                        blen = rt_format_spec_f64(rt_f64_from_bits(a.imm),
+                                                  f.imm, (char *)fbuf, fcap);
+                    }
+                    if (blen == 0) {
+                        free(fbuf);
+                        goto fail;
+                    }
                 }
                 {
                     uint32_t idx = 0;
-                    if (!opt_intern_string(mod, buf, blen, &idx, err)) {
+                    if (!opt_intern_string(mod, (const char *)fbuf, blen,
+                                           &idx, err)) {
+                        free(fbuf);
                         goto fail;
                     }
+                    free(fbuf);
                     map[i] = (int32_t)out.len;
                     if (!cv_push(&out, BC_PUSH_STR, idx, 0, a.line, a.col,
                                  err)) {

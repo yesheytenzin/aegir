@@ -38,9 +38,10 @@ added for the bootstrap lane; the float vertical slice adds IEEE-754
 `print_f32`/`print_f64` (§01.11, §03.20, §04.6, §04.12). The deferred string
 slice adds byte-oriented `str` indexing `s[i]`, bytewise lexicographic
 ordering `< <= > >=` on `str` (reusing `E0344`/`E0314`/`R0011`), and
-`$"..."` string interpolation with canonical print-style scalar formatting
-(§01.12, §02.14, §03.21, §04.22); format macros/printf-style format
-specifiers remain deferred. The restricted declarations slice accepts
+`$"..."` string interpolation with canonical print-style scalar formatting and
+per-placeholder format specifiers (`{expr:spec}`, §01.12, §02.14, §02.16,
+§03.21, §04.22); no separate printf-style format macros are added. The
+restricted declarations slice accepts
 non-extern function prototypes (`Type name(params);`, §06.15) and explicit
 mutable module globals (`global NAME: Type = expr;`) for `bool`/integer atomic
 scalars with compile-time constant initializers and sequentially consistent
@@ -115,9 +116,10 @@ in RFC 2119.
    scoped locals, and non-escaping returns), module-scope and block-scope
    compile-time constants, explicit atomic bool/integer module globals and
    signature-only non-extern prototypes, `loop`/`do ... while`/labeled loops,
-   `defer`, match expressions/patterns/guards, and `$"..."` interpolation;
-   43 runtime builtins, 74 compile-time diagnostic codes, 14 runtime trap
-   codes, and 8 lint warning codes (`spec/diagnostics.md`), governed by
+   `defer`, match expressions/patterns/guards, `$"..."` interpolation with
+   format specifiers; 43 runtime builtins, 75 compile-time diagnostic codes,
+   14 runtime trap codes, and 8 lint warning codes (`spec/diagnostics.md`),
+   governed by
    `spec/budgets.toml`.
 4. **Fast feedback for agents and tools.** Diagnostics are stable, code-tagged,
    single-line-header plus caret-rendered, and deterministic, with versioned
@@ -229,7 +231,7 @@ remain deferred here.
 | Control flow | `goto` statements and general statement labels (`loop`, `do ... while`, labeled `break`/`continue` on all loop forms, `for` loop contracts, and `defer` are accepted in §05.7–§05.8, §05.13, §05.15–§05.17; match expressions, wildcard/bool/integer patterns, and match guards are accepted in §03.9/§04.14/§05.12) |
 | Declarations | runtime-initialized/non-scalar mutable global variables, generic or contract-bearing function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal (immutable module-scope and block-scope `const NAME: Type = expr;` declarations are accepted, §06.13; mutable module globals are accepted only as explicit atomic `bool`/integer `global NAME: Type = const_expr;` declarations, §06.14; non-extern prototypes are accepted as signature-only declarations that must match one definition, §06.15) |
 | Types | `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, reference fields/payloads and storing references in aggregates, generic channel/mutex/atomic payloads, trait/interface constraints on type parameters (inhabited recursive aggregates with terminating enum base cases and boxed layout are accepted in §03.1/§03.9/§03.16/§07.8; uninhabited cycles remain `E0328`; IEEE-754 `f32`/`f64` are accepted in §03.20/§04.6; `str` indexing/ordering are accepted in §03.17/§04.18) |
-| Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, printf-style string format macros/specifiers, lambdas/closures (bitwise and shift operators are accepted in §04.20; string indexing/ordering in §04.18; `$"..."` string interpolation in §01.12/§04.22) |
+| Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, lambdas/closures (bitwise and shift operators are accepted in §04.20; string indexing/ordering in §04.18; `$"..."` string interpolation and per-placeholder format specifiers in §01.12/§02.16/§04.22; no separate printf-style macros are added) |
 | Memory/FFI | RC/Arc, allocators as language syntax, GC (never in the default model), escaping references, global borrows/pointers, reference fields/payloads and storing references in aggregates, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors, `defer`, and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals and non-escaping reference returns from reference parameters are accepted with E0408 lifetime diagnostics) |
 | Concurrency | Send/Share opt-out/impl traits, generic payload handles, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, non-seq_cst atomic orderings (RAII `MutexGuard` is accepted via `stdlib/sync`) |
 | Errors/verification | exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification (`Result` `?` propagation is accepted) |
@@ -241,13 +243,14 @@ safety adds `drop` and `unchecked`; module/block constants and mutable globals
 append `const` and `global`; floats add `f32` and `f64`; deferred loop forms
 append `loop` and `do`; the defer slice appends `defer`). Match extensions add
 no keywords and two grammar productions (`match_expr`, `match_expr_arm`);
-string interpolation adds `interpolated_string` and `interpolation`; `defer_stmt`
-and `global_decl` add two productions (82 total), extending `pattern`,
-`match_arm`, `string_literal`, and `for_stmt` in place. New diagnostic codes
-append after E0346 (M5 adds `E0347`; production safety adds `E0348`–`E0351`;
-constants add `E0352`; floats add `E0353`; loop forms add `E0354`/`E0355`;
-match extensions add `E0356`; defer adds `E0357`; globals add `E0358`;
-prototypes add `E0359`), traps after R0013 (none in M5), and lint warnings
+string interpolation adds `interpolated_string` and `interpolation`; format
+specifiers add `format_spec`; `defer_stmt` and `global_decl` add two
+productions (83 total), extending `pattern`, `match_arm`, `string_literal`,
+`interpolation`, and `for_stmt` in place. New diagnostic codes append after
+E0346 (M5 adds `E0347`; production safety adds `E0348`–`E0351`; constants add
+`E0352`; floats add `E0353`; loop forms add `E0354`/`E0355`; match extensions
+add `E0356`; defer adds `E0357`; globals add `E0358`; prototypes add `E0359`;
+format specifiers add `E0360`), traps after R0013 (none in M5), and lint warnings
 after W0199 (M5 adds `W0200`); existing codes keep their meaning. M5 adds the
 five file/argument builtins and floats add `print_f32`/`print_f64` (43
 builtins total in §03.2). `goto` remains deferred because arbitrary jumps

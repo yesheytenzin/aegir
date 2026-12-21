@@ -1160,6 +1160,32 @@ source order:
   span, with detail `interpolation requires a str, bool, integer, or float
   value`. There is no implicit conversion or formatting call inserted;
   convert explicitly with `as` or use a string-returning helper.
+* **Format specifiers.** A placeholder may carry an optional `:format_spec`
+  after the expression (§01.12, §02.16). After the placeholder value type is
+  resolved, the specifier is validated against that type; incompatibilities
+  are `E0360` (`invalid format specifier`) at the exact offending specifier
+  byte (sign, zero flag, `.`, or type letter; malformed syntax/range errors
+  are also `E0360` at the offending byte):
+  * `str` and `bool`: no sign flag, no zero flag, no precision; type must be
+    absent or `s`. Width and alignment are allowed. `s` is the canonical text
+    (`str` bytes or `true`/`false`).
+  * signed/unsigned integers (`i32`/`i64`/`u32`/`u64`): precision is rejected;
+    type must be absent or one of `d`, `x`, `X`, `o`, `b` (default `d`).
+    Sign, zero padding, width, and alignment are allowed.
+  * floats (`f32`/`f64`): type must be absent or one of `f`, `e`, `E`, `g`,
+    `G`; sign, zero padding, width, alignment, and precision are allowed.
+    Width is `1..65535`; precision is `0..64`; both digit strings are parsed
+    in place with `E0360` at the first digit when out of range.
+  * The zero flag requires a width and cannot combine with an explicit
+    alignment (`E0360` at the zero flag). An empty specifier is `E0360` at
+    the closing `}`. Lexical bytes outside the specifier alphabet are
+    `E0101` (§01.12).
+  * Unsupported placeholder value types report `E0306` at the expression
+    start before specifier type validation; specifier syntax errors are
+    reported by parsing before sema.
+  The placeholder remains typed `str`; a format specifier never changes the
+  value's type or inserts an implicit conversion. Formatting semantics and
+  bounds are in §04.22.
 * Expression checking otherwise follows ordinary scope, move, borrow, and
   trap rules (§03.3–§03.6, §07); every allowed value type is Copy, so
   interpolation reads without moving, and an expression that fails its own

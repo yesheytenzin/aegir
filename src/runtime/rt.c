@@ -1,5 +1,7 @@
 #include "runtime/rt.h"
 
+#include "common/format.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -1084,13 +1086,221 @@ void rt_str_slice(const uint8_t *ptr, uint32_t len, int64_t start,
     }
 }
 
-static void rt_str_from_text(const char *text, size_t len,
-                             const uint8_t **out_ptr, uint32_t *out_len) {
+#define RT_FMT_CORE_CAP 512u
+
+static bool rt_fmt_spec_check(uint64_t bits, FmtValueKind kind,
+                              FormatSpec *sp) {
+    if (!fmt_spec_valid_bits(bits)) {
+        return false;
+    }
+    *sp = fmt_spec_unpack(bits);
+    return fmt_spec_validate_kind(sp, kind, NULL, NULL);
+}
+
+static size_t rt_fmt_pad_text(const char *core, size_t core_len, bool numeric,
+                              bool special, const FormatSpec *sp, char *buf,
+                              size_t cap) {
+    size_t width = sp->present ? (size_t)sp->width : 0u;
+    size_t total = core_len > width ? core_len : width;
+    size_t pad;
+    size_t left;
+    size_t right;
+    size_t pos = 0;
+    FmtAlign align;
+    if (total > 65535u || total > cap) {
+        return 0;
+    }
+    if (total <= core_len) {
+        if (core_len > 0) {
+            if (buf == NULL) {
+                return 0;
+            }
+            memmove(buf, core, core_len);
+        }
+        return core_len;
+    }
+    if (buf == NULL) {
+        return 0;
+    }
+    pad = total - core_len;
+    if (numeric && sp->present && sp->zero && !special) {
+        size_t lead = 0;
+        if (core_len > 0 && (core[0] == '+' || core[0] == '-')) {
+            buf[pos++] = core[0];
+            lead = 1u;
+        }
+        memset(buf + pos, '0', pad);
+        pos += pad;
+        if (core_len > lead) {
+            memcpy(buf + pos, core + lead, core_len - lead);
+        }
+        return total;
+    }
+    align = sp->present ? sp->align : FMT_ALIGN_DEFAULT;
+    if (align == FMT_ALIGN_DEFAULT) {
+        align = numeric ? FMT_ALIGN_RIGHT : FMT_ALIGN_LEFT;
+    }
+    if (align == FMT_ALIGN_LEFT) {
+        left = 0;
+        right = pad;
+    } else if (align == FMT_ALIGN_CENTER) {
+        left = pad / 2u;
+        right = pad - left;
+    } else {
+        left = pad;
+        right = 0;
+    }
+    if (left > 0) {
+        memset(buf, ' ', left);
+    }
+    pos = left;
+    if (core_len > 0) {
+        memcpy(buf + pos, core, core_len);
+    }
+    pos += core_len;
+    if (right > 0) {
+        memset(buf + pos, ' ', right);
+    }
+    return total;
+}
+
+static size_t rt_fmt_int_core(uint64_t mag, bool neg, const FormatSpec *sp,
+                              char *buf, size_t cap) {
+    static const char lower[] = "0123456789abcdef";
+    static const char upper[] = "0123456789ABCDEF";
+    char digits[72];
+    size_t nd = 0;
+    unsigned base = 10u;
+    const char *alphabet = lower;
+    size_t pos = 0;
+    char sign = 0;
+    size_t k;
+    FmtType type = sp->present ? sp->type : FMT_TYPE_NONE;
+    if (type == FMT_TYPE_HEX) {
+        base = 16u;
+    } else if (type == FMT_TYPE_HEX_UP) {
+        base = 16u;
+        alphabet = upper;
+    } else if (type == FMT_TYPE_OCT) {
+        base = 8u;
+    } else if (type == FMT_TYPE_BIN) {
+        base = 2u;
+    }
+    do {
+        digits[nd++] = alphabet[(size_t)(mag % (uint64_t)base)];
+        mag /= (uint64_t)base;
+    } while (mag != 0u);
+    if (neg) {
+        sign = '-';
+    } else if (sp->present && sp->sign == FMT_SIGN_PLUS) {
+        sign = '+';
+    }
+    if (sign != 0) {
+        if (pos >= cap) {
+            return 0;
+        }
+        buf[pos++] = sign;
+    }
+    if (nd > cap - pos) {
+        return 0;
+    }
+    for (k = 0; k < nd; k++) {
+        buf[pos + k] = digits[nd - 1u - k];
+    }
+    return pos + nd;
+}
+
+static size_t rt_fmt_float_core(double v, bool f32, const FormatSpec *sp,
+                                bool *special, char *buf, size_t cap) {
+    FmtType type = sp->present ? sp->type : FMT_TYPE_NONE;
+    bool has_prec = sp->present && sp->has_precision;
+    int prec = (int)sp->precision;
+    bool neg;
+    double mag;
+    size_t pos = 0;
+    int n;
+    *special = false;
+    if (isnan(v)) {
+        if (cap < 3u) {
+            return 0;
+        }
+        memcpy(buf, "nan", 3);
+        *special = true;
+        return 3u;
+    }
+    neg = signbit(v) != 0;
+    mag = neg ? -v : v;
+    if (isinf(v)) {
+        if (neg) {
+            if (pos >= cap) {
+                return 0;
+            }
+            buf[pos++] = '-';
+        } else if (sp->present && sp->sign == FMT_SIGN_PLUS) {
+            if (pos >= cap) {
+                return 0;
+            }
+            buf[pos++] = '+';
+        }
+        if (cap - pos < 3u) {
+            return 0;
+        }
+        memcpy(buf + pos, "inf", 3);
+        *special = true;
+        return pos + 3u;
+    }
+    if (neg) {
+        if (pos >= cap) {
+            return 0;
+        }
+        buf[pos++] = '-';
+    } else if (sp->present && sp->sign == FMT_SIGN_PLUS) {
+        if (pos >= cap) {
+            return 0;
+        }
+        buf[pos++] = '+';
+    }
+    if (pos >= cap) {
+        return 0;
+    }
+    if (!sp->present || (type == FMT_TYPE_NONE && !has_prec)) {
+        n = snprintf(buf + pos, cap - pos, f32 ? "%.9g" : "%.17g", mag);
+    } else if (type == FMT_TYPE_NONE) {
+        n = snprintf(buf + pos, cap - pos, "%.*g", prec, mag);
+    } else if (type == FMT_TYPE_FIXED) {
+        int p = has_prec ? prec : 6;
+        n = snprintf(buf + pos, cap - pos, "%.*f", p, mag);
+    } else if (type == FMT_TYPE_SCI) {
+        int p = has_prec ? prec : 6;
+        n = snprintf(buf + pos, cap - pos, "%.*e", p, mag);
+    } else if (type == FMT_TYPE_SCI_UP) {
+        int p = has_prec ? prec : 6;
+        n = snprintf(buf + pos, cap - pos, "%.*E", p, mag);
+    } else if (type == FMT_TYPE_GEN) {
+        int p = has_prec ? prec : 6;
+        n = snprintf(buf + pos, cap - pos, "%.*g", p, mag);
+    } else if (type == FMT_TYPE_GEN_UP) {
+        int p = has_prec ? prec : 6;
+        n = snprintf(buf + pos, cap - pos, "%.*G", p, mag);
+    } else {
+        return 0;
+    }
+    if (n < 0 || (size_t)n >= cap - pos) {
+        return 0;
+    }
+    return pos + (size_t)n;
+}
+
+static void rt_str_fmt_emit(const char *core, size_t core_len, bool numeric,
+                            bool special, const FormatSpec *sp,
+                            const uint8_t **out_ptr, uint32_t *out_len) {
+    size_t width = sp->present ? (size_t)sp->width : 0u;
+    size_t total = core_len > width ? core_len : width;
     uint8_t *buf;
-    if (len > 65535u) {
+    if (total > 65535u) {
         rt_trap(RT_TRAP_R0013);
     }
-    if (len == 0) {
+    if (total == 0) {
         if (out_ptr != NULL) {
             *out_ptr = NULL;
         }
@@ -1099,80 +1309,360 @@ static void rt_str_from_text(const char *text, size_t len,
         }
         return;
     }
-    buf = (uint8_t *)rt_track_alloc(len);
+    buf = (uint8_t *)rt_track_alloc(total);
     if (buf == NULL) {
         rt_trap(RT_TRAP_R0013);
     }
-    memcpy(buf, text, len);
+    if (rt_fmt_pad_text(core, core_len, numeric, special, sp, (char *)buf,
+                        total) != total) {
+        rt_trap(RT_TRAP_R0013);
+    }
     if (out_ptr != NULL) {
         *out_ptr = buf;
     }
     if (out_len != NULL) {
-        *out_len = (uint32_t)len;
+        *out_len = (uint32_t)total;
+    }
+}
+
+size_t rt_format_spec_bool(bool v, uint64_t spec, char *buf, size_t cap) {
+    FormatSpec sp;
+    char core[16];
+    size_t n;
+    if (buf == NULL || !rt_fmt_spec_check(spec, FMT_VAL_BOOL, &sp)) {
+        return 0;
+    }
+    n = rt_format_bool(v, core, sizeof(core));
+    if (n == 0) {
+        return 0;
+    }
+    return rt_fmt_pad_text(core, n, false, false, &sp, buf, cap);
+}
+
+size_t rt_format_spec_i32(int32_t v, uint64_t spec, char *buf, size_t cap) {
+    FormatSpec sp;
+    char core[RT_FMT_CORE_CAP];
+    size_t n;
+    bool neg = v < 0;
+    uint64_t mag = neg ? (uint64_t)(-(int64_t)v) : (uint64_t)v;
+    if (buf == NULL || !rt_fmt_spec_check(spec, FMT_VAL_SIGNED, &sp)) {
+        return 0;
+    }
+    n = rt_fmt_int_core(mag, neg, &sp, core, sizeof(core));
+    if (n == 0) {
+        return 0;
+    }
+    return rt_fmt_pad_text(core, n, true, false, &sp, buf, cap);
+}
+
+size_t rt_format_spec_i64(int64_t v, uint64_t spec, char *buf, size_t cap) {
+    FormatSpec sp;
+    char core[RT_FMT_CORE_CAP];
+    size_t n;
+    bool neg = v < 0;
+    uint64_t mag = neg ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+    if (buf == NULL || !rt_fmt_spec_check(spec, FMT_VAL_SIGNED, &sp)) {
+        return 0;
+    }
+    n = rt_fmt_int_core(mag, neg, &sp, core, sizeof(core));
+    if (n == 0) {
+        return 0;
+    }
+    return rt_fmt_pad_text(core, n, true, false, &sp, buf, cap);
+}
+
+size_t rt_format_spec_u32(uint32_t v, uint64_t spec, char *buf, size_t cap) {
+    FormatSpec sp;
+    char core[RT_FMT_CORE_CAP];
+    size_t n;
+    if (buf == NULL || !rt_fmt_spec_check(spec, FMT_VAL_UNSIGNED, &sp)) {
+        return 0;
+    }
+    n = rt_fmt_int_core((uint64_t)v, false, &sp, core, sizeof(core));
+    if (n == 0) {
+        return 0;
+    }
+    return rt_fmt_pad_text(core, n, true, false, &sp, buf, cap);
+}
+
+size_t rt_format_spec_u64(uint64_t v, uint64_t spec, char *buf, size_t cap) {
+    FormatSpec sp;
+    char core[RT_FMT_CORE_CAP];
+    size_t n;
+    if (buf == NULL || !rt_fmt_spec_check(spec, FMT_VAL_UNSIGNED, &sp)) {
+        return 0;
+    }
+    n = rt_fmt_int_core(v, false, &sp, core, sizeof(core));
+    if (n == 0) {
+        return 0;
+    }
+    return rt_fmt_pad_text(core, n, true, false, &sp, buf, cap);
+}
+
+size_t rt_format_spec_f32(float v, uint64_t spec, char *buf, size_t cap) {
+    FormatSpec sp;
+    char core[RT_FMT_CORE_CAP];
+    bool special = false;
+    size_t n;
+    if (buf == NULL || !rt_fmt_spec_check(spec, FMT_VAL_FLOAT, &sp)) {
+        return 0;
+    }
+    n = rt_fmt_float_core((double)v, true, &sp, &special, core,
+                          sizeof(core));
+    if (n == 0) {
+        return 0;
+    }
+    return rt_fmt_pad_text(core, n, true, special, &sp, buf, cap);
+}
+
+size_t rt_format_spec_f64(double v, uint64_t spec, char *buf, size_t cap) {
+    FormatSpec sp;
+    char core[RT_FMT_CORE_CAP];
+    bool special = false;
+    size_t n;
+    if (buf == NULL || !rt_fmt_spec_check(spec, FMT_VAL_FLOAT, &sp)) {
+        return 0;
+    }
+    n = rt_fmt_float_core(v, false, &sp, &special, core, sizeof(core));
+    if (n == 0) {
+        return 0;
+    }
+    return rt_fmt_pad_text(core, n, true, special, &sp, buf, cap);
+}
+
+size_t rt_format_spec_str(const uint8_t *data, uint32_t len, uint64_t spec,
+                          char *buf, size_t cap) {
+    FormatSpec sp;
+    size_t width;
+    size_t total;
+    size_t pad;
+    size_t left;
+    size_t right;
+    FmtAlign align;
+    if (buf == NULL || !rt_fmt_spec_check(spec, FMT_VAL_STR, &sp)) {
+        return 0;
+    }
+    if (len > 0 && data == NULL) {
+        return 0;
+    }
+    width = sp.present ? (size_t)sp.width : 0u;
+    total = (size_t)len > width ? (size_t)len : width;
+    if (total > 65535u || total > cap) {
+        return 0;
+    }
+    if (total == 0u) {
+        return 0;
+    }
+    if (total <= (size_t)len) {
+        memmove(buf, data, (size_t)len);
+        return (size_t)len;
+    }
+    pad = total - (size_t)len;
+    align = sp.present ? sp.align : FMT_ALIGN_DEFAULT;
+    if (align == FMT_ALIGN_DEFAULT) {
+        align = FMT_ALIGN_LEFT;
+    }
+    if (align == FMT_ALIGN_RIGHT) {
+        left = pad;
+        right = 0;
+    } else if (align == FMT_ALIGN_CENTER) {
+        left = pad / 2u;
+        right = pad - left;
+    } else {
+        left = 0;
+        right = pad;
+    }
+    if (left > 0) {
+        memset(buf, ' ', left);
+    }
+    if (len > 0) {
+        memcpy(buf + left, data, (size_t)len);
+    }
+    if (right > 0) {
+        memset(buf + left + (size_t)len, ' ', right);
+    }
+    return total;
+}
+
+void rt_str_fmt_bool(bool v, uint64_t spec, const uint8_t **out_ptr,
+                     uint32_t *out_len) {
+    FormatSpec sp;
+    char core[16];
+    size_t n;
+    if (!rt_fmt_spec_check(spec, FMT_VAL_BOOL, &sp)) {
+        rt_trap_detail(RT_TRAP_R0000, "invalid format specifier");
+    }
+    n = rt_format_bool(v, core, sizeof(core));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_fmt_emit(core, n, false, false, &sp, out_ptr, out_len);
+}
+
+void rt_str_fmt_i32(int32_t v, uint64_t spec, const uint8_t **out_ptr,
+                    uint32_t *out_len) {
+    FormatSpec sp;
+    char core[RT_FMT_CORE_CAP];
+    bool neg = v < 0;
+    uint64_t mag = neg ? (uint64_t)(-(int64_t)v) : (uint64_t)v;
+    size_t n;
+    if (!rt_fmt_spec_check(spec, FMT_VAL_SIGNED, &sp)) {
+        rt_trap_detail(RT_TRAP_R0000, "invalid format specifier");
+    }
+    n = rt_fmt_int_core(mag, neg, &sp, core, sizeof(core));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_fmt_emit(core, n, true, false, &sp, out_ptr, out_len);
+}
+
+void rt_str_fmt_i64(int64_t v, uint64_t spec, const uint8_t **out_ptr,
+                    uint32_t *out_len) {
+    FormatSpec sp;
+    char core[RT_FMT_CORE_CAP];
+    bool neg = v < 0;
+    uint64_t mag = neg ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+    size_t n;
+    if (!rt_fmt_spec_check(spec, FMT_VAL_SIGNED, &sp)) {
+        rt_trap_detail(RT_TRAP_R0000, "invalid format specifier");
+    }
+    n = rt_fmt_int_core(mag, neg, &sp, core, sizeof(core));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_fmt_emit(core, n, true, false, &sp, out_ptr, out_len);
+}
+
+void rt_str_fmt_u32(uint32_t v, uint64_t spec, const uint8_t **out_ptr,
+                    uint32_t *out_len) {
+    FormatSpec sp;
+    char core[RT_FMT_CORE_CAP];
+    size_t n;
+    if (!rt_fmt_spec_check(spec, FMT_VAL_UNSIGNED, &sp)) {
+        rt_trap_detail(RT_TRAP_R0000, "invalid format specifier");
+    }
+    n = rt_fmt_int_core((uint64_t)v, false, &sp, core, sizeof(core));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_fmt_emit(core, n, true, false, &sp, out_ptr, out_len);
+}
+
+void rt_str_fmt_u64(uint64_t v, uint64_t spec, const uint8_t **out_ptr,
+                    uint32_t *out_len) {
+    FormatSpec sp;
+    char core[RT_FMT_CORE_CAP];
+    size_t n;
+    if (!rt_fmt_spec_check(spec, FMT_VAL_UNSIGNED, &sp)) {
+        rt_trap_detail(RT_TRAP_R0000, "invalid format specifier");
+    }
+    n = rt_fmt_int_core(v, false, &sp, core, sizeof(core));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_fmt_emit(core, n, true, false, &sp, out_ptr, out_len);
+}
+
+void rt_str_fmt_f32(float v, uint64_t spec, const uint8_t **out_ptr,
+                    uint32_t *out_len) {
+    FormatSpec sp;
+    char core[RT_FMT_CORE_CAP];
+    bool special = false;
+    size_t n;
+    if (!rt_fmt_spec_check(spec, FMT_VAL_FLOAT, &sp)) {
+        rt_trap_detail(RT_TRAP_R0000, "invalid format specifier");
+    }
+    n = rt_fmt_float_core((double)v, true, &sp, &special, core,
+                          sizeof(core));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_fmt_emit(core, n, true, special, &sp, out_ptr, out_len);
+}
+
+void rt_str_fmt_f64(double v, uint64_t spec, const uint8_t **out_ptr,
+                    uint32_t *out_len) {
+    FormatSpec sp;
+    char core[RT_FMT_CORE_CAP];
+    bool special = false;
+    size_t n;
+    if (!rt_fmt_spec_check(spec, FMT_VAL_FLOAT, &sp)) {
+        rt_trap_detail(RT_TRAP_R0000, "invalid format specifier");
+    }
+    n = rt_fmt_float_core(v, false, &sp, &special, core, sizeof(core));
+    if (n == 0) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    rt_str_fmt_emit(core, n, true, special, &sp, out_ptr, out_len);
+}
+
+void rt_str_fmt_str(const uint8_t *data, uint32_t len, uint64_t spec,
+                    const uint8_t **out_ptr, uint32_t *out_len) {
+    FormatSpec sp;
+    size_t width;
+    size_t total;
+    uint8_t *buf;
+    if (!rt_fmt_spec_check(spec, FMT_VAL_STR, &sp)) {
+        rt_trap_detail(RT_TRAP_R0000, "invalid format specifier");
+    }
+    if (len > 0 && data == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null string data");
+    }
+    width = sp.present ? (size_t)sp.width : 0u;
+    total = (size_t)len > width ? (size_t)len : width;
+    if (total > 65535u) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    if (total == 0u) {
+        if (out_ptr != NULL) {
+            *out_ptr = NULL;
+        }
+        if (out_len != NULL) {
+            *out_len = 0;
+        }
+        return;
+    }
+    buf = (uint8_t *)rt_track_alloc(total);
+    if (buf == NULL) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    if (rt_format_spec_str(data, len, spec, (char *)buf, total) != total) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    if (out_ptr != NULL) {
+        *out_ptr = buf;
+    }
+    if (out_len != NULL) {
+        *out_len = (uint32_t)total;
     }
 }
 
 void rt_str_from_bool(bool v, const uint8_t **out_ptr, uint32_t *out_len) {
-    char buf[16];
-    size_t n = rt_format_bool(v, buf, sizeof(buf));
-    if (n == 0) {
-        rt_trap(RT_TRAP_R0013);
-    }
-    rt_str_from_text(buf, n, out_ptr, out_len);
+    rt_str_fmt_bool(v, 0, out_ptr, out_len);
 }
 
 void rt_str_from_i32(int32_t v, const uint8_t **out_ptr, uint32_t *out_len) {
-    char buf[32];
-    size_t n = rt_format_i32(v, buf, sizeof(buf));
-    if (n == 0) {
-        rt_trap(RT_TRAP_R0013);
-    }
-    rt_str_from_text(buf, n, out_ptr, out_len);
+    rt_str_fmt_i32(v, 0, out_ptr, out_len);
 }
 
 void rt_str_from_i64(int64_t v, const uint8_t **out_ptr, uint32_t *out_len) {
-    char buf[32];
-    size_t n = rt_format_i64(v, buf, sizeof(buf));
-    if (n == 0) {
-        rt_trap(RT_TRAP_R0013);
-    }
-    rt_str_from_text(buf, n, out_ptr, out_len);
+    rt_str_fmt_i64(v, 0, out_ptr, out_len);
 }
 
 void rt_str_from_u32(uint32_t v, const uint8_t **out_ptr, uint32_t *out_len) {
-    char buf[32];
-    size_t n = rt_format_u32(v, buf, sizeof(buf));
-    if (n == 0) {
-        rt_trap(RT_TRAP_R0013);
-    }
-    rt_str_from_text(buf, n, out_ptr, out_len);
+    rt_str_fmt_u32(v, 0, out_ptr, out_len);
 }
 
 void rt_str_from_u64(uint64_t v, const uint8_t **out_ptr, uint32_t *out_len) {
-    char buf[32];
-    size_t n = rt_format_u64(v, buf, sizeof(buf));
-    if (n == 0) {
-        rt_trap(RT_TRAP_R0013);
-    }
-    rt_str_from_text(buf, n, out_ptr, out_len);
+    rt_str_fmt_u64(v, 0, out_ptr, out_len);
 }
 
 void rt_str_from_f32(float v, const uint8_t **out_ptr, uint32_t *out_len) {
-    char buf[64];
-    size_t n = rt_format_f32(v, buf, sizeof(buf));
-    if (n == 0) {
-        rt_trap(RT_TRAP_R0013);
-    }
-    rt_str_from_text(buf, n, out_ptr, out_len);
+    rt_str_fmt_f32(v, 0, out_ptr, out_len);
 }
 
 void rt_str_from_f64(double v, const uint8_t **out_ptr, uint32_t *out_len) {
-    char buf[64];
-    size_t n = rt_format_f64(v, buf, sizeof(buf));
-    if (n == 0) {
-        rt_trap(RT_TRAP_R0013);
-    }
-    rt_str_from_text(buf, n, out_ptr, out_len);
+    rt_str_fmt_f64(v, 0, out_ptr, out_len);
 }
 
 void rt_str_concat(const uint8_t *a_ptr, uint32_t a_len,

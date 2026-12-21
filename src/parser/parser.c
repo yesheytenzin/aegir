@@ -306,6 +306,7 @@ static bool is_expr_start_token(const Token *t) {
     case TK_INT:
     case TK_FLOAT:
     case TK_STRING:
+    case TK_ISTRING:
     case TK_KW_TRUE:
     case TK_KW_FALSE:
     case TK_IDENT:
@@ -565,6 +566,105 @@ static bool parse_generic_expr_args(Parser *p, TypeRef **out_args,
     return parse_type_args(p, out_args, out_n, depth);
 }
 
+static bool parse_format_spec(Parser *p, const Token *tok,
+                               FormatSpec *out) {
+    const uint8_t *s = tok->str_data;
+    size_t len = tok->str_len;
+    size_t base = tok->span.offset + 1u;
+    size_t i = 0;
+    memset(out, 0, sizeof(*out));
+    out->present = true;
+    if (len == 0) {
+        return fail(p, E0360, base, "expected format specifier after ':'");
+    }
+    if (i < len && (s[i] == '<' || s[i] == '>' || s[i] == '^')) {
+        out->align = s[i] == '<' ? FMT_ALIGN_LEFT
+                    : s[i] == '>' ? FMT_ALIGN_RIGHT : FMT_ALIGN_CENTER;
+        out->align_offset = base + i;
+        i++;
+    }
+    if (i < len && (s[i] == '+' || s[i] == '-')) {
+        out->sign = s[i] == '+' ? FMT_SIGN_PLUS : FMT_SIGN_MINUS;
+        out->sign_offset = base + i;
+        i++;
+    }
+    if (i < len && s[i] == '0') {
+        out->zero = true;
+        out->zero_offset = base + i;
+        i++;
+    }
+    if (i < len && s[i] >= '1' && s[i] <= '9') {
+        uint32_t val = 0;
+        out->width_offset = base + i;
+        while (i < len && s[i] >= '0' && s[i] <= '9') {
+            val = val * 10u + (uint32_t)(s[i] - '0');
+            if (val > FMT_SPEC_MAX_WIDTH) {
+                return fail(p, E0360, out->width_offset,
+                            "format width out of range (1..65535)");
+            }
+            i++;
+        }
+        out->width = (uint16_t)val;
+    } else if (i < len && s[i] == '0') {
+        return fail(p, E0360, base + i,
+                    "format width must start with 1..9");
+    }
+    if (out->zero && out->width == 0) {
+        return fail(p, E0360, out->zero_offset,
+                    "zero padding requires a width");
+    }
+    if (i < len && s[i] == '.') {
+        uint32_t val = 0;
+        out->dot_offset = base + i;
+        i++;
+        if (i >= len || s[i] < '0' || s[i] > '9') {
+            return fail(p, E0360, base + (i < len ? i : len),
+                        "expected precision digits");
+        }
+        out->has_precision = true;
+        out->precision_offset = base + i;
+        while (i < len && s[i] >= '0' && s[i] <= '9') {
+            val = val * 10u + (uint32_t)(s[i] - '0');
+            if (val > FMT_SPEC_MAX_PRECISION) {
+                return fail(p, E0360, out->precision_offset,
+                            "format precision out of range (0..64)");
+            }
+            i++;
+        }
+        out->precision = (uint8_t)val;
+    }
+    if (i < len) {
+        bool ok = true;
+        switch (s[i]) {
+        case 's': out->type = FMT_TYPE_STR; break;
+        case 'd': out->type = FMT_TYPE_DEC; break;
+        case 'x': out->type = FMT_TYPE_HEX; break;
+        case 'X': out->type = FMT_TYPE_HEX_UP; break;
+        case 'o': out->type = FMT_TYPE_OCT; break;
+        case 'b': out->type = FMT_TYPE_BIN; break;
+        case 'f': out->type = FMT_TYPE_FIXED; break;
+        case 'e': out->type = FMT_TYPE_SCI; break;
+        case 'E': out->type = FMT_TYPE_SCI_UP; break;
+        case 'g': out->type = FMT_TYPE_GEN; break;
+        case 'G': out->type = FMT_TYPE_GEN_UP; break;
+        default: ok = false; break;
+        }
+        if (!ok) {
+            return fail(p, E0360, base + i, "unknown format type");
+        }
+        out->type_offset = base + i;
+        i++;
+    }
+    if (i < len) {
+        return fail(p, E0360, base + i, "invalid format specifier");
+    }
+    if (out->zero && out->align != FMT_ALIGN_DEFAULT) {
+        return fail(p, E0360, out->zero_offset,
+                    "zero padding cannot be combined with alignment");
+    }
+    return true;
+}
+
 static Expr *parse_match_expr(Parser *p, size_t depth);
 
 static Expr *parse_primary(Parser *p, size_t depth) {
@@ -680,14 +780,20 @@ static Expr *parse_primary(Parser *p, size_t depth) {
                 if (inner == NULL) {
                     return NULL;
                 }
+                memset(&ip, 0, sizeof(ip));
+                ip.is_expr = true;
+                ip.expr = inner;
+                if (peek(p)->kind == TK_FMT) {
+                    const Token *fmt_tok = advance(p);
+                    if (!parse_format_spec(p, fmt_tok, &ip.fmt)) {
+                        return NULL;
+                    }
+                }
                 if (peek(p)->kind != TK_RBRACE) {
                     fail(p, E0202, peek(p)->span.offset, "expected '}'");
                     return NULL;
                 }
                 advance(p);
-                memset(&ip, 0, sizeof(ip));
-                ip.is_expr = true;
-                ip.expr = inner;
                 interpvec_push(p, &parts, ip);
             }
             if (peek(p)->kind != TK_ISTRING) {

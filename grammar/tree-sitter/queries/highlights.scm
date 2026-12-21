@@ -26,6 +26,7 @@
 (string_literal) @string
 (interpolated_string) @string
 (interp_text) @string
+(format_spec) @attribute
 (int_literal) @number
 (float_literal) @number
 (bool_literal) @constant.builtin

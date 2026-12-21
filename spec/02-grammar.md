@@ -297,7 +297,7 @@ The normative file `grammar/grammar.ebnf` contains exactly these productions:
 | `block`, `block_item`, `statement` | §02.3 |
 | `local_decl`, `if_stmt`, `loop_label`, `while_stmt`, `loop_clause`, `for_stmt`, `loop_stmt`, `do_stmt`, `match_stmt`, `match_arm`, `match_expr`, `match_expr_arm`, `pattern`, `defer_stmt`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `compound_op`, `expr_stmt`, `empty_stmt` | §02.3, §02.10, §02.13, §02.14, §05, §13 |
 | `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `bit_or_expr`, `bit_xor_expr`, `bit_and_expr`, `shift_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list` | §02.4, §04, §10 |
-| `int_literal`, `float_literal`, `bool_literal`, `string_literal`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01 |
+| `int_literal`, `float_literal`, `bool_literal`, `string_literal`, `interpolated_string`, `interpolation`, `format_spec`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01, §02.14, §02.16 |
 
 ## §02.6 Parser limits
 
@@ -667,8 +667,8 @@ Other productions are extended in place:
 ## §02.14 Interpolated string grammar additions
 
 An interpolated string literal is a primary expression. The authoritative
-grammar adds two productions (`interpolated_string`, `interpolation`, for 80
-total):
+grammar adds two productions (`interpolated_string`, `interpolation`; 80
+total at that slice, extended by `format_spec` in §02.16 to 83 total):
 
 ```ebnf
 string_literal      = '"' , { string_char | escape } , '"'
@@ -677,7 +677,7 @@ interpolated_string = '$' , '"' ,
                       { ? interp_char: any Unicode scalar except '"', '\',
                           '{', '}', LF, CR, and C0 controls 0x00..0x1F, 0x7F ?
                       | escape | "{{" | "}}" | interpolation } , '"' ;
-interpolation       = "{" , expression , "}" ;
+interpolation       = "{" , expression , [ ":" , format_spec ] , "}" ;
 ```
 
 * `primary_expr` includes `string_literal`, so `$"..."` is accepted in every
@@ -687,10 +687,11 @@ interpolation       = "{" , expression , "}" ;
   stream plus ordinary expression tokens; parsing `interpolation` recursively
   parses one `expression` between `{` and its matching `}`. The placeholder
   expression is full Aegir expression syntax (no statement, declaration, or
-  assignment form); no format specifiers exist after the expression.
+  assignment form); an optional `:format_spec` follows the expression (§02.16).
 * Syntax errors in a placeholder use the ordinary `E02xx` codes: empty `{}`
-  is `E0203` at `}`; an extra token before `}` (such as `:`) or malformed
-  token sequence is `E0202` at that token; exceeding expression nesting depth
+  is `E0203` at `}`; an extra token before `}` (such as a trailing comma) or
+  malformed token sequence is `E0202` at that token; malformed format
+  specifiers are `E0360` (§02.16); exceeding expression nesting depth
   256 (including nested interpolated literals) is `E0205`.
 * Lexical malformations (stray `}`, bad escape, raw control character, raw
   LF/CR in literal text, unclosed literal/placeholder, or decoded literal
@@ -724,3 +725,42 @@ defer_stmt = "defer" , statement ;
 * `for_stmt` accepts zero or more `loop_clause` entries after its `)` and
   before its body statement; `while_stmt` already did. Contracts remain
   rejected on `loop`/`do` with `E0355`.
+
+## §02.16 Interpolation format specifier grammar addition
+
+The format-specifier slice appends one grammar production without keywords or
+backtracking (total **83** productions; budget 83); it extends `interpolation`
+in place:
+
+```ebnf
+interpolation = "{" , expression , [ ":" , format_spec ] , "}" ;
+format_spec   = [ "<" | ">" | "^" ] , [ "+" | "-" ] , [ "0" ] ,
+                [ digit , { digit } ] ,
+                [ "." , digit , { digit } ] ,
+                [ "s" | "d" | "x" | "X" | "o" | "b"
+                | "f" | "e" | "E" | "g" | "G" ] ;
+```
+
+* A single top-level `:` at placeholder brace depth 0 starts the specifier;
+  `::` is an ordinary expression token and a colon inside nested `{ ... }`
+  (struct-literal fields) belongs to the expression. The lexer emits one raw
+  format-specifier token (bytes `0x21`–`0x7E` excluding `"`, `\`, `{`, `}`)
+  followed by the placeholder `}`; any other byte in the specifier is `E0101`
+  at that byte and EOF before `}` is `E0102` at the opening `"` (§01.12).
+* The syntax components are ordered exactly as shown and may be omitted:
+  alignment (`<` left, `>` right, `^` center), sign (`+` explicit positive,
+  `-` default), zero-padding flag `0`, decimal width `1..65535`, precision
+  `.digits` `0..64`, and type letter. `0` requires a width and cannot combine
+  with an alignment letter. An empty specifier, an out-of-range width or
+  precision, a missing precision digit, a repeated/out-of-order component, or
+  an unknown type letter is `E0360` at the first offending byte (for an empty
+  specifier, the closing `}` byte).
+* Type compatibility is checked by sema after placeholder typing (§03.21):
+  `str`/`bool` accept no type or `s` and reject sign/zero/precision; integer
+  types accept no type or `d x X o b` and reject precision; float types accept
+  no type or `f e E g G`. An incompatible component reports `E0360` at that
+  component's byte (sign, zero flag, `.`, or type letter). Unsupported value
+  types still report `E0306` at the placeholder expression start before
+  specifier type validation.
+* Evaluation, padding, radix, sign, precision/notation, special values, and
+  bounds are specified in §04.22.

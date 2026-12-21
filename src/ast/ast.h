@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "common/format.h"
 #include "common/source.h"
 
 #define AEGIR_MAX_AGG_FIELDS 16u
@@ -135,6 +136,7 @@ typedef struct InterpPart {
     const uint8_t *data; /* literal chunk bytes when !is_expr */
     size_t len;
     Expr *expr;          /* interpolation expression when is_expr */
+    FormatSpec fmt;      /* optional format specifier when is_expr */
 } InterpPart;
 
 typedef enum ConstKind {

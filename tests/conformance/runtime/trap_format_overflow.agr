@@ -1,0 +1,8 @@
+// test: formatted interpolation exceeding 65535 bytes traps R0013
+// expect-exit: 101
+// expect-stderr: runtime error[R0013]: allocation failed
+// expect-trap-location: 6:15 main
+i32 main() {
+    print_str($"{1:65535}{2}");
+    return 0;
+}

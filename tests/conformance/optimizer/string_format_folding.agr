@@ -1,0 +1,14 @@
+// test: optimizer string format specifier constant folding
+// expect: 00042|-7|FF|00000101|3.50|-0.0| true
+// expect: [001][2][3.2]
+// expect: 65535
+i32 main() {
+    print_str($"{42:05d}|{-7:+d}|{255:X}|{5:08b}|{3.5:.2f}|{-0.0:+.1f}|{true:>5}");
+    print_nl();
+    str tag = $"[{1:03}][{2:x}][{3.25:.1f}]";
+    print_str(tag);
+    print_nl();
+    print_i64(str_len($"{1:65535}"));
+    print_nl();
+    return 0;
+}

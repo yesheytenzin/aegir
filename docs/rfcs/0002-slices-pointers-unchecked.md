@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Author(s):** Aegir maintainers (production-track RFC set)
 - **Date:** 2026-12-21
-- **Feature matrix row:** `safety.unchecked_boundary`, `safety.unchecked_report`, `types.arrays`, `memory.heap_buf`, `memory.reference_locals`, `memory.reference_returns`; deferred rows `deferred.slices_pointers`, `deferred.ffi_pointers`, `deferred.string_index_ops`
+- **Feature matrix row:** `safety.unchecked_boundary`, `safety.unchecked_report`, `types.arrays`, `memory.heap_buf`, `memory.reference_locals`, `memory.reference_returns`; deferred rows `deferred.slices_pointers`, `deferred.ffi_pointers` (`deferred.string_index_ops` completed by later string-index/interpolation/format-specifier slices)
 - **Affects:** syntax / types / semantics / memory model / tooling / security
 
 ## Summary
@@ -95,7 +95,8 @@ slice-mapped FFI are deferred and must require `unchecked` when added.
    (`E0344`), evaluates `base` then `index` left-to-right once, and traps
    `R0010` for a negative/out-of-range index before any load/store. Arrays are
    Copy (element-wise); there is no slice type and no string indexing operator
-   (`deferred.string_index_ops`).
+   (`deferred.string_index_ops`, subsequently completed by the accepted string
+   indexing/ordering, interpolation, and format-specifier slices).
 2. **Strings and buffers.** `str_slice(str, start, count)` returns a view into
    immutable string bytes with bounds traps `R0011` and no allocation.
    `buf_new`/`buf_reserve`/`buf_free` and `slot_load`/`slot_store`/`slot_get_opt`/

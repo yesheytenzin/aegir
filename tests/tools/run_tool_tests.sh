@@ -521,6 +521,35 @@ else
 fi
 check_rc interp-opt-run 0 "$LANG_BIN" run "$TMP/interpopt.agr"
 if printf 'v=3 true\n' | cmp -s - "$TMP/out"; then pass interp-opt-output; else fail interp-opt-output "$(cat "$TMP/out")"; fi
+cat > "$TMP/fmtspecfmt.agr" <<'AGR'
+i32 main(){i32 n=40;str s=$"v={n + 2:04d} {true:>5}";print_str(s);print_nl();return 0;}
+AGR
+check_rc fmt-format-spec 0 "$LANG_BIN" fmt "$TMP/fmtspecfmt.agr"
+cp "$TMP/fmtspecfmt.agr" "$TMP/fmtspecfmt1.agr"
+check_rc fmt-format-spec-idempotent 0 "$LANG_BIN" fmt "$TMP/fmtspecfmt.agr"
+if cmp -s "$TMP/fmtspecfmt.agr" "$TMP/fmtspecfmt1.agr" && \
+   grep -F -q '$"v={n + 2:04d} {true:>5}"' "$TMP/fmtspecfmt.agr" && \
+   "$LANG_BIN" fmt --check "$TMP/fmtspecfmt.agr" >/dev/null 2>&1; then
+    pass fmt-format-spec-roundtrip
+else
+    fail fmt-format-spec-roundtrip "$(cat "$TMP/fmtspecfmt.agr")"
+fi
+check_rc fmt-format-spec-run 0 "$LANG_BIN" run "$TMP/fmtspecfmt.agr"
+if printf 'v=0042  true\n' | cmp -s - "$TMP/out"; then pass fmt-format-spec-output; else fail fmt-format-spec-output "$(cat "$TMP/out")"; fi
+cat > "$TMP/fmtspecopt.agr" <<'AGR'
+i32 main() {
+    print_str($"v={1 + 2:04d} {true:>5}"); print_nl();
+    return 0;
+}
+AGR
+check_rc fmtspec-opt-ir 0 "$LANG_BIN" build --emit=ir -O2 --no-cache "$TMP/fmtspecopt.agr"
+if ! grep -q 'str_from' "$TMP/out" && ! grep -q 'call_builtin 26 ' "$TMP/out" && grep -q 'push_str' "$TMP/out"; then
+    pass fmtspec-opt-fold
+else
+    fail fmtspec-opt-fold "$(grep -E 'str_from|call_builtin|push_str' "$TMP/out" | head -8)"
+fi
+check_rc fmtspec-opt-run 0 "$LANG_BIN" run "$TMP/fmtspecopt.agr"
+if printf 'v=0003  true\n' | cmp -s - "$TMP/out"; then pass fmtspec-opt-output; else fail fmtspec-opt-output "$(cat "$TMP/out")"; fi
 for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
     if ! "$LANG_BIN" fmt --check "$f" >/dev/null 2>&1; then fail fmt-corpus-clean "$f"; fi
 done

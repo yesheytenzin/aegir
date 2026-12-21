@@ -13,6 +13,7 @@ typedef enum TokenKind {
     TK_FLOAT,
     TK_STRING,
     TK_ISTRING,
+    TK_FMT,
     TK_KW_VOID,
     TK_KW_BOOL,
     TK_KW_I32,
@@ -107,7 +108,9 @@ typedef struct Token {
     /* TK_STRING/TK_ISTRING decoded bytes, or TK_FLOAT normalized decimal text
      * (underscores removed); arena-allocated, may be NULL when len is 0.
      * For TK_ISTRING, int_value is 1 for the final literal chunk (closed by
-     * `"`) and 0 for a chunk followed by a `{` interpolation placeholder. */
+     * `"`) and 0 for a chunk followed by a `{` interpolation placeholder.
+     * For TK_FMT, str_data holds the raw format-specifier bytes after `:` and
+     * the span starts at the `:` byte. */
     const uint8_t *str_data;
     size_t str_len;
 } Token;

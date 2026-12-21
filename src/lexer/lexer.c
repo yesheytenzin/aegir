@@ -723,6 +723,37 @@ static bool lex_interp_expr(LexState *ls, size_t *pos, size_t quote,
                 continue;
             }
         }
+        if (b == (uint8_t)':' && brace_depth == 0 &&
+            !(p + 1u < len && data[p + 1u] == (uint8_t)':')) {
+            size_t colon = p;
+            size_t q = p + 1u;
+            while (q < len && data[q] != (uint8_t)'}') {
+                uint8_t sb = data[q];
+                if (sb < 0x21u || sb > 0x7Eu ||
+                    sb == (uint8_t)'"' || sb == (uint8_t)'\\' ||
+                    sb == (uint8_t)'{') {
+                    diag_set(ls->diag, E0101, q, NULL);
+                    return false;
+                }
+                q++;
+            }
+            if (q >= len) {
+                diag_set(ls->diag, E0102, quote, NULL);
+                return false;
+            }
+            {
+                size_t n = q - (colon + 1u);
+                const uint8_t *stored = NULL;
+                if (n > 0) {
+                    uint8_t *storage = (uint8_t *)arena_alloc(ls->arena, n);
+                    memcpy(storage, data + colon + 1u, n);
+                    stored = storage;
+                }
+                push_token(ls, TK_FMT, colon, 1u + n, 0, stored, n);
+            }
+            p = q;
+            continue;
+        }
         if (b == (uint8_t)'}') {
             if (brace_depth == 0) {
                 push_token(ls, TK_RBRACE, p, 1u, 0, NULL, 0);

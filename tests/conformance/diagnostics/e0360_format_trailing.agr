@@ -1,0 +1,9 @@
+// test: e0360_format_trailing
+// expect-error: E0360
+// expect-error-span: 7:19-7:20
+i32 main() {
+    i32 x = 1;
+    str s = "hi";
+    str t = $"{x:d:}";
+    return 0;
+}

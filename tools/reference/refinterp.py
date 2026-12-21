@@ -133,6 +133,7 @@ DIAG_BASE = {
     "E0357": "invalid defer statement",
     "E0358": "invalid global declaration or use",
     "E0359": "invalid function prototype",
+    "E0360": "invalid format specifier",
 }
 
 BUILTIN_SIGS = {
@@ -734,6 +735,25 @@ class Lexer:
                 self.i += 1
                 self.col += 1
                 out.append(Token("PUNCT", "/", None, line, col, off))
+                continue
+            if b == 0x3A and brace_depth == 0 and not (
+                    self.i + 1 < n and data[self.i + 1] == 0x3A):
+                colon_line, colon_col, colon_off = line, col, off
+                self.i += 1
+                self.col += 1
+                spec = bytearray()
+                while True:
+                    if self.i >= n:
+                        self.error("E0102", quote_line, quote_col)
+                    sb = data[self.i]
+                    if sb == 0x7D:
+                        break
+                    if (sb < 0x21 or sb > 0x7E or sb in (0x22, 0x5C, 0x7B)):
+                        self.error("E0101")
+                    spec.append(sb)
+                    self.advance_byte()
+                out.append(Token("FMT", spec.decode("ascii"), bytes(spec),
+                                 colon_line, colon_col, colon_off))
                 continue
             if b == 0x7D:
                 out.append(Token("PUNCT", "}", None, line, col, off))
@@ -1436,6 +1456,32 @@ class MatchExpr(Expr):
         self.scrutinee = scrutinee
         self.arms = arms
         self.close_tok = close_tok
+
+
+class FormatSpec:
+    __slots__ = ("tok", "raw", "present", "align", "sign", "zero",
+                 "width", "has_precision", "precision", "typ",
+                 "align_off", "sign_off", "zero_off", "width_off",
+                 "dot_off", "precision_off", "type_off")
+
+    def __init__(self, tok, raw):
+        self.tok = tok
+        self.raw = raw
+        self.present = True
+        self.align = None
+        self.sign = None
+        self.zero = False
+        self.width = 0
+        self.has_precision = False
+        self.precision = 0
+        self.typ = None
+        self.align_off = None
+        self.sign_off = None
+        self.zero_off = None
+        self.width_off = None
+        self.dot_off = None
+        self.precision_off = None
+        self.type_off = None
 
 
 class Interp(Expr):
@@ -2440,6 +2486,70 @@ class Parser:
             i += 1
         return False
 
+    def parse_format_spec(self, tok):
+        raw = tok.value
+        n = len(raw)
+        fs = FormatSpec(tok, raw)
+
+        def err(i, detail=None):
+            fail("E0360", tok.line, tok.col + 1 + i, detail)
+
+        if n == 0:
+            err(0, "expected format specifier after ':'")
+        i = 0
+        if i < n and raw[i] in b"<>^":
+            fs.align = chr(raw[i])
+            fs.align_off = i
+            i += 1
+        if i < n and raw[i] in b"+-":
+            fs.sign = chr(raw[i])
+            fs.sign_off = i
+            i += 1
+        if i < n and raw[i] == 0x30:
+            fs.zero = True
+            fs.zero_off = i
+            i += 1
+        if i < n and 49 <= raw[i] <= 57:
+            fs.width_off = i
+            val = 0
+            while i < n and 48 <= raw[i] <= 57:
+                val = val * 10 + (raw[i] - 48)
+                if val > 65535:
+                    err(fs.width_off, "format width out of range (1..65535)")
+                i += 1
+            fs.width = val
+        elif i < n and raw[i] == 0x30:
+            err(i, "format width must start with 1..9")
+        if fs.zero and fs.width == 0:
+            err(fs.zero_off, "zero padding requires a width")
+        if i < n and raw[i] == 0x2E:
+            fs.dot_off = i
+            i += 1
+            if i >= n or not (48 <= raw[i] <= 57):
+                err(i if i < n else n, "expected precision digits")
+            fs.has_precision = True
+            fs.precision_off = i
+            val = 0
+            while i < n and 48 <= raw[i] <= 57:
+                val = val * 10 + (raw[i] - 48)
+                if val > 64:
+                    err(fs.precision_off,
+                        "format precision out of range (0..64)")
+                i += 1
+            fs.precision = val
+        if i < n:
+            c = chr(raw[i])
+            if c not in "sdxXobfeEgG":
+                err(i, "unknown format type")
+            fs.typ = c
+            fs.type_off = i
+            i += 1
+        if i < n:
+            err(i, "invalid format specifier")
+        if fs.zero and fs.align is not None:
+            err(fs.zero_off, "zero padding cannot be combined with alignment")
+        return fs
+
     def parse_primary(self, depth):
         tok = self.cur
         if tok.is_punct("["):
@@ -2488,7 +2598,7 @@ class Parser:
             while True:
                 cdata, final = chunk.value
                 if cdata:
-                    parts.append(("lit", cdata))
+                    parts.append(("lit", cdata, None))
                 if final:
                     break
                 if not self.cur.is_punct("{"):
@@ -2498,10 +2608,13 @@ class Parser:
                     self.error("E0205", chunk,
                                detail="expression nesting depth exceeded")
                 inner = self.parse_expression(depth + 1)
+                fmt = None
+                if self.cur.kind == "FMT":
+                    fmt = self.parse_format_spec(self.advance())
                 if not self.cur.is_punct("}"):
                     self.error("E0202", detail="expected '}'")
                 self.advance()
-                parts.append(("expr", inner))
+                parts.append(("expr", inner, fmt))
                 if self.cur.kind != "ISTRING":
                     self.error("E0202",
                                detail="expected interpolated string segment")
@@ -2646,6 +2759,31 @@ class Sema:
 
     def fail_pos(self, code, pos, detail=None):
         fail(code, pos[0], pos[1], detail)
+
+    def validate_format_spec(self, fs, typ):
+        if fs is None:
+            return
+
+        def err(idx, detail=None):
+            self.fail("E0360", fs.tok.line, fs.tok.col + 1 + idx, detail)
+
+        if typ in ("str", "bool"):
+            if fs.sign is not None:
+                err(fs.sign_off, "sign format requires a numeric value")
+            if fs.zero:
+                err(fs.zero_off, "zero padding requires a numeric value")
+            if fs.has_precision:
+                err(fs.dot_off, "precision requires a float value")
+            if fs.typ is not None and fs.typ != "s":
+                err(fs.type_off, "format type requires a numeric value")
+        elif is_int_type(typ):
+            if fs.has_precision:
+                err(fs.dot_off, "precision requires a float value")
+            if fs.typ is not None and fs.typ not in "dxXob":
+                err(fs.type_off, "format type requires an integer value")
+        elif is_float_type(typ):
+            if fs.typ is not None and fs.typ not in "feEgG":
+                err(fs.type_off, "format type requires a float value")
 
     def type_needs_drop(self, t):
         if not is_struct_type(t):
@@ -4364,14 +4502,16 @@ class Sema:
             if self.const_mode:
                 self.fail_pos("E0352", e.pos,
                               detail="interpolated string is not a compile-time constant")
-            for pkind, pval in e.parts:
+            for pkind, pval, pspec in e.parts:
                 if pkind != "expr":
                     continue
                 r = self.synth(pval)
                 if r[0] in ("lit", "untyped"):
                     self.check(pval, "i32", "E0306")
+                    T = "i32"
                 elif r[0] in ("flit", "ufloat"):
                     self.check(pval, "f64", "E0306")
+                    T = "f64"
                 elif r[0] == "real":
                     T = r[1]
                     if not (T == "str" or T == "bool" or
@@ -4383,6 +4523,8 @@ class Sema:
                     self.fail_pos(
                         "E0306", pval.pos,
                         detail="interpolation requires a str, bool, integer, or float value")
+                    T = None
+                self.validate_format_spec(pspec, T)
             e.typ = "str"
             return ("real", "str")
         if isinstance(e, Var):
@@ -5524,6 +5666,106 @@ def format_float(v, typ):
     return "%.17g" % v
 
 
+def format_interp_value(typ, v, spec):
+    if spec is None:
+        if typ == "str":
+            return v
+        if typ == "bool":
+            return b"true" if v else b"false"
+        if typ in INT_TYPES:
+            return str(v).encode("ascii")
+        if typ in FLOAT_TYPES:
+            return format_float(v, typ).encode("ascii")
+        raise AssertionError("bad interpolation value type")
+    if typ == "str":
+        core = v
+        numeric = False
+        special = False
+    elif typ == "bool":
+        core = b"true" if v else b"false"
+        numeric = False
+        special = False
+    elif typ in INT_TYPES:
+        numeric = True
+        special = False
+        neg = typ in SIGNED_TYPES and v < 0
+        mag = -v if neg else v
+        t = spec.typ or "d"
+        if t == "d":
+            digits = str(mag)
+        elif t == "x":
+            digits = format(mag, "x")
+        elif t == "X":
+            digits = format(mag, "X")
+        elif t == "o":
+            digits = format(mag, "o")
+        elif t == "b":
+            digits = format(mag, "b")
+        else:
+            raise AssertionError("bad integer format type")
+        sign = b"-" if neg else (b"+" if spec.sign == "+" else b"")
+        core = sign + digits.encode("ascii")
+    elif typ in FLOAT_TYPES:
+        numeric = True
+        if math.isnan(v):
+            core = b"nan"
+            special = True
+        elif math.isinf(v):
+            special = True
+            neg = v < 0
+            sign = b"-" if neg else (b"+" if spec.sign == "+" else b"")
+            core = sign + b"inf"
+        else:
+            special = False
+            neg = math.copysign(1.0, v) < 0
+            mag = abs(v)
+            sign = b"-" if neg else (b"+" if spec.sign == "+" else b"")
+            t = spec.typ
+            if t is None and not spec.has_precision:
+                digits = format_float(mag, typ)
+            elif t is None:
+                digits = "%.*g" % (spec.precision, mag)
+            elif t == "f":
+                p = spec.precision if spec.has_precision else 6
+                digits = "%.*f" % (p, mag)
+            elif t == "e":
+                p = spec.precision if spec.has_precision else 6
+                digits = "%.*e" % (p, mag)
+            elif t == "E":
+                p = spec.precision if spec.has_precision else 6
+                digits = "%.*E" % (p, mag)
+            elif t == "g":
+                p = spec.precision if spec.has_precision else 6
+                digits = "%.*g" % (p, mag)
+            elif t == "G":
+                p = spec.precision if spec.has_precision else 6
+                digits = "%.*G" % (p, mag)
+            else:
+                raise AssertionError("bad float format type")
+            core = sign + digits.encode("ascii")
+    else:
+        raise AssertionError("bad interpolation value type")
+    width = spec.width if spec.present else 0
+    total = max(len(core), width)
+    if total <= len(core):
+        return core
+    pad = total - len(core)
+    if numeric and spec.zero and not special:
+        lead = 1 if core[:1] in (b"+", b"-") else 0
+        return core[:lead] + b"0" * pad + core[lead:]
+    align = spec.align
+    if align is None:
+        align = ">" if numeric else "<"
+    if align == "<":
+        left, right = 0, pad
+    elif align == "^":
+        left = pad // 2
+        right = pad - left
+    else:
+        left, right = pad, 0
+    return b" " * left + core + b" " * right
+
+
 def cast_value(v, src_t, dst_t):
     if is_float_type(src_t):
         if dst_t == "f64":
@@ -6278,22 +6520,13 @@ class Evaluator:
             return e.value
         if isinstance(e, Interp):
             out = bytearray()
-            for pkind, pval in e.parts:
+            for pkind, pval, pspec in e.parts:
                 if pkind == "lit":
                     out.extend(pval)
                     continue
                 v = self.eval_expr(pval, env, depth)
                 self.set_loc(e.pos[0], e.pos[1])
-                if pval.typ == "str":
-                    text = v
-                elif pval.typ == "bool":
-                    text = b"true" if v else b"false"
-                elif pval.typ in INT_TYPES:
-                    text = str(v).encode("ascii")
-                elif pval.typ in FLOAT_TYPES:
-                    text = format_float(v, pval.typ).encode("ascii")
-                else:
-                    raise AssertionError("bad interpolation value type")
+                text = format_interp_value(pval.typ, v, pspec)
                 out.extend(text)
                 if len(out) > MAX_STRING:
                     self.trap("R0013", "allocation failed")

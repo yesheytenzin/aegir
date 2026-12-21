@@ -206,11 +206,34 @@
 #   - compile-time budgets unchanged: M4 adds module loading and optional
 #     package hashing/caching outside the cold hello path; `lang check` still
 #     stays well under 500 ms and native hello build under 5000 ms.
+# Deferred string format-specifier slice update justification
+# (language-blueprint, compiler-frontend, type-system, spec-and-grammar,
+# diagnostics-and-errors, native-codegen, simplicity-guard):
+#   - No keyword, builtin, runtime trap, lint warning, or prelude budget
+#     change. Format specifiers extend the existing interpolation placeholder
+#     (`{expr:format_spec}`) and reuse `E0101`/`E0102`/`E0306`/`E0352`/`E0333`/
+#     `R0013`; interpolation remains non-constant (`E0352`) and excluded from
+#     contracts (`E0333`).
+#   - +1 grammar production (`format_spec`) => 83 (budget 83), extending
+#     `interpolation` in place (`interpolation = "{" expression [":" format_spec]
+#     "}"`). One accepted feature row (`semantics.string_format_specifiers`)
+#     is added; `deferred.string_index_ops` is removed (no remaining string
+#     format item) and the bootstrap subset still excludes interpolation.
+#   - +1 compile diagnostic (`E0360` invalid format specifier) => 75
+#     (budget 75). It covers malformed/out-of-range format specifiers and
+#     type-incompatible components at exact specifier bytes; invalid
+#     specifier bytes remain `E0101`.
+#   - Bytecode stays version 8 and runtime ABI stays version 5: `BC_STR_FROM`
+#     reuses its imm operand for packed `FormatSpec` bits (0 = canonical
+#     default), and additive runtime helpers `rt_format_spec_*`/`rt_str_fmt_*`
+#     plus optimizer constant folding extend the accepted interpolation slice
+#     without new opcodes or version bumps.
+#
 schema = 1
 max_keywords = 40
-max_grammar_productions = 82
+max_grammar_productions = 83
 max_builtin_functions = 43
-max_compile_diagnostics = 74
+max_compile_diagnostics = 75
 max_runtime_traps = 14
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,

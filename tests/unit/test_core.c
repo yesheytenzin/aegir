@@ -8,6 +8,7 @@
 #include "common/arena.h"
 #include "common/diag.h"
 #include "common/float.h"
+#include "common/format.h"
 #include "common/source.h"
 #include "common/util.h"
 #include "ir/bytecode.h"
@@ -1628,6 +1629,22 @@ static bool check_text_diag(const char *text, const char *name,
     return ok;
 }
 
+static bool check_text_load_diag(const char *text, const char *name,
+                                 DiagCode want, size_t offset) {
+    AegirCompile c;
+    Diag diag;
+    int err_no = 0;
+    bool ok = false;
+    aegir_compile_init(&c);
+    diag_clear(&diag);
+    if (aegir_compile_load_text(name, (const uint8_t *)text, strlen(text),
+                                &c, &diag, &err_no, true) != 0) {
+        ok = diag.code == want && diag.offset == offset;
+    }
+    aegir_compile_destroy(&c);
+    return ok;
+}
+
 static void test_loop_forms_runtime(void) {
     static const TokenKind want[] = {
         TK_KW_LOOP, TK_KW_DO, TK_KW_WHILE, TK_KW_BREAK, TK_KW_CONTINUE
@@ -2169,6 +2186,156 @@ static void test_string_interpolation(void) {
     CHECK(check_text_diag(bad_range, "unit_interp_range.agr", E0317,
                           (size_t)(strstr(bad_range, "2147483648") -
                                    bad_range)));
+
+    {
+        FormatSpec fs;
+        uint64_t bits;
+        memset(&fs, 0, sizeof(fs));
+        fs.present = true;
+        fs.sign = FMT_SIGN_PLUS;
+        fs.zero = true;
+        fs.width = 6;
+        fs.type = FMT_TYPE_DEC;
+        bits = fmt_spec_pack(&fs);
+        CHECK(fmt_spec_valid_bits(bits));
+        CHECK(fmt_spec_validate_kind(&fs, FMT_VAL_SIGNED, NULL, NULL));
+        CHECK(rt_format_spec_i32(42, bits, buf, sizeof(buf)) == 6u &&
+              memcmp(buf, "+00042", 6) == 0);
+        CHECK(rt_format_spec_i32(-42, bits, buf, sizeof(buf)) == 6u &&
+              memcmp(buf, "-00042", 6) == 0);
+        memset(&fs, 0, sizeof(fs));
+        fs.present = true;
+        fs.align = FMT_ALIGN_CENTER;
+        fs.width = 5;
+        fs.type = FMT_TYPE_STR;
+        bits = fmt_spec_pack(&fs);
+        CHECK(rt_format_spec_bool(true, bits, buf, sizeof(buf)) == 5u &&
+              memcmp(buf, "true ", 5) == 0);
+        CHECK(rt_format_spec_str((const uint8_t *)"hi", 2u, bits, buf,
+                                 sizeof(buf)) == 5u &&
+              memcmp(buf, " hi  ", 5) == 0);
+        memset(&fs, 0, sizeof(fs));
+        fs.present = true;
+        fs.has_precision = true;
+        fs.precision = 2;
+        fs.type = FMT_TYPE_FIXED;
+        bits = fmt_spec_pack(&fs);
+        CHECK(rt_format_spec_f64(3.141592653589793, bits, buf, sizeof(buf)) ==
+                  4u && memcmp(buf, "3.14", 4) == 0);
+        CHECK(rt_format_spec_f32(1.5f, bits, buf, sizeof(buf)) == 4u &&
+              memcmp(buf, "1.50", 4) == 0);
+    }
+
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    i32 n = -42;\n"
+        "    str s = $\"{n:08}|{255:X}|{1.5:.2f}|{true:>5}\";\n"
+        "    if (!str_eq(s, \"-0000042|FF|1.50| true\")) { return 1; }\n"
+        "    return 0;\n"
+        "}\n",
+        "unit_interp_format_runtime.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(bc_verify(m, &err));
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 0);
+        destroy_text_module(m);
+    }
+
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    str s = $\"{42:05d}|{255:X}|{3.5:.2f}|{true:>5}\";\n"
+        "    if (!str_eq(s, \"00042|FF|3.50| true\")) { return 1; }\n"
+        "    return str_len(s) as i32;\n"
+        "}\n",
+        "unit_interp_format_fold.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        uint32_t i;
+        bool saw_from = false;
+        bool saw_concat = false;
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        for (i = 0; i < m->funcs[m->main_index].code_len; i++) {
+            const BcInstr *ins = &m->funcs[m->main_index].code[i];
+            if (ins->op == (uint8_t)BC_STR_FROM) {
+                saw_from = true;
+            }
+            if (ins->op == (uint8_t)BC_CALL_BUILTIN &&
+                ins->operand == (uint32_t)BI_STR_CONCAT) {
+                saw_concat = true;
+            }
+        }
+        CHECK(!saw_from && !saw_concat);
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 19);
+        destroy_text_module(m);
+    }
+
+    {
+        const char *bad_fmt_width =
+            "i32 main() {\n"
+            "    str s = $\"x={1:65536}\";\n"
+            "    return 0;\n"
+            "}\n";
+        const char *bad_fmt_type =
+            "i32 main() {\n"
+            "    bool b = true;\n"
+            "    str s = $\"x={b:d}\";\n"
+            "    return 0;\n"
+            "}\n";
+        const char *bad_fmt_prec =
+            "i32 main() {\n"
+            "    f64 d = 1.0;\n"
+            "    str s = $\"x={d:.65f}\";\n"
+            "    return 0;\n"
+            "}\n";
+        CHECK(check_text_load_diag(bad_fmt_width,
+                                   "unit_interp_fmt_width.agr", E0360,
+                                   (size_t)(strstr(bad_fmt_width, "65536") -
+                                            bad_fmt_width)));
+        CHECK(check_text_diag(bad_fmt_type, "unit_interp_fmt_type.agr",
+                              E0360,
+                              (size_t)(strstr(bad_fmt_type, ":d") + 1 -
+                                       bad_fmt_type)));
+        CHECK(check_text_load_diag(bad_fmt_prec,
+                                   "unit_interp_fmt_prec.agr", E0360,
+                                   (size_t)(strstr(bad_fmt_prec, "65f") -
+                                            bad_fmt_prec)));
+    }
+
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    str s = $\"{1:05d}\";\n"
+        "    return str_len(s) as i32;\n"
+        "}\n",
+        "unit_interp_fmt_verify.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        uint32_t i;
+        bool found = false;
+        CHECK(bc_verify(m, &err));
+        for (i = 0; i < m->funcs[m->main_index].code_len; i++) {
+            BcInstr *ins = &m->funcs[m->main_index].code[i];
+            if (ins->op == (uint8_t)BC_STR_FROM) {
+                uint64_t bad = ins->imm | (UINT64_C(1) << 40);
+                ins->imm = bad;
+                CHECK(!bc_verify(m, &err));
+                ins->imm = fmt_spec_pack(&(FormatSpec){
+                    .present = true, .type = FMT_TYPE_HEX });
+                CHECK(bc_verify(m, &err));
+                ins->imm = fmt_spec_pack(&(FormatSpec){
+                    .present = true, .type = FMT_TYPE_FIXED });
+                CHECK(!bc_verify(m, &err));
+                found = true;
+                break;
+            }
+        }
+        CHECK(found);
+        destroy_text_module(m);
+    }
 }
 
 static void test_match_extensions(void) {

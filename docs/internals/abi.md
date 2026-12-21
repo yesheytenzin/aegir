@@ -35,9 +35,11 @@ length; `str` values are immutable views. Arbitrary string bytes (including
 NUL) are valid; `rt_str_eq` compares lengths+bytes; `rt_str_cmp` compares
 unsigned bytes lexicographically (shorter prefix first); `rt_str_byte`/`s[i]`
 return `0..255` at a byte offset (out-of-range traps `R0011`). Interpolated
-string literals `$"..."` lower to `str_from` (canonical scalar formatting into
-one exact-length fresh buffer) plus `str_concat` calls, with total length
-bounded at 65,535 bytes (`R0013` otherwise).
+string literals `$"..."` lower to `str_from` (canonical or packed-spec
+formatting into one exact-length fresh buffer) plus `str_concat` calls, with
+total length bounded at 65,535 bytes (`R0013` otherwise). The `str_from`
+imm carries the packed `FormatSpec` (0 = canonical default); the runtime ABI
+stays version 5 because the helpers below are additive.
 
 ## Runtime symbols (ABI 5)
 
@@ -55,7 +57,9 @@ with the shared `rt_format_bool`/`rt_format_i32`/`rt_format_i64`/
 `rt_print_str`, `rt_print_nl`, `rt_eprint_*`), allocation/strings/buffers
 (`rt_str_concat`, `rt_str_slice`, `rt_str_cmp`, `rt_str_eq`,
 `rt_str_byte_fast`, `rt_str_from_i64`, `rt_str_from_bool`/`_i32`/`_i64`/
-`_u32`/`_u64`/`_f32`/`_f64` interpolation conversions, `rt_buf_new`,
+`_u32`/`_u64`/`_f32`/`_f64` canonical interpolation conversions,
+`rt_str_fmt_bool`/`_i32`/`_i64`/`_u32`/`_u64`/`_f32`/`_f64`/`_str` format-spec
+conversions and `rt_format_spec_*` non-allocating helpers, `rt_buf_new`,
 `rt_buf_reserve`, `rt_buf_free`, `rt_slot_load`, `rt_slot_store`, `rt_alloc`,
 `rt_box_alloc` (zeroed tracked box for recursive aggregate bodies, freed at
 process exit; additive ABI surface, version 5 unchanged)),

@@ -42,6 +42,41 @@ All notable changes to Aegir are documented here. Versions use
   refreshed for the host compiler changes; the bootstrap subset continues to
   exclude recursive aggregates.
 
+- Deferred string format-specifier slice (completes `deferred.string_index_ops`):
+  interpolation placeholders now accept `{expression:format_spec}` with
+  alignment (`<` left, `>` right, `^` center), sign (`+` explicit positive,
+  `-` default), zero/space padding, width `1..65535`, float precision
+  `0..64`, integer radix/uppercase (`d`/`x`/`X`/`o`/`b`), and float notation
+  (`f`/`e`/`E`/`g`/`G`). Type compatibility is enforced at exact specifier
+  bytes (`E0360` invalid format specifier) for `str`/`bool` (optional `s`),
+  signed/unsigned integers, and floats; lexical specifier-byte violations
+  are `E0101`, empty specifiers/unknown/out-of-range/repeated components and
+  incompatible flags report `E0360` at the first offending byte, and
+  unsupported placeholder value types still report `E0306` at the expression
+  start. Formatting is deterministic and C-locale (fixed/general/scientific
+  precision, trailing-zero rules, `nan`/`inf`/`-inf` specials, sign and
+  negative-zero preservation, zero padding after sign and space padding for
+  specials, center padding with floor/ceil split). Each placeholder
+  expression is evaluated exactly once left-to-right; any explicit format
+  specifier (including on `str`) and any non-`str` placeholder uses one fresh
+  exact-length buffer (core formatted in a 512-byte stack buffer; pad width
+  up to 65,535), default `str` placeholders remain zero-copy views, and
+  results over 65,535 bytes trap `R0013` at `$`. No new builtins, keywords,
+  macros, or ambiguous print-prefix syntax are added: `$"..."` specifiers are
+  the canonical formatting syntax. Implemented across lexer token scanning
+  (`TK_FMT`), parser/AST/sema validation, IR lowering (`BC_STR_FROM` imm packs
+  the `FormatSpec`; bytecode remains v8), verifier rejection of invalid/
+  incompatible encodings, optimizer constant folding of formatted scalar and
+  literal-string conversions (preserving combined >65,535 `R0013`),
+  VM/native C emitter with additive `rt_format_spec_*`/`rt_str_fmt_*` helpers
+  (ABI remains 5), Python reference interpreter, formatter/LSP/tooling
+  walkers, tree-sitter grammar/queries/corpus, grammar EBNF (`format_spec`,
+  production total 83), spec/features/budgets/diagnostics/errors/reference/
+  runtime/ABI/optimizer/complexity/production-plan/bootstrap/coverage docs,
+  new `semantics.string_format_specifiers`/`diag.E0360` rows (removing
+  `deferred.string_index_ops`), 13 E0360 diagnostic fixtures + E0101/E0202/E0306
+  updates, semantic/eval-order/optimizer/trap tests, unit/tool/LSP coverage,
+  and refreshed stage0 source pin.
 - Deferred `compat_tooling` slice: versioned formatter configuration plus
   refreshed and additional editor packages.
   * **`lang.fmt.toml`:** a deterministic, strict line-oriented config subset
@@ -119,8 +154,9 @@ All notable changes to Aegir are documented here. Versions use
   scalar conversions (`push_*` + `str_from` -> `push_str`) and literal
   concatenations up to 65,535 bytes while preserving larger `R0013` bounds.
   Interpolation in `const` initializers is `E0352` at `$` and in contracts
-  `E0333` at `$`; printf-style format macros/specifiers remain deferred
-  (`deferred.string_index_ops`). Implemented across lexer/token stream,
+  `E0333` at `$`; format specifiers were subsequently added by the string
+  format-specifier slice above (`deferred.string_index_ops` removed).
+  Implemented across lexer/token stream,
   AST/parser/sema, IR lowering with appended bytecode opcode `str_from` and
   verifier/analyzer/optimizer folding, VM, native C emitter with runtime
   `rt_format_*`/`rt_str_from_*` helpers (additive ABI, no version bump),
@@ -227,10 +263,10 @@ All notable changes to Aegir are documented here. Versions use
   EBNF/grammar prose, spec/features/budgets/diagnostic/error/reference/runtime/
   ABI/optimizer/bootstrap docs, and added conformance, diagnostic, trap,
   optimizer, unit, tool, and LSP tests. At this slice string interpolation and
-  format macros remained deferred; the interpolation entry above accepts
-  `$"..."` and printf-style format macros/specifiers remain deferred
-  (`deferred.string_index_ops`). The bootstrap subset continues to exclude the
-  new string operators, and the stage0 source pin is refreshed.
+  format macros remained deferred; both were accepted by the interpolation and
+  format-specifier slices above (`deferred.string_index_ops` removed). The
+  bootstrap subset continues to exclude the new string operators, and the
+  stage0 source pin is refreshed.
 - Block-scope compile-time constants: `const NAME: Type = expr;` is now a
   `block_item` as well as a top-level declaration. Block constants are
   lexically scoped and shadowable (including module constants, outer block

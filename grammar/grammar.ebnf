@@ -202,7 +202,12 @@ string_char        = ? any Unicode scalar value except '"', '\', LF, CR,
 interpolated_string = '$' , '"' ,
                       { ? interp_char: any Unicode scalar value except '"', '\', '{', '}', LF, CR, and C0 control bytes 0x00..0x1F, 0x7F ?
                       | escape | "{{" | "}}" | interpolation } , '"' ;
-interpolation      = "{" , expression , "}" ;
+interpolation      = "{" , expression , [ ":" , format_spec ] , "}" ;
+format_spec        = [ "<" | ">" | "^" ] , [ "+" | "-" ] , [ "0" ] ,
+                     [ digit , { digit } ] ,
+                     [ "." , digit , { digit } ] ,
+                     [ "s" | "d" | "x" | "X" | "o" | "b"
+                     | "f" | "e" | "E" | "g" | "G" ] ;
 escape             = "\\" , ( "n" | "t" | "\\" | "\"" | "0" ) ;
 
 whitespace         = " " | "\t" | "\r" | "\n" ;

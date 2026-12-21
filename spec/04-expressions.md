@@ -747,31 +747,94 @@ and comparisons (`== != < <= > >=`) between strings are constant string forms.
 
 An interpolated string literal `$"..."` (§01.12, §03.21) evaluates to a `str`
 byte sequence. Its parts are the decoded literal chunks and the placeholder
-expressions in source order.
+expressions in source order. Each placeholder has an optional deterministic
+format specifier (`{expression:format_spec}`, §02.16).
 
 * **Evaluation order and count.** Literal chunks contribute their decoded
   bytes without evaluation. Each placeholder expression is evaluated **exactly
   once**, strictly left-to-right in source order (not right-to-left and never
-  re-evaluated), followed by formatting and appending its value before the
-  next part. There is no short-circuiting. If evaluating an expression traps,
+  re-evaluated), followed by formatting/padding its value and appending it
+  before the next part. Format specifiers contain no expressions and evaluate
+  nothing. There is no short-circuiting. If evaluating an expression traps,
   its trap propagates and later expressions are not evaluated; if formatting,
-  appending, or allocation traps `R0013` while processing a part, later
-  expressions are likewise not evaluated.
-* **Formatting rules.** Each placeholder value is formatted with the exact
-  canonical text of the matching `print_*` builtin (§04.4), with no leading or
-  trailing delimiter, quoting, or escaping:
-  * `str`: the exact bytes of the string (length-delimited, including
-    embedded `0x00` and UTF-8 bytes); an empty string contributes zero bytes.
+  padding, appending, or allocation traps `R0013` while processing a part,
+  later expressions are likewise not evaluated.
+* **Default formatting (no format specifier).** Without `:format_spec`, each
+  placeholder value is formatted with the exact canonical text of the matching
+  `print_*` builtin (§04.4), with no leading/trailing delimiter, quoting, or
+  escaping:
+  * `str`: exact string bytes (length-delimited, including embedded `0x00`
+    and UTF-8 bytes); an empty string contributes zero bytes.
   * `bool`: `true` or `false`.
   * `i32`/`i64`: base-10 signed decimal, optional leading `-` for negative
     values, no `+`, no leading zeros (`0` is `0`), full minimum/maximum range.
   * `u32`/`u64`: base-10 unsigned decimal, no sign and no leading zeros.
   * `f32`/`f64`: canonical text `nan` (any NaN), `inf`/`-inf`, `-0` for
     negative zero, `0` for positive zero, otherwise C-locale `%.9g` (`f32`) or
-    `%.17g` (`f64`) exactly as `print_f32`/`print_f64` (§04.4). Formatting
-    never uses locale-dependent grouping or alternate forms.
-  The formatted scalar text is at most 24 bytes (integers up to 20, `f64`
-  canonical up to 24, `f32` up to 16, `bool` up to 5).
+    `%.17g` (`f64`) exactly as `print_f32`/`print_f64` (§04.4).
+* **Format specifier grammar and validation.** The ASCII specifier grammar is
+  `[[align][sign][0][width][.precision][type]]` (§02.16): alignment `<`
+  (left), `>` (right), or `^` (center); sign `+` (explicit leading `+` on
+  nonnegative values) or `-` (default, negative-only `-`); zero-padding flag
+  `0`; decimal width `1..65535`; precision `.digits` with `0..64`; and type
+  letter (`s`, `d`/`x`/`X`/`o`/`b`, or `f`/`e`/`E`/`g`/`G`). Any malformed
+  specifier or out-of-range/combination error is already `E0360`, and type
+  compatibility is checked by §03.21 (`E0360` at the offending component;
+  `E0306` first for unsupported placeholder value types). Formatting never
+  uses locale grouping, `0x`/`0b` prefixes, or runtime type tags.
+* **Width, alignment, and padding.**
+  * Let `core` be the formatted value text (including any sign) and `width`
+    be the specifier width (`0`/absent means no minimum). The field length is
+    `max(width, len(core))`; a longer `core` is never truncated. Padding is
+    spaces unless the zero flag applies.
+  * Default alignment is right for numeric values (`i32`/`i64`/`u32`/`u64`/
+    `f32`/`f64`) and left for `str`/`bool`. `<` left-aligns (padding after
+    `core`), `>` right-aligns (padding before `core`), and `^` center-aligns
+    with `floor(pad/2)` spaces before and `ceil(pad/2)` after `core`.
+  * The zero flag is valid only for numeric values and requires a width; it
+    cannot combine with an alignment letter. For finite numeric values it
+    fills the padding with ASCII `0` **after** any leading `+`/`-` sign
+    (`-7` width `04` is `-007`); `width` includes the sign. For `nan`/`inf`/
+    `-inf`, zero padding is ignored and normal space padding applies.
+* **Sign rules.** Negative finite values and negative zero always start with
+  `-`. With sign `+`, nonnegative signed/unsigned integers and positive
+  infinity (or `inf`) start with `+`; with sign `-` (or absent) they have no
+  leading sign. `nan` never has a sign, even with `+`. Unsigned values are
+  never negative; `+` adds a leading `+` when requested.
+* **Integer formatting.** Type absent or `d`: base-10 decimal. `x`/`X`:
+  lowercase/uppercase hexadecimal; `o`: octal; `b`: binary. A negative signed
+  value formats its magnitude in the selected radix with a leading `-` (not a
+  two's-complement bit pattern), e.g. `-42` with `x` is `-2a`. Zero is `0`,
+  digits have no leading zeros except those produced by zero-padding, and
+  uppercase applies only to `A`–`F` digits. Precision is rejected for
+  integers.
+* **Float formatting.**
+  * Special values are always `nan` (for any NaN), `inf`, or `-inf`; `+` on
+    positive infinity yields `+inf`, and NaN never carries a sign. Uppercase
+    type letters do not uppercase these special tokens.
+  * Finite values preserve `-0.0` as `-0` / `-0.000...`. Formatting uses
+    C-locale decimal conversion on the IEEE `f32`/`f64` value (with `f32`
+    converted exactly to `double` before conversion):
+    * absent type and absent precision: canonical `%.9g` (`f32`) / `%.17g`
+      (`f64`) as in §04.4;
+    * absent type with precision `N`: general format with `N` significant
+      digits, equivalent to `%.Ng` (`N = 0` behaves as `1`);
+    * `f`: fixed-point decimal with `N` digits after the decimal point
+      (default `N = 6`; `N = 0` omits the decimal point);
+    * `e`/`E`: scientific notation with one digit before the decimal point and
+      `N` digits after (default `6`), a lowercase/uppercase `e`/`E` exponent
+      marker, explicit exponent sign, and at least two exponent digits;
+    * `g`/`G`: general format with `N` significant digits (default `6`; `0`
+      behaves as `1`), selecting scientific notation exactly when the decimal
+      exponent is `< -4` or `>= N`, removing trailing fractional zeros and a
+      trailing decimal point; `G` uses uppercase `E`.
+  * Float precision/notation rounding is the host IEEE conversion
+    (round-to-nearest-even on the decimal representation) and is identical
+    across VM, reference, and native backends.
+* **String and bool formatting.** `str` with absent type or `s` uses its exact
+  bytes (`0x00` and UTF-8 bytes preserved; empty string length 0); `bool` with
+  absent type or `s` uses `true`/`false`. Sign, zero padding, and precision are
+  rejected for these types; width/alignment pads with spaces only.
 * **Result construction and bounds.** The result is the concatenation of the
   literal chunks and formatted placeholder values in source order. The total
   byte length is the sum of those lengths. If at any append step the
@@ -779,36 +842,43 @@ expressions in source order.
   allocation fails, the evaluation traps `R0013`
   (`runtime error[R0013]: allocation failed`) at the interpolation literal's
   `$` source position; the partial result is not observable. On success the
-  result length is `0 .. 65,535` bytes. No format-specifier parsing,
-  padding, precision, or runtime type tags exist.
+  result length is `0 .. 65,535` bytes. A valid width (`<= 65535`) makes one
+  formatted placeholder at most 65,535 bytes; combining it with nonempty other
+  parts can still exceed the result bound and trap `R0013`.
 * **Allocation behavior.** The language exposes the following deterministic
   costs (unoptimized VM/native/reference execution):
   * A literal-only interpolated string (no placeholder expressions, including
     `$""`) is compiled to a single static string literal: **zero** runtime
     allocations and **zero** formatting work; its bound `<= 65,535` was
     checked lexically (`E0107`).
-  * A single placeholder whose expression has type `str` yields that same
-    immutable `str` view: **zero** runtime allocations and no copy.
-  * Each placeholder value that is not `str` is formatted into a temporary
-    fixed-size stack buffer (64 bytes, no heap) and copied into one fresh
-    exact-length byte buffer (one allocation of its canonical text length,
-    `1 .. 24` bytes).
+  * A placeholder whose expression has type `str` and **no explicit format
+    specifier** yields that same immutable `str` view: **zero** runtime
+    allocations and no copy.
+  * Each placeholder value that is not `str`, or any placeholder with an
+    explicit format specifier (including `str`/`bool` with `s`/width), is
+    formatted into a temporary fixed-size stack core buffer (512 bytes, no
+    heap) and padded/copied into **one** fresh exact-length byte buffer of
+    `max(width, core_len)` bytes (`1 .. 65,535`; zero allocation when the
+    result length is 0, e.g. empty `str` with no width). The formatted core
+    text before width padding is at most 375 bytes (f64 fixed precision 64).
   * Concatenating parts left-to-right allocates one fresh exact-length byte
     buffer per append (one fresh buffer of the combined length per additional
     nonempty part; empty literal chunks are skipped). For `P` nonempty parts
-    with `S` non-`str` placeholder values, unoptimized evaluation performs
-    exactly `S + max(0, P - 1)` fresh byte allocations; every `str` value and
-    literal chunk is immutable and no result buffer is mutated after
+    with `S` non-copy/view placeholder conversions (non-`str` default or any
+    formatted placeholder with nonzero result), unoptimized evaluation
+    performs exactly `S + max(0, P - 1)` fresh byte allocations; every `str`
+    value and literal chunk is immutable and no result buffer is mutated after
     creation. Buffers have the same process-lifetime/runtime-arena retention
     as `str_concat`/`str_slice` storage (§03.17).
-  * An optimizing backend MAY constant-fold an interpolated literal whose
-    placeholder expressions are compile-time constants (or a concatenation of
-    constant string pieces) into one static string literal when the combined
-    length is `<= 65,535` and no compile-time trap occurs; folded evaluation
-    allocates nothing. Folding MUST NOT remove an interpolation whose combined
-    length exceeds 65,535 bytes (its `R0013` trap is preserved), and never
-    changes the bytes or evaluation order of non-constant expressions.
-* **Trap location.** `R0013` raised by interpolation formatting or
+  * An optimizing backend MAY constant-fold interpolated string literal parts
+    whose placeholder expressions are compile-time constants and whose format
+    specifiers are valid (including formatting/padding) into static string
+    literals when each formatted part and the combined length are `<= 65,535`
+    and no compile-time trap occurs; folded evaluation allocates nothing.
+    Folding MUST NOT remove an interpolation whose combined length exceeds
+    65,535 bytes (its `R0013` trap is preserved), and never changes the bytes
+    or evaluation order of non-constant expressions.
+* **Trap location.** `R0013` raised by interpolation formatting, padding, or
   concatenation carries the source position of the opening `$` of the
   interpolated literal as its instruction location; traps raised while
   evaluating a placeholder expression keep that expression's own location.
@@ -817,4 +887,6 @@ expressions in source order.
   evaluating placeholder expressions can occur.
 
 Example: `$"n={n + 1}, ok={flag}, f={1.5}"` with `n=2`, `flag=true` yields
-`n=3, ok=true, f=1.5`; `$"{{{x}}}"` with `x = 7` yields `{7}`.
+`n=3, ok=true, f=1.5`; `$"{{{x}}}"` with `x = 7` yields `{7}`;
+`$"{n:05d} {255:X} {d:.2f} {s:>4}"` with `n=-7`, `d=3.14159`, `s="hi"`
+yields `-0007 FF 3.14   hi`.

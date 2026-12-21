@@ -1,0 +1,45 @@
+// test: string interpolation format specifiers (alignment, sign, padding, radix, precision, notation)
+// expect: -42 -42 -0000042      -42 -42     |   -42   |
+// expect: +42 42 +255 -9223372036854775808 18446744073709551615
+// expect: -2a -2A ff FF 377 11111111 +11111111
+// expect: 3.1415926535897931 3.142 3.142e+00 3.142E+00 3.1416 3.1416 1.50 00001.50
+// expect: 1 1e+00 1 +1 -0.0 -0
+// expect: nan +inf -inf   inf  nan |
+// expect:    hi|hi   | hi  |hi| true|true|65535
+// expect: 0007 009
+struct S {
+    i32 x;
+}
+i32 main() {
+    i32 n = -42;
+    i32 p = 42;
+    u32 u = 255;
+    i64 imin = -9223372036854775808;
+    u64 umax = 18446744073709551615;
+    f64 d = 3.141592653589793;
+    f64 f0 = 1.0;
+    f32 f = 1.5;
+    f64 nanv = 0.0 / 0.0;
+    f64 infv = 1.0 / 0.0;
+    f64 ninfv = -1.0 / 0.0;
+    f64 nz = -0.0;
+    str s = "hi";
+    bool b = true;
+    print_str($"{n} {n:+} {n:08} {n:>8} {n:<8}| {n:^8}|");
+    print_nl();
+    print_str($"{p:+} {p:-} {u:+} {imin} {umax}");
+    print_nl();
+    print_str($"{n:x} {n:X} {u:x} {u:X} {u:o} {u:b} {u:+b}");
+    print_nl();
+    print_str($"{d} {d:.3f} {d:.3e} {d:.3E} {d:.5g} {d:.5G} {f:.2f} {f:08.2f}");
+    print_nl();
+    print_str($"{f0:.0f} {f0:.0e} {f0:.0g} {f0:+.0f} {nz:.1f} {nz:+}");
+    print_nl();
+    print_str($"{nanv} {infv:+} {ninfv} {infv:05} {nanv:^5}|");
+    print_nl();
+    print_str($"{s:>5}|{s:<5}|{s:^5}|{s:s}|{b:>5}|{b:s}|{str_len($"{p:65535}")}");
+    print_nl();
+    print_str($"{S { x: 7 }.x:04d} {match (p) { 42 => 9, _ => 0 }:03d}");
+    print_nl();
+    return 0;
+}

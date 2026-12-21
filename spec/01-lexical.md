@@ -313,7 +313,8 @@ Recognition rules:
 The token stream ends with an implicit EOF token whose position is defined in
 §01.2. Token kinds are: keyword/type keyword/bool literal; identifier; integer
 literal; floating-point literal; string literal; interpolated string literal
-chunks and ordinary placeholder tokens (§01.12); punctuation/operator; EOF.
+chunks, raw format-specifier bytes, and ordinary placeholder tokens (§01.12);
+punctuation/operator; EOF.
 
 Implementation limits (all normative):
 
@@ -326,6 +327,8 @@ Implementation limits (all normative):
 | string literal decoded length | 65,535 bytes | `E0107` at opening quote |
 | interpolated literal total decoded chunks | 65,535 bytes | `E0107` at opening quote |
 | interpolated literal nesting depth | 256 (§02.7) | `E0205` at nested `$` |
+| interpolation format width | `1 .. 65535` | `E0360` at width first digit |
+| interpolation format precision | `0 .. 64` | `E0360` at precision first digit |
 | block nesting depth | 256 (§02.7) | `E0205` |
 | statement nesting depth | 256 (§02.7) | `E0205` |
 | expression delimiter/unary depth | 256 (§02.7) | `E0205` |
@@ -348,7 +351,7 @@ semantic (`E0353`), not a lexical error.
 
 | Code | Name | Condition | Position |
 |---|---|---|---|
-| `E0101` | invalid character | byte/sequence not valid in context; raw NUL; unknown punctuation such as standalone `$`, `#`, backtick, or `'`; non-ASCII outside string/comment; raw control in string; invalid UTF-8; single `}` in interpolated literal text (use `}}`) | the offending byte |
+| `E0101` | invalid character | byte/sequence not valid in context; raw NUL; unknown punctuation such as standalone `$`, `#`, backtick, or `'`; non-ASCII outside string/comment; raw control in string; invalid UTF-8; single `}` in interpolated literal text (use `}}`); invalid byte in a format specifier (outside 0x21..0x7E or one of `"` `\` `{` `}`) | the offending byte |
 | `E0102` | unterminated string literal | EOF, raw LF/CR, or backslash+line-end/EOF before closing `"`, including an interpolated literal or placeholder left unclosed | opening `"` |
 | `E0103` | unterminated block comment | EOF before `*/` | opening `/` of `/*` |
 | `E0104` | invalid escape sequence | `\` in an ordinary or interpolated literal followed by a byte other than `n t \ " 0` | the `\` |
@@ -444,9 +447,19 @@ still `E0101`; no keyword or identifier character is added.
   `E0102`. An empty placeholder `{}` reports `E0203` at its `}`. A malformed
   expression inside a placeholder reports the ordinary syntax diagnostic
   (`E0201`–`E0205`) at the offending token; a token that cannot follow the
-  expression before `}` (for example a format-specifier `:` or trailing
-  comma) reports `E0202` at that token. There are no width/precision/alignment
-  format specifiers.
+  expression before `}` (such as a trailing comma or extra literal token)
+  reports `E0202` at that token.
+* **Format specifiers.** After the placeholder expression, a single top-level
+  `:` at placeholder brace depth 0 introduces an optional format specifier
+  (`{ expression : format_spec }`); `::` remains an expression token and a
+  colon inside nested braces (for example a struct-literal field) is part of
+  the expression. The specifier bytes run from the byte after that `:` to the
+  closing `}`; they are ASCII bytes `0x21`–`0x7E` excluding `"`, `\`, `{`, and
+  `}`. Any other byte in the specifier (including space, LF/CR, control,
+  NUL, or non-ASCII) is `E0101` at that byte; EOF before the closing `}` is
+  `E0102` at the opening `"`. Format specifiers have no escapes. The syntax
+  and semantic rules are in §02.14, §03.21, and §04.22; malformed specifiers
+  and incompatible value types are `E0360` at the exact offending byte.
 * **Nesting.** Nested `$"..."` literals inside placeholder expressions are
   permitted; nested interpolation increments expression nesting depth and a
   depth greater than 256 is `E0205` at the nested `$`. Unterminated literal
@@ -465,8 +478,10 @@ still `E0101`; no keyword or identifier character is added.
 
 Examples: `$""` (empty `str`), `$"hello"`, `$"n={n + 1}"`, `$"{{{x}}}"`
 (a literal `{`, the value of `x`, then a literal `}`), `$"a {f(1)} b"`,
-`$"outer {$"inner {x}"}"`, and multiline placeholders such as
-`$"value: {\n  x + 1\n}"` (newlines are inside the placeholder expression).
+`$"value={x:04d} {d:.3f} {s:>8}"`, `$"outer {$"inner {x}"}"`, and
+multiline placeholders such as `$"value: {\n  x + 1\n}"` (newlines are inside
+the placeholder expression).
 Non-examples: `$ "x"` and `$x` (`$` not followed by `"` is `E0101`);
-`$"a } b"` (`E0101` at `}`); `$"a {} b"` (`E0203` at `}`); `$"a{x:2}"`
-(`E0202` at `:`); `"a{x}"` (ordinary literal text, no interpolation).
+`$"a } b"` (`E0101` at `}`); `$"a {} b"` (`E0203` at `}`); `$"a{x, y}"`
+(`E0202` at `,`); `$"a{x:}"` or `$"a{x:q}"` (`E0360`); `$"a{x: 2}"`
+(`E0101` at the space); `"a{x}"` (ordinary literal text, no interpolation).

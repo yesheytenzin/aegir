@@ -697,6 +697,36 @@ void rt_str_from_u32(uint32_t v, const uint8_t **out_ptr, uint32_t *out_len);
 void rt_str_from_u64(uint64_t v, const uint8_t **out_ptr, uint32_t *out_len);
 void rt_str_from_f32(float v, const uint8_t **out_ptr, uint32_t *out_len);
 void rt_str_from_f64(double v, const uint8_t **out_ptr, uint32_t *out_len);
+/* Format-specifier helpers (§01.12, §04.22): spec is a packed FormatSpec
+ * (common/format.h); 0 is the canonical default format. rt_format_spec_*
+ * renders into buf (returns 0 when cap is too small or the spec is invalid);
+ * rt_str_fmt_* allocates one fresh exact-length buffer and traps R0013 on
+ * allocation failure. */
+size_t rt_format_spec_bool(bool v, uint64_t spec, char *buf, size_t cap);
+size_t rt_format_spec_i32(int32_t v, uint64_t spec, char *buf, size_t cap);
+size_t rt_format_spec_i64(int64_t v, uint64_t spec, char *buf, size_t cap);
+size_t rt_format_spec_u32(uint32_t v, uint64_t spec, char *buf, size_t cap);
+size_t rt_format_spec_u64(uint64_t v, uint64_t spec, char *buf, size_t cap);
+size_t rt_format_spec_f32(float v, uint64_t spec, char *buf, size_t cap);
+size_t rt_format_spec_f64(double v, uint64_t spec, char *buf, size_t cap);
+size_t rt_format_spec_str(const uint8_t *data, uint32_t len, uint64_t spec,
+                          char *buf, size_t cap);
+void rt_str_fmt_bool(bool v, uint64_t spec, const uint8_t **out_ptr,
+                     uint32_t *out_len);
+void rt_str_fmt_i32(int32_t v, uint64_t spec, const uint8_t **out_ptr,
+                    uint32_t *out_len);
+void rt_str_fmt_i64(int64_t v, uint64_t spec, const uint8_t **out_ptr,
+                    uint32_t *out_len);
+void rt_str_fmt_u32(uint32_t v, uint64_t spec, const uint8_t **out_ptr,
+                    uint32_t *out_len);
+void rt_str_fmt_u64(uint64_t v, uint64_t spec, const uint8_t **out_ptr,
+                    uint32_t *out_len);
+void rt_str_fmt_f32(float v, uint64_t spec, const uint8_t **out_ptr,
+                    uint32_t *out_len);
+void rt_str_fmt_f64(double v, uint64_t spec, const uint8_t **out_ptr,
+                    uint32_t *out_len);
+void rt_str_fmt_str(const uint8_t *data, uint32_t len, uint64_t spec,
+                    const uint8_t **out_ptr, uint32_t *out_len);
 void rt_assert(bool cond);
 
 /* Process arguments (program arguments exclude argv[0]) and bounded file

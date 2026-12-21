@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "common/format.h"
 #include "common/util.h"
 #include "ir/analyze.h"
 #include "ir/layout.h"
@@ -619,9 +620,11 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                 return vfail(err, "unexpected instruction operand");
             }
             break;
-        case BC_STR_FROM:
-            if (ins->imm != 0 ||
-                !(ins->operand == (uint32_t)TID_BOOL ||
+        case BC_STR_FROM: {
+            FmtValueKind kind;
+            FormatSpec spec;
+            if (!(ins->operand == (uint32_t)TID_STR ||
+                  ins->operand == (uint32_t)TID_BOOL ||
                   ins->operand == (uint32_t)TID_I32 ||
                   ins->operand == (uint32_t)TID_I64 ||
                   ins->operand == (uint32_t)TID_U32 ||
@@ -630,7 +633,24 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                   ins->operand == (uint32_t)TID_F64)) {
                 return vfail(err, "invalid string conversion source type");
             }
+            if (!fmt_spec_valid_bits(ins->imm)) {
+                return vfail(err, "invalid format specifier encoding");
+            }
+            switch ((TypeId)ins->operand) {
+            case TID_STR: kind = FMT_VAL_STR; break;
+            case TID_BOOL: kind = FMT_VAL_BOOL; break;
+            case TID_I32: case TID_I64: kind = FMT_VAL_SIGNED; break;
+            case TID_U32: case TID_U64: kind = FMT_VAL_UNSIGNED; break;
+            case TID_F32: case TID_F64: kind = FMT_VAL_FLOAT; break;
+            default:
+                return vfail(err, "invalid string conversion source type");
+            }
+            spec = fmt_spec_unpack(ins->imm);
+            if (!fmt_spec_validate_kind(&spec, kind, NULL, NULL)) {
+                return vfail(err, "format specifier incompatible with source type");
+            }
             break;
+        }
         case BC_ARRAY_NEW:
             if (ins->operand >= mod->ntypes ||
                 mod->types[ins->operand].kind != (uint32_t)TY_ARRAY ||

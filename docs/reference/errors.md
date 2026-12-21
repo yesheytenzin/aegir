@@ -58,6 +58,7 @@ explicitly.
 | Semantic (floats) | [E0353](#E0353) |
 | Semantic (loop forms/defer) | [E0354](#E0354) [E0355](#E0355) [E0357](#E0357) |
 | Semantic (globals/prototypes) | [E0358](#E0358) [E0359](#E0359) |
+| Semantic (interpolation format) | [E0360](#E0360) |
 | Semantic (match extensions) | [E0356](#E0356) |
 | Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) |
 
@@ -91,8 +92,9 @@ and detail message; the implementation must be repaired. See
 punctuation character (e.g. standalone `$`, `#`, `'`, backtick), a single `}`
 in interpolated literal text (`$"..."`, where `}}` is the literal escape), a
 non-ASCII byte outside a string/comment, invalid UTF-8, a raw NUL byte
-anywhere, or a raw C0 control byte inside a string or interpolated literal
-chunk. (`.`, `:`, `::`, `=>`, single `&`/`|`, `^`, `~`, the shift/
+anywhere, a raw C0 control byte inside a string or interpolated literal
+chunk, or an invalid byte in an interpolation format specifier (outside
+`0x21`–`0x7E`, or `"`, `\`, `{`, `}`). (`.`, `:`, `::`, `=>`, single `&`/`|`, `^`, `~`, the shift/
 compound-assignment tokens, and `$"` starting an interpolated literal are
 valid.) Reported at the offending byte.
 
@@ -737,7 +739,8 @@ expression.
 
 **When it fires:** during expression checking when an argument's type is not
 identical to the parameter's declared type, or when checking a `$"..."` gap
-expression whose type is unsupported.
+expression whose type is unsupported. A format-specifier component incompatible with
+an otherwise supported placeholder type is `E0360`, not `E0306`.
 
 **Trigger:**
 
@@ -3018,8 +3021,8 @@ Spec: §03.17, §04.18.
 **Base message:** `allocation failed`
 
 **Meaning:** runtime allocation/size failure (`buf_reserve` overflow/OOM,
-`str_concat` or interpolated string `$"..."` exceeding 65,535 bytes or OOM,
-scalar interpolation formatting failure, string/format/collection growth
+`str_concat` or interpolated string `$"..."` (including format-specifier
+padding/formatting) exceeding 65,535 bytes or OOM, scalar formatting failure, string/format/collection growth
 allocation, other `rt_alloc_checked` failure). A negative `buf_reserve`
 capacity is `R0010` instead.
 
@@ -3760,6 +3763,59 @@ Expected output:
 ```
 
 Spec: §06.15, §06.3, §02.11.
+
+
+### <a id="E0360"></a>E0360 — invalid format specifier
+
+**Base message:** `invalid format specifier`
+
+**Meaning:** an interpolation placeholder format specifier
+(`{expression:format_spec}`, §01.12, §02.16) is empty or malformed (unknown
+type letter, repeated/out-of-order component, `0` without a width, `0`
+combined with alignment, width outside `1..65535`, precision outside `0..64`
+or missing digits), or a component is incompatible with the placeholder value
+type: `str`/`bool` accept no type or `s` and reject sign/zero/precision;
+integers reject precision and accept `d x X o b`; floats accept `f e E g G`;
+sign/zero require numeric values and precision requires a float. Reported at
+the exact offending specifier byte (for an empty specifier, the closing `}`;
+width/precision range errors at the first digit; zero/alignment conflict at
+the `0`; incompatible sign/zero/`.`/type at that byte). An unsupported
+placeholder value type (struct, array, `void`, reference, handle, …) reports
+`E0306` at the expression start before specifier validation; invalid lexical
+specifier bytes (such as space) report `E0101` at that byte.
+
+**When it fires:** during parsing for malformed/range/combination errors, or
+during semantic checking for type-incompatible components after placeholder
+typing.
+
+**Trigger:**
+
+```agr,expect_error=E0360
+i32 main() {
+    str s = $"x={1:65536}";
+    return 0;
+}
+```
+
+**Fix:** use the §02.16 grammar with a width in `1..65535` and a
+type-compatible specifier (see §03.21 and §04.22).
+
+```agr
+i32 main() {
+    print_str($"x={1:05d}"); print_nl(); // expect: x=00001
+    print_str($"{255:X} {3.14159:.2f}"); print_nl(); // expect: FF 3.14
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+x=00001
+FF 3.14
+```
+
+Spec: §01.12, §02.16, §03.21, §04.22.
 
 
 ### <a id="E0347"></a>E0347 — removed or changed syntax

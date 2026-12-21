@@ -1,0 +1,15 @@
+// test: string format specifier evaluation order and single evaluation
+// expect: 123a001 b+2 c3
+// expect: 450004 5  |
+i32 side(i32 v) {
+    print_i32(v);
+    return v;
+}
+i32 main() {
+    str out = $"a{side(1):03} b{side(2):+d} c{side(3):x}";
+    print_str(out);
+    print_nl();
+    print_str($"{side(4):04} {side(5):<3}|");
+    print_nl();
+    return 0;
+}

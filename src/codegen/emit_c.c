@@ -2289,20 +2289,42 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 TypeId src = (TypeId)ins.operand;
                 const char *cfn = NULL;
                 const char *field = NULL;
-                if (src == TID_BOOL) { cfn = "rt_str_from_bool"; field = "b"; }
-                else if (src == TID_I32) { cfn = "rt_str_from_i32"; field = "i32"; }
-                else if (src == TID_I64) { cfn = "rt_str_from_i64"; field = "i64"; }
-                else if (src == TID_U32) { cfn = "rt_str_from_u32"; field = "u32"; }
-                else if (src == TID_U64) { cfn = "rt_str_from_u64"; field = "u64"; }
-                else if (src == TID_F32) { cfn = "rt_str_from_f32"; field = "f32"; }
-                else if (src == TID_F64) { cfn = "rt_str_from_f64"; field = "f64"; }
+                if (src == TID_STR) {
+                    buf_fmt(b, "    { const uint8_t *ag_p = NULL; uint32_t ag_n = 0; rt_str_fmt_str(ag_s[%d].str.ptr, ag_s[%d].str.len, UINT64_C(0x%016" PRIX64 "), &ag_p, &ag_n); ag_s[%d].str.ptr = ag_p; ag_s[%d].str.len = ag_n; }\n",
+                            d - 1, d - 1, ins.imm, d - 1, d - 1);
+                    break;
+                }
+                if (ins.imm == 0) {
+                    if (src == TID_BOOL) { cfn = "rt_str_from_bool"; field = "b"; }
+                    else if (src == TID_I32) { cfn = "rt_str_from_i32"; field = "i32"; }
+                    else if (src == TID_I64) { cfn = "rt_str_from_i64"; field = "i64"; }
+                    else if (src == TID_U32) { cfn = "rt_str_from_u32"; field = "u32"; }
+                    else if (src == TID_U64) { cfn = "rt_str_from_u64"; field = "u64"; }
+                    else if (src == TID_F32) { cfn = "rt_str_from_f32"; field = "f32"; }
+                    else if (src == TID_F64) { cfn = "rt_str_from_f64"; field = "f64"; }
+                    if (cfn == NULL || field == NULL) {
+                        analysis_free(&an);
+                        *err = "invalid str_from source type";
+                        return false;
+                    }
+                    buf_fmt(b, "    { const uint8_t *ag_p = NULL; uint32_t ag_n = 0; %s(ag_s[%d].%s, &ag_p, &ag_n); ag_s[%d].str.ptr = ag_p; ag_s[%d].str.len = ag_n; }\n",
+                            cfn, d - 1, field, d - 1, d - 1);
+                    break;
+                }
+                if (src == TID_BOOL) { cfn = "rt_str_fmt_bool"; field = "b"; }
+                else if (src == TID_I32) { cfn = "rt_str_fmt_i32"; field = "i32"; }
+                else if (src == TID_I64) { cfn = "rt_str_fmt_i64"; field = "i64"; }
+                else if (src == TID_U32) { cfn = "rt_str_fmt_u32"; field = "u32"; }
+                else if (src == TID_U64) { cfn = "rt_str_fmt_u64"; field = "u64"; }
+                else if (src == TID_F32) { cfn = "rt_str_fmt_f32"; field = "f32"; }
+                else if (src == TID_F64) { cfn = "rt_str_fmt_f64"; field = "f64"; }
                 if (cfn == NULL || field == NULL) {
                     analysis_free(&an);
                     *err = "invalid str_from source type";
                     return false;
                 }
-                buf_fmt(b, "    { const uint8_t *ag_p = NULL; uint32_t ag_n = 0; %s(ag_s[%d].%s, &ag_p, &ag_n); ag_s[%d].str.ptr = ag_p; ag_s[%d].str.len = ag_n; }\n",
-                        cfn, d - 1, field, d - 1, d - 1);
+                buf_fmt(b, "    { const uint8_t *ag_p = NULL; uint32_t ag_n = 0; %s(ag_s[%d].%s, UINT64_C(0x%016" PRIX64 "), &ag_p, &ag_n); ag_s[%d].str.ptr = ag_p; ag_s[%d].str.len = ag_n; }\n",
+                        cfn, d - 1, field, ins.imm, d - 1, d - 1);
                 break;
             }
             case BC_ARRAY_SET_LOCAL:

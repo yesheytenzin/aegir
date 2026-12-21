@@ -1,0 +1,9 @@
+// test: e0360_format_width_range
+// expect-error: E0360
+// expect-error-span: 7:18-7:19
+i32 main() {
+    i32 x = 1;
+    str s = "hi";
+    str t = $"{x:65536}";
+    return 0;
+}

@@ -1,0 +1,8 @@
+// test: e0101_interpolation_format_char
+// expect-error: E0101
+// expect-error-span: 6:18-6:19
+i32 main() {
+    i32 x = 1;
+    str s = $"{x: 3}";
+    return 0;
+}
