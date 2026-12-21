@@ -1,6 +1,6 @@
 # Production readiness plan (post-M5)
 
-Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety model and language-surface hardening in progress; Phase 0 measurement and safety baseline landed (production-scope RFCs open); Phase 4 self-hosting/hardening partial**
+Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, and module constants accepted); Phase 0 measurement and safety baseline landed (production-scope RFCs open); Phase 2 items 1–2 partial; Phase 4 self-hosting/hardening partial**
 Last updated: 2026-12-21
 Starting point: `0.6.0-m5`
 
@@ -16,9 +16,10 @@ under the existing design-review process.
 
 Aegir M5 has a working lexer/parser/sema pipeline, typed IR and verifier,
 bytecode v7 VM, native C backend (`cc -O2`), runtime ABI v5, contracts and
-`lang verify`, deterministic formatting/linting/fix/LSP/tooling, path packages
-with vendor/offline/cache, a self-hosting subset compiler with a stage0→stage1→
-stage2/3 fixpoint, and a full local gate (`make gate` / `scripts/ci-local.sh`).
+`lang verify`, deterministic formatting/linting/fix/LSP/tooling, source
+packages with lock/vendor/offline/cache plus per-package interfaces/artifacts,
+a self-hosting subset compiler with a stage0→stage1→stage2/3 fixpoint, and a
+full local gate (`make gate` / `scripts/ci-local.sh`).
 
 Known production gaps from the M5 evaluation:
 
@@ -30,12 +31,17 @@ Known production gaps from the M5 evaluation:
   payloads, async/M:N, and traits/interfaces (compound/bitwise/shift
   assignment, integer bitwise/shift operators, IEEE-754 `f32`/`f64`, `Result`
   `?`, `unchecked`, `@repr(c)`/C exports, and RAII drop/guards are accepted).
-- FFI is value-only `extern "C"`; pointer/string/callback FFI, C→Aegir exports,
-  and ownership transfer across the boundary are missing.
-- Packages support path dependencies only; no git/registry fetch, version
-  solver, build scripts, or separate/incremental compilation.
-- The bootstrap compiler covers a subset; full-language self-hosting, tools/LSP/
-  verify on stage1/stage2, and host-compiler retirement are deferred.
+- FFI supports value-only `extern "C"` calls plus `@repr(c)`, C→Aegir exports,
+  generated headers, and compiled C interop; pointer/string/slice mapping,
+  callbacks, and ownership/allocator transfer remain missing.
+- Packages include path/file/git/registry sources, deterministic semver,
+  checksums/signatures, lock/vendor/offline/audit, per-package interfaces and
+  artifacts, monomorphization caching, and parallel DAG builds; hosted registry
+  protocol, module privacy, and arbitrary build scripts remain open/deferred.
+- The bootstrap compiler covers a subset and now emits host diagnostic codes
+  and spans for detected errors; full-language self-hosting (generics/prelude/
+  collections, reference locals/returns), tools/LSP/verify on stage1/stage2, and
+  host-compiler retirement remain deferred.
 - Verification is bounded to the supported linear/bool fragment; unsupported
   formulas return `unknown`.
 - The original benchmark gate used a 10 ms absolute floor and tiny workloads
@@ -144,6 +150,15 @@ enforces regression ceilings and reports strict gaps; `make bench-strict`
 enforces the production targets and is wired into `make gate` and CI.
 
 ### Phase 1 — Complete the safety model (M6)
+
+**Status (2026-12-21, in progress):** `drop`/RAII, annotated `unchecked`
+boundaries, `Result` `?`, lexically scoped reference locals, non-escaping
+reference returns from reference parameters (`E0408`), recursive `Send`/
+aggregate-cycle checks, `@repr(c)`/C exports/headers, and RAII `MutexGuard`
+are implemented and tested. Reference fields/payloads and aggregate reference
+storage, generic constraints/traits, pointer/string/callback FFI and ownership
+transfer, generic concurrency payloads/scoped threads, and parts of the
+soundness/mutation campaign remain open.
 
 Goal: Rust-equivalent safety guarantees in safe code, with one explicit unsafe
 boundary. Do not add a second overlapping ownership or error mechanism.
@@ -262,16 +277,18 @@ security tests pass; emitted artifacts are deterministic.
 without claiming completion:
 - Bootstrap compiler now implements runtime contracts (`requires`/`ensures`/
   `invariant`/`decreases` with `result`/`old(p)` and trap codes `R0006`–`R0009`),
-  enums and exhaustive `match`, value-only `extern "C"`, and
-  `spawn`/`Thread`/`join`/`detach`; parity tests cover host output/exit status,
-  trap codes, extern C helper interop, negative rejection, determinism, and
-  stage1/stage2 byte-identical C; stage1/stage2/stage3 fixpoint and stage2/stage3
-  binary equality remain enforced. Host retirement criteria (1), (2), and (4)
-  remain unmet (generics/prelude/collections, reference locals/fields/returns,
-  full diagnostics/tool parity, no self-built releases); criterion (3) is
-  partial (pinned stage0→stage1→stage2→stage3 reproducible, stage0 still from
-  host compiler); criterion (5) rollback plan is documented. Exact evidence is
-  in `spec/bootstrap.md` §19.5 and `docs/internals/bootstrap.md`.
+  enums and exhaustive `match`, value-only `extern "C"`, `spawn`/`Thread`/
+  `join`/`detach`, `drop`/`unchecked`, compound assignment, scalar reference
+  dereference, and host diagnostic codes/spans for detected errors; parity tests
+  cover host output/exit status, trap codes, extern C helper interop, negative
+  rejection, diagnostics, determinism, and stage1/stage2 byte-identical C;
+  stage1/stage2/stage3 fixpoint and stage2/stage3 binary equality remain
+  enforced. Host retirement criteria (1), (2), and (4) remain unmet
+  (generics/prelude/collections, reference locals/returns, full diagnostics/tool
+  parity, no self-built releases); criterion (3) is partial (pinned
+  stage0→stage1→stage2→stage3 reproducible, stage0 still from host compiler);
+  criterion (5) rollback plan is documented. Exact evidence is in
+  `spec/bootstrap.md` §19.5 and `docs/internals/bootstrap.md`.
 - Release/platform hardening landed: Tier 1 Linux x86-64/ARM64 matrix doc and
   CI job (`docs/internals/platforms.md`, `.github/workflows/ci.yml`
   `linux-arm64`), deterministic CycloneDX 1.5 SBOM and SLSA-style provenance

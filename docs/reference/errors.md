@@ -3367,8 +3367,7 @@ wider range is needed, or construct the value with an explicit cast/conversion.
 ```agr
 i32 main() {
     f32 x = 1.5;
-    print_f32(x);
-    print_nl();
+    print_f32(x); print_nl(); // expect: 1.5
     return 0;
 }
 ```
