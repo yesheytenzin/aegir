@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validate tree-sitter grammar/queries/corpus and editor configs."""
 from __future__ import annotations
+import json
 import pathlib
 import re
 import shutil
@@ -27,39 +28,82 @@ grammar = req(TS / "grammar.js", [
     "source_file", "import_decl", "generic_params", "type_args",
     "struct_decl", "enum_decl", "function_decl", "extern_decl",
     "for_stmt", "array_literal", "call_expr", "variant_expr",
-    "struct_lit", "spawn_expr", "match_stmt", "contract_clause",
-    "loop_clause", "postfix_expr", "string_literal", "line_comment",
+    "struct_lit", "spawn_expr", "match_stmt", "match_expr",
+    "match_expr_arm", "contract_clause", "loop_clause", "loop_stmt",
+    "do_stmt", "loop_label", "const_decl", "drop_decl",
+    "unchecked_stmt", "attribute", "postfix_expr", "float_literal",
+    "string_literal", "line_comment",
 ])
 for q in ("highlights.scm", "locals.scm", "folds.scm", "outline.scm"):
     qt = req(TS / "queries" / q, ["@"])
     if qt.count("(") != qt.count(")"):
         errors.append(f"queries/{q}: unbalanced parentheses")
+highlights = (TS / "queries/highlights.scm").read_text(encoding="utf-8",
+                                                      errors="replace")
+for token in ("const", "loop", "do", "match", "unchecked", "drop",
+              "@operator", "builtin_type"):
+    if token not in highlights:
+        errors.append(f"queries/highlights.scm missing {token!r}")
 corpus = sorted((TS / "test/corpus").glob("*.txt"))
 if len(corpus) < 2:
     errors.append("tree-sitter corpus needs at least basic.txt and m4.txt")
 corpus_text = "\n".join(p.read_text(encoding="utf-8") for p in corpus)
 for construct in ("import", "struct", "enum", "for (", "requires",
-                  "array", "[1, 2, 3]", "generic_params", "match"):
-    if construct in ("array", "generic_params"):
-        continue
+                  "[1, 2, 3]", "match", "const", "f32", "unchecked",
+                  "drop", "match_expr", "loop_stmt", "do_stmt"):
     if construct not in corpus_text:
         errors.append(f"tree-sitter corpus missing construct {construct!r}")
 
 # Editor configs must exist and wire `lang lsp` and tree-sitter/agr files.
 editor_files = {
-    "editors/README.md": ["lang lsp", "tree-sitter", "vim", "helix", "vscode", "zed"],
-    "editors/vim/aegir.vim": ["lang", "lsp", "agr"],
-    "editors/vim/README.md": ["lang lsp", "tree-sitter"],
+    "editors/README.md": ["lang lsp", "tree-sitter", "vim", "helix",
+                          "vscode", "zed", "emacs", "lang.fmt.toml"],
+    "editors/vim/aegir.vim": ["lang", "lsp", "agr", "syntax"],
+    "editors/vim/ftdetect/aegir.vim": ["setfiletype aegir"],
+    "editors/vim/ftplugin/aegir.vim": ["aegir.vim"],
+    "editors/vim/syntax/aegir.vim": ["const", "f32", "f64", "loop", "do",
+                                     "match", "unchecked", "drop",
+                                     "<<=", ">>=", "=>"],
+    "editors/vim/README.md": ["lang lsp", "tree-sitter", "syntax/aegir.vim"],
     "editors/helix/languages.toml": ["name = \"aegir\"", "lang", "lsp"],
     "editors/helix/README.md": ["lang lsp", "tree-sitter"],
-    "editors/vscode/package.json": ["aegir", "agr", "language-server"],
+    "editors/vscode/package.json": ["aegir", "agr", "language-server",
+                                    "aegir.serverPath"],
     "editors/vscode/README.md": ["lang lsp", "tree-sitter"],
+    "editors/vscode/syntaxes/aegir.tmLanguage.json": [
+        "const", "f32", "f64", "loop", "do", "match", "unchecked", "drop",
+        "<<=", ">>=", "=>",
+    ],
     "editors/zed/extension.toml": ["aegir"],
     "editors/zed/languages/aegir/config.toml": ["lang", "lsp"],
     "editors/zed/README.md": ["lang lsp", "tree-sitter"],
+    "editors/emacs/aegir-mode.el": ["const", "f32", "f64", "loop", "do",
+                                    "match", "unchecked", "drop",
+                                    "<<=", ">>=", "=>", "lang", "lsp"],
+    "editors/emacs/README.md": ["lang lsp", "Eglot", "lang.fmt.toml"],
 }
 for rel, needles in editor_files.items():
     req(ROOT / rel, needles)
+
+# Editor JSON manifests/grammars must parse and expose the current surface.
+for rel in ("editors/vscode/package.json",
+            "editors/vscode/language-configuration.json",
+            "editors/vscode/syntaxes/aegir.tmLanguage.json"):
+    p = ROOT / rel
+    if not p.is_file():
+        errors.append(f"missing {rel}")
+        continue
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as exc:
+        errors.append(f"{rel}: invalid JSON: {exc}")
+        continue
+    if rel.endswith("aegir.tmLanguage.json"):
+        text = json.dumps(data)
+        for token in ("const", "f32", "f64", "loop", "do", "match",
+                      "unchecked", "drop", "<<=", ">>=", "=>"):
+            if token not in text:
+                errors.append(f"{rel}: grammar missing {token!r}")
 
 # If the tree-sitter CLI is installed, generate in a temp copy and parse the
 # corpus fixtures. Otherwise perform a Node syntax check if available, else
@@ -92,6 +136,8 @@ if tree_sitter:
                 ROOT / "tests/conformance/semantics/string_ordering.agr",
                 ROOT / "tests/conformance/syntax/loop_stmt.agr",
                 ROOT / "tests/conformance/syntax/do_while.agr",
+                ROOT / "tests/conformance/safety/unchecked_block.agr",
+                ROOT / "tests/conformance/m5/constants_basic.agr",
             ]
             for f in parse_targets:
                 r = subprocess.run([tree_sitter, "parse", str(f)], cwd=dst,

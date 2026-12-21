@@ -12,6 +12,7 @@ usage:
   lang verify <file.agr> [--list] [--json] [--no-cache]
               [--timeout <ms>] [--solver <path>] [--allow-runtime] [-v]
   lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]
+           [--config=PATH] [--no-config]
   lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]
   lang fix [files...] [--rule <name>] [--check] [--json] [--write]
   lang audit [paths...] [--json] [--waivers <path>]
@@ -35,7 +36,7 @@ commands:
   build    compile an .agr file or package to a native executable
   check    parse and typecheck without lowering or executing
   verify   extract and discharge contract proof obligations
-  fmt      format sources to the canonical style (--check/--stdin)
+  fmt      format sources to the canonical style (--check/--stdin/--config)
   lint     run typed-AST lint/deprecation rules W0101-W0106/W0199/W0200 (--fix)
   fix      apply deterministic migration/codemod rules (--check/--json)
   audit    report unchecked boundary sites and validate waiver registry

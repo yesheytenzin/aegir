@@ -1,0 +1,382 @@
+==================
+safety boundaries, attributes, references, block constants, and try propagation
+==================
+struct Pair {
+    i32 x;
+    i32 y;
+}
+
+@repr(c) struct Raw {
+    i32 a;
+    i64 b;
+}
+
+drop Pair {
+    print_i32(self.x);
+}
+
+extern "C" i32 export_add(i32 a, i32 b) {
+    return a + b;
+}
+
+Result[i32, str] half(i32 x) {
+    return Result[i32, str]::Ok(x / 2);
+}
+
+i32 main() {
+    const STEP: i32 = 2;
+    i32 n = 4;
+    &i32 r = &n;
+    unchecked "proof: local audit" {
+        Result[i32, str] h = half(n)?;
+        match (h) {
+            Result::Ok(v) => { return v + STEP + *r; }
+            Result::Err(_) => { return 0; }
+        }
+    }
+    return 0;
+}
+
+---
+
+(source_file
+  (top_decl
+    (struct_decl
+      (identifier)
+      (field_decl
+        (type
+          (builtin_type))
+        (identifier))
+      (field_decl
+        (type
+          (builtin_type))
+        (identifier))))
+  (top_decl
+    (struct_decl
+      (attribute
+        (identifier)
+        (identifier))
+      (identifier)
+      (field_decl
+        (type
+          (builtin_type))
+        (identifier))
+      (field_decl
+        (type
+          (builtin_type))
+        (identifier))))
+  (top_decl
+    (drop_decl
+      (identifier)
+      (block
+        (expr_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (call_expr
+                                      (identifier)
+                                      (argument_list
+                                        (or_expr
+                                          (and_expr
+                                            (equality_expr
+                                              (relational_expr
+                                                (bit_or_expr
+                                                  (bit_xor_expr
+                                                    (bit_and_expr
+                                                      (shift_expr
+                                                        (additive_expr
+                                                          (multiplicative_expr
+                                                            (cast_expr
+                                                              (unary_expr
+                                                                (postfix_expr
+                                                                  (identifier)
+                                                                  (identifier)))))))))))))))))))))))))))))))))
+  (top_decl
+    (extern_decl
+      (string_literal)
+      (type
+        (builtin_type))
+      (identifier)
+      (param_list
+        (param
+          (type
+            (builtin_type))
+          (identifier))
+        (param
+          (type
+            (builtin_type))
+          (identifier)))
+      (block
+        (return_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (identifier)))))
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (identifier))))))))))))))))))
+  (top_decl
+    (function_decl
+      (type
+        (identifier)
+        (type_args
+          (type
+            (builtin_type))
+          (type
+            (builtin_type))))
+      (identifier)
+      (param_list
+        (param
+          (type
+            (builtin_type))
+          (identifier)))
+      (block
+        (return_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (variant_expr
+                                      (identifier)
+                                      (type_args
+                                        (type
+                                          (builtin_type))
+                                        (type
+                                          (builtin_type)))
+                                      (identifier)
+                                      (argument_list
+                                        (or_expr
+                                          (and_expr
+                                            (equality_expr
+                                              (relational_expr
+                                                (bit_or_expr
+                                                  (bit_xor_expr
+                                                    (bit_and_expr
+                                                      (shift_expr
+                                                        (additive_expr
+                                                          (multiplicative_expr
+                                                            (cast_expr
+                                                              (unary_expr
+                                                                (postfix_expr
+                                                                  (identifier))))
+                                                            (cast_expr
+                                                              (unary_expr
+                                                                (postfix_expr
+                                                                  (int_literal)))))))))))))))))))))))))))))))))
+  (top_decl
+    (function_decl
+      (type
+        (builtin_type))
+      (identifier)
+      (block
+        (const_decl
+          (identifier)
+          (type
+            (builtin_type))
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (int_literal)))))))))))))))
+        (local_decl
+          (type
+            (builtin_type))
+          (identifier)
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (int_literal)))))))))))))))
+        (local_decl
+          (type
+            (builtin_type))
+          (identifier)
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (unary_expr
+                                    (postfix_expr
+                                      (identifier))))))))))))))))
+        (unchecked_stmt
+          (string_literal)
+          (block
+            (local_decl
+              (type
+                (identifier)
+                (type_args
+                  (type
+                    (builtin_type))
+                  (type
+                    (builtin_type))))
+              (identifier)
+              (or_expr
+                (and_expr
+                  (equality_expr
+                    (relational_expr
+                      (bit_or_expr
+                        (bit_xor_expr
+                          (bit_and_expr
+                            (shift_expr
+                              (additive_expr
+                                (multiplicative_expr
+                                  (cast_expr
+                                    (unary_expr
+                                      (postfix_expr
+                                        (call_expr
+                                          (identifier)
+                                          (argument_list
+                                            (or_expr
+                                              (and_expr
+                                                (equality_expr
+                                                  (relational_expr
+                                                    (bit_or_expr
+                                                      (bit_xor_expr
+                                                        (bit_and_expr
+                                                          (shift_expr
+                                                            (additive_expr
+                                                              (multiplicative_expr
+                                                                (cast_expr
+                                                                  (unary_expr
+                                                                    (postfix_expr
+                                                                      (identifier))))))))))))))))))))))))))))))
+            (match_stmt
+              (or_expr
+                (and_expr
+                  (equality_expr
+                    (relational_expr
+                      (bit_or_expr
+                        (bit_xor_expr
+                          (bit_and_expr
+                            (shift_expr
+                              (additive_expr
+                                (multiplicative_expr
+                                  (cast_expr
+                                    (unary_expr
+                                      (postfix_expr
+                                        (identifier))))))))))))))
+              (match_arm
+                (pattern
+                  (identifier)
+                  (identifier)
+                  (identifier))
+                (block
+                  (return_stmt
+                    (or_expr
+                      (and_expr
+                        (equality_expr
+                          (relational_expr
+                            (bit_or_expr
+                              (bit_xor_expr
+                                (bit_and_expr
+                                  (shift_expr
+                                    (additive_expr
+                                      (multiplicative_expr
+                                        (cast_expr
+                                          (unary_expr
+                                            (postfix_expr
+                                              (identifier)))))
+                                      (multiplicative_expr
+                                        (cast_expr
+                                          (unary_expr
+                                            (postfix_expr
+                                              (identifier)))))
+                                      (multiplicative_expr
+                                        (cast_expr
+                                          (unary_expr
+                                            (unary_expr
+                                              (postfix_expr
+                                                (identifier))))))))))))))))))
+              (match_arm
+                (pattern
+                  (identifier)
+                  (identifier)
+                  (identifier))
+                (block
+                  (return_stmt
+                    (or_expr
+                      (and_expr
+                        (equality_expr
+                          (relational_expr
+                            (bit_or_expr
+                              (bit_xor_expr
+                                (bit_and_expr
+                                  (shift_expr
+                                    (additive_expr
+                                      (multiplicative_expr
+                                        (cast_expr
+                                          (unary_expr
+                                            (postfix_expr
+                                              (int_literal))))))))))))))))))))
+        (return_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (int_literal)))))))))))))))))))

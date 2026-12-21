@@ -1,4 +1,4 @@
-; Aegir M4 syntax highlighting queries
+; Aegir syntax highlighting queries (current M5 + production surface)
 (line_comment) @comment
 (block_comment) @comment
 
@@ -21,15 +21,25 @@
 (identifier) @variable
 
 (builtin_type) @type.builtin
+(type (identifier) @type)
 (string_literal) @string
 (int_literal) @number
 (float_literal) @number
 (bool_literal) @constant.builtin
 (type_args (type (identifier) @type))
 (generic_params (identifier) @type.parameter)
+(attribute (identifier) @attribute)
+(break_stmt (identifier) @label)
+(continue_stmt (identifier) @label)
 
 [
-  "import" "for" "while" "loop" "do" "if" "else" "match" "struct" "enum" "extern"
-  "spawn" "return" "break" "continue" "as" "mut" "requires" "ensures"
-  "invariant" "decreases" "drop" "unchecked" "const"
+  "import" "for" "while" "loop" "do" "if" "else" "match" "struct" "enum"
+  "extern" "spawn" "return" "break" "continue" "as" "mut" "requires"
+  "ensures" "invariant" "decreases" "drop" "unchecked" "const"
 ] @keyword
+
+[
+  "+" "-" "*" "/" "%" "==" "!=" "<" "<=" ">" ">=" "&&" "||" "!"
+  "~" "&" "|" "^" "<<" ">>" "=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^="
+  "<<=" ">>=" "=>" "?"
+] @operator

@@ -2730,6 +2730,8 @@ static void handle_formatting(Lsp *l, const JVal *id, const JVal *params) {
     Doc *d;
     char *formatted = NULL;
     size_t flen = 0;
+    int width = AEGIR_FMT_DEFAULT_WIDTH;
+    char errbuf[256];
     StrBuf res;
     if (td == NULL) { send_error(id, -32602, "missing params"); return; }
     uri = jstr(jget(td, "uri"), NULL);
@@ -2737,7 +2739,13 @@ static void handle_formatting(Lsp *l, const JVal *id, const JVal *params) {
     d = doc_find(l, uri);
     if (d == NULL) { send_result_raw(id, "[]", 2); return; }
     if (d->has_diag) { send_result_raw(id, "[]", 2); return; }
-    if (!aegir_format_buffer((const char *)d->text, d->len, 100, &formatted,
+    if (!aegir_fmt_resolve_width(d->path, NULL, false, 0, &width, errbuf,
+                                 sizeof(errbuf))) {
+        lsp_log("formatting config error for %s: %s", d->uri, errbuf);
+        send_result_raw(id, "[]", 2);
+        return;
+    }
+    if (!aegir_format_buffer((const char *)d->text, d->len, width, &formatted,
                              &flen)) {
         send_result_raw(id, "[]", 2);
         return;

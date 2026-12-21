@@ -134,7 +134,7 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
 | `lang build [<file>] [-o P] [--emit=c\|ir] [-O0..-O3] ...` | native C backend build; package executable cache and single-file object cache |
 | `lang check [<file>] [--json] [-v]` | parse + typecheck only |
 | `lang verify <file> [--list] [--json] [--no-cache] [--solver P]` | contract proof obligations, waivers, proof cache |
-| `lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]` | canonical comment-preserving formatter |
+| `lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N] [--config=PATH] [--no-config]` | canonical comment-preserving formatter with versioned `lang.fmt.toml` width config |
 | `lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]` | typed-AST lint + deprecation rules and structured fixes |
 | `lang fix [files...] [--rule <name>] [--check] [--json] [--write]` | deterministic migration/codemod rules (`deprecated-item`, `redundant-cast`, `unreachable-statement`) |
 | `lang doc [check\|build] [--check] [--json]` | validate/generate `docs/reference/stdlib/` |
@@ -230,7 +230,7 @@ fast = []
 | `tests/` | conformance, compat, bootstrap, agent, onboarding, stdlib, unit, fuzz, properties, mutation, verify, security, debug, tools, LSP, examples, golden, platform, release |
 | `examples/` | runnable `tour/`, `apps/`, `patterns/`, `solutions/` corpus ([README](examples/README.md)) |
 | `benchmarks/` | Aegir/C/Rust benchmark pairs + committed results ([README](benchmarks/README.md)) |
-| `editors/` | minimal vim/helix/vscode/zed configs wiring tree-sitter + `lang lsp` |
+| `editors/` | minimal vim (ftplugin + syntax), helix, vscode, zed, and emacs configs wiring tree-sitter + `lang lsp` |
 | `scripts/` | CI/release/docs/forbidden-call/stage0-hash/bootstrap-build gates |
 
 ## Documentation
@@ -272,8 +272,7 @@ Slices/raw pointers, string interpolation/format macros, reference
 fields/payloads and aggregate reference
 storage, mutable globals, exceptions, refinement types, pointer/string/callback
 FFI, generic concurrency payloads/async/select, hosted registry
-protocol/module privacy, formatter config files/additional editors,
-**full-language self-hosting/host-compiler removal**
+protocol/module privacy, **full-language self-hosting/host-compiler removal**
 (the M5 bootstrap subset compiler is real and fixpoint-verified; see
 `spec/bootstrap.md`), LLVM/direct native backends, and LTO/PGO remain explicitly
 deferred in [`spec/features.toml`](spec/features.toml) and

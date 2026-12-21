@@ -4,3 +4,4 @@
 (struct_decl (identifier) @name @item)
 (enum_decl (identifier) @name @item)
 (extern_decl (identifier) @name @item)
+(drop_decl (identifier) @name @item)

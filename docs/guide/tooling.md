@@ -17,6 +17,25 @@ Formatting is idempotent, comment-preserving, width-aware (`--line-width=N`,
 default 100), and parse-only; files with parse errors are never modified. The
 same formatter powers LSP `textDocument/formatting`. See `spec/style.md`.
 
+### Formatter configuration
+
+A project may add `lang.fmt.toml` (nearest ancestor of each file; current
+directory for `--stdin`) with a required schema version and optional width:
+
+```toml
+schema = 1
+line_width = 80
+```
+
+The canonical style stays fixed; only `line_width` is configurable. Missing
+`lang.fmt.toml` keeps the width-100 default. Unknown/duplicate keys, wrong
+types, unsupported schemas, malformed or oversized files, and symlinked
+configs fail with exit 2 before any source is touched. Precedence is defaults
+< config < `LANG_FMT_LINE_WIDTH` < `--line-width=N`; select an explicit file
+with `--config <path>` (or `LANG_FMT_CONFIG`) or ignore discovery with
+`--no-config`. `lang fmt --json` reports each file's effective `line_width`,
+and LSP formatting resolves the same config.
+
 ## Lint
 
 ```sh

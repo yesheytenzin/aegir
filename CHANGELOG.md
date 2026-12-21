@@ -7,6 +7,41 @@ All notable changes to Aegir are documented here. Versions use
 
 ### Added
 
+- Deferred `compat_tooling` slice: versioned formatter configuration plus
+  refreshed and additional editor packages.
+  * **`lang.fmt.toml`:** a deterministic, strict line-oriented config subset
+    (64 KiB max, 1023-byte lines, NUL/table rejection, regular files only)
+    with required `schema = 1` and optional `line_width` in
+    `1..2147483647` (default 100); canonical style (4-space indent, LF,
+    spacing/comments) remains fixed. Each formatted file uses the nearest
+    ancestor `lang.fmt.toml` (current directory for `--stdin`); `--config
+    <path>`/`--config=<path>` and `$LANG_FMT_CONFIG` select an explicit file;
+    `--no-config` disables config loading. Precedence is defaults < config
+    `line_width` < `$LANG_FMT_LINE_WIDTH` < `--line-width=N`. Unknown keys
+    (with nearest-match suggestion), duplicate keys, wrong types, unsupported
+    schemas, malformed/oversized files, missing explicit paths, and
+    symlinked/non-regular configs print `lang: error: ...` and exit 2 after
+    preflighting all inputs before any source is read or written.
+    `lang fmt --json` adds per-file `line_width`; LSP
+    `textDocument/formatting` resolves the same config from the document path
+    (invalid config logs and returns no edits). Implemented in
+    `src/tools/fmt.c`/`fmt.h` shared by CLI and `src/tools/lsp.c`; CLI help,
+    golden help snapshot, `spec/style.md`, `spec/tooling.md` §17.1,
+    `spec/00-overview.md`, `spec/version.md`, feature matrix/budgets,
+    CLI/tooling/coverage/internals/migration docs, and
+    `tests/tools/run_tool_tests.sh` + `tests/lsp/run_lsp_tests.py`
+    config/precedence/idempotence/error/preflight cases are updated.
+  * **Editors:** tree-sitter queries cover current keywords/types/operators,
+    attributes, labels, and references with a new safety corpus fixture;
+    Vim adds `editors/vim/syntax/aegir.vim` and syntax wiring; VS Code updates
+    the TextMate fallback grammar (full keyword/type/operator/float/label
+    surface), fixes `language-configuration.json` JSON escaping, and declares
+    `aegir.serverPath`; Zed/Helix docs note current surface and formatter
+    config; a new Emacs package (`editors/emacs/aegir-mode.el` with font-lock,
+    indentation, and Eglot LSP setup) is added. `tests/tools/check_corpus.py`
+    validates all editor files, JSON syntax, and required surface tokens.
+    The deferred `deferred.compat_tooling` row is removed in favor of the
+    accepted `tooling.fmt_config` row with no language-budget increase.
 - Deferred string operator slice: string byte indexing `s[i]` and bytewise
   lexicographic ordering comparisons `< <= > >=` on `str`. `s[i]` requires a
   `str` base and `i64` index (`E0344` at `[` for a non-array/non-`str` base or

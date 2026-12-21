@@ -27,3 +27,7 @@ augroup END
 setlocal commentstring=//\ %s
 setlocal comments=://
 setlocal expandtab shiftwidth=4 tabstop=4
+
+if has('syntax') && exists('g:syntax_on')
+  setlocal syntax=aegir
+endif

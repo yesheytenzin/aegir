@@ -6,7 +6,7 @@
   ],
   "surroundingPairs": [["{", "}"], ["[", "]"], ["(", ")"], ["\"", "\""]],
   "indentationRules": {
-    "increaseIndentPattern": "\\{[^}\\"]*$",
+    "increaseIndentPattern": "\\{[^}\\u0022]*$",
     "decreaseIndentPattern": "^\\s*\\}"
   }
 }

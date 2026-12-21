@@ -8,24 +8,46 @@ error, and 101 is reserved for runtime traps in executed programs.
 
 ## §17.1 `lang fmt`
 
-`lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]` formats
-source files to the canonical style of `spec/style.md`.
+`lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]
+[--config <path>] [--no-config]` formats source files to the canonical style
+of `spec/style.md`.
 
 * `--stdin` reads source from standard input; without `--stdin` at least one
   file is required. Multiple file arguments are accepted; all are formatted in
   argument order. `--check` never writes and prints a deterministic unified
   diff (`--- path`, `+++ path`) for each changed file; exit 1 if any file
   differs. Without `--check`, changed files are replaced atomically.
+* **Formatter configuration (`lang.fmt.toml`):** a versioned, strict,
+  line-oriented TOML subset (64 KiB maximum file size, 1023-byte maximum
+  line, NUL rejected, no tables/arrays) with required `schema = 1` and
+  optional `line_width` integer in `1..2147483647` (default 100). Only those
+  two keys are accepted; unknown keys, duplicate keys, wrong types (string/
+  boolean/array/table/float syntax), malformed lines, unsupported schemas,
+  and oversized/non-regular/symlinked config files are clear configuration
+  errors (exit 2, no files modified). Without `--config`/`--no-config`, the
+  formatter searches upward from each input file's directory (or the current
+  directory for `--stdin`) for the nearest `lang.fmt.toml`; the first regular
+  file found applies. `--config <path>`/`--config=<path>` (or
+  `$LANG_FMT_CONFIG`) selects an explicit config, and `--no-config` disables
+  config-file loading (`--config` with `--no-config` is exit 2). Precedence
+  is defaults (100) < config `line_width` < `$LANG_FMT_LINE_WIDTH` <
+  `--line-width=N`. Configuration is validated for every input before any
+  file is read or written; config errors print `lang: error: <message>` to
+  stderr (no JSON) and exit 2. The canonical style (indentation, LF, spacing,
+  comments) is not configurable; only the line width may vary.
 * Parse/lex errors are reported with the normal diagnostic format (or JSON
   diagnostics with `--json`), the file is not modified, and exit is 1.
   Unreadable files are usage/environment errors (exit 2).
 * `--json` emits one line on stdout with schema version 1:
-  `{"schema_version":1,"files":[{"path":"...","changed":bool,"ok":bool}],
-  "changed":bool,"ok":bool}`. For `--stdin --json`, the single file path is
-  `"<stdin>"`; without `--check` and with `--stdin`, formatted source goes to
-  stdout instead of JSON (the JSON form reports `changed`).
+  `{"schema_version":1,"files":[{"path":"...","changed":bool,"ok":bool,
+  "line_width":N}],"changed":bool,"ok":bool}`. For `--stdin --json`, the
+  single file path is `"<stdin>"`; without `--check` and with `--stdin`,
+  formatted source goes to stdout instead of JSON (the JSON form reports
+  `changed`). Each file's `line_width` is its effective resolved width.
 * The same `aegir_format_buffer` library API is used by the LSP
-  `textDocument/formatting` handler; no shelling to external formatters.
+  `textDocument/formatting` handler; no shelling to external formatters. The
+  LSP resolves `lang.fmt.toml` from the document path and returns no edits
+  (logging the error) when the config is invalid.
 
 ## §17.2 `lang lint`
 

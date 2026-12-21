@@ -42,7 +42,10 @@ interpolation/format macros remain deferred. Bytecode/IR is
 version 7 and runtime ABI is 5. Full-language self-hosting, LLVM/direct
 backends, and the remaining deferred language features remain deferred; the
 bootstrap subset continues to exclude floats and the new string operators
-(`spec/bootstrap.md` §19.1).
+(`spec/bootstrap.md` §19.1). The production-track tooling slice adds versioned
+formatter configuration (`lang.fmt.toml`, `spec/tooling.md` §17.1) and
+refreshed source-only editor packages (Vim syntax, Helix, VS Code TextMate
+fallback, Zed, and Emacs) covering the current language surface.
 
 The implementation is a C11 compiler with the M1–M4 front end extended for M5,
 a typed bytecode v7 VM (`lang run`), a native C emitter compiled by the system
@@ -220,7 +223,7 @@ remain deferred here.
 | Memory/FFI | RC/Arc, allocators as language syntax, `defer`, GC (never in the default model), escaping references, reference fields/payloads and storing references in aggregates, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals and non-escaping reference returns from reference parameters are accepted with E0408 lifetime diagnostics) |
 | Concurrency | Send/Share opt-out/impl traits, generic payload handles, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, non-seq_cst atomic orderings (RAII `MutexGuard` is accepted via `stdlib/sync`) |
 | Errors/verification | exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification (`Result` `?` propagation is accepted) |
-| Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, distributed/remote caches/full-language self-hosting/host-compiler removal, hosted registry protocol/module privacy, formatter config files/additional editor packages (separate per-package artifacts, monomorphization cache, git/registry source fetch, semver solving, and signed release metadata are accepted in production-track Phase 3) |
+| Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, distributed/remote caches/full-language self-hosting/host-compiler removal, hosted registry protocol/module privacy (separate per-package artifacts, monomorphization cache, git/registry source fetch, semver solving, signed release metadata, versioned `lang.fmt.toml` formatter configuration, and updated editor packages are accepted in production-track Phase 3) |
 
 Reserved words for remaining deferred features are not added; only the 38
 keywords in §01.5 are reserved (M4 appended `import` and `for`; production

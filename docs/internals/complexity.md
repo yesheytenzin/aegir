@@ -19,7 +19,7 @@ harness run the checks). Budget increases require explicit justification in
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
 | Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 241 / 12 (253 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 242 / 11 (253 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -80,7 +80,15 @@ are five runtime builtins (`fs_read_file`, `fs_write_file`, `fs_exists`,
 `arg_count`, `arg_at`) for the bootstrap lane, one compile diagnostic (`E0347`
 removed/changed syntax), and one lint warning (`W0200` use of deprecated item).
 The self-hosting subset compiler reuses the existing language surface inside
-`bootstrap/`. Full counts and versioned JSON are available from:
+`bootstrap/`. The deferred `compat_tooling` slice (versioned `lang.fmt.toml`
+formatter configuration and refreshed/extra editor packages) adds one accepted
+feature row (`tooling.fmt_config`), updates `tooling.tree_sitter_editors`, and
+removes `deferred.compat_tooling` with zero keyword/grammar/builtin/
+diagnostic/trap/warning/prelude budget change: the formatter config is a
+bounded strict schema-1 file (`line_width` only; canonical style otherwise
+fixed) validated as a CLI usage/environment error, and editor syntax/LSP
+packages are source-only configs checked by `tests/tools/check_corpus.py`.
+Full counts and versioned JSON are available from:
 
 ```sh
 python3 tools/complexity-report.py --json --check

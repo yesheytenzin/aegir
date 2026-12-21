@@ -132,7 +132,11 @@ string slice accepts byte indexing `s[i]` (`i64` index, `i32` byte result,
 (reusing `E0344`/`E0314`), while string interpolation/format macros remain
 deferred (`spec/00-overview.md` §00.6, §03.17, §04.18); see
 `spec/06-declarations.md` §06.13, `spec/04-expressions.md` §04.21, and
-`spec/diagnostics.md`.
+`spec/diagnostics.md`. The production-track tooling slice adds the versioned
+`lang.fmt.toml` formatter config (`schema = 1`, optional `line_width`,
+discovery/precedence per `spec/tooling.md` §17.1) and updated source-only
+editor packages (Vim syntax, Helix, VS Code TextMate fallback, Zed, Emacs)
+covering the current language surface.
 
 ## §V.4 Change history
 

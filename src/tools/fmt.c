@@ -6,11 +6,20 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 
 #include "common/arena.h"
 #include "common/diag.h"
@@ -835,6 +844,621 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
 }
 
 /* ------------------------------------------------------------------ */
+/* Formatter configuration                                             */
+/* ------------------------------------------------------------------ */
+
+#define FMT_CONFIG_MAX_SIZE ((size_t)65536u)
+#define FMT_CONFIG_MAX_LINE ((size_t)1023u)
+#define FMT_CONFIG_SCHEMA 1
+
+typedef struct FmtConfigParse {
+    bool have_schema;
+    bool have_width;
+    int width;
+} FmtConfigParse;
+
+static void fmt_set_err(char *err, size_t cap, const char *fmt, ...) {
+    va_list ap;
+    if (err == NULL || cap == 0) {
+        return;
+    }
+    va_start(ap, fmt);
+    (void)vsnprintf(err, cap, fmt, ap);
+    va_end(ap);
+}
+
+static unsigned fmt_edit_distance(const char *a, const char *b) {
+    size_t la = strlen(a);
+    size_t lb = strlen(b);
+    unsigned prev[64];
+    unsigned cur[64];
+    size_t i;
+    size_t j;
+    if (la >= 64u || lb >= 64u) {
+        return 99u;
+    }
+    for (j = 0; j <= lb; j++) {
+        prev[j] = (unsigned)j;
+    }
+    for (i = 1; i <= la; i++) {
+        cur[0] = (unsigned)i;
+        for (j = 1; j <= lb; j++) {
+            unsigned c = a[i - 1u] == b[j - 1u] ? 0u : 1u;
+            unsigned x = prev[j] + 1u;
+            unsigned y = cur[j - 1u] + 1u;
+            unsigned z = prev[j - 1u] + c;
+            unsigned m = x < y ? x : y;
+            cur[j] = m < z ? m : z;
+        }
+        for (j = 0; j <= lb; j++) {
+            prev[j] = cur[j];
+        }
+    }
+    return prev[lb];
+}
+
+static const char *fmt_suggest_key(const char *key) {
+    static const char *const known[] = {"schema", "line_width"};
+    const char *best = NULL;
+    unsigned best_d = 3u;
+    size_t i;
+    for (i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
+        unsigned d = fmt_edit_distance(key, known[i]);
+        if (d < best_d) {
+            best_d = d;
+            best = known[i];
+        }
+    }
+    return best;
+}
+
+/* 0 = ok, -1 = non-decimal syntax, -2 = overflow. */
+static int fmt_parse_decimal(const char *s, size_t len,
+                             unsigned long long *out) {
+    size_t i;
+    unsigned long long v = 0;
+    if (len == 0) {
+        return -1;
+    }
+    for (i = 0; i < len; i++) {
+        unsigned d;
+        if (s[i] < '0' || s[i] > '9') {
+            return -1;
+        }
+        d = (unsigned)(s[i] - '0');
+        if (v > (ULLONG_MAX - (unsigned long long)d) / 10u) {
+            return -2;
+        }
+        v = v * 10u + (unsigned long long)d;
+    }
+    *out = v;
+    return 0;
+}
+
+static bool fmt_config_read(const char *path, char **out, size_t *out_len,
+                            char *err, size_t errcap) {
+    struct stat sb;
+    int fd;
+    char *buf;
+    size_t want;
+    size_t off = 0;
+    if (lstat(path, &sb) != 0) {
+        fmt_set_err(err, errcap, "cannot read formatter config '%s': %s",
+                    path, strerror(errno));
+        return false;
+    }
+    if (S_ISLNK(sb.st_mode)) {
+        fmt_set_err(err, errcap,
+                    "formatter config '%s' must not be a symlink", path);
+        return false;
+    }
+    if (!S_ISREG(sb.st_mode)) {
+        fmt_set_err(err, errcap,
+                    "formatter config '%s' is not a regular file", path);
+        return false;
+    }
+    if (sb.st_size < 0 ||
+        (uint64_t)sb.st_size > (uint64_t)FMT_CONFIG_MAX_SIZE) {
+        fmt_set_err(err, errcap,
+                    "formatter config '%s' exceeds %zu bytes", path,
+                    FMT_CONFIG_MAX_SIZE);
+        return false;
+    }
+    fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        fmt_set_err(err, errcap, "cannot read formatter config '%s': %s",
+                    path, strerror(errno));
+        return false;
+    }
+    if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) || sb.st_size < 0 ||
+        (uint64_t)sb.st_size > (uint64_t)FMT_CONFIG_MAX_SIZE) {
+        (void)close(fd);
+        fmt_set_err(err, errcap, "cannot read formatter config '%s'", path);
+        return false;
+    }
+    want = (size_t)sb.st_size;
+    buf = (char *)malloc(want + 1u);
+    if (buf == NULL) {
+        (void)close(fd);
+        fmt_set_err(err, errcap, "out of memory reading formatter config");
+        return false;
+    }
+    while (off < want) {
+        ssize_t n = read(fd, buf + off, want - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            free(buf);
+            (void)close(fd);
+            fmt_set_err(err, errcap, "cannot read formatter config '%s': %s",
+                        path, strerror(errno));
+            return false;
+        }
+        if (n == 0) {
+            break;
+        }
+        off += (size_t)n;
+    }
+    if (close(fd) != 0 || off != want) {
+        free(buf);
+        fmt_set_err(err, errcap, "cannot read formatter config '%s'", path);
+        return false;
+    }
+    buf[off] = '\0';
+    *out = buf;
+    *out_len = off;
+    return true;
+}
+
+static bool fmt_config_parse(const char *path, const char *data, size_t len,
+                             FmtConfigParse *cfg, char *err,
+                             size_t errcap) {
+    size_t pos = 0;
+    size_t line_no = 0;
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->width = AEGIR_FMT_DEFAULT_WIDTH;
+    if (memchr(data, '\0', len) != NULL) {
+        fmt_set_err(err, errcap,
+                    "invalid formatter config '%s': contains a NUL byte",
+                    path);
+        return false;
+    }
+    while (pos < len) {
+        size_t start = pos;
+        size_t end;
+        size_t line_len;
+        char line[FMT_CONFIG_MAX_LINE + 1u];
+        char *p;
+        char *q;
+        char *eq;
+        char *key;
+        char *val;
+        line_no++;
+        while (pos < len && data[pos] != '\n') {
+            pos++;
+        }
+        end = pos;
+        if (pos < len && data[pos] == '\n') {
+            pos++;
+        }
+        if (end > start && data[end - 1u] == '\r') {
+            end--;
+        }
+        line_len = end - start;
+        if (line_len > FMT_CONFIG_MAX_LINE) {
+            fmt_set_err(err, errcap,
+                        "invalid formatter config '%s': line %zu: "
+                        "exceeds %zu bytes",
+                        path, line_no, FMT_CONFIG_MAX_LINE);
+            return false;
+        }
+        memcpy(line, data + start, line_len);
+        line[line_len] = '\0';
+        p = line;
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        q = p + strlen(p);
+        while (q > p && (q[-1] == ' ' || q[-1] == '\t')) {
+            q--;
+        }
+        *q = '\0';
+        if (*p == '\0' || *p == '#') {
+            continue;
+        }
+        if (*p == '[') {
+            fmt_set_err(err, errcap,
+                        "invalid formatter config '%s': line %zu: "
+                        "tables are not supported",
+                        path, line_no);
+            return false;
+        }
+        eq = strchr(p, '=');
+        if (eq == NULL) {
+            fmt_set_err(err, errcap,
+                        "invalid formatter config '%s': line %zu: "
+                        "expected key = value",
+                        path, line_no);
+            return false;
+        }
+        *eq = '\0';
+        key = p;
+        val = eq + 1;
+        q = eq;
+        while (q > key && (q[-1] == ' ' || q[-1] == '\t')) {
+            q--;
+        }
+        *q = '\0';
+        while (*val == ' ' || *val == '\t') {
+            val++;
+        }
+        q = strchr(val, '#');
+        if (q != NULL) {
+            *q = '\0';
+        }
+        q = val + strlen(val);
+        while (q > val && (q[-1] == ' ' || q[-1] == '\t')) {
+            q--;
+        }
+        *q = '\0';
+        if (*key == '\0') {
+            fmt_set_err(err, errcap,
+                        "invalid formatter config '%s': line %zu: "
+                        "missing key before '='",
+                        path, line_no);
+            return false;
+        }
+        {
+            const char *kp = key;
+            bool key_ok = (*kp == '_' ||
+                           (*kp >= 'A' && *kp <= 'Z') ||
+                           (*kp >= 'a' && *kp <= 'z'));
+            for (; key_ok && *kp != '\0'; kp++) {
+                if (!(*kp == '_' || (*kp >= 'A' && *kp <= 'Z') ||
+                      (*kp >= 'a' && *kp <= 'z') ||
+                      (*kp >= '0' && *kp <= '9'))) {
+                    key_ok = false;
+                }
+            }
+            if (!key_ok) {
+                fmt_set_err(err, errcap,
+                            "invalid formatter config '%s': line %zu: "
+                            "invalid key '%s'",
+                            path, line_no, key);
+                return false;
+            }
+        }
+        if (*val == '\0') {
+            fmt_set_err(err, errcap,
+                        "invalid formatter config '%s': line %zu: "
+                        "missing value for key '%s'",
+                        path, line_no, key);
+            return false;
+        }
+        if (val[0] == '"' || val[0] == '\'') {
+            fmt_set_err(err, errcap,
+                        "invalid formatter config '%s': line %zu: "
+                        "key '%s' expects an integer, got a string",
+                        path, line_no, key);
+            return false;
+        }
+        if (strcmp(val, "true") == 0 || strcmp(val, "false") == 0) {
+            fmt_set_err(err, errcap,
+                        "invalid formatter config '%s': line %zu: "
+                        "key '%s' expects an integer, got a boolean",
+                        path, line_no, key);
+            return false;
+        }
+        if (val[0] == '[') {
+            fmt_set_err(err, errcap,
+                        "invalid formatter config '%s': line %zu: "
+                        "key '%s' expects an integer, got an array",
+                        path, line_no, key);
+            return false;
+        }
+        if (val[0] == '{') {
+            fmt_set_err(err, errcap,
+                        "invalid formatter config '%s': line %zu: "
+                        "key '%s' expects an integer, got a table",
+                        path, line_no, key);
+            return false;
+        }
+        if (strcmp(key, "schema") == 0) {
+            unsigned long long v = 0;
+            int pr;
+            if (cfg->have_schema) {
+                fmt_set_err(err, errcap,
+                            "invalid formatter config '%s': line %zu: "
+                            "duplicate key 'schema'",
+                            path, line_no);
+                return false;
+            }
+            pr = fmt_parse_decimal(val, strlen(val), &v);
+            if (pr == -2) {
+                fmt_set_err(err, errcap,
+                            "invalid formatter config '%s': line %zu: "
+                            "value for key 'schema' is out of range",
+                            path, line_no);
+                return false;
+            }
+            if (pr != 0) {
+                fmt_set_err(err, errcap,
+                            "invalid formatter config '%s': line %zu: "
+                            "key 'schema' expects an integer",
+                            path, line_no);
+                return false;
+            }
+            if (v != (unsigned long long)FMT_CONFIG_SCHEMA) {
+                fmt_set_err(err, errcap,
+                            "invalid formatter config '%s': line %zu: "
+                            "unsupported schema %llu (expected %d)",
+                            path, line_no, v, FMT_CONFIG_SCHEMA);
+                return false;
+            }
+            cfg->have_schema = true;
+        } else if (strcmp(key, "line_width") == 0) {
+            unsigned long long v = 0;
+            int pr;
+            if (cfg->have_width) {
+                fmt_set_err(err, errcap,
+                            "invalid formatter config '%s': line %zu: "
+                            "duplicate key 'line_width'",
+                            path, line_no);
+                return false;
+            }
+            pr = fmt_parse_decimal(val, strlen(val), &v);
+            if (pr == -2) {
+                fmt_set_err(err, errcap,
+                            "invalid formatter config '%s': line %zu: "
+                            "value for key 'line_width' is out of range",
+                            path, line_no);
+                return false;
+            }
+            if (pr != 0) {
+                fmt_set_err(err, errcap,
+                            "invalid formatter config '%s': line %zu: "
+                            "key 'line_width' expects an integer",
+                            path, line_no);
+                return false;
+            }
+            if (v < 1u || v > (unsigned long long)INT_MAX) {
+                fmt_set_err(err, errcap,
+                            "invalid formatter config '%s': line %zu: "
+                            "value for key 'line_width' is out of range "
+                            "(1..%d)",
+                            path, line_no, INT_MAX);
+                return false;
+            }
+            cfg->width = (int)v;
+            cfg->have_width = true;
+        } else {
+            const char *sug = fmt_suggest_key(key);
+            if (sug != NULL) {
+                fmt_set_err(err, errcap,
+                            "invalid formatter config '%s': line %zu: "
+                            "unknown key '%s' (did you mean '%s'?)",
+                            path, line_no, key, sug);
+            } else {
+                fmt_set_err(err, errcap,
+                            "invalid formatter config '%s': line %zu: "
+                            "unknown key '%s'",
+                            path, line_no, key);
+            }
+            return false;
+        }
+    }
+    if (!cfg->have_schema) {
+        fmt_set_err(err, errcap,
+                    "invalid formatter config '%s': missing required key "
+                    "'schema' (expected schema = %d)",
+                    path, FMT_CONFIG_SCHEMA);
+        return false;
+    }
+    return true;
+}
+
+static char *fmt_abs_dir(const char *file_path, char *err, size_t errcap) {
+    char *dir = NULL;
+    char buf[PATH_MAX];
+    char *resolved;
+    const char *slash;
+    if (file_path == NULL) {
+        if (realpath(".", buf) == NULL) {
+            return NULL;
+        }
+    } else {
+        slash = strrchr(file_path, '/');
+        if (slash == NULL) {
+            if (realpath(".", buf) == NULL) {
+                return NULL;
+            }
+        } else if (slash == file_path) {
+            dir = (char *)malloc(2u);
+            if (dir == NULL) {
+                fmt_set_err(err, errcap, "out of memory");
+                return NULL;
+            }
+            dir[0] = '/';
+            dir[1] = '\0';
+        } else {
+            size_t n = (size_t)(slash - file_path);
+            dir = (char *)malloc(n + 1u);
+            if (dir == NULL) {
+                fmt_set_err(err, errcap, "out of memory");
+                return NULL;
+            }
+            memcpy(dir, file_path, n);
+            dir[n] = '\0';
+        }
+        if (dir != NULL) {
+            resolved = realpath(dir, buf);
+            free(dir);
+            if (resolved == NULL) {
+                return NULL;
+            }
+        }
+    }
+    resolved = (char *)malloc(strlen(buf) + 1u);
+    if (resolved == NULL) {
+        fmt_set_err(err, errcap, "out of memory");
+        return NULL;
+    }
+    memcpy(resolved, buf, strlen(buf) + 1u);
+    return resolved;
+}
+
+static bool fmt_discover_config(const char *file_path, char **out_path,
+                                char *err, size_t errcap) {
+    char *dir = fmt_abs_dir(file_path, err, errcap);
+    *out_path = NULL;
+    if (dir == NULL) {
+        return true;
+    }
+    for (;;) {
+        size_t dlen = strlen(dir);
+        bool root = dlen == 1u && dir[0] == '/';
+        size_t need = dlen + (root ? 0u : 1u) +
+                      strlen(AEGIR_FMT_CONFIG_NAME) + 1u;
+        char *cand = (char *)malloc(need);
+        struct stat sb;
+        if (cand == NULL) {
+            free(dir);
+            fmt_set_err(err, errcap, "out of memory");
+            return false;
+        }
+        if (root) {
+            (void)snprintf(cand, need, "/%s", AEGIR_FMT_CONFIG_NAME);
+        } else {
+            (void)snprintf(cand, need, "%s/%s", dir,
+                           AEGIR_FMT_CONFIG_NAME);
+        }
+        if (lstat(cand, &sb) == 0) {
+            if (S_ISLNK(sb.st_mode)) {
+                fmt_set_err(err, errcap,
+                            "formatter config '%s' must not be a symlink",
+                            cand);
+            } else if (!S_ISREG(sb.st_mode)) {
+                fmt_set_err(err, errcap,
+                            "formatter config '%s' is not a regular file",
+                            cand);
+            } else {
+                free(dir);
+                *out_path = cand;
+                return true;
+            }
+            free(cand);
+            free(dir);
+            return false;
+        }
+        if (errno != ENOENT && errno != ENOTDIR) {
+            fmt_set_err(err, errcap,
+                        "cannot access formatter config '%s': %s", cand,
+                        strerror(errno));
+            free(cand);
+            free(dir);
+            return false;
+        }
+        free(cand);
+        if (root) {
+            break;
+        }
+        {
+            char *slash = strrchr(dir, '/');
+            if (slash == NULL) {
+                break;
+            }
+            if (slash == dir) {
+                dir[1] = '\0';
+            } else {
+                *slash = '\0';
+            }
+        }
+    }
+    free(dir);
+    return true;
+}
+
+bool aegir_fmt_resolve_width(const char *file_path,
+                             const char *explicit_config, bool no_config,
+                             int cli_width, int *out_width, char *errbuf,
+                             size_t errcap) {
+    const char *cfg_path = NULL;
+    char *owned_cfg = NULL;
+    const char *env_cfg;
+    const char *env_width;
+    int width = AEGIR_FMT_DEFAULT_WIDTH;
+    if (out_width == NULL) {
+        return false;
+    }
+    if (explicit_config != NULL && no_config) {
+        fmt_set_err(errbuf, errcap,
+                    "cannot combine --config with --no-config");
+        return false;
+    }
+    if (explicit_config != NULL && explicit_config[0] == '\0') {
+        fmt_set_err(errbuf, errcap, "formatter config path is empty");
+        return false;
+    }
+    if (!no_config) {
+        if (explicit_config != NULL) {
+            cfg_path = explicit_config;
+        } else {
+            env_cfg = getenv("LANG_FMT_CONFIG");
+            if (env_cfg != NULL) {
+                if (env_cfg[0] == '\0') {
+                    fmt_set_err(errbuf, errcap, "LANG_FMT_CONFIG is empty");
+                    return false;
+                }
+                cfg_path = env_cfg;
+            } else if (!fmt_discover_config(file_path, &owned_cfg, errbuf,
+                                            errcap)) {
+                return false;
+            } else {
+                cfg_path = owned_cfg;
+            }
+        }
+    }
+    if (cfg_path != NULL) {
+        char *data = NULL;
+        size_t len = 0;
+        FmtConfigParse parsed;
+        if (!fmt_config_read(cfg_path, &data, &len, errbuf, errcap)) {
+            free(owned_cfg);
+            return false;
+        }
+        if (!fmt_config_parse(cfg_path, data, len, &parsed, errbuf,
+                              errcap)) {
+            free(data);
+            free(owned_cfg);
+            return false;
+        }
+        free(data);
+        width = parsed.width;
+    }
+    env_width = getenv("LANG_FMT_LINE_WIDTH");
+    if (env_width != NULL) {
+        unsigned long long v = 0;
+        int pr = fmt_parse_decimal(env_width, strlen(env_width), &v);
+        if (pr != 0 || v < 1u || v > (unsigned long long)INT_MAX) {
+            fmt_set_err(errbuf, errcap,
+                        "invalid LANG_FMT_LINE_WIDTH '%s' "
+                        "(expected integer 1..%d)",
+                        env_width, INT_MAX);
+            free(owned_cfg);
+            return false;
+        }
+        width = (int)v;
+    }
+    if (cli_width > 0) {
+        width = cli_width;
+    }
+    free(owned_cfg);
+    *out_width = width;
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
 /* CLI                                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -1013,19 +1637,22 @@ int cmd_fmt(int argc, char **argv) {
     bool check = false;
     bool json = false;
     bool use_stdin = false;
-    int width = 100;
+    bool no_config = false;
+    const char *explicit_config = NULL;
+    int cli_width = 0;
     const char *files[256];
     size_t nfiles = 0;
     int i = 2;
     int rc = 0;
     bool any_error = false;
     bool any_changed = false;
+    char errbuf[512];
 
     for (; i < argc; i++) {
         const char *a = argv[i];
         if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             printf("usage: lang fmt [files...] [--check] [--stdin] [--json] "
-                   "[--line-width=N]\n");
+                   "[--line-width=N] [--config=PATH] [--no-config]\n");
             return 0;
         } else if (strcmp(a, "--check") == 0) {
             check = true;
@@ -1033,17 +1660,28 @@ int cmd_fmt(int argc, char **argv) {
             json = true;
         } else if (strcmp(a, "--stdin") == 0) {
             use_stdin = true;
+        } else if (strcmp(a, "--no-config") == 0) {
+            no_config = true;
+        } else if (strncmp(a, "--config=", 9) == 0) {
+            if (a[9] == '\0') {
+                fprintf(stderr, "lang: error: --config requires a path\n");
+                return 2;
+            }
+            explicit_config = a + 9;
+        } else if (strcmp(a, "--config") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                fprintf(stderr, "lang: error: --config requires a path\n");
+                return 2;
+            }
+            explicit_config = argv[++i];
         } else if (strncmp(a, "--line-width=", 13) == 0) {
-            char *end = NULL;
-            long v;
-            errno = 0;
-            v = strtol(a + 13, &end, 10);
-            if (errno != 0 || end == a + 13 || *end != '\0' || v < 1 ||
-                v > (long)INT_MAX) {
+            unsigned long long v = 0;
+            int pr = fmt_parse_decimal(a + 13, strlen(a + 13), &v);
+            if (pr != 0 || v < 1u || v > (unsigned long long)INT_MAX) {
                 fprintf(stderr, "lang: error: invalid --line-width\n");
                 return 2;
             }
-            width = (int)v;
+            cli_width = (int)v;
         } else if (a[0] == '-' && a[1] != '\0') {
             fprintf(stderr, "lang: error: unknown option '%s'\n", a);
             return 2;
@@ -1055,6 +1693,11 @@ int cmd_fmt(int argc, char **argv) {
             files[nfiles++] = a;
         }
     }
+    if (explicit_config != NULL && no_config) {
+        fprintf(stderr,
+                "lang: error: cannot combine --config with --no-config\n");
+        return 2;
+    }
     if (use_stdin) {
         uint8_t *data = NULL;
         size_t len = 0;
@@ -1062,6 +1705,13 @@ int cmd_fmt(int argc, char **argv) {
         Diag diag;
         char *formatted = NULL;
         size_t flen = 0;
+        int width = AEGIR_FMT_DEFAULT_WIDTH;
+        if (!aegir_fmt_resolve_width(NULL, explicit_config, no_config,
+                                     cli_width, &width, errbuf,
+                                     sizeof(errbuf))) {
+            fprintf(stderr, "lang: error: %s\n", errbuf);
+            return 2;
+        }
         if (!read_all_fd(0, &data, &len)) {
             fprintf(stderr, "lang: error: cannot read stdin\n");
             return 2;
@@ -1088,9 +1738,9 @@ int cmd_fmt(int argc, char **argv) {
                             memcmp(formatted, data, len) != 0);
             if (json) {
                 printf("{\"schema_version\":1,\"files\":[{\"path\":\"<stdin>\","
-                       "\"changed\":%s,\"ok\":true}],\"changed\":%s,"
-                       "\"ok\":true}\n",
-                       changed ? "true" : "false",
+                       "\"changed\":%s,\"ok\":true,\"line_width\":%d}],"
+                       "\"changed\":%s,\"ok\":true}\n",
+                       changed ? "true" : "false", width,
                        changed ? "true" : "false");
                 free(formatted);
                 free(data);
@@ -1108,9 +1758,13 @@ int cmd_fmt(int argc, char **argv) {
             return 0;
         }
         if (json) {
-            printf("{\"schema_version\":1,\"files\":[{\"path\":\"<stdin>\",\"changed\":%s,\"ok\":true}],\"changed\":%s,\"ok\":true}\n",
-                   (flen != len || memcmp(formatted, data, len) != 0) ? "true" : "false",
-                   (flen != len || memcmp(formatted, data, len) != 0) ? "true" : "false");
+            bool changed = (flen != len ||
+                            memcmp(formatted, data, len) != 0);
+            printf("{\"schema_version\":1,\"files\":[{\"path\":\"<stdin>\","
+                   "\"changed\":%s,\"ok\":true,\"line_width\":%d}],"
+                   "\"changed\":%s,\"ok\":true}\n",
+                   changed ? "true" : "false", width,
+                   changed ? "true" : "false");
         } else {
             (void)io_write_all(1, formatted, flen);
         }
@@ -1123,43 +1777,65 @@ int cmd_fmt(int argc, char **argv) {
         return 2;
     }
     {
+        int *file_width = (int *)calloc(nfiles, sizeof(int));
         bool *file_changed = (bool *)calloc(nfiles, sizeof(bool));
         bool *file_ok = (bool *)calloc(nfiles, sizeof(bool));
-        if (file_changed == NULL || file_ok == NULL) {
+        if (file_width == NULL || file_changed == NULL || file_ok == NULL) {
+            free(file_width);
             free(file_changed);
             free(file_ok);
             fprintf(stderr, "lang: error: out of memory\n");
             return 2;
         }
-    for (i = 0; i < (int)nfiles; i++) {
-        const char *path = files[i];
-        uint8_t *data = NULL;
-        size_t len = 0;
-        FILE *f;
-        SourceFile src;
-        Diag diag;
-        char *formatted = NULL;
-        size_t flen = 0;
-        bool changed = false;
-        bool ok = true;
-        f = fopen(path, "rb");
-        if (f == NULL) {
-            fprintf(stderr, "lang: error: cannot read '%s': %s\n", path,
-                    strerror(errno));
-            any_error = true;
-            ok = false;
-        } else {
+        for (i = 0; i < (int)nfiles; i++) {
+            int width = AEGIR_FMT_DEFAULT_WIDTH;
+            if (!aegir_fmt_resolve_width(files[i], explicit_config,
+                                         no_config, cli_width, &width,
+                                         errbuf, sizeof(errbuf))) {
+                fprintf(stderr, "lang: error: %s\n", errbuf);
+                free(file_width);
+                free(file_changed);
+                free(file_ok);
+                return 2;
+            }
+            file_width[i] = width;
+        }
+        for (i = 0; i < (int)nfiles; i++) {
+            const char *path = files[i];
+            uint8_t *data = NULL;
+            size_t len = 0;
+            FILE *f;
+            SourceFile src;
+            Diag diag;
+            char *formatted = NULL;
+            size_t flen = 0;
+            bool changed = false;
+            bool ok = true;
+            int width = file_width[i];
+            f = fopen(path, "rb");
+            if (f == NULL) {
+                fprintf(stderr, "lang: error: cannot read '%s': %s\n", path,
+                        strerror(errno));
+                free(file_width);
+                free(file_changed);
+                free(file_ok);
+                return 2;
+            }
             (void)read_all_fd(fileno(f), &data, &len);
             fclose(f);
             if (data == NULL) {
                 fprintf(stderr, "lang: error: cannot read '%s'\n", path);
-                any_error = true;
-                ok = false;
-            } else if (!validate_parse(path, data, len, &diag, &src)) {
+                free(file_width);
+                free(file_changed);
+                free(file_ok);
+                return 2;
+            }
+            if (!validate_parse(path, data, len, &diag, &src)) {
                 if (json) {
                     diag_render_json(path, &src, &diag);
                     source_destroy(&src);
                     free(data);
+                    free(file_width);
                     free(file_changed);
                     free(file_ok);
                     return 1;
@@ -1172,7 +1848,8 @@ int cmd_fmt(int argc, char **argv) {
                 source_destroy(&src);
                 if (!aegir_format_buffer((const char *)data, len, width,
                                          &formatted, &flen)) {
-                    fprintf(stderr, "lang: error: cannot format '%s'\n", path);
+                    fprintf(stderr, "lang: error: cannot format '%s'\n",
+                            path);
                     any_error = true;
                     ok = false;
                 } else {
@@ -1183,12 +1860,13 @@ int cmd_fmt(int argc, char **argv) {
                     }
                     if (check) {
                         if (changed && !json) {
-                            print_simple_diff(path, (const char *)data, len,
-                                              formatted, flen);
+                            print_simple_diff(path, (const char *)data,
+                                              len, formatted, flen);
                         }
                     } else if (changed) {
                         if (!write_file_atomic(path, formatted, flen)) {
-                            fprintf(stderr, "lang: error: cannot write '%s'\n",
+                            fprintf(stderr,
+                                    "lang: error: cannot write '%s'\n",
                                     path);
                             any_error = true;
                             ok = false;
@@ -1198,25 +1876,25 @@ int cmd_fmt(int argc, char **argv) {
                 }
             }
             free(data);
+            file_changed[i] = changed;
+            file_ok[i] = ok;
         }
-        file_changed[i] = changed;
-        file_ok[i] = ok;
-    }
-    if (json) {
-        printf("{\"schema_version\":1,\"files\":[");
-        for (i = 0; i < (int)nfiles; i++) {
-            printf("%s{\"path\":", i == 0 ? "" : ",");
-            fmt_json_escape(files[i]);
-            printf(",\"changed\":%s,\"ok\":%s}",
-                   file_changed[i] ? "true" : "false",
-                   file_ok[i] ? "true" : "false");
+        if (json) {
+            printf("{\"schema_version\":1,\"files\":[");
+            for (i = 0; i < (int)nfiles; i++) {
+                printf("%s{\"path\":", i == 0 ? "" : ",");
+                fmt_json_escape(files[i]);
+                printf(",\"changed\":%s,\"ok\":%s,\"line_width\":%d}",
+                       file_changed[i] ? "true" : "false",
+                       file_ok[i] ? "true" : "false", file_width[i]);
+            }
+            printf("],\"changed\":%s,\"ok\":%s}\n",
+                   any_changed ? "true" : "false",
+                   any_error ? "false" : "true");
         }
-        printf("],\"changed\":%s,\"ok\":%s}\n",
-               any_changed ? "true" : "false",
-               any_error ? "false" : "true");
-    }
-    free(file_changed);
-    free(file_ok);
+        free(file_width);
+        free(file_changed);
+        free(file_ok);
     }
     if (any_error || (check && any_changed)) {
         rc = 1;

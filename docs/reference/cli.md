@@ -21,6 +21,7 @@ lang check [<file.agr>] [--json] [-v] [--locked] [--offline] [--features a,b]
 lang verify <file.agr> [--list] [--json] [--no-cache] [--timeout <ms>]
             [--solver <path>] [--allow-runtime] [-v]
 lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]
+         [--config=PATH] [--no-config]
 lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]
 lang fix [files...] [--rule <name>] [--check] [--json] [--write]
 lang audit [paths...] [--json] [--waivers <path>]
@@ -194,9 +195,37 @@ parse-only. `--check` never writes and prints a unified diff for changed files
 (exit 1 on drift); `--stdin` reads stdin (without `--check`, writes formatted
 source to stdout; with `--check --json`, emits JSON and exits 1 on change);
 `--json` emits
-`{"schema_version":1,"files":[{"path":...,"changed":bool,"ok":bool}],"changed":bool,"ok":bool}`
-on success/check. Parse/lex errors write nothing and exit 1; with `--json`
-they emit the diagnostics JSON object. Unreadable files exit 2.
+`{"schema_version":1,"files":[{"path":...,"changed":bool,"ok":bool,
+"line_width":N}],"changed":bool,"ok":bool}`
+on success/check (`line_width` is the effective per-file width; `--stdin`
+uses path `"<stdin>"`). Parse/lex errors write nothing and exit 1; with
+`--json` they emit the diagnostics JSON object. Unreadable files and
+formatter-config errors exit 2.
+
+### Formatter configuration (`lang.fmt.toml`)
+
+A versioned, strict line-oriented config file (64 KiB/1023-byte line bounds,
+no tables/arrays, no NUL) with required `schema = 1` and optional
+`line_width` (integer `1..2147483647`, default 100):
+
+```toml
+# lang.fmt.toml
+schema = 1
+line_width = 100
+```
+
+Only `schema` and `line_width` are accepted; the canonical style itself is
+not configurable. For each formatted file (or the current directory for
+`--stdin`) the nearest ancestor `lang.fmt.toml` is used. `--config <path>` /
+`--config=<path>` or `$LANG_FMT_CONFIG` selects an explicit file;
+`--no-config` disables config-file loading. Precedence is defaults (100) <
+config `line_width` < `$LANG_FMT_LINE_WIDTH` < `--line-width=N`. Unknown keys
+(with a nearest-key suggestion), duplicate keys, wrong types, unsupported
+schemas, malformed/oversized files, missing explicit paths, and symlinked or
+non-regular config files print `lang: error: <message>` to stderr and exit 2
+without reading or modifying sources (all inputs are preflighted). LSP
+`textDocument/formatting` resolves the same config from the document path and
+returns no edits if it is invalid.
 
 ## `lang lint`
 
@@ -350,9 +379,11 @@ verification, bounded hardened archives, and no package build scripts.
 CLI usage/environment errors exit **2**, print `lang: error: <message>` and a
 usage line to stderr (or a subcommand usage), and leave stdout empty. This
 includes missing/unknown command or option, missing option arguments,
-unexpected operands, non-`.agr` input, unreadable inputs, invalid color mode,
-invalid `--max-errors`, invalid lint codes, bad regex, and `--json` with
-`--emit`.
+unexpected operands, non-`.agr` input, unreadable inputs, invalid formatter
+config (unknown/duplicate keys, wrong types, bad schema, malformed/oversized
+or symlinked file, missing explicit `--config`, conflicting `--config`/
+`--no-config`), invalid color mode, invalid `--max-errors`, invalid lint codes,
+bad regex, and `--json` with `--emit`.
 
 | Code | Meaning |
 |---|---|
@@ -389,7 +420,8 @@ invalid `--max-errors`, invalid lint codes, bad regex, and `--json` with
   `LANG_LSP_LOG`, `LANG_TEST_TIMEOUT_MS`, `LANG_CACHE` (override the build
   cache directory for package executable entries and single-file objects),
   `AEGIR_REGISTRY_KEY` (override manifest `registry_key`), `LANG_LSP_LOG`,
-  `PYTHON`, `NO_COLOR`.
+  `LANG_FMT_CONFIG` (explicit formatter config path), `LANG_FMT_LINE_WIDTH`
+  (formatter width override), `PYTHON`, `NO_COLOR`.
 
 ## See also
 
@@ -408,6 +440,9 @@ invalid `--max-errors`, invalid lint codes, bad regex, and `--json` with
   unknown commands/options suggest near matches; check modes never mutate;
   `lang fix` preflights and writes atomically. `make gate` is the single
   definition-of-done command.
+* Formatter configuration (`lang.fmt.toml`, schema 1) and refreshed editor
+  packages are additive: defaults remain canonical width 100 with no config
+  required, and `lang fmt --json` adds per-file `line_width`.
 * Self-hosting tools are separate binaries under
   `build/<config>/stage{1,2}/langc` (`langc <entry.agr> [stdlib-root]` emits
   C11 to stdout); see [`spec/bootstrap.md`](../../spec/bootstrap.md) and

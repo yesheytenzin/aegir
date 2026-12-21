@@ -425,6 +425,7 @@ check_rc fmt-stdin-json-dirty 1 "$LANG_BIN" fmt --stdin --check --json < "$TMP/u
 import json,sys
 d=json.load(open(sys.argv[1]))
 assert d["schema_version"]==1 and d["changed"] is True and d["ok"] is True
+assert d["files"][0]["line_width"] == 100
 PY
 check_rc fmt-stdin-json-clean 0 "$LANG_BIN" fmt --stdin --check --json < "$TMP/fmt.agr"
 check_rc fmt-stdin-check-dirty 1 "$LANG_BIN" fmt --stdin --check < "$TMP/unfmt.agr"
@@ -495,6 +496,207 @@ for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
     if ! "$LANG_BIN" fmt --check "$f" >/dev/null 2>&1; then fail fmt-corpus-clean "$f"; fi
 done
 pass fmt-corpus-clean
+
+# ---------------- fmt configuration ----------------
+FMT_LONG='i32 main(){i32 very_long_name=111111+222222+333333+444444+555555+666666;return very_long_name;}\n'
+mkdir -p "$TMP/fmtcfg/nested/deep"
+cat > "$TMP/fmtcfg/lang.fmt.toml" <<'EOF'
+# project formatter configuration
+schema = 1
+line_width = 40
+EOF
+printf "$FMT_LONG" > "$TMP/fmtcfg/input.agr"
+cp "$TMP/fmtcfg/input.agr" "$TMP/fmtcfg/nested/deep/a.agr"
+check_rc fmt-config-discovered 0 "$LANG_BIN" fmt "$TMP/fmtcfg/nested/deep/a.agr"
+if [ "$(awk '{if(length>m)m=length}END{print m}' "$TMP/fmtcfg/nested/deep/a.agr")" -le 44 ] && \
+   grep -q 'very_long_name = 111111 + 222222' "$TMP/fmtcfg/nested/deep/a.agr"; then
+    pass fmt-config-discovered-width
+else
+    fail fmt-config-discovered-width "$(cat "$TMP/fmtcfg/nested/deep/a.agr")"
+fi
+cp "$TMP/fmtcfg/nested/deep/a.agr" "$TMP/fmtcfg/a1.agr"
+check_rc fmt-config-idempotent 0 "$LANG_BIN" fmt "$TMP/fmtcfg/nested/deep/a.agr"
+if cmp -s "$TMP/fmtcfg/nested/deep/a.agr" "$TMP/fmtcfg/a1.agr" && \
+   "$LANG_BIN" fmt --check "$TMP/fmtcfg/nested/deep/a.agr" >/dev/null 2>&1; then
+    pass fmt-config-idempotent-same
+else
+    fail fmt-config-idempotent-same
+fi
+check_rc fmt-config-json 0 "$LANG_BIN" fmt --check --json "$TMP/fmtcfg/nested/deep/a.agr"
+"$PYTHON" - "$TMP/out" <<'PY' && pass fmt-config-json-schema || fail fmt-config-json-schema "$(cat "$TMP/out")"
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["schema_version"]==1 and d["ok"] is True
+assert d["files"][0]["line_width"] == 40
+PY
+cp "$TMP/fmtcfg/input.agr" "$TMP/fmtcfg/input.bak"
+check_rc fmt-config-check-dirty 1 "$LANG_BIN" fmt --check "$TMP/fmtcfg/input.agr"
+if cmp -s "$TMP/fmtcfg/input.agr" "$TMP/fmtcfg/input.bak" && \
+   grep -q '^--- ' "$TMP/out" && grep -q '^+++ ' "$TMP/out"; then
+    pass fmt-config-check-no-write
+else
+    fail fmt-config-check-no-write
+fi
+check_rc fmt-config-check-dirty-json 1 "$LANG_BIN" fmt --check --json "$TMP/fmtcfg/input.agr"
+"$PYTHON" - "$TMP/out" <<'PY' && pass fmt-config-check-dirty-json-schema || fail fmt-config-check-dirty-json-schema "$(cat "$TMP/out")"
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["schema_version"]==1 and d["changed"] is True and d["ok"] is True
+assert d["files"][0]["line_width"] == 40 and d["files"][0]["changed"] is True
+PY
+
+# Precedence: config < LANG_FMT_LINE_WIDTH < --line-width; explicit --config.
+printf "$FMT_LONG" > "$TMP/fmtcfg/cli.agr"
+check_rc fmt-config-cli-override 0 "$LANG_BIN" fmt --line-width=200 "$TMP/fmtcfg/cli.agr"
+if [ "$(awk '{if(length>m)m=length}END{print m}' "$TMP/fmtcfg/cli.agr")" -gt 60 ] && \
+   grep -q '555555 + 666666;' "$TMP/fmtcfg/cli.agr"; then
+    pass fmt-config-cli-override-width
+else
+    fail fmt-config-cli-override-width "$(cat "$TMP/fmtcfg/cli.agr")"
+fi
+printf "$FMT_LONG" > "$TMP/fmtcfg/env.agr"
+check_rc fmt-config-env-override 0 env LANG_FMT_LINE_WIDTH=200 "$LANG_BIN" fmt "$TMP/fmtcfg/env.agr"
+if [ "$(awk '{if(length>m)m=length}END{print m}' "$TMP/fmtcfg/env.agr")" -gt 60 ]; then
+    pass fmt-config-env-override-width
+else
+    fail fmt-config-env-override-width "$(cat "$TMP/fmtcfg/env.agr")"
+fi
+printf "$FMT_LONG" > "$TMP/fmtcfg/envcli.agr"
+check_rc fmt-config-cli-beats-env 0 env LANG_FMT_LINE_WIDTH=200 "$LANG_BIN" fmt --line-width=40 "$TMP/fmtcfg/envcli.agr"
+if [ "$(awk '{if(length>m)m=length}END{print m}' "$TMP/fmtcfg/envcli.agr")" -le 44 ]; then
+    pass fmt-config-cli-beats-env-width
+else
+    fail fmt-config-cli-beats-env-width "$(cat "$TMP/fmtcfg/envcli.agr")"
+fi
+mkdir -p "$TMP/fmtcfg_explicit"
+printf 'schema = 1\nline_width = 200\n' > "$TMP/fmtcfg_explicit/wide.toml"
+printf "$FMT_LONG" > "$TMP/fmtcfg/explicit.agr"
+check_rc fmt-config-explicit 0 "$LANG_BIN" fmt --config "$TMP/fmtcfg_explicit/wide.toml" "$TMP/fmtcfg/explicit.agr"
+if [ "$(awk '{if(length>m)m=length}END{print m}' "$TMP/fmtcfg/explicit.agr")" -gt 60 ]; then
+    pass fmt-config-explicit-width
+else
+    fail fmt-config-explicit-width "$(cat "$TMP/fmtcfg/explicit.agr")"
+fi
+printf "$FMT_LONG" > "$TMP/fmtcfg/expliciteq.agr"
+check_rc fmt-config-explicit-eq 0 "$LANG_BIN" fmt --config="$TMP/fmtcfg_explicit/wide.toml" "$TMP/fmtcfg/expliciteq.agr"
+if [ "$(awk '{if(length>m)m=length}END{print m}' "$TMP/fmtcfg/expliciteq.agr")" -gt 60 ]; then
+    pass fmt-config-explicit-eq-width
+else
+    fail fmt-config-explicit-eq-width "$(cat "$TMP/fmtcfg/expliciteq.agr")"
+fi
+printf "$FMT_LONG" > "$TMP/fmtcfg/envcfg.agr"
+check_rc fmt-config-env-config 0 env LANG_FMT_CONFIG="$TMP/fmtcfg_explicit/wide.toml" "$LANG_BIN" fmt "$TMP/fmtcfg/envcfg.agr"
+if [ "$(awk '{if(length>m)m=length}END{print m}' "$TMP/fmtcfg/envcfg.agr")" -gt 60 ]; then
+    pass fmt-config-env-config-width
+else
+    fail fmt-config-env-config-width "$(cat "$TMP/fmtcfg/envcfg.agr")"
+fi
+check_rc fmt-config-stdin 0 sh -c "cd '$TMP/fmtcfg' && '$LANG_BIN' fmt --stdin --json < '$TMP/fmtcfg/input.agr'"
+"$PYTHON" - "$TMP/out" <<'PY' && pass fmt-config-stdin-json || fail fmt-config-stdin-json "$(cat "$TMP/out")"
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["files"][0]["path"] == "<stdin>"
+assert d["files"][0]["line_width"] == 40 and d["changed"] is True
+PY
+
+# Invalid/missing config fails clearly with exit 2 and never writes.
+mkdir -p "$TMP/fmtbad"
+printf 'schema = 2\n' > "$TMP/fmtbad/lang.fmt.toml"
+printf 'i32 main(){return 0;}\n' > "$TMP/fmtbad/x.agr"
+cp "$TMP/fmtbad/x.agr" "$TMP/fmtbad/x.bak"
+check_rc fmt-config-bad-schema 2 "$LANG_BIN" fmt "$TMP/fmtbad/x.agr"
+if cmp -s "$TMP/fmtbad/x.agr" "$TMP/fmtbad/x.bak" && \
+   grep -q "unsupported schema 2 (expected 1)" "$TMP/err"; then
+    pass fmt-config-bad-schema-no-write
+else
+    fail fmt-config-bad-schema-no-write "$(cat "$TMP/err")"
+fi
+check_rc fmt-config-no-config 0 "$LANG_BIN" fmt --no-config "$TMP/fmtbad/x.agr"
+if grep -q 'i32 main() {' "$TMP/fmtbad/x.agr"; then pass fmt-config-no-config-writes; else fail fmt-config-no-config-writes "$(cat "$TMP/fmtbad/x.agr")"; fi
+check_rc fmt-config-conflict 2 "$LANG_BIN" fmt --config "$TMP/fmtcfg_explicit/wide.toml" --no-config "$TMP/fmtbad/x.agr"
+check_rc fmt-config-missing-path 2 "$LANG_BIN" fmt --config "$TMP/fmtcfg_explicit/nope.toml" "$TMP/fmtbad/x.agr"
+check_rc fmt-config-missing-input 2 "$LANG_BIN" fmt "$TMP/no-such-dir/missing.agr"
+ln -s "$TMP/fmtcfg_explicit/wide.toml" "$TMP/fmtbad/symlink.toml"
+check_rc fmt-config-symlink 2 "$LANG_BIN" fmt --config "$TMP/fmtbad/symlink.toml" "$TMP/fmtbad/x.agr"
+if grep -q "must not be a symlink" "$TMP/err"; then pass fmt-config-symlink-msg; else fail fmt-config-symlink-msg "$(cat "$TMP/err")"; fi
+check_rc fmt-config-bad-env-width 2 env LANG_FMT_LINE_WIDTH=abc "$LANG_BIN" fmt --no-config "$TMP/fmtbad/x.agr"
+if grep -q "invalid LANG_FMT_LINE_WIDTH" "$TMP/err"; then pass fmt-config-bad-env-width-msg; else fail fmt-config-bad-env-width-msg "$(cat "$TMP/err")"; fi
+
+mkdir -p "$TMP/fmtcfgerr"
+printf 'i32 main() { return 0; }\n' > "$TMP/fmtcfgerr/ok.agr"
+fmt_bad_config() { # name content expected_message
+    name=$1; content=$2; expected=$3
+    printf '%s' "$content" > "$TMP/fmtcfgerr/$name.toml"
+    set +e
+    "$LANG_BIN" fmt --config "$TMP/fmtcfgerr/$name.toml" "$TMP/fmtcfgerr/ok.agr" >"$TMP/out" 2>"$TMP/err"
+    brc=$?
+    set -e
+    if [ "$brc" = "2" ] && grep -q "$expected" "$TMP/err" && \
+       ! grep -q '' "$TMP/out"; then
+        pass "fmt-config-$name"
+    else
+        fail "fmt-config-$name" "rc=$brc err=$(cat "$TMP/err") out=$(cat "$TMP/out")"
+    fi
+}
+fmt_bad_config unknown-key 'schema = 1
+indent_width = 4
+' "unknown key 'indent_width'"
+fmt_bad_config unknown-key-suggest 'schema = 1
+line_widht = 80
+' "did you mean 'line_width'"
+fmt_bad_config wrong-type-string 'schema = 1
+line_width = "80"
+' "got a string"
+fmt_bad_config wrong-type-bool 'schema = 1
+line_width = true
+' "got a boolean"
+fmt_bad_config wrong-type-array 'schema = 1
+line_width = [80]
+' "got an array"
+fmt_bad_config missing-schema 'line_width = 80
+' "missing required key 'schema'"
+fmt_bad_config duplicate-key 'schema = 1
+line_width = 80
+line_width = 90
+' "duplicate key 'line_width'"
+fmt_bad_config missing-value 'schema = 1
+line_width =
+' "missing value for key 'line_width'"
+fmt_bad_config malformed-line 'schema = 1
+not a pair
+' "expected key = value"
+fmt_bad_config table 'schema = 1
+[fmt]
+' "tables are not supported"
+fmt_bad_config width-zero 'schema = 1
+line_width = 0
+' "out of range"
+fmt_bad_config width-overflow 'schema = 1
+line_width = 999999999999999999999
+' "out of range"
+fmt_bad_config schema-overflow 'schema = 999999999999999999999
+' "out of range"
+
+# Config preflight is all-or-nothing across multiple files.
+mkdir -p "$TMP/fmtmulti/good" "$TMP/fmtmulti/bad"
+printf "$FMT_LONG" > "$TMP/fmtmulti/good/a.agr"
+cp "$TMP/fmtmulti/good/a.agr" "$TMP/fmtmulti/good/a.bak"
+printf 'schema = 1\n' > "$TMP/fmtmulti/good/lang.fmt.toml"
+printf 'schema = 2\n' > "$TMP/fmtmulti/bad/lang.fmt.toml"
+printf 'i32 main(){return 0;}\n' > "$TMP/fmtmulti/bad/b.agr"
+cp "$TMP/fmtmulti/bad/b.agr" "$TMP/fmtmulti/bad/b.bak"
+check_rc fmt-config-preflight 2 "$LANG_BIN" fmt "$TMP/fmtmulti/good/a.agr" "$TMP/fmtmulti/bad/b.agr"
+if cmp -s "$TMP/fmtmulti/good/a.agr" "$TMP/fmtmulti/good/a.bak" && \
+   cmp -s "$TMP/fmtmulti/bad/b.agr" "$TMP/fmtmulti/bad/b.bak"; then
+    pass fmt-config-preflight-no-write
+else
+    fail fmt-config-preflight-no-write
+fi
+
+# Oversized config is rejected within a bounded read.
+"$PYTHON" -c "open('$TMP/fmtcfgerr/huge.toml','w').write('schema = 1\\n' + '#'*70000 + '\\n')"
+check_rc fmt-config-huge 2 "$LANG_BIN" fmt --config "$TMP/fmtcfgerr/huge.toml" "$TMP/fmtcfgerr/ok.agr"
+if grep -q "exceeds" "$TMP/err"; then pass fmt-config-huge-msg; else fail fmt-config-huge-msg "$(cat "$TMP/err")"; fi
 
 # ---------------- module constants: imports, parity, fmt ----------------
 mkdir -p "$TMP/constmod"

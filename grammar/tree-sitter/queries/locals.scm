@@ -11,4 +11,5 @@
 (const_decl (identifier) @local.definition)
 (local_decl (identifier) @local.definition)
 (pattern (identifier) @local.definition)
+(loop_label (identifier) @local.definition)
 (identifier) @local.reference

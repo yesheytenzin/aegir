@@ -24,7 +24,9 @@ dependencies and no shelling out. Normative contract: `spec/tooling.md` §17.5.
 * **Features:** hover (types/signatures/docs), definition/declaration across
   loaded modules, completion (locals, params, functions, types, keywords),
   document/workspace symbols, formatting via `aegir_format_buffer` (minimal
-  edit), and codeAction using `aegir_lint_analyze` structured fixes.
+  edit; line width resolved from the nearest `lang.fmt.toml` for the document
+  path, invalid config logs to `$LANG_LSP_LOG` and returns no edits), and
+  codeAction using `aegir_lint_analyze` structured fixes.
 * **Robustness:** malformed JSON replies `-32700`, unknown requests `-32601`,
   missing/invalid params `-32602`; incomplete/malformed source never crashes
   (diagnostics are published or cleared), and `$/cancelRequest` is accepted.

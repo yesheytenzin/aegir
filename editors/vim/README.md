@@ -1,12 +1,27 @@
 # Aegir for Vim / Neovim
 
-1. Copy or symlink `aegir.vim` into your Vim runtime `ftplugin/` (and add it
-   to `~/.vimrc` or `init.lua` so the filetype autocmd runs).
-2. Ensure `lang` is on `PATH` and start the server with `lang lsp --stdio`
-   (the file ships a Neovim `vim.lsp.start` call and a vim-lsp registration).
+1. Add `editors/vim` to your runtime path (it provides `ftdetect/aegir.vim`,
+   `ftplugin/aegir.vim`, and `syntax/aegir.vim`), or copy `aegir.vim` into
+   `ftplugin/` and `syntax/aegir.vim` into `syntax/`:
+
+   ```vim
+   set runtimepath+=/path/to/aegir/editors/vim
+   filetype plugin indent on
+   syntax on
+   ```
+
+2. Ensure `lang` is on `PATH`; `aegir.vim` registers `lang lsp --stdio` for
+   Neovim's `vim.lsp.start` and for vim-lsp.
 3. Optional tree-sitter highlighting: point `nvim-treesitter` at
    `grammar/tree-sitter/` (the `queries/` directory provides
    `highlights.scm`, `locals.scm`, `folds.scm`, and `outline.scm`).
 
+`syntax/aegir.vim` highlights the current keywords (`const`, `loop`, `do`,
+`drop`, `unchecked`, `match`, ...), built-in types (`f32`/`f64`, integer types,
+concurrency handles), predeclared `Thread`/`buf`/`Option`/`Result` types,
+attributes, labels, floating-point/integer literals, and bitwise/shift/
+compound operators.
+
 `lang lsp` delivers diagnostics, hover, definition/declaration, completion,
-document/workspace symbols, formatting, and quick-fix code actions.
+document/workspace symbols, formatting (respecting `lang.fmt.toml`), and
+quick-fix code actions.

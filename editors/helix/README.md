@@ -5,4 +5,6 @@ Merge `languages.toml` into your Helix `languages.toml`, update the
 on `PATH`. Helix builds the tree-sitter grammar from source and launches
 `lang lsp --stdio` for diagnostics, completion, hover, navigation, symbols,
 and formatting. The grammar's `queries/` supply highlights, locals, folds, and
-outline.
+outline for the current language surface (`const`, `f32`/`f64`, `loop`/`do`,
+match expressions/guards, `unchecked`, `drop`, bitwise/shift/compound
+operators, and attributes). Formatting honors the nearest `lang.fmt.toml`.

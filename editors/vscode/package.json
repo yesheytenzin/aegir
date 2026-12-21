@@ -23,7 +23,17 @@
         "scopeName": "source.aegir",
         "path": "./syntaxes/aegir.tmLanguage.json"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Aegir",
+      "properties": {
+        "aegir.serverPath": {
+          "type": "string",
+          "default": "lang",
+          "description": "Path to the Aegir compiler binary used to launch `lang lsp --stdio`."
+        }
+      }
+    }
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

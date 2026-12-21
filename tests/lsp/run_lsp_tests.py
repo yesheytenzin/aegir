@@ -303,6 +303,58 @@ def main() -> int:
             "options": {"tabSize": 4, "insertSpaces": True}})
         check("formatting-parse-error-empty", r.get("result") == [], repr(r))
 
+        # 5b. formatting honors the nearest lang.fmt.toml and ignores invalid
+        #     configs (returns no edits instead of crashing).
+        cfgdir = td / "fmtcfg"
+        cfgdir.mkdir()
+        cfg_file = cfgdir / "lang.fmt.toml"
+        cfg_file.write_text("schema = 1\nline_width = 40\n", encoding="utf-8")
+        wide_src = (
+            "i32 main(){i32 very_long_name=111111+222222+333333+444444"
+            "+555555+666666;return very_long_name;}\n")
+        wide_uri = f"file://{cfgdir}/wide.agr"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": wide_uri, "languageId": "aegir", "version": 1,
+            "text": wide_src}})
+        c.wait_notification("textDocument/publishDiagnostics",
+                            lambda m: m["params"]["uri"] == wide_uri)
+        r = c.request("textDocument/formatting", {
+            "textDocument": {"uri": wide_uri},
+            "options": {"tabSize": 4, "insertSpaces": True}})
+        edits = r.get("result")
+        formatted_cfg = wide_src
+        if isinstance(edits, list) and len(edits) == 1:
+            ed = edits[0]
+            if (ed["range"]["start"]["line"] == 0
+                    and ed["range"]["end"]["line"] == 0):
+                formatted_cfg = (
+                    wide_src[:ed["range"]["start"]["character"]]
+                    + ed["newText"]
+                    + wide_src[ed["range"]["end"]["character"]:])
+        cfg_proc = subprocess.run(
+            [LANG, "fmt", "--config", str(cfg_file), "--stdin"],
+            input=wide_src, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True)
+        check("formatting-config-width",
+              isinstance(edits, list) and len(edits) == 1
+              and formatted_cfg == cfg_proc.stdout
+              and max(len(l) for l in formatted_cfg.splitlines()) <= 44,
+              f"edits={edits!r} formatted={formatted_cfg!r}")
+        badcfgdir = td / "fmtbadcfg"
+        badcfgdir.mkdir()
+        (badcfgdir / "lang.fmt.toml").write_text(
+            "schema = 2\n", encoding="utf-8")
+        badcfg_uri = f"file://{badcfgdir}/badcfg.agr"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": badcfg_uri, "languageId": "aegir", "version": 1,
+            "text": unfmt}})
+        c.wait_notification("textDocument/publishDiagnostics",
+                            lambda m: m["params"]["uri"] == badcfg_uri)
+        r = c.request("textDocument/formatting", {
+            "textDocument": {"uri": badcfg_uri},
+            "options": {"tabSize": 4, "insertSpaces": True}})
+        check("formatting-invalid-config-empty", r.get("result") == [], repr(r))
+
         # 6. diagnostics parity with lang check --json on invalid source and
         #    UTF-16 positions with an astral character earlier on the line.
         bad_text = 'i32 main() { str s = "😀"; i32 x = true; return 0; }\n'

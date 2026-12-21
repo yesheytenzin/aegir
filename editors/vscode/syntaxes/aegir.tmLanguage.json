@@ -3,12 +3,56 @@
   "scopeName": "source.aegir",
   "fileTypes": ["agr"],
   "patterns": [
+    { "name": "comment.line.triple-slash.aegir", "match": "///.*$" },
     { "name": "comment.line.double-slash.aegir", "match": "//.*$" },
     { "name": "comment.block.aegir", "begin": "/\\*", "end": "\\*/" },
-    { "name": "string.quoted.double.aegir", "begin": "\"", "end": "\"", "patterns": [{"name": "constant.character.escape.aegir", "match": "\\\\."}] },
-    { "name": "constant.numeric.aegir", "match": "\\b[0-9][0-9_]*\\b" },
-    { "name": "keyword.control.aegir", "match": "\\b(import|if|else|while|for|match|return|break|continue|spawn|extern|struct|enum|requires|ensures|invariant|decreases|as|mut)\\b" },
-    { "name": "storage.type.aegir", "match": "\\b(void|bool|i32|i64|u32|u64|str|chan|mutex|atomic|Thread|buf|Option|Result)\\b" },
-    { "name": "constant.language.aegir", "match": "\\b(true|false)\\b" }
+    {
+      "name": "string.quoted.double.aegir",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        { "name": "constant.character.escape.aegir", "match": "\\\\[nt\\\\\"0]" }
+      ]
+    },
+    {
+      "name": "constant.numeric.float.aegir",
+      "match": "\\b[0-9](?:_?[0-9])*(?:\\.[0-9](?:_?[0-9])*(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[eE][+-]?[0-9](?:_?[0-9])*)\\b"
+    },
+    { "name": "constant.numeric.integer.aegir", "match": "\\b[0-9](?:_?[0-9])*\\b" },
+    {
+      "name": "keyword.control.aegir",
+      "match": "\\b(if|else|while|for|loop|do|match|return|break|continue)\\b"
+    },
+    {
+      "name": "storage.type.aegir",
+      "match": "\\b(void|bool|i32|i64|u32|u64|f32|f64|str|chan|mutex|atomic)\\b"
+    },
+    {
+      "name": "support.type.aegir",
+      "match": "\\b(Thread|buf|Option|Result)\\b"
+    },
+    {
+      "name": "keyword.other.aegir",
+      "match": "\\b(import|const|struct|enum|extern|spawn|as|mut|requires|ensures|invariant|decreases|drop|unchecked)\\b"
+    },
+    { "name": "constant.language.aegir", "match": "\\b(true|false)\\b" },
+    {
+      "name": "entity.name.function.attribute.aegir",
+      "match": "@[A-Za-z_][A-Za-z0-9_]*"
+    },
+    {
+      "name": "entity.name.label.aegir",
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*:\\s*(?:while|for|loop|do)\\b)"
+    },
+    {
+      "name": "entity.name.function.aegir",
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+    },
+    {
+      "name": "keyword.operator.aegir",
+      "match": "<<=|>>=|<<|>>|<=|>=|==|!=|&&|\\|\\||\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|=>|[+\\-*/%&|^~!<>=?:@]"
+    },
+    { "name": "punctuation.bracket.aegir", "match": "[{}\\[\\]()]" },
+    { "name": "punctuation.separator.aegir", "match": "[;,]" }
   ]
 }

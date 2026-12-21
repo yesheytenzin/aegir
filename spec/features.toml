@@ -1507,6 +1507,15 @@ status = "accepted"
 note = "Covered by tests/tools/run-tool-tests.sh (fmt idempotence, comments, CRLF/unicode/long lines, parse-error no-write, --check/--stdin/--json, corpus clean) and tests/lsp."
 
 [[feature]]
+id = "tooling.fmt_config"
+summary = "Versioned lang.fmt.toml formatter configuration (schema 1, line_width) with per-file discovery, default<config<env<CLI precedence, strict error validation, JSON line_width reporting, and shared LSP formatting resolution"
+spec = ["16.1", "17.1"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/tools/run_tool_tests.sh fmt-config cases (discovery upward, precedence, --config/--no-config/env, idempotence/--check/--json, unknown keys/types/schema/duplicates/malformed/tables/overflow/oversized/symlink/missing-path errors with exit 2 and no writes, multi-file preflight) and tests/lsp formatting config cases; canonical style stays fixed."
+
+[[feature]]
 id = "tooling.lint"
 summary = "lang lint typed-AST rules W0101–W0106/W0199 with suppressions, structured fixes, --fix/--allow/--deny/--json"
 spec = ["17.2", "09.6"]
@@ -1570,12 +1579,12 @@ note = "Covered by tests/tools/run-tool-tests.sh cache tests (hit/miss, corrupti
 
 [[feature]]
 id = "tooling.tree_sitter_editors"
-summary = "tree-sitter grammar/queries/corpus for the full M4 surface and minimal vim/helix/vscode/zed integrations wiring LSP"
-spec = ["16.1"]
+summary = "tree-sitter grammar/queries/corpus for the current language surface and minimal vim/helix/vscode/zed/emacs integrations wiring LSP"
+spec = ["16.1", "17.1"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by grammar/tree-sitter validator (tree-sitter CLI if available, else structural smoke validator) and editors config checks in tests/tools."
+note = "Covered by grammar/tree-sitter validator (tree-sitter CLI if available, else structural smoke validator), editor syntax/config checks for Vim/Helix/VS Code/Zed/Emacs, and syntax surface assertions in tests/tools/check_corpus.py."
 
 [[feature]]
 id = "examples.benchmarks"
@@ -2105,16 +2114,6 @@ grammar_rules = []
 tests = []
 status = "deferred"
 note = "Immutable module-scope and lexically scoped block-scope const NAME: Type = expr; declarations are accepted (syntax.const_decl, semantics.constants, diag.E0352); bodyless non-extern prototypes remain E0204 deferred. Mutable globals stay deferred because Aegir's concurrency model has no Shared-mutable global storage/data-race rule, cross-module initialization order, or global borrow tracking; adding them safely needs atomic/guard semantics and a defined init/visibility model rather than hidden shared state."
-
-[[feature]]
-id = "deferred.compat_tooling"
-summary = "Formatter configuration files and additional editor packages beyond the M4/M5 configs"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
-note = "M5 implements lang fix, deprecation warnings W0200, and the compat corpus; formatter config files and extra editors remain deferred."
-
 
 [[feature]]
 id = "deferred.self_hosting"

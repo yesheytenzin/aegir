@@ -7,7 +7,7 @@ are dispatched from `src/driver/driver.c` and documented normatively in
 
 | Module | Responsibility | Tests |
 |---|---|---|
-| `src/tools/fmt.c` | `aegir_format_buffer` token/comment-preserving canonical formatter + `lang fmt` CLI; also used by `textDocument/formatting` in LSP | `tests/tools/run_tool_tests.sh` (fmt cases), `tests/lsp` formatting |
+| `src/tools/fmt.c` | `aegir_format_buffer` token/comment-preserving canonical formatter + bounded `lang.fmt.toml` config resolver (`schema = 1`, `line_width`) and `lang fmt` CLI (`--check`/`--stdin`/`--json`/`--line-width`/`--config`/`--no-config`); also used by `textDocument/formatting` in LSP | `tests/tools/run_tool_tests.sh` (fmt + fmt-config cases), `tests/lsp/run_lsp_tests.py` formatting/config cases |
 | `src/tools/lint.c` | Typed-AST lint analysis (`W0101`–`W0106`, `W0199`, deprecation `W0200`), structured fixes shared with `lang fix`, suppressions, JSON/human output | `tests/conformance/lint/*.agr`, `tests/tools/run_fix_tests.sh`, tool tests, LSP codeAction |
 | `src/tools/doc.c` | Doc-comment parser/validator and deterministic Markdown generator for `docs/reference/stdlib/` | `lang doc --check`, tool doc drift/missing-tag tests, `lang test --docs` |
 | `src/tools/testcmd.c` | Self-describing test runner (`lang test`): discovery, `-run`, `--docs`, `--native`, JSON, isolation/timeouts, lint/error/native-only directives | tool runner fixtures, `make test` |
@@ -17,16 +17,23 @@ are dispatched from `src/driver/driver.c` and documented normatively in
 | `tools/bench/run_bench.py` | Benchmark corpus runner (called by `lang bench`) and compile/startup/footprint budgets | `make bench`, tool tests |
 | `tools/spec-check/check_spec.py` | Spec/feature/grammar/diagnostic/docs/budget lockstep gate with deferred probes and optional `--docs` mode | `make spec-check` |
 | `tools/docs/check_stdlib_dag.py` | Enforces the stdlib module DAG (prelude, math→core, others leaf) | `make test`, security, CI |
-| `grammar/tree-sitter/` + `editors/` | Tree-sitter grammar/queries/corpus and minimal editor wirings | `tests/tools/check_corpus.py` (tree-sitter CLI if present, structural fallback) |
+| `grammar/tree-sitter/` + `editors/` | Tree-sitter grammar/queries/corpus for the current surface and minimal Vim (ftplugin + syntax), Helix, VS Code (manifest + TextMate fallback), Zed, and Emacs (`aegir-mode.el`) wirings for LSP | `tests/tools/check_corpus.py` (tree-sitter CLI if present, structural fallback + syntax surface/JSON checks) |
 
 ## Design rules
 
 * Tools operate on untrusted paths/inputs with bounded reads and explicit
   errors; no shell invocation (`fork`/`execvp` only, e.g. `lang bench` calls
   the Python runner and `lang build` calls `cc`).
-* `lang fmt` and LSP formatting share `aegir_format_buffer`; `lang lint` and
-  LSP code actions share `aegir_lint_analyze` structured fixes; JSON schemas
-  use `schema_version: 1` and deterministic ordering.
+* `lang fmt` and LSP formatting share `aegir_format_buffer` and the config
+  resolver: `lang.fmt.toml` is a bounded strict line-oriented file (64 KiB,
+  1023-byte lines, no tables/NUL, no symlinks) requiring `schema = 1` and
+  allowing only `line_width`. Discovery walks upward per input file (cwd for
+  stdin); precedence is defaults < config < `LANG_FMT_LINE_WIDTH` <
+  `--line-width=N`, with `--config`/`LANG_FMT_CONFIG` overriding discovery
+  and `--no-config` disabling file loading. All configs are preflighted before
+  any formatting writes; errors are exit 2 stderr messages with no JSON.
+  `lang lint` and LSP code actions share `aegir_lint_analyze` structured fixes;
+  JSON schemas use `schema_version: 1` and deterministic ordering.
 * Tool tests are offline and deterministic; package tests use temporary
   directories and never access the network.
 
@@ -45,6 +52,14 @@ are dispatched from `src/driver/driver.c` and documented normatively in
 * `lang version --json` and `lang run --json` result envelopes are in
   `src/driver/driver.c`; unknown option suggestions use the same Levenshtein
   helper as command suggestions.
+* The `compat_tooling` slice adds the versioned `lang.fmt.toml` config
+  resolver shared by `lang fmt` and LSP formatting plus refreshed editor
+  packages (Vim syntax/ftdetect/ftplugin, VS Code TextMate fallback and
+  `aegir.serverPath`, tree-sitter safety corpus and query coverage, Helix/Zed
+  updates, Emacs `aegir-mode.el`); `tests/tools/check_corpus.py` validates
+  editor JSON/configs and syntax surface tokens, and
+  `tests/tools/run_tool_tests.sh` covers config parsing/precedence/errors and
+  formatting idempotence/CLI/JSON behavior.
 * `tools/deprecations.py --json` lists documented `@deprecated` items
   deterministically (dashboard/report for users and CI).
 * `tools/complexity-report.py` reports the language/tooling surface inventory

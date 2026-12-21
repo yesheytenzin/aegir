@@ -90,6 +90,14 @@
 #     these bounds with headroom for CI noise; no new language surface or
 #     grammar/diagnostic budget is added by Phase 3.
 #
+# Deferred compat_tooling slice (formatter configuration and editor packages):
+#   - No keyword, grammar production, builtin, compile diagnostic, runtime
+#     trap, lint warning, or prelude budget change. `lang.fmt.toml` is a
+#     bounded strict config (schema 1, optional line_width) validated as a
+#     CLI usage/environment error (exit 2); the canonical style stays fixed.
+#     Editor packages are source-only tree-sitter/Vim/VS Code/Zed/Emacs
+#     syntax and LSP wiring with validator checks in tests/tools.
+#
 # M5 update justification (bootstrap-and-self-hosting, compatibility-and-migration,
 # agent-ergonomics, simplicity-guard):
 #   - +5 builtin functions (fs_read_file, fs_write_file, fs_exists, arg_count,

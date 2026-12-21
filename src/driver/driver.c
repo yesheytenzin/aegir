@@ -69,6 +69,7 @@ static const char *const HELP_TEXT =
     "  lang verify <file.agr> [--list] [--json] [--no-cache]\n"
     "              [--timeout <ms>] [--solver <path>] [--allow-runtime] [-v]\n"
     "  lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]\n"
+    "           [--config=PATH] [--no-config]\n"
     "  lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]\n"
     "  lang fix [files...] [--rule <name>] [--check] [--json] [--write]\n"
     "  lang audit [paths...] [--json] [--waivers <path>]\n"
@@ -92,7 +93,7 @@ static const char *const HELP_TEXT =
     "  build    compile an .agr file or package to a native executable\n"
     "  check    parse and typecheck without lowering or executing\n"
     "  verify   extract and discharge contract proof obligations\n"
-    "  fmt      format sources to the canonical style (--check/--stdin)\n"
+    "  fmt      format sources to the canonical style (--check/--stdin/--config)\n"
     "  lint     run typed-AST lint/deprecation rules W0101-W0106/W0199/W0200 (--fix)\n"
     "  fix      apply deterministic migration/codemod rules (--check/--json)\n"
     "  audit    report unchecked boundary sites and validate waiver registry\n"
@@ -445,7 +446,8 @@ static int usage_error_quoted(const char *prefix, const char *tok,
         "--features", "--emit", "--emit=c", "--emit=ir", "--emit=header",
         "--emit=proof", "-o", "--link",
         "--backend=c", "--trap-frames", "--no-check-elision", "--check", "--stdin",
-        "--line-width", "--fix", "--allow", "--deny", "--rule", "--write",
+        "--line-width", "--config", "--no-config", "--fix", "--allow",
+        "--deny", "--rule", "--write",
         "--docs", "--native", "--run", "--list", "--timeout", "--solver",
         "--allow-runtime", "--iterations", "--out", "--path", "--build",
         "--stdio", "--compile", "--strict", "--color", "--no-color", "--max-errors",
