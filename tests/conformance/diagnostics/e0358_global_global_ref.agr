@@ -1,0 +1,5 @@
+// test: e0358_global_global_ref
+// expect-error: E0358
+global a: i32 = 1;
+global b: i32 = a;
+i32 main() { return 0; }

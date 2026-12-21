@@ -40,8 +40,12 @@ slice adds byte-oriented `str` indexing `s[i]`, bytewise lexicographic
 ordering `< <= > >=` on `str` (reusing `E0344`/`E0314`/`R0011`), and
 `$"..."` string interpolation with canonical print-style scalar formatting
 (§01.12, §02.14, §03.21, §04.22); format macros/printf-style format
-specifiers remain deferred. Bytecode/IR is
-version 7 and runtime ABI is 5. Full-language self-hosting, LLVM/direct
+specifiers remain deferred. The restricted declarations slice accepts
+non-extern function prototypes (`Type name(params);`, §06.15) and explicit
+mutable module globals (`global NAME: Type = expr;`) for `bool`/integer atomic
+scalars with compile-time constant initializers and sequentially consistent
+atomic accesses (§06.14). Bytecode/IR is version 8 and runtime ABI is 5.
+Full-language self-hosting, LLVM/direct
 backends, and the remaining deferred language features remain deferred; the
 bootstrap subset continues to exclude floats, `$"..."` interpolation, and the
 new string operators (`spec/bootstrap.md` §19.1). The production-track tooling
@@ -51,7 +55,7 @@ Helix, VS Code TextMate fallback, Zed, and Emacs) covering the current
 language surface.
 
 The implementation is a C11 compiler with the M1–M4 front end extended for M5,
-a typed bytecode v7 VM (`lang run`), a native C emitter compiled by the system
+a typed bytecode v8 VM (`lang run`), a native C emitter compiled by the system
 `cc` (`lang build`), an independent Python reference interpreter, a `librt`
 runtime shared by the VM and native code, a verifier module (`src/verify`),
 tool modules (`src/tools`), an in-repo stdlib written in Aegir (`stdlib/`),
@@ -104,13 +108,15 @@ in RFC 2119.
    numeric conversion, no truthiness, no `null`, no garbage collector, and no
    undefined behavior in well-typed programs.
 3. **Small, machine-checkable surface.** M5 plus production safety, deferred
-   declarations, floats, loop forms, defer, and for contracts has 39 keywords,
-   12 built-in type keywords (plus predeclared `Thread`/`buf` identifiers and
-   prelude `Option`/`Result`), structs/enums (generic and nested), fixed
-   arrays, references (parameters, lexically scoped locals, and non-escaping
-   returns), module-scope and block-scope compile-time constants, `loop`/
-   `do ... while`/labeled loops, `defer`, match expressions/patterns/guards,
-   43 runtime builtins, 72 compile-time diagnostic codes, 14 runtime trap
+   declarations, floats, loop forms, defer, for contracts, and restricted
+   declarations has 40 keywords, 12 built-in type keywords (plus predeclared
+   `Thread`/`buf` identifiers and prelude `Option`/`Result`), structs/enums
+   (generic and nested), fixed arrays, references (parameters, lexically
+   scoped locals, and non-escaping returns), module-scope and block-scope
+   compile-time constants, explicit atomic bool/integer module globals and
+   signature-only non-extern prototypes, `loop`/`do ... while`/labeled loops,
+   `defer`, match expressions/patterns/guards, and `$"..."` interpolation;
+   43 runtime builtins, 74 compile-time diagnostic codes, 14 runtime trap
    codes, and 8 lint warning codes (`spec/diagnostics.md`), governed by
    `spec/budgets.toml`.
 4. **Fast feedback for agents and tools.** Diagnostics are stable, code-tagged,
@@ -146,12 +152,12 @@ A program is compiled in-process as follows (normative details in §08.1,
    validate operands/returns/scoping/casts/constructors/match/moves/borrows/
    reference rules/arrays/indexing/`for`/FFI/`spawn` Send rules/contracts. On
    the first semantic error, report it and stop.
-5. **Lower** the typed AST to a typed module with its type table, function
-   names/flags, contract checks, source line/column spans, and bytecode
-   version 7.
+5. **Lower** the typed AST to a typed module with its type table, global
+   table, function names/flags, contract checks, source line/column spans, and
+   bytecode version 8.
 6. **Verify** the module; run the cheap verified optimizer at `-O1` or above
    (default `-O2` for native builds, verifier around every pass).
-7. **Dev path (`lang run`):** encode the module to bytecode v7, decode it
+7. **Dev path (`lang run`):** encode the module to bytecode v8, decode it
    (bounds-checked), verify the decoded module, and execute it on the
    stack-based VM starting at `main`.
 8. **Native path (`lang build`, `lang run --release`):** emit deterministic
@@ -221,38 +227,33 @@ remain deferred here.
 | Area | Deferred items |
 |---|---|
 | Control flow | `goto` statements and general statement labels (`loop`, `do ... while`, labeled `break`/`continue` on all loop forms, `for` loop contracts, and `defer` are accepted in §05.7–§05.8, §05.13, §05.15–§05.17; match expressions, wildcard/bool/integer patterns, and match guards are accepted in §03.9/§04.14/§05.12) |
-| Declarations | mutable global variables, non-extern function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal (immutable module-scope and block-scope `const NAME: Type = expr;` declarations are accepted, §06.13) |
+| Declarations | runtime-initialized/non-scalar mutable global variables, generic or contract-bearing function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal (immutable module-scope and block-scope `const NAME: Type = expr;` declarations are accepted, §06.13; mutable module globals are accepted only as explicit atomic `bool`/integer `global NAME: Type = const_expr;` declarations, §06.14; non-extern prototypes are accepted as signature-only declarations that must match one definition, §06.15) |
 | Types | `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, reference fields/payloads and storing references in aggregates, generic channel/mutex/atomic payloads, recursive-by-value aggregates, trait/interface constraints on type parameters (IEEE-754 `f32`/`f64` are accepted in §03.20/§04.6; `str` indexing/ordering are accepted in §03.17/§04.18) |
 | Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, printf-style string format macros/specifiers, lambdas/closures (bitwise and shift operators are accepted in §04.20; string indexing/ordering in §04.18; `$"..."` string interpolation in §01.12/§04.22) |
-| Memory/FFI | RC/Arc, allocators as language syntax, GC (never in the default model), escaping references, reference fields/payloads and storing references in aggregates, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors, `defer`, and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals and non-escaping reference returns from reference parameters are accepted with E0408 lifetime diagnostics) |
+| Memory/FFI | RC/Arc, allocators as language syntax, GC (never in the default model), escaping references, global borrows/pointers, reference fields/payloads and storing references in aggregates, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors, `defer`, and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals and non-escaping reference returns from reference parameters are accepted with E0408 lifetime diagnostics) |
 | Concurrency | Send/Share opt-out/impl traits, generic payload handles, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, non-seq_cst atomic orderings (RAII `MutexGuard` is accepted via `stdlib/sync`) |
 | Errors/verification | exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification (`Result` `?` propagation is accepted) |
 | Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, distributed/remote caches/full-language self-hosting/host-compiler removal, hosted registry protocol/module privacy (separate per-package artifacts, monomorphization cache, git/registry source fetch, semver solving, signed release metadata, versioned `lang.fmt.toml` formatter configuration, and updated editor packages are accepted in production-track Phase 3) |
 
 Reserved words for remaining deferred features are not added; only the 39
 keywords in §01.5 are reserved (M4 appended `import` and `for`; production
-safety adds `drop` and `unchecked`; module/block constants append `const`; floats
-add `f32` and `f64`; deferred loop forms append `loop` and `do`; the defer slice
-appends `defer`). Match extensions add no keywords and two grammar productions
-(`match_expr`, `match_expr_arm`); string interpolation adds
-`interpolated_string` and `interpolation`; and the defer slice adds
-`defer_stmt` (81 total), extending `pattern`, `match_arm`, `string_literal`,
-and `for_stmt` in place. New diagnostic codes append after E0346 (M5 adds
-`E0347`; production safety adds `E0348`–`E0351`; constants add `E0352`; floats
-add `E0353`; loop forms add `E0354`/`E0355`; match extensions add `E0356`;
-defer adds `E0357`), traps after R0013 (none in M5), and lint warnings after
-W0199 (M5 adds `W0200`); existing codes keep their meaning. M5 adds the five
-file/argument builtins and floats add `print_f32`/`print_f64` (43 builtins
-total in §03.2).
-diagnostic codes append after E0346 (M5 adds `E0347`; production safety adds
-`E0348`–`E0351`; constants add `E0352`; floats add `E0353`; loop forms add
-`E0354`/`E0355`; match extensions add `E0356`; defer adds `E0357`), traps after
-R0013 (none in M5), and lint warnings after W0199 (M5 adds `W0200`); existing
-codes keep their meaning. M5 adds the five file/argument builtins and floats add
-`print_f32`/`print_f64` (43 builtins total in §03.2). `goto` remains deferred
-because arbitrary jumps would require function-wide label resolution,
-control-flow move/drop/borrow dataflow and cleanup lowering outside the
-structured control-flow model; partial goto is not accepted.
+safety adds `drop` and `unchecked`; module/block constants and mutable globals
+append `const` and `global`; floats add `f32` and `f64`; deferred loop forms
+append `loop` and `do`; the defer slice appends `defer`). Match extensions add
+no keywords and two grammar productions (`match_expr`, `match_expr_arm`);
+string interpolation adds `interpolated_string` and `interpolation`; `defer_stmt`
+and `global_decl` add two productions (82 total), extending `pattern`,
+`match_arm`, `string_literal`, and `for_stmt` in place. New diagnostic codes
+append after E0346 (M5 adds `E0347`; production safety adds `E0348`–`E0351`;
+constants add `E0352`; floats add `E0353`; loop forms add `E0354`/`E0355`;
+match extensions add `E0356`; defer adds `E0357`; globals add `E0358`;
+prototypes add `E0359`), traps after R0013 (none in M5), and lint warnings
+after W0199 (M5 adds `W0200`); existing codes keep their meaning. M5 adds the
+five file/argument builtins and floats add `print_f32`/`print_f64` (43
+builtins total in §03.2). `goto` remains deferred because arbitrary jumps
+would require function-wide label resolution, control-flow move/drop/borrow
+dataflow and cleanup lowering outside the structured control-flow model;
+partial goto is not accepted.
 
 ## §00.7 Document map
 
@@ -269,7 +270,7 @@ structured control-flow model; partial goto is not accepted.
 | `spec/08-errors.md` | diagnostic rendering, streams, exit codes, traps, build/backend errors |
 | `spec/concurrency.md` | M2 threads, channels, mutexes, atomics, Send/Share, trap-in-thread policy (§10) |
 | `spec/ffi.md` | M2 `extern "C"` declarations, types, layout, ownership and safety (§11) |
-| `spec/runtime.md` | native pipeline, bytecode v7, optimizer, librt ABI, layout, debug info, timing, security/gates (§12) |
+| `spec/runtime.md` | native pipeline, bytecode v8, optimizer, librt ABI, layout, debug info, timing, security/gates (§12) |
 | `spec/contracts.md` | contracts, runtime enforcement, verification obligations, solvers, waivers, cache, `lang verify` (§13) |
 | `spec/modules.md` | modules/imports, resolver search order, prelude auto-import, module limits (§14) |
 | `spec/packages.md` | `lang.toml`, `lang.lock`, resolution/vendor/offline, package commands, build cache (§15) |

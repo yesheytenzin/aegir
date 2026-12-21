@@ -3,6 +3,24 @@
 # An increase requires an explicit RFC/complexity-report justification per
 # .agents/skills/simplicity-guard/SKILL.md.
 #
+# Deferred declarations slice (globals/prototypes) update justification
+# (compiler-frontend, type-system, spec-and-grammar, diagnostics-and-errors,
+# simplicity-guard):
+#   - +1 reserved keyword (`global`) => 40 (with defer also accepted). `global` is the minimum explicit
+#     syntax for mutable module-scope globals `global NAME: Type = expr;`
+#     (restricted to atomic bool/integer scalars with constant initializers);
+#     non-extern prototypes reuse `function_decl` ending in `;` with no new
+#     keyword, and the bootstrap subset still excludes both.
+#   - +1 grammar production (`global_decl`) => 82 (budget 82).
+#     Prototypes extend `function_decl` in place with `( block | ";" )`.
+#   - +2 compile diagnostics: `E0358` invalid global declaration/use => 73 and
+#     `E0359` invalid function prototype => 74. Type/duplicate/range/borrow/
+#     contract diagnostics reuse E0302/E0303/E0304/E0317/E0319/E0327/E0333/
+#     E0352/E0405.
+#   - no new builtins, runtime traps, lint warnings, or prelude items. Bytecode
+#     v8 adds the globals table and two opcodes; VM/native/reference parity and
+#     LSP/formatter/tree-sitter coverage are tested under tests/.
+#
 # Deferred loop forms and match extensions update justifications
 # (compiler-frontend, type-system, spec-and-grammar, diagnostics-and-errors,
 # simplicity-guard):
@@ -189,10 +207,10 @@
 #     package hashing/caching outside the cold hello path; `lang check` still
 #     stays well under 500 ms and native hello build under 5000 ms.
 schema = 1
-max_keywords = 39
-max_grammar_productions = 81
+max_keywords = 40
+max_grammar_productions = 82
 max_builtin_functions = 43
-max_compile_diagnostics = 72
+max_compile_diagnostics = 74
 max_runtime_traps = 14
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,

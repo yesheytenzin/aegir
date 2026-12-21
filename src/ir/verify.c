@@ -28,6 +28,30 @@ static bool vfail(const char **err, const char *msg) {
     return false;
 }
 
+static bool validate_globals(const BcModule *mod, const char **err) {
+    uint32_t i;
+    if (mod->nglobals > 0 && mod->globals == NULL) {
+        return vfail(err, "missing global table");
+    }
+    for (i = 0; i < mod->nglobals; i++) {
+        const BcGlobal *g = &mod->globals[i];
+        TypeKind k;
+        if ((size_t)g->type >= (size_t)mod->ntypes) {
+            return vfail(err, "global type out of range");
+        }
+        k = (TypeKind)mod->types[g->type].kind;
+        if (!(k == TY_BOOL || typekind_is_integer(k))) {
+            return vfail(err, "invalid global type");
+        }
+        if ((k == TY_BOOL && g->init_bits > 1u) ||
+            ((k == TY_I32 || k == TY_U32) &&
+             g->init_bits > UINT32_MAX)) {
+            return vfail(err, "global initializer out of range");
+        }
+    }
+    return true;
+}
+
 static int64_t bits_to_i64(uint64_t u) {
     int64_t v;
     memcpy(&v, &u, sizeof(v));
@@ -448,6 +472,12 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
         case BC_STORE:
             if (ins->imm != 0 || ins->operand >= fn->local_count) {
                 return vfail(err, "local slot out of range");
+            }
+            break;
+        case BC_GLOBAL_LOAD:
+        case BC_GLOBAL_STORE:
+            if (ins->imm != 0 || ins->operand >= mod->nglobals) {
+                return vfail(err, "global slot out of range");
             }
             break;
         case BC_JMP:
@@ -880,6 +910,19 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
             } else if (op == BC_STORE) {
                 if (!v_pop_expect(&v, &out_head,
                                   fn->local_types[ins->operand], err)) {
+                    goto cleanup;
+                }
+            } else if (op == BC_GLOBAL_LOAD) {
+                if (ins->operand >= mod->nglobals ||
+                    !v_push(&v, &out_head,
+                            mod->globals[ins->operand].type)) {
+                    (void)vfail(err, "invalid global load");
+                    goto cleanup;
+                }
+            } else if (op == BC_GLOBAL_STORE) {
+                if (ins->operand >= mod->nglobals ||
+                    !v_pop_expect(&v, &out_head,
+                                  mod->globals[ins->operand].type, err)) {
                     goto cleanup;
                 }
             } else if (op == BC_POP) {
@@ -1557,6 +1600,9 @@ static bool bc_verify_impl(const BcModule *mod, bool require_main,
         }
     }
     if (!validate_types(mod, err)) {
+        return false;
+    }
+    if (!validate_globals(mod, err)) {
         return false;
     }
     for (i = 0; i < mod->nfuncs; i++) {

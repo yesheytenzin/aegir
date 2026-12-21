@@ -1,0 +1,27 @@
+// test: atomically synchronized module globals across spawn threads
+// expect: 3
+// expect: 7
+global first: i32 = 0;
+global second: i64 = 0;
+global tag: u32 = 0;
+
+void worker_a() {
+    first = 3;
+    tag = tag + 1;
+}
+
+void worker_b() {
+    second = 7;
+    tag = tag + 1;
+}
+
+i32 main() {
+    first = 1;
+    Thread a = spawn worker_a();
+    Thread b = spawn worker_b();
+    join(a);
+    join(b);
+    print_i32(first); print_nl();
+    print_i64(second); print_nl();
+    return 0;
+}

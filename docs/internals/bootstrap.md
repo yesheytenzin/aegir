@@ -135,24 +135,27 @@ Diagnostics without a source offset (e.g. unreadable module file) use
 Remaining host-only diagnostic features: `E0000` internal-error rendering,
 `--json`, TTY colors/`--no-color`, help/notes/suggested fixes and structured
 fix ranges, lint warnings (`W####`), multi-span/secondary labels, and exact
-detail wording after a base message for some diagnostics. Host-only language
-surfaces not implemented by the subset compiler include full generic
-declarations/instantiation and prelude `Option`/`Result` (so valid `?`
-propagation and the enclosing-return `E0348` paths remain unreachable),
-module/block-scope constants (`const`, rejected with subset-only `E0204`; host
-`E0352`), floats (`E0353` and float operand/cast checks), match extensions
-(`E0356` and non-variant patterns), string indexing/ordering (host-only;
-bootstrap rejects `s[i]` with `E0344` and `str` ordering with `E0314`),
-`$"..."` interpolation (host-only; bootstrap rejects `$"` at the `$` byte),
-and `loop`/`do` statements and labels (subset-only `E0201`). Package codes
-`E0345`/`E0346` are host package-command diagnostics; `langc` has no manifest
-or package resolution, so they are not applicable to the bootstrap CLI (module
-loading only emits `E0340`/`E0341`). Some spans are approximated at the
-enclosing token where the bootstrap AST lacks finer provenance (e.g. duplicate
-match-arm binding reports the arm variant token). Subset compile metrics are
-printed by the lane: the bootstrap sources are ~8.4k lines, generated C is
-~53.5k lines, and stage builds run offline in a few seconds on a developer
-machine; host `make bench` performs the measured compile budget gate.
+Remaining language gaps: generics/type parameters (and therefore prelude
+`Option`/`Result`, valid `?` propagation, `stdlib/core`, `stdlib/math`,
+`stdlib/text::string`, `stdlib/collections`), reference fields/payloads and
+storing references in aggregates (`E0327`), module/block-scope constants
+(`const`; host `E0352`), floats, match extensions (`E0356` and non-variant
+patterns), string indexing/ordering (`E0344`/`E0314` subset-only), `$"..."` interpolation
+(host-only; bootstrap rejects `$"` at the `$` byte), `loop`/`do ... while`
+statements and loop labels/labeled jumps (`loop`/`do` keywords are lexed and
+rejected subset-only with `E0201`), `defer` statements and `for` loop contracts
+(host-only; bootstrap rejects them), runtime-initialized/non-scalar mutable
+globals and generic/contract-bearing prototypes (explicit atomic scalar globals
+and non-extern prototypes are host-only; bootstrap rejects them), valid
+`@repr(c)` attribute acceptance (validation parity implemented, valid
+attributes rejected subset-only with `E0351`), `goto` (deferred in the host
+language), and the host-only diagnostic features listed above (JSON/colors/
+fixes/warnings and exact detail wording). Diagnostic code/span/base-message
+parity for the implemented subset is covered by the 89 negative fixtures,
+including reference locals/returns, borrow/lifetime conflicts, move-state
+checks, missing returns, function-name misuse, cyclic imports, generic argument
+syntax, reserved identifiers, error propagation, and attributes, plus
+`defer`/`for` contract/global/prototype host-accepts fixtures
 
 ## Language coverage after Phase 4 bootstrap work
 

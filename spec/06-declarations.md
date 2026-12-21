@@ -9,12 +9,13 @@ parameters, forward references, the entry point, and the predeclared builtins.
   imports, exports, package manifests, include files, or multiple-file builds
   in M1. Every top-level function and type in the file is visible to every
   other declaration in that file, regardless of order.
-* The top level contains function/extern/drop definitions and user type
-  declarations (`struct_decl`, `enum_decl`) as well as immutable module
-  constants (`const_decl`, §06.13). Blocks may also declare block-scope
-  constants (`const_decl` as a `block_item`, §06.13). Mutable global variables
-  and non-extern prototypes are still rejected (`E0204`, §02.7). Top-level
-  statements and expressions are not allowed (`E0201`).
+* The top level contains function/extern/drop definitions, non-extern
+  function prototypes (§06.15), user type declarations (`struct_decl`,
+  `enum_decl`), immutable module constants (`const_decl`, §06.13), and
+  mutable module-scope globals (`global_decl`, §06.14). Blocks may also
+  declare block-scope constants (`const_decl` as a `block_item`, §06.13).
+  Legacy `type name = expr;` global syntax remains rejected (`E0204`, §02.7).
+  Top-level statements and expressions are not allowed (`E0201`).
 * No declaration is required to be "exported"; all functions, types, and
   module constants are visible across loaded modules in the single program
   namespace (§14.1). The only externally visible function is the entry point
@@ -35,7 +36,10 @@ Syntax: `Type name ( [ Type param { , Type param } ] ) Block`
   value (§07.1). The return type is fixed; there is no `auto`/inferred return
   type and no overloading.
 * A function body is a block `{ ... }`. The closing `}` is not followed by a
-  semicolon. A bodyless function `i32 f();` is `E0204` at the `;`.
+  semicolon. A top-level bodyless non-extern declaration `i32 f();` is a
+  prototype (§06.15); an `extern "C"` declaration without a body is an FFI
+  declaration (§06.11), and a bodyless/nested function inside a block is
+  `E0204` at the name identifier.
 * Function names share one namespace with the builtin names and module
   constant names (§06.13). A function declared with the name of an earlier
   top-level function, module constant, or builtin name is `E0302` at the
@@ -61,12 +65,19 @@ Type checking collects types and signatures before bodies:
    validate return types, names, parameter types, and parameter names
    (§03.5, §03.7). Record every function's signature and parameter list before
    checking any body.
-2. **Constant pass:** validate module constant types and names in source
+2. **Prototype matching pass:** after all signatures are resolved, match
+   each non-extern prototype to its unique body-defined function and verify
+   return/parameter type equality (`E0359`, §06.15).
+3. **Constant pass:** validate module constant types and names in source
    order, then evaluate initializers in source order (with dependency
    resolution and cycle detection), folding each constant to its value
    (§06.13, §03.7).
-3. **Body pass:** traverse function bodies in source order and check each body
-   with all top-level types, signatures, and constants already visible.
+4. **Global pass:** validate module global types and names in source order,
+   then evaluate each initializer as a compile-time constant expression in
+   source order, folding its initial value before `main` runs (§06.14).
+5. **Body pass:** traverse function bodies in source order and check each body
+   with all top-level types, signatures, constants, and globals already
+   visible.
 
 Therefore:
 
@@ -256,7 +267,9 @@ Rules:
 | `void` parameter type | `E0319` | `void` token |
 | missing `main` | `E0315` | 1:1 |
 | wrong `main` signature | `E0315` | `main` identifier |
-| global variable or bodyless/prototyped function | `E0204` | `=`/`;`/identifier per §02.7 |
+| legacy global variable or nested function/prototype or block `global` | `E0204` | identifier/`global`/first token per §02.7 |
+| invalid global declaration or use | `E0358` | type/initializer/referencing identifier per §06.14 |
+| invalid non-extern function prototype (missing/mismatched/generic/contract) | `E0359` | prototype name identifier per §06.15 |
 | invalid constant declaration or use | `E0352` | offending construct/type/constant/operator per §06.13 |
 | nested function | `E0204` | identifier |
 | too many parameters (>255) | `E0205` | 256th parameter's type token |
@@ -466,16 +479,129 @@ folded into literal values at every use.
   `pub`/visibility modifier, and duplicate names across modules are `E0302`.
   Block constants are visible only within their containing block in one
   function body; no mutable globals or hidden global state are introduced.
-* **Bootstrap:** module and block constants are outside the
-  `spec/bootstrap.md` §19.1 subset; the host compiler accepts them and the
-  self-hosted subset compiler rejects them cleanly (non-zero exit/diagnostic).
-* **Deferred declarations:** mutable module-scope global variables and
-  non-extern function prototypes remain deferred (`E0204`, §02.7). Mutable
-  globals are intentionally deferred: Aegir's concurrency model has `spawn`
-  with Send values and no shared mutable global storage, data-race rule,
-  cross-module initialization order, or global borrow tracking; adding mutable
-  globals safely would require defined atomic/guard and initialization
-  semantics rather than hidden shared state. Non-extern prototypes remain
-  deferred because functions are always defined by a body in M5's
-  signature-plus-body model with no separate linkage/forward-declaration
-  namespace.
+* **Bootstrap:** module and block constants, mutable module globals, and
+  non-extern prototypes are outside the `spec/bootstrap.md` §19.1 subset; the
+  host compiler accepts them and the self-hosted subset compiler rejects them
+  cleanly (non-zero exit/diagnostic).
+* **Remaining deferred declarations:** the accepted mutable-global form is
+  deliberately restricted to explicit `global NAME: Type = expr;`
+  declarations of `bool`/integer scalars with compile-time constant
+  initializers and sequentially consistent atomic access (§06.14). Runtime
+  initializer evaluation/order, `str`/float/aggregate/handle/array global
+  types, global borrows/pointers, and generic or contract-bearing prototypes
+  remain deferred (`deferred.globals_ext` in `spec/features.toml`), because
+  they require aggregate synchronization/drop interaction, explicit runtime
+  initialization-order rules, and generic-proto monomorphization semantics.
+  Legacy `type name = expr;` globals remain `E0204`.
+
+
+## §06.14 Module-scope global variables
+
+Syntax: `global NAME : Type = expression ;` (`global_decl`, §02.11). A
+`global` declaration is a top-level item only; `global` is a reserved keyword
+(§01.5). A `global` inside a block, as an unbraced body, or in any statement
+position is `E0204` at `global`. Legacy `type name = expr;`/`type name;`
+top-level forms remain `E0204` at the identifier.
+
+* **Type:** the type is mandatory and must resolve to one of the atomic Copy
+  scalars `bool`, `i32`, `i64`, `u32`, `u64`. Unknown names are `E0303`;
+  `void` is `E0319`; reference types are `E0327`; any other resolved type
+  (`f32`/`f64`, `str`, structs, enums, arrays, handles) is `E0358` at the
+  type's first token.
+* **Initializer / initialization model:** the initializer must be a
+  compile-time constant expression of exactly the declared type, using the
+  same operator/literal/module-constant rules as §06.13/§04.21 (literals,
+  parentheses, unary `-`/`!`/`~`, arithmetic/bitwise/shift/comparison/logical
+  operators, `as` casts, and references to module constants in any order,
+  including imported constants). Calls (including builtins), field access,
+  indexing, array/struct/enum constructors, borrows, dereferences, `?`,
+  `spawn`, local/parameter references, and **references to any mutable global**
+  (self, earlier, or later) are rejected with `E0358` at the offending
+  construct/identifier. Initializer type mismatch is `E0304`; literal range is
+  `E0317`; compile-time arithmetic/shift traps are `E0358` at the operator
+  (unsigned arithmetic wraps, signed overflow and division/modulo by zero are
+  errors, matching §06.13). Each initial value is folded at compile time and
+  installed in its global storage before `main` starts. There is no runtime
+  top-level initializer code, no cross-global initialization dependency, and
+  no observable declaration-order effect on initial values; source order only
+  determines diagnostic order and the global table index.
+* **Names / visibility:** global names share the single top-level value
+  namespace with functions, prototypes, externs, module constants, and
+  builtins; a duplicate or builtin collision is `E0302` at the second
+  declaration's name. Globals are visible to every loaded module and all
+  functions regardless of declaration order or imports (flat program
+  namespace, §14.1); there is no visibility modifier. Locals, parameters, and
+  block constants may shadow a global from their scope (value lookup prefers
+  the innermost lexical local/block constant, then module constants, then
+  globals); a block constant referencing a global in its initializer is
+  `E0352`, and a global name used in a function contract clause is `E0333`.
+* **Use and mutability:** a global in value position reads its current value;
+  it may be the target of `=` or compound assignment (`+=`, `-=`, `*=`, `/=`,
+  `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`) where the target type rules match
+  ordinary integer/bool assignments. Globals are Copy scalars (no move state
+  or drop glue). A global cannot be callee (`E0318`), borrowed with
+  `&`/`&mut` (`E0405`), used as a field/index/deref base (normal type errors),
+  or used in a constant initializer (`E0352`).
+* **Concurrency / data-race prevention:** the explicit `global` declaration
+  denotes synchronized scalar storage. Every read of a global is a
+  sequentially consistent atomic load and every simple assignment or
+  compound-assignment steps is a sequentially consistent atomic store/load
+  (a compound assignment evaluates its RHS first and is **not** one atomic
+  read-modify-write operation; use `atomic` handles (`atomic_add`/`atomic_cas`)
+  for atomic RMW). Multiple threads may read/write the same global without
+  data races; concurrent compound assignments may lose updates by design of
+  the separate atomic accesses, exactly like ordinary atomic load/store code.
+  No other mutable module-scope state exists.
+* **Representation/backends:** bytecode v8 carries a global table
+  (`type`, canonical `init_bits`) and appends `global_load`/`global_store`
+  opcodes. The VM and Python reference interpreter allocate shared
+  synchronized/atomic scalar cells per run; native C emits `_Atomic` file-scope
+  variables and `atomic_load_explicit`/`atomic_store_explicit` with
+  `memory_order_seq_cst`. Verifiers validate global table types/initial
+  ranges and operand stack types; the optimizer never folds across or drops
+  visible global accesses; package interface descriptors include global names,
+  types, and initializer source text; formatter/LSP/tree-sitter cover
+  `global_decl`.
+
+## §06.15 Non-extern function prototypes
+
+Syntax: `Type name ( [ Type param { "," Type param } ] ) ;` — a `function_decl`
+(§02.11) whose parameter list/contracts are followed by `;` instead of a
+`{ ... }` body. Prototypes are top-level declarations only; a prototype or
+nested function inside a block is `E0204`. A non-extern prototype does not
+require `extern`; `extern "C"` declarations remain the separate FFI form
+(§06.11).
+
+* **Signature validation:** return/parameter types resolve exactly like a
+  defined function (unknown types `E0303`, `void` parameter `E0319`,
+  reference restrictions `E0327`, duplicate parameter names `E0313`, >255
+  parameters `E0205`, reference returns permitted). Prototypes are
+  **non-generic** and **contract-free**: generic parameters or contract
+  clauses on a prototype report `E0359` at the prototype name. (Because a
+  contract clause itself ends in `;`, a syntactically parsed prototype with a
+  clause requires a following `;` for the declaration terminator.)
+* **Names / duplicates:** prototype names share the top-level value namespace
+  with functions, externs, constants, globals, and builtins. Builtin name
+  collisions and duplicate declarations are `E0302` at the second name token.
+  The sole permitted shared name is **one** prototype paired with **one**
+  non-generic body-defined function of that name; two prototypes, two
+  definitions, a prototype paired with an extern/export/generic definition, or
+  a prototype paired with any const/global is `E0302` at the later declaration.
+* **Matching:** after all signatures are resolved, every prototype MUST match
+  exactly one non-extern, non-generic body-defined function with the same name
+  whose resolved return type is identical and whose parameter count and
+  resolved parameter types are identical (parameter names may differ, and the
+  definition may appear before or after the prototype; contracts live on the
+  definition). A prototype with no matching definition or with a mismatched
+  return/parameter signature reports `E0359` at the prototype name identifier.
+  A prototype named `main` must match the defined `i32 main()`; missing or
+  mismatched definitions follow these prototype checks, and the definition
+  remains subject to `E0315`.
+* **Semantics/ordering:** prototypes are pure declarations. They introduce no
+  runtime object, emit no bytecode/function record, and have no effect at
+  execution; calls and `spawn` always resolve to the body definition, which
+  is already collected before body checking (forward calls work with or
+  without a prototype). Prototype order relative to the definition or other
+  declarations does not affect name resolution or runtime behavior.
+* **Bootstrap:** prototypes are outside the bootstrap subset (§19.1) and are
+  rejected cleanly by the self-hosted subset compiler.

@@ -15,8 +15,8 @@ authoritative and this file is defective. Terminal spellings are defined in
 
   | Context | Lookahead decision |
   |---|---|
-  | top-level item | `struct` starts `struct_decl`; `enum` starts `enum_decl`; `extern` starts `extern_decl`; `drop` starts `drop_decl`; `const` starts `const_decl`; `builtin_type`, `&`, `IDENT IDENT` or other type-start identifier shapes start `function_decl`; any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
-  | after function `)` | zero or more `requires`/`ensures` clauses (`contract_clause`) precede the body block |
+  | top-level item | `struct` starts `struct_decl`; `enum` starts `enum_decl`; `extern` starts `extern_decl`; `drop` starts `drop_decl`; `const` starts `const_decl`; `global` starts `global_decl`; `builtin_type`, `&`, `IDENT IDENT` or other type-start identifier shapes start `function_decl` (a body `{ ... }` or a prototype ending `;`); any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
+  | after function `)` | zero or more `requires`/`ensures` clauses (`contract_clause`) precede the body block or prototype `;` |
   | after while `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
   | after for `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
   | block item | `const` starts `const_decl`; `defer` starts `defer_stmt`; `IDENT ":"` starts a labeled loop (`loop_label`; the next token MUST be `while`, `for`, `loop`, or `do`, else `E0354`); a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `for`, `loop`, `do`, `match`, `unchecked`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
@@ -85,8 +85,9 @@ authoritative and this file is defective. Terminal spellings are defined in
 ```ebnf
 program        = { top_decl } , eof ;
 top_decl       = function_decl | extern_decl | struct_decl | enum_decl
-               | drop_decl | const_decl ;
+               | drop_decl | const_decl | global_decl ;
 const_decl     = "const" , identifier , ":" , type , "=" , expression , ";" ;
+global_decl    = "global" , identifier , ":" , type , "=" , expression , ";" ;
 extern_decl    = "extern" , string_literal , type , identifier ,
                  "(" , [ param_list ] , ")" , ";" ;
 struct_decl    = "struct" , identifier , "{" , field_decl , { field_decl } , "}" ;
@@ -94,7 +95,7 @@ field_decl     = type , identifier , ";" ;
 enum_decl      = "enum" , identifier , "{" , variant_decl , { "," , variant_decl } , "}" ;
 variant_decl   = identifier , [ "(" , type , { "," , type } , ")" ] ;
 function_decl  = type , identifier , "(" , [ param_list ] , ")" ,
-                 { contract_clause } , block ;
+                 { contract_clause } , ( block | ";" ) ;
 contract_clause = ( "requires" | "ensures" ) , expression , ";" ;
 param_list     = param , { "," , param } ;
 param          = type , identifier ;
@@ -115,15 +116,19 @@ builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
   function parameters, local declaration types, and function return types;
   syntax parses them elsewhere and sema reports `E0327` for struct fields,
   enum payloads, cast targets, and generic type arguments (§06, §07).
-* Mutable global variables, non-extern prototypes, methods, and top-level
-  statements are not accepted (`E0204`/`E0201`). `extern "C" type name(params);`
-  is the only prototype form (§11). Module-scope compile-time constants
-  `const NAME: Type = expr;` are accepted (§02.11, §06.13); a `const` inside a
-  block is `E0204`.
-* Function bodies are blocks. No semicolon follows a function's closing `}`.
-* There are no explicit prototypes; forward references are resolved by
-  collecting all type declarations and function signatures before checking
-  bodies (§03.7, §06.3).
+* Methods, traits, top-level statements, and legacy `type name = expr;`
+  global-variable syntax are not accepted (`E0204`/`E0201`). Explicit mutable
+  module-scope globals use `global NAME: Type = expr;` (§06.14); immutable
+  module-scope compile-time constants use `const NAME: Type = expr;` (§02.11,
+  §06.13); a `const` inside a block is `E0204`. Non-extern function prototypes
+  `Type name(params);` are accepted at top level (§06.15), as is the `extern
+  "C"` FFI form (§11).
+* Function bodies are blocks. No semicolon follows a function's closing `}`;
+  a semicolon after the parameter list/contracts instead declares a
+  non-extern prototype (§06.15).
+* Forward calls are resolved by collecting all type declarations and function
+  signatures before checking bodies (§03.7, §06.3); prototypes are optional
+  signature declarations that must match exactly one body definition.
 
 ## §02.3 Statements and blocks
 
@@ -387,22 +392,21 @@ Position: the offending token (or EOF).
 
 A declaration form appears where it is not permitted:
 
-1. **Global variable:** at top level, `type identifier` followed by `=` or `;`
-   (e.g. `i32 x = 1;`). Reported at the identifier. Only functions,
-   `struct`/`enum`/`drop`/`extern`, and `const` declarations may appear at top
-   level. A `const` declaration inside a block is accepted as a `block_item`
-   (§06.13); `const` in a non-block statement position (an unbraced body,
-   `for` initializer, or standalone statement) is rejected as below.
-2. **Function prototype / bodyless function:** at top level, after
-   `type identifier ( ... )`, the next token is `;` instead of `{`. Reported
-   at the `;`. Function prototypes are not in M1; every function has a body.
-3. **Nested function:** inside a block, `type identifier` is followed by `(`
-   rather than `=`. Reported at the identifier.
-4. **Declaration as unbraced body:** in the statement position that is the
-   unbraced body of `if`, `else`, `while`, `for`, or a match arm, a declaration
-   (`local_decl` or `const_decl` shape, `struct`/`enum`, or other declaration
-   keyword) appears. Reported at the first token of the declaration. Wrap the
-   declaration in `{ ... }`.
+1. **Legacy global variable:** at top level, `type identifier` followed by `=`
+   or `;` (e.g. `i32 x = 1;` or `i32 x;`). Reported at the identifier. Use
+   `global NAME: Type = expr;` (§06.14) for mutable module globals or
+   `const NAME: Type = expr;` (§06.13) for immutable compile-time constants.
+   Only functions, prototypes, `struct`/`enum`/`drop`/`extern`, `const`, and
+   `global` declarations may appear at top level.
+2. **Nested function/prototype:** inside a block, `type identifier` is
+   followed by `(` rather than `=`. Reported at the identifier.
+3. **Declaration in statement position:** a `global` declaration, a `const`
+   in a non-block statement position (unbraced body, `for` initializer, or
+   standalone statement), or a declaration (`local_decl` or `const_decl`
+   shape, `struct`/`enum`, or other declaration keyword) as the unbraced body
+   of `if`, `else`, `while`, `for`, or a match arm appears. Reported at the
+   first token of the declaration (`global`/`const`/type keyword). Wrap the
+   declaration in `{ ... }`, except `global` which is top-level only.
 
 ### `E0205` — limit exceeded
 
@@ -417,8 +421,9 @@ violated determines the reported diagnostic. If a malformed construct could be
 classified two ways, the classification is fixed by the lookahead rules in
 §02.1 and the specific conditions above; e.g. `i32 x = ;` is `E0203` (the `=`
 is present, initializer expression missing), `i32 x;` is `E0202` (missing `=`),
-`i32 x = 1;` at top level is `E0204` (global variable), and `i32 x = 1`
-inside a block missing `;` is `E0202` at EOF/`}`.
+`i32 x = 1;` at top level is `E0204` (legacy global variable), `i32 f();`
+at top level is a prototype (§06.15), and `i32 x = 1` inside a block missing
+`;` is `E0202` at EOF/`}`.
 
 ## §02.8 M2 grammar additions
 
@@ -555,9 +560,13 @@ a `block_item`, without renaming or removing existing productions:
 
 ```ebnf
 top_decl   = function_decl | extern_decl | struct_decl | enum_decl
-           | drop_decl | const_decl ;
+           | drop_decl | const_decl | global_decl ;
 block_item = statement | local_decl | const_decl ;
 const_decl = "const" , identifier , ":" , type , "=" , expression , ";" ;
+global_decl = "global" , identifier , ":" , type , "=" , expression , ";" ;
+function_decl = type , identifier , [ generic_params ] , "(" ,
+                [ param_list ] , ")" , { contract_clause } ,
+                ( block | ";" ) ;
 ```
 
 * `const` is a reserved keyword (§01.5). At top level it always starts a
@@ -580,9 +589,10 @@ const_decl = "const" , identifier , ":" , type , "=" , expression , ";" ;
   fields, indexing, arrays, structs/enums, constructors, borrows,
   dereferences, `?`, `spawn`, and local/parameter references are rejected with
   `E0352` at the offending construct (§04.21, §06.13).
-* Mutable global variables (`type name = expr;`) and non-extern function
-  prototypes remain deferred (`E0204`); only immutable compile-time constants
-  (module-scope and block-scope) are accepted.
+* The `const` section defines compile-time constants; mutable module globals
+  use the separate `global NAME: Type = expr;` production (§06.14) and
+  non-extern prototypes use `function_decl` with a trailing `;` (§06.15).
+  Legacy `type name = expr;` globals remain `E0204`.
 
 ## §02.12 Floating-point grammar additions
 

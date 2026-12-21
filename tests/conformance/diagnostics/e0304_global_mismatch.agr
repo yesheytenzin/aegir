@@ -1,0 +1,4 @@
+// test: e0304_global_mismatch
+// expect-error: E0304
+global x: i32 = true;
+i32 main() { return 0; }

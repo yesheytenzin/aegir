@@ -1,0 +1,4 @@
+// test: e0319_global_void
+// expect-error: E0319
+global x: void = 0;
+i32 main() { return 0; }

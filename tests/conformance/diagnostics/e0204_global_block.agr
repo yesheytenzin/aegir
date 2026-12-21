@@ -1,0 +1,6 @@
+// test: e0204_global_block
+// expect-error: E0204
+i32 main() {
+    global x: i32 = 1;
+    return 0;
+}

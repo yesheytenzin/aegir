@@ -57,6 +57,7 @@ explicitly.
 | Semantic (constants) | [E0352](#E0352) |
 | Semantic (floats) | [E0353](#E0353) |
 | Semantic (loop forms/defer) | [E0354](#E0354) [E0355](#E0355) [E0357](#E0357) |
+| Semantic (globals/prototypes) | [E0358](#E0358) [E0359](#E0359) |
 | Semantic (match extensions) | [E0356](#E0356) |
 | Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) |
 
@@ -449,16 +450,18 @@ Spec: §02.7.
 **Base message:** `declaration not allowed here`
 
 **Meaning:** a declaration appears in a position that does not allow it:
-top-level global variables (`i32 x = 1;` or `i32 x;`), bodyless function
-prototypes (`i32 f();`), nested functions inside a block, or a declaration
-(`i32 x = 1;`, `const X: i32 = 1;`, struct/enum, etc.) as the unbraced body of
-`if`/`else`/`while`/`for` or a match arm, or `const` where only a statement is
-allowed. `const` as a direct block item is accepted as a block-scope constant
-(§06.13). Reported at the identifier, `;`, or first token of the declaration
-per §02.7.
+legacy top-level global variable syntax (`i32 x = 1;` or `i32 x;`; explicit
+mutable globals use `global NAME: Type = expr;`, §06.14), nested functions or
+nested prototypes inside a block (`i32 f();`), a `global` declaration inside a
+block or statement position, or a declaration (`i32 x = 1;`, `const X: i32 =
+1;`, struct/enum, etc.) as the unbraced body of `if`/`else`/`while`/`for` or a
+match arm, or `const` where only a statement is allowed. `const` as a direct
+block item is accepted as a block-scope constant (§06.13); a top-level
+bodyless non-extern function is a prototype (§06.15). Reported at the
+identifier, or first token of the declaration per §02.7.
 
 **When it fires:** during parsing when a declaration form appears in one of
-those four forbidden positions.
+those forbidden positions.
 
 **Trigger (global variable at top level):**
 
@@ -2176,8 +2179,10 @@ Expected output:
 **Base message:** `invalid borrow target`
 
 **Meaning:** the operand of `&`/`&mut` is not exactly a local variable
-identifier, or the target variable itself has a reference type. Reported at
-the `&` token (unresolved names use `E0301`/`E0316`). Spec: §04.5, §07.2.
+identifier, the target variable itself has a reference type, or the target is
+a constant or mutable module `global` (globals have no addressable borrow).
+Reported at the `&` token (unresolved names use `E0301`/`E0316`). Spec: §04.5,
+§07.2, §06.14.
 
 **When it fires:** during semantic checking of a borrow expression.
 
@@ -3337,8 +3342,9 @@ Spec: §11.4.
   reference type is `E0327`);
 * the initializer is not a compile-time constant expression: calls (including
   builtins), field access, indexing, array/struct literals, enum constructors,
-  borrows, dereference, `?`, `spawn`, and local/parameter references are
-  rejected;
+  borrows, dereference, `?`, `spawn`, and local/parameter/mutable-global
+  references are rejected (a global initializer has the same restriction;
+  referencing a global there reports `E0358`);
 * the initializer references a constant that is currently being evaluated
   (a module-constant cycle, or direct self-reference in a block constant), or
   a dependency chain exceeds 256; a later block constant in the same block is
@@ -3611,6 +3617,120 @@ Expected output:
 
 Spec: §02.14, §05.17.
 
+
+### <a id="E0358"></a>E0358 — invalid global declaration or use
+
+**Base message:** `invalid global declaration or use`
+
+**Meaning:** a mutable module-scope global declaration
+`global NAME: Type = expr;` (`§06.14`) has an unsupported type, a
+non-constant initializer, or a compile-time constant trap:
+
+* the declared type must be `bool`, `i32`, `i64`, `u32`, or `u64`; `void` is
+  `E0319`, a reference type is `E0327`, an unknown type is `E0303`, and any
+  other resolved type (including `str`, floats, structs/enums, arrays, or
+  handles) is rejected here;
+* the initializer must be a compile-time constant expression using the same
+  rules as module constants (`§04.21`); calls, field/index/array/struct/enum
+  accesses, borrows, dereference, `?`, `spawn`, and local/parameter references
+  are rejected, and **every reference to a mutable global** (itself, an
+  earlier global, or a later global) is rejected because globals are runtime
+  mutable storage and initialization is static;
+* signed overflow, division/modulo by zero, out-of-range shifts, or literal
+  range errors in the initializer are compile-time errors (`E0317` for literal
+  range).
+
+Globals are installed before `main` by static initialization (no runtime
+top-level code or ordering between globals). All reads, assignments, and
+compound assignments are sequentially consistent atomic accesses on the
+scalar storage; duplicate names (`E0302`), initializer type mismatches
+(`E0304`), borrows (`E0405`), and contract references (`E0333`) use their
+existing codes.
+
+**When it fires:** during semantic checking of top-level `global`
+declarations.
+
+**Trigger:**
+
+```agr,expect_error=E0358
+global ratio: f32 = 1.0;
+i32 main() { return 0; }
+```
+
+**Fix:** use a supported bool/integer type and a constant initializer.
+
+```agr
+global counter: i32 = 10;
+
+i32 bump() {
+    counter += 1;
+    return counter;
+}
+
+i32 main() {
+    counter = 4;
+    print_i32(bump()); print_nl(); // expect: 5
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+5
+```
+
+Spec: §06.14, §04.21, §03.19, §10.3.
+
+
+### <a id="E0359"></a>E0359 — invalid function prototype
+
+**Base message:** `invalid function prototype`
+
+**Meaning:** a non-extern function prototype `Type name(params);` (§06.15)
+has no matching body-defined function in the program, its resolved return type
+or parameter types/count differ from the definition, or it carries generic
+parameters or contract clauses (prototypes are signature-only, non-generic,
+and contract-free; put contracts on the definition). Reported at the prototype
+name identifier. Duplicate prototypes or duplicate definitions share `E0302`;
+a prototype and one definition may share a name only when their signatures
+match.
+
+**When it fires:** during signature checking and prototype matching before
+function bodies are checked.
+
+**Trigger:**
+
+```agr,expect_error=E0359
+i32 add(i32 a, i32 b);
+i32 main() { return 0; }
+```
+
+**Fix:** provide exactly one matching definition with the same return and
+parameter types.
+
+```agr
+i32 add(i32 a, i32 b);
+
+i32 add(i32 a, i32 b) {
+    return a + b;
+}
+
+i32 main() {
+    print_i32(add(2, 3)); print_nl(); // expect: 5
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+5
+```
+
+Spec: §06.15, §06.3, §02.11.
+
+
 ### <a id="E0347"></a>E0347 — removed or changed syntax
 
 **Base message:** `removed or changed syntax`
@@ -3618,12 +3738,12 @@ Spec: §02.14, §05.17.
 **Meaning:** an identifier position contains a keyword that was reserved by a
 later milestone. In M5 this detects M0–M3 source using `for` or `import` as a
 variable, parameter, field, or function name; those keywords were reserved in
-`0.5.0-m4`. Module constants also reserve `const`, production safety reserves
-`drop`/`unchecked`, floats reserve `f32`/`f64`, loop forms reserve
-`loop`/`do`, and defer reserves `defer`, so identifiers using those names
-report `E0347` with a rename hint. `goto` remains an ordinary identifier in
-this lane (goto is deferred). The detail names the keyword (and
-version/migration guide where applicable).
+`0.5.0-m4`. Module constants also reserve `const`, mutable module globals
+reserve `global`, production safety reserves `drop`/`unchecked`, floats
+reserve `f32`/`f64`, loop forms reserve `loop`/`do`, and defer reserves
+`defer`, so identifiers using those names report `E0347` with a rename hint.
+`goto` remains an ordinary identifier in this lane (goto is deferred). The
+detail names the keyword (and version/migration guide where applicable).
 
 **Trigger:** `i32 for = 1;` (M3-valid identifier in M4+).
 

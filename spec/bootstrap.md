@@ -29,8 +29,9 @@ subset**:
   subset). Reference-returning calls keep argument borrows active through the
   enclosing statement so returned references can be dereferenced,
   field-accessed, or reborrowed before the statement ends.
-* Top-level functions (no generics, type parameters, global variables,
-  module or block constants, nested functions, overloading, or traits), local declarations
+* Top-level functions (no generics, type parameters, global variables or
+  explicit `global` declarations, module or block constants, non-extern
+  prototypes, nested functions, overloading, or traits), local declarations
   with initializers, `if`/`else`, `while`, C-style `for`, `return`, `break`,
   `continue`, `match` statements over local enum variables with exhaustive
   variant patterns and payload bindings (the host-only match extensions —
@@ -100,12 +101,13 @@ subset**:
   rejects valid attributes with a subset-only `E0351`), bitwise/shift
   operators, closures/lambdas, `export` definitions, `loop`/`do ... while`
   statements, loop labels and labeled `break`/`continue`, `defer` statements,
-  `for` loop contracts (`invariant`/`decreases` on `for`), `goto`, and
-  host-side tooling (`lang verify`, `fmt`, `lint`, `doc`, `test`, `lsp`,
-  package commands). Package diagnostics `E0345`/`E0346` are host package-command
-  codes with no manifest/package resolution in `langc`, so they are not
-  applicable to the bootstrap CLI. The host compiler remains authoritative
-  for the full language and diagnostics.
+  `for` loop contracts (`invariant`/`decreases` on `for`), non-extern
+  prototypes and explicit `global NAME: Type = expr;` declarations (host-only;
+  bootstrap rejects them), `goto`, and host-side tooling (`lang verify`, `fmt`,
+  `lint`, `doc`, `test`, `lsp`, package commands). Package diagnostics
+  `E0345`/`E0346` are host package-command codes with no manifest/package
+  resolution in `langc`, so they are not applicable to the bootstrap CLI. The
+  host compiler remains authoritative for the full language and diagnostics.
 
 ## §19.2 Stage graph and pinning
 

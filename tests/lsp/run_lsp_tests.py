@@ -962,6 +962,89 @@ i32 main() {
         check("completion-interp-placeholder-local", "n" in labels,
               f"labels={sorted(labels)[:30]}")
         c.notify("textDocument/didClose", {"textDocument": {"uri": interp_uri}})
+        # 10e. Module globals and non-extern prototypes: hover/definition/
+        # completion/documentSymbol.
+        glob_text = (
+            "global counter: i32 = 10;\n"
+            "i32 bump(i32 x);\n"
+            "i32 bump(i32 x) {\n"
+            "    counter += x;\n"
+            "    return counter;\n"
+            "}\n"
+            "i32 main() {\n"
+            "    return bump(2);\n"
+            "}\n"
+        )
+        glob_path = td / "globals.agr"
+        glob_path.write_text(glob_text, encoding="utf-8")
+        glob_uri = f"file://{glob_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": glob_uri, "languageId": "aegir", "version": 1,
+            "text": glob_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == glob_uri)
+        check("globals-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        glines = glob_text.splitlines()
+        decl_col = glines[0].index("counter")
+        use_line = next(i for i, l in enumerate(glines) if "counter +=" in l)
+        use_col = glines[use_line].index("counter")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": glob_uri},
+            "position": {"line": use_line, "character": use_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-global-reference", "global `counter`" in hv
+              and "i32" in hv and "10" in hv, repr(r))
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": glob_uri},
+            "position": {"line": 0, "character": decl_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-global-declaration", "global `counter`" in hv
+              and "i32" in hv, repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": glob_uri},
+            "position": {"line": use_line, "character": use_col},
+        })
+        res = r.get("result")
+        check("definition-global", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line") == 0
+              and res.get("range", {}).get("start", {}).get("character")
+              == decl_col, repr(r))
+        proto_col = glines[1].index("bump")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": glob_uri},
+            "position": {"line": 1, "character": proto_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-prototype-declaration", "prototype" in hv
+              and "bump" in hv and "i32" in hv, repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": glob_uri},
+            "position": {"line": 1, "character": proto_col},
+        })
+        res = r.get("result")
+        check("definition-prototype", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line") == 1
+              and res.get("range", {}).get("start", {}).get("character")
+              == proto_col, repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": glob_uri},
+            "position": {"line": use_line, "character": use_col + 1},
+        })
+        labels = {it.get("label")
+                  for it in (r.get("result") or {}).get("items", [])}
+        check("completion-global-names",
+              {"counter", "global", "bump"}.issubset(labels),
+              f"labels={sorted(labels)[:30]}")
+        r = c.request("textDocument/documentSymbol", {
+            "textDocument": {"uri": glob_uri}})
+        syms = r.get("result")
+        names = {s.get("name") for s in syms} if isinstance(syms, list) else set()
+        check("document-symbols-globals",
+              {"counter", "bump", "main"}.issubset(names), repr(names))
+        c.notify("textDocument/didClose", {"textDocument": {"uri": glob_uri}})
 
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")

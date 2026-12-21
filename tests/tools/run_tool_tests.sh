@@ -259,7 +259,7 @@ d = json.load(open(sys.argv[1]))
 assert d["schema_version"] == 1
 assert d["format"] == "aegir-proof-certificate"
 assert d["compiler_version"] == open("VERSION").read().strip()
-assert d["ir_version"] == 7
+assert d["ir_version"] == 8
 sha = d["ir_sha256"]
 assert isinstance(sha, str) and len(sha) == 64
 assert all(c in "0123456789abcdef" for c in sha)
@@ -787,6 +787,60 @@ AGR
 check_rc fmt-const 0 "$LANG_BIN" fmt "$TMP/constfmt.agr"
 if grep -q 'const MAX: i32 = 1 + 2;' "$TMP/constfmt.agr" && grep -q 'const STEP: i32 = MAX + 1;' "$TMP/constfmt.agr" && "$LANG_BIN" fmt --check "$TMP/constfmt.agr" >/dev/null 2>&1; then pass fmt-const-roundtrip; else fail fmt-const-roundtrip "$(cat "$TMP/constfmt.agr")"; fi
 check_rc lint-block-const 0 "$LANG_BIN" lint tests/conformance/m5/block_constants_scope.agr
+
+# ---------------- module globals/prototypes: imports, parity, fmt, lint ------
+mkdir -p "$TMP/globmod"
+cat > "$TMP/globmod/mod.agr" <<'AGR'
+global MOD_COUNTER: i32 = 5;
+i32 mod_bump(i32 x);
+i32 mod_bump(i32 x) {
+    MOD_COUNTER = MOD_COUNTER + x;
+    return MOD_COUNTER;
+}
+i32 mod_read_entry() {
+    return entry_flag;
+}
+AGR
+cat > "$TMP/globmod/main.agr" <<'AGR'
+import mod;
+global entry_flag: i32 = 9;
+i32 main() {
+    print_i32(MOD_COUNTER); print_nl();
+    print_i32(mod_bump(4)); print_nl();
+    print_i32(mod_read_entry()); print_nl();
+    return 0;
+}
+AGR
+check_rc glob-module-check 0 "$LANG_BIN" check "$TMP/globmod/main.agr"
+check_rc glob-module-run 0 "$LANG_BIN" run "$TMP/globmod/main.agr"
+if printf '5\n9\n9\n' | cmp -s - "$TMP/out"; then pass glob-module-output; else fail glob-module-output "$(cat "$TMP/out")"; fi
+check_rc glob-module-native 0 "$LANG_BIN" build -O2 --no-cache "$TMP/globmod/main.agr" -o "$TMP/globmod/main.bin"
+"$TMP/globmod/main.bin" > "$TMP/globmod/native.out" 2>"$TMP/globmod/native.err" || true
+if printf '5\n9\n9\n' | cmp -s - "$TMP/globmod/native.out"; then pass glob-module-native-output; else fail glob-module-native-output "$(cat "$TMP/globmod/native.out") $(cat "$TMP/globmod/native.err")"; fi
+if "$PYTHON" tools/reference/refinterp.py run "$TMP/globmod/main.agr" > "$TMP/globmod/ref.out" 2>/dev/null &&    printf '5\n9\n9\n' | cmp -s - "$TMP/globmod/ref.out"; then pass glob-module-ref-parity; else fail glob-module-ref-parity "$(cat "$TMP/globmod/ref.out" 2>/dev/null)"; fi
+cat > "$TMP/globmod/dup.agr" <<'AGR'
+import mod;
+global MOD_COUNTER: i32 = 6;
+i32 main() { return 0; }
+AGR
+check_rc glob-module-duplicate 1 "$LANG_BIN" check "$TMP/globmod/dup.agr"
+if grep -q "error\[E0302\]" "$TMP/err"; then pass glob-module-duplicate-code; else fail glob-module-duplicate-code "$(cat "$TMP/err")"; fi
+cat > "$TMP/globfmt.agr" <<'AGR'
+global  counter:i32=1+2;
+i32  add(i32 a,i32 b);
+global flag:bool=true;
+i32  add(i32 a,i32 b){counter+=a;flag=!flag;return counter;}
+i32 main(){print_i32(add(1,2));print_nl();return 0;}
+AGR
+check_rc fmt-globals 0 "$LANG_BIN" fmt "$TMP/globfmt.agr"
+cp "$TMP/globfmt.agr" "$TMP/globfmt1.agr"
+check_rc fmt-globals-idempotent 0 "$LANG_BIN" fmt "$TMP/globfmt.agr"
+if cmp -s "$TMP/globfmt.agr" "$TMP/globfmt1.agr" &&    grep -q 'global counter: i32 = 1 + 2;' "$TMP/globfmt.agr" &&    grep -q 'i32 add(i32 a, i32 b);' "$TMP/globfmt.agr" &&    grep -q 'global flag: bool = true;' "$TMP/globfmt.agr" &&    "$LANG_BIN" fmt --check "$TMP/globfmt.agr" >/dev/null 2>&1; then
+    pass fmt-globals-roundtrip
+else
+    fail fmt-globals-roundtrip "$(cat "$TMP/globfmt.agr")"
+fi
+check_rc lint-globals 0 "$LANG_BIN" lint "$TMP/globfmt.agr"
 
 printf 'i32 main(){i32 n=0;outer:loop{n=n+1;if(n==2){continue outer;}if(n==3){break outer;}}do{n=n+1;}while(n<4);{n=n+1;}while(false){break;}print_i32(n);print_nl();return 0;}\n' > "$TMP/loopfmt.agr"
 check_rc fmt-loop 0 "$LANG_BIN" fmt "$TMP/loopfmt.agr"

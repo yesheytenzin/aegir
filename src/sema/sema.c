@@ -194,6 +194,7 @@ typedef struct Sema {
     InstMap struct_insts;
     InstMap enum_insts;
     InstMap func_insts;
+    DiagCode const_error; /* DIAG_NONE => E0352; E0358 for global initializers */
 } Sema;
 
 typedef struct ConstValue {
@@ -392,6 +393,10 @@ static void *inst_map_get(const InstMap *m, const void *tmpl,
         i = (i + 1u) & mask;
     }
     return NULL;
+}
+
+static DiagCode const_error_code(const Sema *s) {
+    return s->const_error != DIAG_NONE ? s->const_error : E0352;
 }
 
 static const TypeDef *type_def(const Sema *s, TypeId id) {
@@ -1886,7 +1891,21 @@ static bool function_name_exists(const Sema *s, Ident name, size_t upto) {
 }
 
 static bool function_name_any(const Sema *s, Ident name) {
-    return function_name_exists(s, name, s->prog->nfuncs);
+    size_t i;
+    if (function_name_exists(s, name, 0)) {
+        return true;
+    }
+    for (i = 0; i < s->prog->nfuncs; i++) {
+        if (ident_eq(s->prog->funcs[i]->name, name)) {
+            return true;
+        }
+    }
+    for (i = 0; i < s->prog->nprotos; i++) {
+        if (ident_eq(s->prog->protos[i]->name, name)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool builtin_lookup(Ident name, BuiltinId *out_id) {
@@ -1920,15 +1939,100 @@ static ConstDecl *const_lookup(const Sema *s, Ident name) {
     return NULL;
 }
 
-static bool const_name_exists_before(const Sema *s, Ident name, size_t off) {
+static GlobalDecl *global_lookup(const Sema *s, Ident name) {
     size_t i;
-    for (i = 0; i < s->prog->nconsts; i++) {
-        ConstDecl *cd = s->prog->consts[i];
-        if (cd->name_offset < off && ident_eq(cd->name, name)) {
+    for (i = 0; i < s->prog->nglobals; i++) {
+        GlobalDecl *gd = s->prog->globals[i];
+        if (ident_eq(gd->name, name)) {
+            return gd;
+        }
+    }
+    return NULL;
+}
+
+typedef enum TopDeclKind {
+    TD_FUNCTION,
+    TD_PROTOTYPE,
+    TD_EXTERN,
+    TD_CONST,
+    TD_GLOBAL
+} TopDeclKind;
+
+/* Duplicate check over the single top-level value namespace in source/program
+ * offset order. The only permitted shared name is one non-generic body
+ * definition paired with one non-generic prototype. */
+static bool top_decl_conflict(const Sema *s, Ident name, size_t offset,
+                              TopDeclKind kind, bool generic) {
+    size_t i;
+    int n_def = 0;
+    int n_proto = 0;
+    int n_generic = 0;
+    int n_other = 0;
+    for (i = 0; i < BI_COUNT; i++) {
+        if (ident_eq_cstr(name, SEMA_BUILTINS[i].name,
+                          SEMA_BUILTINS[i].name_len)) {
             return true;
         }
     }
-    return false;
+    for (i = 0; i < s->prog->nitems; i++) {
+        TopItem *it = &s->prog->items[i];
+        Ident n;
+        size_t off;
+        if (it->kind == TOP_FUNCTION) {
+            FunctionDecl *fn = (FunctionDecl *)it->ptr;
+            if (fn->is_drop) {
+                continue;
+            }
+            n = fn->name;
+            off = fn->name_offset;
+            if (off >= offset || !ident_eq(n, name)) {
+                continue;
+            }
+            if (fn->is_extern || fn->is_export) {
+                n_other++;
+            } else if (fn->is_prototype) {
+                n_proto++;
+            } else if (fn->is_template) {
+                n_generic++;
+            } else {
+                n_def++;
+            }
+        } else if (it->kind == TOP_PROTOTYPE) {
+            FunctionDecl *fn = (FunctionDecl *)it->ptr;
+            n = fn->name;
+            off = fn->name_offset;
+            if (off >= offset || !ident_eq(n, name)) {
+                continue;
+            }
+            n_proto++;
+        } else if (it->kind == TOP_CONST) {
+            ConstDecl *cd = (ConstDecl *)it->ptr;
+            n = cd->name;
+            off = cd->name_offset;
+            if (off >= offset || !ident_eq(n, name)) {
+                continue;
+            }
+            n_other++;
+        } else if (it->kind == TOP_GLOBAL) {
+            GlobalDecl *gd = (GlobalDecl *)it->ptr;
+            n = gd->name;
+            off = gd->name_offset;
+            if (off >= offset || !ident_eq(n, name)) {
+                continue;
+            }
+            n_other++;
+        }
+    }
+    if (n_other > 0) {
+        return true;
+    }
+    if (kind == TD_PROTOTYPE) {
+        return n_proto > 0 || n_generic > 0 || n_def > 1;
+    }
+    if (kind == TD_FUNCTION && !generic) {
+        return n_def > 0 || n_generic > 0 || n_proto > 1;
+    }
+    return n_def > 0 || n_generic > 0 || n_proto > 0;
 }
 
 static bool eval_const_decl(Sema *s, ConstDecl *cd);
@@ -3399,6 +3503,9 @@ static bool synth_borrow(Sema *s, Expr *e, SType *out) {
                 const_lookup(s, op->u.var.name) != NULL) {
                 diag_set(s->diag, E0405, e->u.borrow.amp_offset,
                          "cannot borrow a constant");
+            } else if (global_lookup(s, op->u.var.name) != NULL) {
+                diag_set(s->diag, E0405, e->u.borrow.amp_offset,
+                         "cannot borrow a global variable");
             } else if (function_name_any(s, op->u.var.name)) {
                 diag_set(s->diag, E0316, op->u.var.name.offset, NULL);
             } else {
@@ -3874,7 +3981,7 @@ static bool synth(Sema *s, Expr *e, SType *out) {
     if (s->const_mode) {
         switch (e->kind) {
         case EX_CALL:
-            diag_set(s->diag, E0352, e->u.call.callee.offset,
+            diag_set(s->diag, const_error_code(s), e->u.call.callee.offset,
                      "function calls are not allowed in constant initializers");
             return false;
         case EX_FIELD:
@@ -3887,12 +3994,12 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         case EX_TRY:
         case EX_MATCH:
         case EX_INTERP:
-            diag_set(s->diag, E0352, e->span.offset,
+            diag_set(s->diag, const_error_code(s), e->span.offset,
                      "expression is not a compile-time constant");
             return false;
         case EX_UNARY:
             if (e->u.unary.op == UNARY_DEREF) {
-                diag_set(s->diag, E0352, e->u.unary.op_offset,
+                diag_set(s->diag, const_error_code(s), e->u.unary.op_offset,
                          "dereference is not a compile-time constant");
                 return false;
             }
@@ -3923,7 +4030,7 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         ScopeEntry *ent = lookup_scope_value(s, e->u.var.name);
         if (ent != NULL && ent->cd == NULL) {
             if (s->const_mode) {
-                diag_set(s->diag, E0352, e->u.var.name.offset,
+                diag_set(s->diag, const_error_code(s), e->u.var.name.offset,
                          "local variable is not a compile-time constant");
                 return false;
             }
@@ -3963,6 +4070,22 @@ static bool synth(Sema *s, Expr *e, SType *out) {
                     return false;
                 }
                 *out = make_real(cd->type_id);
+                return true;
+            }
+        }
+        {
+            GlobalDecl *gd = global_lookup(s, e->u.var.name);
+            if (gd != NULL) {
+                if (s->const_mode) {
+                    diag_set(s->diag, const_error_code(s),
+                             e->u.var.name.offset,
+                             "global variable is not a compile-time constant");
+                    return false;
+                }
+                e->is_global = true;
+                e->global_index = gd->index;
+                set_real(e, gd->type_id);
+                *out = make_real(gd->type_id);
                 return true;
             }
         }
@@ -4199,7 +4322,7 @@ static bool const_eval_binary(Sema *s, BinOp op, size_t off,
     memset(out, 0, sizeof(*out));
     if (op == BIN_AND || op == BIN_OR) {
         if (a->kind != CONST_BOOL || b->kind != CONST_BOOL) {
-            diag_set(s->diag, E0352, off,
+            diag_set(s->diag, const_error_code(s), off,
                      "invalid constant logical operation");
             return false;
         }
@@ -4245,7 +4368,7 @@ static bool const_eval_binary(Sema *s, BinOp op, size_t off,
             return true;
         }
         if (a->kind != CONST_INT || b->kind != CONST_INT) {
-            diag_set(s->diag, E0352, off,
+            diag_set(s->diag, const_error_code(s), off,
                      "invalid constant comparison");
             return false;
         }
@@ -4275,7 +4398,7 @@ static bool const_eval_binary(Sema *s, BinOp op, size_t off,
         return true;
     }
     if (a->kind != CONST_INT || b->kind != CONST_INT) {
-        diag_set(s->diag, E0352, off,
+        diag_set(s->diag, const_error_code(s), off,
                  "invalid constant arithmetic operation");
         return false;
     }
@@ -4301,7 +4424,7 @@ static bool const_eval_binary(Sema *s, BinOp op, size_t off,
         if (const_signed(t)) {
             int64_t k = const_signed_value(t, b->bits);
             if (k < 0 || k >= (int64_t)width) {
-                diag_set(s->diag, E0352, off,
+                diag_set(s->diag, const_error_code(s), off,
                          "constant shift count out of range");
                 return false;
             }
@@ -4309,7 +4432,7 @@ static bool const_eval_binary(Sema *s, BinOp op, size_t off,
         } else {
             count = b->bits & mask;
             if (count >= (uint64_t)width) {
-                diag_set(s->diag, E0352, off,
+                diag_set(s->diag, const_error_code(s), off,
                          "constant shift count out of range");
                 return false;
             }
@@ -4349,12 +4472,12 @@ static bool const_eval_binary(Sema *s, BinOp op, size_t off,
             if (t == TID_I32) {
                 r = x + y;
                 if (r < lo || r > hi) {
-                    diag_set(s->diag, E0352, off,
+                    diag_set(s->diag, const_error_code(s), off,
                              "constant expression overflows");
                     return false;
                 }
             } else if (!checked_add_i64(x, y, &r)) {
-                diag_set(s->diag, E0352, off,
+                diag_set(s->diag, const_error_code(s), off,
                          "constant expression overflows");
                 return false;
             }
@@ -4363,12 +4486,12 @@ static bool const_eval_binary(Sema *s, BinOp op, size_t off,
             if (t == TID_I32) {
                 r = x - y;
                 if (r < lo || r > hi) {
-                    diag_set(s->diag, E0352, off,
+                    diag_set(s->diag, const_error_code(s), off,
                              "constant expression overflows");
                     return false;
                 }
             } else if (!checked_sub_i64(x, y, &r)) {
-                diag_set(s->diag, E0352, off,
+                diag_set(s->diag, const_error_code(s), off,
                          "constant expression overflows");
                 return false;
             }
@@ -4377,24 +4500,24 @@ static bool const_eval_binary(Sema *s, BinOp op, size_t off,
             if (t == TID_I32) {
                 r = x * y;
                 if (r < lo || r > hi) {
-                    diag_set(s->diag, E0352, off,
+                    diag_set(s->diag, const_error_code(s), off,
                              "constant expression overflows");
                     return false;
                 }
             } else if (!checked_mul_i64(x, y, &r)) {
-                diag_set(s->diag, E0352, off,
+                diag_set(s->diag, const_error_code(s), off,
                          "constant expression overflows");
                 return false;
             }
             break;
         case BIN_DIV:
             if (y == 0) {
-                diag_set(s->diag, E0352, off,
+                diag_set(s->diag, const_error_code(s), off,
                          "constant division by zero");
                 return false;
             }
             if (x == lo && y == -1) {
-                diag_set(s->diag, E0352, off,
+                diag_set(s->diag, const_error_code(s), off,
                          "constant expression overflows");
                 return false;
             }
@@ -4402,12 +4525,12 @@ static bool const_eval_binary(Sema *s, BinOp op, size_t off,
             break;
         case BIN_MOD:
             if (y == 0) {
-                diag_set(s->diag, E0352, off,
+                diag_set(s->diag, const_error_code(s), off,
                          "constant modulo by zero");
                 return false;
             }
             if (x == lo && y == -1) {
-                diag_set(s->diag, E0352, off,
+                diag_set(s->diag, const_error_code(s), off,
                          "constant expression overflows");
                 return false;
             }
@@ -4430,7 +4553,7 @@ static bool const_eval_binary(Sema *s, BinOp op, size_t off,
         case BIN_MUL: r = x * y; break;
         case BIN_DIV:
             if (y == 0) {
-                diag_set(s->diag, E0352, off,
+                diag_set(s->diag, const_error_code(s), off,
                          "constant division by zero");
                 return false;
             }
@@ -4438,7 +4561,7 @@ static bool const_eval_binary(Sema *s, BinOp op, size_t off,
             break;
         case BIN_MOD:
             if (y == 0) {
-                diag_set(s->diag, E0352, off,
+                diag_set(s->diag, const_error_code(s), off,
                          "constant modulo by zero");
                 return false;
             }
@@ -4489,7 +4612,7 @@ static bool const_eval_expr(Sema *s, const Expr *e, ConstValue *out) {
         return true;
     case EX_VAR:
         if (!e->is_const) {
-            diag_set(s->diag, E0352, e->u.var.name.offset,
+            diag_set(s->diag, const_error_code(s), e->u.var.name.offset,
                      "expression is not a compile-time constant");
             return false;
         }
@@ -4504,7 +4627,7 @@ static bool const_eval_expr(Sema *s, const Expr *e, ConstValue *out) {
             out->str_len = e->const_str_len;
             return true;
         }
-        diag_set(s->diag, E0352, e->u.var.name.offset,
+        diag_set(s->diag, const_error_code(s), e->u.var.name.offset,
                  "expression is not a compile-time constant");
         return false;
     case EX_GROUP:
@@ -4519,7 +4642,7 @@ static bool const_eval_expr(Sema *s, const Expr *e, ConstValue *out) {
             int64_t x = const_signed_value(t, in.bits);
             int64_t lo = (t == TID_I32) ? (int64_t)INT32_MIN : INT64_MIN;
             if (x == lo) {
-                diag_set(s->diag, E0352, e->u.unary.op_offset,
+                diag_set(s->diag, const_error_code(s), e->u.unary.op_offset,
                          "constant expression overflows");
                 return false;
             }
@@ -4534,7 +4657,7 @@ static bool const_eval_expr(Sema *s, const Expr *e, ConstValue *out) {
             const_set_int(out, t, ~in.bits);
             return true;
         }
-        diag_set(s->diag, E0352, e->u.unary.op_offset,
+        diag_set(s->diag, const_error_code(s), e->u.unary.op_offset,
                  "expression is not a compile-time constant");
         return false;
     }
@@ -4590,7 +4713,7 @@ static bool const_eval_expr(Sema *s, const Expr *e, ConstValue *out) {
                 raw = const_unsigned_value(in.type, in.bits);
             }
         } else {
-            diag_set(s->diag, E0352, e->u.cast.as_offset,
+            diag_set(s->diag, const_error_code(s), e->u.cast.as_offset,
                      "invalid constant cast");
             return false;
         }
@@ -4598,7 +4721,7 @@ static bool const_eval_expr(Sema *s, const Expr *e, ConstValue *out) {
         return true;
     }
     default:
-        diag_set(s->diag, E0352, e->span.offset,
+        diag_set(s->diag, const_error_code(s), e->span.offset,
                  "expression is not a compile-time constant");
         return false;
     }
@@ -4698,7 +4821,6 @@ static bool const_pass(Sema *s) {
     for (i = 0; i < s->prog->nconsts; i++) {
         ConstDecl *cd = s->prog->consts[i];
         TypeKind k;
-        size_t j;
         if (!resolve_type(s, &cd->type, false)) {
             return false;
         }
@@ -4713,15 +4835,10 @@ static bool const_pass(Sema *s) {
             return false;
         }
         cd->type_id = cd->type.resolved;
-        if (function_name_any(s, cd->name)) {
+        if (top_decl_conflict(s, cd->name, cd->name_offset, TD_CONST,
+                              false)) {
             diag_set(s->diag, E0302, cd->name_offset, NULL);
             return false;
-        }
-        for (j = 0; j < i; j++) {
-            if (ident_eq(s->prog->consts[j]->name, cd->name)) {
-                diag_set(s->diag, E0302, cd->name_offset, NULL);
-                return false;
-            }
         }
     }
     for (i = 0; i < s->prog->nconsts; i++) {
@@ -4858,6 +4975,11 @@ static bool contract_prewalk(Sema *s, FunctionDecl *fn, Expr *e,
                 }
                 return true;
             }
+        }
+        if (global_lookup(s, e->u.var.name) != NULL) {
+            diag_set(s->diag, E0333, e->span.offset,
+                     "contract expressions cannot reference mutable globals");
+            return false;
         }
         if (function_clause && fn != NULL) {
             for (pi = 0; pi < fn->nparams; pi++) {
@@ -5156,6 +5278,14 @@ static bool check_var_for_target(Sema *s, Expr *var, TypeId *out_type,
             const_lookup(s, var->u.var.name) != NULL) {
             diag_set(s->diag, E0352, var->u.var.name.offset,
                      "cannot assign to constant");
+        } else if (global_lookup(s, var->u.var.name) != NULL) {
+            GlobalDecl *gd = global_lookup(s, var->u.var.name);
+            var->is_global = true;
+            var->global_index = gd->index;
+            set_real(var, gd->type_id);
+            *out_type = gd->type_id;
+            *out_slot = UINT32_MAX;
+            return true;
         } else if (function_name_any(s, var->u.var.name)) {
             diag_set(s->diag, E0316, var->u.var.name.offset, NULL);
         } else {
@@ -5182,6 +5312,10 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
         uint32_t slot;
         if (!check_var_for_target(s, target, &ty, &slot)) {
             return false;
+        }
+        if (target->is_global) {
+            *out_type = ty;
+            return true;
         }
         if (type_is_ref_id(s, ty)) {
             diag_set(s->diag, E0406, target->span.offset, NULL);
@@ -5234,11 +5368,11 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
                 return false;
             }
         } else {
-            if (s->moved.items[root_slot]) {
+            if (root_slot != UINT32_MAX && s->moved.items[root_slot]) {
                 diag_set(s->diag, E0401, base->u.var.name.offset, NULL);
                 return false;
             }
-            if (has_borrow_any(s, root_slot)) {
+            if (root_slot != UINT32_MAX && has_borrow_any(s, root_slot)) {
                 diag_set(s->diag, E0403, target->span.offset, NULL);
                 return false;
             }
@@ -5392,7 +5526,8 @@ static bool check_assign(Sema *s, Stmt *st) {
                 s, st->u.assign.target->u.unary.operand->resolved_type);
         }
     }
-    if (st->u.assign.target->kind == EX_VAR) {
+    if (st->u.assign.target->kind == EX_VAR &&
+        !st->u.assign.target->is_global) {
         uint32_t slot = st->u.assign.target->local_slot;
         if ((size_t)slot < s->moved.len) {
             s->moved.items[slot] = 0;
@@ -6423,109 +6558,66 @@ static bool check_type_decls(Sema *s) {
     return check_aggregate_cycles(s);
 }
 
-static bool signature_pass(Sema *s) {
-    size_t i;
-    for (i = 0; i < s->prog->nfuncs; i++) {
-        FunctionDecl *fn = s->prog->funcs[i];
-        size_t pi;
-        if (fn->is_template) {
-            if (function_name_exists(s, fn->name, i) ||
-                const_name_exists_before(s, fn->name, fn->name_offset)) {
-                diag_set(s->diag, E0302, fn->name_offset, NULL);
-                return false;
-            }
-            for (pi = 0; pi < fn->nparams; pi++) {
-                size_t pj;
-                for (pj = 0; pj < pi; pj++) {
-                    if (ident_eq(fn->params[pj].name, fn->params[pi].name)) {
-                        diag_set(s->diag, E0313, fn->params[pi].name.offset,
-                                 NULL);
-                        return false;
-                    }
-                }
-            }
-            continue;
+static bool signature_function(Sema *s, FunctionDecl *fn) {
+    size_t pi;
+    if (fn->is_template) {
+        if (top_decl_conflict(s, fn->name, fn->name_offset, TD_FUNCTION,
+                              true)) {
+            diag_set(s->diag, E0302, fn->name_offset, NULL);
+            return false;
         }
-        if (fn->origin != NULL) {
-            continue;
-        }
-        if (fn->is_extern || fn->is_export) {
-            if (fn->abi_len != 1u || fn->abi_data == NULL ||
-                fn->abi_data[0] != (uint8_t)'C') {
-                diag_set(s->diag, E0330, fn->abi_offset, NULL);
-                return false;
-            }
-            if (fn->ret_type.is_ref) {
-                diag_set(s->diag, E0330, fn->ret_type.span.offset, NULL);
-                return false;
-            }
-            if (!resolve_type(s, &fn->ret_type, false)) {
-                return false;
-            }
-            fn->ret_type_id = fn->ret_type.resolved;
-            if (type_kind(s, fn->ret_type_id) != TY_VOID &&
-                !type_is_ffi_safe(s, fn->ret_type_id)) {
-                diag_set(s->diag, E0330, fn->ret_type.base_span.offset,
-                         NULL);
-                return false;
-            }
-            if (function_name_exists(s, fn->name, i) ||
-                const_name_exists_before(s, fn->name, fn->name_offset)) {
-                diag_set(s->diag, E0302, fn->name_offset, NULL);
-                return false;
-            }
-            for (pi = 0; pi < fn->nparams; pi++) {
-                Param *pm = &fn->params[pi];
-                size_t pj;
-                if (pm->type.is_ref) {
-                    diag_set(s->diag, E0330, pm->type.span.offset, NULL);
-                    return false;
-                }
-                if (!resolve_type(s, &pm->type, false)) {
-                    return false;
-                }
-                if (type_kind(s, pm->type.resolved) == TY_VOID ||
-                    !type_is_ffi_safe(s, pm->type.resolved)) {
-                    diag_set(s->diag, E0330, pm->type.base_span.offset,
+        for (pi = 0; pi < fn->nparams; pi++) {
+            size_t pj;
+            for (pj = 0; pj < pi; pj++) {
+                if (ident_eq(fn->params[pj].name, fn->params[pi].name)) {
+                    diag_set(s->diag, E0313, fn->params[pi].name.offset,
                              NULL);
                     return false;
                 }
-                for (pj = 0; pj < pi; pj++) {
-                    if (ident_eq(fn->params[pj].name, pm->name)) {
-                        diag_set(s->diag, E0313, pm->name.offset, NULL);
-                        return false;
-                    }
-                }
-            }
-            if (fn->is_extern) {
-                fn->local_count = (uint32_t)fn->nparams;
-                continue;
-            }
-            if (ident_eq_cstr(fn->name, "main", 4)) {
-                diag_set(s->diag, E0315, fn->name_offset,
-                         "main cannot be exported");
-                return false;
             }
         }
-        if (!resolve_type(s, &fn->ret_type, true)) {
+        return true;
+    }
+    if (fn->origin != NULL) {
+        return true;
+    }
+    if (fn->is_extern || fn->is_export) {
+        if (fn->abi_len != 1u || fn->abi_data == NULL ||
+            fn->abi_data[0] != (uint8_t)'C') {
+            diag_set(s->diag, E0330, fn->abi_offset, NULL);
+            return false;
+        }
+        if (fn->ret_type.is_ref) {
+            diag_set(s->diag, E0330, fn->ret_type.span.offset, NULL);
+            return false;
+        }
+        if (!resolve_type(s, &fn->ret_type, false)) {
             return false;
         }
         fn->ret_type_id = fn->ret_type.resolved;
-        if ((!fn->is_drop && function_name_exists(s, fn->name, i)) ||
-            (!fn->is_drop &&
-             const_name_exists_before(s, fn->name, fn->name_offset))) {
+        if (type_kind(s, fn->ret_type_id) != TY_VOID &&
+            !type_is_ffi_safe(s, fn->ret_type_id)) {
+            diag_set(s->diag, E0330, fn->ret_type.base_span.offset, NULL);
+            return false;
+        }
+        if (top_decl_conflict(s, fn->name, fn->name_offset, TD_EXTERN,
+                              false)) {
             diag_set(s->diag, E0302, fn->name_offset, NULL);
             return false;
         }
         for (pi = 0; pi < fn->nparams; pi++) {
             Param *pm = &fn->params[pi];
             size_t pj;
-            if (!resolve_type(s, &pm->type, true)) {
+            if (pm->type.is_ref) {
+                diag_set(s->diag, E0330, pm->type.span.offset, NULL);
                 return false;
             }
-            if (!pm->type.is_ref &&
-                type_kind(s, pm->type.resolved) == TY_VOID) {
-                diag_set(s->diag, E0319, pm->type.span.offset, NULL);
+            if (!resolve_type(s, &pm->type, false)) {
+                return false;
+            }
+            if (type_kind(s, pm->type.resolved) == TY_VOID ||
+                !type_is_ffi_safe(s, pm->type.resolved)) {
+                diag_set(s->diag, E0330, pm->type.base_span.offset, NULL);
                 return false;
             }
             for (pj = 0; pj < pi; pj++) {
@@ -6535,32 +6627,236 @@ static bool signature_pass(Sema *s) {
                 }
             }
         }
-        if (fn->is_drop) {
-            StructDecl *sd;
-            TypeId pty;
-            if (fn->nparams != 1 || fn->ret_type_id != TID_VOID ||
-                fn->params[0].type.is_ref) {
-                diag_set(s->diag, E0349, fn->drop_type_offset, NULL);
+        if (fn->is_extern) {
+            fn->local_count = (uint32_t)fn->nparams;
+            return true;
+        }
+        if (ident_eq_cstr(fn->name, "main", 4)) {
+            diag_set(s->diag, E0315, fn->name_offset,
+                     "main cannot be exported");
+            return false;
+        }
+    }
+    if (!resolve_type(s, &fn->ret_type, true)) {
+        return false;
+    }
+    fn->ret_type_id = fn->ret_type.resolved;
+    if (!fn->is_drop &&
+        top_decl_conflict(s, fn->name, fn->name_offset, TD_FUNCTION, false)) {
+        diag_set(s->diag, E0302, fn->name_offset, NULL);
+        return false;
+    }
+    for (pi = 0; pi < fn->nparams; pi++) {
+        Param *pm = &fn->params[pi];
+        size_t pj;
+        if (!resolve_type(s, &pm->type, true)) {
+            return false;
+        }
+        if (!pm->type.is_ref &&
+            type_kind(s, pm->type.resolved) == TY_VOID) {
+            diag_set(s->diag, E0319, pm->type.span.offset, NULL);
+            return false;
+        }
+        for (pj = 0; pj < pi; pj++) {
+            if (ident_eq(fn->params[pj].name, pm->name)) {
+                diag_set(s->diag, E0313, pm->name.offset, NULL);
                 return false;
             }
-            pty = fn->params[0].type.resolved;
-            if (type_kind(s, pty) != TY_STRUCT) {
-                diag_set(s->diag, E0349, fn->drop_type_offset,
-                         "drop target must be a struct type");
+        }
+    }
+    if (fn->is_drop) {
+        StructDecl *sd;
+        TypeId pty;
+        if (fn->nparams != 1 || fn->ret_type_id != TID_VOID ||
+            fn->params[0].type.is_ref) {
+            diag_set(s->diag, E0349, fn->drop_type_offset, NULL);
+            return false;
+        }
+        pty = fn->params[0].type.resolved;
+        if (type_kind(s, pty) != TY_STRUCT) {
+            diag_set(s->diag, E0349, fn->drop_type_offset,
+                     "drop target must be a struct type");
+            return false;
+        }
+        sd = s->prog->types[pty].st;
+        if (sd == NULL || sd->origin != NULL || sd->ntype_params > 0) {
+            diag_set(s->diag, E0349, fn->drop_type_offset,
+                     "drop target must be a non-generic struct");
+            return false;
+        }
+        if (sd->drop_fn != NULL) {
+            diag_set(s->diag, E0349, fn->drop_type_offset,
+                     "duplicate drop declaration");
+            return false;
+        }
+        sd->drop_fn = fn;
+    }
+    return true;
+}
+
+static bool signature_prototype(Sema *s, FunctionDecl *fn) {
+    size_t pi;
+    if (fn->ntype_params > 0) {
+        diag_set(s->diag, E0359, fn->name_offset,
+                 "function prototypes cannot be generic");
+        return false;
+    }
+    if (fn->nclauses > 0) {
+        diag_set(s->diag, E0359, fn->name_offset,
+                 "function prototypes cannot have contract clauses");
+        return false;
+    }
+    if (!resolve_type(s, &fn->ret_type, true)) {
+        return false;
+    }
+    fn->ret_type_id = fn->ret_type.resolved;
+    if (top_decl_conflict(s, fn->name, fn->name_offset, TD_PROTOTYPE,
+                          false)) {
+        diag_set(s->diag, E0302, fn->name_offset, NULL);
+        return false;
+    }
+    for (pi = 0; pi < fn->nparams; pi++) {
+        Param *pm = &fn->params[pi];
+        size_t pj;
+        if (!resolve_type(s, &pm->type, true)) {
+            return false;
+        }
+        if (!pm->type.is_ref &&
+            type_kind(s, pm->type.resolved) == TY_VOID) {
+            diag_set(s->diag, E0319, pm->type.span.offset, NULL);
+            return false;
+        }
+        for (pj = 0; pj < pi; pj++) {
+            if (ident_eq(fn->params[pj].name, pm->name)) {
+                diag_set(s->diag, E0313, pm->name.offset, NULL);
                 return false;
             }
-            sd = s->prog->types[pty].st;
-            if (sd == NULL || sd->origin != NULL || sd->ntype_params > 0) {
-                diag_set(s->diag, E0349, fn->drop_type_offset,
-                         "drop target must be a non-generic struct");
+        }
+    }
+    return true;
+}
+
+static bool signature_pass(Sema *s) {
+    size_t i;
+    for (i = 0; i < s->prog->nitems; i++) {
+        TopItem *it = &s->prog->items[i];
+        if (it->kind == TOP_PROTOTYPE) {
+            if (!signature_prototype(s, (FunctionDecl *)it->ptr)) {
                 return false;
             }
-            if (sd->drop_fn != NULL) {
-                diag_set(s->diag, E0349, fn->drop_type_offset,
-                         "duplicate drop declaration");
+        } else if (it->kind == TOP_FUNCTION) {
+            if (!signature_function(s, (FunctionDecl *)it->ptr)) {
                 return false;
             }
-            sd->drop_fn = fn;
+        }
+    }
+    return true;
+}
+
+static bool prototype_match_pass(Sema *s) {
+    size_t i;
+    for (i = 0; i < s->prog->nprotos; i++) {
+        FunctionDecl *pr = s->prog->protos[i];
+        FunctionDecl *def = NULL;
+        size_t j;
+        size_t pi;
+        for (j = 0; j < s->prog->nfuncs; j++) {
+            FunctionDecl *fn = s->prog->funcs[j];
+            if (fn->origin != NULL || fn->is_template || fn->is_extern ||
+                fn->is_export || fn->is_drop || fn->body == NULL) {
+                continue;
+            }
+            if (ident_eq(fn->name, pr->name)) {
+                def = fn;
+                break;
+            }
+        }
+        if (def == NULL) {
+            diag_set(s->diag, E0359, pr->name_offset,
+                     "prototype has no matching definition");
+            return false;
+        }
+        if (pr->ret_type_id != def->ret_type_id ||
+            pr->nparams != def->nparams) {
+            diag_set(s->diag, E0359, pr->name_offset,
+                     "prototype does not match definition");
+            return false;
+        }
+        for (pi = 0; pi < pr->nparams; pi++) {
+            if (pr->params[pi].type.resolved !=
+                def->params[pi].type.resolved) {
+                diag_set(s->diag, E0359, pr->name_offset,
+                         "prototype does not match definition");
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool global_pass(Sema *s) {
+    size_t i;
+    for (i = 0; i < s->prog->nglobals; i++) {
+        GlobalDecl *gd = s->prog->globals[i];
+        TypeKind k;
+        if (!resolve_type(s, &gd->type, false)) {
+            return false;
+        }
+        gd->type_id = gd->type.resolved;
+        k = type_kind(s, gd->type_id);
+        if (k == TY_VOID) {
+            diag_set(s->diag, E0319, gd->type.span.offset, NULL);
+            return false;
+        }
+        if (!(k == TY_BOOL || typekind_is_integer(k))) {
+            diag_set(s->diag, E0358, gd->type.span.offset,
+                     "global type must be bool or integer");
+            return false;
+        }
+        if (top_decl_conflict(s, gd->name, gd->name_offset, TD_GLOBAL,
+                              false)) {
+            diag_set(s->diag, E0302, gd->name_offset, NULL);
+            return false;
+        }
+    }
+    for (i = 0; i < s->prog->nglobals; i++) {
+        GlobalDecl *gd = s->prog->globals[i];
+        ConstValue val;
+        bool old_mode = s->const_mode;
+        DiagCode old_error = s->const_error;
+        bool ok;
+        memset(&val, 0, sizeof(val));
+        s->const_mode = true;
+        s->const_error = E0358;
+        s->const_depth++;
+        ok = check_expr(s, gd->init, gd->type_id, E0304, SIZE_MAX) &&
+             const_eval_expr(s, gd->init, &val);
+        s->const_depth--;
+        s->const_mode = old_mode;
+        s->const_error = old_error;
+        if (!ok) {
+            return false;
+        }
+        if (val.kind != CONST_BOOL && val.kind != CONST_INT) {
+            diag_set(s->diag, E0358, gd->init->span.offset,
+                     "global initializer is not a compile-time constant");
+            return false;
+        }
+        gd->value_kind = val.kind;
+        if (val.kind == CONST_BOOL) {
+            gd->bool_value = val.b;
+        } else if (const_signed(gd->type_id)) {
+            int64_t x = const_signed_value(gd->type_id, val.bits);
+            if (x < 0) {
+                gd->int_neg = true;
+                gd->int_mag = (uint64_t)(-(x + 1)) + 1u;
+            } else {
+                gd->int_neg = false;
+                gd->int_mag = (uint64_t)x;
+            }
+        } else {
+            gd->int_neg = false;
+            gd->int_mag = const_unsigned_value(gd->type_id, val.bits);
         }
     }
     return true;
@@ -6794,7 +7090,13 @@ static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
     if (!signature_pass(&s)) {
         return false;
     }
+    if (!prototype_match_pass(&s)) {
+        return false;
+    }
     if (!const_pass(&s)) {
+        return false;
+    }
+    if (!global_pass(&s)) {
         return false;
     }
     if (!drop_restrictions_check(&s)) {

@@ -1,0 +1,4 @@
+// test: e0303_global_unknown_type
+// expect-error: E0303
+global x: Missing = 0;
+i32 main() { return 0; }

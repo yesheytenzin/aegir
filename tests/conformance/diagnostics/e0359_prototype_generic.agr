@@ -1,0 +1,4 @@
+// test: e0359_prototype_generic
+// expect-error: E0359
+i32 f[T]();
+i32 main() { return 0; }

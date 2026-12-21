@@ -15,7 +15,7 @@ under the existing design-review process.
 ## Current baseline
 
 Aegir M5 has a working lexer/parser/sema pipeline, typed IR and verifier,
-bytecode v7 VM, native C backend (`cc -O2`), runtime ABI v5, contracts and
+bytecode v8 VM, native C backend (`cc -O2`), runtime ABI v5, contracts and
 `lang verify`, deterministic formatting/linting/fix/LSP/tooling, source
 packages with lock/vendor/offline/cache plus per-package interfaces/artifacts,
 a self-hosting subset compiler with a stage0→stage1→stage2/3 fixpoint, and a
@@ -25,15 +25,17 @@ Known production gaps from the M5 evaluation:
 
 - Version `0.6.0-m5` is pre-1.0 with no cross-milestone source guarantees.
 - Deferred language surface includes `i8`/`i16`/`u8`/`u16`, `usize`/`isize`,
-  mutable globals and non-extern prototypes (immutable module-scope and
-  block-scope constants are accepted), reference fields/payloads and aggregate
-  reference storage, printf-style format macros/specifiers, refinement types,
-  generic concurrency payloads, async/M:N, and traits/interfaces
+  runtime-initialized/non-scalar mutable globals and generic/contract-bearing
+  prototypes (explicit atomic scalar globals and signature-only non-extern
+  prototypes are accepted), reference fields/payloads and aggregate reference
+  storage, printf-style format macros/specifiers, refinement types, generic
+  concurrency payloads, async/M:N, and traits/interfaces
   (compound/bitwise/shift assignment, integer bitwise/shift operators,
   IEEE-754 `f32`/`f64`, `Result` `?`, `unchecked`, `@repr(c)`/C exports,
   RAII drop/guards, `loop`/`do ... while`/labeled control flow, `defer`,
-  `for` loop contracts, match expressions/patterns/guards, and `str`
-  indexing/ordering are accepted; `goto` remains deferred).
+  `for` loop contracts, match expressions/patterns/guards, `str`
+  indexing/ordering, and `$"..."` string interpolation are accepted; `goto`
+  remains deferred).
 - FFI supports value-only `extern "C"` calls plus `@repr(c)`, C→Aegir exports,
   generated headers, and compiled C interop; pointer/string/slice mapping,
   callbacks, and ownership/allocator transfer remain missing.
@@ -176,9 +178,11 @@ enforces the production targets and is wired into `make gate` and CI.
 boundaries, `Result` `?`, lexically scoped reference locals, non-escaping
 reference returns from reference parameters (`E0408`), recursive `Send`/
 aggregate-cycle checks, `@repr(c)`/C exports/headers, RAII `MutexGuard`,
-`loop`/`do ... while`/labeled control flow, match expressions/patterns/guards,
-string indexing/ordering comparisons, and module/block-scope constants are
-implemented and tested. Reference fields/payloads and aggregate reference
+`loop`/`do ... while`/labeled control flow, `defer` and `for` loop contracts,
+match expressions/patterns/guards, string indexing/ordering comparisons and
+interpolation, module/block-scope constants, and explicit sequentially
+consistent atomic scalar module globals with signature-only non-extern
+prototypes are implemented and tested. Reference fields/payloads and aggregate reference
 storage, generic constraints/traits, pointer/string/callback FFI and ownership
 transfer, generic concurrency payloads/scoped threads, and parts of the
 soundness/mutation campaign remain open.
@@ -316,10 +320,12 @@ without claiming completion:
   enums and exhaustive `match`, value-only `extern "C"`, `spawn`/`Thread`/
   `join`/`detach`, `drop`/`unchecked`, compound assignment, lexically scoped
   reference locals, non-escaping reference returns, borrow/lifetime and
-  move-state conflict checks (`E0401`–`E0408`), dereference reads/writes, and
-  host diagnostic codes/spans for detected errors; parity tests cover host
-  output/exit status, trap codes, extern C helper interop, negative rejection,
-  diagnostics, determinism, and stage1/stage2 byte-identical C;
+  move-state conflict checks (`E0401`–`E0408`), dereference reads/writes,
+  host-accepts rejection for `defer`/`for` contracts and restricted
+  globals/prototypes, and host diagnostic codes/spans for detected errors;
+  parity tests cover host output/exit status, trap codes, extern C helper
+  interop, negative rejection, diagnostics, determinism, and stage1/stage2
+  byte-identical C;
   stage1/stage2/stage3 fixpoint and stage2/stage3 binary equality remain
   enforced. Host retirement criteria (1), (2), and (4) remain unmet
   (generics/prelude/collections, reference fields/payloads and aggregate

@@ -25,10 +25,12 @@ module.exports = grammar({
 
     top_decl: $ => choice($.function_decl, $.extern_decl,
                          $.struct_decl, $.enum_decl, $.drop_decl,
-                         $.const_decl),
+                         $.const_decl, $.global_decl),
 
     const_decl: $ => seq("const", $.identifier, ":", $.type, "=",
                          $._expression, ";"),
+    global_decl: $ => seq("global", $.identifier, ":", $.type, "=",
+                          $._expression, ";"),
 
     extern_decl: $ => seq("extern", $.string_literal, $.type, $.identifier,
                           "(", optional($.param_list), ")",
@@ -54,7 +56,8 @@ module.exports = grammar({
 
     function_decl: $ => seq($.type, $.identifier, optional($.generic_params),
                             "(", optional($.param_list), ")",
-                            repeat($.contract_clause), $.block),
+                            repeat($.contract_clause),
+                            choice($.block, ";")),
     contract_clause: $ => seq(choice("requires", "ensures"),
                               $._expression, ";"),
     param_list: $ => seq($.param, repeat(seq(",", $.param))),

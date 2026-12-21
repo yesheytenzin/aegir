@@ -1,7 +1,7 @@
 # Aegir M5 compiler pipeline
 
 This page explains how an M5 `.agr` source file (or package) becomes observable
-program behavior: the stages, module boundaries, IR/bytecode v7, native C
+program behavior: the stages, module boundaries, IR/bytecode v8, native C
 backend, runtime, toolkit, and caching. The normative details live in
 [`spec/runtime.md`](../../spec/runtime.md) §12,
 [`spec/modules.md`](../../spec/modules.md) §14,
@@ -32,7 +32,7 @@ entry .agr or lang.toml
   │  stdlib/prelude auto-import; entry-relative / stdlib / dependency roots
   │  cycle detection (E0340), missing (E0341), per-module parse+sema into
   │  one shared Program (single namespace; duplicates E0302)
-  ├─ [lexer/lexer] bytes → tokens (39 keywords, [ ] :: import for loop do defer drop unchecked const f32 f64)
+  ├─ [lexer/lexer] bytes → tokens (40 keywords, [ ] :: import for loop do defer drop unchecked const global f32 f64)
   ├─ [parser/parser] tokens → AST (arrays, generics, for, strings, assert)
   └─ [sema/sema] types/builtins (43), generics monomorphization (E0342),
                  arrays (E0343/E0344), calls/control flow/contracts (E0333),
@@ -57,11 +57,11 @@ tables are built with `memchr` and a single exact allocation (retaining
 BOM/CRLF/trailing-newline positions). Phase 3 item 3 still tracks parser/lexer
 throughput, arena/interner churn, and generic body-clone/typecheck caching.
 
-## IR, optimizer, bytecode v7
+## IR, optimizer, bytecode v8
 
 ```text
 typed AST
-  [ir/lower]   → BcModule v7 (type table incl. Option/Result/generic instances
+  [ir/lower]   → BcModule v8 (type table incl. Option/Result/generic instances, globals table
                  and array types, function name table, module/block constants folded to literals, globals,
                  line/column tables, contract check descriptors, extern decls,
                  string/buffer/array/layout metadata)
@@ -72,8 +72,8 @@ typed AST
   [ir/verify]  → module invariants: function/type indices, CFG targets,
                  abstract stack, local/field indices, string/type refs, call
                  arity/type signatures, extern/contract shapes
-  [ir/bytecode] → deterministic encoder/decoder/disassembler (`AGRM`, v7);
-                 decode is bounds-checked/total; disassembly `ir version 7`
+  [ir/bytecode] → deterministic encoder/decoder/disassembler (`AGRM`, v8);
+                 decode is bounds-checked/total; disassembly `ir version 8`
 ```
 
 `lang check` stops after sema. `lang run` builds/verifies the module and runs
@@ -134,7 +134,7 @@ primitives, threads/channels/mutex/atomics, and float/add IEEE helpers, and trap
 ## Tests and gates
 
 * `make unit` — host unit tests (including manifest/lock/SHA-256/LSP/frontend
-  helpers, bytecode v7, optimizer, solver).
+  helpers, bytecode v8, optimizer, solver).
 * `make spec-check` — feature/grammar/keyword/builtin/diagnostic/trap/warning
   budgets, docs anchors, deferred probes, docs-mode check.
 * `make CONFIG=<cfg> test` — spec-check, VM/reference/native parity, FFI,

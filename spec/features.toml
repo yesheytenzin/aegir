@@ -78,7 +78,7 @@ status = "accepted"
 
 [[feature]]
 id = "lex.keywords"
-summary = "39 reserved keywords: 12 type names (including f32/f64), true/false, if/else/while/for/loop/do/defer/return/break/continue, struct/enum/match/mut/as, extern/spawn, requires/ensures/invariant/decreases, import, drop/unchecked, const"
+summary = "40 reserved keywords: 12 type names (including f32/f64), true/false, if/else/while/for/loop/do/defer/return/break/continue, struct/enum/match/mut/as, extern/spawn, requires/ensures/invariant/decreases, import, drop/unchecked, const, global"
 spec = ["01.5"]
 grammar_rules = ["builtin_type", "bool_literal"]
 tests = ["tests/conformance/syntax/keywords.agr"]
@@ -819,10 +819,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0204"
-summary = "Declaration not allowed here (global var, prototype, nested function, unbraced body decl)"
+summary = "Declaration not allowed here (global variable syntax, nested function/prototype, unbraced body declaration)"
 spec = ["09.2", "02.7"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0204_declaration_placement.agr", "tests/conformance/diagnostics/e0204_nested_function.agr", "tests/conformance/diagnostics/e0204_prototype.agr", "tests/conformance/diagnostics/e0204_unbraced_decl.agr", "tests/conformance/diagnostics/e0204_block_const_unbraced.agr"]
+tests = ["tests/conformance/diagnostics/e0204_declaration_placement.agr", "tests/conformance/diagnostics/e0204_nested_function.agr", "tests/conformance/diagnostics/e0204_prototype.agr", "tests/conformance/diagnostics/e0204_unbraced_decl.agr", "tests/conformance/diagnostics/e0204_block_const_unbraced.agr", "tests/conformance/diagnostics/e0204_global_block.agr"]
 status = "accepted"
 
 [[feature]]
@@ -846,7 +846,7 @@ id = "diag.E0302"
 summary = "Duplicate declaration in same scope or duplicate top-level function/builtin name"
 spec = ["09.2", "03.6"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0302_duplicate_declaration.agr", "tests/conformance/diagnostics/e0302_builtin_redeclare.agr", "tests/conformance/diagnostics/e0302_duplicate_function.agr", "tests/conformance/diagnostics/e0302_duplicate_type.agr", "tests/conformance/diagnostics/e0302_duplicate_field.agr", "tests/conformance/diagnostics/e0302_duplicate_literal_field.agr", "tests/conformance/diagnostics/e0302_const_duplicate.agr", "tests/conformance/diagnostics/e0302_block_const_duplicate.agr", "tests/conformance/diagnostics/e0302_duplicate_match_binding.agr"]
+tests = ["tests/conformance/diagnostics/e0302_duplicate_declaration.agr", "tests/conformance/diagnostics/e0302_builtin_redeclare.agr", "tests/conformance/diagnostics/e0302_duplicate_function.agr", "tests/conformance/diagnostics/e0302_duplicate_type.agr", "tests/conformance/diagnostics/e0302_duplicate_field.agr", "tests/conformance/diagnostics/e0302_duplicate_literal_field.agr", "tests/conformance/diagnostics/e0302_const_duplicate.agr", "tests/conformance/diagnostics/e0302_block_const_duplicate.agr", "tests/conformance/diagnostics/e0302_duplicate_match_binding.agr", "tests/conformance/diagnostics/e0302_global_duplicate.agr", "tests/conformance/diagnostics/e0302_global_const_duplicate.agr", "tests/conformance/diagnostics/e0302_prototype_duplicate.agr"]
 status = "accepted"
 
 [[feature]]
@@ -854,7 +854,7 @@ id = "diag.E0303"
 summary = "Unknown type name"
 spec = ["09.2", "03.5"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0303_unknown_type.agr", "tests/conformance/diagnostics/e0303_const_unknown_type.agr"]
+tests = ["tests/conformance/diagnostics/e0303_unknown_type.agr", "tests/conformance/diagnostics/e0303_const_unknown_type.agr", "tests/conformance/diagnostics/e0303_global_unknown_type.agr"]
 status = "accepted"
 
 [[feature]]
@@ -862,7 +862,7 @@ id = "diag.E0304"
 summary = "Initializer type mismatch"
 spec = ["09.2", "03.4"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0304_initializer_mismatch.agr", "tests/conformance/diagnostics/e0304_const_mismatch.agr", "tests/conformance/diagnostics/e0304_float_int_initializer.agr", "tests/conformance/diagnostics/e0304_float_from_int_initializer.agr", "tests/conformance/diagnostics/e0304_block_const_mismatch.agr"]
+tests = ["tests/conformance/diagnostics/e0304_initializer_mismatch.agr", "tests/conformance/diagnostics/e0304_const_mismatch.agr", "tests/conformance/diagnostics/e0304_float_int_initializer.agr", "tests/conformance/diagnostics/e0304_float_from_int_initializer.agr", "tests/conformance/diagnostics/e0304_block_const_mismatch.agr", "tests/conformance/diagnostics/e0304_global_mismatch.agr"]
 status = "accepted"
 
 [[feature]]
@@ -966,7 +966,7 @@ id = "diag.E0317"
 summary = "Integer literal out of range for its contextual type"
 spec = ["09.2", "03.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0317_literal_out_of_range.agr", "tests/conformance/diagnostics/e0317_neg_literal_range.agr", "tests/conformance/diagnostics/e0317_const_range.agr", "tests/conformance/diagnostics/e0317_block_const_range.agr", "tests/conformance/diagnostics/e0317_match_pattern_range.agr", "tests/conformance/diagnostics/e0317_interpolation_literal.agr"]
+tests = ["tests/conformance/diagnostics/e0317_literal_out_of_range.agr", "tests/conformance/diagnostics/e0317_neg_literal_range.agr", "tests/conformance/diagnostics/e0317_const_range.agr", "tests/conformance/diagnostics/e0317_block_const_range.agr", "tests/conformance/diagnostics/e0317_match_pattern_range.agr", "tests/conformance/diagnostics/e0317_interpolation_literal.agr", "tests/conformance/diagnostics/e0317_global_range.agr"]
 status = "accepted"
 
 [[feature]]
@@ -982,7 +982,7 @@ id = "diag.E0319"
 summary = "void used as local or parameter type"
 spec = ["09.2", "03.5"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0319_void_type_use.agr", "tests/conformance/diagnostics/e0319_void_param.agr", "tests/conformance/diagnostics/e0319_void_field.agr", "tests/conformance/diagnostics/e0319_const_void.agr", "tests/conformance/diagnostics/e0319_block_const_void.agr"]
+tests = ["tests/conformance/diagnostics/e0319_void_type_use.agr", "tests/conformance/diagnostics/e0319_void_param.agr", "tests/conformance/diagnostics/e0319_void_field.agr", "tests/conformance/diagnostics/e0319_const_void.agr", "tests/conformance/diagnostics/e0319_block_const_void.agr", "tests/conformance/diagnostics/e0319_global_void.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1046,7 +1046,7 @@ id = "diag.E0327"
 summary = "Reference type outside parameter, local, or return type position"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0327_reference_type_location.agr", "tests/conformance/diagnostics/e0327_payload_ref.agr", "tests/conformance/diagnostics/e0327_const_ref.agr", "tests/conformance/diagnostics/e0327_block_const_ref.agr"]
+tests = ["tests/conformance/diagnostics/e0327_reference_type_location.agr", "tests/conformance/diagnostics/e0327_payload_ref.agr", "tests/conformance/diagnostics/e0327_const_ref.agr", "tests/conformance/diagnostics/e0327_block_const_ref.agr", "tests/conformance/diagnostics/e0327_global_ref.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1102,7 +1102,7 @@ id = "diag.E0405"
 summary = "Invalid borrow target"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0405_invalid_borrow_target.agr", "tests/conformance/diagnostics/e0405_borrow_ref_param.agr", "tests/conformance/diagnostics/e0405_const_borrow.agr", "tests/conformance/diagnostics/e0405_block_const_borrow.agr"]
+tests = ["tests/conformance/diagnostics/e0405_invalid_borrow_target.agr", "tests/conformance/diagnostics/e0405_borrow_ref_param.agr", "tests/conformance/diagnostics/e0405_const_borrow.agr", "tests/conformance/diagnostics/e0405_block_const_borrow.agr", "tests/conformance/diagnostics/e0405_global_borrow.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1192,7 +1192,7 @@ id = "diag.E0333"
 summary = "Invalid contract expression, scope, or type"
 spec = ["13.5", "13.2", "13.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0333_contract_call.agr", "tests/conformance/diagnostics/e0333_contract_result_requires.agr", "tests/conformance/diagnostics/e0333_contract_decreases_bool.agr", "tests/conformance/diagnostics/e0333_contract_unknown_loop.agr", "tests/conformance/diagnostics/e0333_float_contract.agr", "tests/conformance/diagnostics/e0333_block_const_contract.agr", "tests/conformance/diagnostics/e0333_interpolation_contract.agr", "tests/conformance/diagnostics/e0333_for_decreases_bool.agr", "tests/conformance/diagnostics/e0333_for_contract_scope.agr"]
+tests = ["tests/conformance/diagnostics/e0333_contract_call.agr", "tests/conformance/diagnostics/e0333_contract_result_requires.agr", "tests/conformance/diagnostics/e0333_contract_decreases_bool.agr", "tests/conformance/diagnostics/e0333_contract_unknown_loop.agr", "tests/conformance/diagnostics/e0333_float_contract.agr", "tests/conformance/diagnostics/e0333_block_const_contract.agr", "tests/conformance/diagnostics/e0333_interpolation_contract.agr", "tests/conformance/diagnostics/e0333_for_decreases_bool.agr", "tests/conformance/diagnostics/e0333_for_contract_scope.agr", "tests/conformance/diagnostics/e0333_global_contract.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1967,20 +1967,71 @@ spec = ["06.13", "04.21", "03.19", "03.6", "14.1"]
 grammar_rules = []
 tests = ["tests/conformance/m5/constants_basic.agr", "tests/conformance/m5/block_constants_basic.agr", "tests/conformance/m5/block_constants_scope.agr", "tests/conformance/diagnostics/e0352_const_non_constant.agr", "tests/conformance/diagnostics/e0352_const_cycle.agr", "tests/conformance/diagnostics/e0352_const_overflow.agr", "tests/conformance/diagnostics/e0352_const_divzero.agr", "tests/conformance/diagnostics/e0352_const_assign.agr", "tests/conformance/diagnostics/e0352_const_type.agr", "tests/conformance/diagnostics/e0405_const_borrow.agr", "tests/conformance/diagnostics/e0352_block_const_non_constant.agr", "tests/conformance/diagnostics/e0352_block_const_cycle.agr", "tests/conformance/diagnostics/e0352_block_const_overflow.agr", "tests/conformance/diagnostics/e0352_block_const_divzero.agr", "tests/conformance/diagnostics/e0352_block_const_assign.agr", "tests/conformance/diagnostics/e0352_block_const_type.agr", "tests/conformance/diagnostics/e0301_block_const_forward.agr", "tests/conformance/diagnostics/e0302_block_const_duplicate.agr", "tests/conformance/diagnostics/e0304_block_const_mismatch.agr", "tests/conformance/diagnostics/e0317_block_const_range.agr", "tests/conformance/diagnostics/e0319_block_const_void.agr", "tests/conformance/diagnostics/e0327_block_const_ref.agr", "tests/conformance/diagnostics/e0329_block_const_deref.agr", "tests/conformance/diagnostics/e0333_block_const_contract.agr", "tests/conformance/diagnostics/e0405_block_const_borrow.agr"]
 status = "accepted"
-note = "Module import/duplicate/forward-reference visibility, module and block constant parity, formatter round-trip, LSP hover/definition/completion, lint walkers, and package interface invalidation are covered by tests/tools/run_tool_tests.sh constants cases, tests/lsp/run_lsp_tests.py, and tests/unit/test_core.c; mutable globals and non-extern prototypes remain deferred."
+note = "Module import/duplicate/forward-reference visibility and constant parity, formatter round-trip, LSP hover/definition/completion, lint walkers, and package interface invalidation are covered by tests/tools/run_tool_tests.sh constants cases, tests/lsp/run_lsp_tests.py, and tests/unit/test_core.c. Mutable globals/prototypes are accepted with restricted semantics in semantics.global_vars/semantics.prototypes; advanced global initializers/types and generic/contract prototypes remain deferred (deferred.globals_ext)."
 
 [[feature]]
 id = "diag.E0352"
 summary = "Invalid module or block-scope constant declaration or use (non-constant initializer, cycle, unsupported constant type, compile-time trap, assignment to constant)"
 spec = ["09.2", "06.13", "04.21", "03.19"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0352_const_non_constant.agr", "tests/conformance/diagnostics/e0352_const_cycle.agr", "tests/conformance/diagnostics/e0352_const_overflow.agr", "tests/conformance/diagnostics/e0352_const_divzero.agr", "tests/conformance/diagnostics/e0352_const_assign.agr", "tests/conformance/diagnostics/e0352_const_type.agr", "tests/conformance/diagnostics/e0352_block_const_non_constant.agr", "tests/conformance/diagnostics/e0352_block_const_cycle.agr", "tests/conformance/diagnostics/e0352_block_const_overflow.agr", "tests/conformance/diagnostics/e0352_block_const_divzero.agr", "tests/conformance/diagnostics/e0352_block_const_assign.agr", "tests/conformance/diagnostics/e0352_block_const_type.agr", "tests/conformance/diagnostics/e0352_interpolation_const.agr"]
+tests = ["tests/conformance/diagnostics/e0352_const_non_constant.agr", "tests/conformance/diagnostics/e0352_const_cycle.agr", "tests/conformance/diagnostics/e0352_const_overflow.agr", "tests/conformance/diagnostics/e0352_const_divzero.agr", "tests/conformance/diagnostics/e0352_const_assign.agr", "tests/conformance/diagnostics/e0352_const_type.agr", "tests/conformance/diagnostics/e0352_block_const_non_constant.agr", "tests/conformance/diagnostics/e0352_block_const_cycle.agr", "tests/conformance/diagnostics/e0352_block_const_overflow.agr", "tests/conformance/diagnostics/e0352_block_const_divzero.agr", "tests/conformance/diagnostics/e0352_block_const_assign.agr", "tests/conformance/diagnostics/e0352_block_const_type.agr", "tests/conformance/diagnostics/e0352_interpolation_const.agr", "tests/conformance/diagnostics/e0352_const_global.agr"]
 status = "accepted"
 
 # ---------------------------------------------------------------------------
 # Float vertical slice (IEEE-754 f32/f64)
 # ---------------------------------------------------------------------------
 
+[[feature]]
+id = "diag.E0358"
+summary = "Invalid global declaration or use (unsupported type, non-constant initializer/global reference, or compile-time trap in initializer)"
+spec = ["09.2", "06.14", "04.21", "03.19"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0358_global_type.agr", "tests/conformance/diagnostics/e0358_global_non_constant.agr", "tests/conformance/diagnostics/e0358_global_global_ref.agr", "tests/conformance/diagnostics/e0358_global_self_ref.agr", "tests/conformance/diagnostics/e0358_global_overflow.agr", "tests/conformance/diagnostics/e0358_global_divzero.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0359"
+summary = "Invalid function prototype (missing definition, signature mismatch, generic, or contract clause)"
+spec = ["09.2", "06.15", "06.3", "02.11"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0359_prototype_missing.agr", "tests/conformance/diagnostics/e0359_prototype_mismatch_return.agr", "tests/conformance/diagnostics/e0359_prototype_mismatch_params.agr", "tests/conformance/diagnostics/e0359_prototype_generic.agr", "tests/conformance/diagnostics/e0359_prototype_contract.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.global_decl"
+summary = "Mutable module-scope global declaration global NAME: Type = expr; with mandatory scalar type and compile-time initializer"
+spec = ["02.11", "06.14", "06.1"]
+grammar_rules = ["global_decl"]
+tests = ["tests/conformance/m5/globals_basic.agr", "tests/conformance/m5/globals_initialization.agr", "tests/conformance/m5/globals_runtime.agr", "tests/conformance/m5/globals_concurrency.agr"]
+status = "accepted"
+note = "Cross-module visibility/import, formatter round-trip, lint, LSP hover/definition/completion/document symbols, package interface invalidation, VM/native/reference parity, optimizer preservation, and unit tests are covered by tests/tools/run_tool_tests.sh globals cases, tests/lsp/run_lsp_tests.py, tests/optimizer/run-optimizer-tests.sh, tests/run-tests.sh, and tests/unit/test_core.c. Runtime-initialized globals, non-scalar global types, and global borrows remain deferred (deferred.globals_ext)."
+
+[[feature]]
+id = "semantics.global_vars"
+summary = "Sequentially consistent atomic bool/i32/i64/u32/u64 module globals: compile-time constant initializer folded before main, flat cross-module namespace, read/assign/compound-assign, lexical local/block-const shadowing, no borrows/contract references, no data races across spawn threads, and no mutable-global hidden storage"
+spec = ["06.14", "06.1", "03.13", "04.5", "07.1", "10.1", "10.3", "14.1", "04.21"]
+grammar_rules = []
+tests = ["tests/conformance/m5/globals_basic.agr", "tests/conformance/m5/globals_initialization.agr", "tests/conformance/m5/globals_runtime.agr", "tests/conformance/m5/globals_concurrency.agr", "tests/conformance/optimizer/globals_proto.agr", "tests/conformance/diagnostics/e0302_global_duplicate.agr", "tests/conformance/diagnostics/e0302_global_const_duplicate.agr", "tests/conformance/diagnostics/e0303_global_unknown_type.agr", "tests/conformance/diagnostics/e0304_global_mismatch.agr", "tests/conformance/diagnostics/e0317_global_range.agr", "tests/conformance/diagnostics/e0319_global_void.agr", "tests/conformance/diagnostics/e0327_global_ref.agr", "tests/conformance/diagnostics/e0333_global_contract.agr", "tests/conformance/diagnostics/e0352_const_global.agr", "tests/conformance/diagnostics/e0358_global_type.agr", "tests/conformance/diagnostics/e0358_global_non_constant.agr", "tests/conformance/diagnostics/e0358_global_global_ref.agr", "tests/conformance/diagnostics/e0358_global_self_ref.agr", "tests/conformance/diagnostics/e0358_global_overflow.agr", "tests/conformance/diagnostics/e0358_global_divzero.agr", "tests/conformance/diagnostics/e0405_global_borrow.agr"]
+status = "accepted"
+note = "Globals are explicit synchronized atomic scalar storage; there is no unrestricted shared mutable state. Broader mutable globals remain deferred in deferred.globals_ext."
+
+[[feature]]
+id = "syntax.prototype_decl"
+summary = "Non-extern function prototype Type name(params); sharing the top-level function namespace and matching one body definition"
+spec = ["02.11", "06.15", "06.2", "06.3"]
+grammar_rules = ["function_decl"]
+tests = ["tests/conformance/m5/prototypes_basic.agr", "tests/conformance/diagnostics/e0204_prototype.agr", "tests/conformance/diagnostics/e0302_prototype_duplicate.agr", "tests/conformance/diagnostics/e0359_prototype_missing.agr", "tests/conformance/diagnostics/e0359_prototype_mismatch_return.agr", "tests/conformance/diagnostics/e0359_prototype_mismatch_params.agr", "tests/conformance/diagnostics/e0359_prototype_generic.agr", "tests/conformance/diagnostics/e0359_prototype_contract.agr"]
+status = "accepted"
+note = "Prototypes are signature-only and emit no bytecode; LSP hover/definition over prototype names and formatter round-trip are covered by tests/lsp/run_lsp_tests.py and tests/tools/run_tool_tests.sh prototypes cases. Generic and contract-bearing prototypes remain rejected (E0359)."
+
+[[feature]]
+id = "deferred.globals_ext"
+summary = "Runtime-initialized or non-atomic/scalar module globals (str/float/aggregate/handle/reference-typed globals), global borrows/pointers, and generic/contract-bearing prototypes"
+spec = ["00.6"]
+grammar_rules = []
+tests = []
+status = "deferred"
+note = "The accepted restricted form provides explicit global NAME: Type = const_expr; declarations for bool/i32/i64/u32/u64 with sequentially consistent atomic access, and non-extern prototypes that must match one body definition. Runtime initializer evaluation/ordering, str/float/aggregate/reference global types, borrowing globals, global getters/setters, and generic/contract-bearing prototypes remain deferred; supporting them needs explicit initialization-order/runtime-init and aggregate synchronization rules beyond the minimal slice."
 [[feature]]
 id = "syntax.float_literals"
 summary = "IEEE-754 f32/f64 type keywords and decimal floating-point literals (digits with fractional part and/or exponent, underscores), resolved contextually; . remains field access"
@@ -2139,14 +2190,6 @@ tests = []
 status = "accepted"
 note = "Covered by tests/tools/run_pkg_phase3_tests.py local git/file-registry fixtures (version selection, checksum/signature, tar traversal/symlink rejection, offline vendor, audit) and E0345/E0346 package rows; no external network is used."
 
-[[feature]]
-id = "deferred.globals_consts"
-summary = "Mutable global variables and non-extern prototypes (immutable module-scope and block-scope constants are accepted as syntax.const_decl)"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
-note = "Immutable module-scope and lexically scoped block-scope const NAME: Type = expr; declarations are accepted (syntax.const_decl, semantics.constants, diag.E0352); bodyless non-extern prototypes remain E0204 deferred. Mutable globals stay deferred because Aegir's concurrency model has no Shared-mutable global storage/data-race rule, cross-module initialization order, or global borrow tracking; adding them safely needs atomic/guard semantics and a defined init/visibility model rather than hidden shared state."
 
 [[feature]]
 id = "deferred.self_hosting"

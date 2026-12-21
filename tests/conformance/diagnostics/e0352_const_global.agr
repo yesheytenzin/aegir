@@ -1,0 +1,5 @@
+// test: e0352_const_global
+// expect-error: E0352
+global G: i32 = 1;
+const X: i32 = G;
+i32 main() { return 0; }

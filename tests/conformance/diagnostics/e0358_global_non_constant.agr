@@ -1,0 +1,5 @@
+// test: e0358_global_non_constant
+// expect-error: E0358
+i32 f() { return 1; }
+global x: i32 = f();
+i32 main() { return 0; }

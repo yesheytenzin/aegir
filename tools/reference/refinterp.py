@@ -131,6 +131,8 @@ DIAG_BASE = {
     "E0355": "contracts are only supported on while and for loops",
     "E0356": "match arm type mismatch",
     "E0357": "invalid defer statement",
+    "E0358": "invalid global declaration or use",
+    "E0359": "invalid function prototype",
 }
 
 BUILTIN_SIGS = {
@@ -233,6 +235,7 @@ KEYWORDS = {
     "drop": "KW",
     "unchecked": "KW",
     "const": "KW",
+    "global": "KW",
 }
 
 BOM = b"\xef\xbb\xbf"
@@ -945,11 +948,12 @@ class FunctionDecl:
     __slots__ = ("ret_type", "name_tok", "params", "body", "resolved_ret",
                  "is_extern", "abi", "abi_tok", "clauses", "result_sym",
                  "old_syms", "type_params", "bindings", "is_drop",
-                 "drop_type_tok", "is_export")
+                 "drop_type_tok", "is_export", "is_prototype")
 
     def __init__(self, ret_type, name_tok, params, body, is_extern=False,
                  abi=None, abi_tok=None, clauses=None, type_params=None,
-                 is_drop=False, drop_type_tok=None, is_export=False):
+                 is_drop=False, drop_type_tok=None, is_export=False,
+                 is_prototype=False):
         self.ret_type = ret_type
         self.name_tok = name_tok
         self.params = params
@@ -966,6 +970,7 @@ class FunctionDecl:
         self.is_drop = is_drop
         self.drop_type_tok = drop_type_tok
         self.is_export = is_export
+        self.is_prototype = is_prototype
 
 
 class ConstDecl:
@@ -982,15 +987,30 @@ class ConstDecl:
         self.state = 0
 
 
+class GlobalDecl:
+    __slots__ = ("name_tok", "type_ref", "init", "kw_tok", "typ", "value")
+
+    def __init__(self, name_tok, type_ref, init, kw_tok):
+        self.name_tok = name_tok
+        self.type_ref = type_ref
+        self.init = init
+        self.kw_tok = kw_tok
+        self.typ = None
+        self.value = None
+
+
 class Program:
-    __slots__ = ("funcs", "structs", "enums", "consts", "items", "imports")
+    __slots__ = ("funcs", "structs", "enums", "consts", "globals", "protos",
+                 "items", "imports")
 
     def __init__(self, funcs, structs, enums, items, imports=None,
-                 consts=None):
+                 consts=None, globals=None, protos=None):
         self.funcs = funcs
         self.structs = structs
         self.enums = enums
         self.consts = consts if consts is not None else []
+        self.globals = globals if globals is not None else []
+        self.protos = protos if protos is not None else []
         self.items = items
         self.imports = imports if imports is not None else []
 
@@ -1233,7 +1253,7 @@ class StrLit(Expr):
 
 class Var(Expr):
     __slots__ = ("name", "tok", "sym", "moved_out", "is_const",
-                 "const_value")
+                 "const_value", "is_global")
 
     def __init__(self, name, tok):
         super().__init__((tok.line, tok.col))
@@ -1243,6 +1263,7 @@ class Var(Expr):
         self.moved_out = False
         self.is_const = False
         self.const_value = None
+        self.is_global = False
 
 
 class Call(Expr):
@@ -1460,10 +1481,10 @@ class Parser:
 
     def expect_ident(self):
         if self.cur.kind != "IDENT":
-            if self.cur.is_kw("const"):
+            if self.cur.is_kw("const") or self.cur.is_kw("global"):
                 self.error(
                     "E0347",
-                    detail="'const' is a reserved keyword; rename the identifier",
+                    detail=f"'{self.cur.text}' is a reserved keyword; rename the identifier",
                 )
             if self.cur.is_kw("loop") or self.cur.is_kw("do") or self.cur.is_kw("defer"):
                 self.error(
@@ -1569,6 +1590,8 @@ class Parser:
         structs = []
         enums = []
         consts = []
+        globals_ = []
+        protos = []
         items = []
         imports = []
         while self.cur.kind != "EOF":
@@ -1630,13 +1653,22 @@ class Parser:
                 cd = self.parse_const_decl()
                 consts.append(cd)
                 items.append(("const", cd))
+            elif self.cur.is_kw("global"):
+                gd = self.parse_global_decl()
+                globals_.append(gd)
+                items.append(("global", gd))
             elif self.is_type_start(self.cur):
                 fn = self.parse_function_decl()
-                funcs.append(fn)
-                items.append(("function", fn))
+                if fn.is_prototype:
+                    protos.append(fn)
+                    items.append(("prototype", fn))
+                else:
+                    funcs.append(fn)
+                    items.append(("function", fn))
             else:
                 self.error("E0201")
-        return Program(funcs, structs, enums, items, imports, consts)
+        return Program(funcs, structs, enums, items, imports, consts,
+                       globals_, protos)
 
     def parse_const_decl(self):
         kw = self.advance()  # const
@@ -1650,6 +1682,20 @@ class Parser:
         init = self.parse_expression(0)
         self.expect_punct(";")
         return ConstDecl(name_tok, type_ref, init, kw)
+
+    def parse_global_decl(self):
+        kw = self.advance()  # global
+        name_tok = self.cur
+        if name_tok.kind != "IDENT":
+            self.error("E0202", name_tok,
+                       detail="expected global variable name")
+        self.advance()
+        self.expect_punct(":")
+        type_ref = self.parse_type()
+        self.expect_punct("=")
+        init = self.parse_expression(0)
+        self.expect_punct(";")
+        return GlobalDecl(name_tok, type_ref, init, kw)
 
     def parse_function_decl(self):
         ret_type = self.parse_type()
@@ -1668,9 +1714,12 @@ class Parser:
             self.expect_punct(";")
             clauses.append(ContractClause(tok.text, expr, tok))
         if self.cur.is_punct(";"):
-            self.error("E0204", self.cur)
+            self.advance()
+            return FunctionDecl(ret_type, name_tok, params, None,
+                                clauses=clauses, type_params=type_params,
+                                is_prototype=True)
         if not self.cur.is_punct("{"):
-            self.error("E0202", detail="expected '{'")
+            self.error("E0202", detail="expected '{' or ';'")
         body = self.parse_block(1, 1)
         return FunctionDecl(ret_type, name_tok, params, body,
                             clauses=clauses, type_params=type_params)
@@ -1915,7 +1964,7 @@ class Parser:
         tok = self.cur
         if (self.looks_like_ref_local_decl() or tok.is_kw("struct") or
                 tok.is_kw("enum") or tok.is_kw("extern") or
-                tok.is_kw("const")):
+                tok.is_kw("const") or tok.is_kw("global")):
             self.error("E0204", tok)
         if tok.is_kw("defer"):
             self.error("E0357", tok,
@@ -2572,8 +2621,12 @@ class Sema:
         self.pending_fns = []
         self.next_inst = 0
         self.consts = {}
+        self.globals = {}
+        self.global_names = set()
+        self.proto_names = set()
         self.const_mode = False
         self.const_depth = 0
+        self.const_error = "E0352"
 
     def fail(self, code, line, col, detail=None):
         fail(code, line, col, detail)
@@ -2706,7 +2759,8 @@ class Sema:
                                           detail="recursive aggregate type has infinite size")
 
     def in_function_namespace(self, name):
-        return name in BUILTIN_SIGS or name in self.funcs
+        return (name in BUILTIN_SIGS or name in BUILTIN_NAMES or
+                name in self.funcs or name in self.proto_names)
 
     def const_before(self, decl):
         order = self.item_order.get(id(decl))
@@ -2719,7 +2773,53 @@ class Sema:
         return False
 
     def const_fail_tok(self, tok, detail):
-        self.fail_tok("E0352", tok, detail=detail)
+        self.fail_tok(self.const_error, tok, detail=detail)
+
+    def top_conflict(self, decl, kind, is_generic=False):
+        name = decl.name_tok.text
+        if name in BUILTIN_NAMES:
+            return True
+        order = self.item_order.get(id(decl), 10**9)
+        n_def = 0
+        n_proto = 0
+        n_generic = 0
+        n_other = 0
+        for ikind, item in self.program.items:
+            if item is decl:
+                continue
+            if self.item_order.get(id(item), 10**9) >= order:
+                continue
+            if ikind == "function":
+                if item.is_drop:
+                    continue
+                if item.name_tok.text != name:
+                    continue
+                if item.is_extern or item.is_export:
+                    n_other += 1
+                elif getattr(item, "is_prototype", False):
+                    n_proto += 1
+                elif item.type_params:
+                    n_generic += 1
+                else:
+                    n_def += 1
+            elif ikind == "prototype":
+                if item.name_tok.text == name:
+                    n_proto += 1
+            elif ikind == "const":
+                if item.name_tok.text == name:
+                    n_other += 1
+            elif ikind == "global":
+                if item.name_tok.text == name:
+                    n_other += 1
+        if n_other > 0:
+            return True
+        if kind == "prototype":
+            return n_proto > 0 or n_generic > 0 or n_def > 1
+        if kind == "function":
+            if is_generic:
+                return n_proto > 0 or n_def > 0 or n_generic > 0
+            return n_def > 0 or n_generic > 0 or n_proto > 1
+        return n_def > 0 or n_generic > 0 or n_proto > 0
 
     def eval_const_decl(self, cd):
         if cd.state == 2:
@@ -2751,11 +2851,7 @@ class Sema:
                               detail="constant type must be bool, integer, or str")
             cd.typ = t
             cd.state = 0
-            if (cd.name_tok.text in BUILTIN_NAMES or
-                    any(fn.name_tok.text == cd.name_tok.text
-                        for fn in program.funcs) or
-                    any(prev.name_tok.text == cd.name_tok.text
-                        for prev in program.consts[:i])):
+            if self.top_conflict(cd, "other"):
                 self.fail_tok("E0302", cd.name_tok)
             self.consts[cd.name_tok.text] = cd
         for cd in program.consts:
@@ -3007,10 +3103,78 @@ class Sema:
                 return (self.scopes[si][name], "sym")
         return (None, None)
 
+    def check_prototype_signature(self, fn):
+        if fn.type_params:
+            self.fail_tok("E0359", fn.name_tok,
+                          detail="function prototypes cannot be generic")
+        if fn.clauses:
+            self.fail_tok("E0359", fn.name_tok,
+                          detail="function prototypes cannot have contract clauses")
+        self.resolve_type_ref(fn.ret_type, True, True, False)
+        fn.resolved_ret = fn.ret_type.resolved
+        if self.top_conflict(fn, "prototype"):
+            self.fail_tok("E0302", fn.name_tok)
+        seen = set()
+        for p in fn.params:
+            self.resolve_type_ref(p.type_ref, True, False, False)
+            ptyp = p.type_ref.resolved
+            if p.name_tok.text in seen:
+                self.fail_tok("E0313", p.name_tok)
+            seen.add(p.name_tok.text)
+            p.resolved_type = ptyp
+        self.proto_names.add(fn.name_tok.text)
+
+    def prototype_match_pass(self, program):
+        for pr in program.protos:
+            dfn = None
+            for fn in program.funcs:
+                if (fn.name_tok.text == pr.name_tok.text and
+                        not fn.is_extern and not fn.is_export and
+                        not fn.is_drop and not fn.type_params and
+                        fn.body is not None):
+                    dfn = fn
+                    break
+            if dfn is None:
+                self.fail_tok("E0359", pr.name_tok,
+                              detail="prototype has no matching definition")
+            if (pr.resolved_ret != dfn.resolved_ret or
+                    len(pr.params) != len(dfn.params) or
+                    any(a.resolved_type != b.resolved_type
+                        for a, b in zip(pr.params, dfn.params))):
+                self.fail_tok("E0359", pr.name_tok,
+                              detail="prototype does not match definition")
+
+    def global_pass(self, program):
+        for gd in program.globals:
+            t = self.resolve_type_ref(gd.type_ref, False, False, False)
+            if not (t == "bool" or is_int_type(t)):
+                self.fail_tok("E0358", gd.type_ref.start_tok,
+                              detail="global type must be bool or integer")
+            gd.typ = t
+            if self.top_conflict(gd, "other"):
+                self.fail_tok("E0302", gd.name_tok)
+        for gd in program.globals:
+            old_mode = self.const_mode
+            old_err = self.const_error
+            old_depth = self.const_depth
+            self.const_mode = True
+            self.const_error = "E0358"
+            self.const_depth = 0
+            try:
+                self.check(gd.init, gd.typ, "E0304")
+                val = self.eval_const_expr(gd.init)
+            finally:
+                self.const_mode = old_mode
+                self.const_error = old_err
+                self.const_depth = old_depth
+            gd.value = val
+            self.globals[gd.name_tok.text] = gd
+
     # -- program checking --------------------------------------------------
 
     def check_program(self, program):
         self.program = program
+        self.global_names = {gd.name_tok.text for gd in program.globals}
         self.item_order = {}
         for item_idx, (_kind, decl) in enumerate(program.items):
             self.item_order[id(decl)] = item_idx
@@ -3065,14 +3229,22 @@ class Sema:
 
         self.check_aggregate_cycles()
 
-        # Function signature pass
+        # Function signature pass (definitions, externs, and prototypes)
         plain_funcs = []
-        for fn in program.funcs:
+        for ikind, fn in program.items:
+            if ikind == "prototype":
+                self.check_prototype_signature(fn)
+                continue
+            if ikind != "function":
+                continue
             if fn.type_params:
-                if (fn.name_tok.text in BUILTIN_NAMES or
-                        fn.name_tok.text in self.func_templates or
-                        self.const_before(fn)):
+                if self.top_conflict(fn, "function", True):
                     self.fail_tok("E0302", fn.name_tok)
+                seen = set()
+                for p in fn.params:
+                    if p.name_tok.text in seen:
+                        self.fail_tok("E0313", p.name_tok)
+                    seen.add(p.name_tok.text)
                 self.func_templates[fn.name_tok.text] = fn
                 self.funcs[fn.name_tok.text] = fn
                 continue
@@ -3085,9 +3257,7 @@ class Sema:
                 ret = fn.ret_type.resolved
                 if ret != "void" and not is_ffi_safe_type(ret, self.structs):
                     self.fail_tok("E0330", fn.ret_type.token)
-                if (fn.name_tok.text in BUILTIN_NAMES or
-                        fn.name_tok.text in self.funcs or
-                        self.const_before(fn)):
+                if self.top_conflict(fn, "other"):
                     self.fail_tok("E0302", fn.name_tok)
                 seen = set()
                 for p in fn.params:
@@ -3114,9 +3284,7 @@ class Sema:
                 continue
             self.resolve_type_ref(fn.ret_type, True, True, False)
             if (not fn.is_drop and
-                    (fn.name_tok.text in BUILTIN_NAMES or
-                     fn.name_tok.text in self.funcs or
-                     self.const_before(fn))):
+                    self.top_conflict(fn, "function", False)):
                 self.fail_tok("E0302", fn.name_tok)
             seen = set()
             for p in fn.params:
@@ -3131,7 +3299,9 @@ class Sema:
             self.funcs[fn.name_tok.text] = fn
             plain_funcs.append(fn)
 
+        self.prototype_match_pass(program)
         self.const_pass(program)
+        self.global_pass(program)
 
         for fn in plain_funcs:
             if not fn.is_drop:
@@ -3197,8 +3367,10 @@ class Sema:
             return e.value
         if isinstance(e, Var):
             if not e.is_const:
-                self.fail_tok("E0352", e.tok,
-                              detail="expression is not a compile-time constant")
+                detail = ("global variable is not a compile-time constant"
+                          if getattr(e, "is_global", False)
+                          else "expression is not a compile-time constant")
+                self.fail_tok(self.const_error, e.tok, detail=detail)
             return e.const_value
         if isinstance(e, Group):
             return self.eval_const_expr(e.inner)
@@ -3209,7 +3381,7 @@ class Sema:
                 v = self.eval_const_expr(e.operand)
                 lo, _hi = TYPE_RANGES[e.typ]
                 if v == lo:
-                    self.fail_tok("E0352", e.tok,
+                    self.fail_tok(self.const_error, e.tok,
                                   detail="constant expression overflows")
                 return -v
             if e.op == "!":
@@ -3217,7 +3389,7 @@ class Sema:
             if e.op == "~":
                 v = self.eval_const_expr(e.operand)
                 return int_from_bits(~int_bits(v, e.typ), e.typ)
-            self.fail_tok("E0352", e.tok,
+            self.fail_tok(self.const_error, e.tok,
                           detail="expression is not a compile-time constant")
         if isinstance(e, Binary):
             if e.op == "&&":
@@ -3256,7 +3428,7 @@ class Sema:
             if e.op in ("<<", ">>"):
                 width = 32 if T in ("i32", "u32") else 64
                 if b < 0 or b >= width:
-                    self.fail_tok("E0352", e.tok,
+                    self.fail_tok(self.const_error, e.tok,
                                   detail="constant shift count out of range")
                 if e.op == "<<":
                     return int_from_bits(int_bits(a, T) << b, T)
@@ -3273,25 +3445,25 @@ class Sema:
                     r = a * b
                 elif e.op == "/":
                     if b == 0:
-                        self.fail_tok("E0352", e.tok,
+                        self.fail_tok(self.const_error, e.tok,
                                       detail="constant division by zero")
                     if a == lo and b == -1:
-                        self.fail_tok("E0352", e.tok,
+                        self.fail_tok(self.const_error, e.tok,
                                       detail="constant expression overflows")
                     return trunc_div(a, b)
                 elif e.op == "%":
                     if b == 0:
-                        self.fail_tok("E0352", e.tok,
+                        self.fail_tok(self.const_error, e.tok,
                                       detail="constant modulo by zero")
                     if a == lo and b == -1:
-                        self.fail_tok("E0352", e.tok,
+                        self.fail_tok(self.const_error, e.tok,
                                       detail="constant expression overflows")
                     q = trunc_div(a, b)
                     return a - q * b
                 else:
                     raise AssertionError("unknown constant operator")
                 if r < lo or r > hi:
-                    self.fail_tok("E0352", e.tok,
+                    self.fail_tok(self.const_error, e.tok,
                                   detail="constant expression overflows")
                 return r
             mask = MASK32 if T == "u32" else MASK64
@@ -3303,19 +3475,19 @@ class Sema:
                 return (a * b) & mask
             if e.op == "/":
                 if b == 0:
-                    self.fail_tok("E0352", e.tok,
+                    self.fail_tok(self.const_error, e.tok,
                                   detail="constant division by zero")
                 return a // b
             if e.op == "%":
                 if b == 0:
-                    self.fail_tok("E0352", e.tok,
+                    self.fail_tok(self.const_error, e.tok,
                                   detail="constant modulo by zero")
                 return a % b
             raise AssertionError("unknown constant operator")
         if isinstance(e, Cast):
             v = self.eval_const_expr(e.operand)
             return cast_value(v, e.operand.typ, e.typ)
-        self.fail_pos("E0352", e.pos,
+        self.fail_pos(self.const_error, e.pos,
                       detail="expression is not a compile-time constant")
 
     def contract_prewalk(self, e, fn, function_clause, is_ensures):
@@ -3361,11 +3533,14 @@ class Sema:
                     self.fail_pos("E0333", e.pos)
                 return
             cd = self.consts.get(e.name)
-            if cd is None:
-                self.fail_pos("E0333", e.pos)
-            if not (cd.typ == "bool" or is_int_type(cd.typ)):
-                self.fail_pos("E0333", e.pos)
-            return
+            if cd is not None:
+                if not (cd.typ == "bool" or is_int_type(cd.typ)):
+                    self.fail_pos("E0333", e.pos)
+                return
+            if e.name in self.globals:
+                self.fail_pos("E0333", e.pos,
+                              detail="contract expressions cannot reference mutable globals")
+            self.fail_pos("E0333", e.pos)
         if isinstance(e, Call):
             if not (function_clause and is_ensures and e.name == "old"
                     and len(e.args) == 1 and isinstance(e.args[0], Var)):
@@ -3771,6 +3946,12 @@ class Sema:
                 if target.name in self.consts:
                     self.fail_tok("E0352", target.tok,
                                   detail="cannot assign to constant")
+                gd = self.globals.get(target.name)
+                if gd is not None:
+                    self.check_assign_rhs(target, gd.typ, rhs, stmt)
+                    target.is_global = True
+                    target.typ = gd.typ
+                    return
                 if self.in_function_namespace(target.name):
                     self.fail_tok("E0316", target.tok)
                 self.fail_tok("E0310", target.tok)
@@ -3798,6 +3979,8 @@ class Sema:
                 if base.name in self.consts:
                     self.fail_tok("E0352", base.tok,
                                   detail="cannot assign to constant")
+                if base.name in self.globals:
+                    self.fail_tok("E0322", target.field_tok)
                 if self.in_function_namespace(base.name):
                     self.fail_tok("E0316", base.tok)
                 self.fail_tok("E0310", base.tok)
@@ -3850,6 +4033,9 @@ class Sema:
                 if base.name in self.consts:
                     self.fail_tok("E0352", base.tok,
                                   detail="cannot assign to constant")
+                if base.name in self.globals:
+                    self.fail_tok("E0344", target.bracket_tok,
+                                  detail="index assignment requires an array variable")
                 if self.in_function_namespace(base.name):
                     self.fail_tok("E0316", base.tok)
                 self.fail_tok("E0310", base.tok)
@@ -3875,6 +4061,8 @@ class Sema:
             sym, kind = self.lookup_lexical(op.name)
             if kind != "sym":
                 if kind == "const":
+                    self.fail_tok("E0329", target.tok)
+                if kind is None and op.name in self.globals:
                     self.fail_tok("E0329", target.tok)
                 if kind is None and self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
@@ -4091,17 +4279,17 @@ class Sema:
         if self.const_mode:
             if isinstance(e, Call):
                 self.fail_tok(
-                    "E0352", e.tok,
+                    self.const_error, e.tok,
                     detail="function calls are not allowed in constant initializers")
             if isinstance(e, (Field, VariantCtor, StructLit, Borrow, Spawn,
                               Index, ArrayLit, TryExpr, MatchExpr)):
-                self.fail_pos("E0352", e.pos,
+                self.fail_pos(self.const_error, e.pos,
                               detail="expression is not a compile-time constant")
             if isinstance(e, Interp):
                 self.fail_pos("E0352", e.pos,
                               detail="interpolated string is not a compile-time constant")
             if isinstance(e, Unary) and e.op == "*":
-                self.fail_tok("E0352", e.tok,
+                self.fail_tok(self.const_error, e.tok,
                               detail="dereference is not a compile-time constant")
         if isinstance(e, IntLit):
             return ("lit", e.value)
@@ -4149,7 +4337,7 @@ class Sema:
             if kind == "sym":
                 if self.const_mode:
                     self.fail_tok(
-                        "E0352", e.tok,
+                        self.const_error, e.tok,
                         detail="local variable is not a compile-time constant")
                 sym = obj
                 ty = sym.typ
@@ -4176,7 +4364,7 @@ class Sema:
             if kind == "const":
                 cd = obj
                 if cd.state == 1:
-                    self.fail_tok("E0352", e.tok,
+                    self.fail_tok(self.const_error, e.tok,
                                   detail="cyclic constant declaration")
                 if cd.state != 2:
                     self.eval_const_decl(cd)
@@ -4195,6 +4383,19 @@ class Sema:
                 e.const_value = cd.value
                 e.typ = cd.typ
                 return ("real", cd.typ)
+            gd = self.globals.get(e.name)
+            if gd is None and e.name in self.global_names:
+                if self.const_mode:
+                    self.fail_tok(self.const_error, e.tok,
+                                  detail="global variable is not a compile-time constant")
+                self.fail_pos("E0301", e.pos)
+            if gd is not None:
+                if self.const_mode:
+                    self.fail_tok(self.const_error, e.tok,
+                                  detail="global variable is not a compile-time constant")
+                e.is_global = True
+                e.typ = gd.typ
+                return ("real", gd.typ)
             if self.in_function_namespace(e.name):
                 self.fail_tok("E0316", e.tok)
             self.fail_tok("E0301", e.tok)
@@ -4328,6 +4529,9 @@ class Sema:
                 if op.name in self.consts:
                     self.fail_tok("E0405", e.amp_tok,
                                   detail="cannot borrow a constant")
+                if op.name in self.globals:
+                    self.fail_tok("E0405", e.amp_tok,
+                                  detail="cannot borrow a global variable")
                 if self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0301", op.tok)
@@ -4450,6 +4654,8 @@ class Sema:
             if kind is None:
                 if op.name in self.consts:
                     self.fail_tok("E0329", e.tok)
+                if op.name in self.globals:
+                    self.fail_tok("E0329", e.tok)
                 if self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0301", op.tok)
@@ -4484,6 +4690,8 @@ class Sema:
                 self.fail_tok("E0322", e.field_tok)
             if kind is None:
                 if bv.name in self.consts:
+                    self.fail_tok("E0322", e.field_tok)
+                if bv.name in self.globals:
                     self.fail_tok("E0322", e.field_tok)
                 if self.in_function_namespace(bv.name):
                     self.fail_tok("E0316", bv.tok)
@@ -4641,6 +4849,9 @@ class Sema:
                 if op.name in self.consts:
                     self.fail_tok("E0405", arg.amp_tok,
                                   detail="cannot borrow a constant")
+                if op.name in self.globals:
+                    self.fail_tok("E0405", arg.amp_tok,
+                                  detail="cannot borrow a global variable")
                 if self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0301", op.tok)
@@ -5408,6 +5619,20 @@ class RtAtomic:
             return prev
 
 
+class RtGlobal:
+    def __init__(self, value):
+        self.lock = threading.Lock()
+        self.value = value
+
+    def load(self):
+        with self.lock:
+            return self.value
+
+    def store(self, value):
+        with self.lock:
+            self.value = value
+
+
 class RtThreadHandle:
     def __init__(self, target):
         self.lock = threading.Lock()
@@ -5441,10 +5666,14 @@ def copy_value(v):
 
 
 class Evaluator:
-    def __init__(self, funcs, structs, path=None):
+    def __init__(self, funcs, structs, path=None, globals_=None):
         self.program_args = []
         self.funcs = funcs
         self.structs = {decl.typ: decl for decl in structs.values()}
+        self.globals = {}
+        if globals_:
+            for name, gd in globals_.items():
+                self.globals[name] = RtGlobal(copy_value(gd.value))
         self.out = bytearray()
         self.out_lock = threading.Lock()
         self.path = path
@@ -5890,6 +6119,14 @@ class Evaluator:
     def exec_assign(self, stmt, env, depth):
         target = stmt.target
         if isinstance(target, Var):
+            if getattr(target, "is_global", False):
+                rhs = self.eval_expr(stmt.rhs, env, depth)
+                cell_g = self.globals[target.name]
+                if stmt.op is not None:
+                    rhs = self.apply_compound(stmt.op, cell_g.load(), rhs,
+                                              target.typ, stmt.op_tok)
+                cell_g.store(rhs)
+                return
             cell = env[target.sym.id]
             rhs = self.eval_expr(stmt.rhs, env, depth)
             if stmt.op is not None:
@@ -6005,6 +6242,8 @@ class Evaluator:
         if isinstance(e, Var):
             if e.is_const:
                 return e.const_value
+            if getattr(e, "is_global", False):
+                return self.globals[e.name].load()
             cell = env[e.sym.id]
             v = cell.value
             if getattr(e, "moved_out", False):
@@ -6453,6 +6692,8 @@ def _merge_program(dst, src):
     dst.structs.extend(src.structs)
     dst.enums.extend(src.enums)
     dst.consts.extend(src.consts)
+    dst.globals.extend(src.globals)
+    dst.protos.extend(src.protos)
     dst.items.extend(src.items)
 
 
@@ -6594,7 +6835,7 @@ def main(argv):
             sys.stderr.buffer.flush()
             return 1
         main_fn = sema.funcs["main"]
-        ev = Evaluator(sema.funcs, sema.structs, path)
+        ev = Evaluator(sema.funcs, sema.structs, path, sema.globals)
         ev.program_args = prog_args
         try:
             rc = ev.run(main_fn)

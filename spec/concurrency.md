@@ -36,12 +36,18 @@ implicit synchronization in safe code.
   never cross a thread boundary.
 * **Share rule:** `chan`, `mutex`, and `atomic` are Copy, Send, and Share
   handles: copying a handle aliases the same runtime object, which is
-  synchronized internally. Ordinary non-handle mutable state does not exist
+  synchronized internally. Explicit mutable module globals (§06.14) are
+  synchronized scalar storage (restricted to `bool`/integer atomic scalars
+  with compile-time constant initializers): every global read is a
+  sequentially consistent atomic load and every assignment/compound step is a
+  sequentially consistent atomic store/load, so safe code cannot create a data
+  race on a global (compound assignment is not one atomic RMW; use `atomic`
+  handles for RMW). Ordinary non-handle mutable state does not otherwise exist
   across threads; `str` bytes are immutable. Structs/enums are values and are
-  moved (not aliased) into a spawned thread. Consequently safe M2 code cannot
+  moved (not aliased) into a spawned thread. Consequently safe code cannot
   create a data race on ordinary memory: shared communication goes through
-  channels, mutexes, or sequentially consistent atomics, and all other values
-  are transferred by move.
+  channels, mutexes, sequentially consistent atomics, or explicit atomic
+  globals, and all other values are transferred by move.
 * A failed `pthread_create` traps `R0004` (`thread creation failed`). No thread
   is silently leaked by the language runtime (handles are joined/detached
   explicitly by safe code).
@@ -72,8 +78,9 @@ implicit synchronization in safe code.
 | `atomic_add` | `(atomic, i64) -> i64` | Atomically add `delta` and return the **previous** value. Addition wraps modulo 2^64 (two's-complement); it never traps `R0002`. |
 | `atomic_cas` | `(atomic, i64 expected, i64 desired) -> i64` | Sequentially consistent compare-and-swap. If the current value equals `expected`, replace it with `desired`; return the value observed (equal to `expected` on success, otherwise the current value). |
 
-Sequential consistency is the only atomic ordering exposed; relaxed/acquire/
-release orderings, generic payloads, channel select, and a thread-local
+Sequential consistency is the only atomic ordering exposed (both for the
+`atomic` handle builtins and for mutable module globals, §06.14); relaxed/
+acquire/release orderings, generic payloads, channel select, and a thread-local
 allocator remain deferred. RAII mutex guards are provided by `stdlib/sync`
 (§10.5).
 

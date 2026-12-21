@@ -1,0 +1,4 @@
+// test: e0327_global_ref
+// expect-error: E0327
+global r: &i32 = 0;
+i32 main() { return 0; }

@@ -614,6 +614,10 @@ static void lower_expr(Lower *l, Expr *e) {
         break;
     }
     case EX_VAR:
+        if (e->is_global) {
+            (void)emit(l, BC_GLOBAL_LOAD, e->global_index, 0);
+            break;
+        }
         (void)emit(l, BC_LOAD, e->local_slot, 0);
         if (e->moved_out && l->slot_flag != NULL &&
             (size_t)e->local_slot < l->slot_flag_n) {
@@ -1028,11 +1032,19 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
         uint32_t slot = target->local_slot;
         lower_expr(l, st->u.assign.value);
         (void)emit(l, BC_STORE, temp, 0);
-        (void)emit(l, BC_LOAD, slot, 0);
-        (void)emit(l, BC_LOAD, temp, 0);
-        set_loc(l, st->u.assign.op_offset);
-        (void)emit(l, aop, 0, 0);
-        (void)emit(l, BC_STORE, slot, 0);
+        if (target->is_global) {
+            (void)emit(l, BC_GLOBAL_LOAD, target->global_index, 0);
+            (void)emit(l, BC_LOAD, temp, 0);
+            set_loc(l, st->u.assign.op_offset);
+            (void)emit(l, aop, 0, 0);
+            (void)emit(l, BC_GLOBAL_STORE, target->global_index, 0);
+        } else {
+            (void)emit(l, BC_LOAD, slot, 0);
+            (void)emit(l, BC_LOAD, temp, 0);
+            set_loc(l, st->u.assign.op_offset);
+            (void)emit(l, aop, 0, 0);
+            (void)emit(l, BC_STORE, slot, 0);
+        }
     } else if (target->kind == EX_FIELD) {
         Expr *base = target->u.field.base;
         TypeId base_ty = base->resolved_type;
@@ -1138,6 +1150,11 @@ static void lower_assign(Lower *l, Stmt *st) {
         uint32_t slot = target->local_slot;
         uint32_t flag = UINT32_MAX;
         uint32_t dfn = lower_drop_fn_index(l, target->resolved_type);
+        if (target->is_global) {
+            lower_expr(l, st->u.assign.value);
+            (void)emit(l, BC_GLOBAL_STORE, target->global_index, 0);
+            return;
+        }
         if (l->slot_flag != NULL && (size_t)slot < l->slot_flag_n) {
             flag = l->slot_flag[slot];
         }
@@ -1844,6 +1861,56 @@ static bool copy_types(const Program *prog, BcModule *mod, const char **err) {
     return true;
 }
 
+static uint64_t global_init_bits(const GlobalDecl *gd) {
+    if (gd->value_kind == CONST_BOOL) {
+        return gd->bool_value ? 1u : 0u;
+    }
+    if (gd->type_id == TID_I32) {
+        uint32_t mag = (uint32_t)gd->int_mag;
+        return (uint64_t)(gd->int_neg ? (uint32_t)(0u - mag) : mag);
+    }
+    if (gd->type_id == TID_I64) {
+        return gd->int_neg ? (UINT64_C(0) - gd->int_mag) : gd->int_mag;
+    }
+    if (gd->type_id == TID_U32) {
+        return gd->int_mag & UINT64_C(0xFFFFFFFF);
+    }
+    return gd->int_mag;
+}
+
+static bool copy_globals(const Program *prog, BcModule *mod,
+                         const char **err) {
+    size_t i;
+    size_t bytes = 0;
+    if (prog->nglobals > (size_t)UINT32_MAX) {
+        *err = "too many module globals";
+        return false;
+    }
+    mod->nglobals = (uint32_t)prog->nglobals;
+    if (mod->nglobals == 0) {
+        return true;
+    }
+    if (util_mul_overflow((size_t)mod->nglobals, sizeof(BcGlobal), &bytes)) {
+        *err = "global table size overflow";
+        return false;
+    }
+    mod->globals = (BcGlobal *)calloc(1, bytes);
+    if (mod->globals == NULL) {
+        *err = "out of memory lowering globals";
+        return false;
+    }
+    for (i = 0; i < prog->nglobals; i++) {
+        const GlobalDecl *gd = prog->globals[i];
+        if (gd == NULL || gd->type_id == TID_INVALID) {
+            *err = "invalid global declaration during lowering";
+            return false;
+        }
+        mod->globals[i].type = gd->type_id;
+        mod->globals[i].init_bits = global_init_bits(gd);
+    }
+    return true;
+}
+
 bool ir_lower_program(const Program *prog, const SourceFile *src,
                       BcModule **out, const char **err) {
     Lower l;
@@ -1868,6 +1935,11 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
     }
     l.mod = mod;
     if (!copy_types(prog, mod, err)) {
+        bc_module_destroy(mod);
+        free(mod);
+        return false;
+    }
+    if (!copy_globals(prog, mod, err)) {
         bc_module_destroy(mod);
         free(mod);
         return false;

@@ -1,0 +1,5 @@
+// test: e0302_global_const_duplicate
+// expect-error: E0302
+const X: i32 = 1;
+global X: i32 = 2;
+i32 main() { return 0; }

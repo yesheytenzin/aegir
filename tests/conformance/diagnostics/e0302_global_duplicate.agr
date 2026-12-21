@@ -1,0 +1,5 @@
+// test: e0302_global_duplicate
+// expect-error: E0302
+global x: i32 = 1;
+global x: bool = false;
+i32 main() { return 0; }

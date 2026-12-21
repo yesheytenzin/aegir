@@ -66,6 +66,7 @@ UNIT_OBJS := $(patsubst tests/unit/%.c,$(OBJDIR)/tests/unit/%.o,$(UNIT_SRCS))
 UNIT_DEPS := $(UNIT_OBJS:.o=.d)
 UNIT_BIN := $(OBJDIR)/unit_tests
 SECURITY_HARNESS := $(OBJDIR)/security_harness
+SECURITY_HARNESS_DEPS := $(OBJDIR)/tests/security/harness.d
 
 COMPILE = $(CC) $(CPPFLAGS) $(CFLAGS) $(CONFIG_CFLAGS) $(PROJECT_CFLAGS) \
 	-MMD -MP -c
@@ -326,4 +327,4 @@ distclean: ## Remove all build artifacts
 help: ## Show this help text
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  %-12s %s\n", $$1, $$2 }' Makefile
 
--include $(DEPS) $(UNIT_DEPS) $(FUZZ_DEPS)
+-include $(DEPS) $(UNIT_DEPS) $(FUZZ_DEPS) $(SECURITY_HARNESS_DEPS)

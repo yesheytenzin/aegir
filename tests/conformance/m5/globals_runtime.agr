@@ -1,0 +1,31 @@
+// test: global initialization before main, mutation in control flow, blocks, calls
+// expect: 1
+// expect: 4
+// expect: true
+// expect: 8
+global total: i32 = 0;
+global active: bool = true;
+
+i32 step(i32 delta) {
+    total = total + delta;
+    return total;
+}
+
+i32 main() {
+    print_i32(step(1)); print_nl();
+    i32 i = 0;
+    while (i < 3) {
+        total += 1;
+        i += 1;
+    }
+    print_i32(total); print_nl();
+    print_bool(active && total > 0); print_nl();
+    if (active) {
+        i32 local = 5;
+        total = total + local - 1;
+    } else {
+        total = 0;
+    }
+    print_i32(total); print_nl();
+    return 0;
+}

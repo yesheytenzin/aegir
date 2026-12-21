@@ -1,0 +1,7 @@
+// test: e0333_global_contract
+// expect-error: E0333
+global counter: i32 = 0;
+i32 f() requires counter >= 0; {
+    return 1;
+}
+i32 main() { return f(); }

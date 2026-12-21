@@ -11,7 +11,7 @@
 Aegir's default development path is the verified bytecode VM (`lang run`), and
 its default release backend is the deterministic C11 emitter compiled by the
 host C compiler (`cc -O2`) with the `librt` runtime. The typed bytecode/module
-version 7 is the single semantic contract: it is verified before execution,
+version 8 is the single semantic contract: it is verified before execution,
 verified before/after every optimizer pass, and decoded with total bounds
 checks. Check elision is proof-backed only; unproven/forged elision is rejected
 by the verifier, and the VM keeps checked operations as defense in depth.
@@ -40,10 +40,10 @@ the invariants any optional backend must satisfy.
 Use the VM for fast checks/runs and the default native path for release:
 
 ```sh
-lang run prog.agr              # verified bytecode v7 on the dev VM
+lang run prog.agr              # verified bytecode v8 on the dev VM
 lang build prog.agr            # default release: deterministic C11 + cc -O2 + librt
 lang build prog.agr --emit=c   # inspect deterministic generated C (no cc)
-lang build prog.agr --emit=ir  # deterministic bytecode v7 disassembly
+lang build prog.agr --emit=ir  # deterministic bytecode v8 disassembly
 lang build prog.agr --emit=proof
 ```
 
@@ -92,11 +92,11 @@ Normative rules: [`spec/runtime.md`](../../spec/runtime.md) §12.1–§12.10,
 [`docs/internals/abi.md`](../internals/abi.md), and
 [`docs/internals/backend-tiering.md`](../internals/backend-tiering.md).
 CLI options are in [`docs/reference/cli.md`](../reference/cli.md); bytecode
-version 7 and runtime ABI 5 are recorded in
+version 8 and runtime ABI 5 are recorded in
 [`spec/version.md`](../../spec/version.md) §V.1.
 
 1. **Pipeline and CLI.** `lang check` stops after semantic analysis. `lang
-   build` lowers the typed AST to the typed module/bytecode version 7, verifies
+   build` lowers the typed AST to the typed module/bytecode version 8, verifies
    it (`bc_verify`; failure is `E0000`), optimizes at level ≥1 (default `-O2`;
    `--release` implies `-O2`; verifier before and after every pass), emits
    plain deterministic C11 with `#include "rt.h"` and `_Static_assert` layout
@@ -112,7 +112,7 @@ version 7 and runtime ABI 5 are recorded in
    Observables (stdout bytes, stderr bytes, exit code) must agree across VM,
    reference interpreter, and native, except the documented VM/reference
    `R0005` limitation for `extern "C"` calls.
-2. **Bytecode/IR and verifier.** Bytecode v7 uses magic `AGRM`, version `7`,
+2. **Bytecode/IR and verifier.** Bytecode v8 uses magic `AGRM`, version `8`,
    24-byte instruction records (`op`, operand, `imm`, line, col), function
    names/flags (`BC_FUNC_EXTERN`, `BC_FUNC_EXPORT`), and 14 builtin type
    descriptors plus user struct/enum/array/reference types. The verifier
@@ -121,7 +121,7 @@ version 7 and runtime ABI 5 are recorded in
    operand/imm ranges and opcode type rules, CFG stack-depth/type consistency,
    terminators/returns, `spawn` target/argument/Send shape, reference/`&mut`
    requirements, and module decode bounds/limits on arbitrary byte input
-   (trailing-byte rejection, string/name limits). Disassembly (`ir version 7
+   (trailing-byte rejection, string/name limits). Disassembly (`ir version 8
    ...`, `%04u: <op> <operand> <imm> @<line>:<col>`) is deterministic and
    golden-tested. The current IR is a verified stack-machine CFG (not SSA and
    without global analyses); moving to an SSA/CFG IR and adding range/flow/
@@ -248,7 +248,7 @@ backends cannot bypass verified IR; no check is disabled for speed.
   deterministic C/IR goldens; `tests/properties/run-properties.sh` runs typed
   differential properties; `tests/mutation/run-mutation-tests.sh` checks
   trap/source/diagnostic mutants.
-* Verifier/optimizer/unit/fuzz: host unit tests cover bytecode v7 codec,
+* Verifier/optimizer/unit/fuzz: host unit tests cover bytecode v8 codec,
   verifier/analyzer/optimizer accounting; `fuzz_bytecode_load` and
   `fuzz_verify_ir` fuzz decoding/verification; `tests/optimizer` fixtures
   include invalid/elision/aggregate/array/float trap cases; `--emit=proof`
@@ -292,7 +292,7 @@ backends cannot bypass verified IR; no check is disabled for speed.
 ## Compatibility and migration
 
 `--backend=c` is the only accepted backend name and unknown backends remain
-usage errors (exit 2). Bytecode v7 and runtime ABI 5 are versioned; a future
+usage errors (exit 2). Bytecode v8 and runtime ABI 5 are versioned; a future
 IR/ABI change bumps versions, invalidates content-addressed caches/artifacts,
 and requires recompilation—documented in `CHANGELOG.md` and
 [`spec/version.md`](../../spec/version.md) §V.1. Generated C/IR text,

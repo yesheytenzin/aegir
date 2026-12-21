@@ -1,8 +1,9 @@
 # Aegir M5 — Native Backend, Runtime ABI, and IR
 
-This section is normative for M5 (superseding M3/M4 additions; bytecode v7
-and ABI 5 extend the same contract; v7 adds IEEE-754 float types/opcodes and
-`print_f32`/`print_f64`; M5 adds file/argument runtime helpers). It defines the release native pipeline, the
+This section is normative for M5 (superseding M3/M4 additions; bytecode v8
+and ABI 5 extend the same contract; v7 added IEEE-754 float types/opcodes and
+`print_f32`/`print_f64`; v8 adds the module global table and
+`global_load`/`global_store` opcodes; M5 adds file/argument runtime helpers). It defines the release native pipeline, the
 versioned IR/bytecode, the runtime library (`librt`) ABI, memory layout, the
 small verified optimizer, debug information, stage timing, and the M3
 verification/security gates.
@@ -13,7 +14,7 @@ verification/security gates.
 `lang run`/`lang check` (on the first diagnostic it exits 1 with no backend
 artifacts), then:
 
-1. **Lower** the typed AST to the typed module/bytecode version 7
+1. **Lower** the typed AST to the typed module/bytecode version 8
    (`ir_lower_program`).
 2. **Verify** the IR/bytecode (`bc_verify`); failure is internal `E0000`.
 3. **Optimize** when the optimization level is >= 1 (`-O1`/`-O2`/`-O3`,
@@ -48,17 +49,21 @@ and removes temporary files. Native and VM/ref observables (stdout bytes,
 stderr bytes, exit code) MUST agree for every conformance program; observance
 of `R0005` is the documented VM limitation for `extern` calls.
 
-## §12.2 IR / bytecode version 7
+## §12.2 IR / bytecode version 8
 
-Bytecode v7 uses magic `AGRM`, version `7`, and extends the v6 header/layout
-with `f32`/`f64` builtin type descriptors and float opcodes (`push_f32`,
-`push_f64`, `neg_f32`/`neg_f64`, `add_*`/`sub_*`/`mul_*`/`div_*`, and
-`eq_*`/`ne_*`/`lt_*`/`le_*`/`gt_*`/`ge_*` for `f32`/`f64`) plus the
-`print_f32`/`print_f64` builtin ids; v6 modules are rejected by the decoder
-(`nstrings`, `nfuncs`, `main_index`, `ntypes`). Each instruction record is 24
-bytes: `op` u8, 3 zero padding bytes, `operand` u32, `imm` u64, `line` u32,
-`col` u32 (the source line and byte column for trap/debug reports; 0 means
-unknown). Function records carry name (`name_len` u32 <= 255 followed by
+Bytecode v8 uses magic `AGRM`, version `8`, and extends the v7 header/layout
+with `nglobals` (u32) and a globals table plus `global_load`/`global_store`
+opcodes for explicit atomically synchronized module globals (§06.14); v7 and
+older modules are rejected by the decoder. The 28-byte header is magic `AGRM`
+(4 bytes), then u32 `version`, `nstrings`, `nfuncs`, `main_index`, `ntypes`,
+`nglobals`; the v7 builtin type table (`f32`/`f64` ids, float opcodes, and
+`print_f32`/`print_f64` builtin ids) is retained. Sections are encoded in
+order: strings, types, globals, funcs. Each global record is 12 bytes: `type`
+u32 (a TypeId resolving to `bool`/`i32`/`i64`/`u32`/`u64`) and `init` u64
+(canonical initializer bits: bool 0/1; i32/u32 low 32 two's-complement bits;
+i64/u64 64 bits). Each instruction record is 24 bytes: `op` u8, 3 zero padding
+bytes, `operand` u32, `imm` u64, `line` u32, `col` u32 (the source line and
+byte column for trap/debug reports; 0 means unknown). Function records carry name (`name_len` u32 <= 255 followed by
 bytes), flags (`u32`; bit 0 `BC_FUNC_EXTERN`, bit 1 `BC_FUNC_EXPORT` for
 exported `extern "C"` definitions), and local types; an extern function has
 `code_len = 0` and no code, while an export function has normal code. The
@@ -108,6 +113,12 @@ copying), `field_set_ref` (field store through `&mut` reference), and `spawn`
 (operand function index, imm argument count; pushes `Thread`). M3/M4 add
 `contract_check` (operand = contract kind 0=requires, 1=ensures, 2=invariant,
 3=decreases; imm = 0; pops a `bool` and traps `R0006`–`R0009` when false).
+M5/M6 declarations append `global_load` (operand = global index, imm = 0;
+pushes the global's declared scalar type) and `global_store` (operand = global
+index, imm = 0; pops the global's declared scalar type). Both execute
+sequentially consistent atomic load/store on shared synchronized storage; the
+verifier checks the global index/type and operand stack type, and optimizer
+passes never reorder or leave unordered sibling copies of them.
 All concurrency operations are lowered as `call_builtin` with the §03.2
 builtin IDs. Contract checks are lowered from clauses with hidden local slots
 for `old(param)` entry snapshots, `result`, and loop `decreases` previous/temp
@@ -118,7 +129,8 @@ values; hidden slots never appear in source syntax. The verifier validates:
 * function names/flags, extern signature shape/FFI-safe types, defined code
   presence, parameter/local type validity, FFI-safe float/integer/bool
   signatures, and `main` being defined `i32()`;
-* every instruction's operand/imm ranges and opcode-specific type rules;
+* the globals table (in-range TypeIds, allowed bool/integer kinds, canonical initializer ranges);
+* every instruction's operand/imm ranges and opcode-specific type rules (including `global_load`/`global_store` stack types and indices);
 * CFG stack-depth/type consistency, definite non-empty stack at joins,
   terminators, no fallthrough, return type/stack emptiness, `spawn` target
   (defined void function, matching argument count/types, no reference or
@@ -127,9 +139,10 @@ values; hidden slots never appear in source syntax. The verifier validates:
 * decoder bounds/limits on arbitrary byte input (counts validated against
   remaining input, string/name limits, trailing-byte rejection).
 
-The disassembler format is `ir version 7 ...`, `type ...`, `string ...`,
-`func ...`, `local ...`, and `%04u: <op> <operand> <imm> @<line>:<col>`
-lines; it is deterministic and used for goldens (`tests/golden/ir/`).
+The disassembler format is `ir version 8 ... nglobals=<n>`, `type ...`,
+`string ...`, `global <i> type=<t> init=<bits>`, `func ...`, `local ...`, and
+`%04u: <op> <operand> <imm> @<line>:<col>` lines; it is deterministic and used
+for goldens (`tests/golden/ir/`).
 
 ## §12.3 Optimizer (`-O1`/`-O2`, default `-O2`)
 
@@ -403,7 +416,7 @@ remain bounded by §01.9 limits.
 
 ## §12.7 Debug information and source mapping
 
-Bytecode v7 instructions carry source line/column spans from lowering through
+Bytecode v8 instructions carry source line/column spans from lowering through
 verification, optimization, the VM, and the native emitter.
 
 * **C emitter:** emits `#line <line> "<source-path>"` directives before

@@ -10,11 +10,12 @@
 /* Encoded module layout (all multi-byte values little-endian):
  *
  *   "AGRM"            4 bytes magic
- *   version           u32 (currently 2)
+ *   version           u32 (currently 8)
  *   nstrings          u32
  *   nfuncs            u32
  *   main_index        u32
  *   ntypes            u32
+ *   nglobals          u32
  *   strings[nstrings]:
  *     len             u32 (<= 65535)
  *     bytes[len]
@@ -27,6 +28,9 @@
  *     if kind == TY_ENUM: for each variant:
  *       npayload      u32
  *       npayload * u32 TypeId
+ *   globals[nglobals]:
+ *     type            u32 (TypeId: bool/i32/i64/u32/u64)
+ *     init            u64 (canonical bits; bool 0/1, i32/u32 low 32)
  *   funcs[nfuncs]:
  *     name_len        u32 (<= 255)
  *     name[name_len]  bytes
@@ -43,9 +47,9 @@
  *       imm           u64
  */
 
-#define BC_VERSION 7u
+#define BC_VERSION 8u
 #define BC_INSTR_SIZE 24u
-#define BC_HEADER_SIZE 24u
+#define BC_HEADER_SIZE 28u
 #define BC_MAX_STRING_LEN 65535u
 
 typedef enum BcOp {
@@ -195,6 +199,8 @@ typedef enum BcOp {
     BC_GT_STR,
     BC_GE_STR,
     BC_STR_FROM,
+    BC_GLOBAL_LOAD,
+    BC_GLOBAL_STORE,
     BC_OP_COUNT
 } BcOp;
 
@@ -256,12 +262,19 @@ typedef struct BcFunction {
     uint32_t opt_scalar_replaced;
 } BcFunction;
 
+typedef struct BcGlobal {
+    TypeId type;
+    uint64_t init_bits;
+} BcGlobal;
+
 typedef struct BcModule {
     uint32_t main_index;
     BcString *strings; /* owned; length == nstrings */
     uint32_t nstrings;
     BcTypeDef *types; /* owned; length == ntypes */
     uint32_t ntypes;
+    BcGlobal *globals; /* owned; length == nglobals */
+    uint32_t nglobals;
     BcFunction *funcs; /* owned; length == nfuncs */
     uint32_t nfuncs;
 } BcModule;

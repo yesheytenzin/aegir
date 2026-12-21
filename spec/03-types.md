@@ -35,6 +35,7 @@ declarations with the same name in the type namespace collide with `E0302`).
 | `Option[T]`, `Result[T, E]` | prelude generic enums | defined in `stdlib/prelude.agr` and auto-imported (§14.2, §18.1) |
 | `&T` | shared reference | read-only view of a local or caller target; allowed as a parameter, local, or return type; Copy view value, not storable in aggregates |
 | `&mut T` | unique mutable reference | read-write view of a local or caller target; allowed as a parameter, local, or return type; Copy view value, not storable in aggregates |
+| module `global` storage | explicitly synchronized scalar cell (§06.14) | `global NAME: Type = expr;` where `Type` is `bool`, `i32`, `i64`, `u32`, or `u64`; each access is a sequentially consistent atomic load/store; no address/borrow; flat cross-module value namespace |
 
 * All four integer types have two's-complement representation when stored and
   when passed to functions. Arithmetic semantics are defined in §04.6 (signed
@@ -432,15 +433,18 @@ lists.
    block constants share this one value namespace (within a scope a duplicate
    binding is `E0302`; inner scopes shadow outer ones). If no block binding is
    found, a top-level module constant name resolves to its immutable typed
-   value (§06.13); a local or block constant with the same name shadows it.
-   Top-level functions and builtins live in a separate **function namespace**
+   value (§06.13), then a mutable module `global` name resolves to its
+   synchronized scalar storage (§06.14); a local or block constant with the
+   same name shadows either. Top-level functions and builtins live in a
+   separate **function namespace**
    and are **not** found by value lookup; a bare function name used where a
    value is required is `E0316` (unless a local, block constant, or module
    constant with that name shadows it, in which case the value binding is
    found; a block constant may reuse a function/builtin name in value
    position).
 6. **Name resolution for calls** (`identifier (...)`) searches only the
-   function namespace (builtins + top-level functions), never locals. A local
+   function namespace (builtins + top-level functions including prototypes),
+   never locals or globals. A local
    variable named `print_nl` or `add` does not change what `print_nl(...)` or
    `add(...)` calls. A name that is not in the function namespace is `E0318`
    even if a local with that name exists.
@@ -496,13 +500,17 @@ codes deterministic for tests and agents.
    names are checked at the variant name before resolving that variant's
    payload types; struct field types are validated before that field's
    duplicate-name check.
-1. **Signature pass:** for each top-level function in source order: a)
+1. **Signature pass:** for each top-level function/prototype in source order:
+   a)
    resolve return type (`E0303` unknown, `E0319` reference-to-void; reference
    returns are accepted for defined functions, `E0330` for extern/export); b)
    duplicate function name (`E0302`); c) for each parameter left-to-right:
    resolve type (`E0303` unknown, `E0319` void / reference-to-void), then
    duplicate parameter (`E0313`). Token order is return type, function name,
    parameter types/names.
+1b. **Prototype matching pass:** match each non-extern prototype to its
+   unique body-defined function and compare resolved return/parameter types
+   (`E0359` at the prototype name, §06.15).
 2. **Constant pass:** check top-level module constants only. (a) Traverse
    them in source order, resolve each declared type (`E0303` unknown, `E0319`
    void, `E0327` reference, `E0352` unsupported constant type), and check
@@ -514,7 +522,14 @@ codes deterministic for tests and agents.
    compile-time trap errors (`E0352` at the operator/`-`/`~` token). Function
    signatures are already collected so const/function name conflicts report at
    the second declaration. Block constants are checked in the body pass below.
-3. **Main check:** after all signatures and constants are collected, require a
+2b. **Global pass:** validate top-level `global` declarations in source
+   order: resolve the mandatory type (`E0303`/`E0319`/`E0327`; unsupported
+   non-bool/integer types `E0358`), check names/duplicates against the flat
+   value namespace (`E0302`), then evaluate each initializer in source order
+   as a compile-time constant expression (`check(init, T, E0304)`; literal
+   range `E0317`; non-constant/global references and compile-time traps
+   `E0358`; module-constant cycles `E0352`), folding the initial value.
+3. **Main check:** after all signatures, constants, and globals are collected, require a
    function named `main` with return type `i32` and zero parameters (`E0315`;
    §06.5). Missing `main` is reported at line 1, column 1; a wrong signature is
    reported at the `main` identifier.
@@ -813,6 +828,8 @@ M1 adds:
 | `E0408` | reference may outlive its target (escaping return or unprovable local initializer) | return expression/initializer start |
 | `E0353` | floating-point literal overflows to infinity or nonzero underflows to zero in its contextual `f32`/`f64` type | literal start (including folded `-`) |
 | `E0356` | match arm type mismatch (void arm, inconsistent arm expression type, or mismatch with expected result type) | arm expression start |
+| `E0358` | invalid global declaration or use (unsupported type, non-constant initializer/global reference, compile-time trap) | type token, offending initializer token, or referencing identifier |
+| `E0359` | invalid non-extern function prototype (missing/mismatched definition, generic, or contract clause) | prototype name identifier |
 
 Exact positions and messages are normative in `spec/diagnostics.md`.
 
@@ -832,8 +849,10 @@ Exact positions and messages are normative in `spec/diagnostics.md`.
   `mutex`, `atomic`, arrays of Send elements, and structs/enums whose
   fields/payloads are recursively Send. `Thread`, `buf`, and reference types
   `&T`/`&mut T` are not Send. `chan`, `mutex`,
-  and `atomic` are Share; immutable scalars/`str` and moved values are safe to
-  transfer. A `spawn` argument whose parameter type is not Send (or a borrow
+  and `atomic` are Share; mutable module `global` scalars (§06.14) are
+  explicitly synchronized atomic storage safe to access from any thread
+  (compound assignment is separate atomic load/store operations, not an
+  atomic RMW); immutable scalars/`str` and moved values are safe to transfer. A `spawn` argument whose parameter type is not Send (or a borrow
   expression passed to a reference parameter) is `E0332` at the argument
   start; sema checks each argument left-to-right after arity (`E0305`) and the
   callee must be a defined Aegir function returning `void` (`E0331` at the
@@ -1048,6 +1067,14 @@ arithmetic/shift traps, and immutable-use violations; `E0302`/`E0303`/`E0304`/
 constants are strictly ordered (no forward references; later names are not in
 scope) and are not exported across modules; module constants allow forward and
 imported references and participate in package interface descriptors.
+
+Mutable module globals (`global NAME: Type = expr;`, §06.14) use the same
+constant-expression evaluator for their initializers but restrict the declared
+type to `bool`/integer atomic scalars, fold the initial value at compile time
+before `main`, and reject any initializer reference to a mutable global with
+`E0358` (so there is no runtime initializer ordering). Global uses/assignments
+are typed as their declared Copy scalar and never move; borrowing a global is
+`E0405`, and globals are not visible in contract clauses (`E0333`).
 
 ## §03.20 Floating-point types (`f32`/`f64`)
 

@@ -1,0 +1,4 @@
+// test: e0358_global_type
+// expect-error: E0358
+global x: str = "x";
+i32 main() { return 0; }

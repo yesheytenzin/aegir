@@ -1,0 +1,27 @@
+// test: global compile-time initializer folding and scalar types
+// expect: 43
+// expect: -2147483648
+// expect: 9223372036854775807
+// expect: 4294967295
+// expect: 18446744073709551615
+// expect: true
+// expect: -7
+const BASE: i32 = 21;
+global answer: i32 = BASE * 2 + 1;
+global min_i32: i32 = -2147483648;
+global max_i64: i64 = 9223372036854775807;
+global max_u32: u32 = 4294967295;
+global max_u64: u64 = 18446744073709551615;
+global ready: bool = BASE > 0 && (BASE * 2 + 1) == 43;
+global neg_i32: i32 = -(BASE - 14);
+
+i32 main() {
+    print_i32(answer); print_nl();
+    print_i32(min_i32); print_nl();
+    print_i64(max_i64); print_nl();
+    print_u32(max_u32); print_nl();
+    print_u64(max_u64); print_nl();
+    print_bool(ready); print_nl();
+    print_i32(neg_i32); print_nl();
+    return 0;
+}

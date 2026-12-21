@@ -386,6 +386,12 @@ static bool op_effect(const BcModule *mod, const BcFunction *fn,
         *pops = 3; *pushes = 1; return true;
     case BC_SLOT_TRY_PUSH:
         *pops = 4; *pushes = 1; return true;
+    case BC_GLOBAL_LOAD:
+        if (ins->operand >= mod->nglobals) return false;
+        *pops = 0; *pushes = 1; return true;
+    case BC_GLOBAL_STORE:
+        if (ins->operand >= mod->nglobals) return false;
+        *pops = 1; *pushes = 0; return true;
     default:
         (void)fn;
         return false;
@@ -976,6 +982,16 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
     }
     case BC_POP:
         return pop_any(w);
+    case BC_GLOBAL_LOAD: {
+        uint32_t gi = ins->operand;
+        if (gi >= mod->nglobals) return false;
+        return push_val(w, val_top(mod->globals[gi].type), a->maxd);
+    }
+    case BC_GLOBAL_STORE: {
+        if (ins->operand >= mod->nglobals) return false;
+        if (!pop_val(w, &lhs)) return false;
+        return true;
+    }
     case BC_NEG_I32:
     case BC_NEG_I64: {
         ArgKind k = op == BC_NEG_I32 ? AK_I32 : AK_I64;

@@ -136,6 +136,42 @@ All notable changes to Aegir are documented here. Versions use
   guaranteed-return/lowering support beyond structured control flow); the
   bootstrap subset continues to exclude `defer` and `for` loop contracts, and
   the stage0 source pin was refreshed.
+- Deferred declarations slice (non-extern prototypes and restricted mutable
+  module globals): `Type name(params);` at top level declares a signature-only
+  non-generic, contract-free prototype that must match exactly one body-defined
+  function with identical return and parameter types (`E0359` at the prototype
+  name for missing/mismatched/generic/contract prototypes; one prototype plus
+  one matching definition share the name, other duplicates remain `E0302`;
+  prototypes emit no runtime record/bytecode). Explicit mutable module globals
+  use `global NAME: Type = expr;` (top level only; new reserved keyword
+  `global`, `global_decl` production), restricted to atomic Copy scalars
+  `bool`/`i32`/`i64`/`u32`/`u64` with compile-time constant initializers folded
+  before `main` (`E0358` for unsupported types, non-constant initializers,
+  any reference to a mutable global, and compile-time traps; `E0304`/`E0317`/
+  `E0319`/`E0327`/`E0352`/`E0405`/`E0333` reuse existing diagnostics for
+  mismatches/range/void/references/constant use/borrows/contracts). Every
+  global read/assignment/compound step is a sequentially consistent atomic
+  load/store, so `spawn` threads cannot create silent data races; globals share
+  the flat cross-module value namespace, may be shadowed by locals/block
+  constants, and have no address/borrow. Implemented across lexer/AST/parser/
+  module loader, sema passes (signature/prototype matching/constant/global/
+  body) and name/type/thread-safety checks, IR lowering and bytecode **v8**
+  (28-byte header with `nglobals`, 12-byte global records, `global_load`/
+  `global_store` opcodes), verifier/analyzer/optimizer preservation, VM shared
+  atomic storage, native C emitter (`_Atomic` file-scope globals and
+  `atomic_load_explicit`/`atomic_store_explicit`, `memory_order_seq_cst`),
+  Python reference interpreter locked global cells, formatter/LSP/lint
+  walkers, package interface/IR normalization, tree-sitter grammar/queries/
+  corpus, editor keyword lists, EBNF and normative spec/features/budgets/
+  diagnostics/errors/reference/migration/bootstrap docs, goldens, and
+  conformance/diagnostic/optimizer/tool/LSP/unit tests. Budgets with
+  justification: +1 keyword (`global` => 40), +1 grammar production
+  (`global_decl` => 82), +2 compile diagnostics (`E0358`/`E0359` => 74); no
+  new builtins, traps, lint warnings, or prelude items. Runtime-initialized or
+  non-scalar/aggregate/`str`/float/reference globals, global borrows/pointers,
+  and generic/contract-bearing prototypes remain deferred
+  (`deferred.globals_ext`); the bootstrap subset still excludes them and the
+  stage0 source pin is refreshed.
 - Deferred string operator slice: string byte indexing `s[i]` and bytewise
   lexicographic ordering comparisons `< <= > >=` on `str`. `s[i]` requires a
   `str` base and `i64` index (`E0344` at `[` for a non-array/non-`str` base or
@@ -176,10 +212,11 @@ All notable changes to Aegir are documented here. Versions use
   formatter, lint/LSP hover-definition-completion walkers, tree-sitter
   grammar/queries/corpus, grammar EBNF, specs/features/budgets/errors/docs,
   conformance/diagnostic/unit/tool/LSP tests are updated. Mutable global
-  variables and non-extern prototypes remain deferred (`E0204`); mutable
-  globals stay deferred because the concurrency model has no shared-mutable
-  global storage/data-race rule, cross-module initialization order, or global
-  borrow tracking. Bootstrap subset still rejects module and block constants.
+  variables and non-extern prototypes were deferred at this point in the slice
+  sequence and are implemented later in the restricted declarations slice above
+  (`global` atomic bool/integer scalars and prototype matching; advanced forms
+  remain deferred in `deferred.globals_ext`). Bootstrap subset still rejects
+  module and block constants.
 - Deferred loop forms: `loop { ... }` infinite loops, post-test
   `do { ... } while (cond);` loops (required block body; condition evaluated
   in the enclosing scope after the body), and loop labels `name:` on
@@ -247,8 +284,10 @@ All notable changes to Aegir are documented here. Versions use
   Python reference interpreter, formatter round-trip, tree-sitter grammar/
   queries/corpus, grammar EBNF, specs/features/budgets/errors/language docs,
   conformance/diagnostic/unit/tool/LSP tests updated. Mutable global variables
-  and non-extern prototypes remain deferred (`E0204`); the bootstrap subset
-  still rejects module and block-scope constants.
+  and non-extern prototypes were deferred at this point and are implemented
+  later in the restricted declarations slice above (advanced forms remain
+  deferred in `deferred.globals_ext`); the bootstrap subset still rejects
+  module and block-scope constants.
 - IEEE-754 floating-point vertical slice (`f32`/`f64`): two new built-in type
   keywords, decimal floating-point literals with fractional/exponent forms and
   underscores (contextually typed; no suffix/inf/nan spellings; `.` remains

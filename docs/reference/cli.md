@@ -63,7 +63,7 @@ suggestions for near-miss command names).
 * Input: a `.agr` file, a package directory containing `lang.toml`, or (if omitted) the package in the current directory.
   Without a manifest and with a file, single-file zero-setup mode is used.
 * Without `--release`, compiles in-process (modules/prelude → lex/parse/sema →
-  lower/encode/decode/verify bytecode v7) and runs in the dev VM.
+  lower/encode/decode/verify bytecode v8) and runs in the dev VM.
 * `--release` runs the native C backend pipeline (`cc` via explicit argv) into
   a temp directory, executes it, and forwards its exit status; package mode
   uses the content-addressed executable cache and single-file mode uses the
@@ -102,7 +102,7 @@ backend (`cc`, or `$CC`, invoked with explicit argv, no shell). Options:
 |---|---|
 | `-o <path>` | Output executable path. Default: `build/debug/<stem>` for `-O0`, otherwise `build/release/<stem>` (`<stem>` is the entry file's basename without `.agr`; pass `-o` for a fixed name). |
 | `--emit=c` | Print generated C11 with `#line` directives to stdout; no `cc` invocation; cannot combine with `-o`/`--json`. |
-| `--emit=ir` | Print deterministic IR disassembly (version 7 with `@line:col`) to stdout; no `cc`; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
+| `--emit=ir` | Print deterministic IR disassembly (version 8 with `@line:col`) to stdout; no `cc`; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
 | `--emit=header` | Print the deterministic generated C header declaring exported `extern "C"` functions and `@repr(c)` structs (with layout `_Static_assert`s) to stdout; no `cc`; cannot combine with `-o`/`--json`. |
 | `--emit=proof` | Print a deterministic one-line JSON proof-carrying IR certificate (`"format":"aegir-proof-certificate"`, `"schema_version":1`) for the verified optimized module to stdout: compiler version, IR version and encoded-module SHA-256, optimization settings (`opt_level`, `check_elision`), `"verified":true`, summary counts, and per-function per-elided-site entries (`name`, `index`, `pc`, emitted `opcode`, `checked_opcode`, `proof` class `overflow`/`div`/`bounds`, `elision` mechanism, `operand`, and `line`/`col` or `null`) in module function/instruction order. `-O0` or `--no-check-elision` yields an empty `functions` array with zero summary counts. No `cc`, toolchain, or temporary executable is required; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
 | `-O0` … `-O3` | Optimization level (default `-O2`). `-O0` disables front-end passes; `-O1`/`-O2` run the verified cheap optimizer and map to `cc -O1/-O2`; `-O3` maps to `cc -O3`. |

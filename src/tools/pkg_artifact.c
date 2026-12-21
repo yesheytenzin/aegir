@@ -886,6 +886,35 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             free(name);
             free(b.data);
         }
+        for (k = 0; k < p->nglobals; k++) {
+            GlobalDecl *gd = p->globals[k];
+            ABuf b;
+            char *name;
+            size_t qi;
+            size_t off = gd->init != NULL ? gd->init->span.offset : 0;
+            size_t len = gd->init != NULL ? gd->init->span.len : 0;
+            memset(&b, 0, sizeof(b));
+            ab_add(&b, gd->name.data, gd->name.len);
+            ab_puts(&b, " : ");
+            canon_typeref(&gd->type, &b);
+            ab_puts(&b, " = ");
+            if (off <= units[i].src.len && len <= units[i].src.len - off) {
+                for (qi = 0; qi < len; qi++) {
+                    unsigned char ch = units[i].src.data[off + qi];
+                    if (ch == '\n' || ch == '\r' || ch == '\t') {
+                        ab_puts(&b, " ");
+                    } else {
+                        char cch = (char)ch;
+                        ab_add(&b, &cch, 1u);
+                    }
+                }
+            }
+            name = a_strndup(gd->name.data, gd->name.len);
+            el_add(&exports, "global", name, b.data != NULL ? b.data : "",
+                   "");
+            free(name);
+            free(b.data);
+        }
         for (k = 0; k < p->nfuncs; k++) {
             FunctionDecl *fn = p->funcs[k];
             ABuf b;
@@ -1280,6 +1309,14 @@ static void normalize_bc_function(const BcModule *mod, const BcFunction *fn,
         case BC_FIELD_SET_LOCAL:
         case BC_FIELD_SET_REF:
             bc_type_key(mod, in->operand, b, 0);
+            break;
+        case BC_GLOBAL_LOAD:
+        case BC_GLOBAL_STORE:
+            if (in->operand < mod->nglobals) {
+                bc_type_key(mod, mod->globals[in->operand].type, b, 0);
+            } else {
+                ab_puts(b, "?");
+            }
             break;
         default:
             ab_fmt(b, "%u", (unsigned)in->operand);

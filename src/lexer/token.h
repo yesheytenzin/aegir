@@ -52,6 +52,7 @@ typedef enum TokenKind {
     TK_KW_DROP,
     TK_KW_UNCHECKED,
     TK_KW_CONST,
+    TK_KW_GLOBAL,
     TK_LPAREN,
     TK_RPAREN,
     TK_LBRACE,

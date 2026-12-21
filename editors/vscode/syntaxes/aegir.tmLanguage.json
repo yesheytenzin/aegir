@@ -33,7 +33,7 @@
     },
     {
       "name": "keyword.other.aegir",
-      "match": "\\b(import|const|struct|enum|extern|spawn|as|mut|requires|ensures|invariant|decreases|drop|unchecked)\\b"
+      "match": "\\b(import|const|global|defer|struct|enum|extern|spawn|as|mut|requires|ensures|invariant|decreases|drop|unchecked)\\b"
     },
     { "name": "constant.language.aegir", "match": "\\b(true|false)\\b" },
     {

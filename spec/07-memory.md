@@ -18,7 +18,10 @@ callee-local storage.
   passed to reference parameters, bound to lexically scoped reference locals,
   and returned only under the non-escaping rules of §07.2. They cannot be
   assigned, copied when mutable (`E0402`), or placed in struct fields, enum
-  payloads, arrays, or generic type arguments (`E0327`).
+  payloads, arrays, or generic type arguments (`E0327`). Module-scope mutable
+  globals (§06.14) are restricted to Copy `bool`/integer scalars held in
+  explicitly synchronized storage; each read/write is a sequentially consistent
+  atomic operation, never a hidden borrow or alias.
 * **Move-only (non-Copy) types:** every user `struct` and `enum` value, and
   the `Thread` join handle. `Thread` moves behave like aggregate moves; it is
   not Send and is consumed by `join`/`detach` (§10.1). A
@@ -133,7 +136,8 @@ only in mutable reference types `&mut T` and mutable borrow expressions
   reference variable). Otherwise report `E0405` at the `&` token. The target
   variable must be in scope (`E0301`/`E0316`), must have a non-reference
   non-void type (`E0405` for a reference variable), and must not be moved
-  (`E0401` at the target identifier).
+  (`E0401` at the target identifier). Constants and mutable module globals are
+  not borrowable (`E0405` at the `&` token); copy them into a local first.
 * The result type is the interned reference type `&T` or `&mut T` for the
   target's declared type `T`. A borrow expression is well-typed as a call
   argument expecting the exact reference type or as the initializer of a
@@ -254,6 +258,7 @@ inline and only trap on defined conditions):
 | borrow creation `&x` / `&mut x` | O(1), no allocation; reference is a pointer-sized view |
 | dereference `*r` / field mutation through ref | O(1) |
 | cast `as` | O(1) bit extend/truncate or IEEE numeric conversion; no trap |
+| module global read/write/compound (`global_*`) | O(1) sequentially consistent atomic load/store; no allocation, lock, or hidden copy |
 | function call | O(1) frame setup plus O(locals) zero-init; max 1024 active frames (`R0003`) |
 | loop/branch move checks | compile-time O(1) per variable use; no runtime move checks in release semantics |
 | memory reclamation | no tracing GC, no RC; the VM uses a per-run arena for aggregate values reclaimed on VM exit (unobservable, deterministic); native uses value layout/stack frames per §12.4; concurrency handles stay reachable until process exit |
@@ -280,8 +285,13 @@ slices, raw pointers, reference fields/payloads/containers, RC/Arc,
 language-level allocators, explicit heap allocation, interior
 mutability, generic payload handles, pointer/string/callback FFI, and garbage
 collection (destructors/`drop`, `defer`, and annotated `unchecked` blocks are
-now accepted: §05.17, §07.9–§07.11) (never in the default model; an opt-in library type
-would be named `Gc[T]` in a later milestone). M2 adds Copy/Send/Share
+now accepted: §05.17, §07.9–§07.11) (never in the default model; an opt-in
+library type would be named `Gc[T]` in a later milestone). Mutable module
+globals are accepted only in the restricted explicitly synchronized scalar
+form of §06.14 (bool/integer `global NAME: Type = const_expr;`, sequentially
+consistent atomic reads/writes); runtime-initialized/non-scalar/aggregate/`str`/
+float/reference globals and global borrows remain deferred
+(`deferred.globals_ext`). M2 adds Copy/Send/Share
 concurrency handles and value-only `extern "C"` declarations (§10, §11). See
 `spec/00-overview.md` §00.6 and the `deferred` rows in `spec/features.toml`.
 

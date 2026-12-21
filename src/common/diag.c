@@ -105,6 +105,8 @@ const char *diag_code_str(DiagCode code) {
     case E0355: return "E0355";
     case E0356: return "E0356";
     case E0357: return "E0357";
+    case E0358: return "E0358";
+    case E0359: return "E0359";
     }
     return "";
 }
@@ -184,6 +186,8 @@ const char *diag_base_message(DiagCode code) {
     case E0355: return "contracts are only supported on while and for loops";
     case E0356: return "match arm type mismatch";
     case E0357: return "invalid defer statement";
+    case E0358: return "invalid global declaration or use";
+    case E0359: return "invalid function prototype";
     }
     return "";
 }

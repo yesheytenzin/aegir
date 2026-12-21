@@ -1,0 +1,5 @@
+// test: e0302_prototype_duplicate
+// expect-error: E0302
+i32 f();
+i32 f();
+i32 main() { return 0; }

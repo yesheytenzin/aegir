@@ -70,6 +70,7 @@ typedef struct Frame {
 typedef struct VmModuleRef {
     atomic_uint refs;
     BcModule mod;
+    _Atomic uint64_t *global_bits;
 } VmModuleRef;
 
 typedef struct VmState {
@@ -130,6 +131,7 @@ static void vm_module_release(VmModuleRef *ref) {
     }
     if (atomic_fetch_sub(&ref->refs, 1u) == 1u) {
         bc_module_destroy(&ref->mod);
+        free(ref->global_bits);
         free(ref);
     }
 }
@@ -160,6 +162,21 @@ static VmModuleRef *vm_module_clone(const BcModule *src, TrapCode *trap) {
         return NULL;
     }
     bc_buffer_free(&buf);
+    if (ref->mod.nglobals > 0) {
+        uint32_t gi;
+        ref->global_bits = (_Atomic uint64_t *)calloc(
+            (size_t)ref->mod.nglobals, sizeof(_Atomic uint64_t));
+        if (ref->global_bits == NULL) {
+            bc_module_destroy(&ref->mod);
+            free(ref);
+            *trap = VM_TRAP_R0000;
+            return NULL;
+        }
+        for (gi = 0; gi < ref->mod.nglobals; gi++) {
+            atomic_init(&ref->global_bits[gi],
+                        ref->mod.globals[gi].init_bits);
+        }
+    }
     return ref;
 }
 
@@ -1805,6 +1822,95 @@ static bool vm_do_spawn(VmState *vm, const Frame *fr, const BcInstr *ins,
     return true;
 }
 
+static uint64_t vm_i64_to_bits(int64_t v) {
+    uint64_t u;
+    memcpy(&u, &v, sizeof(u));
+    return u;
+}
+
+static int64_t vm_bits_to_i64(uint64_t u) {
+    int64_t v;
+    memcpy(&v, &u, sizeof(v));
+    return v;
+}
+
+static bool vm_global_load(VmState *vm, uint32_t idx, Value *out,
+                           TrapCode *trap) {
+    const BcModule *mod = vm->mod;
+    uint64_t bits;
+    TypeId t;
+    TypeKind k;
+    if (mod == NULL || idx >= mod->nglobals || vm->mod_ref == NULL ||
+        vm->mod_ref->global_bits == NULL) {
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
+    bits = atomic_load_explicit(&vm->mod_ref->global_bits[idx],
+                                memory_order_seq_cst);
+    t = mod->globals[idx].type;
+    k = vm_kind(mod, t);
+    switch (k) {
+    case TY_BOOL:
+        *out = make_bool(bits != 0);
+        return true;
+    case TY_I32:
+        *out = make_i32((int32_t)(uint32_t)bits);
+        return true;
+    case TY_I64:
+        *out = make_i64(vm_bits_to_i64(bits));
+        return true;
+    case TY_U32:
+        *out = make_u32((uint32_t)bits);
+        return true;
+    case TY_U64:
+        *out = make_u64(bits);
+        return true;
+    default:
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
+}
+
+static bool vm_global_store(VmState *vm, const Frame *fr, uint32_t idx,
+                            TrapCode *trap) {
+    const BcModule *mod = vm->mod;
+    TypeId t;
+    Value val;
+    uint64_t bits;
+    if (mod == NULL || idx >= mod->nglobals || vm->mod_ref == NULL ||
+        vm->mod_ref->global_bits == NULL) {
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
+    t = mod->globals[idx].type;
+    if (!vm_pop_typed(vm, fr, t, &val, trap)) {
+        return false;
+    }
+    switch (vm_kind(mod, t)) {
+    case TY_BOOL:
+        bits = val.v.b ? 1u : 0u;
+        break;
+    case TY_I32:
+        bits = (uint64_t)(uint32_t)val.v.i32;
+        break;
+    case TY_I64:
+        bits = vm_i64_to_bits(val.v.i64);
+        break;
+    case TY_U32:
+        bits = (uint64_t)val.v.u32;
+        break;
+    case TY_U64:
+        bits = val.v.u64;
+        break;
+    default:
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
+    atomic_store_explicit(&vm->mod_ref->global_bits[idx], bits,
+                          memory_order_seq_cst);
+    return true;
+}
+
 static VmResult vm_exec(VmState *vmp, bool require_i32) {
 #define vm (*vmp)
     VmResult result;
@@ -1942,6 +2048,19 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                 goto finish;
             }
             fr->locals[ins.operand] = val;
+            break;
+        case BC_GLOBAL_LOAD:
+            if (!vm_global_load(&vm, ins.operand, &val, &trap)) {
+                goto finish;
+            }
+            if (!vm_push(&vm, val, &trap)) {
+                goto finish;
+            }
+            break;
+        case BC_GLOBAL_STORE:
+            if (!vm_global_store(&vm, fr, ins.operand, &trap)) {
+                goto finish;
+            }
             break;
         case BC_POP:
             if (!vm_pop_any(&vm, fr, NULL, &trap)) {

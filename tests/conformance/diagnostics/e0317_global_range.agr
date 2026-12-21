@@ -1,0 +1,4 @@
+// test: e0317_global_range
+// expect-error: E0317
+global x: i32 = 2147483648;
+i32 main() { return 0; }

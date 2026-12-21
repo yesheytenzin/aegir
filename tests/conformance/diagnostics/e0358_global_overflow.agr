@@ -1,0 +1,4 @@
+// test: e0358_global_overflow
+// expect-error: E0358
+global x: i32 = 2147483647 + 1;
+i32 main() { return 0; }

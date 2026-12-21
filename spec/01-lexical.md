@@ -102,7 +102,7 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier; in match pattern position a bare `_` is the wildcard pattern (§03.9).
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **39 keywords** are reserved and MUST NOT be used as identifiers:
+The following **40 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
@@ -112,7 +112,7 @@ The following **39 keywords** are reserved and MUST NOT be used as identifiers:
 | `struct` `enum` `match` `mut` `as` |
 | `extern` `spawn` |
 | `requires` `ensures` `invariant` `decreases` |
-| `import` `const` |
+| `import` `const` `global` |
 | `drop` `unchecked` |
 
 Notes:
@@ -151,9 +151,11 @@ Notes:
   milestones are renamed (see `docs/guide/migration/0.6.0-m6.md`).
 * `const` begins a compile-time constant declaration
   `const NAME: Type = expr;` at top level or as a block item (§02.11,
-  §06.13). It is reserved in all positions; `const` in a statement position
-  (unbraced body, `for` initializer, or standalone statement) is `E0204`, and
-  an identifier named `const` is `E0347`.
+  §06.13), and `global` begins a mutable module-scope global declaration
+  `global NAME: Type = expr;` at top level only (§06.14). Both are reserved
+  in all positions; `const`/`global` in a statement position (unbraced body,
+  `for` initializer, or standalone statement) is `E0204`, and an identifier
+  named `const` or `global` is `E0347`.
 * `Thread` and `buf` are **predeclared type names** (identifiers resolved in
   the type namespace, not keywords, §03.13, §03.17). A user `struct`/`enum`
   named `Thread` or `buf` is `E0302`. They remain usable as value/function/

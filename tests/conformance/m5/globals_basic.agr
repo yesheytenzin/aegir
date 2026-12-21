@@ -1,0 +1,30 @@
+// test: mutable module globals read/write/compound and shadowing
+// expect: 5
+// expect: 15
+// expect: 100
+// expect: 12
+// expect: true
+global counter: i32 = 5;
+global flag: bool = false;
+
+i32 bump(i32 amount) {
+    counter = counter + amount;
+    flag = !flag;
+    return counter;
+}
+
+i32 main() {
+    print_i32(counter); print_nl();
+    print_i32(bump(10)); print_nl();
+    counter += 2;
+    {
+        const counter: i32 = 100;
+        print_i32(counter); print_nl();
+    }
+    {
+        i32 flag = 12;
+        print_i32(flag); print_nl();
+    }
+    print_bool(flag); print_nl();
+    return 0;
+}

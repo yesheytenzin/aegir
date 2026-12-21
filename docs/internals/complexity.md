@@ -11,15 +11,15 @@ harness run the checks). Budget increases require explicit justification in
 
 | Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
-| Keywords | 29 | 31 | 31 | 39 | 39 |
-| Grammar productions | 61 | 63 | 63 | 81 | 81 |
+| Keywords | 29 | 31 | 31 | 40 | 40 |
+| Grammar productions | 61 | 63 | 63 | 82 | 82 |
 | Builtin functions | 22 | 34 | 39 | 43 | 43 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 72 | 72 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 74 | 74 |
 | Runtime traps (`R####`) | 10 | 14 | 14 | 14 | 14 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
 | Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 246 / 11 (257 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 251 / 11 (262 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -45,9 +45,16 @@ productions and `E0302`/`E0303`/`E0304`/`E0317`/`E0319`/`E0327`/`E0405`/
 `E0329`, with no new builtins, traps, lint warnings, or prelude items. Block
 constants add lexical scoping/shadowing and ordered evaluation semantics on
 the same syntax without additional grammar, keyword, diagnostic, or runtime
-surface. Mutable global variables and non-extern prototypes remain deferred
-(mutable globals lack a safe shared-mutable storage and initialization-order
-model under `spawn`). Justification is recorded in `spec/budgets.toml`.
+surface. The deferred declarations slice later added explicit mutable globals
+and prototypes: one keyword (`global`), one grammar production (`global_decl`),
+and two compile diagnostics (`E0358` invalid global declaration/use, `E0359`
+invalid function prototype), with prototyped `function_decl` extended in place;
+mutable globals are restricted to sequentially consistently atomic
+bool/integer scalars with compile-time constant initializers, and prototypes
+are signature-only declarations matching one definition. Runtime-initialized/
+non-scalar globals, global borrows, and generic/contract prototypes remain
+deferred (`deferred.globals_ext`). Justification is recorded in
+`spec/budgets.toml`.
 
 The deferred string-index/ordering slice accepts `s[i]` and `str` ordering
 comparisons with zero keyword/grammar/builtin/diagnostic/trap/warning/prelude
@@ -74,8 +81,9 @@ productions (`loop_label`, `loop_stmt`, `do_stmt`), and two compile diagnostics
 accepted rows for `loop`, `do ... while`, labeled loops, and runtime semantics;
 `while`/`for` productions are extended in place and no builtins, traps,
 warnings, or prelude items are added. The defer/for-contracts slice adds one
-keyword (`defer`), one grammar production (`defer_stmt`, 79 total), and one
-compile diagnostic (`E0357` invalid defer statement, 72 total), extends
+keyword (`defer`), one grammar production (`defer_stmt`, 81 total before
+`global_decl`; 82 total with it), and one compile diagnostic (`E0357` invalid
+defer statement; 74 total with `E0358`/`E0359`), extends
 `for_stmt` in place with `{ loop_clause }`, accepts defer runtime semantics and
 for loop contracts, and retains `deferred.loop_forms` only for `goto` (which
 would require function-wide labels and CFG move/drop/borrow analysis). Budget

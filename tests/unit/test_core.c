@@ -588,7 +588,7 @@ static void test_optimizer_and_emitter(void) {
     CHECK(bc_format_ir(&m, &ir1, &in1, &err));
     CHECK(bc_format_ir(&m, &ir2, &in2, &err));
     CHECK(in1 == in2 && memcmp(ir1, ir2, in1) == 0);
-    CHECK(strstr(ir1, "ir version 7") != NULL);
+    CHECK(strstr(ir1, "ir version 8") != NULL);
     free(c1);
     free(c2);
     free(ir1);
@@ -2332,6 +2332,151 @@ static void test_sema_indexes(void) {
     destroy_text_module(m);
 }
 
+static void test_globals_prototypes(void) {
+    const char *err = NULL;
+    OptStats stats;
+    BcModule *m;
+    VmResult vr;
+    const char *ok_src =
+        "global x: i32 = 40;\n"
+        "global y: i32 = 2;\n"
+        "i32 bump(i32 a);\n"
+        "i32 bump(i32 a) {\n"
+        "    x = x + a;\n"
+        "    return x + y;\n"
+        "}\n"
+        "i32 main() {\n"
+        "    y += 3;\n"
+        "    return bump(4);\n"
+        "}\n";
+
+    m = compile_text_module(ok_src, "unit_globals_ok.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(m->nglobals == 2);
+        CHECK(bc_verify(m, &err));
+        {
+            BcBuffer buf;
+            BcModule dec;
+            CHECK(bc_encode(m, &buf, &err));
+            CHECK(bc_decode(buf.data, buf.len, &dec, &err));
+            CHECK(dec.nglobals == 2);
+            CHECK(dec.globals[0].type == TID_I32);
+            CHECK(dec.globals[0].init_bits == 40u);
+            CHECK(bc_verify(&dec, &err));
+            vr = vm_run(&dec);
+            CHECK(!vr.trapped && vr.exit_value == 49);
+            bc_module_destroy(&dec);
+            bc_buffer_free(&buf);
+        }
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        {
+            uint32_t fi, pc;
+            uint32_t gloads = 0;
+            uint32_t gstores = 0;
+            for (fi = 0; fi < m->nfuncs; fi++) {
+                const BcFunction *fn = &m->funcs[fi];
+                for (pc = 0; pc < fn->code_len; pc++) {
+                    if ((BcOp)fn->code[pc].op == BC_GLOBAL_LOAD) gloads++;
+                    if ((BcOp)fn->code[pc].op == BC_GLOBAL_STORE) gstores++;
+                }
+            }
+            CHECK(gloads >= 2u);
+            CHECK(gstores >= 2u);
+        }
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 49);
+        {
+            char *c = NULL;
+            size_t n = 0;
+            EmitCOptions eo;
+            memset(&eo, 0, sizeof(eo));
+            CHECK(emit_c_module(m, &eo, &c, &n, &err));
+            CHECK(c != NULL && strstr(c, "_Atomic int32_t ag_g_0 = 40;") != NULL);
+            CHECK(c != NULL && strstr(c, "atomic_load_explicit(&ag_g_0, memory_order_seq_cst)") != NULL);
+            CHECK(c != NULL && strstr(c, "atomic_store_explicit(&ag_g_1") != NULL);
+            free(c);
+        }
+        destroy_text_module(m);
+    }
+
+    /* Prototypes emit no extra function record or code. */
+    {
+        BcModule *without = compile_text_module(
+            "i32 bump(i32 a) { return a + 1; }\n"
+            "i32 main() { return bump(1); }\n",
+            "unit_proto_without.agr");
+        BcModule *with = compile_text_module(
+            "i32 bump(i32 a);\n"
+            "i32 bump(i32 a) { return a + 1; }\n"
+            "i32 main() { return bump(1); }\n",
+            "unit_proto_with.agr");
+        CHECK(without != NULL && with != NULL);
+        if (without != NULL && with != NULL) {
+            CHECK(without->nfuncs == with->nfuncs);
+            CHECK(without->nglobals == 0 && with->nglobals == 0);
+            CHECK(bc_verify(with, &err));
+            vr = vm_run(with);
+            CHECK(!vr.trapped && vr.exit_value == 2);
+        }
+        destroy_text_module(without);
+        destroy_text_module(with);
+    }
+
+    /* Verifier rejects malformed global tables and global operands. */
+    m = compile_text_module(
+        "global x: i32 = 1;\n"
+        "i32 main() { x = 2; return x; }\n",
+        "unit_global_bad.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        uint32_t fi, pc;
+        TypeId saved_type = m->globals[0].type;
+        uint64_t saved_init = m->globals[0].init_bits;
+        m->globals[0].type = TID_VOID;
+        CHECK(!bc_verify(m, &err));
+        m->globals[0].type = saved_type;
+        m->globals[0].init_bits = UINT64_C(0x100000000);
+        CHECK(!bc_verify(m, &err));
+        m->globals[0].init_bits = saved_init;
+        CHECK(bc_verify(m, &err));
+        for (fi = 0; fi < m->nfuncs; fi++) {
+            BcFunction *fn = &m->funcs[fi];
+            for (pc = 0; pc < fn->code_len; pc++) {
+                if ((BcOp)fn->code[pc].op == BC_GLOBAL_LOAD ||
+                    (BcOp)fn->code[pc].op == BC_GLOBAL_STORE) {
+                    fn->code[pc].operand = 99;
+                    CHECK(!bc_verify(m, &err));
+                    fn->code[pc].operand = 0;
+                    CHECK(bc_verify(m, &err));
+                    fi = m->nfuncs;
+                    break;
+                }
+            }
+        }
+        destroy_text_module(m);
+    }
+
+    /* Diagnostics for globals/prototypes. */
+    {
+        const char *bad_type = "global x: f32 = 1.0;\ni32 main() { return 0; }\n";
+        CHECK(check_text_diag(bad_type, "unit_global_type.agr", E0358,
+                              (size_t)(strstr(bad_type, "f32") - bad_type)));
+        const char *bad_ref =
+            "global a: i32 = 1;\nglobal b: i32 = a;\ni32 main() { return 0; }\n";
+        CHECK(check_text_diag(bad_ref, "unit_global_ref.agr", E0358,
+                              (size_t)(strstr(bad_ref, "a;") - bad_ref)));
+        const char *bad_proto = "i32 f(i32 x);\ni32 main() { return 0; }\n";
+        CHECK(check_text_diag(bad_proto, "unit_proto_missing.agr", E0359,
+                              (size_t)(strstr(bad_proto, "f") - bad_proto)));
+        const char *bad_borrow =
+            "global g: i32 = 1;\ni32 main() { &g; return 0; }\n";
+        CHECK(check_text_diag(bad_borrow, "unit_global_borrow.agr", E0405,
+                              (size_t)(strstr(bad_borrow, "&g") - bad_borrow)));
+    }
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -2361,6 +2506,7 @@ int main(void) {
     test_match_extensions();
     test_source_line_table();
     test_sema_indexes();
+    test_globals_prototypes();
     if (test_m3_verify_and_spans() != 0) {
         failures++;
     }

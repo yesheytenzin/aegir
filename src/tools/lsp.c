@@ -874,6 +874,62 @@ static ConstDecl *find_const_decl(const AegirCompile *c, const char *name,
     return NULL;
 }
 
+static GlobalDecl *find_global_decl(const AegirCompile *c, const char *name,
+                                    size_t len) {
+    size_t i;
+    for (i = 0; i < c->prog->nglobals; i++) {
+        GlobalDecl *gd = c->prog->globals[i];
+        if (gd->name.len == len && memcmp(gd->name.data, name, len) == 0) {
+            return gd;
+        }
+    }
+    return NULL;
+}
+
+static void global_value_str(StrBuf *b, const GlobalDecl *gd) {
+    char num[32];
+    int n;
+    if (gd->value_kind == CONST_BOOL) {
+        if (gd->bool_value) {
+            sb_add(b, "true", 4);
+        } else {
+            sb_add(b, "false", 5);
+        }
+    } else if (gd->value_kind == CONST_INT) {
+        if (gd->int_neg) {
+            sb_add(b, "-", 1);
+        }
+        n = snprintf(num, sizeof(num), "%llu",
+                     (unsigned long long)gd->int_mag);
+        if (n > 0) {
+            sb_add(b, num, (size_t)n);
+        }
+    }
+}
+
+static void global_sig_str(StrBuf *b, const AegirCompile *c,
+                           const GlobalDecl *gd) {
+    sb_add(b, "global ", 7);
+    sb_add(b, gd->name.data, gd->name.len);
+    sb_add(b, ": ", 2);
+    sb_add(b, type_name(c, gd->type_id),
+           strlen(type_name(c, gd->type_id)));
+    sb_add(b, " = ", 3);
+    global_value_str(b, gd);
+}
+
+static void global_hover_str(StrBuf *b, const AegirCompile *c,
+                             const GlobalDecl *gd) {
+    sb_add(b, "global `", 8);
+    sb_add(b, gd->name.data, gd->name.len);
+    sb_add(b, "`: `", 4);
+    sb_add(b, type_name(c, gd->type_id),
+           strlen(type_name(c, gd->type_id)));
+    sb_add(b, "` = `", 5);
+    global_value_str(b, gd);
+    sb_add(b, "`", 1);
+}
+
 static void const_value_str(StrBuf *b, const ConstDecl *cd) {
     char num[32];
     int n;
@@ -1057,6 +1113,25 @@ static void hover_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
                     hover_set(hr, e->span.len,
                               cb.data != NULL ? cb.data : "", cb.len);
                     free(cb.data);
+                }
+            } else if (e->is_global) {
+                GlobalDecl *gd = find_global_decl(c, e->u.var.name.data,
+                                                  e->u.var.name.len);
+                if (gd != NULL) {
+                    StrBuf gb;
+                    memset(&gb, 0, sizeof(gb));
+                    global_hover_str(&gb, c, gd);
+                    hover_set(hr, e->span.len,
+                              gb.data != NULL ? gb.data : "", gb.len);
+                    free(gb.data);
+                } else {
+                    char tmp[256];
+                    const char *tn = type_name(c, e->resolved_type);
+                    int n = snprintf(tmp, sizeof(tmp),
+                                     "global `%.*s`: `%s`",
+                                     (int)e->u.var.name.len,
+                                     e->u.var.name.data, tn);
+                    hover_set(hr, e->span.len, tmp, (size_t)n);
                 }
             } else {
                 char tmp[256];
@@ -1627,6 +1702,17 @@ static void def_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
                     return;
                 }
             }
+            if (e->is_global) {
+                GlobalDecl *gd = find_global_decl(c, e->u.var.name.data,
+                                                  e->u.var.name.len);
+                if (gd != NULL) {
+                    dr->found = true;
+                    dr->offset = gd->name_offset;
+                    dr->len = gd->name.len;
+                    dr->is_local = false;
+                    return;
+                }
+            }
             if (find_local_decl(fn, e->u.var.name.data, e->u.var.name.len,
                                 pos, &off, &len, &t)) {
                 dr->found = true;
@@ -1642,6 +1728,17 @@ static void def_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
                     dr->found = true;
                     dr->offset = cd->name_offset;
                     dr->len = cd->name.len;
+                    dr->is_local = false;
+                    return;
+                }
+            }
+            {
+                GlobalDecl *gd = find_global_decl(c, e->u.var.name.data,
+                                                  e->u.var.name.len);
+                if (gd != NULL) {
+                    dr->found = true;
+                    dr->offset = gd->name_offset;
+                    dr->len = gd->name.len;
                     dr->is_local = false;
                     return;
                 }
@@ -2043,6 +2140,33 @@ static void handle_hover(Lsp *l, const JVal *id, const JVal *params) {
                 break;
             }
         }
+        for (ci_scan = 0; ci_scan < d->comp.prog->nglobals; ci_scan++) {
+            GlobalDecl *gd = d->comp.prog->globals[ci_scan];
+            if (pos >= gd->kw_offset && pos < gd->span.offset + gd->span.len) {
+                StrBuf gb;
+                memset(&gb, 0, sizeof(gb));
+                global_hover_str(&gb, &d->comp, gd);
+                hover_set(&hr, gd->name.len,
+                          gb.data != NULL ? gb.data : "", gb.len);
+                free(gb.data);
+                break;
+            }
+        }
+        for (ci_scan = 0; ci_scan < d->comp.prog->nprotos; ci_scan++) {
+            FunctionDecl *pf = d->comp.prog->protos[ci_scan];
+            if (pos >= pf->name_offset &&
+                pos < pf->name_offset + pf->name.len) {
+                StrBuf pb;
+                memset(&pb, 0, sizeof(pb));
+                sb_add(&pb, "prototype ", 10);
+                fn_sig_str(&pb, pf);
+                sb_add(&pb, ";", 1);
+                hover_set(&hr, pf->name.len,
+                          pb.data != NULL ? pb.data : "", pb.len);
+                free(pb.data);
+                break;
+            }
+        }
     }
     {
         size_t fi;
@@ -2113,6 +2237,28 @@ static void handle_definition(Lsp *l, const JVal *id, const JVal *params,
                 dr.found = true;
                 dr.offset = cd->name_offset;
                 dr.len = cd->name.len;
+                dr.is_local = false;
+                break;
+            }
+        }
+        for (ci_scan = 0; ci_scan < d->comp.prog->nglobals; ci_scan++) {
+            GlobalDecl *gd = d->comp.prog->globals[ci_scan];
+            if (pos >= gd->name_offset &&
+                pos < gd->name_offset + gd->name.len) {
+                dr.found = true;
+                dr.offset = gd->name_offset;
+                dr.len = gd->name.len;
+                dr.is_local = false;
+                break;
+            }
+        }
+        for (ci_scan = 0; ci_scan < d->comp.prog->nprotos; ci_scan++) {
+            FunctionDecl *pf = d->comp.prog->protos[ci_scan];
+            if (pos >= pf->name_offset &&
+                pos < pf->name_offset + pf->name.len) {
+                dr.found = true;
+                dr.offset = pf->name_offset;
+                dr.len = pf->name.len;
                 dr.is_local = false;
                 break;
             }
@@ -2545,6 +2691,20 @@ static void handle_completion(Lsp *l, const JVal *id, const JVal *params) {
                 free(csig.data);
             }
         }
+        for (fi = 0; fi < d->comp.prog->nglobals; fi++) {
+            GlobalDecl *gd = d->comp.prog->globals[fi];
+            if (gd->name.len < 255) {
+                char nm[256];
+                StrBuf gsig;
+                memcpy(nm, gd->name.data, gd->name.len);
+                nm[gd->name.len] = '\0';
+                memset(&gsig, 0, sizeof(gsig));
+                global_sig_str(&gsig, &d->comp, gd);
+                add_completion(&items, &first, nm, "6",
+                               gsig.data != NULL ? gsig.data : "", 2);
+                free(gsig.data);
+            }
+        }
         for (fi = 0; fi < d->comp.prog->nstructs; fi++) {
             StructDecl *sd = d->comp.prog->structs[fi];
             if (sd->origin != NULL || sd->name.len >= 255) continue;
@@ -2572,7 +2732,7 @@ static void handle_completion(Lsp *l, const JVal *id, const JVal *params) {
                 "true", "false", "spawn", "as", "mut", "extern", "requires",
                 "ensures", "invariant", "decreases", "drop", "unchecked",
                 "i32", "i64", "u32", "u64", "f32", "f64", "bool", "str",
-                "void", "import", "const"
+                "void", "import", "const", "global"
             };
             for (wi = 0; wi < sizeof(kws) / sizeof(kws[0]); wi++) {
                 add_completion(&items, &first, kws[wi], "14", "keyword", 3);
@@ -2719,6 +2879,13 @@ static void handle_document_symbol(Lsp *l, const JVal *id,
                         &d->comp, cd->name_offset,
                         cd->span.offset + cd->span.len);
         }
+        for (i = 0; i < d->comp.prog->nglobals; i++) {
+            GlobalDecl *gd = d->comp.prog->globals[i];
+            if (!offset_in_entry(&d->comp, gd->name_offset, d->path)) continue;
+            symbol_emit(&res, &first, gd->name.data, gd->name.len, 13,
+                        &d->comp, gd->name_offset,
+                        gd->span.offset + gd->span.len);
+        }
         for (i = 0; i < d->comp.prog->nstructs; i++) {
             StructDecl *sd = d->comp.prog->structs[i];
             if (sd->origin != NULL) continue;
@@ -2790,6 +2957,24 @@ static void handle_workspace_symbol(Lsp *l, const JVal *id,
             symbol_emit(&res, &first, cd->name.data, cd->name.len, 14,
                         &d->comp, cd->name_offset,
                         cd->span.offset + cd->span.len);
+        }
+        for (i = 0; i < d->comp.prog->nglobals && i < 200; i++) {
+            GlobalDecl *gd = d->comp.prog->globals[i];
+            size_t ql = strlen(query);
+            bool match = ql == 0;
+            size_t k;
+            if (!match && gd->name.len >= ql) {
+                for (k = 0; k + ql <= gd->name.len; k++) {
+                    if (memcmp(gd->name.data + k, query, ql) == 0) {
+                        match = true;
+                        break;
+                    }
+                }
+            }
+            if (!match) continue;
+            symbol_emit(&res, &first, gd->name.data, gd->name.len, 13,
+                        &d->comp, gd->name_offset,
+                        gd->span.offset + gd->span.len);
         }
         break;
     }

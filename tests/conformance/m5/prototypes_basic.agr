@@ -1,0 +1,43 @@
+// test: non-extern function prototypes before/after definitions and recursion
+// expect: 10
+// expect: 55
+// expect: 4
+// expect: true
+i32 add(i32 a, i32 b);
+void show(i32 value);
+i32 fib(i32 n);
+
+i32 main();
+
+i32 add(i32 a, i32 b) {
+    return a + b;
+}
+
+void show(i32 value) {
+    print_i32(value); print_nl();
+}
+
+i32 fib(i32 n) {
+    if (n <= 1) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+i32 sum_ref(&i32 x) {
+    return *x;
+}
+
+i32 double_val(i32 x);
+i32 double_val(i32 x) {
+    return x + x;
+}
+
+i32 main() {
+    show(add(4, 6));
+    show(fib(10));
+    i32 v = 2;
+    show(sum_ref(&v) + double_val(1));
+    print_bool(add(1, 2) == 3); print_nl();
+    return 0;
+}

@@ -18,7 +18,7 @@ order:
    (`E03xx`/`E04xx`, §03.7). On the first semantic error, emit it and stop with
    exit 1.
 5. **Lower/encode/verify** to the typed module with its type table and
-   bytecode version 7 (internal errors `E0000`); for native builds, optimize
+   bytecode version 8 (internal errors `E0000`); for native builds, optimize
    (verified before/after passes) and emit C (`spec/runtime.md` §12).
 6. For **`lang run` (VM):** execute the bytecode VM. For **`lang build`** /
    **`lang run --release`:** invoke the host C compiler with explicit argv and
@@ -91,7 +91,7 @@ uses this same process-wide behavior and exit code 101 (§10.4), reporting the
 trapping thread's Aegir frames when frame tracking is active. Traps do not
 print a diagnostic block with source line/caret; source location is carried by
 the frame lines. No value is returned to `main` on a trap; exit code is always
-101. VM bytecode carries a per-instruction source line/column table (version 7);
+101. VM bytecode carries a per-instruction source line/column table (version 8);
 the VM and reference interpreter always track equivalent frames. Native C
 emits `#line` directives and frame/location calls at `-O0` or with
 `--trap-frames`; optimized native builds without that flag omit frame lines

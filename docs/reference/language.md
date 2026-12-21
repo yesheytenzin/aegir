@@ -20,10 +20,10 @@ type-inference binding syntax.
   block comments (`E0103` if unterminated).
 * Identifiers are ASCII `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, max 255
   bytes (`E0105`); `_` alone is valid.
-* **39 reserved keywords:** `void bool i32 i64 u32 u64 f32 f64 str chan mutex
+* **40 reserved keywords:** `void bool i32 i64 u32 u64 f32 f64 str chan mutex
   atomic`, `true false`, `if else while for loop do defer return break
   continue`, `struct enum match mut as`, `extern spawn`, `drop unchecked`,
-  `requires ensures invariant decreases`, `import const`.
+  `requires ensures invariant decreases`, `import const global`.
   `Thread` and `buf` are predeclared type identifiers (not keywords);
   `Option`/`Result` come from the auto-imported prelude. Builtin function
   names are ordinary identifiers.
@@ -57,10 +57,11 @@ type-inference binding syntax.
 ```ebnf
 program        = { import_decl | top_decl } ;
 import_decl    = "import" , identifier , { "::" , identifier } , ";" ;
-top_decl       = function_decl | extern_decl | struct_decl | enum_decl | drop_decl | const_decl ;
+top_decl       = function_decl | extern_decl | struct_decl | enum_decl | drop_decl | const_decl | global_decl ;
 const_decl     = "const" , identifier , ":" , type , "=" , expression , ";" ;
+global_decl    = "global" , identifier , ":" , type , "=" , expression , ";" ;
 function_decl  = type , identifier , [ generic_params ] , "(" , [ param_list ] , ")" ,
-                 { contract_clause } , block ;
+                 { contract_clause } , ( block | ";" ) ;
 struct_decl    = "struct" , identifier , [ generic_params ] , "{" , field_decl , { field_decl } , "}" ;
 enum_decl      = "enum" , identifier , [ generic_params ] , "{" , variant_decl , { "," , variant_decl } , "}" ;
 generic_params = "[" , identifier , { "," , identifier } , "]" ;
@@ -166,8 +167,37 @@ i32 main() {
   (forward references are `E0301`/`E0316`), and block constants may reuse
   function/builtin names in value position. Block constants are visible in
   loop clauses in their enclosing block but not in function contract clauses
-  (checked before the body). Mutable global variables and non-extern
-  prototypes remain deferred (`E0204`).
+  (checked before the body).
+
+## Globals and prototypes
+
+* **Mutable module globals:** `global NAME: Type = expr;` at top level declares
+  sequentially consistently atomic scalar storage. `Type` must be `bool`,
+  `i32`, `i64`, `u32`, or `u64` (`E0358` otherwise; `void` `E0319`, reference
+  `E0327`, unknown `E0303`). The initializer must be a compile-time constant
+  expression of that type (same rules as `const`, including module constants
+  in any order); calls, locals, and **any global reference** in an initializer
+  are `E0358`, literal range `E0317`, type mismatch `E0304`, compile-time
+  arithmetic traps `E0358`. Initial values are installed before `main`; there
+  is no runtime initializer code/ordering. Reads, assignments, and compound
+  assignment steps are sequentially consistent atomic operations, so
+  concurrent `spawn` workers cannot data-race a global (compound assignment
+  is separate load/store steps, not atomic RMW). Globals share the flat
+  top-level value namespace and cross-module visibility (duplicates/builtin
+  collisions `E0302`); locals/block constants may shadow them; borrowing a
+  global is `E0405`, contract references `E0333`, and using a global in a
+  constant initializer `E0352`.
+* **Non-extern prototypes:** `Type name(params);` at top level (optional
+  signature declaration; `i32 f();`). Prototypes share the function/value
+  namespace, must be non-generic and contract-free (`E0359` at the name), and
+  each must match exactly one body-defined function of the same name with
+  identical return type, parameter count, and parameter types (names may
+  differ; definition may precede or follow; missing/mismatched definition is
+  `E0359` at the prototype name). One prototype + one matching definition is
+  allowed; other same-name duplicates are `E0302`. Prototypes emit no runtime
+  code/bytecode; calls and `spawn` resolve the definition. Runtime-initialized
+  or non-scalar globals, global borrows, and generic/contract prototypes remain
+  deferred (`deferred.globals_ext`).
 
 ## Expressions
 
@@ -424,8 +454,9 @@ These additions extend M5 without changing existing programs:
   dropping the move-only guard unlocks the mutex (`stdlib/sync`).
 
 Module and block constants (`const NAME: Type = expr;`) are described above
-under Constants; mutable global variables and non-extern prototypes remain
-deferred (`E0204`).
+under Constants; mutable module globals and non-extern function prototypes
+are described under Globals and prototypes. Runtime-initialized/non-scalar
+globals, global borrows, and generic/contract prototypes remain deferred.
 
 ## Float additions
 

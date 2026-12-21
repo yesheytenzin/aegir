@@ -1,0 +1,42 @@
+=============
+globals and prototypes
+=============
+global counter: i32 = 10;
+i32 add(i32 a, i32 b);
+
+---
+
+(source_file
+  (top_decl
+    (global_decl
+      (identifier)
+      (type
+        (builtin_type))
+      (or_expr
+        (and_expr
+          (equality_expr
+            (relational_expr
+              (bit_or_expr
+                (bit_xor_expr
+                  (bit_and_expr
+                    (shift_expr
+                      (additive_expr
+                        (multiplicative_expr
+                          (cast_expr
+                            (unary_expr
+                              (postfix_expr
+                                (int_literal))))))))))))))))
+  (top_decl
+    (function_decl
+      (type
+        (builtin_type))
+      (identifier)
+      (param_list
+        (param
+          (type
+            (builtin_type))
+          (identifier))
+        (param
+          (type
+            (builtin_type))
+          (identifier))))))

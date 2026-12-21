@@ -8,6 +8,7 @@
 (extern_decl (identifier) @function.extern)
 (drop_decl (identifier) @type)
 (const_decl (identifier) @constant)
+(global_decl (identifier) @variable)
 (struct_decl (identifier) @type)
 (enum_decl (identifier) @type)
 (variant_decl (identifier) @constant)
@@ -35,9 +36,9 @@
 (continue_stmt (identifier) @label)
 
 [
-  "import" "for" "while" "loop" "do" "defer" "if" "else" "match" "struct" "enum"
-  "extern" "spawn" "return" "break" "continue" "as" "mut" "requires"
-  "ensures" "invariant" "decreases" "drop" "unchecked" "const"
+  "import" "for" "while" "loop" "do" "defer" "if" "else" "match" "struct" "enum" "extern"
+  "spawn" "return" "break" "continue" "as" "mut" "requires" "ensures"
+  "invariant" "decreases" "drop" "unchecked" "const" "global"
 ] @keyword
 
 [

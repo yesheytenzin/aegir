@@ -1,0 +1,7 @@
+// test: e0405_global_borrow
+// expect-error: E0405
+global x: i32 = 1;
+i32 main() {
+    &x;
+    return 0;
+}

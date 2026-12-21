@@ -216,6 +216,8 @@ base_message() {
         E0355) echo "contracts are only supported on while and for loops" ;;
         E0356) echo "match arm type mismatch" ;;
         E0357) echo "invalid defer statement" ;;
+        E0358) echo "invalid global declaration or use" ;;
+        E0359) echo "invalid function prototype" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;

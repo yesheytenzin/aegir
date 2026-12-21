@@ -90,6 +90,10 @@ static bool fail_ident_expected(Parser *p, const Token *tok,
         return fail(p, E0347, tok->span.offset,
                     "'const' is a reserved keyword; rename the identifier");
     }
+    if (tok->kind == TK_KW_GLOBAL) {
+        return fail(p, E0347, tok->span.offset,
+                    "'global' is a reserved keyword; rename the identifier");
+    }
     if (tok->kind == TK_KW_LOOP || tok->kind == TK_KW_DO ||
         tok->kind == TK_KW_DEFER) {
         size_t local = tok->span.offset - p->base;
@@ -2204,7 +2208,7 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
     }
     if (is_local_decl_start(p) || t->kind == TK_KW_STRUCT ||
         t->kind == TK_KW_ENUM || t->kind == TK_KW_EXTERN ||
-        t->kind == TK_KW_CONST) {
+        t->kind == TK_KW_CONST || t->kind == TK_KW_GLOBAL) {
         fail(p, E0204, t->span.offset, "declaration not allowed here");
         return NULL;
     }
@@ -2381,19 +2385,23 @@ static FunctionDecl *parse_function(Parser *p) {
         }
         t = peek(p);
         if (t->kind == TK_SEMI) {
-            fail(p, E0204, t->span.offset, "function prototype not allowed");
-            return NULL;
+            advance(p);
+            body = NULL;
+            fn = (FunctionDecl *)arena_alloc(p->arena, sizeof(FunctionDecl));
+            memset(fn, 0, sizeof(*fn));
+            fn->is_prototype = true;
+        } else {
+            if (t->kind != TK_LBRACE) {
+                fail(p, E0202, t->span.offset, "expected '{' or ';'");
+                return NULL;
+            }
+            body = parse_block(p, 1, 1);
+            if (body == NULL) {
+                return NULL;
+            }
+            fn = (FunctionDecl *)arena_alloc(p->arena, sizeof(FunctionDecl));
+            memset(fn, 0, sizeof(*fn));
         }
-        if (t->kind != TK_LBRACE) {
-            fail(p, E0202, t->span.offset, "expected '{'");
-            return NULL;
-        }
-        body = parse_block(p, 1, 1);
-        if (body == NULL) {
-            return NULL;
-        }
-        fn = (FunctionDecl *)arena_alloc(p->arena, sizeof(FunctionDecl));
-        memset(fn, 0, sizeof(*fn));
         if (clauses.len > 0) {
             size_t bytes = clauses.len * sizeof(ContractClause);
             ContractClause *copy =
@@ -2655,6 +2663,50 @@ static ConstDecl *parse_const_decl(Parser *p) {
     cd->type_id = TID_INVALID;
     cd->eval_state = 0;
     return cd;
+}
+
+static GlobalDecl *parse_global_decl(Parser *p) {
+    const Token *kw = advance(p); /* global */
+    const Token *name_tok = peek(p);
+    const Token *end;
+    GlobalDecl *gd;
+    TypeRef tr;
+    Expr *init;
+    if (name_tok->kind != TK_IDENT) {
+        fail_ident_expected(p, name_tok, "expected global variable name");
+        return NULL;
+    }
+    advance(p);
+    if (!expect_kind(p, TK_COLON, "expected ':'", NULL)) {
+        return NULL;
+    }
+    if (!parse_type(p, &tr)) {
+        return NULL;
+    }
+    if (!expect_kind(p, TK_ASSIGN, "expected '='", NULL)) {
+        return NULL;
+    }
+    init = parse_expression(p, 0);
+    if (init == NULL) {
+        return NULL;
+    }
+    end = peek(p);
+    if (end->kind != TK_SEMI) {
+        fail(p, E0202, end->span.offset, "expected ';'");
+        return NULL;
+    }
+    advance(p);
+    gd = (GlobalDecl *)arena_alloc(p->arena, sizeof(GlobalDecl));
+    memset(gd, 0, sizeof(*gd));
+    gd->name = ident_from_token(p, name_tok);
+    gd->name_offset = name_tok->span.offset;
+    gd->kw_offset = kw->span.offset;
+    gd->span.offset = kw->span.offset;
+    gd->span.len = (end->span.offset + end->span.len) - kw->span.offset;
+    gd->type = tr;
+    gd->init = init;
+    gd->type_id = TID_INVALID;
+    return gd;
 }
 
 static StructDecl *parse_struct(Parser *p) {
@@ -2925,6 +2977,35 @@ static void program_push_const(Parser *p, Program *prog, ConstDecl *cd) {
     prog->consts[prog->nconsts++] = cd;
 }
 
+static void program_push_global(Parser *p, Program *prog, GlobalDecl *gd) {
+    if (prog->nglobals == prog->globals_cap) {
+        size_t new_cap = prog->globals_cap == 0 ? 8 : prog->globals_cap * 2;
+        if (new_cap < prog->globals_cap) {
+            internal_error_fatal("program vector overflow");
+        }
+        prog->globals = (GlobalDecl **)arena_grow(
+            p->arena, prog->globals, prog->nglobals, new_cap,
+            sizeof(GlobalDecl *));
+        prog->globals_cap = new_cap;
+    }
+    gd->index = (uint32_t)prog->nglobals;
+    prog->globals[prog->nglobals++] = gd;
+}
+
+static void program_push_proto(Parser *p, Program *prog, FunctionDecl *fn) {
+    if (prog->nprotos == prog->protos_cap) {
+        size_t new_cap = prog->protos_cap == 0 ? 8 : prog->protos_cap * 2;
+        if (new_cap < prog->protos_cap) {
+            internal_error_fatal("program vector overflow");
+        }
+        prog->protos = (FunctionDecl **)arena_grow(
+            p->arena, prog->protos, prog->nprotos, new_cap,
+            sizeof(FunctionDecl *));
+        prog->protos_cap = new_cap;
+    }
+    prog->protos[prog->nprotos++] = fn;
+}
+
 static void program_push_item(Parser *p, Program *prog, TopItemKind kind,
                               void *ptr) {
     if (prog->nitems == prog->items_cap) {
@@ -3098,6 +3179,15 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
             program_push_item(&p, prog, TOP_CONST, cd);
             continue;
         }
+        if (t->kind == TK_KW_GLOBAL) {
+            GlobalDecl *gd = parse_global_decl(&p);
+            if (gd == NULL) {
+                return false;
+            }
+            program_push_global(&p, prog, gd);
+            program_push_item(&p, prog, TOP_GLOBAL, gd);
+            continue;
+        }
         if (t->kind == TK_KW_STRUCT) {
             StructDecl *sd = parse_struct(&p);
             if (sd == NULL) {
@@ -3144,8 +3234,13 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
             if (fn == NULL) {
                 return false;
             }
-            program_push(&p, prog, fn);
-            program_push_item(&p, prog, TOP_FUNCTION, fn);
+            if (fn->is_prototype) {
+                program_push_proto(&p, prog, fn);
+                program_push_item(&p, prog, TOP_PROTOTYPE, fn);
+            } else {
+                program_push(&p, prog, fn);
+                program_push_item(&p, prog, TOP_FUNCTION, fn);
+            }
         }
     }
     return true;

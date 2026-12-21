@@ -1,0 +1,5 @@
+// test: e0359_prototype_mismatch_params
+// expect-error: E0359
+i32 f(i32 x);
+i32 f(i64 x) { return 0; }
+i32 main() { return 0; }

@@ -1,0 +1,24 @@
+// test: optimizer preserves global loads/stores and prototype-defined inlining
+// expect: 10
+// expect: 20
+// expect: 33
+global base: i32 = 10;
+
+i32 add_base(i32 x);
+
+i32 add_base(i32 x) {
+    base = base + x;
+    return base;
+}
+
+i32 read_base() {
+    return base;
+}
+
+i32 main() {
+    print_i32(read_base()); print_nl();
+    print_i32(add_base(10)); print_nl();
+    base = 30;
+    print_i32(read_base() + 3); print_nl();
+    return 0;
+}

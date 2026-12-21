@@ -79,6 +79,7 @@ typedef struct Ident {
 } Ident;
 
 typedef struct ConstDecl ConstDecl;
+typedef struct GlobalDecl GlobalDecl;
 
 typedef struct TypeRef TypeRef;
 
@@ -205,6 +206,8 @@ struct Expr {
     uint32_t try_err_variant;
     bool moved_out;
     bool is_const;
+    bool is_global;
+    uint32_t global_index;
     ConstDecl *const_ref;
     ConstKind const_kind;
     bool const_bool;
@@ -584,6 +587,7 @@ typedef struct FunctionDecl {
     bool emitted;            /* sema has typechecked this function */
     bool is_drop;            /* drop Type { ... } destructor */
     bool is_export;          /* extern "C" definition exported to C */
+    bool is_prototype;       /* non-extern bodyless prototype declaration */
     Ident drop_type_name;
     size_t drop_type_offset;
     uint32_t *param_drop_flags; /* hidden drop flag slots per param */
@@ -615,11 +619,29 @@ struct ConstDecl {
     uint8_t eval_state; /* 0 unvisited, 1 visiting, 2 evaluated */
 };
 
+struct GlobalDecl {
+    Ident name;
+    size_t name_offset;
+    size_t kw_offset;
+    Span span;
+    TypeRef type;
+    Expr *init;
+    uint32_t index;
+    /* Sema annotations (bool/integer constant initializer). */
+    TypeId type_id;
+    ConstKind value_kind;
+    bool bool_value;
+    bool int_neg;
+    uint64_t int_mag;
+};
+
 typedef enum TopItemKind {
     TOP_FUNCTION = 0,
     TOP_STRUCT,
     TOP_ENUM,
-    TOP_CONST
+    TOP_CONST,
+    TOP_GLOBAL,
+    TOP_PROTOTYPE
 } TopItemKind;
 
 typedef struct TopItem {
@@ -640,6 +662,12 @@ typedef struct Program {
     ConstDecl **consts;
     size_t nconsts;
     size_t consts_cap;
+    GlobalDecl **globals;
+    size_t nglobals;
+    size_t globals_cap;
+    FunctionDecl **protos;
+    size_t nprotos;
+    size_t protos_cap;
     TopItem *items;
     size_t nitems;
     size_t items_cap;

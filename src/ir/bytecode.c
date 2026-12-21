@@ -152,6 +152,8 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "gt_str",
     "ge_str",
     "str_from",
+    "global_load",
+    "global_store",
 };
 
 const char *bc_op_name(BcOp op) {
@@ -195,6 +197,7 @@ void bc_module_destroy(BcModule *mod) {
         }
     }
     free(mod->types);
+    free(mod->globals);
     if (mod->funcs != NULL) {
         for (i = 0; i < mod->nfuncs; i++) {
             free(mod->funcs[i].name);
@@ -303,6 +306,7 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
     if (mod == NULL ||
         (mod->nstrings > 0 && mod->strings == NULL) ||
         (mod->ntypes > 0 && mod->types == NULL) ||
+        (mod->nglobals > 0 && mod->globals == NULL) ||
         (mod->nfuncs > 0 && mod->funcs == NULL)) {
         *err = "cannot encode invalid module handle";
         return false;
@@ -318,7 +322,8 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
         !enc_u32(&b, mod->nstrings, err) ||
         !enc_u32(&b, mod->nfuncs, err) ||
         !enc_u32(&b, mod->main_index, err) ||
-        !enc_u32(&b, mod->ntypes, err)) {
+        !enc_u32(&b, mod->ntypes, err) ||
+        !enc_u32(&b, mod->nglobals, err)) {
         goto fail;
     }
 
@@ -409,6 +414,35 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
                  td->kind == (uint32_t)TY_REF_MUT) &&
                 td->base >= mod->ntypes) {
                 *err = "reference base type out of range";
+                goto fail;
+            }
+        }
+    }
+
+    for (i = 0; i < mod->nglobals; i++) {
+        const BcGlobal *g = &mod->globals[i];
+        TypeKind gk;
+        if ((size_t)g->type >= (size_t)mod->ntypes) {
+            *err = "global type out of range";
+            goto fail;
+        }
+        gk = (TypeKind)mod->types[g->type].kind;
+        if (!(gk == TY_BOOL || typekind_is_integer(gk))) {
+            *err = "global type must be bool or integer";
+            goto fail;
+        }
+        if ((gk == TY_BOOL && g->init_bits > 1u) ||
+            ((gk == TY_I32 || gk == TY_U32) && g->init_bits > UINT32_MAX)) {
+            *err = "global initializer out of range";
+            goto fail;
+        }
+        if (!enc_u32(&b, (uint32_t)g->type, err)) {
+            goto fail;
+        }
+        {
+            uint8_t imm[8];
+            put_u64(imm, g->init_bits);
+            if (!enc_bytes(&b, imm, sizeof(imm), err)) {
                 goto fail;
             }
         }
@@ -550,7 +584,8 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
     if (!dec_u32(&b, &out->nstrings, err) ||
         !dec_u32(&b, &out->nfuncs, err) ||
         !dec_u32(&b, &out->main_index, err) ||
-        !dec_u32(&b, &out->ntypes, err)) {
+        !dec_u32(&b, &out->ntypes, err) ||
+        !dec_u32(&b, &out->nglobals, err)) {
         goto fail;
     }
 
@@ -566,6 +601,10 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
         }
         if ((size_t)out->nfuncs > rem / 16u) {
             *err = "function count exceeds input";
+            goto fail;
+        }
+        if ((size_t)out->nglobals > rem / 12u) {
+            *err = "global count exceeds input";
             goto fail;
         }
     }
@@ -721,6 +760,43 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
                     }
                 }
             }
+        }
+    }
+
+    if (out->nglobals > 0) {
+        size_t bytes = 0;
+        const uint8_t *gdata = NULL;
+        if (util_mul_overflow((size_t)out->nglobals, 12u, &bytes) ||
+            !dec_bytes(&b, bytes, &gdata, err)) {
+            if (*err == NULL) {
+                *err = "global table size overflow";
+            }
+            goto fail;
+        }
+        out->globals = (BcGlobal *)calloc((size_t)out->nglobals,
+                                          sizeof(BcGlobal));
+        if (out->globals == NULL) {
+            *err = "out of memory decoding globals";
+            goto fail;
+        }
+        for (i = 0; i < out->nglobals; i++) {
+            uint32_t gty = get_u32(gdata + (size_t)i * 12u);
+            uint64_t gbits = get_u64(gdata + (size_t)i * 12u + 4u);
+            TypeKind gk;
+            if ((size_t)gty >= (size_t)out->ntypes) {
+                *err = "global type out of range";
+                goto fail;
+            }
+            gk = (TypeKind)out->types[gty].kind;
+            if (!(gk == TY_BOOL || typekind_is_integer(gk)) ||
+                (gk == TY_BOOL && gbits > 1u) ||
+                ((gk == TY_I32 || gk == TY_U32) &&
+                 gbits > UINT32_MAX)) {
+                *err = "invalid global record";
+                goto fail;
+            }
+            out->globals[i].type = (TypeId)gty;
+            out->globals[i].init_bits = gbits;
         }
     }
 

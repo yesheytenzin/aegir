@@ -462,7 +462,8 @@ static void lint_expr(LintCtx *x, Expr *e) {
     }
     switch (e->kind) {
     case EX_VAR:
-        if (!e->is_const && e->local_slot < x->used_len) {
+        if (!e->is_const && !e->is_global &&
+            e->local_slot < x->used_len) {
             x->used[e->local_slot] = 1;
         }
         break;
@@ -778,7 +779,8 @@ static void lint_stmt(LintCtx *x, Stmt *st, bool control_body) {
         break;
     case ST_ASSIGN:
         if (st->u.assign.target->kind == EX_VAR) {
-            if (st->u.assign.target->local_slot < x->used_len) {
+            if (!st->u.assign.target->is_global &&
+                st->u.assign.target->local_slot < x->used_len) {
                 x->used[st->u.assign.target->local_slot] = 1;
             }
         } else {
