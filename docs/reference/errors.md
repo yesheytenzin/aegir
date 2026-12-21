@@ -1904,10 +1904,16 @@ Expected output:
 **Base message:** `invalid field or payload type`
 
 **Meaning:** a direct or indirect by-value recursive aggregate cycle is
-formed: a struct field or enum payload reaches its containing type through
-by-value fields/payloads (including generic instantiations), giving the type
-infinite size. Reported at the field/payload type token that closes the cycle.
-Spec: §03.9, §07.8.
+**uninhabited**: the struct/enum strongly connected component has no finite
+construction base, so the type has infinite size/construction depth. This
+occurs for struct-only cycles (`struct A { B b; } struct B { A a; }`),
+enums whose every variant recursively contains the enum (`enum E { A(E) }`),
+and generic instantiations of such cycles. Recursive aggregates are accepted
+when the cycle includes a terminating enum variant (nullary or whose payloads
+leave the cycle, such as prelude `Option[T]::None` or `List::Nil`); accepted
+recursive aggregate values use pointer-sized boxed indirection (§03.1, §07.8).
+Reported at the field/payload type token that closes the cycle.
+Spec: §03.1, §03.9, §07.8.
 
 **When it fires:** during type declaration validation and generic
 instantiation, before layout or lowering.
@@ -1921,7 +1927,10 @@ i32 main() {
 }
 ```
 
-**Fix:** break the by-value recursion by removing the field/payload edge that reaches the containing type.
+**Fix:** break the by-value recursion by removing the field/payload edge that
+reaches the containing type, or make the cycle inhabited by adding a
+terminating enum variant (for example `Option[Node]::None` or a nullary
+`Nil` variant). Pure struct cycles and all-recursive enums remain invalid.
 
 ```agr
 struct Good { i32 b; }
@@ -1937,6 +1946,24 @@ Expected output:
 
 ```text
 5
+```
+
+A recursive aggregate with an `Option` break is accepted:
+
+```agr
+struct Node { i32 v; Option[Node] next; }
+i32 main() {
+    Node n = Node { v: 4, next: Option[Node]::None };
+    print_i32(n.v);
+    print_nl();
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+4
 ```
 
 ### <a id="E0329"></a>E0329 — invalid dereference
@@ -2439,8 +2466,11 @@ Spec: §10.1.
 **Base message:** `value is not Send`
 
 **Meaning:** a `spawn` argument would transfer a non-Send type (a reference
-`&T`/`&mut T` or a `Thread` handle) across a thread boundary. Reported at the
-argument start. Spec: §03.13, §10.1.
+`&T`/`&mut T`, `Thread`, `buf`, or an aggregate — including nested, generic,
+or recursive aggregates — containing one) across a thread boundary. Recursive
+`Send` derivation is coinductive, so an inhabited recursive aggregate whose
+fields/payloads are all Send is Send. Reported at the argument start.
+Spec: §03.13, §10.1.
 
 **When it fires:** during checking of `spawn` arguments.
 
@@ -3238,9 +3268,10 @@ Spec: §03.18, §04.19.
 **Meaning:** a `drop Type { ... }` destructor names a type that is not a
 non-generic struct, duplicates an existing destructor for that type, moves
 `self` in its body, moves a field out of a drop-typed value, or a struct
-field/enum payload directly or transitively (nested aggregates or generic
-instantiations) stores a type that has a destructor (drop-typed values live in
-locals, parameters, and returns in this model).
+field/enum payload directly or transitively (nested aggregates, generic
+instantiations, or a recursive aggregate's own cycle) stores a type that has a
+destructor (drop-typed values live in locals, parameters, and returns in this
+model).
 
 **Fix:** declare one destructor per non-generic struct; in the destructor read
 fields through `self.field` and call helpers with Copy fields; keep drop-typed
@@ -3306,10 +3337,10 @@ Spec: §05.14, §07.11.
 
 **Meaning:** an `@` attribute is not exactly `@repr(c)`, does not precede a
 `struct` declaration, is applied to a generic struct, or a `@repr(c)` struct
-has a field that is not C-compatible (`bool`, integer, or recursively flat C
-struct fields; array fields are not accepted). `@repr(c)` layout (size,
-alignment, and every field offset) is asserted by generated C
-`_Static_assert`s and by `--emit=header`.
+has a field that is not C-compatible (`bool`, integer, `f32`/`f64`, or
+recursively flat C struct fields; array, string, enum, and recursive aggregate
+fields are not accepted). `@repr(c)` layout (size, alignment, and every field
+offset) is asserted by generated C `_Static_assert`s and by `--emit=header`.
 
 **Fix:** write `@repr(c) struct Name { ... }` with C-compatible fields.
 

@@ -622,7 +622,7 @@ status = "accepted"
 
 [[feature]]
 id = "types.structs"
-summary = "Struct values with Copy scalar fields (flat, non-recursive), literals, field reads/writes, moves, returns"
+summary = "Struct values with scalar/nested fields (including recursive definitions with terminating enum base cases), literals, field reads/writes, moves, returns"
 spec = ["03.9", "04.13", "06.8", "07.1"]
 grammar_rules = []
 tests = ["tests/conformance/types/structs.agr", "tests/conformance/memory/moves.agr"]
@@ -630,7 +630,7 @@ status = "accepted"
 
 [[feature]]
 id = "types.enums"
-summary = "Enum sum values with variants and Copy scalar payloads, constructors, pattern payload bindings"
+summary = "Enum sum values with variants and scalar/nested/recursive payloads, constructors, pattern payload bindings"
 spec = ["03.9", "04.13", "06.9", "07.1"]
 grammar_rules = []
 tests = ["tests/conformance/types/enums_match.agr"]
@@ -1051,10 +1051,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0328"
-summary = "Direct or indirect by-value recursive aggregate cycle (infinite-size struct/enum field or payload)"
+summary = "Uninhabited direct or indirect recursive aggregate cycle with no finite terminating enum base case (infinite-size/infinite-construction struct/enum field or payload)"
 spec = ["09.2", "03.9", "07.8"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0328_invalid_field_type.agr", "tests/conformance/diagnostics/e0328_invalid_payload_type.agr", "tests/conformance/diagnostics/e0328_indirect_cycle.agr", "tests/conformance/diagnostics/e0328_indirect_enum_cycle.agr"]
+tests = ["tests/conformance/diagnostics/e0328_invalid_field_type.agr", "tests/conformance/diagnostics/e0328_invalid_payload_type.agr", "tests/conformance/diagnostics/e0328_indirect_cycle.agr", "tests/conformance/diagnostics/e0328_indirect_enum_cycle.agr", "tests/conformance/diagnostics/e0328_recursive_enum_no_base.agr", "tests/conformance/diagnostics/e0328_generic_recursive_cycle.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1184,7 +1184,7 @@ id = "diag.E0332"
 summary = "Spawn argument is not Send (reference, Thread, buf, or nested/generic aggregate containing a non-Send field)"
 spec = ["09.2", "03.13", "10.1"]
 grammar_rules = []
-tests = ["tests/conformance/concurrency/e0332_spawn_ref.agr", "tests/conformance/concurrency/e0332_spawn_thread_arg.agr", "tests/conformance/concurrency/e0332_spawn_buf_field.agr", "tests/conformance/concurrency/e0332_spawn_nested_buf.agr", "tests/conformance/concurrency/e0332_spawn_buf_enum_payload.agr", "tests/conformance/concurrency/e0332_spawn_generic_buf.agr"]
+tests = ["tests/conformance/concurrency/e0332_spawn_ref.agr", "tests/conformance/concurrency/e0332_spawn_thread_arg.agr", "tests/conformance/concurrency/e0332_spawn_buf_field.agr", "tests/conformance/concurrency/e0332_spawn_nested_buf.agr", "tests/conformance/concurrency/e0332_spawn_buf_enum_payload.agr", "tests/conformance/concurrency/e0332_spawn_generic_buf.agr", "tests/conformance/concurrency/e0332_spawn_recursive_nonsend.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1494,6 +1494,14 @@ summary = "Nested struct/enum fields and payloads, arrays in aggregates, generic
 spec = ["03.1", "03.16", "07.8"]
 grammar_rules = []
 tests = ["tests/conformance/m4/struct_nested.agr", "tests/conformance/m4/generics_option_result.agr", "tests/conformance/types/aggregate_dag.agr"]
+status = "accepted"
+
+[[feature]]
+id = "types.recursive_aggregates"
+summary = "Recursive aggregate definitions (struct/enum/mutual/generic) with terminating enum base cases, boxed pointer-sized recursive layout, move/Send/drop rules, and E0328 rejection of uninhabited infinite cycles"
+spec = ["03.1", "03.9", "03.16", "07.1", "07.4", "07.8"]
+grammar_rules = []
+tests = ["tests/conformance/types/recursive_aggregates.agr", "tests/conformance/types/recursive_generic.agr", "tests/conformance/memory/recursive_moves.agr", "tests/conformance/concurrency/send_recursive.agr", "tests/conformance/diagnostics/e0328_recursive_enum_no_base.agr", "tests/conformance/diagnostics/e0328_generic_recursive_cycle.agr", "tests/conformance/concurrency/e0332_spawn_recursive_nonsend.agr", "tests/conformance/diagnostics/e0349_recursive_drop.agr", "tests/conformance/diagnostics/e0351_recursive_repr_c.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1932,7 +1940,7 @@ id = "diag.E0349"
 summary = "Invalid drop declaration/destructor restriction (including nested/generic aggregates)"
 spec = ["09.2", "07.9", "07.10"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0349_drop_non_struct.agr", "tests/conformance/diagnostics/e0349_drop_duplicate.agr", "tests/conformance/diagnostics/e0349_drop_in_aggregate.agr", "tests/conformance/diagnostics/e0349_generic_drop_aggregate.agr", "tests/conformance/diagnostics/e0349_field_move_drop.agr"]
+tests = ["tests/conformance/diagnostics/e0349_drop_non_struct.agr", "tests/conformance/diagnostics/e0349_drop_duplicate.agr", "tests/conformance/diagnostics/e0349_drop_in_aggregate.agr", "tests/conformance/diagnostics/e0349_generic_drop_aggregate.agr", "tests/conformance/diagnostics/e0349_field_move_drop.agr", "tests/conformance/diagnostics/e0349_recursive_drop.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1948,7 +1956,7 @@ id = "diag.E0351"
 summary = "Invalid attribute or @repr(c) layout (including array fields)"
 spec = ["09.2", "11.4"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0351_repr_bad_field.agr", "tests/conformance/diagnostics/e0351_repr_array_field.agr", "tests/conformance/diagnostics/e0351_attr_enum.agr"]
+tests = ["tests/conformance/diagnostics/e0351_repr_bad_field.agr", "tests/conformance/diagnostics/e0351_repr_array_field.agr", "tests/conformance/diagnostics/e0351_attr_enum.agr", "tests/conformance/diagnostics/e0351_recursive_repr_c.agr"]
 status = "accepted"
 
 
@@ -2138,12 +2146,12 @@ note = "Option[T]/Result[T,E], basic prelude helpers, and Result ? propagation a
 
 [[feature]]
 id = "deferred.recursive_aggregates"
-summary = "Recursive-by-value aggregate definitions and trait/interface bounds on aggregates"
+summary = "Trait/interface bounds on recursive aggregate types"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M4 supports nested (acyclic) aggregates; by-value recursion is rejected E0328/E0343."
+note = "Recursive aggregate definitions with terminating enum base cases and boxed recursive layout are accepted (types.recursive_aggregates); uninhabited cycles remain E0328. Trait/interface bounds on recursive aggregates remain deferred with deferred.generic_constraints."
 
 [[feature]]
 id = "deferred.generic_constraints"

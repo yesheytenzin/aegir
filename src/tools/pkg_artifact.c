@@ -400,6 +400,101 @@ static bool align_up_u64(uint64_t v, uint64_t a, uint64_t *out) {
     return true;
 }
 
+static bool ast_typeref_reaches(LayoutCtx *ctx, const TypeRef *tr,
+                                  const void *target, const void **seen,
+                                  size_t *nseen, int depth) {
+    StructDecl *sd;
+    EnumDecl *ed;
+    void *cur;
+    size_t i;
+    if (tr == NULL || depth > 32 || tr->is_ref || !tr->is_named) {
+        return false;
+    }
+    if (tr->ntype_args > 0) {
+        if (tr->type_args == NULL) {
+            return false;
+        }
+        for (i = 0; i < tr->ntype_args; i++) {
+            if (ast_typeref_reaches(ctx, &tr->type_args[i], target, seen,
+                                    nseen, depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    sd = find_struct_decl(ctx, tr->name.data, tr->name.len);
+    ed = sd != NULL ? NULL :
+         find_enum_decl(ctx, tr->name.data, tr->name.len);
+    cur = sd != NULL ? (void *)sd : (void *)ed;
+    if (cur == NULL) {
+        return false;
+    }
+    if (cur == target) {
+        return true;
+    }
+    for (i = 0; i < *nseen; i++) {
+        if (seen[i] == cur) {
+            return false;
+        }
+    }
+    if (*nseen >= 64u) {
+        return false;
+    }
+    seen[(*nseen)++] = cur;
+    if (sd != NULL) {
+        for (i = 0; i < sd->nfields; i++) {
+            if (ast_typeref_reaches(ctx, &sd->fields[i].type, target, seen,
+                                    nseen, depth + 1)) {
+                (*nseen)--;
+                return true;
+            }
+        }
+    } else if (ed != NULL) {
+        size_t vi;
+        for (vi = 0; vi < ed->nvariants; vi++) {
+            size_t pi;
+            for (pi = 0; pi < ed->variants[vi].npayload; pi++) {
+                if (ast_typeref_reaches(ctx,
+                                        &ed->variants[vi].payload[pi],
+                                        target, seen, nseen, depth + 1)) {
+                    (*nseen)--;
+                    return true;
+                }
+            }
+        }
+    }
+    (*nseen)--;
+    return false;
+}
+
+static bool ast_decl_is_recursive(LayoutCtx *ctx, StructDecl *sd,
+                                  EnumDecl *ed) {
+    const void *trimmed[64];
+    size_t nseen = 0;
+    const void *target = sd != NULL ? (const void *)sd : (const void *)ed;
+    size_t i;
+    if (sd != NULL) {
+        for (i = 0; i < sd->nfields; i++) {
+            if (ast_typeref_reaches(ctx, &sd->fields[i].type, target, trimmed,
+                                    &nseen, 0)) {
+                return true;
+            }
+        }
+    } else if (ed != NULL) {
+        size_t vi;
+        for (vi = 0; vi < ed->nvariants; vi++) {
+            size_t pi;
+            for (pi = 0; pi < ed->variants[vi].npayload; pi++) {
+                if (ast_typeref_reaches(ctx, &ed->variants[vi].payload[pi],
+                                        target, trimmed, &nseen, 0)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 static bool ast_layout_typeref(LayoutCtx *ctx, const TypeRef *tr, uint64_t *size,
                                uint64_t *align, int depth);
 static bool ast_layout_struct(LayoutCtx *ctx, StructDecl *sd, uint64_t *size,
@@ -411,6 +506,11 @@ static bool ast_layout_struct(LayoutCtx *ctx, StructDecl *sd, uint64_t *size,
     uint64_t max_align = 1;
     size_t i;
     if (depth > 16) return false;
+    if (ast_decl_is_recursive(ctx, sd, NULL)) {
+        *size = AEGIR_LAYOUT_PTR_SIZE;
+        *align = AEGIR_LAYOUT_PTR_SIZE;
+        return true;
+    }
     for (i = 0; i < ctx->sdepth; i++) {
         if (ctx->sstack[i] == sd) return false;
     }
@@ -446,6 +546,11 @@ static bool ast_layout_enum(LayoutCtx *ctx, EnumDecl *ed, uint64_t *size,
     uint64_t union_align = 1;
     size_t vi;
     if (depth > 16) return false;
+    if (ast_decl_is_recursive(ctx, NULL, ed)) {
+        *size = AEGIR_LAYOUT_PTR_SIZE;
+        *align = AEGIR_LAYOUT_PTR_SIZE;
+        return true;
+    }
     for (vi = 0; vi < ctx->edepth; vi++) {
         if (ctx->estack[vi] == ed) return false;
     }
@@ -1154,26 +1259,43 @@ static const char *bc_builtin_name(TypeKind k) {
     }
 }
 
-static void bc_type_key(const BcModule *mod, TypeId id, ABuf *b, int depth) {
+static void bc_type_key_rec(const BcModule *mod, TypeId id, ABuf *b,
+                            int depth, TypeId *stack, size_t nstack) {
     const BcTypeDef *td;
+    uint32_t i;
     if (depth > 24 || (size_t)id >= (size_t)mod->ntypes) {
         ab_fmt(b, "?%u", (unsigned)id);
         return;
     }
     td = &mod->types[id];
+    if (td->kind == (uint32_t)TY_STRUCT ||
+        td->kind == (uint32_t)TY_ENUM) {
+        size_t k;
+        for (k = 0; k < nstack; k++) {
+            if (stack[k] == id) {
+                ab_fmt(b, "@%u", (unsigned)(nstack - 1u - k));
+                return;
+            }
+        }
+        if (nstack >= 64u) {
+            ab_fmt(b, "?%u", (unsigned)id);
+            return;
+        }
+        stack[nstack] = id;
+        nstack++;
+    }
     switch ((TypeKind)td->kind) {
     case TY_STRUCT: {
-        uint32_t i;
         ab_puts(b, "struct{");
         for (i = 0; i < td->nfields; i++) {
             if (i > 0) ab_puts(b, ",");
-            bc_type_key(mod, td->field_types[i], b, depth + 1);
+            bc_type_key_rec(mod, td->field_types[i], b, depth + 1, stack,
+                            nstack);
         }
         ab_puts(b, "}");
         return;
     }
     case TY_ENUM: {
-        uint32_t i;
         ab_puts(b, "enum{");
         for (i = 0; i < td->nvariants; i++) {
             uint32_t j;
@@ -1181,7 +1303,8 @@ static void bc_type_key(const BcModule *mod, TypeId id, ABuf *b, int depth) {
             if (i > 0) ab_puts(b, "|");
             for (j = 0; j < vd->nfields; j++) {
                 if (j > 0) ab_puts(b, ",");
-                bc_type_key(mod, vd->field_types[j], b, depth + 1);
+                bc_type_key_rec(mod, vd->field_types[j], b, depth + 1, stack,
+                                nstack);
             }
         }
         ab_puts(b, "}");
@@ -1189,21 +1312,26 @@ static void bc_type_key(const BcModule *mod, TypeId id, ABuf *b, int depth) {
     }
     case TY_ARRAY:
         ab_puts(b, "array<");
-        bc_type_key(mod, td->base, b, depth + 1);
+        bc_type_key_rec(mod, td->base, b, depth + 1, stack, nstack);
         ab_fmt(b, ">[%u]", (unsigned)td->array_len);
         return;
     case TY_REF_SHARED:
         ab_puts(b, "&");
-        bc_type_key(mod, td->base, b, depth + 1);
+        bc_type_key_rec(mod, td->base, b, depth + 1, stack, nstack);
         return;
     case TY_REF_MUT:
         ab_puts(b, "&mut ");
-        bc_type_key(mod, td->base, b, depth + 1);
+        bc_type_key_rec(mod, td->base, b, depth + 1, stack, nstack);
         return;
     default:
         ab_puts(b, bc_builtin_name((TypeKind)td->kind));
         return;
     }
+}
+
+static void bc_type_key(const BcModule *mod, TypeId id, ABuf *b, int depth) {
+    TypeId stack[64];
+    bc_type_key_rec(mod, id, b, depth, stack, 0);
 }
 
 static void bc_fn_sig_key(const BcModule *mod, const BcFunction *fn,

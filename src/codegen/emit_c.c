@@ -1016,6 +1016,152 @@ static bool module_uses_slot_get_opt(const BcModule *mod) {
     return false;
 }
 
+static bool emit_type_def(Buf *b, const BcModule *mod, TypeId id,
+                          uint8_t *state, const char **err) {
+    const BcTypeDef *td;
+    TypeLayout body;
+    bool rec;
+    uint32_t j;
+    if ((size_t)id >= (size_t)mod->ntypes) {
+        *err = "type id out of range while emitting C";
+        return false;
+    }
+    td = &mod->types[id];
+    if (td->kind != (uint32_t)TY_STRUCT &&
+        td->kind != (uint32_t)TY_ENUM) {
+        return true;
+    }
+    if (state[id] == 2u) {
+        return true;
+    }
+    if (state[id] == 1u) {
+        *err = "unexpected non-recursive type cycle in C emitter";
+        return false;
+    }
+    state[id] = 1u;
+    if (td->kind == (uint32_t)TY_STRUCT) {
+        for (j = 0; j < td->nfields; j++) {
+            TypeId ft = td->field_types[j];
+            if ((size_t)ft < (size_t)mod->ntypes &&
+                (mod->types[ft].kind == (uint32_t)TY_STRUCT ||
+                 mod->types[ft].kind == (uint32_t)TY_ENUM) &&
+                !layout_type_is_recursive(mod, ft)) {
+                if (!emit_type_def(b, mod, ft, state, err)) {
+                    return false;
+                }
+            }
+        }
+    } else {
+        for (j = 0; j < td->nvariants; j++) {
+            const BcVariantDef *vd = &td->variants[j];
+            uint32_t k;
+            for (k = 0; k < vd->nfields; k++) {
+                TypeId ft = vd->field_types[k];
+                if ((size_t)ft < (size_t)mod->ntypes &&
+                    (mod->types[ft].kind == (uint32_t)TY_STRUCT ||
+                     mod->types[ft].kind == (uint32_t)TY_ENUM) &&
+                    !layout_type_is_recursive(mod, ft)) {
+                    if (!emit_type_def(b, mod, ft, state, err)) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    rec = layout_type_is_recursive(mod, id);
+    if (!layout_aggregate_body(mod, id, &body)) {
+        *err = "invalid aggregate body layout";
+        return false;
+    }
+    if (td->kind == (uint32_t)TY_STRUCT) {
+        if (rec) {
+            buf_fmt(b, "struct ag_ty_%u {\n", (unsigned)id);
+        } else {
+            buf_fmt(b, "typedef struct ag_ty_%u {\n", (unsigned)id);
+        }
+        for (j = 0; j < td->nfields; j++) {
+            buf_str(b, "    ");
+            emit_value_type(b, mod, td->field_types[j]);
+            buf_fmt(b, " f%u;\n", (unsigned)j);
+        }
+        if (rec) {
+            buf_fmt(b, "};\n");
+            buf_fmt(b, "_Static_assert(sizeof(struct ag_ty_%u) == %uu, "
+                      "\"struct body layout\");\n",
+                    (unsigned)id, (unsigned)body.size);
+            buf_fmt(b, "_Static_assert(sizeof(ag_ty_%u) == %uu, "
+                      "\"recursive aggregate layout\");\n",
+                    (unsigned)id, (unsigned)AEGIR_LAYOUT_PTR_SIZE);
+        } else {
+            buf_fmt(b, "} ag_ty_%u;\n", (unsigned)id);
+            buf_fmt(b, "_Static_assert(sizeof(ag_ty_%u) == %uu, "
+                      "\"struct layout\");\n",
+                    (unsigned)id, (unsigned)body.size);
+        }
+        for (j = 0; j < td->nfields; j++) {
+            uint32_t off = 0;
+            if (!layout_struct_field(mod, id, j, &off, NULL)) {
+                *err = "invalid struct field layout";
+                return false;
+            }
+            if (rec) {
+                buf_fmt(b, "_Static_assert(offsetof(struct ag_ty_%u, f%u) "
+                          "== %uu, \"field offset\");\n",
+                        (unsigned)id, (unsigned)j, (unsigned)off);
+            } else {
+                buf_fmt(b, "_Static_assert(offsetof(ag_ty_%u, f%u) == %uu, "
+                          "\"field offset\");\n",
+                        (unsigned)id, (unsigned)j, (unsigned)off);
+            }
+        }
+    } else {
+        uint32_t v;
+        if (rec) {
+            buf_fmt(b, "struct ag_ty_%u {\n    uint32_t tag;\n"
+                      "    union {\n", (unsigned)id);
+        } else {
+            buf_fmt(b, "typedef struct ag_ty_%u {\n    uint32_t tag;\n"
+                      "    union {\n", (unsigned)id);
+        }
+        for (v = 0; v < td->nvariants; v++) {
+            const BcVariantDef *vd = &td->variants[v];
+            uint32_t k;
+            buf_str(b, "        struct {\n");
+            if (vd->nfields == 0) {
+                buf_str(b, "            uint8_t d;\n");
+            } else {
+                for (k = 0; k < vd->nfields; k++) {
+                    buf_str(b, "            ");
+                    emit_value_type(b, mod, vd->field_types[k]);
+                    buf_fmt(b, " f%u;\n", (unsigned)k);
+                }
+            }
+            buf_fmt(b, "        } v%u;\n", (unsigned)v);
+        }
+        buf_str(b, "    } u;\n");
+        if (rec) {
+            buf_fmt(b, "};\n");
+            buf_fmt(b, "_Static_assert(sizeof(struct ag_ty_%u) == %uu, "
+                      "\"enum body layout\");\n",
+                    (unsigned)id, (unsigned)body.size);
+            buf_fmt(b, "_Static_assert(sizeof(ag_ty_%u) == %uu, "
+                      "\"recursive aggregate layout\");\n",
+                    (unsigned)id, (unsigned)AEGIR_LAYOUT_PTR_SIZE);
+            buf_fmt(b, "_Static_assert(offsetof(struct ag_ty_%u, tag) == "
+                      "0u, \"enum tag\");\n", (unsigned)id);
+        } else {
+            buf_fmt(b, "} ag_ty_%u;\n", (unsigned)id);
+            buf_fmt(b, "_Static_assert(sizeof(ag_ty_%u) == %uu, "
+                      "\"enum layout\");\n",
+                    (unsigned)id, (unsigned)body.size);
+            buf_fmt(b, "_Static_assert(offsetof(ag_ty_%u, tag) == 0u, "
+                      "\"enum tag\");\n", (unsigned)id);
+        }
+    }
+    state[id] = 2u;
+    return true;
+}
+
 static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                              Buf *b, const char **err) {
     uint32_t i;
@@ -1103,63 +1249,37 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         buf_fmt(b, "_Static_assert(sizeof(ag_ty_%u) == %uu, \"array layout\");\n",
                 (unsigned)i, (unsigned)tl.size);
     }
-    /* User struct/enum typedefs with layout assertions. */
-    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < mod->ntypes; i++) {
-        const BcTypeDef *td = &mod->types[i];
-        TypeLayout tl;
-        if (td->kind == (uint32_t)TY_ARRAY) {
-            continue;
-        }
-        if (!layout_type(mod, (TypeId)i, &tl)) {
-            *err = "invalid type layout";
+    /* Forward pointer typedefs for recursive aggregate values (boxed). */
+    {
+        uint8_t *type_state;
+        uint32_t ti;
+        type_state = (uint8_t *)calloc(
+            mod->ntypes == 0 ? 1u : (size_t)mod->ntypes, sizeof(uint8_t));
+        if (type_state == NULL) {
+            *err = "out of memory emitting aggregate types";
             return false;
         }
-        if (td->kind == (uint32_t)TY_STRUCT) {
-            uint32_t j;
-            buf_fmt(b, "typedef struct ag_ty_%u {\n", (unsigned)i);
-            for (j = 0; j < td->nfields; j++) {
-                buf_str(b, "    ");
-                emit_value_type(b, mod, td->field_types[j]);
-                buf_fmt(b, " f%u;\n", (unsigned)j);
+        for (ti = AEGIR_BUILTIN_TYPE_COUNT; ti < mod->ntypes; ti++) {
+            const BcTypeDef *td = &mod->types[ti];
+            if ((td->kind == (uint32_t)TY_STRUCT ||
+                 td->kind == (uint32_t)TY_ENUM) &&
+                layout_type_is_recursive(mod, (TypeId)ti)) {
+                buf_fmt(b, "typedef struct ag_ty_%u *ag_ty_%u;\n",
+                        (unsigned)ti, (unsigned)ti);
             }
-            buf_fmt(b, "} ag_ty_%u;\n", (unsigned)i);
-            buf_fmt(b, "_Static_assert(sizeof(ag_ty_%u) == %uu, \"struct layout\");\n",
-                    (unsigned)i, (unsigned)tl.size);
-            for (j = 0; j < td->nfields; j++) {
-                uint32_t off = 0;
-                if (!layout_struct_field(mod, (TypeId)i, j, &off, NULL)) {
-                    *err = "invalid struct field layout";
-                    return false;
-                }
-                buf_fmt(b, "_Static_assert(offsetof(ag_ty_%u, f%u) == %uu, \"field offset\");\n",
-                        (unsigned)i, (unsigned)j, (unsigned)off);
-            }
-        } else if (td->kind == (uint32_t)TY_ENUM) {
-            uint32_t v;
-            buf_fmt(b, "typedef struct ag_ty_%u {\n    uint32_t tag;\n    union {\n",
-                    (unsigned)i);
-            for (v = 0; v < td->nvariants; v++) {
-                const BcVariantDef *vd = &td->variants[v];
-                uint32_t j;
-                buf_fmt(b, "        struct {\n");
-                if (vd->nfields == 0) {
-                    buf_str(b, "            uint8_t d;\n");
-                } else {
-                    for (j = 0; j < vd->nfields; j++) {
-                        buf_str(b, "            ");
-                        emit_value_type(b, mod, vd->field_types[j]);
-                        buf_fmt(b, " f%u;\n", (unsigned)j);
-                    }
-                }
-                buf_fmt(b, "        } v%u;\n", (unsigned)v);
-            }
-            buf_str(b, "    } u;\n");
-            buf_fmt(b, "} ag_ty_%u;\n", (unsigned)i);
-            buf_fmt(b, "_Static_assert(sizeof(ag_ty_%u) == %uu, \"enum layout\");\n",
-                    (unsigned)i, (unsigned)tl.size);
-            buf_fmt(b, "_Static_assert(offsetof(ag_ty_%u, tag) == 0u, \"enum tag\");\n",
-                    (unsigned)i);
         }
+        for (ti = AEGIR_BUILTIN_TYPE_COUNT; ti < mod->ntypes; ti++) {
+            const BcTypeDef *td = &mod->types[ti];
+            if (td->kind != (uint32_t)TY_STRUCT &&
+                td->kind != (uint32_t)TY_ENUM) {
+                continue;
+            }
+            if (!emit_type_def(b, mod, (TypeId)ti, type_state, err)) {
+                free(type_state);
+                return false;
+            }
+        }
+        free(type_state);
     }
     buf_str(b, "\n");
 
@@ -1920,10 +2040,24 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 const BcTypeDef *td = &mod->types[ins.operand];
                 uint32_t base = (uint32_t)(d - (int32_t)td->nfields);
                 uint32_t f;
-                buf_fmt(b, "    { ag_ty_%u ag_t = {0};\n", (unsigned)ins.operand);
+                bool boxed = layout_type_is_recursive(mod,
+                                                      (TypeId)ins.operand);
+                if (boxed) {
+                    buf_fmt(b, "    { ag_ty_%u ag_p = (ag_ty_%u)rt_box_alloc(sizeof(struct ag_ty_%u));\n",
+                            (unsigned)ins.operand, (unsigned)ins.operand,
+                            (unsigned)ins.operand);
+                } else {
+                    buf_fmt(b, "    { ag_ty_%u ag_t = {0};\n",
+                            (unsigned)ins.operand);
+                }
                 for (f = 0; f < td->nfields; f++) {
-                    buf_fmt(b, "      ag_t.f%u = ag_s[%u].", (unsigned)f,
-                            base + f);
+                    if (boxed) {
+                        buf_fmt(b, "      ag_p->f%u = ag_s[%u].",
+                                (unsigned)f, base + f);
+                    } else {
+                        buf_fmt(b, "      ag_t.f%u = ag_s[%u].",
+                                (unsigned)f, base + f);
+                    }
                     {
                         TypeId ft = td->field_types[f];
                         Buf tmp;
@@ -1940,8 +2074,13 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                     }
                     buf_str(b, ";\n");
                 }
-                buf_fmt(b, "      ag_s[%u].a%u = ag_t; }\n", base,
-                        (unsigned)ins.operand);
+                if (boxed) {
+                    buf_fmt(b, "      ag_s[%u].a%u = ag_p; }\n", base,
+                            (unsigned)ins.operand);
+                } else {
+                    buf_fmt(b, "      ag_s[%u].a%u = ag_t; }\n", base,
+                            (unsigned)ins.operand);
+                }
                 break;
             }
             case BC_ENUM_NEW: {
@@ -1951,12 +2090,27 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 const BcVariantDef *vd = &td->variants[variant];
                 uint32_t base = (uint32_t)(d - (int32_t)nargs);
                 uint32_t f;
-                buf_fmt(b, "    { ag_ty_%u ag_t = {0};\n", (unsigned)ins.operand);
-                buf_fmt(b, "      ag_t.tag = %u;\n", (unsigned)variant);
+                bool boxed = layout_type_is_recursive(mod,
+                                                      (TypeId)ins.operand);
+                if (boxed) {
+                    buf_fmt(b, "    { ag_ty_%u ag_p = (ag_ty_%u)rt_box_alloc(sizeof(struct ag_ty_%u));\n",
+                            (unsigned)ins.operand, (unsigned)ins.operand,
+                            (unsigned)ins.operand);
+                    buf_fmt(b, "      ag_p->tag = %u;\n", (unsigned)variant);
+                } else {
+                    buf_fmt(b, "    { ag_ty_%u ag_t = {0};\n",
+                            (unsigned)ins.operand);
+                    buf_fmt(b, "      ag_t.tag = %u;\n", (unsigned)variant);
+                }
                 for (f = 0; f < nargs; f++) {
                     TypeId ft = vd->field_types[f];
-                    buf_fmt(b, "      ag_t.u.v%u.f%u = ag_s[%u].",
-                            (unsigned)variant, (unsigned)f, base + f);
+                    if (boxed) {
+                        buf_fmt(b, "      ag_p->u.v%u.f%u = ag_s[%u].",
+                                (unsigned)variant, (unsigned)f, base + f);
+                    } else {
+                        buf_fmt(b, "      ag_t.u.v%u.f%u = ag_s[%u].",
+                                (unsigned)variant, (unsigned)f, base + f);
+                    }
                     {
                         Buf tmp;
                         buf_init(&tmp);
@@ -1971,17 +2125,29 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                     }
                     buf_str(b, ";\n");
                 }
-                buf_fmt(b, "      ag_s[%u].a%u = ag_t; }\n", base,
-                        (unsigned)ins.operand);
+                if (boxed) {
+                    buf_fmt(b, "      ag_s[%u].a%u = ag_p; }\n", base,
+                            (unsigned)ins.operand);
+                } else {
+                    buf_fmt(b, "      ag_s[%u].a%u = ag_t; }\n", base,
+                            (unsigned)ins.operand);
+                }
                 break;
             }
             case BC_FIELD_GET: {
                 const BcTypeDef *td = &mod->types[ins.operand];
                 TypeId ft = td->field_types[ins.imm];
+                bool boxed = layout_type_is_recursive(mod,
+                                                      (TypeId)ins.operand);
                 buf_fmt(b, "    { ");
                 emit_value_type(b, mod, ft);
-                buf_fmt(b, " ag_t = ag_s[%d].a%u.f%u; ", d - 1,
-                        (unsigned)ins.operand, (unsigned)ins.imm);
+                if (boxed) {
+                    buf_fmt(b, " ag_t = ag_s[%d].a%u->f%u; ", d - 1,
+                            (unsigned)ins.operand, (unsigned)ins.imm);
+                } else {
+                    buf_fmt(b, " ag_t = ag_s[%d].a%u.f%u; ", d - 1,
+                            (unsigned)ins.operand, (unsigned)ins.imm);
+                }
                 emit_slot(b, (uint32_t)(d - 1), mod, ft);
                 buf_str(b, " = ag_t; }\n");
                 break;
@@ -1989,8 +2155,15 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             case BC_FIELD_SET: {
                 const BcTypeDef *td = &mod->types[ins.operand];
                 TypeId ft = td->field_types[ins.imm];
-                buf_fmt(b, "    ag_s[%d].a%u.f%u = ", d - 2,
-                        (unsigned)ins.operand, (unsigned)ins.imm);
+                bool boxed = layout_type_is_recursive(mod,
+                                                      (TypeId)ins.operand);
+                if (boxed) {
+                    buf_fmt(b, "    ag_s[%d].a%u->f%u = ", d - 2,
+                            (unsigned)ins.operand, (unsigned)ins.imm);
+                } else {
+                    buf_fmt(b, "    ag_s[%d].a%u.f%u = ", d - 2,
+                            (unsigned)ins.operand, (unsigned)ins.imm);
+                }
                 emit_slot(b, (uint32_t)(d - 1), mod, ft);
                 buf_str(b, ";\n");
                 break;
@@ -2000,8 +2173,15 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 uint32_t field = (uint32_t)(ins.imm >> 32);
                 uint32_t slot = (uint32_t)(ins.imm & UINT32_MAX);
                 TypeId ft = td->field_types[field];
-                buf_fmt(b, "    ag_l%u.f%u = ", (unsigned)slot,
-                        (unsigned)field);
+                bool boxed = layout_type_is_recursive(mod,
+                                                      (TypeId)ins.operand);
+                if (boxed) {
+                    buf_fmt(b, "    ag_l%u->f%u = ", (unsigned)slot,
+                            (unsigned)field);
+                } else {
+                    buf_fmt(b, "    ag_l%u.f%u = ", (unsigned)slot,
+                            (unsigned)field);
+                }
                 emit_slot(b, (uint32_t)(d - 1), mod, ft);
                 buf_str(b, ";\n");
                 break;
@@ -2009,27 +2189,48 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             case BC_FIELD_SET_REF: {
                 const BcTypeDef *td = &mod->types[ins.operand];
                 TypeId ft = td->field_types[ins.imm];
-                buf_fmt(b, "    ((ag_ty_%u *)ag_s[%d].ptr)->f%u = ",
-                        (unsigned)ins.operand, d - 2,
-                        (unsigned)ins.imm);
+                bool boxed = layout_type_is_recursive(mod,
+                                                      (TypeId)ins.operand);
+                if (boxed) {
+                    buf_fmt(b, "    (*(ag_ty_%u *)ag_s[%d].ptr)->f%u = ",
+                            (unsigned)ins.operand, d - 2,
+                            (unsigned)ins.imm);
+                } else {
+                    buf_fmt(b, "    ((ag_ty_%u *)ag_s[%d].ptr)->f%u = ",
+                            (unsigned)ins.operand, d - 2,
+                            (unsigned)ins.imm);
+                }
                 emit_slot(b, (uint32_t)(d - 1), mod, ft);
                 buf_str(b, ";\n");
                 break;
             }
             case BC_ENUM_TAG:
-                buf_fmt(b, "    { uint32_t ag_t = ag_s[%d].a%u.tag; ag_s[%d].u32 = ag_t; }\n",
-                        d - 1, (unsigned)ins.operand, d - 1);
+                if (layout_type_is_recursive(mod, (TypeId)ins.operand)) {
+                    buf_fmt(b, "    { uint32_t ag_t = ag_s[%d].a%u->tag; ag_s[%d].u32 = ag_t; }\n",
+                            d - 1, (unsigned)ins.operand, d - 1);
+                } else {
+                    buf_fmt(b, "    { uint32_t ag_t = ag_s[%d].a%u.tag; ag_s[%d].u32 = ag_t; }\n",
+                            d - 1, (unsigned)ins.operand, d - 1);
+                }
                 break;
             case BC_ENUM_PAYLOAD: {
                 const BcTypeDef *td = &mod->types[ins.operand];
                 uint32_t variant = (uint32_t)(ins.imm & UINT32_MAX);
                 uint32_t field = (uint32_t)(ins.imm >> 32);
                 TypeId pt = td->variants[variant].field_types[field];
+                bool boxed = layout_type_is_recursive(mod,
+                                                      (TypeId)ins.operand);
                 buf_str(b, "    { ");
                 emit_value_type(b, mod, pt);
-                buf_fmt(b, " ag_t = ag_s[%d].a%u.u.v%u.f%u; ", d - 1,
-                        (unsigned)ins.operand, (unsigned)variant,
-                        (unsigned)field);
+                if (boxed) {
+                    buf_fmt(b, " ag_t = ag_s[%d].a%u->u.v%u.f%u; ", d - 1,
+                            (unsigned)ins.operand, (unsigned)variant,
+                            (unsigned)field);
+                } else {
+                    buf_fmt(b, " ag_t = ag_s[%d].a%u.u.v%u.f%u; ", d - 1,
+                            (unsigned)ins.operand, (unsigned)variant,
+                            (unsigned)field);
+                }
                 emit_slot(b, (uint32_t)(d - 1), mod, pt);
                 buf_str(b, " = ag_t; }\n");
                 break;

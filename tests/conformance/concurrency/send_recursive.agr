@@ -1,0 +1,24 @@
+// test: recursive enum is Send and moves into a spawned thread
+// expect: 8
+// expect: 9
+enum List {
+    Nil,
+    Cons(i32, List)
+}
+
+void consume(List l) {
+    match (l) {
+        List::Nil => { return; }
+        List::Cons(v, rest) => {
+            print_i32(v); print_nl();
+            consume(rest);
+        }
+    }
+}
+
+i32 main() {
+    List l = List::Cons(8, List::Cons(9, List::Nil));
+    Thread t = spawn consume(l);
+    join(t);
+    return 0;
+}

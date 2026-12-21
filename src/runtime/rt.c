@@ -987,6 +987,14 @@ static void rt_track_free(void *ptr) {
     (void)pthread_mutex_unlock(&rt_track_mu);
 }
 
+void *rt_box_alloc(size_t size) {
+    void *ptr = rt_track_alloc_zeroed(size);
+    if (ptr == NULL) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    return ptr;
+}
+
 RtBuf *rt_buf_new(void) {
     RtBuf *buf = (RtBuf *)rt_track_alloc(sizeof(RtBuf));
     if (buf == NULL) {

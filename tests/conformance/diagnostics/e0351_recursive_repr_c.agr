@@ -1,0 +1,7 @@
+// test: recursive struct is not C-compatible for repr(c)
+// expect-error: E0351
+// expect-error-span: 4:31-4:32
+@repr(c) struct Node { i32 v; Option[Node] next; }
+i32 main() {
+    return 0;
+}

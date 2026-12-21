@@ -140,6 +140,8 @@ if tree_sitter:
                 ROOT / "tests/conformance/m5/constants_basic.agr",
                 ROOT / "tests/conformance/syntax/defer_stmt.agr",
                 ROOT / "tests/conformance/contracts/for_continue_contracts.agr",
+                ROOT / "tests/conformance/types/recursive_aggregates.agr",
+                ROOT / "tests/conformance/types/recursive_generic.agr",
             ]
             for f in parse_targets:
                 r = subprocess.run([tree_sitter, "parse", str(f)], cwd=dst,

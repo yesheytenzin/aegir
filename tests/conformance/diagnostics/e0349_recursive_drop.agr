@@ -1,0 +1,8 @@
+// test: drop-managed recursive type cannot store itself in its field
+// expect-error: E0349
+// expect-error-span: 4:22-4:23
+struct Node { i32 v; Option[Node] next; }
+drop Node { print_i32(self.v); print_nl(); }
+i32 main() {
+    return 0;
+}

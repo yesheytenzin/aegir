@@ -7,6 +7,7 @@
 
 #include "common/util.h"
 #include "ir/analyze.h"
+#include "ir/layout.h"
 #include "sema/sema.h"
 
 typedef struct VNode {
@@ -299,7 +300,7 @@ static bool validate_types(const BcModule *mod, const char **err) {
             return vfail(err, "invalid type kind");
         }
     }
-    return true;
+    return layout_validate_recursive_aggregates(mod, err);
 }
 
 static bool is_ffi_safe_id_depth(const BcModule *mod, TypeId id,

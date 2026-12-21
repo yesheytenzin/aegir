@@ -7,6 +7,41 @@ All notable changes to Aegir are documented here. Versions use
 
 ### Added
 
+- Recursive aggregate definitions (`deferred.recursive_aggregates`,
+  narrowed to trait/interface bounds only): user `struct`/`enum` types may
+  participate in direct, mutual, and generic by-value recursion when the
+  strongly connected aggregate component is **inhabited** by a terminating
+  enum variant (nullary or with a non-recursive payload path, such as prelude
+  `Option[T]::None` or `List::Nil`). Accepted recursive aggregate values use
+  boxed pointer-sized owned indirection: `layout_type` reports 8-byte/8-align
+  values for recursive aggregate types and finite body layouts with recursive
+  fields as 8-byte pointers; generated C emits forward `typedef struct
+  ag_ty_N *ag_ty_N` declarations, `struct ag_ty_N` bodies with body/field
+  layout assertions, and allocates one zeroed boxed body per construction via
+  additive `rt_box_alloc` (tracked by runtime atexit cleanup; no new opcode,
+  bytecode remains version 8, runtime ABI remains 5). Moving/reassigning recursive aggregates is an O(1) box-pointer
+  transfer under existing move/borrow rules; `Send` derivation is coinductive
+  for cycles; `drop`-managed recursive aggregates remain rejected `E0349`
+  (no recursive drop glue); `@repr(c)`/FFI remains `E0351`/`E0330`. Uninhabited
+  cycles (pure struct cycles, all-recursive enums, generic instantiations
+  thereof) still report `E0328` at the closing field/payload type token, and
+  generic instantiation depth > 32 remains `E0343`. Implemented across parser/
+  AST/indexing, sema constructibility fixed point and cycle diagnostics, IR
+  layout/verifier/analysis/optimizer (recursive type validation), VM (arena
+  `Agg*` values already support cycles), native C emitter (boxed types,
+  field/tag/payload access, topological type emission fixing forward struct
+  declarations), Python reference interpreter (inhabited-cycle check and
+  coinductive Send), package interface/artifact canonical recursive type keys
+  and package layout strings, formatter/LSP/docs/tooling inputs, and
+  `spec/`/`docs/` reference/memory/runtime/ABI/error/migration/coverage docs.
+  Added conformance tests (`types/recursive_aggregates.agr`,
+  `types/recursive_generic.agr`, `memory/recursive_moves.agr`,
+  `concurrency/send_recursive.agr`, and `E0328`/`E0332`/`E0349`/`E0351`
+  negative fixtures), recursive layout/layout-validation unit tests, and
+  formatter/LSP/tree-sitter fixtures. `bootstrap/stage0/SOURCES.sha256` is
+  refreshed for the host compiler changes; the bootstrap subset continues to
+  exclude recursive aggregates.
+
 - Deferred `compat_tooling` slice: versioned formatter configuration plus
   refreshed and additional editor packages.
   * **`lang.fmt.toml`:** a deterministic, strict line-oriented config subset

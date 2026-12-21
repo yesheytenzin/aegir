@@ -1,0 +1,8 @@
+// test: uninhabited recursive generic instantiation is rejected
+// expect-error: E0328
+// expect-error-span: 4:17-4:18
+struct Bad[T] { Bad[T] next; }
+i32 f(Bad[i32] b) { return 0; }
+i32 main() {
+    return 0;
+}

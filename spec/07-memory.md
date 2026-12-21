@@ -24,7 +24,11 @@ callee-local storage.
   atomic operation, never a hidden borrow or alias.
 * **Move-only (non-Copy) types:** every user `struct` and `enum` value, and
   the `Thread` join handle. `Thread` moves behave like aggregate moves; it is
-  not Send and is consumed by `join`/`detach` (§10.1). A
+  not Send and is consumed by `join`/`detach` (§10.1). Values of recursive
+  aggregate types (any struct/enum participating in an inhabited recursive
+  cycle, §03.1, §07.8) are owned pointer-sized boxes: construction allocates
+  one boxed body, moving or reassigning transfers the box pointer in O(1),
+  and no clone/deep copy is inserted. A
   value is **moved** when used by value in a consuming context:
   * a local declaration initializer (`T x = v;` where `v` is a variable
     expression of non-Copy type),
@@ -251,8 +255,9 @@ inline and only trap on defined conditions):
 |---|---|
 | Copy scalar read/write/assign/pass (`bool`, integers, `f32`/`f64`) | O(1) value copy; no allocation |
 | `str` copy/pass/print | O(1) descriptor copy; `print_str` O(byte length) |
-| struct/enum construction (`struct_new`/`enum_new`) | O(number of fields/payload entries); value stored as one aggregate record; no per-field heap box |
-| moving a struct/enum (assign/init/arg/return/discard) | O(1) ownership transfer; no deep copy, no clone, no hidden reference-count op |
+| struct/enum construction (`struct_new`/`enum_new`) | O(number of fields/payload entries); non-recursive value stored inline as one aggregate record; no per-field heap box |
+| recursive aggregate construction (inhabited cycle, §07.8) | one pointer-sized owned box allocated for the aggregate body plus O(number of fields) initialization; `Option[T]`/enums remain inline tagged values unless `T`/payloads are recursive; box storage is reclaimed by the VM arena at VM exit, by the Python reference interpreter's GC, and by process exit for native tracked allocations |
+| moving a struct/enum (assign/init/arg/return/discard) | O(1) ownership transfer (pointer-sized box copy for recursive aggregates); no deep copy, no clone, no hidden reference-count op |
 | field access `base.field` | O(1) field lookup after optional O(1) auto-deref |
 | enum tag test / payload extraction (match) | O(1) tag compare; O(1) per bound payload Copy value |
 | borrow creation `&x` / `&mut x` | O(1), no allocation; reference is a pointer-sized view |
@@ -347,9 +352,34 @@ arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
   value: moving it transfers all fields including nested values in O(1);
   field reads of nested values follow `.` chains with auto-deref through
   references and work on Copy scalar leaves or array elements.
-* By-value recursive aggregate definitions (directly or indirectly containing
-  themselves) have infinite size and are rejected (`E0328`); generic
-  instantiation cycles are bounded (`E0343`).
+* **Recursive aggregates:** a direct or indirect by-value cycle among
+  concrete struct/enum definitions (including generic instantiations) is
+  accepted when the strongly connected component is inhabited — that is, it
+  has a finite construction path through an enum variant with no recursive
+  payload (for example `Option[T]::None` or a nullary `Nil` variant). Accepted
+  recursive aggregate types use **boxed indirection**: every value of a
+  recursive aggregate type is one pointer-sized owned box (LP64 8-byte pointer,
+  align 8) to its aggregate body; a field or payload of a recursive aggregate
+  type is also pointer-sized, so the body layout is finite (`i32` + pointer =
+  16 bytes, enum tag + pointer union = 16 bytes, etc.). Boxes are allocated at
+  construction, move in O(1) with normal move rules, and are not shared;
+  reference semantics are unchanged (no hidden clone or RC).
+* A cycle with no finite construction base (struct-only cycles such as
+  `struct A { B b; } struct B { A a; }`, enums whose every variant recursively
+  contains the enum, generic instantiations thereof) has infinite
+  size/construction depth and is rejected with `E0328` at the field/payload
+  type token that closes the cycle. Generic instantiation depth beyond 32
+  remains `E0343`.
+* Because drop-managed types cannot be stored directly or transitively in
+  fields/payloads (`E0349`), a recursive aggregate cannot be drop-managed
+  (placing a `drop Type` on a recursive struct's cycle makes its own recursive
+  field `E0349`); no implicit recursive drop glue is generated.
+* Recursive aggregates obey the same conservative field-move rule as nested
+  non-Copy fields: reading a recursive aggregate field in a consuming context
+  moves the field and marks the root binding moved (`E0401`); Copy scalar
+  leaves remain non-moving. `Send` derivation remains recursive over fields/
+  payloads with cycle coinduction, so recursive aggregates without `buf`/
+  `Thread`/reference leaves are `Send` (§03.13, §10.1).
 * Fixed arrays of Copy scalars are Copy values and may live in locals,
   parameters, returns, and aggregate fields; copying an array copies its
   elements. Arrays of move-only user types are not in M4 (`E0343`).
@@ -367,10 +397,11 @@ arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
   generic and cannot be called explicitly from source.
 * **Drop-managed types.** A struct with a `drop` declaration is drop-managed.
   Drop-managed values may be locals, parameters, and return values, but are
-  rejected directly or transitively (nested struct/enum/array fields and
-  generic instantiations) as struct field/enum payload types (`E0349`) so no
-  implicit recursive drop glue allocates or hides work. A moved-out field of a
-  drop-managed value is likewise rejected (`E0349`).
+  rejected directly or transitively (nested struct/enum/array fields,
+  generic instantiations, and recursive self-fields) as struct field/enum
+  payload types (`E0349`) so no implicit recursive drop glue allocates or
+  hides work. A moved-out field of a drop-managed value is likewise rejected
+  (`E0349`).
 * **Destruction points (source-level semantics).** Destruction is
   deterministic and happens exactly once for every still-live owned value:
   * on normal scope exit (block end, `unchecked` block end, function return,

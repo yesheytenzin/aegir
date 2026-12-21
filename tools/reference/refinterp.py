@@ -863,7 +863,7 @@ def is_send_type(t, structs=None, enums=None, seen=None):
         if seen is None:
             seen = set()
         if t in seen:
-            return False
+            return True
         seen.add(t)
         try:
             if is_struct_type(t):
@@ -883,15 +883,23 @@ def is_send_type(t, structs=None, enums=None, seen=None):
     return is_copy_value_type(t)
 
 
-def is_ffi_safe_type(t, structs):
+def is_ffi_safe_type(t, structs, seen=None):
     if t in ("bool", "i32", "i64", "u32", "u64", "f32", "f64"):
         return True
     if is_struct_type(t):
         sd = structs.get(t[1])
         if sd is None:
             return False
-        return all(is_ffi_safe_type(fd.type_ref.resolved, structs)
-                   for fd in sd.fields)
+        if seen is None:
+            seen = set()
+        if t in seen:
+            return False
+        seen.add(t)
+        try:
+            return all(is_ffi_safe_type(fd.type_ref.resolved, structs, seen)
+                       for fd in sd.fields)
+        finally:
+            seen.discard(t)
     return False
 
 
@@ -2620,6 +2628,8 @@ class Sema:
         self.tbind = []
         self.pending_fns = []
         self.next_inst = 0
+        self.inst_depth = 0
+        self.inst_aggregates = []
         self.consts = {}
         self.globals = {}
         self.global_names = set()
@@ -2744,19 +2754,84 @@ class Sema:
         finally:
             seen.discard(t)
 
+    def type_is_inhabited(self, target):
+        inhab = set()
+
+        def base_ok(t):
+            if t is None:
+                return False
+            if is_array_type(t):
+                return base_ok(t[1])
+            if is_ref_type(t):
+                return True
+            return t in ("bool", "i32", "i64", "u32", "u64", "f32", "f64",
+                         "str", "chan", "mutex", "atomic", "buf")
+
+        keys = set()
+        for sd in self.structs.values():
+            keys.add(sd.typ)
+        for ed in self.enums.values():
+            keys.add(ed.typ)
+        changed = True
+        while changed:
+            changed = False
+            for t in list(keys):
+                if t in inhab:
+                    continue
+                kind, name = t[0], t[1]
+                if kind == "struct":
+                    sd = self.structs.get(name)
+                    if sd is None:
+                        continue
+                    ok = True
+                    for fd in sd.fields:
+                        ft = fd.type_ref.resolved
+                        if ft is None or not (ft in inhab or base_ok(ft)):
+                            ok = False
+                            break
+                    if ok:
+                        inhab.add(t)
+                        changed = True
+                else:
+                    ed = self.enums.get(name)
+                    if ed is None:
+                        continue
+                    for vd in ed.variants:
+                        ok = True
+                        for ptr in vd.payload:
+                            pt = ptr.resolved
+                            if pt is None or not (pt in inhab or base_ok(pt)):
+                                ok = False
+                                break
+                        if ok:
+                            inhab.add(t)
+                            changed = True
+                            break
+        return target in inhab
+
+    def check_one_aggregate_cycle(self, decl):
+        if self.type_is_inhabited(decl.typ):
+            return
+        if is_struct_type(decl.typ):
+            for fd in decl.fields:
+                if self.type_reaches(fd.type_ref.resolved, decl.typ):
+                    self.fail_tok("E0328", fd.type_ref.token,
+                                  detail="recursive aggregate type has infinite size")
+        else:
+            for vd in decl.variants:
+                for ptr in vd.payload:
+                    if self.type_reaches(ptr.resolved, decl.typ):
+                        self.fail_tok("E0328", ptr.token,
+                                      detail="recursive aggregate type has infinite size")
+
     def check_aggregate_cycles(self):
         for kind, decl in self.program.items:
-            if kind == "struct" and not decl.type_params:
-                for fd in decl.fields:
-                    if self.type_reaches(fd.type_ref.resolved, decl.typ):
-                        self.fail_tok("E0328", fd.type_ref.token,
-                                      detail="recursive aggregate type has infinite size")
-            elif kind == "enum" and not decl.type_params:
-                for vd in decl.variants:
-                    for ptr in vd.payload:
-                        if self.type_reaches(ptr.resolved, decl.typ):
-                            self.fail_tok("E0328", ptr.token,
-                                          detail="recursive aggregate type has infinite size")
+            if kind in ("struct", "enum") and not decl.type_params:
+                self.check_one_aggregate_cycle(decl)
+
+    def check_instantiated_aggregate_cycles(self):
+        for _kind, decl in self.inst_aggregates:
+            self.check_one_aggregate_cycle(decl)
 
     def in_function_namespace(self, name):
         return (name in BUILTIN_SIGS or name in BUILTIN_NAMES or
@@ -2882,51 +2957,41 @@ class Sema:
             self.structs[inst_name] = inst
         else:
             self.enums[inst_name] = inst
-        self.tbind.append(dict(zip(tmpl.type_params, args)))
+        self.inst_aggregates.append((kind, inst))
+        self.inst_depth += 1
         try:
-            if kind == "struct":
-                seen = set()
-                for fd in inst.fields:
-                    self.resolve_type_ref(fd.type_ref, False, False, False)
-                    self.check_type_aggregate_tree(
-                        fd.type_ref.resolved, fd.type_ref.token)
-                    if fd.type_ref.resolved == inst.typ:
-                        self.fail_tok("E0328", fd.type_ref.token,
-                                      detail="recursive aggregate type has infinite size")
-                    if fd.name_tok.text in seen:
-                        self.fail_tok("E0302", fd.name_tok)
-                    seen.add(fd.name_tok.text)
-                    if self.type_contains_drop(fd.type_ref.resolved):
-                        self.fail_tok("E0349", fd.type_ref.token,
-                                      detail="drop types cannot be stored in aggregates")
-            else:
-                seen = set()
-                for vd in inst.variants:
-                    if vd.name_tok.text in seen:
-                        self.fail_tok("E0302", vd.name_tok)
-                    seen.add(vd.name_tok.text)
-                    for ptr in vd.payload:
-                        self.resolve_type_ref(ptr, False, False, False)
-                        self.check_type_aggregate_tree(ptr.resolved, ptr.token)
-                        if ptr.resolved == inst.typ:
-                            self.fail_tok("E0328", ptr.token,
-                                          detail="recursive aggregate type has infinite size")
-                        if self.type_contains_drop(ptr.resolved):
-                            self.fail_tok("E0349", ptr.token,
+            self.tbind.append(dict(zip(tmpl.type_params, args)))
+            try:
+                if kind == "struct":
+                    seen = set()
+                    for fd in inst.fields:
+                        self.resolve_type_ref(fd.type_ref, False, False, False)
+                        self.check_type_aggregate_tree(
+                            fd.type_ref.resolved, fd.type_ref.token)
+                        if fd.name_tok.text in seen:
+                            self.fail_tok("E0302", fd.name_tok)
+                        seen.add(fd.name_tok.text)
+                        if self.type_contains_drop(fd.type_ref.resolved):
+                            self.fail_tok("E0349", fd.type_ref.token,
                                           detail="drop types cannot be stored in aggregates")
+                else:
+                    seen = set()
+                    for vd in inst.variants:
+                        if vd.name_tok.text in seen:
+                            self.fail_tok("E0302", vd.name_tok)
+                        seen.add(vd.name_tok.text)
+                        for ptr in vd.payload:
+                            self.resolve_type_ref(ptr, False, False, False)
+                            self.check_type_aggregate_tree(ptr.resolved, ptr.token)
+                            if self.type_contains_drop(ptr.resolved):
+                                self.fail_tok("E0349", ptr.token,
+                                              detail="drop types cannot be stored in aggregates")
+            finally:
+                self.tbind.pop()
         finally:
-            self.tbind.pop()
-        if kind == "struct":
-            for fd in inst.fields:
-                if self.type_reaches(fd.type_ref.resolved, inst.typ):
-                    self.fail_tok("E0328", fd.type_ref.token,
-                                  detail="recursive aggregate type has infinite size")
-        else:
-            for vd in inst.variants:
-                for ptr in vd.payload:
-                    if self.type_reaches(ptr.resolved, inst.typ):
-                        self.fail_tok("E0328", ptr.token,
-                                      detail="recursive aggregate type has infinite size")
+            self.inst_depth -= 1
+        if self.inst_depth == 0:
+            self.check_instantiated_aggregate_cycles()
         return inst.typ
 
     def resolve_type_ref(self, tr, allow_ref, allow_void, scalar_only):
@@ -3204,9 +3269,6 @@ class Sema:
                     self.resolve_type_ref(fd.type_ref, False, False, False)
                     self.check_type_aggregate_tree(
                         fd.type_ref.resolved, fd.type_ref.token)
-                    if fd.type_ref.resolved == decl.typ:
-                        self.fail_tok("E0328", fd.type_ref.token,
-                                      detail="recursive aggregate type has infinite size")
                     if decl.repr_c and not is_ffi_safe_type(
                             fd.type_ref.resolved, self.structs):
                         self.fail_tok("E0351", fd.type_ref.token,
@@ -3223,9 +3285,6 @@ class Sema:
                     for ptr in vd.payload:
                         self.resolve_type_ref(ptr, False, False, False)
                         self.check_type_aggregate_tree(ptr.resolved, ptr.token)
-                        if ptr.resolved == decl.typ:
-                            self.fail_tok("E0328", ptr.token,
-                                          detail="recursive aggregate type has infinite size")
 
         self.check_aggregate_cycles()
 

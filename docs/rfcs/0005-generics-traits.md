@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Author(s):** Aegir maintainers (production-track RFC set)
 - **Date:** 2026-12-21
-- **Feature matrix row:** `syntax.generics`, `types.prelude`, `packages.separate_compilation`, `memory.drop_raii`, `concurrency.send_share`; deferred rows `deferred.generic_constraints`, `deferred.recursive_aggregates`, `deferred.concurrency_ext`
+- **Feature matrix row:** `syntax.generics`, `types.prelude`, `types.recursive_aggregates`, `packages.separate_compilation`, `memory.drop_raii`, `concurrency.send_share`; deferred rows `deferred.generic_constraints`, `deferred.recursive_aggregates` (trait/interface bounds on recursive aggregates only), `deferred.concurrency_ext`
 - **Affects:** syntax / types / semantics / stdlib / packages / internals
 
 ## Summary
@@ -76,8 +76,10 @@ compiler special cases are needed beyond monomorphization. Rules to remember:
 * Always supply explicit type arguments (`Option[i32]`, `bump[i64](a)`,
   `Option[i32]::Some(v)`, `Box[i32] { ... }`). Missing, extra, or wrong
   arguments are `E0342`; unknown names remain `E0303`. There is no inference.
-* Instantiation depth is capped at 32 (`E0343`); recursive-by-value aggregates
-  are rejected (`E0328`); `Thread` and `buf` take no type arguments (`E0342`).
+* Instantiation depth is capped at 32 (`E0343`); recursive generic aggregates
+  with a terminating enum base case are accepted with boxed pointer-sized
+  layout, while uninhabited by-value cycles are rejected (`E0328`); `Thread`
+  and `buf` take no type arguments (`E0342`).
 * Generic `extern` declarations are rejected at parse time (`E0202`);
   generic `drop` declarations and drop-managed types in generic aggregates are
   `E0349`.
@@ -124,8 +126,11 @@ Normative rules: [`spec/03-types.md`](../../spec/03-types.md) §03.16,
    references where references are otherwise allowed (parameters), or
    instantiated user types, subject to existing field/array/aggregate
    restrictions. Instantiating recursively substitutes type arguments and
-   interns a unique concrete declaration; recursion deeper than 32 or a
-   by-value recursive aggregate cycle is `E0343`/`E0328`.
+   interns a unique concrete declaration; recursion deeper than 32 is `E0343`.
+   Recursive generic aggregate definitions are accepted when their concrete
+   instantiation's SCC is inhabited by a terminating enum base case (for
+   example `Option[Node[T]]::None` or `List[T]::Nil`) and use boxed
+   pointer-sized values; uninhabited cycles are `E0328`.
 3. **Instance cache and diagnostics.** Instances are cached by
    `(template, resolved argument TypeIds)` so repeated uses share one
    definition; each concrete instance's body is typechecked once and

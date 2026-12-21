@@ -550,6 +550,61 @@ static void test_layout(void) {
     bc_module_destroy(&m);
 }
 
+static void test_recursive_aggregate_layout(void) {
+    BcModule m;
+    TypeLayout tl;
+    TypeLayout body;
+    uint32_t off = 0;
+    const char *err = NULL;
+    uint32_t base = AEGIR_BUILTIN_TYPE_COUNT;
+    bc_module_init(&m);
+    init_builtin_types(&m);
+    m.ntypes = base + 2u;
+    m.types = (BcTypeDef *)xrealloc_or_fatal(
+        m.types, (size_t)m.ntypes * sizeof(BcTypeDef));
+    memset(&m.types[base], 0, 2u * sizeof(BcTypeDef));
+    m.types[base].kind = (uint32_t)TY_STRUCT;
+    m.types[base].nfields = 2u;
+    m.types[base].field_types = (TypeId *)calloc(2u, sizeof(TypeId));
+    m.types[base].field_types[0] = TID_I32;
+    m.types[base].field_types[1] = base + 1u;
+    m.types[base + 1u].kind = (uint32_t)TY_ENUM;
+    m.types[base + 1u].nvariants = 2u;
+    m.types[base + 1u].variants =
+        (BcVariantDef *)calloc(2u, sizeof(BcVariantDef));
+    m.types[base + 1u].variants[0].nfields = 0u;
+    m.types[base + 1u].variants[1].nfields = 1u;
+    m.types[base + 1u].variants[1].field_types =
+        (TypeId *)calloc(1u, sizeof(TypeId));
+    m.types[base + 1u].variants[1].field_types[0] = base;
+    CHECK(layout_type_is_recursive(&m, base));
+    CHECK(layout_type_is_recursive(&m, base + 1u));
+    CHECK(layout_type(&m, base, &tl) && tl.size == 8 && tl.align == 8);
+    CHECK(layout_type(&m, base + 1u, &tl) && tl.size == 8 && tl.align == 8);
+    CHECK(layout_aggregate_body(&m, base, &body));
+    CHECK(body.size == 16u && body.align == 8u);
+    CHECK(layout_aggregate_body(&m, base + 1u, &body));
+    CHECK(body.size == 16u && body.align == 8u);
+    CHECK(layout_struct_field(&m, base, 0u, &off, NULL) && off == 0u);
+    CHECK(layout_struct_field(&m, base, 1u, &off, NULL) && off == 8u);
+    CHECK(layout_validate_recursive_aggregates(&m, &err));
+    CHECK(layout_enum_variant(&m, base + 1u, 1u, &off, NULL) && off == 8u);
+    /* An uninhabited by-value cycle is rejected by layout validation. */
+    m.ntypes = base + 3u;
+    m.types = (BcTypeDef *)xrealloc_or_fatal(
+        m.types, (size_t)m.ntypes * sizeof(BcTypeDef));
+    memset(&m.types[base + 2u], 0, sizeof(BcTypeDef));
+    m.types[base + 2u].kind = (uint32_t)TY_STRUCT;
+    m.types[base + 2u].nfields = 1u;
+    m.types[base + 2u].field_types = (TypeId *)calloc(1u, sizeof(TypeId));
+    m.types[base + 2u].field_types[0] = base + 2u;
+    CHECK(layout_type_is_recursive(&m, base + 2u));
+    err = NULL;
+    CHECK(!layout_validate_recursive_aggregates(&m, &err));
+    CHECK(err != NULL && strstr(err, "uninhabited") != NULL);
+    bc_module_destroy(&m);
+}
+
 static BcModule *compile_text_module(const char *text, const char *name);
 
 static void test_optimizer_and_emitter(void) {
@@ -2489,6 +2544,7 @@ int main(void) {
     test_runtime_helpers();
     test_runtime_concurrency();
     test_layout();
+    test_recursive_aggregate_layout();
     test_optimizer_and_emitter();
     test_slot_get_opt_sentinel();
     test_ffi_verifier_checks();

@@ -959,6 +959,27 @@ else
     fail lint-corpus-clean "$(cat "$TMP/lint-corpus.log")"
 fi
 
+# ---------------- recursive aggregates: fmt/lint/tool round-trip --------
+cat > "$TMP/recfmt.agr" <<'AGR'
+struct Node{i32 v;Option[Node] next;}
+enum List{Nil,Cons(i32,List)}
+i32 sum(Node n){i32 here=n.v;match(n.next){Option::None=>{return here;}Option::Some(c)=>{return here+sum(c);}}}
+i32 main(){Node n=Node{v:3,next:Option[Node]::None};print_i32(sum(n));print_nl();return 0;}
+AGR
+check_rc fmt-recursive 0 "$LANG_BIN" fmt "$TMP/recfmt.agr"
+cp "$TMP/recfmt.agr" "$TMP/recfmt1.agr"
+check_rc fmt-recursive-idempotent 0 "$LANG_BIN" fmt "$TMP/recfmt.agr"
+if cmp -s "$TMP/recfmt.agr" "$TMP/recfmt1.agr" && \
+   grep -q 'Option\[Node\] next;' "$TMP/recfmt.agr" && \
+   "$LANG_BIN" fmt --check "$TMP/recfmt.agr" >/dev/null 2>&1; then
+    pass fmt-recursive-roundtrip
+else
+    fail fmt-recursive-roundtrip "$(cat "$TMP/recfmt.agr")"
+fi
+check_rc lint-recursive 0 "$LANG_BIN" lint "$TMP/recfmt.agr"
+check_rc run-recursive 0 "$LANG_BIN" run "$TMP/recfmt.agr"
+if printf '3\n' | cmp -s - "$TMP/out"; then pass recursive-run-output; else fail recursive-run-output "$(cat "$TMP/out")"; fi
+
 # ---------------- doc ----------------
 check_rc doc-check 0 "$LANG_BIN" doc --check
 check_rc doc-json 0 "$LANG_BIN" doc --check --json

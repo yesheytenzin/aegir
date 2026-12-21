@@ -86,7 +86,11 @@ builtin type table contains 14 entries:
 | 12 | `Thread` | 8/8 |
 | 13 | `buf` | 8/8 |
 
-User struct/enum/array/reference types follow at IDs >= 14. Bitwise and shift
+User struct/enum/array/reference types follow at IDs >= 14. The type table
+may encode recursive aggregate definitions (a bytecode round trip preserves
+them without a version bump); verified modules contain only inhabited cycles
+with a terminating enum base case, and `struct`/`enum` values in such cycles
+are pointer-sized boxes in the typed layout (§12.4). Bitwise and shift
 instructions append typed opcodes `and_*`/`or_*`/`xor_*`/`shl_*`/`shr_*` and
 unary `bitnot_*` for `i32`/`i64`/`u32`/`u64`; `shl_*`/`shr_*` trap `R0002`
 for an out-of-range count and are never check-elided. Float opcodes are
@@ -125,7 +129,8 @@ for `old(param)` entry snapshots, `result`, and loop `decreases` previous/temp
 values; hidden slots never appear in source syntax. The verifier validates:
 
 * 14 builtin type definitions and well-formed struct/enum/reference/array
-  types;
+  types, including uninhabited recursive aggregate cycle rejection (`E0328`
+  semantics) and recursive boxed-layout validity;
 * function names/flags, extern signature shape/FFI-safe types, defined code
   presence, parameter/local type validity, FFI-safe float/integer/bool
   signatures, and `main` being defined `i32()`;
@@ -312,7 +317,11 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
   `rt_free_count`, `rt_alloc_bytes` support tests/benchmarks. Normal release
   execution performs no hidden allocation on arithmetic/field/borrow paths;
   only explicit `spawn` allocates a small argument record (freed by the
-  trampoline) and concurrency handle creation allocates a runtime object.
+  trampoline), concurrency handle creation allocates a runtime object, and
+  constructing a recursive aggregate (§03.1, §07.8) allocates one zeroed boxed
+  body via `rt_box_alloc` (tracked by the runtime and freed by atexit cleanup
+  at process exit; recursive aggregate types are never drop-managed and carry
+  no recursive drop glue).
 * **String/byte helpers:** `rt_write_stdout`/`rt_write_stderr` retry EINTR and
   handle short writes; print builtins format with exact §04.4 output (embedded
   NUL bytes in `str` are printed verbatim); `rt_slice_checked(lo, hi, len,
@@ -344,9 +353,17 @@ offset `align_up(4, union_align)`, and total size padded to
 `max(4, union_align)`. Generated struct/enum typedefs carry `sizeof` and field
 `offsetof` assertions matching this module. Struct field and enum payload
 types are Copy scalars (`bool`/`i32`/`i64`/`u32`/`u64`/`f32`/`f64`/`str`),
-nested structs/enums, or fixed arrays of those; FFI structs additionally
-exclude `str` and require only `bool`/integers/`f32`/`f64`/flat structs
-(§11.2).
+nested structs/enums, fixed arrays of those, or accepted recursive aggregate
+types (§03.1). **Recursive aggregates** (inhabited SCCs with a terminating
+enum base case, `E0328` otherwise) are emitted as pointer-sized boxed values:
+`typedef struct ag_ty_N *ag_ty_N;` plus a complete `struct ag_ty_N` body whose
+recursive fields are pointer-sized; generated code asserts the body size/field
+offsets and `sizeof(ag_ty_N) == 8`, and `struct_new`/`enum_new` allocate the
+body via `rt_box_alloc`. Non-recursive aggregates keep the inline layout
+above, and `Option[T]` remains an inline tagged value unless `T` is recursive.
+FFI structs additionally exclude `str` and require only
+`bool`/integers/`f32`/`f64`/flat structs (§11.2); recursive aggregates are not
+C-compatible (`E0351`).
 
 **Slot buffers (`buf`):** `buf_new` creates a zeroed empty handle;
 `buf_reserve(buf, capacity)` reserves `capacity` slots of

@@ -93,13 +93,18 @@ M4 additions (unchanged in M5) are explained in `spec/02-grammar.md` §02.10.
 | `Thread` | predeclared move-only, non-Send thread handle (not storable in aggregates) |
 | `buf` | predeclared Copy handle to a runtime slot buffer (`buf_*` primitives) |
 | `T[N]` | fixed array of Copy scalar/`str` elements, 1..65,536; Copy |
-| `struct`, `enum` | user product/sum types, generic and nested; move-only |
+| `struct`, `enum` | user product/sum types, generic/nested/recursive (recursive cycles require a terminating enum base case and use pointer-sized boxed values); move-only |
 | `Option[T]`, `Result[T, E]` | prelude generic enums (auto-imported) |
 | `&T`, `&mut T` | shared/mutable references (parameters, lexically scoped locals, and non-escaping returns) |
 
 * Struct fields and enum payloads may be nested aggregates/arrays/generic
-  types but not by-value recursive (`E0328`/`E0343`), `void` (`E0319`),
-  references (`E0327`), or `Thread` (`E0343`).
+  types and inhabited recursive aggregates (`Option[Node]`, `List::Cons(i32,
+  List)`, mutually recursive structs/enums, generic recursive types).
+  Recursive aggregate values use one pointer-sized owned box per value and are
+  move-only; a by-value cycle with no terminating enum base case is `E0328`,
+  generic instantiation depth > 32 is `E0343`, `void` is `E0319`, references
+  are `E0327`, `Thread` is `E0343`, and drop-managed types (including a
+  recursive type's own field) are `E0349`.
 * Casts `x as T` are total and never trap (`E0324` for invalid source/target):
   integer/bool bit extension/truncation (untyped literal uses target if it
   fits, else `i32`), bool/integer -> `f32`/`f64` (round-to-nearest-even),

@@ -1,0 +1,41 @@
+==================
+recursive aggregate declarations
+==================
+struct Node {
+    i32 v;
+    Option[Node] next;
+}
+
+enum List {
+    Nil,
+    Cons(i32, List)
+}
+
+---
+
+(source_file
+  (top_decl
+    (struct_decl
+      (identifier)
+      (field_decl
+        (type
+          (builtin_type))
+        (identifier))
+      (field_decl
+        (type
+          (identifier)
+          (type_args
+            (type
+              (identifier))))
+        (identifier))))
+  (top_decl
+    (enum_decl
+      (identifier)
+      (variant_decl
+        (identifier))
+      (variant_decl
+        (identifier)
+        (type
+          (builtin_type))
+        (type
+          (identifier))))))

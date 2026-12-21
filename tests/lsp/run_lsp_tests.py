@@ -355,6 +355,46 @@ def main() -> int:
             "options": {"tabSize": 4, "insertSpaces": True}})
         check("formatting-invalid-config-empty", r.get("result") == [], repr(r))
 
+        # 5c. Recursive aggregates: clean diagnostics, hover, completion.
+        rec_uri = f"file://{td}/recursive.agr"
+        rec_text = (
+            "struct Node {\n"
+            "    i32 v;\n"
+            "    Option[Node] next;\n"
+            "}\n"
+            "i32 main() {\n"
+            "    Node n = Node { v: 3, next: Option[Node]::None };\n"
+            "    print_i32(n.v);\n"
+            "    print_nl();\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": rec_uri, "languageId": "aegir", "version": 1,
+            "text": rec_text,
+        }})
+        rec_note = c.wait_notification(
+            "textDocument/publishDiagnostics",
+            lambda m: m["params"]["uri"] == rec_uri)
+        check("recursive-didopen-clean", rec_note is not None
+              and rec_note["params"]["diagnostics"] == [], repr(rec_note))
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": rec_uri},
+            "position": {"line": 5, "character": 9},
+        })
+        rv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-recursive-local", "local `n`" in rv and "Node" in rv,
+              repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": rec_uri},
+            "position": {"line": 6, "character": 4},
+        })
+        rlabels = {it.get("label")
+                   for it in (r.get("result") or {}).get("items", [])}
+        check("completion-recursive-types",
+              {"Node", "Option"}.issubset(rlabels),
+              f"labels={sorted(rlabels)[:20]}")
+
         # 6. diagnostics parity with lang check --json on invalid source and
         #    UTF-16 positions with an astral character earlier on the line.
         bad_text = 'i32 main() { str s = "😀"; i32 x = true; return 0; }\n'

@@ -26,6 +26,7 @@ by `rt_abi_check`.
 | `T[N]` | C array member `T f[N]` | element alignment |
 | struct | fields in source order with C padding | C-compatible |
 | enum | `int32_t` tag + anonymous union of payload structs | C-compatible |
+| recursive aggregate (inhabited cycle) | pointer-sized owned box to the aggregate body (`typedef struct ag_ty_N *ag_ty_N`) | 8 (body laid out with recursive fields as 8-byte pointers) |
 | generic instances | monomorphized concrete layouts | as concrete types |
 | `&T`/`&mut T` | pointer to value (parameters only) | 8 |
 
@@ -55,7 +56,9 @@ with the shared `rt_format_bool`/`rt_format_i32`/`rt_format_i64`/
 (`rt_str_concat`, `rt_str_slice`, `rt_str_cmp`, `rt_str_eq`,
 `rt_str_byte_fast`, `rt_str_from_i64`, `rt_str_from_bool`/`_i32`/`_i64`/
 `_u32`/`_u64`/`_f32`/`_f64` interpolation conversions, `rt_buf_new`,
-`rt_buf_reserve`, `rt_buf_free`, `rt_slot_load`, `rt_slot_store`, `rt_alloc`),
+`rt_buf_reserve`, `rt_buf_free`, `rt_slot_load`, `rt_slot_store`, `rt_alloc`,
+`rt_box_alloc` (zeroed tracked box for recursive aggregate bodies, freed at
+process exit; additive ABI surface, version 5 unchanged)),
 concurrency (`rt_chan_*`,
 `rt_mutex_*`, `rt_atomic_*`, `rt_thread_*`), and FFI argument/return bridging
 helpers. `rt_abi_check(int version)` aborts/reports on mismatch.

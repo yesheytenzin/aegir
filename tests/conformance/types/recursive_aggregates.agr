@@ -1,0 +1,60 @@
+// test: recursive aggregate definitions (struct, enum, mutual, Option break)
+// expect: 6
+// expect: 3
+// expect: 7
+struct Node {
+    i32 v;
+    Option[Node] next;
+}
+
+i32 sum_node(Node n) {
+    i32 here = n.v;
+    match (n.next) {
+        Option::None => { return here; }
+        Option::Some(child) => { return here + sum_node(child); }
+    }
+}
+
+enum List {
+    Nil,
+    Cons(i32, List)
+}
+
+i32 list_len(List l) {
+    match (l) {
+        List::Nil => { return 0; }
+        List::Cons(_v, rest) => { return 1 + list_len(rest); }
+    }
+}
+
+struct A {
+    i32 x;
+    Option[B] b;
+}
+
+struct B {
+    i32 y;
+    Option[A] a;
+}
+
+i32 main() {
+    Node leaf = Node { v: 3, next: Option[Node]::None };
+    Node mid = Node { v: 2, next: Option[Node]::Some(leaf) };
+    Node root = Node { v: 1, next: Option[Node]::Some(mid) };
+    print_i32(sum_node(root)); print_nl();
+    List l = List::Cons(10, List::Cons(20, List::Cons(30, List::Nil)));
+    print_i32(list_len(l)); print_nl();
+    A a = A { x: 3, b: Option[B]::Some(B { y: 4, a: Option[A]::None }) };
+    i32 ax = a.x;
+    match (a.b) {
+        Option::None => { print_i32(ax); print_nl(); }
+        Option::Some(bv) => {
+            i32 by = bv.y;
+            match (bv.a) {
+                Option::None => { print_i32(ax + by); print_nl(); }
+                Option::Some(av) => { print_i32(ax + by + av.x); print_nl(); }
+            }
+        }
+    }
+    return 0;
+}

@@ -1,0 +1,47 @@
+// test: generic recursive aggregate instantiation (struct and enum)
+// expect: 8
+// expect: 9
+struct Node[T] {
+    T value;
+    Option[Node[T]] next;
+}
+
+i32 sum_node(Node[i32] n) {
+    i32 here = n.value;
+    match (n.next) {
+        Option::None => { return here; }
+        Option::Some(child) => { return here + sum_node(child); }
+    }
+}
+
+enum Tree[T] {
+    Empty,
+    Branch(T, Option[Tree[T]], Option[Tree[T]])
+}
+
+i32 sum_tree(Tree[i32] t) {
+    match (t) {
+        Tree::Empty => { return 0; }
+        Tree::Branch(v, left, right) => {
+            i32 total = v;
+            match (left) {
+                Option::None => { assert(true); }
+                Option::Some(lt) => { total = total + sum_tree(lt); }
+            }
+            match (right) {
+                Option::None => { assert(true); }
+                Option::Some(rt) => { total = total + sum_tree(rt); }
+            }
+            return total;
+        }
+    }
+}
+
+i32 main() {
+    Node[i32] leaf = Node[i32] { value: 5, next: Option[Node[i32]]::None };
+    Node[i32] root = Node[i32] { value: 3, next: Option[Node[i32]]::Some(leaf) };
+    print_i32(sum_node(root)); print_nl();
+    Tree[i32] t = Tree[i32]::Branch(2, Option[Tree[i32]]::Some(Tree[i32]::Branch(3, Option[Tree[i32]]::None, Option[Tree[i32]]::None)), Option[Tree[i32]]::Some(Tree[i32]::Branch(4, Option[Tree[i32]]::None, Option[Tree[i32]]::None)));
+    print_i32(sum_tree(t)); print_nl();
+    return 0;
+}

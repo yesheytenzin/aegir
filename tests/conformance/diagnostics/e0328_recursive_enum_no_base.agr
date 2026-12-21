@@ -1,0 +1,7 @@
+// test: recursive enum with no terminating variant has no finite value
+// expect-error: E0328
+// expect-error-span: 4:12-4:13
+enum E { A(E), B(E) }
+i32 main() {
+    return 0;
+}

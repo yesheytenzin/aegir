@@ -15,9 +15,17 @@ primitives define the cost model.
   declaration order with alignment; enums are tag + max-size payload storage.
   Generated C asserts layout sizes/alignments (`layout.c` is the single source
   of truth) and host unit tests verify them.
-* Nested aggregates are stored inline; moves are O(1) ownership transfers
-  (no deep copies or hidden allocations). By-value recursive aggregates are
-  rejected (`E0328`/`E0343`).
+* Nested non-recursive aggregates are stored inline; moves are O(1)
+  ownership transfers (no deep copies). Recursive aggregates (inhabited SCCs
+  with a terminating enum base case such as `Option[T]::None`/`Nil`) use
+  pointer-sized owned boxes: `layout.c` reports 8/8 for recursive aggregate
+  values and finite body layouts (fields of recursive aggregate type are
+  8-byte pointers); native `struct_new`/`enum_new` allocate one boxed body via
+  `rt_alloc_checked`, while the VM already stores aggregates as arena `Agg*`
+  records and the reference interpreter uses Python objects. Uninhabited
+  cycles (pure struct cycles or all-recursive enums) are rejected `E0328`
+  before layout/lowering; generic instantiation depth > 32 is `E0343`.
+  Moving a recursive aggregate is a pointer copy/ownership transfer.
 
 ## Destructors (`drop`) and moves (production safety)
 

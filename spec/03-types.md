@@ -30,8 +30,8 @@ declarations with the same name in the type namespace collide with `E0302`).
 | `Thread` | thread join handle | predeclared type name (not a keyword); move-only, not Send, consumed by `join`/`detach` (§10.1) |
 | `buf` | runtime slot buffer handle | predeclared type name (not a keyword); Copy handle (not Send) created by `buf_new`, used by `collections` (§03.17, §07.7) |
 | `T[N]` | fixed-length array | N in 1..65,536; element type must be a Copy scalar (`bool`/integers/`f32`/`f64`/`str`), never `void`, arrays, references, `Thread`, or user aggregates (`E0343`); Copy value; §03.15 |
-| `struct Name { ... }` | user-defined product type | fields may be Copy scalars, nested structs/enums, and fixed arrays of those; move-only (§07.1); generic definitions §03.16 |
-| `enum Name { ... }` | user-defined sum type | variants with zero or more payload entries of any non-void value type except `Thread`; move-only (§07.1); generic definitions §03.16 |
+| `struct Name { ... }` | user-defined product type | fields may be Copy scalars, nested structs/enums, fixed arrays of those, and inhabited recursive aggregate types (boxed pointer-sized values, §03.1/§07.8); move-only (§07.1); generic definitions §03.16 |
+| `enum Name { ... }` | user-defined sum type | variants with zero or more payload entries of any non-void value type except `Thread`, including inhabited recursive aggregate types; move-only (§07.1); generic definitions §03.16 |
 | `Option[T]`, `Result[T, E]` | prelude generic enums | defined in `stdlib/prelude.agr` and auto-imported (§14.2, §18.1) |
 | `&T` | shared reference | read-only view of a local or caller target; allowed as a parameter, local, or return type; Copy view value, not storable in aggregates |
 | `&mut T` | unique mutable reference | read-write view of a local or caller target; allowed as a parameter, local, or return type; Copy view value, not storable in aggregates |
@@ -42,13 +42,26 @@ declarations with the same name in the type namespace collide with `E0302`).
   overflow traps; unsigned arithmetic wraps modulo `2^N`); bitwise and shift
   semantics are defined in §04.20. `f32`/`f64` are IEEE-754 binary32/binary64
   values whose operations never trap; semantics are in §03.20 and §04.6.
-* **Field and payload types:** M4 allows nested structs/enums, arrays, and
-  generic instantiations in fields and payloads (recursive-by-value
-  aggregates are rejected with `E0328`; `Thread` is rejected with `E0343`).
-  A field/payload cannot have type `void` (`E0319`) or be a reference
-  (`E0327`). Arrays may only have Copy scalar element types (§03.15); array
-  fields therefore have Copy-scalar elements. A drop-managed type cannot be
-  stored directly or transitively in fields/payloads (`E0349`).
+* **Field and payload types:** allow nested structs/enums, arrays, generic
+  instantiations, and recursive aggregate definitions. A by-value recursive
+  cycle (direct or indirect through struct fields/enum payloads, including
+  generic instantiations) is accepted only when its strongly connected
+  aggregate component is **inhabited**: it has a finite construction path,
+  which requires an enum in the cycle with at least one terminating variant
+  (nullary, or whose payloads do not lead back into the cycle), such as
+  prelude `Option[T]::None`. Accepted recursive aggregate types use **boxed
+  indirection**: every value of a recursive aggregate type (any concrete
+  struct/enum whose field/payload graph reaches itself) is a pointer-sized
+  owned box to its aggregate body; fields/payloads of such a type are
+  pointer-sized (LP64 8/8). Cycles with no finite construction path
+  (struct-only cycles, enums whose every variant is recursive, and generic
+  instantiations thereof) have infinite size/construction depth and are
+  rejected with `E0328` at the offending field/payload type token. `Thread`
+  is rejected with `E0343`; `void` with `E0319`; references with `E0327`.
+  Arrays may only have Copy scalar element types (§03.15); array fields
+  therefore have Copy-scalar elements. A drop-managed type cannot be stored
+  directly or transitively in fields/payloads (`E0349`), which also rejects a
+  `drop`-managed recursive type's own recursive fields.
 * **Copy vs move types:** `bool`, all integer types, `f32`, `f64`, `str`,
   `chan`, `mutex`, `atomic`, `buf`, fixed arrays of Copy scalars, and reference
   view types are Copy for ownership purposes; `Thread` is move-only, and structs and enums
@@ -495,11 +508,11 @@ codes deterministic for tests and agents.
    the second name). (b) traverse type declarations in source order and
    validate every struct field / enum variant and payload left-to-right:
    resolve the type (`E0303` unknown; `E0327` reference field/payload;
-   `E0319` void field/payload), enforce the Copy scalar rule (`E0328`),
-   reject duplicate field/variant names (`E0302`). Enum duplicate variant
-   names are checked at the variant name before resolving that variant's
-   payload types; struct field types are validated before that field's
-   duplicate-name check.
+   `E0319` void field/payload), reject an uninhabited recursive aggregate
+   cycle (`E0328`), reject duplicate field/variant names (`E0302`). Enum
+   duplicate variant names are checked at the variant name before resolving
+   that variant's payload types; struct field types are validated before that
+   field's duplicate-name check.
 1. **Signature pass:** for each top-level function/prototype in source order:
    a)
    resolve return type (`E0303` unknown, `E0319` reference-to-void; reference
@@ -612,10 +625,12 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
 
 * `struct Name { Type f; ... }` declares a product type with 1..16 fields.
   Every field type MUST be a Copy scalar (`bool`, `i32`, `i64`, `u32`, `u64`,
-  `f32`, `f64`, `str`), nested struct, enum, or fixed array of those; `void`
-  is `E0319` and references are `E0327`. Duplicate field names are `E0302` at
-  the second field name. Duplicate type names in the type namespace are
-  `E0302` at the second type declaration.
+  `f32`, `f64`, `str`), nested struct, enum, fixed array of those, or an
+  accepted recursive aggregate type (§03.1); recursive definitions require a
+  terminating enum base case and use boxed values, while uninhabited cycles
+  are `E0328`. `void` is `E0319` and references are `E0327`. Duplicate field
+  names are `E0302` at the second field name. Duplicate type names in the
+  type namespace are `E0302` at the second type declaration.
 * Struct literal `Name { f: e, ... }`:
   * `Name` must resolve to a struct in the type namespace; unknown is `E0303`
     at the name token, and an enum or non-type is `E0322` at the name token.
@@ -653,7 +668,11 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
 
 * `enum Name { V, V2(Type, ...), ... }` declares a sum type with 1..64
   variants and 0..16 payload entries per variant (Copy scalars including
-  `f32`/`f64`, nested structs/enums, or fixed arrays; `E0319`/`E0327`/`E0328`).
+  `f32`/`f64`, nested structs/enums, fixed arrays, or accepted recursive
+  aggregate types; `E0319`/`E0327`/`E0328`). Recursive enum definitions are
+  accepted when at least one variant provides a finite terminating base case
+  (for example a nullary variant such as `Nil`/`None`); an enum whose every
+  variant leads recursively back into an uninhabited cycle is `E0328`.
   Duplicate variant names are `E0302` at the second variant name; duplicate
   type names are `E0302` at the second type declaration.
 * Constructor `Name::V` (zero payload) or `Name::V(arg, ...)`:
@@ -780,8 +799,8 @@ expression):
 
 | Construct | Requirement | Diagnostics |
 |---|---|---|
-| struct declaration | fields Copy scalar, unique field/type names, 1..16 | `E0303`, `E0319`, `E0327`, `E0328`, `E0302`, `E0205` |
-| enum declaration | variants 1..64, payloads Copy scalar ≤16, unique names | `E0303`, `E0319`, `E0327`, `E0328`, `E0302`, `E0205` |
+| struct declaration | fields scalar/nested/recursive-aggregate, unique field/type names, 1..16; recursive cycles need a terminating enum base case | `E0303`, `E0319`, `E0327`, `E0328`, `E0302`, `E0205` |
+| enum declaration | variants 1..64, payloads scalar/nested/recursive-aggregate ≤16, unique names; uninhabited recursive cycles rejected | `E0303`, `E0319`, `E0327`, `E0328`, `E0302`, `E0205` |
 | struct literal | struct type, all fields once, field types | `E0303`, `E0322`, `E0320`, `E0321`, `E0302`, `E0304`, `E0317` |
 | field access/assign | struct or `&`/`&mut` to struct, field exists, mutable where needed | `E0322`, `E0320`, `E0401`, `E0402`, `E0403`, `E0404`, `E0329` |
 | enum constructor | enum type, variant exists, arg count/types | `E0303`, `E0323`, `E0305`, `E0306`, `E0317` |
@@ -816,7 +835,7 @@ M1 adds:
 | `E0325` | non-exhaustive match | `match` keyword |
 | `E0326` | invalid match (unsupported scrutinee type, duplicate/unreachable arm, incompatible pattern kind, binding arity) | scrutinee start, pattern token, or variant token |
 | `E0327` | reference type is only allowed as a parameter, local, or return type | `&`/type start |
-| `E0328` | invalid field or payload type (not a Copy scalar built-in) | type token |
+| `E0328` | invalid field or payload type (uninhabited recursive aggregate cycle / infinite size) | type token |
 | `E0329` | invalid dereference (non-reference/non-identifier operand) | `*` token |
 | `E0401` | use of moved value (including outer value moved inside loop) | variable/field/pattern use |
 | `E0402` | borrow conflict | `&` token or conflicting use |
@@ -847,7 +866,11 @@ Exact positions and messages are normative in `spec/diagnostics.md`.
   be discarded as an expression statement (`E0331`), and is not Send.
 * **Send/Share rules:** Send types are `bool`, integers, `str`, `chan`,
   `mutex`, `atomic`, arrays of Send elements, and structs/enums whose
-  fields/payloads are recursively Send. `Thread`, `buf`, and reference types
+  fields/payloads are recursively Send (coinductive for recursive aggregate
+  cycles: a recursive aggregate is Send iff every field/payload reachable in
+  its cycle is Send, so `List`/`Node` with only scalar/`str` payloads are
+  Send while a recursive aggregate containing `buf`, `Thread`, or a reference
+  is not). `Thread`, `buf`, and reference types
   `&T`/`&mut T` are not Send. `chan`, `mutex`,
   and `atomic` are Share; mutable module `global` scalars (§06.14) are
   explicitly synchronized atomic storage safe to access from any thread
@@ -945,8 +968,13 @@ monomorphization**:
   concrete `StructDecl`/`EnumDecl`/`FunctionDecl` per argument tuple.
   Instances are cached by (template, resolved argument TypeIds) so repeated
   uses share one definition. Recursive generic instantiation deeper than 32
-  or a by-value recursive aggregate cycle is rejected (`E0343` generic depth;
-  `E0328` self-recursive aggregate).
+  is rejected (`E0343` generic depth). Recursive generic aggregate
+  definitions are accepted under the same inhabited/base-case rule as
+  non-generic aggregates (§03.1): `Node[T]` containing `Option[Node[T]]` or
+  `List[T] = Nil | Cons(T, List[T])` instantiate with boxed recursive layout,
+  while an uninhabited concrete instantiation (for example `Bad[T]` with a
+  direct `Bad[T]` field used as `Bad[i32]`) is `E0328` at the template field
+  token.
 * Type arguments may themselves be arrays, references only where references
   are otherwise allowed (parameters), or instantiated user types, subject to
   the same field/array restrictions. `Option[i32]` and `Result[i32, str]` are

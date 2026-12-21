@@ -1,0 +1,11 @@
+// test: recursive aggregate containing buf is not Send
+// expect-error: E0332
+// expect-error-span: 8:30-8:31
+struct Holder { Option[Holder] h; buf b; }
+void consume(Holder x) { print_i32(1); print_nl(); }
+i32 main() {
+    Holder x = Holder { h: Option[Holder]::None, b: buf_new() };
+    Thread t = spawn consume(x);
+    join(t);
+    return 0;
+}

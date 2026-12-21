@@ -498,9 +498,11 @@ static bool type_is_send_id_depth(const Sema *s, TypeId id,
     }
     if (k == TY_STRUCT) {
         const StructDecl *sd = type_def(s, id)->st;
-        if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL) ||
-            visiting[id] != 0u) {
+        if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL)) {
             return false;
+        }
+        if (visiting[id] != 0u) {
+            return true;
         }
         visiting[id] = 1u;
         for (i = 0; i < sd->nfields; i++) {
@@ -515,9 +517,11 @@ static bool type_is_send_id_depth(const Sema *s, TypeId id,
     }
     if (k == TY_ENUM) {
         const EnumDecl *ed = type_def(s, id)->en;
-        if (ed == NULL || (ed->nvariants > 0 && ed->variants == NULL) ||
-            visiting[id] != 0u) {
+        if (ed == NULL || (ed->nvariants > 0 && ed->variants == NULL)) {
             return false;
+        }
+        if (visiting[id] != 0u) {
+            return true;
         }
         visiting[id] = 1u;
         for (i = 0; i < ed->nvariants; i++) {
@@ -639,94 +643,168 @@ static bool type_reaches_id(const Sema *s, TypeId from, TypeId target,
     return false;
 }
 
-static bool check_type_cycle(Sema *s, TypeId tid) {
-    uint8_t *seen;
-    const TypeDef *td;
-    size_t fi;
-    size_t vi;
-    if (tid == TID_INVALID || (size_t)tid >= s->prog->ntypes) {
-        return false;
-    }
-    if (s->prog->ntypes == 0) {
-        return true;
-    }
-    seen = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
-    if (seen == NULL) {
-        internal_error_fatal("out of memory checking aggregate cycles");
-    }
-    td = &s->prog->types[tid];
-    if (td->kind == TY_STRUCT) {
-        const StructDecl *sd = td->st;
-        if (sd == NULL || (sd->origin == NULL && sd->ntype_params > 0)) {
-            free(seen);
-            return true;
+static bool type_kind_is_constructible_base(TypeKind k) {
+    return typekind_is_copy_value(k) || k == TY_REF_SHARED ||
+           k == TY_REF_MUT;
+}
+
+/* Least fixed point of finite-value constructibility. A recursive aggregate
+ * SCC is accepted only when it has a finite construction base (a non-recursive
+ * enum variant such as Option::None); otherwise it has infinite construction
+ * depth and is E0328. */
+static void compute_type_inhabited(const Sema *s, uint8_t *inhabited) {
+    size_t i;
+    size_t iter;
+    bool changed = true;
+    for (i = 0; i < s->prog->ntypes; i++) {
+        const TypeDef *td = &s->prog->types[i];
+        if (td->kind == TY_ARRAY) {
+            if ((size_t)td->base < s->prog->ntypes &&
+                s->prog->types[td->base].kind != TY_VOID) {
+                inhabited[i] = 1u;
+            }
+        } else if (td->kind == TY_STRUCT || td->kind == TY_ENUM) {
+            inhabited[i] = 0u;
+        } else {
+            inhabited[i] = type_kind_is_constructible_base(td->kind) ? 1u : 0u;
         }
-        for (fi = 0; fi < sd->nfields; fi++) {
-            TypeId ft = sd->fields[fi].type.resolved;
-            if (ft == TID_INVALID) {
+    }
+    for (iter = 0; iter <= s->prog->ntypes && changed; iter++) {
+        changed = false;
+        for (i = 0; i < s->prog->ntypes; i++) {
+            const TypeDef *td = &s->prog->types[i];
+            if (inhabited[i] != 0u) {
                 continue;
             }
-            memset(seen, 0, s->prog->ntypes);
-            if (type_reaches_id(s, ft, tid, seen)) {
-                free(seen);
-                diag_set(s->diag, E0328,
-                         sd->fields[fi].type.span.offset,
-                         "recursive aggregate type has infinite size");
-                return false;
-            }
-        }
-    } else if (td->kind == TY_ENUM) {
-        const EnumDecl *ed = td->en;
-        if (ed == NULL || (ed->origin == NULL && ed->ntype_params > 0)) {
-            free(seen);
-            return true;
-        }
-        for (vi = 0; vi < ed->nvariants; vi++) {
-            size_t pi;
-            for (pi = 0; pi < ed->variants[vi].npayload; pi++) {
-                TypeId pt = ed->variants[vi].payload[pi].resolved;
-                if (pt == TID_INVALID) {
+            if (td->kind == TY_STRUCT) {
+                const StructDecl *sd = td->st;
+                size_t fi;
+                bool all = true;
+                if (sd == NULL ||
+                    (sd->nfields > 0 && sd->fields == NULL)) {
                     continue;
                 }
-                memset(seen, 0, s->prog->ntypes);
-                if (type_reaches_id(s, pt, tid, seen)) {
-                    free(seen);
-                    diag_set(s->diag, E0328,
-                             ed->variants[vi].payload[pi].span.offset,
-                             "recursive aggregate type has infinite size");
-                    return false;
+                for (fi = 0; fi < sd->nfields; fi++) {
+                    TypeId ft = sd->fields[fi].type.resolved;
+                    if (ft == TID_INVALID || (size_t)ft >= s->prog->ntypes ||
+                        inhabited[ft] == 0u) {
+                        all = false;
+                        break;
+                    }
+                }
+                if (all) {
+                    inhabited[i] = 1u;
+                    changed = true;
+                }
+            } else if (td->kind == TY_ENUM) {
+                const EnumDecl *ed = td->en;
+                size_t vi;
+                bool any = false;
+                if (ed == NULL ||
+                    (ed->nvariants > 0 && ed->variants == NULL)) {
+                    continue;
+                }
+                for (vi = 0; vi < ed->nvariants && !any; vi++) {
+                    size_t pi;
+                    bool all = true;
+                    if (ed->variants[vi].npayload > 0 &&
+                        ed->variants[vi].payload == NULL) {
+                        continue;
+                    }
+                    for (pi = 0; pi < ed->variants[vi].npayload; pi++) {
+                        TypeId pt =
+                            ed->variants[vi].payload[pi].resolved;
+                        if (pt == TID_INVALID ||
+                            (size_t)pt >= s->prog->ntypes ||
+                            inhabited[pt] == 0u) {
+                            all = false;
+                            break;
+                        }
+                    }
+                    if (all) {
+                        any = true;
+                    }
+                }
+                if (any) {
+                    inhabited[i] = 1u;
+                    changed = true;
                 }
             }
         }
     }
-    free(seen);
-    return true;
 }
 
 static bool check_aggregate_cycles(Sema *s) {
+    uint8_t *inhabited;
+    uint8_t *seen;
     size_t i;
     if (s->prog->ntypes == 0) {
         return true;
     }
+    inhabited = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
+    seen = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
+    if (inhabited == NULL || seen == NULL) {
+        free(inhabited);
+        free(seen);
+        internal_error_fatal("out of memory checking aggregate cycles");
+    }
+    compute_type_inhabited(s, inhabited);
     for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
         const TypeDef *td = &s->prog->types[i];
+        if (inhabited[i] != 0u) {
+            continue;
+        }
         if (td->kind == TY_STRUCT) {
             const StructDecl *sd = td->st;
-            if (sd == NULL || sd->origin != NULL) {
+            size_t fi;
+            if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL)) {
                 continue;
+            }
+            for (fi = 0; fi < sd->nfields; fi++) {
+                TypeId ft = sd->fields[fi].type.resolved;
+                if (ft == TID_INVALID) {
+                    continue;
+                }
+                memset(seen, 0, s->prog->ntypes);
+                if (type_reaches_id(s, ft, (TypeId)i, seen)) {
+                    free(inhabited);
+                    free(seen);
+                    diag_set(s->diag, E0328,
+                             sd->fields[fi].type.span.offset,
+                             "recursive aggregate type has infinite size");
+                    return false;
+                }
             }
         } else if (td->kind == TY_ENUM) {
             const EnumDecl *ed = td->en;
-            if (ed == NULL || ed->origin != NULL) {
+            size_t vi;
+            if (ed == NULL ||
+                (ed->nvariants > 0 && ed->variants == NULL)) {
                 continue;
             }
-        } else {
-            continue;
-        }
-        if (!check_type_cycle(s, (TypeId)i)) {
-            return false;
+            for (vi = 0; vi < ed->nvariants; vi++) {
+                size_t pi;
+                for (pi = 0; pi < ed->variants[vi].npayload; pi++) {
+                    TypeId pt = ed->variants[vi].payload[pi].resolved;
+                    if (pt == TID_INVALID) {
+                        continue;
+                    }
+                    memset(seen, 0, s->prog->ntypes);
+                    if (type_reaches_id(s, pt, (TypeId)i, seen)) {
+                        free(inhabited);
+                        free(seen);
+                        diag_set(
+                            s->diag, E0328,
+                            ed->variants[vi].payload[pi].span.offset,
+                            "recursive aggregate type has infinite size");
+                        return false;
+                    }
+                }
+            }
         }
     }
+    free(inhabited);
+    free(seen);
     return true;
 }
 
@@ -1418,11 +1496,7 @@ static bool validate_field_type(Sema *s, TypeRef *tr, TypeId self_id,
                  "Thread cannot be stored in an aggregate");
         return false;
     }
-    if (t == self_id) {
-        diag_set(s->diag, E0328, tr->span.offset,
-                 "recursive aggregate type has infinite size");
-        return false;
-    }
+    (void)self_id;
     (void)is_field;
     return true;
 }
@@ -1503,7 +1577,7 @@ static bool instantiate_struct(Sema *s, StructDecl *tmpl, TypeId *args,
     }
     s->inst_depth--;
     sema_pop_bind(s);
-    if (!check_type_cycle(s, tid)) {
+    if (s->inst_depth == 0 && !check_aggregate_cycles(s)) {
         return false;
     }
     *out = tid;
@@ -1597,7 +1671,7 @@ static bool instantiate_enum(Sema *s, EnumDecl *tmpl, TypeId *args,
     }
     s->inst_depth--;
     sema_pop_bind(s);
-    if (!check_type_cycle(s, tid)) {
+    if (s->inst_depth == 0 && !check_aggregate_cycles(s)) {
         return false;
     }
     *out = tid;

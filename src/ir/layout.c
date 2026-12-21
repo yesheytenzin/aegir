@@ -1,5 +1,6 @@
 #include "ir/layout.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static bool align_up(uint64_t value, uint64_t align, uint64_t *out) {
@@ -19,12 +20,202 @@ static bool align_up(uint64_t value, uint64_t align, uint64_t *out) {
     return true;
 }
 
+static bool agg_reaches_target(const BcModule *mod, TypeId from,
+                               TypeId target, uint8_t *seen) {
+    const BcTypeDef *td;
+    uint32_t i;
+    if ((size_t)from >= (size_t)mod->ntypes || seen[from] != 0u) {
+        return false;
+    }
+    seen[from] = 1u;
+    td = &mod->types[from];
+    if (td->kind == (uint32_t)TY_STRUCT) {
+        if (td->nfields > 0 && td->field_types == NULL) {
+            return false;
+        }
+        for (i = 0; i < td->nfields; i++) {
+            TypeId ft = td->field_types[i];
+            if (ft == target) {
+                return true;
+            }
+            if ((size_t)ft < (size_t)mod->ntypes &&
+                (mod->types[ft].kind == (uint32_t)TY_STRUCT ||
+                 mod->types[ft].kind == (uint32_t)TY_ENUM) &&
+                agg_reaches_target(mod, ft, target, seen)) {
+                return true;
+            }
+        }
+    } else if (td->kind == (uint32_t)TY_ENUM) {
+        if (td->nvariants > 0 && td->variants == NULL) {
+            return false;
+        }
+        for (i = 0; i < td->nvariants; i++) {
+            const BcVariantDef *vd = &td->variants[i];
+            uint32_t j;
+            if (vd->nfields > 0 && vd->field_types == NULL) {
+                return false;
+            }
+            for (j = 0; j < vd->nfields; j++) {
+                TypeId ft = vd->field_types[j];
+                if (ft == target) {
+                    return true;
+                }
+                if ((size_t)ft < (size_t)mod->ntypes &&
+                    (mod->types[ft].kind == (uint32_t)TY_STRUCT ||
+                     mod->types[ft].kind == (uint32_t)TY_ENUM) &&
+                    agg_reaches_target(mod, ft, target, seen)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool layout_type_is_recursive(const BcModule *mod, TypeId id) {
+    uint8_t *seen;
+    bool out;
+    if (mod == NULL || (size_t)id >= (size_t)mod->ntypes) {
+        return false;
+    }
+    if (mod->types[id].kind != (uint32_t)TY_STRUCT &&
+        mod->types[id].kind != (uint32_t)TY_ENUM) {
+        return false;
+    }
+    seen = (uint8_t *)calloc((size_t)mod->ntypes == 0 ? 1u
+                                                   : (size_t)mod->ntypes,
+                             sizeof(uint8_t));
+    if (seen == NULL) {
+        return false;
+    }
+    out = agg_reaches_target(mod, id, id, seen);
+    free(seen);
+    return out;
+}
+
+static bool layout_body_struct(const BcModule *mod, const BcTypeDef *td,
+                               TypeLayout *out) {
+    uint64_t off = 0;
+    uint64_t max_align = 1;
+    uint32_t i;
+    for (i = 0; i < td->nfields; i++) {
+        TypeLayout fl;
+        uint64_t aligned;
+        if (!layout_type(mod, td->field_types[i], &fl)) {
+            return false;
+        }
+        if (!align_up(off, fl.align, &aligned)) {
+            return false;
+        }
+        if (aligned > UINT64_MAX - fl.size) {
+            return false;
+        }
+        off = aligned + fl.size;
+        if (fl.align > max_align) {
+            max_align = fl.align;
+        }
+    }
+    {
+        uint64_t total;
+        if (!align_up(off, max_align, &total) || total > UINT32_MAX) {
+            return false;
+        }
+        out->size = (uint32_t)total;
+        out->align = (uint32_t)max_align;
+    }
+    return true;
+}
+
+static bool layout_body_enum(const BcModule *mod, const BcTypeDef *td,
+                             TypeLayout *out) {
+    uint64_t union_size = 0;
+    uint64_t union_align = 1;
+    uint64_t payload_off;
+    uint64_t total;
+    uint32_t i;
+    for (i = 0; i < td->nvariants; i++) {
+        const BcVariantDef *vd = &td->variants[i];
+        uint64_t voff = 0;
+        uint64_t valign = 1;
+        uint32_t j;
+        uint64_t vsize;
+        if (vd->nfields == 0) {
+            if (union_size < 1u) {
+                union_size = 1u;
+            }
+            continue;
+        }
+        for (j = 0; j < vd->nfields; j++) {
+            TypeLayout fl;
+            uint64_t aligned;
+            if (!layout_type(mod, vd->field_types[j], &fl)) {
+                return false;
+            }
+            if (!align_up(voff, fl.align, &aligned) ||
+                aligned > UINT64_MAX - fl.size) {
+                return false;
+            }
+            voff = aligned + fl.size;
+            if (fl.align > valign) {
+                valign = fl.align;
+            }
+        }
+        if (!align_up(voff, valign, &vsize)) {
+            return false;
+        }
+        if (vsize > union_size) {
+            union_size = vsize;
+        }
+        if (valign > union_align) {
+            union_align = valign;
+        }
+    }
+    if (!align_up(4u, union_align, &payload_off) ||
+        payload_off > UINT64_MAX - union_size) {
+        return false;
+    }
+    {
+        uint64_t struct_align = union_align > 4u ? union_align : 4u;
+        if (!align_up(payload_off + union_size, struct_align, &total) ||
+            total > UINT32_MAX) {
+            return false;
+        }
+        out->size = (uint32_t)total;
+        out->align = (uint32_t)struct_align;
+    }
+    return true;
+}
+
+bool layout_aggregate_body(const BcModule *mod, TypeId id, TypeLayout *out) {
+    const BcTypeDef *td;
+    if (mod == NULL || out == NULL || (size_t)id >= (size_t)mod->ntypes) {
+        return false;
+    }
+    td = &mod->types[id];
+    if (td->kind == (uint32_t)TY_STRUCT) {
+        return layout_body_struct(mod, td, out);
+    }
+    if (td->kind == (uint32_t)TY_ENUM) {
+        return layout_body_enum(mod, td, out);
+    }
+    return false;
+}
+
 bool layout_type(const BcModule *mod, TypeId id, TypeLayout *out) {
     const BcTypeDef *td;
     if (mod == NULL || out == NULL || (size_t)id >= (size_t)mod->ntypes) {
         return false;
     }
     td = &mod->types[id];
+    if (td->kind == (uint32_t)TY_STRUCT ||
+        td->kind == (uint32_t)TY_ENUM) {
+        if (layout_type_is_recursive(mod, id)) {
+            out->size = AEGIR_LAYOUT_PTR_SIZE;
+            out->align = AEGIR_LAYOUT_PTR_SIZE;
+            return true;
+        }
+        return layout_aggregate_body(mod, id, out);
+    }
     switch ((TypeKind)td->kind) {
     case TY_VOID:
         out->size = 0;
@@ -82,98 +273,130 @@ bool layout_type(const BcModule *mod, TypeId id, TypeLayout *out) {
         out->align = el.align;
         return true;
     }
-    case TY_STRUCT: {
-        uint64_t off = 0;
-        uint64_t max_align = 1;
-        uint32_t i;
-        for (i = 0; i < td->nfields; i++) {
-            TypeLayout fl;
-            uint64_t aligned;
-            if (!layout_type(mod, td->field_types[i], &fl)) {
-                return false;
-            }
-            if (!align_up(off, fl.align, &aligned)) {
-                return false;
-            }
-            if (aligned > UINT64_MAX - fl.size) {
-                return false;
-            }
-            off = aligned + fl.size;
-            if (fl.align > max_align) {
-                max_align = fl.align;
-            }
-        }
-        {
-            uint64_t total;
-            if (!align_up(off, max_align, &total) ||
-                total > UINT32_MAX) {
-                return false;
-            }
-            out->size = (uint32_t)total;
-            out->align = (uint32_t)max_align;
-        }
-        return true;
-    }
-    case TY_ENUM: {
-        uint64_t union_size = 0;
-        uint64_t union_align = 1;
-        uint64_t payload_off;
-        uint64_t total;
-        uint32_t i;
-        for (i = 0; i < td->nvariants; i++) {
-            const BcVariantDef *vd = &td->variants[i];
-            uint64_t voff = 0;
-            uint64_t valign = 1;
-            uint32_t j;
-            uint64_t vsize;
-            if (vd->nfields == 0) {
-                if (union_size < 1u) {
-                    union_size = 1u;
-                }
-                continue;
-            }
-            for (j = 0; j < vd->nfields; j++) {
-                TypeLayout fl;
-                uint64_t aligned;
-                if (!layout_type(mod, vd->field_types[j], &fl)) {
-                    return false;
-                }
-                if (!align_up(voff, fl.align, &aligned) ||
-                    aligned > UINT64_MAX - fl.size) {
-                    return false;
-                }
-                voff = aligned + fl.size;
-                if (fl.align > valign) {
-                    valign = fl.align;
-                }
-            }
-            if (!align_up(voff, valign, &vsize)) {
-                return false;
-            }
-            if (vsize > union_size) {
-                union_size = vsize;
-            }
-            if (valign > union_align) {
-                union_align = valign;
-            }
-        }
-        if (!align_up(4u, union_align, &payload_off) ||
-            payload_off > UINT64_MAX - union_size) {
-            return false;
-        }
-        {
-            uint64_t struct_align = union_align > 4u ? union_align : 4u;
-            if (!align_up(payload_off + union_size, struct_align, &total) ||
-                total > UINT32_MAX) {
-                return false;
-            }
-            out->size = (uint32_t)total;
-            out->align = (uint32_t)struct_align;
-        }
-        return true;
-    }
+    case TY_STRUCT:
+    case TY_ENUM:
+        return false;
     }
     return false;
+}
+
+
+bool layout_validate_recursive_aggregates(const BcModule *mod,
+                                          const char **err) {
+    uint8_t *inhabited;
+    uint32_t i;
+    bool changed = true;
+    uint32_t iter;
+    if (mod == NULL) {
+        if (err != NULL) {
+            *err = "missing module";
+        }
+        return false;
+    }
+    if (mod->ntypes == 0) {
+        return true;
+    }
+    if (mod->types == NULL) {
+        if (err != NULL) {
+            *err = "missing type table";
+        }
+        return false;
+    }
+    inhabited = (uint8_t *)calloc(mod->ntypes, sizeof(uint8_t));
+    if (inhabited == NULL) {
+        if (err != NULL) {
+            *err = "out of memory validating aggregate cycles";
+        }
+        return false;
+    }
+    for (i = 0; i < mod->ntypes; i++) {
+        const BcTypeDef *td = &mod->types[i];
+        if (td->kind == (uint32_t)TY_STRUCT ||
+            td->kind == (uint32_t)TY_ENUM) {
+            inhabited[i] = 0u;
+        } else if (td->kind == (uint32_t)TY_ARRAY) {
+            inhabited[i] = 1u;
+        } else {
+            TypeKind k = (TypeKind)td->kind;
+            inhabited[i] = typekind_is_copy_value(k) ||
+                           k == TY_REF_SHARED || k == TY_REF_MUT;
+        }
+    }
+    for (iter = 0; iter <= mod->ntypes && changed; iter++) {
+        changed = false;
+        for (i = 0; i < mod->ntypes; i++) {
+            const BcTypeDef *td = &mod->types[i];
+            if (inhabited[i] != 0u) {
+                continue;
+            }
+            if (td->kind == (uint32_t)TY_STRUCT) {
+                uint32_t j;
+                bool all = true;
+                if (td->nfields > 0 && td->field_types == NULL) {
+                    continue;
+                }
+                for (j = 0; j < td->nfields; j++) {
+                    TypeId ft = td->field_types[j];
+                    if ((size_t)ft >= (size_t)mod->ntypes ||
+                        inhabited[ft] == 0u) {
+                        all = false;
+                        break;
+                    }
+                }
+                if (all) {
+                    inhabited[i] = 1u;
+                    changed = true;
+                }
+            } else if (td->kind == (uint32_t)TY_ENUM) {
+                bool any = false;
+                uint32_t v;
+                if (td->nvariants > 0 && td->variants == NULL) {
+                    continue;
+                }
+                for (v = 0; v < td->nvariants && !any; v++) {
+                    const BcVariantDef *vd = &td->variants[v];
+                    uint32_t j;
+                    bool all = true;
+                    if (vd->nfields > 0 && vd->field_types == NULL) {
+                        continue;
+                    }
+                    for (j = 0; j < vd->nfields; j++) {
+                        TypeId pt = vd->field_types[j];
+                        if ((size_t)pt >= (size_t)mod->ntypes ||
+                            inhabited[pt] == 0u) {
+                            all = false;
+                            break;
+                        }
+                    }
+                    if (all) {
+                        any = true;
+                    }
+                }
+                if (any) {
+                    inhabited[i] = 1u;
+                    changed = true;
+                }
+            }
+        }
+    }
+    for (i = 0; i < mod->ntypes; i++) {
+        if (inhabited[i] != 0u) {
+            continue;
+        }
+        if (mod->types[i].kind != (uint32_t)TY_STRUCT &&
+            mod->types[i].kind != (uint32_t)TY_ENUM) {
+            continue;
+        }
+        if (layout_type_is_recursive(mod, (TypeId)i)) {
+            free(inhabited);
+            if (err != NULL) {
+                *err = "uninhabited recursive aggregate type";
+            }
+            return false;
+        }
+    }
+    free(inhabited);
+    return true;
 }
 
 bool layout_struct_field(const BcModule *mod, TypeId id, uint32_t field,

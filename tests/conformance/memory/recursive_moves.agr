@@ -1,0 +1,20 @@
+// test: recursive aggregate move state and reinitialization
+// expect: 10
+// expect: 20
+struct Node {
+    i32 v;
+    Option[Node] next;
+}
+
+i32 take(Node n) {
+    return n.v;
+}
+
+i32 main() {
+    Node n = Node { v: 10, next: Option[Node]::None };
+    i32 a = take(n);
+    n = Node { v: 20, next: Option[Node]::None };
+    print_i32(a); print_nl();
+    print_i32(take(n)); print_nl();
+    return 0;
+}

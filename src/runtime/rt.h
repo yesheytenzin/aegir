@@ -93,6 +93,10 @@ void *rt_alloc(size_t size);
 void *rt_calloc(size_t count, size_t size);
 void rt_free(void *ptr);
 void *rt_alloc_checked(size_t size);
+/* Zeroed tracked allocation for boxed recursive aggregate bodies (reclaimed
+ * at process exit via the runtime's tracked-object cleanup). Traps R0013 on
+ * allocation failure. */
+void *rt_box_alloc(size_t size);
 uint64_t rt_alloc_count(void);
 uint64_t rt_free_count(void);
 uint64_t rt_alloc_bytes(void);

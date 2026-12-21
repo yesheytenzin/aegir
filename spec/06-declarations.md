@@ -262,7 +262,7 @@ Rules:
 | reference type outside parameter/local/return (field/payload/cast/type arg) | `E0327` | `&`/type token |
 | reference escaping or unprovable reference-local initializer | `E0408` | expression/initializer start |
 | reference to void or void parameter/local/field/payload | `E0319` | `void`/type token |
-| invalid field/payload type (not Copy scalar) | `E0328` | type token |
+| uninhabited recursive aggregate cycle (infinite-size field/payload graph) | `E0328` | field/payload type token closing the cycle |
 | duplicate type name/field/variant | `E0302` | second name token |
 | `void` parameter type | `E0319` | `void` token |
 | missing `main` | `E0315` | 1:1 |
@@ -286,9 +286,12 @@ Syntax: `struct Name { Type field; ... }` (§02.2).
   more). Each field is `Type name;`; field names MUST be unique (`E0302` at the
   second duplicate field name).
 * Field types MUST be built-in Copy scalars (`bool`, `i32`, `i64`, `u32`,
-  `u64`, `f32`, `f64`, `str`), nested structs/enums, or fixed arrays of those;
-  unknown names `E0303`; reference types `E0327`; `void` `E0319`; `Thread` and
-  recursive-by-value aggregates `E0328`/`E0343` (at the type token).
+  `u64`, `f32`, `f64`, `str`), nested structs/enums, fixed arrays of those, or
+  inhabited recursive aggregate types (cycles with a terminating enum base
+  case such as `Option[T]::None`, using boxed pointer-sized layout per
+  §03.1/§07.8); unknown names `E0303`; reference types `E0327`; `void`
+  `E0319`; `Thread` `E0343`; uninhabited recursive aggregate cycles `E0328`;
+  generic instantiation depth > 32 `E0343` (at the type token).
 * A struct value is move-only (non-Copy). It is constructed with a struct
   literal (§03.9), fields are read/updated with `.` (`p.x`), and fields are
   Copy scalars. Passing/assigning/returning a struct value moves it.
@@ -307,8 +310,10 @@ Syntax: `enum Name { Variant, Variant(Type, ...), ... }` (§02.2).
 * A variant has zero or more payload entries (parentheses with at least one
   `type`, at most 16, `E0205` at the 17th payload type token). Payload types
   MUST be built-in Copy scalars (`bool`, `i32`, `i64`, `u32`, `u64`, `f32`,
-  `f64`, `str`), nested structs/enums, or fixed arrays of those; unknown
-  `E0303`; reference `E0327`; `void` `E0319`; recursive/`Thread` `E0328`/`E0343`.
+  `f64`, `str`), nested structs/enums, fixed arrays of those, or inhabited
+  recursive aggregate types (at least one terminating enum variant in the
+  cycle); unknown `E0303`; reference `E0327`; `void` `E0319`; uninhabited
+  recursive cycles `E0328`; `Thread` `E0343`; instantiation depth `E0343`.
 * Construct a value with `Name::Variant` (zero payload) or
   `Name::Variant(arg, ...)` (matching payload count/types; `E0323` unknown
   variant/non-enum type, `E0305` wrong argument count, `E0306`/`E0317` arg
@@ -330,7 +335,7 @@ following declaration-related conditions (full registry in
 | unknown user type name anywhere in type position | `E0303` | type token |
 | `void` local/parameter/field/payload or reference to `void` | `E0319` | type/`void` token |
 | reference type outside parameter, local, or return positions | `E0327` | `&`/type token |
-| field or enum payload type is not a Copy scalar built-in | `E0328` | type token |
+| uninhabited recursive aggregate cycle (infinite-size field/payload graph) | `E0328` | field/payload type token closing the cycle |
 | struct/enum field/variant/payload limit exceeded | `E0205` | offending token |
 
 ## §06.11 Extern declarations (M2)
