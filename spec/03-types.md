@@ -1476,3 +1476,91 @@ restriction, and `E0368` operation outside `unchecked`. Runtime traps are
 `R0010` (slice index/range out of bounds), `R0013` (slice literal allocation),
 `R0002` (pointer arithmetic offset overflow), and `R0014` (null raw pointer
 dereference/arithmetic).
+
+### Static function parameters and typed exceptions
+
+#### Static function parameters (`fn`)
+
+A generic function may declare **static function parameters** whose type is
+`fn(T1, ..., Tn) -> R` (§02.18). There are no runtime function values,
+closures, captures, or first-class callables in Aegir: a `fn` parameter is a
+compile-time specialization coordinate resolved at each call site.
+
+* **Declaration rules.** A `fn` type is permitted only as the entire declared
+  type of a parameter of a generic function template (`ntype_params >= 1`).
+  Using `fn` in any other position (non-generic parameter/return, local or
+  global declaration, struct field, enum payload, array element, reference
+  base, generic type argument, or nested inside another `fn`) is `E0370` at
+  the first token of the offending type spelling. At most
+  `AEGIR_MAX_GENERIC_PARAMS` (8) static function parameters are accepted per
+  function (`E0370`); duplicate parameter names remain `E0313`.
+* **Call-site binding.** For a call to a generic template, each static
+  function parameter consumes the corresponding positional call argument in
+  source order. That argument MUST be a bare identifier naming a defined,
+  non-generic, non-extern, non-drop, non-template function (not a prototype,
+  builtin, local, expression, or `Group`) and its resolved parameter and
+  return types MUST exactly match the instantiated `fn` signature after type
+  substitution (`E0370` at that argument identifier; unknown function name is
+  `E0370` here rather than `E0318`). The argument is not evaluated and no
+  callable value exists at runtime; lowering passes a dummy `bool` argument
+  for ABI uniformity that the callee never reads.
+* **Instantiation identity.** A generic instance is cached by the tuple
+  `(template, resolved type arguments, resolved static function targets)`.
+  Two calls with the same type arguments and different functions instantiate
+  distinct monomorphized bodies; calls with identical tuples share one body.
+  The static target is stored in the instance's parameter metadata and its
+  function index is not part of source syntax.
+* **Calls inside the instance.** Inside an instantiated body, calling the
+  static parameter name `f(args)` typechecks and lowers as a direct call to
+  the bound function's concrete instance (ordinary `BC_CALL`); the parameter
+  name is not a local variable and is not in lexical scope: using it outside
+  a call position is `E0370` at the identifier. No indirect call opcode,
+  closure environment, or allocation is generated; static target calls obey
+  the target's ordinary argument, move, borrow, Send, and exception rules.
+* **Zero-allocation combinators.** The prelude defines generic Option/Result
+  combinators over these static parameters (`option_map`, `option_and_then`,
+  `option_or_else`, `option_unwrap_or_else`, `option_ok_or`,
+  `option_ok_or_else`, `result_map`, `result_map_err`, `result_and_then`,
+  `result_or_else`, `result_unwrap_or_else`, `result_ok`, `result_err`;
+  §18.2). Each is ordinary Aegir source compiled and monomorphized like user
+  code; their payload moves follow ordinary move rules.
+
+#### Typed catchable exceptions (`Error`, `throw`, `try`/`catch`)
+
+Traps (`R0001`–`R0015`) remain process-aborting and are never catchable.
+Recoverable failures normally use `Result[T, E]`/`?` (§03.18, §04.19); the
+language additionally provides one explicit, typed exception mechanism for
+situations that unwind to an enclosing lexical `try`:
+
+* **Exception type.** The auto-imported prelude declares
+  `enum Error { Message(str), Code(i64) }` (§18.1/§18.2). This exact
+  non-generic enum is the only throwable type: `Error::Message(str)` and
+  `Error::Code(i64)` are constructed, matched, moved, and copied-as-message
+  exactly like any other enum value (it contains only Copy payloads and has no
+  destructor). Shadowing/replacing `Error` with a different shape is rejected
+  as `E0369` at throw/catch or prelude validation.
+* **`throw e;`** (`ST_THROW`, §05.18) requires `e` to have type `Error`; a
+  non-`Error` operand is `E0369` at the `throw` expression token. `throw`
+  consumes/moves `e` under ordinary move rules (a moved local is cleared;
+  `E0401`/`E0402` still apply). A `throw` statement has type `void`, always
+  transfers control (it is a `guarantees_return` terminator), and is
+  prohibited in a destructor body (`E0369`) or deferred body (`E0357`).
+* **`try { ... } catch (e) { ... }`** (`ST_TRY`) requires both bodies to be
+  blocks; `e` is a fresh mutable binding of type `Error` scoped to the catch
+  block (`E0302` if redeclared in that immediate scope). The catch binding is
+  moved/borrow-checked like any other non-Copy local. The try body and catch
+  body are typechecked with lexical scopes; move state after the statement is
+  the conservative union of moves on both paths (a value moved on either path
+  is considered moved afterward). `try` is prohibited in destructor bodies
+  (`E0369`) and deferred bodies (`E0357`).
+* **Cleanup-free failures.** Functions that contain a `throw` (directly or
+  via a call chain) are `may_throw`. A `defer` body or destructor body MUST
+  NOT call a `may_throw` function (`E0369` at the callee); this keeps unwind
+  cleanup itself total/non-throwing. Contract clauses already reject calls.
+* **Borrow/move interaction.** `Error` carries only Copy payloads; throwing
+  discards the moved `Error` value into pending exception state without
+  invoking a destructor. All ordinary locals/parameters with drop-managed
+  types in unwound scopes run destructors; active references are lexically
+  scoped and become invalid as their scopes unwind (no dangling reference can
+  reach catch), while references borrowed from outer scopes remain valid in
+  catch if their target scope survives.

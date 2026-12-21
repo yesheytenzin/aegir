@@ -1,0 +1,7 @@
+// test: defer body cannot call a function that may throw
+// expect-error: E0369
+void boom() { throw Error::Code(1); }
+i32 main() {
+    defer boom();
+    return 0;
+}

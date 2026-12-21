@@ -48,7 +48,13 @@ when done.
 The prelude defines `Option[T]` (`None`, `Some(T)`) and `Result[T, E]` (`Ok`,
 `Err`) as generic move-only enums. Pattern-match with `match` (exhaustive) or
 use the helpers; ignored `Option`/`Result` expression statements trigger lint
-warning `W0103`.
+warning `W0103`. Zero-allocation combinators cover mapping, chaining, recovery,
+and conversion: `option_map`, `option_and_then`, `option_or_else`,
+`option_unwrap_or_else`, `option_ok_or`, `option_ok_or_else`, `result_map`,
+`result_map_err`, `result_and_then`, `result_or_else`,
+`result_unwrap_or_else`, `result_ok`, and `result_err`. Their callback
+arguments are bare names of defined top-level functions (static `fn` parameters
+in generic functions); callbacks run only on the branch that needs them.
 
 ```agr
 import text::string;
@@ -70,12 +76,37 @@ i32 main() {
 }
 ```
 
+## Typed exceptions
+
+For explicit unwinding to a lexical handler, the prelude also defines
+`enum Error { Message(str), Code(i64) }` with `throw expr;` and
+`try { ... } catch (e) { ... }`. Unwinding runs scoped `defer`s and destructors
+in reverse order; cleanup bodies cannot throw or call throwing functions.
+Exceptions stay within one thread and never cross `spawn`; an uncaught
+exception at `main` or a thread entry traps `R0014` after cleanup. Traps
+(`R0000`–`R0013`) remain uncatchable.
+
+```agr
+i32 main() {
+    try {
+        throw Error::Code(7);
+    } catch (e) {
+        match (e) {
+            Error::Message(_m) => { print_str("message"); print_nl(); }
+            Error::Code(c) => { print_str("code "); print_i64(c); print_nl(); } // expect: code 7
+        }
+    }
+    return 0;
+}
+```
+
 ## Assertions, traps, and fixes
 
 `assert(cond)` traps `R0012` with `runtime error[R0012]: assertion failed` when
 false; `testing_expect_*` helpers build on it for tests. The common runtime
 failures are `R0010` (array/slot bounds), `R0011` (string bounds), `R0012`
-(assertion), and `R0013` (allocation/size failure). Compile diagnostics are
+(assertion), `R0013` (allocation/size failure), and `R0014` (uncaught typed
+exception). Compile diagnostics are
 listed in [`spec/diagnostics.md`](../../spec/diagnostics.md) with fix examples
 in [`docs/reference/errors.md`](../reference/errors.md).
 

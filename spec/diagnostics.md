@@ -121,7 +121,7 @@ Sections of this file are numbered §09.1–§09.6.
 | `E0344` | semantic/index | `invalid index or size` | An index expression's base is not an array or `str`, an index is not `i64`, an array literal has no expected array type or its length differs from the expected array length, or an index assignment target is not an array (string indexing is immutable). | `[` token or index expression | index only arrays or `str` values with an `i64` (cast if needed), match array literal length to the declared array type, and assign only to array elements | §03.15, §04.17, §04.18 |
 | `E0345` | package | `invalid package manifest` | `lang.toml` (root or dependency/archive) is missing, unreadable, >1 MiB, contains NUL bytes, has a line >1023 bytes, malformed table/key/value, unknown key/table (with suggestion), missing/invalid name, invalid version/compiler constraint/feature/dependency source, multiple dependency sources, duplicate dependency, `build` script key, unsupported array/string form, or invalid package name. | manifest path (package error line; not an `.agr` span) | fix `lang.toml` syntax/fields or the named package/dependency; see `spec/packages.md` §15.1 | §15.1 |
 | `E0346` | package | `package resolution error` | A path/git/registry dependency does not exist, is unavailable offline without lock/vendor/cache, uses an insecure/malformed URL scheme, fails fetch (git/curl exit), has a semver/version conflict, cycle, nesting >32, or source/name conflict, fails archive checksum/signature verification or contains an unsafe archive path/symlink, `lang.lock` is missing (`--locked`)/out of date/audit mismatch, vendored dependency hash verification fails, compiler constraint is unsatisfied, requested feature is undeclared, file copy/vendor fails (including symlink refusal), package artifact build fails, or cache/lock/report/audit writes fail. | package command error output (not an `.agr` span) | resolve the dependency/version/lock/signature/vendor/feature/compiler constraint issue and rerun the package command; use `lang update`/`lang fetch`/`lang vendor`/`lang audit` to repair state | §15.2, §15.3, §15.5, §15.7 |
-| `E0347` | semantic/syntax | `removed or changed syntax` | An identifier position contains a keyword reserved by a later milestone (`for`/`import` reserved in `0.5.0-m4`, `drop`/`unchecked` reserved in the production Phase 1 safety track, `const` reserved for module constants, `global` for mutable module globals, `loop`/`do` for loop forms, `defer` for deferred statements, and `goto` for `goto` statements), e.g. an M0–M3 program declaring `i32 for = 1;`, an M5 identifier named `drop`, or an identifier named `const`/`global`/`defer`. Detail names the reserved keyword and tells the user to rename it (and links the matching migration guide where applicable). | keyword token | rename the identifier; no automatic rename is safe (`lang fix` refuses ambiguous renames) | §20.4 |
+| `E0347` | semantic/syntax | `removed or changed syntax` | An identifier position contains a keyword reserved by a later milestone (`for`/`import` reserved in `0.5.0-m4`, `drop`/`unchecked` reserved in the production Phase 1 safety track, `const` reserved for module constants, `global` for mutable module globals, `loop`/`do` for loop forms, `defer` for deferred statements, `goto` for `goto` statements, `trait`/`impl` for static-dispatch traits, and `fn`/`throw`/`try`/`catch` for static function parameters and typed exceptions), e.g. an M0–M3 program declaring `i32 for = 1;`, an M5 identifier named `drop`, or an identifier named `const`/`global`/`defer`/`fn`/`throw`/`try`/`catch`. Detail names the reserved keyword and tells the user to rename it (and links the matching migration guide where applicable). | keyword token | rename the identifier; no automatic rename is safe (`lang fix` refuses ambiguous renames) | §20.4 |
 | `E0348` | semantic/error | `invalid error propagation` | A `?` expression's operand does not have type `Result[T, E]`, or the enclosing function does not return `Result[T, E]` with the exact same `T` and `E`. | `?` token | use `?` only on `Result[T, E]` values inside a function returning the same `Result[T, E]`, or match/inspect the Result explicitly | §03.18, §04.19 |
 | `E0349` | semantic/memory | `invalid drop declaration` | A `drop Type` declaration names a non-struct/unknown/generic type, duplicates an existing `drop` for the type, moves `self` in the destructor body, moves a field out of a type with a destructor, stores a drop-typed value directly or transitively (nested struct/enum/array, generic instantiation, or a recursive aggregate's own cycle) in a struct field/enum payload, or a drop-managed struct contains a reference directly or transitively. | target type token, `self` use token, field use token, or field/payload type token | declare `drop` only once for a non-generic struct; treat `self` by field reads; keep drop-typed values in locals/parameters/returns rather than aggregate fields, keep recursive aggregates non-drop-managed, and keep references out of drop-managed structs | §07.9, §07.10 |
 | `E0350` | semantic/safety | `invalid unchecked boundary` | An `unchecked` block annotation string is empty, contains a NUL byte, or contains a non-printable control byte. | annotation string literal | provide a non-empty printable invariant/proof annotation (or `waiver: <id>` matching `spec/unchecked-waivers.toml`) | §05.14, §07.11 |
@@ -143,6 +143,8 @@ Sections of this file are numbered §09.1–§09.6.
 | `E0366` | semantic/trait | `unsupported trait or generic constraint form` | An unsupported trait/constraint form is used: generic trait parameters (`trait T[U]`), generic trait bounds/arguments/implementations (`T: Trait[U]`, `impl Trait[U]`), associated type declarations (`type Item;` in trait/impl) or projections (`Self::Item`), higher-kinded type parameter applications (`T[U]` or a second non-array type bracket), a trait name used as a value type (trait objects), or a blanket implementation whose target is a bare type parameter. Reported at the offending token (`[`, `type`, `::`, type application bracket, trait type token, or target token). | offending token | use supported static traits/bounds; remove generic traits, associated types, trait objects, blanket impls, or higher-kinded applications | §03.22, §06.16, §02.16 |
 | `E0367` | semantic/trait | `recursive trait constraint` | Supertrait declarations form a cycle (reported at the supertrait identifier closing the cycle), or trait bound resolution repeats a `(trait, type)` constraint / exceeds an implementation depth of 64 or target-bound validation depth of 32. | supertrait identifier or offending type/instantiation token | break the supertrait or implementation-bound cycle so bound resolution is acyclic | §03.22, §06.16 |
 | `E0368` | semantic/unsafe | `operation requires unchecked` | A raw pointer creation (`&x as *T`/`*mut T`, slice-to-pointer cast, or `0 as *T`/`*mut T`), dereference (`*p`), write through `*mut T`, or pointer arithmetic (`p + n`/`p - n`, including compound `+=`/`-=`) appears outside an enclosing `unchecked "annotation" { ... }` block. The operation is allowed anywhere lexically inside an `unchecked` block; pointer type declarations, COPY assignment, passing/returning pointer values, and field access to pointer fields do not require `unchecked`. Reported at the `as`, `*`, or arithmetic operator token. | move the operation into an `unchecked` block with a proof/invariant or approved waiver annotation, or remove the pointer operation | §03.22, §05.14, §07.12 |
+| `E0369` | semantic/error | `invalid exception operation` | A throwing construct or signature is invalid: a `throw` operand does not have the prelude `Error` type; `throw` appears in a `drop` destructor body or `try` appears in a `drop`/`defer` body; the prelude lacks the non-generic two-variant `Error` enum (`Message(str)`, `Code(i64)`); or a `defer`/destructor body calls a `may_throw` function directly or transitively (reported at the callee identifier). A `throw`/`try` directly inside a `defer` body reports `E0357` instead. | `throw`/`try` keyword, throw expression start (type mismatch), prelude `Error` name, callee identifier, or destructor name | throw only prelude `Error` values; keep `try`/`throw` and calls to throwing functions out of destructors and `defer` bodies; preserve the prelude `Error` shape | §03.22, §05.17, §05.18 |
+| `E0370` | semantic/function | `invalid function type parameter` | A static function type `fn(T...) -> R` is used outside a parameter position of a generic function template (local, field, return type, non-generic function parameter), its parameter/return types are unresolvable or void by value, a generic function with `fn` parameters is called with the wrong number of function arguments, a function argument is not an `EX_VAR` naming a defined non-generic non-extern non-drop non-prototype function with no type arguments, the named target's signature does not exactly match the substituted `fn` type, or a `fn` parameter is used as a value rather than called or is called with type arguments. | type token, generic/target call token, function argument token, callee token, or fn-parameter use token | use `fn` types only as direct parameters of generic functions; pass the name of a defined non-generic function with the exact matching signature; call `fn` parameters directly with arguments only | §03.22, §06.4, §06.12 |
 
 ## §09.3 Runtime traps (`R####`)
 
@@ -167,6 +169,7 @@ have no source location. Every `R` code has a documentation entry at
 | `R0012` | `assertion failed` | The `assert(condition)` builtin or a stdlib `testing_expect_*` check is called with `false`. | fix the failing condition or expected test value; use `assert` only for invariants that must hold | §03.17, §04.18 |
 | `R0013` | `allocation failed` | Runtime allocation/size failure: `buf_reserve` with overflowing/OOM size, `str_concat` or interpolated string `$"..."` exceeding 65,535 bytes or OOM, scalar interpolation formatting failure, `str_repeat`/formatting/collection growth allocation failure, or other `rt_alloc_checked` failure. | bound sizes and check counts before growing/concatenating; free buffers and avoid unbounded string building; keep interpolated results within 65,535 bytes | §03.17, §04.18, §04.22, §07.7 |
 | `R0014` | `null pointer dereference` | Dereferencing a null raw pointer (`*p` load or write through `*mut T`) or applying pointer arithmetic (`p + n`/`p - n`, `+=`/`-=`) to a null raw pointer. Null pointers are produced by `0 as *T`/`0 as *mut T` or by casting an empty slice to a pointer; the trap is reported at the dereference/arithmetic operator. Out-of-bounds or dangling non-null pointer dereference is outside the safe contract and is the documented `unchecked` UB boundary rather than a trap. | guard against null by construction or proof, ensure the `unchecked` invariant establishes a non-null valid pointer, and never dereference/offset a null pointer | §03.22, §04.23, §07.12 |
+| `R0015` | `uncaught exception` | A `throw Error` value reaches the outer boundary of `main` or a spawned thread entry without a matching `try`/`catch`; active scoped locals, parameters, `defer` blocks, and drops finish unwinding first. | handle the `Error` with a `try`/`catch` in the same thread before it reaches `main` or the thread entry; exceptions never cross a `spawn` boundary | §05.18, §03.22, §08.2 |
 
 ## §09.4 Code count and coverage
 
@@ -185,15 +188,17 @@ have no source location. Every `R` code has a documentation entry at
   `E0364` conflicting trait implementation, `E0365` invalid trait
   implementation or method, `E0366` unsupported trait or generic constraint
   form, `E0367` recursive trait constraint) + 1 unsafe-boundary code (`E0368`
-  operation requires unchecked) = **83 codes**.
-* Runtime trap codes: **15 codes** (`R0000`–`R0014`).
+  operation requires unchecked) + 2 error-value codes (`E0369` invalid exception operation,
+  `E0370` invalid function type parameter) = **85 codes**.
+* Runtime trap codes: **16 codes** (`R0000`–`R0015`).
 * Lint warning codes: **8 codes** (`W0101`–`W0106`, `W0199`, `W0200`).
 * Runtime traps report source-located Aegir stack frames after the exact
   first line when frame tracking is active (VM/reference and native `-O0` or
   `--trap-frames`) (`runtime error[R####]: <message>`); see §08.2. `R0006`–`R0009`
   are source-triggerable contract traps, `R0010`–`R0013` are M4 array/
-  string/assert/allocation traps, and `R0014` is the M6 null raw-pointer trap,
-  all covered by conformance tests.
+  string/assert/allocation traps, `R0014` is the M6 null raw-pointer trap, and
+  `R0015` is the uncaught-exception boundary trap, all covered by conformance
+  tests.
 * Coverage: every non-internal `E` code and every source-triggerable `R` code
   has a conformance test path in `spec/features.toml` and a fix example in
   `docs/reference/errors.md`; every `W` code has a conformance lint test and a
@@ -209,9 +214,9 @@ have no source location. Every `R` code has a documentation entry at
   `?` operands because generic `Result` is outside the subset, and valid
   `@repr(c)` attributes rejected subset-only with `E0351`). `E0345`/`E0346`
   are package-command diagnostics and do not apply to the `langc` CLI, which
-  has no manifest or package resolver; `E0352`–`E0356` and float/M4-string
-  checks remain host-only where their language features are outside the
-  subset.
+  has no manifest or package resolver; `E0352`–`E0370`, `R0014`, and `R0015`,
+  plus float/M4-string checks, remain host-only where their language features
+  are outside the subset.
 
 ## §09.5 Mapping to documentation
 
@@ -230,6 +235,7 @@ have no source location. Every `R` code has a documentation entry at
 | `docs/reference/errors.md#R0000` .. `#R0009` | runtime traps (R0004/R0005 M2; R0006–R0009 contracts M3) |
 | `docs/reference/errors.md#R0010` .. `#R0013` | M4 array/string/assert/allocation traps |
 | `docs/reference/errors.md#R0014` | null raw pointer dereference/arithmetic trap |
+| `docs/reference/errors.md#R0015` | uncaught exception boundary trap |
 | `docs/reference/errors.md#E0347` | M5 removed/changed syntax |
 | `docs/reference/errors.md#E0352` | module and block-scope constant declaration/use errors |
 | `docs/reference/errors.md#E0353` | float literal range/precision error |
@@ -243,6 +249,8 @@ have no source location. Every `R` code has a documentation entry at
 | `docs/reference/errors.md#E0361` | invalid goto statement |
 | `docs/reference/errors.md#E0362` .. `#E0367` | trait declarations, bounds, implementations, dispatch, unsupported forms, and recursive constraints |
 | `docs/reference/errors.md#E0368` | operation requires unchecked |
+| `docs/reference/errors.md#E0369` | invalid exception operation |
+| `docs/reference/errors.md#E0370` | invalid function type parameter |
 | `docs/reference/errors.md#W0101` .. `#W0106`, `#W0199` | M4 lint warnings |
 | `docs/reference/errors.md#W0200` | M5 deprecation warning |
 

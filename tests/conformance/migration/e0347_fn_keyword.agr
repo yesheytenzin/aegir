@@ -1,0 +1,4 @@
+// test: fn is reserved and identifiers named fn report E0347
+// expect-error: E0347
+i32 fn = 1;
+i32 main() { return fn; }

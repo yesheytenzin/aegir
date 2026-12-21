@@ -1,0 +1,14 @@
+// test: assert trap is never caught by try/catch
+// expect: before
+// expect-exit: 101
+// expect-stderr: runtime error[R0012]: assertion failed
+i32 main() {
+    print_str("before"); print_nl();
+    try {
+        assert(false);
+    } catch (_e) {
+        print_str("caught"); print_nl();
+    }
+    print_str("after"); print_nl();
+    return 0;
+}

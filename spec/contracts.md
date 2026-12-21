@@ -192,6 +192,11 @@ Obligation kinds and extraction:
    ordinal in deterministic source/evaluation order. A `requires` clause with
    no callers generates no call-site obligation.
 
+Generic function templates (including the prelude combinators with static
+`fn` parameters) are not concrete executable functions and generate no
+obligations themselves; their monomorphized instances are ordinary concrete
+functions and are analyzed like user functions once instantiated.
+
 `<module>` is the basename of the input file without its `.agr` suffix, with
 bytes outside `[A-Za-z0-9_]` replaced by `_` (or `module` if empty). Obligation
 IDs and ordering are deterministic: functions are processed in module

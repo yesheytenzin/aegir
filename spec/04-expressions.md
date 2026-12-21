@@ -652,8 +652,9 @@ indexing, left-to-right; `#`/`§02.4` updated with `postfix_expr`). Evaluation:
 `Result[T, E]`, the enclosing function does not return `Result[T, E]`, or the
 `T`/`E` types differ. `?` is not allowed in a contract clause (`E0333`). The
 VM, native backend, and reference interpreter execute this identical
-observable behavior: no exceptions, no hidden allocation, and Err propagates
-only through explicit return/drop/ensures steps.
+observable behavior: no hidden exceptions or hidden allocation, and `?` Err
+propagates only through explicit return/drop/ensures steps (typed `throw`/
+`try` exceptions are separate explicit syntax, §04.23).
 
 ## §04.20 Bitwise and shift operators
 
@@ -1012,3 +1013,32 @@ method_call = "." , identifier , [ type_args ] ,
   location; pointer arithmetic overflow carries the operator location. Slice
   indexing/range expressions evaluate base then indices before any trap;
   pointer dereference evaluates the pointer before any trap.
+
+### Error-value evaluation (static calls and exceptions)
+
+* **Static function arguments** (§03.22) are resolved at compile time: at a
+  call to a generic function with `fn` parameters, the bare-identifier static
+  argument expression is not evaluated at runtime and has no observable
+  effect, allocation, move, or trap. Ordinary arguments evaluate
+  left-to-right exactly as in §04.1 before the callee body starts; inside a
+  monomorphized instance a call through a static parameter is a direct call
+  with the target's ordinary evaluation/argument/return rules.
+* **`throw e;`** evaluates `e` once left-to-right to an `Error` value (moving
+  a variable operand), then transfers the value into the pending exception
+  state of the current thread. No other expression evaluation continues.
+* **Exception propagation on expressions/calls.** Every evaluating call to a
+  `may_throw` function is followed by a pending-exception check before its
+  result is used for `?`, operators, field/index access, constructors, or
+  assignment. If pending, all in-flight operand-stack values from the current
+  expression are discarded and scoped cleanup executes before the catch or
+  function unwind proceeds (§05.18, §07.9). Only already-scoped locals,
+  parameters, and `defer` entries are owned cleanup targets; a temporary
+  expression value not yet bound to a parameter or local is not retained
+  across the throw (normal programs bind any drop-managed temporary they need
+  to destroy directly into a local).
+* **Traps remain distinct.** Division by zero (`R0001`), overflow/shift
+  (`R0002`), call depth (`R0003`), thread creation (`R0004`), VM extern
+  (`R0005`), contracts (`R0006`–`R0009`), bounds/assert/allocation
+  (`R0010`–`R0013`), null pointer dereference/arithmetic (`R0014`), and
+  uncaught exception (`R0015`) abort immediately per §08.2 and are never caught by `try`. A `try` catches only explicit
+  `throw Error` values propagated from its body or callees.

@@ -1,0 +1,7 @@
+// test: try is rejected in destructor bodies
+// expect-error: E0369
+struct R { i32 x; }
+drop R {
+    try { print_nl(); } catch (_e) { }
+}
+i32 main() { return 0; }

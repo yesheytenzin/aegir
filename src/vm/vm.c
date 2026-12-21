@@ -104,6 +104,9 @@ typedef struct VmState {
     Agg *aggs;
     VmBuf *bufs;
     VmSliceBuf *slices;
+    bool exc_pending;
+    TypeId exc_type;
+    Value exc_value;
 } VmState;
 
 const char *vm_trap_line(TrapCode trap) {
@@ -140,6 +143,8 @@ const char *vm_trap_line(TrapCode trap) {
         return "runtime error[R0013]: allocation failed";
     case VM_TRAP_R0014:
         return "runtime error[R0014]: null pointer dereference";
+    case VM_TRAP_R0015:
+        return "runtime error[R0015]: uncaught exception";
     case VM_TRAP_NONE:
     default:
         return "";
@@ -1783,6 +1788,7 @@ static RtTrap vm_rt_trap(TrapCode trap) {
     case VM_TRAP_R0012: return RT_TRAP_R0012;
     case VM_TRAP_R0013: return RT_TRAP_R0013;
     case VM_TRAP_R0014: return RT_TRAP_R0014;
+    case VM_TRAP_R0015: return RT_TRAP_R0015;
     case VM_TRAP_R0000:
     case VM_TRAP_NONE:
     default:
@@ -2861,6 +2867,10 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
             free(locals);
             vm.depth--;
             if (vm.depth == 0) {
+                if (vm.exc_pending) {
+                    trap = VM_TRAP_R0015;
+                    goto finish;
+                }
                 if (require_i32 &&
                     (!has_value || rv.type != TID_I32)) {
                     trap = VM_TRAP_R0000;
@@ -3402,6 +3412,62 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
         case BC_TRAP_INTERNAL:
             trap = VM_TRAP_R0000;
             goto finish;
+        case BC_THROW: {
+            TypeId et = (TypeId)ins.operand;
+            if (et >= module->ntypes || ins.imm != 0 ||
+                vm_kind(module, et) != TY_ENUM || vm.exc_pending) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (!vm_pop_typed(&vm, fr, et, &val, &trap)) {
+                goto finish;
+            }
+            vm.exc_pending = true;
+            vm.exc_type = et;
+            vm.exc_value = val;
+            break;
+        }
+        case BC_EXC_CHECK:
+            if (ins.imm != 0 || ins.operand >= fn->code_len) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (vm.exc_pending) {
+                vm.sp = fr->base;
+                fr->pc = ins.operand;
+            }
+            break;
+        case BC_EXC_TAKE: {
+            uint32_t slot = ins.operand;
+            TypeId et = (TypeId)ins.imm;
+            if (slot >= fr->local_count || fr->locals == NULL ||
+                et >= module->ntypes || vm_kind(module, et) != TY_ENUM ||
+                fr->locals[slot].type != et || !vm.exc_pending ||
+                vm.exc_type != et) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            fr->locals[slot] = vm.exc_value;
+            vm.exc_pending = false;
+            vm.exc_type = TID_INVALID;
+            memset(&vm.exc_value, 0, sizeof(vm.exc_value));
+            break;
+        }
+        case BC_ZERO: {
+            TypeId zt = (TypeId)ins.operand;
+            Value z;
+            if (zt >= module->ntypes || ins.imm != 0 ||
+                vm_kind(module, zt) == TY_VOID) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            memset(&z, 0, sizeof(z));
+            z.type = zt;
+            if (!vm_push(&vm, z, &trap)) {
+                goto finish;
+            }
+            break;
+        }
         case BC_OP_COUNT:
         default:
             trap = VM_TRAP_R0000;

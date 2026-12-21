@@ -148,11 +148,12 @@ optimizing the emitter or adding the large safety surface.
    current semantics (grounded in `spec/`, `spec/features.toml`, diagnostics,
    and conformance/tool/security tests) from explicitly deferred/post-1.0
    items and policy decisions still needing maintainer sign-off before a
-   future RFC: partial moves/allocators; slice and
-   raw-pointer syntax; exceptions/error combinators/conversions; pointer/
-   string/callback FFI and ownership transfer; associated types, higher-kinded
-   generics, generic traits, trait objects, and inherent methods (accepted
-   static-dispatch traits/impls/bounds/method calls are documented in
+   future RFC: partial moves/allocators; runtime function pointers/closures,
+   cross-thread exception propagation/backtraces, `?` on `Option`/custom error
+   types, and constraint-based error conversions; pointer/string/callback FFI
+   and ownership transfer; associated types, higher-kinded generics, generic
+   traits, trait objects, and inherent methods (accepted static-dispatch
+   traits/impls/bounds/method calls are documented in
    `spec/03-types.md` §03.22); generic concurrency payloads, scoped threads,
    and async/M:N;
    module privacy, hosted registry, semver unions, and distributed caches;
@@ -223,8 +224,12 @@ boundary. Do not add a second overlapping ownership or error mechanism.
 3. **Unsafe boundary.** Add `unchecked` blocks with required invariant/proof
    annotations, a waiver registry, a complete site report, and tests showing
    safe code cannot reach unchecked behavior without an explicit token.
-4. **Errors.** Add `Result`/`?` propagation for fallible production code; keep
-   exceptions out of the language.
+4. **Errors.** Add `Result`/`?` propagation for fallible production code, and
+   the explicit typed `Error`/`throw`/`try`/`catch` mechanism plus static
+   `fn(T...) -> R` generic parameters for zero-allocation Option/Result
+   combinators; keep traps process-aborting/uncatchable and defer runtime
+   function values/closures, cross-thread exception propagation, and
+   constraint-based error conversion.
 5. **Abstraction.** Add the minimal static-dispatch generic constraint/trait
    mechanism needed for production stdlib and user libraries, monomorphized
    through the cache. Reject HM inference, user operator overloading, macros,

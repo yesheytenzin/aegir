@@ -854,3 +854,43 @@ method_call    = "." , identifier , [ type_args ] ,
   bracket (`Box[T][U]`) is `E0366` at the second `[`. The parser accepts
   method/parameter syntax inside trait/impl and semantic checks report
   `E0362`/`E0365`/`E0313`/`E0302` with the spans in §03.22/§06.16.
+## §02.18 Error values grammar additions (static `fn` parameters and typed exceptions)
+
+The error-values slice appends three productions without renaming or removing
+existing productions (total **92** productions, budget 92):
+
+```ebnf
+type          = [ "&" , [ "mut" ] ] ,
+                ( builtin_type | identifier , [ type_args ] | function_type ) ,
+                [ "[" , int_literal , "]" ] ;
+function_type = "fn" , "(" , [ type , { "," , type } ] , ")" , "->" , type ;
+throw_stmt    = "throw" , expression , ";" ;
+try_stmt      = "try" , block , "catch" , "(" , identifier , ")" , block ;
+```
+
+* `fn` is a generalized type keyword token (not a `builtin_type`): a
+  `function_type` begins with `fn`, so `fn(...) -> T` is accepted wherever a
+  `type` is parsed. Sema restricts it to a direct parameter type of a generic
+  function (`E0370` elsewhere); nested function types, `&fn`, array `fn`,
+  `Option[fn(...)]`, struct/enum fields, locals, globals, and returns are
+  still parsed and diagnosed `E0370`. `->` is a single maximal-munch token
+  (§01.8). The `type` production keeps its existing optional reference prefix
+  and array suffix shape; a function type never consumes `[N]` array suffix
+  or generic `[...]` arguments.
+* `throw_stmt` and `try_stmt` are ordinary `statement` forms selectable in
+  every statement position (`if`/loop/match bodies, blocks, etc.) and are
+  listed in `statement`. `throw` requires a following `expression` and `;`
+  (`E0202`/`E0203` otherwise). `try` requires a `block`, then the literal
+  keyword `catch`, `(`, an identifier, `)`, and a `block` (`E0202` at the
+  offending token otherwise); `catch` binds a fresh local of the prelude
+  `Error` type in the catch block (§03.22, §05.18).
+* In block-item/statement lookahead, `fn` at block-item start parses as a
+  local declaration and reports `E0370` through type resolution; in an
+  unbraced control body it is a declaration-not-allowed `E0204`. `throw` and
+  `try` are statements in all positions (they are not declarations and add no
+  new lookahead beyond their first keyword). A `fn` type parameter in a
+  generic signature does not change call syntax: `f[T](...)` arguments still
+  use the existing `call_expr` production; static function arguments are bare
+  identifiers, checked and lowered by sema (§03.22).
+* Reserved keywords `fn`, `throw`, `try`, and `catch` join §01.5 (47 total);
+  identifiers using them report `E0347` at the identifier position.

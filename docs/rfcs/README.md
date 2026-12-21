@@ -35,7 +35,7 @@ package, or process changes before or with their implementation.
 | [0000-template](0000-template.md) | template | RFC template |
 | [0001](0001-ownership-lifetimes-drop.md) | Accepted | Ownership, lifetimes, moves, references (`E0408`), stored references (lexical-origin rules), and deterministic `Drop`/RAII; deferred partial moves/allocators |
 | [0002](0002-slices-pointers-unchecked.md) | Accepted | Fixed arrays, slices, raw pointers, dynamic-array literals, `unchecked` boundary, waiver registry, and `lang audit` |
-| [0003](0003-error-values.md) | Accepted | Error values, prelude `Result[T, E]`/`Option[T]`, and `?` propagation; exceptions/combinators deferred |
+| [0003](0003-error-values.md) | Accepted | Error values, prelude `Result[T, E]`/`Option[T]`/`Error`, `?` propagation, static `fn`-parameter combinators, and typed `throw`/`try`/`catch`; runtime function values/cross-thread exceptions deferred |
 | [0004](0004-ffi-contract.md) | Accepted | Value-only `extern "C"` FFI, `@repr(c)` layout, C→Aegir exports, and generated headers; pointer/string/callback FFI deferred |
 | [0005](0005-generics-traits.md) | Accepted | Explicit generic declarations, cached monomorphization, and deferred static-dispatch constraints/traits |
 | [0006](0006-concurrency.md) | Accepted | 1:1 OS threads, `Send`/`Share`, channels/mutex/atomics, RAII `MutexGuard`; generic payloads/scoped threads/async deferred |

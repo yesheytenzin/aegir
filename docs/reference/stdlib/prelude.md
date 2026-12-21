@@ -38,6 +38,22 @@ i32 main() {
 }
 ```
 
+### `enum Error`
+
+Typed catchable exception carried by `throw` and bound by `catch`.
+
+Stability: stable.
+```agr
+i32 main() {
+    try {
+        throw Error::Code(7);
+    } catch (_e) {
+        print_i32(7); print_nl(); // expect: 7
+    }
+    return 0;
+}
+```
+
 ## Functions
 
 ### `bool option_is_some[T](Option[T] value)`
@@ -128,6 +144,234 @@ Returns: contained Ok value or default_value
 i32 main() {
     Result[i32, i32] r = Result[i32, i32]::Err(2);
     print_i32(result_unwrap_or[i32, i32](r, 4)); print_nl(); // expect: 4
+    return 0;
+}
+```
+
+### `Option[U] option_map[T, U](Option[T] value, fn(T) -> U f)`
+
+Map the `Some` value of an Option through a static function.
+
+Stability: stable.
+- `value`: parameter
+- `f`: parameter
+Returns: computed result
+```agr
+i32 inc(i32 x) { return x + 1; }
+i32 main() {
+    Option[i32] v = Option[i32]::Some(4);
+    Option[i32] r = option_map[i32, i32](v, inc);
+    print_i32(option_unwrap_or[i32](r, 0)); print_nl(); // expect: 5
+    return 0;
+}
+```
+
+### `Option[U] option_and_then[T, U](Option[T] value, fn(T) -> Option[U] f)`
+
+Chain a function returning an Option on the `Some` value.
+
+Stability: stable.
+- `value`: parameter
+- `f`: parameter
+Returns: computed result
+```agr
+Option[i32] half(i32 x) {
+    if (x % 2 == 0) { return Option[i32]::Some(x / 2); }
+    return Option[i32]::None;
+}
+i32 main() {
+    Option[i32] v = Option[i32]::Some(8);
+    print_i32(option_unwrap_or[i32](
+        option_and_then[i32, i32](v, half), 0)); print_nl(); // expect: 4
+    return 0;
+}
+```
+
+### `Option[T] option_or_else[T](Option[T] value, fn() -> Option[T] f)`
+
+Return `value` when it is `Some`, otherwise produce a replacement Option.
+
+Stability: stable.
+- `value`: parameter
+- `f`: parameter
+Returns: computed result
+```agr
+Option[i32] fallback() { return Option[i32]::Some(9); }
+i32 main() {
+    Option[i32] v = Option[i32]::None;
+    print_i32(option_unwrap_or[i32](
+        option_or_else[i32](v, fallback), 0)); print_nl(); // expect: 9
+    return 0;
+}
+```
+
+### `T option_unwrap_or_else[T](Option[T] value, fn() -> T f)`
+
+Extract the `Some` value or compute a default lazily.
+
+Stability: stable.
+- `value`: parameter
+- `f`: parameter
+Returns: computed result
+```agr
+i32 fallback() { return 11; }
+i32 main() {
+    Option[i32] v = Option[i32]::None;
+    print_i32(option_unwrap_or_else[i32](v, fallback)); print_nl(); // expect: 11
+    return 0;
+}
+```
+
+### `Result[T, E] option_ok_or[T, E](Option[T] value, E err)`
+
+Convert an Option into a Result using an explicit error value.
+
+Stability: stable.
+- `value`: parameter
+- `err`: parameter
+Returns: computed result
+```agr
+i32 main() {
+    Option[i32] v = Option[i32]::None;
+    Result[i32, i64] r = option_ok_or[i32, i64](v, 3);
+    print_bool(result_is_err[i32, i64](r)); print_nl(); // expect: true
+    return 0;
+}
+```
+
+### `Result[T, E] option_ok_or_else[T, E](Option[T] value, fn() -> E f)`
+
+Convert an Option into a Result computing the error lazily.
+
+Stability: stable.
+- `value`: parameter
+- `f`: parameter
+Returns: computed result
+```agr
+i64 err_code() { return 5; }
+i32 main() {
+    Option[i32] v = Option[i32]::Some(1);
+    Result[i32, i64] r = option_ok_or_else[i32, i64](v, err_code);
+    print_bool(result_is_ok[i32, i64](r)); print_nl(); // expect: true
+    return 0;
+}
+```
+
+### `Result[U, E] result_map[T, U, E](Result[T, E] value, fn(T) -> U f)`
+
+Map the `Ok` value of a Result through a static function.
+
+Stability: stable.
+- `value`: parameter
+- `f`: parameter
+Returns: computed result
+```agr
+i32 inc(i32 x) { return x + 1; }
+i32 main() {
+    Result[i32, i64] r = Result[i32, i64]::Ok(2);
+    Result[i32, i64] out = result_map[i32, i32, i64](r, inc);
+    print_i32(result_unwrap_or[i32, i64](out, 0)); print_nl(); // expect: 3
+    return 0;
+}
+```
+
+### `Result[T, F] result_map_err[T, E, F](Result[T, E] value, fn(E) -> F f)`
+
+Map the `Err` value of a Result through a static function.
+
+Stability: stable.
+- `value`: parameter
+- `f`: parameter
+Returns: computed result
+```agr
+i64 widen(i32 x) { return x as i64; }
+i32 main() {
+    Result[i32, i32] r = Result[i32, i32]::Err(7);
+    Result[i32, i64] out = result_map_err[i32, i32, i64](r, widen);
+    print_bool(result_is_err[i32, i64](out)); print_nl(); // expect: true
+    return 0;
+}
+```
+
+### `Result[U, E] result_and_then[T, U, E](Result[T, E] value, fn(T) -> Result[U, E] f)`
+
+Chain a function returning a Result on the `Ok` value.
+
+Stability: stable.
+- `value`: parameter
+- `f`: parameter
+Returns: computed result
+```agr
+Result[i32, i64] double_ok(i32 x) { return Result[i32, i64]::Ok(x * 2); }
+i32 main() {
+    Result[i32, i64] r = Result[i32, i64]::Ok(6);
+    print_i32(result_unwrap_or[i32, i64](
+        result_and_then[i32, i32, i64](r, double_ok), 0)); print_nl(); // expect: 12
+    return 0;
+}
+```
+
+### `Result[T, F] result_or_else[T, E, F](Result[T, E] value, fn(E) -> Result[T, F] f)`
+
+Recover from an Err by calling a function producing a new Result.
+
+Stability: stable.
+- `value`: parameter
+- `f`: parameter
+Returns: computed result
+```agr
+Result[i32, i64] recover(i64 _e) { return Result[i32, i64]::Ok(4); }
+i32 main() {
+    Result[i32, i64] r = Result[i32, i64]::Err(1);
+    Result[i32, i64] out = result_or_else[i32, i64, i64](r, recover);
+    print_i32(result_unwrap_or[i32, i64](out, 0)); print_nl(); // expect: 4
+    return 0;
+}
+```
+
+### `T result_unwrap_or_else[T, E](Result[T, E] value, fn(E) -> T f)`
+
+Extract the `Ok` value or compute a default from the error lazily.
+
+Stability: stable.
+- `value`: parameter
+- `f`: parameter
+Returns: computed result
+```agr
+i32 from_err(i64 e) { return 0 - (e as i32); }
+i32 main() {
+    Result[i32, i64] r = Result[i32, i64]::Err(6);
+    print_i32(result_unwrap_or_else[i32, i64](r, from_err)); print_nl(); // expect: -6
+    return 0;
+}
+```
+
+### `Option[T] result_ok[T, E](Result[T, E] value)`
+
+Convert a Result into an Option of its `Ok` value.
+
+Stability: stable.
+- `value`: parameter
+Returns: computed result
+```agr
+i32 main() {
+    Result[i32, i64] r = Result[i32, i64]::Ok(8);
+    print_i32(option_unwrap_or[i32](result_ok[i32, i64](r), 0)); print_nl(); // expect: 8
+    return 0;
+}
+```
+
+### `Option[E] result_err[T, E](Result[T, E] value)`
+
+Convert a Result into an Option of its `Err` value.
+
+Stability: stable.
+- `value`: parameter
+Returns: computed result
+```agr
+i32 main() {
+    Result[i32, i64] r = Result[i32, i64]::Err(9);
+    print_i64(option_unwrap_or[i64](result_err[i32, i64](r), 0)); print_nl(); // expect: 9
     return 0;
 }
 ```

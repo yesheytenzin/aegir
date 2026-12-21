@@ -8,7 +8,7 @@
   '("import" "const" "struct" "enum" "extern" "if" "else" "while" "for"
     "loop" "do" "match" "return" "break" "continue" "spawn" "as" "mut"
     "requires" "ensures" "invariant" "decreases" "drop" "unchecked"
-    "goto" "trait" "impl")
+    "goto" "trait" "impl" "fn" "throw" "try" "catch")
   "Aegir reserved keywords.")
 
 (defconst aegir-types
@@ -25,7 +25,7 @@
   "Aegir boolean literal constants.")
 
 (defconst aegir-operators
-  '("<<=" ">>=" "<<" ">>" "<=" ">=" "==" "!=" "&&" "||" "+=" "-=" "*="
+  '("<<=" ">>=" "->" "<<" ">>" "<=" ">=" "==" "!=" "&&" "||" "+=" "-=" "*="
     "/=" "%=" "&=" "|=" "^=" "=>" "?" "@")
   "Multi-character Aegir operators.")
 

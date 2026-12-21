@@ -80,6 +80,10 @@ static const char *keyword_for(const uint8_t *s, size_t len, TokenKind *out) {
         {"global", 6, TK_KW_GLOBAL},
         {"trait", 5, TK_KW_TRAIT},
         {"impl", 4, TK_KW_IMPL},
+        {"fn", 2, TK_KW_FN},
+        {"throw", 5, TK_KW_THROW},
+        {"try", 3, TK_KW_TRY},
+        {"catch", 5, TK_KW_CATCH},
     };
     size_t i;
     for (i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {
@@ -474,7 +478,8 @@ static bool lex_simple(LexState *ls, size_t *pos) {
         else { kind = TK_PLUS; }
         break;
     case (uint8_t)'-' :
-        if (next == (uint8_t)'=') { kind = TK_MINUS_ASSIGN; tlen = 2; }
+        if (next == (uint8_t)'>') { kind = TK_ARROW; tlen = 2; }
+        else if (next == (uint8_t)'=') { kind = TK_MINUS_ASSIGN; tlen = 2; }
         else { kind = TK_MINUS; }
         break;
     case (uint8_t)'*' :

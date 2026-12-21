@@ -130,7 +130,8 @@ arguments, and `slot_load`/`slot_store` arity; `E0347` covers reserved-keyword
 identifier positions; `E0348` rejects `?` after type-checking its operand
 (valid `Result` propagation remains outside the subset); `E0351` reproduces
 attribute syntax/placement/generic/`@repr(c)` field validation and rejects
-valid attributes with a subset-only `E0351`.
+valid attributes with a subset-only `E0351`. Error-value codes `E0369`/`E0370`
+and trap `R0015` remain host-only with the error-value surface absent.
 Diagnostics without a source offset (e.g. unreadable module file) use
 `<path>: error[E####]: <message>`; CLI usage errors keep
 `langc: error: usage: ...` and exit 2.
@@ -145,7 +146,9 @@ storing references in aggregates in the bootstrap subset (the host compiler
 accepts them per §07.2; bootstrap still reports `E0327`), module/block-scope constants
 (`const`; host `E0352`), floats, match extensions (`E0356` and non-variant
 patterns), string indexing/ordering (`E0344`/`E0314` subset-only), `$"..."` interpolation/format specifiers
-(host-only; bootstrap rejects `$"` at the `$` byte), `loop`/`do ... while`
+(host-only; bootstrap rejects `$"` at the `$` byte), error values (`fn` static
+parameters, typed `throw`/`try`/`catch`, prelude `Error`/combinators, `E0369`,
+`E0370`, `R0015`; host-only), `loop`/`do ... while`
 statements and loop labels/labeled jumps (`loop`/`do` keywords are lexed and
 rejected subset-only with `E0201`), `defer` statements and `for` loop contracts
 (host-only; bootstrap rejects them), runtime-initialized/non-scalar mutable
@@ -191,14 +194,15 @@ recursive `Send` validation over struct fields and enum payloads, and
 drop/unchecked parity in both host and self-hosted stages.
 
 Remaining language gaps: generics/type parameters (and therefore prelude
-Remaining language gaps: generics/type parameters (and therefore prelude
 `Option`/`Result`, valid `?` propagation, `stdlib/core`, `stdlib/math`,
 `stdlib/text::string`, `stdlib/collections`), reference fields/payloads and
 storing references in aggregates in the bootstrap subset (the host compiler
 accepts them per §07.2; bootstrap still reports `E0327`), module/block-scope constants
 (`const`; host `E0352`), floats, match extensions (`E0356` and non-variant
 patterns), string indexing/ordering (`E0344`/`E0314` subset-only), `$"..."` interpolation
-and format specifiers (host-only; bootstrap rejects `$"` at the `$` byte), `loop`/`do ... while`
+and format specifiers (host-only; bootstrap rejects `$"` at the `$` byte), error
+values (`fn` static parameters, typed `throw`/`try`/`catch`, prelude
+`Error`/combinators, `E0369`, `E0370`, `R0015`; host-only), `loop`/`do ... while`
 statements and loop labels/labeled jumps (`loop`/`do` keywords are lexed and
 rejected subset-only with `E0201`), `defer` statements and `for` loop contracts
 (host-only; bootstrap rejects them), valid `@repr(c)` attribute acceptance

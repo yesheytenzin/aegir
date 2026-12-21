@@ -1,0 +1,8 @@
+// test: fn parameter can only be called, not used as a value
+// expect-error: E0370
+i32 bad[T](T x, fn(T) -> i32 f) {
+    i32 y = f;
+    return y + x as i32;
+}
+i32 inc(i32 x) { return x + 1; }
+i32 main() { return bad[i32](1, inc); }

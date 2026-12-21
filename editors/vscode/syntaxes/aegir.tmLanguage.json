@@ -33,7 +33,7 @@
     },
     {
       "name": "keyword.other.aegir",
-      "match": "\\b(import|const|global|trait|impl|defer|struct|enum|extern|spawn|as|mut|requires|ensures|invariant|decreases|drop|unchecked)\\b"
+      "match": "\\b(import|const|global|trait|impl|defer|struct|enum|extern|spawn|as|mut|requires|ensures|invariant|decreases|drop|unchecked|fn|throw|try|catch)\\b"
     },
     { "name": "constant.language.aegir", "match": "\\b(true|false)\\b" },
     {
@@ -50,7 +50,7 @@
     },
     {
       "name": "keyword.operator.aegir",
-      "match": "<<=|>>=|<<|>>|<=|>=|==|!=|&&|\\|\\||\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|=>|[+\\-*/%&|^~!<>=?:@]"
+      "match": "<<=|>>=|->|<<|>>|<=|>=|==|!=|&&|\\|\\||\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|=>|[+\\-*/%&|^~!<>=?:@]"
     },
     { "name": "punctuation.bracket.aegir", "match": "[{}\\[\\]()]" },
     { "name": "punctuation.separator.aegir", "match": "[;,]" }

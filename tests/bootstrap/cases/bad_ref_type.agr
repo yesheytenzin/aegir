@@ -7,3 +7,4 @@ struct S {
 i32 main() {
     return 0;
 }
+// bootstrap-host-accepts

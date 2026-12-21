@@ -1,0 +1,17 @@
+// test: return inside try bypasses catch and runs ensures/drop cleanup
+// expect: drop 5
+// expect: 5
+struct Res { i32 id; }
+drop Res { print_str("drop "); print_i32(self.id); print_nl(); }
+i32 pick() ensures result == 5; {
+    Res _r = Res { id: 5 };
+    try {
+        return 5;
+    } catch (_e) {
+        return 9;
+    }
+}
+i32 main() {
+    print_i32(pick()); print_nl();
+    return 0;
+}

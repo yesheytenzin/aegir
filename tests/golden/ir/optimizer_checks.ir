@@ -1,4 +1,4 @@
-ir version 9 main=1 nfuncs=8 ntypes=15 nstrings=0 nglobals=0
+ir version 9 main=1 nfuncs=21 ntypes=16 nstrings=0 nglobals=0
 type 0 kind=0 base=0 fields=0 variants=0
 type 1 kind=1 base=0 fields=0 variants=0
 type 2 kind=2 base=0 fields=0 variants=0
@@ -13,7 +13,8 @@ type 10 kind=10 base=0 fields=0 variants=0
 type 11 kind=11 base=0 fields=0 variants=0
 type 12 kind=12 base=0 fields=0 variants=0
 type 13 kind=13 base=0 fields=0 variants=0
-type 14 kind=16 base=2 fields=0 variants=0
+type 14 kind=15 base=0 fields=0 variants=2
+type 15 kind=16 base=2 fields=0 variants=0
 func 0 name=bounded_inc flags=0 nparams=2 locals=2 ret=3
   local 0 type=3
   local 1 type=3
@@ -28,7 +29,7 @@ func 0 name=bounded_inc flags=0 nparams=2 locals=2 ret=3
   0008: push_i64 0 0 @5:12
   0009: return_value 0 0 @5:12
 func 1 name=main flags=0 nparams=0 locals=4 ret=2
-  local 0 type=14
+  local 0 type=15
   local 1 type=3
   local 2 type=3
   local 3 type=3
@@ -36,13 +37,13 @@ func 1 name=main flags=0 nparams=0 locals=4 ret=2
   0001: push_i32 0 2 @8:20
   0002: push_i32 0 3 @8:23
   0003: push_i32 0 4 @8:26
-  0004: array_new 14 4 @8:16
+  0004: array_new 15 4 @8:16
   0005: store 0 0 @8:16
   0006: push_i64 0 2 @9:13
   0007: store 1 0 @9:13
   0008: load 0 0 @10:27
   0009: push_i64 0 2 @10:29
-  0010: array_get_nc 14 0 @10:28
+  0010: array_get_nc 15 0 @10:28
   0011: cast 3 0 @10:32
   0012: push_i64 0 9 @10:40
   0013: store 3 0 @10:15
@@ -72,4 +73,30 @@ func 5 name=result_is_ok flags=0 nparams=0 locals=0 ret=0
 func 6 name=result_is_err flags=0 nparams=0 locals=0 ret=0
   0000: return_void 0 0 @0:0
 func 7 name=result_unwrap_or flags=0 nparams=0 locals=0 ret=0
+  0000: return_void 0 0 @0:0
+func 8 name=option_map flags=0 nparams=0 locals=0 ret=0
+  0000: return_void 0 0 @0:0
+func 9 name=option_and_then flags=0 nparams=0 locals=0 ret=0
+  0000: return_void 0 0 @0:0
+func 10 name=option_or_else flags=0 nparams=0 locals=0 ret=0
+  0000: return_void 0 0 @0:0
+func 11 name=option_unwrap_or_else flags=0 nparams=0 locals=0 ret=0
+  0000: return_void 0 0 @0:0
+func 12 name=option_ok_or flags=0 nparams=0 locals=0 ret=0
+  0000: return_void 0 0 @0:0
+func 13 name=option_ok_or_else flags=0 nparams=0 locals=0 ret=0
+  0000: return_void 0 0 @0:0
+func 14 name=result_map flags=0 nparams=0 locals=0 ret=0
+  0000: return_void 0 0 @0:0
+func 15 name=result_map_err flags=0 nparams=0 locals=0 ret=0
+  0000: return_void 0 0 @0:0
+func 16 name=result_and_then flags=0 nparams=0 locals=0 ret=0
+  0000: return_void 0 0 @0:0
+func 17 name=result_or_else flags=0 nparams=0 locals=0 ret=0
+  0000: return_void 0 0 @0:0
+func 18 name=result_unwrap_or_else flags=0 nparams=0 locals=0 ret=0
+  0000: return_void 0 0 @0:0
+func 19 name=result_ok flags=0 nparams=0 locals=0 ret=0
+  0000: return_void 0 0 @0:0
+func 20 name=result_err flags=0 nparams=0 locals=0 ret=0
   0000: return_void 0 0 @0:0

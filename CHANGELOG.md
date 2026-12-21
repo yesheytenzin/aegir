@@ -285,6 +285,44 @@ All notable changes to Aegir are documented here. Versions use
   pipeline/production-plan/migration docs, and conformance/trap/optimizer/
   diagnostic/tool/LSP/docs/unit/stage0-pin updates; deferred
   `deferred.slices_pointers` row removed.
+
+- Error-values slice (typed exceptions and extended Option/Result
+  combinators): the auto-imported prelude adds the non-generic `enum Error {
+  Message(str), Code(i64) }` and 13 zero-allocation generic combinators
+  (`option_map`, `option_and_then`, `option_or_else`, `option_unwrap_or_else`,
+  `option_ok_or`, `option_ok_or_else`, `result_map`, `result_map_err`,
+  `result_and_then`, `result_or_else`, `result_unwrap_or_else`, `result_ok`,
+  `result_err`). Generic functions may declare static `fn(T...) -> R`
+  parameters resolved at each call to a bare defined non-generic function name
+  (target identity is part of the instantiation cache key; parameters erase to
+  dummy `bool` ABI slots and calls lower to direct calls, with no runtime
+  function pointers, closures, or allocation; violations are `E0370`).
+  Statements `throw expr;` and `try { ... } catch (e) { ... }` carry typed
+  `Error` values across function calls via per-thread pending-exception state
+  with lexical inline cleanup (drops/defers in reverse scope order; `ensures`
+  skipped on throw; cleanup bodies may not throw or call `may_throw` functions,
+  `E0357`/`E0369`; non-`Error` operands and destructor throws are `E0369`).
+  Traps `R0001`–`R0014` remain uncatchable, and an uncaught exception at
+  `main` or a spawned-thread entry traps `R0015` (exit 101, no frame lines,
+  after cleanup; exceptions never cross `spawn`). Appended additive bytecode
+  v9 opcodes (`throw`, `exc_check`, `exc_take`, `zero`), runtime TLS
+  `RtException`/`rt_exc_*` helpers (ABI 5), VM/verifier/optimizer/analyzer
+  support (exception functions conservatively skipped by optimizer rewrites,
+  generic templates skipped by `lang verify` extraction),
+  native C emitter cleanup/unwind and spawn/main `R0015` wrappers, Python
+  reference interpreter, formatter/LSP/lint/package-IR walkers, tree-sitter
+  grammar/queries/corpus and editor syntaxes, grammar EBNF/spec sections
+  (§02.18, §03.22, §04.23, §05.18, runtime/diagnostics), feature matrix,
+  budgets (47 keywords, 92 productions, 85 compile diagnostics, 16 traps, 22
+  prelude items), error/reference/migration/bootstrap/RFC/complexity/pipeline
+  docs, and conformance/diagnostic/thread/trap tests are implemented.
+  `deferred.error_values` narrows to runtime function values/closures,
+  cross-thread exception propagation/backtraces, `?` on `Option`/custom
+  errors, and constraint-based conversion; the known limitation that
+  already-evaluated expression temporaries on the operand stack are not
+  destructed on exceptional unwind is documented in §03.22/§04.23. The
+  bootstrap subset continues to exclude error values; the stage0 source pin is
+  refreshed by the release pin update.
 - Deferred `compat_tooling` slice: versioned formatter configuration plus
   refreshed and additional editor packages.
   * **`lang.fmt.toml`:** a deterministic, strict line-oriented config subset

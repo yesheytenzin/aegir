@@ -613,6 +613,7 @@ static bool stmt_terminates(const Stmt *st) {
     case ST_BREAK:
     case ST_CONTINUE:
     case ST_GOTO:
+    case ST_THROW:
         return true;
     case ST_LABEL:
         return stmt_terminates(st->u.label_s.body);
@@ -841,6 +842,19 @@ static void lint_stmt(LintCtx *x, Stmt *st, bool control_body) {
         } else {
             lint_stmt(x, st->u.label_s.body, control_body);
         }
+        break;
+    case ST_THROW:
+        lint_expr(x, st->u.throw_s.value);
+        break;
+    case ST_TRY:
+        lint_stmt(x, st->u.try_s.body, false);
+        push_scope_l(x);
+        scope_add_l(x, st->u.try_s.catch_name);
+        (void)add_decl(x, st->u.try_s.catch_name,
+                       st->u.try_s.catch_slot,
+                       st->u.try_s.catch_name_offset);
+        lint_stmt(x, st->u.try_s.catch_body, false);
+        pop_scope_l(x);
         break;
     case ST_BREAK:
     case ST_CONTINUE:

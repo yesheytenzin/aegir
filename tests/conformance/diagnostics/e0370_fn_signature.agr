@@ -1,0 +1,7 @@
+// test: static function argument signature must match the fn parameter type
+// expect-error: E0370
+i32 bad(i64 x) { return x as i32; }
+i32 main() {
+    Option[i32] o = Option[i32]::Some(1);
+    return option_unwrap_or[i32](option_map[i32, i32](o, bad), 0);
+}

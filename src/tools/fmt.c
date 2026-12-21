@@ -405,6 +405,7 @@ static bool scan_tokens(const char *src, size_t len, FTokVec *out) {
                 char a = src[i];
                 char b = src[i + 1];
                 if ((a == '=' && (b == '=' || b == '>')) ||
+                    (a == '-' && b == '>') ||
                     (a == '!' && b == '=') ||
                     (a == '<' && (b == '=' || b == '<')) ||
                     (a == '>' && (b == '=' || b == '>')) ||
@@ -526,7 +527,7 @@ static bool fmt_paren_needs_space(const FTok *prev, bool prev_unary) {
     if (prev->kind == FK_WORD) {
         return tok_text_is(prev, "if") || tok_text_is(prev, "while") ||
                tok_text_is(prev, "for") || tok_text_is(prev, "match") ||
-               tok_text_is(prev, "return") ||
+               tok_text_is(prev, "return") || tok_text_is(prev, "catch") ||
                tok_text_is(prev, "requires") || tok_text_is(prev, "ensures") ||
                tok_text_is(prev, "invariant") ||
                tok_text_is(prev, "decreases");
@@ -681,7 +682,8 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                  tok_text_is(t, "["))) {
                 cont = true;
             }
-            if (t->kind == FK_WORD && tok_text_is(t, "else")) {
+            if (t->kind == FK_WORD &&
+                (tok_text_is(t, "else") || tok_text_is(t, "catch"))) {
                 oline_push(&line, t->s, t->len, true);
                 pending_close = false;
                 pending_do_close = false;

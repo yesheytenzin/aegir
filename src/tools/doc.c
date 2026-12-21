@@ -396,6 +396,19 @@ static void type_to_str(StrBuf *b, const TypeRef *tr) {
         if (tr->ref_mut) sb_puts(b, "mut ");
         if (tr->is_slice) sb_putc(b, '[');
     }
+    if (tr->is_fn) {
+        size_t i;
+        sb_puts(b, "fn(");
+        for (i = 0; i < tr->nfn_params; i++) {
+            if (i > 0) sb_puts(b, ", ");
+            type_to_str(b, &tr->fn_params[i]);
+        }
+        sb_puts(b, ") -> ");
+        if (tr->fn_ret != NULL) {
+            type_to_str(b, tr->fn_ret);
+        }
+        return;
+    }
     if (tr->is_named) {
         sb_putn(b, tr->name.data, tr->name.len);
         if (tr->ntype_args > 0) {

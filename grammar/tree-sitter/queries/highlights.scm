@@ -45,10 +45,11 @@
   "import" "for" "while" "loop" "do" "defer" "if" "else" "match" "struct" "enum" "extern"
   "spawn" "return" "break" "continue" "goto" "as" "mut" "requires" "ensures"
   "invariant" "decreases" "drop" "unchecked" "const" "global" "trait" "impl"
+  "fn" "throw" "try" "catch"
 ] @keyword
 
 [
   "+" "-" "*" "/" "%" "==" "!=" "<" "<=" ">" ">=" "&&" "||" "!"
   "~" "&" "|" "^" "<<" ">>" "=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^="
-  "<<=" ">>=" "=>" "?" ".."
+  "<<=" ">>=" "=>" "->" "?" ".."
 ] @operator

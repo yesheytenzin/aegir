@@ -2847,6 +2847,12 @@ static void exec_ensures_stmt(Verifier *v, FunctionDecl *fn, Stmt *st,
         return;
     case ST_LABEL:
         exec_ensures_stmt(v, fn, st->u.label_s.body, nslots, active, done);
+        break;
+    case ST_THROW:
+    case ST_TRY:
+        for (i = 0; i < active->n; i++) {
+            active->items[i].unsupported = true;
+        }
         return;
     case ST_EMPTY:
     case ST_CONST:
@@ -3190,6 +3196,12 @@ static void exec_loop_body_stmt(Verifier *v, FunctionDecl *fn, Stmt *st,
     case ST_LABEL:
         exec_loop_body_stmt(v, fn, st->u.label_s.body, nslots, active,
                             cont);
+        break;
+    case ST_THROW:
+    case ST_TRY:
+        for (i = 0; i < active->n; i++) {
+            active->items[i].unsupported = true;
+        }
         return;
     case ST_EMPTY:
     case ST_CONST:
@@ -4417,6 +4429,21 @@ static void walk_calls_stmt(ExtractCtx *x, FunctionDecl *caller,
     case ST_DEFER:
         walk_calls_stmt(x, caller, ent, active, st->u.defer_s.body);
         return;
+    case ST_THROW:
+        for (i = 0; i < active->n; i++) {
+            Outcome *s = &active->items[i];
+            SymVal tmp;
+            weval_expr(x, caller, ent, s, st->u.throw_s.value, &tmp);
+            state_invalidate_all(s, nslots);
+            s->unsupported = true;
+        }
+        return;
+    case ST_TRY:
+        for (i = 0; i < active->n; i++) {
+            state_invalidate_all(&active->items[i], nslots);
+            active->items[i].unsupported = true;
+        }
+        return;
     case ST_EMPTY:
     case ST_CONST:
         return;
@@ -5182,7 +5209,7 @@ int verify_run(const Program *prog, const SourceFile *src, const char *path,
         OutcomeList active;
         OutcomeList done;
         size_t ci;
-        if (fn->is_extern) {
+        if (fn->is_extern || fn->is_template || fn->body == NULL) {
             continue;
         }
         reset_verifier(&v);

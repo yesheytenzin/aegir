@@ -390,7 +390,7 @@ bad regex, and `--json` with `--emit`.
 | `0` | success (`check`/`build`/`verify`/tools with no findings/diffs/test failures, `version`/`--help`, `run` with `main & 0xFF == 0`) |
 | `1` | compile/lint/doc/fmt-check/test failure, verify failed/unknown/unjustified waiver, audit invalid/missing-waiver site, native `cc`/link failure, package manifest/resolution error |
 | `2` | CLI usage/environment error |
-| `101` | runtime trap `R0000`–`R0013` |
+| `101` | runtime trap `R0000`–`R0014` |
 | `0..255` | normal `lang run` completion (`main`'s `i32 & 0xFF`); distinguishable from errors by absence of diagnostic/trap stderr |
 
 ## Streams, diagnostics, and environment

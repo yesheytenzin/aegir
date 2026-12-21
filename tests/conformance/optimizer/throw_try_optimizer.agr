@@ -1,0 +1,27 @@
+// test: optimizer preserves typed exception propagation, drop/defer cleanup, and catch control flow
+// expect: drop 2
+// expect: caught 2
+// expect: drop 0
+// expect: 10
+struct Res { i32 id; }
+drop Res { print_str("drop "); print_i32(self.id); print_nl(); }
+i32 boom(i32 x) {
+    Res _r = Res { id: x };
+    if (x > 0) {
+        throw Error::Code(x as i64);
+    }
+    return 10;
+}
+i32 main() {
+    try {
+        i32 a = boom(2);
+        print_i32(a); print_nl();
+    } catch (e) {
+        match (e) {
+            Error::Message(_m) => { print_str("unexpected"); }
+            Error::Code(c) => { print_str("caught "); print_i64(c); print_nl(); }
+        }
+    }
+    print_i32(boom(0)); print_nl();
+    return 0;
+}

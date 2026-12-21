@@ -122,11 +122,11 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   [`docs/reference/stdlib/`](docs/reference/stdlib/index.md), and executable
   doc examples. `os_channel_*` wrappers are deprecated in favor of `chan_*`
   (`W0200`, `lang fix --rule deprecated-item`) but remain accepted in M5.
-* **Diagnostics:** 82 compile codes (`E0000`–`E0367`), 14 traps
-  (`R0000`–`R0013`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
+* **Diagnostics:** 85 compile codes (`E0000`–`E0370`), 16 traps
+  (`R0000`–`R0015`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
   registered in [`spec/diagnostics.md`](spec/diagnostics.md) with entries in
   [`docs/reference/errors.md`](docs/reference/errors.md). Bytecode/IR version
-  is **8**; runtime ABI is **5**.
+  is **9**; runtime ABI is **5**.
 
 ## Tooling
 
@@ -270,15 +270,18 @@ coverage matrix are in [`docs/internals/unsafe-audit.md`](docs/internals/unsafe-
 
 ## Deferred beyond M5
 
-Reference fields/payloads and aggregate reference
-storage, exceptions, refinement types, pointer/string/slice-mapped/callback FFI,
+Runtime function pointers/closures, cross-thread exception propagation and
+structured exception backtraces, `?` on `Option`/custom error types,
+constraint-based error conversion, printf-style string format macros,
+refinement types, pointer/string/slice-mapped/callback FFI,
 associated types, higher-kinded generics, generic traits, trait
 objects/dynamic dispatch, inherent methods (slices/raw pointers/dynamic array
 literals, static-dispatch traits, implementations, bounds, supertraits,
-generic methods, and method calls are accepted; runtime-initialized/non-scalar/
-reference mutable globals with deterministic ordering, drop cleanup, restricted
-single-thread borrows/aliases, and generic/contract-bearing prototypes are
-accepted), generic concurrency payloads/async/select, hosted registry
+generic methods, method calls, stored references in fields/payloads/arrays/
+generic aggregates, runtime-initialized/non-scalar/reference mutable globals
+with deterministic ordering, drop cleanup, restricted single-thread borrows/
+aliases, and generic/contract-bearing prototypes are accepted), generic
+concurrency payloads/async/select, hosted registry
 protocol/module privacy, **full-language self-hosting/host-compiler removal**
 (the M5 bootstrap subset compiler is real and fixpoint-verified; see
 `spec/bootstrap.md`), LLVM/direct native backends, and LTO/PGO remain explicitly

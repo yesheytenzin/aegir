@@ -638,10 +638,10 @@ i64 struct_drop_fn(&mut StructTab st, i64 tyid) {
     return slot_load[i64](st.drop_fn, si);
 }
 
-void struct_set_drop_fn(&mut StructTab st, i64 tyid, i64 fn) {
+void struct_set_drop_fn(&mut StructTab st, i64 tyid, i64 fnid) {
     i64 si = struct_idx_by_ty(st, tyid);
     if (si >= 0) {
-        slot_store[i64](st.drop_fn, si, fn);
+        slot_store[i64](st.drop_fn, si, fnid);
     }
 }
 

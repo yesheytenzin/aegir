@@ -153,6 +153,23 @@ optimizer passes never reorder or leave unordered sibling copies of them.
 Hidden `init_index`/`fini_index` functions are ordinary void/direct-call
 functions (internal names `__ag_init`/`__ag_fini`) executed before/after
 `main`; if absent they are `UINT32_MAX`.
+pushes the global's declared scalar type) and `global_store` (operand = global
+index, imm = 0; pops the global's declared scalar type). Both execute
+sequentially consistent atomic load/store on shared synchronized storage; the
+verifier checks the global index/type and operand stack type, and optimizer
+passes never reorder or leave unordered sibling copies of them. Error-value
+extensions append four opcodes to bytecode v9 without a further version bump: `throw` (operand = `Error` TypeId, imm = 0; pops an `Error`
+enum value and records it in the current thread's pending-exception state),
+`exc_check` (operand = byte offset of the function's exception epilogue, imm =
+0; branches there when the current thread has a pending exception and falls
+through with an empty stack otherwise), `exc_take` (operand = destination
+local slot, imm = `Error` TypeId; moves and clears the pending exception into
+the local for a catch binding), and `zero` (operand = TypeId, imm = 0; pushes a
+canonical zero value of that type, used only to keep the exceptional return
+stack well-typed before a function returns with a pending exception). Static
+`fn` parameters are not an opcode or runtime value: sema erases each one to a
+`bool` parameter/slot carrying a dummy `false`, and calls through it lower to
+a direct `call` to the resolved target function.
 All concurrency operations are lowered as `call_builtin` with the §03.2
 builtin IDs. Contract checks are lowered from clauses with hidden local slots
 for `old(param)` entry snapshots, `result`, and loop `decreases` previous/temp
@@ -174,6 +191,10 @@ values; hidden slots never appear in source syntax. The verifier validates:
   (defined void function, matching argument count/types, no reference or
   `Thread` parameters), and reference/`&mut` requirements for dereference and
   field stores;
+* `throw`/`exc_take` `Error` TypeId validity and `Error` operand types,
+  `exc_check` target offset bounds/instruction boundary, `zero` TypeId
+  validity (including allowed zero values), and exception-only CFG edges that
+  keep the stack empty at the handler label;
 * decoder bounds/limits on arbitrary byte input (counts validated against
   remaining input, string/name limits, trailing-byte rejection).
 
@@ -277,7 +298,13 @@ function, and no artifact is emitted.
    module order and counts describe the final verified module.
 
 Contracts remain runtime-checked in all engines; proof-backed elision above
-does not remove `BC_CONTRACT_CHECK`. Expensive passes such as loop-invariant
+does not remove `BC_CONTRACT_CHECK`. Functions whose code contains any of the
+exception opcodes `throw`/`exc_check`/`exc_take`/`zero` are conservatively
+excluded from proof-backed analysis and from peephole/local-copy/constant
+folding, dead-code removal, and small-function inlining; they remain verified
+as lowered and execute unchanged so pending-exception branches and cleanup
+ordering are never reordered or eliminated. This is a deliberate soundness
+slice (non-exception functions keep full optimization). Expensive passes such as loop-invariant
 code motion, cross-function inlining beyond the small-function threshold,
 SSA-based global value numbering, auto-vectorization, and slot-capacity
 elision across aggregate alias state are deferred; the host C compiler
@@ -309,7 +336,7 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
   `R0008 loop invariant failed`, `R0009 decreases violation`,
   `R0010 array index out of bounds`, `R0011 string index out of bounds`,
   `R0012 assertion failed`, `R0013 allocation failed`,
-  `R0014 null pointer dereference`. Generated C
+  `R0014 null pointer dereference`, `R0015 uncaught exception`. Generated C
   emits trap-frame tracking when `-O0` is selected or `--trap-frames` is
   passed: `rt_frame_enter(func, file)` on activation entry, `rt_set_loc(line,
   col)` before potentially trapping instructions/calls, and
@@ -319,6 +346,24 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
   its own TLS frame stack (`rt_call_depth`, max 1024) and reports its
   innermost 32 frames, with a `... N more frames` truncation marker when
   deeper.
+* **Typed exception state:** `RtException` (`uint32_t tag`, `const uint8_t
+  *str`, `uint32_t str_len`, `int64_t i64`) is stored in `_Thread_local`
+  `rt_exception`/`rt_exception_pending` with additive helpers
+  `rt_exc_throw_str(tag, ptr, len)`, `rt_exc_throw_i64(tag, value)`,
+  `rt_exc_take()`, `rt_exc_clear()`, and `rt_exc_pending()` in runtime ABI 5
+  (no existing layout changes). Lowering emits `exc_check` after calls to
+  statically `may_throw` functions; a pending exception propagates by the
+  callee returning with empty/zeroed result slots and the caller branching to
+  its inline cleanup handler (dropping scoped locals/params in reverse order,
+  running `defer`s, clearing drop flags, then continuing to the innermost
+  enclosing catch label or function exit). A `try`/`catch` takes the pending
+  value into the catch binding via `rt_exc_take`, clearing the pending flag.
+  At `main`'s C wrapper and each spawn trampoline, a still-pending exception
+  after the generated function returns calls `rt_trap(RT_TRAP_R0015)`; all
+  lexical cleanup has already completed so the report has no frame lines.
+  A spawned thread's state is independent: a parent `try` never catches a
+  child thread's exception, and the child's uncaught exception traps only that
+  thread's process via `R0015`.
 * **Checked arithmetic:** generated C calls inline `rt_add_i32`, `rt_sub_i32`,
   `rt_mul_i32`, `rt_div_i32`, `rt_mod_i32`, `rt_neg_i32` and 64-bit variants,
   unsigned `rt_div_*`/`rt_mod_*`, shift helpers `rt_shl_i32`/`rt_shr_i32`
@@ -459,7 +504,10 @@ remain bounded by §01.9 limits.
   IR/C snapshots (`tests/golden`), optimizer equivalence and trap-preservation
   differential tests (`tests/optimizer`), deterministic random-program property
   tests (`tests/properties`), `lang verify` conformance annotations
-  (`tests/verify`), the security regression suite (`tests/security`), and the
+  (`tests/verify`), the security regression suite (`tests/security`),
+  error-value conformance/diagnostic/parity tests
+  (`tests/conformance/errors/`, `tests/conformance/m5/combinators.agr`,
+  `tests/conformance/diagnostics/e0360_*.agr`, `e0361_*.agr`), and the
   debug/gdb line-mapping test (`tests/debug`).
 * `make optimizer-test` runs
   `tests/optimizer/run-optimizer-tests.sh` over all
@@ -546,11 +594,15 @@ model, TCB, and audit scope.
 
 ## §12.10 Production safety extensions
 
-* **Bytecode/IR:** `?` propagation and `drop` destruction lower entirely to
-  existing verified opcodes (`BC_ENUM_TAG`/`BC_ENUM_PAYLOAD`/`BC_ENUM_NEW`/
+* **Bytecode/IR:** `?` propagation and `drop` destruction lower to existing
+  verified opcodes (`BC_ENUM_TAG`/`BC_ENUM_PAYLOAD`/`BC_ENUM_NEW`/
   `BC_JMP_IF_*`/`BC_RETURN_VALUE` and guarded `BC_CALL` drops with hidden
-  `bool` locals); there is no bytecode version bump and the verifier/optimizer
-  treat the lowered code as ordinary verified code. Exported functions are
+  `bool` locals). Static `fn` parameters are erased at sema to dummy `bool`
+  runtime parameters and calls lower to direct verified `call` instructions.
+  Typed exceptions append `throw`/`exc_check`/`exc_take`/`zero` (bytecode v9
+  remains, additive) with inline cleanup handlers emitted during lowering and
+  verified by the stack checker; exception-containing functions are excluded
+  from optimizer rewrites (§12.3). Exported functions are
   ordinary defined functions with `BC_FUNC_EXPORT` affecting only C emission
   (external linkage/exact symbol); VM/reference execution ignores the flag.
 * **Unsafe boundary and audit:** `unchecked` is an explicit annotated
@@ -565,7 +617,13 @@ model, TCB, and audit scope.
   -Werror`.
 * **Reference parity:** the Python reference interpreter implements `?`,
   moves/drop flags, field move-out, `drop` declarations, `@repr(c)` field
-  validation, `unchecked` annotations, exported function bodies, and the
+  validation, `unchecked` annotations, exported function bodies, the
   lexical-origin/borrow/capability checks for references stored in struct
-  fields/enum payloads/reference arrays/generic aggregates so VM, reference,
-  and native outputs agree for all conformance tests.
+  fields/enum payloads/reference arrays/generic aggregates, static `fn`
+  parameters and the prelude combinators, and typed `throw`/`try`/`catch` with
+  the same cleanup/unwinding ordering and `R0015` thread boundaries so VM,
+  reference, and native outputs agree for all conformance tests.
+  Exception temporaries already evaluated onto the operand stack (e.g. a
+  drop-managed call argument before a later throwing call) are discarded
+  without running their destructor on exceptional unwind; scoped locals,
+  parameters, `defer` blocks, and drops run in the documented order.

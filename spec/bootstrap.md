@@ -105,13 +105,16 @@ subset**:
   rejects valid attributes with a subset-only `E0351`), bitwise/shift
   operators, closures/lambdas, `export` definitions, `loop`/`do ... while`
   statements, loop labels and labeled `break`/`continue`, `defer` statements,
-  `for` loop contracts (`invariant`/`decreases` on `for`), non-extern
-  prototypes and explicit `global NAME: Type = expr;` declarations (host-only;
-  bootstrap rejects them), static-dispatch traits/implementations/bounds/
-  method calls (`trait`/`impl` keywords, `Self` methods, generic bounds,
-  coherence, E0362–E0367; host-only and rejected by the subset), `goto` and general statement labels (host-only;
-  bootstrap reserves `goto` and rejects `goto`/general labels subset-only),
-  and host-side tooling (`lang verify`, `fmt`,
+  `for` loop contracts (`invariant`/`decreases` on `for`), static-dispatch
+  traits/implementations/bounds/method calls (`trait`/`impl` keywords, `Self`
+  methods, generic bounds, coherence, E0362–E0367; host-only and rejected by
+  the subset), static `fn(T...) -> R` parameter types and their prelude
+  Option/Result combinators, typed `throw`/`try`/`catch` exceptions with the
+  prelude `Error` enum and `R0015` (host-only), non-extern prototypes and
+  explicit `global NAME: Type = expr;` declarations (host-only; bootstrap
+  rejects them), `goto` and general statement labels (host-only; bootstrap
+  reserves `goto` and rejects `goto`/general labels subset-only), and
+  host-side tooling (`lang verify`, `fmt`,
   `lint`, `doc`, `test`, `lsp`, package commands). Package diagnostics
   `E0345`/`E0346` are host package-command codes with no manifest/package
   resolution in `langc`, so they are not applicable to the bootstrap CLI. The
@@ -195,7 +198,9 @@ and `slot_load`/`slot_store` type-argument count; `E0340` covers direct and
 transitive import cycles and the import depth limit; `E0347` covers reserved
 keyword identifiers; `E0348` covers type-checked `?` operands (valid
 `Result` propagation remains outside the subset); `E0351` covers host
-attribute validation and subset-only rejection of valid attributes.
+attribute validation and subset-only rejection of valid attributes. Error-value
+codes `E0369`/`E0370` and trap `R0015` are host-only with the error-value
+surface absent from the subset.
 `tests/bootstrap/cases/bad_*.agr` carry
 `// bootstrap-expect-error: E####`, `// bootstrap-expect-span: L:C`, and
 `// bootstrap-expect-message: <base message>` directives; `make selfhost-test`
@@ -218,8 +223,10 @@ types (`Option`/`Result`, including valid `?` propagation and the enclosing-
 return `E0348` paths), module/block constants (`const`, subset-only `E0204`;
 host `E0352`), match extensions (`E0356` and non-variant match patterns),
 float literals/operators (`E0353` and float operand/cast checks), string
-indexing/ordering (`E0344`/`E0314` subset-only), and `loop`/`do` statements and
-labels (subset-only `E0201`). Package codes `E0345`/`E0346` are not applicable
+indexing/ordering (`E0344`/`E0314` subset-only), `loop`/`do` statements and
+labels (subset-only `E0201`), and error values (`fn` type parameters, typed
+`throw`/`try`/`catch`/`Error`, prelude combinators, `E0369`, `E0370`, and
+`R0015`). Package codes `E0345`/`E0346` are not applicable
 to `langc` (no package manifest or resolver). Some spans remain approximated
 at the enclosing token where the bootstrap AST does not retain finer
 provenance (for example a duplicate match-arm binding is reported at the arm
@@ -243,7 +250,7 @@ Phase 4 status against these criteria (2026-12-19 production track):
 
 | Criterion | Status | Evidence |
 |---|---|---|
-| 1. All accepted spec features | Not met | Generics/type parameters (including prelude `Option`/`Result` and valid `?` propagation), reference fields/payloads or aggregate reference storage (accepted by the host under §07.2), module/block constants, floats, match extensions, string interpolation/format specifiers, inhabited recursive aggregates, and new loop forms (`loop`/`do`, labeled jumps, `defer`, `for` contracts) as well as `goto`/general statement labels are absent in `bootstrap/`. Reference locals, non-escaping reference returns, borrow/lifetime conflict checks, move-state checks (`E0401`–`E0408`), missing-return/function-name/cycle/generic-syntax/removed-syntax/error-propagation/attribute diagnostics (`E0312`, `E0316`, `E0340`, `E0342`, `E0347`, `E0348` non-Result path, `E0351`), and host-accepts subset rejections for new features are implemented with host code/span/base-message parity; diagnostic parity for the implemented subset is enforced by 92 negative cases. Host-only diagnostic features (JSON/colors/fixes/warnings, exact detail wording) remain absent. Contracts, enums/`match`, `extern "C"`, `spawn`/`Thread`, compound assignment, drop/unchecked, reference locals/returns/borrows, and scalar literal range parity are implemented and parity-tested. |
+| 1. All accepted spec features | Not met | Generics/type parameters (including prelude `Option`/`Result` and valid `?` propagation), reference fields/payloads or aggregate reference storage (accepted by the host under §07.2), module/block constants, floats, match extensions, string interpolation/format specifiers, inhabited recursive aggregates, error values (`fn` static parameters, typed `throw`/`try`/`catch`/`Error`, prelude combinators, `E0369`/`E0370`/`R0015`), and new loop forms (`loop`/`do`, labeled jumps, `defer`, `for` contracts) as well as `goto`/general statement labels are absent in `bootstrap/`. Reference locals, non-escaping reference returns, borrow/lifetime conflict checks, move-state checks (`E0401`–`E0408`), missing-return/function-name/cycle/generic-syntax/removed-syntax/error-propagation/attribute diagnostics (`E0312`, `E0316`, `E0340`, `E0342`, `E0347`, `E0348` non-Result path, `E0351`), and host-accepts subset rejections for new features are implemented with host code/span/base-message parity; diagnostic parity for the implemented subset is enforced by 92 negative cases. Host-only diagnostic features (JSON/colors/fixes/warnings, exact detail wording) remain absent. Contracts, enums/`match`, `extern "C"`, `spawn`/`Thread`, compound assignment, drop/unchecked, reference locals/returns/borrows, and scalar literal range parity are implemented and parity-tested. |
 | 2. Full conformance/tooling parity | Not met | `make selfhost-test` covers subset parity incl. contracts, enums/match, spawn, extern interop, drop/unchecked, compound assignment, reference locals/returns, borrow and move conflicts, literal ranges, trap codes, negative rejection with host diagnostic code/span/base-message parity, determinism, and dual stdlib (`io`/`testing`/`os`); full conformance corpus, `lang verify`, `fmt`/`lint`/`doc`/`test`/`lsp`, package commands, and full stdlib (`core`/`math`/`text`/`collections`) remain host-only. |
 | 3. Reproducible bootstrap from pinned stage0 | Partial | Source pin verification, stage1/stage2/stage3 byte-identical C and binaries, and offline bootstrap from a release tarball are enforced; the build still compiles `src/` to produce the pinned stage0 host compiler. |
 | 4. Two releases built only by self-hosted compiler | Not met | Releases are still built by the host compiler; no self-built release has shipped. |
@@ -258,7 +265,8 @@ base.
 Full-language self-hosting (generics/prelude/collections and valid `?`
 propagation, bootstrap-subset reference fields/payloads and aggregate
 reference storage that the host accepts under §07.2, module/block constants,
-floats, match extensions, valid `@repr(c)` attribute
+floats, match extensions, error values (`fn` static parameters, typed
+`throw`/`try`/`catch`, and prelude combinators), valid `@repr(c)` attribute
 acceptance, host-only diagnostic features such as JSON/fixes/warnings and exact
 detail wording, full tooling parity, tools/LSP/verify on stage1/stage2),
 removing the C host compiler, LLVM/direct machine code backends, LTO/PGO, and

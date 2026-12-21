@@ -464,6 +464,20 @@ else
     fail fmt-bitwise-idempotent-same "$(cat "$TMP/bitwise.agr")"
 fi
 check_rc fmt-bitwise-clean 0 "$LANG_BIN" fmt --check "$TMP/bitwise.agr"
+printf 'i32 inc(i32 x){return x+1;}\nOption[i32] keep[T](Option[T] o,fn(T)->i32 f){return Option[i32]::None;}\ni32 main(){Option[i32] o=Option[i32]::Some(4);print_i32(option_unwrap_or[i32](option_map[i32,i32](o,inc),0));print_nl();try{throw Error::Code(7);}catch(e){print_i64(7);print_nl();}return 0;}\n' > "$TMP/errors.agr"
+check_rc fmt-errors 0 "$LANG_BIN" fmt "$TMP/errors.agr"
+cp "$TMP/errors.agr" "$TMP/errors1.agr"
+check_rc fmt-errors-idempotent 0 "$LANG_BIN" fmt "$TMP/errors.agr"
+if cmp -s "$TMP/errors.agr" "$TMP/errors1.agr" && \
+   grep -q 'fn(T) -> i32 f' "$TMP/errors.agr" && \
+   grep -q 'throw Error::Code(7);' "$TMP/errors.agr" && \
+   grep -q 'catch (e)' "$TMP/errors.agr"; then
+    pass fmt-errors-arrow
+else
+    fail fmt-errors-arrow "$(cat "$TMP/errors.agr")"
+fi
+check_rc fmt-errors-check-clean 0 "$LANG_BIN" fmt --check "$TMP/errors.agr"
+check_rc fmt-errors-check-compiles 0 "$LANG_BIN" check "$TMP/errors.agr"
 printf 'i32 main(){f32 a=1.5e2;f64 b=1_000.25;f64 c=-b/a;print_f64(c);print_nl();return 0;}\n' > "$TMP/float.agr"
 check_rc fmt-float 0 "$LANG_BIN" fmt "$TMP/float.agr"
 cp "$TMP/float.agr" "$TMP/float1.agr"

@@ -121,6 +121,7 @@ struct TypeRef {
     bool ptr_mut;
     bool is_named;
     bool is_array;
+    bool is_fn;
     uint32_t array_len;
     TypeKind builtin;
     Ident name;
@@ -128,6 +129,9 @@ struct TypeRef {
     Span base_span; /* token of the base type name/keyword */
     TypeRef *type_args; /* generic arguments in [] (values) */
     size_t ntype_args;
+    TypeRef *fn_params; /* static function parameter types */
+    size_t nfn_params;
+    TypeRef *fn_ret;     /* static function return type */
     TypeId resolved;
 };
 
@@ -246,6 +250,8 @@ struct Expr {
     bool moved_out;
     bool is_const;
     bool is_global;
+    bool is_fn_ref;
+    uint32_t fn_ref_target;
     uint32_t global_index;
     ConstDecl *const_ref;
     ConstKind const_kind;
@@ -419,7 +425,9 @@ typedef enum StmtKind {
     ST_DO_WHILE,
     ST_DEFER,
     ST_LABEL,
-    ST_GOTO
+    ST_GOTO,
+    ST_THROW,
+    ST_TRY
 } StmtKind;
 
 typedef enum PatternKind {
@@ -574,12 +582,26 @@ struct Stmt {
             size_t kw_offset;
             uint32_t label_id;
         } goto_s;
+        struct {
+            Expr *value;
+            size_t kw_offset;
+        } throw_s;
+        struct {
+            Stmt *body;
+            Ident catch_name;
+            Stmt *catch_body;
+            size_t kw_offset;
+            size_t catch_name_offset;
+            uint32_t catch_slot;
+        } try_s;
     } u;
 };
 
 typedef struct Param {
     TypeRef type;
     Ident name;
+    bool is_fn_param;
+    struct FunctionDecl *fn_target;
 } Param;
 
 typedef struct FieldDecl {
@@ -675,6 +697,7 @@ typedef struct FunctionDecl {
     Ident drop_type_name;
     size_t drop_type_offset;
     uint32_t *param_drop_flags; /* hidden drop flag slots per param */
+    bool may_throw;             /* may propagate a catchable exception */
 } FunctionDecl;
 
 struct TraitDecl {

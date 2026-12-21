@@ -323,6 +323,8 @@ The predicate `guarantees_return(S)` for a statement `S` is defined exactly as:
 | Statement `S` | `guarantees_return(S)` |
 |---|---|
 | `return expression;` | **true** |
+| `throw e;` | **true** (always transfers control) |
+| `try { B } catch (e) { C }` | **true** iff `guarantees_return(B)` and `guarantees_return(C)` are both true |
 | `Block { items... }` | **true** iff at least one block item `S_i` in the block has `guarantees_return(S_i) == true` |
 | `if (c) T else E` | **true** iff both `T` and `E` exist and `guarantees_return(T)` and `guarantees_return(E)` are true |
 | `if (c) T` (no `else`) | **false** |
@@ -633,14 +635,16 @@ are required (a local declaration directly as the defer body is `E0204`).
   that unwinding do NOT run. Traps are never catchable or unwound in Aegir.
 * **Restrictions and diagnostics (`E0357`):**
   * A deferred body MUST NOT transfer control out of itself: `return`,
-    `?`, `break`/`continue` targeting a loop outside the deferred body, or
-    any `goto` is `E0357` at the control-transfer keyword (`return`/
-    `break`/`continue`/`goto`) or at the `?` token. `break`/`continue` that
-    target a loop wholly defined inside the deferred body are allowed (for
-    example a `while` loop inside `defer { ... }`); `goto` is rejected
-    everywhere in a deferred body because deferred bodies are lowered at
-    multiple exit sites, and normal fall-through of the deferred body simply
-    completes the deferred action.
+    `?`, `throw`, `try`/`catch`, `break`/`continue` targeting a loop outside
+    the deferred body, or any `goto` is `E0357` at the control-transfer keyword
+    (`return`/`break`/`continue`/`goto`/`throw`/`try`) or at the `?` token.
+    `break`/`continue` that target a loop wholly defined inside the deferred
+    body are allowed (for example a `while` loop inside `defer { ... }`);
+    `goto` is rejected everywhere in a deferred body because deferred bodies
+    are lowered at multiple exit sites, and normal fall-through of the deferred
+    body simply completes the deferred action. Calling a `may_throw` function
+    from a deferred body is also rejected (`E0369` at the callee, §05.18),
+    keeping deferred cleanup non-throwing.
   * Because deferred bodies run later, a deferred body MUST NOT reference
     (read, assign, borrow, move, or pass) a non-Copy local variable or
     parameter declared outside the deferred body (structs/enums and other
@@ -739,3 +743,61 @@ header (`§05.8`). Labels are contextual identifiers `label` written
 * **Bootstrap subset:** `goto` and general statement labels are excluded from
   `bootstrap/` (`spec/bootstrap.md` §19): the bootstrap lexer reserves `goto`
   and the parser rejects `goto`/general labels as outside the subset.
+
+### `throw` and `try`/`catch` statements
+
+`throw expression;` and `try { ... } catch (name) { ... }` are explicit typed
+exception statements over the prelude `Error` enum (§03.22, §02.18).
+
+* **`throw e;`** evaluates `e` once to an `Error` value and transfers it as
+  the thread's pending exception; it never continues to the next statement.
+  It consumes a variable operand under ordinary move rules
+  (`E0401`/`E0402` apply). A non-`Error` operand is `E0369` at the operand.
+  `throw` is a terminator for guaranteed return (§05.10) and unreachable-code
+  analysis (statements after it in the same block are still parsed/checked
+  but never execute).
+* **`try { B } catch (e) { C }`** executes `B`. If `B` (or any call transitively
+  invoked from `B`) executes `throw`, unwinding:
+  1. discards in-flight operand/dynamic expression state for the unwound
+     frames;
+  2. runs every deferred body and drop-managed local/parameter destructor in
+     scopes exited between the throw point and the `try` boundary (and, for
+     propagation past the function, all remaining scopes up to the function
+     body) in reverse registration order, innermost scope first (§07.9,
+     §05.17); `ensures` clauses of exited functions are NOT run on exceptional
+     exit;
+  3. binds the thrown `Error` by value to `e` in a fresh catch-block scope
+     (the catch body may move `e`, match it, or rethrow it);
+  4. executes `C`. After `C` completes normally, execution continues after the
+     `try` statement. No catch runs when `B` completes normally or transfers
+     control with `return`/`break`/`continue`/`?` (those run normal cleanup).
+* **Nesting and loops.** A throw targets the innermost lexically enclosing
+  `try` in the same function; otherwise it unwinds the current function to
+  its caller (after scoped cleanup) and continues searching callers' active
+  `try` scopes. A `try` may appear inside loops, branches, blocks, and match
+  arms; a caught throw returns control to the containing loop (a `continue`
+  or `break` inside the try body still transfers normally after cleanup). A
+  throw in a catch body propagates to an outer `try` or function boundary.
+* **Calling a throwing function.** A function is statically `may_throw` if
+  it contains `throw` anywhere or calls a `may_throw` function (conservative:
+  a throw fully handled by an inner `try` still marks the enclosing function
+  for propagation checks, though it returns normally). Every call to such a
+  function checks pending-exception state immediately after return; no other
+  opcode/trap is catchable.
+* **Cleanup must not throw.** `throw`/`try` statements are rejected inside
+  `defer` bodies (`E0357` at their keyword) and destructor bodies (`E0369` at
+  the statement keyword); additionally, a `defer` or `drop` body may not call
+  a `may_throw` function (`E0369` at the callee). This makes cleanup total;
+  contract expressions already reject calls (`E0333`).
+* **Function boundaries and threads.** An exception never crosses a thread
+  (`spawn`) boundary: each thread has independent exception state. If no
+  matching `try` catches an exception before it leaves `main` or a spawned
+  thread entry, all scoped cleanup runs and the runtime emits the
+  `R0015` trap (`runtime error[R0015]: uncaught exception`, exit 101, §08.2)
+  with no frame lines. A parent thread's `try` does not catch a child
+  thread's uncaught exception; the process traps `R0015` as for any worker
+  trap.
+* **Traps are not exceptions.** `assert`, arithmetic/division/shift traps,
+  bounds/string/allocation traps, contract traps (`R0006`–`R0009`), and
+  recursion depth remain uncatchable process-aborting traps; they do not run
+  pending `defer`/drop cleanup. Only explicit `throw` values are caught.

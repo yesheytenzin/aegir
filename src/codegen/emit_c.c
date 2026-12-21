@@ -253,6 +253,71 @@ static void emit_slot(Buf *b, uint32_t idx, const BcModule *mod, TypeId id) {
     }
 }
 
+static void emit_zero_slot(Buf *b, uint32_t idx, const BcModule *mod,
+                           TypeId id) {
+    TypeKind k;
+    if ((size_t)id >= (size_t)mod->ntypes) {
+        buf_str(b, "0");
+        return;
+    }
+    k = (TypeKind)mod->types[id].kind;
+    switch (k) {
+    case TY_BOOL:
+        buf_fmt(b, "ag_s[%u].b = false;", (unsigned)idx);
+        break;
+    case TY_I32:
+        buf_fmt(b, "ag_s[%u].i32 = 0;", (unsigned)idx);
+        break;
+    case TY_I64:
+        buf_fmt(b, "ag_s[%u].i64 = INT64_C(0);", (unsigned)idx);
+        break;
+    case TY_U32:
+        buf_fmt(b, "ag_s[%u].u32 = 0u;", (unsigned)idx);
+        break;
+    case TY_U64:
+        buf_fmt(b, "ag_s[%u].u64 = UINT64_C(0);", (unsigned)idx);
+        break;
+    case TY_F32:
+        buf_fmt(b, "ag_s[%u].f32 = 0.0f;", (unsigned)idx);
+        break;
+    case TY_F64:
+        buf_fmt(b, "ag_s[%u].f64 = 0.0;", (unsigned)idx);
+        break;
+    case TY_STR:
+        buf_fmt(b, "ag_s[%u].str.ptr = NULL; ag_s[%u].str.len = 0u;",
+                (unsigned)idx, (unsigned)idx);
+        break;
+    case TY_CHAN:
+        buf_fmt(b, "ag_s[%u].chan = NULL;", (unsigned)idx);
+        break;
+    case TY_MUTEX:
+        buf_fmt(b, "ag_s[%u].mutex = NULL;", (unsigned)idx);
+        break;
+    case TY_ATOMIC:
+        buf_fmt(b, "ag_s[%u].atomic = NULL;", (unsigned)idx);
+        break;
+    case TY_THREAD:
+        buf_fmt(b, "ag_s[%u].thread = NULL;", (unsigned)idx);
+        break;
+    case TY_BUF:
+        buf_fmt(b, "ag_s[%u].buf = NULL;", (unsigned)idx);
+        break;
+    case TY_STRUCT:
+    case TY_ENUM:
+    case TY_ARRAY:
+        buf_fmt(b, "ag_s[%u].a%u = (ag_ty_%u){0};", (unsigned)idx,
+                (unsigned)id, (unsigned)id);
+        break;
+    case TY_REF_SHARED:
+    case TY_REF_MUT:
+        buf_fmt(b, "ag_s[%u].ptr = NULL;", (unsigned)idx);
+        break;
+    default:
+        buf_fmt(b, "ag_s[%u].ptr = NULL;", (unsigned)idx);
+        break;
+    }
+}
+
 static bool is_ref_kind(const BcModule *mod, TypeId id) {
     if ((size_t)id >= (size_t)mod->ntypes) {
         return false;
@@ -465,6 +530,17 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
         } else if (op == BC_RETURN_VOID || op == BC_TRAP_INTERNAL) {
             net = 0;
             *out_terminal = true;
+        } else if (op == BC_THROW) {
+            net = -1;
+        } else if (op == BC_EXC_CHECK) {
+            *out_jump = true;
+            *out_cond = true;
+            *out_target = ins->operand;
+            net = 0;
+        } else if (op == BC_EXC_TAKE) {
+            net = 0;
+        } else if (op == BC_ZERO) {
+            net = 1;
         } else {
             return false;
         }
@@ -554,7 +630,8 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
             out->edge_target[target] = true;
             if (!out->reachable[target]) {
                 out->reachable[target] = true;
-                out->depth[target] = after;
+                out->depth[target] =
+                    (BcOp)fn->code[cur].op == BC_EXC_CHECK ? 0 : after;
                 queue[qtail++] = target;
             }
         }
@@ -650,6 +727,7 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
             bool terminal = false;
             bool jump = false;
             bool cond = false;
+            bool reset_target = false;
             uint32_t target = 0;
             uint32_t k;
             if (d > 0) {
@@ -977,6 +1055,25 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
                 terminal = true;
             } else if (op == BC_RETURN_VOID || op == BC_TRAP_INTERNAL) {
                 terminal = true;
+            } else if (op == BC_THROW) {
+                if (nd < 1) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                if (scratch[nd - 1] != (TypeId)ins.operand) {
+                    free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "throw operand type mismatch";
+                    return false;
+                }
+                nd--;
+            } else if (op == BC_EXC_CHECK) {
+                jump = true;
+                cond = true;
+                reset_target = true;
+                target = ins.operand;
+            } else if (op == BC_EXC_TAKE) {
+                /* no operand stack effect */
+            } else if (op == BC_ZERO) {
+                scratch[nd++] = (TypeId)ins.operand;
             } else {
                 free(scratch); free(next); free(queue2);
                 analysis_free(out); *err = "unknown opcode during typed analysis";
@@ -988,7 +1085,17 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
                 jump = true; cond = true; target = ins.operand;
             }
             if (jump) {
-                if (out->depth[target] < 0) {
+                if (reset_target) {
+                    if (out->depth[target] < 0) {
+                        out->depth[target] = 0;
+                        queue2[t++] = target;
+                    } else if (out->depth[target] != 0) {
+                        free(scratch); free(next); free(queue2);
+                        analysis_free(out);
+                        *err = "inconsistent exception handler depth";
+                        return false;
+                    }
+                } else if (out->depth[target] < 0) {
                     out->depth[target] = nd;
                     if (nd > 0) {
                         memcpy(&out->types[(size_t)target * md], scratch,
@@ -1574,7 +1681,9 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             }
         }
         buf_str(b, ");\n");
-        buf_str(b, "    rt_free(ag_a);\n}\n\n");
+        buf_str(b, "    rt_free(ag_a);\n");
+        buf_str(b, "    if (rt_exc_pending()) rt_trap(RT_TRAP_R0015);\n");
+        buf_str(b, "}\n\n");
     }
     free(spawn_used);
     spawn_used = NULL;
@@ -3035,6 +3144,41 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                         d - 1, trap_code);
                 break;
             }
+            case BC_THROW: {
+                TypeId et = (TypeId)ins.operand;
+                if ((size_t)et >= (size_t)mod->ntypes ||
+                    d < 1) {
+                    analysis_free(&an);
+                    *err = "invalid throw in C emitter";
+                    return false;
+                }
+                buf_fmt(b, "    { uint32_t ag_etag = ag_s[%d].a%u.tag;\n",
+                        d - 1, (unsigned)et);
+                buf_fmt(b, "      if (ag_etag == 0u) { ag_str ag_es = ag_s[%d].a%u.u.v0.f0; rt_exc_throw_str(ag_etag, ag_es.ptr, ag_es.len); }\n",
+                        d - 1, (unsigned)et);
+                buf_fmt(b, "      else { rt_exc_throw_i64(ag_etag, ag_s[%d].a%u.u.v1.f0); } }\n",
+                        d - 1, (unsigned)et);
+                break;
+            }
+            case BC_EXC_CHECK:
+                buf_fmt(b, "    if (rt_exc_pending()) goto L%u;\n",
+                        (unsigned)ins.operand);
+                break;
+            case BC_EXC_TAKE: {
+                uint32_t slot = ins.operand;
+                buf_fmt(b, "    { RtException ag_ex = rt_exc_take();\n");
+                buf_fmt(b, "      ag_l%u.tag = ag_ex.tag;\n", (unsigned)slot);
+                buf_fmt(b, "      if (ag_ex.tag == 0u) { ag_l%u.u.v0.f0.ptr = ag_ex.str; ag_l%u.u.v0.f0.len = ag_ex.str_len; }\n",
+                        (unsigned)slot, (unsigned)slot);
+                buf_fmt(b, "      else { ag_l%u.u.v1.f0 = ag_ex.i64; } }\n",
+                        (unsigned)slot);
+                break;
+            }
+            case BC_ZERO:
+                buf_str(b, "    ");
+                emit_zero_slot(b, (uint32_t)d, mod, (TypeId)ins.operand);
+                buf_str(b, "\n");
+                break;
             default:
                 analysis_free(&an);
                 *err = "unsupported opcode in C emitter";
@@ -3072,6 +3216,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         emit_fn_name(b, &mod->funcs[mod->fini_index], mod->fini_index);
         buf_str(b, "();\n");
     }
+    buf_str(b, "    if (rt_exc_pending()) rt_trap(RT_TRAP_R0015);\n");
     buf_str(b, "    return (int)((uint32_t)ag_rc & 0xFFu);\n}\n");
     return !b->failed;
 }

@@ -11,7 +11,7 @@ by CI (`tools/docs/check_stdlib_dag.py`).
 
 | Module | File | Stability | Responsibility |
 |---|---|---|---|
-| `prelude` (auto-imported) | `prelude.agr` | stable | `Option[T]`, `Result[T, E]`, predicates/unwrap helpers |
+| `prelude` (auto-imported) | `prelude.agr` | stable | `Option[T]`, `Result[T, E]`, `Error`, predicates/unwrap/combinator helpers |
 | `core` | `core/mod.agr` | stable | integer `min`, `max`, `clamp`, `abs`, checked/truncating conversions |
 | `collections::vec` | `collections/vec.agr` | stable | growable `Vec[T]` over explicit slot buffers |
 | `collections::map` | `collections/map.agr` | stable | insertion-ordered `Map[K, V]` (linear scan) |
@@ -32,14 +32,38 @@ generated references; `tools/docs/check_stdlib_dag.py` checks edges.
 ## §18.2 Prelude API
 
 `Option[T]` = `None | Some(T)` and `Result[T, E]` = `Ok(T) | Err(E)` are
-generic move-only enums (nested payloads allowed). Helpers consume their
-argument (move) and are generic over `T`/`E`:
+generic move-only enums (nested payloads allowed). `Error` is the non-generic
+prelude enum `Message(str) | Code(i64)`; `throw Error` values propagate to
+`try`/`catch` (§03.22, §05.18). All helpers consume their argument (move) and
+are generic over `T`/`E`/`U`/`F`:
 
-* `option_is_some[T](Option[T]) -> bool`, `option_is_none[T](Option[T]) -> bool`,
-  `option_unwrap_or[T](Option[T], T) -> T`.
-* `result_is_ok[T, E](Result[T, E]) -> bool`,
+* Predicates and fallback unwrap:
+  `option_is_some[T](Option[T]) -> bool`, `option_is_none[T](Option[T]) -> bool`,
+  `option_unwrap_or[T](Option[T], T) -> T`,
+  `result_is_ok[T, E](Result[T, E]) -> bool`,
   `result_is_err[T, E](Result[T, E]) -> bool`,
   `result_unwrap_or[T, E](Result[T, E], T) -> T`.
+* `Option` combinators (zero allocation; `fn` parameters are static function
+  parameters §03.22, so each call passes a defined top-level function name):
+  `option_map[T, U](Option[T], fn(T) -> U) -> Option[U]` applies `f` only to
+  `Some` values; `option_and_then[T, U](Option[T], fn(T) -> Option[U]) ->
+  Option[U]` chains another `Option`-returning step; `option_or_else[T]
+  (Option[T], fn() -> Option[T]) -> Option[T]` calls `f` only on `None`;
+  `option_unwrap_or_else[T](Option[T], fn() -> T) -> T` calls `f` only on
+  `None`; `option_ok_or[T, E](Option[T], E) -> Result[T, E]` converts `Some(v)`
+  to `Ok(v)` and `None` to `Err(err)`; `option_ok_or_else[T, E](Option[T],
+  fn() -> E) -> Result[T, E]` computes the error with `f` only on `None`.
+* `Result` combinators: `result_map[T, U, E](Result[T, E], fn(T) -> U) ->
+  Result[U, E]` maps `Ok`; `result_map_err[T, E, F](Result[T, E], fn(E) -> F)
+  -> Result[T, F]` maps `Err`; `result_and_then[T, U, E](Result[T, E],
+  fn(T) -> Result[U, E]) -> Result[U, E]` chains `Ok`; `result_or_else[T, E, F]
+  (Result[T, E], fn(E) -> Result[T, F]) -> Result[T, F]` recovers `Err`;
+  `result_unwrap_or_else[T, E](Result[T, E], fn(E) -> T) -> T` returns the `Ok`
+  payload or calls `f` with the error; `result_ok[T, E](Result[T, E]) ->
+  Option[T]` and `result_err[T, E](Result[T, E]) -> Option[E]` convert to
+  `Option`, discarding the other payload. Callbacks are never invoked when the
+  combinator's short-circuit branch is not taken, so side effects and moves
+  follow the same rules as `match`.
 
 ## §18.3 Collections
 
@@ -104,7 +128,8 @@ and failures trap `R0013`; invalid indices/slots trap `R0010`.
 
 ## §18.5 Tests and doc examples
 
-* Conformance: `tests/conformance/stdlib/*.agr` and `tests/stdlib/stdlib_test.agr`.
+* Conformance: `tests/conformance/stdlib/*.agr`, `tests/conformance/m5/combinators.agr`,
+  and `tests/stdlib/stdlib_test.agr`.
 * Doc tests: `lang test --docs` compiles and runs every `@example` in
   generated `docs/reference/stdlib/*.md`; `lang doc --check` ensures generated
   markdown matches source doc comments.

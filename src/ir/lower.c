@@ -10,6 +10,15 @@
 
 #define LOWER_MAX_LOOPS 300u
 #define LOWER_MAX_DROP_SCOPES 300u
+#define LOWER_MAX_TRYS 128u
+
+typedef struct TryFrame {
+    size_t drop_mark;
+    uint32_t catch_slot;
+    uint32_t *jumps;
+    size_t njumps;
+    size_t cap;
+} TryFrame;
 
 typedef struct InsVec {
     BcInstr *items;
@@ -69,6 +78,8 @@ typedef struct Lower {
     size_t drops_cap;
     size_t drop_scope_marks[LOWER_MAX_DROP_SCOPES + 1u];
     size_t drop_scope_top;
+    TryFrame trys[LOWER_MAX_TRYS];
+    size_t try_top;
     uint32_t *slot_flag;
     size_t slot_flag_n;
     LabelMark *labels;
@@ -665,6 +676,63 @@ static void emit_all_active_drops(Lower *l) {
     emit_drops_to(l, 0);
 }
 
+static void try_jump_add(Lower *l, TryFrame *tf, uint32_t patch_idx) {
+    if (tf->njumps == tf->cap) {
+        size_t new_cap = tf->cap == 0 ? 8u : tf->cap * 2u;
+        size_t bytes = 0;
+        uint32_t *tmp;
+        if (new_cap < tf->cap ||
+            util_mul_overflow(new_cap, sizeof(uint32_t), &bytes)) {
+            lower_fail("try patch table overflow");
+        }
+        tmp = (uint32_t *)realloc(tf->jumps, bytes);
+        if (tmp == NULL) {
+            lower_fail("out of memory tracking try handlers");
+        }
+        tf->jumps = tmp;
+        tf->cap = new_cap;
+    }
+    tf->jumps[tf->njumps++] = patch_idx;
+    (void)l;
+}
+
+static void emit_exception_unwind(Lower *l) {
+    if (l->try_top > 0) {
+        TryFrame *tf = &l->trys[l->try_top - 1u];
+        TypeId err_ty;
+        uint32_t j;
+        if (l->cur_fd == NULL || tf->catch_slot >= l->cur_fd->local_count) {
+            lower_fail("invalid try catch slot during lowering");
+        }
+        err_ty = l->cur_fd->local_types[tf->catch_slot];
+        emit_drops_to(l, tf->drop_mark);
+        (void)emit(l, BC_EXC_TAKE, tf->catch_slot, (uint64_t)err_ty);
+        j = emit(l, BC_JMP, 0, 0);
+        try_jump_add(l, tf, j);
+        return;
+    }
+    emit_all_active_drops(l);
+    if (l->cur_fd == NULL) {
+        lower_fail("missing function while lowering exception unwind");
+    }
+    if (l->cur_fd->ret_type_id == TID_VOID) {
+        (void)emit(l, BC_RETURN_VOID, 0, 0);
+    } else {
+        (void)emit(l, BC_ZERO, (uint32_t)l->cur_fd->ret_type_id, 0);
+        (void)emit(l, BC_RETURN_VALUE, 0, 0);
+    }
+}
+
+static void emit_exception_check(Lower *l) {
+    uint32_t check;
+    uint32_t skip;
+    check = emit(l, BC_EXC_CHECK, 0, 0);
+    skip = emit(l, BC_JMP, 0, 0);
+    patch(l, check, l->code.len);
+    emit_exception_unwind(l);
+    patch(l, skip, l->code.len);
+}
+
 static void lower_expr(Lower *l, Expr *e);
 static void lower_stmt(Lower *l, Stmt *st);
 static void lower_match_expr(Lower *l, Expr *e);
@@ -736,8 +804,17 @@ static void lower_expr(Lower *l, Expr *e) {
         break;
     case EX_CALL: {
         size_t i;
+        FunctionDecl *callee_decl = NULL;
+        if (!e->call_is_builtin && (size_t)e->call_target < l->prog->nfuncs) {
+            callee_decl = l->prog->funcs[e->call_target];
+        }
         for (i = 0; i < e->u.call.nargs; i++) {
-            lower_expr(l, e->u.call.args[i]);
+            if (callee_decl != NULL && i < callee_decl->nparams &&
+                callee_decl->params[i].is_fn_param) {
+                emit_push_bool(l, false);
+            } else {
+                lower_expr(l, e->u.call.args[i]);
+            }
         }
         set_loc(l, e->u.call.callee.offset);
         if (e->call_is_builtin &&
@@ -762,6 +839,12 @@ static void lower_expr(Lower *l, Expr *e) {
             (void)emit(l, BC_CALL_BUILTIN, e->call_target, 0);
         } else {
             (void)emit(l, BC_CALL, e->call_target, 0);
+            if ((size_t)e->call_target < l->prog->nfuncs &&
+                l->prog->funcs[e->call_target] != NULL &&
+                l->prog->funcs[e->call_target]->may_throw) {
+                set_loc(l, e->span.offset);
+                emit_exception_check(l);
+            }
         }
         break;
     }
@@ -2088,6 +2171,41 @@ static void lower_stmt(Lower *l, Stmt *st) {
         }
         break;
     }
+    case ST_THROW: {
+        TypeId err_ty = st->u.throw_s.value->resolved_type;
+        lower_expr(l, st->u.throw_s.value);
+        set_loc(l, st->u.throw_s.kw_offset);
+        (void)emit(l, BC_THROW, (uint32_t)err_ty, 0);
+        emit_exception_unwind(l);
+        break;
+    }
+    case ST_TRY: {
+        TryFrame *tf;
+        uint32_t jend;
+        uint32_t catch_label;
+        size_t i;
+        if (l->try_top >= LOWER_MAX_TRYS) {
+            lower_fail("try nesting overflow during lowering");
+        }
+        tf = &l->trys[l->try_top++];
+        memset(tf, 0, sizeof(*tf));
+        tf->drop_mark = l->ndrops;
+        tf->catch_slot = st->u.try_s.catch_slot;
+        lower_stmt(l, st->u.try_s.body);
+        l->try_top--;
+        jend = emit(l, BC_JMP, 0, 0);
+        catch_label = l->code.len;
+        for (i = 0; i < tf->njumps; i++) {
+            patch(l, tf->jumps[i], catch_label);
+        }
+        free(tf->jumps);
+        tf->jumps = NULL;
+        tf->njumps = 0;
+        tf->cap = 0;
+        lower_stmt(l, st->u.try_s.catch_body);
+        patch(l, jend, l->code.len);
+        break;
+    }
     case ST_EMPTY:
         break;
     }
@@ -2541,6 +2659,7 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
         l.nfixups = 0;
         l.fixups_cap = 0;
         l.suppress_labels = false;
+        l.try_top = 0;
         l.slot_flag_n = (size_t)bf->local_count;
         l.slot_flag = NULL;
         if (l.slot_flag_n > 0) {

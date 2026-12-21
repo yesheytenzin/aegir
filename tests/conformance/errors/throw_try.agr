@@ -1,0 +1,83 @@
+// test: typed throw/try/catch propagation, cleanup order, loops, nesting, and ? interaction
+// expect: before
+// expect: normal 0
+// expect: caught Code 7
+// expect: drop0 drop1 loop 11
+// expect: nested 99
+// expect: d3 drop3 boom oops caught-message
+// expect: drop5 d6 drop6 retry-err
+// expect: done
+struct Res { i32 id; }
+drop Res { print_str("drop"); print_i32(self.id); print_str(" "); }
+void boom(i32 n) {
+    Res _r = Res { id: n };
+    defer { print_str("d"); print_i32(n); print_str(" "); }
+    throw Error::Message("oops");
+}
+Result[i32, i64] rfail() {
+    Res _r = Res { id: 5 };
+    return Result[i32, i64]::Err(3);
+}
+Result[i32, i64] retry() {
+    Res _l = Res { id: 6 };
+    defer print_str("d6 ");
+    i32 v = rfail()?;
+    return Result[i32, i64]::Ok(v);
+}
+i32 main() {
+    print_str("before"); print_nl();
+    try {
+        print_str("normal "); print_i32(0); print_nl();
+    } catch (_e) {
+        print_str("unexpected"); print_nl();
+    }
+    try {
+        throw Error::Code(7);
+    } catch (e) {
+        match (e) {
+            Error::Message(_m) => { print_str("caught bad"); print_nl(); }
+            Error::Code(c) => { print_str("caught Code "); print_i64(c); print_nl(); }
+        }
+    }
+    i32 total = 0;
+    for (i32 i = 0; i < 2; i += 1) {
+        try {
+            Res _r = Res { id: i };
+            if (i == 1) { throw Error::Code(i as i64); }
+            total += 1;
+        } catch (_e) {
+            total += 10;
+        }
+    }
+    print_str("loop "); print_i32(total); print_nl();
+    try {
+        try {
+            throw Error::Message("inner");
+        } catch (e) {
+            match (e) {
+                Error::Message(_m) => { throw Error::Code(99); }
+                Error::Code(_c) => { print_str("bad"); print_nl(); }
+            }
+        }
+    } catch (e2) {
+        match (e2) {
+            Error::Message(_m) => { print_str("bad2"); print_nl(); }
+            Error::Code(c) => { print_str("nested "); print_i64(c); print_nl(); }
+        }
+    }
+    try {
+        boom(3);
+    } catch (e) {
+        match (e) {
+            Error::Message(m) => { print_str("boom "); print_str(m); print_str(" caught-message"); print_nl(); }
+            Error::Code(_c) => { print_str("bad3"); print_nl(); }
+        }
+    }
+    Result[i32, i64] r = retry();
+    match (r) {
+        Result::Ok(v) => { print_i32(v); print_nl(); }
+        Result::Err(_e) => { print_str("retry-err"); print_nl(); }
+    }
+    print_str("done"); print_nl();
+    return 0;
+}

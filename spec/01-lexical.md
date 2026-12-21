@@ -102,18 +102,18 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier; in match pattern position a bare `_` is the wildcard pattern (§03.9).
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **43 keywords** are reserved and MUST NOT be used as identifiers:
+The following **47 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
 | `void` `bool` `i32` `i64` `u32` `u64` `f32` `f64` `str` `chan` `mutex` `atomic` |
 | `true` `false` |
 | `if` `else` `while` `for` `loop` `do` `defer` `goto` `return` `break` `continue` |
-| `struct` `enum` `match` `mut` `as` |
+| `struct` `enum` `match` `mut` `as` `fn` |
 | `extern` `spawn` |
 | `requires` `ensures` `invariant` `decreases` |
 | `import` `const` `global` |
-| `drop` `unchecked` |
+| `drop` `unchecked` `throw` `try` `catch` |
 | `trait` `impl` |
 
 Notes:
@@ -165,6 +165,12 @@ Notes:
   { ... }`, §06.16, §03.22). They are reserved in all positions; identifiers
   named `trait` or `impl` report `E0347`, and each used in a block/statement
   position is `E0204`.
+* `fn` introduces a static function parameter type `fn(T1, ...) -> R`
+  (§03.22); `throw` begins a typed-exception statement
+  `throw Error(...);`, and `try`/`catch` begin
+  `try { ... } catch (name) { ... }` (§05.18). All four are reserved in all
+  positions; identifiers named `fn`, `throw`, `try`, or `catch` report
+  `E0347` at the identifier position.
 * `Thread` and `buf` are **predeclared type names** (identifiers resolved in
   the type namespace, not keywords, §03.13, §03.17). A user `struct`/`enum`
   named `Thread` or `buf` is `E0302`. They remain usable as value/function/
@@ -275,20 +281,22 @@ and operator tokens is:
 | `&&` | `\|\|` | `&` | `\|` | `^` | `<<` |
 | `>>` | `+=` | `-=` | `*=` | `/=` | `%=` |
 | `&=` | `\|=` | `^=` | `<<=` | `>>=` | `[` |
-| `]` | `?` | `@` | `..` | | |
+| `]` | `?` | `@` | `..` | `->` | |
 
 `..` is a single two-character punctuation token used only in slice-range
 expressions `base[lo..hi]` (§02.4, §04.23); maximal munch recognizes it before
 `.` (a float literal still requires a digit after `.`, so `1..2` lexes as the
 integer `1`, `..`, and the integer `2`). Slice and raw pointer types reuse
-`&`, `mut`, `[`, `]`, and `*`; no additional keywords are reserved.
+`&`, `mut`, `[`, `]`, and `*`; no additional keywords are reserved. `->` is
+a single token used only by `function_type` (§02.18).
 
 Recognition rules:
 
 * `/` begins a line comment if followed by `/`, or a block comment if followed
   by `*`; otherwise it is the division token `/`.
 * `==` is one token; `=` is one token; `=>` is one token (maximal munch before
-  `=` and `>`). `!=` is one token before `!`.
+  `=` and `>`). `!=` is one token before `!`. `->` is one token (maximal munch
+  before `-` and `>`) and is only used by `function_type` (§02.18).
 * `<` is scanned as `<=`, `<<`, or `<<=` by maximal munch before the single
   `<` token; `>` is scanned as `>=`, `>>`, or `>>=` before the single `>`
   token. Thus `a <<= b` is one `<<=` token, `a >> b` is one `>>` token, and
@@ -312,7 +320,7 @@ Recognition rules:
   splitting.
 * `?` is the postfix error-propagation operator token (§04.19); `@` begins a
   declaration attribute `@repr(c)` (§11.4).
-* There are no tokens for `++`, `--`, `->`, `:=`, `&&=`, `||=`, `>>>`, `'`,
+* There are no tokens for `++`, `--`, `:=`, `&&=`, `||=`, `>>>`, `'`,
   `#`, or backtick. A `$` byte is not a standalone token: `$"` begins an
   interpolated string literal (§01.12), and any other `$` is `E0101` at the
   byte. Such bytes (other than the constituent tokens listed above) are

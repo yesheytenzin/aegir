@@ -50,7 +50,8 @@ parse-only (no type checking), and never changes token meaning.
   headers remain on one line unless wrapping is required by width; struct
   literals may place comma-separated fields at brace depth one per line when
   the literal spans lines.
-* `else` attaches to the closing brace on the same line (`} else {`).
+* `else` and `catch` attach to the closing brace on the same line
+  (`} else {`, `} catch (e) {`), with one space before `catch`'s `(`.
 * Function contract clauses (`requires`/`ensures`) and loop clauses
   (`invariant`/`decreases` on `while`/`for`) are emitted at the statement
   indent, each clause ending with `;` on its own line before the

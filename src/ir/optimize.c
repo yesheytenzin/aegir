@@ -91,18 +91,39 @@ static bool has_fallthrough(BcOp op) {
     return !is_terminal(op) && !is_uncond_jump(op);
 }
 
+/* Exception-capable functions are left for the verifier/backend unchanged:
+ * stack resets at handlers and unwind cleanup paths are not modeled by the
+ * scalar optimizer. */
+static bool fn_has_exception_ops(const BcFunction *fn) {
+    uint32_t i;
+    for (i = 0; i < fn->code_len; i++) {
+        if ((BcOp)fn->code[i].op >= BC_THROW) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Remove unreachable instructions and dead NOPs, remapping jump targets. */
 static bool pass_dce(const BcModule *mod, BcFunction *fn, OptStats *stats,
                      const char **err) {
     uint32_t n = fn->code_len;
-    uint8_t *reach = (uint8_t *)calloc(n == 0 ? 1u : n, 1u);
-    uint32_t *stack = (uint32_t *)malloc((n == 0 ? 1u : n) * sizeof(uint32_t));
-    int32_t *map = (int32_t *)malloc((n == 0 ? 1u : n) * sizeof(int32_t));
+    uint8_t *reach;
+    uint32_t *stack;
+    int32_t *map;
     CodeVec out = {NULL, 0, 0};
     uint32_t sp = 0;
     uint32_t i;
     bool changed = false;
     (void)mod;
+    (void)stats;
+    (void)err;
+    if (fn_has_exception_ops(fn)) {
+        return true;
+    }
+    reach = (uint8_t *)calloc(n == 0 ? 1u : n, 1u);
+    stack = (uint32_t *)malloc((n == 0 ? 1u : n) * sizeof(uint32_t));
+    map = (int32_t *)malloc((n == 0 ? 1u : n) * sizeof(int32_t));
     if (reach == NULL || stack == NULL || map == NULL) {
         free(reach);
         free(stack);
@@ -896,11 +917,20 @@ static bool identity_op(const BcInstr *push, BcOp op, bool check_elision,
 static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
                           OptStats *stats, const char **err) {
     uint32_t n = fn->code_len;
-    uint8_t *target = (uint8_t *)calloc(n == 0 ? 1u : n, 1u);
-    int32_t *map = (int32_t *)malloc((n == 0 ? 1u : n) * sizeof(int32_t));
+    uint8_t *target;
+    int32_t *map;
     CodeVec out = {NULL, 0, 0};
     uint32_t i;
     bool changed = false;
+    (void)mod;
+    (void)check_elision;
+    (void)stats;
+    (void)err;
+    if (fn_has_exception_ops(fn)) {
+        return true;
+    }
+    target = (uint8_t *)calloc(n == 0 ? 1u : n, 1u);
+    map = (int32_t *)malloc((n == 0 ? 1u : n) * sizeof(int32_t));
     if (target == NULL || map == NULL) {
         free(target);
         free(map);
@@ -1370,6 +1400,9 @@ static bool inline_pass_function(const BcModule *mod, uint32_t caller_idx,
     uint32_t *map;
     JumpPatch *patches;
     uint32_t npatch = 0;
+    if (fn_has_exception_ops(caller)) {
+        return false;
+    }
     CodeVec out;
     uint32_t pc;
     bool changed = false;
@@ -1397,6 +1430,7 @@ static bool inline_pass_function(const BcModule *mod, uint32_t caller_idx,
             uint32_t ci = ins.operand;
             const BcFunction *callee = &mod->funcs[ci];
             if ((callee->flags & BC_FUNC_EXTERN) == 0 &&
+                !fn_has_exception_ops(callee) &&
                 callee->code_len > 0 &&
                 callee->code_len <= INLINE_MAX_CODE &&
                 callee->local_count <= INLINE_MAX_CALLEE_LOCALS &&
@@ -1595,15 +1629,25 @@ static bool pass_local_copy(const BcModule *mod, BcFunction *fn,
                             OptStats *stats, const char **err) {
     uint32_t n = fn->code_len;
     uint32_t nl = fn->local_count;
-    uint8_t *target = (uint8_t *)calloc(n == 0 ? 1u : n, 1u);
-    uint8_t *escaped = (uint8_t *)calloc(nl == 0 ? 1u : nl, 1u);
-    LocalInfo *info = (LocalInfo *)calloc(nl == 0 ? 1u : nl,
-                                          sizeof(LocalInfo));
-    uint32_t *ver = (uint32_t *)calloc(nl == 0 ? 1u : nl, sizeof(uint32_t));
-    uint32_t *map = (uint32_t *)malloc((n == 0 ? 1u : n) * sizeof(uint32_t));
-    JumpPatch *patches = (JumpPatch *)malloc((n == 0 ? 1u : n) *
-                                             sizeof(JumpPatch));
+    uint8_t *target;
+    uint8_t *escaped;
+    LocalInfo *info;
+    uint32_t *ver;
+    uint32_t *map;
+    JumpPatch *patches;
     uint32_t npatch = 0;
+    (void)mod;
+    (void)stats;
+    (void)err;
+    if (fn_has_exception_ops(fn)) {
+        return true;
+    }
+    target = (uint8_t *)calloc(n == 0 ? 1u : n, 1u);
+    escaped = (uint8_t *)calloc(nl == 0 ? 1u : nl, 1u);
+    info = (LocalInfo *)calloc(nl == 0 ? 1u : nl, sizeof(LocalInfo));
+    ver = (uint32_t *)calloc(nl == 0 ? 1u : nl, sizeof(uint32_t));
+    map = (uint32_t *)malloc((n == 0 ? 1u : n) * sizeof(uint32_t));
+    patches = (JumpPatch *)malloc((n == 0 ? 1u : n) * sizeof(JumpPatch));
     CodeVec out;
     uint32_t i;
     bool changed = false;
@@ -1878,6 +1922,9 @@ static bool pass_check_elision(const BcModule *mod, BcFunction *fn,
     uint32_t pc;
     bool changed = false;
     *out_changed = false;
+    if (fn_has_exception_ops(fn)) {
+        return true;
+    }
     if (!bc_analyze_checks(mod, fn, &flags, err)) {
         return false;
     }

@@ -35,6 +35,7 @@ grammar = req(TS / "grammar.js", [
     "defer_stmt", "string_literal", "interpolated_string",
     "interpolation", "format_spec", "goto_stmt", "labeled_stmt",
     "trait_decl", "impl_decl", "bound_list", "method_call", "line_comment",
+    "function_type", "throw_stmt", "try_stmt",
 ])
 for q in ("highlights.scm", "locals.scm", "folds.scm", "outline.scm"):
     qt = req(TS / "queries" / q, ["@"])
@@ -53,7 +54,8 @@ corpus_text = "\n".join(p.read_text(encoding="utf-8") for p in corpus)
 for construct in ("import", "struct", "enum", "for (", "requires",
                   "[1, 2, 3]", "match", "const", "f32", "unchecked",
                   "drop", "match_expr", "loop_stmt", "do_stmt", "goto_stmt",
-                  "labeled_stmt", "trait_decl", "impl_decl", "bound_list", "method_call"):
+                  "labeled_stmt", "trait_decl", "impl_decl", "bound_list",
+                  "method_call", "fn(", "throw", "try {", "catch ("):
     if construct not in corpus_text:
         errors.append(f"tree-sitter corpus missing construct {construct!r}")
 
@@ -66,7 +68,8 @@ editor_files = {
     "editors/vim/ftplugin/aegir.vim": ["aegir.vim"],
     "editors/vim/syntax/aegir.vim": ["const", "f32", "f64", "loop", "do",
                                      "match", "unchecked", "drop", "goto",
-                                     "<<=", ">>=", "=>"],
+                                     "<<=", ">>=", "=>", "->", "fn",
+                                     "throw", "try", "catch"],
     "editors/vim/README.md": ["lang lsp", "tree-sitter", "syntax/aegir.vim"],
     "editors/helix/languages.toml": ["name = \"aegir\"", "lang", "lsp"],
     "editors/helix/README.md": ["lang lsp", "tree-sitter"],
@@ -75,14 +78,15 @@ editor_files = {
     "editors/vscode/README.md": ["lang lsp", "tree-sitter"],
     "editors/vscode/syntaxes/aegir.tmLanguage.json": [
         "const", "f32", "f64", "loop", "do", "match", "unchecked", "drop",
-        "goto", "<<=", ">>=", "=>",
+        "goto", "<<=", ">>=", "=>", "->", "fn", "throw", "try", "catch",
     ],
     "editors/zed/extension.toml": ["aegir"],
     "editors/zed/languages/aegir/config.toml": ["lang", "lsp"],
     "editors/zed/README.md": ["lang lsp", "tree-sitter"],
     "editors/emacs/aegir-mode.el": ["const", "f32", "f64", "loop", "do",
                                     "match", "unchecked", "drop", "goto",
-                                    "<<=", ">>=", "=>", "lang", "lsp"],
+                                    "<<=", ">>=", "=>", "->", "fn",
+                                    "throw", "try", "catch", "lang", "lsp"],
     "editors/emacs/README.md": ["lang lsp", "Eglot", "lang.fmt.toml"],
 }
 for rel, needles in editor_files.items():
@@ -151,6 +155,8 @@ if tree_sitter:
                 ROOT / "tests/conformance/semantics/traits_basic.agr",
                 ROOT / "tests/conformance/memory/reference_storage.agr",
                 ROOT / "tests/conformance/memory/reference_storage_move.agr",
+                ROOT / "tests/conformance/errors/throw_try.agr",
+                ROOT / "tests/conformance/m5/combinators.agr",
             ]
             for f in parse_targets:
                 r = subprocess.run([tree_sitter, "parse", str(f)], cwd=dst,

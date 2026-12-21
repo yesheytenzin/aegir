@@ -73,6 +73,7 @@ The first line's message text is exact:
 | `R0012` | `assertion failed` | `assert` or a stdlib test expectation evaluated false |
 | `R0013` | `allocation failed` | allocation/size/formatting failure (strings, interpolation, buffers, slices, collections) |
 | `R0014` | `null pointer dereference` | raw pointer load/store or pointer arithmetic on a null pointer |
+| `R0015` | `uncaught exception` | a `throw Error` value reaches `main` or a spawned-thread entry without a matching `try`/`catch` (§05.18) |
 
 Exact first lines:
 
@@ -92,8 +93,14 @@ runtime error[R0011]: string index out of bounds
 runtime error[R0012]: assertion failed
 runtime error[R0013]: allocation failed
 runtime error[R0014]: null pointer dereference
+runtime error[R0015]: uncaught exception
 runtime error[R0000]: internal VM error
 ```
+
+All traps, including `R0014` and `R0015`, are process-aborting and uncatchable.
+Typed exceptions are ordinary `throw Error`/`try`/`catch` values handled in
+§05.18 and §03.22; an uncaught exception runs scoped cleanup before `R0015` is
+reported (with no active frames because unwinding completed) and exits 101.
 
 R0000 is the only trap whose message may carry an optional `: <detail>` suffix;
 the other messages MUST match exactly. A trap in any thread (main or spawned)

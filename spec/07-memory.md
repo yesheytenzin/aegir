@@ -497,11 +497,16 @@ arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
     (§05.17);
   * parameters are destroyed after the body's top-level locals, in reverse
     parameter order (the destructor's own `self` is exempt to avoid recursion);
-  * on `return`, on `break`/`continue` leaving scopes, and on `?` early
-    return, all active deferred bodies and destructors are run after `ensures`
-    checks and before the value is returned (in reverse registration order);
-    a trapping `ensures`, normal body trap, or trap inside a deferred body
-    aborts and therefore skips remaining deferred bodies and destructors;
+  * on `return`, on `break`/`continue` leaving scopes, on `?` early return,
+    and on `throw` exception unwinding to a `catch` or function boundary, all
+    active deferred bodies and destructors run after `ensures` checks (for
+    normal `return`/`?` returns only; exceptional `throw` exit does NOT run
+    `ensures`) and in reverse registration order, innermost scope first; a
+    trapping `ensures`, normal body trap, or trap inside a deferred body
+    aborts and therefore skips remaining deferred bodies and destructors; an
+    uncaught `throw` runs all remaining scoped cleanup before trapping
+    `R0014` (§05.18). Destructor bodies and `defer` bodies cannot throw or
+    call `may_throw` functions (`E0360`/`E0357`);
   * reassigning a destination binding with `=` destroys its previously live
     value before storing the new value (self-assignment `x = x` moves first,
     so the old value is not destroyed twice and the binding stays live);

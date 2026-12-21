@@ -32,11 +32,13 @@ entry .agr or lang.toml
   │  stdlib/prelude auto-import; entry-relative / stdlib / dependency roots
   │  cycle detection (E0340), missing (E0341), per-module parse+sema into
   │  one shared Program (single namespace; duplicates E0302)
-  ├─ [lexer/lexer] bytes → tokens (43 keywords, [ ] :: .. import for loop do defer goto trait impl drop unchecked const global f32 f64)
-  ├─ [parser/parser] tokens → AST (arrays, generics/bounds, traits/impls, method calls, slices/pointers, for, strings, assert)
-  └─ [sema/sema] types/builtins (43), generics monomorphization (E0342),
+  ├─ [lexer/lexer] bytes → tokens (47 keywords, [ ] :: .. -> import for loop do defer goto trait impl drop unchecked const global f32 f64 fn throw try catch)
+  ├─ [parser/parser] tokens → AST (arrays, generics/bounds, traits/impls, method calls, slices/pointers, error values, for, strings, assert)
+  └─ [sema/sema] types/builtins (44), generics monomorphization incl.
+                 static fn targets (E0342/E0370),
                  traits/impls/bounds/coherence/static dispatch (E0362-E0367),
                  arrays (E0343/E0344), calls/control flow/contracts (E0333),
+                 throw/try/catch and may_throw effect pass (E0369),
                  FFI (E0330), Send/spawn (E0331/E0332), borrow/move rules,
                  main check
 ```
@@ -62,18 +64,21 @@ throughput, arena/interner churn, and generic body-clone/typecheck caching.
 
 ```text
 typed AST
-  [ir/lower]   → BcModule v9 (type table incl. Option/Result/generic instances, slice/pointer kinds,
+  [ir/lower]   → BcModule v9 (type table incl. Option/Result/Error/generic instances, slice/pointer kinds,
                  globals table/flags/init-fini indices and array types, function name table,
                  module/block constants folded to literals, static/runtime globals,
                  line/column tables, contract check descriptors, extern decls,
-                 string/buffer/array/layout metadata)
+                 string/buffer/array/layout metadata, static fn args erased to dummy bools,
+                 inline throw/try cleanup handlers with throw/exc_check/exc_take/zero)
   [ir/optimize] → verified passes (small-function inlining, constant folding,
                  DCE, local copy/scalar replacement, proof-backed check
-                 elision) when -O1+ and not disabled; module verification runs
+                 elision; exception-containing functions are conservatively
+                 skipped) when -O1+ and not disabled; module verification runs
                  before/after every pass and fails closed with E0000 context
   [ir/verify]  → module invariants: function/type indices, CFG targets,
                  abstract stack, local/field indices, string/type refs, call
-                 arity/type signatures, extern/contract shapes
+                 arity/type signatures, extern/contract shapes, exception
+                 operands/handler stack consistency
   [ir/bytecode] → deterministic encoder/decoder/disassembler (`AGRM`, v9);
                  decode is bounds-checked/total; disassembly `ir version 9`
 ```
@@ -95,7 +100,9 @@ cache (`<cwd>/build/<config>/cache/<key>.{o,meta}`, override `LANG_CACHE`):
 hits skip C emission and `cc -c`, then link the verified object fresh and
 atomically install it; misses compile and store atomically. Runtime
 `[runtime/rt.c]` implements traps, printing, allocation/string/buffer
-primitives, threads/channels/mutex/atomics, and float/add IEEE helpers, and trap frames (ABI version 5).
+primitives, threads/channels/mutex/atomics, threaded exception state
+(`rt_exception`/`rt_exc_*` for throw/try/catch and `R0015`), float/add IEEE
+helpers, and trap frames (ABI version 5).
 
 ## Toolkit and verification
 
@@ -152,9 +159,12 @@ primitives, threads/channels/mutex/atomics, and float/add IEEE helpers, and trap
 
 See `spec/00-overview.md` §00.6 and the `deferred.*` rows in
 `spec/features.toml`: LLVM/direct-machine-code backend, generic
-collections of non-Copy types, closures/iterators/operators, traits,
-destructors/allocator interfaces, pointer/string/slice-mapped FFI callbacks,
-async/M:N runtime, hosted registry protocol
+collections of non-Copy types, runtime function pointers/closures/iterators/
+operators, associated types/higher-kinded generics/generic traits/trait
+objects/dynamic dispatch/inherent methods, destructors/allocator interfaces,
+pointer/string/slice-mapped FFI callbacks, cross-thread exception
+propagation/backtraces, `?` on `Option`/custom error types and constraint-based
+error conversion, async/M:N runtime, hosted registry protocol
 and module privacy, distributed caches, external package code execution, and
 self-hosting beyond the M0 bootstrap lane. LSP features listed as
 deferred in `spec/tooling.md` (rename/refactor across workspace, semantic

@@ -1,0 +1,7 @@
+// test: static function argument must name a defined non-generic function
+// expect-error: E0370
+i32 main() {
+    i32 y = 2;
+    Option[i32] o = Option[i32]::Some(1);
+    return option_unwrap_or[i32](option_map[i32, i32](o, y), 0);
+}

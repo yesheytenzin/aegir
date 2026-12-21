@@ -78,7 +78,7 @@ status = "accepted"
 
 [[feature]]
 id = "lex.keywords"
-summary = "43 reserved keywords: 12 type names (including f32/f64), true/false, if/else/while/for/loop/do/defer/goto/return/break/continue, struct/enum/match/mut/as, extern/spawn, requires/ensures/invariant/decreases, import, drop/unchecked, const, global, trait/impl"
+summary = "47 reserved keywords: 12 type names (including f32/f64), true/false, if/else/while/for/loop/do/defer/goto/return/break/continue, struct/enum/match/mut/as, extern/spawn, requires/ensures/invariant/decreases, import, drop/unchecked, const, global, trait/impl, fn/throw/try/catch"
 spec = ["01.5"]
 grammar_rules = ["builtin_type", "bool_literal"]
 tests = ["tests/conformance/syntax/keywords.agr"]
@@ -86,7 +86,7 @@ status = "accepted"
 
 [[feature]]
 id = "lex.operators_punctuation"
-summary = "Complete punctuation/operator token set with maximal munch, including . : :: => & | ^ ~ << >> and compound assignment forms"
+summary = "Complete punctuation/operator token set with maximal munch, including . : :: => -> & | ^ ~ << >> and compound assignment forms"
 spec = ["01.8"]
 grammar_rules = []
 tests = ["tests/conformance/syntax/operators.agr", "tests/conformance/syntax/bitwise_precedence_borrow.agr"]
@@ -1095,7 +1095,7 @@ id = "diag.E0401"
 summary = "Use of moved value / outer value moved inside loop"
 spec = ["09.2", "07.1", "07.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0401_use_after_move.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_loop_form_move.agr", "tests/conformance/diagnostics/e0401_do_cond_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr", "tests/conformance/diagnostics/e0401_field_move_use_after.agr", "tests/conformance/concurrency/e0401_double_join.agr", "tests/conformance/concurrency/e0401_thread_move.agr", "tests/conformance/diagnostics/e0401_global_move.agr", "tests/conformance/diagnostics/reference_storage_use_after_move.agr"]
+tests = ["tests/conformance/diagnostics/e0401_use_after_move.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_loop_form_move.agr", "tests/conformance/diagnostics/e0401_do_cond_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr", "tests/conformance/diagnostics/e0401_field_move_use_after.agr", "tests/conformance/concurrency/e0401_double_join.agr", "tests/conformance/concurrency/e0401_thread_move.agr", "tests/conformance/diagnostics/e0401_global_move.agr", "tests/conformance/diagnostics/reference_storage_use_after_move.agr", "tests/conformance/diagnostics/e0401_combinator_move.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1475,10 +1475,10 @@ status = "accepted"
 
 [[feature]]
 id = "types.prelude"
-summary = "Auto-imported prelude Option[T]/Result[T,E] enums and predicate/unwrap helpers"
+summary = "Auto-imported prelude Option[T]/Result[T,E] enums, Error enum, and predicate/unwrap helpers"
 spec = ["14.2", "18.2"]
 grammar_rules = []
-tests = ["tests/conformance/m4/generics_option_result.agr", "tests/conformance/stdlib/vec.agr"]
+tests = ["tests/conformance/m4/generics_option_result.agr", "tests/conformance/stdlib/vec.agr", "tests/conformance/m5/combinators.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1735,6 +1735,14 @@ tests = ["tests/conformance/runtime/trap_alloc.agr", "tests/conformance/runtime/
 status = "accepted"
 
 [[feature]]
+id = "diag.R0015"
+summary = "Uncaught exception trap at main or spawned-thread boundary (after lexical cleanup; exceptions never cross spawn)"
+spec = ["09.3", "05.18", "03.22", "08.2"]
+grammar_rules = []
+tests = ["tests/conformance/errors/trap_uncaught_exception.agr", "tests/conformance/errors/trap_uncaught_exception_thread.agr"]
+status = "accepted"
+
+[[feature]]
 id = "diag.W0101"
 summary = "Lint warning: unused local variable"
 spec = ["09.6", "17.2"]
@@ -1870,7 +1878,7 @@ id = "diag.E0347"
 summary = "Removed or changed syntax (keywords reserved by a later milestone used as identifiers) with migration hint"
 spec = ["09.2", "20.4", "20.5"]
 grammar_rules = []
-tests = ["tests/conformance/migration/e0347_reserved_keyword.agr", "tests/conformance/migration/e0347_loop_identifier.agr", "tests/conformance/migration/e0347_do_identifier.agr", "tests/conformance/migration/e0347_defer_identifier.agr", "tests/conformance/migration/e0347_goto_identifier.agr"]
+tests = ["tests/conformance/migration/e0347_reserved_keyword.agr", "tests/conformance/migration/e0347_loop_identifier.agr", "tests/conformance/migration/e0347_do_identifier.agr", "tests/conformance/migration/e0347_defer_identifier.agr", "tests/conformance/migration/e0347_goto_identifier.agr", "tests/conformance/migration/e0347_fn_keyword.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1892,6 +1900,33 @@ spec = ["03.18", "04.19", "07.1"]
 grammar_rules = ["postfix_expr"]
 tests = ["tests/conformance/errors/try_operator.agr", "tests/conformance/diagnostics/e0348_try_non_result.agr", "tests/conformance/diagnostics/e0348_try_return_mismatch.agr", "tests/conformance/diagnostics/e0348_try_void.agr"]
 status = "accepted"
+
+[[feature]]
+id = "types.static_fn_parameters"
+summary = "Static function parameters fn(T...) -> R allowed only as generic function parameters; bound per call to defined non-generic function targets, erased to dummy bool ABI slots with direct calls, distinct monomorphized instances per target, zero runtime function values/closures/allocation (E0370)"
+spec = ["03.22", "02.18", "06.4", "06.12"]
+grammar_rules = ["function_type"]
+tests = ["tests/conformance/m5/combinators.agr", "tests/conformance/diagnostics/e0370_fn_non_generic.agr", "tests/conformance/diagnostics/e0370_fn_not_function.agr", "tests/conformance/diagnostics/e0370_fn_signature.agr", "tests/conformance/diagnostics/e0370_fn_param_value.agr"]
+status = "accepted"
+note = "Also covered by formatter round-trip, LSP hover/definition/completion, docs stdlib generation, tree-sitter corpus grammar/tree-sitter/test/corpus/errors_fn.txt, and unit/VM/native/reference parity tests."
+
+[[feature]]
+id = "types.prelude_combinators"
+summary = "Zero-allocation generic prelude Option/Result combinators over static fn parameters: option_map, option_and_then, option_or_else, option_unwrap_or_else, option_ok_or, option_ok_or_else, result_map, result_map_err, result_and_then, result_or_else, result_unwrap_or_else, result_ok, result_err"
+spec = ["18.2", "03.22", "14.2"]
+grammar_rules = []
+tests = ["tests/conformance/m5/combinators.agr"]
+status = "accepted"
+note = "Semantics/move parity is covered by tests/conformance/m5/combinators.agr across VM/native/reference, generated prelude docs and doc examples by lang doc --check/lang test --docs, and formatter/LSP/corpus checks in tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, and tests/tools/check_corpus.py."
+
+[[feature]]
+id = "errors.exceptions"
+summary = "Typed catchable exceptions: prelude Error{Message(str),Code(i64)}, throw expr;, try { ... } catch (e) { ... }, cross-function propagation with pending-exception state, lexical cleanup ordering (drop/defer/return/?), cleanup may not throw, traps uncatchable, uncaught boundary trap R0015 (same thread only; no spawn propagation)"
+spec = ["03.22", "04.23", "05.17", "05.18", "02.18", "07.9", "08.2"]
+grammar_rules = ["throw_stmt", "try_stmt"]
+tests = ["tests/conformance/errors/throw_try.agr", "tests/conformance/errors/trap_uncaught_exception.agr", "tests/conformance/errors/trap_uncaught_exception_thread.agr", "tests/conformance/errors/throw_skips_ensures.agr", "tests/conformance/errors/trap_not_catchable.agr", "tests/conformance/errors/throw_try_thread.agr", "tests/conformance/errors/throw_return_in_try.agr", "tests/conformance/optimizer/throw_try_optimizer.agr"]
+status = "accepted"
+note = "Also covered by diagnostics E0357/E0369 tests, formatter round-trip, LSP hover/definition/completion, tree-sitter grammar/queries/corpus (grammar/tree-sitter/test/corpus/errors_fn.txt), grammar/tools corpus checks, and VM/native/reference parity."
 
 [[feature]]
 id = "memory.drop_raii"
@@ -2028,6 +2063,22 @@ summary = "Invalid function prototype (missing/mismatched definition, generic si
 spec = ["09.2", "06.15", "06.3", "02.11"]
 grammar_rules = []
 tests = ["tests/conformance/diagnostics/e0359_prototype_missing.agr", "tests/conformance/diagnostics/e0359_prototype_mismatch_return.agr", "tests/conformance/diagnostics/e0359_prototype_mismatch_params.agr", "tests/conformance/diagnostics/e0359_prototype_generic.agr", "tests/conformance/diagnostics/e0359_prototype_contract.agr", "tests/conformance/diagnostics/e0359_prototype_generic_mismatch.agr", "tests/conformance/diagnostics/e0359_prototype_generic_contract.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0369"
+summary = "Invalid exception operation (non-Error throw operand, throw/try in destructor, try in defer, cleanup calling a may_throw function, invalid prelude Error)"
+spec = ["09.2", "03.22", "05.17", "05.18"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0369_throw_non_error.agr", "tests/conformance/diagnostics/e0369_try_in_drop.agr", "tests/conformance/diagnostics/e0369_throw_call_cleanup.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0370"
+summary = "Invalid function type parameter (fn type outside a generic function parameter, bad signature/target, non-function argument, fn parameter used as a value)"
+spec = ["09.2", "03.22", "06.4", "06.12"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0370_fn_non_generic.agr", "tests/conformance/diagnostics/e0370_fn_not_function.agr", "tests/conformance/diagnostics/e0370_fn_signature.agr", "tests/conformance/diagnostics/e0370_fn_param_value.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2284,12 +2335,12 @@ status = "accepted"
 
 [[feature]]
 id = "deferred.error_values"
-summary = "Exceptions and extended Option/Result combinators (map/and_then); Result ? propagation is accepted as errors.try_propagation"
+summary = "Remaining error-value extensions beyond typed throw/try/catch, static fn-parameter combinators, and Result ?: runtime function values/closures, cross-thread exception propagation/backtraces, ? on Option/custom errors, and constraint-based error conversion"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "Option[T]/Result[T,E], basic prelude helpers, and Result ? propagation are accepted; exceptions and richer combinators remain deferred."
+note = "Typed `throw Error`/`try`/`catch` exceptions (errors.exceptions, E0369/E0370/R0015), static `fn(T...) -> R` parameters (types.static_fn_parameters), the 13 zero-allocation Option/Result combinators (types.prelude_combinators), and `Result` `?` propagation (errors.try_propagation) are accepted. Remaining deferred extensions are runtime function pointers/closures/lambdas, exception propagation across spawn/thread boundaries or structured exception backtraces/context, `?` on Option/custom error types, and trait/constraint-based error conversion (`deferred.generic_constraints`)."
 
 
 [[feature]]

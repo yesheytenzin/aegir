@@ -20,12 +20,13 @@ type-inference binding syntax.
   block comments (`E0103` if unterminated).
 * Identifiers are ASCII `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, max 255
   bytes (`E0105`); `_` alone is valid.
-* **41 reserved keywords:** `void bool i32 i64 u32 u64 f32 f64 str chan mutex
+* **47 reserved keywords:** `void bool i32 i64 u32 u64 f32 f64 str chan mutex
   atomic`, `true false`, `if else while for loop do defer goto return break
   continue`, `struct enum match mut as`, `extern spawn`, `drop unchecked`,
-  `requires ensures invariant decreases`, `import const global`.
+  `requires ensures invariant decreases`, `import const global`, `trait impl`,
+  `fn throw try catch`.
   `Thread` and `buf` are predeclared type identifiers (not keywords);
-  `Option`/`Result` come from the auto-imported prelude. Builtin function
+  `Option`/`Result`/`Error` come from the auto-imported prelude. Builtin function
   names are ordinary identifiers.
 * Integer literals are decimal `[0-9](_?[0-9])*`, value `0..2^64-1` (`E0106`),
   contextually typed with range checks (`E0317`); unary `-` on a literal folds
@@ -43,10 +44,10 @@ type-inference binding syntax.
   string literals `$"..."` add literal chunks with the same escapes plus
   `{{`/`}}` brace escapes and `{expression}` placeholders (§01.12, §04.22);
   `$` elsewhere is `E0101`.
-* Punctuation/operators: `( ) { } [ ] ; , . : :: = => + - * / % ! ~ == != < <= > >= && || & | ^ << >> ? @ ..`,
+* Punctuation/operators: `( ) { } [ ] ; , . : :: = => -> + - * / % ! ~ == != < <= > >= && || & | ^ << >> ? @ ..`,
   plus compound-assignment operators `+= -= *= /= %= &= |= ^= <<= >>=`.
   `..` is the slice-range token in `base[lo..hi]`.
-  No `++`, `--`, `->`, `:=`, `&&=`, `||=`, or `>>>`. Generic
+  No `++`, `--`, `:=`, `&&=`, `||=`, or `>>>`. Generic
   arguments use `[...]` (`Vec[Vec[i32]]`), so `>>` is always a shift token and
   never needs angle-bracket splitting.
 * Limits: file 16 MiB, block/statement/expression depth 256, 255 parameters,
@@ -535,7 +536,7 @@ support; single-file programs need no manifest. See
 
 ## Standard library
 
-`prelude` (`Option`/`Result`), `core`, `io`, `math`, `os`, `testing`,
+`prelude` (`Option`/`Result`/`Error` and combinators), `core`, `io`, `math`, `os`, `testing`,
 `text::string`, `collections::{vec,map,set}` are written in Aegir and
 documented in [`docs/reference/stdlib/`](stdlib/index.md). See
 [`spec/stdlib.md`](../../spec/stdlib.md) and the [guide](../guide/README.md).
@@ -545,7 +546,8 @@ documented in [`docs/reference/stdlib/`](stdlib/index.md). See
 Diagnostics are `path:line:col: error[E####]: message` with a source line and
 caret; at most one per invocation. `--json` emits schema version 1 on stdout.
 Runtime traps print `runtime error[R####]: message` plus source-located
-`  at file:line:col in func` frames and exit 101. All codes/traps/warnings are
+`  at file:line:col in func` frames and exit 101 (an uncaught exception
+`R0015` reports after cleanup has unwound, with no frames). All codes/traps/warnings are
 registered in [`spec/diagnostics.md`](../../spec/diagnostics.md) with fix
 examples in [errors.md](errors.md). Lint warnings `W0101`–`W0106`/`W0199`/`W0200` are
 emitted only by `lang lint`.
@@ -599,6 +601,45 @@ storage, restricted borrows/reference aliases, drop cleanup) and non-extern
 prototypes (generic and contract-bearing matching) are described under
 Globals and prototypes.
 
+## Error values, static function parameters, and exceptions
+
+* **Static `fn` parameters:** a generic function parameter may be declared
+  `fn(T1, ..., Tn) -> R`; for example, the prelude `option_map` has generic
+  parameters `T, U` and takes `(Option[T] value, fn(T) -> U f)`. The argument
+  is the bare name of a defined,
+  non-generic, non-extern, non-drop, non-prototype function whose signature
+  matches after type substitution (`E0370` otherwise). The parameter is
+  compile-time-resolved: calls through it lower to a direct call and each
+  distinct target creates a distinct monomorphized body, with a dummy `bool`
+  ABI slot and no runtime function pointers, closures, captures, or
+  allocation.
+* **Prelude combinators:** `Error` is a non-generic prelude enum
+  `Message(str) | Code(i64)`. The prelude also provides zero-allocation
+  generic helpers: `option_map`, `option_and_then`, `option_or_else`,
+  `option_unwrap_or_else`, `option_ok_or`, `option_ok_or_else`, `result_map`,
+  `result_map_err`, `result_and_then`, `result_or_else`,
+  `result_unwrap_or_else`, `result_ok`, and `result_err`; callbacks run only on
+  the branch that needs them. See [`spec/stdlib.md`](../../spec/stdlib.md)
+  §18.2.
+* **Typed exceptions:** `throw expr;` requires an `Error` value and transfers
+  it to the innermost enclosing `try { ... } catch (e) { ... }` in the same
+  thread, binding `e: Error` for the catch block. Unwinding runs active
+  scoped `defer`s and destructors in reverse order (and `?`/returns in exited
+  functions behave normally); `ensures` clauses of thrown-out functions are
+  skipped. Cleanup bodies may not throw or call a `may_throw` function
+  (`E0357`/`E0369`), and a `throw` directly in a `defer` is `E0357`; `try` or
+  `throw` in a destructor is `E0369`. Traps `R0001`–`R0014` remain
+  process-aborting and are never caught. An exception that reaches `main` or a
+  spawned-thread entry without a catch traps `R0015` (exit 101) after cleanup;
+  exceptions never cross a `spawn` boundary. See
+  [`spec/03-types.md`](../../spec/03-types.md) §03.22 and
+  [`spec/05-statements.md`](../../spec/05-statements.md) §05.18.
+* **Known limitation:** expression temporaries already pushed onto the
+  operand stack when a later call throws (for example a drop-managed argument)
+  are discarded without their destructor; scoped locals, parameters, `defer`
+  blocks, and drops run. `?` on `Option`/custom errors, cross-thread
+  exception propagation, and runtime function values remain deferred.
+
 ## Float additions
 
 IEEE-754 `f32`/`f64` are accepted across the host stack (VM, reference
@@ -644,12 +685,16 @@ See `spec/03-types.md` §03.9, `spec/04-expressions.md` §04.14, and
 `spec/05-statements.md` §05.12.
 
 Traits/implementations/bounds/method calls report `E0362`–`E0367`; slice and
-raw pointer operations report `E0368` outside `unchecked`; see the language
-reference entries below and `spec/03-types.md` §03.22.
+raw pointer operations report `E0368` outside `unchecked`; error values report
+`E0369` invalid exception operation and `E0370` invalid function type
+parameter; see the language reference entries below and
+`spec/03-types.md` §03.22.
 
-Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, associated types,
-higher-kinded generics, generic traits, trait objects, inherent methods,
-non-Copy generic collections, printf-style string format macros/specifiers, raw
-pointer/string/slice/callback FFI (`*T`/`&[T]` signatures are rejected
-`E0330`), ownership transfer, generic concurrency payloads, and scoped
-threads.
+Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, runtime function
+pointers/closures/lambdas, cross-thread exception propagation and structured
+backtraces, `?` on `Option`/custom error types, constraint-based error
+conversions, associated types, higher-kinded generics, generic traits, trait
+objects, inherent methods, non-Copy generic collections, printf-style string
+format macros, raw pointer/string/slice/callback FFI (`*T`/`&[T]` signatures
+are rejected `E0330`), ownership transfer, generic concurrency payloads, and
+scoped threads.

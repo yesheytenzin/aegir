@@ -11,15 +11,15 @@ harness run the checks). Budget increases require explicit justification in
 
 | Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
-| Keywords | 29 | 31 | 31 | 43 | 43 |
-| Grammar productions | 61 | 63 | 63 | 89 | 89 |
+| Keywords | 29 | 31 | 31 | 47 | 47 |
+| Grammar productions | 61 | 63 | 63 | 92 | 92 |
 | Builtin functions | 22 | 34 | 39 | 44 | 44 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 83 | 83 |
-| Runtime traps (`R####`) | 10 | 14 | 14 | 15 | 15 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 85 | 85 |
+| Runtime traps (`R####`) | 10 | 14 | 14 | 16 | 16 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
-| Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
-| Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 272 / 5 (277 total) | tracked |
+| Prelude stdlib items | 0 | 8 | 8 | 22 | 22 |
+| Stdlib declarations | 0 | 88 | 88 | 104 | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 278 / 5 (283 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -67,6 +67,23 @@ The trait/constraint slice adds only explicit static constructs: two keywords
 warning/prelude growth and no bytecode/ABI change; associated types, higher-
 kinded generics, generic traits, trait objects, and inherent methods remain
 deferred.
+
+The deferred error-values slice accepts typed scoped exceptions and
+zero-allocation Option/Result combinators: four keywords (`fn`, `throw`,
+`try`, `catch`; 47 total), three grammar productions (`function_type`,
+`throw_stmt`, `try_stmt`; 92 total), two compile diagnostics (`E0369` invalid
+exception operation, `E0370` invalid function type parameter; 85 total), one
+runtime trap (`R0015` uncaught exception; 16 total), and 14 prelude items
+(`Error` plus 13 combinators; 22 total), with no builtin or lint-warning budget
+change. Static
+`fn` parameters reuse existing `param_list`/`call_expr` and erase to dummy
+`bool` ABI slots with direct calls; `throw`/`try`/`catch` append additive
+bytecode v9 opcodes (`throw`, `exc_check`, `exc_take`, `zero`), per-thread
+runtime exception state, and verifier checks, while optimizer passes skip
+exception-containing functions. `deferred.error_values` narrows to remaining
+extensions (runtime function values/closures, cross-thread exception
+propagation/backtraces, `?` on `Option`/custom errors, and constraint-based
+conversion). Justification is recorded in `spec/budgets.toml`.
 
 The deferred string-index/ordering slice accepts `s[i]` and `str` ordering
 comparisons with zero keyword/grammar/builtin/diagnostic/trap/warning/prelude
@@ -176,15 +193,24 @@ memory.dynamic_array_literals, diag.E0368, diag.R0014) adds no reserved
 keywords and no grammar productions: `&[T]`/`&mut [T]` and `*T`/`*mut T`
 extend the existing `type` production in place, `a[lo..hi]` adds the `..`
 punctuation token to `postfix_expr`, and pointer dereference lvalues reuse
-`lvalue`/`unary_expr` (merged grammar productions total 89). It adds one
-builtin (`slice_len` => 44), one compile diagnostic (`E0368` operation
-requires unchecked => 83), and one runtime trap (`R0014` null pointer
-dereference => 15), with no lint warnings or prelude items; slice/pointer
+`lvalue`/`unary_expr`; the final merged grammar total is 92 after the
+error-values additions. It adds one builtin (`slice_len` => 44), one compile
+diagnostic (`E0368` operation requires unchecked), and one runtime trap
+(`R0014` null pointer dereference), with no lint warnings or prelude items;
+slice/pointer
 misuse reuses `E0304`–`E0344`/`E0402`–`E0408`/`E0306`/`E0314`/`E0324`/`E0327`/
 `E0329` and slice bounds/allocation reuse `R0010`/`R0013`. The deferred
 `deferred.slices_pointers` row is removed; five accepted feature rows are
-added (merged total rows 277: 271 accepted / 6 deferred). Bytecode v9 appends
+added (the final merged matrix has 283 rows: 278 accepted / 5 deferred).
+Bytecode v9 appends
 four type kinds and nine opcodes to the existing 24-byte instruction/header
 encoding without a version bump; the bootstrap subset still excludes slices,
 range slicing, dynamic-array literals, and raw pointer operations. Budget
 justification is recorded in `spec/budgets.toml`.
+
+The error-values slice spends four keywords, three grammar productions,
+two diagnostics, one trap (`R0015`), and 14 prelude items (`Error` plus 13
+combinators) to narrow `deferred.error_values` exceptions/combinators;
+runtime-exception state is per-thread and cleanup stays total, yielding 47
+keywords, 92 grammar productions, 85 compile diagnostics, 16 traps, and 22
+prelude items.

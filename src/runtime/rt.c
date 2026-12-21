@@ -84,6 +84,7 @@ const char *rt_trap_message(RtTrap trap) {
     case RT_TRAP_R0012: return "assertion failed";
     case RT_TRAP_R0013: return "allocation failed";
     case RT_TRAP_R0014: return "null pointer dereference";
+    case RT_TRAP_R0015: return "uncaught exception";
     default: return "internal VM error";
     }
 }
@@ -106,6 +107,7 @@ static const char *rt_trap_code(RtTrap trap) {
     case RT_TRAP_R0012: return "R0012";
     case RT_TRAP_R0013: return "R0013";
     case RT_TRAP_R0014: return "R0014";
+    case RT_TRAP_R0015: return "R0015";
     default: return "R0000";
     }
 }
@@ -509,6 +511,39 @@ uint64_t rt_alloc_bytes(void) {
 
 AEGIR_RT_THREAD_LOCAL uint32_t rt_call_depth = 0;
 AEGIR_RT_THREAD_LOCAL RtTrapFrame rt_frames[RT_MAX_FRAMES];
+AEGIR_RT_THREAD_LOCAL RtException rt_exception = {0, NULL, 0, 0};
+AEGIR_RT_THREAD_LOCAL bool rt_exception_pending = false;
+
+void rt_exc_throw_str(uint32_t tag, const uint8_t *ptr, uint32_t len) {
+    RtException ex;
+    memset(&ex, 0, sizeof(ex));
+    ex.tag = tag;
+    ex.str = ptr;
+    ex.str_len = len;
+    rt_exception = ex;
+    rt_exception_pending = true;
+}
+
+void rt_exc_throw_i64(uint32_t tag, int64_t value) {
+    RtException ex;
+    memset(&ex, 0, sizeof(ex));
+    ex.tag = tag;
+    ex.i64 = value;
+    rt_exception = ex;
+    rt_exception_pending = true;
+}
+
+RtException rt_exc_take(void) {
+    RtException ex = rt_exception;
+    rt_exception_pending = false;
+    memset(&rt_exception, 0, sizeof(rt_exception));
+    return ex;
+}
+
+void rt_exc_clear(void) {
+    rt_exception_pending = false;
+    memset(&rt_exception, 0, sizeof(rt_exception));
+}
 
 /* ------------------------------------------------------------------ */
 /* Checked byte helpers                                                */

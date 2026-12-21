@@ -85,8 +85,12 @@ param              = type , identifier ;
 type               = "&" , [ "mut" ] , "[" , type , "]"
                    | "*" , [ "mut" ] , ( builtin_type | identifier ,
                      [ type_args ] )
-                   | [ "&" , [ "mut" ] ] , ( builtin_type | identifier ,
-                     [ type_args ] ) , [ "[" , int_literal , "]" ] ;
+                   | [ "&" , [ "mut" ] ] ,
+                     ( builtin_type | identifier , [ type_args ]
+                       | function_type ) ,
+                     [ "[" , int_literal , "]" ] ;
+function_type      = "fn" , "(" , [ type , { "," , type } ] , ")" ,
+                     "->" , type ;
 builtin_type       = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
                    | "f32" | "f64" | "str" | "chan" | "mutex" | "atomic" ;
 
@@ -103,6 +107,8 @@ statement          = block
                    | defer_stmt
                    | goto_stmt
                    | labeled_stmt
+                   | throw_stmt
+                   | try_stmt
                    | return_stmt
                    | break_stmt
                    | continue_stmt
@@ -130,6 +136,9 @@ unchecked_stmt     = "unchecked" , string_literal , block ;
 defer_stmt         = "defer" , statement ;
 goto_stmt          = "goto" , identifier , ";" ;
 labeled_stmt       = identifier , ":" , statement ;
+throw_stmt         = "throw" , expression , ";" ;
+try_stmt           = "try" , block , "catch" , "(" , identifier , ")" ,
+                     block ;
 match_arm          = pattern , [ "if" , expression ] , "=>" , statement ;
 match_expr         = "match" , "(" , expression , ")" , "{" ,
                      [ match_expr_arm , { "," , match_expr_arm } ] , "}" ;

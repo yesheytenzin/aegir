@@ -310,6 +310,19 @@ static void canon_typeref(const TypeRef *tr, ABuf *b) {
             ab_puts(b, tr->ref_mut ? "&mut " : "&");
         }
     }
+    if (tr->is_fn) {
+        size_t i;
+        ab_puts(b, "fn(");
+        for (i = 0; i < tr->nfn_params; i++) {
+            if (i > 0) ab_puts(b, ",");
+            canon_typeref(&tr->fn_params[i], b);
+        }
+        ab_puts(b, ")->");
+        if (tr->fn_ret != NULL) {
+            canon_typeref(tr->fn_ret, b);
+        }
+        return;
+    }
     if (!tr->is_named) {
         switch (tr->builtin) {
         case TY_VOID: ab_puts(b, "void"); break;

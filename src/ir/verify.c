@@ -30,6 +30,19 @@ static bool vfail(const char **err, const char *msg) {
     return false;
 }
 
+static bool is_error_enum_type(const BcModule *mod, TypeId id) {
+    const BcTypeDef *td;
+    if ((size_t)id >= (size_t)mod->ntypes) {
+        return false;
+    }
+    td = &mod->types[id];
+    return td->kind == (uint32_t)TY_ENUM && td->nvariants == 2u &&
+           td->variants[0].nfields == 1u &&
+           td->variants[0].field_types[0] == (TypeId)TID_STR &&
+           td->variants[1].nfields == 1u &&
+           td->variants[1].field_types[0] == (TypeId)TID_I64;
+}
+
 static bool validate_globals(const BcModule *mod, const char **err) {
     uint32_t i;
     if (mod->nglobals > 0 && mod->globals == NULL) {
@@ -749,6 +762,30 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                 return vfail(err, "invalid contract check");
             }
             break;
+        case BC_THROW:
+            if (ins->imm != 0 ||
+                !is_error_enum_type(mod, (TypeId)ins->operand)) {
+                return vfail(err, "invalid throw operand");
+            }
+            break;
+        case BC_EXC_CHECK:
+            if (ins->imm != 0 || ins->operand >= fn->code_len) {
+                return vfail(err, "invalid exception check target");
+            }
+            break;
+        case BC_EXC_TAKE:
+            if (ins->operand >= fn->local_count || ins->imm >= mod->ntypes ||
+                fn->local_types[ins->operand] != (TypeId)ins->imm ||
+                !is_error_enum_type(mod, (TypeId)ins->imm)) {
+                return vfail(err, "invalid exception binding");
+            }
+            break;
+        case BC_ZERO:
+            if (ins->imm != 0 || ins->operand >= mod->ntypes ||
+                mod->types[ins->operand].kind == (uint32_t)TY_VOID) {
+                return vfail(err, "invalid zero value type");
+            }
+            break;
         case BC_EQ_STR:
         case BC_NE_STR:
         case BC_LT_STR:
@@ -1016,6 +1053,7 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
             bool fallthrough = true;
             uint32_t target = UINT32_MAX;
             bool has_target = false;
+            bool reset_target = false;
 
             if (op == BC_NOP) {
                 /* no stack effect */
@@ -1802,13 +1840,29 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                 /* Traps discard the operand stack; inlined callees may trap
                  * with caller temporaries still below the inlined frame. */
                 fallthrough = false;
+            } else if (op == BC_THROW) {
+                if (!v_pop_expect(&v, &out_head, (TypeId)ins->operand, err)) {
+                    goto cleanup;
+                }
+            } else if (op == BC_EXC_CHECK) {
+                has_target = true;
+                target = ins->operand;
+                reset_target = true;
+            } else if (op == BC_EXC_TAKE) {
+                /* pending exception is stored directly into a local slot */
+            } else if (op == BC_ZERO) {
+                if (!v_push(&v, &out_head, (TypeId)ins->operand)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
             } else {
                 (void)vfail(err, "unknown opcode");
                 goto cleanup;
             }
 
             if (has_target) {
-                if (!ss_seed(&v, &ss, target, out_head, err)) {
+                if (!ss_seed(&v, &ss, target,
+                             reset_target ? -1 : out_head, err)) {
                     goto cleanup;
                 }
             }

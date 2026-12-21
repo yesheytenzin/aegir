@@ -98,6 +98,22 @@ static bool fail_ident_expected(Parser *p, const Token *tok,
         return fail(p, E0347, tok->span.offset,
                     "keyword cannot be used as an identifier");
     }
+    if (tok->kind == TK_KW_FN || tok->kind == TK_KW_THROW ||
+        tok->kind == TK_KW_TRY || tok->kind == TK_KW_CATCH) {
+        size_t local = tok->span.offset - p->base;
+        size_t len = tok->span.len;
+        char detail[160];
+        if (local > p->src->len) {
+            local = p->src->len;
+        }
+        if (len > 32u) {
+            len = 32u;
+        }
+        snprintf(detail, sizeof(detail),
+                 "'%.*s' is a reserved keyword; rename the identifier",
+                 (int)len, (const char *)p->src->data + local);
+        return fail(p, E0347, tok->span.offset, detail);
+    }
     if (tok->kind == TK_KW_LOOP || tok->kind == TK_KW_DO ||
         tok->kind == TK_KW_DEFER || tok->kind == TK_KW_GOTO) {
         size_t local = tok->span.offset - p->base;
@@ -316,7 +332,7 @@ static bool is_builtin_type_token(const Token *t) {
 
 static bool is_type_start_token(const Token *t) {
     return is_builtin_type_token(t) || t->kind == TK_IDENT ||
-           t->kind == TK_AMP || t->kind == TK_STAR;
+           t->kind == TK_AMP || t->kind == TK_STAR || t->kind == TK_KW_FN;
 }
 
 static bool is_expr_start_token(const Token *t) {
@@ -456,6 +472,54 @@ static bool parse_type_at(Parser *p, TypeRef *out, size_t depth) {
             *out = tr;
             return true;
         }
+    }
+    if (t->kind == TK_KW_FN) {
+        const Token *fn_tok = t;
+        TypeRefVec fn_params = {NULL, 0, 0};
+        TypeRef *ret = NULL;
+        advance(p);
+        if (peek(p)->kind != TK_LPAREN) {
+            return fail(p, E0202, peek(p)->span.offset, "expected '('");
+        }
+        advance(p);
+        if (peek(p)->kind != TK_RPAREN) {
+            while (true) {
+                TypeRef pt;
+                if (!parse_type_at(p, &pt, depth + 1)) {
+                    return false;
+                }
+                typerefvec_push(p, &fn_params, pt);
+                if (peek(p)->kind == TK_COMMA) {
+                    advance(p);
+                    continue;
+                }
+                if (peek(p)->kind == TK_RPAREN) {
+                    break;
+                }
+                return fail(p, E0202, peek(p)->span.offset,
+                            "expected ',' or ')'");
+            }
+        }
+        advance(p);
+        if (peek(p)->kind != TK_ARROW) {
+            return fail(p, E0202, peek(p)->span.offset, "expected '->'");
+        }
+        advance(p);
+        ret = (TypeRef *)arena_alloc(p->arena, sizeof(TypeRef));
+        if (ret == NULL) {
+            internal_error_fatal("out of memory parsing function type");
+        }
+        if (!parse_type_at(p, ret, depth + 1)) {
+            return false;
+        }
+        tr.is_fn = true;
+        tr.span = fn_tok->span;
+        tr.base_span = fn_tok->span;
+        tr.fn_params = fn_params.items;
+        tr.nfn_params = fn_params.len;
+        tr.fn_ret = ret;
+        *out = tr;
+        return true;
     }
     if (is_builtin_type_token(t)) {
         TypeKind bk;
@@ -1533,7 +1597,8 @@ static bool is_local_decl_start(const Parser *p) {
         return false;
     }
     if (!is_builtin_type_token(&p->tokens->items[i]) &&
-        p->tokens->items[i].kind != TK_IDENT) {
+        p->tokens->items[i].kind != TK_IDENT &&
+        p->tokens->items[i].kind != TK_KW_FN) {
         return false;
     }
     i++;
@@ -1626,6 +1691,83 @@ static Stmt *parse_local_decl(Parser *p) {
 }
 
 static Stmt *parse_statement(Parser *p, size_t depth);
+
+static Stmt *parse_throw(Parser *p) {
+    const Token *kw = peek(p);
+    Expr *value;
+    Stmt *s;
+    advance(p);
+    value = parse_expression(p, 0);
+    if (value == NULL) {
+        return NULL;
+    }
+    if (!expect_kind(p, TK_SEMI, "expected ';'", NULL)) {
+        return NULL;
+    }
+    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+    memset(s, 0, sizeof(*s));
+    s->kind = ST_THROW;
+    s->span.offset = kw->span.offset;
+    s->span.len = (value->span.offset + value->span.len) - kw->span.offset;
+    s->u.throw_s.value = value;
+    s->u.throw_s.kw_offset = kw->span.offset;
+    return s;
+}
+
+static Stmt *parse_try(Parser *p, size_t depth) {
+    const Token *kw = peek(p);
+    Stmt *body;
+    Stmt *catch_body;
+    const Token *name_tok;
+    Stmt *s;
+    advance(p);
+    if (peek(p)->kind != TK_LBRACE) {
+        fail(p, E0202, peek(p)->span.offset, "expected '{'");
+        return NULL;
+    }
+    body = parse_block(p, p->block_depth + 1, depth + 1);
+    if (body == NULL) {
+        return NULL;
+    }
+    if (peek(p)->kind != TK_KW_CATCH) {
+        fail(p, E0202, peek(p)->span.offset, "expected 'catch'");
+        return NULL;
+    }
+    advance(p);
+    if (!expect_kind(p, TK_LPAREN, "expected '('", NULL)) {
+        return NULL;
+    }
+    name_tok = peek(p);
+    if (name_tok->kind != TK_IDENT) {
+        fail_ident_expected(p, name_tok, "expected catch binding name");
+        return NULL;
+    }
+    advance(p);
+    if (!expect_kind(p, TK_RPAREN, "expected ')'", NULL)) {
+        return NULL;
+    }
+    if (peek(p)->kind != TK_LBRACE) {
+        fail(p, E0202, peek(p)->span.offset, "expected '{'");
+        return NULL;
+    }
+    catch_body = parse_block(p, p->block_depth + 1, depth + 1);
+    if (catch_body == NULL) {
+        return NULL;
+    }
+    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+    memset(s, 0, sizeof(*s));
+    s->kind = ST_TRY;
+    s->span.offset = kw->span.offset;
+    s->span.len = (catch_body->span.offset + catch_body->span.len) -
+                  kw->span.offset;
+    s->u.try_s.body = body;
+    s->u.try_s.catch_name = ident_from_token(p, name_tok);
+    s->u.try_s.catch_body = catch_body;
+    s->u.try_s.kw_offset = kw->span.offset;
+    s->u.try_s.catch_name_offset = name_tok->span.offset;
+    s->u.try_s.catch_slot = UINT32_MAX;
+    return s;
+}
 
 static Stmt *parse_defer(Parser *p, size_t depth) {
     const Token *kw = peek(p);
@@ -2676,6 +2818,10 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
         return parse_match(p, depth);
     case TK_KW_UNCHECKED:
         return parse_unchecked(p, depth);
+    case TK_KW_THROW:
+        return parse_throw(p);
+    case TK_KW_TRY:
+        return parse_try(p, depth);
     case TK_SEMI:
         advance(p);
         s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
@@ -2693,6 +2839,7 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
 
 static bool parse_param(Parser *p, Param *out) {
     const Token *name_tok;
+    memset(out, 0, sizeof(*out));
     if (!parse_type(p, &out->type)) {
         return false;
     }
@@ -3011,6 +3158,7 @@ static FunctionDecl *parse_drop(Parser *p) {
     self_ty.base_span = type_tok->span;
     self_ty.resolved = TID_INVALID;
     params = (Param *)arena_alloc(p->arena, sizeof(Param));
+    memset(&params[0], 0, sizeof(params[0]));
     params[0].type = self_ty;
     {
         static const char self_name[] = "self";

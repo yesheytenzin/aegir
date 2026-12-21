@@ -1,0 +1,18 @@
+// test: uncaught exception in a spawned thread traps R0015 across the thread boundary (not caught by parent)
+// expect: start
+// expect-exit: 101
+// expect-stderr: runtime error[R0015]: uncaught exception
+void worker() {
+    throw Error::Message("thread fail");
+}
+i32 main() {
+    print_str("start"); print_nl();
+    Thread t = spawn worker();
+    try {
+        join(t);
+        print_str("never"); print_nl();
+    } catch (_e) {
+        print_str("parent-caught"); print_nl();
+    }
+    return 0;
+}

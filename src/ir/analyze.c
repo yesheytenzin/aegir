@@ -1465,6 +1465,17 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
     if (fn->local_count > ANALYZE_MAX_LOCALS) {
         return true;
     }
+    for (i = 0; i < fn->code_len; i++) {
+        if ((BcOp)fn->code[i].op >= BC_THROW) {
+            flags = (uint8_t *)calloc((size_t)fn->code_len, 1u);
+            if (flags == NULL) {
+                *err = "out of memory in range analysis";
+                return false;
+            }
+            *out_flags = flags;
+            return true;
+        }
+    }
     if (!compute_max_depth(mod, fn, &maxd, err)) {
         return false;
     }

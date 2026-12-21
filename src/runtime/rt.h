@@ -35,7 +35,8 @@ typedef enum RtTrap {
     RT_TRAP_R0011,
     RT_TRAP_R0012,
     RT_TRAP_R0013,
-    RT_TRAP_R0014
+    RT_TRAP_R0014,
+    RT_TRAP_R0015
 } RtTrap;
 
 const char *rt_trap_message(RtTrap trap);
@@ -59,6 +60,24 @@ typedef struct RtTrapFrame {
 void rt_emit_trap_report(RtTrap trap, const char *detail,
                          const RtTrapFrame *frames, size_t nframes,
                          size_t total_frames);
+
+/* Typed catchable exception state (prelude Error: variant 0 Message(str),
+ * variant 1 Code(i64)). Each thread owns independent state; exceptions do
+ * not cross thread boundaries. The unwinding machinery is emitted by the
+ * backend/VM and uses these accessors to propagate and bind values. */
+typedef struct RtException {
+    uint32_t tag;
+    const uint8_t *str;
+    uint32_t str_len;
+    int64_t i64;
+} RtException;
+extern AEGIR_RT_THREAD_LOCAL RtException rt_exception;
+extern AEGIR_RT_THREAD_LOCAL bool rt_exception_pending;
+static inline bool rt_exc_pending(void) { return rt_exception_pending; }
+void rt_exc_throw_str(uint32_t tag, const uint8_t *ptr, uint32_t len);
+void rt_exc_throw_i64(uint32_t tag, int64_t value);
+RtException rt_exc_take(void);
+void rt_exc_clear(void);
 
 /* Unbuffered, thread-safe stdout primitives. Return false on write error. */
 bool rt_write_stdout(const void *data, size_t len);

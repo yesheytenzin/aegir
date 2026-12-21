@@ -1,0 +1,21 @@
+// test: each spawned thread catches its own typed exception on its local try
+// expect: start
+// expect: worker caught boom
+// expect: joined
+void worker() {
+    try {
+        throw Error::Message("boom");
+    } catch (e) {
+        match (e) {
+            Error::Message(m) => { print_str("worker caught "); print_str(m); print_nl(); }
+            Error::Code(_c) => { print_str("bad"); print_nl(); }
+        }
+    }
+}
+i32 main() {
+    print_str("start"); print_nl();
+    Thread t = spawn worker();
+    join(t);
+    print_str("joined"); print_nl();
+    return 0;
+}

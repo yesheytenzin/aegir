@@ -1,0 +1,11 @@
+// test: option_map consumes its Option operand; later use is E0401
+// expect-error: E0401
+struct Val { i32 id; }
+i32 take(Val v) { return v.id; }
+i32 main() {
+    Option[Val] o = Option[Val]::Some(Val { id: 1 });
+    i32 x = option_unwrap_or[i32](option_map[Val, i32](o, take), 0);
+    Option[Val] again = o;
+    i32 y = option_unwrap_or[i32](option_map[Val, i32](again, take), 0);
+    return x + y;
+}

@@ -1,0 +1,17 @@
+// test: ensures clauses are skipped when a function exits by throw
+// expect: caught 1
+i32 fail() ensures false; {
+    throw Error::Code(1);
+}
+i32 main() {
+    try {
+        i32 x = fail();
+        print_i32(x); print_nl();
+    } catch (e) {
+        match (e) {
+            Error::Message(_m) => { print_str("unexpected"); }
+            Error::Code(c) => { print_str("caught "); print_i64(c); print_nl(); }
+        }
+    }
+    return 0;
+}

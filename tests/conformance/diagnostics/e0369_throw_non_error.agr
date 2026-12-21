@@ -1,0 +1,6 @@
+// test: throw operand must have type Error
+// expect-error: E0369
+i32 main() {
+    throw 7;
+    return 0;
+}

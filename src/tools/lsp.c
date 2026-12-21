@@ -858,6 +858,19 @@ static void decl_type_str(StrBuf *b, const TypeRef *tr) {
         if (tr->ref_mut) sb_add(b, "mut ", 4);
         if (tr->is_slice) sb_add(b, "[", 1);
     }
+    if (tr->is_fn) {
+        size_t i;
+        sb_add(b, "fn(", 3);
+        for (i = 0; i < tr->nfn_params; i++) {
+            if (i > 0) sb_add(b, ", ", 2);
+            decl_type_str(b, &tr->fn_params[i]);
+        }
+        sb_add(b, ") -> ", 5);
+        if (tr->fn_ret != NULL) {
+            decl_type_str(b, tr->fn_ret);
+        }
+        return;
+    }
     if (tr->is_named) {
         sb_add(b, tr->name.data, tr->name.len);
         if (tr->ntype_args > 0) {
@@ -1451,6 +1464,26 @@ static void hover_check_stmt(const AegirCompile *c, FunctionDecl *fn,
     case ST_DEFER:
         hover_check_stmt(c, fn, st->u.defer_s.body, pos, hr);
         break;
+    case ST_THROW:
+        hover_check_expr(c, fn, st->u.throw_s.value, pos, hr);
+        break;
+    case ST_TRY:
+        if (pos >= st->u.try_s.catch_name.offset &&
+            pos < st->u.try_s.catch_name.offset +
+                      st->u.try_s.catch_name.len) {
+            TypeId t = (st->u.try_s.catch_slot < fn->local_count)
+                           ? fn->local_types[st->u.try_s.catch_slot]
+                           : TID_INVALID;
+            char tmp[256];
+            int n = snprintf(tmp, sizeof(tmp), "catch `%.*s`: `%s`",
+                             (int)st->u.try_s.catch_name.len,
+                             st->u.try_s.catch_name.data,
+                             type_name(c, t));
+            hover_set(hr, st->u.try_s.catch_name.len + 7, tmp, (size_t)n);
+        }
+        hover_check_stmt(c, fn, st->u.try_s.body, pos, hr);
+        hover_check_stmt(c, fn, st->u.try_s.catch_body, pos, hr);
+        break;
     case ST_LOOP:
         hover_check_stmt(c, fn, st->u.loop_s.body, pos, hr);
         break;
@@ -1568,6 +1601,16 @@ static void find_match_binds_stmt(FunctionDecl *fn, const Stmt *st,
                               out_off, out_len, out_type, found, best);
         break;
     case ST_GOTO:
+        break;
+    case ST_THROW:
+        find_match_binds_expr(fn, st->u.throw_s.value, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case ST_TRY:
+        find_match_binds_stmt(fn, st->u.try_s.body, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        find_match_binds_stmt(fn, st->u.try_s.catch_body, name, len, before,
+                              out_off, out_len, out_type, found, best);
         break;
     case ST_RETURN:
         find_match_binds_expr(fn, st->u.return_s.value, name, len, before,
@@ -1813,6 +1856,26 @@ static bool find_local_decl(FunctionDecl *fn, const char *name, size_t len,
                     stack[sp++] = st->u.label_s.body;
                 break;
             case ST_GOTO:
+                break;
+            case ST_TRY:
+                if (st->u.try_s.catch_name.len == len &&
+                    memcmp(st->u.try_s.catch_name.data, name, len) == 0 &&
+                    st->u.try_s.catch_name.offset <= before &&
+                    (!found ||
+                     st->u.try_s.catch_name.offset >= best)) {
+                    *out_off = st->u.try_s.catch_name.offset;
+                    *out_len = st->u.try_s.catch_name.len;
+                    *out_type =
+                        (st->u.try_s.catch_slot < fn->local_count)
+                            ? fn->local_types[st->u.try_s.catch_slot]
+                            : TID_INVALID;
+                    best = st->u.try_s.catch_name.offset;
+                    found = true;
+                }
+                if (st->u.try_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.try_s.body;
+                if (st->u.try_s.catch_body != NULL && sp < 512)
+                    stack[sp++] = st->u.try_s.catch_body;
                 break;
             case ST_UNCHECKED:
                 if (st->u.unchecked_s.body != NULL && sp < 512)
@@ -2237,6 +2300,22 @@ static void def_check_stmt(const AegirCompile *c, FunctionDecl *fn, Stmt *st,
         break;
     case ST_DEFER:
         def_check_stmt(c, fn, st->u.defer_s.body, pos, dr);
+        break;
+    case ST_THROW:
+        def_check_expr(c, fn, st->u.throw_s.value, pos, dr);
+        break;
+    case ST_TRY:
+        if (pos >= st->u.try_s.catch_name.offset &&
+            pos < st->u.try_s.catch_name.offset +
+                      st->u.try_s.catch_name.len) {
+            dr->found = true;
+            dr->offset = st->u.try_s.catch_name.offset;
+            dr->len = st->u.try_s.catch_name.len;
+            dr->is_local = true;
+            return;
+        }
+        def_check_stmt(c, fn, st->u.try_s.body, pos, dr);
+        def_check_stmt(c, fn, st->u.try_s.catch_body, pos, dr);
         break;
     case ST_LOOP:
         def_check_stmt(c, fn, st->u.loop_s.body, pos, dr);
@@ -2675,6 +2754,27 @@ static void add_match_binds_stmt_completion(const AegirCompile *c,
         break;
     case ST_GOTO:
         break;
+    case ST_THROW:
+        add_match_binds_expr_completion(c, fn, st->u.throw_s.value, pos,
+                                        items, first);
+        break;
+    case ST_TRY:
+        if (st->u.try_s.catch_name.offset <= pos &&
+            st->u.try_s.catch_name.len < 255) {
+            char nm[256];
+            TypeId t = (st->u.try_s.catch_slot < fn->local_count)
+                           ? fn->local_types[st->u.try_s.catch_slot]
+                           : TID_INVALID;
+            memcpy(nm, st->u.try_s.catch_name.data,
+                   st->u.try_s.catch_name.len);
+            nm[st->u.try_s.catch_name.len] = '\0';
+            add_completion(items, first, nm, "6", type_name(c, t), 1);
+        }
+        add_match_binds_stmt_completion(c, fn, st->u.try_s.body, pos, items,
+                                        first);
+        add_match_binds_stmt_completion(c, fn, st->u.try_s.catch_body, pos,
+                                        items, first);
+        break;
     case ST_RETURN:
         add_match_binds_expr_completion(c, fn, st->u.return_s.value, pos,
                                         items, first);
@@ -2932,6 +3032,23 @@ static void collect_locals_completion(const AegirCompile *c, FunctionDecl *fn,
                 break;
             case ST_GOTO:
                 break;
+            case ST_TRY:
+                if (st->u.try_s.catch_name.offset <= pos &&
+                    st->u.try_s.catch_name.len < 255) {
+                    char nm[256];
+                    TypeId t = (st->u.try_s.catch_slot < fn->local_count)
+                                   ? fn->local_types[st->u.try_s.catch_slot]
+                                   : TID_INVALID;
+                    size_t l = st->u.try_s.catch_name.len;
+                    memcpy(nm, st->u.try_s.catch_name.data, l);
+                    nm[l] = '\0';
+                    add_completion(items, first, nm, "6", type_name(c, t), 1);
+                }
+                if (st->u.try_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.try_s.body;
+                if (st->u.try_s.catch_body != NULL && sp < 512)
+                    stack[sp++] = st->u.try_s.catch_body;
+                break;
             case ST_UNCHECKED:
                 if (st->u.unchecked_s.body != NULL && sp < 512)
                     stack[sp++] = st->u.unchecked_s.body;
@@ -3081,7 +3198,8 @@ static void handle_completion(Lsp *l, const JVal *id, const JVal *params) {
                 "true", "false", "spawn", "as", "mut", "extern", "requires",
                 "ensures", "invariant", "decreases", "drop", "unchecked",
                 "i32", "i64", "u32", "u64", "f32", "f64", "bool", "str",
-                "void", "import", "const", "global", "goto", "trait", "impl"
+                "void", "import", "const", "global", "goto", "trait", "impl",
+                "fn", "throw", "try", "catch"
             };
             for (wi = 0; wi < sizeof(kws) / sizeof(kws[0]); wi++) {
                 add_completion(&items, &first, kws[wi], "14", "keyword", 3);

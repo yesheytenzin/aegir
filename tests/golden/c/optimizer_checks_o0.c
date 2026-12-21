@@ -23,8 +23,21 @@ typedef struct ag_slot_f32 { float v; } ag_slot_f32;
 typedef struct ag_slot_f64 { double v; } ag_slot_f64;
 typedef struct ag_slot_str { ag_str v; } ag_slot_str;
 
-typedef struct ag_ty_14 { int32_t d[4]; } ag_ty_14;
-_Static_assert(sizeof(ag_ty_14) == 16u, "array layout");
+typedef struct ag_ty_15 { int32_t d[4]; } ag_ty_15;
+_Static_assert(sizeof(ag_ty_15) == 16u, "array layout");
+typedef struct ag_ty_14 {
+    uint32_t tag;
+    union {
+        struct {
+            ag_str f0;
+        } v0;
+        struct {
+            int64_t f0;
+        } v1;
+    } u;
+} ag_ty_14;
+_Static_assert(sizeof(ag_ty_14) == 24u, "enum layout");
+_Static_assert(offsetof(ag_ty_14, tag) == 0u, "enum tag");
 
 typedef union ag_val {
     bool b;
@@ -43,6 +56,7 @@ typedef union ag_val {
     RtThread *thread;
     RtBuf *buf;
     ag_ty_14 a14;
+    ag_ty_15 a15;
 } ag_val;
 
 
@@ -54,6 +68,19 @@ static void ag_fn_4(void);
 static void ag_fn_5(void);
 static void ag_fn_6(void);
 static void ag_fn_7(void);
+static void ag_fn_8(void);
+static void ag_fn_9(void);
+static void ag_fn_10(void);
+static void ag_fn_11(void);
+static void ag_fn_12(void);
+static void ag_fn_13(void);
+static void ag_fn_14(void);
+static void ag_fn_15(void);
+static void ag_fn_16(void);
+static void ag_fn_17(void);
+static void ag_fn_18(void);
+static void ag_fn_19(void);
+static void ag_fn_20(void);
 
 static int64_t ag_fn_0(int64_t ag_l0, int64_t ag_l1) {
     rt_frame_enter("bounded_inc", "tests/golden/inputs/optimizer_checks.agr");
@@ -83,7 +110,7 @@ static int32_t ag_fn_1(void) {
     rt_frame_enter("main", "tests/golden/inputs/optimizer_checks.agr");
     ag_val ag_s[4] = {0};
     (void)ag_s;
-    ag_ty_14 ag_l0 = {0};
+    ag_ty_15 ag_l0 = {0};
     (void)ag_l0;
     int64_t ag_l1 = {0};
     (void)ag_l1;
@@ -92,21 +119,21 @@ static int32_t ag_fn_1(void) {
     ag_s[1].i32 = rt_bits_i32(0x00000002U);
     ag_s[2].i32 = rt_bits_i32(0x00000003U);
     ag_s[3].i32 = rt_bits_i32(0x00000004U);
-    { ag_ty_14 ag_t = {0};
+    { ag_ty_15 ag_t = {0};
       ag_t.d[0] = ag_s[0].i32;
       ag_t.d[1] = ag_s[1].i32;
       ag_t.d[2] = ag_s[2].i32;
       ag_t.d[3] = ag_s[3].i32;
-      ag_s[0].a14 = ag_t; }
-    ag_l0 = ag_s[0].a14;
+      ag_s[0].a15 = ag_t; }
+    ag_l0 = ag_s[0].a15;
 #line 9 "tests/golden/inputs/optimizer_checks.agr"
     ag_s[0].i64 = rt_bits_i64(UINT64_C(0x0000000000000002));
     ag_l1 = ag_s[0].i64;
 #line 10 "tests/golden/inputs/optimizer_checks.agr"
-    ag_s[0].a14 = ag_l0;
+    ag_s[0].a15 = ag_l0;
     ag_s[1].i64 = ag_l1;
     rt_set_loc(10, 28);
-    { ag_ty_14 ag_t = ag_s[0].a14; int64_t ag_i = ag_s[1].i64; if (ag_i < 0 || (uint64_t)ag_i >= 4u) rt_trap(RT_TRAP_R0010); ag_s[0].i32 = ag_t.d[ag_i]; }
+    { ag_ty_15 ag_t = ag_s[0].a15; int64_t ag_i = ag_s[1].i64; if (ag_i < 0 || (uint64_t)ag_i >= 4u) rt_trap(RT_TRAP_R0010); ag_s[0].i32 = ag_t.d[ag_i]; }
     { uint64_t ag_raw = 0;
       ag_raw = (uint64_t)(int64_t)ag_s[0].i32;
       ag_s[0].i64 = rt_bits_i64(ag_raw); }
@@ -177,6 +204,123 @@ static void ag_fn_7(void) {
     rt_trap(RT_TRAP_R0000);
 }
 
+static void ag_fn_8(void) {
+    rt_frame_enter("option_map", "tests/golden/inputs/optimizer_checks.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_9(void) {
+    rt_frame_enter("option_and_then", "tests/golden/inputs/optimizer_checks.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_10(void) {
+    rt_frame_enter("option_or_else", "tests/golden/inputs/optimizer_checks.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_11(void) {
+    rt_frame_enter("option_unwrap_or_else", "tests/golden/inputs/optimizer_checks.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_12(void) {
+    rt_frame_enter("option_ok_or", "tests/golden/inputs/optimizer_checks.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_13(void) {
+    rt_frame_enter("option_ok_or_else", "tests/golden/inputs/optimizer_checks.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_14(void) {
+    rt_frame_enter("result_map", "tests/golden/inputs/optimizer_checks.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_15(void) {
+    rt_frame_enter("result_map_err", "tests/golden/inputs/optimizer_checks.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_16(void) {
+    rt_frame_enter("result_and_then", "tests/golden/inputs/optimizer_checks.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_17(void) {
+    rt_frame_enter("result_or_else", "tests/golden/inputs/optimizer_checks.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_18(void) {
+    rt_frame_enter("result_unwrap_or_else", "tests/golden/inputs/optimizer_checks.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_19(void) {
+    rt_frame_enter("result_ok", "tests/golden/inputs/optimizer_checks.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_20(void) {
+    rt_frame_enter("result_err", "tests/golden/inputs/optimizer_checks.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
 int main(int argc, char **argv) {
     rt_set_program_args(argc, argv);
     (void)&ag_fn_0;
@@ -187,6 +331,20 @@ int main(int argc, char **argv) {
     (void)&ag_fn_5;
     (void)&ag_fn_6;
     (void)&ag_fn_7;
+    (void)&ag_fn_8;
+    (void)&ag_fn_9;
+    (void)&ag_fn_10;
+    (void)&ag_fn_11;
+    (void)&ag_fn_12;
+    (void)&ag_fn_13;
+    (void)&ag_fn_14;
+    (void)&ag_fn_15;
+    (void)&ag_fn_16;
+    (void)&ag_fn_17;
+    (void)&ag_fn_18;
+    (void)&ag_fn_19;
+    (void)&ag_fn_20;
     int32_t ag_rc = ag_fn_1();
+    if (rt_exc_pending()) rt_trap(RT_TRAP_R0015);
     return (int)((uint32_t)ag_rc & 0xFFu);
 }

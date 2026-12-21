@@ -164,6 +164,10 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "ptr_null",
     "ptr_add",
     "ptr_sub",
+    "throw",
+    "exc_check",
+    "exc_take",
+    "zero",
 };
 
 const char *bc_op_name(BcOp op) {

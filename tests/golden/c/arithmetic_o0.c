@@ -23,6 +23,19 @@ typedef struct ag_slot_f32 { float v; } ag_slot_f32;
 typedef struct ag_slot_f64 { double v; } ag_slot_f64;
 typedef struct ag_slot_str { ag_str v; } ag_slot_str;
 
+typedef struct ag_ty_14 {
+    uint32_t tag;
+    union {
+        struct {
+            ag_str f0;
+        } v0;
+        struct {
+            int64_t f0;
+        } v1;
+    } u;
+} ag_ty_14;
+_Static_assert(sizeof(ag_ty_14) == 24u, "enum layout");
+_Static_assert(offsetof(ag_ty_14, tag) == 0u, "enum tag");
 
 typedef union ag_val {
     bool b;
@@ -40,6 +53,7 @@ typedef union ag_val {
     RtAtomic *atomic;
     RtThread *thread;
     RtBuf *buf;
+    ag_ty_14 a14;
 } ag_val;
 
 
@@ -50,6 +64,19 @@ static void ag_fn_3(void);
 static void ag_fn_4(void);
 static void ag_fn_5(void);
 static void ag_fn_6(void);
+static void ag_fn_7(void);
+static void ag_fn_8(void);
+static void ag_fn_9(void);
+static void ag_fn_10(void);
+static void ag_fn_11(void);
+static void ag_fn_12(void);
+static void ag_fn_13(void);
+static void ag_fn_14(void);
+static void ag_fn_15(void);
+static void ag_fn_16(void);
+static void ag_fn_17(void);
+static void ag_fn_18(void);
+static void ag_fn_19(void);
 
 static int32_t ag_fn_0(void) {
     rt_frame_enter("main", "examples/tour/arithmetic.agr");
@@ -175,6 +202,123 @@ static void ag_fn_6(void) {
     rt_trap(RT_TRAP_R0000);
 }
 
+static void ag_fn_7(void) {
+    rt_frame_enter("option_map", "examples/tour/arithmetic.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_8(void) {
+    rt_frame_enter("option_and_then", "examples/tour/arithmetic.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_9(void) {
+    rt_frame_enter("option_or_else", "examples/tour/arithmetic.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_10(void) {
+    rt_frame_enter("option_unwrap_or_else", "examples/tour/arithmetic.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_11(void) {
+    rt_frame_enter("option_ok_or", "examples/tour/arithmetic.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_12(void) {
+    rt_frame_enter("option_ok_or_else", "examples/tour/arithmetic.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_13(void) {
+    rt_frame_enter("result_map", "examples/tour/arithmetic.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_14(void) {
+    rt_frame_enter("result_map_err", "examples/tour/arithmetic.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_15(void) {
+    rt_frame_enter("result_and_then", "examples/tour/arithmetic.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_16(void) {
+    rt_frame_enter("result_or_else", "examples/tour/arithmetic.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_17(void) {
+    rt_frame_enter("result_unwrap_or_else", "examples/tour/arithmetic.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_18(void) {
+    rt_frame_enter("result_ok", "examples/tour/arithmetic.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_19(void) {
+    rt_frame_enter("result_err", "examples/tour/arithmetic.agr");
+    ag_val ag_s[1] = {0};
+    (void)ag_s;
+    rt_frame_leave();
+    return;
+    rt_trap(RT_TRAP_R0000);
+}
+
 int main(int argc, char **argv) {
     rt_set_program_args(argc, argv);
     (void)&ag_fn_0;
@@ -184,6 +328,20 @@ int main(int argc, char **argv) {
     (void)&ag_fn_4;
     (void)&ag_fn_5;
     (void)&ag_fn_6;
+    (void)&ag_fn_7;
+    (void)&ag_fn_8;
+    (void)&ag_fn_9;
+    (void)&ag_fn_10;
+    (void)&ag_fn_11;
+    (void)&ag_fn_12;
+    (void)&ag_fn_13;
+    (void)&ag_fn_14;
+    (void)&ag_fn_15;
+    (void)&ag_fn_16;
+    (void)&ag_fn_17;
+    (void)&ag_fn_18;
+    (void)&ag_fn_19;
     int32_t ag_rc = ag_fn_0();
+    if (rt_exc_pending()) rt_trap(RT_TRAP_R0015);
     return (int)((uint32_t)ag_rc & 0xFFu);
 }

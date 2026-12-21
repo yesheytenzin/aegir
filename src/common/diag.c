@@ -116,6 +116,8 @@ const char *diag_code_str(DiagCode code) {
     case E0366: return "E0366";
     case E0367: return "E0367";
     case E0368: return "E0368";
+    case E0369: return "E0369";
+    case E0370: return "E0370";
     }
     return "";
 }
@@ -206,6 +208,8 @@ const char *diag_base_message(DiagCode code) {
     case E0366: return "unsupported trait or generic constraint form";
     case E0367: return "recursive trait constraint";
     case E0368: return "operation requires unchecked";
+    case E0369: return "invalid exception operation";
+    case E0370: return "invalid function type parameter";
     }
     return "";
 }

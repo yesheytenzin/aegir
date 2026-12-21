@@ -1,0 +1,16 @@
+// test: uncaught typed exception runs cleanup then traps R0015 with exit 101
+// expect: start
+// expect: clean 4
+// expect-exit: 101
+// expect-stderr: runtime error[R0015]: uncaught exception
+struct Res { i32 id; }
+drop Res { print_str("clean "); print_i32(self.id); print_nl(); }
+void f() {
+    Res _r = Res { id: 4 };
+    throw Error::Code(8);
+}
+i32 main() {
+    print_str("start"); print_nl();
+    f();
+    return 0;
+}

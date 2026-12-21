@@ -6,6 +6,7 @@
 (do_stmt) @local.scope
 (defer_stmt) @local.scope
 (labeled_stmt) @local.scope
+(try_stmt) @local.scope
 (match_arm) @local.scope
 (match_expr_arm) @local.scope
 (trait_decl) @local.scope
@@ -15,6 +16,7 @@
 (const_decl (identifier) @local.definition)
 (global_decl (identifier) @local.definition)
 (local_decl (identifier) @local.definition)
+(try_stmt (identifier) @local.definition)
 (pattern (identifier) @local.definition)
 (loop_label (identifier) @local.definition)
 (identifier) @local.reference

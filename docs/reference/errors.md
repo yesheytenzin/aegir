@@ -61,8 +61,9 @@ explicitly.
 | Semantic (interpolation format) | [E0360](#E0360) |
 | Semantic (traits/constraints) | [E0362](#E0362) [E0363](#E0363) [E0364](#E0364) [E0365](#E0365) [E0366](#E0366) [E0367](#E0367) |
 | Semantic (unsafe boundary) | [E0368](#E0368) |
+| Semantic (error values) | [E0369](#E0369) [E0370](#E0370) |
 | Semantic (match extensions) | [E0356](#E0356) |
-| Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) [R0010](#R0010) [R0011](#R0011) [R0012](#R0012) [R0013](#R0013) [R0014](#R0014) |
+| Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) [R0010](#R0010) [R0011](#R0011) [R0012](#R0012) [R0013](#R0013) [R0014](#R0014) [R0015](#R0015) |
 
 ## Internal
 
@@ -3116,6 +3117,50 @@ Expected output: `7`.
 
 Spec: §03.22, §04.23, §07.12, §09.3.
 
+### <a id="R0015"></a>R0015 — uncaught exception
+
+**Base message:** `uncaught exception`
+
+**Meaning:** a typed `throw Error` value reached the outer boundary of `main`
+or of a spawned thread entry without a matching `try`/`catch` in that thread.
+Scoped locals, parameters, `defer` blocks, and destructors finish unwinding
+before the trap is reported, and the report carries no frame lines because the
+unwind has completed. Exceptions never cross a `spawn` boundary; each spawned
+thread has its own handler stack. Traps `R0000`–`R0015` are never catchable and
+`try` never catches them.
+
+**Trigger (`expect_exit=101`):**
+
+```agr
+i32 main() {
+    // expect-exit: 101
+    // expect-stderr: runtime error[R0015]: uncaught exception
+    throw Error::Code(1);
+    return 0;
+}
+```
+
+**Fix:** wrap the throwing code in `try { ... } catch (e) { ... }` in the same
+thread and inspect the bound `Error`.
+
+```agr
+i32 main() {
+    try {
+        throw Error::Code(7);
+    } catch (e) {
+        match (e) {
+            Error::Message(_m) => { }
+            Error::Code(c) => { print_i64(c); print_nl(); } // expect: 7
+        }
+    }
+    return 0;
+}
+```
+
+Expected output: `7`.
+
+Spec: §05.18, §03.22, §08.2.
+
 ### <a id="W0101"></a>W0101 — unused local variable
 
 **Base message:** `unused local variable`
@@ -3944,6 +3989,107 @@ Expected output: `1`.
 
 Spec: §05.18, §05.8, §07.3.
 
+### <a id="E0369"></a>E0369 — invalid exception operation
+
+**Base message:** `invalid exception operation`
+
+**Meaning:** a `throw` or `try` operation is invalid:
+
+* `throw expr;` requires `expr` to have the prelude non-generic `Error` type
+  (`Message(str)` or `Code(i64)`); another operand type is reported at the
+  expression start;
+* the prelude `Error` enum must have exactly variants `Message(str)` and
+  `Code(i64)` (reported at the throw/try keyword when unavailable);
+* `throw` is rejected in a `drop` destructor body, and `try` is rejected in a
+  `drop` destructor body or a `defer` body (reported at the keyword; a direct
+  `throw` inside a `defer` body is `E0357`);
+* a `defer` or destructor body may not call a `may_throw` function, directly or
+  transitively (reported at the callee identifier); finally, a destructor
+  whose body could throw is rejected at its name.
+
+Cleanup stays total because it cannot itself throw. Traps `R0001`–`R0015`
+remain uncatchable; a `try` catches only explicit `Error` values.
+
+**Trigger:**
+
+```agr,expect_error=E0369
+i32 main() {
+    throw 7;
+    return 0;
+}
+```
+
+**Fix:** throw only `Error` values, keep `try`/`throw` and throwing calls out
+of destructors and `defer` bodies, and catch or inspect the bound error.
+
+```agr
+i32 main() {
+    try {
+        throw Error::Code(7);
+    } catch (e) {
+        match (e) {
+            Error::Message(_m) => { }
+            Error::Code(c) => { print_i64(c); print_nl(); } // expect: 7
+        }
+    }
+    return 0;
+}
+```
+
+Expected output: `7`.
+
+Spec: §03.22, §05.17, §05.18.
+
+### <a id="E0370"></a>E0370 — invalid function type parameter
+
+**Base message:** `invalid function type parameter`
+
+**Meaning:** a static function type `fn(T...) -> R` or a static function
+argument is invalid:
+
+* `fn` types are allowed only as direct parameter types of a generic function
+  template; using one in a local, field, return type, non-generic function
+  parameter, or struct/enum/array type is rejected at the type token;
+* `fn` parameter and return types must resolve, and by-value parameters cannot
+  be `void`;
+* a generic function with `fn` parameters must be called with one function
+  argument in each corresponding position (wrong count reports at the generic
+  callee);
+* each function argument must be a bare function name naming a defined,
+  non-generic, non-extern, non-drop, non-prototype top-level function (not a
+  local, function-typed value, expression, or lambda), and after substituting
+  the generic type arguments its parameter and return types must exactly match
+  the `fn` type;
+* a `fn` parameter may be used only by calling it directly; using it as a value
+  or supplying type arguments to it is rejected.
+
+There are no runtime function pointers or closures: calls through an `fn`
+parameter lower to a direct call to the compile-time-resolved target, so each
+distinct target produces a distinct monomorphized callee and no allocation
+occurs. Prelude combinators are generic functions whose `fn` parameters accept
+defined top-level functions only.
+
+**Trigger:**
+
+```agr,expect_error=E0370
+i32 apply(i32 x, fn(i32) -> i32 f) { return f(x); }
+i32 main() { return 0; }
+```
+
+**Fix:** make the helper generic and pass a matching defined function.
+
+```agr
+T apply[T](T x, fn(T) -> T f) { return f(x); }
+i32 inc(i32 x) { return x + 1; }
+i32 main() {
+    print_i32(apply[i32](3, inc)); print_nl(); // expect: 4
+    return 0;
+}
+```
+
+Expected output: `4`.
+
+Spec: §03.22, §06.4, §06.12.
 
 ### <a id="E0347"></a>E0347 — removed or changed syntax
 
@@ -3955,9 +4101,10 @@ variable, parameter, field, or function name; those keywords were reserved in
 `0.5.0-m4`. Module constants also reserve `const`, mutable module globals
 reserve `global`, production safety reserves `drop`/`unchecked`, floats
 reserve `f32`/`f64`, loop forms reserve `loop`/`do`, defer reserves `defer`,
-and `goto` statements reserve `goto`, so identifiers using those names report
-`E0347` with a rename hint. The detail names the keyword (and version/
-migration guide where applicable).
+`goto` statements reserve `goto`, the trait slice reserves `trait`/`impl`,
+and error values reserve `fn`/`throw`/`try`/`catch`, so identifiers using
+those names report `E0347` with a rename hint. The detail names the keyword
+(and version/migration guide where applicable).
 
 **Trigger:** `i32 for = 1;` (M3-valid identifier in M4+).
 

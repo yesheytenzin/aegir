@@ -140,6 +140,8 @@ typedef struct InstSlot {
     const void *tmpl;
     const TypeId *args;
     size_t nargs;
+    FunctionDecl *const *fn_args;
+    size_t nfn_args;
     void *item;
 } InstSlot;
 
@@ -256,7 +258,8 @@ static uint64_t ident_hash(Ident name) {
     return h;
 }
 
-static uint64_t inst_hash(const void *tmpl, const TypeId *args, size_t nargs) {
+static uint64_t inst_hash(const void *tmpl, const TypeId *args, size_t nargs,
+                          FunctionDecl *const *fn_args, size_t nfn_args) {
     uint64_t h = UINT64_C(1469598103934665603);
     size_t i;
     h ^= (uint64_t)(uintptr_t)tmpl;
@@ -265,6 +268,12 @@ static uint64_t inst_hash(const void *tmpl, const TypeId *args, size_t nargs) {
     h *= UINT64_C(1099511628211);
     for (i = 0; i < nargs; i++) {
         h ^= (uint64_t)args[i];
+        h *= UINT64_C(1099511628211);
+    }
+    h ^= (uint64_t)nfn_args;
+    h *= UINT64_C(1099511628211);
+    for (i = 0; i < nfn_args; i++) {
+        h ^= (uint64_t)(uintptr_t)fn_args[i];
         h *= UINT64_C(1099511628211);
     }
     return h;
@@ -349,7 +358,8 @@ static void inst_map_grow(Sema *s, InstMap *m) {
             continue;
         }
         j = (size_t)inst_hash(m->slots[i].tmpl, m->slots[i].args,
-                              m->slots[i].nargs) &
+                              m->slots[i].nargs, m->slots[i].fn_args,
+                              m->slots[i].nfn_args) &
             mask;
         while (fresh[j].item != NULL) {
             j = (j + 1u) & mask;
@@ -360,20 +370,40 @@ static void inst_map_grow(Sema *s, InstMap *m) {
     m->cap = new_cap;
 }
 
+static bool inst_slot_matches(const InstSlot *slot, const void *tmpl,
+                              const TypeId *args, size_t nargs,
+                              FunctionDecl *const *fn_args, size_t nfn_args) {
+    size_t i;
+    if (slot->tmpl != tmpl || slot->nargs != nargs ||
+        slot->nfn_args != nfn_args) {
+        return false;
+    }
+    if (nargs != 0 &&
+        memcmp(slot->args, args, nargs * sizeof(TypeId)) != 0) {
+        return false;
+    }
+    for (i = 0; i < nfn_args; i++) {
+        if (slot->fn_args[i] != fn_args[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static void inst_map_insert(Sema *s, InstMap *m, const void *tmpl,
-                            const TypeId *args, size_t nargs, void *item) {
+                            const TypeId *args, size_t nargs,
+                            FunctionDecl *const *fn_args, size_t nfn_args,
+                            void *item) {
     size_t mask;
     size_t i;
     if (m->cap == 0 || (m->len + 1u) * 2u > m->cap) {
         inst_map_grow(s, m);
     }
     mask = m->cap - 1u;
-    i = (size_t)inst_hash(tmpl, args, nargs) & mask;
+    i = (size_t)inst_hash(tmpl, args, nargs, fn_args, nfn_args) & mask;
     while (m->slots[i].item != NULL) {
         InstSlot *slot = &m->slots[i];
-        if (slot->tmpl == tmpl && slot->nargs == nargs &&
-            (nargs == 0 ||
-             memcmp(slot->args, args, nargs * sizeof(TypeId)) == 0)) {
+        if (inst_slot_matches(slot, tmpl, args, nargs, fn_args, nfn_args)) {
             return;
         }
         i = (i + 1u) & mask;
@@ -381,24 +411,25 @@ static void inst_map_insert(Sema *s, InstMap *m, const void *tmpl,
     m->slots[i].tmpl = tmpl;
     m->slots[i].args = args;
     m->slots[i].nargs = nargs;
+    m->slots[i].fn_args = fn_args;
+    m->slots[i].nfn_args = nfn_args;
     m->slots[i].item = item;
     m->len++;
 }
 
 static void *inst_map_get(const InstMap *m, const void *tmpl,
-                          const TypeId *args, size_t nargs) {
+                          const TypeId *args, size_t nargs,
+                          FunctionDecl *const *fn_args, size_t nfn_args) {
     size_t mask;
     size_t i;
     if (m->cap == 0) {
         return NULL;
     }
     mask = m->cap - 1u;
-    i = (size_t)inst_hash(tmpl, args, nargs) & mask;
+    i = (size_t)inst_hash(tmpl, args, nargs, fn_args, nfn_args) & mask;
     while (m->slots[i].item != NULL) {
         InstSlot *slot = &m->slots[i];
-        if (slot->tmpl == tmpl && slot->nargs == nargs &&
-            (nargs == 0 ||
-             memcmp(slot->args, args, nargs * sizeof(TypeId)) == 0)) {
+        if (inst_slot_matches(slot, tmpl, args, nargs, fn_args, nfn_args)) {
             return slot->item;
         }
         i = (i + 1u) & mask;
@@ -1085,6 +1116,9 @@ static TypeRef clone_typeref(Sema *s, const TypeRef *in) {
     out.resolved = TID_INVALID;
     out.type_args = NULL;
     out.ntype_args = 0;
+    out.fn_params = NULL;
+    out.nfn_params = 0;
+    out.fn_ret = NULL;
     if (in->ntype_args > 0 && in->type_args != NULL) {
         size_t i;
         out.type_args = (TypeRef *)arena_alloc(
@@ -1093,6 +1127,21 @@ static TypeRef clone_typeref(Sema *s, const TypeRef *in) {
             out.type_args[i] = clone_typeref(s, &in->type_args[i]);
         }
         out.ntype_args = in->ntype_args;
+    }
+    if (in->is_fn) {
+        size_t i;
+        if (in->nfn_params > 0 && in->fn_params != NULL) {
+            out.fn_params = (TypeRef *)arena_alloc(
+                s->arena, in->nfn_params * sizeof(TypeRef));
+            for (i = 0; i < in->nfn_params; i++) {
+                out.fn_params[i] = clone_typeref(s, &in->fn_params[i]);
+            }
+            out.nfn_params = in->nfn_params;
+        }
+        if (in->fn_ret != NULL) {
+            out.fn_ret = (TypeRef *)arena_alloc(s->arena, sizeof(TypeRef));
+            *out.fn_ret = clone_typeref(s, in->fn_ret);
+        }
     }
     return out;
 }
@@ -1506,6 +1555,18 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
         st->u.goto_s.label = in->u.goto_s.label;
         st->u.goto_s.kw_offset = in->u.goto_s.kw_offset;
         st->u.goto_s.label_id = 0;
+        break;
+    case ST_THROW:
+        st->u.throw_s.value = clone_expr(s, in->u.throw_s.value);
+        st->u.throw_s.kw_offset = in->u.throw_s.kw_offset;
+        break;
+    case ST_TRY:
+        st->u.try_s.body = clone_stmt(s, in->u.try_s.body);
+        st->u.try_s.catch_name = in->u.try_s.catch_name;
+        st->u.try_s.catch_body = clone_stmt(s, in->u.try_s.catch_body);
+        st->u.try_s.kw_offset = in->u.try_s.kw_offset;
+        st->u.try_s.catch_name_offset = in->u.try_s.catch_name_offset;
+        st->u.try_s.catch_slot = UINT32_MAX;
         break;
     }
     return st;
@@ -2673,7 +2734,7 @@ static bool instantiate_struct(Sema *s, StructDecl *tmpl, TypeId *args,
     }
     {
         StructDecl *existing = (StructDecl *)inst_map_get(
-            &s->struct_insts, tmpl, args, nargs);
+            &s->struct_insts, tmpl, args, nargs, NULL, 0);
         if (existing != NULL) {
             *out = existing->type_id;
             return true;
@@ -2707,7 +2768,7 @@ static bool instantiate_struct(Sema *s, StructDecl *tmpl, TypeId *args,
         internal_error_fatal("struct vector overflow");
     }
     inst_map_insert(s, &s->struct_insts, tmpl, sd->type_arg_ids,
-                    sd->ntype_args, sd);
+                    sd->ntype_args, NULL, 0, sd);
     sema_push_bind(s, tmpl->type_params, args, nargs);
     s->inst_depth++;
     for (i = 0; i < sd->nfields; i++) {
@@ -2756,7 +2817,7 @@ static bool instantiate_enum(Sema *s, EnumDecl *tmpl, TypeId *args,
     }
     {
         EnumDecl *existing = (EnumDecl *)inst_map_get(
-            &s->enum_insts, tmpl, args, nargs);
+            &s->enum_insts, tmpl, args, nargs, NULL, 0);
         if (existing != NULL) {
             *out = existing->type_id;
             return true;
@@ -2799,7 +2860,7 @@ static bool instantiate_enum(Sema *s, EnumDecl *tmpl, TypeId *args,
         internal_error_fatal("enum vector overflow");
     }
     inst_map_insert(s, &s->enum_insts, tmpl, ed->type_arg_ids,
-                    ed->ntype_args, ed);
+                    ed->ntype_args, NULL, 0, ed);
     sema_push_bind(s, tmpl->type_params, args, nargs);
     s->inst_depth++;
     for (i = 0; i < ed->nvariants; i++) {
@@ -3176,6 +3237,21 @@ static FunctionDecl *function_template_lookup(const Sema *s, Ident name) {
     return (FunctionDecl *)name_map_get(&s->template_names, name);
 }
 
+static FunctionDecl *fn_param_lookup(const Sema *s, Ident name) {
+    const FunctionDecl *fn = s->cur_fn;
+    size_t i;
+    if (fn == NULL) {
+        return NULL;
+    }
+    for (i = 0; i < fn->nparams; i++) {
+        if (fn->params[i].is_fn_param &&
+            ident_eq(fn->params[i].name, name)) {
+            return fn->params[i].fn_target;
+        }
+    }
+    return NULL;
+}
+
 static ConstDecl *const_lookup(const Sema *s, Ident name) {
     size_t i;
     for (i = 0; i < s->prog->nconsts; i++) {
@@ -3482,6 +3558,13 @@ static void walk_global_stmt(GlobalWalk *gw, Stmt *st) {
     case ST_EXPR:
         walk_global_expr(gw, st->u.expr_s.expr);
         break;
+    case ST_THROW:
+        walk_global_expr(gw, st->u.throw_s.value);
+        break;
+    case ST_TRY:
+        walk_global_stmt(gw, st->u.try_s.body);
+        walk_global_stmt(gw, st->u.try_s.catch_body);
+        break;
     case ST_EMPTY:
         break;
     case ST_MATCH:
@@ -3601,23 +3684,128 @@ static void sema_push_function(Sema *s, FunctionDecl *fn) {
     s->prog->funcs[s->prog->nfuncs++] = fn;
 }
 
+static bool error_type_lookup(Sema *s, size_t off, TypeId *out) {
+    static const char err_name[] = "Error";
+    Ident name;
+    StructDecl *sd = NULL;
+    EnumDecl *ed = NULL;
+    bool is_struct = false;
+    name.data = err_name;
+    name.len = 5u;
+    name.offset = off;
+    if (!type_decl_lookup(s, name, &sd, &ed, &is_struct) || is_struct ||
+        ed == NULL || ed->ntype_params != 0 || ed->origin != NULL ||
+        ed->type_id == TID_INVALID) {
+        diag_set(s->diag, E0369, off, "prelude Error enum is unavailable");
+        return false;
+    }
+    if (ed->nvariants != 2 ||
+        !ident_eq_cstr(ed->variants[0].name, "Message", 7) ||
+        ed->variants[0].npayload != 1 ||
+        ed->variants[0].payload[0].resolved != TID_STR ||
+        !ident_eq_cstr(ed->variants[1].name, "Code", 4) ||
+        ed->variants[1].npayload != 1 ||
+        ed->variants[1].payload[0].resolved != TID_I64) {
+        diag_set(s->diag, E0369, off,
+                 "prelude Error must have variants Message(str) and Code(i64)");
+        return false;
+    }
+    *out = ed->type_id;
+    return true;
+}
+
+static size_t function_fn_param_count(const FunctionDecl *fn) {
+    size_t i;
+    size_t n = 0;
+    for (i = 0; i < fn->nparams; i++) {
+        if (fn->params[i].type.is_fn) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static bool validate_fn_target_signature(Sema *s, const TypeRef *sig,
+                                         FunctionDecl *target, size_t off) {
+    TypeRef copy = clone_typeref(s, sig);
+    size_t i;
+    if (target == NULL || target->body == NULL || target->is_extern ||
+        target->is_drop || target->is_template || target->origin != NULL ||
+        target->is_prototype) {
+        diag_set(s->diag, E0370, off,
+                 "function argument must name a defined non-generic function");
+        return false;
+    }
+    if (copy.fn_ret == NULL) {
+        diag_set(s->diag, E0370, off, "invalid function type");
+        return false;
+    }
+    for (i = 0; i < copy.nfn_params; i++) {
+        if (!resolve_type(s, &copy.fn_params[i], true)) {
+            diag_set(s->diag, E0370, off, "invalid function type parameter");
+            return false;
+        }
+        if (!copy.fn_params[i].is_ref &&
+            type_kind(s, copy.fn_params[i].resolved) == TY_VOID) {
+            diag_set(s->diag, E0370, off,
+                     "function parameter type cannot be void");
+            return false;
+        }
+    }
+    if (!resolve_type(s, copy.fn_ret, true)) {
+        diag_set(s->diag, E0370, off, "invalid function return type");
+        return false;
+    }
+    if (target->nparams != copy.nfn_params ||
+        target->ret_type_id != copy.fn_ret->resolved) {
+        diag_set(s->diag, E0370, off,
+                 "function does not match the fn parameter signature");
+        return false;
+    }
+    for (i = 0; i < copy.nfn_params; i++) {
+        if (target->params[i].is_fn_param ||
+            target->params[i].type.resolved !=
+                copy.fn_params[i].resolved) {
+            diag_set(s->diag, E0370, off,
+                     "function does not match the fn parameter signature");
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
-                                 size_t nargs, size_t off,
+                                 size_t nargs, FunctionDecl *const *fn_keys,
+                                 size_t nfn_keys, size_t fn_off, size_t off,
                                  FunctionDecl **out) {
     size_t i;
+    size_t fn_index = 0;
     FunctionDecl *fn;
+    FunctionDecl *const *stored_keys = NULL;
     if (s->inst_depth > 32) {
         diag_set(s->diag, E0342, off,
                  "generic instantiation depth exceeded");
         return false;
     }
+    if (nfn_keys != function_fn_param_count(tmpl)) {
+        diag_set(s->diag, E0370, fn_off, "wrong number of function arguments");
+        return false;
+    }
     {
         FunctionDecl *existing = (FunctionDecl *)inst_map_get(
-            &s->func_insts, tmpl, args, nargs);
+            &s->func_insts, tmpl, args, nargs, fn_keys, nfn_keys);
         if (existing != NULL) {
             *out = existing;
             return true;
         }
+    }
+    if (nfn_keys > 0) {
+        FunctionDecl **copy = (FunctionDecl **)arena_alloc(
+            s->arena, nfn_keys * sizeof(FunctionDecl *));
+        for (i = 0; i < nfn_keys; i++) {
+            copy[i] = fn_keys[i];
+        }
+        stored_keys = copy;
     }
     fn = (FunctionDecl *)arena_alloc(s->arena, sizeof(FunctionDecl));
     memset(fn, 0, sizeof(*fn));
@@ -3631,6 +3819,8 @@ static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
         for (i = 0; i < tmpl->nparams; i++) {
             fn->params[i] = tmpl->params[i];
             fn->params[i].type = clone_typeref(s, &tmpl->params[i].type);
+            fn->params[i].is_fn_param = false;
+            fn->params[i].fn_target = NULL;
         }
     }
     fn->body = clone_stmt(s, tmpl->body);
@@ -3652,7 +3842,7 @@ static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
     fn->ret_type_id = TID_INVALID;
     sema_push_function(s, fn);
     inst_map_insert(s, &s->func_insts, tmpl, fn->type_arg_ids,
-                    fn->ntype_args, fn);
+                    fn->ntype_args, stored_keys, nfn_keys, fn);
     sema_push_bind(s, tmpl->type_params, args, nargs);
     s->inst_depth++;
     if (!resolve_type(s, &fn->ret_type, true)) {
@@ -3664,17 +3854,38 @@ static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
     for (i = 0; i < fn->nparams; i++) {
         Param *pm = &fn->params[i];
         size_t pj;
-        if (!resolve_type(s, &pm->type, true)) {
-            s->inst_depth--;
-            sema_pop_bind(s);
-            return false;
-        }
-        if (!pm->type.is_ref &&
-            type_kind(s, pm->type.resolved) == TY_VOID) {
-            s->inst_depth--;
-            sema_pop_bind(s);
-            diag_set(s->diag, E0319, pm->type.span.offset, NULL);
-            return false;
+        if (pm->type.is_fn) {
+            FunctionDecl *target;
+            if (fn_index >= nfn_keys || fn_keys[fn_index] == NULL) {
+                s->inst_depth--;
+                sema_pop_bind(s);
+                diag_set(s->diag, E0370, fn_off,
+                         "missing function argument");
+                return false;
+            }
+            target = fn_keys[fn_index++];
+            if (!validate_fn_target_signature(s, &pm->type, target,
+                                              fn_off)) {
+                s->inst_depth--;
+                sema_pop_bind(s);
+                return false;
+            }
+            pm->is_fn_param = true;
+            pm->fn_target = target;
+            pm->type.resolved = TID_BOOL;
+        } else {
+            if (!resolve_type(s, &pm->type, true)) {
+                s->inst_depth--;
+                sema_pop_bind(s);
+                return false;
+            }
+            if (!pm->type.is_ref &&
+                type_kind(s, pm->type.resolved) == TY_VOID) {
+                s->inst_depth--;
+                sema_pop_bind(s);
+                diag_set(s->diag, E0319, pm->type.span.offset, NULL);
+                return false;
+            }
         }
         for (pj = 0; pj < i; pj++) {
             if (ident_eq(fn->params[pj].name, pm->name)) {
@@ -3726,7 +3937,7 @@ static bool instantiate_impl_method(Sema *s, ImplDecl *impl,
     }
     {
         FunctionDecl *existing = (FunctionDecl *)inst_map_get(
-            &s->func_insts, tmpl, combo_args, ncombo);
+            &s->func_insts, tmpl, combo_args, ncombo, NULL, 0);
         if (existing != NULL) {
             *out = existing;
             return true;
@@ -3768,7 +3979,7 @@ static bool instantiate_impl_method(Sema *s, ImplDecl *impl,
     fn->ret_type_id = TID_INVALID;
     sema_push_function(s, fn);
     inst_map_insert(s, &s->func_insts, tmpl, fn->type_arg_ids,
-                    fn->ntype_args, fn);
+                    fn->ntype_args, NULL, 0, fn);
     sema_push_bind(s, fn->type_params, fn->type_arg_ids, ncombo);
     s->inst_depth++;
     if (!resolve_type(s, &fn->ret_type, true)) {
@@ -4633,6 +4844,11 @@ static bool resolve_type(Sema *s, TypeRef *tr, bool allow_ref) {
         tr->resolved = intern_ptr(s, base, tr->ptr_mut);
         return true;
     }
+    if (tr->is_fn) {
+        diag_set(s->diag, E0370, tr->base_span.offset,
+                 "fn types are only allowed as parameters of generic functions");
+        return false;
+    }
     if (tr->is_ref) {
         if (!allow_ref) {
             diag_set(s->diag, E0327, tr->span.offset, NULL);
@@ -5379,6 +5595,7 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
     BuiltinId bid = BI_COUNT;
     bool is_builtin;
     FunctionDecl *fn = NULL;
+    bool from_fn_param = false;
     TypeId ret;
     size_t nparams = 0;
     size_t i;
@@ -5412,8 +5629,21 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
         *out = make_real(TID_I64);
         return true;
     }
-    if (ident_eq_cstr(e->u.call.callee, "slot_load", 9) ||
-        ident_eq_cstr(e->u.call.callee, "slot_store", 10)) {
+    fn = fn_param_lookup(s, e->u.call.callee);
+    if (fn != NULL) {
+        FunctionDecl *target = fn;
+        if (e->u.call.ntype_args != 0) {
+            diag_set(s->diag, E0370, e->u.call.callee.offset,
+                     "function parameter cannot take type arguments");
+            return false;
+        }
+        fn = target;
+        is_builtin = false;
+        from_fn_param = true;
+    }
+    if (!from_fn_param &&
+        (ident_eq_cstr(e->u.call.callee, "slot_load", 9) ||
+         ident_eq_cstr(e->u.call.callee, "slot_store", 10))) {
         bool is_load = ident_eq_cstr(e->u.call.callee, "slot_load", 9);
         TypeId t;
         TypeKind tk;
@@ -5454,7 +5684,8 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
         *out = make_real(ret);
         return true;
     }
-    if (ident_eq_cstr(e->u.call.callee, "slot_get_opt", 12)) {
+    if (!from_fn_param &&
+        ident_eq_cstr(e->u.call.callee, "slot_get_opt", 12)) {
         TypeId t;
         TypeKind tk;
         StructDecl *osd = NULL;
@@ -5510,7 +5741,8 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
         *out = make_real(ret);
         return true;
     }
-    if (ident_eq_cstr(e->u.call.callee, "slot_try_push", 13)) {
+    if (!from_fn_param &&
+        ident_eq_cstr(e->u.call.callee, "slot_try_push", 13)) {
         TypeId t;
         TypeKind tk;
         if (e->u.call.ntype_args != 1) {
@@ -5546,10 +5778,15 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
         *out = make_real(ret);
         return true;
     }
-    {
+    if (!from_fn_param) {
         FunctionDecl *tmpl = function_template_lookup(s, e->u.call.callee);
         if (tmpl != NULL) {
             TypeId args[AEGIR_MAX_GENERIC_PARAMS];
+            FunctionDecl *fn_keys[AEGIR_MAX_GENERIC_PARAMS];
+            size_t nfn_keys = 0;
+            size_t fn_off = e->u.call.callee.offset;
+            size_t pi;
+            memset(fn_keys, 0, sizeof(fn_keys));
             if (e->u.call.ntype_args != tmpl->ntype_params) {
                 diag_set(s->diag, E0342, e->u.call.callee.offset,
                          "wrong number of type arguments");
@@ -5568,7 +5805,42 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                                       e->u.call.callee.offset)) {
                 return false;
             }
+            if (function_fn_param_count(tmpl) > 0 &&
+                e->u.call.nargs != tmpl->nparams) {
+                diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+                return false;
+            }
+            for (pi = 0; pi < tmpl->nparams; pi++) {
+                Expr *arg;
+                FunctionDecl *target;
+                if (!tmpl->params[pi].type.is_fn) {
+                    continue;
+                }
+                if (e->u.call.nargs <= pi ||
+                    nfn_keys >= AEGIR_MAX_GENERIC_PARAMS) {
+                    diag_set(s->diag, E0370, e->u.call.callee.offset,
+                             "too many function parameters");
+                    return false;
+                }
+                arg = e->u.call.args[pi];
+                if (arg->kind != EX_VAR) {
+                    diag_set(s->diag, E0370, arg->span.offset,
+                             "function argument must name a defined non-generic function");
+                    return false;
+                }
+                target = function_lookup(s, arg->u.var.name);
+                if (target == NULL) {
+                    diag_set(s->diag, E0370, arg->span.offset,
+                             "function argument must name a defined non-generic function");
+                    return false;
+                }
+                if (nfn_keys == 0) {
+                    fn_off = arg->span.offset;
+                }
+                fn_keys[nfn_keys++] = target;
+            }
             if (!instantiate_function(s, tmpl, args, tmpl->ntype_params,
+                                      fn_keys, nfn_keys, fn_off,
                                       e->u.call.callee.offset, &fn)) {
                 return false;
             }
@@ -5605,6 +5877,12 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
             Expr *arg = e->u.call.args[i];
             TypeId want;
             bool handled_ref = false;
+            if (!is_builtin && fn->params[i].is_fn_param) {
+                arg->is_fn_ref = true;
+                arg->fn_ref_target = fn->params[i].fn_target->index;
+                arg->resolved_type = TID_BOOL;
+                continue;
+            }
             if (is_builtin) {
                 const BuiltinParam *bp = &SEMA_BUILTINS[bid].params[i];
                 if (bp->is_ref) {
@@ -6845,6 +7123,11 @@ static bool synth(Sema *s, Expr *e, SType *out) {
                 return true;
             }
         }
+        if (fn_param_lookup(s, e->u.var.name) != NULL) {
+            diag_set(s->diag, E0370, e->u.var.name.offset,
+                     "function parameter can only be called");
+            return false;
+        }
         if (function_name_any(s, e->u.var.name)) {
             diag_set(s->diag, E0316, e->u.var.name.offset, NULL);
             return false;
@@ -7667,6 +7950,11 @@ static bool guarantees_return(const Stmt *st) {
         return guarantees_return(st->u.unchecked_s.body);
     case ST_LABEL:
         return guarantees_return(st->u.label_s.body);
+    case ST_THROW:
+        return true;
+    case ST_TRY:
+        return guarantees_return(st->u.try_s.body) &&
+               guarantees_return(st->u.try_s.catch_body);
     default:
         return false;
     }
@@ -10174,6 +10462,75 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
             return ok;
         }
     }
+    case ST_THROW: {
+        TypeId err;
+        if (s->defer_top > 0) {
+            diag_set(s->diag, E0357, st->u.throw_s.kw_offset,
+                     "throw cannot transfer control out of a defer body");
+            return false;
+        }
+        if (s->cur_fn != NULL && s->cur_fn->is_drop) {
+            diag_set(s->diag, E0369, st->u.throw_s.kw_offset,
+                     "cannot throw from a destructor");
+            return false;
+        }
+        if (!error_type_lookup(s, st->u.throw_s.kw_offset, &err)) {
+            return false;
+        }
+        return check_expr(s, st->u.throw_s.value, err, E0369, SIZE_MAX);
+    }
+    case ST_TRY: {
+        TypeId err;
+        size_t pre_len;
+        uint8_t *pre_snap;
+        uint8_t *try_snap;
+        uint8_t *catch_snap;
+        uint32_t slot;
+        size_t mi;
+        if (s->defer_top > 0) {
+            diag_set(s->diag, E0357, st->u.try_s.kw_offset,
+                     "try cannot transfer control out of a defer body");
+            return false;
+        }
+        if (s->cur_fn != NULL && s->cur_fn->is_drop) {
+            diag_set(s->diag, E0369, st->u.try_s.kw_offset,
+                     "try is not allowed in a destructor");
+            return false;
+        }
+        if (!error_type_lookup(s, st->u.try_s.kw_offset, &err)) {
+            return false;
+        }
+        pre_len = s->local_types.len;
+        pre_snap = moved_snapshot(s, pre_len);
+        if (!check_stmt(s, st->u.try_s.body)) {
+            free(pre_snap);
+            return false;
+        }
+        try_snap = moved_snapshot(s, pre_len);
+        moved_restore(s, pre_len, pre_snap);
+        push_scope(s);
+        slot = alloc_slot(s, err);
+        st->u.try_s.catch_slot = slot;
+        scope_add(s, &s->scopes[s->scope_count - 1],
+                  st->u.try_s.catch_name, err, slot);
+        if (!check_stmt(s, st->u.try_s.catch_body)) {
+            pop_scope(s);
+            free(pre_snap);
+            free(try_snap);
+            return false;
+        }
+        pop_scope(s);
+        catch_snap = moved_snapshot(s, pre_len);
+        for (mi = 0; mi < pre_len; mi++) {
+            if (try_snap[mi] || catch_snap[mi]) {
+                s->moved.items[mi] = 1;
+            }
+        }
+        free(pre_snap);
+        free(try_snap);
+        free(catch_snap);
+        return true;
+    }
     case ST_EMPTY:
         return true;
     }
@@ -11970,8 +12327,14 @@ static bool body_pass(Sema *s) {
 
         push_scope(s);
         for (pi = 0; pi < fn->nparams; pi++) {
-            TypeId t = fn->params[pi].type.resolved;
-            uint32_t slot = alloc_slot(s, t);
+            TypeId t;
+            uint32_t slot;
+            if (fn->params[pi].is_fn_param) {
+                (void)alloc_slot(s, TID_BOOL);
+                continue;
+            }
+            t = fn->params[pi].type.resolved;
+            slot = alloc_slot(s, t);
             if (type_contains_ref(s, t) || type_is_slice_id(s, t)) {
                 set_ref_slot_external(s, slot, true);
             }
@@ -12064,7 +12427,7 @@ static void sema_build_index(Sema *s) {
             name_map_insert(s, &s->struct_names, sd->name, sd);
         } else {
             inst_map_insert(s, &s->struct_insts, sd->origin,
-                            sd->type_arg_ids, sd->ntype_args, sd);
+                            sd->type_arg_ids, sd->ntype_args, NULL, 0, sd);
         }
     }
     for (i = 0; i < s->prog->nenums; i++) {
@@ -12073,7 +12436,7 @@ static void sema_build_index(Sema *s) {
             name_map_insert(s, &s->enum_names, ed->name, ed);
         } else {
             inst_map_insert(s, &s->enum_insts, ed->origin,
-                            ed->type_arg_ids, ed->ntype_args, ed);
+                            ed->type_arg_ids, ed->ntype_args, NULL, 0, ed);
         }
     }
     for (i = 0; i < s->prog->nfuncs; i++) {
@@ -12081,19 +12444,356 @@ static void sema_build_index(Sema *s) {
         if (fn->is_impl_method) {
             if (fn->origin != NULL) {
                 inst_map_insert(s, &s->func_insts, fn->origin,
-                                fn->type_arg_ids, fn->ntype_args, fn);
+                                fn->type_arg_ids, fn->ntype_args,
+                                NULL, 0, fn);
             }
             continue;
         }
         if (fn->origin != NULL) {
             inst_map_insert(s, &s->func_insts, fn->origin,
-                            fn->type_arg_ids, fn->ntype_args, fn);
+                            fn->type_arg_ids, fn->ntype_args, NULL, 0, fn);
         } else if (fn->is_template) {
             name_map_insert(s, &s->template_names, fn->name, fn);
         } else {
             name_map_insert(s, &s->func_names, fn->name, fn);
         }
     }
+}
+
+static bool effect_scan_expr(Sema *s, const Expr *e, bool in_cleanup,
+                             bool collect, bool *saw_throw);
+static bool effect_scan_stmt(Sema *s, const Stmt *st, bool in_cleanup,
+                             bool collect, bool *saw_throw);
+
+static bool effect_scan_match_arms(Sema *s, const MatchArm *arms, size_t n,
+                                   bool in_cleanup, bool collect,
+                                   bool *saw_throw) {
+    size_t i;
+    for (i = 0; i < n; i++) {
+        const MatchArm *arm = &arms[i];
+        if (arm->guard != NULL &&
+            !effect_scan_expr(s, arm->guard, in_cleanup, collect,
+                              saw_throw)) {
+            return false;
+        }
+        if (arm->body != NULL &&
+            !effect_scan_stmt(s, arm->body, in_cleanup, collect,
+                              saw_throw)) {
+            return false;
+        }
+        if (arm->value != NULL &&
+            !effect_scan_expr(s, arm->value, in_cleanup, collect,
+                              saw_throw)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool effect_scan_expr(Sema *s, const Expr *e, bool in_cleanup,
+                             bool collect, bool *saw_throw) {
+    size_t i;
+    if (e == NULL) {
+        return true;
+    }
+    switch (e->kind) {
+    case EX_INT:
+    case EX_FLOAT:
+    case EX_BOOL:
+    case EX_STR:
+    case EX_VAR:
+        return true;
+    case EX_CALL: {
+        if (!e->call_is_builtin &&
+            (size_t)e->call_target < s->prog->nfuncs) {
+            FunctionDecl *target = s->prog->funcs[e->call_target];
+            if (target != NULL && target->may_throw) {
+                if (!collect) {
+                    if (in_cleanup) {
+                        diag_set(s->diag, E0369,
+                                 e->u.call.callee.offset,
+                                 "cannot call a throwing function from a destructor or defer body");
+                        return false;
+                    }
+                } else {
+                    *saw_throw = true;
+                }
+            }
+        }
+        for (i = 0; i < e->u.call.nargs; i++) {
+            if (!effect_scan_expr(s, e->u.call.args[i], in_cleanup, collect,
+                                  saw_throw)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    case EX_UNARY:
+        return effect_scan_expr(s, e->u.unary.operand, in_cleanup, collect,
+                                saw_throw);
+    case EX_CHAIN:
+        if (!effect_scan_expr(s, e->u.chain.first, in_cleanup, collect,
+                              saw_throw)) {
+            return false;
+        }
+        for (i = 0; i < e->u.chain.count; i++) {
+            if (!effect_scan_expr(s, e->u.chain.rest[i], in_cleanup,
+                                  collect, saw_throw)) {
+                return false;
+            }
+        }
+        return true;
+    case EX_GROUP:
+        return effect_scan_expr(s, e->u.group.inner, in_cleanup, collect,
+                                saw_throw);
+    case EX_FIELD:
+        return effect_scan_expr(s, e->u.field.base, in_cleanup, collect,
+                                saw_throw);
+    case EX_BORROW:
+        return effect_scan_expr(s, e->u.borrow.operand, in_cleanup, collect,
+                                saw_throw);
+    case EX_CAST:
+        return effect_scan_expr(s, e->u.cast.operand, in_cleanup, collect,
+                                saw_throw);
+    case EX_STRUCT_LIT:
+        for (i = 0; i < e->u.struct_lit.nfields; i++) {
+            if (!effect_scan_expr(s, e->u.struct_lit.fields[i].value,
+                                  in_cleanup, collect, saw_throw)) {
+                return false;
+            }
+        }
+        return true;
+    case EX_VARIANT:
+        for (i = 0; i < e->u.variant.nargs; i++) {
+            if (!effect_scan_expr(s, e->u.variant.args[i], in_cleanup,
+                                  collect, saw_throw)) {
+                return false;
+            }
+        }
+        return true;
+    case EX_SPAWN:
+        for (i = 0; i < e->u.spawn.nargs; i++) {
+            if (!effect_scan_expr(s, e->u.spawn.args[i], in_cleanup,
+                                  collect, saw_throw)) {
+                return false;
+            }
+        }
+        return true;
+    case EX_INDEX:
+        return effect_scan_expr(s, e->u.index.base, in_cleanup, collect,
+                                saw_throw) &&
+               effect_scan_expr(s, e->u.index.index, in_cleanup, collect,
+                                saw_throw);
+    case EX_ARRAY_LIT:
+        for (i = 0; i < e->u.array_lit.count; i++) {
+            if (!effect_scan_expr(s, e->u.array_lit.items[i], in_cleanup,
+                                  collect, saw_throw)) {
+                return false;
+            }
+        }
+        return true;
+    case EX_TRY:
+        return effect_scan_expr(s, e->u.try_expr.operand, in_cleanup,
+                                collect, saw_throw);
+    case EX_MATCH:
+        return effect_scan_expr(s, e->u.match_e.scrutinee, in_cleanup,
+                                collect, saw_throw) &&
+               effect_scan_match_arms(s, e->u.match_e.arms,
+                                      e->u.match_e.narms, in_cleanup,
+                                      collect, saw_throw);
+    case EX_METHOD_CALL:
+        if (!effect_scan_expr(s, e->u.method_call.receiver, in_cleanup,
+                              collect, saw_throw)) {
+            return false;
+        }
+        for (i = 0; i < e->u.method_call.nargs; i++) {
+            if (!effect_scan_expr(s, e->u.method_call.args[i], in_cleanup,
+                                  collect, saw_throw)) {
+                return false;
+            }
+        }
+        return true;
+    case EX_SLICE:
+        return effect_scan_expr(s, e->u.slice.base, in_cleanup, collect,
+                                saw_throw) &&
+               effect_scan_expr(s, e->u.slice.lo, in_cleanup, collect,
+                                saw_throw) &&
+               effect_scan_expr(s, e->u.slice.hi, in_cleanup, collect,
+                                saw_throw);
+    case EX_INTERP:
+        for (i = 0; i < e->u.interp.nparts; i++) {
+            if (e->u.interp.parts[i].is_expr &&
+                !effect_scan_expr(s, e->u.interp.parts[i].expr, in_cleanup,
+                                  collect, saw_throw)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return true;
+}
+
+static bool effect_scan_stmt(Sema *s, const Stmt *st, bool in_cleanup,
+                             bool collect, bool *saw_throw) {
+    size_t i;
+    if (st == NULL) {
+        return true;
+    }
+    switch (st->kind) {
+    case ST_BLOCK:
+        for (i = 0; i < st->u.block.count; i++) {
+            if (!effect_scan_stmt(s, st->u.block.items[i], in_cleanup,
+                                  collect, saw_throw)) {
+                return false;
+            }
+        }
+        return true;
+    case ST_LOCAL:
+        return effect_scan_expr(s, st->u.local.init, in_cleanup, collect,
+                                saw_throw);
+    case ST_IF:
+        return effect_scan_expr(s, st->u.if_s.cond, in_cleanup, collect,
+                                saw_throw) &&
+               effect_scan_stmt(s, st->u.if_s.then_stmt, in_cleanup,
+                                collect, saw_throw) &&
+               effect_scan_stmt(s, st->u.if_s.else_stmt, in_cleanup,
+                                collect, saw_throw);
+    case ST_WHILE:
+        if (!effect_scan_expr(s, st->u.while_s.cond, in_cleanup, collect,
+                              saw_throw)) {
+            return false;
+        }
+        for (i = 0; i < st->u.while_s.nclauses; i++) {
+            if (!effect_scan_expr(s, st->u.while_s.clauses[i].expr,
+                                  in_cleanup, collect, saw_throw)) {
+                return false;
+            }
+        }
+        return effect_scan_stmt(s, st->u.while_s.body, in_cleanup, collect,
+                                saw_throw);
+    case ST_FOR:
+        if (!effect_scan_stmt(s, st->u.for_s.init, in_cleanup, collect,
+                              saw_throw) ||
+            !effect_scan_expr(s, st->u.for_s.cond, in_cleanup, collect,
+                              saw_throw)) {
+            return false;
+        }
+        for (i = 0; i < st->u.for_s.nclauses; i++) {
+            if (!effect_scan_expr(s, st->u.for_s.clauses[i].expr,
+                                  in_cleanup, collect, saw_throw)) {
+                return false;
+            }
+        }
+        return effect_scan_stmt(s, st->u.for_s.step, in_cleanup, collect,
+                                saw_throw) &&
+               effect_scan_stmt(s, st->u.for_s.body, in_cleanup, collect,
+                                saw_throw);
+    case ST_LOOP:
+        return effect_scan_stmt(s, st->u.loop_s.body, in_cleanup, collect,
+                                saw_throw);
+    case ST_DO_WHILE:
+        return effect_scan_stmt(s, st->u.do_s.body, in_cleanup, collect,
+                                saw_throw) &&
+               effect_scan_expr(s, st->u.do_s.cond, in_cleanup, collect,
+                                saw_throw);
+    case ST_RETURN:
+        return effect_scan_expr(s, st->u.return_s.value, in_cleanup, collect,
+                                saw_throw);
+    case ST_BREAK:
+    case ST_CONTINUE:
+    case ST_EMPTY:
+    case ST_GOTO:
+        return true;
+    case ST_LABEL:
+        return effect_scan_stmt(s, st->u.label_s.body, in_cleanup, collect,
+                                saw_throw);
+    case ST_ASSIGN:
+        return effect_scan_expr(s, st->u.assign.target, in_cleanup, collect,
+                                saw_throw) &&
+               effect_scan_expr(s, st->u.assign.value, in_cleanup, collect,
+                                saw_throw);
+    case ST_EXPR:
+        return effect_scan_expr(s, st->u.expr_s.expr, in_cleanup, collect,
+                                saw_throw);
+    case ST_MATCH:
+        return effect_scan_expr(s, st->u.match_s.scrutinee, in_cleanup,
+                                collect, saw_throw) &&
+               effect_scan_match_arms(s, st->u.match_s.arms,
+                                      st->u.match_s.narms, in_cleanup,
+                                      collect, saw_throw);
+    case ST_UNCHECKED:
+        return effect_scan_stmt(s, st->u.unchecked_s.body, in_cleanup,
+                                collect, saw_throw);
+    case ST_CONST:
+        return st->u.const_stmt.decl == NULL ||
+               effect_scan_expr(s, st->u.const_stmt.decl->init, in_cleanup,
+                                collect, saw_throw);
+    case ST_DEFER:
+        return effect_scan_stmt(s, st->u.defer_s.body, true, collect,
+                                saw_throw);
+    case ST_THROW:
+        if (collect) {
+            *saw_throw = true;
+        } else if (in_cleanup) {
+            diag_set(s->diag, E0357, st->u.throw_s.kw_offset,
+                     "throw cannot transfer control out of a defer body");
+            return false;
+        }
+        return effect_scan_expr(s, st->u.throw_s.value, in_cleanup, collect,
+                                saw_throw);
+    case ST_TRY:
+        if (!collect && in_cleanup) {
+            diag_set(s->diag, E0369, st->u.try_s.kw_offset,
+                     "try is not allowed in a destructor or defer body");
+            return false;
+        }
+        return effect_scan_stmt(s, st->u.try_s.body, in_cleanup, collect,
+                                saw_throw) &&
+               effect_scan_stmt(s, st->u.try_s.catch_body, in_cleanup,
+                                collect, saw_throw);
+    }
+    return true;
+}
+
+static bool exception_effect_pass(Sema *s) {
+    size_t i;
+    bool changed = true;
+    for (i = 0; i < s->prog->nfuncs; i++) {
+        s->prog->funcs[i]->may_throw = false;
+    }
+    while (changed) {
+        changed = false;
+        for (i = 0; i < s->prog->nfuncs; i++) {
+            FunctionDecl *fn = s->prog->funcs[i];
+            bool saw = false;
+            if (fn->is_template || fn->is_extern || fn->body == NULL) {
+                continue;
+            }
+            if (!effect_scan_stmt(s, fn->body, false, true, &saw)) {
+                return false;
+            }
+            if (saw && !fn->may_throw) {
+                if (fn->is_drop) {
+                    diag_set(s->diag, E0369, fn->name_offset,
+                             "destructor body may throw");
+                    return false;
+                }
+                fn->may_throw = true;
+                changed = true;
+            }
+        }
+    }
+    for (i = 0; i < s->prog->nfuncs; i++) {
+        FunctionDecl *fn = s->prog->funcs[i];
+        bool saw = false;
+        if (fn->is_template || fn->is_extern || fn->body == NULL) {
+            continue;
+        }
+        if (!effect_scan_stmt(s, fn->body, fn->is_drop, false, &saw)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
@@ -12148,7 +12848,7 @@ static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
         return false;
     }
     sema_append_hidden_functions(&s);
-    return true;
+    return exception_effect_pass(&s);
 }
 
 bool sema_check(Program *prog, const SourceFile *src, Arena *arena, Diag *diag) {

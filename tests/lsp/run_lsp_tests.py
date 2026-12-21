@@ -1386,6 +1386,92 @@ i32 main() {
               "&i32[2] arr;" in edits[0].get("newText", ""), repr(r))
         c.notify("textDocument/didClose", {"textDocument": {"uri": ref_uri}})
 
+        # 10f. Error values: fn params, combinators, throw/try/catch hover,
+        # definition, completion, and clean diagnostics.
+        err_text = (
+            "i32 inc(i32 x) { return x + 1; }\n"
+            "Option[i32] use_fn[T](Option[T] o, fn(T) -> i32 f) {\n"
+            "    return Option[i32]::None;\n"
+            "}\n"
+            "i32 main() {\n"
+            "    Option[i32] o = Option[i32]::Some(4);\n"
+            "    Option[i32] k = use_fn[i32](Option[i32]::Some(4), inc);\n"
+            "    Option[i32] m = option_map[i32, i32](o, inc);\n"
+            "    try {\n"
+            "        throw Error::Code(7);\n"
+            "    } catch (err) {\n"
+            "        match (err) {\n"
+            "            Error::Message(_msg) => { return 0; }\n"
+            "            Error::Code(c) => { print_i64(c); print_nl(); return c as i32; }\n"
+            "        }\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        err_path = td / "error_values.agr"
+        err_path.write_text(err_text, encoding="utf-8")
+        err_uri = f"file://{err_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": err_uri, "languageId": "aegir", "version": 1,
+            "text": err_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == err_uri)
+        check("error-values-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        elines = err_text.splitlines()
+        fn_line = next(i for i, l in enumerate(elines) if "fn(T) -> i32 f" in l)
+        call_line = next(i for i, l in enumerate(elines) if "use_fn[i32]" in l)
+        fn_col = elines[call_line].index("use_fn")
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": err_uri},
+            "position": {"line": call_line, "character": fn_col + 1},
+        })
+        res = r.get("result")
+        check("definition-fn-generic-call", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line") == fn_line,
+              repr(r))
+        map_line = next(i for i, l in enumerate(elines) if "option_map[i32, i32]" in l)
+        map_col = elines[map_line].index("option_map")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": err_uri},
+            "position": {"line": map_line, "character": map_col + 1},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-fn-type-param", "option_map" in hv
+              and "fn(T) -> U f" in hv, repr(r))
+        catch_line = next(i for i, l in enumerate(elines) if "catch (err)" in l)
+        err_col = elines[catch_line].index("err")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": err_uri},
+            "position": {"line": catch_line, "character": err_col + 1},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-catch-binding", "catch `err`" in hv and "Error" in hv, repr(r))
+        use_line = next(i for i, l in enumerate(elines) if "match (err)" in l)
+        use_col = elines[use_line].index("err")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": err_uri},
+            "position": {"line": use_line, "character": use_col + 1},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-catch-local-use", "local `err`" in hv and "Error" in hv, repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": err_uri},
+            "position": {"line": use_line, "character": use_col + 1},
+        })
+        res = r.get("result")
+        check("definition-catch-binding", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line") == catch_line,
+              repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": err_uri},
+            "position": {"line": use_line, "character": use_col + 1},
+        })
+        labels = {it.get("label") for it in (r.get("result") or {}).get("items", [])}
+        check("completion-error-values-locals-keywords",
+              {"err", "o", "inc", "fn", "throw", "try", "catch"}.issubset(labels),
+              f"labels={sorted(labels)[:40]}")
+        c.notify("textDocument/didClose", {"textDocument": {"uri": err_uri}})
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")
         check("shutdown-result", r.get("result") is None and "error" not in r, repr(r))

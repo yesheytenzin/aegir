@@ -214,6 +214,10 @@ typedef enum BcOp {
     BC_PTR_NULL,
     BC_PTR_ADD,
     BC_PTR_SUB,
+    BC_THROW,
+    BC_EXC_CHECK,
+    BC_EXC_TAKE,
+    BC_ZERO,
     BC_OP_COUNT
 } BcOp;
 
