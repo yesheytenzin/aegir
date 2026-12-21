@@ -1572,6 +1572,97 @@ static bool check_text_diag(const char *text, const char *name,
     return ok;
 }
 
+static void test_loop_forms_runtime(void) {
+    static const TokenKind want[] = {
+        TK_KW_LOOP, TK_KW_DO, TK_KW_WHILE, TK_KW_BREAK, TK_KW_CONTINUE
+    };
+    const char *tokens_src = "loop do while break continue";
+    const char *ok_src =
+        "i32 main() {\n"
+        "    i32 n = 0;\n"
+        "    outer: loop {\n"
+        "        n = n + 1;\n"
+        "        if (n == 2) { continue outer; }\n"
+        "        if (n == 3) { break outer; }\n"
+        "    }\n"
+        "    i32 m = 0;\n"
+        "    do {\n"
+        "        m = m + 1;\n"
+        "    } while (m < 4);\n"
+        "    return n * 10 + m;\n"
+        "}\n";
+    const char *dup_src =
+        "i32 main() {\n"
+        "    outer: while (false) {\n"
+        "        outer: loop { break outer; }\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n";
+    const char *contract_src =
+        "i32 main() {\n"
+        "    loop invariant true; { break; }\n"
+        "    return 0;\n"
+        "}\n";
+    {
+        SourceFile src;
+        Arena arena;
+        TokenList toks;
+        Diag diag;
+        size_t len = strlen(tokens_src);
+        uint8_t *bytes = (uint8_t *)malloc(len);
+        size_t i;
+        CHECK(bytes != NULL);
+        memcpy(bytes, tokens_src, len);
+        source_init_take(&src, bytes, len);
+        arena_init(&arena);
+        diag_clear(&diag);
+        memset(&toks, 0, sizeof(toks));
+        CHECK(lex_source(&src, &arena, &toks, &diag));
+        CHECK(toks.count == sizeof(want) / sizeof(want[0]) + 1u);
+        if (toks.count == sizeof(want) / sizeof(want[0]) + 1u) {
+            for (i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+                CHECK(toks.items[i].kind == want[i]);
+            }
+            CHECK(toks.items[i].kind == TK_EOF);
+        }
+        token_list_free(&toks);
+        arena_destroy(&arena);
+        source_destroy(&src);
+    }
+    {
+        BcModule *m = compile_text_module(ok_src, "unit_loop_forms.agr");
+        VmResult vr;
+        const char *err = NULL;
+        OptStats stats;
+        CHECK(m != NULL);
+        if (m != NULL) {
+            CHECK(bc_verify(m, &err));
+            CHECK(optimize_module(m, 2, true, &stats, &err));
+            vr = vm_run(m);
+            CHECK(!vr.trapped && vr.exit_value == 34);
+            destroy_text_module(m);
+        }
+    }
+    CHECK(check_text_diag(dup_src, "unit_loop_label_dup.agr", E0354,
+                          (size_t)(strstr(dup_src, "outer: loop") -
+                                   dup_src)));
+    {
+        AegirCompile c;
+        Diag diag;
+        int err_no = 0;
+        aegir_compile_init(&c);
+        diag_clear(&diag);
+        CHECK(aegir_compile_load_text("unit_loop_contract.agr",
+                                      (const uint8_t *)contract_src,
+                                      strlen(contract_src), &c, &diag,
+                                      &err_no, true) != 0);
+        CHECK(diag.code == E0355 &&
+              diag.offset == (size_t)(strstr(contract_src, "invariant") -
+                                      contract_src));
+        aegir_compile_destroy(&c);
+    }
+}
+
 static void test_constants(void) {
     BcModule *m;
     VmResult vr;
@@ -1841,6 +1932,7 @@ int main(void) {
     test_optimizer_invariants_and_edges();
     test_constants();
     test_string_ops();
+    test_loop_forms_runtime();
     if (test_m3_verify_and_spans() != 0) {
         failures++;
     }

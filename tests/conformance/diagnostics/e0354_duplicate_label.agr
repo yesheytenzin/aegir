@@ -1,0 +1,11 @@
+// test: e0354_duplicate_label
+// expect-error: E0354
+// expect-error-span: 6:9-6:14
+i32 main() {
+    outer: while (false) {
+        outer: loop {
+            break outer;
+        }
+    }
+    return 0;
+}

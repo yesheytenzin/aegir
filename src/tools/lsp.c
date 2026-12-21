@@ -1228,6 +1228,13 @@ static void hover_check_stmt(const AegirCompile *c, FunctionDecl *fn,
         hover_check_stmt(c, fn, st->u.for_s.body, pos, hr);
         hover_check_stmt(c, fn, st->u.for_s.step, pos, hr);
         break;
+    case ST_LOOP:
+        hover_check_stmt(c, fn, st->u.loop_s.body, pos, hr);
+        break;
+    case ST_DO_WHILE:
+        hover_check_stmt(c, fn, st->u.do_s.body, pos, hr);
+        hover_check_expr(c, fn, st->u.do_s.cond, pos, hr);
+        break;
     case ST_RETURN:
         hover_check_expr(c, fn, st->u.return_s.value, pos, hr);
         break;
@@ -1313,6 +1320,14 @@ static bool find_local_decl(FunctionDecl *fn, const char *name, size_t len,
                     stack[sp++] = st->u.for_s.body;
                 if (st->u.for_s.step != NULL && sp < 512)
                     stack[sp++] = st->u.for_s.step;
+                break;
+            case ST_LOOP:
+                if (st->u.loop_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.loop_s.body;
+                break;
+            case ST_DO_WHILE:
+                if (st->u.do_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.do_s.body;
                 break;
             case ST_UNCHECKED:
                 if (st->u.unchecked_s.body != NULL && sp < 512)
@@ -1574,6 +1589,13 @@ static void def_check_stmt(const AegirCompile *c, FunctionDecl *fn, Stmt *st,
         def_check_expr(c, fn, st->u.for_s.cond, pos, dr);
         def_check_stmt(c, fn, st->u.for_s.body, pos, dr);
         def_check_stmt(c, fn, st->u.for_s.step, pos, dr);
+        break;
+    case ST_LOOP:
+        def_check_stmt(c, fn, st->u.loop_s.body, pos, dr);
+        break;
+    case ST_DO_WHILE:
+        def_check_stmt(c, fn, st->u.do_s.body, pos, dr);
+        def_check_expr(c, fn, st->u.do_s.cond, pos, dr);
         break;
     case ST_RETURN:
         def_check_expr(c, fn, st->u.return_s.value, pos, dr);
@@ -1954,6 +1976,14 @@ static void collect_locals_completion(const AegirCompile *c, FunctionDecl *fn,
                 if (st->u.for_s.step != NULL && sp < 512)
                     stack[sp++] = st->u.for_s.step;
                 break;
+            case ST_LOOP:
+                if (st->u.loop_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.loop_s.body;
+                break;
+            case ST_DO_WHILE:
+                if (st->u.do_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.do_s.body;
+                break;
             case ST_UNCHECKED:
                 if (st->u.unchecked_s.body != NULL && sp < 512)
                     stack[sp++] = st->u.unchecked_s.body;
@@ -2074,7 +2104,7 @@ static void handle_completion(Lsp *l, const JVal *id, const JVal *params) {
         }
         {
             static const char *const kws[] = {
-                "if", "else", "while", "for", "return", "break", "continue",
+                "if", "else", "while", "for", "loop", "do", "return", "break", "continue",
                 "struct", "enum", "match", "true", "false", "spawn", "as",
                 "i32", "i64", "u32", "u64", "f32", "f64", "bool", "str", "void",
                 "import", "const"

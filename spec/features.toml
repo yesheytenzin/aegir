@@ -78,7 +78,7 @@ status = "accepted"
 
 [[feature]]
 id = "lex.keywords"
-summary = "36 reserved keywords: 12 type names (including f32/f64), true/false, if/else/while/for/return/break/continue, struct/enum/match/mut/as, extern/spawn, requires/ensures/invariant/decreases, import, drop/unchecked, const"
+summary = "38 reserved keywords: 12 type names (including f32/f64), true/false, if/else/while/for/loop/do/return/break/continue, struct/enum/match/mut/as, extern/spawn, requires/ensures/invariant/decreases, import, drop/unchecked, const"
 spec = ["01.5"]
 grammar_rules = ["builtin_type", "bool_literal"]
 tests = ["tests/conformance/syntax/keywords.agr"]
@@ -154,10 +154,42 @@ status = "accepted"
 
 [[feature]]
 id = "syntax.break_continue"
-summary = "break; and continue; targeting the innermost lexically enclosing while"
+summary = "break; and continue; targeting the innermost lexically enclosing loop, with optional label target"
 spec = ["02.3", "05.8"]
 grammar_rules = ["break_stmt", "continue_stmt"]
-tests = ["tests/conformance/syntax/break_continue.agr"]
+tests = ["tests/conformance/syntax/break_continue.agr", "tests/conformance/semantics/labeled_break_continue.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.loop_stmt"
+summary = "loop statement (unconditional infinite loop) and contextual loop_label before while/for/loop/do"
+spec = ["02.13", "05.15", "01.5"]
+grammar_rules = ["loop_stmt", "loop_label"]
+tests = ["tests/conformance/syntax/loop_stmt.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.do_while"
+summary = "do block while (condition); post-test loop with required block body and trailing semicolon"
+spec = ["02.13", "05.16"]
+grammar_rules = ["do_stmt"]
+tests = ["tests/conformance/syntax/do_while.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.loop_forms"
+summary = "loop/do-while execution, do condition outer scoping, outer move ban and post-loop restore, guaranteed-return false, destructors on loop/break/continue exits, optimizer parity"
+spec = ["05.10", "05.15", "05.16", "07.3", "07.5"]
+grammar_rules = []
+tests = ["tests/conformance/syntax/loop_stmt.agr", "tests/conformance/syntax/do_while.agr", "tests/conformance/memory/loop_drops.agr", "tests/conformance/optimizer/loop_forms.agr", "tests/conformance/diagnostics/e0312_loop_missing_return.agr", "tests/conformance/diagnostics/e0312_do_missing_return.agr", "tests/conformance/diagnostics/e0401_loop_form_move.agr", "tests/conformance/diagnostics/e0401_do_cond_move.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.loop_labels"
+summary = "Labeled break/continue on while/for/loop/do; label visibility to assigned loop body, sibling reuse, active duplicate/unknown/misplaced label E0354"
+spec = ["05.8", "05.13", "05.15", "05.16", "02.13"]
+grammar_rules = ["loop_label", "while_stmt", "for_stmt", "loop_stmt", "do_stmt", "break_stmt", "continue_stmt"]
+tests = ["tests/conformance/semantics/labeled_break_continue.agr", "tests/conformance/diagnostics/e0354_duplicate_label.agr", "tests/conformance/diagnostics/e0354_unknown_label.agr", "tests/conformance/diagnostics/e0354_unknown_label_outside.agr", "tests/conformance/diagnostics/e0354_label_not_loop.agr"]
 status = "accepted"
 
 [[feature]]
@@ -394,10 +426,10 @@ status = "accepted"
 
 [[feature]]
 id = "semantics.guaranteed_return"
-summary = "Structural guaranteed-return rule; while never guarantees; E0312"
+summary = "Structural guaranteed-return rule; while/for/loop/do never guarantee; E0312"
 spec = ["05.10"]
 grammar_rules = []
-tests = ["tests/conformance/semantics/guaranteed_return.agr", "tests/conformance/diagnostics/e0312_missing_return.agr"]
+tests = ["tests/conformance/semantics/guaranteed_return.agr", "tests/conformance/diagnostics/e0312_missing_return.agr", "tests/conformance/diagnostics/e0312_loop_missing_return.agr", "tests/conformance/diagnostics/e0312_do_missing_return.agr"]
 status = "accepted"
 
 [[feature]]
@@ -614,10 +646,10 @@ status = "accepted"
 
 [[feature]]
 id = "memory.branches_loops"
-summary = "Conservative move-state merge across if branches and match arms; outer non-Copy moves forbidden in while condition/body; post-loop state restored"
+summary = "Conservative move-state merge across if branches and match arms; outer non-Copy moves forbidden in while/for/loop/do condition/body; post-loop state restored"
 spec = ["05.6", "05.7", "05.12", "07.3"]
 grammar_rules = []
-tests = ["tests/conformance/memory/moves.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr"]
+tests = ["tests/conformance/memory/moves.agr", "tests/conformance/memory/loop_drops.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_loop_form_move.agr", "tests/conformance/diagnostics/e0401_do_cond_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr"]
 status = "accepted"
 
 [[feature]]
@@ -862,7 +894,7 @@ id = "diag.E0312"
 summary = "Missing return in non-void function"
 spec = ["09.2", "05.10"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0312_missing_return.agr"]
+tests = ["tests/conformance/diagnostics/e0312_missing_return.agr", "tests/conformance/diagnostics/e0312_loop_missing_return.agr", "tests/conformance/diagnostics/e0312_do_missing_return.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1006,7 +1038,7 @@ id = "diag.E0401"
 summary = "Use of moved value / outer value moved inside loop"
 spec = ["09.2", "07.1", "07.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0401_use_after_move.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr", "tests/conformance/diagnostics/e0401_field_move_use_after.agr", "tests/conformance/concurrency/e0401_double_join.agr", "tests/conformance/concurrency/e0401_thread_move.agr"]
+tests = ["tests/conformance/diagnostics/e0401_use_after_move.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_loop_form_move.agr", "tests/conformance/diagnostics/e0401_do_cond_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr", "tests/conformance/diagnostics/e0401_field_move_use_after.agr", "tests/conformance/concurrency/e0401_double_join.agr", "tests/conformance/concurrency/e0401_thread_move.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1764,7 +1796,7 @@ id = "diag.E0347"
 summary = "Removed or changed syntax (keywords reserved by a later milestone used as identifiers) with migration hint"
 spec = ["09.2", "20.4", "20.5"]
 grammar_rules = []
-tests = ["tests/conformance/migration/e0347_reserved_keyword.agr"]
+tests = ["tests/conformance/migration/e0347_reserved_keyword.agr", "tests/conformance/migration/e0347_loop_identifier.agr", "tests/conformance/migration/e0347_do_identifier.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1949,18 +1981,34 @@ tests = ["tests/conformance/semantics/string_index.agr", "tests/conformance/sema
 status = "accepted"
 note = "VM/native/reference parity, optimizer literal folding, formatter round-trip, LSP hover, tree-sitter corpus, and unit coverage are in tests/run-tests.sh, tests/optimizer, tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, grammar/tree-sitter/test/corpus/string_ops.txt, and tests/unit/test_core.c. String interpolation and format macros remain deferred (deferred.string_index_ops)."
 
+[[feature]]
+id = "diag.E0354"
+summary = "Invalid loop label (duplicate active label, unknown labeled jump, or label before a non-loop)"
+spec = ["09.2", "02.13", "05.8", "05.15", "05.16"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0354_duplicate_label.agr", "tests/conformance/diagnostics/e0354_unknown_label.agr", "tests/conformance/diagnostics/e0354_unknown_label_outside.agr", "tests/conformance/diagnostics/e0354_label_not_loop.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0355"
+summary = "Loop contracts are only supported on while loops (loop/do rejected at clause keyword)"
+spec = ["09.2", "05.7", "05.15", "05.16", "13.3"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0355_loop_contract.agr", "tests/conformance/diagnostics/e0355_do_contract.agr", "tests/conformance/diagnostics/e0355_do_prefix_contract.agr"]
+status = "accepted"
+
 # ---------------------------------------------------------------------------
 # Deferred features (not in M4; see spec/00.6)
 # ---------------------------------------------------------------------------
 
 [[feature]]
 id = "deferred.loop_forms"
-summary = "loop/do-while, labeled break/continue, goto, defer, loop contracts on for"
+summary = "goto, defer, and loop contracts on for"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M4 supports C-style for without labels/contracts; while remains the only loop with invariant/decreases."
+note = "loop, do ... while, loop labels, and labeled break/continue on while/for/loop/do are accepted (syntax.loop_stmt, syntax.do_while, semantics.loop_forms, semantics.loop_labels); goto, defer, and for loop contracts (invariant/decreases) remain deferred, and contracts on loop/do are rejected E0355."
 
 [[feature]]
 id = "deferred.match_extensions"

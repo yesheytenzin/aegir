@@ -127,6 +127,8 @@ DIAG_BASE = {
     "E0351": "invalid attribute or layout",
     "E0352": "invalid constant declaration or use",
     "E0353": "floating-point literal out of range for type",
+    "E0354": "invalid loop label",
+    "E0355": "contracts are only supported on while loops",
 }
 
 BUILTIN_SIGS = {
@@ -204,6 +206,8 @@ KEYWORDS = {
     "if": "KW",
     "else": "KW",
     "while": "KW",
+    "loop": "KW",
+    "do": "KW",
     "return": "KW",
     "break": "KW",
     "continue": "KW",
@@ -884,22 +888,41 @@ class ContractClause:
 
 
 class WhileStmt:
-    __slots__ = ("cond", "body", "clauses")
+    __slots__ = ("cond", "body", "clauses", "label_tok")
 
-    def __init__(self, cond, body, clauses=None):
+    def __init__(self, cond, body, clauses=None, label_tok=None):
         self.cond = cond
         self.body = body
         self.clauses = clauses if clauses is not None else []
+        self.label_tok = label_tok
 
 
 class ForStmt:
-    __slots__ = ("init", "cond", "step", "body")
+    __slots__ = ("init", "cond", "step", "body", "label_tok")
 
-    def __init__(self, init, cond, step, body):
+    def __init__(self, init, cond, step, body, label_tok=None):
         self.init = init
         self.cond = cond
         self.step = step
         self.body = body
+        self.label_tok = label_tok
+
+
+class LoopStmt:
+    __slots__ = ("body", "label_tok")
+
+    def __init__(self, body, label_tok=None):
+        self.body = body
+        self.label_tok = label_tok
+
+
+class DoWhileStmt:
+    __slots__ = ("body", "cond", "label_tok")
+
+    def __init__(self, body, cond, label_tok=None):
+        self.body = body
+        self.cond = cond
+        self.label_tok = label_tok
 
 
 class ReturnStmt:
@@ -911,17 +934,19 @@ class ReturnStmt:
 
 
 class BreakStmt:
-    __slots__ = ("tok",)
+    __slots__ = ("tok", "label_tok")
 
-    def __init__(self, tok):
+    def __init__(self, tok, label_tok=None):
         self.tok = tok
+        self.label_tok = label_tok
 
 
 class ContinueStmt:
-    __slots__ = ("tok",)
+    __slots__ = ("tok", "label_tok")
 
-    def __init__(self, tok):
+    def __init__(self, tok, label_tok=None):
         self.tok = tok
+        self.label_tok = label_tok
 
 
 class MatchArm:
@@ -1216,6 +1241,11 @@ class Parser:
                 self.error(
                     "E0347",
                     detail="'const' is a reserved keyword; rename the identifier",
+                )
+            if self.cur.is_kw("loop") or self.cur.is_kw("do"):
+                self.error(
+                    "E0347",
+                    detail=f"'{self.cur.text}' is a reserved keyword; rename the identifier",
                 )
             if self.cur.is_kw("for") or self.cur.is_kw("import"):
                 self.error(
@@ -1609,7 +1639,9 @@ class Parser:
                 i += 1
         if i + 1 >= n:
             return False
-        if toks[i].kind != "IDENT" and not (toks[i].is_kw("for") or toks[i].is_kw("import")):
+        if toks[i].kind != "IDENT" and not (
+                toks[i].is_kw("for") or toks[i].is_kw("import") or
+                toks[i].is_kw("loop") or toks[i].is_kw("do")):
             return False
         return toks[i + 1].is_punct("=") or toks[i + 1].is_punct("(")
 
@@ -1654,6 +1686,21 @@ class Parser:
                 tok.is_kw("enum") or tok.is_kw("extern") or
                 tok.is_kw("const")):
             self.error("E0204", tok)
+        if tok.kind == "IDENT" and self.peek(1).is_punct(":"):
+            label_tok = self.advance()
+            self.advance()
+            nxt = self.cur
+            if nxt.is_kw("while"):
+                return self.parse_while(stmt_depth, block_depth, label_tok)
+            if nxt.is_kw("for"):
+                return self.parse_for(stmt_depth, block_depth, label_tok)
+            if nxt.is_kw("loop"):
+                return self.parse_loop(stmt_depth, block_depth, label_tok)
+            if nxt.is_kw("do"):
+                return self.parse_do(stmt_depth, block_depth, label_tok)
+            self.error(
+                "E0354", label_tok,
+                detail="label must precede a while, for, loop, or do statement")
         if tok.is_punct("{"):
             return self.parse_block(block_depth + 1, stmt_depth + 1)
         if tok.kind == "KW":
@@ -1663,16 +1710,26 @@ class Parser:
                 return self.parse_while(stmt_depth, block_depth)
             if tok.text == "for":
                 return self.parse_for(stmt_depth, block_depth)
+            if tok.text == "loop":
+                return self.parse_loop(stmt_depth, block_depth)
+            if tok.text == "do":
+                return self.parse_do(stmt_depth, block_depth)
             if tok.text == "return":
                 return self.parse_return()
             if tok.text == "break":
                 self.advance()
+                lbl = None
+                if self.cur.kind == "IDENT":
+                    lbl = self.advance()
                 self.expect_punct(";")
-                return BreakStmt(tok)
+                return BreakStmt(tok, lbl)
             if tok.text == "continue":
                 self.advance()
+                lbl = None
+                if self.cur.kind == "IDENT":
+                    lbl = self.advance()
                 self.expect_punct(";")
-                return ContinueStmt(tok)
+                return ContinueStmt(tok, lbl)
             if tok.text == "match":
                 return self.parse_match(stmt_depth, block_depth)
             if tok.text == "unchecked":
@@ -1735,7 +1792,7 @@ class Parser:
             else_stmt = self.parse_statement(stmt_depth + 1, block_depth)
         return IfStmt(cond, then_stmt, else_stmt)
 
-    def parse_while(self, stmt_depth, block_depth):
+    def parse_while(self, stmt_depth, block_depth, label_tok=None):
         self.advance()  # while
         self.expect_punct("(")
         cond = self.parse_expression(0)
@@ -1747,7 +1804,7 @@ class Parser:
             self.expect_punct(";")
             clauses.append(ContractClause(tok.text, expr, tok))
         body = self.parse_statement(stmt_depth + 1, block_depth)
-        return WhileStmt(cond, body, clauses)
+        return WhileStmt(cond, body, clauses, label_tok)
 
     def parse_simple_step(self):
         start = self.cur
@@ -1763,7 +1820,7 @@ class Parser:
             return AssignStmt(e, rhs, op, op_tok)
         return ExprStmt(e)
 
-    def parse_for(self, stmt_depth, block_depth):
+    def parse_for(self, stmt_depth, block_depth, label_tok=None):
         self.advance()  # for
         self.expect_punct("(")
         init = None
@@ -1781,7 +1838,34 @@ class Parser:
             step = self.parse_simple_step()
         self.expect_punct(")")
         body = self.parse_statement(stmt_depth + 1, block_depth)
-        return ForStmt(init, cond, step, body)
+        return ForStmt(init, cond, step, body, label_tok)
+
+    def parse_loop(self, stmt_depth, block_depth, label_tok=None):
+        self.advance()  # loop
+        if self.cur.is_kw("invariant") or self.cur.is_kw("decreases"):
+            self.error(
+                "E0355", self.cur,
+                detail="contracts are not supported on loop statements; use a while loop")
+        body = self.parse_statement(stmt_depth + 1, block_depth)
+        return LoopStmt(body, label_tok)
+
+    def parse_do(self, stmt_depth, block_depth, label_tok=None):
+        self.advance()  # do
+        if self.cur.is_kw("invariant") or self.cur.is_kw("decreases"):
+            self.error(
+                "E0355", self.cur,
+                detail="contracts are not supported on do-while statements; use a while loop")
+        body = self.parse_block(block_depth + 1, stmt_depth + 1)
+        self.expect_kw("while")
+        self.expect_punct("(")
+        cond = self.parse_expression(0)
+        self.expect_punct(")")
+        if self.cur.is_kw("invariant") or self.cur.is_kw("decreases"):
+            self.error(
+                "E0355", self.cur,
+                detail="contracts are not supported on do-while statements; use a while loop")
+        self.expect_punct(";")
+        return DoWhileStmt(body, cond, label_tok)
 
     def parse_return(self):
         tok = self.advance()  # return
@@ -2144,6 +2228,7 @@ class Sema:
         self.const_scopes = []
         self.current_fn = None
         self.loop_depth = 0
+        self.loop_labels = []
         self.live = {}
         self.borrow_s = {}
         self.borrow_m = {}
@@ -3026,6 +3111,7 @@ class Sema:
     def _check_function_inner(self, fn):
         self.current_fn = fn
         self.loop_depth = 0
+        self.loop_labels = []
         self.scopes = [{}]
         self.const_scopes = [{}]
         self.lex_scopes = [[]]
@@ -3054,6 +3140,24 @@ class Sema:
         if fn.resolved_ret != "void":
             if not guarantees_return(fn.body):
                 self.fail_tok("E0312", fn.body.close_tok)
+
+    def push_loop_label(self, stmt):
+        lbl = stmt.label_tok
+        if lbl is not None:
+            for active in self.loop_labels:
+                if active is not None and active.text == lbl.text:
+                    self.fail_tok("E0354", lbl, detail="duplicate loop label")
+        self.loop_labels.append(lbl)
+
+    def check_jump_label(self, item):
+        lbl = item.label_tok
+        if lbl is not None:
+            for active in reversed(self.loop_labels):
+                if active is not None and active.text == lbl.text:
+                    return
+            self.fail_tok("E0354", lbl, detail="unknown loop label")
+        elif self.loop_depth == 0:
+            self.fail_tok("E0309", item.tok)
 
     def check_block(self, block):
         self.push_scope()
@@ -3089,6 +3193,7 @@ class Sema:
                 for k in pre
             }
         elif isinstance(item, WhileStmt):
+            self.push_loop_label(item)
             for cl in item.clauses:
                 self.check_contract_clause(None, cl, False, False)
             pre = self.snap()
@@ -3100,8 +3205,10 @@ class Sema:
             self.check_stmt(item.body)
             self.loop_depth -= 1
             self.loop_limits.pop()
+            self.loop_labels.pop()
             self.live = dict(pre)
         elif isinstance(item, ForStmt):
+            self.push_loop_label(item)
             pre = self.snap()
             self.push_scope()
             self.loop_limits.append(Symbol.next_id)
@@ -3119,6 +3226,30 @@ class Sema:
             self.loop_depth -= 1
             self.loop_limits.pop()
             self.pop_scope()
+            self.loop_labels.pop()
+            self.live = dict(pre)
+        elif isinstance(item, LoopStmt):
+            self.push_loop_label(item)
+            pre = self.snap()
+            self.loop_limits.append(Symbol.next_id)
+            self.loop_depth += 1
+            self.check_stmt(item.body)
+            self.loop_depth -= 1
+            self.loop_limits.pop()
+            self.loop_labels.pop()
+            self.live = dict(pre)
+        elif isinstance(item, DoWhileStmt):
+            self.push_loop_label(item)
+            pre = self.snap()
+            self.loop_limits.append(Symbol.next_id)
+            self.loop_depth += 1
+            self.check_stmt(item.body)
+            self.loop_depth -= 1
+            mark_n = len(self.marks)
+            self.check(item.cond, "bool", "E0307")
+            self.release_marks(mark_n)
+            self.loop_limits.pop()
+            self.loop_labels.pop()
             self.live = dict(pre)
         elif isinstance(item, ReturnStmt):
             ret = self.current_fn.resolved_ret
@@ -3145,11 +3276,9 @@ class Sema:
                                 "E0408", item.expr.pos,
                                 detail="returned reference must derive from a reference parameter")
         elif isinstance(item, BreakStmt):
-            if self.loop_depth == 0:
-                self.fail_tok("E0309", item.tok)
+            self.check_jump_label(item)
         elif isinstance(item, ContinueStmt):
-            if self.loop_depth == 0:
-                self.fail_tok("E0309", item.tok)
+            self.check_jump_label(item)
         elif isinstance(item, AssignStmt):
             self.check_assign(item)
         elif isinstance(item, ExprStmt):
@@ -4307,11 +4436,17 @@ class ReturnSignal(Exception):
 
 
 class BreakSignal(Exception):
-    pass
+    def __init__(self, label=None):
+        self.label = label
 
 
 class ContinueSignal(Exception):
-    pass
+    def __init__(self, label=None):
+        self.label = label
+
+
+def loop_signal_matches(sig, label):
+    return sig.label is None or sig.label == label
 
 
 class Cell:
@@ -5044,6 +5179,7 @@ class Evaluator:
             elif stmt.else_stmt is not None:
                 self.exec_stmt(stmt.else_stmt, env, depth)
         elif isinstance(stmt, WhileStmt):
+            label = stmt.label_tok.text if stmt.label_tok is not None else None
             prev = {}
             self.run_loop_clauses(stmt, env, depth, prev, True)
             while True:
@@ -5052,12 +5188,16 @@ class Evaluator:
                     break
                 try:
                     self.exec_stmt(stmt.body, env, depth)
-                except ContinueSignal:
-                    pass
-                except BreakSignal:
+                except ContinueSignal as sig:
+                    if not loop_signal_matches(sig, label):
+                        raise
+                except BreakSignal as sig:
+                    if not loop_signal_matches(sig, label):
+                        raise
                     break
                 self.run_loop_clauses(stmt, env, depth, prev, False)
         elif isinstance(stmt, ForStmt):
+            label = stmt.label_tok.text if stmt.label_tok is not None else None
             self.push_drop_scope()
             try:
                 if stmt.init is not None:
@@ -5068,14 +5208,48 @@ class Evaluator:
                         break
                     try:
                         self.exec_stmt(stmt.body, env, depth)
-                    except ContinueSignal:
-                        pass
-                    except BreakSignal:
+                    except ContinueSignal as sig:
+                        if not loop_signal_matches(sig, label):
+                            raise
+                    except BreakSignal as sig:
+                        if not loop_signal_matches(sig, label):
+                            raise
                         break
                     if stmt.step is not None:
                         self.exec_stmt(stmt.step, env, depth)
             finally:
                 self.pop_drop_scope(env, depth)
+        elif isinstance(stmt, LoopStmt):
+            label = stmt.label_tok.text if stmt.label_tok is not None else None
+            while True:
+                try:
+                    self.exec_stmt(stmt.body, env, depth)
+                except ContinueSignal as sig:
+                    if not loop_signal_matches(sig, label):
+                        raise
+                    continue
+                except BreakSignal as sig:
+                    if not loop_signal_matches(sig, label):
+                        raise
+                    break
+        elif isinstance(stmt, DoWhileStmt):
+            label = stmt.label_tok.text if stmt.label_tok is not None else None
+            while True:
+                broke = False
+                try:
+                    self.exec_stmt(stmt.body, env, depth)
+                except ContinueSignal as sig:
+                    if not loop_signal_matches(sig, label):
+                        raise
+                except BreakSignal as sig:
+                    if not loop_signal_matches(sig, label):
+                        raise
+                    broke = True
+                if broke:
+                    break
+                cond = self.eval_expr(stmt.cond, env, depth)
+                if not cond:
+                    break
         elif isinstance(stmt, ReturnStmt):
             v = None
             if stmt.expr is not None:
@@ -5085,9 +5259,11 @@ class Evaluator:
                                  stmt.expr is not None)
             raise ReturnSignal(v)
         elif isinstance(stmt, BreakStmt):
-            raise BreakSignal()
+            raise BreakSignal(
+                stmt.label_tok.text if stmt.label_tok is not None else None)
         elif isinstance(stmt, ContinueStmt):
-            raise ContinueSignal()
+            raise ContinueSignal(
+                stmt.label_tok.text if stmt.label_tok is not None else None)
         elif isinstance(stmt, MatchStmt):
             v = self.eval_expr(stmt.scrutinee, env, depth)
             if isinstance(v, Ref):

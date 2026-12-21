@@ -134,9 +134,10 @@ Important type rules:
 
 ## Control flow
 
-`if` and `while` require a parenthesized `bool` condition. Braces introduce a
-new scope, and a local declaration is allowed only directly inside a block
-(not as the unbraced body of an `if` or `while`).
+`if`, `while`, and `do ... while` require a parenthesized `bool` condition.
+Braces introduce a new scope, and a local declaration is allowed only directly
+inside a block (not as the unbraced body of an `if`, `while`, `for`, or
+`loop`).
 
 ```agr
 i32 main() {
@@ -169,9 +170,15 @@ sum is 12
 
 - `while` is a pre-test loop: the condition is evaluated before each
   iteration, including after `continue`.
-- `break;` exits the innermost enclosing `while`; `continue;` jumps to its
-  condition evaluation. Using either outside a `while` body is a compile error
-  (`E0309`).
+- `loop { ... }` repeats forever until `break`/`return`; `do { ... } while
+  (cond);` runs its block at least once and then checks the condition
+  (body-local names are not visible in the condition).
+- `break;` exits the innermost enclosing loop; `continue;` jumps to its
+  next-iteration point (the condition of `while`/`do`, the `step` of `for`, or
+  the top of `loop`). Using either outside a loop is a compile error (`E0309`).
+- Prefix any loop with `name:` and write `break name;`/`continue name;` to
+  target an enclosing labeled loop; duplicate/unknown/misplaced labels report
+  `E0354`.
 - `else` binds to the nearest unmatched `if`. Use braces when associating an
   `else` with an outer `if`.
 - Assignment is a statement (`x = expression;`), not an expression; compound
@@ -216,7 +223,8 @@ true
   function.
 - A non-`void` function must guarantee a `return` on every structural path
   (`E0312` otherwise). An `if` guarantees return only if both branches do; a
-  `while` never guarantees return, even `while (true)`.
+  `while`, `for`, `loop`, or `do ... while` never guarantees return, even
+  `while (true)` or `loop { return 1; }`.
 - A `void` function may use `return;` for an early exit and may fall off the
   end of its body.
 - Function names are not values: pass arguments and call the function instead
@@ -378,7 +386,8 @@ Expected output:
   initializers are `E0408`; reference fields/payloads remain `E0327`.
 - Using a struct/enum variable by value moves it; reusing it before assignment
   is `E0401`. Assigning a new value reinitializes it. Moving an outer non-Copy
-  variable inside a `while` loop is rejected (`E0401`); inner body locals are
+  variable inside a loop (`while`/`for`/`loop`/`do`) is rejected (`E0401`);
+  inner body locals are
   fresh per iteration. Inside an `if`/`match`, a variable moved in any branch
   is considered moved after it.
 - Run `make spec-check` (with the built compiler) to verify the feature matrix,

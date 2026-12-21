@@ -71,23 +71,32 @@ module.exports = grammar({
     _block_item: $ => choice($._statement, $.local_decl, $.const_decl),
 
     _statement: $ => choice($.block, $.if_stmt, $.while_stmt, $.for_stmt,
-                            $.match_stmt, $.unchecked_stmt, $.return_stmt,
-                            $.break_stmt, $.continue_stmt, $.assign_stmt,
-                            $.expr_stmt, $.empty_stmt),
+                            $.loop_stmt, $.do_stmt, $.match_stmt,
+                            $.unchecked_stmt, $.return_stmt, $.break_stmt,
+                            $.continue_stmt, $.assign_stmt, $.expr_stmt,
+                            $.empty_stmt),
+
+    loop_label: $ => seq($.identifier, ":"),
 
     local_decl: $ => seq($.type, $.identifier, "=", $._expression, ";"),
 
     if_stmt: $ => seq("if", "(", $._expression, ")", $._statement,
                       optional(seq("else", $._statement))),
 
-    while_stmt: $ => seq("while", "(", $._expression, ")",
-                         repeat($.loop_clause), $._statement),
+    while_stmt: $ => seq(optional($.loop_label), "while", "(",
+                         $._expression, ")", repeat($.loop_clause),
+                         $._statement),
     loop_clause: $ => seq(choice("invariant", "decreases"),
                           $._expression, ";"),
 
+    loop_stmt: $ => seq(optional($.loop_label), "loop", $._statement),
+    do_stmt: $ => seq(optional($.loop_label), "do", $.block, "while", "(",
+                      $._expression, ")", ";"),
+
     unchecked_stmt: $ => seq("unchecked", $.string_literal, $.block),
 
-    for_stmt: $ => seq("for", "(", choice($.local_decl, ";"),
+    for_stmt: $ => seq(optional($.loop_label), "for", "(",
+                       choice($.local_decl, ";"),
                        $._expression, ";",
                        optional(choice(seq($.lvalue, choice("=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="), $._expression),
                                        $._expression)),
@@ -101,8 +110,8 @@ module.exports = grammar({
                                    repeat(seq(",", $.identifier)), ")"))),
 
     return_stmt: $ => seq("return", optional($._expression), ";"),
-    break_stmt: $ => seq("break", ";"),
-    continue_stmt: $ => seq("continue", ";"),
+    break_stmt: $ => seq("break", optional($.identifier), ";"),
+    continue_stmt: $ => seq("continue", optional($.identifier), ";"),
     assign_stmt: $ => seq($.lvalue, choice("=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="), $._expression, ";"),
     lvalue: $ => choice(seq($.identifier,
                             repeat(choice(seq(".", $.identifier),

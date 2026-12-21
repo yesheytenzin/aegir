@@ -101,6 +101,8 @@ const char *diag_code_str(DiagCode code) {
     case E0351: return "E0351";
     case E0352: return "E0352";
     case E0353: return "E0353";
+    case E0354: return "E0354";
+    case E0355: return "E0355";
     }
     return "";
 }
@@ -176,6 +178,8 @@ const char *diag_base_message(DiagCode code) {
     case E0351: return "invalid attribute or layout";
     case E0352: return "invalid constant declaration or use";
     case E0353: return "floating-point literal out of range for type";
+    case E0354: return "invalid loop label";
+    case E0355: return "contracts are only supported on while loops";
     }
     return "";
 }

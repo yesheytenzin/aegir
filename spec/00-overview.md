@@ -98,13 +98,14 @@ in RFC 2119.
    numeric conversion, no truthiness, no `null`, no garbage collector, and no
    undefined behavior in well-typed programs.
 3. **Small, machine-checkable surface.** M5 plus production safety, deferred
-   declarations, and floats has 36 keywords, 12 built-in type
+   declarations, floats, and loop forms has 38 keywords, 12 built-in type
    keywords (plus predeclared `Thread`/`buf` identifiers and prelude
    `Option`/`Result`), structs/enums (generic and nested), fixed arrays,
    references (parameters, lexically scoped locals, and non-escaping returns),
-   module-scope compile-time constants, 43 runtime builtins, 68 compile-time
-   diagnostic codes, 14 runtime trap codes, and 8 lint warning codes
-   (`spec/diagnostics.md`), governed by `spec/budgets.toml`.
+   module-scope compile-time constants, `loop`/`do ... while`/labeled loops,
+   43 runtime builtins, 70 compile-time diagnostic codes, 14 runtime trap
+   codes, and 8 lint warning codes (`spec/diagnostics.md`), governed by
+   `spec/budgets.toml`.
 4. **Fast feedback for agents and tools.** Diagnostics are stable, code-tagged,
    single-line-header plus caret-rendered, and deterministic, with versioned
    JSON (`schema_version` 1) on stdout for all tool commands and structured
@@ -212,7 +213,7 @@ remain deferred here.
 
 | Area | Deferred items |
 |---|---|
-| Control flow | `loop`, `do`/`while`, labeled `break`/`continue`, `goto`, `defer`, match as an expression, wildcard/bool/integer patterns, match guards, `for` contracts/labels |
+| Control flow | `goto`, `defer`, match as an expression, wildcard/bool/integer patterns, match guards, `for` loop contracts (`loop`, `do ... while`, and labeled `break`/`continue` on all loop forms are accepted in §05.7–§05.8, §05.15–§05.16, and `for` labels in §05.13) |
 | Declarations | mutable global variables, non-extern function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal (immutable module-scope and block-scope `const NAME: Type = expr;` declarations are accepted, §06.13) |
 | Types | `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, reference fields/payloads and storing references in aggregates, generic channel/mutex/atomic payloads, recursive-by-value aggregates, trait/interface constraints on type parameters (IEEE-754 `f32`/`f64` are accepted in §03.20/§04.6; `str` indexing/ordering are accepted in §03.17/§04.18) |
 | Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, string interpolation/format macros, lambdas/closures (bitwise and shift operators are accepted in §04.20; string indexing/ordering in §04.18) |
@@ -221,12 +222,13 @@ remain deferred here.
 | Errors/verification | exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification (`Result` `?` propagation is accepted) |
 | Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, distributed/remote caches/full-language self-hosting/host-compiler removal, hosted registry protocol/module privacy, formatter config files/additional editor packages (separate per-package artifacts, monomorphization cache, git/registry source fetch, semver solving, and signed release metadata are accepted in production-track Phase 3) |
 
-Reserved words for remaining deferred features are not added; only the 36
+Reserved words for remaining deferred features are not added; only the 38
 keywords in §01.5 are reserved (M4 appended `import` and `for`; production
-safety adds `drop` and `unchecked`; constants append `const`; floats
-add `f32` and `f64`). New diagnostic codes append after E0346 (M5 adds
-`E0347`; production safety adds `E0348`–`E0351`; constants add `E0352`;
-floats add `E0353`), traps after R0013 (none in M5), and lint warnings after
+safety adds `drop` and `unchecked`; module/block constants append `const`; floats
+add `f32` and `f64`; deferred loop forms append `loop` and `do`). New
+diagnostic codes append after E0346 (M5 adds `E0347`; production safety adds
+`E0348`–`E0351`; constants add `E0352`; floats add `E0353`; loop forms add
+`E0354`/`E0355`), traps after R0013 (none in M5), and lint warnings after
 W0199 (M5 adds `W0200`); existing codes keep their meaning. M5 adds the five
 file/argument builtins and floats add `print_f32`/`print_f64` (43 builtins
 total in §03.2).

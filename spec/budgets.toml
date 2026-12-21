@@ -3,6 +3,24 @@
 # An increase requires an explicit RFC/complexity-report justification per
 # .agents/skills/simplicity-guard/SKILL.md.
 #
+# Deferred loop forms update justification
+# (compiler-frontend, spec-and-grammar, simplicity-guard):
+#   - +2 reserved keywords (`loop`, `do`) => 38. They are the minimum syntax
+#     for the unconditional `loop { ... }` and post-test `do { ... } while
+#     (...)` loops with no contextual-keyword parsing; `break`/`continue`
+#     reuse existing keywords, and labels are contextual `IDENT ":"` before a
+#     loop. The bootstrap subset still excludes these forms.
+#   - +3 grammar productions (`loop_label`, `loop_stmt`, `do_stmt`) => 76
+#     (budget 80). `while_stmt`, `for_stmt`, `break_stmt`, and `continue_stmt`
+#     are extended in place for optional labels; `loop_label` is two-token
+#     lookahead and unambiguous before a loop keyword. Contracts on the new
+#     loops are rejected (E0355), so no `loop_clause` grammar change is added.
+#   - +2 compile diagnostics: `E0354` invalid loop label (unknown/duplicate
+#     label or label before a non-loop statement) => 69, and `E0355`
+#     contracts are only supported on while loops => 70. E0309 keeps its
+#     meaning for unlabeled break/continue outside loops.
+#   - no new builtins, runtime traps, lint warnings, or prelude items.
+#
 # Deferred declarations and floats update justifications
 # (compiler-frontend, type-system, spec-and-grammar, native-codegen,
 # simplicity-guard):
@@ -120,10 +138,10 @@
 #     package hashing/caching outside the cold hello path; `lang check` still
 #     stays well under 500 ms and native hello build under 5000 ms.
 schema = 1
-max_keywords = 36
+max_keywords = 38
 max_grammar_productions = 80
 max_builtin_functions = 43
-max_compile_diagnostics = 68
+max_compile_diagnostics = 70
 max_runtime_traps = 14
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,

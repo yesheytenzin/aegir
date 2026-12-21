@@ -2,6 +2,8 @@
 (block) @local.scope
 (for_stmt) @local.scope
 (while_stmt) @local.scope
+(loop_stmt) @local.scope
+(do_stmt) @local.scope
 (match_arm) @local.scope
 
 (param (identifier) @local.definition)

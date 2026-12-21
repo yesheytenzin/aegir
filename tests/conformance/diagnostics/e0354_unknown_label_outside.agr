@@ -1,0 +1,7 @@
+// test: e0354_unknown_label_outside
+// expect-error: E0354
+// expect-error-span: 5:14-5:21
+i32 main() {
+    continue missing;
+    return 0;
+}

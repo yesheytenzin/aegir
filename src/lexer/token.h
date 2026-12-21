@@ -26,6 +26,8 @@ typedef enum TokenKind {
     TK_KW_IF,
     TK_KW_ELSE,
     TK_KW_WHILE,
+    TK_KW_LOOP,
+    TK_KW_DO,
     TK_KW_RETURN,
     TK_KW_BREAK,
     TK_KW_CONTINUE,

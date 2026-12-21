@@ -1,0 +1,12 @@
+// test: e0401_loop_form_move
+// expect-error: E0401
+// expect-error-span: 8:19-8:20
+struct Point { i32 x; }
+i32 main() {
+    Point p = Point { x: 1 };
+    loop {
+        Point q = p;
+        break;
+    }
+    return 0;
+}

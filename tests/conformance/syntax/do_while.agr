@@ -1,0 +1,50 @@
+// test: do-while statement
+// expect: 1
+// expect: 4
+// expect: 1
+// expect: 0
+// expect: 8
+i32 main() {
+    i32 n = 0;
+    do {
+        n = n + 1;
+    } while (n < 1);
+    print_i32(n);
+    print_nl();
+    i32 m = 0;
+    do {
+        m = m + 1;
+    } while (m < 4);
+    print_i32(m);
+    print_nl();
+    i32 runs = 0;
+    bool go = false;
+    do {
+        // lint: allow(W0105): condition must see outer go, not body local
+        bool go = true;
+        if (go) {
+            runs = runs + 1;
+        }
+    } while (go);
+    print_i32(runs);
+    print_nl();
+    i32 skipped = 0;
+    do {
+        skipped = skipped + 1;
+        break;
+    } while (true);
+    print_i32(skipped - 1);
+    print_nl();
+    i32 c = 0;
+    i32 sum = 0;
+    do {
+        c = c + 1;
+        if (c == 2) {
+            continue;
+        }
+        sum = sum + c;
+    } while (c < 4);
+    print_i32(sum);
+    print_nl();
+    return 0;
+}

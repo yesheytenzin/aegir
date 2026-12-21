@@ -18,8 +18,12 @@ while_stmt      = "while" , "(" , expression , ")" , { loop_clause } ,
 loop_clause     = ( "invariant" | "decreases" ) , expression , ";" ;
 ```
 
-There is no module attribute or `verify` declaration in M3: the verification
-mode is selected by the `lang verify` command (§13.6). Runtime contract checks
+Loop contracts are syntactically accepted only on `while` statements; an
+`invariant`/`decreases` clause on `loop` or `do ... while` is rejected with
+`E0355` at the clause keyword (§05.15–§05.16), and `for` loop contracts remain
+deferred (`spec/00-overview.md` §00.6). There is no module attribute or
+`verify` declaration in M3: the verification mode is selected by the
+`lang verify` command (§13.6). Runtime contract checks
 are configuration-independent (§13.4) so the VM, reference interpreter, and
 native backend have identical observable semantics.
 

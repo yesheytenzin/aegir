@@ -156,7 +156,9 @@ self-hosted stages.
 
 Remaining language gaps: generics/type parameters (and therefore prelude
 `Option`/`Result`, `stdlib/core`, `stdlib/math`, `stdlib/text::string`,
-`stdlib/collections`), reference locals and returns, move/borrow checking, and
+`stdlib/collections`), reference locals and returns, `loop`/`do ... while` and
+loop labels/labeled jumps (`loop`/`do` keywords and labels are host-only in
+this slice; the bootstrap lane is unchanged), move/borrow checking, and
 the host-only diagnostic features listed above (JSON/colors/fixes/warnings,
 missing-return/cycle/generic-syntax/attribute checks, and exact detail wording).
 Diagnostic code/span/base-message parity for the implemented subset is covered

@@ -557,6 +557,23 @@ check_rc fmt-const 0 "$LANG_BIN" fmt "$TMP/constfmt.agr"
 if grep -q 'const MAX: i32 = 1 + 2;' "$TMP/constfmt.agr" && grep -q 'const STEP: i32 = MAX + 1;' "$TMP/constfmt.agr" && "$LANG_BIN" fmt --check "$TMP/constfmt.agr" >/dev/null 2>&1; then pass fmt-const-roundtrip; else fail fmt-const-roundtrip "$(cat "$TMP/constfmt.agr")"; fi
 check_rc lint-block-const 0 "$LANG_BIN" lint tests/conformance/m5/block_constants_scope.agr
 
+printf 'i32 main(){i32 n=0;outer:loop{n=n+1;if(n==2){continue outer;}if(n==3){break outer;}}do{n=n+1;}while(n<4);{n=n+1;}while(false){break;}print_i32(n);print_nl();return 0;}\n' > "$TMP/loopfmt.agr"
+check_rc fmt-loop 0 "$LANG_BIN" fmt "$TMP/loopfmt.agr"
+cp "$TMP/loopfmt.agr" "$TMP/loopfmt1.agr"
+check_rc fmt-loop-idempotent 0 "$LANG_BIN" fmt "$TMP/loopfmt.agr"
+if cmp -s "$TMP/loopfmt.agr" "$TMP/loopfmt1.agr" && \
+   grep -q 'outer: loop {' "$TMP/loopfmt.agr" && \
+   grep -q 'continue outer;' "$TMP/loopfmt.agr" && \
+   grep -q 'break outer;' "$TMP/loopfmt.agr" && \
+   grep -q '} while (n < 4);' "$TMP/loopfmt.agr" && \
+   grep -q '^    }$' "$TMP/loopfmt.agr" && \
+   grep -q '^    while (false) {$' "$TMP/loopfmt.agr"; then
+    pass fmt-loop-roundtrip
+else
+    fail fmt-loop-roundtrip "$(cat "$TMP/loopfmt.agr")"
+fi
+check_rc fmt-loop-clean 0 "$LANG_BIN" fmt --check "$TMP/loopfmt.agr"
+
 # ---------------- lint ----------------
 for spec in "w0101_unused W0101" "w0102_unreachable W0102" "w0103_ignored_result W0103" "w0104_redundant_cast W0104" "w0105_shadow W0105" "w0106_empty_block W0106" "w0199_bad_suppression W0199" "w0200_deprecated W0200"; do
     set -- $spec

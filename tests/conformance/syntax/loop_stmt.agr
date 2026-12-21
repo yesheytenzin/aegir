@@ -1,0 +1,29 @@
+// test: loop statement
+// expect: 3
+// expect: 8
+i32 main() {
+    i32 n = 0;
+    loop {
+        n = n + 1;
+        if (n == 3) {
+            break;
+        }
+    }
+    print_i32(n);
+    print_nl();
+    i32 total = 0;
+    i32 i = 0;
+    loop {
+        i = i + 1;
+        if (i == 2) {
+            continue;
+        }
+        if (i > 4) {
+            break;
+        }
+        total = total + i;
+    }
+    print_i32(total);
+    print_nl();
+    return 0;
+}

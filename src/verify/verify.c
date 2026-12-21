@@ -3743,6 +3743,35 @@ static void collect_loops_stmt(ExtractCtx *x, FunctionDecl *fn,
         }
         return;
     }
+    case ST_LOOP:
+    case ST_DO_WHILE: {
+        OutcomeList nested;
+        olist_init(&nested);
+        {
+            Outcome s;
+            memset(&s, 0, sizeof(s));
+            s.env = nslots > 0 ? (SymVal *)arena_alloc(
+                                     &v->arena, nslots * sizeof(SymVal))
+                               : NULL;
+            s.path = f_true(v);
+            s.unsupported = true;
+            (void)olist_push(&nested, &s);
+        }
+        if (st->kind == ST_LOOP) {
+            collect_loops_stmt(x, fn, ent, st->u.loop_s.body, &nested);
+        } else {
+            collect_loops_stmt(x, fn, ent, st->u.do_s.body, &nested);
+        }
+        olist_free(&nested);
+        for (i = 0; i < active->n; i++) {
+            Outcome s = active->items[i];
+            s.env = env_copy(v, active->items[i].env, nslots);
+            env_invalidate_all(s.env, nslots);
+            s.unsupported = true;
+            active->items[i] = s;
+        }
+        return;
+    }
     default:
         for (i = 0; i < active->n; i++) {
             active->items[i].unsupported = true;
@@ -4408,6 +4437,56 @@ static void walk_calls_stmt(ExtractCtx *x, FunctionDecl *caller,
             }
         } else {
             v->overflow = false;
+        }
+        olist_free(&body);
+        return;
+    }
+    case ST_LOOP: {
+        OutcomeList body;
+        olist_init(&body);
+        for (i = 0; i < active->n; i++) {
+            Outcome *s = &active->items[i];
+            Outcome b = *s;
+            b.env = env_copy(v, s->env, nslots);
+            state_invalidate_all(&b, nslots);
+            b.unsupported = true;
+            if (!olist_push(&body, &b)) {
+                v->overflow = true;
+            }
+            s->unsupported = true;
+        }
+        if (!v->overflow) {
+            walk_calls_stmt(x, caller, ent, &body, st->u.loop_s.body);
+        } else {
+            v->overflow = false;
+        }
+        olist_free(&body);
+        return;
+    }
+    case ST_DO_WHILE: {
+        OutcomeList body;
+        olist_init(&body);
+        for (i = 0; i < active->n; i++) {
+            Outcome *s = &active->items[i];
+            Outcome b = *s;
+            b.env = env_copy(v, s->env, nslots);
+            state_invalidate_all(&b, nslots);
+            b.unsupported = true;
+            if (!olist_push(&body, &b)) {
+                v->overflow = true;
+            }
+            state_invalidate_all(s, nslots);
+            s->unsupported = true;
+        }
+        if (!v->overflow) {
+            walk_calls_stmt(x, caller, ent, &body, st->u.do_s.body);
+        } else {
+            v->overflow = false;
+        }
+        for (i = 0; i < active->n; i++) {
+            Outcome *s = &active->items[i];
+            SymVal cond;
+            weval_expr(x, caller, ent, s, st->u.do_s.cond, &cond);
         }
         olist_free(&body);
         return;

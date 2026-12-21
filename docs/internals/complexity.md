@@ -11,15 +11,15 @@ harness run the checks). Budget increases require explicit justification in
 
 | Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
-| Keywords | 29 | 31 | 31 | 36 | 36 |
-| Grammar productions | 61 | 63 | 63 | 73 | 80 |
+| Keywords | 29 | 31 | 31 | 38 | 38 |
+| Grammar productions | 61 | 63 | 63 | 76 | 80 |
 | Builtin functions | 22 | 34 | 39 | 43 | 43 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 68 | 68 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 70 | 70 |
 | Runtime traps (`R####`) | 10 | 14 | 14 | 14 | 14 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
 | Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 232 / 13 (245 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 238 / 13 (251 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -52,9 +52,18 @@ model under `spawn`). Justification is recorded in `spec/budgets.toml`.
 The deferred string-index/ordering slice accepts `s[i]` and `str` ordering
 comparisons with zero keyword/grammar/builtin/diagnostic/trap/warning/prelude
 budget change: it reuses `postfix_expr`/`relational_expr`, `E0344`/`E0314`,
-and `R0011`, adds one accepted feature row (accepted rows 232, deferred rows
-13), and leaves interpolation/format macros in `deferred.string_index_ops`.
-Justification is recorded in `spec/budgets.toml`.
+and `R0011`, adds one accepted feature row, and leaves interpolation/format
+macros in `deferred.string_index_ops`. Justification is recorded in
+`spec/budgets.toml`.
+
+The deferred loop-forms slice adds two keywords (`loop`, `do`), three grammar
+productions (`loop_label`, `loop_stmt`, `do_stmt`), and two compile diagnostics
+(`E0354` invalid loop label, `E0355` contracts only on while loops), plus
+accepted rows for `loop`, `do ... while`, labeled loops, and runtime semantics
+while retaining `deferred.loop_forms` for `goto`, `defer`, and `for` loop
+contracts; `while`/`for` productions are extended in place and no builtins,
+traps, warnings, or prelude items are added. Budget justification is recorded
+in `spec/budgets.toml`.
 
 M5 adds zero keywords and zero grammar productions: all M5 language additions
 are five runtime builtins (`fs_read_file`, `fs_write_file`, `fs_exists`,

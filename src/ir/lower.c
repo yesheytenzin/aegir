@@ -18,6 +18,7 @@ typedef struct InsVec {
 } InsVec;
 
 typedef struct LoopFrame {
+    uint32_t loop_id;
     uint32_t continue_target;
     uint32_t *break_patches;
     size_t break_count;
@@ -223,6 +224,43 @@ static void loop_break_add(Lower *l, LoopFrame *lf, uint32_t idx) {
     }
     lf->break_patches[lf->break_count++] = idx;
     (void)l;
+}
+
+static void loop_continue_add(Lower *l, LoopFrame *lf, uint32_t idx) {
+    if (lf->continue_count == lf->continue_cap) {
+        size_t new_cap = lf->continue_cap == 0 ? 8u : lf->continue_cap * 2u;
+        size_t bytes = 0;
+        uint32_t *tmp;
+        if (new_cap < lf->continue_cap ||
+            util_mul_overflow(new_cap, sizeof(uint32_t), &bytes)) {
+            lower_fail("continue patch table overflow");
+        }
+        tmp = (uint32_t *)realloc(lf->continue_patches, bytes);
+        if (tmp == NULL) {
+            lower_fail("out of memory while lowering");
+        }
+        lf->continue_patches = tmp;
+        lf->continue_cap = new_cap;
+    }
+    lf->continue_patches[lf->continue_count++] = idx;
+    (void)l;
+}
+
+static LoopFrame *lower_find_loop(Lower *l, const Stmt *st) {
+    size_t i;
+    uint32_t want = st->u.jump.target_loop_id;
+    if (l->loop_top == 0) {
+        return NULL;
+    }
+    if (want == 0) {
+        return &l->loops[l->loop_top - 1];
+    }
+    for (i = l->loop_top; i > 0; i--) {
+        if (l->loops[i - 1].loop_id == want) {
+            return &l->loops[i - 1];
+        }
+    }
+    return NULL;
 }
 
 static void emit_push_bool(Lower *l, bool value) {
@@ -1259,6 +1297,7 @@ static void lower_stmt(Lower *l, Stmt *st) {
             continue_target = loop_start;
         }
         lf = &l->loops[l->loop_top++];
+        lf->loop_id = st->u.while_s.loop_id;
         lf->continue_target = continue_target;
         lf->drop_mark = l->ndrops;
         lf->break_patches = NULL;
@@ -1302,6 +1341,7 @@ static void lower_stmt(Lower *l, Stmt *st) {
         lower_expr(l, st->u.for_s.cond);
         jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
         lf = &l->loops[l->loop_top++];
+        lf->loop_id = st->u.for_s.loop_id;
         lf->drop_mark = l->ndrops;
         lf->continue_target = 0;
         lf->break_patches = NULL;
@@ -1328,6 +1368,77 @@ static void lower_stmt(Lower *l, Stmt *st) {
         free(lf->continue_patches);
         l->loop_top--;
         drop_scope_pop(l);
+        break;
+    }
+    case ST_LOOP: {
+        uint32_t loop_start = l->code.len;
+        uint32_t loop_end;
+        LoopFrame *lf;
+        size_t i;
+        if (l->loop_top >= LOWER_MAX_LOOPS) {
+            lower_fail("loop nesting overflow during lowering");
+        }
+        lf = &l->loops[l->loop_top++];
+        lf->loop_id = st->u.loop_s.loop_id;
+        lf->continue_target = loop_start;
+        lf->drop_mark = l->ndrops;
+        lf->break_patches = NULL;
+        lf->break_count = 0;
+        lf->break_cap = 0;
+        lf->continue_patches = NULL;
+        lf->continue_count = 0;
+        lf->continue_cap = 0;
+        lower_stmt(l, st->u.loop_s.body);
+        for (i = 0; i < lf->continue_count; i++) {
+            patch(l, lf->continue_patches[i], loop_start);
+        }
+        (void)emit(l, BC_JMP, loop_start, 0);
+        loop_end = l->code.len;
+        for (i = 0; i < lf->break_count; i++) {
+            patch(l, lf->break_patches[i], loop_end);
+        }
+        free(lf->break_patches);
+        free(lf->continue_patches);
+        lf->break_patches = NULL;
+        lf->continue_patches = NULL;
+        l->loop_top--;
+        break;
+    }
+    case ST_DO_WHILE: {
+        uint32_t body_start = l->code.len;
+        uint32_t cond_label;
+        uint32_t loop_end;
+        LoopFrame *lf;
+        size_t i;
+        if (l->loop_top >= LOWER_MAX_LOOPS) {
+            lower_fail("loop nesting overflow during lowering");
+        }
+        lf = &l->loops[l->loop_top++];
+        lf->loop_id = st->u.do_s.loop_id;
+        lf->continue_target = 0;
+        lf->drop_mark = l->ndrops;
+        lf->break_patches = NULL;
+        lf->break_count = 0;
+        lf->break_cap = 0;
+        lf->continue_patches = NULL;
+        lf->continue_count = 0;
+        lf->continue_cap = 0;
+        lower_stmt(l, st->u.do_s.body);
+        cond_label = l->code.len;
+        for (i = 0; i < lf->continue_count; i++) {
+            patch(l, lf->continue_patches[i], cond_label);
+        }
+        lower_expr(l, st->u.do_s.cond);
+        (void)emit(l, BC_JMP_IF_TRUE, body_start, 0);
+        loop_end = l->code.len;
+        for (i = 0; i < lf->break_count; i++) {
+            patch(l, lf->break_patches[i], loop_end);
+        }
+        free(lf->break_patches);
+        free(lf->continue_patches);
+        lf->break_patches = NULL;
+        lf->continue_patches = NULL;
+        l->loop_top--;
         break;
     }
     case ST_RETURN:
@@ -1357,35 +1468,25 @@ static void lower_stmt(Lower *l, Stmt *st) {
         }
         break;
     case ST_BREAK: {
+        LoopFrame *target = lower_find_loop(l, st);
         uint32_t j;
-        if (l->loop_top == 0) {
+        if (target == NULL) {
             lower_fail("break outside loop during lowering");
         }
-        emit_drops_to(l, l->loops[l->loop_top - 1].drop_mark);
+        emit_drops_to(l, target->drop_mark);
         j = emit(l, BC_JMP, 0, 0);
-        loop_break_add(l, &l->loops[l->loop_top - 1], j);
+        loop_break_add(l, target, j);
         break;
     }
     case ST_CONTINUE: {
-        LoopFrame *lf;
+        LoopFrame *target = lower_find_loop(l, st);
         uint32_t j;
-        if (l->loop_top == 0) {
+        if (target == NULL) {
             lower_fail("continue outside loop during lowering");
         }
-        emit_drops_to(l, l->loops[l->loop_top - 1].drop_mark);
+        emit_drops_to(l, target->drop_mark);
         j = emit(l, BC_JMP, 0, 0);
-        lf = &l->loops[l->loop_top - 1];
-        if (lf->continue_count == lf->continue_cap) {
-            size_t new_cap = lf->continue_cap == 0 ? 8 : lf->continue_cap * 2;
-            uint32_t *tmp = (uint32_t *)realloc(
-                lf->continue_patches, new_cap * sizeof(uint32_t));
-            if (tmp == NULL) {
-                lower_fail("out of memory while lowering");
-            }
-            lf->continue_patches = tmp;
-            lf->continue_cap = new_cap;
-        }
-        lf->continue_patches[lf->continue_count++] = j;
+        loop_continue_add(l, target, j);
         break;
     }
     case ST_ASSIGN:

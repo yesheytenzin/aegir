@@ -667,6 +667,74 @@ i32 main() {
               {"MAX", "STEP", "const"}.issubset(labels),
               f"labels={sorted(labels)[:30]}")
         c.notify("textDocument/didClose", {"textDocument": {"uri": bconst_uri}})
+        # 10d. Loop forms: loop/do/labels diagnostics, hover, definition, completion.
+        loop_text = (
+            "i32 main() {\n"
+            "    i32 n = 0;\n"
+            "    outer: loop {\n"
+            "        n = n + 1;\n"
+            "        if (n == 2) { continue outer; }\n"
+            "        if (n == 3) { break outer; }\n"
+            "    }\n"
+            "    do {\n"
+            "        i32 k = n;\n"
+            "        n = k;\n"
+            "    } while (n < 4);\n"
+            "    return n;\n"
+            "}\n"
+        )
+        loop_path = td / "loop_forms.agr"
+        loop_path.write_text(loop_text, encoding="utf-8")
+        loop_uri = f"file://{loop_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": loop_uri, "languageId": "aegir", "version": 1,
+            "text": loop_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == loop_uri)
+        check("loop-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        llines = loop_text.splitlines()
+        cond_line = next(i for i, l in enumerate(llines) if "n == 2" in l)
+        n_col = llines[cond_line].index("n ==")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": loop_uri},
+            "position": {"line": cond_line, "character": n_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-loop-local", "local `n`" in hv and "i32" in hv, repr(r))
+        k_line = next(i for i, l in enumerate(llines) if "n = k" in l)
+        k_col = llines[k_line].index("k;")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": loop_uri},
+            "position": {"line": k_line, "character": k_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-do-local", "local `k`" in hv and "i32" in hv, repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": loop_uri},
+            "position": {"line": k_line, "character": k_col},
+        })
+        res = r.get("result")
+        check("definition-do-local", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line", -1) < k_line,
+              repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": loop_uri},
+            "position": {"line": cond_line, "character": n_col},
+        })
+        res = r.get("result")
+        check("definition-loop-local", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line", -1) < cond_line,
+              repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": loop_uri},
+            "position": {"line": k_line, "character": 8},
+        })
+        labels = {it.get("label") for it in (r.get("result") or {}).get("items", [])}
+        check("completion-loop-locals-keywords",
+              {"n", "k", "loop", "do"}.issubset(labels),
+              f"labels={sorted(labels)[:30]}")
+        c.notify("textDocument/didClose", {"textDocument": {"uri": loop_uri}})
 
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")

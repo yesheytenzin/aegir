@@ -128,6 +128,9 @@ typedef struct Sema {
     size_t borrows_cap;
     uint32_t next_borrow_id;
     size_t loop_limits[SEMA_MAX_LOOPS];
+    Ident loop_labels[SEMA_MAX_LOOPS];
+    uint8_t loop_has_label[SEMA_MAX_LOOPS];
+    uint32_t loop_ids[SEMA_MAX_LOOPS];
     size_t loop_top;
     uint32_t loop_depth;
     FunctionDecl *cur_fn;
@@ -920,6 +923,9 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
         st->u.while_s.nclauses = in->u.while_s.nclauses;
         st->u.while_s.clauses = clone_clauses(
             s, in->u.while_s.clauses, in->u.while_s.nclauses);
+        st->u.while_s.has_label = in->u.while_s.has_label;
+        st->u.while_s.label = in->u.while_s.label;
+        st->u.while_s.loop_id = in->u.while_s.loop_id;
         break;
     case ST_RETURN:
         st->u.return_s.value = clone_expr(s, in->u.return_s.value);
@@ -928,6 +934,9 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
     case ST_BREAK:
     case ST_CONTINUE:
         st->u.jump.kw_offset = in->u.jump.kw_offset;
+        st->u.jump.has_label = in->u.jump.has_label;
+        st->u.jump.label = in->u.jump.label;
+        st->u.jump.target_loop_id = in->u.jump.target_loop_id;
         break;
     case ST_ASSIGN:
         st->u.assign.target = clone_expr(s, in->u.assign.target);
@@ -985,6 +994,9 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
         st->u.for_s.step = clone_stmt(s, in->u.for_s.step);
         st->u.for_s.body = clone_stmt(s, in->u.for_s.body);
         st->u.for_s.kw_offset = in->u.for_s.kw_offset;
+        st->u.for_s.has_label = in->u.for_s.has_label;
+        st->u.for_s.label = in->u.for_s.label;
+        st->u.for_s.loop_id = in->u.for_s.loop_id;
         break;
     case ST_UNCHECKED:
         st->u.unchecked_s.proof = in->u.unchecked_s.proof;
@@ -995,6 +1007,19 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
         break;
     case ST_CONST:
         st->u.const_stmt.decl = clone_const_decl(s, in->u.const_stmt.decl);
+        break;
+    case ST_LOOP:
+        st->u.loop_s.body = clone_stmt(s, in->u.loop_s.body);
+        st->u.loop_s.has_label = in->u.loop_s.has_label;
+        st->u.loop_s.label = in->u.loop_s.label;
+        st->u.loop_s.loop_id = in->u.loop_s.loop_id;
+        break;
+    case ST_DO_WHILE:
+        st->u.do_s.body = clone_stmt(s, in->u.do_s.body);
+        st->u.do_s.cond = clone_expr(s, in->u.do_s.cond);
+        st->u.do_s.has_label = in->u.do_s.has_label;
+        st->u.do_s.label = in->u.do_s.label;
+        st->u.do_s.loop_id = in->u.do_s.loop_id;
         break;
     }
     return st;
@@ -5118,6 +5143,62 @@ static bool check_match(Sema *s, Stmt *st) {
     return true;
 }
 
+static bool sema_enter_loop(Sema *s, size_t pre_len, bool has_label,
+                            Ident label, uint32_t loop_id) {
+    size_t i;
+    if (s->loop_top >= SEMA_MAX_LOOPS) {
+        internal_error_fatal("loop stack overflow");
+    }
+    if (has_label) {
+        for (i = s->loop_top; i > 0; i--) {
+            if (s->loop_has_label[i - 1] &&
+                ident_eq(s->loop_labels[i - 1], label)) {
+                diag_set(s->diag, E0354, label.offset,
+                         "duplicate loop label");
+                return false;
+            }
+        }
+    }
+    s->loop_limits[s->loop_top] = pre_len;
+    s->loop_has_label[s->loop_top] = has_label ? 1u : 0u;
+    s->loop_labels[s->loop_top] = label;
+    s->loop_ids[s->loop_top] = loop_id;
+    s->loop_top++;
+    s->loop_depth++;
+    return true;
+}
+
+static void sema_leave_loop(Sema *s) {
+    if (s->loop_top > 0) {
+        s->loop_top--;
+    }
+    if (s->loop_depth > 0) {
+        s->loop_depth--;
+    }
+}
+
+static bool sema_resolve_jump(Sema *s, Stmt *st) {
+    size_t i;
+    if (st->u.jump.has_label) {
+        for (i = s->loop_top; i > 0; i--) {
+            if (s->loop_has_label[i - 1] &&
+                ident_eq(s->loop_labels[i - 1], st->u.jump.label)) {
+                st->u.jump.target_loop_id = s->loop_ids[i - 1];
+                return true;
+            }
+        }
+        diag_set(s->diag, E0354, st->u.jump.label.offset,
+                 "unknown loop label");
+        return false;
+    }
+    if (s->loop_top == 0 || s->loop_depth == 0) {
+        diag_set(s->diag, E0309, st->u.jump.kw_offset, NULL);
+        return false;
+    }
+    st->u.jump.target_loop_id = s->loop_ids[s->loop_top - 1];
+    return true;
+}
+
 static bool check_stmt_inner(Sema *s, Stmt *st) {
     switch (st->kind) {
     case ST_BLOCK:
@@ -5168,50 +5249,44 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
     case ST_FOR: {
         size_t pre_len;
         uint8_t *pre_snap;
-        push_scope(s);
         pre_len = s->local_types.len;
+        if (!sema_enter_loop(s, pre_len, st->u.for_s.has_label,
+                             st->u.for_s.label, st->u.for_s.loop_id)) {
+            return false;
+        }
+        push_scope(s);
         pre_snap = moved_snapshot(s, pre_len);
         if (st->u.for_s.init != NULL) {
             if (!check_stmt_inner(s, st->u.for_s.init)) {
+                sema_leave_loop(s);
                 pop_scope(s);
                 free(pre_snap);
                 return false;
             }
             clear_temp_borrows(s);
         }
-        if (s->loop_top >= SEMA_MAX_LOOPS) {
-            pop_scope(s);
-            free(pre_snap);
-            internal_error_fatal("loop stack overflow");
-        }
-        s->loop_limits[s->loop_top++] = pre_len;
-        s->loop_depth++;
         if (!check_expr(s, st->u.for_s.cond, TID_BOOL, E0307, SIZE_MAX)) {
-            s->loop_top--;
-            s->loop_depth--;
+            sema_leave_loop(s);
             pop_scope(s);
             free(pre_snap);
             return false;
         }
         clear_temp_borrows(s);
         if (!check_stmt(s, st->u.for_s.body)) {
-            s->loop_top--;
-            s->loop_depth--;
+            sema_leave_loop(s);
             pop_scope(s);
             free(pre_snap);
             return false;
         }
         if (st->u.for_s.step != NULL) {
             if (!check_stmt(s, st->u.for_s.step)) {
-                s->loop_top--;
-                s->loop_depth--;
+                sema_leave_loop(s);
                 pop_scope(s);
                 free(pre_snap);
                 return false;
             }
         }
-        s->loop_top--;
-        s->loop_depth--;
+        sema_leave_loop(s);
         pop_scope(s);
         moved_restore(s, pre_len, pre_snap);
         free(pre_snap);
@@ -5221,12 +5296,15 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
         size_t pre_len;
         uint8_t *pre_snap;
         size_t ci;
-        if (s->loop_top >= SEMA_MAX_LOOPS) {
-            internal_error_fatal("loop stack overflow");
+        pre_len = s->local_types.len;
+        if (!sema_enter_loop(s, pre_len, st->u.while_s.has_label,
+                             st->u.while_s.label, st->u.while_s.loop_id)) {
+            return false;
         }
         for (ci = 0; ci < st->u.while_s.nclauses; ci++) {
             ContractClause *cl = &st->u.while_s.clauses[ci];
             if (!check_contract_clause(s, cl, false, false)) {
+                sema_leave_loop(s);
                 return false;
             }
             cl->index = s->contract_counts[cl->kind]++;
@@ -5236,25 +5314,61 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
                 cl->temp_slot = alloc_slot(s, mt);
             }
         }
-        pre_len = s->local_types.len;
         pre_snap = moved_snapshot(s, pre_len);
-        s->loop_limits[s->loop_top++] = pre_len;
-        s->loop_depth++;
         if (!check_expr(s, st->u.while_s.cond, TID_BOOL, E0307, SIZE_MAX)) {
-            s->loop_top--;
-            s->loop_depth--;
+            sema_leave_loop(s);
             free(pre_snap);
             return false;
         }
         clear_temp_borrows(s);
         if (!check_stmt(s, st->u.while_s.body)) {
-            s->loop_top--;
-            s->loop_depth--;
+            sema_leave_loop(s);
             free(pre_snap);
             return false;
         }
-        s->loop_top--;
-        s->loop_depth--;
+        sema_leave_loop(s);
+        moved_restore(s, pre_len, pre_snap);
+        free(pre_snap);
+        return true;
+    }
+    case ST_LOOP: {
+        size_t pre_len = s->local_types.len;
+        uint8_t *pre_snap;
+        if (!sema_enter_loop(s, pre_len, st->u.loop_s.has_label,
+                             st->u.loop_s.label, st->u.loop_s.loop_id)) {
+            return false;
+        }
+        pre_snap = moved_snapshot(s, pre_len);
+        if (!check_stmt(s, st->u.loop_s.body)) {
+            sema_leave_loop(s);
+            free(pre_snap);
+            return false;
+        }
+        sema_leave_loop(s);
+        moved_restore(s, pre_len, pre_snap);
+        free(pre_snap);
+        return true;
+    }
+    case ST_DO_WHILE: {
+        size_t pre_len = s->local_types.len;
+        uint8_t *pre_snap;
+        if (!sema_enter_loop(s, pre_len, st->u.do_s.has_label,
+                             st->u.do_s.label, st->u.do_s.loop_id)) {
+            return false;
+        }
+        pre_snap = moved_snapshot(s, pre_len);
+        if (!check_stmt(s, st->u.do_s.body)) {
+            sema_leave_loop(s);
+            free(pre_snap);
+            return false;
+        }
+        if (!check_expr(s, st->u.do_s.cond, TID_BOOL, E0307, SIZE_MAX)) {
+            sema_leave_loop(s);
+            free(pre_snap);
+            return false;
+        }
+        clear_temp_borrows(s);
+        sema_leave_loop(s);
         moved_restore(s, pre_len, pre_snap);
         free(pre_snap);
         return true;
@@ -5289,11 +5403,7 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
         return true;
     case ST_BREAK:
     case ST_CONTINUE:
-        if (s->loop_depth == 0) {
-            diag_set(s->diag, E0309, st->u.jump.kw_offset, NULL);
-            return false;
-        }
-        return true;
+        return sema_resolve_jump(s, st);
     case ST_ASSIGN:
         return check_assign(s, st);
     case ST_EXPR: {

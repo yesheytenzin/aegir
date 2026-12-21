@@ -102,13 +102,13 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier.
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **36 keywords** are reserved and MUST NOT be used as identifiers:
+The following **38 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
 | `void` `bool` `i32` `i64` `u32` `u64` `f32` `f64` `str` `chan` `mutex` `atomic` |
 | `true` `false` |
-| `if` `else` `while` `for` `return` `break` `continue` |
+| `if` `else` `while` `for` `loop` `do` `return` `break` `continue` |
 | `struct` `enum` `match` `mut` `as` |
 | `extern` `spawn` |
 | `requires` `ensures` `invariant` `decreases` |
@@ -136,8 +136,12 @@ Notes:
   `ensures` clauses, not keywords: `result` remains an ordinary identifier
   outside `ensures`, and `old` is recognized only as `old(param)`.
 * `for` introduces a C-style `for` statement `for (init; cond; step) body`
-  (§05.13); `import` begins a top-level module import `import a::b;`
-  (§14.1). Both are reserved in all positions.
+  (§05.13); `loop` introduces an infinite `loop statement` (§05.15); `do`
+  introduces a post-test `do block while (condition);` loop (§05.16); `import`
+  begins a top-level module import `import a::b;` (§14.1). All are reserved in
+  all positions. Loop labels are contextual `IDENT ":"` before a loop
+  statement, not keywords; `break`/`continue` accept an optional label
+  identifier (§05.8).
 * `drop` begins a top-level destructor declaration `drop Type { ... }`
   (§07.9); `unchecked` begins a proof/invariant-annotated safety-boundary
   block `unchecked "annotation" { ... }` (§05.14, §07.11). Both are reserved
@@ -158,11 +162,10 @@ Notes:
   identifiers, not keywords. They are predeclared function names (§06.6).
   `Option` and `Result` are generic enums provided in source form by the
   auto-imported `prelude` module (§14.2, §18.1).
-* No other words are reserved. Word-like tokens such as `loop`,
-  `func`, `let`, `int`, or `null` lex as identifiers and are rejected only by
-  the grammar or type checker where they appear (for example `int x = 1;`
-  parses with type identifier `int` and reports `E0303`; `let x = 1;`
-  reports a syntax error).
+* No other words are reserved. Word-like tokens such as `func`, `let`,
+  `int`, or `null` lex as identifiers and are rejected only by the grammar or
+  type checker where they appear (for example `int x = 1;` parses with type
+  identifier `int` and reports `E0303`; `let x = 1;` reports a syntax error).
 
 ## §01.6 Integer literals
 

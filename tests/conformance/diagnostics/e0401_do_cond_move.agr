@@ -1,0 +1,14 @@
+// test: e0401_do_cond_move
+// expect-error: E0401
+// expect-error-span: 12:19-12:20
+struct Point { i32 x; }
+bool take(Point p) {
+    return p.x == 0;
+}
+i32 main() {
+    Point p = Point { x: 1 };
+    do {
+        i32 n = 1;
+    } while (take(p));
+    return 0;
+}

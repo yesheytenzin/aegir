@@ -22,6 +22,7 @@ typedef struct Parser {
     Diag *diag;
     size_t block_depth;
     size_t base;
+    uint32_t next_loop_id;
 } Parser;
 
 typedef struct PtrVec {
@@ -82,6 +83,21 @@ static bool fail_ident_expected(Parser *p, const Token *tok,
     if (tok->kind == TK_KW_CONST) {
         return fail(p, E0347, tok->span.offset,
                     "'const' is a reserved keyword; rename the identifier");
+    }
+    if (tok->kind == TK_KW_LOOP || tok->kind == TK_KW_DO) {
+        size_t local = tok->span.offset - p->base;
+        size_t len = tok->span.len;
+        char detail[160];
+        if (local > p->src->len) {
+            local = p->src->len;
+        }
+        if (len > 32u) {
+            len = 32u;
+        }
+        snprintf(detail, sizeof(detail),
+                 "'%.*s' is a reserved keyword; rename the identifier",
+                 (int)len, (const char *)p->src->data + local);
+        return fail(p, E0347, tok->span.offset, detail);
     }
     if (tok->kind == TK_KW_FOR || tok->kind == TK_KW_IMPORT) {
         size_t local = tok->span.offset - p->base;
@@ -1139,7 +1155,9 @@ static bool is_local_decl_start(const Parser *p) {
     }
     if (p->tokens->items[i].kind != TK_IDENT &&
         p->tokens->items[i].kind != TK_KW_FOR &&
-        p->tokens->items[i].kind != TK_KW_IMPORT) {
+        p->tokens->items[i].kind != TK_KW_IMPORT &&
+        p->tokens->items[i].kind != TK_KW_LOOP &&
+        p->tokens->items[i].kind != TK_KW_DO) {
         return false;
     }
     return p->tokens->items[i + 1].kind == TK_ASSIGN ||
@@ -1311,7 +1329,8 @@ static Stmt *parse_if(Parser *p, size_t depth) {
     return s;
 }
 
-static Stmt *parse_while(Parser *p, size_t depth) {
+static Stmt *parse_while(Parser *p, size_t depth, bool has_label,
+                         Ident label) {
     const Token *kw = peek(p);
     Expr *cond;
     Stmt *body;
@@ -1361,11 +1380,15 @@ static Stmt *parse_while(Parser *p, size_t depth) {
         return NULL;
     }
     s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+    memset(s, 0, sizeof(*s));
     s->kind = ST_WHILE;
     s->span.offset = kw->span.offset;
     s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
     s->u.while_s.cond = cond;
     s->u.while_s.body = body;
+    s->u.while_s.has_label = has_label;
+    s->u.while_s.label = label;
+    s->u.while_s.loop_id = p->next_loop_id++;
     if (clauses.len > 0) {
         size_t bytes = clauses.len * sizeof(ContractClause);
         ContractClause *copy =
@@ -1411,7 +1434,15 @@ static Stmt *parse_jump(Parser *p, StmtKind kind) {
     const Token *kw = peek(p);
     const Token *semi;
     Stmt *s;
+    bool has_label = false;
+    Ident label;
+    memset(&label, 0, sizeof(label));
     advance(p);
+    if (peek(p)->kind == TK_IDENT) {
+        label = ident_from_token(p, peek(p));
+        has_label = true;
+        advance(p);
+    }
     semi = peek(p);
     if (semi->kind != TK_SEMI) {
         fail(p, E0202, semi->span.offset, "expected ';'");
@@ -1419,10 +1450,14 @@ static Stmt *parse_jump(Parser *p, StmtKind kind) {
     }
     advance(p);
     s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+    memset(s, 0, sizeof(*s));
     s->kind = kind;
     s->span.offset = kw->span.offset;
     s->span.len = (semi->span.offset + semi->span.len) - kw->span.offset;
     s->u.jump.kw_offset = kw->span.offset;
+    s->u.jump.has_label = has_label;
+    s->u.jump.label = label;
+    s->u.jump.target_loop_id = 0;
     return s;
 }
 
@@ -1683,7 +1718,8 @@ static bool parse_generic_param_decl(Parser *p, Ident **out_params,
     return true;
 }
 
-static Stmt *parse_for(Parser *p, size_t depth) {
+static Stmt *parse_for(Parser *p, size_t depth, bool has_label,
+                       Ident label) {
     const Token *kw = peek(p);
     Stmt *init = NULL;
     Expr *cond;
@@ -1775,6 +1811,92 @@ static Stmt *parse_for(Parser *p, size_t depth) {
     s->u.for_s.step = step;
     s->u.for_s.body = body;
     s->u.for_s.kw_offset = kw->span.offset;
+    s->u.for_s.has_label = has_label;
+    s->u.for_s.label = label;
+    s->u.for_s.loop_id = p->next_loop_id++;
+    return s;
+}
+
+static Stmt *parse_loop(Parser *p, size_t depth, bool has_label,
+                        Ident label) {
+    const Token *kw = peek(p);
+    Stmt *body;
+    Stmt *s;
+    advance(p);
+    if (peek(p)->kind == TK_KW_INVARIANT ||
+        peek(p)->kind == TK_KW_DECREASES) {
+        fail(p, E0355, peek(p)->span.offset,
+             "contracts are not supported on loop statements; use a while loop");
+        return NULL;
+    }
+    body = parse_statement(p, depth + 1);
+    if (body == NULL) {
+        return NULL;
+    }
+    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+    memset(s, 0, sizeof(*s));
+    s->kind = ST_LOOP;
+    s->span.offset = kw->span.offset;
+    s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
+    s->u.loop_s.body = body;
+    s->u.loop_s.has_label = has_label;
+    s->u.loop_s.label = label;
+    s->u.loop_s.loop_id = p->next_loop_id++;
+    return s;
+}
+
+static Stmt *parse_do(Parser *p, size_t depth, bool has_label, Ident label) {
+    const Token *kw = peek(p);
+    Stmt *body;
+    Expr *cond;
+    const Token *semi;
+    Stmt *s;
+    advance(p);
+    if (peek(p)->kind == TK_KW_INVARIANT ||
+        peek(p)->kind == TK_KW_DECREASES) {
+        fail(p, E0355, peek(p)->span.offset,
+             "contracts are not supported on do-while statements; use a while loop");
+        return NULL;
+    }
+    body = parse_block(p, p->block_depth + 1, depth + 1);
+    if (body == NULL) {
+        return NULL;
+    }
+    if (!expect_kind(p, TK_KW_WHILE, "expected 'while'", NULL)) {
+        return NULL;
+    }
+    if (!expect_kind(p, TK_LPAREN, "expected '('", NULL)) {
+        return NULL;
+    }
+    cond = parse_expression(p, 0);
+    if (cond == NULL) {
+        return NULL;
+    }
+    if (!expect_kind(p, TK_RPAREN, "expected ')'", NULL)) {
+        return NULL;
+    }
+    if (peek(p)->kind == TK_KW_INVARIANT ||
+        peek(p)->kind == TK_KW_DECREASES) {
+        fail(p, E0355, peek(p)->span.offset,
+             "contracts are not supported on do-while statements; use a while loop");
+        return NULL;
+    }
+    semi = peek(p);
+    if (semi->kind != TK_SEMI) {
+        fail(p, E0202, semi->span.offset, "expected ';'");
+        return NULL;
+    }
+    advance(p);
+    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+    memset(s, 0, sizeof(*s));
+    s->kind = ST_DO_WHILE;
+    s->span.offset = kw->span.offset;
+    s->span.len = (semi->span.offset + semi->span.len) - kw->span.offset;
+    s->u.do_s.body = body;
+    s->u.do_s.cond = cond;
+    s->u.do_s.has_label = has_label;
+    s->u.do_s.label = label;
+    s->u.do_s.loop_id = p->next_loop_id++;
     return s;
 }
 
@@ -1819,15 +1941,39 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
         fail(p, E0204, t->span.offset, "declaration not allowed here");
         return NULL;
     }
+    if (t->kind == TK_IDENT && peek_at(p, 1)->kind == TK_COLON) {
+        Ident label = ident_from_token(p, t);
+        size_t label_off = t->span.offset;
+        advance(p);
+        advance(p);
+        switch (peek(p)->kind) {
+        case TK_KW_WHILE:
+            return parse_while(p, depth, true, label);
+        case TK_KW_FOR:
+            return parse_for(p, depth, true, label);
+        case TK_KW_LOOP:
+            return parse_loop(p, depth, true, label);
+        case TK_KW_DO:
+            return parse_do(p, depth, true, label);
+        default:
+            fail(p, E0354, label_off,
+                 "label must precede a while, for, loop, or do statement");
+            return NULL;
+        }
+    }
     switch (t->kind) {
     case TK_LBRACE:
         return parse_block(p, p->block_depth + 1, depth + 1);
     case TK_KW_IF:
         return parse_if(p, depth);
     case TK_KW_WHILE:
-        return parse_while(p, depth);
+        return parse_while(p, depth, false, (Ident){0});
     case TK_KW_FOR:
-        return parse_for(p, depth);
+        return parse_for(p, depth, false, (Ident){0});
+    case TK_KW_LOOP:
+        return parse_loop(p, depth, false, (Ident){0});
+    case TK_KW_DO:
+        return parse_do(p, depth, false, (Ident){0});
     case TK_KW_RETURN:
         return parse_return(p);
     case TK_KW_BREAK:
@@ -2601,6 +2747,7 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
     p.diag = diag;
     p.block_depth = 0;
     p.base = base_offset;
+    p.next_loop_id = 1;
 
     while (peek(&p)->kind != TK_EOF) {
         const Token *t = peek(&p);
@@ -2744,6 +2891,7 @@ bool parse_source(const SourceFile *src, const TokenList *tokens, Arena *arena,
     p.diag = diag;
     p.block_depth = 0;
     p.base = 0;
+    p.next_loop_id = 1;
 
     *out = NULL;
     prog = (Program *)arena_alloc(arena, sizeof(Program));

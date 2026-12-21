@@ -18,14 +18,16 @@ authoritative and this file is defective. Terminal spellings are defined in
   | top-level item | `struct` starts `struct_decl`; `enum` starts `enum_decl`; `extern` starts `extern_decl`; `drop` starts `drop_decl`; `const` starts `const_decl`; `builtin_type`, `&`, `IDENT IDENT` or other type-start identifier shapes start `function_decl`; any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
   | after function `)` | zero or more `requires`/`ensures` clauses (`contract_clause`) precede the body block |
   | after while `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
-  | block item | `const` starts `const_decl`; a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `match`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
-  | statement (non-block body of `if`/`while`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204` |
+  | block item | `const` starts `const_decl`; `IDENT ":"` starts a labeled loop (`loop_label`; the next token MUST be `while`, `for`, `loop`, or `do`, else `E0354`); a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `for`, `loop`, `do`, `match`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
+  | statement (non-block body of `if`/`else`/`while`/`for`/`loop`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204` |
+  | after `loop` / `do` keyword | `invariant`/`decreases` are rejected with `E0355` at the clause keyword (contracts are `while`-only); otherwise `loop` takes a `statement` and `do` requires a `block` followed by `while ( expression ) ;` |
   | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; other `IDENT` is an identifier expression; integer/float/string/bool literals and `(` select themselves |
   | unary expression | leading `-`, `!`, `~`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
   | postfix expression | an expression followed by `.` and an identifier is field access, `[` starts indexing, and `?` is error propagation, repeatedly |
   | top-level `@` | `@` starts the declaration attribute `@repr(c)` before `struct` (§11.4); any other attribute is `E0351` |
   | top-level `drop` | `drop` starts `drop_decl` (`drop Type { ... }`, §07.9) |
   | statement `unchecked` | `unchecked` starts `unchecked_stmt` (`unchecked "annotation" block`, §05.14) |
+  | labeled loop | `IDENT ":"` immediately followed by `while`, `for`, `loop`, or `do` attaches a loop label; any other following token is `E0354` at the label identifier (§05.8) |
 
 * Function calls are syntactically `IDENT "(" ... ")"` only. There are no
   first-class functions, method calls, indexing, or general callable
@@ -119,21 +121,25 @@ builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
 ```ebnf
 block          = "{" , { block_item } , "}" ;
 block_item     = statement | local_decl | const_decl ;
-statement      = block | if_stmt | while_stmt | match_stmt | return_stmt
-               | break_stmt | continue_stmt | assign_stmt | expr_stmt
-               | empty_stmt ;
+statement      = block | if_stmt | while_stmt | for_stmt | loop_stmt
+               | do_stmt | match_stmt | return_stmt | break_stmt
+               | continue_stmt | assign_stmt | expr_stmt | empty_stmt ;
 local_decl     = type , identifier , "=" , expression , ";" ;
 if_stmt        = "if" , "(" , expression , ")" , statement , [ "else" , statement ] ;
-while_stmt     = "while" , "(" , expression , ")" , { loop_clause } ,
-                 statement ;
+loop_label     = identifier , ":" ;
+while_stmt     = [ loop_label ] , "while" , "(" , expression , ")" ,
+                 { loop_clause } , statement ;
 loop_clause    = ( "invariant" | "decreases" ) , expression , ";" ;
+loop_stmt      = [ loop_label ] , "loop" , statement ;
+do_stmt        = [ loop_label ] , "do" , block , "while" , "(" ,
+                 expression , ")" , ";" ;
 match_stmt     = "match" , "(" , expression , ")" , "{" , { match_arm } , "}" ;
 match_arm      = pattern , "=>" , statement ;
 pattern        = identifier , "::" , identifier ,
                  [ "(" , identifier , { "," , identifier } , ")" ] ;
 return_stmt    = "return" , [ expression ] , ";" ;
-break_stmt     = "break" , ";" ;
-continue_stmt  = "continue" , ";" ;
+break_stmt     = "break" , [ identifier ] , ";" ;
+continue_stmt  = "continue" , [ identifier ] , ";" ;
 assign_stmt    = lvalue , ( "=" | compound_op ) , expression , ";" ;
 compound_op    = "+=" | "-=" | "*=" | "/=" | "%="
                | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
@@ -151,10 +157,11 @@ empty_stmt     = ";" ;
 * `return` has an optional expression syntactically; the presence/absence is
   checked against the function's return type in sema (`E0308`, §03.4).
 * A local declaration is only allowed directly inside a block (`block_item`).
-  It is not allowed as the unbraced body of `if`/`else`/`while`/`for` or as an
+  It is not allowed as the unbraced body of `if`/`else`/`while`/`for`/`loop` or as an
   unbraced match-arm body (`E0204`). A block-scope constant (`const_decl`) is
   likewise allowed only as a `block_item` (not a statement, unbraced body, or
-  `for` initializer; §06.13).
+  `for` initializer; §06.13). `do` always takes a `block`; an unbraced/statement
+  `do` body is `E0202` (expected `{`).
 * A `match` arm body is a `statement`; use a block for multiple statements.
   Arms are written without separators: `Pattern => statement Pattern =>
   statement`. The `}` ends the match. Zero arms parse; sema then reports
@@ -250,7 +257,7 @@ The normative file `grammar/grammar.ebnf` contains exactly these productions:
 |---|---|
 | `program`, `top_decl`, `const_decl`, `extern_decl`, `struct_decl`, `field_decl`, `enum_decl`, `variant_decl`, `function_decl`, `contract_clause`, `param_list`, `param`, `type`, `builtin_type` | §02.2, §02.11, §06, §11, §13 |
 | `block`, `block_item`, `statement` | §02.3 |
-| `local_decl`, `if_stmt`, `while_stmt`, `loop_clause`, `match_stmt`, `match_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `compound_op`, `expr_stmt`, `empty_stmt` | §02.3, §05, §13 |
+| `local_decl`, `if_stmt`, `loop_label`, `while_stmt`, `loop_clause`, `for_stmt`, `loop_stmt`, `do_stmt`, `match_stmt`, `match_arm`, `pattern`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `compound_op`, `expr_stmt`, `empty_stmt` | §02.3, §02.10, §02.13, §05, §13 |
 | `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `bit_or_expr`, `bit_xor_expr`, `bit_and_expr`, `shift_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list` | §02.4, §04, §10 |
 | `int_literal`, `float_literal`, `bool_literal`, `string_literal`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01 |
 
@@ -263,7 +270,7 @@ report `E0205` at the offending token (at 1:1 for file size):
 |---|---|
 | file size | > 16,777,216 bytes (`E0205` 1:1) |
 | block nesting depth | The function body block has depth 1; each nested `{ ... }` block adds 1. Depth > 256 is `E0205` at the `{` that would exceed it. |
-| statement nesting depth | A function body block's direct statements have depth 1; the body `statement` of `if`, `else`, `while`, or a match arm adds 1; a nested `block` adds 1 for its statements. A statement at depth > 256 is `E0205` at its first token. |
+| statement nesting depth | A function body block's direct statements have depth 1; the body `statement` of `if`, `else`, `while`, `for`, `loop`, `do`, or a match arm adds 1; a nested `block` adds 1 for its statements. A statement at depth > 256 is `E0205` at its first token. |
 | expression delimiter/unary depth | While parsing an expression, every open `(` (grouping **or** call argument list), struct literal field nesting, and every pending prefix unary `-`/`!`/`*`/`&` counts as one level. Depth > 256 is `E0205` at the token that would open level 257 (the `(` or the unary operator). |
 | parameters per function | At most 255 `param` entries. The 256th parameter is `E0205` at its type token. |
 | struct fields per struct | At most 16 `field_decl` entries. The 17th field type token is `E0205`. |
@@ -569,3 +576,40 @@ fraction followed by a digit or an exponent, so `.` field access (`p.x`), `.5`
 (`.` then integer), and `1.x` (`1`, `.`, `x`) remain unambiguous. Float
 literals are primary expressions; operators, casts, compound assignment, and
 declarations use the existing productions unchanged.
+
+## §02.13 Deferred loop forms grammar additions
+
+The deferred loop-forms slice appends three productions without renaming or
+removing existing productions (total **76** productions):
+
+```ebnf
+loop_label = identifier , ":" ;
+loop_stmt  = [ loop_label ] , "loop" , statement ;
+do_stmt    = [ loop_label ] , "do" , block , "while" , "(" , expression ,
+             ")" , ";" ;
+```
+
+Other productions are extended in place:
+
+* `while_stmt` and `for_stmt` accept an optional leading `loop_label`;
+  `loop` and `do` are new reserved keywords selecting `loop_stmt` and
+  `do_stmt` (§01.5). `loop` and `do` are reserved in all positions, so
+  identifiers named `loop`/`do` in earlier source report `E0347` at the
+  identifier position (rename manually; see `docs/guide/migration/0.6.0-m6.md`).
+* `loop` accepts any `statement` as its body (like `while`/`for`), so a
+  declaration directly as the unbraced body is `E0204`. `do` requires a
+  `block` body followed by `while ( expression ) ;`; a missing block is
+  `E0202` (expected `{`) and a missing `while`, `(`, `)`, or `;` is `E0202`
+  at the offending token.
+* `break_stmt` and `continue_stmt` accept an optional label identifier between
+  the keyword and `;`; the label must name an enclosing labeled loop (`E0354`
+  at the label identifier otherwise), while an unlabeled jump outside all
+  loops remains `E0309` at the keyword (§05.8).
+* A statement label is only valid before `while`, `for`, `loop`, or `do`; a
+  label before any other token is `E0354` at the label identifier. The
+  two-token `IDENT ":"` lookahead is unambiguous because no statement begins
+  with an identifier followed by `:` otherwise.
+* Loop contract clauses (`loop_clause`) remain syntactically valid only on
+  `while`. `invariant`/`decreases` after `loop` or `do`/`while (cond)` (or
+  directly after `do`) is rejected with `E0355` at the clause keyword;
+  `for` contracts remain deferred (`spec/00-overview.md` §00.6).

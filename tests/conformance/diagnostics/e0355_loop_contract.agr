@@ -1,0 +1,9 @@
+// test: e0355_loop_contract
+// expect-error: E0355
+// expect-error-span: 5:10-5:19
+i32 main() {
+    loop invariant true; {
+        break;
+    }
+    return 0;
+}

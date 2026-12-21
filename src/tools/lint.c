@@ -724,6 +724,21 @@ static void lint_stmt(LintCtx *x, Stmt *st, bool control_body) {
         }
         pop_scope_l(x);
         break;
+    case ST_LOOP:
+        if (st->u.loop_s.body->kind == ST_BLOCK) {
+            lint_block(x, st->u.loop_s.body, false);
+        } else {
+            lint_stmt(x, st->u.loop_s.body, true);
+        }
+        break;
+    case ST_DO_WHILE:
+        if (st->u.do_s.body->kind == ST_BLOCK) {
+            lint_block(x, st->u.do_s.body, false);
+        } else {
+            lint_stmt(x, st->u.do_s.body, false);
+        }
+        lint_expr(x, st->u.do_s.cond);
+        break;
     case ST_RETURN:
         lint_expr(x, st->u.return_s.value);
         break;

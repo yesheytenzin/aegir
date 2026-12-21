@@ -20,8 +20,8 @@ type-inference binding syntax.
   block comments (`E0103` if unterminated).
 * Identifiers are ASCII `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, max 255
   bytes (`E0105`); `_` alone is valid.
-* **36 reserved keywords:** `void bool i32 i64 u32 u64 f32 f64 str chan mutex
-  atomic`, `true false`, `if else while for return break continue`,
+* **38 reserved keywords:** `void bool i32 i64 u32 u64 f32 f64 str chan mutex
+  atomic`, `true false`, `if else while for loop do return break continue`,
   `struct enum match mut as`, `extern spawn`, `drop unchecked`,
   `requires ensures invariant decreases`, `import const`.
   `Thread` and `buf` are predeclared type identifiers (not keywords);
@@ -63,11 +63,15 @@ enum_decl      = "enum" , identifier , [ generic_params ] , "{" , variant_decl ,
 generic_params = "[" , identifier , { "," , identifier } , "]" ;
 type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier , [ type_args ] ) ,
                  [ "[" , int_literal , "]" ] ;
-statement      = block | if_stmt | while_stmt | for_stmt | match_stmt
-               | unchecked_stmt | return_stmt | break_stmt | continue_stmt
-               | assign_stmt | expr_stmt | empty_stmt ;
-for_stmt       = "for" , "(" , ( local_decl | ";" ) , expression , ";" ,
+statement      = block | if_stmt | while_stmt | for_stmt | loop_stmt | do_stmt
+               | match_stmt | unchecked_stmt | return_stmt | break_stmt
+               | continue_stmt | assign_stmt | expr_stmt | empty_stmt ;
+loop_label     = identifier , ":" ;
+for_stmt       = [ loop_label ] , "for" , "(" , ( local_decl | ";" ) ,
+                 expression , ";" ,
                  [ lvalue , "=" , expression | expression ] , ")" , statement ;
+loop_stmt      = [ loop_label ] , "loop" , statement ;
+do_stmt        = [ loop_label ] , "do" , block , "while" , "(" , expression , ")" , ";" ;
 ```
 
 The full authoritative grammar is [`grammar/grammar.ebnf`](../../grammar/grammar.ebnf);
@@ -233,18 +237,29 @@ i32 main() {
   type and initializer (`Type name = expr;`).
 * `if (cond) stmt [else stmt]`; `cond` must be `bool` (`E0307`); dangling
   `else` binds to the nearest `if`.
-* `while (cond) [invariant ...;] [decreases ...;] stmt`; `break`/`continue`
-  target the innermost enclosing `while` or `for` (`E0309` outside loops).
+* `while (cond) [invariant ...;] [decreases ...;] stmt` is a pre-test loop;
+  `break`/`continue` target the innermost enclosing loop (`E0309` outside
+  loops).
 * `for (init; cond; step) stmt`: `init` is a local declaration or empty `;`,
   `cond` is required and `bool`, `step` is optional (lvalue assignment,
   compound assignment, or expression, no trailing `;`); `continue` jumps to
-  `step`. `for` has no contract clauses.
+  `step`. `for` loop contract clauses remain deferred.
+* `loop stmt` is an unconditional infinite loop (`break` exits; `continue`
+  starts the next iteration).
+* `do { ... } while (cond);` executes its required block body at least once,
+  then evaluates the `bool` condition (`E0307`); `continue` jumps to the
+  condition, `break` exits without evaluating it. Body locals are not visible
+  in the condition.
+* Any loop (`while`, `for`, `loop`, `do ... while`) may be labeled `name:` for
+  `break name;`/`continue name;` targeting an enclosing labeled loop. A
+  duplicate active label, unknown label, or label before a non-loop statement
+  is `E0354`; control clauses on `loop`/`do` are rejected with `E0355`.
 * `match (enumVar) { Enum::Variant => stmt ... }` is an exhausted statement
   over a local enum variable (`E0325`/`E0326`); payload bindings are fresh
   Copy locals in the arm block. No fallthrough; no match expressions.
 * `return [expr];` must match function return type (`E0308`); non-void
-  functions must structurally guarantee a return (`E0312`; `while`/`for`
-  never guarantee it).
+  functions must structurally guarantee a return (`E0312`; `while`/`for`/
+  `loop`/`do ... while` never guarantee it).
 * Assignments (`lvalue = expr;`) and compound assignments (`lvalue += expr;`,
   `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`; `f32`/`f64` targets
   allow only `+= -= *= /=`, integer targets allow all with §04.6/§04.20 trap
@@ -254,7 +269,8 @@ i32 main() {
 ### Contracts
 
 Functions may carry `requires expr;`/`ensures expr;` clauses after the
-parameter list; `while` loops may carry `invariant expr;`/`decreases expr;`.
+parameter list; only `while` loops may carry `invariant expr;`/`decreases
+expr;` (contracts on `loop`/`do` are `E0355`; `for` contracts are deferred).
 Clauses are pure boolean/integer linear expressions over parameters/locals and
 `result`/`old(param)` in `ensures` (`E0333` for invalid fragments/types/scope).
 Runtime checks always run: failures trap `R0006` (precondition), `R0007`

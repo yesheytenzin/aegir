@@ -49,6 +49,28 @@ All notable changes to Aegir are documented here. Versions use
   globals stay deferred because the concurrency model has no shared-mutable
   global storage/data-race rule, cross-module initialization order, or global
   borrow tracking. Bootstrap subset still rejects module and block constants.
+- Deferred loop forms: `loop { ... }` infinite loops, post-test
+  `do { ... } while (cond);` loops (required block body; condition evaluated
+  in the enclosing scope after the body), and loop labels `name:` on
+  `while`/`for`/`loop`/`do` with labeled `break name;`/`continue name;`.
+  Labels are contextual `IDENT ":"` before a loop keyword and are visible in
+  the labeled loop's body; sibling loops may reuse a label, while a duplicate
+  active label, unknown labeled jump, or label before a non-loop statement is
+  `E0354` at the label identifier. Contracts on `loop`/`do` are rejected with
+  `E0355` at the clause keyword (only `while` keeps `invariant`/`decreases`);
+  `goto`, `defer`, and `for` loop contracts remain deferred. Implemented
+  across lexer/AST/parser/sema (move ban and post-loop restore, guaranteed
+  return false), IR lowering/VM/native C emitter (drop cleanup on labeled
+  exits), Python reference interpreter, verifier/lint/LSP walkers, formatter
+  (`} while (...)` joining and round-trip), tree-sitter grammar/queries/corpus,
+  grammar EBNF/spec/features/budgets/diagnostic/error/reference/guide/migration
+  docs, and conformance, diagnostic, optimizer, LSP, formatter, unit, and
+  parity tests. Budgets with justification: +2 keywords (`loop`/`do` => 38),
+  +3 grammar productions (`loop_label`/`loop_stmt`/`do_stmt` => 76),
+  +2 compile diagnostics (`E0354`/`E0355` => 70); no new builtins, traps,
+  warnings, or prelude items. The bootstrap subset still excludes the new
+  loop forms, and the stage0 source pin was refreshed for the host `src/`
+  changes (stage1/stage2/fixpoint and selfhost parity re-verified).
 - Deferred declarations (module constants): top-level immutable compile-time
   constants `const NAME: Type = expr;` with mandatory explicit types (`bool`,
   `i32`, `i64`, `u32`, `u64`, `str`). Supported initializers are literals,

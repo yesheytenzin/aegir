@@ -168,8 +168,9 @@ RHS, then checks bounds (`R0010`) before storing. No `++`/`--` operators exist.
 
 `;` is the empty statement. It has no effect and always succeeds. It is a
 valid statement anywhere a statement is allowed, including as the unbraced
-body of `if`/`else`/`while` (`while (cond) ;` is a busy-wait loop that
-repeatedly evaluates `cond`).
+body of `if`/`else`/`while`/`for`/`loop` (`while (cond) ;` is a busy-wait loop
+that repeatedly evaluates `cond`). `do` always requires a `block` body, so
+`do ; while (cond);` is `E0202` (expected `{`).
 
 ## §05.6 `if` statements
 
@@ -211,16 +212,17 @@ Execution:
   `continue`. It is evaluated at least once (it is a pre-test loop), so
   `while (false) { ... }` never executes its body.
 * A non-block body cannot be a declaration (`E0204`).
-* **Ownership in loops:** a non-Copy value declared outside a `while` statement
-  MUST NOT be moved in the loop condition or body (whether used by value,
-  passed to a function, returned, or discarded), even if it is reassigned
-  later in the body; a move attempt reports `E0401` at the moving expression
-  ("cannot move outer value inside loop"). Variables declared inside the loop
-  body are fresh each iteration and may be moved. After the loop, move state
-  of outer variables is conservatively restored to its state before the loop
-  (assignments inside a possibly-zero-iteration loop do not make a previously
-  moved outer value usable after the loop). Temporary borrows in the condition
-  end before the body executes; borrows inside the body end with their
+* **Ownership in loops:** the loop rule of §07.3 applies to every loop form:
+  a non-Copy value declared outside the loop MUST NOT be moved in the loop
+  condition or body (whether used by value, passed to a function, returned, or
+  discarded), even if it is reassigned later in the body; a move attempt
+  reports `E0401` at the moving expression ("cannot move outer value inside
+  loop"). Variables declared inside the loop body are fresh each iteration and
+  may be moved. After the loop, move state of outer variables is
+  conservatively restored to its state before the loop (assignments inside a
+  possibly-zero-iteration loop do not make a previously moved outer value
+  usable after the loop). Temporary borrows in the condition end before the
+  body executes; borrows inside the body end with their
   expression/statement. See §07.3.
 * **Loop contracts (M3):** a `while` statement may carry `invariant` and
   `decreases` clauses between its condition and body (`§13.3`). On entry,
@@ -231,25 +233,41 @@ Execution:
   strictly decrease). A false invariant traps `R0008`; a negative or
   non-decreasing measure traps `R0009`. `break` exits without the post-body
   step check.
-* M3 has no `for`, `do ... while`, loop labels, or `else` clause on loops.
+* A `while` statement may be prefixed with a loop label `name:` for labeled
+  `break`/`continue` (§05.8). `for`, `loop`, and `do ... while` are defined in
+  §05.13, §05.15, and §05.16. Only `while` supports `invariant`/`decreases`
+  clauses; clauses on `loop`/`do` are rejected with `E0355` (§05.15–§05.16).
 
-## §05.8 `break` and `continue`
+## §05.8 `break` and `continue`, and loop labels
 
-* `break;` terminates execution of the **innermost lexically enclosing
-  `while` statement** and continues with the statement after that `while`.
-* `continue;` terminates the current iteration of the **innermost lexically
-  enclosing `while` statement**: control jumps to the loop's condition
-  evaluation (step 1 of §05.7), skipping the remainder of the loop body.
-* A `break` or `continue` is valid only if it appears lexically inside the body
-  of at least one `while` statement (including inside nested `if` statements
-  and blocks within that body). It is a compile-time error `E0309` at the
-  keyword otherwise: this includes `break`/`continue` directly in a function
-  body with no enclosing loop, and in a function body where the only enclosing
-  construct is an `if`.
-* `break`/`continue` do not cross function boundaries (nested functions do not
-  exist in M1), and they cannot appear in a loop condition because conditions
-  are expressions, not statements.
+`break;` and `continue;` target the innermost lexically enclosing loop of any
+of the four forms (`while`, `for`, `loop`, `do ... while`):
+
+* `break;` terminates execution of that loop and continues with the statement
+  after it. `continue;` terminates the current iteration, skipping the rest of
+  the body, and jumps to the loop's next-iteration point: the condition of
+  `while`/`do`, the step of `for` (then its condition), or the top of `loop`.
+* A loop statement may carry a label: `name: while (...)`, `name: for (...)`,
+  `name: loop ...`, or `name: do { ... } while (...);` where `name` is an
+  ordinary identifier (contextual, not a keyword). The label is visible only
+  within the labeled loop's body (including nested blocks and nested loops).
+  Labels on sibling (non-nested) loops may be reused; a label that duplicates
+  an enclosing active loop label is `E0354` at the inner label identifier.
+* `break name;` and `continue name;` target the enclosing labeled loop with
+  that identifier, skipping any inner loops. If no enclosing loop has that
+  label (including when outside all loops) the jump is `E0354` at the label
+  identifier. A statement label must precede one of the four loop keywords;
+  a label before any other statement/token is `E0354` at the label identifier.
+* An **unlabeled** `break`/`continue` is valid only if it appears lexically
+  inside the body of at least one loop (including nested `if`/blocks there).
+  Outside all loops it is `E0309` at the keyword (for example directly in a
+  function body or under only an `if`).
+* `break`/`continue` do not cross function boundaries, and they cannot appear
+  in a loop condition because conditions are expressions, not statements.
 * Both statements always transfer control when executed; they never trap.
+  Leaving a loop via `break`, `continue`, or a labeled jump to an outer loop
+  runs destructors for all exited block/loop scopes in reverse declaration
+  order (§07.5).
 
 ## §05.9 `return` statements
 
@@ -290,6 +308,8 @@ The predicate `guarantees_return(S)` for a statement `S` is defined exactly as:
 | `if (c) T else E` | **true** iff both `T` and `E` exist and `guarantees_return(T)` and `guarantees_return(E)` are true |
 | `if (c) T` (no `else`) | **false** |
 | `while (c) B` | **false** (always; even `while (true)` is not analyzed) |
+| `loop B` | **false** (always; even `loop { return x; }` is not analyzed) |
+| `do B while (c)` | **false** (always; even a body that always returns is not analyzed) |
 | `match (e) { P => B, ... }` | **true** iff there is at least one arm and every arm body `B` satisfies `guarantees_return(B) == true` (match is exhaustive) |
 | `LocalDecl`, `AssignStmt`, `ExprStmt`, `EmptyStmt`, `break`, `continue` | **false** |
 
@@ -301,6 +321,9 @@ A non-`void` function body is a `Block`; it MUST satisfy
 * `i32 f() { if (c) return 1; else return 2; }` — **valid** (unbraced return
   statements guarantee return).
 * `i32 f() { while (true) { return 1; } }` — `E0312` (while never guarantees).
+* `i32 f() { loop { return 1; } }` and `i32 f() { do { return 1; } while (false); }`
+  — `E0312` (the new loop forms are not analyzed either; add a `return` after
+  the loop).
 * `i32 f() { return 1; i32 x = 2; }` — **valid**; the unreachable declaration
   after `return` is allowed and typechecked, and the block guarantees return
   because a `return` appears in it.
@@ -331,7 +354,9 @@ transfer statement.
 | assignment type mismatch | `E0311` |
 | invalid operand type for compound assignment | `E0314` |
 | non-bool condition | `E0307` |
-| `break`/`continue` outside a `while` body | `E0309` |
+| unlabeled `break`/`continue` outside any loop body | `E0309` |
+| duplicate active loop label, unknown labeled jump, or label before a non-loop | `E0354` |
+| loop contract clause on `loop`/`do ... while` | `E0355` |
 | invalid return form/type | `E0308` |
 | missing guaranteed return | `E0312` |
 | integer literal out of range | `E0317` |
@@ -376,12 +401,16 @@ there is no runtime "no arm matched" trap.
    executed after each body/continue and before the next condition check.
    Its moves/borrows follow ordinary assignment/expression rules.
 
-`for` does not support contracts (`invariant`/`decreases`) or label syntax in
-M4; use `while` with loop clauses when contracts are required. Move rules
-treat a `for` like a `while`: an outer non-Copy variable cannot be moved in
-the condition/step/body (`E0401`). Guaranteed-return analysis treats a `for`
-statement as never guaranteeing return (like `while`), even with a constant
-condition (`E0312` if it is the only statement in a non-void function).
+A `for` statement may be prefixed with a loop label `name:` whose scope is the
+loop body and which is the target of `break name;`/`continue name;` (§05.8);
+`break`/`continue` inside a labeled inner loop may target an enclosing labeled
+`for`. `for` does not support contract clauses (`invariant`/`decreases`) in
+this slice; `for` contracts remain deferred (`spec/00-overview.md` §00.6) and
+are rejected as syntax. Move rules treat a `for` like a `while`: an outer
+non-Copy variable cannot be moved in the initializer/condition/step/body
+(`E0401`). Guaranteed-return analysis treats a `for` statement as never
+guaranteeing return (like `while`), even with a constant condition (`E0312`
+if it is the only statement in a non-void function).
 
 ## §05.14 `unchecked` blocks
 
@@ -408,3 +437,71 @@ guarantees a return of the enclosing function).
   waiver; runtime checks inside generated bytecode/C are never disabled by an
   `unchecked` block.
 * Malformed `unchecked` syntax (missing string literal or block) is `E0202`.
+
+## §05.15 `loop` statements
+
+`[label:] loop body_statement` (grammar `loop_stmt`) is an unconditional
+infinite loop:
+
+1. Execute `body_statement` repeatedly. There is no condition and no
+   pre-test; the body always runs at least once unless the loop is never
+   reached.
+2. After a normal body completion (including `continue` targeting this loop or
+   an unlabeled `continue` inside it), begin the next iteration immediately at
+   step 1. `break` targeting this loop exits it and continues after the loop.
+   `return` exits the function. A labeled `break`/`continue` targeting an
+   enclosing outer loop exits/continues that outer loop after running exited
+   scope destructors (§05.8, §07.5).
+
+* `body_statement` is any `statement` (typically a block). A local declaration
+  directly as the unbraced body is `E0204`; wrap locals in `{ }`.
+* Each iteration creates fresh block-scope body locals with fresh move state
+  and runs their destructors in reverse declaration order when the iteration
+  exits by fall-through, `continue`, `break`, or a jump to an outer loop.
+* **Ownership:** the loop rule of §07.3 applies: an outer non-Copy value MUST
+  NOT be moved in the body (`E0401`), and outer move state is conservatively
+  restored to its pre-loop state after the loop (for any code reachable after
+  a `break`).
+* **Contracts:** `loop` does not accept `invariant`/`decreases` clauses; an
+  `invariant`/`decreases` token after `loop` is rejected with `E0355` at the
+  clause keyword. Use a `while` loop when contracts are required.
+* Guaranteed-return analysis treats `loop` as never guaranteeing return
+  (`§05.10`, `E0312`).
+* A `loop` statement may be labeled; label scope and `E0354` rules are in
+  §05.8.
+
+## §05.16 `do ... while` statements
+
+`[label:] do block while ( condition ) ;` (grammar `do_stmt`) is a post-test
+loop:
+
+1. Execute the required `block` body once. The block introduces a fresh
+   lexical scope for each iteration; locals declared in the body are not
+   visible in the condition or after the loop, and their destructors run at
+   the end of the body block on fall-through, `continue`, `break`, or return.
+2. After normal body completion (including `continue`), evaluate `condition`;
+   it must have type `bool` (`E0307` at the condition start otherwise). If it
+   is `true`, go to step 1 and execute the body again. If it is `false`, exit
+   the loop and continue after the `;`.
+3. `break` targeting this loop exits immediately without evaluating the
+   condition; `return` exits the function. `continue` targeting this loop jumps
+   to step 2 (the condition evaluation). Labeled jumps follow §05.8.
+
+* The body MUST be a `block` (`{ ... }`); a non-block body is `E0202` at the
+  token where `{` is expected. A required semicolon terminates the statement
+  (`do { } while (cond);`); a missing `while`, `(`, `)`, or `;` is `E0202`
+  at the offending token.
+* **Scoping and evaluation order:** the condition is evaluated in the scope
+  enclosing the `do` statement (after the body block's scope has ended), so
+  body-local names are not visible in it (`E0301` if referenced). The
+  condition is evaluated at least once (after the first body execution).
+* **Ownership:** the loop rule of §07.3 applies: an outer non-Copy value MUST
+  NOT be moved in the body or condition (`E0401`), and outer move state is
+  conservatively restored to its pre-loop state after the loop.
+* **Contracts:** `do ... while` does not accept `invariant`/`decreases`
+  clauses; an `invariant`/`decreases` token directly after `do` or after
+  `while (condition)` is rejected with `E0355` at the clause keyword.
+* Guaranteed-return analysis treats `do ... while` as never guaranteeing
+  return (`§05.10`, `E0312`), even though the body executes at least once.
+* A `do ... while` statement may be labeled; label scope and `E0354` rules
+  are in §05.8.

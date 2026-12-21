@@ -1,0 +1,220 @@
+==================
+loop, do-while, and labeled loops
+==================
+i32 main() {
+    outer: loop {
+        break outer;
+    }
+    i32 i = 0;
+    lbl: do {
+        i = i + 1;
+        continue lbl;
+    } while (i < 3);
+    a: while (i < 4) {
+        b: for (i32 j = 0; j < 2; j = j + 1) {
+            continue a;
+        }
+        break b;
+    }
+    return 0;
+}
+
+---
+
+(source_file
+  (top_decl
+    (function_decl
+      (type
+        (builtin_type))
+      (identifier)
+      (block
+        (loop_stmt
+          (loop_label
+            (identifier))
+          (block
+            (break_stmt
+              (identifier))))
+        (local_decl
+          (type
+            (builtin_type))
+          (identifier)
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (int_literal)))))))))))))))
+        (do_stmt
+          (loop_label
+            (identifier))
+          (block
+            (assign_stmt
+              (lvalue
+                (identifier))
+              (or_expr
+                (and_expr
+                  (equality_expr
+                    (relational_expr
+                      (bit_or_expr
+                        (bit_xor_expr
+                          (bit_and_expr
+                            (shift_expr
+                              (additive_expr
+                                (multiplicative_expr
+                                  (cast_expr
+                                    (unary_expr
+                                      (postfix_expr
+                                        (identifier)))))
+                                (multiplicative_expr
+                                  (cast_expr
+                                    (unary_expr
+                                      (postfix_expr
+                                        (int_literal)))))))))))))))
+            (continue_stmt
+              (identifier)))
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (identifier))))))))))
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (int_literal)))))))))))))))
+        (while_stmt
+          (loop_label
+            (identifier))
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (identifier))))))))))
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (int_literal))))))))))))))
+          (block
+            (for_stmt
+              (loop_label
+                (identifier))
+              (local_decl
+                (type
+                  (builtin_type))
+                (identifier)
+                (or_expr
+                  (and_expr
+                    (equality_expr
+                      (relational_expr
+                        (bit_or_expr
+                          (bit_xor_expr
+                            (bit_and_expr
+                              (shift_expr
+                                (additive_expr
+                                  (multiplicative_expr
+                                    (cast_expr
+                                      (unary_expr
+                                        (postfix_expr
+                                          (int_literal)))))))))))))))
+              (or_expr
+                (and_expr
+                  (equality_expr
+                    (relational_expr
+                      (bit_or_expr
+                        (bit_xor_expr
+                          (bit_and_expr
+                            (shift_expr
+                              (additive_expr
+                                (multiplicative_expr
+                                  (cast_expr
+                                    (unary_expr
+                                      (postfix_expr
+                                        (identifier))))))))))
+                      (bit_or_expr
+                        (bit_xor_expr
+                          (bit_and_expr
+                            (shift_expr
+                              (additive_expr
+                                (multiplicative_expr
+                                  (cast_expr
+                                    (unary_expr
+                                      (postfix_expr
+                                        (int_literal))))))))))))))
+              (lvalue
+                (identifier))
+              (or_expr
+                (and_expr
+                  (equality_expr
+                    (relational_expr
+                      (bit_or_expr
+                        (bit_xor_expr
+                          (bit_and_expr
+                            (shift_expr
+                              (additive_expr
+                                (multiplicative_expr
+                                  (cast_expr
+                                    (unary_expr
+                                      (postfix_expr
+                                        (identifier)))))
+                                (multiplicative_expr
+                                  (cast_expr
+                                    (unary_expr
+                                      (postfix_expr
+                                        (int_literal))))))))))))))
+              (block
+                (continue_stmt
+                  (identifier))))
+            (break_stmt
+              (identifier))))
+        (return_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (int_literal)))))))))))))))))))

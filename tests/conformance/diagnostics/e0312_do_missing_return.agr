@@ -1,0 +1,11 @@
+// test: e0312_do_missing_return
+// expect-error: E0312
+// expect-error-span: 8:1-8:2
+i32 f() {
+    do {
+        return 1;
+    } while (false);
+}
+i32 main() {
+    return f();
+}

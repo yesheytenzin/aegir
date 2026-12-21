@@ -56,6 +56,7 @@ explicitly.
 | Semantic (M3 contracts) | [E0333](#E0333) |
 | Semantic (constants) | [E0352](#E0352) |
 | Semantic (floats) | [E0353](#E0353) |
+| Semantic (loop forms) | [E0354](#E0354) [E0355](#E0355) |
 | Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) |
 
 ## Internal
@@ -827,11 +828,13 @@ Spec: §03.4, §05.9.
 
 **Base message:** `break or continue outside loop`
 
-**Meaning:** `break` or `continue` is not lexically inside the body of a
-`while` statement. Reported at the keyword.
+**Meaning:** an unlabeled `break` or `continue` is not lexically inside the
+body of a `while`, `for`, `loop`, or `do ... while` statement. Reported at the
+keyword. (A labeled jump naming an unknown/non-enclosing label is `E0354` at
+the label identifier.)
 
-**When it fires:** during the body pass when a `break;` or `continue;` is
-encountered with no lexically enclosing `while` body.
+**When it fires:** during the body pass when an unlabeled `break;` or
+`continue;` is encountered with no lexically enclosing loop body.
 
 **Trigger:**
 
@@ -839,7 +842,7 @@ encountered with no lexically enclosing `while` body.
 i32 main() { break; return 0; }
 ```
 
-**Fix:** place `break`/`continue` inside a `while` body (possibly nested in
+**Fix:** place `break`/`continue` inside a loop body (possibly nested in
 `if`/blocks there).
 
 ```agr
@@ -945,9 +948,9 @@ Spec: §05.3.
 
 **Meaning:** a non-`void` function's body does not guarantee return under the
 structural rule of §05.10: a block guarantees return if it contains a
-guaranteeing statement; an `if` only if both branches guarantee; a `while`
-never guarantees, even `while (true)`. Reported at the closing `}` of the
-function body.
+guaranteeing statement; an `if` only if both branches guarantee; a `while`,
+`for`, `loop`, or `do ... while` never guarantees, even `while (true)` or
+`loop { return x; }`. Reported at the closing `}` of the function body.
 
 **When it fires:** after a non-`void` function body typechecks successfully
 but the structural guaranteed-return check fails.
@@ -3389,6 +3392,96 @@ Expected output: `1.5`.
 
 Spec: §01.11, §03.3, §04.12.
 
+### <a id="E0354"></a>E0354 — invalid loop label
+
+**Base message:** `invalid loop label`
+
+**Meaning:** a loop label is invalid: the label duplicates a label on an
+enclosing active loop (`outer: while (...) { outer: loop { ... } }`), a
+labeled `break name;`/`continue name;` names a label that is not on an
+enclosing loop (including outside all loops), or a statement label is not
+followed by `while`, `for`, `loop`, or `do`. Reported at the label identifier
+(the inner duplicate, the jump's label token, or the misplaced label token).
+Labels on sibling (non-nested) loops may be reused; label scope is the
+labeled loop's body (§05.8).
+
+**When it fires:** during semantic checking of loops and jumps (duplicate or
+unknown labels), or during parsing when `IDENT ":"` is not followed by a loop
+keyword (misplaced label).
+
+**Trigger:**
+
+```agr,expect_error=E0354
+i32 main() {
+    while (true) {
+        break missing;
+    }
+    return 0;
+}
+```
+
+**Fix:** define a unique label on the target loop and place the jump inside
+that loop's body; remove labels before non-loop statements.
+
+```agr
+i32 main() {
+    i32 n = 0;
+    outer: while (n < 3) {
+        n = n + 1;
+        while (true) {
+            break outer;
+        }
+    }
+    print_i32(n); print_nl(); // expect: 1
+    return 0;
+}
+```
+
+Expected output: `1`.
+
+Spec: §02.13, §05.8, §05.15, §05.16.
+
+### <a id="E0355"></a>E0355 — contracts are only supported on while loops
+
+**Base message:** `contracts are only supported on while loops`
+
+**Meaning:** an `invariant` or `decreases` loop contract clause appears on a
+`loop` or `do ... while` statement (directly after `loop`/`do`, or after
+`while (condition)` for `do`). Only `while` supports loop contract clauses in
+this slice; `for` loop contracts remain deferred. Reported at the clause
+keyword (`invariant` or `decreases`).
+
+**When it fires:** during parsing when a loop-clause keyword follows `loop`,
+follows `do`, or follows a `do ... while (condition)` header.
+
+**Trigger:**
+
+```agr,expect_error=E0355
+i32 main() {
+    loop invariant true; {
+        break;
+    }
+    return 0;
+}
+```
+
+**Fix:** put the loop contract on a `while` statement, or remove it.
+
+```agr
+i32 main() {
+    i32 i = 0;
+    while (i < 3) invariant i >= 0; {
+        i = i + 1;
+    }
+    print_i32(i); print_nl(); // expect: 3
+    return 0;
+}
+```
+
+Expected output: `3`.
+
+Spec: §05.7, §05.15, §05.16, §13.3.
+
 ### <a id="E0347"></a>E0347 — removed or changed syntax
 
 **Base message:** `removed or changed syntax`
@@ -3396,9 +3489,11 @@ Spec: §01.11, §03.3, §04.12.
 **Meaning:** an identifier position contains a keyword that was reserved by a
 later milestone. In M5 this detects M0–M3 source using `for` or `import` as a
 variable, parameter, field, or function name; those keywords were reserved in
-`0.5.0-m4`. Module constants also reserve `const`, so an identifier named
-`const` reports `E0347` with a rename hint. The detail names the keyword (and
-version/migration guide where applicable).
+`0.5.0-m4`. Module constants also reserve `const`, production safety reserves
+`drop`/`unchecked`, floats reserve `f32`/`f64`, and loop forms reserve
+`loop`/`do`, so identifiers using those names report `E0347` with a rename
+hint. The detail names the keyword (and version/migration guide where
+applicable).
 
 **Trigger:** `i32 for = 1;` (M3-valid identifier in M4+).
 

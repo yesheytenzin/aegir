@@ -79,9 +79,10 @@ subset**:
   `const` declarations (module-scope and block-scope; the host accepts
   constants per §06.13 and bootstrap rejects them),
   bitwise/shift operators,
-  closures/lambdas, `export` definitions, and host-side tooling (`lang verify`, `fmt`,
-  `lint`, `doc`, `test`, `lsp`, package commands). The host compiler remains
-  authoritative for the full language and diagnostics.
+  closures/lambdas, `export` definitions, `loop`/`do ... while` statements,
+  loop labels and labeled `break`/`continue`, and host-side tooling (`lang
+  verify`, `fmt`, `lint`, `doc`, `test`, `lsp`, package commands). The host
+  compiler remains authoritative for the full language and diagnostics.
 
 ## §19.2 Stage graph and pinning
 

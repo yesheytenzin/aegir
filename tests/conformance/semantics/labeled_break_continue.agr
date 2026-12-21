@@ -1,0 +1,90 @@
+// test: labeled break and continue for while/for/loop/do
+// expect: 5
+// expect: 3
+// expect: 4
+// expect: 3
+// expect: 3
+// expect: 1
+// expect: 3
+i32 main() {
+    i32 outer = 0;
+    i32 count = 0;
+    outer_while: while (outer < 4) {
+        outer = outer + 1;
+        i32 inner = 0;
+        while (inner < 4) {
+            inner = inner + 1;
+            if (inner == 1 && outer == 2) {
+                continue outer_while;
+            }
+            if (inner == 2 && outer == 3) {
+                break outer_while;
+            }
+            count = count + 1;
+        }
+    }
+    print_i32(count);
+    print_nl();
+    print_i32(outer);
+    print_nl();
+    i32 total = 0;
+    outer_for: for (i32 i = 0; i < 4; i += 1) {
+        while (true) {
+            total = total + 1;
+            continue outer_for;
+        }
+    }
+    print_i32(total);
+    print_nl();
+    i32 lc = 0;
+    top_loop: loop {
+        lc = lc + 1;
+        if (lc == 2) {
+            continue top_loop;
+        }
+        if (lc == 3) {
+            break top_loop;
+        }
+    }
+    print_i32(lc);
+    print_nl();
+    i32 dc = 0;
+    top_do: do {
+        dc = dc + 1;
+        if (dc == 2) {
+            continue top_do;
+        }
+    } while (dc < 3);
+    print_i32(dc);
+    print_nl();
+    i32 hits = 0;
+    stop: do {
+        hits = hits + 1;
+        for (i32 i = 0; i < 3; i += 1) {
+            if (i == 1) {
+                break stop;
+            }
+        }
+    } while (true);
+    print_i32(hits);
+    print_nl();
+    i32 n = 0;
+    w: while (n < 5) {
+        n = n + 1;
+        loop {
+            if (n == 3) {
+                break w;
+            }
+            break;
+        }
+    }
+    ok: while (false) {
+        break ok;
+    }
+    ok: loop {
+        break ok;
+    }
+    print_i32(n);
+    print_nl();
+    return 0;
+}

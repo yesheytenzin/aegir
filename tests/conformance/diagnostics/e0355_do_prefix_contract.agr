@@ -1,0 +1,8 @@
+// test: e0355_do_prefix_contract
+// expect-error: E0355
+// expect-error-span: 5:8-5:17
+i32 main() {
+    do invariant true; {
+    } while (false);
+    return 0;
+}

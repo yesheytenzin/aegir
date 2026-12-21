@@ -1,0 +1,9 @@
+// test: e0354_unknown_label
+// expect-error: E0354
+// expect-error-span: 6:15-6:22
+i32 main() {
+    while (true) {
+        break missing;
+    }
+    return 0;
+}

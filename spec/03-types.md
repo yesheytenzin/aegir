@@ -675,7 +675,7 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
   variant is uncovered after all arms, report `E0325` at the `match` keyword.
 * **Arm bodies:** each arm body is checked in source order in its own scope
   with the bindings visible. Arm bodies may contain `break`/`continue` if the
-  match is lexically inside a `while` body; match does not create a loop.
+  match is lexically inside a loop body; match does not create a loop.
   Move-state merge across arms follows §07.3.
 * Match is a statement; its value is none (`void`-like) and it cannot appear
   in expression position.

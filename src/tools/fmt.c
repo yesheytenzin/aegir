@@ -510,6 +510,7 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
     int bracket_depth = 0;
     bool at_line_start = true;
     bool pending_close = false;
+    bool pending_do_close = false;
     bool prev_unary = false;
     size_t last_end_line = 0;
     bool have_prev = false;
@@ -539,6 +540,19 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
             if (t->kind == FK_WORD && tok_text_is(t, "else")) {
                 oline_push(&line, t->s, t->len, true);
                 pending_close = false;
+                pending_do_close = false;
+                at_line_start = false;
+                prev = t;
+                prev_unary = false;
+                last_end_line = t->end_line;
+                have_prev = true;
+                continue;
+            }
+            if (pending_do_close && t->kind == FK_WORD &&
+                tok_text_is(t, "while")) {
+                oline_push(&line, t->s, t->len, true);
+                pending_close = false;
+                pending_do_close = false;
                 at_line_start = false;
                 prev = t;
                 prev_unary = false;
@@ -557,6 +571,7 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
                            sep && last.len > 0 &&
                                can_merge_chars(last.s[last.len - 1], t->s[0]));
                 pending_close = false;
+                pending_do_close = false;
                 if (t->kind == FK_PUNCT && tok_text_is(t, ";") &&
                     paren_depth == 0 && bracket_depth == 0) {
                     fmt_emit_line(&b, &line, indent, width);
@@ -570,6 +585,7 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
             }
             fmt_emit_line(&b, &line, indent, width);
             pending_close = false;
+            pending_do_close = false;
             at_line_start = true;
         }
         /* Blank line policy: preserve at most one blank line between
@@ -607,11 +623,13 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
         }
         if (t->kind == FK_PUNCT && tok_text_is(t, "{")) {
             bool sep = line.n > 0;
+            bool is_do = prev != NULL && prev->kind == FK_WORD &&
+                         tok_text_is(prev, "do");
             oline_push(&line, t->s, t->len, sep);
             fmt_emit_line(&b, &line, indent, width);
             indent += 4;
             if (sp < sizeof(stack)) {
-                stack[sp++] = '{';
+                stack[sp++] = is_do ? 'd' : '{';
             }
             at_line_start = true;
             prev = t;
@@ -627,8 +645,10 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
             if (indent >= 4) {
                 indent -= 4;
             }
+            pending_do_close = false;
             if (sp > 0) {
                 sp--;
+                pending_do_close = stack[sp] == 'd';
             }
             line.n = 0;
             oline_push(&line, t->s, t->len, false);

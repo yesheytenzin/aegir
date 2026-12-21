@@ -217,16 +217,19 @@ conservative merge rules:
 * **`match`:** each arm starts from the move state at match entry (scrutinee
   is not moved); after the match, a pre-existing variable is moved if it was
   moved in any arm. Pattern bindings are fresh Copy locals in that arm's scope.
-* **`while`:** a non-Copy variable declared before the loop (including
-  parameters and locals visible at the loop condition) MUST NOT be moved in
-  the condition or body; the move attempt reports `E0401` at the moving
-  variable expression with detail that it cannot move an outer value inside a
-  loop. Variables declared inside the loop body (including match bindings in
-  the body) are fresh each iteration and may be moved. After the loop, the
-  move state of outer variables is conservatively reset to the state before
-  the loop (so assignments inside a loop that may execute zero times do not
-  make a previously moved outer variable unmoved after the loop; moves are
-  forbidden inside loops so no outer value becomes moved either).
+* **`while` / `for` / `loop` / `do ... while`:** a non-Copy variable declared
+  before the loop (including parameters and locals visible at the loop
+  condition; for `for`, also the initializer-declared variables' outer
+  bindings) MUST NOT be moved in a loop condition, body, or `for` step; the
+  move attempt reports `E0401` at the moving variable expression with detail
+  that it cannot move an outer value inside a loop. Variables declared inside
+  the loop body (including match bindings in the body, and `for` initializer
+  variables) are fresh each iteration/entry and may be moved. After the loop,
+  the move state of outer variables is conservatively reset to the state
+  before the loop (so assignments inside a loop that may execute zero times,
+  or may repeat, do not make a previously moved outer variable unmoved after
+  the loop; moves are forbidden inside loops so no outer value becomes moved
+  either).
 * Temporary borrows never cross statement boundaries except the shared
   scrutinee borrow of a match (removed when the match statement finishes).
 

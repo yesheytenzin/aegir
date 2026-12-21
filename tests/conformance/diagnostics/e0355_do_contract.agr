@@ -1,0 +1,9 @@
+// test: e0355_do_contract
+// expect-error: E0355
+// expect-error-span: 7:21-7:30
+i32 main() {
+    do {
+        i32 x = 1;
+    } while (false) invariant true;
+    return 0;
+}

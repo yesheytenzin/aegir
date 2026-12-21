@@ -90,6 +90,8 @@ if tree_sitter:
                 ROOT / "tests/conformance/m4/generics_option_result.agr",
                 ROOT / "tests/conformance/semantics/string_index.agr",
                 ROOT / "tests/conformance/semantics/string_ordering.agr",
+                ROOT / "tests/conformance/syntax/loop_stmt.agr",
+                ROOT / "tests/conformance/syntax/do_while.agr",
             ]
             for f in parse_targets:
                 r = subprocess.run([tree_sitter, "parse", str(f)], cwd=dst,

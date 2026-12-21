@@ -332,7 +332,9 @@ typedef enum StmtKind {
     ST_MATCH,
     ST_FOR,
     ST_UNCHECKED,
-    ST_CONST
+    ST_CONST,
+    ST_LOOP,
+    ST_DO_WHILE
 } StmtKind;
 
 typedef struct MatchArm {
@@ -378,6 +380,9 @@ struct Stmt {
             Stmt *body;
             ContractClause *clauses;
             size_t nclauses;
+            Ident label;
+            bool has_label;
+            uint32_t loop_id;
         } while_s;
         struct {
             Expr *value; /* may be NULL */
@@ -385,6 +390,9 @@ struct Stmt {
         } return_s;
         struct {
             size_t kw_offset;
+            bool has_label;
+            Ident label;
+            uint32_t target_loop_id;
         } jump;
         struct {
             Expr *target;
@@ -413,6 +421,9 @@ struct Stmt {
             Stmt *step;
             Stmt *body;
             size_t kw_offset;
+            Ident label;
+            bool has_label;
+            uint32_t loop_id;
         } for_s;
         struct {
             const uint8_t *proof;
@@ -424,6 +435,19 @@ struct Stmt {
         struct {
             ConstDecl *decl;
         } const_stmt;
+        struct {
+            Stmt *body;
+            Ident label;
+            bool has_label;
+            uint32_t loop_id;
+        } loop_s;
+        struct {
+            Stmt *body;
+            Expr *cond;
+            Ident label;
+            bool has_label;
+            uint32_t loop_id;
+        } do_s;
     } u;
 };
 
