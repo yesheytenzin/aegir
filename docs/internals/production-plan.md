@@ -1,6 +1,6 @@
 # Production readiness plan (post-M5)
 
-Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, and module/block-scope constants accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 partial; Phase 4 self-hosting/hardening partial**
+Status: **Phase 3 fast compile/package architecture landed; Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, module/block-scope constants, loop forms, match extensions, and string indexing/ordering accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 partial; Phase 4 self-hosting/hardening partial**
 Last updated: 2026-12-21
 Starting point: `0.6.0-m5`
 
@@ -27,11 +27,12 @@ Known production gaps from the M5 evaluation:
 - Deferred language surface includes `i8`/`i16`/`u8`/`u16`, `usize`/`isize`,
   mutable globals and non-extern prototypes (immutable module-scope and
   block-scope constants are accepted), reference fields/payloads and aggregate
-  reference storage,
-  richer strings, refinement types, generic concurrency
-  payloads, async/M:N, and traits/interfaces (compound/bitwise/shift
-  assignment, integer bitwise/shift operators, IEEE-754 `f32`/`f64`, `Result`
-  `?`, `unchecked`, `@repr(c)`/C exports, and RAII drop/guards are accepted).
+  reference storage, string interpolation/format macros, refinement types,
+  generic concurrency payloads, async/M:N, and traits/interfaces
+  (compound/bitwise/shift assignment, integer bitwise/shift operators,
+  IEEE-754 `f32`/`f64`, `Result` `?`, `unchecked`, `@repr(c)`/C exports,
+  RAII drop/guards, `loop`/`do ... while`/labeled control flow, match
+  expressions/patterns/guards, and `str` indexing/ordering are accepted).
 - FFI supports value-only `extern "C"` calls plus `@repr(c)`, C→Aegir exports,
   generated headers, and compiled C interop; pointer/string/slice mapping,
   callbacks, and ownership/allocator transfer remain missing.
@@ -173,8 +174,10 @@ enforces the production targets and is wired into `make gate` and CI.
 **Status (2026-12-21, in progress):** `drop`/RAII, annotated `unchecked`
 boundaries, `Result` `?`, lexically scoped reference locals, non-escaping
 reference returns from reference parameters (`E0408`), recursive `Send`/
-aggregate-cycle checks, `@repr(c)`/C exports/headers, and RAII `MutexGuard`
-are implemented and tested. Reference fields/payloads and aggregate reference
+aggregate-cycle checks, `@repr(c)`/C exports/headers, RAII `MutexGuard`,
+`loop`/`do ... while`/labeled control flow, match expressions/patterns/guards,
+string indexing/ordering comparisons, and module/block-scope constants are
+implemented and tested. Reference fields/payloads and aggregate reference
 storage, generic constraints/traits, pointer/string/callback FFI and ownership
 transfer, generic concurrency payloads/scoped threads, and parts of the
 soundness/mutation campaign remain open.
@@ -292,7 +295,7 @@ security tests pass; emitted artifacts are deterministic.
 
 ### Phase 4 — Full self-hosting, hardening, and 1.0 (M9)
 
-**Status (production-track slice, 2026-12-19):** partial progress landed
+**Status (production-track slice, 2026-12-21):** partial progress landed
 without claiming completion:
 - Bootstrap compiler now implements runtime contracts (`requires`/`ensures`/
   `invariant`/`decreases` with `result`/`old(p)` and trap codes `R0006`–`R0009`),
