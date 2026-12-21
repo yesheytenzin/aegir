@@ -99,6 +99,7 @@ const char *diag_code_str(DiagCode code) {
     case E0349: return "E0349";
     case E0350: return "E0350";
     case E0351: return "E0351";
+    case E0352: return "E0352";
     }
     return "";
 }
@@ -172,6 +173,7 @@ const char *diag_base_message(DiagCode code) {
     case E0349: return "invalid drop declaration";
     case E0350: return "invalid unchecked boundary";
     case E0351: return "invalid attribute or layout";
+    case E0352: return "invalid constant declaration or use";
     }
     return "";
 }

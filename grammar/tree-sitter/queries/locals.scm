@@ -5,6 +5,7 @@
 (match_arm) @local.scope
 
 (param (identifier) @local.definition)
+(const_decl (identifier) @local.definition)
 (local_decl (identifier) @local.definition)
 (pattern (identifier) @local.definition)
 (identifier) @local.reference

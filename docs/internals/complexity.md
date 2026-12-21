@@ -9,12 +9,12 @@ harness run the checks). Budget increases require explicit justification in
 
 ## Current inventory (0.6.0-m5)
 
-| Metric | M3 | M4 | M5 | Safety track | Budget |
+| Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
-| Keywords | 29 | 31 | 31 | 33 | 33 |
-| Grammar productions | 61 | 63 | 63 | 67 | 80 |
-| Builtin functions | 22 | 34 | 39 | 39 | 39 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 65 | 66 |
+| Keywords | 29 | 31 | 31 | 33 | 34 |
+| Grammar productions | 61 | 63 | 63 | 71 | 80 |
+| Builtin functions | 22 | 34 | 39 | 41 | 41 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 66 | 67 |
 | Runtime traps (`R####`) | 10 | 14 | 14 | 14 | 14 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
@@ -33,6 +33,14 @@ diagnostic (`E0408`) and two accepted feature rows while reusing existing
 `&`/`&mut` syntax and `E0401`–`E0407`; reference fields/payloads and aggregate
 reference storage remain deferred. Justification is recorded in
 `spec/budgets.toml`.
+
+Module constants (deferred declarations feature) add one keyword (`const`),
+one grammar production (`const_decl`), and one compile diagnostic (`E0352`
+invalid constant declaration or use); constants reuse existing literal/type/
+expression productions and `E0302`/`E0303`/`E0304`/`E0317`/`E0319`/`E0327`/
+`E0405`/`E0329`, with no new builtins, traps, lint warnings, or prelude items.
+Mutable global variables, block-scope constants, and prototypes remain
+deferred. Justification is recorded in `spec/budgets.toml`.
 
 M5 adds zero keywords and zero grammar productions: all M5 language additions
 are five runtime builtins (`fs_read_file`, `fs_write_file`, `fs_exists`,

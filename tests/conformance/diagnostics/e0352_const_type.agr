@@ -1,0 +1,7 @@
+// test: e0352_const_type
+// expect-error: E0352
+// expect-error-span: 4:10-4:13
+const X: buf = 1;
+i32 main() {
+    return 0;
+}

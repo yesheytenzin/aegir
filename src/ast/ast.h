@@ -116,6 +116,12 @@ typedef enum BinOp {
 
 typedef struct Expr Expr;
 
+typedef enum ConstKind {
+    CONST_INT = 0,
+    CONST_BOOL,
+    CONST_STR
+} ConstKind;
+
 typedef struct ChainOp {
     BinOp op;
     size_t offset; /* operator token start */
@@ -172,6 +178,11 @@ struct Expr {
     uint32_t try_ok_variant;
     uint32_t try_err_variant;
     bool moved_out;
+    bool is_const;
+    ConstKind const_kind;
+    bool const_bool;
+    const uint8_t *const_str_data;
+    size_t const_str_len;
 
     union {
         struct {
@@ -493,10 +504,30 @@ typedef struct ImportDecl {
     size_t end_offset;
 } ImportDecl;
 
+typedef struct ConstDecl {
+    Ident name;
+    size_t name_offset;
+    size_t kw_offset;
+    Span span;
+    TypeRef type;
+    Expr *init;
+    uint32_t index;
+    /* Sema annotations. */
+    TypeId type_id;
+    ConstKind value_kind;
+    bool int_neg;
+    uint64_t int_mag;
+    bool bool_value;
+    const uint8_t *str_data;
+    size_t str_len;
+    uint8_t eval_state; /* 0 unvisited, 1 visiting, 2 evaluated */
+} ConstDecl;
+
 typedef enum TopItemKind {
     TOP_FUNCTION = 0,
     TOP_STRUCT,
-    TOP_ENUM
+    TOP_ENUM,
+    TOP_CONST
 } TopItemKind;
 
 typedef struct TopItem {
@@ -514,6 +545,9 @@ typedef struct Program {
     EnumDecl **enums;
     size_t nenums;
     size_t enums_cap;
+    ConstDecl **consts;
+    size_t nconsts;
+    size_t consts_cap;
     TopItem *items;
     size_t nitems;
     size_t items_cap;

@@ -468,6 +468,59 @@ for f in $(find stdlib examples -name '*.agr' | LC_ALL=C sort); do
 done
 pass fmt-corpus-clean
 
+# ---------------- module constants: imports, parity, fmt ----------------
+mkdir -p "$TMP/constmod"
+cat > "$TMP/constmod/consts.agr" <<'AGR'
+const MOD_VALUE: i32 = 5;
+const MOD_TEXT: str = "mod";
+bool mod_ok() {
+    return MOD_VALUE == 5;
+}
+AGR
+cat > "$TMP/constmod/main.agr" <<'AGR'
+import consts;
+const LOCAL: i32 = MOD_VALUE + 1;
+i32 main() {
+    print_i32(LOCAL); print_nl();
+    print_str(MOD_TEXT); print_nl();
+    print_bool(mod_ok()); print_nl();
+    return 0;
+}
+AGR
+check_rc const-module-check 0 "$LANG_BIN" check "$TMP/constmod/main.agr"
+check_rc const-module-run 0 "$LANG_BIN" run "$TMP/constmod/main.agr"
+if printf '6\nmod\ntrue\n' | cmp -s - "$TMP/out"; then pass const-module-output; else fail const-module-output "$(cat "$TMP/out")"; fi
+if "$PYTHON" tools/reference/refinterp.py run "$TMP/constmod/main.agr" > "$TMP/const_ref.out" 2>/dev/null && \
+   printf '6\nmod\ntrue\n' | cmp -s - "$TMP/const_ref.out"; then pass const-module-ref-parity; else fail const-module-ref-parity "$(cat "$TMP/const_ref.out" 2>/dev/null)"; fi
+cat > "$TMP/constmod/dup.agr" <<'AGR'
+import consts;
+const MOD_VALUE: i32 = 6;
+i32 main() { return 0; }
+AGR
+check_rc const-module-duplicate 1 "$LANG_BIN" check "$TMP/constmod/dup.agr"
+if grep -q "error\[E0302\]" "$TMP/err"; then pass const-module-duplicate-code; else fail const-module-duplicate-code "$(cat "$TMP/err")"; fi
+cat > "$TMP/constmod/forward.agr" <<'AGR'
+const A: i32 = B + 1;
+const B: i32 = C * 2;
+const C: i32 = 21;
+const BIG: u64 = (1 as u64) << 63;
+i32 main() {
+    print_i32(A); print_nl();
+    print_u64(BIG); print_nl();
+    return 0;
+}
+AGR
+check_rc const-forward-run 0 "$LANG_BIN" run "$TMP/constmod/forward.agr"
+if printf '43\n9223372036854775808\n' | cmp -s - "$TMP/out"; then pass const-forward-output; else fail const-forward-output "$(cat "$TMP/out")"; fi
+if "$PYTHON" tools/reference/refinterp.py run "$TMP/constmod/forward.agr" > "$TMP/const_fwd_ref.out" 2>/dev/null && \
+   printf '43\n9223372036854775808\n' | cmp -s - "$TMP/const_fwd_ref.out"; then pass const-forward-ref-parity; else fail const-forward-ref-parity "$(cat "$TMP/const_fwd_ref.out" 2>/dev/null)"; fi
+cat > "$TMP/constfmt.agr" <<'AGR'
+const  MAX:i32=1+2;
+i32 main(){return MAX;}
+AGR
+check_rc fmt-const 0 "$LANG_BIN" fmt "$TMP/constfmt.agr"
+if grep -q 'const MAX: i32 = 1 + 2;' "$TMP/constfmt.agr" && "$LANG_BIN" fmt --check "$TMP/constfmt.agr" >/dev/null 2>&1; then pass fmt-const-roundtrip; else fail fmt-const-roundtrip "$(cat "$TMP/constfmt.agr")"; fi
+
 # ---------------- lint ----------------
 for spec in "w0101_unused W0101" "w0102_unreachable W0102" "w0103_ignored_result W0103" "w0104_redundant_cast W0104" "w0105_shadow W0105" "w0106_empty_block W0106" "w0199_bad_suppression W0199" "w0200_deprecated W0200"; do
     set -- $spec

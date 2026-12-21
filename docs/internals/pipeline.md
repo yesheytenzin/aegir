@@ -32,7 +32,7 @@ entry .agr or lang.toml
   │  stdlib/prelude auto-import; entry-relative / stdlib / dependency roots
   │  cycle detection (E0340), missing (E0341), per-module parse+sema into
   │  one shared Program (single namespace; duplicates E0302)
-  ├─ [lexer/lexer] bytes → tokens (33 keywords, [ ] :: import for drop unchecked)
+  ├─ [lexer/lexer] bytes → tokens (34 keywords, [ ] :: import for drop unchecked const)
   ├─ [parser/parser] tokens → AST (arrays, generics, for, strings, assert)
   └─ [sema/sema] types/builtins (41), generics monomorphization (E0342),
                  arrays (E0343/E0344), calls/control flow/contracts (E0333),
@@ -52,7 +52,7 @@ and offline mode; no code is ever fetched or executed at build-script time.
 ```text
 typed AST
   [ir/lower]   → BcModule v6 (type table incl. Option/Result/generic instances
-                 and array types, function name table, constants, globals,
+                 and array types, function name table, module constants folded to literals, globals,
                  line/column tables, contract check descriptors, extern decls,
                  string/buffer/array/layout metadata)
   [ir/optimize] → verified passes (small-function inlining, constant folding,

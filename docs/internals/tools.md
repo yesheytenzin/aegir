@@ -38,7 +38,9 @@ are dispatched from `src/driver/driver.c` and documented normatively in
   dry-run, and deterministic `--json`.
 * `@deprecated` doc tags drive `W0200` with a structured callee replacement;
   `E0347` is emitted by the parser for prior-milestone identifiers that became
-  reserved keywords (`for`, `import`).
+  reserved keywords (`for`, `import`) and for identifiers named `const`; module
+  constants are visible to LSP hover/definition/completion/symbols and package
+  interface descriptors.
 * `lang version --json` and `lang run --json` result envelopes are in
   `src/driver/driver.c`; unknown option suggestions use the same Levenshtein
   helper as command suggestions.

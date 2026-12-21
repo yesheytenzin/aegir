@@ -22,7 +22,7 @@ subset**:
   writes/compound assignment for `&mut` parameters (reference locals/fields/
   returns remain outside the subset).
 * Top-level functions (no generics, type parameters, global variables,
-  constants, nested functions, overloading, or traits), local declarations
+  module constants, nested functions, overloading, or traits), local declarations
   with initializers, `if`/`else`, `while`, C-style `for`, `return`, `break`,
   `continue`, `match` statements over local enum variables with exhaustive
   variant patterns and payload bindings, `unchecked "annotation" { ... }`
@@ -72,7 +72,9 @@ subset**:
   generic stdlib collections), static contract verification, reference
   locals/fields/returns (scalar `*p` for parameter references is accepted),
   floating point,
-  slices/raw pointers, globals/constants, bitwise/shift operators,
+  slices/raw pointers, mutable globals and module `const` declarations
+  (the host accepts module constants per §06.13; bootstrap rejects them),
+  bitwise/shift operators,
   closures/lambdas, `export` definitions, and host-side tooling (`lang verify`, `fmt`,
   `lint`, `doc`, `test`, `lsp`, package commands). The host compiler remains
   authoritative for the full language and diagnostics.

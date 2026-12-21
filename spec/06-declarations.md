@@ -9,13 +9,15 @@ parameters, forward references, the entry point, and the predeclared builtins.
   imports, exports, package manifests, include files, or multiple-file builds
   in M1. Every top-level function and type in the file is visible to every
   other declaration in that file, regardless of order.
-* The top level contains function definitions (`function_decl`) and user type
-  declarations (`struct_decl`, `enum_decl`). Global variables and constants are
-  not in M1 (`E0204`, §02.7). Top-level statements and expressions are not
-  allowed (`E0201`).
-* No declaration is required to be "exported"; all functions are internal to
-  the file. The only externally visible function is the entry point `main`
-  (§06.5).
+* The top level contains function/extern/drop definitions and user type
+  declarations (`struct_decl`, `enum_decl`) as well as immutable module
+  constants (`const_decl`, §06.13). Mutable global variables and non-extern
+  prototypes are still rejected (`E0204`, §02.7). Top-level statements and
+  expressions are not allowed (`E0201`).
+* No declaration is required to be "exported"; all functions, types, and
+  module constants are visible across loaded modules in the single program
+  namespace (§14.1). The only externally visible function is the entry point
+  `main` (§06.5).
 
 ## §06.2 Function definitions
 
@@ -33,10 +35,11 @@ Syntax: `Type name ( [ Type param { , Type param } ] ) Block`
   type and no overloading.
 * A function body is a block `{ ... }`. The closing `}` is not followed by a
   semicolon. A bodyless function `i32 f();` is `E0204` at the `;`.
-* Function names share one namespace with the builtin names. A function
-  declared with the name of an earlier top-level function or a builtin name is
-  `E0302` at the second occurrence of the name (for a user declaration and a
-  builtin, the user declaration is the second occurrence).
+* Function names share one namespace with the builtin names and module
+  constant names (§06.13). A function declared with the name of an earlier
+  top-level function, module constant, or builtin name is `E0302` at the
+  second occurrence of the name (for a user declaration and a builtin, the
+  user declaration is the second occurrence).
 * A function may call itself (recursion) and any other function in the file,
   including functions defined later (forward calls, §06.3). Recursion is
   unbounded statically; the runtime call-depth limit (§04.3, `R0003`) applies.
@@ -57,8 +60,12 @@ Type checking collects types and signatures before bodies:
    validate return types, names, parameter types, and parameter names
    (§03.5, §03.7). Record every function's signature and parameter list before
    checking any body.
-2. **Body pass:** traverse function bodies in source order and check each body
-   with all top-level types and signatures already visible.
+2. **Constant pass:** validate module constant types and names in source
+   order, then evaluate initializers in source order (with dependency
+   resolution and cycle detection), folding each constant to its value
+   (§06.13, §03.7).
+3. **Body pass:** traverse function bodies in source order and check each body
+   with all top-level types, signatures, and constants already visible.
 
 Therefore:
 
@@ -249,6 +256,7 @@ Rules:
 | missing `main` | `E0315` | 1:1 |
 | wrong `main` signature | `E0315` | `main` identifier |
 | global variable or bodyless/prototyped function | `E0204` | `=`/`;`/identifier per §02.7 |
+| invalid constant declaration or use | `E0352` | offending construct/type/constant/operator per §06.13 |
 | nested function | `E0204` | identifier |
 | too many parameters (>255) | `E0205` | 256th parameter's type token |
 | more than one declaration with `main` name | `E0302` | second `main` identifier (later main-signature checks do not run) |
@@ -345,3 +353,68 @@ A bodyless non-extern prototype remains `E0204`.
   and provides `Option[T]`, `Result[T, E]`, and their predicate/unwrap helpers
   (§14.2). An explicit `import prelude;` is harmless; importing the same
   module twice loads it once.
+
+## §06.13 Module constants
+
+Syntax: `const NAME : Type = expression ;` at top level (`const_decl`,
+§02.11). Constants are immutable compile-time declarations; they are not
+runtime storage and are folded into literal values at every use.
+
+* **Type:** the type is mandatory and must resolve to `bool`, `i32`, `i64`,
+  `u32`, `u64`, or `str`. Unknown names are `E0303`; `void` is `E0319`;
+  references `&T`/`&mut T` are `E0327`; any other resolved type (array,
+  struct, enum, handle) is `E0352` at the type's first token.
+* **Name:** top-level constant names share one namespace with functions and
+  builtins. A duplicate name is `E0302` at the second declaration's name token
+  (in program/source order across all loaded modules, §14.1). A local
+  declaration may shadow a constant inside its scope (§03.6).
+* **Initializer type:** `check(init, Type, E0304)` — the initializer must have
+  exactly the declared type; integer literals are range-checked with `E0317`.
+* **Allowed constant expressions:** integer/bool/string literals,
+  parenthesized expressions, references to other module constants (including
+  imported ones, regardless of declaration order), unary `-`, `!`, `~`,
+  binary `+ - * / %`, `& | ^ << >>`, comparisons `< <= > >= == !=`,
+  short-circuit logical `&& ||`, and integer/bool casts `as`. No other forms
+  are constant expressions: calls (including builtins), field access,
+  indexing, array literals, struct literals/enum constructors, borrows,
+  dereference, `?`, and `spawn` are rejected with `E0352` at the construct's
+  first token (a call reports at its callee identifier; a dereference reports
+  at `*`). String constants support literals/other constants and `==`/`!=`
+  only.
+* **Evaluation:** constants are evaluated in source order after type
+  declarations and function signatures, with recursive dependency resolution.
+  Referencing a constant that is currently being evaluated is a cycle:
+  `E0352` at the referencing identifier ("cyclic constant declaration"); self
+  reference is the same cycle (`const X: i32 = X;`). Dependency chains deeper
+  than 256 report `E0352`.
+* **Constant arithmetic:** operations follow the exact runtime semantics of
+  §04.5–§04.8, §04.12, and §04.20: signed `i32`/`i64` overflow, division or
+  modulo by zero, signed `min / -1` and `min % -1`, and out-of-range shift
+  counts are compile-time errors `E0352` at the operator (or `-`/`*`) token;
+  unsigned arithmetic wraps; bitwise/shift bit semantics and casts match
+  runtime; logical `&&`/`||` short-circuit so an unevaluated operand does not
+  trigger a trap; `==`/`!=` compare decoded string bytes byte-wise. Traps
+  never become runtime traps because evaluation happens at compile time.
+* **Use:** a constant name in value position resolves to its typed value after
+  locals are searched (§03.6); its `str` value is copied, never moved, and it
+  has no address (borrowing a constant is `E0405` at `&`; dereferencing one is
+  `E0329`; assigning one is `E0352` at the target identifier; using a constant
+  as a callee is `E0318`). Constants may be used in contracts when their type
+  is `bool` or an integer (`str` constants in contracts are `E0333`), in loop
+  clauses, conditions, arguments, initializers, struct fields, and array
+  indices exactly like literals.
+* **Representation/backends:** the program/bytecode module contains no
+  constant records; every reference is lowered to the corresponding literal
+  push (`i32`/`i64`/`u32`/`u64`, `bool`, or `str` table entry), so VM,
+  native C, reference interpreter, optimizer, analyzer, and verifier observe
+  only literals. Package interface descriptors include constant names, types,
+  and initializer source text so constant changes invalidate dependents.
+* **Visibility/modules:** constants follow the same flat namespace as all
+  other module declarations: every loaded module's constants are visible to
+  every other module (including entry and stdlib/prelude), there is no
+  `pub`/visibility modifier, and duplicate names across modules are `E0302`.
+  No mutable globals or hidden global state are introduced; mutable global
+  variables and block-scope constants remain deferred (`E0204`).
+* **Bootstrap:** module constants are outside the `spec/bootstrap.md` §19.1
+  subset; the host compiler accepts them and the self-hosted subset compiler
+  rejects them cleanly (non-zero exit/diagnostic).

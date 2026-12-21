@@ -109,7 +109,7 @@ def artifact_files(pkg: pathlib.Path) -> dict:
 
 def test_artifacts(td: pathlib.Path) -> None:
     dep = make_path_pkg(td / "art", "lib",
-                        files={"lib.agr": "i32 lib_value() {\n    return 41;\n}\n"})
+                        files={"lib.agr": "const LIB_VALUE: i32 = 41;\ni32 lib_value() {\n    return LIB_VALUE;\n}\n"})
     app = td / "art" / "app"
     write(app / "lang.toml",
           'name = "app"\nversion = "0.1.0"\nentry = "main.agr"\n'
@@ -137,6 +137,7 @@ def test_artifacts(td: pathlib.Path) -> None:
         (app / "build/release/artifacts" / f).read_text() for f in ifaces)
     check("artifact_interface_exports",
           "aegir-interface 1" in iface_txt and "export fn" in iface_txt
+          and "export const LIB_VALUE" in iface_txt
           and "export struct" not in iface_txt, iface_txt[:200])
     # layout/abi hashes present
     check("artifact_interface_hashes",
@@ -167,7 +168,7 @@ def test_artifacts(td: pathlib.Path) -> None:
     # body-only dependency change: dependent artifact key stays the same,
     # dependency gets a new content-addressed artifact.
     time.sleep(0.02)
-    write(dep / "lib.agr", "i32 lib_value() {\n    return 42;\n}\n")
+    write(dep / "lib.agr", "const LIB_VALUE: i32 = 41;\ni32 lib_value() {\n    return 42;\n}\n")
     r = run([LANG, "update"], cwd=app)
     r = run([LANG, "build", "-j2"], cwd=app)
     check("artifact_body_change_build", r.returncode == 0, r.stderr)
@@ -192,7 +193,7 @@ def test_artifacts(td: pathlib.Path) -> None:
     check("artifact_corrupt_repaired", sha(irp) == expected)
 
     # interface change changes dependent artifact key
-    write(dep / "lib.agr", "i64 lib_value() {\n    return 9 as i64;\n}\n")
+    write(dep / "lib.agr", "const LIB_VALUE: i64 = 41;\ni64 lib_value() {\n    return LIB_VALUE;\n}\n")
     write(app / "main.agr",
           'import lib;\n\ni32 main() {\n    print_i64(lib_value());\n'
           '    print_nl();\n    return 0;\n}\n')
@@ -203,6 +204,19 @@ def test_artifacts(td: pathlib.Path) -> None:
     new_app_irs = [k for k in arts4 if k.startswith("packages/app/") and k.endswith(".ir")]
     check("artifact_iface_dependent_new_key",
           len(new_app_irs) == 2, str(new_app_irs))
+
+    # constant value change invalidates the dependent interface/artifact
+    write(dep / "lib.agr",
+          "const LIB_VALUE: i64 = 40;\ni64 lib_value() {\n    return LIB_VALUE;\n}\n")
+    r = run([LANG, "update"], cwd=app)
+    r = run([LANG, "build"], cwd=app)
+    check("artifact_const_change_build", r.returncode == 0, r.stderr)
+    arts_const = artifact_files(app)
+    const_app_irs = [k for k in arts_const if k.startswith("packages/app/") and k.endswith(".ir")]
+    check("artifact_const_dependent_new_key", len(const_app_irs) == 3,
+          str(const_app_irs))
+    out = run([str(app / "build/release/main")])
+    check("artifact_const_output", out.stdout == "40\n", out.stdout)
 
     # flags/features invalidation
     r = run([LANG, "build", "--no-check-elision"], cwd=app)

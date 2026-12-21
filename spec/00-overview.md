@@ -90,12 +90,13 @@ in RFC 2119.
    arithmetic either has a defined result or traps. There is no implicit
    numeric conversion, no truthiness, no `null`, no garbage collector, and no
    undefined behavior in well-typed programs.
-3. **Small, machine-checkable surface.** M5 plus production safety has 33 keywords, 10 built-in type
+3. **Small, machine-checkable surface.** M5 plus production safety and deferred
+   declarations has 34 keywords, 10 built-in type
    keywords (plus predeclared `Thread`/`buf` identifiers and prelude
    `Option`/`Result`), structs/enums (generic and nested), fixed arrays,
    references (parameters, lexically scoped locals, and non-escaping returns),
-   41 runtime builtins, 66 compile-time diagnostic
-   codes, 14 runtime trap codes, and 8 lint warning codes
+   module-scope compile-time constants, 41 runtime builtins, 67 compile-time
+   diagnostic codes, 14 runtime trap codes, and 8 lint warning codes
    (`spec/diagnostics.md`), governed by `spec/budgets.toml`.
 4. **Fast feedback for agents and tools.** Diagnostics are stable, code-tagged,
    single-line-header plus caret-rendered, and deterministic, with versioned
@@ -204,7 +205,7 @@ remain deferred here.
 | Area | Deferred items |
 |---|---|
 | Control flow | `loop`, `do`/`while`, labeled `break`/`continue`, `goto`, `defer`, match as an expression, wildcard/bool/integer patterns, match guards, `for` contracts/labels |
-| Declarations | global variables, constants, non-extern function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal |
+| Declarations | mutable global variables, non-extern function prototypes, block-scope constants, function pointers, nested functions, overloading, default/variadic parameters, type aliases, methods/traits, C callbacks/exports, full-language self-hosting/host removal (immutable module-scope `const NAME: Type = expr;` declarations are accepted, §06.13) |
 | Types | floats (`f32`/`f64`), `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, string indexing/ordering comparisons, reference fields/payloads and storing references in aggregates, generic channel/mutex/atomic payloads, recursive-by-value aggregates, trait/interface constraints on type parameters |
 | Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, string operators outside the builtin primitives, lambdas/closures (bitwise and shift operators are accepted in §04.20) |
 | Memory/FFI | RC/Arc, allocators as language syntax, `defer`, GC (never in the default model), escaping references, reference fields/payloads and storing references in aggregates, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals and non-escaping reference returns from reference parameters are accepted with E0408 lifetime diagnostics) |
@@ -212,12 +213,13 @@ remain deferred here.
 | Errors/verification | exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification (`Result` `?` propagation is accepted) |
 | Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, distributed/remote caches/full-language self-hosting/host-compiler removal, hosted registry protocol/module privacy, formatter config files/additional editor packages (separate per-package artifacts, monomorphization cache, git/registry source fetch, semver solving, and signed release metadata are accepted in production-track Phase 3) |
 
-Reserved words for deferred features are not added in M5; only the 33 keywords
-in §01.5 are reserved (M4 appended `import` and `for`; production safety adds
-`drop` and `unchecked`). New
-diagnostic codes append after E0346 (M5 adds `E0347`), traps after R0013 (none
-in M5), and lint warnings after W0199 (M5 adds `W0200`); existing codes keep
-their meaning. M5 adds the five file/argument builtins listed in §03.2.
+Reserved words for remaining deferred features are not added; only the 34
+keywords in §01.5 are reserved (M4 appended `import` and `for`; production
+safety adds `drop` and `unchecked`; module constants append `const`). New
+diagnostic codes append after E0346 (M5 adds `E0347`; module constants add
+`E0352`), traps after R0013 (none in M5), and lint warnings after W0199 (M5
+adds `W0200`); existing codes keep their meaning. M5 adds the five
+file/argument builtins listed in §03.2.
 
 ## §00.7 Document map
 

@@ -1,0 +1,7 @@
+// test: e0352_const_overflow
+// expect-error: E0352
+// expect-error-span: 4:27-4:28
+const X: i32 = 2147483647 + 1;
+i32 main() {
+    return 0;
+}

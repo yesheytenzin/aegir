@@ -853,6 +853,35 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             free(name);
             free(b.data);
         }
+        for (k = 0; k < p->nconsts; k++) {
+            ConstDecl *cd = p->consts[k];
+            ABuf b;
+            char *name;
+            size_t qi;
+            size_t off = cd->init != NULL ? cd->init->span.offset : 0;
+            size_t len = cd->init != NULL ? cd->init->span.len : 0;
+            memset(&b, 0, sizeof(b));
+            ab_add(&b, cd->name.data, cd->name.len);
+            ab_puts(&b, " : ");
+            canon_typeref(&cd->type, &b);
+            ab_puts(&b, " = ");
+            if (off <= units[i].src.len && len <= units[i].src.len - off) {
+                for (qi = 0; qi < len; qi++) {
+                    unsigned char ch = units[i].src.data[off + qi];
+                    if (ch == '\n' || ch == '\r' || ch == '\t') {
+                        ab_puts(&b, " ");
+                    } else {
+                        char cch = (char)ch;
+                        ab_add(&b, &cch, 1u);
+                    }
+                }
+            }
+            name = a_strndup(cd->name.data, cd->name.len);
+            el_add(&exports, "const", name, b.data != NULL ? b.data : "",
+                   "");
+            free(name);
+            free(b.data);
+        }
         for (k = 0; k < p->nfuncs; k++) {
             FunctionDecl *fn = p->funcs[k];
             ABuf b;

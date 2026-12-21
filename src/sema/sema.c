@@ -138,7 +138,18 @@ typedef struct Sema {
     } binds[32];
     size_t nbind;
     size_t inst_depth;
+    bool const_mode;
+    uint32_t const_depth;
 } Sema;
+
+typedef struct ConstValue {
+    ConstKind kind;
+    TypeId type;
+    uint64_t bits;
+    bool b;
+    const uint8_t *str;
+    size_t str_len;
+} ConstValue;
 
 typedef enum STypeKind {
     SK_REAL = 0,
@@ -1548,6 +1559,31 @@ static FunctionDecl *function_template_lookup(const Sema *s, Ident name) {
     return NULL;
 }
 
+static ConstDecl *const_lookup(const Sema *s, Ident name) {
+    size_t i;
+    for (i = 0; i < s->prog->nconsts; i++) {
+        ConstDecl *cd = s->prog->consts[i];
+        if (ident_eq(cd->name, name)) {
+            return cd;
+        }
+    }
+    return NULL;
+}
+
+static bool const_name_exists_before(const Sema *s, Ident name, size_t off) {
+    size_t i;
+    for (i = 0; i < s->prog->nconsts; i++) {
+        ConstDecl *cd = s->prog->consts[i];
+        if (cd->name_offset < off && ident_eq(cd->name, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool eval_const_decl(Sema *s, ConstDecl *cd);
+static bool resolve_const_ref(Sema *s, Expr *e, ConstDecl *cd);
+
 static void sema_push_function(Sema *s, FunctionDecl *fn) {
     if (s->prog->nfuncs == s->prog->funcs_cap) {
         size_t new_cap = s->prog->funcs_cap == 0 ? 8 : s->prog->funcs_cap * 2;
@@ -2676,7 +2712,10 @@ static bool synth_borrow(Sema *s, Expr *e, SType *out) {
         return false;
     }
     if (!lookup_local(s, op->u.var.name, &ty, &slot)) {
-        if (function_name_any(s, op->u.var.name)) {
+        if (const_lookup(s, op->u.var.name) != NULL) {
+            diag_set(s->diag, E0405, e->u.borrow.amp_offset,
+                     "cannot borrow a constant");
+        } else if (function_name_any(s, op->u.var.name)) {
             diag_set(s->diag, E0316, op->u.var.name.offset, NULL);
         } else {
             diag_set(s->diag, E0301, op->u.var.name.offset, NULL);
@@ -2903,7 +2942,9 @@ static bool synth_unary(Sema *s, Expr *e, SType *out) {
         }
         if (op->kind == EX_VAR) {
             if (!lookup_local(s, op->u.var.name, &ty, &slot)) {
-                if (function_name_any(s, op->u.var.name)) {
+                if (const_lookup(s, op->u.var.name) != NULL) {
+                    diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
+                } else if (function_name_any(s, op->u.var.name)) {
                     diag_set(s->diag, E0316, op->u.var.name.offset, NULL);
                 } else {
                     diag_set(s->diag, E0301, op->u.var.name.offset, NULL);
@@ -3104,6 +3145,34 @@ static bool synth_try(Sema *s, Expr *e, SType *out) {
 }
 
 static bool synth(Sema *s, Expr *e, SType *out) {
+    if (s->const_mode) {
+        switch (e->kind) {
+        case EX_CALL:
+            diag_set(s->diag, E0352, e->u.call.callee.offset,
+                     "function calls are not allowed in constant initializers");
+            return false;
+        case EX_FIELD:
+        case EX_VARIANT:
+        case EX_STRUCT_LIT:
+        case EX_BORROW:
+        case EX_SPAWN:
+        case EX_INDEX:
+        case EX_ARRAY_LIT:
+        case EX_TRY:
+            diag_set(s->diag, E0352, e->span.offset,
+                     "expression is not a compile-time constant");
+            return false;
+        case EX_UNARY:
+            if (e->u.unary.op == UNARY_DEREF) {
+                diag_set(s->diag, E0352, e->u.unary.op_offset,
+                         "dereference is not a compile-time constant");
+                return false;
+            }
+            break;
+        default:
+            break;
+        }
+    }
     switch (e->kind) {
     case EX_INT:
         *out = make_intlit(false, e->u.int_lit.value, e->span.offset);
@@ -3135,6 +3204,16 @@ static bool synth(Sema *s, Expr *e, SType *out) {
             set_real(e, ty);
             *out = make_real(ty);
             return true;
+        }
+        {
+            ConstDecl *cd = const_lookup(s, e->u.var.name);
+            if (cd != NULL) {
+                if (!resolve_const_ref(s, e, cd)) {
+                    return false;
+                }
+                *out = make_real(cd->type_id);
+                return true;
+            }
         }
         if (function_name_any(s, e->u.var.name)) {
             diag_set(s->diag, E0316, e->u.var.name.offset, NULL);
@@ -3202,6 +3281,632 @@ static bool synth(Sema *s, Expr *e, SType *out) {
     }
     internal_error_fatal("unknown expression kind");
     return false;
+}
+
+static uint64_t const_mask(TypeId t) {
+    return (t == TID_I32 || t == TID_U32) ? UINT64_C(0xFFFFFFFF) : UINT64_MAX;
+}
+
+static bool const_signed(TypeId t) {
+    return t == TID_I32 || t == TID_I64;
+}
+
+static uint64_t const_i64_bits(int64_t v) {
+    uint64_t u;
+    memcpy(&u, &v, sizeof(u));
+    return u;
+}
+
+static int64_t const_bits_i64(uint64_t bits) {
+    int64_t v;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+static int64_t const_signed_value(TypeId t, uint64_t bits) {
+    if (t == TID_I32) {
+        uint32_t u = (uint32_t)(bits & UINT64_C(0xFFFFFFFF));
+        int32_t s;
+        memcpy(&s, &u, sizeof(s));
+        return (int64_t)s;
+    }
+    return const_bits_i64(bits);
+}
+
+static uint64_t const_unsigned_value(TypeId t, uint64_t bits) {
+    return bits & const_mask(t);
+}
+
+static void const_set_int(ConstValue *out, TypeId t, uint64_t bits) {
+    out->kind = CONST_INT;
+    out->type = t;
+    out->bits = bits & const_mask(t);
+    out->b = false;
+    out->str = NULL;
+    out->str_len = 0;
+}
+
+static void const_set_bool(ConstValue *out, bool value) {
+    out->kind = CONST_BOOL;
+    out->type = TID_BOOL;
+    out->bits = 0;
+    out->b = value;
+    out->str = NULL;
+    out->str_len = 0;
+}
+
+static bool checked_add_i64(int64_t a, int64_t b, int64_t *out) {
+    if (b > 0 && a > INT64_MAX - b) {
+        return false;
+    }
+    if (b < 0 && a < INT64_MIN - b) {
+        return false;
+    }
+    *out = a + b;
+    return true;
+}
+
+static bool checked_sub_i64(int64_t a, int64_t b, int64_t *out) {
+    if (b < 0 && a > INT64_MAX + b) {
+        return false;
+    }
+    if (b > 0 && a < INT64_MIN + b) {
+        return false;
+    }
+    *out = a - b;
+    return true;
+}
+
+static bool checked_mul_i64(int64_t a, int64_t b, int64_t *out) {
+    bool neg;
+    uint64_t ua;
+    uint64_t ub;
+    uint64_t limit;
+    uint64_t um;
+    if (a == 0 || b == 0) {
+        *out = 0;
+        return true;
+    }
+    neg = (a < 0) != (b < 0);
+    ua = a < 0 ? (uint64_t)(-(a + 1)) + 1u : (uint64_t)a;
+    ub = b < 0 ? (uint64_t)(-(b + 1)) + 1u : (uint64_t)b;
+    limit = neg ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
+    if (ub > limit / ua) {
+        return false;
+    }
+    um = ua * ub;
+    if (neg) {
+        if (um == (uint64_t)INT64_MAX + 1u) {
+            *out = INT64_MIN;
+        } else {
+            *out = -(int64_t)um;
+        }
+    } else {
+        *out = (int64_t)um;
+    }
+    return true;
+}
+
+static bool const_eval_binary(Sema *s, BinOp op, size_t off,
+                              const ConstValue *a, const ConstValue *b,
+                              ConstValue *out) {
+    uint64_t mask;
+    TypeId t;
+    memset(out, 0, sizeof(*out));
+    if (op == BIN_AND || op == BIN_OR) {
+        if (a->kind != CONST_BOOL || b->kind != CONST_BOOL) {
+            diag_set(s->diag, E0352, off,
+                     "invalid constant logical operation");
+            return false;
+        }
+        if (op == BIN_AND) {
+            const_set_bool(out, a->b && b->b);
+        } else {
+            const_set_bool(out, a->b || b->b);
+        }
+        return true;
+    }
+    if (op == BIN_EQ || op == BIN_NE || op == BIN_LT || op == BIN_LE ||
+        op == BIN_GT || op == BIN_GE) {
+        if (a->kind == CONST_BOOL && b->kind == CONST_BOOL &&
+            (op == BIN_EQ || op == BIN_NE)) {
+            bool eq = a->b == b->b;
+            const_set_bool(out, op == BIN_EQ ? eq : !eq);
+            return true;
+        }
+        if (a->kind == CONST_STR && b->kind == CONST_STR &&
+            (op == BIN_EQ || op == BIN_NE)) {
+            bool eq = a->str_len == b->str_len &&
+                      (a->str_len == 0 ||
+                       memcmp(a->str, b->str, a->str_len) == 0);
+            const_set_bool(out, op == BIN_EQ ? eq : !eq);
+            return true;
+        }
+        if (a->kind != CONST_INT || b->kind != CONST_INT) {
+            diag_set(s->diag, E0352, off,
+                     "invalid constant comparison");
+            return false;
+        }
+        if (const_signed(a->type)) {
+            int64_t x = const_signed_value(a->type, a->bits);
+            int64_t y = const_signed_value(b->type, b->bits);
+            switch (op) {
+            case BIN_EQ: const_set_bool(out, x == y); break;
+            case BIN_NE: const_set_bool(out, x != y); break;
+            case BIN_LT: const_set_bool(out, x < y); break;
+            case BIN_LE: const_set_bool(out, x <= y); break;
+            case BIN_GT: const_set_bool(out, x > y); break;
+            default: const_set_bool(out, x >= y); break;
+            }
+        } else {
+            uint64_t x = const_unsigned_value(a->type, a->bits);
+            uint64_t y = const_unsigned_value(b->type, b->bits);
+            switch (op) {
+            case BIN_EQ: const_set_bool(out, x == y); break;
+            case BIN_NE: const_set_bool(out, x != y); break;
+            case BIN_LT: const_set_bool(out, x < y); break;
+            case BIN_LE: const_set_bool(out, x <= y); break;
+            case BIN_GT: const_set_bool(out, x > y); break;
+            default: const_set_bool(out, x >= y); break;
+            }
+        }
+        return true;
+    }
+    if (a->kind != CONST_INT || b->kind != CONST_INT) {
+        diag_set(s->diag, E0352, off,
+                 "invalid constant arithmetic operation");
+        return false;
+    }
+    t = a->type;
+    mask = const_mask(t);
+    if (op == BIN_BITAND || op == BIN_BITOR || op == BIN_BITXOR) {
+        uint64_t x = a->bits & mask;
+        uint64_t y = b->bits & mask;
+        uint64_t r = 0;
+        if (op == BIN_BITAND) {
+            r = x & y;
+        } else if (op == BIN_BITOR) {
+            r = x | y;
+        } else {
+            r = x ^ y;
+        }
+        const_set_int(out, t, r);
+        return true;
+    }
+    if (op == BIN_SHL || op == BIN_SHR) {
+        unsigned width = (t == TID_I32 || t == TID_U32) ? 32u : 64u;
+        uint64_t count;
+        if (const_signed(t)) {
+            int64_t k = const_signed_value(t, b->bits);
+            if (k < 0 || k >= (int64_t)width) {
+                diag_set(s->diag, E0352, off,
+                         "constant shift count out of range");
+                return false;
+            }
+            count = (uint64_t)k;
+        } else {
+            count = b->bits & mask;
+            if (count >= (uint64_t)width) {
+                diag_set(s->diag, E0352, off,
+                         "constant shift count out of range");
+                return false;
+            }
+        }
+        if (op == BIN_SHL) {
+            const_set_int(out, t, (a->bits << count) & mask);
+            return true;
+        }
+        if (const_signed(t)) {
+            int64_t x = const_signed_value(t, a->bits);
+            uint64_t rbits;
+            if (x >= 0) {
+                rbits = ((uint64_t)x >> count) & mask;
+            } else {
+                uint64_t mag = (uint64_t)(-(x + 1)) + 1u;
+                uint64_t shifted = mag >> count;
+                if (count > 0 &&
+                    (mag & ((UINT64_C(1) << count) - 1u)) != 0) {
+                    shifted += 1u;
+                }
+                rbits = (UINT64_C(0) - shifted) & mask;
+            }
+            const_set_int(out, t, rbits);
+            return true;
+        }
+        const_set_int(out, t, ((a->bits & mask) >> count) & mask);
+        return true;
+    }
+    if (const_signed(t)) {
+        int64_t x = const_signed_value(t, a->bits);
+        int64_t y = const_signed_value(t, b->bits);
+        int64_t lo = (t == TID_I32) ? (int64_t)INT32_MIN : INT64_MIN;
+        int64_t hi = (t == TID_I32) ? (int64_t)INT32_MAX : INT64_MAX;
+        int64_t r = 0;
+        switch (op) {
+        case BIN_ADD:
+            if (t == TID_I32) {
+                r = x + y;
+                if (r < lo || r > hi) {
+                    diag_set(s->diag, E0352, off,
+                             "constant expression overflows");
+                    return false;
+                }
+            } else if (!checked_add_i64(x, y, &r)) {
+                diag_set(s->diag, E0352, off,
+                         "constant expression overflows");
+                return false;
+            }
+            break;
+        case BIN_SUB:
+            if (t == TID_I32) {
+                r = x - y;
+                if (r < lo || r > hi) {
+                    diag_set(s->diag, E0352, off,
+                             "constant expression overflows");
+                    return false;
+                }
+            } else if (!checked_sub_i64(x, y, &r)) {
+                diag_set(s->diag, E0352, off,
+                         "constant expression overflows");
+                return false;
+            }
+            break;
+        case BIN_MUL:
+            if (t == TID_I32) {
+                r = x * y;
+                if (r < lo || r > hi) {
+                    diag_set(s->diag, E0352, off,
+                             "constant expression overflows");
+                    return false;
+                }
+            } else if (!checked_mul_i64(x, y, &r)) {
+                diag_set(s->diag, E0352, off,
+                         "constant expression overflows");
+                return false;
+            }
+            break;
+        case BIN_DIV:
+            if (y == 0) {
+                diag_set(s->diag, E0352, off,
+                         "constant division by zero");
+                return false;
+            }
+            if (x == lo && y == -1) {
+                diag_set(s->diag, E0352, off,
+                         "constant expression overflows");
+                return false;
+            }
+            r = x / y;
+            break;
+        case BIN_MOD:
+            if (y == 0) {
+                diag_set(s->diag, E0352, off,
+                         "constant modulo by zero");
+                return false;
+            }
+            if (x == lo && y == -1) {
+                diag_set(s->diag, E0352, off,
+                         "constant expression overflows");
+                return false;
+            }
+            r = x % y;
+            break;
+        default:
+            internal_error_fatal("invalid constant binary operator");
+            return false;
+        }
+        const_set_int(out, t, const_i64_bits(r));
+        return true;
+    }
+    {
+        uint64_t x = a->bits & mask;
+        uint64_t y = b->bits & mask;
+        uint64_t r;
+        switch (op) {
+        case BIN_ADD: r = x + y; break;
+        case BIN_SUB: r = x - y; break;
+        case BIN_MUL: r = x * y; break;
+        case BIN_DIV:
+            if (y == 0) {
+                diag_set(s->diag, E0352, off,
+                         "constant division by zero");
+                return false;
+            }
+            r = x / y;
+            break;
+        case BIN_MOD:
+            if (y == 0) {
+                diag_set(s->diag, E0352, off,
+                         "constant modulo by zero");
+                return false;
+            }
+            r = x % y;
+            break;
+        default:
+            internal_error_fatal("invalid constant binary operator");
+            return false;
+        }
+        const_set_int(out, t, r);
+        return true;
+    }
+}
+
+static bool const_eval_expr(Sema *s, const Expr *e, ConstValue *out) {
+    memset(out, 0, sizeof(*out));
+    if (e->has_int_const) {
+        TypeId t = e->resolved_type;
+        uint64_t bits;
+        if (const_signed(t)) {
+            if (e->int_const_neg) {
+                if (e->int_const_mag == (uint64_t)INT64_MAX + 1u) {
+                    bits = (uint64_t)INT64_MAX + 1u;
+                } else {
+                    bits = const_i64_bits(-(int64_t)e->int_const_mag);
+                }
+            } else {
+                bits = const_i64_bits((int64_t)e->int_const_mag);
+            }
+        } else {
+            bits = e->int_const_mag;
+        }
+        const_set_int(out, t, bits);
+        return true;
+    }
+    switch (e->kind) {
+    case EX_INT:
+        const_set_int(out, e->resolved_type, e->u.int_lit.value);
+        return true;
+    case EX_BOOL:
+        const_set_bool(out, e->u.bool_lit.value);
+        return true;
+    case EX_STR:
+        out->kind = CONST_STR;
+        out->type = TID_STR;
+        out->str = e->u.str_lit.data;
+        out->str_len = e->u.str_lit.len;
+        return true;
+    case EX_VAR:
+        if (!e->is_const) {
+            diag_set(s->diag, E0352, e->u.var.name.offset,
+                     "expression is not a compile-time constant");
+            return false;
+        }
+        if (e->const_kind == CONST_BOOL) {
+            const_set_bool(out, e->const_bool);
+            return true;
+        }
+        if (e->const_kind == CONST_STR) {
+            out->kind = CONST_STR;
+            out->type = TID_STR;
+            out->str = e->const_str_data;
+            out->str_len = e->const_str_len;
+            return true;
+        }
+        diag_set(s->diag, E0352, e->u.var.name.offset,
+                 "expression is not a compile-time constant");
+        return false;
+    case EX_GROUP:
+        return const_eval_expr(s, e->u.group.inner, out);
+    case EX_UNARY: {
+        ConstValue in;
+        TypeId t = e->resolved_type;
+        if (!const_eval_expr(s, e->u.unary.operand, &in)) {
+            return false;
+        }
+        if (e->u.unary.op == UNARY_NEG) {
+            int64_t x = const_signed_value(t, in.bits);
+            int64_t lo = (t == TID_I32) ? (int64_t)INT32_MIN : INT64_MIN;
+            if (x == lo) {
+                diag_set(s->diag, E0352, e->u.unary.op_offset,
+                         "constant expression overflows");
+                return false;
+            }
+            const_set_int(out, t, const_i64_bits(-x));
+            return true;
+        }
+        if (e->u.unary.op == UNARY_NOT) {
+            const_set_bool(out, !in.b);
+            return true;
+        }
+        if (e->u.unary.op == UNARY_BITNOT) {
+            const_set_int(out, t, ~in.bits);
+            return true;
+        }
+        diag_set(s->diag, E0352, e->u.unary.op_offset,
+                 "expression is not a compile-time constant");
+        return false;
+    }
+    case EX_CHAIN: {
+        ConstValue cur;
+        size_t i;
+        bool logical;
+        if (!const_eval_expr(s, e->u.chain.first, &cur)) {
+            return false;
+        }
+        logical = e->u.chain.count > 0 &&
+                  (e->u.chain.ops[0].op == BIN_AND ||
+                   e->u.chain.ops[0].op == BIN_OR);
+        for (i = 0; i < e->u.chain.count; i++) {
+            BinOp op = e->u.chain.ops[i].op;
+            size_t off = e->u.chain.ops[i].offset;
+            ConstValue rhs;
+            ConstValue next;
+            if (logical) {
+                if (op == BIN_AND && cur.kind == CONST_BOOL && !cur.b) {
+                    *out = cur;
+                    return true;
+                }
+                if (op == BIN_OR && cur.kind == CONST_BOOL && cur.b) {
+                    *out = cur;
+                    return true;
+                }
+            }
+            if (!const_eval_expr(s, e->u.chain.rest[i], &rhs)) {
+                return false;
+            }
+            if (!const_eval_binary(s, op, off, &cur, &rhs, &next)) {
+                return false;
+            }
+            cur = next;
+        }
+        *out = cur;
+        return true;
+    }
+    case EX_CAST: {
+        ConstValue in;
+        TypeId dst = e->u.cast.type.resolved;
+        uint64_t raw;
+        if (!const_eval_expr(s, e->u.cast.operand, &in)) {
+            return false;
+        }
+        if (in.kind == CONST_BOOL) {
+            raw = in.b ? 1u : 0u;
+        } else if (in.kind == CONST_INT) {
+            if (const_signed(in.type)) {
+                raw = const_i64_bits(const_signed_value(in.type, in.bits));
+            } else {
+                raw = const_unsigned_value(in.type, in.bits);
+            }
+        } else {
+            diag_set(s->diag, E0352, e->u.cast.as_offset,
+                     "invalid constant cast");
+            return false;
+        }
+        const_set_int(out, dst, raw);
+        return true;
+    }
+    default:
+        diag_set(s->diag, E0352, e->span.offset,
+                 "expression is not a compile-time constant");
+        return false;
+    }
+}
+
+static void const_store_decl(ConstDecl *cd, const ConstValue *v) {
+    cd->value_kind = v->kind;
+    cd->type_id = v->type;
+    if (v->kind == CONST_INT) {
+        if (const_signed(v->type)) {
+            int64_t x = const_signed_value(v->type, v->bits);
+            if (x < 0) {
+                cd->int_neg = true;
+                cd->int_mag = (uint64_t)(-(x + 1)) + 1u;
+            } else {
+                cd->int_neg = false;
+                cd->int_mag = (uint64_t)x;
+            }
+        } else {
+            cd->int_neg = false;
+            cd->int_mag = const_unsigned_value(v->type, v->bits);
+        }
+    } else if (v->kind == CONST_BOOL) {
+        cd->bool_value = v->b;
+    } else {
+        cd->str_data = v->str;
+        cd->str_len = v->str_len;
+    }
+}
+
+static bool eval_const_decl(Sema *s, ConstDecl *cd) {
+    ConstValue val;
+    bool old_mode;
+    if (cd->eval_state == 2) {
+        return true;
+    }
+    if (cd->eval_state == 1) {
+        diag_set(s->diag, E0352, cd->name_offset,
+                 "cyclic constant declaration");
+        return false;
+    }
+    if (s->const_depth >= 256u) {
+        diag_set(s->diag, E0352, cd->name_offset,
+                 "constant dependency depth exceeded");
+        return false;
+    }
+    cd->eval_state = 1;
+    old_mode = s->const_mode;
+    s->const_mode = true;
+    s->const_depth++;
+    if (!check_expr(s, cd->init, cd->type_id, E0304, SIZE_MAX) ||
+        !const_eval_expr(s, cd->init, &val)) {
+        s->const_depth--;
+        s->const_mode = old_mode;
+        return false;
+    }
+    s->const_depth--;
+    s->const_mode = old_mode;
+    const_store_decl(cd, &val);
+    cd->eval_state = 2;
+    return true;
+}
+
+static bool resolve_const_ref(Sema *s, Expr *e, ConstDecl *cd) {
+    if (cd->eval_state == 1) {
+        diag_set(s->diag, E0352, e->u.var.name.offset,
+                 "cyclic constant declaration");
+        return false;
+    }
+    if (cd->eval_state == 0 && !eval_const_decl(s, cd)) {
+        return false;
+    }
+    if (cd->eval_state != 2) {
+        diag_set(s->diag, E0352, e->u.var.name.offset,
+                 "constant is not available");
+        return false;
+    }
+    e->is_const = true;
+    e->const_kind = cd->value_kind;
+    e->resolved_type = cd->type_id;
+    if (cd->value_kind == CONST_INT) {
+        e->has_int_const = true;
+        e->int_const_neg = cd->int_neg;
+        e->int_const_mag = cd->int_mag;
+    } else if (cd->value_kind == CONST_BOOL) {
+        e->const_bool = cd->bool_value;
+    } else {
+        e->const_str_data = cd->str_data;
+        e->const_str_len = cd->str_len;
+    }
+    return true;
+}
+
+static bool const_pass(Sema *s) {
+    size_t i;
+    for (i = 0; i < s->prog->nconsts; i++) {
+        ConstDecl *cd = s->prog->consts[i];
+        TypeKind k;
+        size_t j;
+        if (!resolve_type(s, &cd->type, false)) {
+            return false;
+        }
+        k = type_kind(s, cd->type.resolved);
+        if (k == TY_VOID) {
+            diag_set(s->diag, E0319, cd->type.span.offset, NULL);
+            return false;
+        }
+        if (!(k == TY_BOOL || typekind_is_integer(k) || k == TY_STR)) {
+            diag_set(s->diag, E0352, cd->type.span.offset,
+                     "constant type must be bool, integer, or str");
+            return false;
+        }
+        cd->type_id = cd->type.resolved;
+        if (function_name_any(s, cd->name)) {
+            diag_set(s->diag, E0302, cd->name_offset, NULL);
+            return false;
+        }
+        for (j = 0; j < i; j++) {
+            if (ident_eq(s->prog->consts[j]->name, cd->name)) {
+                diag_set(s->diag, E0302, cd->name_offset, NULL);
+                return false;
+            }
+        }
+    }
+    for (i = 0; i < s->prog->nconsts; i++) {
+        if (!eval_const_decl(s, s->prog->consts[i])) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool guarantees_return(const Stmt *st) {
@@ -3310,6 +4015,17 @@ static bool contract_prewalk(Sema *s, FunctionDecl *fn, Expr *e,
                 return false;
             }
             return true;
+        }
+        {
+            ConstDecl *cd = const_lookup(s, e->u.var.name);
+            if (cd != NULL) {
+                if (!contract_type_ok(s, cd->type_id)) {
+                    diag_set(s->diag, E0333, e->span.offset,
+                             "contract expressions support only bool and integer values");
+                    return false;
+                }
+                return true;
+            }
         }
         if (function_clause && fn != NULL) {
             for (pi = 0; pi < fn->nparams; pi++) {
@@ -3572,7 +4288,10 @@ static bool check_var_for_target(Sema *s, Expr *var, TypeId *out_type,
         internal_error_fatal("bad lvalue base expression");
     }
     if (!lookup_local(s, var->u.var.name, &ty, &slot)) {
-        if (function_name_any(s, var->u.var.name)) {
+        if (const_lookup(s, var->u.var.name) != NULL) {
+            diag_set(s->diag, E0352, var->u.var.name.offset,
+                     "cannot assign to constant");
+        } else if (function_name_any(s, var->u.var.name)) {
             diag_set(s->diag, E0316, var->u.var.name.offset, NULL);
         } else {
             diag_set(s->diag, E0310, var->u.var.name.offset, NULL);
@@ -4296,7 +5015,8 @@ static bool signature_pass(Sema *s) {
         FunctionDecl *fn = s->prog->funcs[i];
         size_t pi;
         if (fn->is_template) {
-            if (function_name_exists(s, fn->name, i)) {
+            if (function_name_exists(s, fn->name, i) ||
+                const_name_exists_before(s, fn->name, fn->name_offset)) {
                 diag_set(s->diag, E0302, fn->name_offset, NULL);
                 return false;
             }
@@ -4335,7 +5055,8 @@ static bool signature_pass(Sema *s) {
                          NULL);
                 return false;
             }
-            if (function_name_exists(s, fn->name, i)) {
+            if (function_name_exists(s, fn->name, i) ||
+                const_name_exists_before(s, fn->name, fn->name_offset)) {
                 diag_set(s->diag, E0302, fn->name_offset, NULL);
                 return false;
             }
@@ -4376,7 +5097,9 @@ static bool signature_pass(Sema *s) {
             return false;
         }
         fn->ret_type_id = fn->ret_type.resolved;
-        if (!fn->is_drop && function_name_exists(s, fn->name, i)) {
+        if ((!fn->is_drop && function_name_exists(s, fn->name, i)) ||
+            (!fn->is_drop &&
+             const_name_exists_before(s, fn->name, fn->name_offset))) {
             diag_set(s->diag, E0302, fn->name_offset, NULL);
             return false;
         }
@@ -4620,6 +5343,9 @@ static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
         return false;
     }
     if (!signature_pass(&s)) {
+        return false;
+    }
+    if (!const_pass(&s)) {
         return false;
     }
     if (!drop_restrictions_check(&s)) {

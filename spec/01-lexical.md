@@ -102,7 +102,7 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier.
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **33 keywords** are reserved and MUST NOT be used as identifiers:
+The following **34 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
@@ -112,7 +112,7 @@ The following **33 keywords** are reserved and MUST NOT be used as identifiers:
 | `struct` `enum` `match` `mut` `as` |
 | `extern` `spawn` |
 | `requires` `ensures` `invariant` `decreases` |
-| `import` |
+| `import` `const` |
 | `drop` `unchecked` |
 
 Notes:
@@ -143,6 +143,9 @@ Notes:
   block `unchecked "annotation" { ... }` (§05.14, §07.11). Both are reserved
   in all positions; identifiers named `drop` or `unchecked` from earlier
   milestones are renamed (see `docs/guide/migration/0.6.0-m6.md`).
+* `const` begins a module-scope compile-time constant declaration
+  `const NAME: Type = expr;` (§02.11, §06.13). It is reserved in all
+  positions; `const` inside a block is `E0204`.
 * `Thread` and `buf` are **predeclared type names** (identifiers resolved in
   the type namespace, not keywords, §03.13, §03.17). A user `struct`/`enum`
   named `Thread` or `buf` is `E0302`. They remain usable as value/function/
@@ -153,7 +156,7 @@ Notes:
   identifiers, not keywords. They are predeclared function names (§06.6).
   `Option` and `Result` are generic enums provided in source form by the
   auto-imported `prelude` module (§14.2, §18.1).
-* No other words are reserved in M4. Word-like tokens such as `loop`,
+* No other words are reserved. Word-like tokens such as `loop`,
   `func`, `let`, `int`, or `null` lex as identifiers and are rejected only by
   the grammar or type checker where they appear (for example `int x = 1;`
   parses with type identifier `int` and reports `E0303`; `let x = 1;`

@@ -1,0 +1,7 @@
+// test: e0327_const_ref
+// expect-error: E0327
+// expect-error-span: 4:10-4:11
+const X: &i32 = 1;
+i32 main() {
+    return 0;
+}

@@ -210,6 +210,7 @@ base_message() {
         E0349) echo "invalid drop declaration" ;;
         E0350) echo "invalid unchecked boundary" ;;
         E0351) echo "invalid attribute or layout" ;;
+        E0352) echo "invalid constant declaration or use" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;

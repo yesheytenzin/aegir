@@ -1,0 +1,8 @@
+// test: e0302_const_duplicate
+// expect-error: E0302
+// expect-error-span: 5:7-5:10
+const DUP: i32 = 1;
+const DUP: i32 = 2;
+i32 main() {
+    return 0;
+}

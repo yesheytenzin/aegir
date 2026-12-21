@@ -54,6 +54,7 @@ explicitly.
 | Semantic (ownership/borrows) | [E0401](#E0401) [E0402](#E0402) [E0403](#E0403) [E0404](#E0404) [E0405](#E0405) [E0406](#E0406) [E0407](#E0407) [E0408](#E0408) |
 | Semantic (M2 FFI/spawn/Send) | [E0330](#E0330) [E0331](#E0331) [E0332](#E0332) |
 | Semantic (M3 contracts) | [E0333](#E0333) |
+| Semantic (constants) | [E0352](#E0352) |
 | Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) |
 
 ## Internal
@@ -3273,6 +3274,64 @@ Expected output: `1`.
 
 Spec: §11.4.
 
+### <a id="E0352"></a>E0352 — invalid constant declaration or use
+
+**Base message:** `invalid constant declaration or use`
+
+**Meaning:** a module-scope constant declaration `const NAME: Type = expr;`
+is invalid or a constant is used mutably:
+
+* the declared type is not `bool`, `i32`, `i64`, `u32`, `u64`, or `str`
+  (arrays, structs, enums, and handles are rejected; `void` is `E0319` and a
+  reference type is `E0327`);
+* the initializer is not a compile-time constant expression: calls (including
+  builtins), field access, indexing, array/struct literals, enum constructors,
+  borrows, dereference, `?`, and `spawn` are rejected;
+* the initializer references a constant that is currently being evaluated
+  (cyclic dependency, including self-reference), or a dependency chain exceeds
+  256;
+* constant arithmetic or a shift would trap at runtime (signed overflow,
+  division/modulo by zero, `min / -1`, or an out-of-range/negative shift
+  count) — reported at the operator token;
+* a constant is used as an assignment target (`NAME = v` or compound
+  assignment), reported at the target identifier.
+
+Type mismatches (`E0304`), literal range errors (`E0317`), unknown types
+(`E0303`), void/ref types (`E0319`/`E0327`), duplicates (`E0302`), and
+borrowing a constant (`E0405`) use their existing codes. Where `E0352` is
+reported: unsupported constant type at the type's first token; non-constant
+expression at its first token (a call at its callee identifier, a dereference
+at `*`); cyclic reference at the referencing identifier; compile-time trap at
+the operator/`-` token; constant assignment at the target identifier.
+
+**Fix:** declare the constant with a supported scalar type and a constant
+expression, break cycles, use representable arithmetic/shift operands, and
+copy a constant into a local variable before mutating it.
+
+```agr
+const BASE: i32 = 20;
+const DOUBLE: i32 = BASE * 2 + 2;
+const LABEL: str = "answer";
+const READY: bool = BASE > 0 && LABEL == "answer";
+
+i32 main() {
+    i32 total = DOUBLE;
+    total += 1;
+    print_i32(total); print_nl(); // expect: 43
+    print_bool(READY); print_nl(); // expect: true
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+43
+true
+```
+
+Spec: §06.13, §04.21, §03.19.
+
 ### <a id="E0347"></a>E0347 — removed or changed syntax
 
 **Base message:** `removed or changed syntax`
@@ -3280,7 +3339,9 @@ Spec: §11.4.
 **Meaning:** an identifier position contains a keyword that was reserved by a
 later milestone. In M5 this detects M0–M3 source using `for` or `import` as a
 variable, parameter, field, or function name; those keywords were reserved in
-`0.5.0-m4`. The detail names the keyword, version, and migration guide.
+`0.5.0-m4`. Module constants also reserve `const`, so an identifier named
+`const` reports `E0347` with a rename hint. The detail names the keyword (and
+version/migration guide where applicable).
 
 **Trigger:** `i32 for = 1;` (M3-valid identifier in M4+).
 

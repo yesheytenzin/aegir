@@ -24,7 +24,11 @@ module.exports = grammar({
     module_path: $ => seq($.identifier, repeat(seq("::", $.identifier))),
 
     top_decl: $ => choice($.function_decl, $.extern_decl,
-                         $.struct_decl, $.enum_decl, $.drop_decl),
+                         $.struct_decl, $.enum_decl, $.drop_decl,
+                         $.const_decl),
+
+    const_decl: $ => seq("const", $.identifier, ":", $.type, "=",
+                         $._expression, ";"),
 
     extern_decl: $ => seq("extern", $.string_literal, $.type, $.identifier,
                           "(", optional($.param_list), ")",

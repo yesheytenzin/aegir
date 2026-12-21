@@ -122,6 +122,7 @@ DIAG_BASE = {
     "E0349": "invalid drop declaration",
     "E0350": "invalid unchecked boundary",
     "E0351": "invalid attribute or layout",
+    "E0352": "invalid constant declaration or use",
 }
 
 BUILTIN_SIGS = {
@@ -215,6 +216,7 @@ KEYWORDS = {
     "for": "KW",
     "drop": "KW",
     "unchecked": "KW",
+    "const": "KW",
 }
 
 BOM = b"\xef\xbb\xbf"
@@ -740,13 +742,29 @@ class FunctionDecl:
         self.is_export = is_export
 
 
-class Program:
-    __slots__ = ("funcs", "structs", "enums", "items", "imports")
+class ConstDecl:
+    __slots__ = ("name_tok", "type_ref", "init", "kw_tok", "typ", "value",
+                 "state")
 
-    def __init__(self, funcs, structs, enums, items, imports=None):
+    def __init__(self, name_tok, type_ref, init, kw_tok):
+        self.name_tok = name_tok
+        self.type_ref = type_ref
+        self.init = init
+        self.kw_tok = kw_tok
+        self.typ = None
+        self.value = None
+        self.state = 0
+
+
+class Program:
+    __slots__ = ("funcs", "structs", "enums", "consts", "items", "imports")
+
+    def __init__(self, funcs, structs, enums, items, imports=None,
+                 consts=None):
         self.funcs = funcs
         self.structs = structs
         self.enums = enums
+        self.consts = consts if consts is not None else []
         self.items = items
         self.imports = imports if imports is not None else []
 
@@ -931,7 +949,8 @@ class StrLit(Expr):
 
 
 class Var(Expr):
-    __slots__ = ("name", "tok", "sym", "moved_out")
+    __slots__ = ("name", "tok", "sym", "moved_out", "is_const",
+                 "const_value")
 
     def __init__(self, name, tok):
         super().__init__((tok.line, tok.col))
@@ -939,6 +958,8 @@ class Var(Expr):
         self.tok = tok
         self.sym = None
         self.moved_out = False
+        self.is_const = False
+        self.const_value = None
 
 
 class Call(Expr):
@@ -1136,6 +1157,11 @@ class Parser:
 
     def expect_ident(self):
         if self.cur.kind != "IDENT":
+            if self.cur.is_kw("const"):
+                self.error(
+                    "E0347",
+                    detail="'const' is a reserved keyword; rename the identifier",
+                )
             if self.cur.is_kw("for") or self.cur.is_kw("import"):
                 self.error(
                     "E0347", detail=(
@@ -1234,6 +1260,7 @@ class Parser:
         funcs = []
         structs = []
         enums = []
+        consts = []
         items = []
         imports = []
         while self.cur.kind != "EOF":
@@ -1291,13 +1318,30 @@ class Parser:
                 fn = self.parse_drop_decl()
                 funcs.append(fn)
                 items.append(("function", fn))
+            elif self.cur.is_kw("const"):
+                cd = self.parse_const_decl()
+                consts.append(cd)
+                items.append(("const", cd))
             elif self.is_type_start(self.cur):
                 fn = self.parse_function_decl()
                 funcs.append(fn)
                 items.append(("function", fn))
             else:
                 self.error("E0201")
-        return Program(funcs, structs, enums, items, imports)
+        return Program(funcs, structs, enums, items, imports, consts)
+
+    def parse_const_decl(self):
+        kw = self.advance()  # const
+        name_tok = self.cur
+        if name_tok.kind != "IDENT":
+            self.error("E0202", name_tok, detail="expected constant name")
+        self.advance()
+        self.expect_punct(":")
+        type_ref = self.parse_type()
+        self.expect_punct("=")
+        init = self.parse_expression(0)
+        self.expect_punct(";")
+        return ConstDecl(name_tok, type_ref, init, kw)
 
     def parse_function_decl(self):
         ret_type = self.parse_type()
@@ -1549,7 +1593,9 @@ class Parser:
         if stmt_depth > MAX_STMT_DEPTH:
             self.error("E0205", detail="statement nesting depth exceeded")
         tok = self.cur
-        if self.looks_like_ref_local_decl() or tok.is_kw("struct") or tok.is_kw("enum") or tok.is_kw("extern"):
+        if (self.looks_like_ref_local_decl() or tok.is_kw("struct") or
+                tok.is_kw("enum") or tok.is_kw("extern") or
+                tok.is_kw("const")):
             self.error("E0204", tok)
         if tok.is_punct("{"):
             return self.parse_block(block_depth + 1, stmt_depth + 1)
@@ -2052,6 +2098,9 @@ class Sema:
         self.tbind = []
         self.pending_fns = []
         self.next_inst = 0
+        self.consts = {}
+        self.const_mode = False
+        self.const_depth = 0
 
     def fail(self, code, line, col, detail=None):
         fail(code, line, col, detail)
@@ -2185,6 +2234,59 @@ class Sema:
 
     def in_function_namespace(self, name):
         return name in BUILTIN_SIGS or name in self.funcs
+
+    def const_before(self, decl):
+        order = self.item_order.get(id(decl))
+        if order is None:
+            return False
+        for cd in self.program.consts:
+            if (cd.name_tok.text == decl.name_tok.text and
+                    self.item_order.get(id(cd), order + 1) < order):
+                return True
+        return False
+
+    def const_fail_tok(self, tok, detail):
+        self.fail_tok("E0352", tok, detail=detail)
+
+    def eval_const_decl(self, cd):
+        if cd.state == 2:
+            return
+        if cd.state == 1:
+            self.fail_tok("E0352", cd.name_tok,
+                          detail="cyclic constant declaration")
+        if self.const_depth >= 256:
+            self.fail_tok("E0352", cd.name_tok,
+                          detail="constant dependency depth exceeded")
+        cd.state = 1
+        old_mode = self.const_mode
+        self.const_mode = True
+        self.const_depth += 1
+        try:
+            self.check(cd.init, cd.typ, "E0304")
+            val = self.eval_const_expr(cd.init)
+        finally:
+            self.const_depth -= 1
+            self.const_mode = old_mode
+        cd.value = val
+        cd.state = 2
+
+    def const_pass(self, program):
+        for i, cd in enumerate(program.consts):
+            t = self.resolve_type_ref(cd.type_ref, False, False, False)
+            if t not in ("bool", "i32", "i64", "u32", "u64", "str"):
+                self.fail_tok("E0352", cd.type_ref.start_tok,
+                              detail="constant type must be bool, integer, or str")
+            cd.typ = t
+            cd.state = 0
+            if (cd.name_tok.text in BUILTIN_NAMES or
+                    any(fn.name_tok.text == cd.name_tok.text
+                        for fn in program.funcs) or
+                    any(prev.name_tok.text == cd.name_tok.text
+                        for prev in program.consts[:i])):
+                self.fail_tok("E0302", cd.name_tok)
+            self.consts[cd.name_tok.text] = cd
+        for cd in program.consts:
+            self.eval_const_decl(cd)
 
     def lookup_value(self, name):
         for scope in reversed(self.scopes):
@@ -2415,6 +2517,9 @@ class Sema:
 
     def check_program(self, program):
         self.program = program
+        self.item_order = {}
+        for item_idx, (_kind, decl) in enumerate(program.items):
+            self.item_order[id(decl)] = item_idx
         seen_type_names = set()
         for kind, decl in program.items:
             if kind != "struct" and kind != "enum":
@@ -2470,7 +2575,9 @@ class Sema:
         plain_funcs = []
         for fn in program.funcs:
             if fn.type_params:
-                if fn.name_tok.text in BUILTIN_NAMES or fn.name_tok.text in self.func_templates:
+                if (fn.name_tok.text in BUILTIN_NAMES or
+                        fn.name_tok.text in self.func_templates or
+                        self.const_before(fn)):
                     self.fail_tok("E0302", fn.name_tok)
                 self.func_templates[fn.name_tok.text] = fn
                 self.funcs[fn.name_tok.text] = fn
@@ -2484,7 +2591,9 @@ class Sema:
                 ret = fn.ret_type.resolved
                 if ret != "void" and not is_ffi_safe_type(ret, self.structs):
                     self.fail_tok("E0330", fn.ret_type.token)
-                if fn.name_tok.text in BUILTIN_NAMES or fn.name_tok.text in self.funcs:
+                if (fn.name_tok.text in BUILTIN_NAMES or
+                        fn.name_tok.text in self.funcs or
+                        self.const_before(fn)):
                     self.fail_tok("E0302", fn.name_tok)
                 seen = set()
                 for p in fn.params:
@@ -2512,7 +2621,8 @@ class Sema:
             self.resolve_type_ref(fn.ret_type, True, True, False)
             if (not fn.is_drop and
                     (fn.name_tok.text in BUILTIN_NAMES or
-                     fn.name_tok.text in self.funcs)):
+                     fn.name_tok.text in self.funcs or
+                     self.const_before(fn))):
                 self.fail_tok("E0302", fn.name_tok)
             seen = set()
             for p in fn.params:
@@ -2526,6 +2636,8 @@ class Sema:
             fn.resolved_ret = fn.ret_type.resolved
             self.funcs[fn.name_tok.text] = fn
             plain_funcs.append(fn)
+
+        self.const_pass(program)
 
         for fn in plain_funcs:
             if not fn.is_drop:
@@ -2582,6 +2694,136 @@ class Sema:
             checked.add(name)
             self.check_function(fn)
 
+    def eval_const_expr(self, e):
+        if isinstance(e, IntLit):
+            return e.value
+        if isinstance(e, BoolLit):
+            return e.value
+        if isinstance(e, StrLit):
+            return e.value
+        if isinstance(e, Var):
+            if not e.is_const:
+                self.fail_tok("E0352", e.tok,
+                              detail="expression is not a compile-time constant")
+            return e.const_value
+        if isinstance(e, Group):
+            return self.eval_const_expr(e.inner)
+        if isinstance(e, Unary):
+            if e.op == "-":
+                if e.folded_int is not None:
+                    return e.folded_int
+                v = self.eval_const_expr(e.operand)
+                lo, _hi = TYPE_RANGES[e.typ]
+                if v == lo:
+                    self.fail_tok("E0352", e.tok,
+                                  detail="constant expression overflows")
+                return -v
+            if e.op == "!":
+                return not self.eval_const_expr(e.operand)
+            if e.op == "~":
+                v = self.eval_const_expr(e.operand)
+                return int_from_bits(~int_bits(v, e.typ), e.typ)
+            self.fail_tok("E0352", e.tok,
+                          detail="expression is not a compile-time constant")
+        if isinstance(e, Binary):
+            if e.op == "&&":
+                a = self.eval_const_expr(e.left)
+                if not a:
+                    return False
+                return self.eval_const_expr(e.right)
+            if e.op == "||":
+                a = self.eval_const_expr(e.left)
+                if a:
+                    return True
+                return self.eval_const_expr(e.right)
+            a = self.eval_const_expr(e.left)
+            b = self.eval_const_expr(e.right)
+            if e.op == "==":
+                return a == b
+            if e.op == "!=":
+                return a != b
+            if e.op == "<":
+                return a < b
+            if e.op == "<=":
+                return a <= b
+            if e.op == ">":
+                return a > b
+            if e.op == ">=":
+                return a >= b
+            T = e.typ
+            if e.op in ("&", "|", "^"):
+                ba = int_bits(a, T)
+                bb = int_bits(b, T)
+                if e.op == "&":
+                    return int_from_bits(ba & bb, T)
+                if e.op == "|":
+                    return int_from_bits(ba | bb, T)
+                return int_from_bits(ba ^ bb, T)
+            if e.op in ("<<", ">>"):
+                width = 32 if T in ("i32", "u32") else 64
+                if b < 0 or b >= width:
+                    self.fail_tok("E0352", e.tok,
+                                  detail="constant shift count out of range")
+                if e.op == "<<":
+                    return int_from_bits(int_bits(a, T) << b, T)
+                if T in SIGNED_TYPES:
+                    return a >> b
+                return int_from_bits(int_bits(a, T) >> b, T)
+            if T in SIGNED_TYPES:
+                lo, hi = TYPE_RANGES[T]
+                if e.op == "+":
+                    r = a + b
+                elif e.op == "-":
+                    r = a - b
+                elif e.op == "*":
+                    r = a * b
+                elif e.op == "/":
+                    if b == 0:
+                        self.fail_tok("E0352", e.tok,
+                                      detail="constant division by zero")
+                    if a == lo and b == -1:
+                        self.fail_tok("E0352", e.tok,
+                                      detail="constant expression overflows")
+                    return trunc_div(a, b)
+                elif e.op == "%":
+                    if b == 0:
+                        self.fail_tok("E0352", e.tok,
+                                      detail="constant modulo by zero")
+                    if a == lo and b == -1:
+                        self.fail_tok("E0352", e.tok,
+                                      detail="constant expression overflows")
+                    q = trunc_div(a, b)
+                    return a - q * b
+                else:
+                    raise AssertionError("unknown constant operator")
+                if r < lo or r > hi:
+                    self.fail_tok("E0352", e.tok,
+                                  detail="constant expression overflows")
+                return r
+            mask = MASK32 if T == "u32" else MASK64
+            if e.op == "+":
+                return (a + b) & mask
+            if e.op == "-":
+                return (a - b) & mask
+            if e.op == "*":
+                return (a * b) & mask
+            if e.op == "/":
+                if b == 0:
+                    self.fail_tok("E0352", e.tok,
+                                  detail="constant division by zero")
+                return a // b
+            if e.op == "%":
+                if b == 0:
+                    self.fail_tok("E0352", e.tok,
+                                  detail="constant modulo by zero")
+                return a % b
+            raise AssertionError("unknown constant operator")
+        if isinstance(e, Cast):
+            v = self.eval_const_expr(e.operand)
+            return cast_value(v, e.operand.typ, e.typ)
+        self.fail_pos("E0352", e.pos,
+                      detail="expression is not a compile-time constant")
+
     def contract_prewalk(self, e, fn, function_clause, is_ensures):
         if isinstance(e, (IntLit, BoolLit)):
             return
@@ -2613,7 +2855,12 @@ class Sema:
                 return
             sym = self.lookup_value(e.name)
             if sym is None:
-                self.fail_pos("E0333", e.pos)
+                cd = self.consts.get(e.name)
+                if cd is None:
+                    self.fail_pos("E0333", e.pos)
+                if not (cd.typ == "bool" or is_int_type(cd.typ)):
+                    self.fail_pos("E0333", e.pos)
+                return
             if not (sym.typ == "bool" or is_int_type(sym.typ)):
                 self.fail_pos("E0333", e.pos)
             e.sym = sym
@@ -2921,6 +3168,9 @@ class Sema:
         if isinstance(target, Var):
             sym = self.lookup_value(target.name)
             if sym is None:
+                if target.name in self.consts:
+                    self.fail_tok("E0352", target.tok,
+                                  detail="cannot assign to constant")
                 if self.in_function_namespace(target.name):
                     self.fail_tok("E0316", target.tok)
                 self.fail_tok("E0310", target.tok)
@@ -2941,6 +3191,9 @@ class Sema:
                 self.fail_tok("E0322", target.field_tok)
             root = self.lookup_value(base.name)
             if root is None:
+                if base.name in self.consts:
+                    self.fail_tok("E0352", base.tok,
+                                  detail="cannot assign to constant")
                 if self.in_function_namespace(base.name):
                     self.fail_tok("E0316", base.tok)
                 self.fail_tok("E0310", base.tok)
@@ -2986,6 +3239,9 @@ class Sema:
                               detail="index assignment requires an array variable")
             root = self.lookup_value(base.name)
             if root is None:
+                if base.name in self.consts:
+                    self.fail_tok("E0352", base.tok,
+                                  detail="cannot assign to constant")
                 if self.in_function_namespace(base.name):
                     self.fail_tok("E0316", base.tok)
                 self.fail_tok("E0310", base.tok)
@@ -3094,6 +3350,18 @@ class Sema:
     # -- expression typing -------------------------------------------------
 
     def synth(self, e):
+        if self.const_mode:
+            if isinstance(e, Call):
+                self.fail_tok(
+                    "E0352", e.tok,
+                    detail="function calls are not allowed in constant initializers")
+            if isinstance(e, (Field, VariantCtor, StructLit, Borrow, Spawn,
+                              Index, ArrayLit, TryExpr)):
+                self.fail_pos("E0352", e.pos,
+                              detail="expression is not a compile-time constant")
+            if isinstance(e, Unary) and e.op == "*":
+                self.fail_tok("E0352", e.tok,
+                              detail="dereference is not a compile-time constant")
         if isinstance(e, IntLit):
             return ("lit", e.value)
         if isinstance(e, BoolLit):
@@ -3106,8 +3374,22 @@ class Sema:
             if self.contract_mode and e.sym is not None:
                 e.typ = e.sym.typ
                 return ("real", e.sym.typ)
+            if e.is_const:
+                e.typ = e.typ
+                return ("real", e.typ)
             sym = self.lookup_value(e.name)
             if sym is None:
+                cd = self.consts.get(e.name)
+                if cd is not None:
+                    if cd.state == 1:
+                        self.fail_tok("E0352", e.tok,
+                                      detail="cyclic constant declaration")
+                    if cd.state != 2:
+                        self.eval_const_decl(cd)
+                    e.is_const = True
+                    e.const_value = cd.value
+                    e.typ = cd.typ
+                    return ("real", cd.typ)
                 if self.in_function_namespace(e.name):
                     self.fail_tok("E0316", e.tok)
                 self.fail_tok("E0301", e.tok)
@@ -3216,6 +3498,9 @@ class Sema:
                 self.fail_tok("E0405", e.amp_tok)
             sym = self.lookup_value(op.name)
             if sym is None:
+                if op.name in self.consts:
+                    self.fail_tok("E0405", e.amp_tok,
+                                  detail="cannot borrow a constant")
                 if self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0301", op.tok)
@@ -3319,6 +3604,8 @@ class Sema:
         if isinstance(op, Var):
             sym = self.lookup_value(op.name)
             if sym is None:
+                if op.name in self.consts:
+                    self.fail_tok("E0329", e.tok)
                 if self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0301", op.tok)
@@ -3349,6 +3636,8 @@ class Sema:
         if isinstance(bv, Var):
             sym = self.lookup_value(bv.name)
             if sym is None:
+                if bv.name in self.consts:
+                    self.fail_tok("E0322", e.field_tok)
                 if self.in_function_namespace(bv.name):
                     self.fail_tok("E0316", bv.tok)
                 self.fail_tok("E0301", bv.tok)
@@ -4448,6 +4737,8 @@ class Evaluator:
         if isinstance(e, StrLit):
             return e.value
         if isinstance(e, Var):
+            if e.is_const:
+                return e.const_value
             cell = env[e.sym.id]
             v = cell.value
             if getattr(e, "moved_out", False):
@@ -4875,6 +5166,7 @@ def _merge_program(dst, src):
     dst.funcs.extend(src.funcs)
     dst.structs.extend(src.structs)
     dst.enums.extend(src.enums)
+    dst.consts.extend(src.consts)
     dst.items.extend(src.items)
 
 

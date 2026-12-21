@@ -68,6 +68,11 @@ evaluation order rules above are normative.
 
 ## §04.2 Literals and identifiers
 
+Module constant references (§06.13) evaluate to their compile-time literal
+values and are indistinguishable from literals at runtime (except that a
+`str` constant reference pushes the constant's decoded bytes as a string
+value and is Copy).
+
 * **Integer literals** produce the integer value of their decimal digits with
   the contextually determined type (§03.3). Range violations are compile-time
   errors (`E0317` or, above `2^64−1`, `E0106`); they never trap at runtime.
@@ -538,3 +543,39 @@ them is reported unknown unless discharged by an external solver.
 
 Examples: `i32 1 + 2 << 3 == 24`, `i32 -1 & 255 == 255`, `i32 ~0 == -1`,
 `u32 ~0 == 4294967295`, `i64 -16 >> 2 == -4`, and `1 << 4 == 16`.
+
+## §04.21 Compile-time constant expressions
+
+A constant expression is the initializer of a top-level `const` declaration
+(§06.13). Its value is computed at compile time and folded into a literal at
+every reference; it has no runtime evaluation cost and never traps at runtime.
+The allowed forms are:
+
+* integer, boolean, and string literals (`§04.2`);
+* a reference to another module constant (including imported constants, in any
+  declaration order; cycles are `E0352`);
+* parenthesized constant expressions (`§04.9`);
+* unary `-`, `!`, `~` and binary `+ - * / %`, `& | ^ << >>`, `< <= > >= ==
+  !=`, `&& ||` with the same precedence, associativity, typing, and untyped
+  integer literal rules as the corresponding non-constant expressions
+  (§03.3, §04.5–§04.8, §04.20);
+* integer/bool casts `e as T` with §04.12 semantics (never trap).
+
+Anything else — calls, field access, indexing, array literals, struct
+literals/enum constructors, borrows, dereference, `?`, and `spawn` — is
+rejected with `E0352` at the construct's first token (a call reports at its
+callee identifier; a dereference reports at `*`).
+
+Evaluation follows the runtime operators exactly, with two differences:
+because evaluation is at compile time, an operation that would trap at runtime
+is reported as a compile-time `E0352` diagnostic at the operator token
+(`-`/`~` for unary operations): signed `i32`/`i64` overflow (including
+`min / -1` and `min % -1`), division/modulo by zero, and out-of-range or
+negative shift counts. Unsigned arithmetic wraps as in §04.6; bitwise and
+shift results use the N-bit pattern rules of §04.20; comparisons/equality use
+§04.7 including byte-wise `str` equality. Logical `&&`/`||` short-circuit, so
+an unevaluated operand (for example the right operand of `false && ...`) is
+not evaluated and cannot produce a compile-time trap diagnostic. String
+constants cannot be concatenated at compile time (`str_concat` is a call and
+is `E0352`); only string literals, other string constants, and `==`/`!=`
+between strings are constant string forms.

@@ -23,7 +23,8 @@ stage2/3 fixpoint, and a full local gate (`make gate` / `scripts/ci-local.sh`).
 Known production gaps from the M5 evaluation:
 
 - Version `0.6.0-m5` is pre-1.0 with no cross-milestone source guarantees.
-- Deferred language surface includes floats, globals/constants, reference
+- Deferred language surface includes floats, mutable globals/block-scope
+  constants (immutable module constants are accepted), reference
   locals/fields, richer strings, refinement types, generic concurrency
   payloads, async/M:N, and traits/interfaces (compound/bitwise/shift
   assignment, integer bitwise/shift operators, `Result` `?`, `unchecked`,

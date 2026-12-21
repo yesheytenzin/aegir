@@ -462,7 +462,7 @@ static void lint_expr(LintCtx *x, Expr *e) {
     }
     switch (e->kind) {
     case EX_VAR:
-        if (e->local_slot < x->used_len) {
+        if (!e->is_const && e->local_slot < x->used_len) {
             x->used[e->local_slot] = 1;
         }
         break;

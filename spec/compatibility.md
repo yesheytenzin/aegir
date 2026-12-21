@@ -89,7 +89,9 @@ The production-track Phase 1 safety additions append syntax and diagnostics
 without changing existing programs: new keywords `drop` and `unchecked`
 (reserved in all positions; migration guide
 `docs/guide/migration/0.6.0-m6.md`), postfix `?`, attribute `@repr(c)`,
-`extern "C"` definitions, and new diagnostics `E0348`–`E0351`. `E0330`,
+`extern "C"` definitions, and new diagnostics `E0348`–`E0351`; deferred
+declarations add module `const` declarations and `E0352` (`const` is a newly
+reserved keyword). `E0330`,
 `E0401`, `E0347` keep their codes; new CLI surfaces are `lang audit` and
 `lang build --emit=header`. Existing identifiers named `drop` or `unchecked`
 must be renamed when migrating (no automatic rename). The M5 compatibility

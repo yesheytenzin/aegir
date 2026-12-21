@@ -6,6 +6,7 @@
 (call_expr (identifier) @function.call)
 (extern_decl (identifier) @function.extern)
 (drop_decl (identifier) @type)
+(const_decl (identifier) @constant)
 (struct_decl (identifier) @type)
 (enum_decl (identifier) @type)
 (variant_decl (identifier) @constant)
@@ -27,5 +28,5 @@
 [
   "import" "for" "while" "if" "else" "match" "struct" "enum" "extern"
   "spawn" "return" "break" "continue" "as" "mut" "requires" "ensures"
-  "invariant" "decreases" "drop" "unchecked"
+  "invariant" "decreases" "drop" "unchecked" "const"
 ] @keyword

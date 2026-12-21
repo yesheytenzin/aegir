@@ -1415,6 +1415,111 @@ static void test_optimizer_invariants_and_edges(void) {
     }
 }
 
+static bool check_text_diag(const char *text, const char *name,
+                            DiagCode want, size_t offset) {
+    AegirCompile c;
+    Diag diag;
+    int err_no = 0;
+    bool ok;
+    aegir_compile_init(&c);
+    diag_clear(&diag);
+    if (aegir_compile_load_text(name, (const uint8_t *)text, strlen(text),
+                                &c, &diag, &err_no, true) != 0) {
+        aegir_compile_destroy(&c);
+        return false;
+    }
+    if (aegir_compile_check(&c, &diag) == 0) {
+        aegir_compile_destroy(&c);
+        return false;
+    }
+    ok = diag.code == want && diag.offset == offset;
+    aegir_compile_destroy(&c);
+    return ok;
+}
+
+static void test_constants(void) {
+    BcModule *m;
+    VmResult vr;
+    const char *err = NULL;
+    OptStats stats;
+    const char *ok_src =
+        "const B: i32 = C * 2;\n"
+        "const C: i32 = 21;\n"
+        "const S: str = \"hi\";\n"
+        "const T: bool = S == \"hi\" && C > 0;\n"
+        "i32 main() {\n"
+        "    if (!T) { return 1; }\n"
+        "    print_str(S);\n"
+        "    print_nl();\n"
+        "    return B;\n"
+        "}\n";
+    const char *nonconst_src =
+        "const X: i32 = bump();\n"
+        "i32 bump() { return 1; }\n"
+        "i32 main() { return 0; }\n";
+    const char *cycle_src =
+        "const A: i32 = B;\n"
+        "const B: i32 = A;\n"
+        "i32 main() { return 0; }\n";
+    const char *dup_src =
+        "const DUP: i32 = 1;\n"
+        "const DUP: i32 = 2;\n"
+        "i32 main() { return 0; }\n";
+
+    m = compile_text_module(ok_src, "unit_constants_ok.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        CHECK(bc_verify(m, &err));
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 42);
+        destroy_text_module(m);
+    }
+    CHECK(check_text_diag(nonconst_src, "unit_const_nonconst.agr", E0352,
+                          (size_t)(strstr(nonconst_src, "bump()") -
+                                   nonconst_src)));
+    CHECK(check_text_diag(cycle_src, "unit_const_cycle.agr", E0352,
+                          (size_t)(strstr(cycle_src, "A;") - cycle_src)));
+    CHECK(check_text_diag(dup_src, "unit_const_dup.agr", E0302,
+                          (size_t)(strstr(dup_src, "DUP: i32 = 2") -
+                                   dup_src)));
+    CHECK(check_text_diag("const X: buf = 1;\ni32 main() { return 0; }\n",
+                          "unit_const_type.agr", E0352,
+                          (size_t)(strstr("const X: buf = 1;\n", "buf") -
+                                   "const X: buf = 1;\n")));
+    CHECK(check_text_diag("const X: i32 = 2147483647 + 1;\n"
+                          "i32 main() { return 0; }\n",
+                          "unit_const_overflow.agr", E0352,
+                          (size_t)(strstr("const X: i32 = 2147483647 + 1;\n",
+                                          "+") -
+                                   "const X: i32 = 2147483647 + 1;\n")));
+    CHECK(check_text_diag("const X: i32 = 1;\n"
+                          "i32 main() {\n"
+                          "    X = 2;\n"
+                          "    return 0;\n"
+                          "}\n",
+                          "unit_const_assign.agr", E0352,
+                          (size_t)(strstr("const X: i32 = 1;\n"
+                                          "i32 main() {\n"
+                                          "    X = 2;\n",
+                                          "X = 2") -
+                                   "const X: i32 = 1;\n"
+                                   "i32 main() {\n"
+                                   "    X = 2;\n")));
+    CHECK(check_text_diag("const X: i32 = true;\n"
+                          "i32 main() { return 0; }\n",
+                          "unit_const_mismatch.agr", E0304,
+                          (size_t)(strstr("const X: i32 = true;\n", "true") -
+                                   "const X: i32 = true;\n")));
+    CHECK(check_text_diag("const X: i32 = 2147483648;\n"
+                          "i32 main() { return 0; }\n",
+                          "unit_const_range.agr", E0317,
+                          (size_t)(strstr("const X: i32 = 2147483648;\n",
+                                          "2147483648") -
+                                   "const X: i32 = 2147483648;\n")));
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -1434,6 +1539,7 @@ int main(void) {
     test_bitwise_optimizer();
     test_optimizer_proofs_and_inlining();
     test_optimizer_invariants_and_edges();
+    test_constants();
     if (test_m3_verify_and_spans() != 0) {
         failures++;
     }

@@ -1,0 +1,10 @@
+// test: e0352_const_non_constant
+// expect-error: E0352
+// expect-error-span: 7:16-7:20
+i32 bump() {
+    return 1;
+}
+const X: i32 = bump();
+i32 main() {
+    return 0;
+}

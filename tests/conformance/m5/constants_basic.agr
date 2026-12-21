@@ -1,0 +1,75 @@
+// test: module constants evaluation, folding, and use
+// expect: 43
+// expect: -3
+// expect: 4294967295
+// expect: 2147483648
+// expect: true
+// expect: false
+// expect: true
+// expect: hi
+// expect: 7
+// expect: 10
+// expect: 2
+// expect: 20
+// expect: -9223372036854775808
+// expect: 18446744073709551615
+const A: i32 = B + 1;
+const B: i32 = C * 2;
+const C: i32 = 21;
+const NEG_DIV: i32 = -7 / 2;
+const WRAP: u32 = 0 - 1;
+const WIDE: u64 = (1 as u64) << 31;
+const SAME: bool = "ab" == "ab";
+const SHORT: bool = false && (1 / 0 == 0);
+const TEXT: str = "hi";
+const LIMIT: i32 = 10;
+const ENABLED: bool = true;
+const IDX: i64 = 1;
+const I64_MIN: i64 = -9223372036854775808;
+const UMAX: u64 = 18446744073709551615;
+
+i32 add(i32 a, i32 b) requires a >= 0 && LIMIT > 0;
+ensures result >= 0 && ENABLED;
+{
+    return a + b;
+}
+
+i32 main() {
+    print_i32(A);
+    print_nl();
+    print_i32(NEG_DIV);
+    print_nl();
+    print_u32(WRAP);
+    print_nl();
+    print_u64(WIDE);
+    print_nl();
+    print_bool(SAME);
+    print_nl();
+    print_bool(SHORT);
+    print_nl();
+    print_bool(LIMIT == 10);
+    print_nl();
+    print_str(TEXT);
+    print_nl();
+    {
+        i32 C = 7;
+        print_i32(C);
+        print_nl();
+    }
+    print_i32(add(3, 7));
+    print_nl();
+    i32[3] arr = [1, 2, 3];
+    print_i32(arr[IDX]);
+    print_nl();
+    i32 count = 0;
+    while (count < LIMIT) decreases LIMIT - count; {
+        count += 1;
+    }
+    print_i32(count * 2);
+    print_nl();
+    print_i64(I64_MIN);
+    print_nl();
+    print_u64(UMAX);
+    print_nl();
+    return 0;
+}

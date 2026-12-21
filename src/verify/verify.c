@@ -642,6 +642,12 @@ static bool eval_sym_expr(Verifier *v, Expr *e, SymVal *env, size_t env_n,
         out->lin = lin;
         return true;
     }
+    if (e->is_const && e->const_kind == CONST_BOOL) {
+        out->valid = true;
+        out->is_bool = true;
+        out->bf = f_bool_const(v, e->const_bool);
+        return true;
+    }
     switch (e->kind) {
     case EX_INT: {
         LinExpr *lin = lin_const(v, (i128)e->u.int_lit.value);
@@ -657,6 +663,10 @@ static bool eval_sym_expr(Verifier *v, Expr *e, SymVal *env, size_t env_n,
         return true;
     case EX_VAR: {
         uint32_t slot = e->local_slot;
+        if (e->is_const) {
+            vunsup(v, "contract constant is outside the verified fragment");
+            return false;
+        }
         if ((size_t)slot >= env_n || !env[slot].valid) {
             vunsup(v, "contract references a value outside the verified fragment");
             return false;
@@ -3936,6 +3946,12 @@ static void weval_expr(ExtractCtx *x, FunctionDecl *caller, EntryEnv *ent,
                                    : (i128)e->int_const_mag);
         return;
     }
+    if (e->is_const && e->const_kind == CONST_BOOL) {
+        out->valid = true;
+        out->is_bool = true;
+        out->bf = f_bool_const(v, e->const_bool);
+        return;
+    }
     switch (e->kind) {
     case EX_INT:
         out->valid = true;
@@ -3949,6 +3965,9 @@ static void weval_expr(ExtractCtx *x, FunctionDecl *caller, EntryEnv *ent,
         return;
     case EX_VAR: {
         uint32_t slot = e->local_slot;
+        if (e->is_const) {
+            return;
+        }
         if ((size_t)slot < nslots) {
             *out = st->env[slot];
         }

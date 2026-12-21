@@ -860,6 +860,85 @@ static FunctionDecl *find_fn_decl(const AegirCompile *c, const char *name,
     return NULL;
 }
 
+static ConstDecl *find_const_decl(const AegirCompile *c, const char *name,
+                                  size_t len) {
+    size_t i;
+    for (i = 0; i < c->prog->nconsts; i++) {
+        ConstDecl *cd = c->prog->consts[i];
+        if (cd->name.len == len && memcmp(cd->name.data, name, len) == 0) {
+            return cd;
+        }
+    }
+    return NULL;
+}
+
+static void const_value_str(StrBuf *b, const ConstDecl *cd) {
+    char num[32];
+    int n;
+    if (cd->eval_state != 2) {
+        return;
+    }
+    if (cd->value_kind == CONST_BOOL) {
+        if (cd->bool_value) {
+            sb_add(b, "true", 4);
+        } else {
+            sb_add(b, "false", 5);
+        }
+    } else if (cd->value_kind == CONST_INT) {
+        if (cd->int_neg) {
+            sb_add(b, "-", 1);
+        }
+        n = snprintf(num, sizeof(num), "%llu",
+                     (unsigned long long)cd->int_mag);
+        if (n > 0) {
+            sb_add(b, num, (size_t)n);
+        }
+    } else {
+        size_t i;
+        sb_add(b, "\"", 1);
+        for (i = 0; i < cd->str_len && i < 64u; i++) {
+            unsigned char ch = cd->str_data[i];
+            if (ch == '"' || ch == '\\') {
+                sb_add(b, "\\", 1);
+                sb_add(b, (const char *)&ch, 1);
+            } else if (ch >= 0x20 && ch < 0x7f) {
+                sb_add(b, (const char *)&ch, 1);
+            } else {
+                sb_add(b, "?", 1);
+            }
+        }
+        sb_add(b, "\"", 1);
+    }
+}
+
+static void const_sig_str(StrBuf *b, const AegirCompile *c,
+                          const ConstDecl *cd) {
+    sb_add(b, "const ", 6);
+    sb_add(b, cd->name.data, cd->name.len);
+    sb_add(b, ": ", 2);
+    sb_add(b, type_name(c, cd->type_id), strlen(type_name(c, cd->type_id)));
+    if (cd->eval_state != 2) {
+        return;
+    }
+    sb_add(b, " = ", 3);
+    const_value_str(b, cd);
+}
+
+static void const_hover_str(StrBuf *b, const AegirCompile *c,
+                            const ConstDecl *cd) {
+    sb_add(b, "const `", 7);
+    sb_add(b, cd->name.data, cd->name.len);
+    sb_add(b, "`: `", 4);
+    sb_add(b, type_name(c, cd->type_id), strlen(type_name(c, cd->type_id)));
+    sb_add(b, "`", 1);
+    if (cd->eval_state != 2) {
+        return;
+    }
+    sb_add(b, " = `", 4);
+    const_value_str(b, cd);
+    sb_add(b, "`", 1);
+}
+
 static const char *find_module_text(const AegirCompile *c, const char *path,
                                     size_t *out_len) {
     size_t i;
@@ -963,13 +1042,26 @@ static void hover_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
     if (e == NULL) return;
     if (pos >= e->span.offset && pos < e->span.offset + e->span.len) {
         if (e->kind == EX_VAR) {
-            char tmp[256];
-            TypeId t = e->resolved_type;
-            int n;
-            const char *tn = type_name(c, t);
-            n = snprintf(tmp, sizeof(tmp), "local `%.*s`: `%s`",
-                         (int)e->u.var.name.len, e->u.var.name.data, tn);
-            hover_set(hr, e->span.len, tmp, (size_t)n);
+            if (e->is_const) {
+                ConstDecl *cd = find_const_decl(c, e->u.var.name.data,
+                                                e->u.var.name.len);
+                if (cd != NULL) {
+                    StrBuf cb;
+                    memset(&cb, 0, sizeof(cb));
+                    const_hover_str(&cb, c, cd);
+                    hover_set(hr, e->span.len,
+                              cb.data != NULL ? cb.data : "", cb.len);
+                    free(cb.data);
+                }
+            } else {
+                char tmp[256];
+                TypeId t = e->resolved_type;
+                int n;
+                const char *tn = type_name(c, t);
+                n = snprintf(tmp, sizeof(tmp), "local `%.*s`: `%s`",
+                             (int)e->u.var.name.len, e->u.var.name.data, tn);
+                hover_set(hr, e->span.len, tmp, (size_t)n);
+            }
         } else if (e->kind == EX_INT || e->kind == EX_BOOL ||
                    e->kind == EX_STR) {
             char tmp[128];
@@ -1256,6 +1348,17 @@ static void def_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
                 dr->len = len;
                 dr->is_local = true;
                 return;
+            }
+            {
+                ConstDecl *cd = find_const_decl(c, e->u.var.name.data,
+                                                e->u.var.name.len);
+                if (cd != NULL) {
+                    dr->found = true;
+                    dr->offset = cd->name_offset;
+                    dr->len = cd->name.len;
+                    dr->is_local = false;
+                    return;
+                }
             }
         } else if (e->kind == EX_CALL) {
             if (pos >= e->u.call.callee.offset &&
@@ -1593,6 +1696,21 @@ static void handle_hover(Lsp *l, const JVal *id, const JVal *params) {
     pos = pos_to_offset(d->text, d->len, line, character);
     memset(&hr, 0, sizeof(hr));
     {
+        size_t ci_scan;
+        for (ci_scan = 0; ci_scan < d->comp.prog->nconsts; ci_scan++) {
+            ConstDecl *cd = d->comp.prog->consts[ci_scan];
+            if (pos >= cd->kw_offset && pos < cd->kw_offset + cd->span.len) {
+                StrBuf cb;
+                memset(&cb, 0, sizeof(cb));
+                const_hover_str(&cb, &d->comp, cd);
+                hover_set(&hr, cd->name.len,
+                          cb.data != NULL ? cb.data : "", cb.len);
+                free(cb.data);
+                break;
+            }
+        }
+    }
+    {
         size_t fi;
         for (fi = 0; fi < d->comp.prog->nfuncs; fi++) {
             FunctionDecl *fn = d->comp.prog->funcs[fi];
@@ -1652,6 +1770,20 @@ static void handle_definition(Lsp *l, const JVal *id, const JVal *params,
     character = jint(jget(p, "character"), 0);
     pos = pos_to_offset(d->text, d->len, line, character);
     memset(&dr, 0, sizeof(dr));
+    {
+        size_t ci_scan;
+        for (ci_scan = 0; ci_scan < d->comp.prog->nconsts; ci_scan++) {
+            ConstDecl *cd = d->comp.prog->consts[ci_scan];
+            if (pos >= cd->name_offset &&
+                pos < cd->name_offset + cd->name.len) {
+                dr.found = true;
+                dr.offset = cd->name_offset;
+                dr.len = cd->name.len;
+                dr.is_local = false;
+                break;
+            }
+        }
+    }
     {
         size_t fi;
         for (fi = 0; fi < d->comp.prog->nfuncs && !dr.found; fi++) {
@@ -1838,6 +1970,20 @@ static void handle_completion(Lsp *l, const JVal *id, const JVal *params) {
                 }
             }
         }
+        for (fi = 0; fi < d->comp.prog->nconsts; fi++) {
+            ConstDecl *cd = d->comp.prog->consts[fi];
+            if (cd->name.len < 255) {
+                char nm[256];
+                StrBuf csig;
+                memcpy(nm, cd->name.data, cd->name.len);
+                nm[cd->name.len] = '\0';
+                memset(&csig, 0, sizeof(csig));
+                const_sig_str(&csig, &d->comp, cd);
+                add_completion(&items, &first, nm, "21",
+                               csig.data != NULL ? csig.data : "", 2);
+                free(csig.data);
+            }
+        }
         for (fi = 0; fi < d->comp.prog->nstructs; fi++) {
             StructDecl *sd = d->comp.prog->structs[fi];
             if (sd->origin != NULL || sd->name.len >= 255) continue;
@@ -1862,7 +2008,8 @@ static void handle_completion(Lsp *l, const JVal *id, const JVal *params) {
             static const char *const kws[] = {
                 "if", "else", "while", "for", "return", "break", "continue",
                 "struct", "enum", "match", "true", "false", "spawn", "as",
-                "i32", "i64", "u32", "u64", "bool", "str", "void", "import"
+                "i32", "i64", "u32", "u64", "bool", "str", "void", "import",
+                "const"
             };
             for (wi = 0; wi < sizeof(kws) / sizeof(kws[0]); wi++) {
                 add_completion(&items, &first, kws[wi], "14", "keyword", 3);
@@ -2002,6 +2149,13 @@ static void handle_document_symbol(Lsp *l, const JVal *id,
             symbol_emit(&res, &first, fn->name.data, fn->name.len, 12,
                         &d->comp, fn->name_offset, fn_end_offset(fn));
         }
+        for (i = 0; i < d->comp.prog->nconsts; i++) {
+            ConstDecl *cd = d->comp.prog->consts[i];
+            if (!offset_in_entry(&d->comp, cd->name_offset, d->path)) continue;
+            symbol_emit(&res, &first, cd->name.data, cd->name.len, 14,
+                        &d->comp, cd->name_offset,
+                        cd->span.offset + cd->span.len);
+        }
         for (i = 0; i < d->comp.prog->nstructs; i++) {
             StructDecl *sd = d->comp.prog->structs[i];
             if (sd->origin != NULL) continue;
@@ -2055,6 +2209,24 @@ static void handle_workspace_symbol(Lsp *l, const JVal *id,
             }
             symbol_emit(&res, &first, fn->name.data, fn->name.len, 12,
                         &d->comp, fn->name_offset, fn_end_offset(fn));
+        }
+        for (i = 0; i < d->comp.prog->nconsts && i < 200; i++) {
+            ConstDecl *cd = d->comp.prog->consts[i];
+            size_t ql = strlen(query);
+            bool match = ql == 0;
+            size_t k;
+            if (!match && cd->name.len >= ql) {
+                for (k = 0; k + ql <= cd->name.len; k++) {
+                    if (memcmp(cd->name.data + k, query, ql) == 0) {
+                        match = true;
+                        break;
+                    }
+                }
+            }
+            if (!match) continue;
+            symbol_emit(&res, &first, cd->name.data, cd->name.len, 14,
+                        &d->comp, cd->name_offset,
+                        cd->span.offset + cd->span.len);
         }
         break;
     }

@@ -7,6 +7,29 @@ All notable changes to Aegir are documented here. Versions use
 
 ### Added
 
+- Deferred declarations (module constants): top-level immutable compile-time
+  constants `const NAME: Type = expr;` with mandatory explicit types (`bool`,
+  `i32`, `i64`, `u32`, `u64`, `str`). Supported initializers are literals,
+  references to other module/imported constants (forward order allowed, cycles
+  rejected), parentheses, unary `-`/`!`/`~`, binary arithmetic/bitwise/shift/
+  comparison/equality/logical operators with short-circuiting, and integer/
+  bool casts; evaluation folds each constant into a literal at every use (no
+  runtime storage or bytecode constant record). Signed overflow, division/
+  modulo by zero, and out-of-range shift counts are compile-time `E0352` at the
+  operator (unsigned wraps; short-circuit skips unevaluated operands). Constants
+  are visible across loaded modules in the flat namespace (duplicates `E0302`),
+  share the function/builtin namespace, can be shadowed by locals, and are
+  immutable (assignment `E0352`, borrow `E0405`, dereference `E0329`); they work
+  in contracts, loop clauses, and all value positions. Added `const` keyword
+  (34 keywords), `const_decl` production (72 productions), and `E0352` (67
+  compile diagnostics), with budget justifications. Host lexer/parser/AST/sema/
+  evaluator/lowering, verifier, lint/LSP/doc/package-interface walkers (LSP
+  hover/definition/completion/symbols and interface descriptor invalidation),
+  Python reference interpreter, formatter round-trip, tree-sitter grammar/
+  queries/corpus, grammar EBNF, specs/features/budgets/errors/language docs,
+  conformance/diagnostic/unit/tool/LSP tests updated. Mutable global variables,
+  block-scope constants, and non-extern prototypes remain deferred (`E0204`);
+  the bootstrap subset still rejects module constants.
 - Deferred reference-storage subset: lexically scoped reference locals
   (`&T r = &x;`, `&mut T r = &mut x;`, shared reference copies) with borrows
   active until the enclosing scope ends, and non-escaping reference returns

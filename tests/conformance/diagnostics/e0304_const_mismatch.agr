@@ -1,0 +1,7 @@
+// test: e0304_const_mismatch
+// expect-error: E0304
+// expect-error-span: 4:16-4:20
+const X: i32 = true;
+i32 main() {
+    return 0;
+}

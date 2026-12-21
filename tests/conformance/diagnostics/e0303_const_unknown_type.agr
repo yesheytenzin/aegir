@@ -1,0 +1,7 @@
+// test: e0303_const_unknown_type
+// expect-error: E0303
+// expect-error-span: 4:10-4:14
+const X: Nope = 1;
+i32 main() {
+    return 0;
+}

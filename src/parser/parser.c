@@ -79,6 +79,10 @@ static bool fail(Parser *p, DiagCode code, size_t offset, const char *detail) {
 
 static bool fail_ident_expected(Parser *p, const Token *tok,
                                 const char *default_detail) {
+    if (tok->kind == TK_KW_CONST) {
+        return fail(p, E0347, tok->span.offset,
+                    "'const' is a reserved keyword; rename the identifier");
+    }
     if (tok->kind == TK_KW_FOR || tok->kind == TK_KW_IMPORT) {
         size_t local = tok->span.offset - p->base;
         size_t len = tok->span.len;
@@ -1784,7 +1788,8 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
         return NULL;
     }
     if (is_local_decl_start(p) || t->kind == TK_KW_STRUCT ||
-        t->kind == TK_KW_ENUM || t->kind == TK_KW_EXTERN) {
+        t->kind == TK_KW_ENUM || t->kind == TK_KW_EXTERN ||
+        t->kind == TK_KW_CONST) {
         fail(p, E0204, t->span.offset, "declaration not allowed here");
         return NULL;
     }
@@ -2163,6 +2168,51 @@ static FunctionDecl *parse_drop(Parser *p) {
     return fn;
 }
 
+static ConstDecl *parse_const_decl(Parser *p) {
+    const Token *kw = advance(p); /* const */
+    const Token *name_tok = peek(p);
+    const Token *end;
+    ConstDecl *cd;
+    TypeRef tr;
+    Expr *init;
+    if (name_tok->kind != TK_IDENT) {
+        fail_ident_expected(p, name_tok, "expected constant name");
+        return NULL;
+    }
+    advance(p);
+    if (!expect_kind(p, TK_COLON, "expected ':'", NULL)) {
+        return NULL;
+    }
+    if (!parse_type(p, &tr)) {
+        return NULL;
+    }
+    if (!expect_kind(p, TK_ASSIGN, "expected '='", NULL)) {
+        return NULL;
+    }
+    init = parse_expression(p, 0);
+    if (init == NULL) {
+        return NULL;
+    }
+    end = peek(p);
+    if (end->kind != TK_SEMI) {
+        fail(p, E0202, end->span.offset, "expected ';'");
+        return NULL;
+    }
+    advance(p);
+    cd = (ConstDecl *)arena_alloc(p->arena, sizeof(ConstDecl));
+    memset(cd, 0, sizeof(*cd));
+    cd->name = ident_from_token(p, name_tok);
+    cd->name_offset = name_tok->span.offset;
+    cd->kw_offset = kw->span.offset;
+    cd->span.offset = kw->span.offset;
+    cd->span.len = (end->span.offset + end->span.len) - kw->span.offset;
+    cd->type = tr;
+    cd->init = init;
+    cd->type_id = TID_INVALID;
+    cd->eval_state = 0;
+    return cd;
+}
+
 static StructDecl *parse_struct(Parser *p) {
     const Token *kw = peek(p);
     const Token *name_tok;
@@ -2416,6 +2466,21 @@ static void program_push_enum(Parser *p, Program *prog, EnumDecl *ed) {
     prog->enums[prog->nenums++] = ed;
 }
 
+static void program_push_const(Parser *p, Program *prog, ConstDecl *cd) {
+    if (prog->nconsts == prog->consts_cap) {
+        size_t new_cap = prog->consts_cap == 0 ? 8 : prog->consts_cap * 2;
+        if (new_cap < prog->consts_cap) {
+            internal_error_fatal("program vector overflow");
+        }
+        prog->consts = (ConstDecl **)arena_grow(
+            p->arena, prog->consts, prog->nconsts, new_cap,
+            sizeof(ConstDecl *));
+        prog->consts_cap = new_cap;
+    }
+    cd->index = (uint32_t)prog->nconsts;
+    prog->consts[prog->nconsts++] = cd;
+}
+
 static void program_push_item(Parser *p, Program *prog, TopItemKind kind,
                               void *ptr) {
     if (prog->nitems == prog->items_cap) {
@@ -2577,6 +2642,15 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
             }
             program_push(&p, prog, fn);
             program_push_item(&p, prog, TOP_FUNCTION, fn);
+            continue;
+        }
+        if (t->kind == TK_KW_CONST) {
+            ConstDecl *cd = parse_const_decl(&p);
+            if (cd == NULL) {
+                return false;
+            }
+            program_push_const(&p, prog, cd);
+            program_push_item(&p, prog, TOP_CONST, cd);
             continue;
         }
         if (t->kind == TK_KW_STRUCT) {

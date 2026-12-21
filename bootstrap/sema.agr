@@ -323,7 +323,6 @@ bool sema_check_field_literal(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut
         i64 j = 0;
         while (j < i) {
             if (list_get(lt, names_start + j) == fname) {
-                i64 diag_off = node_off(at, node);
                 sema_fail(tt, at, list_get(lt, offs_start + i), "E0302",
                     "duplicate declaration: duplicate field in struct literal");
                 return false;

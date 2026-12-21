@@ -31,10 +31,13 @@ import collections::vec;
   `E0341` ("module not found") at the `import` keyword, with the module name
   as detail.
 * Imports are not namespaced: every top-level declaration (`struct`, `enum`,
-  `function`, `extern`) from every loaded module is inserted into one program
-  namespace. Duplicate top-level names across modules are `E0302` at the
-  second declaration. There is no `pub`/visibility modifier; internal-only
-  items are a naming convention (prefix `_` or module prefix).
+  `function`, `extern`, `drop`, and `const`) from every loaded module is
+  inserted into one program namespace. Duplicate top-level names across
+  modules are `E0302` at the second declaration (program/source order).
+  Module constants are therefore exported/importable exactly like functions
+  and types: any loaded module may reference any other module's constant by
+  name, and there is no `pub`/visibility modifier; internal-only items are a
+  naming convention (prefix `_` or module prefix).
 * The same canonical file imported more than once is loaded once (dedup by
   `realpath`); an explicit `import prelude;` when the prelude is already
   auto-imported is a no-op. A module that (directly or transitively) imports
@@ -84,7 +87,9 @@ program.
 
 Package builds add separate per-package compilation artifacts (§15.5):
 stable interface descriptors (exports/types/generic signatures/ABI/layout
-hashes), content-addressed normalized IR per package keyed by
+hashes, including module constant names, types, and initializer text so
+constant edits invalidate dependents), content-addressed normalized IR per
+package keyed by
 compiler/IR/ABI/target/flags/features/source/dependency-interface hashes,
 and a monomorphization cache keyed by template source + concrete
 instantiation. Dependency packages compile independently and are scheduled in

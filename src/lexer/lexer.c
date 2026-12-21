@@ -70,6 +70,7 @@ static const char *keyword_for(const uint8_t *s, size_t len, TokenKind *out) {
         {"for", 3, TK_KW_FOR},
         {"drop", 4, TK_KW_DROP},
         {"unchecked", 9, TK_KW_UNCHECKED},
+        {"const", 5, TK_KW_CONST},
     };
     size_t i;
     for (i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {

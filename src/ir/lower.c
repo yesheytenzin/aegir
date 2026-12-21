@@ -467,6 +467,19 @@ static void lower_expr(Lower *l, Expr *e) {
                        e->int_const_mag);
         return;
     }
+    if (e->is_const) {
+        if (e->const_kind == CONST_BOOL) {
+            emit_push_bool(l, e->const_bool);
+            return;
+        }
+        if (e->const_kind == CONST_STR) {
+            uint32_t idx = add_string(l, e->const_str_data,
+                                      e->const_str_len);
+            (void)emit(l, BC_PUSH_STR, idx, 0);
+            return;
+        }
+        lower_fail("integer constant reference was not annotated");
+    }
     switch (e->kind) {
     case EX_INT:
         lower_fail("integer literal was not annotated as a constant");

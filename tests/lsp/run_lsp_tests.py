@@ -467,6 +467,69 @@ i32 main() {
               f"labels={sorted(labels)[:30]}")
         c.notify("textDocument/didClose", {"textDocument": {"uri": new_uri}})
 
+        # 10c. Module constants: hover/definition/completion/documentSymbol.
+        const_text = (
+            "const MAX: i32 = 10;\n"
+            "const LABEL: str = \"ok\";\n"
+            "i32 main() {\n"
+            "    i32 v = MAX + 1;\n"
+            "    print_str(LABEL);\n"
+            "    print_nl();\n"
+            "    return v;\n"
+            "}\n"
+        )
+        const_path = td / "consts.agr"
+        const_path.write_text(const_text, encoding="utf-8")
+        const_uri = f"file://{const_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": const_uri, "languageId": "aegir", "version": 1,
+            "text": const_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == const_uri)
+        check("const-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        clines = const_text.splitlines()
+        use_line = next(i for i, l in enumerate(clines) if "MAX + 1" in l)
+        use_col = clines[use_line].index("MAX")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": const_uri},
+            "position": {"line": use_line, "character": use_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-const-reference", "const `MAX`" in hv and "i32" in hv
+              and "10" in hv, repr(r))
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": const_uri},
+            "position": {"line": 0, "character": 7},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-const-declaration", "const `MAX`" in hv and "i32" in hv,
+              repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": const_uri},
+            "position": {"line": use_line, "character": use_col},
+        })
+        res = r.get("result")
+        check("definition-const", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line") == 0
+              and res.get("range", {}).get("start", {}).get("character") == 6,
+              repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": const_uri},
+            "position": {"line": use_line, "character": use_col + 1},
+        })
+        labels = {it.get("label")
+                  for it in (r.get("result") or {}).get("items", [])}
+        check("completion-const-names", {"MAX", "LABEL", "const"}.issubset(labels),
+              f"labels={sorted(labels)[:30]}")
+        r = c.request("textDocument/documentSymbol", {
+            "textDocument": {"uri": const_uri}})
+        syms = r.get("result")
+        cnames = {s.get("name") for s in syms} if isinstance(syms, list) else set()
+        check("document-symbols-const", {"MAX", "LABEL", "main"}.issubset(cnames),
+              repr(cnames))
+        c.notify("textDocument/didClose", {"textDocument": {"uri": const_uri}})
+
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")
         check("shutdown-result", r.get("result") is None and "error" not in r, repr(r))

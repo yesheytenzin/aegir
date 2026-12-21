@@ -1,0 +1,81 @@
+==================
+module constants
+==================
+const MAX: i32 = 10;
+const OK: bool = MAX > 0;
+i32 main() {
+    return MAX;
+}
+
+---
+
+(source_file
+  (top_decl
+    (const_decl
+      (identifier)
+      (type
+        (builtin_type))
+      (or_expr
+        (and_expr
+          (equality_expr
+            (relational_expr
+              (bit_or_expr
+                (bit_xor_expr
+                  (bit_and_expr
+                    (shift_expr
+                      (additive_expr
+                        (multiplicative_expr
+                          (cast_expr
+                            (unary_expr
+                              (postfix_expr
+                                (int_literal))))))))))))))))
+  (top_decl
+    (const_decl
+      (identifier)
+      (type
+        (builtin_type))
+      (or_expr
+        (and_expr
+          (equality_expr
+            (relational_expr
+              (bit_or_expr
+                (bit_xor_expr
+                  (bit_and_expr
+                    (shift_expr
+                      (additive_expr
+                        (multiplicative_expr
+                          (cast_expr
+                            (unary_expr
+                              (postfix_expr
+                                (identifier))))))))))
+              (bit_or_expr
+                (bit_xor_expr
+                  (bit_and_expr
+                    (shift_expr
+                      (additive_expr
+                        (multiplicative_expr
+                          (cast_expr
+                            (unary_expr
+                              (postfix_expr
+                                (int_literal))))))))))))))))
+  (top_decl
+    (function_decl
+      (type
+        (builtin_type))
+      (identifier)
+      (block
+        (return_stmt
+          (or_expr
+            (and_expr
+              (equality_expr
+                (relational_expr
+                  (bit_or_expr
+                    (bit_xor_expr
+                      (bit_and_expr
+                        (shift_expr
+                          (additive_expr
+                            (multiplicative_expr
+                              (cast_expr
+                                (unary_expr
+                                  (postfix_expr
+                                    (identifier)))))))))))))))))))

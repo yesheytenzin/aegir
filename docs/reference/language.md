@@ -20,10 +20,10 @@ type-inference binding syntax.
   block comments (`E0103` if unterminated).
 * Identifiers are ASCII `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, max 255
   bytes (`E0105`); `_` alone is valid.
-* **33 reserved keywords:** `void bool i32 i64 u32 u64 str chan mutex atomic`,
+* **34 reserved keywords:** `void bool i32 i64 u32 u64 str chan mutex atomic`,
   `true false`, `if else while for return break continue`,
   `struct enum match mut as`, `extern spawn`, `drop unchecked`,
-  `requires ensures invariant decreases`, `import`.
+  `requires ensures invariant decreases`, `import const`.
   `Thread` and `buf` are predeclared type identifiers (not keywords);
   `Option`/`Result` come from the auto-imported prelude. Builtin function
   names are ordinary identifiers.
@@ -47,7 +47,8 @@ type-inference binding syntax.
 ```ebnf
 program        = { import_decl | top_decl } ;
 import_decl    = "import" , identifier , { "::" , identifier } , ";" ;
-top_decl       = function_decl | extern_decl | struct_decl | enum_decl | drop_decl ;
+top_decl       = function_decl | extern_decl | struct_decl | enum_decl | drop_decl | const_decl ;
+const_decl     = "const" , identifier , ":" , type , "=" , expression , ";" ;
 function_decl  = type , identifier , [ generic_params ] , "(" , [ param_list ] , ")" ,
                  { contract_clause } , block ;
 struct_decl    = "struct" , identifier , [ generic_params ] , "{" , field_decl , { field_decl } , "}" ;
@@ -103,6 +104,35 @@ Generic declarations take at most 8 type parameters; uses supply explicit
 type arguments (`Pair[i32]`, `first_of[i32](p)`, `Maybe[i32]::Present(3)`).
 Instances are monomorphized and cached; wrong/missing arguments are `E0342`;
 instantiation depth is capped (`E0343`). `extern` functions cannot be generic.
+
+### Module constants
+
+Top-level immutable compile-time constants use explicit types and literal or
+constant-expression initializers (`spec/03-types.md` §03.19, §04.21,
+§06-declarations.md §06.13):
+
+```agr
+const LIMIT: i32 = 100;
+const DOUBLE: i32 = LIMIT * 2;
+const NAME: str = "aegir";
+const READY: bool = LIMIT > 0 && NAME == "aegir";
+```
+
+* Supported types: `bool`, `i32`, `i64`, `u32`, `u64`, `str`.
+* Initializers may use literals, other constants (in any order, including
+  imported ones), parentheses, unary `-`/`!`/`~`, binary arithmetic/bitwise/
+  shift/comparison/equality/logical operators, short-circuit `&&`/`||`, and
+  integer/bool casts (`as`). Calls, fields, indexing, arrays, structs/enums,
+  borrows, dereference, `?`, and `spawn` are `E0352`.
+* Values are evaluated at compile time and folded into literals at each use;
+  they have no runtime storage or initialization. Signed overflow, divide/
+  modulo by zero, and bad shift counts are compile-time `E0352` (unsigned
+  arithmetic wraps as usual); short-circuiting skips unevaluated operands.
+* Constants are immutable: assignment is `E0352`, borrowing is `E0405`,
+  dereference is `E0329`. Locals may shadow constants. Constant names share
+  one flat namespace with functions/builtins and are visible across all
+  loaded modules (duplicates are `E0302`). Mutable global variables and
+  block-scope constants remain deferred (`E0204`).
 
 ## Expressions
 
@@ -297,6 +327,10 @@ These additions extend M5 without changing existing programs:
   ownership transfer remain deferred.
 * **RAII guard:** `import sync;` provides `MutexGuard`/`mutex_guard(mutex)`;
   dropping the move-only guard unlocks the mutex (`stdlib/sync`).
+
+Module constants (`const NAME: Type = expr;`) are described above under
+Module constants; mutable global variables, block-scope constants, and
+non-extern prototypes remain deferred (`E0204`).
 
 Still deferred: trait/interface constraints and methods, non-Copy generic
 collections, reference fields/payloads and aggregate reference storage, raw
