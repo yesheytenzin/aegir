@@ -294,6 +294,9 @@ pointer-level lock-free nodes, distributed/remote caches,
 publisher/advisory registry APIs beyond protocol v1, external package
 code/build hooks, and **full-language self-hosting/host-compiler removal**
 (the M5 bootstrap subset compiler is real and fixpoint-verified; see
-`spec/bootstrap.md`), LLVM/direct native backends, and LTO/PGO remain explicitly
-deferred in [`spec/features.toml`](spec/features.toml) and
-`spec/00-overview.md` §00.6.
+`spec/bootstrap.md`), and direct bytecode→LLVM IR/direct native backends remain
+explicitly deferred in [`spec/features.toml`](spec/features.toml) and
+`spec/00-overview.md` §00.6; opt-in clang/LLVM compilation/IR preview
+(`--backend=llvm`, `--emit=llvm`) and C LTO/PGO flags (`--lto`,
+`--pgo-generate`, `--pgo-use`) are accepted (see
+[`docs/internals/backend-tiering.md`](docs/internals/backend-tiering.md)).

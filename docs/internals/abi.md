@@ -66,7 +66,7 @@ with the shared `rt_format_bool`/`rt_format_i32`/`rt_format_i64`/
 conversions and `rt_format_spec_*` non-allocating helpers, `rt_buf_new`,
 `rt_buf_reserve`, `rt_buf_free`, `rt_slot_load`, `rt_slot_store`, `rt_alloc`,
 `rt_box_alloc` (zeroed tracked box for recursive aggregate bodies, freed at
-process exit; additive ABI surface, version 5 unchanged), `rt_slice_alloc`,
+process exit; additive ABI surface, version 6 unchanged), `rt_slice_alloc`,
 `rt_ptr_add`, `rt_ptr_check`),
 concurrency (`rt_chan_*`, `rt_chan_create_typed`, `rt_chan_*_bytes`,
 `rt_chan_try_*`, `rt_chan_is_closed`, `rt_select_*`, `rt_mutex_*`,
@@ -78,7 +78,10 @@ concurrency (`rt_chan_*`, `rt_chan_create_typed`, `rt_chan_*_bytes`,
 (`rt_global_lock`/`rt_global_unlock`, `rt_atomic_load_f32`/`_store_f32`,
 `rt_atomic_load_f64`/`_store_f64` for non-scalar cell locks and float-bit
 atomic atoms; additive symbols introduced in ABI 6), and FFI argument/return bridging
-helpers. `rt_abi_check(int version)` aborts/reports on mismatch.
+helpers. `rt_abi_check(int version)` aborts/reports on mismatch. Allocator hooks and
+counters stay ABI-compatible: the default no-hook fast path uses lock-free
+C11 atomic counters; installing hooks serializes hook calls with the runtime
+allocator mutex while preserving NULL/size/counter behavior.
 
 ## FFI (`extern "C"`)
 

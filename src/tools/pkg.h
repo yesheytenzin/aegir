@@ -18,9 +18,14 @@ typedef struct PkgOptions {
     bool check_elision;
     bool artifacts;
     int jobs;
+    const char *backend;
+    bool lto;
+    const char *pgo_generate;
+    const char *pgo_use;
     char compiler_identity[65];
     char cc_identity[65];
     char rt_header_identity[65];
+    char pgo_identity[65];
 } PkgOptions;
 
 typedef struct PkgContext {
@@ -56,6 +61,7 @@ typedef struct PkgContext {
     bool artifact_check_elision;
     bool artifact_trap_frames;
     char *artifact_config;
+    char *artifact_backend;
     size_t npkgs;
     char **pkg_names;
     char **pkg_versions;

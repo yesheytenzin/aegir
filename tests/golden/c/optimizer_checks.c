@@ -128,9 +128,7 @@ static int32_t ag_fn_1(void) {
       ag_s[0].a15 = ag_t; }
     ag_l0 = ag_s[0].a15;
 #line 10 "tests/golden/inputs/optimizer_checks.agr"
-    ag_s[0].a15 = ag_l0;
-    ag_s[1].i64 = rt_bits_i64(UINT64_C(0x0000000000000002));
-    { ag_ty_15 ag_t = ag_s[0].a15; int64_t ag_i = ag_s[1].i64; ag_s[0].i32 = ag_t.d[ag_i]; }
+    { int64_t ag_i = rt_bits_i64(UINT64_C(0x0000000000000002)); int32_t ag_t = ag_l0.d[ag_i]; ag_s[0].i32 = ag_t; }
     { uint64_t ag_raw = 0;
       ag_raw = (uint64_t)(int64_t)ag_s[0].i32;
       ag_s[0].i64 = rt_bits_i64(ag_raw); }

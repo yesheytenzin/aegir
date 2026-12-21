@@ -142,9 +142,11 @@ site, C runtime primitive, FFI surface, or safety gate is added.
   SMT solver remain trusted/out of scope per [`trusted-core.md`](trusted-core.md).
 * Package-level interface descriptors, per-package IR artifacts, and
   monomorphization caching are implemented; native code emission and linking
-  remain whole-program C (cross-package inlining/LTO and LLVM/direct backends
-  remain deferred). Cache/artifact hits are content-hash verified and corrupt
-  entries rebuild.
+  remain whole-program C (cross-package inlining/LTO and direct bytecode→LLVM
+  IR/direct machine-code backends remain deferred; the opt-in clang tier
+  compiles the same deterministic C and C-backend `--lto`/`--pgo-*` flags are
+  isolated in cache keys). Cache/artifact hits are content-hash verified and
+  corrupt entries rebuild.
 
 ## Reporting
 
@@ -171,19 +173,23 @@ See [`SECURITY.md`](../../SECURITY.md) and
   synchronization, cancellation flags, and bounded sleep chunks; wait/wake
   requires explicit `unchecked` proof annotations and never disables runtime
   checks.
-* **Open/deferred:** full-language self-hosting, LLVM/direct backends, raw
-  pointer/string/callback/ownership-transfer FFI (language-level raw pointers
-  and pointer arithmetic are restricted to `unchecked` in-language
-  operations), non-Copy generic collections, associated types/higher-kinded
-  generics/generic traits/trait objects/inherent methods (static-dispatch
-  traits, implementations, bounds, supertraits, generic methods, and method
-  calls are accepted), Send/Share opt-out traits/impls, thread-local
-  state/allocators, stackful/preemptive async tasks, pointer-level lock-free
-  nodes (generic concurrency payload handles, ordered atomics, `select`,
-  scoped threads, FIFO M:N async tasks, and unchecked wait/wake are accepted;
-  host-accepted reference storage in fields/payloads/arrays/generic
-  aggregates follows the lexical-origin rules of §07.2 and is outside the
-  bootstrap subset), and remaining deferred features
+* **Reviewed (allocator fast path):** the no-hook allocator path uses C11
+  atomic counters without the runtime mutex; hook installation switches to the
+  mutex-serialized hook path while preserving NULL/size/counter semantics.
+* **Open/deferred:** full-language self-hosting, direct bytecode→LLVM IR/direct
+  machine-code backends (opt-in clang compilation of deterministic C and C
+  LTO/PGO flags are accepted), raw pointer/string/callback/ownership-transfer
+  FFI (language-level raw pointers and pointer arithmetic are restricted to
+  `unchecked` in-language operations), non-Copy generic collections,
+  associated types/higher-kinded generics/generic traits/trait objects/inherent
+  methods (static-dispatch traits, implementations, bounds, supertraits,
+  generic methods, and method calls are accepted), Send/Share opt-out
+  traits/impls, thread-local state/allocators, stackful/preemptive async tasks,
+  pointer-level lock-free nodes (generic concurrency payload handles, ordered
+  atomics, `select`, scoped threads, FIFO M:N async tasks, and unchecked
+  wait/wake are accepted; host-accepted reference storage in
+  fields/payloads/arrays/generic aggregates follows the lexical-origin rules of
+  §07.2 and is outside the bootstrap subset), and remaining deferred features
   in `spec/features.toml`; the bootstrap subset limitations are documented in
   `spec/bootstrap.md` §19 rather than silently accepted. `lang audit` reports
   all unchecked sites and the checked-in waiver registry is validated by tool

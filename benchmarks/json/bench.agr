@@ -1,0 +1,81 @@
+struct JsonInput {
+    i32[144] data;
+}
+
+u64 parse_json(&JsonInput input) {
+    u64 n = 144;
+    u64 i = 0;
+    u64 tokens = 0;
+    u64 sum = 0;
+    u64 opens = 0;
+    u64 closes = 0;
+    while (i < n) {
+        i32 c = input.data[i as i64];
+        if (c == 123 || c == 91) {
+            opens += 1;
+            tokens += 1;
+            i += 1;
+        } else if (c == 125 || c == 93) {
+            closes += 1;
+            tokens += 1;
+            i += 1;
+        } else if (c == 34) {
+            i += 1;
+            while (i < n) {
+                if (input.data[i as i64] == 34) {
+                    break;
+                }
+                sum = sum * 31 + (input.data[i as i64] as u64);
+                i += 1;
+            }
+            if (i < n) {
+                i += 1;
+            }
+            tokens += 1;
+        } else if (c >= 48 && c <= 57) {
+            u64 value = 0;
+            while (i < n) {
+                i32 d = input.data[i as i64];
+                if (d < 48 || d > 57) {
+                    break;
+                }
+                value = value * 10 + ((d - 48) as u64);
+                i += 1;
+            }
+            sum = sum * 17 + value;
+            tokens += 1;
+        } else if (c == 116 || c == 102 || c == 110) {
+            while (i < n) {
+                i32 d = input.data[i as i64];
+                if (d < 97 || d > 122) {
+                    break;
+                }
+                sum = sum + (d as u64);
+                i += 1;
+            }
+            tokens += 1;
+        } else {
+            i += 1;
+        }
+    }
+    return tokens * 1000 + sum + (opens - closes) * 100000;
+}
+
+i32 main() {
+    u64 n = 120000;
+    if (arg_count() < 0) {
+        n = 0;
+    }
+    JsonInput input = JsonInput {
+        data: [123, 34, 105, 100, 34, 58, 49, 50, 51, 52, 53, 44, 34, 110, 97, 109, 101, 34, 58, 34, 97, 101, 103, 105, 114, 34, 44, 34, 116, 97, 103, 115, 34, 58, 91, 34, 115, 121, 115, 116, 101, 109, 115, 34, 44, 34, 99, 111, 109, 112, 105, 108, 101, 114, 34, 44, 34, 114, 117, 110, 116, 105, 109, 101, 34, 93, 44, 34, 110, 101, 115, 116, 101, 100, 34, 58, 123, 34, 111, 107, 34, 58, 116, 114, 117, 101, 44, 34, 102, 97, 105, 108, 34, 58, 102, 97, 108, 115, 101, 44, 34, 110, 111, 110, 101, 34, 58, 110, 117, 108, 108, 44, 34, 118, 97, 108, 117, 101, 115, 34, 58, 91, 49, 44, 50, 50, 44, 51, 51, 51, 44, 52, 52, 52, 52, 44, 53, 53, 53, 53, 53, 93, 125, 125]
+    };
+    u64 acc = 0;
+    u64 i = 0;
+    while (i < n) {
+        acc = acc + parse_json(&input);
+        i += 1;
+    }
+    print_u64(acc);
+    print_nl();
+    return 0;
+}

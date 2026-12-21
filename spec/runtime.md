@@ -27,7 +27,11 @@ artifacts), then:
    The verifier runs before and after every pass.
 4. **Emit plain C11** (`emit_c_module`) with deterministic type/string/function
    ordering, `#include "rt.h"`, `_Static_assert` layout checks, and no
-   timestamps, absolute source paths, or random names.
+   timestamps, absolute source paths, or random names. Aggregate field/tag/
+   payload loads and array element accesses through local arrays or struct
+   references are fused into direct element expressions when the stack value
+   is consumed immediately (preserving whole-value copy semantics elsewhere
+   and all bounds/trap checks); slot accesses use typed wrapper structs.
 5. **Compile with the host C compiler** via `fork`/`execvp` with explicit argv
    (`cc -std=c11 -O<N> -g -Wall -Wextra -Werror ...`; `-Wno-infinite-recursion`
    is set because user recursion is defined and traps `R0003`), passing
@@ -42,11 +46,30 @@ The default output path is `build/<config>/<stem>` (`config` is `debug` for
 `-O0`, otherwise `release`); `-o <path>` overrides it. `--emit=c` prints the
 generated C to stdout, `--emit=ir` prints the stable textual IR disassembly,
 `--emit=cfg` prints the verified deterministic CFG/SSA view (§12.2),
-`--emit=header` prints the generated C header (§11.4), and `--emit=proof`
+`--emit=header` prints the generated C header (§11.4), `--emit=proof`
 prints the deterministic JSON proof-carrying IR certificate (§17.10 of
-`spec/tooling.md`); all five do not invoke the C compiler. `--backend=c` is the
-only backend in M2 (other backend names are usage errors, exit 2). `--link`
-may be repeated up to 16 times.
+`spec/tooling.md`), and `--emit=llvm` prints deterministic LLVM IR text
+(`clang -S -emit-llvm` over the verified generated C) to stdout; none invoke
+the C compiler/linker `cc` to produce a program (`--emit=llvm` requires a
+host `clang` or `$LLVM_CC`; it never invokes `$CC`). `--backend=c` selects the
+default deterministic C emitter + host `cc` path; optional `--backend=llvm`
+uses the same verified `BcModule`, optimizer, and deterministic C emission
+but compiles/links with `clang` (or `$LLVM_CC`), and is never the default.
+Unknown backend names/modes and `--emit=llvm` with `-o`/`--json` are usage
+errors (exit 2); a missing LLVM compiler is a compile error (exit 1).
+`--lto` is off by default and adds host `-flto` to compile and link for
+`--backend=c` or `--backend=llvm`. `--pgo-generate <dir>` (compile/link with
+`-fprofile-generate=<dir>`) and `--pgo-use <dir>` (compile with
+`-fprofile-use=<dir> -fprofile-prefix-path=<tmpdir> -fprofile-correction`)
+are opt-in C-backend-only flags requiring an existing directory (`--pgo-use`
+requires the generated `<dir>/gen.gcda` profile and rejects `--backend=llvm`,
+conflicting PGO modes, and all `--emit` modes with exit 2). Optional LTO/PGO
+builds omit DWARF (`-g0`), pass `-frandom-seed=aegir-build` and a relative
+`-fdebug-prefix-map` for the temporary directory so repeated and cache-hit
+builds are byte-identical; default builds keep `-g`. The single-file and
+package executable cache keys include backend, LTO, PGO directory paths, and
+the SHA-256 of the `--pgo-use` profile, so optional-tier artifacts never
+collide with default builds. `--link` may be repeated up to 16 times.
 
 `lang run <file.agr>` executes the verified bytecode on the dev VM;
 `lang run --release <file.agr>` builds through the native pipeline into a
@@ -362,11 +385,23 @@ function, and no artifact is emitted.
      operations (conservatively full result intervals; float opcodes always
      produce conservative top values and never receive proof bits),
      comparisons, branch
-     refinements, and fixed-array accesses. It marks proven-safe sites:
+     refinements, and fixed-array accesses. Loop fixpoints use delayed
+     sign-aware widening at back edges (threshold 12 visits; widening to
+     signed type minima/maxima, preserving nonnegative lower bounds and
+     nonpositive upper bounds) and retain comparison/origin metadata across
+     joins only when each incoming path's origin is fresh for its local
+     version; stores invalidate stale stack origins and comparison origins,
+     and per-PC proof bits are cleared on each re-evaluation so only the
+     converged fixed-point state contributes proofs. It marks proven-safe
+     sites:
      * signed `neg`/`add`/`sub`/`mul` whose operand intervals prove the result
-       fits the type (`BC_PROOF_OVERFLOW`);
+       fits the type (`BC_PROOF_OVERFLOW`); unproved signed arithmetic keeps
+       sign-preserving fallback intervals where possible;
      * `div`/`mod` whose divisor interval excludes zero and, for signed
-       operations, cannot be `min / -1` or `min % -1` (`BC_PROOF_DIV`);
+       operations, cannot be `min / -1` or `min % -1` (`BC_PROOF_DIV`), and
+       propagates quotient/remainder result intervals for nonnegative
+       dividends with positive divisors (for example bounded modulo loops)
+       while keeping negative signed division/remainder conservative;
      * `array_get`/`array_set_local` whose index interval proves
        `0 <= i < array_len` (`BC_PROOF_BOUNDS`).
 
@@ -411,9 +446,13 @@ code motion, cross-function inlining beyond the small-function threshold,
 global value numbering, SSA scalar replacement of aggregates, escape/alias
 analysis, auto-vectorization, and slot-capacity elision across aggregate alias
 state remain deferred; the host C compiler performs the remaining local
-optimization. Backend tiering (optional LLVM/PGO/LTO for peak hot code) is
-documented in `docs/internals/backend-tiering.md` and never replaces the
-default C path.
+optimization. Backend tiering is opt-in and documented in
+`docs/internals/backend-tiering.md`: `--backend=llvm` compiles the
+deterministic verified-C output with clang, `--emit=llvm` renders deterministic
+LLVM IR from that output, and `--lto`/`--pgo-generate`/`--pgo-use` map to host
+C compiler flags with isolated cache keys. None of these tiers changes the
+default C path or bypasses the verifier; a direct verified-bytecode-to-LLVM-IR
+lowering and direct x86-64/ARM64 machine-code backend remain deferred.
 
 ## §12.4 Runtime (`librt`) ABI and memory layout
 
@@ -436,7 +475,7 @@ stay live until process exit.
 
 
 The runtime is a compiler-independent C11 library (`src/runtime/rt.c`,
-installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
+installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 6`):
 
 * **Startup/exit:** generated C defines `int main(int argc, char **argv)`,
   calls the hidden generated `__ag_init` function when `init_index` is
@@ -532,14 +571,19 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
   thread-safe hooks; default wrappers check NULL and size overflow; `rt_alloc(0)`
   returns a non-NULL allocation; `rt_calloc` detects multiplication overflow;
   `rt_alloc_checked` traps `R0000`; counters `rt_alloc_count`,
-  `rt_free_count`, `rt_alloc_bytes` support tests/benchmarks. Normal release
+  `rt_free_count`, `rt_alloc_bytes` support tests/benchmarks. When no hooks
+  are installed the allocator uses a lock-free default fast path with atomic
+  counters; installing hooks selects the mutex-serialized hook path without
+  changing counts, NULL handling, or hook arguments. Normal release
   execution performs no hidden allocation on arithmetic/field/borrow paths;
   only explicit `spawn` allocates a small argument record (freed by the
   trampoline), concurrency handle creation allocates a runtime object, and
   constructing a recursive aggregate (§03.1, §07.8) allocates one zeroed boxed
   body via `rt_box_alloc` (tracked by the runtime and freed by atexit cleanup
   at process exit; recursive aggregate types are never drop-managed and carry
-  no recursive drop glue).
+  no recursive drop glue). Slot-buffer loads/stores preserve distinct
+  `R0000` (NULL handle) and `R0010` (index/capacity) traps; `slot_get_opt`
+  returns `None` through a branchless empty-buffer sentinel.
 * **String/byte helpers:** `rt_write_stdout`/`rt_write_stderr` retry EINTR and
   handle short writes; print builtins format with exact §04.4 output (embedded
   NUL bytes in `str` are printed verbatim); `rt_slice_checked(lo, hi, len,
@@ -636,8 +680,15 @@ remain bounded by §01.9 limits.
   `tests/conformance/optimizer/*.agr` fixtures, comparing stdout, exit status,
   trap first lines, and full trap frames across VM, reference interpreter, and
   native `-O0`, `-O2`, `-O2 --no-check-elision`, and `-O2 --trap-frames`
-  builds. Optimizer IR/C goldens (`tests/golden/{ir,c}/optimizer_checks*.{ir,c}`)
-  cover optimized, `--no-check-elision`, and `-O0` output for the same input.
+  builds, including loop-widening/divmod/array-field fusion fixtures. Optimizer
+  IR/C goldens (`tests/golden/{ir,c}/optimizer_checks*.{ir,c}` and
+  `aggregate_array_access`) cover optimized, `--no-check-elision`, `-O0`, and
+  fused aggregate/array access output.
+* `tests/tools/run_tool_tests.sh` covers optional `--backend=llvm` and
+  `--emit=llvm` (when clang is installed; otherwise the LLVM case is skipped),
+  `--lto`, `--pgo-generate`/`--pgo-use` flag forwarding, diagnostics and
+  deterministic outputs, cached backend/LTO/PGO invalidation, and the
+  benchmark corpus validator.
 * `make verify` runs `lang verify` over the contract conformance corpus; CI
   runs verify in debug and release configurations.
 * `make fuzz` builds libFuzzer targets (`tests/fuzz`) for lexer, parser,
@@ -646,9 +697,12 @@ remain bounded by §01.9 limits.
   nightly workflow runs longer scheduled fuzz/property/security/bench jobs.
 * `make tsan-test` builds the TSan configuration and runs the concurrency
   conformance suite on VM and native backends with zero TSan reports.
-* `make bench` (and `bench-report`) runs the C/Rust baseline corpus and
-  compile-time budgets in `benchmarks/`; `make fuzz`/`make test`/`make unit`
-  require no network access.
+* `make bench` (and `bench-report`) runs the C/Rust baseline corpus (arith,
+  fib, struct, threads, vec, strings, generics, hash, JSON-like parsing,
+  deterministic drop/RAII, and generic Map lookup/checksum) and compile-time
+  budgets in `benchmarks/` (including a 10-dependency package DAG timed at
+  `-j1` and `-j4`); `make fuzz`/`make test`/`make unit` require no network
+  access.
 * `make security` runs adversarial source/emitted-C/cache/limit tests under
   timeouts and memory limits plus the forbidden `system`/`popen` static scan.
 * `make ci-local` / `scripts/ci-local.sh` mirrors the GitHub CI gate sequence;

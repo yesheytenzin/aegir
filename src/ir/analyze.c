@@ -68,6 +68,7 @@ typedef struct Analyzer {
     uint8_t *visited;    /* [npc] */
     uint8_t *in_queue;   /* [npc] */
     uint32_t *queue;     /* [npc] */
+    uint32_t *visits;    /* [npc] */
     uint32_t qhead;
     uint32_t qtail;
     uint32_t qcount;
@@ -583,6 +584,43 @@ static bool safe_signed_mul(ArgKind k, int64_t alo, int64_t ahi,
     return true;
 }
 
+static Interval signed_arith_fallback(ArgKind k, BcOp op, Interval a,
+                                      Interval b) {
+    Interval full = iv_full(k);
+    int64_t alo = iv_slo(a);
+    int64_t ahi = iv_shi(a);
+    int64_t blo = iv_slo(b);
+    int64_t bhi = iv_shi(b);
+    if (op == BC_ADD_I32 || op == BC_ADD_I64) {
+        if (alo >= 0 && blo >= 0) {
+            return (Interval){ u_of(0), u_of(kind_smax(k)) };
+        }
+        if (ahi <= 0 && bhi <= 0) {
+            return (Interval){ u_of(kind_smin(k)), u_of(0) };
+        }
+        return full;
+    }
+    if (op == BC_MUL_I32 || op == BC_MUL_I64) {
+        if ((alo >= 0 && blo >= 0) || (ahi <= 0 && bhi <= 0)) {
+            return (Interval){ u_of(0), u_of(kind_smax(k)) };
+        }
+        if ((alo >= 0 && bhi <= 0) || (ahi <= 0 && blo >= 0)) {
+            return (Interval){ u_of(kind_smin(k)), u_of(0) };
+        }
+        return full;
+    }
+    if (op == BC_SUB_I32 || op == BC_SUB_I64) {
+        if (alo >= 0 && bhi <= 0) {
+            return (Interval){ u_of(0), u_of(kind_smax(k)) };
+        }
+        if (ahi <= 0 && blo >= 0) {
+            return (Interval){ u_of(kind_smin(k)), u_of(0) };
+        }
+        return full;
+    }
+    return full;
+}
+
 static Interval unsigned_arith_interval(ArgKind k, BcOp op, Interval a,
                                         Interval b) {
     uint64_t maxv = kind_umax(k);
@@ -631,6 +669,37 @@ static bool div_interval_safe(ArgKind k, Interval a, Interval b) {
         return true;
     }
     return b.lo > 0u;
+}
+
+/* Result interval for division/remainder with a positive divisor. Prove
+ * nonnegative operands for signed types first (negative signed division and
+ * remainder truncation toward zero/remainder sign stay conservative). */
+static bool divmod_interval(ArgKind k, BcOp op, Interval a, Interval b,
+                            Interval *out) {
+    uint64_t maxv = kind_umax(k);
+    uint64_t hi;
+    if (iv_empty(a, k) || iv_empty(b, k)) return false;
+    if (kind_is_signed(k)) {
+        if (iv_slo(a) < 0 || iv_slo(b) <= 0) return false;
+    } else if (b.lo == 0u) {
+        return false;
+    }
+    if (a.hi > maxv || b.hi > maxv) return false;
+    if (op == BC_DIV_I32 || op == BC_DIV_I64 ||
+        op == BC_DIV_U32 || op == BC_DIV_U64) {
+        out->lo = a.lo / b.hi;
+        out->hi = a.hi / b.lo;
+        return true;
+    }
+    if (op == BC_MOD_I32 || op == BC_MOD_I64 ||
+        op == BC_MOD_U32 || op == BC_MOD_U64) {
+        hi = b.hi - 1u;
+        if (a.hi < hi) hi = a.hi;
+        out->lo = 0u;
+        out->hi = hi;
+        return true;
+    }
+    return false;
 }
 
 static void set_flag(Analyzer *a, uint32_t pc, uint8_t bit) {
@@ -821,8 +890,51 @@ static bool refine_state(Analyzer *a, Work *w, const Val *cond, bool truth) {
     return true;
 }
 
+static ArgKind cmp_arg_kind(BcOp op) {
+    switch (op) {
+    case BC_EQ_I32: case BC_NE_I32: case BC_LT_I32: case BC_LE_I32:
+    case BC_GT_I32: case BC_GE_I32: return AK_I32;
+    case BC_EQ_I64: case BC_NE_I64: case BC_LT_I64: case BC_LE_I64:
+    case BC_GT_I64: case BC_GE_I64: return AK_I64;
+    case BC_EQ_U32: case BC_NE_U32: case BC_LT_U32: case BC_LE_U32:
+    case BC_GT_U32: case BC_GE_U32: return AK_U32;
+    case BC_EQ_U64: case BC_NE_U64: case BC_LT_U64: case BC_LE_U64:
+    case BC_GT_U64: case BC_GE_U64: return AK_U64;
+    default: return AK_NONE;
+    }
+}
+
+/* Widen an interval whose bound moved on a delayed loop back edge. This
+ * bounds fixpoint iterations for large loops; branch refinement can recover
+ * the tighter bound inside the loop body after widening. */
+static Interval iv_widen(Interval old_iv, Interval joined, ArgKind k) {
+    Interval full = iv_full(k);
+    Interval r = old_iv;
+    if (iv_equal(old_iv, joined)) {
+        return r;
+    }
+    if (kind_is_signed(k)) {
+        int64_t jlo = s_of(joined.lo);
+        int64_t jhi = s_of(joined.hi);
+        int64_t olo = s_of(old_iv.lo);
+        int64_t ohi = s_of(old_iv.hi);
+        if (jlo != olo) {
+            r.lo = (jlo >= 0 && olo >= 0) ? u_of(0) : full.lo;
+        }
+        if (jhi != ohi) {
+            r.hi = (jhi <= 0 && ohi <= 0) ? u_of(0) : full.hi;
+        }
+    } else {
+        if (joined.lo != old_iv.lo) r.lo = full.lo;
+        if (joined.hi != old_iv.hi) r.hi = full.hi;
+    }
+    return r;
+}
+
+#define ANALYZE_WIDEN_AFTER 12u
+
 static bool merge_state(Analyzer *a, uint32_t pc, const Work *src,
-                        bool *changed) {
+                        bool widen, bool *changed) {
     uint32_t i;
     uint32_t sp;
     if (!a->visited[pc]) {
@@ -841,6 +953,108 @@ static bool merge_state(Analyzer *a, uint32_t pc, const Work *src,
     {
         Work dst;
         work_init(a, &dst, pc);
+        for (i = 0; i < sp; i++) {
+            Val *dv = &dst.stack[i];
+            const Val *sv = &src->stack[i];
+            ArgKind k = kind_of_int_type(dv->type);
+            bool d_origin_fresh;
+            bool s_origin_fresh;
+            bool d_cmp_fresh;
+            bool s_cmp_fresh;
+            if (dv->type != sv->type) {
+                return false;
+            }
+            if (k != AK_NONE) {
+                Interval joined = iv_join(dv->iv, sv->iv, k);
+                if (widen) {
+                    joined = iv_widen(dv->iv, joined, k);
+                }
+                if (!iv_equal(joined, dv->iv)) {
+                    dv->iv = joined;
+                    *changed = true;
+                }
+            }
+            d_origin_fresh =
+                !dv->has_origin ||
+                (dv->origin_slot < a->nloc &&
+                 dst.vers[dv->origin_slot] == dv->origin_ver);
+            s_origin_fresh =
+                !sv->has_origin ||
+                (sv->origin_slot < a->nloc &&
+                 src->vers[sv->origin_slot] == sv->origin_ver);
+            if (dv->has_origin && sv->has_origin &&
+                dv->origin_slot == sv->origin_slot &&
+                dv->origin_slot < a->nloc &&
+                d_origin_fresh && s_origin_fresh) {
+                uint32_t old_v = dst.vers[dv->origin_slot];
+                uint32_t new_v = src->vers[dv->origin_slot];
+                dv->origin_ver = old_v == new_v ? old_v : UINT32_MAX;
+            } else if (dv->has_origin &&
+                       (!sv->has_origin || dv->origin_slot != sv->origin_slot ||
+                        !d_origin_fresh || !s_origin_fresh)) {
+                dv->has_origin = false;
+                *changed = true;
+            }
+            d_cmp_fresh = !dv->has_cmp ||
+                ((!dv->cmp_lhs_origin ||
+                  (dv->cmp_lhs_slot < a->nloc &&
+                   dst.vers[dv->cmp_lhs_slot] == dv->cmp_lhs_ver)) &&
+                 (!dv->cmp_rhs_origin ||
+                  (dv->cmp_rhs_slot < a->nloc &&
+                   dst.vers[dv->cmp_rhs_slot] == dv->cmp_rhs_ver)));
+            s_cmp_fresh = !sv->has_cmp ||
+                ((!sv->cmp_lhs_origin ||
+                  (sv->cmp_lhs_slot < a->nloc &&
+                   src->vers[sv->cmp_lhs_slot] == sv->cmp_lhs_ver)) &&
+                 (!sv->cmp_rhs_origin ||
+                  (sv->cmp_rhs_slot < a->nloc &&
+                   src->vers[sv->cmp_rhs_slot] == sv->cmp_rhs_ver)));
+            if (dv->has_cmp != sv->has_cmp) {
+                if (dv->has_cmp) {
+                    dv->has_cmp = false;
+                    *changed = true;
+                }
+            } else if (dv->has_cmp) {
+                ArgKind ck = cmp_arg_kind(dv->cmp_op);
+                bool same = d_cmp_fresh && s_cmp_fresh &&
+                            ck != AK_NONE && dv->cmp_op == sv->cmp_op &&
+                            dv->cmp_lhs_origin == sv->cmp_lhs_origin &&
+                            dv->cmp_rhs_origin == sv->cmp_rhs_origin &&
+                            (!dv->cmp_lhs_origin ||
+                             dv->cmp_lhs_slot == sv->cmp_lhs_slot) &&
+                            (!dv->cmp_rhs_origin ||
+                             dv->cmp_rhs_slot == sv->cmp_rhs_slot);
+                if (!same) {
+                    dv->has_cmp = false;
+                    *changed = true;
+                } else {
+                    Interval li = iv_join(dv->cmp_lhs_iv, sv->cmp_lhs_iv, ck);
+                    Interval ri = iv_join(dv->cmp_rhs_iv, sv->cmp_rhs_iv, ck);
+                    if (widen) {
+                        li = iv_widen(dv->cmp_lhs_iv, li, ck);
+                        ri = iv_widen(dv->cmp_rhs_iv, ri, ck);
+                    }
+                    if (!iv_equal(li, dv->cmp_lhs_iv) ||
+                        !iv_equal(ri, dv->cmp_rhs_iv)) {
+                        dv->cmp_lhs_iv = li;
+                        dv->cmp_rhs_iv = ri;
+                        *changed = true;
+                    }
+                    if (dv->cmp_lhs_origin &&
+                        dv->cmp_lhs_slot < a->nloc) {
+                        uint32_t old_v = dst.vers[dv->cmp_lhs_slot];
+                        uint32_t new_v = src->vers[dv->cmp_lhs_slot];
+                        dv->cmp_lhs_ver = old_v == new_v ? old_v : UINT32_MAX;
+                    }
+                    if (dv->cmp_rhs_origin &&
+                        dv->cmp_rhs_slot < a->nloc) {
+                        uint32_t old_v = dst.vers[dv->cmp_rhs_slot];
+                        uint32_t new_v = src->vers[dv->cmp_rhs_slot];
+                        dv->cmp_rhs_ver = old_v == new_v ? old_v : UINT32_MAX;
+                    }
+                }
+            }
+        }
         for (i = 0; i < a->nloc; i++) {
             TypeId lt = a->fn->local_types[i];
             ArgKind k = kind_of_int_type(lt);
@@ -849,6 +1063,9 @@ static bool merge_state(Analyzer *a, uint32_t pc, const Work *src,
                 continue;
             }
             joined = iv_join(dst.locs[i], src->locs[i], k);
+            if (widen) {
+                joined = iv_widen(dst.locs[i], joined, k);
+            }
             if (!iv_equal(joined, dst.locs[i])) {
                 dst.locs[i] = joined;
                 *changed = true;
@@ -857,48 +1074,6 @@ static bool merge_state(Analyzer *a, uint32_t pc, const Work *src,
                 dst.vers[i] != UINT32_MAX) {
                 dst.vers[i] = UINT32_MAX;
                 *changed = true;
-            }
-        }
-        for (i = 0; i < sp; i++) {
-            Val *dv = &dst.stack[i];
-            const Val *sv = &src->stack[i];
-            ArgKind k = kind_of_int_type(dv->type);
-            if (dv->type != sv->type) {
-                return false;
-            }
-            if (k != AK_NONE) {
-                Interval joined = iv_join(dv->iv, sv->iv, k);
-                if (!iv_equal(joined, dv->iv)) {
-                    dv->iv = joined;
-                    *changed = true;
-                }
-            }
-            if (dv->has_origin != sv->has_origin ||
-                (dv->has_origin &&
-                 (dv->origin_slot != sv->origin_slot ||
-                  dv->origin_ver != sv->origin_ver))) {
-                if (dv->has_origin) {
-                    dv->has_origin = false;
-                    *changed = true;
-                }
-            }
-            if (dv->has_cmp != sv->has_cmp ||
-                (dv->has_cmp &&
-                 (dv->cmp_op != sv->cmp_op ||
-                  !iv_equal(dv->cmp_lhs_iv, sv->cmp_lhs_iv) ||
-                  !iv_equal(dv->cmp_rhs_iv, sv->cmp_rhs_iv) ||
-                  dv->cmp_lhs_origin != sv->cmp_lhs_origin ||
-                  (dv->cmp_lhs_origin &&
-                   (dv->cmp_lhs_slot != sv->cmp_lhs_slot ||
-                    dv->cmp_lhs_ver != sv->cmp_lhs_ver)) ||
-                  dv->cmp_rhs_origin != sv->cmp_rhs_origin ||
-                  (dv->cmp_rhs_origin &&
-                   (dv->cmp_rhs_slot != sv->cmp_rhs_slot ||
-                    dv->cmp_rhs_ver != sv->cmp_rhs_ver))))) {
-                if (dv->has_cmp) {
-                    dv->has_cmp = false;
-                    *changed = true;
-                }
             }
         }
     }
@@ -919,8 +1094,10 @@ static bool enqueue(Analyzer *a, uint32_t pc) {
 
 static bool propagate(Analyzer *a, uint32_t from, uint32_t to, const Work *w) {
     bool changed = false;
+    bool widen;
     if (to >= a->npc) return false;
-    if (!merge_state(a, to, w, &changed)) {
+    widen = to <= from && a->visits[to] >= ANALYZE_WIDEN_AFTER;
+    if (!merge_state(a, to, w, widen, &changed)) {
         (void)from;
         return false;
     }
@@ -999,6 +1176,7 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
     case BC_STORE: {
         TypeId t;
         ArgKind k;
+        uint32_t si;
         slot = ins->operand;
         if (slot >= a->nloc || !pop_val(w, &lhs)) return false;
         t = fn->local_types[slot];
@@ -1013,9 +1191,29 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
             }
         }
         if (w->vers[slot] == UINT32_MAX) {
-            w->vers[slot] = UINT32_MAX - 1u;
+            /* Saturated merged version: keep it distinct from concrete
+             * versions and rely on origin clearing below. */
+        } else if (w->vers[slot] >= UINT32_MAX - 1u) {
+            w->vers[slot] = UINT32_MAX;
         } else {
             w->vers[slot]++;
+        }
+        /* Storing invalidates any stack value still claiming to be the
+         * local's current value or a comparison of it, regardless of
+         * generation wrap/saturation. */
+        for (si = 0; si < w->sp; si++) {
+            Val *v = &w->stack[si];
+            if (v->has_origin && v->origin_slot == slot) {
+                v->has_origin = false;
+            }
+            if (v->has_cmp) {
+                if (v->cmp_lhs_origin && v->cmp_lhs_slot == slot) {
+                    v->cmp_lhs_origin = false;
+                }
+                if (v->cmp_rhs_origin && v->cmp_rhs_slot == slot) {
+                    v->cmp_rhs_origin = false;
+                }
+            }
         }
         return true;
     }
@@ -1121,6 +1319,8 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
             if (safe) {
                 out.iv = (Interval){ u_of(rlo), u_of(rhi) };
                 set_flag(a, pc, BC_PROOF_OVERFLOW);
+            } else {
+                out.iv = signed_arith_fallback(k, op, aiv, biv);
             }
         } else if (op == BC_DIV_I32 || op == BC_MOD_I32 ||
                    op == BC_DIV_I64 || op == BC_MOD_I64 ||
@@ -1128,6 +1328,12 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
                    op == BC_DIV_U64 || op == BC_MOD_U64) {
             if (div_interval_safe(k, aiv, biv)) {
                 set_flag(a, pc, BC_PROOF_DIV);
+                {
+                    Interval diviv;
+                    if (divmod_interval(k, op, aiv, biv, &diviv)) {
+                        out.iv = diviv;
+                    }
+                }
             }
         } else {
             out.iv = unsigned_arith_interval(k, op, aiv, biv);
@@ -1553,6 +1759,7 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
     a.visited = (uint8_t *)calloc((size_t)a.npc, 1u);
     a.in_queue = (uint8_t *)calloc((size_t)a.npc, 1u);
     a.queue = (uint32_t *)malloc((size_t)a.npc * sizeof(uint32_t));
+    a.visits = (uint32_t *)calloc((size_t)a.npc, sizeof(uint32_t));
     cur_locs = (Interval *)calloc((size_t)(a.nloc == 0 ? 1u : a.nloc),
                                   sizeof(Interval));
     cur_vers = (uint32_t *)calloc((size_t)(a.nloc == 0 ? 1u : a.nloc),
@@ -1560,7 +1767,8 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
     cur_stack = (Val *)calloc((size_t)a.maxd, sizeof(Val));
     if (a.escaped == NULL || a.locs == NULL || a.vers == NULL ||
         a.stack == NULL || a.sp == NULL || a.visited == NULL ||
-        a.in_queue == NULL || a.queue == NULL || cur_locs == NULL ||
+        a.in_queue == NULL || a.queue == NULL || a.visits == NULL ||
+        cur_locs == NULL ||
         cur_vers == NULL || cur_stack == NULL) {
         *err = "out of memory in range analysis";
         goto done;
@@ -1599,7 +1807,7 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
         init.vers = cur_vers;
         init.stack = cur_stack;
         init.sp = 0;
-        if (!merge_state(&a, 0, &init, &ok) || !ok) {
+        if (!merge_state(&a, 0, &init, false, &ok) || !ok) {
             *err = "range analysis initialization failed";
             goto done;
         }
@@ -1624,6 +1832,10 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
         a.qhead = (a.qhead + 1u) % a.npc;
         a.qcount--;
         a.in_queue[pc] = 0;
+        flags[pc] = 0;
+        if (a.visits[pc] != UINT32_MAX) {
+            a.visits[pc]++;
+        }
         cur.locs = cur_locs;
         cur.vers = cur_vers;
         cur.stack = cur_stack;
@@ -1742,6 +1954,7 @@ done:
     free(a.visited);
     free(a.in_queue);
     free(a.queue);
+    free(a.visits);
     free(cur_locs);
     free(cur_vers);
     free(cur_stack);

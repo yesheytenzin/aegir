@@ -1349,21 +1349,39 @@ status = "accepted"
 
 [[feature]]
 id = "backend.native_aot"
-summary = "Verified IR/bytecode v3, deterministic C11 emission, cc -O2/-O3 native build, librt linking, --emit=c|ir, --link"
+summary = "Verified IR/bytecode v9, deterministic C11 emission with aggregate/array access fusion, default cc -O2/-O3 native build, librt linking, --emit=c|ir|header|proof|cfg, --link"
 spec = ["12.1", "12.2", "12.4"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by tests/golden/{ir,c} snapshots, tests/ffi/run-ffi-tests.sh, host unit tests, and the --native conformance differential runner, not a direct language conformance file."
+note = "Covered by tests/golden/{ir,c} snapshots (including aggregate_array_access), tests/ffi/run-ffi-tests.sh, host unit tests, and the --native conformance differential runner, not a direct language conformance file."
+
+[[feature]]
+id = "backend.llvm_tier"
+summary = "Opt-in clang/LLVM toolchain tier (--backend=llvm) and deterministic LLVM IR preview (--emit=llvm) over the same verified deterministic C; never default; missing toolchain/conflict diagnostics"
+spec = ["12.1", "12.6"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/tools/run_tool_tests.sh (backend/emit selection, IR shape/determinism, --emit=llvm with CC=/bin/false, missing LLVM_CC, clang output/parity, LLVM+LTO when clang is present) and tests/tools/run_native_cache_tests.py (separate deterministic cache entries). Direct bytecode→LLVM IR lowering and direct machine-code backends remain deferred (deferred.self_hosting)."
+
+[[feature]]
+id = "backend.lto_pgo"
+summary = "Opt-in native C LTO (--lto -> host -flto) and PGO (--pgo-generate/--pgo-use with profile dir validation) flags, isolated cache keys, reproducible artifacts"
+spec = ["12.1", "12.4", "12.6"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Off by default; PGO is C-backend-only and optional LTO/PGO builds omit DWARF (-g0) with fixed random-seed/prefix maps for byte-reproducible fresh and cache-hit artifacts. Covered by tests/tools/run_tool_tests.sh (host flag forwarding, determinism, output parity, missing-dir/profile/conflict diagnostics) and tests/tools/run_native_cache_tests.py (LTO/PGO cache isolation, profile digest key, deterministic hits)."
 
 [[feature]]
 id = "tooling.optimizer"
-summary = "Verified CFG optimizer with derived SSA layer: range/flow proofs (overflow/division/fixed-bounds elision), SSA dominance constant propagation and dead-store elimination, small-function inlining, folding/DCE, local copy/scalar replacement, per-function check elided/retained and SSA stats, --no-check-elision, verifier before/after every pass, trap-preserving equivalence gate"
+summary = "Verified CFG optimizer with derived SSA layer: range/flow proofs (overflow/division/fixed-bounds elision, div/mod result ranges, delayed sign-aware loop widening, fresh-origin comparison refinement), SSA dominance constant propagation and dead-store elimination, small-function inlining, folding/DCE, local copy/scalar replacement, per-function check elided/retained and SSA stats, --no-check-elision, verifier before/after every pass, trap-preserving equivalence gate"
 spec = ["12.3"]
 grammar_rules = []
-tests = ["tests/conformance/optimizer/check_elision.agr", "tests/conformance/optimizer/aggregate_copy_mutation.agr", "tests/conformance/optimizer/local_copy_invalidation.agr", "tests/conformance/optimizer/check_elision_edges.agr", "tests/conformance/optimizer/trap_inline_div.agr", "tests/conformance/optimizer/trap_overflow_branch.agr", "tests/conformance/optimizer/trap_bounds_after_copy.agr", "tests/conformance/optimizer/trap_inline_bounds.agr", "tests/conformance/optimizer/trap_neg_min_inline.agr", "tests/conformance/optimizer/bitwise_folding.agr", "tests/conformance/optimizer/match_expr_folding.agr", "tests/conformance/optimizer/for_contracts.agr", "tests/conformance/optimizer/defer_cleanup.agr", "tests/conformance/optimizer/ssa_cfg_opt.agr", "tests/conformance/optimizer/ssa_cfg_trap.agr", "tests/conformance/runtime/bitwise_shift_literal_trap.agr"]
+tests = ["tests/conformance/optimizer/check_elision.agr", "tests/conformance/optimizer/aggregate_copy_mutation.agr", "tests/conformance/optimizer/local_copy_invalidation.agr", "tests/conformance/optimizer/check_elision_edges.agr", "tests/conformance/optimizer/divmod_ranges.agr", "tests/conformance/optimizer/array_field_access.agr", "tests/conformance/optimizer/trap_loop_overflow.agr", "tests/conformance/optimizer/trap_inline_div.agr", "tests/conformance/optimizer/trap_overflow_branch.agr", "tests/conformance/optimizer/trap_bounds_after_copy.agr", "tests/conformance/optimizer/trap_inline_bounds.agr", "tests/conformance/optimizer/trap_neg_min_inline.agr", "tests/conformance/optimizer/bitwise_folding.agr", "tests/conformance/optimizer/match_expr_folding.agr", "tests/conformance/optimizer/for_contracts.agr", "tests/conformance/optimizer/defer_cleanup.agr", "tests/conformance/optimizer/ssa_cfg_opt.agr", "tests/conformance/optimizer/ssa_cfg_trap.agr", "tests/conformance/runtime/bitwise_shift_literal_trap.agr"]
 status = "accepted"
-note = "Covered by tests/unit/test_core.c (fold/inline/overflow/div/bounds elision, CFG/SSA validation and malformed-view rejection, SSA constant propagation/dead-store counters, bounded SSA fallback, invalid-module fail-closed diagnostics, check-site accounting, aggregate/array mutation invalidation, trap preservation, forged-flag rejection, deterministic CFG/SSA dumps), tests/optimizer/run-optimizer-tests.sh (VM/ref/-O0/-O2/--no-check-elision/--trap-frames equivalence over all fixtures), optimizer IR/C and CFG goldens (`tests/golden/cfg/`), tests/tools/run_tool_tests.sh stats JSON/--emit=cfg checks, property tests, and full conformance parity under -O2."
+note = "Covered by tests/unit/test_core.c (fold/inline/overflow/div/bounds elision, CFG/SSA validation and malformed-view rejection, SSA constant propagation/dead-store counters, bounded SSA fallback, loop widening/divmod ranges, wide-loop overflow trap preservation, fused array emission, invalid-module fail-closed diagnostics, check-site accounting, aggregate/array mutation invalidation, trap preservation, forged-flag rejection, deterministic CFG/SSA dumps), tests/optimizer/run-optimizer-tests.sh (VM/ref/-O0/-O2/--no-check-elision/--trap-frames equivalence over all fixtures), optimizer IR/C and CFG goldens (`tests/golden/cfg/`) including --no-check-elision/-O0 and aggregate_array_access, tests/tools/run_tool_tests.sh stats JSON/--emit=cfg checks, property tests, and full conformance parity under -O2."
 
 [[feature]]
 id = "tooling.ir_cfg_ssa"
@@ -1376,30 +1394,30 @@ note = "Covered by tests/unit/test_core.c (CFG/SSA construction, invariant valid
 
 [[feature]]
 id = "tooling.runtime"
-summary = "librt ABI: unbuffered thread-safe print, traps, allocator hooks/counters, checked slice/cstr helpers, inline checked arithmetic and frame depth"
+summary = "librt ABI: unbuffered thread-safe print, traps, allocator hooks/counters with lock-free default fast path and atomic counters, checked slice/cstr/buffer/slot helpers, inline checked arithmetic and frame depth"
 spec = ["12.4"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by host unit tests in tests/unit/test_core.c, conformance trap tests, and tests/ffi/run-ffi-tests.sh."
+note = "Covered by host unit tests in tests/unit/test_core.c (allocator counters/bytes/hooks/threads), conformance trap tests, TSan/ASan suites, and tests/ffi/run-ffi-tests.sh."
 
 [[feature]]
 id = "tooling.cli_build"
-summary = "CLI build/run --release/emit (c|ir|header|proof|cfg)/optimization/check-elision/link flags and exit-code behavior"
+summary = "CLI build/run --release/emit (c|ir|header|proof|cfg|llvm)/optimization/check-elision/trap-frames/backend(c|llvm)/lto/pgo/link flags, diagnostics and exit-code behavior"
 spec = ["12.1", "08.4"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by tests/ffi/run-ffi-tests.sh, tests/golden/check-goldens.sh, tests/tools/run_tool_tests.sh (including --emit=cfg), and tests/run-tests.sh --native."
+note = "Covered by tests/tools/run_tool_tests.sh (flag selection, --emit=cfg, LLVM/LTO/PGO diagnostics, determinism, help snapshot), tests/tools/run_native_cache_tests.py, tests/ffi/run-ffi-tests.sh, tests/golden/check-goldens.sh, and tests/run-tests.sh --native."
 
 [[feature]]
 id = "tooling.fuzz_property_bench"
-summary = "libFuzzer targets for lexer/parser/typecheck/bytecode/IR-verifier, random well-typed property tests, C/Rust benchmarks and compile-time budgets"
+summary = "libFuzzer targets for lexer/parser/typecheck/bytecode/IR-verifier, random well-typed property tests, expanded C/Rust benchmark corpus (arith/fib/struct/threads/vec/strings/generics/hash/json/drop/map) and compile-time budgets including a 10-dependency package DAG"
 spec = ["12.6"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by make fuzz, tests/properties/run-properties.sh, and make bench."
+note = "Covered by make fuzz, tests/properties/run-properties.sh, make bench/bench-strict, and tests/tools/check_bench_corpus.py (files, outputs vs Aegir/C/Rust baselines, budgets); reference results are not overwritten by local runs."
 
 [[feature]]
 id = "contracts.functions"
@@ -1610,12 +1628,12 @@ note = "Covered by tests/lsp/run-lsp-tests.sh JSON-RPC transcripts (UTF-16, malf
 
 [[feature]]
 id = "tooling.bench"
-summary = "lang bench CLI integrating tools/bench/run_bench.py with runtime regression/strict targets and compile-time budgets; Aegir/C/Rust corpus"
+summary = "lang bench CLI integrating tools/bench/run_bench.py with runtime regression/strict targets and compile-time budgets; Aegir/C/Rust corpus including JSON/drop/map and package DAG -j1/-j4"
 spec = ["17.6"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by make bench / make bench-report / make bench-strict, lang bench CLI tests, and benchmarks/results/summary.md; --check checks transitional regression ceilings while --strict enforces 10% C / 15% Rust targets."
+note = "Covered by make bench / make bench-report / make bench-strict, lang bench CLI tests, tests/tools/check_bench_corpus.py, and benchmarks/results/summary.md; --check checks transitional regression ceilings while --strict enforces 10% C / 15% Rust targets. Local bare-metal runs should use --out to preserve reference results."
 
 [[feature]]
 id = "packages.manifest_lock"
@@ -1651,7 +1669,7 @@ spec = ["17.6"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by tests/examples/run-examples.sh and make bench; examples are also collected by lang test and docs."
+note = "Covered by tests/examples/run-examples.sh, make bench, and tests/tools/check_bench_corpus.py (including JSON-like parsing, deterministic drop/RAII, and generic Map workloads); examples are also collected by lang test and docs."
 
 [[feature]]
 id = "semantics.module_privacy"
@@ -2476,12 +2494,12 @@ note = "Covered by manifest and dependency-manifest rejection tests in tests/sec
 
 [[feature]]
 id = "deferred.self_hosting"
-summary = "Full-language self-hosting, host C compiler removal, LLVM/direct native backends, LTO/PGO"
+summary = "Full-language self-hosting, host C compiler removal, direct bytecode→LLVM IR lowering and direct machine-code native backends, cross-package LTO"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn/drop/unchecked/compound-assignment/reference-locals-returns/borrow-and-move-check coverage, explicit generics/type parameters with monomorphization, static traits/bounds/supertraits/method dispatch, auto-loaded prelude Option/Result and valid ? propagation, generic core/math/string/collections stdlib subset, and host code/span/base-message diagnostic parity for ast-level checks including E0312/E0316/E0328/E0340/E0342/E0347/E0348/E0349/E0351/E0362-E0367; inhabited recursive aggregates/boxed layout, reference fields/payloads and aggregate reference storage, module/block constants, prototypes/globals, floats, match extensions/non-local scrutinees, string indexing/ordering, interpolation/format specifiers, loop/defer/goto forms, valid @repr(c) acceptance, host-only diagnostic rendering/tooling parity (JSON/fixes/warnings/tools/lsp/verify on stage1/2), package commands, host retirement, and LLVM/direct backends remain deferred (spec 19.5-19.6)."
+note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn/drop/unchecked/compound-assignment/reference-locals-returns/borrow-and-move-check coverage, explicit generics/type parameters with monomorphization, static traits/bounds/supertraits/method dispatch, auto-loaded prelude Option/Result and valid ? propagation, generic core/math/string/collections stdlib subset, and host code/span/base-message diagnostic parity for ast-level checks including E0312/E0316/E0328/E0340/E0342/E0347/E0348/E0349/E0351/E0362-E0367; inhabited recursive aggregates/boxed layout, reference fields/payloads and aggregate reference storage, module/block constants, prototypes/globals, floats, match extensions/non-local scrutinees, string indexing/ordering, interpolation/format specifiers, loop/defer/goto forms, valid @repr(c) acceptance, host-only diagnostic rendering/tooling parity (JSON/fixes/warnings/tools/lsp/verify on stage1/2), package commands, host retirement, direct bytecode→LLVM IR lowering/direct machine-code backends, and cross-package LTO remain deferred (spec 19.5-19.6). Host-side opt-in clang compilation (--backend=llvm/--emit=llvm) and C LTO/PGO driver flags (--lto/--pgo-generate/--pgo-use) are accepted via backend.llvm_tier/backend.lto_pgo."
 
 [[feature]]
 id = "packages.separate_compilation"

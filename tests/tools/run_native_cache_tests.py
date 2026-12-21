@@ -500,6 +500,106 @@ def main() -> int:
         check("different_source_path_entry", len(copy_objs) == 5,
               f"objs={copy_objs}")
 
+        # 14. --lto is opt-in, cached separately, and deterministic on cache
+        #     hits (host flags reach the compiler; default path is unaffected).
+        lto_cache = td / "lto_cache"
+        lto_env = env_with(LANG_CACHE=lto_cache)
+        lto1 = td / "lto1"
+        lto2 = td / "lto2"
+        cc_before = compile_count()
+        r = run([LANG, "build", "--lto", str(hello), "-o", str(lto1)], env=lto_env)
+        check("lto_build_ok", r.returncode == 0, r.stderr)
+        check("lto_compiled", compile_count() == cc_before + 1)
+        if lto1.is_file():
+            rr = subprocess.run([str(lto1)], stdout=subprocess.PIPE, text=True)
+            check("lto_runs", rr.stdout == "native-cache-v2\n", repr(rr.stdout))
+        cc_before = compile_count()
+        r = run([LANG, "build", "--lto", str(hello), "-o", str(lto2)], env=lto_env)
+        check("lto_cache_hit", r.returncode == 0 and compile_count() == cc_before,
+              f"{compile_count()} vs {cc_before} {r.stderr}")
+        if lto1.is_file() and lto2.is_file():
+            check("lto_cache_hit_identical", sha256_file(lto1) == sha256_file(lto2))
+        lto_objs, _ = cache_entries(lto_cache)
+        check("lto_single_cache_entry", len(lto_objs) == 1, str(lto_objs))
+        # The LTO cache key is distinct from the default key.
+        multi_cache = td / "multi_cache"
+        multi_env = env_with(LANG_CACHE=multi_cache)
+        r = run([LANG, "build", str(hello), "-o", str(td / "multi_def")],
+                env=multi_env)
+        check("multi_default_ok", r.returncode == 0, r.stderr)
+        r = run([LANG, "build", "--lto", str(hello), "-o", str(td / "multi_lto")],
+                env=multi_env)
+        check("multi_lto_ok", r.returncode == 0, r.stderr)
+        m_objs, _ = cache_entries(multi_cache)
+        check("lto_cache_key_distinct", len(m_objs) == 2, str(m_objs))
+
+        # 15. Optional --backend=llvm tier compiles through clang, is cached
+        #     separately, and produces the same observable behavior.
+        if shutil.which("clang") is not None:
+            ll_cache = td / "llvm_cache"
+            ll_env = env_with(LANG_CACHE=ll_cache)
+            ll1 = td / "llvm1"
+            ll2 = td / "llvm2"
+            r = run([LANG, "build", "--backend=llvm", str(hello), "-o", str(ll1)],
+                    env=ll_env)
+            check("llvm_backend_build_ok", r.returncode == 0, r.stderr)
+            if ll1.is_file():
+                rr = subprocess.run([str(ll1)], stdout=subprocess.PIPE, text=True)
+                check("llvm_backend_runs", rr.stdout == "native-cache-v2\n",
+                      repr(rr.stdout))
+            r = run([LANG, "build", "--backend=llvm", str(hello), "-o", str(ll2)],
+                    env=ll_env)
+            check("llvm_backend_cache_hit_ok", r.returncode == 0, r.stderr)
+            if ll1.is_file() and ll2.is_file():
+                check("llvm_backend_deterministic",
+                      sha256_file(ll1) == sha256_file(ll2))
+            ll_objs, _ = cache_entries(ll_cache)
+            check("llvm_backend_single_entry", len(ll_objs) == 1, str(ll_objs))
+            r = run([LANG, "build", "--backend=llvm", "--lto", str(hello),
+                     "-o", str(td / "llvm_lto")], env=ll_env)
+            llo_objs, _ = cache_entries(ll_cache)
+            check("llvm_lto_build_ok", r.returncode == 0, r.stderr)
+            check("llvm_lto_key_distinct", len(llo_objs) == 2, str(llo_objs))
+
+        # 16. PGO --pgo-generate/--pgo-use profile flow, cache isolation, and
+        #     deterministic PGO-use artifacts.
+        pgo_prof = td / "pgo_profile"
+        pgo_prof.mkdir()
+        pgo_cache = td / "pgo_cache"
+        pgo_env = env_with(LANG_CACHE=pgo_cache)
+        pgo_gen_out = td / "pgo_gen"
+        cc_before = compile_count()
+        r = run([LANG, "build", "--pgo-generate", str(pgo_prof), str(hello),
+                 "-o", str(pgo_gen_out)], env=pgo_env)
+        check("pgo_generate_build_ok", r.returncode == 0, r.stderr)
+        check("pgo_generate_compiled", compile_count() == cc_before + 1)
+        if pgo_gen_out.is_file():
+            rr = subprocess.run([str(pgo_gen_out)], stdout=subprocess.PIPE, text=True)
+            check("pgo_generate_runs", rr.stdout == "native-cache-v2\n",
+                  repr(rr.stdout))
+        profile = pgo_prof / "gen.gcda"
+        check("pgo_profile_created", profile.is_file())
+        pgo1 = td / "pgo1"
+        pgo2 = td / "pgo2"
+        cc_before = compile_count()
+        r = run([LANG, "build", "--pgo-use", str(pgo_prof), str(hello),
+                 "-o", str(pgo1)], env=pgo_env)
+        check("pgo_use_build_ok", r.returncode == 0, r.stderr)
+        check("pgo_use_compiled", compile_count() == cc_before + 1)
+        if pgo1.is_file():
+            rr = subprocess.run([str(pgo1)], stdout=subprocess.PIPE, text=True)
+            check("pgo_use_runs", rr.stdout == "native-cache-v2\n", repr(rr.stdout))
+        cc_before = compile_count()
+        r = run([LANG, "build", "--pgo-use", str(pgo_prof), str(hello),
+                 "-o", str(pgo2)], env=pgo_env)
+        check("pgo_use_cache_hit", r.returncode == 0 and compile_count() == cc_before,
+              f"{compile_count()} vs {cc_before} {r.stderr}")
+        if pgo1.is_file() and pgo2.is_file():
+            check("pgo_use_cache_hit_identical",
+                  sha256_file(pgo1) == sha256_file(pgo2))
+        pgo_objs, _ = cache_entries(pgo_cache)
+        check("pgo_cache_entries_distinct", len(pgo_objs) == 2, str(pgo_objs))
+
     print(f"{PASS} passed, {FAIL} failed")
     return 0 if FAIL == 0 else 1
 

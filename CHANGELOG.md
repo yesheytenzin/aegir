@@ -170,6 +170,60 @@ All notable changes to Aegir are documented here. Versions use
   aggregates/boxed layout remain outside the bootstrap subset and are rejected
   cleanly with `E0328`; host tooling/other deferred surfaces remain host-side.
 
+- Production-track Phase 2 backend/runtime performance and tiering work:
+  * **Verified optimizer/check elision:** range analysis now propagates
+    div/mod result intervals for unsigned/nonnegative signed dividends and
+    positive divisors, uses delayed sign-aware loop back-edge widening
+    (`ANALYZE_WIDEN_AFTER = 12`) with sign-preserving signed arithmetic
+    fallback intervals, preserves comparison/value origins across loop joins
+    only when fresh on each incoming path, invalidates stale stack origins on
+    stores, and clears per-PC proof bits on each re-evaluation so only the
+    converged final state contributes proofs. Wide-loop signed overflow
+    retains its `R0002` trap (new `trap_loop_overflow` fixture); bounded
+    modulo recurrence checks elide soundly (`hash` ratio improved from ~1.00x
+    to ~0.87x C on pinned local runs). Added unit tests and optimizer fixtures
+    `divmod_ranges.agr`, `array_field_access.agr`, `trap_loop_overflow.agr`.
+  * **C emitter:** fuses immediately consumed aggregate
+    `DEREF_LOAD`/`LOAD` + `FIELD_GET`/`ENUM_TAG`/`ENUM_PAYLOAD` into direct
+    typed field/tag/payload reads and fuses local-array/struct-reference array
+    element accesses (simple `LOAD`/`PUSH_I64` or integer-`CAST` indices)
+    into direct `.d[ag_i]` expressions without whole-array union copies;
+    preserves bounds/trap checks, `#line`, determinism, and disables fusion
+    under `--trap-frames`. New golden
+    `tests/golden/inputs/aggregate_array_access.agr` plus refreshed
+    `optimizer_checks` C snapshots; generated C for the JSON parser dropped
+    from whole-array copies to direct access.
+  * **Runtime:** no-hook allocator fast path uses lock-free C11 atomic
+    counters while hook installation selects the mutex-serialized hook path
+    (4-thread 4M alloc/free microbenchmark ~121 ms → ~70 ms locally); ABI
+    remains version 6 and hook/counter/NULL/trap semantics are unchanged.
+    `slot_get_opt` sentinel remains branchless; a candidate slot-load/store
+    sentinel rewrite was measured and reverted as a regression.
+  * **Optional tiers and flags:** added opt-in `--backend=llvm`/`--emit=llvm`
+    (deterministic clang compilation/IR preview of the same verified C),
+    `--lto` (host `-flto` compile+link), and C-backend-only
+    `--pgo-generate=<dir>`/`--pgo-use=<dir>` (`-fprofile-generate`/
+    `-fprofile-use` + `gen.gcda` validation). Default `--backend=c`/`cc -O2`
+    path and budgets are unchanged; optional tiers omit DWARF (`-g0`) and use
+    fixed random-seed/relative prefix maps plus cache keys including backend,
+    LTO, PGO paths, and profile digest so fresh and cache-hit artifacts are
+    byte-reproducible. Updated CLI/help/golden snapshot, RFC 0008,
+    backend-tiering/spec/runtime/packages/ABI/optimizer/trusted-core/unsafe
+    audit docs and feature rows (`backend.llvm_tier`, `backend.lto_pgo`).
+  * **Benchmark corpus and gates:** added `benchmarks/json` (JSON-like fixed
+    array token parser), `benchmarks/drop` (deterministic RAII destructor
+    traffic), and `benchmarks/map` (generic Map lookup/update + checksum
+    mixing) with Aegir/C/Rust baselines and verified expected output, plus a
+    10-dependency package DAG cold build budget timed at `-j1`/`-j4`, compile
+    budget rows in `spec/budgets.toml`, and
+    `tests/tools/check_bench_corpus.py`; Map insert scan returns early on
+    valid unique keys. Reference `benchmarks/results/` summaries were left
+    untouched by local runs (local runs use `--out`). Tools/native-cache
+    suites cover backend selection, flag/diagnostic, determinism, LTO/PGO/cache
+    isolation, and `make bench-strict` passes all 11 runtime benchmarks
+    (local pinned ratios: json ~1.02, drop ~1.02, map ~1.02).
+  * Refreshed `bootstrap/stage0/SOURCES.sha256` for host source changes.
+
 - Recursive aggregate definitions (`deferred.recursive_aggregates`,
   narrowed to trait/interface bounds only): user `struct`/`enum` types may
   participate in direct, mutual, and generic by-value recursion when the

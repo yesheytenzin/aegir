@@ -1,0 +1,49 @@
+// test: loop range widening and div/mod result intervals elide checks soundly
+// expect: 661597
+// expect: 932
+// expect: 2840
+i64 hash_loop(i64 n) {
+    if (n > 1000000) {
+        n = 1000000;
+    }
+    i64 h = 0;
+    i64 i = 0;
+    while (i < n) {
+        h = (h * 131 + i) % 1000003;
+        i += 1;
+    }
+    return h;
+}
+
+u64 umod_loop(u64 n) {
+    u64 acc = 0;
+    u64 i = 0;
+    while (i < n) {
+        acc = (acc * 17 + i) % 1009;
+        i += 1;
+    }
+    return acc;
+}
+
+i64 div_safe(i64 n) {
+    if (n > 100) {
+        n = 100;
+    }
+    i64 sum = 0;
+    i64 i = 0;
+    while (i < n) {
+        sum += 1000 / 7;
+        i += 1;
+    }
+    return sum;
+}
+
+i32 main() {
+    print_i64(hash_loop(50));
+    print_nl();
+    print_u64(umod_loop(40));
+    print_nl();
+    print_i64(div_safe(20));
+    print_nl();
+    return 0;
+}

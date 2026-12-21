@@ -88,6 +88,7 @@ i32 main() {
     Result[i32, str] bad = twice(-1);
     print_i32(result_unwrap_or[i32, str](bad, 9)); print_nl();
     print_bool(ordered[i32](1, 2)); print_nl();
-    print_i64((7 as i32).to_i64[bool](true)); print_nl();
+    i32 seven = 7;
+    print_i64(seven.to_i64[bool](true)); print_nl();
     return 0;
 }

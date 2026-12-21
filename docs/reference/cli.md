@@ -13,8 +13,9 @@ normative sources are [`spec/08-errors.md`](../../spec/08-errors.md),
 ```text
 lang run [<file.agr>] [--release] [--json] [-v] [--locked] [--offline]
          [--no-cache] [--features a,b] [-- args...]
-lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg] [-O0|-O1|-O2|-O3]
-           [--release] [--trap-frames] [--no-check-elision] [--backend=c] [--link <input>]...
+lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg|llvm] [-O0|-O1|-O2|-O3]
+           [--release] [--trap-frames] [--no-check-elision] [--backend=c|llvm]
+           [--lto] [--pgo-generate <dir>] [--pgo-use <dir>] [--link <input>]...
            [--json] [-v] [--locked] [--offline] [--no-cache]
            [--features a,b] [-j N]
 lang check [<file.agr>] [--json] [-v] [--locked] [--offline] [--features a,b]
@@ -107,11 +108,16 @@ backend (`cc`, or `$CC`, invoked with explicit argv, no shell). Options:
 | `--emit=header` | Print the deterministic generated C header declaring exported `extern "C"` functions and `@repr(c)` structs (with layout `_Static_assert`s) to stdout; no `cc`; cannot combine with `-o`/`--json`. |
 | `--emit=proof` | Print a deterministic one-line JSON proof-carrying IR certificate (`"format":"aegir-proof-certificate"`, `"schema_version":1`) for the verified optimized module to stdout: compiler version, IR version and encoded-module SHA-256, optimization settings (`opt_level`, `check_elision`), `"verified":true`, summary counts, and per-function per-elided-site entries (`name`, `index`, `pc`, emitted `opcode`, `checked_opcode`, `proof` class `overflow`/`div`/`bounds`, `elision` mechanism, `operand`, and `line`/`col` or `null`) in module function/instruction order. `-O0` or `--no-check-elision` yields an empty `functions` array with zero summary counts. No `cc`, toolchain, or temporary executable is required; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
 | `--emit=cfg` | Print the deterministic textual CFG/SSA view (`cfg version 1 ir_version 9 ...` plus per-function blocks, dominance/reverse-postorder, predecessors/successors, natural loops, SSA entry/phi/def/use/version metadata, and the constant/copy facts) for the verified module to stdout. Every defined function's CFG/SSA is structurally verified against bytecode before printing. No `cc`, toolchain, cache, or temporary executable is used; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
+| `--emit=llvm` | Print deterministic textual LLVM IR to stdout by running `clang -S -emit-llvm` (or `$LLVM_CC`) over the same verified deterministic C emission at the selected `-O` level; never invokes `$CC`, creates no build/output files, and cannot combine with `-o`/`--json`. Missing LLVM compiler is exit 1. `--emit llvm` is accepted. |
 | `-O0` … `-O3` | Optimization level (default `-O2`). `-O0` disables front-end passes; `-O1`/`-O2` run the verified cheap optimizer and map to `cc -O1/-O2`; `-O3` maps to `cc -O3`. |
 | `--release` | Synonym for the release pipeline (level at least `-O2`). |
 | `--trap-frames` | Emit native trap-frame tracking (`rt_frame_enter`/`rt_frame_leave`/`rt_set_loc`) in optimized builds and disable small-function inlining so exact call frames are preserved. Frames are enabled by default at `-O0`; optimized native builds default to fast trap reports with only the exact first line, while the VM and reference interpreter always keep frames. |
 | `--no-check-elision` | Disable proof-backed identity/overflow/division/bounds check elision (folding/DCE/inlining remain active at `-O>0`). |
-| `--backend=c` | Select the C backend (the only backend in M5; unknown backends are usage errors). |
+| `--backend=c` | Select the default deterministic C emitter with host `cc`/`$CC` (the default; also `--backend c`). |
+| `--backend=llvm` | Opt-in clang/LLVM toolchain tier: compile/link the same verified deterministic C emission with `clang` (or `$LLVM_CC`); never the default; unknown backend names are usage errors (exit 2), a missing compiler is exit 1. Supports `--lto`; rejects PGO flags. Also `--backend llvm`. |
+| `--lto` | Opt-in C LTO: append host `-flto` to compile and link (C and LLVM tiers). Off by default; cannot combine with any `--emit` mode (exit 2). Optional-tier artifacts omit DWARF (`-g0`) and use `-frandom-seed`/relative prefix maps for reproducible output across fresh/cached builds. |
+| `--pgo-generate <dir>` | Opt-in C-backend PGO instrumentation: compile+link with `-fprofile-generate=<abs-dir>` (and a temporary-dir profile prefix path). `<dir>` must exist; running the binary writes `<dir>/gen.gcda`. `=` form accepted; cannot combine with `--pgo-use`, any `--emit`, or `--backend=llvm` (exit 2). Off by default; omits DWARF for reproducible artifacts. |
+| `--pgo-use <dir>` | Opt-in C-backend profile-guided optimization: requires an existing `<dir>/gen.gcda` (from `--pgo-generate`); compile adds `-fprofile-use=<abs-dir>`, profile prefix path, and `-fprofile-correction`. `=` form accepted; same conflicts/exit-2 diagnostics as `--pgo-generate`; deterministic across fresh/cached builds. |
 | `--link <input>` | Append a C object/static library path to the host link (repeatable, up to 16; used by FFI tests). |
 | `--json` | Emit the versioned JSON diagnostics object on stdout on compile failure, or the empty diagnostics object on success. Cannot combine with `--emit`. Optimizer statistics with `-v` remain on stderr. |
 | `-v` | Stable-order stage timings to stderr; `--json -v` emits timings JSON on stderr after the optimizer-statistics JSON object (native builds). `-v` also prints deterministic optimizer total/per-function lines with `_elided` and `_retained` overflow/division/bounds check counts. |
@@ -133,14 +139,16 @@ host `cc` compilation, then perform a fresh link and atomic install:
 * **Key:** SHA-256 of a domain-separated record containing the normalized
   encoded optimized module (`bc_encode`, including instruction line/column
   spans), the source path used in `#line`/trap frames, optimization level,
-  check-elision and trap-frames flags, config, compiler version/IR
-  version/runtime ABI/target, the compiler executable's content identity (ELF
-  GNU build-id, falling back to a SHA-256 of the executable), the host `$CC`
-  identity plus `--version` output, all `cc` compile flags (including
-  sanitizer configuration and the normalized temporary-directory
-  `-ffile-prefix-map` to `aegir-build`), the absolute runtime include
-  directory, and the SHA-256 of `rt.h`. Output paths and `--link` inputs are
-  not part of the key because linking is always performed fresh.
+  check-elision and trap-frames flags, backend name, LTO flag, PGO
+  generate/use paths and `--pgo-use` profile (`gen.gcda`) SHA-256, config,
+  compiler version/IR version/runtime ABI/target, the compiler executable's
+  content identity (ELF GNU build-id, falling back to a SHA-256 of the
+  executable), the selected compiler (`$CC` or `$LLVM_CC`/`clang`) identity
+  plus `--version` output, all compile flags (including sanitizer
+  configuration, optional `-flto`/profile flags, and the normalized
+  temporary-directory prefix mappings to `aegir-build`), the absolute runtime
+  include directory, and the SHA-256 of `rt.h`. Output paths and `--link`
+  inputs are not part of the key because linking is always performed fresh.
 * **Validation and fallback:** reads use `O_NOFOLLOW`; metadata must name the
   requested key and match the object's SHA-256 and size. Corrupted, truncated,
   mismatched, symlinked, missing, or unreadable entries are deleted when
@@ -155,8 +163,9 @@ host `cc` compilation, then perform a fresh link and atomic install:
   debug info, and the source path is part of the key, so cached objects keep
   valid `.agr` line mappings and trap frames. Cached and `--no-cache` builds
   produce identical binaries for identical inputs.
-* **Emit modes:** `--emit=c|ir|header|proof|cfg` never read or write the cache
-  (and never invoke `cc`).
+* **Emit modes:** `--emit=c|ir|header|proof|cfg|llvm` never read or write the
+  cache (`c`/`ir`/`header`/`proof`/`cfg` never invoke `cc`; `llvm` invokes the
+  clang toolchain only for IR text and creates no build artifacts).
 
 On success `lang build` prints nothing (unless `--emit`/`--json`) and exits 0.
 Host `cc`/link failure prints compiler diagnostics then
@@ -341,11 +350,15 @@ times interleaved rounds (medians plus per-run standard deviations).
 regression ceilings from `spec/budgets.toml` and reports any remaining strict
 target gaps; `--strict` enforces the production runtime targets (within 10% of
 C and 15% of Rust with no absolute floor). `--compile` measures hello,
-stdlib, 40-module package (cold/cache-hit/one-file edit), and generic-heavy
-compile budgets from `spec/budgets.toml` (stdlib check/build, native binary
-size, native startup). Writes `benchmarks/results/summary.json` and
-`summary.md`; `--json` prints the JSON summary to stdout instead of the human
-table. Exit 0 pass/report, 1 failure/budget breach, 2 usage/missing tools.
+stdlib, 40-module package (cold/cache-hit/one-file edit), generic-heavy
+compile budgets, and a 10-dependency package DAG cold build at `-j1`/`-j4`
+from `spec/budgets.toml` (stdlib check/build, native binary size, native
+startup). The runtime corpus covers arith, fib, struct, threads, vec, strings,
+generics, hash, JSON-like parsing, deterministic drop/RAII, and generic Map
+lookup/checksum. Writes `benchmarks/results/summary.json` and `summary.md`
+(use `--out` to avoid overwriting reference results during local runs);
+`--json` prints the JSON summary to stdout instead of the human table. Exit 0
+pass/report, 1 failure/budget breach, 2 usage/missing tools.
 
 ## Package commands
 

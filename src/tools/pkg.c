@@ -3249,6 +3249,7 @@ void pkg_context_free(PkgContext *ctx) {
     free(ctx->artifact_key);
     free(ctx->deps_desc);
     free(ctx->artifact_config);
+    free(ctx->artifact_backend);
     for (i = 0; i < ctx->npkgs; i++) {
         free(ctx->pkg_names[i]);
         free(ctx->pkg_versions[i]);
@@ -3512,7 +3513,8 @@ static bool pkg_fill_graph(PkgContext *ctx, const PkgOptions *opts,
     for (i = 0; i < n; i++) {
         ctx_compute_deps_desc(ctx, i);
         ctx->pkg_keys[i] = pkg_artifact_key(
-            AEGIR_VERSION, target, opt_level, check_elision, trap_frames, "c",
+            AEGIR_VERSION, target, opt_level, check_elision, trap_frames,
+            opts != NULL && opts->backend != NULL ? opts->backend : "c",
             config, ctx->pkg_features[i], ctx->pkg_source_hashes[i],
             ctx->pkg_deps_desc[i]);
     }
@@ -3526,6 +3528,9 @@ static bool pkg_fill_graph(PkgContext *ctx, const PkgOptions *opts,
     ctx->artifact_trap_frames = trap_frames;
     free(ctx->artifact_config);
     ctx->artifact_config = xdup_p(config != NULL ? config : "release");
+    free(ctx->artifact_backend);
+    ctx->artifact_backend = xdup_p(
+        opts != NULL && opts->backend != NULL ? opts->backend : "c");
     if (opts != NULL && opts->artifacts && !opts->no_cache &&
         ctx->artifact_dir != NULL) {
         char dir[4096];
@@ -3568,6 +3573,8 @@ static bool pkg_build_dep_artifacts(PkgContext *ctx, const PkgOptions *opts) {
     int opt_level = opts != NULL ? opts->opt_level : 2;
     bool trap_frames = opts != NULL && opts->trap_frames;
     const char *target = pkg_target_name();
+    const char *backend = opts != NULL && opts->backend != NULL
+                              ? opts->backend : "c";
     size_t i;
     bool ok = true;
     if (ctx == NULL || opts == NULL || !opts->artifacts || opts->no_cache ||
@@ -3639,7 +3646,7 @@ static bool pkg_build_dep_artifacts(PkgContext *ctx, const PkgOptions *opts) {
                             ctx->pkg_keys[i], ctx->pkg_ifaces[i],
                             ctx->pkg_layouts[i], ctx->pkg_source_hashes[i],
                             ctx->pkg_deps_desc[i], ctx->pkg_features[i],
-                            AEGIR_VERSION, target, config, "c", opt_level,
+                            AEGIR_VERSION, target, config, backend, opt_level,
                             check_elision, trap_frames, infos, n, errbuf,
                             sizeof(errbuf), &had_diag);
                     if (art_ok) {
@@ -4057,9 +4064,15 @@ bool pkg_compute_cache_key(PkgContext *ctx, const PkgOptions *opts,
     uint8_t d[32];
     const char *env_cache;
     memset(&b, 0, sizeof(b));
-    pb_fmt(&b, "version=%s\nir=%u\nabi=%u\ntarget=%s\nbackend=c\nopt=%d\nnative=%d\ncheck_elision=%d\ntrap_frames=%d\nconfig=%s\n",
+    pb_fmt(&b, "version=%s\nir=%u\nabi=%u\ntarget=%s\nbackend=%s\nlto=%d\npgo_generate=%s\npgo_use=%s\npgo_id=%s\nopt=%d\nnative=%d\ncheck_elision=%d\ntrap_frames=%d\nconfig=%s\n",
            compiler_version, (unsigned)BC_VERSION,
            (unsigned)AEGIR_RT_ABI_VERSION, pkg_target_name(),
+           opts != NULL && opts->backend != NULL ? opts->backend : "c",
+           opts != NULL && opts->lto ? 1 : 0,
+           opts != NULL && opts->pgo_generate != NULL
+               ? opts->pgo_generate : "",
+           opts != NULL && opts->pgo_use != NULL ? opts->pgo_use : "",
+           opts != NULL ? opts->pgo_identity : "",
            opts != NULL ? opts->opt_level : 2,
            opts != NULL && opts->native ? 1 : 0,
            opts != NULL && opts->check_elision ? 1 : 0,
@@ -4254,7 +4267,8 @@ bool pkg_record_root_artifact(PkgContext *ctx, const void *compile,
         (const BcModule *)mod, ctx->artifact_dir, ctx->artifact_key,
         ctx->iface_hash, ctx->layout_hash, ctx->source_hash, ctx->deps_desc,
         ctx->features_csv, AEGIR_VERSION, pkg_target_name(),
-        ctx->artifact_config != NULL ? ctx->artifact_config : "release", "c",
+        ctx->artifact_config != NULL ? ctx->artifact_config : "release",
+        ctx->artifact_backend != NULL ? ctx->artifact_backend : "c",
         ctx->artifact_opt_level, ctx->artifact_check_elision,
         ctx->artifact_trap_frames, infos, ctx->npkgs, errbuf, sizeof(errbuf));
     free(infos);

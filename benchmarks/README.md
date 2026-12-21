@@ -12,6 +12,7 @@ verifies stdout before timing.
 make bench          # build release compiler/runtime; regression + compile budgets
 make bench-strict   # enforce production runtime targets (C/Rust parity)
 make bench-report   # report timings/ratios without failing thresholds
+python3 tools/bench/run_bench.py --lang build/release/lang --out /tmp/summary.json --compile  # local run without overwriting reference results
 ```
 
 `tools/bench/run_bench.py` builds each Aegir program with `lang build -O2`,
@@ -38,7 +39,8 @@ Aegir) so compilers cannot constant-fold the benchmark loops away.
 - **Compile-time budgets** (from `spec/budgets.toml`):
   hello check/build, native binary size/startup, stdlib probe check/build, a
   40-module package (check, cold build, cache-hit build, one-file edit
-  rebuild), and a generic-heavy probe (check/build).
+  rebuild), a generic-heavy probe (check/build), and a 10-dependency package
+  DAG cold build timed at `-j1` and `-j4` (isolated `LANG_CACHE`).
 - **Startup/footprint:** the hello-world native binary links only `librt` +
   libc/pthread and contains no VM/compiler symbols (checked by
   `tests/ffi/run-ffi-tests.sh`).
@@ -56,10 +58,20 @@ Aegir) so compilers cannot constant-fold the benchmark loops away.
 | Strings | `benchmarks/strings` | 40M byte scans over a concatenated immutable `str` |
 | Generic dispatch | `benchmarks/generics` | 5M monomorphized generic struct/function operations |
 | Hashing / modulo | `benchmarks/hash` | 4.5M multiply-add-modulo recurrence iterations |
+| JSON-like parsing | `benchmarks/json` | 120k scans of a 144-byte token stream (strings, numbers, literals, nesting) with fixed-array bounds-check elision |
+| RC/drop (deterministic RAII) | `benchmarks/drop` | 1.5M move-into-parameter constructions/destructor calls updating a seq_cst global |
+| Generic data structure | `benchmarks/map` | 80k generic `Map[i64,i64]` lookups/updates over 16 keys plus checksum mixing |
+| Compile/package workloads | `tools/bench/run_bench.py --compile` | hello, stdlib probe, 40-module package cold/cached/incremental, generic-heavy probe, and 10-dependency package DAG `-j1`/`-j4` |
 
-JSON parsing, RC/destructor benchmarks, and package-cache compile benchmarks
-remain future corpus additions. `benchmarks/results/summary.md` records the
-latest release summary.
+The corpus uses the same scaled-workload and runtime-opaque-input rules for
+all entries; each directory has `bench.agr`, `bench.c`, `bench.rs`, and
+`expected.txt`, and `tests/tools/check_bench_corpus.py` validates files,
+expected outputs, and budgets without timing. `benchmarks/results/summary.md`
+records the reference-workstation release summary; local bare-metal runs
+(especially without `rustc`) should use `--out <path>` rather than overwriting
+those reference results. Optional backend tiers (`--backend=llvm`/`--emit=llvm`,
+`--lto`, `--pgo-generate`/`--pgo-use`) are performance/flag tests outside the
+default release corpus gate.
 
 ## Platform and release notes
 

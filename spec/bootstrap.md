@@ -365,6 +365,8 @@ scoped threads, `async`/`await`, `E0372`/`E0373`), module privacy/`E0371`
 enforcement, and host-only diagnostic feature parity such as JSON/fixes/
 warnings and exact detail wording), full tooling parity (tools/LSP/verify/
 fmt/lint/doc/package commands on stage1/stage2), removing the C host compiler,
-LLVM/direct machine code backends, LTO/PGO, and compiling the full
-stdlib/toolchain with the self-hosted compiler remain deferred (see
+direct bytecode→LLVM IR/direct machine code backends and cross-package LTO, and
+compiling the full stdlib/toolchain with the self-hosted compiler remain
+deferred (host-side opt-in clang compilation of deterministic C and C LTO/PGO
+driver flags are accepted, not used by the bootstrap lane) (see
 `spec/00-overview.md` §00.6 and `spec/features.toml`).

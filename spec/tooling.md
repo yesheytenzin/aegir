@@ -310,7 +310,7 @@ selected `-On` level (`-O0` shows unoptimized CFG/SSA; `-O2` shows the
 optimized CFG/SSA after SSA constant propagation/dead-store elimination).
 
 * **Identity:** `{"schema_version":1,"format":"aegir-proof-certificate",
-  "compiler_version":"<version>","ir_version":6,"ir_sha256":"<hex>",
+  "compiler_version":"<version>","ir_version":9,"ir_sha256":"<hex>",
   "module":{"functions":N,"main_index":M},
   "optimization":{"opt_level":N,"check_elision":bool},"verified":true,...}`.
   `ir_sha256` is the lowercase SHA-256 of the canonical encoded optimized
@@ -344,19 +344,23 @@ use the executable cache in §15.4 of `spec/packages.md`.
 * **Key:** SHA-256 hex of a domain-separated, length-prefixed record covering:
   the canonical encoded optimized module (`bc_encode`, including line/column
   spans), the source path used for `#line`/trap frames, optimization level,
-  check-elision and trap-frames flags, config (`debug`/`release`), compiler
-  version, IR version, runtime ABI version, target identifier, content
-  identity of the running compiler executable (ELF GNU build-id, falling back
-  to its SHA-256), host `$CC` identity and `--version` output,
-  `cc` compile flags (sanitizer configuration and the normalized
+  check-elision and trap-frames flags, backend name (`c`/`llvm`), LTO flag,
+  PGO generate/use paths and `--pgo-use` profile SHA-256, config
+  (`debug`/`release`), compiler version, IR version, runtime ABI version,
+  target identifier, content identity of the running compiler executable (ELF
+  GNU build-id, falling back to its SHA-256), selected compiler (`$CC` or
+  `$LLVM_CC`/`clang`) identity and `--version` output, compile flags
+  (sanitizer configuration, optional `-flto`/PGO flags, and the normalized
   `-ffile-prefix-map=<tmpdir>=aegir-build` mapping), absolute runtime include
   directory, and SHA-256 of the runtime `rt.h`. Output paths, `--link` inputs,
   and run/build mode are excluded because linking and installation always run
   fresh.
 * **Location and layout:** `<cwd>/build/<config>/cache/<key>.o` and
   `<key>.meta` (`schema=1`, `key`, `sha256`, `size`); `$LANG_CACHE` overrides
-  the cache directory. `--emit=c|ir|header|proof|cfg` neither reads nor writes the
-  cache and invokes no C compiler. `--no-cache` bypasses all cache reads and
+  the cache directory. `--emit=c|ir|header|proof|cfg|llvm` neither reads nor
+  writes the cache (`c`/`ir`/`header`/`proof`/`cfg` invoke no C compiler; `llvm`
+  invokes the clang toolchain only to render deterministic IR text).
+  `--no-cache` bypasses all cache reads and
   writes and leaves the cache directory untouched.
 * **Hit/miss semantics:** a hit requires readable regular (non-symlink) files,
   metadata naming the requested key, and matching SHA-256 and byte size for

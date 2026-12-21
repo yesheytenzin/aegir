@@ -1,0 +1,34 @@
+global drop_sum: i64 = 0;
+
+struct Res {
+    i64 id;
+}
+
+drop Res {
+    drop_sum = drop_sum + self.id;
+}
+
+i64 consume(Res r) {
+    return r.id * 3 + 1;
+}
+
+i32 main() {
+    i64 n = 1500000;
+    if (arg_count() < 0) {
+        n = 0;
+    }
+    i64 total = 0;
+    i64 i = 0;
+    while (i < n) {
+        Res r = Res {
+            id: i
+        };
+        total = total + consume(r);
+        i += 1;
+    }
+    print_i64(total);
+    print_nl();
+    print_i64(drop_sum);
+    print_nl();
+    return 0;
+}

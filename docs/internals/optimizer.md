@@ -142,11 +142,33 @@ for one function:
 * **Proof bits:**
   * `BC_PROOF_OVERFLOW` for signed `neg`/`add`/`sub`/`mul` whose operand
     intervals guarantee the mathematical result is in range (computed with
-    overflow-checked bounds; no unsafe wrapping is assumed).
+    overflow-checked bounds; no unsafe wrapping is assumed). Unproven signed
+    arithmetic uses sign-preserving fallback intervals (nonnegative operands
+    stay nonnegative, nonpositive stay nonpositive) so later comparisons and
+    modulo ranges remain useful without claiming overflow safety.
   * `BC_PROOF_DIV` for `div`/`mod` whose divisor interval excludes zero and,
     for signed operations, cannot pair `min / -1` or `min % -1`.
   * `BC_PROOF_BOUNDS` for fixed-array `array_get`/`array_set_local` whose
     index interval proves `0 <= i < array_len`.
+  * **Div/mod result ranges:** for unsigned and nonnegative signed dividends
+    with positive divisors, quotient/remainder result intervals propagate
+    (`a/b` in `[a.lo/b.hi, a.hi/b.lo]`, `a%b` in `[0, min(a.hi, b.hi-1)]`).
+    Negative signed division/remainder stays conservative (`TID` full range).
+  * **Loop fixpoint widening:** backward edges use delayed sign-aware
+    widening after 12 visits (`ANALYZE_WIDEN_AFTER`): growing signed upper
+    bounds widen to type max (or 0 when both old/joined bounds are
+    nonpositive), decreasing lower bounds widen to type min (or 0 when both
+    are nonnegative), bounding fixpoint iterations for large induction loops
+    while preserving array-index lower bounds. Stack/local origins and
+    comparison constraints survive loop joins only when both incoming paths'
+    recorded origins are fresh for their local versions; version saturation
+    never resurrects stale origins (stores invalidate matching stack origins
+    and comparison origins, and non-linear two-store version wraparound is
+    replaced by saturation).
+  * **Final-state proofs:** per-PC proof bits are cleared whenever an
+    instruction is re-evaluated so flags reflect only the converged fixpoint
+    state, never an early narrower iteration (regression-covered by wide-loop
+    overflow trap fixtures).
 * **Limits:** functions over 128 locals, 64 stack slots, or 2,000,000
   state-value cells are skipped (no proofs), and long fixpoint iterations drop
   all proof bits for that function so compile time stays bounded. Skipped
@@ -237,6 +259,29 @@ compiled by the host C compiler. Recent lowering improvements:
   a local `len`/`cap` fast path whose signed `len + 1` is proven non-overflowing
   and emitted as unsigned wrap. `vec_get` avoids constructing an out-of-range
   copy on the fast path.
+* **Aggregate/array access fusion:** the emitter lowers an immediately
+  consumed `BC_DEREF_LOAD`/`BC_LOAD` aggregate value plus `FIELD_GET`/`ENUM_TAG`/
+  `ENUM_PAYLOAD` into a direct typed field/tag/payload read instead of storing
+  a whole union aggregate temporary. Local-array and struct-reference array
+  field element reads (`LOAD`/`DEREF_LOAD`+`FIELD_GET`+simple `LOAD`/`PUSH_I64`
+  or integer `CAST` index+`ARRAY_GET`/`ARRAY_GET_NC`) likewise lower to a
+  direct `ag_lN.d[ag_i]` / `((ag_ty_N *)ptr)->fM.d[ag_i]` expression. These
+  fusions preserve stack semantics, bounds-check opcodes, source `#line` for
+  the array/trap instruction, and deterministic C; fusions are disabled under
+  `--trap-frames` to keep exact source-location tracking simple. Non-fused
+  aggregate/array values still copy by value as before.
+* **Typed slot wrappers and branch-sentinels:** scalar `slot_load`/`slot_store`
+  accesses use typed `ag_slot_*` wrappers with distinct NULL (`R0000`) and
+  bounds (`R0010`) trap paths; `slot_get_opt` selects a static empty-buffer
+  sentinel branchlessly so read-loop field loads hoist. (A sentinel rewrite for
+  `slot_load`/`slot_store` was profiled and reverted because it regressed
+  collection scans.)
+* **Runtime allocator fast path:** `librt` counters are C11 atomics; when no
+  allocator hooks are installed, `rt_alloc`/`rt_free`/zeroed tracked allocation
+  bypass the runtime mutex (hook installation switches to the mutex-serialized
+  hook path). This preserves hook/counter/NULL semantics and removes global
+  allocator lock contention; multi-threaded allocate/free measured ~121 ms to
+  ~70 ms locally (4 threads × 1M).
 * **GCC codegen pragma:** generated C emits a guarded
   `#pragma GCC optimize ("no-if-conversion", "no-unroll-loops")` for GCC (not
   Clang), keeping tight control-flow guards as branches where conditional
@@ -252,13 +297,16 @@ compiled by the host C compiler. Recent lowering improvements:
   field/array mutation invalidation, malicious/forged proof flags rejected by
   the verifier, CFG/SSA structural validation and malformed-view rejection,
   SSA constant propagation/dead-store counters, bounded SSA fallback, forged
-  CFG/SSA field rejection, deterministic CFG/SSA dumps, deterministic IR/C
-  output, and VM execution results.
+  CFG/SSA field rejection, deterministic CFG/SSA dumps, loop widening/modulo-
+  range proofs, wide-loop overflow trap preservation, fused array-access
+  emission, deterministic IR/C output, and VM execution results.
 * Golden IR/C/CFG snapshots include `tests/golden/inputs/optimizer_checks.agr` at
   `-O2`, `-O2 --no-check-elision`, and `-O0` (inlining + proof flags +
   `array_get_nc` vs unoptimized), `tests/golden/inputs/cfg_ssa.agr` at `-O0`
-  and `-O2` under `tests/golden/cfg/`, and the existing hello and `-O0`
-  arithmetic snapshots.
+  and `-O2` under `tests/golden/cfg/`, `aggregate_array_access.agr` for fused
+  struct-array element access, and the existing hello and `-O0` arithmetic
+  snapshots. Optimizer conformance fixtures include `divmod_ranges.agr`,
+  `array_field_access.agr`, and `trap_loop_overflow.agr`.
 * `tests/optimizer/run-optimizer-tests.sh` (`make optimizer-test`) runs every
   `tests/conformance/optimizer/*.agr` fixture through VM, reference
   interpreter, native `-O0`, `-O2`, `-O2 --no-check-elision`, and
@@ -287,6 +335,8 @@ aggregates, loop-invariant code motion, global value numbering,
 auto-vectorization, broader cross-block check-elision proofs, ownership-lowering
 IR, and cross-function inlining beyond the small-function threshold. Slot
 bounds proofs remain limited to fixed arrays; runtime slot buffers stay
-capacity-checked. The optional heavier backend/PGO/LTO tiering design is
-documented in [`backend-tiering.md`](backend-tiering.md); LLVM is not part of
-the default build path.
+capacity-checked. The optional clang/LLVM toolchain tier and opt-in LTO/PGO
+flags are implemented with deterministic cache behavior as documented in
+[`backend-tiering.md`](backend-tiering.md); LLVM is still not part of the
+default build path, and direct bytecode→LLVM IR lowering/direct machine-code
+codegen remain deferred.

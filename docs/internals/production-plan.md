@@ -1,6 +1,6 @@
 # Production readiness plan (post-M5)
 
-Status: **Phase 3 fast compile/package architecture landed with item 3 frontend sema scope/declaration/instantiation indexing and line-table scanning (remaining frontend throughput work open); Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, module/block-scope constants, loop forms, `defer` and `for` loop contracts, match extensions, string indexing/ordering, `$"..."` interpolation and per-placeholder format specifiers, inhabited recursive aggregates with boxed layout, generic concurrency payload handles, explicit atomic orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks with cancellation, unchecked-gated wait/wake, and `goto`/general statement labels accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 in progress (verifier-checked CFG/SSA IR layer, dominators/natural loops/SSA def-use, dominance-based constant propagation and dead-store elimination landed; remaining analyses/optimizations open); Phase 4 self-hosting/hardening partial**
+Status: **Phase 3 fast compile/package architecture landed with item 3 frontend sema scope/declaration/instantiation indexing and line-table scanning (remaining frontend throughput work open); Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, module/block-scope constants, loop forms, `defer` and `for` loop contracts, match extensions, string indexing/ordering, `$"..."` interpolation and per-placeholder format specifiers, inhabited recursive aggregates with boxed layout, generic concurrency payload handles, explicit atomic orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks with cancellation, unchecked-gated wait/wake, and `goto`/general statement labels accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 in progress (verifier-checked CFG/SSA IR layer, dominators/natural loops/SSA def-use, dominance-based constant propagation and dead-store elimination landed; remaining SSA/global analyses open) and items 3–6 landed for emitter fusion/runtime tuning/delayed-widening check elision/optional clang+LTO+PGO tiers/expanded corpus (direct bytecode→LLVM IR/machine-code backend remains open); Phase 4 self-hosting/hardening partial**
 Last updated: 2026-12-21
 Starting point: `0.6.0-m5`
 
@@ -176,7 +176,9 @@ optimizing the emitter or adding the large safety surface.
    lock-free nodes;
    publisher/advisory registry APIs beyond protocol v1, semver `||` unions,
    distributed caches, and build hooks (explicitly rejected);
-   optional LLVM/PGO/LTO/direct-codegen flags and IR/SSA migration triggers.
+   direct bytecode→LLVM IR/direct-codegen lowering and IR/SSA migration
+   triggers (opt-in clang compilation, `--emit=llvm`, and C LTO/PGO flags are
+   implemented).
    No deferred item is presented as accepted.
 5. **Establish the safety baseline.** Inventory existing `unchecked` surfaces
    (C runtime/stdlib/compiler), add progress/preservation property tests,
@@ -285,14 +287,14 @@ passes under debug/release/ASan/TSan.
 
 ### Phase 2 — Runtime performance and codegen (M7)
 
-**Status (2026-12-21, items 1–2 in progress):** every optimizer pass is
-verified before and after execution with fail-closed pass/function diagnostics;
-the `tests/optimizer/run-optimizer-tests.sh` gate compares optimized vs
-unoptimized behavior and trap parity across VM, reference interpreter, and
-native builds; per-function elided/retained overflow/division/bounds check
-statistics are exposed via `lang build -v` and deterministic `-v --json`
-output. A verifier-checked deterministic CFG/SSA IR layer
-(`src/ir/cfg.h`/`src/ir/cfg.c`) is derived from verified bytecode: basic
+**Status (2026-12-21, items 1–2 in progress; items 3–6 landed):** every
+optimizer pass is verified before and after execution with fail-closed
+pass/function diagnostics; the `tests/optimizer/run-optimizer-tests.sh` gate
+compares optimized vs unoptimized behavior and trap parity across VM,
+reference interpreter, and native builds; per-function elided/retained
+overflow/division/bounds check statistics are exposed via `lang build -v` and
+deterministic `-v --json` output. A verifier-checked deterministic CFG/SSA IR
+layer (`src/ir/cfg.h`/`src/ir/cfg.c`) is derived from verified bytecode: basic
 blocks with successor/predecessor edges, reverse postorder, immediate
 dominators, natural loops (headers/latches/bodies/depth), and SSA entry/phi/
 store versions with use counts and constant/copy metadata for non-escaped
@@ -304,11 +306,22 @@ The optimizer added an SSA/CFG pass enabling dominance-based constant
 propagation (direct and copy chains, phi versions conservatively unknown) and
 dead scalar-store elimination with jump remapping, rebuilding/re-verifying the
 CFG/SSA view around rewrites, with `const_propagated`/`dead_stores` counters.
-Remaining item 1–2 gaps: escape/alias analysis, SSA/global range and
-check-elision improvements, SSA scalar replacement of aggregates, loop
-optimizations/GVN, explicit copy/ownership lowering, and inlining heuristics
-beyond the current small-function threshold; items 3–6 (C emitter quality,
-runtime tuning, backend tiering, expanded corpus) remain open.
+Range analysis now propagates div/mod result intervals, uses delayed sign-aware
+loop-back-edge widening with fresh-origin comparison tracking, clears per-PC
+proofs per re-evaluation, and preserves trap semantics (regression fixtures for
+wide-loop overflow traps).
+Items 3–6 landed: emitter fusion for aggregate field/tag/payload and array
+element accesses (eliminating whole-array stack copies), lock-free default
+allocator fast path with atomic counters, optional `--backend=llvm`/`--emit=llvm`
+clang tier plus opt-in `--lto`/`--pgo-generate`/`--pgo-use` deterministic
+artifact flags, and an expanded corpus (JSON-like parser, deterministic
+drop/RAII, generic Map lookup/checksum, and a 10-dependency package DAG
+`-j1`/`-j4` compile workload). Remaining item 1–2 gaps: escape/alias analysis,
+SSA/global range and check-elision improvements, SSA scalar replacement of
+aggregates, loop optimizations/GVN, explicit copy/ownership lowering, and
+inlining heuristics beyond the current small-function threshold; direct
+bytecode→LLVM IR lowering and direct x86-64/ARM64 codegen remain deferred for
+Phase 2/4 follow-up.
 
 Start IR/codegen work once Phase 1's type/memory RFCs fix the IR shape; do not
 optimize the old emitter against a semantics that will change.
@@ -322,20 +335,27 @@ optimize the old emitter against a semantics that will change.
    expose per-function check-elision statistics.
 3. **C emitter quality first.** Emit idiomatic C with typed locals, direct
    calls, simple control flow, minimal tag unions/temporaries, and inline hot
-   runtime helpers. Fix the profiled `fib`/`struct`/`vec`/`strings` taxes
-   before introducing a heavier backend.
-4. **Runtime tuning.** Add allocator/arena fast paths, allocation-free slice/
-   string operations on hot paths, non-Copy collections, tuned channels/
-   mutexes, bounded startup, and small footprint. Keep runtime helpers
-   overflow-checked and sanitizer-clean.
-5. **Backend tiering.** Keep the C emitter + system `cc -O2` as the default
-   release backend for compile speed and C-level runtime. Add an optional LLVM
-   backend behind the same verified IR for peak hot-code/PGO/LTO workloads;
-   never make LLVM the default compile path. Add direct x86-64/ARM64 codegen
-   only if startup/compile-speed/self-hosting requirements require it.
-6. **Benchmark corpus.** Cover recursion/tail calls, structs/arrays, hashing,
-   strings, allocation/collections, generic code, threads/channels, FFI,
-   startup, and binary size, all scaled above the timing floor.
+   runtime helpers. Fixed the profiled emitter taxes via aggregate
+   field/tag/payload fusion, fused local/struct-reference array element
+   access (including cast indices), retained slot-wrapper fast paths, and
+   deterministic golden updates; default C remains the artifact-diff reference.
+4. **Runtime tuning.** Added the lock-free default allocator/Hook-selection
+   fast path with atomic counters, branchless `slot_get_opt` sentinel, and
+   preserved checked arithmetic/traps/buffers and sanitizer cleanliness.
+   Further arena/non-Copy collection/channel tuning remains available work.
+5. **Backend tiering.** Kept the C emitter + system `cc -O2` as the default
+   release backend for compile speed and C-level runtime. Implemented optional
+   `--backend=llvm` (clang compiling the same verified deterministic C),
+   deterministic `--emit=llvm` IR preview, and opt-in C-backend `--lto` /
+   `--pgo-generate` / `--pgo-use` flags with isolated, reproducible cache
+   behavior; direct bytecode→LLVM IR lowering and direct x86-64/ARM64 codegen
+   remain deferred.
+6. **Benchmark corpus.** Expanded with JSON-like parsing (`json`),
+   deterministic drop/RAII (`drop`), generic Map lookup/checksum (`map`), and
+   a 10-dependency package DAG compile workload (`-j1`/`-j4`), alongside the
+   existing arithmetic/recursion/struct/threads/vec/strings/generics/hash
+   workloads and compile budgets; reference-workstation result refresh remains
+   a release-platform step (local unsigned timings are not committed).
 
 Exit gate: all scaled runtime benchmarks meet the C/Rust tolerances with
 safety checks enabled; no regression in VM/ref/native parity; optimizer proofs

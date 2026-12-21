@@ -100,7 +100,13 @@ Native compiler builds use `-fdebug-prefix-map=<tmpdir>=aegir-build` for
 generated C compilation; building from a relative source path yields
 reproducible source paths in `#line` directives. Sanitizer/config differences
 are not expected to be byte-identical; release binaries built from the same
-toolchain and source path are deterministic.
+toolchain and source path are deterministic. Optional `--lto`/`--pgo-*` builds
+are reproducible across fresh/cache-hit builds via `-g0`,
+`-frandom-seed=aegir-build`, relative prefix maps, and cache keys that include
+backend/LTO/PGO/profile inputs; the opt-in `--backend=llvm`/`--emit=llvm` tier
+produces deterministic clang artifacts from the same verified C. Release
+gates continue to exercise the default C `cc -O2` path (`make bench-strict`)
+and validate optional-tier flags/determinism in `tests/tools/`.
 
 ## Platforms
 

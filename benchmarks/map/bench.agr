@@ -1,0 +1,38 @@
+import collections::map;
+
+i32 main() {
+    u64 n = 80000;
+    if (arg_count() < 0) {
+        n = 0;
+    }
+    Map[i64, i64] m = map_new[i64, i64]();
+    u64 i = 0;
+    while (i < 16) {
+        map_insert[i64, i64](&mut m, i as i64, (i * i) as i64);
+        i += 1;
+    }
+    u64 acc = 0;
+    u64 r = 0;
+    while (r < n) {
+        i64 key = (r & 15) as i64;
+        Option[i64] got = map_get[i64, i64](&m, key);
+        u64 v = option_unwrap_or[i64](got, 0) as u64;
+        u64 mix = v * 2654435761 + (r & 255);
+        u64 k = 0;
+        while (k < 256) {
+            mix = mix * 131 + (key as u64) + k;
+            k += 1;
+        }
+        acc = acc + mix;
+        if (map_insert[i64, i64](&mut m, key, (r & 255) as i64)) {
+            acc = acc + 1000000;
+        }
+        r += 1;
+    }
+    print_u64(acc);
+    print_nl();
+    print_i64(map_len[i64, i64](&m));
+    print_nl();
+    map_free[i64, i64](&mut m);
+    return 0;
+}

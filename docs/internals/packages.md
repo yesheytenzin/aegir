@@ -104,11 +104,13 @@ package inlining/LTO is optional and not required for correctness.
 ## Content-addressed executable cache
 
 In package mode, `lang build` / `lang run --release` computes a SHA-256 key
-over compiler version, compiler executable identity, host `$CC` identity and
-`--version`, `rt.h` hash, IR version, runtime ABI version, target, backend,
-optimization level, native/check-elision/trap-frames flags, config, features
-CSV, package tree hash (excluding `build`, `vendor`, `.git`, `lang.lock`, and
-symlinks), dependency-interface hash, and lock hash. `--link` builds bypass
+over compiler version, compiler executable identity, selected compiler
+(`$CC` or `$LLVM_CC`/`clang`) identity and `--version`, `rt.h` hash, IR
+version, runtime ABI version, target, backend name, LTO flag, PGO
+generate/use paths and `--pgo-use` profile SHA-256, optimization level,
+native/check-elision/trap-frames flags, config, features CSV, package tree
+hash (excluding `build`, `vendor`, `.git`, `lang.lock`, and symlinks),
+dependency-interface hash, and lock hash. `--link` builds bypass
 the executable cache. Cache entries live in
 `<root>/build/<config>/cache/<key>.{bin,meta}` (override with `LANG_CACHE`)
 and use `O_NOFOLLOW` bounded reads plus temporary file + rename writes. Hits
@@ -127,11 +129,13 @@ executables in `src/driver/driver.c`:
 `<cwd>/build/<config>/cache/<key>.{o,meta}` (override `LANG_CACHE`). The key
 hashes the canonical encoded optimized module plus line/column spans, source
 path used for `#line`/trap frames, optimization/check-elision/trap-frames/
-config flags, compiler version/IR version/runtime ABI/target, the compiler
-executable's identity (ELF build-id, falling back to SHA-256), host `$CC`
-identity and `--version` output, `cc` compile flags (including sanitizer and
-normalized temp-prefix mapping), absolute runtime include directory, and
-`rt.h` SHA-256. A hit verifies regular
+config flags, backend name, LTO flag, PGO generate/use paths and `--pgo-use`
+profile SHA-256, compiler version/IR version/runtime ABI/target, the compiler
+executable's identity (ELF build-id, falling back to SHA-256), selected
+compiler (`$CC` or `$LLVM_CC`/`clang`) identity and `--version` output,
+compile flags (including sanitizer, optional `-flto`/PGO flags, and normalized
+temp-prefix mappings), absolute runtime include directory, and `rt.h`
+SHA-256. A hit verifies regular
 non-symlink metadata and object SHA-256/size (`O_NOFOLLOW`), skips C emission
 and `cc -c`, links the cached object with fresh runtime/link inputs, and
 atomically installs the result. Misses and corrupt/unreadable/symlinked cache

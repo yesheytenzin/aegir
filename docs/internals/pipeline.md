@@ -171,7 +171,9 @@ helpers, and trap frames (ABI version 6).
 ## Deferred beyond M5
 
 See `spec/00-overview.md` §00.6 and the `deferred.*` rows in
-`spec/features.toml`: LLVM/direct-machine-code backend, generic
+`spec/features.toml`: direct bytecode→LLVM IR/direct-machine-code backend
+(optional clang compilation of verified deterministic C and opt-in C LTO/PGO
+flags are accepted), generic
 collections of non-Copy types, runtime function pointers/closures/iterators/
 operators, associated types/higher-kinded generics/generic traits/trait
 objects/dynamic dispatch/inherent methods, destructors/allocator interfaces,

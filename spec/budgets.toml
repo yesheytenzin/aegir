@@ -332,6 +332,10 @@ max_cached_build_ms = 100
 max_incremental_build_ms = 200
 max_generic_check_ms = 250
 max_generic_build_ms = 1000
+# Multi-package dependency DAG (10 path dependencies) cold build bounds; -j4
+# exercises parallel package artifact scheduling and must stay deterministic.
+max_pkg_dag_build_ms = 1000
+max_pkg_dag_parallel_build_ms = 1000
 
 # Runtime production targets enforced by `make bench-strict` / `--strict`.
 # `make bench` / `--check` uses the transitional regression ceilings below and
@@ -349,6 +353,9 @@ vec = 3.50
 strings = 1.25
 generics = 1.25
 hash = 1.25
+json = 1.25
+drop = 1.25
+map = 1.25
 
 [runtime_regression_ratio_rust]
 arith = 1.25
@@ -359,6 +366,9 @@ vec = 3.20
 strings = 1.25
 generics = 1.25
 hash = 1.25
+json = 1.25
+drop = 1.25
+map = 1.25
 
 # M6 slices/pointers/unchecked boundary update justification
 # (compiler-frontend, type-system, language-blueprint, ownership-and-memory-

@@ -1,0 +1,20 @@
+struct Box {
+    i32[4] data;
+}
+
+i32 sum_box(&Box b) {
+    i64 i = 0;
+    i32 total = 0;
+    while (i < 4) {
+        total += b.data[i];
+        i += 1;
+    }
+    return total;
+}
+
+i32 main() {
+    Box b = Box { data: [1, 2, 3, 4] };
+    print_i32(sum_box(&b));
+    print_nl();
+    return 0;
+}

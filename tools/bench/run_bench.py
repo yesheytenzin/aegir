@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import shutil
 import statistics
@@ -19,14 +20,15 @@ except Exception:  # pragma: no cover
     tomllib = None
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-BENCHMARKS = ["arith", "fib", "struct", "threads", "vec", "strings", "generics", "hash"]
+BENCHMARKS = ["arith", "fib", "struct", "threads", "vec", "strings", "generics",
+              "hash", "json", "drop", "map"]
 DEFAULT_STRICT_C = 1.10
 DEFAULT_STRICT_RUST = 1.15
 
 
-def run(cmd, timeout=60, cwd=None):
+def run(cmd, timeout=60, cwd=None, env=None):
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          timeout=timeout, cwd=cwd)
+                          timeout=timeout, cwd=cwd, env=env)
 
 
 def timed_stats(cmd, expected, timeout=60, iters=5, cwd=None):
@@ -66,11 +68,11 @@ def timed_stats_multi(cmds, expected, timeout=60, iters=9, cwd=None):
     ]
 
 
-def timed_median_ms(cmd, timeout=60, iters=3, cwd=None):
+def timed_median_ms(cmd, timeout=60, iters=3, cwd=None, env=None):
     times = []
     for _ in range(iters):
         t0 = time.perf_counter()
-        r = run(cmd, timeout=timeout, cwd=cwd)
+        r = run(cmd, timeout=timeout, cwd=cwd, env=env)
         dt = (time.perf_counter() - t0) * 1000.0
         if r.returncode != 0:
             raise RuntimeError(
@@ -128,6 +130,72 @@ def make_generic_probe(path, funcs=80):
     lines.append("    return 0;")
     lines.append("}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def make_dep_dag(root, deps=10):
+    root.mkdir(parents=True, exist_ok=True)
+    main_lines = []
+    manifest = ['name = "benchdag"', 'version = "0.1.0"', 'entry = "main.agr"',
+                "", "[dependencies]"]
+    for i in range(deps):
+        d = root / f"dep{i}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "lang.toml").write_text(
+            f'name = "dep{i}"\nversion = "0.1.0"\n', encoding="utf-8"
+        )
+        (d / f"dep{i}.agr").write_text(
+            f"i32 dep{i}_value() {{\n    return {i + 1};\n}}\n",
+            encoding="utf-8",
+        )
+        main_lines.append(f"import dep{i};")
+        manifest.append(f'dep{i} = {{ path = "dep{i}" }}')
+    main_lines.append("i32 main() {")
+    main_lines.append("    i32 x = 0;")
+    for i in range(deps):
+        main_lines.append(f"    x += dep{i}_value();")
+    main_lines.extend([
+        "    print_i32(x);",
+        "    print_nl();",
+        "    return 0;",
+        "}",
+    ])
+    (root / "lang.toml").write_text("\n".join(manifest) + "\n", encoding="utf-8")
+    (root / "main.agr").write_text("\n".join(main_lines) + "\n", encoding="utf-8")
+    return root
+
+
+def measure_dep_dag(lang, td_path, iterations):
+    pkg = make_dep_dag(td_path / "dagpkg", deps=10)
+    out = {"pkg_dag_build_ms": 1e9, "pkg_dag_parallel_build_ms": 1e9}
+    # Warm once to establish the deterministic lockfile, then remove build
+    # outputs and the isolated cache before each cold timed build.
+    warm_env = os.environ.copy()
+    warm_env["LANG_CACHE"] = str(td_path / "dag_cache_warm")
+    wr = run([lang, "build", "-o", str(td_path / "dag_warm")], cwd=str(pkg),
+             env=warm_env, timeout=120)
+    if wr.returncode != 0:
+        return out
+    for key, jobs in (("pkg_dag_build_ms", "1"),
+                      ("pkg_dag_parallel_build_ms", "4")):
+        times = []
+        for _ in range(max(1, min(iterations, 2))):
+            shutil.rmtree(pkg / "build", ignore_errors=True)
+            cache = td_path / f"dag_cache_{jobs}"
+            shutil.rmtree(cache, ignore_errors=True)
+            env = os.environ.copy()
+            env["LANG_CACHE"] = str(cache)
+            t0 = time.perf_counter()
+            r = run([lang, "build", "-j" + jobs, "-o",
+                     str(td_path / f"dag_out_{jobs}")],
+                    cwd=str(pkg), env=env, timeout=120)
+            dt = (time.perf_counter() - t0) * 1000.0
+            if r.returncode != 0:
+                raise RuntimeError(
+                    f"package DAG build failed: {r.stderr.decode(errors='replace')[:200]}"
+                )
+            times.append(dt)
+        out[key] = statistics.median(times)
+    return out
 
 
 def measure_compile(lang, td_path, budgets, iterations):
@@ -212,12 +280,14 @@ def measure_compile(lang, td_path, budgets, iterations):
                          iters=iterations)
     out["generic_build_ms"] = gb["median_ms"]
     out["generic_build_stdev_ms"] = gb["stdev_ms"]
+    out.update(measure_dep_dag(lang, td_path, iterations))
 
     budget_keys = [
         "max_hello_check_ms", "max_hello_build_ms", "max_native_startup_ms",
         "max_native_binary_bytes", "max_stdlib_check_ms", "max_stdlib_build_ms",
         "max_medium_check_ms", "max_medium_build_ms", "max_cached_build_ms",
         "max_incremental_build_ms", "max_generic_check_ms", "max_generic_build_ms",
+        "max_pkg_dag_build_ms", "max_pkg_dag_parallel_build_ms",
     ]
     for key in budget_keys:
         out["budgets"][key] = budgets.get(key)
@@ -364,6 +434,10 @@ def main():
                       f"(budget {comp['budgets'].get('max_generic_check_ms')} ms), "
                       f"build {comp.get('generic_build_ms', 0):.1f} ms "
                       f"(budget {comp['budgets'].get('max_generic_build_ms')} ms)")
+                print(f"compile: 10-dep package DAG -j1 {comp.get('pkg_dag_build_ms', 0):.1f} ms "
+                      f"(budget {comp['budgets'].get('max_pkg_dag_build_ms')} ms), "
+                      f"-j4 {comp.get('pkg_dag_parallel_build_ms', 0):.1f} ms "
+                      f"(budget {comp['budgets'].get('max_pkg_dag_parallel_build_ms')} ms)")
             if args.check or args.strict:
                 if comp.get("hello_check_ms", 0) > float(comp["budgets"].get("max_hello_check_ms") or 1e18):
                     failures.append("compile: hello check budget exceeded")
@@ -382,6 +456,8 @@ def main():
                     ("incremental_build_ms", "max_incremental_build_ms"),
                     ("generic_check_ms", "max_generic_check_ms"),
                     ("generic_build_ms", "max_generic_build_ms"),
+                    ("pkg_dag_build_ms", "max_pkg_dag_build_ms"),
+                    ("pkg_dag_parallel_build_ms", "max_pkg_dag_parallel_build_ms"),
                 ]:
                     limit = comp["budgets"].get(budget_key)
                     if limit is not None and comp.get(metric, 0) > float(limit):
@@ -438,6 +514,8 @@ def main():
             f"| one-file edit rebuild | {comp.get('incremental_build_ms', 0):.2f} ms | {b.get('max_incremental_build_ms')} ms |",
             f"| generic-heavy check | {comp.get('generic_check_ms', 0):.2f} ms | {b.get('max_generic_check_ms')} ms |",
             f"| generic-heavy build | {comp.get('generic_build_ms', 0):.2f} ms | {b.get('max_generic_build_ms')} ms |",
+            f"| 10-dep package DAG `-j1` | {comp.get('pkg_dag_build_ms', 0):.2f} ms | {b.get('max_pkg_dag_build_ms')} ms |",
+            f"| 10-dep package DAG `-j4` | {comp.get('pkg_dag_parallel_build_ms', 0):.2f} ms | {b.get('max_pkg_dag_parallel_build_ms')} ms |",
         ]
     md += [
         "",

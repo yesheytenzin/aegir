@@ -61,9 +61,10 @@ static const char *const HELP_TEXT =
     "usage:\n"
     "  lang run <file.agr> [--release] [--json] [-v] [--locked]\n"
     "           [--offline] [--no-cache] [--features a,b] [-- args...]\n"
-    "  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg] [-O0..-O3]\n"
-    "             [--release] [--trap-frames] [--no-check-elision] [--backend=c]\n"
-    "             [--link <obj-or-lib>] [--json] [-v] [--locked]\n"
+    "  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg|llvm]\n"
+    "             [-O0..-O3] [--release] [--trap-frames] [--no-check-elision]\n"
+    "             [--backend=c|llvm] [--lto] [--pgo-generate <dir>]\n"
+    "             [--pgo-use <dir>] [--link <obj-or-lib>] [--json] [-v] [--locked]\n"
     "             [--offline] [--no-cache] [--features a,b] [-j N]\n"
     "  lang check [<file.agr>] [--json] [-v] [--locked] [--offline]\n"
     "             [--features a,b]\n"
@@ -456,8 +457,10 @@ static int usage_error_quoted(const char *prefix, const char *tok,
     static const char *const flags[] = {
         "--release", "--json", "-v", "--locked", "--offline", "--no-cache",
         "--features", "--emit", "--emit=c", "--emit=ir", "--emit=header",
-        "--emit=proof", "--emit=cfg", "-o", "--link",
-        "--backend=c", "--trap-frames", "--no-check-elision", "--check", "--stdin",
+        "--emit=proof", "--emit=cfg", "--emit=llvm", "-o", "--link", "--lto",
+        "--pgo-generate", "--pgo-use",
+        "--backend=c", "--backend=llvm", "--trap-frames",
+        "--no-check-elision", "--check", "--stdin",
         "--line-width", "--config", "--no-config", "--fix", "--allow",
         "--deny", "--rule", "--write",
         "--docs", "--native", "--run", "--list", "--timeout", "--solver",
@@ -637,11 +640,15 @@ static int run_vm_file(const char *path, StageTimes *st) {
 typedef struct BuildOptions {
     const char *input;
     const char *output;
-    const char *emit; /* "c", "ir", "header", "proof", "cfg", or NULL */
+    const char *emit; /* "c", "ir", "header", "proof", "cfg", "llvm", or NULL */
+    const char *backend; /* "c" (default) or "llvm" */
     int opt_level;
     bool check_elision;
     bool trap_frames;
     bool release;
+    bool lto;
+    const char *pgo_generate;
+    const char *pgo_use;
     bool verbose;
     bool json;
     const char *links[16];
@@ -926,6 +933,27 @@ static const char *cc_opt_flag(int opt_level) {
            opt_level == 2 ? "-O2" : "-O3";
 }
 
+static const char *backend_name_of(const BuildOptions *bo) {
+    return (bo != NULL && bo->backend != NULL && bo->backend[0] != '\0')
+               ? bo->backend : "c";
+}
+
+static char *cc_program_for_backend(const char *backend) {
+    const char *env;
+    const char *fallback;
+    if (backend != NULL && strcmp(backend, "llvm") == 0) {
+        env = getenv("LLVM_CC");
+        fallback = "clang";
+    } else {
+        env = getenv("CC");
+        fallback = "cc";
+    }
+    if (env == NULL || env[0] == '\0') {
+        env = fallback;
+    }
+    return xstrdup(env);
+}
+
 static char *cc_include_dir_arg(const char *include_dir) {
     if (include_dir[0] == '/') {
         return xstrdup(include_dir);
@@ -939,15 +967,122 @@ static char *cc_include_dir_arg(const char *include_dir) {
     return xstrdup(include_dir);
 }
 
+static char *flag_with_path(const char *flag, const char *path) {
+    size_t need = strlen(flag) + strlen(path) + 1u;
+    char *out = (char *)xmalloc_or_fatal(need);
+    snprintf(out, need, "%s%s", flag, path);
+    return out;
+}
+
+/* Build a -fdebug-prefix-map flag for the path from the current working
+ * directory to tmpdir. LTO/link-time debug emission turns relative #line
+ * directories into paths relative to the link cwd; mapping that relative
+ * prefix keeps LTO/PGO artifacts reproducible across temporary directories. */
+static char *relative_tmpdir_debug_flag(const char *tmpdir) {
+    char cwd[PATH_MAX];
+    char real[PATH_MAX];
+    size_t i;
+    size_t common = 0;
+    size_t count = 0;
+    size_t need;
+    const char *cwd_rest;
+    const char *target;
+    size_t target_rest;
+    char *out;
+    char *p;
+    if (tmpdir == NULL || getcwd(cwd, sizeof(cwd)) == NULL ||
+        realpath(tmpdir, real) == NULL) {
+        return NULL;
+    }
+    i = 0;
+    while (cwd[i] != '\0' && real[i] != '\0' && cwd[i] == real[i]) {
+        if (cwd[i] == '/') {
+            common = i + 1u;
+        }
+        i++;
+    }
+    if (cwd[i] == '\0' &&
+        (real[i] == '\0' || real[i] == '/')) {
+        common = i;
+    } else if (real[i] == '\0' &&
+               (cwd[i] == '\0' || cwd[i] == '/')) {
+        common = i;
+    }
+    cwd_rest = cwd + common;
+    target = real + common;
+    if (*cwd_rest == '/') {
+        cwd_rest++;
+    }
+    if (*target == '/') {
+        target++;
+    }
+    if (*cwd_rest == '\0' && *target == '\0') {
+        return NULL;
+    }
+    for (i = 0; cwd_rest[i] != '\0'; i++) {
+        if (cwd_rest[i] != '/' &&
+            (i == 0 || cwd_rest[i - 1u] == '/')) {
+            count++;
+        }
+    }
+    target_rest = strlen(target);
+    need = 19u + count * 3u + target_rest + 12u + 1u;
+    out = (char *)xmalloc_or_fatal(need);
+    p = out;
+    memcpy(p, "-fdebug-prefix-map=", 19u);
+    p += 19u;
+    for (i = 0; i < count; i++) {
+        memcpy(p, "../", 3u);
+        p += 3u;
+    }
+    memcpy(p, target, target_rest);
+    p += target_rest;
+    memcpy(p, "=aegir-build", 12u);
+    p[12] = '\0';
+    return out;
+}
+
+static void append_cc_feature_args(char *argv[], int *n, const BuildOptions *bo,
+                                   const char *tmpdir, bool compile) {
+    bool optional_tier;
+    if (bo == NULL) {
+        return;
+    }
+    optional_tier = bo->lto ||
+                    (bo->pgo_generate != NULL && bo->pgo_generate[0] != '\0') ||
+                    (bo->pgo_use != NULL && bo->pgo_use[0] != '\0');
+    if (bo->lto) {
+        argv[(*n)++] = xstrdup("-flto");
+    }
+    if (bo->pgo_generate != NULL && bo->pgo_generate[0] != '\0') {
+        argv[(*n)++] = flag_with_path("-fprofile-generate=",
+                                      bo->pgo_generate);
+        argv[(*n)++] = flag_with_path("-fprofile-prefix-path=", tmpdir);
+    }
+    if (compile && bo->pgo_use != NULL && bo->pgo_use[0] != '\0') {
+        argv[(*n)++] = flag_with_path("-fprofile-use=", bo->pgo_use);
+        argv[(*n)++] = flag_with_path("-fprofile-prefix-path=", tmpdir);
+        argv[(*n)++] = xstrdup("-fprofile-correction");
+    }
+    if (optional_tier) {
+        char *relflag = relative_tmpdir_debug_flag(tmpdir);
+        argv[(*n)++] = xstrdup("-gno-record-gcc-switches");
+        argv[(*n)++] = xstrdup("-frandom-seed=aegir-build");
+        if (relflag != NULL) {
+            argv[(*n)++] = relflag;
+        }
+    }
+}
+
 static int invoke_cc_compile(const char *gen_c, const char *obj_path,
-                             int opt_level, const char *include_dir,
+                             const BuildOptions *bo, const char *include_dir,
                              const char *tmpdir) {
     enum { MAX_ARGS = 64 };
     char *argv[MAX_ARGS];
     int n = 0;
     int i;
-    char *cc_env = getenv("CC");
-    char *c_arg = xstrdup(cc_env != NULL && cc_env[0] != '\0' ? cc_env : "cc");
+    int opt_level = bo != NULL ? bo->opt_level : 2;
+    char *c_arg = cc_program_for_backend(backend_name_of(bo));
     char *opt = xstrdup(cc_opt_flag(opt_level));
     char *abs_inc = cc_include_dir_arg(include_dir);
     char *incflag;
@@ -968,7 +1103,12 @@ static int invoke_cc_compile(const char *gen_c, const char *obj_path,
     argv[n++] = xstrdup("-Werror");
     argv[n++] = xstrdup("-Wno-infinite-recursion");
     argv[n++] = xstrdup("-D_POSIX_C_SOURCE=200809L");
-    argv[n++] = xstrdup("-g");
+    if (!(bo != NULL &&
+          (bo->lto ||
+           (bo->pgo_generate != NULL && bo->pgo_generate[0] != '\0') ||
+           (bo->pgo_use != NULL && bo->pgo_use[0] != '\0')))) {
+        argv[n++] = xstrdup("-g");
+    }
     argv[n++] = mapflag;
     argv[n++] = incflag;
 #ifdef AEGIR_CONFIG_ASAN
@@ -979,6 +1119,7 @@ static int invoke_cc_compile(const char *gen_c, const char *obj_path,
 #ifdef AEGIR_CONFIG_TSAN
     argv[n++] = xstrdup("-fsanitize=thread");
 #endif
+    append_cc_feature_args(argv, &n, bo, tmpdir, true);
     argv[n++] = xstrdup("-c");
     argv[n++] = xstrdup(gen_name);
     argv[n++] = xstrdup("-o");
@@ -994,14 +1135,14 @@ static int invoke_cc_compile(const char *gen_c, const char *obj_path,
 
 static int invoke_cc_link(const char *obj_path, const char *out_path,
                           const char *rt_lib, const char *rt_src,
-                          const char *const *links, size_t nlinks) {
+                          const char *const *links, size_t nlinks,
+                          const BuildOptions *bo, const char *tmpdir) {
     enum { MAX_ARGS = 64 };
     char *argv[MAX_ARGS];
     int n = 0;
     int i;
     int rc;
-    char *cc_env = getenv("CC");
-    char *c_arg = xstrdup(cc_env != NULL && cc_env[0] != '\0' ? cc_env : "cc");
+    char *c_arg = cc_program_for_backend(backend_name_of(bo));
     argv[n++] = c_arg;
     argv[n++] = xstrdup("-std=c11");
 #ifdef AEGIR_CONFIG_ASAN
@@ -1011,6 +1152,7 @@ static int invoke_cc_link(const char *obj_path, const char *out_path,
 #ifdef AEGIR_CONFIG_TSAN
     argv[n++] = xstrdup("-fsanitize=thread");
 #endif
+    append_cc_feature_args(argv, &n, bo, tmpdir, false);
     argv[n++] = xstrdup(obj_path);
     if (rt_lib != NULL) {
         argv[n++] = xstrdup(rt_lib);
@@ -1025,6 +1167,50 @@ static int invoke_cc_link(const char *obj_path, const char *out_path,
     argv[n++] = xstrdup(out_path);
     argv[n] = NULL;
     rc = run_process(argv);
+    for (i = 0; i < n; i++) {
+        free(argv[i]);
+    }
+    return rc;
+}
+
+static int invoke_llvm_emit_ir(const char *gen_c, const char *out_ll,
+                               const BuildOptions *bo, const char *include_dir,
+                               const char *tmpdir) {
+    enum { MAX_ARGS = 64 };
+    char *argv[MAX_ARGS];
+    int n = 0;
+    int i;
+    int opt_level = bo != NULL ? bo->opt_level : 2;
+    char *llvm_cc = cc_program_for_backend("llvm");
+    char *opt = xstrdup(cc_opt_flag(opt_level));
+    char *abs_inc = cc_include_dir_arg(include_dir);
+    char *incflag = (char *)xmalloc_or_fatal(strlen(abs_inc) + 3u);
+    char *mapflag = (char *)xmalloc_or_fatal(strlen(tmpdir) + 64u);
+    const char *gen_name = strrchr(gen_c, '/');
+    const char *ll_name = strrchr(out_ll, '/');
+    int rc;
+    sprintf(incflag, "-I%s", abs_inc);
+    sprintf(mapflag, "-ffile-prefix-map=%s=aegir-build", tmpdir);
+    gen_name = gen_name != NULL ? gen_name + 1 : gen_c;
+    ll_name = ll_name != NULL ? ll_name + 1 : out_ll;
+    argv[n++] = llvm_cc;
+    argv[n++] = xstrdup("-std=c11");
+    argv[n++] = opt;
+    argv[n++] = xstrdup("-S");
+    argv[n++] = xstrdup("-emit-llvm");
+    argv[n++] = xstrdup("-Wall");
+    argv[n++] = xstrdup("-Wextra");
+    argv[n++] = xstrdup("-Werror");
+    argv[n++] = xstrdup("-Wno-infinite-recursion");
+    argv[n++] = xstrdup("-D_POSIX_C_SOURCE=200809L");
+    argv[n++] = mapflag;
+    argv[n++] = incflag;
+    argv[n++] = xstrdup(gen_name);
+    argv[n++] = xstrdup("-o");
+    argv[n++] = xstrdup(ll_name);
+    argv[n] = NULL;
+    rc = run_process_cwd(argv, tmpdir);
+    free(abs_inc);
     for (i = 0; i < n; i++) {
         free(argv[i]);
     }
@@ -1757,6 +1943,7 @@ static void pkg_fill_cache_identity(PkgOptions *po) {
     po->compiler_identity[0] = '\0';
     po->cc_identity[0] = '\0';
     po->rt_header_identity[0] = '\0';
+    po->pgo_identity[0] = '\0';
     sha256_init(&sh);
     if (self_build_id(build_id, &build_id_len)) {
         sha256_update(&sh, build_id, build_id_len);
@@ -1769,11 +1956,8 @@ static void pkg_fill_cache_identity(PkgOptions *po) {
     sha256_hex(digest, hex);
     memcpy(po->compiler_identity, hex, 65u);
 
-    cc_env = getenv("CC");
-    if (cc_env == NULL || cc_env[0] == '\0') {
-        cc_env = "cc";
-    }
-    cc_arg = xstrdup(cc_env);
+    cc_arg = cc_program_for_backend(po->backend);
+    cc_env = cc_arg;
     cc_argv[0] = cc_arg;
     cc_argv[1] = (char *)"--version";
     cc_argv[2] = NULL;
@@ -1786,6 +1970,14 @@ static void pkg_fill_cache_identity(PkgOptions *po) {
     sha256_final(&sh, digest);
     sha256_hex(digest, hex);
     memcpy(po->cc_identity, hex, 65u);
+    if (po->pgo_use != NULL && po->pgo_use[0] != '\0') {
+        char *prof = path_join(po->pgo_use, "gen.gcda");
+        if (hash_file_path(prof, digest)) {
+            sha256_hex(digest, hex);
+            memcpy(po->pgo_identity, hex, 65u);
+        }
+        free(prof);
+    }
     free(cc_arg);
     free(cc_out);
     free(cc_err);
@@ -1824,6 +2016,9 @@ static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
     char *cc_arg = NULL;
     char *cc_out = NULL;
     char *cc_err = NULL;
+    uint8_t pgo_digest[32];
+    bool have_pgo_digest = false;
+    char *pgo_prof = NULL;
     size_t cc_out_len = 0;
     size_t cc_err_len = 0;
     int cc_rc;
@@ -1846,16 +2041,17 @@ static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
         goto done;
     }
     cc_inc = cc_include_dir_arg(include_dir);
-    cc_env = getenv("CC");
-    if (cc_env == NULL || cc_env[0] == '\0') {
-        cc_env = "cc";
-    }
-    cc_arg = xstrdup(cc_env);
+    cc_arg = cc_program_for_backend(backend_name_of(bo));
+    cc_env = cc_arg;
     cc_argv[0] = cc_arg;
     cc_argv[1] = (char *)"--version";
     cc_argv[2] = NULL;
     cc_rc = run_process_capture(cc_argv, &cc_out, &cc_out_len, &cc_err,
                                 &cc_err_len);
+    if (bo->pgo_use != NULL && bo->pgo_use[0] != '\0') {
+        pgo_prof = path_join(bo->pgo_use, "gen.gcda");
+        have_pgo_digest = hash_file_path(pgo_prof, pgo_digest);
+    }
     opt = bo->opt_level < 0 ? 0u : (unsigned)bo->opt_level;
     sha256_init(&sh);
     hash_field_str(&sh, NATIVE_CACHE_SCHEMA);
@@ -1870,6 +2066,17 @@ static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
     hash_field_u32(&sh, (uint32_t)opt);
     hash_field_u32(&sh, bo->check_elision ? 1u : 0u);
     hash_field_u32(&sh, bo->trap_frames ? 1u : 0u);
+    hash_field_str(&sh, "backend");
+    hash_field_str(&sh, backend_name_of(bo));
+    hash_field_u32(&sh, bo->lto ? 1u : 0u);
+    hash_field_str(&sh, "pgo_generate");
+    hash_field_str(&sh, bo->pgo_generate != NULL ? bo->pgo_generate : "");
+    hash_field_str(&sh, "pgo_use");
+    hash_field_str(&sh, bo->pgo_use != NULL ? bo->pgo_use : "");
+    if (have_pgo_digest) {
+        hash_field_str(&sh, "pgo_profile_sha256");
+        hash_field_bytes(&sh, pgo_digest, sizeof(pgo_digest));
+    }
     hash_field_str(&sh, "source_path");
     hash_field_str(&sh, bo->input != NULL ? bo->input : "");
     if (have_build_id) {
@@ -1894,7 +2101,13 @@ static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
     hash_field_str(&sh, "-Werror");
     hash_field_str(&sh, "-Wno-infinite-recursion");
     hash_field_str(&sh, "-D_POSIX_C_SOURCE=200809L");
-    hash_field_str(&sh, "-g");
+    if (bo->lto ||
+        (bo->pgo_generate != NULL && bo->pgo_generate[0] != '\0') ||
+        (bo->pgo_use != NULL && bo->pgo_use[0] != '\0')) {
+        hash_field_str(&sh, "-g0");
+    } else {
+        hash_field_str(&sh, "-g");
+    }
     hash_field_str(&sh, "-ffile-prefix-map=<tmpdir>=aegir-build");
 #ifdef AEGIR_CONFIG_ASAN
     hash_field_str(&sh, "-fsanitize=address,undefined");
@@ -1904,6 +2117,18 @@ static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
 #ifdef AEGIR_CONFIG_TSAN
     hash_field_str(&sh, "-fsanitize=thread");
 #endif
+    if (bo->lto) {
+        hash_field_str(&sh, "-flto");
+    }
+    if (bo->pgo_generate != NULL && bo->pgo_generate[0] != '\0') {
+        hash_field_str(&sh, "-fprofile-generate=<dir>");
+        hash_field_str(&sh, "-fprofile-prefix-path=<tmpdir>");
+    }
+    if (bo->pgo_use != NULL && bo->pgo_use[0] != '\0') {
+        hash_field_str(&sh, "-fprofile-use=<dir>");
+        hash_field_str(&sh, "-fprofile-prefix-path=<tmpdir>");
+        hash_field_str(&sh, "-fprofile-correction");
+    }
     hash_field_str(&sh, "include_dir");
     hash_field_str(&sh, cc_inc != NULL ? cc_inc : include_dir);
     hash_field_str(&sh, "rt_h_sha256");
@@ -1919,6 +2144,7 @@ done:
     free(cc_err);
     free(cc_inc);
     free(rt_h);
+    free(pgo_prof);
     bc_buffer_free(&ir);
     return ok;
 }
@@ -2043,6 +2269,9 @@ static int build_native(BuildOptions *bo, bool run_after,
     char *tmpdir = NULL;
     char *gen_c = NULL;
     char *gen_obj = NULL;
+    char *gen_ll = NULL;
+    char *ll_data = NULL;
+    size_t ll_len = 0;
     char *out_path = NULL;
     char *selfd = NULL;
     char *inc_dir = NULL;
@@ -2207,13 +2436,14 @@ static int build_native(BuildOptions *bo, bool run_after,
         result = 0;
         goto done;
     }
-    if (bo->emit == NULL) {
+    if (bo->emit == NULL ||
+        (bo->emit != NULL && strcmp(bo->emit, "llvm") == 0)) {
         selfd = self_dir();
         if (!locate_runtime(selfd, &inc_dir, &rt_lib, &rt_src)) {
             err_str("lang: error: cannot locate Aegir runtime (librt.a/rt.h)\n");
             goto done;
         }
-        if (bo->pkg == NULL && !bo->no_cache) {
+        if (bo->emit == NULL && bo->pkg == NULL && !bo->no_cache) {
             if (native_cache_key_build(mod, bo, inc_dir, cache_key)) {
                 cache_dir = native_cache_dir(bo->config);
                 cache_obj = native_cache_lookup(cache_dir, cache_key);
@@ -2243,6 +2473,41 @@ static int build_native(BuildOptions *bo, bool run_after,
             result = 0;
             goto done;
         }
+        if (bo->emit != NULL && strcmp(bo->emit, "llvm") == 0) {
+            tmpdir = make_temp_dir();
+            if (tmpdir == NULL) {
+                err_str("lang: error: cannot create temporary directory\n");
+                goto done;
+            }
+            gen_c = path_join(tmpdir, "gen.c");
+            gen_ll = path_join(tmpdir, "gen.ll");
+            if (!write_file(gen_c, c_text, c_len)) {
+                err_str("lang: error: cannot write generated C\n");
+                goto done;
+            }
+            t0 = timing_now_ms();
+            rc = invoke_llvm_emit_ir(gen_c, gen_ll, bo, inc_dir, tmpdir);
+            timing_add(st, STAGE_EMIT, t0);
+            if (rc != 0) {
+                if (rc == 127) {
+                    err_str("lang: error: cannot execute LLVM compiler (clang/LLVM_CC)\n");
+                } else {
+                    err_str("lang: error: LLVM IR emission failed\n");
+                }
+                goto done;
+            }
+            if (!read_file_bounded(gen_ll, false, 64u * 1024u * 1024u,
+                                   &ll_data, &ll_len)) {
+                err_str("lang: error: cannot read emitted LLVM IR\n");
+                goto done;
+            }
+            if (!io_write_all(1, ll_data, ll_len)) {
+                result = 1;
+                goto done;
+            }
+            result = 0;
+            goto done;
+        }
     }
     if (!cache_hit) {
         tmpdir = make_temp_dir();
@@ -2257,10 +2522,14 @@ static int build_native(BuildOptions *bo, bool run_after,
             goto done;
         }
         t0 = timing_now_ms();
-        rc = invoke_cc_compile(gen_c, gen_obj, bo->opt_level, inc_dir, tmpdir);
+        rc = invoke_cc_compile(gen_c, gen_obj, bo, inc_dir, tmpdir);
         timing_add(st, STAGE_CC, t0);
         if (rc != 0) {
-            err_str("lang: error: C compiler failed\n");
+            if (rc == 127) {
+                err_str("lang: error: cannot execute native compiler\n");
+            } else {
+                err_str("lang: error: C compiler failed\n");
+            }
             goto done;
         }
     }
@@ -2305,10 +2574,14 @@ static int build_native(BuildOptions *bo, bool run_after,
     }
     t0 = timing_now_ms();
     rc = invoke_cc_link(cache_hit ? cache_obj : gen_obj, out_tmp, rt_lib,
-                        rt_src, bo->links, bo->nlinks);
+                        rt_src, bo->links, bo->nlinks, bo, tmpdir);
     timing_add(st, STAGE_LINK, t0);
     if (rc != 0) {
-        err_str("lang: error: C compiler failed\n");
+        if (rc == 127) {
+            err_str("lang: error: cannot execute native compiler\n");
+        } else {
+            err_str("lang: error: C compiler failed\n");
+        }
         goto done;
     }
     if (rename(out_tmp, out_path) != 0) {
@@ -2350,6 +2623,11 @@ done:
     }
     bc_module_destroy(&decoded);
     free(c_text);
+    free(ll_data);
+    if (gen_ll != NULL) {
+        (void)unlink(gen_ll);
+        free(gen_ll);
+    }
     if (out_tmp != NULL) {
         (void)unlink(out_tmp);
     }
@@ -2374,6 +2652,32 @@ done:
 /* CLI                                                                 */
 /* ------------------------------------------------------------------ */
 
+static int resolve_pgo_dir(const char *path, char out[PATH_MAX],
+                           bool need_profile) {
+    char resolved[PATH_MAX];
+    struct stat st;
+    if (path == NULL || path[0] == '\0' ||
+        realpath(path, resolved) == NULL) {
+        return 0;
+    }
+    if (stat(resolved, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        return 0;
+    }
+    if (need_profile) {
+        char *prof = path_join(resolved, "gen.gcda");
+        bool ok = path_exists(prof);
+        free(prof);
+        if (!ok) {
+            return 2;
+        }
+    }
+    if (strlen(resolved) >= PATH_MAX) {
+        return 0;
+    }
+    memcpy(out, resolved, strlen(resolved) + 1u);
+    return 1;
+}
+
 static int cmd_build(int argc, char **argv) {
     BuildOptions bo;
     StageTimes st;
@@ -2382,12 +2686,17 @@ static int cmd_build(int argc, char **argv) {
     int jobs = 0;
     PkgOptions po;
     PkgContext pkg;
+    char pgo_gen_resolved[PATH_MAX];
+    char pgo_use_resolved[PATH_MAX];
+    const char *raw_pgo_gen = NULL;
+    const char *raw_pgo_use = NULL;
     memset(&bo, 0, sizeof(bo));
     memset(&st, 0, sizeof(st));
     memset(&po, 0, sizeof(po));
     pkg_context_init(&pkg);
     bo.opt_level = 2;
     bo.check_elision = true;
+    bo.backend = "c";
     while (i < argc) {
         const char *tok = argv[i];
         if (strcmp(tok, "--release") == 0) {
@@ -2412,10 +2721,48 @@ static int cmd_build(int argc, char **argv) {
         } else if (strcmp(tok, "--no-check-elision") == 0) {
             bo.check_elision = false;
             i++;
-        } else if (strcmp(tok, "--backend=c") == 0) {
+        } else if (strcmp(tok, "--lto") == 0) {
+            bo.lto = true;
             i++;
+        } else if (strcmp(tok, "--backend=c") == 0) {
+            bo.backend = "c";
+            i++;
+        } else if (strcmp(tok, "--backend=llvm") == 0) {
+            bo.backend = "llvm";
+            i++;
+        } else if (strcmp(tok, "--backend") == 0) {
+            if (i + 1 >= argc) {
+                return usage_error("missing argument for '--backend'");
+            }
+            if (strcmp(argv[i + 1], "c") == 0) {
+                bo.backend = "c";
+            } else if (strcmp(argv[i + 1], "llvm") == 0) {
+                bo.backend = "llvm";
+            } else {
+                return usage_error_quoted("unknown backend '", argv[i + 1],
+                                          "'");
+            }
+            i += 2;
         } else if (strncmp(tok, "--backend=", 10) == 0) {
             return usage_error_quoted("unknown backend '", tok + 10, "'");
+        } else if (strcmp(tok, "--pgo-generate") == 0) {
+            if (i + 1 >= argc) {
+                return usage_error("missing argument for '--pgo-generate'");
+            }
+            raw_pgo_gen = argv[i + 1];
+            i += 2;
+        } else if (strncmp(tok, "--pgo-generate=", 15) == 0) {
+            raw_pgo_gen = tok + 15;
+            i++;
+        } else if (strcmp(tok, "--pgo-use") == 0) {
+            if (i + 1 >= argc) {
+                return usage_error("missing argument for '--pgo-use'");
+            }
+            raw_pgo_use = argv[i + 1];
+            i += 2;
+        } else if (strncmp(tok, "--pgo-use=", 10) == 0) {
+            raw_pgo_use = tok + 10;
+            i++;
         } else if (strcmp(tok, "--emit=c") == 0) {
             bo.emit = "c";
             i++;
@@ -2431,6 +2778,9 @@ static int cmd_build(int argc, char **argv) {
         } else if (strcmp(tok, "--emit=cfg") == 0) {
             bo.emit = "cfg";
             i++;
+        } else if (strcmp(tok, "--emit=llvm") == 0) {
+            bo.emit = "llvm";
+            i++;
         } else if (strcmp(tok, "--emit") == 0) {
             if (i + 1 >= argc) {
                 return usage_error("missing argument for '--emit'");
@@ -2445,6 +2795,8 @@ static int cmd_build(int argc, char **argv) {
                 bo.emit = "proof";
             } else if (strcmp(argv[i + 1], "cfg") == 0) {
                 bo.emit = "cfg";
+            } else if (strcmp(argv[i + 1], "llvm") == 0) {
+                bo.emit = "llvm";
             } else {
                 return usage_error_quoted("unknown emit mode '", argv[i + 1],
                                           "'");
@@ -2503,6 +2855,49 @@ static int cmd_build(int argc, char **argv) {
     if (bo.json && bo.emit != NULL) {
         return usage_error("--json cannot be combined with --emit");
     }
+    if (bo.emit != NULL && (bo.lto || raw_pgo_gen != NULL ||
+                            raw_pgo_use != NULL)) {
+        return usage_error("--lto and --pgo-* cannot be combined with --emit");
+    }
+    if (raw_pgo_gen != NULL && raw_pgo_use != NULL) {
+        return usage_error("--pgo-generate and --pgo-use cannot be combined");
+    }
+    if (strcmp(bo.backend, "llvm") == 0 &&
+        (raw_pgo_gen != NULL || raw_pgo_use != NULL)) {
+        return usage_error("PGO flags require --backend=c");
+    }
+    if (raw_pgo_gen != NULL) {
+        int pr = resolve_pgo_dir(raw_pgo_gen, pgo_gen_resolved, false);
+        if (pr == 0) {
+            err_str("lang: error: invalid PGO directory '");
+            err_str(raw_pgo_gen);
+            err_str("' (directory must exist)\n");
+            err_str(USAGE_LINE);
+            pkg_context_free(&pkg);
+            return 2;
+        }
+        bo.pgo_generate = pgo_gen_resolved;
+    }
+    if (raw_pgo_use != NULL) {
+        int pr = resolve_pgo_dir(raw_pgo_use, pgo_use_resolved, true);
+        if (pr == 0) {
+            err_str("lang: error: invalid PGO directory '");
+            err_str(raw_pgo_use);
+            err_str("'\n");
+            err_str(USAGE_LINE);
+            pkg_context_free(&pkg);
+            return 2;
+        }
+        if (pr == 2) {
+            err_str("lang: error: PGO profile not found in '");
+            err_str(raw_pgo_use);
+            err_str("' (expected gen.gcda from --pgo-generate)\n");
+            err_str(USAGE_LINE);
+            pkg_context_free(&pkg);
+            return 2;
+        }
+        bo.pgo_use = pgo_use_resolved;
+    }
     if (bo.opt_level == 0) {
         bo.trap_frames = true;
     }
@@ -2511,6 +2906,10 @@ static int cmd_build(int argc, char **argv) {
     po.native = true;
     po.trap_frames = bo.trap_frames;
     po.check_elision = bo.check_elision;
+    po.backend = bo.backend;
+    po.lto = bo.lto;
+    po.pgo_generate = bo.pgo_generate;
+    po.pgo_use = bo.pgo_use;
     po.jobs = jobs;
     po.artifacts = bo.emit == NULL;
     po.no_cache = po.no_cache || (bo.emit != NULL);

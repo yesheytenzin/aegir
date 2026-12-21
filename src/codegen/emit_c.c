@@ -1252,6 +1252,236 @@ static TypeId stack_type_before(const FnAnalysis *a, uint32_t pc,
     return a->types[(size_t)pc * a->max_depth + (uint32_t)idx];
 }
 
+static bool agg_type_is_aggregate(const BcModule *mod, TypeId id) {
+    if ((size_t)id >= (size_t)mod->ntypes) {
+        return false;
+    }
+    return mod->types[id].kind == (uint32_t)TY_STRUCT ||
+           mod->types[id].kind == (uint32_t)TY_ENUM;
+}
+
+typedef enum ArrayElemSrc {
+    ARR_ELEM_LOCAL = 0,
+    ARR_ELEM_DEREF_FIELD = 1
+} ArrayElemSrc;
+
+typedef struct SimpleArrayIndex {
+    uint32_t nins;
+    bool is_push;
+    bool is_cast;
+    uint32_t local_slot;
+    TypeId local_ty;
+    uint64_t imm;
+} SimpleArrayIndex;
+
+static bool match_simple_array_index(const BcFunction *fn,
+                                     const FnAnalysis *an, uint32_t idx_pc,
+                                     int32_t start_depth,
+                                     SimpleArrayIndex *out) {
+    const BcInstr *i0;
+    memset(out, 0, sizeof(*out));
+    if (idx_pc >= fn->code_len || !an->reachable[idx_pc] ||
+        an->edge_target[idx_pc] || an->depth[idx_pc] != start_depth) {
+        return false;
+    }
+    i0 = &fn->code[idx_pc];
+    if (i0->op == (uint8_t)BC_PUSH_I64) {
+        out->nins = 1u;
+        out->is_push = true;
+        out->imm = i0->imm;
+        return true;
+    }
+    if (i0->op == (uint8_t)BC_LOAD && i0->operand < fn->local_count) {
+        TypeId ty = fn->local_types[i0->operand];
+        if (ty == (TypeId)TID_I64) {
+            out->nins = 1u;
+            out->local_slot = i0->operand;
+            out->local_ty = ty;
+            return true;
+        }
+        if ((ty == (TypeId)TID_U64 || ty == (TypeId)TID_U32 ||
+             ty == (TypeId)TID_I32) &&
+            idx_pc + 1u < fn->code_len &&
+            an->reachable[idx_pc + 1u] && !an->edge_target[idx_pc + 1u] &&
+            an->depth[idx_pc + 1u] == start_depth + 1 &&
+            fn->code[idx_pc + 1u].op == (uint8_t)BC_CAST &&
+            (TypeId)fn->code[idx_pc + 1u].operand == (TypeId)TID_I64) {
+            out->nins = 2u;
+            out->is_cast = true;
+            out->local_slot = i0->operand;
+            out->local_ty = ty;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Emit a fused array element load (with its bounds check unless the verified
+ * optimizer proved it redundant) for a directly preceding array source. This
+ * avoids copying whole aggregate/array stack values through union temporaries. */
+static bool emit_fused_array_get(Buf *b, const BcModule *mod,
+                                 const BcFunction *fn, const FnAnalysis *an,
+                                 const BcInstr *get_ins, TypeId arr_ty,
+                                 ArrayElemSrc src_kind, uint32_t local_slot,
+                                 uint32_t ref_slot, TypeId agg_id,
+                                 uint32_t field_idx,
+                                 const SimpleArrayIndex *idx,
+                                 int32_t out_slot, const char *source_path,
+                                 uint32_t *last_line) {
+    const BcTypeDef *td = &mod->types[arr_ty];
+    TypeId et = td->base;
+    if ((size_t)et >= (size_t)mod->ntypes) {
+        return false;
+    }
+    if (get_ins->op != (uint8_t)BC_ARRAY_GET &&
+        get_ins->op != (uint8_t)BC_ARRAY_GET_NC) {
+        return false;
+    }
+    if (get_ins->line != 0u && get_ins->line != *last_line) {
+        buf_fmt(b, "#line %u ", (unsigned)get_ins->line);
+        buf_c_path(b, source_path);
+        buf_str(b, "\n");
+        *last_line = get_ins->line;
+    }
+    buf_str(b, "    { int64_t ag_i = ");
+    if (idx->is_push) {
+        buf_fmt(b, "rt_bits_i64(UINT64_C(0x%016" PRIX64 ")); ",
+                idx->imm);
+    } else if (idx->is_cast) {
+        if (idx->local_ty == (TypeId)TID_I32) {
+            buf_fmt(b, "rt_bits_i64((uint64_t)(int64_t)ag_l%u); ",
+                    (unsigned)idx->local_slot);
+        } else {
+            buf_fmt(b, "rt_bits_i64((uint64_t)ag_l%u); ",
+                    (unsigned)idx->local_slot);
+        }
+    } else {
+        buf_fmt(b, "ag_l%u; ", (unsigned)idx->local_slot);
+    }
+    if (get_ins->op == (uint8_t)BC_ARRAY_GET) {
+        buf_fmt(b, "if (ag_i < 0 || (uint64_t)ag_i >= %uu) rt_trap(RT_TRAP_R0010); ",
+                (unsigned)td->array_len);
+    }
+    emit_value_type(b, mod, et);
+    buf_str(b, " ag_t = ");
+    if (src_kind == ARR_ELEM_LOCAL) {
+        buf_fmt(b, "ag_l%u.d[ag_i]", (unsigned)local_slot);
+    } else {
+        buf_fmt(b, "((ag_ty_%u *)ag_s[%u].ptr)->f%u.d[ag_i]",
+                (unsigned)agg_id, (unsigned)ref_slot, (unsigned)field_idx);
+    }
+    buf_str(b, "; ");
+    emit_slot(b, (uint32_t)out_slot, mod, et);
+    buf_str(b, " = ag_t; }\n");
+    (void)fn;
+    (void)an;
+    return true;
+}
+
+/* A directly following FIELD_GET/ENUM_TAG/ENUM_PAYLOAD can consume a loaded
+ * aggregate without materializing the whole value in a union slot. This keeps
+ * generated C small and avoids aggregate copies/aliasing in hot field/loop
+ * code while preserving the exact stack-machine semantics. */
+static bool agg_fuse_next(const BcModule *mod, const BcFunction *fn,
+                          const FnAnalysis *an, uint32_t pc,
+                          TypeId agg_type, uint32_t result_slot,
+                          BcInstr *out_next) {
+    BcInstr n;
+    const BcTypeDef *td;
+    if (pc + 1u >= fn->code_len || !an->reachable[pc + 1u] ||
+        an->edge_target[pc + 1u]) {
+        return false;
+    }
+    n = fn->code[pc + 1u];
+    if (n.op != (uint8_t)BC_FIELD_GET && n.op != (uint8_t)BC_ENUM_TAG &&
+        n.op != (uint8_t)BC_ENUM_PAYLOAD) {
+        return false;
+    }
+    if (an->depth[pc + 1u] != (int32_t)(result_slot + 1u) ||
+        (TypeId)n.operand != agg_type || !agg_type_is_aggregate(mod, agg_type)) {
+        return false;
+    }
+    td = &mod->types[agg_type];
+    if (n.op == (uint8_t)BC_FIELD_GET) {
+        if (td->kind != (uint32_t)TY_STRUCT || n.imm >= td->nfields) {
+            return false;
+        }
+    } else if (n.op == (uint8_t)BC_ENUM_TAG) {
+        if (td->kind != (uint32_t)TY_ENUM) {
+            return false;
+        }
+    } else {
+        uint32_t variant = (uint32_t)(n.imm & UINT32_MAX);
+        uint32_t field = (uint32_t)(n.imm >> 32);
+        if (td->kind != (uint32_t)TY_ENUM || variant >= td->nvariants ||
+            field >= td->variants[variant].nfields) {
+            return false;
+        }
+    }
+    *out_next = n;
+    return true;
+}
+
+static bool emit_fused_agg_access(Buf *b, const BcModule *mod,
+                                  TypeId agg_type, const BcInstr *next,
+                                  bool via_deref, uint32_t ref_slot,
+                                  uint32_t local_slot, uint32_t out_slot) {
+    const BcTypeDef *td = &mod->types[agg_type];
+    bool boxed = layout_type_is_recursive(mod, agg_type);
+    bool dot = !via_deref && !boxed;
+    TypeId ft;
+    const char *field_prefix = dot ? "." : "->";
+    buf_str(b, "    { ");
+    if (next->op == (uint8_t)BC_FIELD_GET) {
+        if (next->imm >= td->nfields) {
+            return false;
+        }
+        ft = td->field_types[next->imm];
+    } else if (next->op == (uint8_t)BC_ENUM_TAG) {
+        ft = (TypeId)TID_U32;
+    } else {
+        uint32_t variant = (uint32_t)(next->imm & UINT32_MAX);
+        uint32_t field = (uint32_t)(next->imm >> 32);
+        if (variant >= td->nvariants ||
+            field >= td->variants[variant].nfields) {
+            return false;
+        }
+        ft = td->variants[variant].field_types[field];
+    }
+    if ((size_t)ft >= (size_t)mod->ntypes) {
+        return false;
+    }
+    emit_value_type(b, mod, ft);
+    buf_str(b, " ag_t = ");
+    if (via_deref) {
+        if (boxed) {
+            buf_fmt(b, " (*(ag_ty_%u *)ag_s[%u].ptr)",
+                    (unsigned)agg_type, (unsigned)ref_slot);
+        } else {
+            buf_fmt(b, " ((ag_ty_%u *)ag_s[%u].ptr)",
+                    (unsigned)agg_type, (unsigned)ref_slot);
+        }
+    } else if (boxed) {
+        buf_fmt(b, " ag_l%u", (unsigned)local_slot);
+    } else {
+        buf_fmt(b, " ag_l%u", (unsigned)local_slot);
+    }
+    if (next->op == (uint8_t)BC_FIELD_GET) {
+        buf_fmt(b, "%sf%u", field_prefix, (unsigned)next->imm);
+    } else if (next->op == (uint8_t)BC_ENUM_TAG) {
+        buf_fmt(b, "%stag", field_prefix);
+    } else {
+        uint32_t variant = (uint32_t)(next->imm & UINT32_MAX);
+        uint32_t field = (uint32_t)(next->imm >> 32);
+        buf_fmt(b, "%su.v%u.f%u", field_prefix, (unsigned)variant,
+                (unsigned)field);
+    }
+    buf_str(b, "; ");
+    emit_slot(b, out_slot, mod, ft);
+    buf_str(b, " = ag_t; }\n");
+    return true;
+}
+
 /* ------------------------------------------------------------------ */
 /* Emitting                                                             */
 /* ------------------------------------------------------------------ */
@@ -1916,11 +2146,46 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 buf_fmt(b, "    ag_s[%d].str.len = UINT32_C(%u);\n", d,
                         (unsigned)mod->strings[ins.operand].len);
                 break;
-            case BC_LOAD:
+            case BC_LOAD: {
+                BcInstr fused;
+                SimpleArrayIndex sidx;
+                TypeId lt = fn->local_types[ins.operand];
+                if (!trap_frames && ins.operand < fn->local_count &&
+                    (size_t)lt < (size_t)mod->ntypes &&
+                    mod->types[lt].kind == (uint32_t)TY_ARRAY &&
+                    match_simple_array_index(fn, &an, pc + 1u, d + 1, &sidx)) {
+                    uint32_t get_pc = pc + 1u + sidx.nins;
+                    if (get_pc < fn->code_len &&
+                        an.reachable[get_pc] && !an.edge_target[get_pc] &&
+                        an.depth[get_pc] == (int32_t)(d + 2) &&
+                        (fn->code[get_pc].op == (uint8_t)BC_ARRAY_GET ||
+                         fn->code[get_pc].op == (uint8_t)BC_ARRAY_GET_NC) &&
+                        (TypeId)fn->code[get_pc].operand == lt &&
+                        emit_fused_array_get(
+                            b, mod, fn, &an, &fn->code[get_pc], lt,
+                            ARR_ELEM_LOCAL, ins.operand, 0u, 0u, 0u, &sidx,
+                            d, source_path, &last_line)) {
+                        pc = get_pc;
+                        break;
+                    }
+                }
+                if (agg_type_is_aggregate(mod, lt) &&
+                    agg_fuse_next(mod, fn, &an, pc, lt, (uint32_t)d,
+                                  &fused)) {
+                    if (!emit_fused_agg_access(b, mod, lt, &fused, false, 0u,
+                                               ins.operand, (uint32_t)d)) {
+                        analysis_free(&an);
+                        *err = "invalid fused aggregate load";
+                        return false;
+                    }
+                    pc++;
+                    break;
+                }
                 buf_fmt(b, "    ");
-                emit_slot(b, (uint32_t)d, mod, fn->local_types[ins.operand]);
+                emit_slot(b, (uint32_t)d, mod, lt);
                 buf_fmt(b, " = ag_l%u;\n", (unsigned)ins.operand);
                 break;
+            }
             case BC_STORE:
                 buf_fmt(b, "    ag_l%u = ", (unsigned)ins.operand);
                 emit_slot(b, (uint32_t)(d - 1), mod,
@@ -3104,6 +3369,58 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                     emit_slot(b, (uint32_t)(d - 1), mod, base);
                     buf_str(b, " = *ag_p; }\n");
                 } else {
+                    if (!trap_frames && (size_t)base < (size_t)mod->ntypes &&
+                        mod->types[base].kind == (uint32_t)TY_STRUCT &&
+                        !layout_type_is_recursive(mod, base) &&
+                        pc + 2u < fn->code_len &&
+                        an.reachable[pc + 1u] && !an.edge_target[pc + 1u] &&
+                        an.depth[pc + 1u] == d &&
+                        fn->code[pc + 1u].op == (uint8_t)BC_FIELD_GET &&
+                        (TypeId)fn->code[pc + 1u].operand == base &&
+                        fn->code[pc + 1u].imm < mod->types[base].nfields) {
+                        TypeId aft = mod->types[base]
+                                         .field_types[fn->code[pc + 1u].imm];
+                        SimpleArrayIndex sidx;
+                        if ((size_t)aft < (size_t)mod->ntypes &&
+                            mod->types[aft].kind == (uint32_t)TY_ARRAY &&
+                            match_simple_array_index(fn, &an, pc + 2u, d,
+                                                     &sidx)) {
+                            uint32_t get_pc = pc + 2u + sidx.nins;
+                            if (get_pc < fn->code_len &&
+                                an.reachable[get_pc] &&
+                                !an.edge_target[get_pc] &&
+                                an.depth[get_pc] == (int32_t)(d + 1) &&
+                                (fn->code[get_pc].op ==
+                                     (uint8_t)BC_ARRAY_GET ||
+                                 fn->code[get_pc].op ==
+                                     (uint8_t)BC_ARRAY_GET_NC) &&
+                                (TypeId)fn->code[get_pc].operand == aft &&
+                                emit_fused_array_get(
+                                    b, mod, fn, &an, &fn->code[get_pc], aft,
+                                    ARR_ELEM_DEREF_FIELD, 0u,
+                                    (uint32_t)(d - 1), base,
+                                    (uint32_t)fn->code[pc + 1u].imm, &sidx,
+                                    d - 1, source_path, &last_line)) {
+                                pc = get_pc;
+                                break;
+                            }
+                        }
+                    }
+                    if (agg_type_is_aggregate(mod, base)) {
+                        BcInstr fused;
+                        if (agg_fuse_next(mod, fn, &an, pc, base,
+                                          (uint32_t)(d - 1), &fused)) {
+                            if (!emit_fused_agg_access(b, mod, base, &fused,
+                                                       true, (uint32_t)(d - 1),
+                                                       0u, (uint32_t)(d - 1))) {
+                                analysis_free(&an);
+                                *err = "invalid fused aggregate deref load";
+                                return false;
+                            }
+                            pc++;
+                            break;
+                        }
+                    }
                     buf_str(b, "    { ");
                     emit_value_type(b, mod, base);
                     buf_fmt(b, " ag_t = *(");

@@ -452,10 +452,17 @@ static void test_runtime_helpers(void) {
     {
         uint64_t a0 = rt_alloc_count();
         uint64_t f0 = rt_free_count();
+        uint64_t b0 = rt_alloc_bytes();
         p = rt_alloc(0);
         CHECK(p != NULL);
         rt_free(p);
         CHECK(rt_alloc_count() == a0 + 1u && rt_free_count() == f0 + 1u);
+        CHECK(rt_alloc_bytes() == b0 + 1u);
+        p = rt_alloc(32);
+        CHECK(p != NULL);
+        rt_free(p);
+        CHECK(rt_alloc_count() == a0 + 2u && rt_free_count() == f0 + 2u);
+        CHECK(rt_alloc_bytes() == b0 + 33u);
     }
     {
         int i;
@@ -1253,6 +1260,115 @@ static void test_optimizer_proofs_and_inlining(void) {
         vr = vm_run(m);
         CHECK(vr.trapped && vr.trap == VM_TRAP_R0010);
         destroy_text_module(m);
+    }
+
+    /* Loop ranges via delayed widening: modulo/overflow proofs and the exact
+     * computed result match unoptimized execution. */
+    {
+        const char *loop_src =
+            "i64 hash_loop(i64 n) {\n"
+            "    if (n > 1000) { n = 1000; }\n"
+            "    i64 h = 0;\n"
+            "    i64 i = 0;\n"
+            "    while (i < n) {\n"
+            "        h = (h * 131 + i) % 1000003;\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    return h;\n"
+            "}\n"
+            "i32 main() { return hash_loop(25) as i32; }\n";
+        OptStats plain;
+        BcModule *plain_m = compile_text_module(loop_src, "unit_loop_plain.agr");
+        CHECK(plain_m != NULL);
+        if (plain_m != NULL) {
+            CHECK(optimize_module(plain_m, 2, false, &plain, &err));
+            CHECK(bc_verify(plain_m, &err));
+            m = compile_text_module(loop_src, "unit_loop_opt.agr");
+            CHECK(m != NULL);
+            if (m != NULL) {
+                OptStats opt;
+                CHECK(optimize_module(m, 2, true, &opt, &err));
+                CHECK(bc_verify(m, &err));
+                CHECK(opt.div_elided >= 1u);
+                CHECK(opt.overflow_elided >= 1u);
+                vr = vm_run(m);
+                CHECK(!vr.trapped);
+                {
+                    VmResult pv = vm_run(plain_m);
+                    CHECK(!pv.trapped && vr.exit_value == pv.exit_value);
+                }
+                destroy_text_module(m);
+            }
+            destroy_text_module(plain_m);
+        }
+    }
+
+    /* Loop-carried overflow is never elided: wide recurrence traps R0002 in
+     * both optimized and unoptimized execution. */
+    {
+        const char *trap_src =
+            "i32 main() {\n"
+            "    i64 sum = 0;\n"
+            "    i64 i = 0;\n"
+            "    while (i < 30) {\n"
+            "        sum = sum * 31 + i;\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    return sum as i32;\n"
+            "}\n";
+        m = compile_text_module(trap_src, "unit_loop_overflow.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            CHECK(optimize_module(m, 2, true, &stats, &err));
+            CHECK(bc_verify(m, &err));
+            vr = vm_run(m);
+            CHECK(vr.trapped && vr.trap == VM_TRAP_R0002);
+            destroy_text_module(m);
+        }
+        m = compile_text_module(trap_src, "unit_loop_overflow_o2.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            CHECK(optimize_module(m, 2, false, &stats, &err));
+            CHECK(bc_verify(m, &err));
+            vr = vm_run(m);
+            CHECK(vr.trapped && vr.trap == VM_TRAP_R0002);
+            destroy_text_module(m);
+        }
+    }
+
+    /* Aggregate/array stack accesses fuse without whole-array copies and keep
+     * verifier/trap semantics. */
+    {
+        char *c = NULL;
+        size_t n = 0;
+        EmitCOptions eo;
+        memset(&eo, 0, sizeof(eo));
+        m = compile_text_module(
+            "struct Box { i32[4] d; }\n"
+            "i32 sum(&Box b) {\n"
+            "    i64 i = 0;\n"
+            "    i32 s = 0;\n"
+            "    while (i < 4) { s += b.d[i]; i += 1; }\n"
+            "    return s;\n"
+            "}\n"
+            "i32 main() {\n"
+            "    Box b = Box { d: [1, 2, 3, 4] };\n"
+            "    return sum(&b);\n"
+            "}\n",
+            "unit_emitter_array_fusion.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            CHECK(optimize_module(m, 2, true, &stats, &err));
+            CHECK(bc_verify(m, &err));
+            CHECK(emit_c_module(m, &eo, &c, &n, &err));
+            CHECK(c != NULL && strstr(c, "->f0.d[ag_i]") != NULL);
+            CHECK(c != NULL &&
+                  strstr(c, "ag_t = ag_s[") == NULL);
+            vr = vm_run(m);
+            CHECK(!vr.trapped && vr.exit_value == 10);
+            free(c);
+            destroy_text_module(m);
+        }
     }
 
     /* The verifier rejects an unproven check-elision flag. */

@@ -407,9 +407,10 @@ static pthread_mutex_t rt_alloc_mu = PTHREAD_MUTEX_INITIALIZER;
 static rt_alloc_fn rt_alloc_hook = NULL;
 static rt_free_fn rt_free_hook = NULL;
 static void *rt_alloc_ctx = NULL;
-static uint64_t rt_allocs = 0;
-static uint64_t rt_frees = 0;
-static uint64_t rt_bytes = 0;
+static _Atomic bool rt_has_hooks = false;
+static _Atomic uint64_t rt_allocs = 0;
+static _Atomic uint64_t rt_frees = 0;
+static _Atomic uint64_t rt_bytes = 0;
 
 static void *rt_default_alloc(size_t size, void *ctx) {
     (void)ctx;
@@ -429,6 +430,9 @@ void rt_set_allocator(rt_alloc_fn alloc_fn, rt_free_fn free_fn, void *ctx) {
     rt_alloc_hook = alloc_fn;
     rt_free_hook = free_fn;
     rt_alloc_ctx = ctx;
+    atomic_store_explicit(&rt_has_hooks,
+                          alloc_fn != NULL || free_fn != NULL,
+                          memory_order_release);
     (void)pthread_mutex_unlock(&rt_alloc_mu);
 }
 
@@ -436,13 +440,26 @@ void *rt_alloc(size_t size) {
     rt_alloc_fn fn;
     void *ctx;
     void *p;
+    size_t counted = size == 0 ? 1u : size;
+    if (!atomic_load_explicit(&rt_has_hooks, memory_order_acquire)) {
+        p = rt_default_alloc(size, NULL);
+        if (p != NULL) {
+            (void)atomic_fetch_add_explicit(&rt_allocs, 1u,
+                                            memory_order_relaxed);
+            (void)atomic_fetch_add_explicit(&rt_bytes, (uint64_t)counted,
+                                            memory_order_relaxed);
+        }
+        return p;
+    }
     (void)pthread_mutex_lock(&rt_alloc_mu);
     fn = rt_alloc_hook != NULL ? rt_alloc_hook : rt_default_alloc;
     ctx = rt_alloc_ctx;
     p = fn(size, ctx);
     if (p != NULL) {
-        rt_allocs++;
-        rt_bytes += (uint64_t)(size == 0 ? 1u : size);
+        (void)atomic_fetch_add_explicit(&rt_allocs, 1u,
+                                        memory_order_relaxed);
+        (void)atomic_fetch_add_explicit(&rt_bytes, (uint64_t)counted,
+                                        memory_order_relaxed);
     }
     (void)pthread_mutex_unlock(&rt_alloc_mu);
     return p;
@@ -468,11 +485,17 @@ void rt_free(void *ptr) {
     if (ptr == NULL) {
         return;
     }
+    if (!atomic_load_explicit(&rt_has_hooks, memory_order_acquire)) {
+        rt_default_free(ptr, NULL);
+        (void)atomic_fetch_add_explicit(&rt_frees, 1u,
+                                        memory_order_relaxed);
+        return;
+    }
     (void)pthread_mutex_lock(&rt_alloc_mu);
     fn = rt_free_hook != NULL ? rt_free_hook : rt_default_free;
     ctx = rt_alloc_ctx;
     fn(ptr, ctx);
-    rt_frees++;
+    (void)atomic_fetch_add_explicit(&rt_frees, 1u, memory_order_relaxed);
     (void)pthread_mutex_unlock(&rt_alloc_mu);
 }
 
@@ -485,27 +508,15 @@ void *rt_alloc_checked(size_t size) {
 }
 
 uint64_t rt_alloc_count(void) {
-    uint64_t v;
-    (void)pthread_mutex_lock(&rt_alloc_mu);
-    v = rt_allocs;
-    (void)pthread_mutex_unlock(&rt_alloc_mu);
-    return v;
+    return atomic_load_explicit(&rt_allocs, memory_order_relaxed);
 }
 
 uint64_t rt_free_count(void) {
-    uint64_t v;
-    (void)pthread_mutex_lock(&rt_alloc_mu);
-    v = rt_frees;
-    (void)pthread_mutex_unlock(&rt_alloc_mu);
-    return v;
+    return atomic_load_explicit(&rt_frees, memory_order_relaxed);
 }
 
 uint64_t rt_alloc_bytes(void) {
-    uint64_t v;
-    (void)pthread_mutex_lock(&rt_alloc_mu);
-    v = rt_bytes;
-    (void)pthread_mutex_unlock(&rt_alloc_mu);
-    return v;
+    return atomic_load_explicit(&rt_bytes, memory_order_relaxed);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1988,6 +1999,16 @@ static void *rt_alloc_zeroed(size_t size) {
     rt_alloc_fn fn;
     void *ctx;
     void *ptr;
+    if (!atomic_load_explicit(&rt_has_hooks, memory_order_acquire)) {
+        ptr = calloc(1u, bytes);
+        if (ptr != NULL) {
+            (void)atomic_fetch_add_explicit(&rt_allocs, 1u,
+                                            memory_order_relaxed);
+            (void)atomic_fetch_add_explicit(&rt_bytes, (uint64_t)bytes,
+                                            memory_order_relaxed);
+        }
+        return ptr;
+    }
     (void)pthread_mutex_lock(&rt_alloc_mu);
     fn = rt_alloc_hook;
     ctx = rt_alloc_ctx;
@@ -2000,8 +2021,10 @@ static void *rt_alloc_zeroed(size_t size) {
         ptr = calloc(1u, bytes);
     }
     if (ptr != NULL) {
-        rt_allocs++;
-        rt_bytes += (uint64_t)bytes;
+        (void)atomic_fetch_add_explicit(&rt_allocs, 1u,
+                                        memory_order_relaxed);
+        (void)atomic_fetch_add_explicit(&rt_bytes, (uint64_t)bytes,
+                                        memory_order_relaxed);
     }
     (void)pthread_mutex_unlock(&rt_alloc_mu);
     return ptr;

@@ -1389,6 +1389,100 @@ check_rc run-pub 0 "$LANG_BIN" run "$TMP/pubfmt.agr"
 if printf '12\n' | cmp -s - "$TMP/out"; then pass run-pub-output; else fail run-pub-output "$(cat "$TMP/out")"; fi
 if "$PYTHON" tools/reference/refinterp.py run "$TMP/pubfmt.agr" > "$TMP/pub_ref.out" 2>/dev/null &&    printf '12\n' | cmp -s - "$TMP/pub_ref.out"; then pass run-pub-ref-parity; else fail run-pub-ref-parity "$(cat "$TMP/pub_ref.out" 2>/dev/null)"; fi
 
+# ---------------- optional backend tiers, LTO/PGO flags, diagnostics ----
+BACKEND_SRC="$ROOT/examples/tour/hello.agr"
+check_rc backend-unknown 2 "$LANG_BIN" build --backend=native "$BACKEND_SRC"
+check_rc backend-unknown-space 2 "$LANG_BIN" build --backend native "$BACKEND_SRC"
+check_rc backend-missing 2 "$LANG_BIN" build --backend
+check_rc emit-unknown 2 "$LANG_BIN" build --emit=wasm "$BACKEND_SRC"
+check_rc emit-unknown-space 2 "$LANG_BIN" build --emit wasm "$BACKEND_SRC"
+check_rc backend-c 0 "$LANG_BIN" build --emit=c --backend=c "$BACKEND_SRC"
+check_rc backend-llvm-emit-c 0 "$LANG_BIN" build --emit=c --backend=llvm "$BACKEND_SRC"
+check_rc emit-llvm 0 "$LANG_BIN" build --emit=llvm "$BACKEND_SRC"
+if grep -q "target triple" "$TMP/out" && grep -q "define" "$TMP/out"; then
+    pass emit-llvm-ir-shape
+else
+    fail emit-llvm-ir-shape "$(head -c 200 "$TMP/out")"
+fi
+cp "$TMP/out" "$TMP/emit_llvm1.ll"
+check_rc emit-llvm-repeat 0 "$LANG_BIN" build --emit=llvm "$BACKEND_SRC"
+if cmp -s "$TMP/out" "$TMP/emit_llvm1.ll"; then pass emit-llvm-deterministic; else fail emit-llvm-deterministic; fi
+if (cd "$TMP" && env CC=/bin/false "$LANG_BIN" build --emit=llvm "$BACKEND_SRC" > "$TMP/emit_llvm_cc.ll" 2>"$TMP/emit_llvm_cc.err") && cmp -s "$TMP/emit_llvm_cc.ll" "$TMP/emit_llvm1.ll" && [ ! -e "$TMP/build" ]; then
+    pass emit-llvm-no-c-compiler
+else
+    fail emit-llvm-no-c-compiler "$(cat "$TMP/emit_llvm_cc.err")"
+fi
+check_rc emit-llvm-output-conflict 2 "$LANG_BIN" build --emit=llvm "$BACKEND_SRC" -o "$TMP/nope"
+check_rc emit-llvm-json-conflict 2 "$LANG_BIN" build --emit=llvm --json "$BACKEND_SRC"
+set +e
+env LLVM_CC=/nonexistent/aegir-clang "$LANG_BIN" build --emit=llvm "$BACKEND_SRC" > "$TMP/llvm_missing.out" 2> "$TMP/llvm_missing.err"
+llvm_missing_rc=$?
+set -e
+if [ "$llvm_missing_rc" = "1" ] && grep -qi "LLVM" "$TMP/llvm_missing.err"; then
+    pass emit-llvm-missing-toolchain
+else
+    fail emit-llvm-missing-toolchain "rc=$llvm_missing_rc $(cat "$TMP/llvm_missing.err")"
+fi
+if command -v clang >/dev/null 2>&1; then
+    check_rc backend-llvm 0 "$LANG_BIN" build --no-cache --backend=llvm "$BACKEND_SRC" -o "$TMP/hello_llvm"
+    "$TMP/hello_llvm" > "$TMP/hello_llvm.out" 2> "$TMP/hello_llvm.err" || true
+    if printf 'hello, world!\n' | cmp -s - "$TMP/hello_llvm.out"; then pass backend-llvm-output; else fail backend-llvm-output "$(cat "$TMP/hello_llvm.out") $(cat "$TMP/hello_llvm.err")"; fi
+    check_rc backend-llvm-lto 0 "$LANG_BIN" build --no-cache --backend=llvm --lto "$BACKEND_SRC" -o "$TMP/hello_llvm_lto"
+    "$TMP/hello_llvm_lto" > "$TMP/hello_llvm_lto.out" 2>/dev/null || true
+    if printf 'hello, world!\n' | cmp -s - "$TMP/hello_llvm_lto.out"; then pass backend-llvm-lto-output; else fail backend-llvm-lto-output; fi
+else
+    pass backend-llvm-skipped-no-clang
+fi
+REAL_CC=$(command -v cc)
+cat > "$TMP/cc_args_log.sh" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$TMP/cc_args.log"
+exec "$REAL_CC" "\$@"
+EOF
+chmod +x "$TMP/cc_args_log.sh"
+rm -f "$TMP/cc_args.log"
+check_rc lto-build1 0 env CC="$TMP/cc_args_log.sh" "$LANG_BIN" build --no-cache --lto "$BACKEND_SRC" -o "$TMP/lto1.bin"
+check_rc lto-build2 0 env CC="$TMP/cc_args_log.sh" "$LANG_BIN" build --no-cache --lto "$BACKEND_SRC" -o "$TMP/lto2.bin"
+if [ "$(grep -c -- " -flto " "$TMP/cc_args.log")" = "4" ]; then
+    pass lto-host-flags
+else
+    fail lto-host-flags "$(cat "$TMP/cc_args.log")"
+fi
+if cmp -s "$TMP/lto1.bin" "$TMP/lto2.bin"; then pass lto-deterministic; else fail lto-deterministic; fi
+"$TMP/lto1.bin" > "$TMP/lto1.out" 2>/dev/null || true
+if printf 'hello, world!\n' | cmp -s - "$TMP/lto1.out"; then pass lto-output; else fail lto-output; fi
+rm -f "$TMP/cc_args.log"
+check_rc default-no-lto 0 env CC="$TMP/cc_args_log.sh" "$LANG_BIN" build --no-cache "$BACKEND_SRC" -o "$TMP/default_bin"
+if grep -q -- "-flto" "$TMP/cc_args.log"; then fail default-no-lto-flag; else pass default-no-lto-flag; fi
+mkdir -p "$TMP/pgo_profile"
+rm -f "$TMP/cc_args.log" "$TMP/pgo_profile"/*
+check_rc pgo-generate 0 env CC="$TMP/cc_args_log.sh" "$LANG_BIN" build --no-cache --pgo-generate "$TMP/pgo_profile" "$BACKEND_SRC" -o "$TMP/pgo_inst.bin"
+if grep -q -- "-fprofile-generate=$TMP/pgo_profile" "$TMP/cc_args.log"; then pass pgo-generate-host-flag; else fail pgo-generate-host-flag "$(cat "$TMP/cc_args.log")"; fi
+"$TMP/pgo_inst.bin" > "$TMP/pgo_inst.out" 2>/dev/null || true
+if printf 'hello, world!\n' | cmp -s - "$TMP/pgo_inst.out" && [ -f "$TMP/pgo_profile/gen.gcda" ]; then
+    pass pgo-generate-profile-output
+else
+    fail pgo-generate-profile-output "$(ls -la "$TMP/pgo_profile")"
+fi
+rm -f "$TMP/cc_args.log"
+check_rc pgo-use1 0 env CC="$TMP/cc_args_log.sh" "$LANG_BIN" build --no-cache --pgo-use "$TMP/pgo_profile" "$BACKEND_SRC" -o "$TMP/pgo1.bin"
+check_rc pgo-use2 0 env CC="$TMP/cc_args_log.sh" "$LANG_BIN" build --no-cache --pgo-use "$TMP/pgo_profile" "$BACKEND_SRC" -o "$TMP/pgo2.bin"
+if grep -q -- "-fprofile-use=$TMP/pgo_profile" "$TMP/cc_args.log"; then pass pgo-use-host-flag; else fail pgo-use-host-flag "$(cat "$TMP/cc_args.log")"; fi
+if cmp -s "$TMP/pgo1.bin" "$TMP/pgo2.bin"; then pass pgo-use-deterministic; else fail pgo-use-deterministic; fi
+"$TMP/pgo1.bin" > "$TMP/pgo1.out" 2>/dev/null || true
+if printf 'hello, world!\n' | cmp -s - "$TMP/pgo1.out"; then pass pgo-use-output; else fail pgo-use-output; fi
+check_rc pgo-generate-missing 2 "$LANG_BIN" build --pgo-generate
+check_rc pgo-use-missing 2 "$LANG_BIN" build --pgo-use
+check_rc pgo-generate-bad-dir 2 "$LANG_BIN" build --pgo-generate "$TMP/no_such_pgo_dir" "$BACKEND_SRC"
+check_rc pgo-use-bad-dir 2 "$LANG_BIN" build --pgo-use "$TMP/no_such_pgo_dir" "$BACKEND_SRC"
+mkdir -p "$TMP/empty_pgo_dir"
+check_rc pgo-use-no-profile 2 "$LANG_BIN" build --pgo-use "$TMP/empty_pgo_dir" "$BACKEND_SRC"
+if grep -q "gen.gcda" "$TMP/err"; then pass pgo-use-missing-profile-diag; else fail pgo-use-missing-profile-diag "$(cat "$TMP/err")"; fi
+check_rc pgo-conflict 2 "$LANG_BIN" build --pgo-generate "$TMP/pgo_profile" --pgo-use "$TMP/pgo_profile" "$BACKEND_SRC"
+check_rc pgo-llvm-conflict 2 "$LANG_BIN" build --backend=llvm --pgo-generate "$TMP/pgo_profile" "$BACKEND_SRC"
+check_rc lto-emit-conflict 2 "$LANG_BIN" build --emit=c --lto "$BACKEND_SRC"
+check_rc pgo-emit-conflict 2 "$LANG_BIN" build --emit=proof --pgo-use "$TMP/pgo_profile" "$BACKEND_SRC"
+
 # ---------------- package/cache, native cache, stdlib DAG, docs ----------------
 if "$PYTHON" tests/tools/run_native_cache_tests.py "$LANG_BIN" > "$TMP/native_cache.log" 2>&1; then
     pass native-cache-suite
@@ -1411,6 +1505,11 @@ else
     fail package-registry-suite; cat "$TMP/pkgreg.log"
 fi
 if "$PYTHON" tools/docs/check_stdlib_dag.py > "$TMP/dag.log" 2>&1; then pass stdlib-dag; else fail stdlib-dag; cat "$TMP/dag.log"; fi
+if "$PYTHON" tests/tools/check_bench_corpus.py "$LANG_BIN" > "$TMP/bench_corpus.log" 2>&1; then
+    pass benchmark-corpus
+else
+    fail benchmark-corpus; cat "$TMP/bench_corpus.log"
+fi
 if "$PYTHON" tests/tools/check_corpus.py "$LANG_BIN" > "$TMP/corpus.log" 2>&1; then
     pass corpus-and-treesitter
 else

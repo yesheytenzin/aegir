@@ -1,0 +1,12 @@
+// test: analyzer widening/fixpoint must not elide loop-carried signed overflow
+// expect-exit: 101
+// expect-stderr: runtime error[R0002]: integer overflow
+i32 main() {
+    i64 sum = 0;
+    i64 i = 0;
+    while (i < 20) {
+        sum = sum * 31 + i;
+        i += 1;
+    }
+    return sum as i32;
+}

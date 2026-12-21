@@ -240,13 +240,14 @@ use the separate object cache in `spec/tooling.md` §17.11:
 
 * **Cache key:** SHA-256 hex of a deterministic record containing compiler
   version, compiler executable content identity (ELF build-id, falling back to
-  a SHA-256 of the executable), host `$CC` identity plus `--version` output and
-  `rt.h` SHA-256, IR version, runtime ABI version, target identifier, backend
-  (`c`), optimization level, native flag, check-elision flag, trap-frames
-  flag, config (`release`/`debug`), sorted requested features CSV, root
-  package tree hash (all non-symlink files excluding `build`, `vendor`, `.git`,
-  `lang.lock`), dependency-interface hash (sorted `name=interface` pairs), and
-  lockfile hash. Every correctness-affecting input (compiler/CC/runtime
+  a SHA-256 of the executable), selected compiler (`$CC` or `$LLVM_CC`/`clang`)
+  identity plus `--version` output and `rt.h` SHA-256, IR version, runtime ABI
+  version, target identifier, backend (`c`/`llvm`), LTO flag, PGO generate/use
+  paths and `--pgo-use` profile SHA-256, optimization level, native flag,
+  check-elision flag, trap-frames flag, config (`release`/`debug`), sorted
+  requested features CSV, root package tree hash (all non-symlink files
+  excluding `build`, `vendor`, `.git`, `lang.lock`), dependency-interface hash
+  (sorted `name=interface` pairs), and lockfile hash. Every correctness-affecting input (compiler/CC/runtime
   header/IR/ABI/target/options/source tree/deps/lock/features) is included;
   builds with `--link` inputs bypass the executable cache because link inputs
   are not in the key.
@@ -292,9 +293,11 @@ use the separate object cache in `spec/tooling.md` §17.11:
   normalized link-ready IR artifact at
   `<root>/build/<config>/artifacts/packages/<name>/<key>.ir` with metadata
   `<key>.meta`. The artifact key is SHA-256 over compiler/IR/ABI/target,
-  backend/config/optimization/check-elision/trap-frame flags, requested
-  features, package source tree hash, and sorted reachable dependency
-  interface hashes (`name=interface` pairs). Artifacts contain only the
+  backend/config/optimization/check-elision/trap-frame flags (optional
+  clang/LTO/PGO flags are reflected in the backend selector and executable
+  cache key; IR artifacts remain flag-independent), requested features,
+  package source tree hash, and sorted reachable dependency interface hashes
+  (`name=interface` pairs). Artifacts contain only the
   package's own verified/optimized IR functions in canonical symbolic form
   (structural type keys, callee signatures, literal strings, source
   locations); `.meta` records the key, package identity, interface/layout/
