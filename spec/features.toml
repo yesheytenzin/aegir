@@ -78,7 +78,7 @@ status = "accepted"
 
 [[feature]]
 id = "lex.keywords"
-summary = "41 reserved keywords: 12 type names (including f32/f64), true/false, if/else/while/for/loop/do/defer/goto/return/break/continue, struct/enum/match/mut/as, extern/spawn, requires/ensures/invariant/decreases, import, drop/unchecked, const, global"
+summary = "43 reserved keywords: 12 type names (including f32/f64), true/false, if/else/while/for/loop/do/defer/goto/return/break/continue, struct/enum/match/mut/as, extern/spawn, requires/ensures/invariant/decreases, import, drop/unchecked, const, global, trait/impl"
 spec = ["01.5"]
 grammar_rules = ["builtin_type", "bool_literal"]
 tests = ["tests/conformance/syntax/keywords.agr"]
@@ -1475,7 +1475,7 @@ status = "accepted"
 
 [[feature]]
 id = "syntax.generics"
-summary = "Generic structs/enums/functions with generic_params, explicit type_args, cached monomorphization"
+summary = "Generic structs/enums/functions with generic_params (optional trait bounds), explicit type_args, cached monomorphization"
 spec = ["03.16", "06.12", "02.10"]
 grammar_rules = ["generic_params", "type_args"]
 tests = ["tests/conformance/m4/generics_option_result.agr", "tests/conformance/diagnostics/e0342_generic_args.agr"]
@@ -2164,6 +2164,79 @@ grammar_rules = []
 tests = ["tests/conformance/diagnostics/e0361_goto_nested_scope.agr", "tests/conformance/diagnostics/e0361_goto_bypass_decl.agr", "tests/conformance/diagnostics/e0361_goto_bypass_defer.agr", "tests/conformance/diagnostics/e0361_goto_reenter_decl.agr"]
 status = "accepted"
 
+[[feature]]
+id = "syntax.traits_impls"
+summary = "Top-level trait declarations with supertraits and signature-only Self methods, impl definitions with generic parameters and target types, and bound lists on generic parameters"
+spec = ["02.16", "06.16", "03.22", "01.5"]
+grammar_rules = ["trait_decl", "impl_decl", "bound_list"]
+tests = ["tests/conformance/semantics/traits_basic.agr", "tests/conformance/semantics/trait_generic_bounds.agr", "tests/conformance/semantics/trait_move_dispatch.agr"]
+status = "accepted"
+
+[[feature]]
+id = "syntax.method_call"
+summary = "Static trait method call postfix syntax receiver.method[type_args](args...) with explicit type arguments and deterministic static dispatch"
+spec = ["02.16", "04.23", "02.4"]
+grammar_rules = ["method_call"]
+tests = ["tests/conformance/semantics/traits_basic.agr", "tests/conformance/semantics/trait_generic_bounds.agr", "tests/conformance/semantics/trait_move_dispatch.agr"]
+status = "accepted"
+
+[[feature]]
+id = "semantics.traits"
+summary = "Static-dispatch traits/interfaces: Self method declarations, impl conformance with coherence/overlap rejection, generic bounds (structs/enums/functions/impls/methods) and supertraits, generic implementations and methods, receiver by-value move/Copy rules, deterministic monomorphization/cache, no runtime metadata/vtables, and E0362-E0367 diagnostics"
+spec = ["03.22", "04.23", "06.16", "02.16", "07.1"]
+grammar_rules = []
+tests = ["tests/conformance/semantics/traits_basic.agr", "tests/conformance/semantics/trait_generic_bounds.agr", "tests/conformance/semantics/trait_move_dispatch.agr", "tests/conformance/optimizer/traits.agr"]
+status = "accepted"
+note = "Covered additionally by E0362-E0367 diagnostic fixtures, formatter/LSP/tool tests, package interface/monomorphization tests, unit/reference/native parity runs, and the canonical spec-check budgets; associated types, higher-kinded generics, generic traits, trait objects, and inherent methods remain deferred (deferred.generic_constraints)."
+
+[[feature]]
+id = "diag.E0362"
+summary = "Invalid trait declaration (unknown/duplicate supertrait or bound, body/contracts on trait method, missing leading Self parameter)"
+spec = ["09.2", "03.22", "06.16", "02.16"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0362_trait_self.agr", "tests/conformance/diagnostics/e0362_trait_method_body.agr", "tests/conformance/diagnostics/e0362_unknown_supertrait.agr", "tests/conformance/diagnostics/e0362_unknown_bound.agr", "tests/conformance/diagnostics/e0362_duplicate_bound.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0363"
+summary = "Unsatisfied trait bound (missing impl for concrete type argument, impl target bound implication failure, missing supertrait impl, or method receiver impl bounds)"
+spec = ["09.2", "03.22", "06.16", "04.23"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0363_missing_impl.agr", "tests/conformance/diagnostics/e0363_struct_bound.agr", "tests/conformance/diagnostics/e0363_impl_target_bound.agr", "tests/conformance/diagnostics/e0363_supertrait_missing.agr", "tests/conformance/diagnostics/e0363_method_bound.agr", "tests/conformance/diagnostics/e0363_receiver_bound.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0364"
+summary = "Conflicting trait implementation (duplicate/overlapping generic impl coherence) or ambiguous trait method dispatch"
+spec = ["09.2", "03.22", "06.16", "04.23"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0364_duplicate_impl.agr", "tests/conformance/diagnostics/e0364_overlap_generic.agr", "tests/conformance/diagnostics/e0364_ambiguous_method.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0365"
+summary = "Invalid trait implementation or method (unknown trait, missing/extra/mismatched method, prototype in impl, unused impl type parameter, no applicable method)"
+spec = ["09.2", "03.22", "06.16", "04.23"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0365_unknown_trait.agr", "tests/conformance/diagnostics/e0365_missing_method.agr", "tests/conformance/diagnostics/e0365_extra_method.agr", "tests/conformance/diagnostics/e0365_signature_mismatch.agr", "tests/conformance/diagnostics/e0365_no_impl_method.agr", "tests/conformance/diagnostics/e0365_impl_prototype.agr", "tests/conformance/diagnostics/e0365_unused_impl_param.agr", "tests/conformance/diagnostics/e0365_method_bound_mismatch.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0366"
+summary = "Unsupported trait or generic constraint form (generic traits/args, associated types/projections, higher-kinded type application, trait objects, blanket impl)"
+spec = ["09.2", "03.22", "06.16", "02.16"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0366_generic_trait.agr", "tests/conformance/diagnostics/e0366_associated_type.agr", "tests/conformance/diagnostics/e0366_associated_projection.agr", "tests/conformance/diagnostics/e0366_hk_type_param.agr", "tests/conformance/diagnostics/e0366_generic_bound.agr", "tests/conformance/diagnostics/e0366_generic_impl_trait.agr", "tests/conformance/diagnostics/e0366_trait_as_type.agr", "tests/conformance/diagnostics/e0366_blanket_impl.agr", "tests/conformance/diagnostics/e0366_hk_apply.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0367"
+summary = "Recursive trait constraint (supertrait cycle or trait bound resolution cycle/depth)"
+spec = ["09.2", "03.22", "06.16"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0367_supertrait_cycle.agr", "tests/conformance/diagnostics/e0367_self_supertrait.agr"]
+status = "accepted"
+
 # ---------------------------------------------------------------------------
 # Deferred features (not in M4; see spec/00.6)
 # ---------------------------------------------------------------------------
@@ -2177,23 +2250,15 @@ tests = []
 status = "deferred"
 note = "Option[T]/Result[T,E], basic prelude helpers, and Result ? propagation are accepted; exceptions and richer combinators remain deferred."
 
-[[feature]]
-id = "deferred.recursive_aggregates"
-summary = "Trait/interface bounds on recursive aggregate types"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
-note = "Recursive aggregate definitions with terminating enum base cases and boxed recursive layout are accepted (types.recursive_aggregates); uninhabited cycles remain E0328. Trait/interface bounds on recursive aggregates remain deferred with deferred.generic_constraints."
 
 [[feature]]
 id = "deferred.generic_constraints"
-summary = "Trait/interface constraints, generic methods, associated types, higher-kinded generics"
+summary = "Associated types, higher-kinded generics, generic traits/trait arguments, and inherent methods"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M4 generics support explicit unconstrained type parameters with cached monomorphization."
+note = "M6 accepts explicit static traits/interfaces, impl definitions with coherence/overlap rejection, generic bounds on structs/enums/functions/impls/methods, supertraits, generic implementations, method-level type parameters, and trait method calls (syntax.traits_impls, syntax.method_call, semantics.traits); associated type declarations/projections, higher-kinded type applications, generic trait declarations/arguments/implementations, trait objects/dynamic dispatch, and inherent (traitless) methods remain rejected with E0366 and deferred."
 
 [[feature]]
 id = "deferred.slices_pointers"

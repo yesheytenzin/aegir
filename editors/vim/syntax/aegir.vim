@@ -5,7 +5,7 @@ endif
 
 syn case match
 
-syn keyword aegirKeyword import const struct enum extern if else while for loop do match return break continue spawn as mut requires ensures invariant decreases drop unchecked goto
+syn keyword aegirKeyword import const struct enum extern if else while for loop do match return break continue spawn as mut requires ensures invariant decreases drop unchecked goto trait impl
 syn keyword aegirType void bool i32 i64 u32 u64 f32 f64 str chan mutex atomic
 syn keyword aegirPredeclaredType Thread buf Option Result
 syn keyword aegirBoolean true false

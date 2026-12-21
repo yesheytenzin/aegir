@@ -102,7 +102,7 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier; in match pattern position a bare `_` is the wildcard pattern (§03.9).
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **41 keywords** are reserved and MUST NOT be used as identifiers:
+The following **43 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
@@ -114,6 +114,7 @@ The following **41 keywords** are reserved and MUST NOT be used as identifiers:
 | `requires` `ensures` `invariant` `decreases` |
 | `import` `const` `global` |
 | `drop` `unchecked` |
+| `trait` `impl` |
 
 Notes:
 
@@ -159,6 +160,11 @@ Notes:
   in all positions; `const`/`global` in a statement position (unbraced body,
   `for` initializer, or standalone statement) is `E0204`, and an identifier
   named `const` or `global` is `E0347`.
+* `trait` and `impl` begin top-level trait and implementation declarations
+  (`trait Name [: Super+...] { ... }`, `impl[P: Bound+...] Trait for Type
+  { ... }`, §06.16, §03.22). They are reserved in all positions; identifiers
+  named `trait` or `impl` report `E0347`, and each used in a block/statement
+  position is `E0204`.
 * `Thread` and `buf` are **predeclared type names** (identifiers resolved in
   the type namespace, not keywords, §03.13, §03.17). A user `struct`/`enum`
   named `Thread` or `buf` is `E0302`. They remain usable as value/function/

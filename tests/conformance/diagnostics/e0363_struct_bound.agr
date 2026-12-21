@@ -1,0 +1,7 @@
+// test: e0363_struct_bound
+// expect-error: E0363
+// expect-error-span: 7:18-7:18
+trait Show { str show(Self v); }
+struct Box[T: Show] { T value; }
+struct No { i32 x; }
+i32 main() { Box[No] b = Box[No] { value: No { x: 1 } }; return 0; }

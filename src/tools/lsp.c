@@ -835,7 +835,7 @@ static void fn_sig_str(StrBuf *b, const FunctionDecl *fn) {
         sb_add(b, "[", 1);
         for (i = 0; i < fn->ntype_params; i++) {
             if (i > 0) sb_add(b, ", ", 2);
-            sb_add(b, fn->type_params[i].data, fn->type_params[i].len);
+            sb_add(b, fn->type_params[i].name.data, fn->type_params[i].name.len);
         }
         sb_add(b, "]", 1);
     }
@@ -1190,6 +1190,25 @@ static void hover_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
                              e->u.field.field.data,
                              type_name(c, e->resolved_type));
             hover_set(hr, e->span.len, tmp, (size_t)n);
+        } else if (e->kind == EX_METHOD_CALL) {
+            if (pos >= e->u.method_call.method_offset &&
+                pos < e->u.method_call.method_offset +
+                          e->u.method_call.method.len) {
+                if (e->call_target < c->prog->nfuncs) {
+                    FunctionDecl *mfn = c->prog->funcs[e->call_target];
+                    char tmp[256];
+                    int n = snprintf(tmp, sizeof(tmp),
+                                     "trait method `%.*s` -> `%s`",
+                                     (int)e->u.method_call.method.len,
+                                     e->u.method_call.method.data,
+                                     type_name(c, mfn->ret_type_id));
+                    hover_set(hr,
+                              e->u.method_call.method_offset -
+                                  e->span.offset +
+                                  e->u.method_call.method.len,
+                              tmp, (size_t)n);
+                }
+            }
         } else {
             char tmp[128];
             int n = snprintf(tmp, sizeof(tmp), "`%s`",
@@ -1198,6 +1217,11 @@ static void hover_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
         }
     }
     switch (e->kind) {
+    case EX_METHOD_CALL:
+        hover_check_expr(c, fn, e->u.method_call.receiver, pos, hr);
+        for (i = 0; i < e->u.method_call.nargs; i++)
+            hover_check_expr(c, fn, e->u.method_call.args[i], pos, hr);
+        break;
     case EX_CALL:
         for (i = 0; i < e->u.call.nargs; i++)
             hover_check_expr(c, fn, e->u.call.args[i], pos, hr);
@@ -1485,6 +1509,15 @@ static void find_match_binds_expr(FunctionDecl *fn, const Expr *e,
     size_t i;
     if (e == NULL) return;
     switch (e->kind) {
+    case EX_METHOD_CALL:
+        find_match_binds_expr(fn, e->u.method_call.receiver, name, len,
+                              before, out_off, out_len, out_type, found,
+                              best);
+        for (i = 0; i < e->u.method_call.nargs; i++)
+            find_match_binds_expr(fn, e->u.method_call.args[i], name, len,
+                                  before, out_off, out_len, out_type, found,
+                                  best);
+        break;
     case EX_CALL:
         for (i = 0; i < e->u.call.nargs; i++)
             find_match_binds_expr(fn, e->u.call.args[i], name, len, before,
@@ -1776,6 +1809,22 @@ static void def_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
                     return;
                 }
             }
+        } else if (e->kind == EX_METHOD_CALL) {
+            if (pos >= e->u.method_call.method_offset &&
+                pos < e->u.method_call.method_offset +
+                          e->u.method_call.method.len &&
+                e->call_target < c->prog->nfuncs) {
+                FunctionDecl *mfn = c->prog->funcs[e->call_target];
+                size_t mlen = e->u.method_call.method.len;
+                if (mfn->trait_method != NULL) {
+                    mlen = mfn->trait_method->name.len;
+                }
+                dr->found = true;
+                dr->offset = mfn->name_offset;
+                dr->len = mlen;
+                dr->is_local = false;
+                return;
+            }
         } else if (e->kind == EX_CALL) {
             if (pos >= e->u.call.callee.offset &&
                 pos < e->u.call.callee.offset + e->u.call.callee.len) {
@@ -1860,6 +1909,11 @@ static void def_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
         }
     }
     switch (e->kind) {
+    case EX_METHOD_CALL:
+        def_check_expr(c, fn, e->u.method_call.receiver, pos, dr);
+        for (i = 0; i < e->u.method_call.nargs; i++)
+            def_check_expr(c, fn, e->u.method_call.args[i], pos, dr);
+        break;
     case EX_CALL:
         for (i = 0; i < e->u.call.nargs; i++)
             def_check_expr(c, fn, e->u.call.args[i], pos, dr);
@@ -2548,6 +2602,13 @@ static void add_match_binds_expr_completion(const AegirCompile *c,
     size_t i;
     if (e == NULL) return;
     switch (e->kind) {
+    case EX_METHOD_CALL:
+        add_match_binds_expr_completion(c, fn, e->u.method_call.receiver,
+                                        pos, items, first);
+        for (i = 0; i < e->u.method_call.nargs; i++)
+            add_match_binds_expr_completion(c, fn, e->u.method_call.args[i],
+                                            pos, items, first);
+        break;
     case EX_CALL:
         for (i = 0; i < e->u.call.nargs; i++)
             add_match_binds_expr_completion(c, fn, e->u.call.args[i], pos,
@@ -2880,6 +2941,16 @@ static void handle_completion(Lsp *l, const JVal *id, const JVal *params) {
                 add_completion(&items, &first, nm, "13", "enum", 2);
             }
         }
+        for (fi = 0; fi < d->comp.prog->ntraits; fi++) {
+            TraitDecl *tdecl = d->comp.prog->traits[fi];
+            if (tdecl->name.len >= 255) continue;
+            {
+                char nm[256];
+                memcpy(nm, tdecl->name.data, tdecl->name.len);
+                nm[tdecl->name.len] = '\0';
+                add_completion(&items, &first, nm, "8", "trait", 2);
+            }
+        }
         {
             static const char *const kws[] = {
                 "if", "else", "while", "for", "loop", "do", "defer",
@@ -2887,7 +2958,7 @@ static void handle_completion(Lsp *l, const JVal *id, const JVal *params) {
                 "true", "false", "spawn", "as", "mut", "extern", "requires",
                 "ensures", "invariant", "decreases", "drop", "unchecked",
                 "i32", "i64", "u32", "u64", "f32", "f64", "bool", "str",
-                "void", "import", "const", "global", "goto"
+                "void", "import", "const", "global", "goto", "trait", "impl"
             };
             for (wi = 0; wi < sizeof(kws) / sizeof(kws[0]); wi++) {
                 add_completion(&items, &first, kws[wi], "14", "keyword", 3);
@@ -3054,6 +3125,13 @@ static void handle_document_symbol(Lsp *l, const JVal *id,
             if (!offset_in_entry(&d->comp, ed->name_offset, d->path)) continue;
             symbol_emit(&res, &first, ed->name.data, ed->name.len, 10,
                         &d->comp, ed->name_offset, enum_end_offset(ed));
+        }
+        for (i = 0; i < d->comp.prog->ntraits; i++) {
+            TraitDecl *tdecl = d->comp.prog->traits[i];
+            if (!offset_in_entry(&d->comp, tdecl->name_offset, d->path)) continue;
+            symbol_emit(&res, &first, tdecl->name.data, tdecl->name.len, 11,
+                        &d->comp, tdecl->name_offset,
+                        tdecl->span.offset + tdecl->span.len);
         }
     }
     sb_add(&res, "]", 1);

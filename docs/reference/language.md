@@ -129,8 +129,69 @@ T first_of[T](Pair[T] p) { return p.first; }
 
 Generic declarations take at most 8 type parameters; uses supply explicit
 type arguments (`Pair[i32]`, `first_of[i32](p)`, `Maybe[i32]::Present(3)`).
-Instances are monomorphized and cached; wrong/missing arguments are `E0342`;
+Type parameters may carry static trait bounds (`T: Show + Ord`) on structs,
+enums, functions, implementations, and methods; each concrete instantiation
+must satisfy every bound (`E0363` at the offending type argument). Instances
+are monomorphized and cached; wrong/missing arguments are `E0342`;
 instantiation depth is capped (`E0343`). `extern` functions cannot be generic.
+
+### Traits and implementations
+
+M5 adds explicit, statically resolved traits (no inference, no dynamic
+dispatch, no vtables; `spec/03-types.md` §03.22, §04.23, §06.16):
+
+```agr
+// run: explicit static trait, bounds, generic impl, and method call
+trait Show {
+    str show(Self v);
+}
+
+impl Show for i32 {
+    str show(i32 v) {
+        if (v == 7) { return "seven"; }
+        return "other";
+    }
+}
+
+struct Box[T: Show] {
+    T value;
+}
+
+impl[T: Show] Show for Box[T] {
+    str show(Box[T] b) { return b.value.show(); }
+}
+
+str describe[T: Show](T x) { return x.show(); }
+
+i32 main() {
+    i32 n = 7;
+    print_str(describe[i32](n)); print_nl(); // expect: seven
+    Box[i32] b = Box[i32] { value: 7 };
+    print_str(b.show()); print_nl(); // expect: seven
+    return 0;
+}
+```
+
+* `trait Name [: Super+...] { Ret method(Self first, ...); ... }` declares
+  signature-only methods; the first parameter is exactly by-value `Self`.
+  Supertraits must be implemented too (`E0363` if missing; cyclic supertraits
+  are `E0367`). Trait names conflict with type names (`E0302`).
+* `impl[P: Bound+...] Trait for Type { method bodies... }` must provide
+  exactly the trait's methods with matching signatures/bounds
+  (`E0365`); implementation targets are coherent: overlapping/unifiable
+  targets are `E0364` at the second implementation's trait name. A blanket
+  implementation for a bare type parameter is `E0366`.
+* `x.method[U](args)` is a static call; the receiver is evaluated first, then
+  arguments left-to-right, and is passed by value as `Self` (Copy receivers
+  copy, move-only receivers move). There is no implicit borrow/dereference.
+  Method calls are direct calls after monomorphization and are not allowed in
+  contracts (`E0333`) or constants (`E0352`).
+* Unsupported forms report `E0366`: generic traits/arguments (`trait T[U]`,
+  `T: Tr[U]`, `impl Tr[U]`), associated type declarations/projections
+  (`type Item;`, `Self::Item`), higher-kinded type applications (`T[U]`),
+  trait objects, and blanket impls. Inherent (traitless) methods, trait
+  objects/dynamic dispatch, associated types, higher-kinded generics, generic
+  traits, and operator overloading remain deferred.
 
 ### Constants (module and block scope)
 
@@ -538,7 +599,12 @@ values or an unguarded `_` (integers require an unguarded `_`), else `E0325`.
 See `spec/03-types.md` §03.9, `spec/04-expressions.md` §04.14, and
 `spec/05-statements.md` §05.12.
 
-Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, trait/interface
-constraints and methods, non-Copy generic collections, reference
-fields/payloads and aggregate reference storage, raw pointer/string/slice/callback FFI, ownership transfer,
+Traits/implementations/bounds/method calls report `E0362`–`E0367`; see the
+language reference entries below and `spec/03-types.md` §03.22.
+
+Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, associated types,
+higher-kinded generics, generic traits, trait objects, inherent methods,
+non-Copy generic collections, reference fields/payloads and aggregate
+reference storage, printf-style string format macros/specifiers, raw
+pointer/string/slice/callback FFI, ownership transfer,
 generic concurrency payloads, and scoped threads.

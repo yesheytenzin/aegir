@@ -890,3 +890,51 @@ Example: `$"n={n + 1}, ok={flag}, f={1.5}"` with `n=2`, `flag=true` yields
 `n=3, ok=true, f=1.5`; `$"{{{x}}}"` with `x = 7` yields `{7}`;
 `$"{n:05d} {255:X} {d:.2f} {s:>4}"` with `n=-7`, `d=3.14159`, `s="hi"`
 yields `-0007 FF 3.14   hi`.
+
+## §04.23 Trait method calls
+
+A static method call is a postfix expression (`method_call`, §02.16):
+
+```ebnf
+method_call = "." , identifier , [ type_args ] ,
+              "(" , [ argument_list ] , ")" ;
+```
+
+* **Receiver and evaluation order.** `receiver.name[U](args...)` evaluates
+  `receiver` first (fully, including any move/borrow checks) and then each
+  argument left-to-right, exactly once, before invoking the selected
+  implementation method. The receiver expression must have a concrete
+  resolved type (`E0365` at the method name for an untyped literal or
+  non-value expression; there is no contextual inference). The receiver is
+  passed as the method's first `Self` parameter by value: Copy scalar/array
+  receivers copy, non-Copy struct/enum receivers move (use after move is
+  `E0401`, borrowing conflicts `E0402`), and no implicit borrow/ dereference is
+  inserted. Reference implementation targets receive their reference value
+  directly (e.g. `r.get()` where `impl Get for &i32`); explicit `&`/`&mut`
+  arguments follow ordinary reference-argument reborrow rules.
+* **Static resolution.** The compiler considers implementations of traits
+  whose trait declares a method with the given name and whose target matches
+  the receiver's concrete type, checking each implementation's parameter
+  bounds. Exactly one applicable implementation is required: zero with no
+  structurally matching implementation is `E0365` at the method name; zero
+  with a matching implementation whose bounds fail is `E0363` at the method
+  name; more than one applicable implementation is `E0364` at the method
+  name. The selected trait signature supplies method type parameters and
+  bounds: the call must supply exactly the declared number of explicit type
+  arguments (`E0342` at the method name), each satisfying its bounds
+  (`E0363` at that type argument). The implementation method is instantiated
+  for `(Self, impl args, method args)`; wrong value-argument count is `E0305`
+  at the method name and argument type mismatches are `E0306` at the
+  argument/initializer rules. The result has the instantiated method's
+  return type.
+* **Dispatch cost and lowerings.** Dispatch is entirely static and
+  monomorphized: it lowers to an ordinary direct function call (bytecode
+  `BC_CALL` / native C call) with the receiver as argument 0, allocates no
+  objects or vtables, emits no runtime type metadata, and preserves the same
+  observable behavior on the VM, native C backend, optimizer/verifier, and
+  Python reference interpreter. The monomorphization instance cache and
+  `.mono` artifact keys include the concrete combined method arguments.
+* **Contexts where calls are rejected.** Method calls are not compile-time
+  constant expressions (`E0352` at the method name/expression in constant
+  initializers) and not allowed in contract clauses (`E0333` at the method
+  name; contracts are pure scalar boolean/integer expressions).

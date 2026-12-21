@@ -1161,6 +1161,72 @@ i32 main() {
               {"counter", "bump", "main"}.issubset(names), repr(names))
         c.notify("textDocument/didClose", {"textDocument": {"uri": glob_uri}})
 
+        # 10f. Traits/impls/bounds/method calls: hover/definition/completion/
+        # document symbols.
+        trait_text = (
+            "trait Show {\n"
+            "    str show(Self v);\n"
+            "}\n"
+            "impl Show for i32 {\n"
+            "    str show(i32 v) { return \"i\"; }\n"
+            "}\n"
+            "i32 main() {\n"
+            "    i32 x = 1;\n"
+            "    print_str(x.show());\n"
+            "    print_nl();\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        trait_path = td / "traits.agr"
+        trait_path.write_text(trait_text, encoding="utf-8")
+        trait_uri = f"file://{trait_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": trait_uri, "languageId": "aegir", "version": 1,
+            "text": trait_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == trait_uri)
+        check("traits-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        tlines = trait_text.splitlines()
+        call_line = next(i for i, l in enumerate(tlines) if "x.show()" in l)
+        call_col = tlines[call_line].index("show")
+        decl_line = next(i for i, l in enumerate(tlines)
+                         if "str show(i32 v)" in l)
+        decl_col = tlines[decl_line].index("show")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": trait_uri},
+            "position": {"line": call_line, "character": call_col + 1},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-trait-method", "trait method `show`" in hv
+              and "str" in hv, repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": trait_uri},
+            "position": {"line": call_line, "character": call_col + 1},
+        })
+        res = r.get("result")
+        check("definition-trait-method", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line")
+              == decl_line
+              and res.get("range", {}).get("start", {}).get("character")
+              == decl_col, repr(r))
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": trait_uri},
+            "position": {"line": call_line, "character": call_col + 1},
+        })
+        labels = {it.get("label")
+                  for it in (r.get("result") or {}).get("items", [])}
+        check("completion-trait-items",
+              {"Show", "trait", "impl"}.issubset(labels),
+              f"labels={sorted(labels)[:40]}")
+        r = c.request("textDocument/documentSymbol", {
+            "textDocument": {"uri": trait_uri}})
+        syms = r.get("result")
+        names = {s.get("name") for s in syms} if isinstance(syms, list) else set()
+        check("document-symbols-traits",
+              {"Show", "main"}.issubset(names), repr(names))
+        c.notify("textDocument/didClose", {"textDocument": {"uri": trait_uri}})
+
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")
         check("shutdown-result", r.get("result") is None and "error" not in r, repr(r))

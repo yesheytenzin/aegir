@@ -1,0 +1,5 @@
+// test: e0362_unknown_supertrait
+// expect-error: E0362
+// expect-error-span: 4:10-4:10
+trait A: Missing { }
+i32 main() { return 0; }

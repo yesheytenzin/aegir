@@ -836,6 +836,16 @@ static void lower_expr(Lower *l, Expr *e) {
                    (uint64_t)e->u.spawn.nargs);
         break;
     }
+    case EX_METHOD_CALL: {
+        size_t i;
+        lower_expr(l, e->u.method_call.receiver);
+        for (i = 0; i < e->u.method_call.nargs; i++) {
+            lower_expr(l, e->u.method_call.args[i]);
+        }
+        set_loc(l, e->u.method_call.method_offset);
+        (void)emit(l, BC_CALL, e->call_target, 0);
+        break;
+    }
     case EX_UNARY:
         if (e->u.unary.op == UNARY_DEREF) {
             lower_expr(l, e->u.unary.operand);

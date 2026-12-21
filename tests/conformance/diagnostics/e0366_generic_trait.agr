@@ -1,0 +1,5 @@
+// test: e0366_generic_trait
+// expect-error: E0366
+// expect-error-span: 4:11-4:11
+trait Show[T] { str show(Self v); }
+i32 main() { return 0; }

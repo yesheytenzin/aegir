@@ -1,0 +1,6 @@
+// test: e0365_missing_method
+// expect-error: E0365
+// expect-error-span: 5:6-5:6
+trait Show { str show(Self v); }
+impl Show for i32 { }
+i32 main() { return 0; }

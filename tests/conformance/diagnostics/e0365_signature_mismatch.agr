@@ -1,0 +1,6 @@
+// test: e0365_signature_mismatch
+// expect-error: E0365
+// expect-error-span: 5:25-5:25
+trait Show { str show(Self v); }
+impl Show for i32 { str show(i64 v) { return "a"; } }
+i32 main() { return 0; }

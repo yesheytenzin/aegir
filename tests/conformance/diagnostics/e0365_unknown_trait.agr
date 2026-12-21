@@ -1,0 +1,5 @@
+// test: e0365_unknown_trait
+// expect-error: E0365
+// expect-error-span: 4:6-4:6
+impl Nope for i32 { }
+i32 main() { return 0; }

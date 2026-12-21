@@ -1,0 +1,7 @@
+// test: e0362_trait_method_body
+// expect-error: E0362
+// expect-error-span: 5:9-5:9
+trait Show {
+    str show(Self v) { return "x"; }
+}
+i32 main() { return 0; }

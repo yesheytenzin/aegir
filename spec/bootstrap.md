@@ -103,7 +103,9 @@ subset**:
   statements, loop labels and labeled `break`/`continue`, `defer` statements,
   `for` loop contracts (`invariant`/`decreases` on `for`), non-extern
   prototypes and explicit `global NAME: Type = expr;` declarations (host-only;
-  bootstrap rejects them), `goto` and general statement labels (host-only;
+  bootstrap rejects them), static-dispatch traits/implementations/bounds/
+  method calls (`trait`/`impl` keywords, `Self` methods, generic bounds,
+  coherence, E0362–E0367; host-only and rejected by the subset), `goto` and general statement labels (host-only;
   bootstrap reserves `goto` and rejects `goto`/general labels subset-only),
   and host-side tooling (`lang verify`, `fmt`,
   `lint`, `doc`, `test`, `lsp`, package commands). Package diagnostics

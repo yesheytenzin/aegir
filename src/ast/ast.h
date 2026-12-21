@@ -81,6 +81,19 @@ typedef struct Ident {
 
 typedef struct ConstDecl ConstDecl;
 typedef struct GlobalDecl GlobalDecl;
+typedef struct ImplDecl ImplDecl;
+typedef struct TraitDecl TraitDecl;
+
+typedef struct TraitBoundRef {
+    Ident name;
+    size_t offset;
+} TraitBoundRef;
+
+typedef struct GenericParamDecl {
+    Ident name;
+    TraitBoundRef *bounds;
+    size_t nbounds;
+} GenericParamDecl;
 
 typedef struct TypeRef TypeRef;
 
@@ -177,6 +190,7 @@ typedef enum ExprKind {
     EX_ARRAY_LIT,
     EX_TRY,
     EX_MATCH,
+    EX_METHOD_CALL,
     EX_INTERP
 } ExprKind;
 
@@ -319,6 +333,17 @@ struct Expr {
             uint32_t scrutinee_slot;
             bool scrutinee_is_temp;
         } match_e;
+        struct {
+            Expr *receiver;
+            Ident method;
+            size_t method_offset;
+            size_t dot_offset;
+            Expr **args;
+            size_t nargs;
+            TypeRef *type_args;
+            size_t ntype_args;
+            uint32_t method_index; /* sema: impl method ordinal */
+        } method_call;
         struct {
             InterpPart *parts;
             size_t nparts;
@@ -547,7 +572,7 @@ struct StructDecl {
     FieldDecl *fields;
     size_t nfields;
     TypeId type_id;
-    Ident *type_params;
+    GenericParamDecl *type_params;
     size_t ntype_params;
     TypeId *type_arg_ids;
     size_t ntype_args;
@@ -562,7 +587,7 @@ struct EnumDecl {
     VariantDecl *variants;
     size_t nvariants;
     TypeId type_id;
-    Ident *type_params;
+    GenericParamDecl *type_params;
     size_t ntype_params;
     TypeId *type_arg_ids;
     size_t ntype_args;
@@ -592,7 +617,7 @@ typedef struct FunctionDecl {
     ContractClause *clauses;
     size_t nclauses;
 
-    Ident *type_params;
+    GenericParamDecl *type_params;
     size_t ntype_params;
 
     /* Sema annotations. */
@@ -611,10 +636,43 @@ typedef struct FunctionDecl {
     bool is_drop;            /* drop Type { ... } destructor */
     bool is_export;          /* extern "C" definition exported to C */
     bool is_prototype;       /* non-extern bodyless prototype declaration */
+    bool is_impl_method;     /* impl method template/instance (internal name) */
+    ImplDecl *impl_decl;     /* owning impl for method templates/instances */
+    struct FunctionDecl *trait_method; /* matched trait signature for impl methods */
     Ident drop_type_name;
     size_t drop_type_offset;
     uint32_t *param_drop_flags; /* hidden drop flag slots per param */
 } FunctionDecl;
+
+struct TraitDecl {
+    Ident name;
+    size_t name_offset;
+    size_t kw_offset;
+    Span span;
+    TraitBoundRef *supertraits;
+    size_t nsupertraits;
+    FunctionDecl **methods;
+    size_t nmethods;
+    uint32_t index;
+};
+
+struct ImplDecl {
+    Ident trait_name;
+    size_t trait_offset;
+    size_t kw_offset;
+    size_t kw_len;
+    Span span;
+    GenericParamDecl *type_params;
+    size_t ntype_params;
+    TypeRef target;
+    FunctionDecl **methods;
+    size_t nmethods;
+    uint32_t index;
+    /* Sema annotations. */
+    TraitDecl *trait;
+    TypeId self_type_id;
+    bool target_resolved;
+};
 
 typedef struct ImportDecl {
     Ident parts[AEGIR_MAX_GENERIC_PARAMS];
@@ -691,6 +749,12 @@ typedef struct Program {
     FunctionDecl **protos;
     size_t nprotos;
     size_t protos_cap;
+    TraitDecl **traits;
+    size_t ntraits;
+    size_t traits_cap;
+    ImplDecl **impls;
+    size_t nimpls;
+    size_t impls_cap;
     TopItem *items;
     size_t nitems;
     size_t items_cap;

@@ -1,0 +1,6 @@
+// test: e0366_blanket_impl
+// expect-error: E0366
+// expect-error-span: 5:18-5:18
+trait Show { str show(Self v); }
+impl[T] Show for T { str show(T v) { return "x"; } }
+i32 main() { return 0; }

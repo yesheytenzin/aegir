@@ -1,0 +1,5 @@
+// test: e0366_trait_as_type
+// expect-error: E0366
+// expect-error-span: 5:14-5:14
+trait Show { str show(Self v); }
+i32 main() { Show x = 1; return 0; }

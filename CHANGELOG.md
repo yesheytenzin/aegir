@@ -7,6 +7,7 @@ All notable changes to Aegir are documented here. Versions use
 
 ### Added
 
+<<<<<<< HEAD
 - Recursive aggregate definitions (`deferred.recursive_aggregates`,
   narrowed to trait/interface bounds only): user `struct`/`enum` types may
   participate in direct, mutual, and generic by-value recursion when the
@@ -117,6 +118,51 @@ All notable changes to Aegir are documented here. Versions use
   unit, formatter/lint, LSP, tree-sitter corpus, and bootstrap subset-exclusion
   fixtures (`goto`/labels reserved/rejected subset-only). The stage0 source pin
   was refreshed.
+=======
+- Deferred `generic_constraints` slice (narrowed): explicit static-dispatch
+  traits/interfaces, implementations with coherence/overlap rejection,
+  generic bounds on structs/enums/functions/implementations/methods, generic
+  implementations, method-level type parameters, supertraits, and trait method
+  calls.
+  * **Surface:** new reserved keywords `trait`/`impl`; `trait Name [: Super+...]
+    { Ret method(Self first, ...); }` with signature-only `Self` methods (body/
+    clause `E0362`), optional method type parameters/bounds, and supertraits;
+    `impl[P: Bound+...] Trait for Type { methods... }` with exact method-set/
+    signature/bounds matching (`E0365`) and unused-parameter/unknown-trait
+    checks; `generic_params` accept `: Trait + ...` bounds (max 16 per param,
+    `E0205`); postfix static calls `receiver.method[type_args](args)` with
+    receiver-first evaluation. Generic bounds are checked at every concrete
+    instantiation (`E0363` at the offending type argument; supertraits
+    included); target-bound implication for generic impls uses rigid pattern
+    matching; missing/ambiguous impls (`E0363`/`E0364`), overlapping/duplicate
+    impls (`E0364` by first-order target unification with occurs checks),
+    invalid impl/method dispatch (`E0365`), unsupported forms (`E0366`:
+    generic traits/arguments/impls, associated type declarations/projections,
+    higher-kinded type applications, trait objects, blanket impls), and
+    supertrait/bound cycles or depth overflow (`E0367`) report exact spans.
+  * **Semantics/stack:** method receivers are passed by value as `Self` with
+    ordinary Copy/move/borrow rules (`E0401`/`E0402`) and no implicit borrow/
+    dereference; methods lower to ordinary direct calls/monomorphized instances
+    cached by `(template, Self + impl args + method args)` with no bytecode
+    opcode/ABI/VM change or runtime metadata. Implemented in C parser/AST/
+    sema/lowering (including generic body cloning), C verifier/LSP/lint
+    walkers, the Python reference interpreter (lexer/parser/AST/sema/evaluator
+    parity), formatter token handling, package interface descriptors (traits,
+    impls, supertraits, bounds, method signatures participate in invalidation)
+    and mono cache keys, tree-sitter grammar/queries/corpus, grammar EBNF
+    (`trait_decl`, `impl_decl`, `bound_list`, `method_call`; `generic_params`/
+    `postfix_expr` extended), and editor syntax files. Removed/narrowed
+    `deferred.generic_constraints` to associated types/HK/generic traits/trait
+    objects/inherent methods and `deferred.recursive_aggregates` to by-value
+    recursion.
+  * **Diagnostics/docs/tests:** registered `E0362`–`E0367` in diagnostics/
+    errors/reference/migration/bootstrap docs (42 keywords, 86 grammar
+    productions, 80 compile diagnostics); budgets justified; added positive
+    conformance tests (`traits_basic`, `trait_generic_bounds`,
+    `trait_move_dispatch`, optimizer `traits`), 33 diagnostic fixtures with
+    verified spans, plus formatter/LSP/tool/package tests and unit coverage;
+    refreshed `bootstrap/stage0/SOURCES.sha256`.
+>>>>>>> 8932da0 (Implement static-dispatch traits, bounds, and generic methods)
 
 - Deferred `compat_tooling` slice: versioned formatter configuration plus
   refreshed and additional editor packages.

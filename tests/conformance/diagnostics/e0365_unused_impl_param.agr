@@ -1,0 +1,6 @@
+// test: e0365_unused_impl_param
+// expect-error: E0365
+// expect-error-span: 5:6-5:6
+trait Show { str show(Self v); }
+impl[T] Show for i32 { str show(i32 v) { return "x"; } }
+i32 main() { return 0; }

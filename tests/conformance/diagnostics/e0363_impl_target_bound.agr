@@ -1,0 +1,7 @@
+// test: e0363_impl_target_bound
+// expect-error: E0363
+// expect-error-span: 6:22-6:22
+trait Show { str show(Self v); }
+struct Box[T: Show] { T value; }
+impl[T] Show for Box[T] { str show(Box[T] b) { return "x"; } }
+i32 main() { return 0; }

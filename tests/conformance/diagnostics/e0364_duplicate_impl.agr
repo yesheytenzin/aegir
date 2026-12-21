@@ -1,0 +1,7 @@
+// test: e0364_duplicate_impl
+// expect-error: E0364
+// expect-error-span: 6:6-6:6
+trait Show { str show(Self v); }
+impl Show for i32 { str show(i32 v) { return "a"; } }
+impl Show for i32 { str show(i32 v) { return "b"; } }
+i32 main() { return 0; }

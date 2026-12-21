@@ -1,0 +1,5 @@
+// test: e0365_no_impl_method
+// expect-error: E0365
+// expect-error-span: 5:41-5:41
+struct P { i32 x; }
+i32 main() { P p = P { x: 1 }; return p.foo(); }

@@ -1,0 +1,5 @@
+// test: e0367_self_supertrait
+// expect-error: E0367
+// expect-error-span: 4:10-4:10
+trait A: A { }
+i32 main() { return 0; }

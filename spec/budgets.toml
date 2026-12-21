@@ -3,6 +3,23 @@
 # An increase requires an explicit RFC/complexity-report justification per
 # .agents/skills/simplicity-guard/SKILL.md.
 #
+# Trait/constraint slice update justification (language-blueprint, type-system,
+# spec-and-grammar, diagnostics-and-errors, compiler-frontend, simplicity-guard):
+#   - +2 reserved keywords (`trait`, `impl`) => 42. They introduce the minimal
+#     top-level explicit static trait and implementation declarations
+#     (`trait Name [: Super+...] { ... }`, `impl[P: B+...] Trait for Type
+#     { ... }`) with no inference, dynamic dispatch, or operator overloading.
+#   - +4 grammar productions (`trait_decl`, `impl_decl`, `bound_list`,
+#     `method_call`) => 86, extending `generic_params` with optional `: bounds`
+#     and `postfix_expr` with static method calls in place; trait/impl method
+#     bodies reuse `function_decl`.
+#   - +6 compile diagnostics (`E0362` invalid trait declaration, `E0363`
+#     unsatisfied trait bound, `E0364` conflicting trait implementation,
+#     `E0365` invalid trait implementation/method, `E0366` unsupported trait/
+#     constraint form, `E0367` recursive trait constraint) => 80. No new
+#     builtins, traps, lint warnings, or prelude items are added; lowering
+#     emits ordinary direct calls with no new bytecode opcode or ABI change.
+#
 # Deferred declarations slice (globals/prototypes) update justification
 # (compiler-frontend, type-system, spec-and-grammar, diagnostics-and-errors,
 # simplicity-guard):
@@ -233,10 +250,10 @@
 #     calls. Optimizer constant folding extends the interpolation slice without
 #     new opcodes or version bumps.
 schema = 1
-max_keywords = 41
-max_grammar_productions = 85
+max_keywords = 43
+max_grammar_productions = 89
 max_builtin_functions = 43
-max_compile_diagnostics = 76
+max_compile_diagnostics = 82
 max_runtime_traps = 14
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,

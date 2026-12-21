@@ -1,0 +1,6 @@
+// test: e0362_duplicate_bound
+// expect-error: E0362
+// expect-error-span: 5:22-5:22
+trait Show { str show(Self v); }
+struct Box[T: Show + Show] { T value; }
+i32 main() { return 0; }

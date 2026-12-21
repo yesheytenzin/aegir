@@ -1,0 +1,107 @@
+// test: generic bounds, generic impls, generic methods, Option[Self], nested monomorphization
+// expect: 5
+// expect: true
+// expect: other
+// expect: 7
+// expect: 8
+// expect: 12
+// expect: some
+// expect: 5
+// expect: other
+trait Show {
+    str show(Self v);
+}
+impl Show for i32 {
+    str show(i32 v) {
+        if (v == 5) { return "5"; }
+        if (v == 7) { return "7"; }
+        if (v == 8) { return "8"; }
+        return "other";
+    }
+}
+impl Show for bool {
+    str show(bool b) {
+        if (b) { return "true"; }
+        return "false";
+    }
+}
+trait Eq {
+    bool eq(Self a, Self b);
+}
+impl Eq for i32 {
+    bool eq(i32 a, i32 b) { return a == b; }
+}
+impl Eq for bool {
+    bool eq(bool a, bool b) { return a == b; }
+}
+struct Box[T: Show] {
+    T value;
+}
+enum Maybe[T: Show] {
+    None,
+    Some(T)
+}
+impl[T: Show] Show for Box[T] {
+    str show(Box[T] b) { return b.value.show(); }
+}
+struct Inner[T: Show] {
+    T value;
+}
+impl[T: Show] Show for Inner[T] {
+    str show(Inner[T] v) { return v.value.show(); }
+}
+struct Outer[T: Show] {
+    T value;
+}
+impl[T: Show] Show for Outer[Inner[T]] {
+    str show(Outer[Inner[T]] o) { return o.value.show(); }
+}
+trait Convert {
+    i64 to_i64[U](Self v, U tag);
+}
+impl Convert for i32 {
+    i64 to_i64[U](i32 v, U tag) { return v as i64; }
+}
+trait Peek {
+    Option[Self] peek(Self v);
+}
+impl Peek for i32 {
+    Option[i32] peek(i32 v) {
+        if (v > 0) { return Option[i32]::Some(v); }
+        return Option[i32]::None;
+    }
+}
+str describe[T: Show](T v) { return v.show(); }
+str both[T: Show + Eq](T v) {
+    if (v.eq(v)) { return v.show(); }
+    return "neq";
+}
+str maybe_show[T: Show](Maybe[T] m, T dflt) {
+    match (m) {
+        Maybe::None => { return dflt.show(); }
+        Maybe::Some(v) => { return v.show(); }
+    }
+    // lint: allow(W0102): exhaustive match fallback
+    return dflt.show();
+}
+i32 main() {
+    print_str(describe[i32](5)); print_nl();
+    print_str(describe[bool](true)); print_nl();
+    Maybe[i32] n = Maybe[i32]::None;
+    Maybe[i32] s = Maybe[i32]::Some(7);
+    print_str(maybe_show[i32](n, 9)); print_nl();
+    print_str(maybe_show[i32](s, 9)); print_nl();
+    Box[Box[i32]] nested = Box[Box[i32]] { value: Box[i32] { value: 8 } };
+    print_str(nested.show()); print_nl();
+    i32 x = 12;
+    print_i64(x.to_i64[bool](true)); print_nl();
+    Option[i32] o = x.peek();
+    match (o) {
+        Option::Some(_) => { print_str("some"); print_nl(); }
+        Option::None => { print_str("none"); print_nl(); }
+    }
+    print_str(both[i32](5)); print_nl();
+    Outer[Inner[i32]] outer = Outer[Inner[i32]] { value: Inner[i32] { value: 11 } };
+    print_str(outer.show()); print_nl();
+    return 0;
+}

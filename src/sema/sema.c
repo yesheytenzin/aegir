@@ -181,7 +181,7 @@ typedef struct Sema {
     bool contract_ensures;
     uint32_t contract_counts[4];
     struct {
-        Ident *params;
+        GenericParamDecl *params;
         TypeId *args;
         size_t n;
     } binds[32];
@@ -193,6 +193,7 @@ typedef struct Sema {
     NameMap enum_names;
     NameMap func_names;
     NameMap template_names;
+    NameMap trait_names;
     InstMap struct_insts;
     InstMap enum_insts;
     InstMap func_insts;
@@ -922,7 +923,8 @@ static TypeId sema_add_type(Sema *s, TypeKind kind, TypeId base,
     }
 }
 
-static void sema_push_bind(Sema *s, Ident *params, TypeId *args, size_t n) {
+static void sema_push_bind(Sema *s, GenericParamDecl *params,
+                           TypeId *args, size_t n) {
     if (s->nbind >= 32) {
         internal_error_fatal("generic binding stack overflow");
     }
@@ -944,7 +946,7 @@ static bool sema_type_param_lookup(const Sema *s, Ident name, TypeId *out) {
     for (bi = s->nbind; bi > 0; bi--) {
         size_t i;
         for (i = 0; i < s->binds[bi - 1].n; i++) {
-            if (ident_eq(s->binds[bi - 1].params[i], name)) {
+            if (ident_eq(s->binds[bi - 1].params[i].name, name)) {
                 *out = s->binds[bi - 1].args[i];
                 return true;
             }
@@ -1178,6 +1180,35 @@ static Expr *clone_expr(Sema *s, const Expr *in) {
         e->u.match_e.arms = clone_match_arms(s, in->u.match_e.arms,
                                              in->u.match_e.narms);
         break;
+    case EX_METHOD_CALL: {
+        size_t i;
+        e->u.method_call.receiver =
+            clone_expr(s, in->u.method_call.receiver);
+        e->u.method_call.method = in->u.method_call.method;
+        e->u.method_call.method_offset = in->u.method_call.method_offset;
+        e->u.method_call.dot_offset = in->u.method_call.dot_offset;
+        e->u.method_call.nargs = in->u.method_call.nargs;
+        if (in->u.method_call.nargs > 0) {
+            e->u.method_call.args = (Expr **)arena_alloc(
+                s->arena, in->u.method_call.nargs * sizeof(Expr *));
+            for (i = 0; i < in->u.method_call.nargs; i++) {
+                e->u.method_call.args[i] =
+                    clone_expr(s, in->u.method_call.args[i]);
+            }
+        }
+        e->u.method_call.ntype_args = in->u.method_call.ntype_args;
+        if (in->u.method_call.ntype_args > 0 &&
+            in->u.method_call.type_args != NULL) {
+            e->u.method_call.type_args = (TypeRef *)arena_alloc(
+                s->arena,
+                in->u.method_call.ntype_args * sizeof(TypeRef));
+            for (i = 0; i < in->u.method_call.ntype_args; i++) {
+                e->u.method_call.type_args[i] = clone_typeref(
+                    s, &in->u.method_call.type_args[i]);
+            }
+        }
+        break;
+    }
     case EX_INTERP: {
         size_t i;
         e->u.interp.nparts = in->u.interp.nparts;
@@ -1491,6 +1522,931 @@ static bool sema_push_enum(Sema *s, EnumDecl *ed) {
     return true;
 }
 
+/* ------------------------------------------------------------------ */
+/* Trait and constraint helpers                                       */
+/* ------------------------------------------------------------------ */
+
+typedef struct TraitSolve {
+    struct {
+        Ident trait;
+        TypeId type;
+    } stack[64];
+    size_t depth;
+} TraitSolve;
+
+typedef enum TPatKind {
+    TP_VAR = 0,
+    TP_BUILTIN,
+    TP_NAMED,
+    TP_REF,
+    TP_ARRAY
+} TPatKind;
+
+typedef struct TPat {
+    TPatKind kind;
+    int var;
+    bool rigid;
+    TypeKind builtin;
+    const void *decl;
+    int special; /* 1 Thread, 2 buf */
+    bool ref_mut;
+    uint32_t array_len;
+    struct TPat *child;
+    struct TPat **args;
+    size_t nargs;
+} TPat;
+
+typedef struct TPatCtx {
+    Sema *s;
+    GenericParamDecl *p1;
+    size_t n1;
+    int base1;
+    GenericParamDecl *p2;
+    size_t n2;
+    int base2;
+    bool allow_self;
+    TPat *self_pat;
+    bool rigid_vars;
+    bool ok;
+} TPatCtx;
+
+static int generic_param_index(GenericParamDecl *params, size_t n,
+                               Ident name) {
+    size_t i;
+    if (params == NULL) {
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        if (ident_eq(params[i].name, name)) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static TraitDecl *trait_lookup_name(const Sema *s, Ident name) {
+    return (TraitDecl *)name_map_get(&s->trait_names, name);
+}
+
+static bool validate_generic_param_bounds(Sema *s, GenericParamDecl *params,
+                                          size_t nparams) {
+    size_t i;
+    for (i = 0; i < nparams; i++) {
+        size_t bi;
+        GenericParamDecl *gp = &params[i];
+        for (bi = 0; bi < gp->nbounds; bi++) {
+            TraitBoundRef *b = &gp->bounds[bi];
+            size_t bj;
+            if (trait_lookup_name(s, b->name) == NULL) {
+                diag_set(s->diag, E0362, b->offset,
+                         "unknown trait in bound");
+                return false;
+            }
+            for (bj = 0; bj < bi; bj++) {
+                if (ident_eq(gp->bounds[bj].name, b->name)) {
+                    diag_set(s->diag, E0362, b->offset,
+                             "duplicate trait bound");
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+static bool trait_implies_depth(const Sema *s, const TraitDecl *from,
+                                Ident want, size_t depth) {
+    size_t i;
+    if (from == NULL || depth > 64u) {
+        return false;
+    }
+    if (ident_eq(from->name, want)) {
+        return true;
+    }
+    for (i = 0; i < from->nsupertraits; i++) {
+        TraitDecl *st = trait_lookup_name(s, from->supertraits[i].name);
+        if (st != NULL && trait_implies_depth(s, st, want, depth + 1u)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool trait_implies(const Sema *s, const TraitDecl *from, Ident want) {
+    return trait_implies_depth(s, from, want, 0);
+}
+
+static bool validate_typeref_semantics(Sema *s, TypeRef *tr, bool allow_self,
+                                       GenericParamDecl *p1, size_t n1,
+                                       GenericParamDecl *p2, size_t n2,
+                                       bool allow_ref, bool allow_void) {
+    TypeKind ek;
+    size_t i;
+    if (tr->is_ref) {
+        if (!allow_ref) {
+            diag_set(s->diag, E0327, tr->span.offset, NULL);
+            return false;
+        }
+        if (tr->is_array) {
+            diag_set(s->diag, E0343, tr->span.offset,
+                     "arrays cannot be the base of a reference type");
+            return false;
+        }
+    }
+    if (tr->is_named) {
+        Ident nm = tr->name;
+        if (allow_self && ident_eq_cstr(nm, "Self", 4)) {
+            if (tr->ntype_args != 0) {
+                diag_set(s->diag, E0366, tr->base_span.offset,
+                         "Self cannot take type arguments");
+                return false;
+            }
+        } else if (generic_param_index(p1, n1, nm) >= 0 ||
+                   generic_param_index(p2, n2, nm) >= 0) {
+            if (tr->ntype_args != 0) {
+                diag_set(s->diag, E0366, tr->base_span.offset,
+                         "higher-kinded type parameters are unsupported");
+                return false;
+            }
+        } else if (ident_eq_cstr(nm, "Thread", 6) ||
+                   ident_eq_cstr(nm, "buf", 3)) {
+            if (tr->ntype_args != 0) {
+                diag_set(s->diag, E0342, tr->base_span.offset,
+                         "type takes no type arguments");
+                return false;
+            }
+        } else if (trait_lookup_name(s, nm) != NULL) {
+            diag_set(s->diag, E0366, tr->base_span.offset,
+                     "traits cannot be used as value types (trait objects are unsupported)");
+            return false;
+        } else {
+            StructDecl *sd = NULL;
+            EnumDecl *ed = NULL;
+            bool is_struct = false;
+            size_t expect_args;
+            if (!type_decl_lookup(s, nm, &sd, &ed, &is_struct)) {
+                diag_set(s->diag, E0303, tr->base_span.offset, NULL);
+                return false;
+            }
+            expect_args = is_struct ? sd->ntype_params : ed->ntype_params;
+            if (tr->ntype_args != expect_args) {
+                diag_set(s->diag, E0342, tr->base_span.offset,
+                         "wrong number of type arguments");
+                return false;
+            }
+            for (i = 0; i < tr->ntype_args; i++) {
+                if (!validate_typeref_semantics(s, &tr->type_args[i],
+                                                allow_self, p1, n1, p2, n2,
+                                                false, false)) {
+                    return false;
+                }
+            }
+        }
+    } else if (tr->builtin == TY_VOID && !allow_void) {
+        diag_set(s->diag, E0319, tr->base_span.offset, NULL);
+        return false;
+    }
+    if (tr->is_array) {
+        bool defer_elem = false;
+        if (tr->is_named) {
+            if (allow_self && ident_eq_cstr(tr->name, "Self", 4)) {
+                defer_elem = true;
+            } else if (generic_param_index(p1, n1, tr->name) >= 0 ||
+                       generic_param_index(p2, n2, tr->name) >= 0) {
+                defer_elem = true;
+            } else if (ident_eq_cstr(tr->name, "Thread", 6) ||
+                       ident_eq_cstr(tr->name, "buf", 3)) {
+                diag_set(s->diag, E0343, tr->base_span.offset,
+                         "array element type must be Copy scalar or str");
+                return false;
+            } else {
+                diag_set(s->diag, E0343, tr->base_span.offset,
+                         "array element type must be Copy scalar or str");
+                return false;
+            }
+        } else {
+            ek = tr->builtin;
+            if (ek == TY_VOID) {
+                diag_set(s->diag, E0319, tr->base_span.offset, NULL);
+                return false;
+            }
+            if (!typekind_is_copy_scalar(ek)) {
+                diag_set(s->diag, E0343, tr->base_span.offset,
+                         "array element type must be Copy scalar or str");
+                return false;
+            }
+        }
+        (void)defer_elem;
+        if (tr->array_len == 0 || tr->array_len > AEGIR_MAX_ARRAY_LEN) {
+            diag_set(s->diag, E0343, tr->span.offset,
+                     "array length must be 1..65536");
+            return false;
+        }
+    }
+    return true;
+}
+
+static TPat *tpat_new(TPatCtx *ctx, TPatKind kind) {
+    TPat *p = (TPat *)arena_alloc(ctx->s->arena, sizeof(TPat));
+    memset(p, 0, sizeof(*p));
+    p->kind = kind;
+    return p;
+}
+
+static TPat *build_tpat(TPatCtx *ctx, const TypeRef *tr) {
+    TPat *base = NULL;
+    if (!ctx->ok || tr == NULL) {
+        ctx->ok = false;
+        return NULL;
+    }
+    if (tr->is_named) {
+        int idx;
+        if (ctx->allow_self && ident_eq_cstr(tr->name, "Self", 4)) {
+            if (ctx->self_pat == NULL) {
+                ctx->ok = false;
+                return NULL;
+            }
+            base = ctx->self_pat;
+        } else if ((idx = generic_param_index(ctx->p1, ctx->n1,
+                                              tr->name)) >= 0) {
+            base = tpat_new(ctx, TP_VAR);
+            base->var = ctx->base1 + idx;
+            base->rigid = ctx->rigid_vars;
+        } else if ((idx = generic_param_index(ctx->p2, ctx->n2,
+                                              tr->name)) >= 0) {
+            base = tpat_new(ctx, TP_VAR);
+            base->var = ctx->base2 + idx;
+            base->rigid = ctx->rigid_vars;
+        } else if (ident_eq_cstr(tr->name, "Thread", 6)) {
+            base = tpat_new(ctx, TP_NAMED);
+            base->special = 1;
+        } else if (ident_eq_cstr(tr->name, "buf", 3)) {
+            base = tpat_new(ctx, TP_NAMED);
+            base->special = 2;
+        } else {
+            StructDecl *sd = NULL;
+            EnumDecl *ed = NULL;
+            bool is_struct = false;
+            size_t i;
+            if (!type_decl_lookup(ctx->s, tr->name, &sd, &ed, &is_struct)) {
+                ctx->ok = false;
+                return NULL;
+            }
+            base = tpat_new(ctx, TP_NAMED);
+            base->decl = is_struct ? (const void *)sd : (const void *)ed;
+            base->nargs = tr->ntype_args;
+            if (tr->ntype_args > 0) {
+                base->args = (TPat **)arena_alloc(
+                    ctx->s->arena, tr->ntype_args * sizeof(TPat *));
+                for (i = 0; i < tr->ntype_args; i++) {
+                    base->args[i] = build_tpat(ctx, &tr->type_args[i]);
+                    if (!ctx->ok) {
+                        return NULL;
+                    }
+                }
+            }
+        }
+    } else {
+        base = tpat_new(ctx, TP_BUILTIN);
+        base->builtin = tr->builtin;
+    }
+    if (tr->is_ref) {
+        TPat *r = tpat_new(ctx, TP_REF);
+        r->child = base;
+        r->ref_mut = tr->ref_mut;
+        base = r;
+    }
+    if (tr->is_array) {
+        TPat *a = tpat_new(ctx, TP_ARRAY);
+        a->child = base;
+        a->array_len = tr->array_len;
+        base = a;
+    }
+    return base;
+}
+
+static bool tpat_equal(const TPat *a, const TPat *b) {
+    size_t i;
+    if (a == NULL || b == NULL) {
+        return false;
+    }
+    if (a->kind != b->kind) {
+        return false;
+    }
+    switch (a->kind) {
+    case TP_VAR:
+        return a->var == b->var;
+    case TP_BUILTIN:
+        return a->builtin == b->builtin;
+    case TP_NAMED:
+        if (a->special != b->special || a->decl != b->decl ||
+            a->nargs != b->nargs) {
+            return false;
+        }
+        for (i = 0; i < a->nargs; i++) {
+            if (!tpat_equal(a->args[i], b->args[i])) {
+                return false;
+            }
+        }
+        return true;
+    case TP_REF:
+        return a->ref_mut == b->ref_mut &&
+               tpat_equal(a->child, b->child);
+    case TP_ARRAY:
+        return a->array_len == b->array_len &&
+               tpat_equal(a->child, b->child);
+    }
+    return false;
+}
+
+static TPat *tpat_deref(TPat *p, TPat **bindings) {
+    while (p != NULL && p->kind == TP_VAR && !p->rigid &&
+           bindings[p->var] != NULL) {
+        p = bindings[p->var];
+    }
+    return p;
+}
+
+static bool tpat_occurs(TPat *p, int var, TPat **bindings) {
+    size_t i;
+    p = tpat_deref(p, bindings);
+    if (p == NULL) {
+        return false;
+    }
+    if (p->kind == TP_VAR) {
+        return !p->rigid && p->var == var;
+    }
+    if (p->child != NULL && tpat_occurs(p->child, var, bindings)) {
+        return true;
+    }
+    for (i = 0; i < p->nargs; i++) {
+        if (tpat_occurs(p->args[i], var, bindings)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool tpat_unify(TPat *a, TPat *b, TPat **bindings) {
+    size_t i;
+    a = tpat_deref(a, bindings);
+    b = tpat_deref(b, bindings);
+    if (a == NULL || b == NULL) {
+        return false;
+    }
+    if (a == b) {
+        return true;
+    }
+    if (a->kind == TP_VAR && a->rigid) {
+        if (b->kind == TP_VAR && b->rigid) {
+            return a->var == b->var;
+        }
+        if (b->kind == TP_VAR && !b->rigid) {
+            if (tpat_occurs(a, b->var, bindings)) {
+                return false;
+            }
+            bindings[b->var] = a;
+            return true;
+        }
+        return false;
+    }
+    if (b->kind == TP_VAR && b->rigid) {
+        if (a->kind == TP_VAR && !a->rigid) {
+            if (tpat_occurs(b, a->var, bindings)) {
+                return false;
+            }
+            bindings[a->var] = b;
+            return true;
+        }
+        return false;
+    }
+    if (a->kind == TP_VAR) {
+        if (tpat_occurs(b, a->var, bindings)) {
+            return false;
+        }
+        bindings[a->var] = b;
+        return true;
+    }
+    if (b->kind == TP_VAR) {
+        if (tpat_occurs(a, b->var, bindings)) {
+            return false;
+        }
+        bindings[b->var] = a;
+        return true;
+    }
+    if (a->kind != b->kind) {
+        return false;
+    }
+    switch (a->kind) {
+    case TP_BUILTIN:
+        return a->builtin == b->builtin;
+    case TP_NAMED:
+        if (a->special != b->special || a->decl != b->decl ||
+            a->nargs != b->nargs) {
+            return false;
+        }
+        for (i = 0; i < a->nargs; i++) {
+            if (!tpat_unify(a->args[i], b->args[i], bindings)) {
+                return false;
+            }
+        }
+        return true;
+    case TP_REF:
+        return a->ref_mut == b->ref_mut &&
+               tpat_unify(a->child, b->child, bindings);
+    case TP_ARRAY:
+        return a->array_len == b->array_len &&
+               tpat_unify(a->child, b->child, bindings);
+    case TP_VAR:
+        break;
+    }
+    return false;
+}
+
+static void tpat_ctx_init(TPatCtx *ctx, Sema *s, GenericParamDecl *p1,
+                          size_t n1, int base1) {
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->s = s;
+    ctx->p1 = p1;
+    ctx->n1 = n1;
+    ctx->base1 = base1;
+    ctx->ok = true;
+}
+
+static bool impl_targets_overlap(Sema *s, ImplDecl *a, ImplDecl *b) {
+    TPatCtx ca;
+    TPatCtx cb;
+    TPat *pa;
+    TPat *pb;
+    TPat *bindings[16];
+    memset(bindings, 0, sizeof(bindings));
+    tpat_ctx_init(&ca, s, a->type_params, a->ntype_params, 0);
+    tpat_ctx_init(&cb, s, b->type_params, b->ntype_params,
+                  (int)a->ntype_params);
+    pa = build_tpat(&ca, &a->target);
+    pb = build_tpat(&cb, &b->target);
+    if (!ca.ok || !cb.ok || pa == NULL || pb == NULL) {
+        return false;
+    }
+    return tpat_unify(pa, pb, bindings);
+}
+
+/* Match one impl target TypeRef shape against a concrete TypeId, binding the
+ * impl's type parameters. Returns false on structural mismatch. */
+static bool match_target_tr(Sema *s, ImplDecl *impl, const TypeRef *tr,
+                            TypeId ty, TypeId *bindings) {
+    size_t i;
+    if ((size_t)ty >= s->prog->ntypes) {
+        return false;
+    }
+    if (tr->is_ref) {
+        TypeKind k = type_kind(s, ty);
+        TypeRef base = *tr;
+        if (k != TY_REF_SHARED && k != TY_REF_MUT) {
+            return false;
+        }
+        if ((k == TY_REF_MUT) != tr->ref_mut) {
+            return false;
+        }
+        base.is_ref = false;
+        return match_target_tr(s, impl, &base, type_def(s, ty)->base, bindings);
+    }
+    if (tr->is_array) {
+        const TypeDef *td = type_def(s, ty);
+        TypeRef base = *tr;
+        if (td->kind != TY_ARRAY || td->array_len != tr->array_len) {
+            return false;
+        }
+        base.is_array = false;
+        return match_target_tr(s, impl, &base, td->base, bindings);
+    }
+    if (tr->is_named) {
+        int idx = generic_param_index(impl->type_params,
+                                      impl->ntype_params, tr->name);
+        if (idx >= 0) {
+            if (tr->ntype_args != 0) {
+                return false;
+            }
+            if (bindings[idx] == TID_INVALID) {
+                bindings[idx] = ty;
+            } else if (bindings[idx] != ty) {
+                return false;
+            }
+            return true;
+        }
+        if (ident_eq_cstr(tr->name, "Thread", 6)) {
+            return ty == TID_THREAD && tr->ntype_args == 0;
+        }
+        if (ident_eq_cstr(tr->name, "buf", 3)) {
+            return ty == TID_BUF && tr->ntype_args == 0;
+        }
+        {
+            StructDecl *sd = NULL;
+            EnumDecl *ed = NULL;
+            bool is_struct = false;
+            if (!type_decl_lookup(s, tr->name, &sd, &ed, &is_struct)) {
+                return false;
+            }
+            if (is_struct) {
+                const StructDecl *csd;
+                const StructDecl *base;
+                if (type_kind(s, ty) != TY_STRUCT) {
+                    return false;
+                }
+                csd = type_def(s, ty)->st;
+                if (csd == NULL) {
+                    return false;
+                }
+                base = csd->origin != NULL ? csd->origin : csd;
+                if (base != sd || tr->ntype_args != base->ntype_params) {
+                    return false;
+                }
+                if (base->ntype_params > 0 && csd->origin != NULL) {
+                    for (i = 0; i < tr->ntype_args; i++) {
+                        if (!match_target_tr(s, impl, &tr->type_args[i],
+                                             csd->type_arg_ids[i], bindings)) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            } else {
+                const EnumDecl *ced;
+                const EnumDecl *base;
+                if (type_kind(s, ty) != TY_ENUM) {
+                    return false;
+                }
+                ced = type_def(s, ty)->en;
+                if (ced == NULL) {
+                    return false;
+                }
+                base = ced->origin != NULL ? ced->origin : ced;
+                if (base != ed || tr->ntype_args != base->ntype_params) {
+                    return false;
+                }
+                if (base->ntype_params > 0 && ced->origin != NULL) {
+                    for (i = 0; i < tr->ntype_args; i++) {
+                        if (!match_target_tr(s, impl, &tr->type_args[i],
+                                             ced->type_arg_ids[i], bindings)) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+    }
+    return ty == (TypeId)tr->builtin;
+}
+
+static bool match_impl_target_concrete(Sema *s, ImplDecl *impl, TypeId ty,
+                                       TypeId *bindings) {
+    size_t i;
+    for (i = 0; i < impl->ntype_params; i++) {
+        bindings[i] = TID_INVALID;
+    }
+    if (!match_target_tr(s, impl, &impl->target, ty, bindings)) {
+        return false;
+    }
+    for (i = 0; i < impl->ntype_params; i++) {
+        if (bindings[i] == TID_INVALID) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool require_trait_impl_ex(Sema *s, TypeId ty, Ident trait_name,
+                                  size_t off, TraitSolve *ts, bool emit);
+
+static bool impl_bounds_hold(Sema *s, ImplDecl *impl, const TypeId *bindings,
+                             size_t off, TraitSolve *ts, bool emit) {
+    size_t i;
+    for (i = 0; i < impl->ntype_params; i++) {
+        GenericParamDecl *gp = &impl->type_params[i];
+        size_t bi;
+        for (bi = 0; bi < gp->nbounds; bi++) {
+            if (!require_trait_impl_ex(s, bindings[i],
+                                       gp->bounds[bi].name, off, ts, emit)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool require_trait_impl_ex(Sema *s, TypeId ty, Ident trait_name,
+                                  size_t off, TraitSolve *ts, bool emit) {
+    TraitDecl *td;
+    size_t i;
+    int nmatch = 0;
+    bool ok;
+    if (ts->depth >= 64u) {
+        if (emit) {
+            diag_set(s->diag, E0367, off, "recursive trait constraint");
+        }
+        return false;
+    }
+    td = trait_lookup_name(s, trait_name);
+    if (td == NULL) {
+        if (emit) {
+            diag_set(s->diag, E0362, off, "unknown trait");
+        }
+        return false;
+    }
+    for (i = 0; i < ts->depth; i++) {
+        if (ts->stack[i].type == ty &&
+            ident_eq(ts->stack[i].trait, trait_name)) {
+            if (emit) {
+                diag_set(s->diag, E0367, off, "recursive trait constraint");
+            }
+            return false;
+        }
+    }
+    ts->stack[ts->depth].trait = trait_name;
+    ts->stack[ts->depth].type = ty;
+    ts->depth++;
+    for (i = 0; i < s->prog->nimpls; i++) {
+        ImplDecl *impl = s->prog->impls[i];
+        TypeId bindings[AEGIR_MAX_GENERIC_PARAMS];
+        if (impl->trait != td) {
+            continue;
+        }
+        if (!match_impl_target_concrete(s, impl, ty, bindings)) {
+            continue;
+        }
+        if (!impl_bounds_hold(s, impl, bindings, off, ts, false)) {
+            continue;
+        }
+        nmatch++;
+    }
+    if (nmatch == 0) {
+        ts->depth--;
+        if (emit) {
+            diag_set(s->diag, E0363, off,
+                     "type does not implement required trait");
+        }
+        return false;
+    }
+    if (nmatch > 1) {
+        ts->depth--;
+        if (emit) {
+            diag_set(s->diag, E0364, off,
+                     "ambiguous trait implementation");
+        }
+        return false;
+    }
+    ok = true;
+    for (i = 0; i < td->nsupertraits; i++) {
+        if (!require_trait_impl_ex(s, ty, td->supertraits[i].name, off, ts,
+                                   emit)) {
+            ok = false;
+            break;
+        }
+    }
+    ts->depth--;
+    return ok;
+}
+
+static bool require_trait_impl(Sema *s, TypeId ty, Ident trait_name,
+                               size_t off) {
+    TraitSolve ts;
+    memset(&ts, 0, sizeof(ts));
+    return require_trait_impl_ex(s, ty, trait_name, off, &ts, true);
+}
+
+static bool check_generic_bounds(Sema *s, GenericParamDecl *params,
+                                 size_t nparams, const TypeId *args,
+                                 const TypeRef *targs, size_t nargs,
+                                 size_t site_off) {
+    size_t i;
+    if (nparams == 0) {
+        return true;
+    }
+    for (i = 0; i < nparams; i++) {
+        GenericParamDecl *gp = &params[i];
+        size_t bi;
+        for (bi = 0; bi < gp->nbounds; bi++) {
+            size_t off = (targs != NULL && i < nargs)
+                             ? targs[i].span.offset
+                             : site_off;
+            if (!require_trait_impl(s, args[i], gp->bounds[bi].name, off)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool validate_impl_target_bounds(Sema *s, ImplDecl *impl,
+                                        const TypeRef *tr, size_t depth);
+
+static bool symbolic_satisfies_trait(Sema *s, ImplDecl *outer,
+                                     const TypeRef *arg, Ident trait_name,
+                                     size_t off, size_t depth) {
+    TraitDecl *want = trait_lookup_name(s, trait_name);
+    TPat *pat;
+    if (want == NULL) {
+        diag_set(s->diag, E0362, off, "unknown trait");
+        return false;
+    }
+    if (depth > 32u) {
+        diag_set(s->diag, E0367, off, "recursive trait constraint");
+        return false;
+    }
+    /* Bare impl type parameter: check declared bounds. */
+    if (arg->is_named && !arg->is_ref && !arg->is_array &&
+        arg->ntype_args == 0) {
+        int idx = generic_param_index(outer->type_params,
+                                      outer->ntype_params, arg->name);
+        if (idx >= 0) {
+            GenericParamDecl *gp = &outer->type_params[idx];
+            size_t bi;
+            for (bi = 0; bi < gp->nbounds; bi++) {
+                TraitDecl *have = trait_lookup_name(s, gp->bounds[bi].name);
+                if (have != NULL && trait_implies(s, have, trait_name)) {
+                    return true;
+                }
+            }
+            diag_set(s->diag, E0363, arg->base_span.offset,
+                     "type parameter bound does not imply required trait");
+            return false;
+        }
+    }
+    /* Concrete type with no outer impl params: resolve and check. */
+    {
+        bool has_param = false;
+        size_t i;
+        TPatCtx probe;
+        tpat_ctx_init(&probe, s, outer->type_params, outer->ntype_params, 0);
+        probe.rigid_vars = true;
+        pat = build_tpat(&probe, arg);
+        if (!probe.ok || pat == NULL) {
+            return false;
+        }
+        /* Check whether the pattern contains any outer impl variable. */
+        {
+            TPat *stack[64];
+            size_t top = 0;
+            stack[top++] = pat;
+            while (top > 0) {
+                TPat *cur = stack[--top];
+                if (cur->kind == TP_VAR) {
+                    has_param = true;
+                    break;
+                }
+                if (cur->child != NULL && top < 64) {
+                    stack[top++] = cur->child;
+                }
+                for (i = 0; i < cur->nargs && top < 64; i++) {
+                    stack[top++] = cur->args[i];
+                }
+            }
+        }
+        if (!has_param) {
+            TypeRef tmp = *arg;
+            TypeId tid;
+            tmp.resolved = TID_INVALID;
+            if (!resolve_type(s, &tmp, false)) {
+                return false;
+            }
+            tid = tmp.resolved;
+            return require_trait_impl(s, tid, trait_name, arg->span.offset);
+        }
+    }
+    /* Try impls whose target structurally unifies with the argument pattern
+     * while treating impl variables as fresh unification variables. */
+    {
+        TPatCtx cand;
+        TPat *cpat;
+        TPat *bindings[16];
+        size_t ii;
+        for (ii = 0; ii < s->prog->nimpls; ii++) {
+            ImplDecl *cand_impl = s->prog->impls[ii];
+            if (cand_impl->trait != want) {
+                continue;
+            }
+            memset(bindings, 0, sizeof(bindings));
+            tpat_ctx_init(&cand, s, cand_impl->type_params,
+                          cand_impl->ntype_params, 0);
+            cpat = build_tpat(&cand, &cand_impl->target);
+            if (!cand.ok || cpat == NULL) {
+                continue;
+            }
+            if (!tpat_unify(cpat, pat, bindings)) {
+                continue;
+            }
+            {
+                bool bounds_ok = true;
+                size_t pi;
+                for (pi = 0; pi < cand_impl->ntype_params && bounds_ok; pi++) {
+                    TPat *bpat = tpat_deref(bindings[pi], bindings);
+                    GenericParamDecl *gp = &cand_impl->type_params[pi];
+                    size_t bi;
+                    for (bi = 0; bi < gp->nbounds && bounds_ok; bi++) {
+                        /* Only bare outer variables are supported
+                         * symbolically; concrete/unbound patterns are not
+                         * provable here. */
+                        if (bpat != NULL && bpat->kind == TP_VAR &&
+                            bpat->rigid) {
+                            GenericParamDecl *ogp;
+                            size_t obi;
+                            bool implied = false;
+                            if (bpat->var < 0 ||
+                                (size_t)bpat->var >= outer->ntype_params) {
+                                bounds_ok = false;
+                                break;
+                            }
+                            ogp = &outer->type_params[bpat->var];
+                            for (obi = 0; obi < ogp->nbounds; obi++) {
+                                TraitDecl *have = trait_lookup_name(
+                                    s, ogp->bounds[obi].name);
+                                if (have != NULL &&
+                                    trait_implies(s, have,
+                                                  gp->bounds[bi].name)) {
+                                    implied = true;
+                                    break;
+                                }
+                            }
+                            if (!implied) {
+                                bounds_ok = false;
+                            }
+                        } else {
+                            bounds_ok = false;
+                        }
+                    }
+                }
+                if (bounds_ok) {
+                    return true;
+                }
+            }
+        }
+        diag_set(s->diag, E0363, arg->span.offset,
+                 "type does not implement required trait");
+        return false;
+    }
+}
+
+static bool validate_impl_target_bounds(Sema *s, ImplDecl *impl,
+                                        const TypeRef *tr, size_t depth) {
+    size_t i;
+    if (depth > 32u) {
+        diag_set(s->diag, E0367, tr->span.offset,
+                 "recursive trait constraint");
+        return false;
+    }
+    if (tr->is_ref || tr->is_array) {
+        /* Recurse on base without wrappers; type argument bounds live inside
+         * named generic applications. */
+        TypeRef base = *tr;
+        base.is_ref = false;
+        base.is_array = false;
+        return validate_impl_target_bounds(s, impl, &base, depth + 1u);
+    }
+    if (tr->is_named) {
+        int idx = generic_param_index(impl->type_params, impl->ntype_params,
+                                      tr->name);
+        if (idx >= 0) {
+            return true;
+        }
+        if (ident_eq_cstr(tr->name, "Thread", 6) ||
+            ident_eq_cstr(tr->name, "buf", 3)) {
+            return true;
+        }
+        {
+            StructDecl *sd = NULL;
+            EnumDecl *ed = NULL;
+            bool is_struct = false;
+            GenericParamDecl *params;
+            size_t nparams;
+            if (!type_decl_lookup(s, tr->name, &sd, &ed, &is_struct)) {
+                diag_set(s->diag, E0303, tr->base_span.offset, NULL);
+                return false;
+            }
+            params = is_struct ? sd->type_params : ed->type_params;
+            nparams = is_struct ? sd->ntype_params : ed->ntype_params;
+            for (i = 0; i < nparams && i < tr->ntype_args; i++) {
+                GenericParamDecl *gp = &params[i];
+                TypeRef *arg = &tr->type_args[i];
+                size_t bi;
+                if (!validate_impl_target_bounds(s, impl, arg,
+                                                 depth + 1u)) {
+                    return false;
+                }
+                for (bi = 0; bi < gp->nbounds; bi++) {
+                    if (!symbolic_satisfies_trait(s, impl, arg,
+                                                  gp->bounds[bi].name,
+                                                  arg->span.offset,
+                                                  depth + 1u)) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
 static bool instantiate_struct(Sema *s, StructDecl *tmpl, TypeId *args,
                                size_t nargs, size_t off, TypeId *out);
 static bool instantiate_enum(Sema *s, EnumDecl *tmpl, TypeId *args,
@@ -1731,8 +2687,8 @@ static bool resolve_named_ref(Sema *s, Ident name, TypeRef *targs,
     }
     if (sema_type_param_lookup(s, name, &bound)) {
         if (nargs != 0) {
-            diag_set(s->diag, E0342, off,
-                     "type parameter takes no type arguments");
+            diag_set(s->diag, E0366, off,
+                     "higher-kinded type parameters are unsupported");
             return false;
         }
         *out = bound;
@@ -1740,6 +2696,11 @@ static bool resolve_named_ref(Sema *s, Ident name, TypeRef *targs,
             *kind_out = type_kind(s, bound);
         }
         return true;
+    }
+    if (trait_lookup_name(s, name) != NULL) {
+        diag_set(s->diag, E0366, off,
+                 "traits cannot be used as value types (trait objects are unsupported)");
+        return false;
     }
     if (!type_decl_lookup(s, name, &sd, &ed, &is_struct)) {
         return false;
@@ -1758,6 +2719,10 @@ static bool resolve_named_ref(Sema *s, Ident name, TypeRef *targs,
                     return false;
                 }
                 args[i] = targs[i].resolved;
+            }
+            if (!check_generic_bounds(s, sd->type_params, sd->ntype_params,
+                                      args, targs, nargs, off)) {
+                return false;
             }
             if (!instantiate_struct(s, sd, args, nargs, off, out)) {
                 return false;
@@ -1789,6 +2754,10 @@ static bool resolve_named_ref(Sema *s, Ident name, TypeRef *targs,
                     return false;
                 }
                 args[i] = targs[i].resolved;
+            }
+            if (!check_generic_bounds(s, ed->type_params, ed->ntype_params,
+                                      args, targs, nargs, off)) {
+                return false;
             }
             if (!instantiate_enum(s, ed, args, nargs, off, out)) {
                 return false;
@@ -2201,6 +3170,122 @@ static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
     inst_map_insert(s, &s->func_insts, tmpl, fn->type_arg_ids,
                     fn->ntype_args, fn);
     sema_push_bind(s, tmpl->type_params, args, nargs);
+    s->inst_depth++;
+    if (!resolve_type(s, &fn->ret_type, true)) {
+        s->inst_depth--;
+        sema_pop_bind(s);
+        return false;
+    }
+    fn->ret_type_id = fn->ret_type.resolved;
+    for (i = 0; i < fn->nparams; i++) {
+        Param *pm = &fn->params[i];
+        size_t pj;
+        if (!resolve_type(s, &pm->type, true)) {
+            s->inst_depth--;
+            sema_pop_bind(s);
+            return false;
+        }
+        if (!pm->type.is_ref &&
+            type_kind(s, pm->type.resolved) == TY_VOID) {
+            s->inst_depth--;
+            sema_pop_bind(s);
+            diag_set(s->diag, E0319, pm->type.span.offset, NULL);
+            return false;
+        }
+        for (pj = 0; pj < i; pj++) {
+            if (ident_eq(fn->params[pj].name, pm->name)) {
+                s->inst_depth--;
+                sema_pop_bind(s);
+                diag_set(s->diag, E0313, pm->name.offset, NULL);
+                return false;
+            }
+        }
+    }
+    s->inst_depth--;
+    sema_pop_bind(s);
+    *out = fn;
+    return true;
+}
+
+static bool instantiate_impl_method(Sema *s, ImplDecl *impl,
+                                    FunctionDecl *tmpl, TypeId self_tid,
+                                    const TypeId *impl_args,
+                                    const TypeId *method_args,
+                                    size_t nmethod_args, size_t off,
+                                    FunctionDecl **out) {
+    static const char self_name_bytes[] = "Self";
+    GenericParamDecl combo_params[AEGIR_MAX_GENERIC_PARAMS * 2u + 1u];
+    TypeId combo_args[AEGIR_MAX_GENERIC_PARAMS * 2u + 1u];
+    size_t ncombo = 1u + impl->ntype_params + nmethod_args;
+    size_t i;
+    FunctionDecl *fn;
+    if (ncombo > AEGIR_MAX_GENERIC_PARAMS * 2u + 1u) {
+        internal_error_fatal("impl method type parameter overflow");
+    }
+    if (s->inst_depth > 32) {
+        diag_set(s->diag, E0343, off,
+                 "generic instantiation depth exceeded");
+        return false;
+    }
+    memset(combo_params, 0, sizeof(combo_params));
+    combo_params[0].name.data = self_name_bytes;
+    combo_params[0].name.len = 4u;
+    combo_params[0].name.offset = tmpl->name_offset;
+    combo_args[0] = self_tid;
+    for (i = 0; i < impl->ntype_params; i++) {
+        combo_params[1u + i] = impl->type_params[i];
+        combo_args[1u + i] = impl_args[i];
+    }
+    for (i = 0; i < nmethod_args; i++) {
+        combo_params[1u + impl->ntype_params + i] = tmpl->type_params[i];
+        combo_args[1u + impl->ntype_params + i] = method_args[i];
+    }
+    {
+        FunctionDecl *existing = (FunctionDecl *)inst_map_get(
+            &s->func_insts, tmpl, combo_args, ncombo);
+        if (existing != NULL) {
+            *out = existing;
+            return true;
+        }
+    }
+    fn = (FunctionDecl *)arena_alloc(s->arena, sizeof(FunctionDecl));
+    memset(fn, 0, sizeof(*fn));
+    fn->ret_type = clone_typeref(s, &tmpl->ret_type);
+    fn->name = tmpl->name;
+    fn->name_offset = tmpl->name_offset;
+    fn->nparams = tmpl->nparams;
+    if (tmpl->nparams > 0) {
+        fn->params = (Param *)arena_alloc(
+            s->arena, tmpl->nparams * sizeof(Param));
+        for (i = 0; i < tmpl->nparams; i++) {
+            fn->params[i] = tmpl->params[i];
+            fn->params[i].type = clone_typeref(s, &tmpl->params[i].type);
+        }
+    }
+    fn->body = clone_stmt(s, tmpl->body);
+    fn->clauses = clone_clauses(s, tmpl->clauses, tmpl->nclauses);
+    fn->nclauses = tmpl->nclauses;
+    fn->type_params = (GenericParamDecl *)arena_alloc(
+        s->arena, ncombo * sizeof(GenericParamDecl));
+    memcpy(fn->type_params, combo_params, ncombo * sizeof(GenericParamDecl));
+    fn->ntype_params = ncombo;
+    fn->origin = tmpl;
+    fn->ntype_args = ncombo;
+    fn->type_arg_ids = (TypeId *)arena_alloc(
+        s->arena, ncombo * sizeof(TypeId));
+    memcpy(fn->type_arg_ids, combo_args, ncombo * sizeof(TypeId));
+    fn->is_template = false;
+    fn->is_extern = false;
+    fn->is_impl_method = true;
+    fn->impl_decl = impl;
+    fn->trait_method = tmpl->trait_method;
+    fn->emitted = false;
+    fn->result_slot = UINT32_MAX;
+    fn->ret_type_id = TID_INVALID;
+    sema_push_function(s, fn);
+    inst_map_insert(s, &s->func_insts, tmpl, fn->type_arg_ids,
+                    fn->ntype_args, fn);
+    sema_push_bind(s, fn->type_params, fn->type_arg_ids, ncombo);
     s->inst_depth++;
     if (!resolve_type(s, &fn->ret_type, true)) {
         s->inst_depth--;
@@ -2660,6 +3745,8 @@ static bool resolve_type(Sema *s, TypeRef *tr, bool allow_ref) {
 }
 
 static bool synth(Sema *s, Expr *e, SType *out);
+static FunctionDecl *trait_method_lookup(const TraitDecl *td, Ident name);
+static bool synth_method_call(Sema *s, Expr *e, SType *out);
 static bool check_expr(Sema *s, Expr *e, TypeId want, DiagCode mismatch,
                        size_t mismatch_pos);
 static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out);
@@ -3465,6 +4552,13 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                 }
                 args[i] = e->u.call.type_args[i].resolved;
             }
+            if (!check_generic_bounds(s, tmpl->type_params,
+                                      tmpl->ntype_params, args,
+                                      e->u.call.type_args,
+                                      tmpl->ntype_params,
+                                      e->u.call.callee.offset)) {
+                return false;
+            }
             if (!instantiate_function(s, tmpl, args, tmpl->ntype_params,
                                       e->u.call.callee.offset, &fn)) {
                 return false;
@@ -3548,6 +4642,179 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
     e->call_target = is_builtin ? (uint32_t)bid : fn->index;
     set_real(e, ret);
     *out = make_real(ret);
+    return true;
+}
+
+static FunctionDecl *impl_method_for_trait_method(ImplDecl *impl,
+                                                   FunctionDecl *tm) {
+    size_t i;
+    for (i = 0; i < impl->nmethods; i++) {
+        if (impl->methods[i]->trait_method == tm) {
+            return impl->methods[i];
+        }
+    }
+    return NULL;
+}
+
+static bool synth_method_call(Sema *s, Expr *e, SType *out) {
+    SType recv_st;
+    TypeId recv_ty;
+    ImplDecl *sel_impl = NULL;
+    FunctionDecl *sel_tm = NULL;
+    FunctionDecl *sel_im = NULL;
+    TypeId sel_bind[AEGIR_MAX_GENERIC_PARAMS];
+    size_t nmatch = 0;
+    size_t nstructural = 0;
+    TypeId method_args[AEGIR_MAX_GENERIC_PARAMS];
+    FunctionDecl *fn = NULL;
+    size_t i;
+    size_t nparams;
+    if (s->contract_mode) {
+        diag_set(s->diag, E0333, e->u.method_call.method_offset,
+                 "contract expressions are pure and cannot call methods");
+        return false;
+    }
+    if (!synth(s, e->u.method_call.receiver, &recv_st)) {
+        return false;
+    }
+    if (recv_st.kind != SK_REAL) {
+        diag_set(s->diag, E0365, e->u.method_call.method_offset,
+                 "method receiver must have a concrete type");
+        return false;
+    }
+    recv_ty = recv_st.type;
+    for (i = 0; i < s->prog->nimpls; i++) {
+        ImplDecl *impl = s->prog->impls[i];
+        FunctionDecl *tm;
+        FunctionDecl *im;
+        TypeId bindings[AEGIR_MAX_GENERIC_PARAMS];
+        TraitSolve ts;
+        if (impl->trait == NULL) {
+            continue;
+        }
+        tm = trait_method_lookup(impl->trait, e->u.method_call.method);
+        if (tm == NULL) {
+            continue;
+        }
+        if (!match_impl_target_concrete(s, impl, recv_ty, bindings)) {
+            continue;
+        }
+        nstructural++;
+        memset(&ts, 0, sizeof(ts));
+        if (!impl_bounds_hold(s, impl, bindings,
+                              e->u.method_call.method_offset, &ts, false)) {
+            continue;
+        }
+        im = impl_method_for_trait_method(impl, tm);
+        if (im == NULL) {
+            internal_error_fatal("impl method missing after validation");
+        }
+        nmatch++;
+        if (nmatch == 1) {
+            size_t bi;
+            sel_impl = impl;
+            sel_tm = tm;
+            sel_im = im;
+            for (bi = 0; bi < impl->ntype_params; bi++) {
+                sel_bind[bi] = bindings[bi];
+            }
+        }
+    }
+    if (nmatch == 0) {
+        if (nstructural > 0) {
+            diag_set(s->diag, E0363, e->u.method_call.method_offset,
+                     "receiver does not satisfy trait bounds");
+        } else {
+            diag_set(s->diag, E0365, e->u.method_call.method_offset,
+                     "no trait implementation provides this method");
+        }
+        return false;
+    }
+    if (nmatch > 1) {
+        diag_set(s->diag, E0364, e->u.method_call.method_offset,
+                 "ambiguous trait method dispatch");
+        return false;
+    }
+    if (e->u.method_call.ntype_args != sel_tm->ntype_params) {
+        diag_set(s->diag, E0342, e->u.method_call.method_offset,
+                 "wrong number of method type arguments");
+        return false;
+    }
+    for (i = 0; i < e->u.method_call.ntype_args; i++) {
+        if (!resolve_type(s, &e->u.method_call.type_args[i], false)) {
+            return false;
+        }
+        method_args[i] = e->u.method_call.type_args[i].resolved;
+    }
+    if (!check_generic_bounds(s, sel_tm->type_params, sel_tm->ntype_params,
+                              method_args, e->u.method_call.type_args,
+                              e->u.method_call.ntype_args,
+                              e->u.method_call.method_offset)) {
+        return false;
+    }
+    if (!instantiate_impl_method(s, sel_impl, sel_im, recv_ty, sel_bind,
+                                 method_args, e->u.method_call.ntype_args,
+                                 e->u.method_call.method_offset, &fn)) {
+        return false;
+    }
+    if (fn->nparams == 0) {
+        internal_error_fatal("impl method has no receiver parameter");
+    }
+    if (fn->params[0].type.resolved != recv_ty) {
+        diag_set(s->diag, E0365, e->u.method_call.method_offset,
+                 "method receiver type mismatch");
+        return false;
+    }
+    nparams = fn->nparams;
+    if (e->u.method_call.nargs + 1u != nparams) {
+        diag_set(s->diag, E0305, e->u.method_call.method_offset, NULL);
+        return false;
+    }
+    if (!consume_value(s, e->u.method_call.receiver)) {
+        return false;
+    }
+    {
+        size_t borrow_mark = s->nborrows;
+        for (i = 1; i < nparams; i++) {
+            Expr *arg = e->u.method_call.args[i - 1u];
+            TypeId want = fn->params[i].type.resolved;
+            bool handled_ref = false;
+            if (type_is_ref_id(s, want) && arg->kind == EX_VAR) {
+                TypeId local_ty;
+                uint32_t slot;
+                ScopeEntry *ent = lookup_scope_value(s, arg->u.var.name);
+                if (ent != NULL && ent->cd == NULL &&
+                    ent->type == want && type_is_ref_id(s, ent->type)) {
+                    bool arg_mut;
+                    local_ty = ent->type;
+                    slot = ent->slot;
+                    arg_mut = type_is_ref_mut_id(s, local_ty);
+                    if (arg_mut ? has_borrow_any(s, slot)
+                                : has_mut_borrow(s, slot)) {
+                        diag_set(s->diag, E0402, arg->span.offset, NULL);
+                        return false;
+                    }
+                    arg->local_slot = slot;
+                    set_real(arg, want);
+                    (void)add_borrow(s, slot, arg_mut, false);
+                    handled_ref = true;
+                }
+            }
+            if (handled_ref) {
+                continue;
+            }
+            if (!check_expr(s, arg, want, E0306, SIZE_MAX)) {
+                return false;
+            }
+        }
+        if (!type_is_ref_id(s, fn->ret_type_id) && s->nborrows > borrow_mark) {
+            s->nborrows = borrow_mark;
+        }
+    }
+    e->call_is_builtin = false;
+    e->call_target = fn->index;
+    set_real(e, fn->ret_type_id);
+    *out = make_real(fn->ret_type_id);
     return true;
 }
 
@@ -4123,6 +5390,7 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         case EX_ARRAY_LIT:
         case EX_TRY:
         case EX_MATCH:
+        case EX_METHOD_CALL:
         case EX_INTERP:
             diag_set(s->diag, const_error_code(s), e->span.offset,
                      "expression is not a compile-time constant");
@@ -4289,6 +5557,8 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         return false;
     case EX_TRY:
         return synth_try(s, e, out);
+    case EX_METHOD_CALL:
+        return synth_method_call(s, e, out);
     case EX_MATCH:
         return check_match_expr(s, e, TID_INVALID, out);
     case EX_INTERP: {
@@ -7071,6 +8341,528 @@ static bool check_stmt(Sema *s, Stmt *st) {
     return true;
 }
 
+static FunctionDecl *trait_method_lookup(const TraitDecl *td, Ident name) {
+    size_t i;
+    if (td == NULL) {
+        return NULL;
+    }
+    for (i = 0; i < td->nmethods; i++) {
+        if (ident_eq(td->methods[i]->name, name)) {
+            return td->methods[i];
+        }
+    }
+    return NULL;
+}
+
+static bool trait_cycle_dfs(Sema *s, TraitDecl *td, uint8_t *state,
+                            size_t depth) {
+    size_t i;
+    if (depth > 64u) {
+        diag_set(s->diag, E0367, td->name_offset,
+                 "recursive trait constraint");
+        return false;
+    }
+    state[td->index] = 1u;
+    for (i = 0; i < td->nsupertraits; i++) {
+        TraitBoundRef *b = &td->supertraits[i];
+        TraitDecl *st = trait_lookup_name(s, b->name);
+        if (st == NULL) {
+            continue;
+        }
+        if (state[st->index] == 1u) {
+            diag_set(s->diag, E0367, b->offset,
+                     "recursive trait supertrait constraint");
+            return false;
+        }
+        if (state[st->index] == 0u &&
+            !trait_cycle_dfs(s, st, state, depth + 1u)) {
+            return false;
+        }
+    }
+    state[td->index] = 2u;
+    return true;
+}
+
+static bool typeref_mentions_param(const TypeRef *tr,
+                                   GenericParamDecl *params, size_t nparams,
+                                   Ident name) {
+    size_t i;
+    if (tr->is_named && ident_eq(tr->name, name)) {
+        return true;
+    }
+    for (i = 0; i < tr->ntype_args; i++) {
+        if (typeref_mentions_param(&tr->type_args[i], params, nparams,
+                                   name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool bound_lists_equal(GenericParamDecl *a, GenericParamDecl *b) {
+    size_t i;
+    size_t j;
+    if (a->nbounds != b->nbounds) {
+        return false;
+    }
+    for (i = 0; i < a->nbounds; i++) {
+        bool found = false;
+        for (j = 0; j < b->nbounds; j++) {
+            if (ident_eq(a->bounds[i].name, b->bounds[j].name)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool impl_method_bounds_match(FunctionDecl *trait_m,
+                                     FunctionDecl *impl_m,
+                                     size_t nmethod_params) {
+    size_t i;
+    if (trait_m->ntype_params != nmethod_params) {
+        return false;
+    }
+    for (i = 0; i < trait_m->ntype_params; i++) {
+        if (!bound_lists_equal(&trait_m->type_params[i],
+                               &impl_m->type_params[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool impl_method_signature_matches(Sema *s, ImplDecl *impl,
+                                          FunctionDecl *tm, FunctionDecl *m) {
+    TPatCtx self_ctx;
+    TPatCtx ct;
+    TPatCtx ci;
+    TPat *self_pat;
+    size_t i;
+    if (tm->nparams != m->nparams ||
+        tm->ntype_params != m->ntype_params) {
+        return false;
+    }
+    if (!impl_method_bounds_match(tm, m, m->ntype_params)) {
+        return false;
+    }
+    tpat_ctx_init(&self_ctx, s, impl->type_params, impl->ntype_params, 0);
+    self_pat = build_tpat(&self_ctx, &impl->target);
+    if (!self_ctx.ok || self_pat == NULL) {
+        return false;
+    }
+    memset(&ct, 0, sizeof(ct));
+    ct.s = s;
+    ct.p1 = impl->type_params;
+    ct.n1 = impl->ntype_params;
+    ct.base1 = 0;
+    ct.p2 = tm->type_params;
+    ct.n2 = tm->ntype_params;
+    ct.base2 = (int)impl->ntype_params;
+    ct.allow_self = true;
+    ct.self_pat = self_pat;
+    ct.ok = true;
+    memset(&ci, 0, sizeof(ci));
+    ci.s = s;
+    ci.p1 = impl->type_params;
+    ci.n1 = impl->ntype_params;
+    ci.base1 = 0;
+    ci.p2 = m->type_params;
+    ci.n2 = m->ntype_params;
+    ci.base2 = (int)impl->ntype_params;
+    ci.allow_self = true;
+    ci.self_pat = self_pat;
+    ci.ok = true;
+    {
+        TPat *tr_t = build_tpat(&ct, &tm->ret_type);
+        TPat *tr_i = build_tpat(&ci, &m->ret_type);
+        if (!ct.ok || !ci.ok || !tpat_equal(tr_t, tr_i)) {
+            return false;
+        }
+    }
+    for (i = 0; i < tm->nparams; i++) {
+        TPat *pt_t = build_tpat(&ct, &tm->params[i].type);
+        TPat *pt_i = build_tpat(&ci, &m->params[i].type);
+        if (!ct.ok || !ci.ok || !tpat_equal(pt_t, pt_i)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool trait_impl_structural_pass(Sema *s) {
+    size_t i;
+    /* Trait names must be unique and disjoint from user type names. */
+    for (i = 0; i < s->prog->ntraits; i++) {
+        TraitDecl *td = s->prog->traits[i];
+        size_t j;
+        if (ident_eq_cstr(td->name, SEMA_THREAD_TYPE_NAME,
+                          sizeof(SEMA_THREAD_TYPE_NAME) - 1u) ||
+            ident_eq_cstr(td->name, "buf", 3)) {
+            diag_set(s->diag, E0302, td->name_offset, NULL);
+            return false;
+        }
+        for (j = 0; j < i; j++) {
+            if (ident_eq(s->prog->traits[j]->name, td->name)) {
+                diag_set(s->diag, E0302, td->name_offset, NULL);
+                return false;
+            }
+        }
+        for (j = 0; j < s->prog->nstructs; j++) {
+            StructDecl *sd = s->prog->structs[j];
+            if (sd->origin == NULL && ident_eq(sd->name, td->name)) {
+                diag_set(s->diag, E0302,
+                         sd->name_offset > td->name_offset
+                             ? sd->name_offset : td->name_offset,
+                         NULL);
+                return false;
+            }
+        }
+        for (j = 0; j < s->prog->nenums; j++) {
+            EnumDecl *ed = s->prog->enums[j];
+            if (ed->origin == NULL && ident_eq(ed->name, td->name)) {
+                diag_set(s->diag, E0302,
+                         ed->name_offset > td->name_offset
+                             ? ed->name_offset : td->name_offset,
+                         NULL);
+                return false;
+            }
+        }
+    }
+    /* Supertraits and cycles. */
+    for (i = 0; i < s->prog->ntraits; i++) {
+        TraitDecl *td = s->prog->traits[i];
+        size_t j;
+        for (j = 0; j < td->nsupertraits; j++) {
+            TraitBoundRef *b = &td->supertraits[j];
+            size_t k;
+            if (trait_lookup_name(s, b->name) == NULL) {
+                diag_set(s->diag, E0362, b->offset,
+                         "unknown supertrait");
+                return false;
+            }
+            for (k = 0; k < j; k++) {
+                if (ident_eq(td->supertraits[k].name, b->name)) {
+                    diag_set(s->diag, E0362, b->offset,
+                             "duplicate supertrait");
+                    return false;
+                }
+            }
+        }
+    }
+    if (s->prog->ntraits > 0) {
+        uint8_t *state = (uint8_t *)calloc(s->prog->ntraits, 1u);
+        if (state == NULL) {
+            internal_error_fatal("out of memory checking trait cycles");
+        }
+        for (i = 0; i < s->prog->ntraits; i++) {
+            TraitDecl *td = s->prog->traits[i];
+            if (state[td->index] == 0u &&
+                !trait_cycle_dfs(s, td, state, 0)) {
+                free(state);
+                return false;
+            }
+        }
+        free(state);
+    }
+    /* Trait method signatures. */
+    for (i = 0; i < s->prog->ntraits; i++) {
+        TraitDecl *td = s->prog->traits[i];
+        size_t mi;
+        for (mi = 0; mi < td->nmethods; mi++) {
+            FunctionDecl *m = td->methods[mi];
+            size_t mj;
+            size_t pi;
+            for (mj = 0; mj < mi; mj++) {
+                if (ident_eq(td->methods[mj]->name, m->name)) {
+                    diag_set(s->diag, E0302, m->name_offset, NULL);
+                    return false;
+                }
+            }
+            if (m->body != NULL || m->nclauses > 0) {
+                diag_set(s->diag, E0362, m->name_offset,
+                         "trait methods must be signature-only declarations");
+                return false;
+            }
+            if (!validate_generic_param_bounds(s, m->type_params,
+                                               m->ntype_params)) {
+                return false;
+            }
+            if (!validate_typeref_semantics(s, &m->ret_type, true,
+                                            m->type_params, m->ntype_params,
+                                            NULL, 0, true, true)) {
+                return false;
+            }
+            if (m->nparams == 0) {
+                diag_set(s->diag, E0362, m->name_offset,
+                         "trait methods require a leading Self parameter");
+                return false;
+            }
+            for (pi = 0; pi < m->nparams; pi++) {
+                Param *pm = &m->params[pi];
+                size_t pj;
+                if (!validate_typeref_semantics(s, &pm->type, true,
+                                                m->type_params,
+                                                m->ntype_params, NULL, 0,
+                                                true, false)) {
+                    return false;
+                }
+                for (pj = 0; pj < pi; pj++) {
+                    if (ident_eq(m->params[pj].name, pm->name)) {
+                        diag_set(s->diag, E0313, pm->name.offset, NULL);
+                        return false;
+                    }
+                }
+            }
+            {
+                TypeRef *p0 = &m->params[0].type;
+                if (!p0->is_named || p0->is_ref || p0->is_array ||
+                    p0->ntype_args != 0 ||
+                    !ident_eq_cstr(p0->name, "Self", 4)) {
+                    diag_set(s->diag, E0362, p0->span.offset,
+                             "trait method first parameter must have type Self");
+                    return false;
+                }
+            }
+        }
+    }
+    /* Bounds on generic structs/enums/functions. */
+    for (i = 0; i < s->prog->nitems; i++) {
+        TopItem *it = &s->prog->items[i];
+        if (it->kind == TOP_STRUCT) {
+            StructDecl *sd = (StructDecl *)it->ptr;
+            if (!validate_generic_param_bounds(s, sd->type_params,
+                                               sd->ntype_params)) {
+                return false;
+            }
+        } else if (it->kind == TOP_ENUM) {
+            EnumDecl *ed = (EnumDecl *)it->ptr;
+            if (!validate_generic_param_bounds(s, ed->type_params,
+                                               ed->ntype_params)) {
+                return false;
+            }
+        } else if (it->kind == TOP_FUNCTION) {
+            FunctionDecl *fn = (FunctionDecl *)it->ptr;
+            if (!validate_generic_param_bounds(s, fn->type_params,
+                                               fn->ntype_params)) {
+                return false;
+            }
+        }
+    }
+    /* Impl declarations: targets, method sets/signatures, coherence. */
+    for (i = 0; i < s->prog->nimpls; i++) {
+        ImplDecl *impl = s->prog->impls[i];
+        TraitDecl *td = trait_lookup_name(s, impl->trait_name);
+        size_t mi;
+        size_t j;
+        if (td == NULL) {
+            diag_set(s->diag, E0365, impl->trait_offset,
+                     "unknown trait in implementation");
+            return false;
+        }
+        impl->trait = td;
+        if (!validate_generic_param_bounds(s, impl->type_params,
+                                           impl->ntype_params)) {
+            return false;
+        }
+        if (!validate_typeref_semantics(s, &impl->target, false,
+                                        impl->type_params, impl->ntype_params,
+                                        NULL, 0, true, false)) {
+            return false;
+        }
+        {
+            TypeRef *tg = &impl->target;
+            if (tg->is_named && !tg->is_ref && !tg->is_array &&
+                tg->ntype_args == 0 &&
+                generic_param_index(impl->type_params, impl->ntype_params,
+                                    tg->name) >= 0) {
+                diag_set(s->diag, E0366, tg->span.offset,
+                         "blanket trait implementations for a bare type parameter are unsupported");
+                return false;
+            }
+        }
+        for (mi = 0; mi < impl->ntype_params; mi++) {
+            if (!typeref_mentions_param(&impl->target, impl->type_params,
+                                        impl->ntype_params,
+                                        impl->type_params[mi].name)) {
+                diag_set(s->diag, E0365, impl->type_params[mi].name.offset,
+                         "impl type parameter is not used in target");
+                return false;
+            }
+        }
+        for (mi = 0; mi < impl->nmethods; mi++) {
+            FunctionDecl *m = impl->methods[mi];
+            FunctionDecl *tm;
+            size_t mj;
+            size_t pi;
+            for (mj = 0; mj < mi; mj++) {
+                if (ident_eq(impl->methods[mj]->name, m->name)) {
+                    diag_set(s->diag, E0302, m->name_offset, NULL);
+                    return false;
+                }
+            }
+            if (m->body == NULL || m->is_prototype) {
+                diag_set(s->diag, E0365, m->name_offset,
+                         "impl methods must have a body");
+                return false;
+            }
+            if (!validate_generic_param_bounds(s, m->type_params,
+                                               m->ntype_params)) {
+                return false;
+            }
+            for (pi = 0; pi < m->ntype_params; pi++) {
+                if (generic_param_index(impl->type_params,
+                                        impl->ntype_params,
+                                        m->type_params[pi].name) >= 0) {
+                    diag_set(s->diag, E0302,
+                             m->type_params[pi].name.offset,
+                             "duplicate type parameter");
+                    return false;
+                }
+            }
+            if (!validate_typeref_semantics(s, &m->ret_type, true,
+                                            impl->type_params,
+                                            impl->ntype_params,
+                                            m->type_params,
+                                            m->ntype_params, true, true)) {
+                return false;
+            }
+            for (pi = 0; pi < m->nparams; pi++) {
+                Param *pm = &m->params[pi];
+                size_t pj;
+                if (!validate_typeref_semantics(s, &pm->type, true,
+                                                impl->type_params,
+                                                impl->ntype_params,
+                                                m->type_params,
+                                                m->ntype_params, true, false)) {
+                    return false;
+                }
+                for (pj = 0; pj < pi; pj++) {
+                    if (ident_eq(m->params[pj].name, pm->name)) {
+                        diag_set(s->diag, E0313, pm->name.offset, NULL);
+                        return false;
+                    }
+                }
+            }
+            tm = trait_method_lookup(td, m->name);
+            if (tm == NULL) {
+                diag_set(s->diag, E0365, m->name_offset,
+                         "impl method does not exist in trait");
+                return false;
+            }
+            if (!impl_method_signature_matches(s, impl, tm, m)) {
+                diag_set(s->diag, E0365, m->name_offset,
+                         "impl method signature does not match trait method");
+                return false;
+            }
+            m->trait_method = tm;
+        }
+        for (mi = 0; mi < td->nmethods; mi++) {
+            FunctionDecl *tm = td->methods[mi];
+            bool found = false;
+            size_t mj;
+            for (mj = 0; mj < impl->nmethods; mj++) {
+                if (ident_eq(impl->methods[mj]->name, tm->name)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                diag_set(s->diag, E0365, impl->trait_offset,
+                         "missing required trait method");
+                return false;
+            }
+        }
+        for (j = 0; j < i; j++) {
+            ImplDecl *prev = s->prog->impls[j];
+            if (prev->trait == td && impl_targets_overlap(s, prev, impl)) {
+                diag_set(s->diag, E0364, impl->trait_offset,
+                         "conflicting or overlapping trait implementation");
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool impl_finalize_pass(Sema *s) {
+    size_t i;
+    for (i = 0; i < s->prog->nimpls; i++) {
+        ImplDecl *impl = s->prog->impls[i];
+        size_t mi;
+        if (impl->trait == NULL) {
+            internal_error_fatal("impl finalized before validation");
+        }
+        if (impl->ntype_params == 0) {
+            TypeRef tmp = impl->target;
+            TypeId tid;
+            tmp.resolved = TID_INVALID;
+            if (!resolve_type(s, &tmp, true)) {
+                return false;
+            }
+            tid = tmp.resolved;
+            if (type_kind(s, tid) == TY_VOID) {
+                diag_set(s->diag, E0319, impl->target.span.offset, NULL);
+                return false;
+            }
+            impl->self_type_id = tid;
+            impl->target_resolved = true;
+            impl->target.resolved = tid;
+            if (!require_trait_impl(s, tid, impl->trait->name,
+                                    impl->trait_offset)) {
+                return false;
+            }
+        } else {
+            if (!validate_impl_target_bounds(s, impl, &impl->target, 0)) {
+                return false;
+            }
+        }
+        for (mi = 0; mi < impl->nmethods; mi++) {
+            FunctionDecl *m = impl->methods[mi];
+            char buf[48];
+            int n;
+            char *name_bytes;
+            size_t name_len;
+            m->is_impl_method = true;
+            m->impl_decl = impl;
+            m->is_template = true;
+            m->ret_type_id = TID_INVALID;
+            m->index = 0;
+            n = snprintf(buf, sizeof(buf), "$impl$%u$%u",
+                         (unsigned)impl->index, (unsigned)mi);
+            if (n <= 0 || (size_t)n >= sizeof(buf)) {
+                internal_error_fatal("impl method name overflow");
+            }
+            name_len = (size_t)n;
+            name_bytes = (char *)arena_alloc(s->arena, name_len);
+            memcpy(name_bytes, buf, name_len);
+            m->name.data = name_bytes;
+            m->name.len = name_len;
+            m->name.offset = m->name_offset;
+            sema_push_function(s, m);
+        }
+        if (impl->ntype_params == 0) {
+            for (mi = 0; mi < impl->nmethods; mi++) {
+                FunctionDecl *m = impl->methods[mi];
+                FunctionDecl *inst = NULL;
+                if (m->ntype_params != 0) {
+                    continue;
+                }
+                if (!instantiate_impl_method(s, impl, m, impl->self_type_id,
+                                             NULL, NULL, 0, m->name_offset,
+                                             &inst)) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 static bool check_type_decls(Sema *s) {
     size_t i;
     for (i = 0; i < s->prog->nitems; i++) {
@@ -7661,6 +9453,10 @@ static bool body_pass(Sema *s) {
 
 static void sema_build_index(Sema *s) {
     size_t i;
+    for (i = 0; i < s->prog->ntraits; i++) {
+        TraitDecl *td = s->prog->traits[i];
+        name_map_insert(s, &s->trait_names, td->name, td);
+    }
     for (i = 0; i < s->prog->nstructs; i++) {
         StructDecl *sd = s->prog->structs[i];
         if (sd->origin == NULL) {
@@ -7681,6 +9477,13 @@ static void sema_build_index(Sema *s) {
     }
     for (i = 0; i < s->prog->nfuncs; i++) {
         FunctionDecl *fn = s->prog->funcs[i];
+        if (fn->is_impl_method) {
+            if (fn->origin != NULL) {
+                inst_map_insert(s, &s->func_insts, fn->origin,
+                                fn->type_arg_ids, fn->ntype_args, fn);
+            }
+            continue;
+        }
         if (fn->origin != NULL) {
             inst_map_insert(s, &s->func_insts, fn->origin,
                             fn->type_arg_ids, fn->ntype_args, fn);
@@ -7701,7 +9504,13 @@ static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
     s.arena = arena;
     s.diag = diag;
     sema_build_index(&s);
+    if (!trait_impl_structural_pass(&s)) {
+        return false;
+    }
     if (!check_type_decls(&s)) {
+        return false;
+    }
+    if (!impl_finalize_pass(&s)) {
         return false;
     }
     if (!signature_pass(&s)) {

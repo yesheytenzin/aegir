@@ -15,26 +15,27 @@ authoritative and this file is defective. Terminal spellings are defined in
 
   | Context | Lookahead decision |
   |---|---|
-  | top-level item | `struct` starts `struct_decl`; `enum` starts `enum_decl`; `extern` starts `extern_decl`; `drop` starts `drop_decl`; `const` starts `const_decl`; `global` starts `global_decl`; `builtin_type`, `&`, `IDENT IDENT` or other type-start identifier shapes start `function_decl` (a body `{ ... }` or a prototype ending `;`); any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
+  | top-level item | `struct` starts `struct_decl`; `enum` starts `enum_decl`; `extern` starts `extern_decl`; `drop` starts `drop_decl`; `const` starts `const_decl`; `global` starts `global_decl`; `trait` starts `trait_decl`; `impl` starts `impl_decl`; `builtin_type`, `&`, `IDENT IDENT` or other type-start identifier shapes start `function_decl` (a body `{ ... }` or a prototype ending `;`); any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
   | after function `)` | zero or more `requires`/`ensures` clauses (`contract_clause`) precede the body block or prototype `;` |
   | after while `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
   | after for `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
   | block item | `const` starts `const_decl`; `defer` starts `defer_stmt`; `goto` starts `goto_stmt`; `IDENT ":"` starts a labeled statement: if the next token is `while`, `for`, `loop`, or `do` it attaches a `loop_label` to that loop (targetable by `break`/`continue`), otherwise it is a general label (`labeled_stmt`, targetable by `goto`); a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `for`, `loop`, `do`, `match`, `unchecked`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
-  | statement (non-block body of `if`/`else`/`while`/`for`/`loop`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum` declaration here is `E0204`; a `defer` statement here is `E0357` (defer is valid only as a direct block item) |
+  | statement (non-block body of `if`/`else`/`while`/`for`/`loop`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum`/`trait`/`impl` declaration here is `E0204`; a `defer` statement here is `E0357` (defer is valid only as a direct block item) |
   | after `loop` / `do` keyword | `invariant`/`decreases` are rejected with `E0355` at the clause keyword (contracts are supported on `while` and `for` only); otherwise `loop` takes a `statement` and `do` requires a `block` followed by `while ( expression ) ;` |
   | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; `match "("` is `match_expr`; other `IDENT` is an identifier expression; integer/float/string/bool literals and `(` select themselves |
   | match arm pattern | `_` is the wildcard pattern; `true`/`false` are bool patterns; an integer literal or `-` integer literal is an integer pattern; `IDENT "::"` is an enum pattern; any other token is `E0201` |
   | unary expression | leading `-`, `!`, `~`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
-  | postfix expression | an expression followed by `.` and an identifier is field access, `[` starts indexing, and `?` is error propagation, repeatedly |
+  | postfix expression | an expression followed by `.` and an identifier is field access, or a method call when followed by `(` optionally after explicit type arguments (lookahead scans balanced `[...]` then `(`), `[` starts indexing, and `?` is error propagation, repeatedly |
   | top-level `@` | `@` starts the declaration attribute `@repr(c)` before `struct` (§11.4); any other attribute is `E0351` |
   | top-level `drop` | `drop` starts `drop_decl` (`drop Type { ... }`, §07.9) |
   | statement `unchecked` | `unchecked` starts `unchecked_stmt` (`unchecked "annotation" block`, §05.14) |
   | block item `defer` | `defer` starts `defer_stmt` (`defer statement`, §05.17); outside direct block-item position it is `E0357` |
   | labeled loop or statement | `IDENT ":"` immediately followed by `while`, `for`, `loop`, or `do` attaches a `loop_label` for `break`/`continue` (§05.8); followed by any other statement it is a general statement label (`labeled_stmt`, §05.18); a label directly before a declaration is `E0204` and one before `}`/`;`-less EOF is `E0201`/`E0202` |
 
-* Function calls are syntactically `IDENT "(" ... ")"` only. There are no
-  first-class functions, method calls, indexing, or general callable
-  expressions. Field access `base.field` is the only postfix operator.
+* Function calls are syntactically `IDENT "(" ... ")"` only; trait method
+  calls are the static `base.method[types](args)` form (§04.23). There are no
+  first-class function values or general callable expressions. Field access
+  `base.field` and method calls are the `.` postfix forms.
 * Enum construction is written `Enum::Variant` (zero payload) or
   `Enum::Variant(args...)` (payload). `::` is reserved for type-to-variant
   construction and match patterns; struct fields use `.`.
@@ -85,7 +86,8 @@ authoritative and this file is defective. Terminal spellings are defined in
 ```ebnf
 program        = { top_decl } , eof ;
 top_decl       = function_decl | extern_decl | struct_decl | enum_decl
-               | drop_decl | const_decl | global_decl ;
+               | drop_decl | const_decl | global_decl
+               | trait_decl | impl_decl ;
 const_decl     = "const" , identifier , ":" , type , "=" , expression , ";" ;
 global_decl    = "global" , identifier , ":" , type , "=" , expression , ";" ;
 extern_decl    = "extern" , string_literal , type , identifier ,
@@ -102,6 +104,11 @@ param          = type , identifier ;
 type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ;
 builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
                | "f32" | "f64" | "str" | "chan" | "mutex" | "atomic" ;
+trait_decl     = "trait" , identifier , [ ":" , bound_list ] , "{" ,
+                 { function_decl } , "}" ;
+impl_decl      = "impl" , [ generic_params ] , identifier , "for" , type ,
+                 "{" , { function_decl } , "}" ;
+bound_list     = identifier , { "+" , identifier } ;
 ```
 
 * A file is a single module consisting of zero or more top-level function and
@@ -116,8 +123,10 @@ builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
   function parameters, local declaration types, and function return types;
   syntax parses them elsewhere and sema reports `E0327` for struct fields,
   enum payloads, cast targets, and generic type arguments (§06, §07).
-* Methods, traits, top-level statements, and legacy `type name = expr;`
-  global-variable syntax are not accepted (`E0204`/`E0201`). Explicit mutable
+* Trait/implementation declarations and trait method calls are accepted
+  (§02.16, §03.22, §06.16, §04.23); inherent (traitless) methods, trait
+  objects, top-level statements, and legacy `type name = expr;` global-variable
+  syntax are not accepted (`E0204`/`E0201`/`E0366`). Explicit mutable
   module-scope globals use `global NAME: Type = expr;` (§06.14); immutable
   module-scope compile-time constants use `const NAME: Type = expr;` (§02.11,
   §06.13); a `const` inside a block is `E0204`. Non-extern function prototypes
@@ -231,7 +240,10 @@ unary_expr     = "-" , unary_expr
                | "*" , unary_expr
                | "&" , [ "mut" ] , unary_expr
                | postfix_expr ;
-postfix_expr   = primary_expr , { "." , identifier } ;
+postfix_expr   = primary_expr , { method_call | "." , identifier
+                   | "[" , expression , "]" | "?" } ;
+method_call    = "." , identifier , [ type_args ] ,
+                 "(" , [ argument_list ] , ")" ;
 primary_expr   = int_literal | bool_literal | string_literal
                | call_expr | variant_expr | struct_lit | spawn_expr
                | match_expr | identifier | "(" , expression , ")" ;
@@ -302,7 +314,8 @@ The normative file `grammar/grammar.ebnf` contains exactly these productions:
 | `program`, `top_decl`, `const_decl`, `extern_decl`, `struct_decl`, `field_decl`, `enum_decl`, `variant_decl`, `function_decl`, `contract_clause`, `param_list`, `param`, `type`, `builtin_type` | §02.2, §02.11, §06, §11, §13 |
 | `block`, `block_item`, `statement` | §02.3 |
 | `local_decl`, `if_stmt`, `loop_label`, `while_stmt`, `loop_clause`, `for_stmt`, `loop_stmt`, `do_stmt`, `match_stmt`, `match_arm`, `match_expr`, `match_expr_arm`, `pattern`, `defer_stmt`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `compound_op`, `expr_stmt`, `empty_stmt` | §02.3, §02.10, §02.13, §02.14, §05, §13 |
-| `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `bit_or_expr`, `bit_xor_expr`, `bit_and_expr`, `shift_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list` | §02.4, §04, §10 |
+| `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `bit_or_expr`, `bit_xor_expr`, `bit_and_expr`, `shift_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list`, `method_call` | §02.4, §04, §10 |
+| `trait_decl`, `impl_decl`, `bound_list` | §02.17, §03.22, §04.23, §06.16 |
 | `int_literal`, `float_literal`, `bool_literal`, `string_literal`, `interpolated_string`, `interpolation`, `format_spec`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01, §02.14, §02.16 |
 
 ## §02.6 Parser limits
@@ -780,3 +793,49 @@ format_spec   = [ "<" | ">" | "^" ] , [ "+" | "-" ] , [ "0" ] ,
   specifier type validation.
 * Evaluation, padding, radix, sign, precision/notation, special values, and
   bounds are specified in §04.22.
+
+## §02.17 Trait, implementation, and bound grammar additions
+
+The trait/constraint slice appends four productions without renaming or
+removing existing productions (total **89** productions) and extends
+`generic_params`/`postfix_expr` in place:
+
+```ebnf
+trait_decl     = "trait" , identifier , [ ":" , bound_list ] , "{" ,
+                 { function_decl } , "}" ;
+impl_decl      = "impl" , [ generic_params ] , identifier , "for" , type ,
+                 "{" , { function_decl } , "}" ;
+bound_list     = identifier , { "+" , identifier } ;
+generic_params = "[" , identifier , [ ":" , bound_list ] ,
+                 { "," , identifier , [ ":" , bound_list ] } , "]" ;
+postfix_expr   = primary_expr , { method_call | "." , identifier
+                   | "[" , expression , "]" | "?" } ;
+method_call    = "." , identifier , [ type_args ] ,
+                 "(" , [ argument_list ] , ")" ;
+```
+
+* `trait` and `impl` are new reserved keywords (`E0347` when used as
+  identifiers; see `docs/guide/migration/0.6.0-m6.md`) and are top-level only
+  (`E0204` in a block/statement position). Both productions reuse
+  `function_decl` for method declarations: inside `trait_decl` a method MUST
+  end `;` (a body or contract clause is `E0362`), and inside `impl_decl` a
+  method MUST have a body (a prototype `;` is `E0365`).
+* `generic_params` entries may carry `: bound_list` (`+`-separated trait
+  identifiers), reused by structs, enums, functions, implementations, and
+  method type parameters; `trait_decl` supertraits and `bound_list` bounds
+  reuse the same production. Empty lists, trailing `+`, or non-identifier
+  bounds are `E0202`; a `[` immediately after a bound identifier is `E0366`
+  (generic trait bounds are unsupported).
+* `method_call` is selected in a postfix `.` chain when the identifier is
+  followed by `(` or by explicit `type_args` whose closing `]` is followed by
+  `(` (bounded lookahead scan). Otherwise `.` is field access; `[` remains
+  indexing, so `x.f[i]` is field-then-index while `x.f[i](...)` is a method
+  call with type argument `i`. A missing `(` after method type arguments is
+  `E0202`.
+* Trait declaration parse checks: `trait Name[...]` (generic trait
+  parameters) is `E0366` at `[`; `type ...` associated-type declarations
+  inside trait/impl bodies are `E0366` at `type`; `Self::Item`/any type
+  `::` projection is `E0366` at `::`; a second non-array type-argument
+  bracket (`Box[T][U]`) is `E0366` at the second `[`. The parser accepts
+  method/parameter syntax inside trait/impl and semantic checks report
+  `E0362`/`E0365`/`E0313`/`E0302` with the spans in §03.22/§06.16.

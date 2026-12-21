@@ -1,0 +1,8 @@
+// test: e0363_receiver_bound
+// expect-error: E0363
+// expect-error-span: 8:70-8:70
+trait Show { str show(Self v); }
+struct Box[T] { T value; }
+impl[T: Show] Show for Box[T] { str show(Box[T] b) { return "x"; } }
+struct No { i32 x; }
+i32 main() { Box[No] b = Box[No] { value: No { x: 1 } }; print_str(b.show()); return 0; }

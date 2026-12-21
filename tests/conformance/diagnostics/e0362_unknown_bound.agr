@@ -1,0 +1,5 @@
+// test: e0362_unknown_bound
+// expect-error: E0362
+// expect-error-span: 4:15-4:15
+struct Box[T: Nope] { T value; }
+i32 main() { return 0; }

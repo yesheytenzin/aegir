@@ -1,0 +1,6 @@
+// test: e0365_extra_method
+// expect-error: E0365
+// expect-error-span: 5:57-5:57
+trait Show { str show(Self v); }
+impl Show for i32 { str show(i32 v) { return "a"; } str nope(i32 v) { return "b"; } }
+i32 main() { return 0; }

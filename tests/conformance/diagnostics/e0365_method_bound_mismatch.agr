@@ -1,0 +1,7 @@
+// test: e0365_method_bound_mismatch
+// expect-error: E0365
+// expect-error-span: 6:27-6:27
+trait Show { str show(Self v); }
+trait Format { str fmt[U: Show](Self v, U u); }
+impl Format for i32 { str fmt[U](i32 v, U u) { return "x"; } }
+i32 main() { return 0; }

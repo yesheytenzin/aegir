@@ -720,6 +720,9 @@ static bool eval_sym_expr(Verifier *v, Expr *e, SymVal *env, size_t env_n,
     case EX_CALL:
         vunsup(v, "function calls are not supported in the verified fragment");
         return false;
+    case EX_METHOD_CALL:
+        vunsup(v, "method calls are not supported in the verified fragment");
+        return false;
     case EX_STR:
         vunsup(v, "string expressions are not supported in the verified fragment");
         return false;
@@ -2616,6 +2619,21 @@ static bool expr_mutating_call(Verifier *v, Expr *e) {
         return false;
     }
     switch (e->kind) {
+    case EX_METHOD_CALL:
+        if (e->call_target < v->prog->nfuncs &&
+            fn_has_ref_param_forward(v->prog,
+                                     v->prog->funcs[e->call_target])) {
+            return true;
+        }
+        if (expr_mutating_call(v, e->u.method_call.receiver)) {
+            return true;
+        }
+        for (i = 0; i < e->u.method_call.nargs; i++) {
+            if (expr_mutating_call(v, e->u.method_call.args[i])) {
+                return true;
+            }
+        }
+        return false;
     case EX_CALL:
         if (e->call_is_builtin) {
             if (e->call_target < (uint32_t)BI_COUNT) {
@@ -4176,6 +4194,18 @@ static void weval_expr(ExtractCtx *x, FunctionDecl *caller, EntryEnv *ent,
             cur = next;
         }
         *out = cur;
+        return;
+    }
+    case EX_METHOD_CALL: {
+        SymVal tmp;
+        size_t di;
+        weval_expr(x, caller, ent, st, e->u.method_call.receiver, &tmp);
+        for (di = 0; di < e->u.method_call.nargs; di++) {
+            weval_expr(x, caller, ent, st, e->u.method_call.args[di], &tmp);
+        }
+        state_invalidate_all(st, nslots);
+        st->unsupported = true;
+        memset(out, 0, sizeof(*out));
         return;
     }
     case EX_CALL: {

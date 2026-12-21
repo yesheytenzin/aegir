@@ -4,5 +4,7 @@
 (global_decl (identifier) @name @item)
 (struct_decl (identifier) @name @item)
 (enum_decl (identifier) @name @item)
+(trait_decl (identifier) @name @item)
+(impl_decl (identifier) @name @item)
 (extern_decl (identifier) @name @item)
 (drop_decl (identifier) @name @item)

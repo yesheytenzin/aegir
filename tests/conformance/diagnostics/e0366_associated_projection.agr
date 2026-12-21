@@ -1,0 +1,6 @@
+// test: e0366_associated_projection
+// expect-error: E0366
+// expect-error-span: 5:16-5:16
+trait It { bool next(Self s); }
+struct S { Self::Item x; }
+i32 main() { return 0; }

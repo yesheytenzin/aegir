@@ -435,7 +435,7 @@ static void fn_signature(StrBuf *b, const FunctionDecl *fn) {
         sb_putc(b, '[');
         for (i = 0; i < fn->ntype_params; i++) {
             if (i > 0) sb_puts(b, ", ");
-            sb_putn(b, fn->type_params[i].data, fn->type_params[i].len);
+            sb_putn(b, fn->type_params[i].name.data, fn->type_params[i].name.len);
         }
         sb_putc(b, ']');
     }
@@ -914,8 +914,8 @@ static bool process_file(RenderCtx *x, StrBuf *out_md) {
                             sb_putc(out_md, '[');
                             for (k = 0; k < sd->ntype_params; k++) {
                                 if (k > 0) sb_puts(out_md, ", ");
-                                sb_putn(out_md, sd->type_params[k].data,
-                                        sd->type_params[k].len);
+                                sb_putn(out_md, sd->type_params[k].name.data,
+                                        sd->type_params[k].name.len);
                             }
                             sb_putc(out_md, ']');
                         }
@@ -930,8 +930,8 @@ static bool process_file(RenderCtx *x, StrBuf *out_md) {
                             sb_putc(out_md, '[');
                             for (k = 0; k < ed->ntype_params; k++) {
                                 if (k > 0) sb_puts(out_md, ", ");
-                                sb_putn(out_md, ed->type_params[k].data,
-                                        ed->type_params[k].len);
+                                sb_putn(out_md, ed->type_params[k].name.data,
+                                        ed->type_params[k].name.len);
                             }
                             sb_putc(out_md, ']');
                         }

@@ -1,0 +1,33 @@
+// test: trait method receiver moves, no hidden dispatch, non-overlapping impls
+// expect: 10
+// expect: 21
+// expect: 7
+trait Consume {
+    i32 take(Self v);
+}
+struct Move {
+    i32 x;
+}
+impl Consume for Move {
+    i32 take(Move m) { return m.x; }
+}
+trait Op {
+    i32 apply(Self v);
+}
+impl Op for i32 {
+    i32 apply(i32 v) { return v * 2 + 1; }
+}
+impl Op for bool {
+    i32 apply(bool v) {
+        if (v) { return 7; }
+        return 0;
+    }
+}
+i32 main() {
+    Move m = Move { x: 10 };
+    print_i32(m.take()); print_nl();
+    i32 x = 10;
+    print_i32(x.apply()); print_nl();
+    print_i32(true.apply()); print_nl();
+    return 0;
+}

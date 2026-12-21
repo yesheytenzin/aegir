@@ -1123,6 +1123,38 @@ hrc=$?
 set -e
 if [ "$hrc" = "1" ] && grep -q '"reason":"timeout"' "$TMP/hang.json"; then pass test-timeout; else fail test-timeout "$(cat "$TMP/hang.json")"; fi
 
+# ---------------- traits/impls/bounds/method calls: fmt/lint/parity ------
+mkdir -p "$TMP/traitfmt"
+cat > "$TMP/traitfmt/main.agr" <<'AGR'
+trait Show{str show(Self v);}
+impl Show for i32{str show(i32 v){return "ok";}}
+struct Box[T:Show]{T value;}
+impl[T:Show] Show for Box[T]{str show(Box[T] b){return b.value.show();}}
+i32 main(){i32 x=1;print_str(x.show());print_nl();Box[i32] b=Box[i32]{value:2};print_str(b.show());print_nl();return 0;}
+AGR
+check_rc fmt-traits 0 "$LANG_BIN" fmt "$TMP/traitfmt/main.agr"
+cp "$TMP/traitfmt/main.agr" "$TMP/traitfmt/main1.agr"
+check_rc fmt-traits-idempotent 0 "$LANG_BIN" fmt "$TMP/traitfmt/main.agr"
+if cmp -s "$TMP/traitfmt/main.agr" "$TMP/traitfmt/main1.agr" && \
+   grep -q 'trait Show {' "$TMP/traitfmt/main.agr" && \
+   grep -q 'impl Show for i32 {' "$TMP/traitfmt/main.agr" && \
+   grep -q 'struct Box\[T: Show\] {' "$TMP/traitfmt/main.agr" && \
+   grep -q 'impl\[T: Show\] Show for Box\[T\] {' "$TMP/traitfmt/main.agr" && \
+   grep -q 'print_str(x.show());' "$TMP/traitfmt/main.agr" && \
+   "$LANG_BIN" fmt --check "$TMP/traitfmt/main.agr" >/dev/null 2>&1; then
+    pass fmt-traits-roundtrip
+else
+    fail fmt-traits-roundtrip "$(cat "$TMP/traitfmt/main.agr")"
+fi
+check_rc lint-traits 0 "$LANG_BIN" lint "$TMP/traitfmt/main.agr"
+check_rc run-traits 0 "$LANG_BIN" run "$TMP/traitfmt/main.agr"
+if printf 'ok\nok\n' | cmp -s - "$TMP/out"; then pass run-traits-output; else fail run-traits-output "$(cat "$TMP/out")"; fi
+if "$PYTHON" tools/reference/refinterp.py run "$TMP/traitfmt/main.agr" > "$TMP/trait_ref.out" 2>/dev/null && \
+   printf 'ok\nok\n' | cmp -s - "$TMP/trait_ref.out"; then pass run-traits-ref-parity; else fail run-traits-ref-parity "$(cat "$TMP/trait_ref.out" 2>/dev/null)"; fi
+check_rc build-traits 0 "$LANG_BIN" build --no-cache "$TMP/traitfmt/main.agr" -o "$TMP/traitfmt/main.bin"
+"$TMP/traitfmt/main.bin" > "$TMP/trait_native.out" 2>"$TMP/trait_native.err" || true
+if printf 'ok\nok\n' | cmp -s - "$TMP/trait_native.out"; then pass build-traits-native-output; else fail build-traits-native-output "$(cat "$TMP/trait_native.out") $(cat "$TMP/trait_native.err")"; fi
+
 # ---------------- package/cache, native cache, stdlib DAG, docs ----------------
 if "$PYTHON" tests/tools/run_native_cache_tests.py "$LANG_BIN" > "$TMP/native_cache.log" 2>&1; then
     pass native-cache-suite

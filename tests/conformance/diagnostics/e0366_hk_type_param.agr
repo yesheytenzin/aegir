@@ -1,0 +1,6 @@
+// test: e0366_hk_type_param
+// expect-error: E0366
+// expect-error-span: 5:14-5:14
+struct Box[T] { T value; }
+str f[T](Box[T[i32]] x) { return "x"; }
+i32 main() { Box[i32] b = Box[i32] { value: 1 }; print_str(f[i32](b)); return 0; }

@@ -1196,3 +1196,92 @@ source order:
   expressions: a `const` initializer using one reports `E0352` at `$`
   (§04.21, §06.13). Contract clauses support only `bool`/integer values and
   reject interpolation with `E0333` at `$` (§13.5).
+
+## §03.22 Traits, implementations, and generic bounds
+
+M5 accepts a minimal static-dispatch trait/constraint system (M5 grammar
+production additions `trait_decl`, `impl_decl`, `bound_list`, `method_call`):
+
+* **Traits.** `trait Name [: Super1 + Super2] { Ret m(Self x, ...); ... }`
+  declares a named set of required methods (§06.16). Method declarations are
+  signature-only (body or contract clauses are `E0362` at the method name),
+  the first parameter MUST be exactly the named type `Self` by value, method
+  and parameter names are unique within the trait (`E0302`/`E0313`), and
+  method type parameters use the same explicit `[P: Bound + ...]` form as
+  functions. `Self` may appear as a bare named type anywhere in a method
+  signature (including nested type arguments such as `Option[Self]` and
+  reference types `&Self`); applying type arguments directly to `Self` is
+  `E0366`. Supertraits must name declared traits (`E0362`), are unique within
+  the list (`E0362`), and may not form a cycle (`E0367` at the supertrait
+  identifier closing the cycle).
+* **Implementations.** `impl[G: B...] Trait for Type { ... }` supplies the
+  trait methods for a target type. The trait must be declared (`E0365` at the
+  trait name). The target is validated by the ordinary type rules (unknown
+  types `E0303`, wrong generic arity `E0342`, reference type arguments
+  `E0327`, bad arrays `E0343`, voids `E0319`), and every implementation type
+  parameter must occur in the target (`E0365` at the parameter name). A
+  blanket implementation whose target is a bare type parameter is rejected
+  (`E0366` at the target); reference and array targets are permitted. All
+  trait methods must be implemented exactly once with matching parameter
+  count, return/parameter types after replacing `Self` by the target and
+  matching method type-parameter bounds; missing, extra, duplicate, or
+  mismatched methods are `E0365` (duplicate names `E0302`, duplicate
+  parameters `E0313`). Bounds written on the target's type arguments must be
+  implied by the implementation's own parameter bounds (using supertraits) or
+  hold for concrete arguments (`E0363` at the offending type argument).
+* **Coherence.** For each trait, implementation targets are compared by
+  first-order unification treating each implementation's type parameters as
+  variables (with occurs checks). Any two implementations whose targets can
+  unify overlap and are rejected with `E0364` at the second implementation's
+  trait name. This rejects duplicate implementations, blanket-over-specific
+  overlap (`Box[T]` vs `Box[i32]`), and structurally overlapping generic
+  implementations; no context-dependent or negative/where-clause coherence is
+  permitted. Dispatch therefore has at most one applicable implementation.
+* **Bounds.** Type parameters of structs, enums, functions, implementations,
+  trait methods, and implementation methods accept `P: Trait1 + Trait2`
+  (`bound_list`; at most 16 bounds per parameter, `E0205` on the 17th).
+  Unknown or duplicate bounds are `E0362` at the bound identifier; duplicate
+  parameters remain `E0302`. At every concrete instantiation — a generic
+  type use `Box[Arg]`, struct literal/variant constructor, generic function
+  call `f[Arg]`, generic implementation instantiation, or method type
+  argument `x.m[Arg]` — each type argument must satisfy every bound of the
+  corresponding parameter, checked recursively through supertraits. A missing
+  implementation reports `E0363` at the offending type argument start token
+  (or at the instantiation site when no argument token exists). Bound
+  resolution deeper than 64 or a recursive constraint cycle reports `E0367`.
+  Generic implementation bounds are checked when the implementation is
+  matched (`impl[T: Show] Show for Box[T]` requires `T: Show`); their bodies
+  and method signatures are typechecked once per concrete instance like
+  generic functions, with diagnostics against the originating template span.
+* **Static dispatch and move rules.** A method call `receiver.method(args)`
+  resolves against the unique applicable implementation for the receiver's
+  concrete resolved type (§04.23); there are no trait objects, vtables,
+  dynamic dispatch, or hidden runtime metadata. The receiver is passed as the
+  method's `Self` parameter by value: Copy receivers copy, move-only receivers
+  move under the ordinary `E0401`/`E0402` rules, and no implicit borrow or
+  dereference is inserted (use a reference implementation target and an
+  explicit `&`/`&mut` value or pass the receiver normally). `&mut Self` as a
+  method's first parameter is not accepted (`E0362` in the trait declaration;
+  `E0365` mismatch in an implementation). Method arguments follow ordinary
+  call argument and reference-reborrow rules.
+* **Unsupported forms.** Explicitly rejected with `E0366` at the offending
+  token: generic trait parameters (`trait Name[T]`), generic trait
+  arguments/bounds (`T: Trait[i32]`, `impl Trait[i32]`), associated types
+  (`type Item;` inside a trait/impl), associated type projections
+  (`Self::Item`), applying type arguments to a type parameter (`T[i32]`, also
+  when instantiated), second-order/higher-kinded type applications
+  (`Box[T][U]`), traits used as value types (trait objects), and blanket
+  implementations over a bare type parameter. Inherent (traitless) methods
+  and method-call syntax on non-implemented types report `E0365`.
+* **Monomorphization/caching and artifacts.** Each implementation method is a
+  template instantiated with the combined concrete arguments `(Self, impl
+  type args..., method type args...)` and cached by `(template, arguments)`
+  just like generic functions, under the same instantiation-depth cap
+  (`E0343`). Trait and implementation declarations (including bounds,
+  supertraits, targets, and method signatures) participate in package
+  interface descriptors so changes invalidate dependents; concrete instance IR
+  keys include the concrete combined arguments in the monomorphization cache.
+  Lowering emits ordinary direct calls (no new bytecode opcode, VM/native
+  semantic change, or runtime metadata). Contracts and constant initializers
+  reject method calls (`E0333`/`E0352`). Traits are outside the bootstrap
+  subset (`spec/bootstrap.md` §19.1).

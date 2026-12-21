@@ -11,15 +11,15 @@ harness run the checks). Budget increases require explicit justification in
 
 | Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
-| Keywords | 29 | 31 | 31 | 41 | 41 |
-| Grammar productions | 61 | 63 | 63 | 85 | 85 |
+| Keywords | 29 | 31 | 31 | 43 | 43 |
+| Grammar productions | 61 | 63 | 63 | 89 | 89 |
 | Builtin functions | 22 | 34 | 39 | 43 | 43 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 75 | 75 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 82 | 82 |
 | Runtime traps (`R####`) | 10 | 14 | 14 | 14 | 14 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
 | Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 257 / 9 (266 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 266 / 8 (274 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -55,6 +55,13 @@ are signature-only declarations matching one definition. Runtime-initialized/
 non-scalar globals, global borrows, and generic/contract prototypes remain
 deferred (`deferred.globals_ext`). Justification is recorded in
 `spec/budgets.toml`.
+
+The trait/constraint slice adds only explicit static constructs: two keywords
+(`trait`, `impl`), four productions (`trait_decl`, `impl_decl`, `bound_list`,
+`method_call`), and six diagnostics (`E0362`–`E0367`), with no builtin/trap/
+warning/prelude growth and no bytecode/ABI change; associated types, higher-
+kinded generics, generic traits, trait objects, and inherent methods remain
+deferred.
 
 The deferred string-index/ordering slice accepts `s[i]` and `str` ordering
 comparisons with zero keyword/grammar/builtin/diagnostic/trap/warning/prelude
@@ -106,6 +113,18 @@ invalid goto statement; 76 total), and function-scoped label resolution with
 scope/declaration/cleanup validation; labels remain contextual `IDENT ":"`
 prefixes, cleanup reuses existing drop/defer lowering, and no bytecode opcode
 or trap is added. Budget justification is recorded in `spec/budgets.toml`.
+
+The trait/constraint slice accepts static-dispatch traits, implementations,
+generic bounds, supertraits, generic implementations, method-level type
+parameters, and method calls. It adds two keywords (`trait`, `impl` => 42),
+four grammar productions (`trait_decl`, `impl_decl`, `bound_list`,
+`method_call` => 86), and six compile diagnostics (`E0362`–`E0367` => 80),
+with `generic_params`/`postfix_expr` extended in place and trait/impl methods
+reusing `function_decl`; lowering emits ordinary direct calls with no new
+bytecode opcode, builtin, trap, lint warning, or prelude item. Associated
+types, higher-kinded generics, generic traits/arguments, trait objects, and
+inherent methods remain deferred (`deferred.generic_constraints`). Budget
+justification is recorded in `spec/budgets.toml`.
 
 Match extensions (deferred match feature) add no keywords and two grammar
 productions (`match_expr`, `match_expr_arm`; `pattern` and `match_arm` are

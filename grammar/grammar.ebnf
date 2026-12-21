@@ -12,8 +12,9 @@
    Lookahead: at most two tokens. At top level `import` starts an import_decl,
    `struct` and `enum` start type declarations, `extern` starts an extern_decl,
    `drop` starts a drop_decl, `const` starts a const_decl, `global` starts a
-   global_decl, and a builtin type keyword, `&`, or `IDENT` starts a function
-   declaration (or prototype when the parameter list is followed by `;`).
+   global_decl, `trait` starts a trait_decl, `impl` starts an impl_decl, and a
+   builtin type keyword, `&`, or `IDENT` starts a function declaration (or
+   prototype when the parameter list is followed by `;`).
    After a function's `)` or a while's `)` the clause keywords
    `requires`/`ensures` or `invariant`/`decreases` start contract clauses
    (all clauses precede the body/statement); after a `for` header `)` the
@@ -48,7 +49,8 @@ program            = { import_decl | top_decl } , ? end of input (position per s
 
 import_decl        = "import" , identifier , { "::" , identifier } , ";" ;
 top_decl           = function_decl | extern_decl | struct_decl | enum_decl
-                   | drop_decl | const_decl | global_decl ;
+                   | drop_decl | const_decl | global_decl
+                   | trait_decl | impl_decl ;
 const_decl         = "const" , identifier , ":" , type , "=" , expression , ";" ;
 global_decl        = "global" , identifier , ":" , type , "=" , expression , ";" ;
 extern_decl        = "extern" , string_literal , type , identifier ,
@@ -63,8 +65,14 @@ enum_decl          = "enum" , identifier , [ generic_params ] , "{" ,
                      variant_decl , { "," , variant_decl } , "}" ;
 variant_decl       = identifier ,
                      [ "(" , type , { "," , type } , ")" ] ;
+trait_decl         = "trait" , identifier , [ ":" , bound_list ] , "{" ,
+                     { function_decl } , "}" ;
+impl_decl          = "impl" , [ generic_params ] , identifier , "for" , type ,
+                     "{" , { function_decl } , "}" ;
+bound_list         = identifier , { "+" , identifier } ;
 
-generic_params     = "[" , identifier , { "," , identifier } , "]" ;
+generic_params     = "[" , identifier , [ ":" , bound_list ] ,
+                     { "," , identifier , [ ":" , bound_list ] } , "]" ;
 type_args          = "[" , type , { "," , type } , "]" ;
 
 function_decl      = type , identifier , [ generic_params ] , "(" ,
@@ -155,8 +163,10 @@ unary_expr         = "-" , unary_expr
                    | "&" , [ "mut" ] , unary_expr
                    | postfix_expr ;
 postfix_expr       = primary_expr ,
-                     { "." , identifier | "[" , expression , "]"
-                     | "?" } ;
+                     { method_call | "." , identifier
+                     | "[" , expression , "]" | "?" } ;
+method_call        = "." , identifier , [ type_args ] ,
+                     "(" , [ argument_list ] , ")" ;
 primary_expr       = int_literal
                    | float_literal
                    | bool_literal

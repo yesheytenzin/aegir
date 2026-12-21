@@ -33,7 +33,8 @@ grammar = req(TS / "grammar.js", [
     "do_stmt", "loop_label", "const_decl", "drop_decl",
     "unchecked_stmt", "attribute", "postfix_expr", "float_literal",
     "defer_stmt", "string_literal", "interpolated_string",
-    "interpolation", "format_spec", "goto_stmt", "labeled_stmt", "line_comment",
+    "interpolation", "format_spec", "goto_stmt", "labeled_stmt",
+    "trait_decl", "impl_decl", "bound_list", "method_call", "line_comment",
 ])
 for q in ("highlights.scm", "locals.scm", "folds.scm", "outline.scm"):
     qt = req(TS / "queries" / q, ["@"])
@@ -52,7 +53,7 @@ corpus_text = "\n".join(p.read_text(encoding="utf-8") for p in corpus)
 for construct in ("import", "struct", "enum", "for (", "requires",
                   "[1, 2, 3]", "match", "const", "f32", "unchecked",
                   "drop", "match_expr", "loop_stmt", "do_stmt", "goto_stmt",
-                  "labeled_stmt"):
+                  "labeled_stmt", "trait_decl", "impl_decl", "bound_list", "method_call"):
     if construct not in corpus_text:
         errors.append(f"tree-sitter corpus missing construct {construct!r}")
 
@@ -147,6 +148,7 @@ if tree_sitter:
                 ROOT / "tests/conformance/semantics/string_format_specifiers.agr",
                 ROOT / "tests/conformance/semantics/goto_basic.agr",
                 ROOT / "tests/conformance/semantics/goto_cleanup.agr",
+                ROOT / "tests/conformance/semantics/traits_basic.agr",
             ]
             for f in parse_targets:
                 r = subprocess.run([tree_sitter, "parse", str(f)], cwd=dst,

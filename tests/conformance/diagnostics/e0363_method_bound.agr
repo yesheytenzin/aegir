@@ -1,0 +1,8 @@
+// test: e0363_method_bound
+// expect-error: E0363
+// expect-error-span: 8:61-8:61
+trait Show { str show(Self v); }
+struct No { i32 x; }
+trait Format { str fmt[U: Show](Self v, U u); }
+impl Format for i32 { str fmt[U: Show](i32 v, U u) { return "x"; } }
+i32 main() { i32 x = 1; No n = No { x: 2 }; print_str(x.fmt[No](n)); return 0; }

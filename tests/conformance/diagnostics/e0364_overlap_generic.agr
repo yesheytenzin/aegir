@@ -1,0 +1,8 @@
+// test: e0364_overlap_generic
+// expect-error: E0364
+// expect-error-span: 7:6-7:6
+trait Show { str show(Self v); }
+struct Box[T] { T value; }
+impl[T] Show for Box[T] { str show(Box[T] b) { return "a"; } }
+impl Show for Box[i32] { str show(Box[i32] b) { return "b"; } }
+i32 main() { return 0; }

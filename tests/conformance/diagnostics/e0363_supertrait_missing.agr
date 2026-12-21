@@ -1,0 +1,7 @@
+// test: e0363_supertrait_missing
+// expect-error: E0363
+// expect-error-span: 6:6-6:6
+trait Eq { bool eq(Self a, Self b); }
+trait Ord: Eq { bool less(Self a, Self b); }
+impl Ord for i32 { bool less(i32 a, i32 b) { return a < b; } }
+i32 main() { return 0; }

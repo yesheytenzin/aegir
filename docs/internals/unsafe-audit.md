@@ -150,7 +150,9 @@ See [`SECURITY.md`](../../SECURITY.md) and
   invoke `cc` via explicit argv; no network or shell interpolation.
 * **Open/deferred:** full-language self-hosting, LLVM/direct backends, raw
   pointer/string/callback/ownership-transfer FFI, non-Copy generic
-  collections, trait/interface constraints, reference fields/payloads and
+  collections, associated types/higher-kinded generics/generic traits/trait
+  objects/inherent methods (static-dispatch traits, implementations, bounds,
+  supertraits, generic methods, and method calls are accepted), reference fields/payloads and
   aggregate reference storage, generic concurrency payloads/scoped threads,
   and remaining deferred features
   in `spec/features.toml`; the bootstrap subset limitations are documented in

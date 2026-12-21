@@ -11,6 +11,10 @@
 (global_decl (identifier) @variable)
 (struct_decl (identifier) @type)
 (enum_decl (identifier) @type)
+(trait_decl (identifier) @type)
+(impl_decl (identifier) @type)
+(method_call (identifier) @function.call)
+(bound_list (identifier) @type)
 (variant_decl (identifier) @constant)
 (variant_expr (identifier) @constant)
 (field_decl (identifier) @field)
@@ -40,7 +44,7 @@
 [
   "import" "for" "while" "loop" "do" "defer" "if" "else" "match" "struct" "enum" "extern"
   "spawn" "return" "break" "continue" "goto" "as" "mut" "requires" "ensures"
-  "invariant" "decreases" "drop" "unchecked" "const" "global"
+  "invariant" "decreases" "drop" "unchecked" "const" "global" "trait" "impl"
 ] @keyword
 
 [

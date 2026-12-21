@@ -2785,6 +2785,66 @@ static void test_globals_prototypes(void) {
     }
 }
 
+static void test_traits_constraints(void) {
+    const char *src =
+        "trait Add { i32 bump(Self v); }\n"
+        "impl Add for i32 { i32 bump(i32 v) { return v + 2; } }\n"
+        "struct Box[T: Add] { T value; }\n"
+        "impl[T: Add] Add for Box[T] {\n"
+        "    i32 bump(Box[T] b) { return b.value.bump(); }\n"
+        "}\n"
+        "i32 main() {\n"
+        "    i32 x = 40;\n"
+        "    return x.bump();\n"
+        "}\n";
+    BcModule *m = compile_text_module(src, "unit_traits.agr");
+    const char *err = NULL;
+    CHECK(m != NULL);
+    if (m != NULL) {
+        VmResult vr;
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 42);
+        destroy_text_module(m);
+    }
+    {
+        const char *missing =
+            "trait Show { str show(Self v); }\n"
+            "str f[T: Show](T x) { return x.show(); }\n"
+            "i32 main() { print_str(f[i32](1)); return 0; }\n";
+        CHECK(check_text_diag(missing, "unit_traits_missing.agr", E0363,
+                              (size_t)(strstr(missing, "i32]") - missing)));
+    }
+    {
+        const char *overlap =
+            "trait Show { str show(Self v); }\n"
+            "impl Show for i32 { str show(i32 v) { return \"a\"; } }\n"
+            "impl Show for i32 { str show(i32 v) { return \"b\"; } }\n"
+            "i32 main() { return 0; }\n";
+        {
+            const char *first = strstr(overlap, "impl Show for i32");
+            const char *second = first != NULL
+                                     ? strstr(first + 1, "impl Show for i32")
+                                     : NULL;
+            CHECK(first != NULL && second != NULL);
+            if (second != NULL) {
+                CHECK(check_text_diag(overlap, "unit_traits_overlap.agr",
+                                      E0364,
+                                      (size_t)(second + 5 - overlap)));
+            }
+        }
+    }
+    {
+        const char *hk =
+            "struct Box[T] { T value; }\n"
+            "str f[T](Box[T[i32]] x) { return \"x\"; }\n"
+            "i32 main() { Box[i32] b = Box[i32] { value: 1 };"
+            " print_str(f[i32](b)); return 0; }\n";
+        CHECK(check_text_diag(hk, "unit_traits_hk.agr", E0366,
+                              (size_t)(strstr(hk, "T[i32]") - hk)));
+    }
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -2817,6 +2877,7 @@ int main(void) {
     test_source_line_table();
     test_sema_indexes();
     test_globals_prototypes();
+    test_traits_constraints();
     if (test_m3_verify_and_spans() != 0) {
         failures++;
     }

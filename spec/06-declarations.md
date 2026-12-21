@@ -610,3 +610,79 @@ require `extern`; `extern "C"` declarations remain the separate FFI form
   declarations does not affect name resolution or runtime behavior.
 * **Bootstrap:** prototypes are outside the bootstrap subset (§19.1) and are
   rejected cleanly by the self-hosted subset compiler.
+
+## §06.16 Trait and implementation declarations
+
+Syntax (`trait_decl`, `impl_decl`, `bound_list`, §02.16):
+
+```ebnf
+trait_decl = "trait" , identifier , [ ":" , bound_list ] , "{" ,
+             { function_decl } , "}" ;
+impl_decl  = "impl" , [ generic_params ] , identifier , "for" , type ,
+             "{" , { function_decl } , "}" ;
+bound_list = identifier , { "+" , identifier } ;
+generic_params = "[" , identifier , [ ":" , bound_list ] ,
+                 { "," , identifier , [ ":" , bound_list ] } , "]" ;
+```
+
+`trait` and `impl` are reserved keywords (`E0347` if used as identifiers);
+both declarations are top-level only (in a block/statement position they are
+`E0204`). Trait names share the user type namespace: duplicate trait names and
+conflicts with a `struct`, `enum`, `Thread`, or `buf` are `E0302` at the later
+name token. Implementation declarations are unnamed.
+
+* **Trait bodies.** Each member is a method signature `Ret name[U: B...]
+  (Self first, ...);` parsed by `function_decl` with a `;` terminator. Bodies
+  or contract clauses on trait methods are `E0362` at the method name; they
+  cannot be generic externs (see `extern_decl`), and methods/parameters are
+  unique within the trait (`E0302`/`E0313`). The first parameter MUST be
+  exactly `Self` by value (no reference, array, or type arguments; else
+  `E0362` at that parameter type); additional parameters and the return type
+  may use `Self` anywhere a named type may appear (including nested generic
+  arguments and references). Method-level type parameters may carry bounds
+  (`bound_list`), validated like other generic bounds.
+* **Implementations.** `impl GenericParams Trait for Type { methods... }`
+  requires a declared trait (`E0365` at the trait name) and at least the
+  complete trait method set; each member is a normal function definition with
+  a body (a `;` prototype inside `impl` is `E0365`). The target `Type` uses
+  ordinary type syntax and validation; type parameters declared on the `impl`
+  are in scope in the target and method signatures, and must all occur in the
+  target (`E0365`). Method names must be unique (`E0302`), and each method
+  must match one trait method by name, parameter count, resolved signature
+  with `Self` replaced by the target, and method type-parameter bounds
+  (`E0365` at the method name for extra/missing/mismatched methods; missing
+  trait methods report at the trait name). Implementation methods may carry
+  contracts (`requires`/`ensures`) and are not exported automatically.
+* **Bounds and instantiation.** `generic_params` entries `P: T1 + T2` restrict
+  all concrete instantiations of that struct/enum/function and of generic
+  implementations/methods (§03.22). Bound names must name declared traits
+  (`E0362`), duplicates within one parameter are `E0362`, and at most 16
+  bounds per parameter are accepted (`E0205`). Concrete instantiations check
+  every bound (`E0363` at the offending type argument), including supertraits
+  and bounds required by generic implementation targets; resolution cycles
+  and depth over 64 are `E0367`.
+* **Coherence.** For a given trait, implementation targets are unified with
+  each implementation's type parameters as variables; any unifiable pair is
+  `E0364` at the second implementation's trait name (duplicate, generic,
+  overlap, or ambiguous). A blanket implementation whose target is a bare
+  type parameter is `E0366`; reference and array targets are accepted.
+* **Unsupported forms.** Generic trait parameters (`trait T[U]`), generic
+  trait bounds/implementation names (`Trait[T]` in bounds or `impl
+  Trait[T]`), associated types (`type Item;` in a trait/impl body or
+  `Self::Item` projections in types), higher-kinded type applications
+  (`T[U]`/second bracket after type arguments), and trait names used as value
+  types (trait objects) are `E0366` at the offending token. Inherent methods,
+  trait objects/dynamic dispatch, and operator overloading do not exist.
+* **Lowering and caching.** Implementation methods are compiled as ordinary
+  functions with internal synthetic names; method calls lower to direct calls
+  in bytecode and native C, with no vtable or runtime type metadata. Generic
+  implementation and method templates instantiate with the combined concrete
+  arguments `(Self, impl args, method args)` and share the cached
+  monomorphization table/depth rule (`E0343`). Package interface descriptors
+  include trait declarations (supertraits, method signatures, bounds) and
+  implementation descriptors (trait, target, bounds, method signatures), so
+  interface changes invalidate dependents; concrete generic method instances
+  are cached in `.mono` artifacts like generic functions.
+* **Bootstrap.** Traits, implementations, bounds, and method calls are
+  host-compiler features outside the self-hosting subset (`spec/bootstrap.md`
+  §19.1); the subset compiler rejects them.

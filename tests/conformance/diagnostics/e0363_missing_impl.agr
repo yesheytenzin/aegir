@@ -1,0 +1,6 @@
+// test: e0363_missing_impl
+// expect-error: E0363
+// expect-error-span: 6:26-6:26
+trait Show { str show(Self v); }
+str f[T: Show](T x) { return x.show(); }
+i32 main() { print_str(f[i32](1)); return 0; }

@@ -220,6 +220,12 @@ base_message() {
         E0359) echo "invalid function prototype" ;;
         E0360) echo "invalid format specifier" ;;
         E0361) echo "invalid goto statement" ;;
+        E0362) echo "invalid trait declaration" ;;
+        E0363) echo "unsatisfied trait bound" ;;
+        E0364) echo "conflicting trait implementation" ;;
+        E0365) echo "invalid trait implementation or method" ;;
+        E0366) echo "unsupported trait or generic constraint form" ;;
+        E0367) echo "recursive trait constraint" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;

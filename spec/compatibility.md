@@ -94,7 +94,7 @@ declarations add module/block `const` declarations and `E0352` (`const` is a
 newly reserved keyword); floats add `f32`/`f64`/`E0353`; loop forms add
 `loop`/`do`/labels/`E0354`–`E0355`; match extensions add `E0356`; and
 `defer`/`for` loop contracts add the reserved keyword `defer`, `defer_stmt`,
-and `E0357`; restricted declarations add `global`, `global_decl`, non-extern prototypes, and `E0358`/`E0359`; interpolation format specifiers add `format_spec` and `E0360`; `goto`/general statement labels add the reserved keyword `goto`, `goto_stmt`, `labeled_stmt`, and `E0361` (41 keywords, 85 grammar productions, 76 compile diagnostics). `E0330`,
+and `E0357`; restricted declarations add `global`, `global_decl`, non-extern prototypes, and `E0358`/`E0359`; interpolation format specifiers add `format_spec` and `E0360`; `goto`/general statement labels add the reserved keyword `goto`, `goto_stmt`, `labeled_stmt`, and `E0361`; static-dispatch traits/implementations/bounds/method calls add `trait`/`impl`, `trait_decl`, `impl_decl`, `bound_list`, `method_call`, and `E0362`–`E0367` (43 keywords, 89 grammar productions, 82 compile diagnostics). `E0330`,
 `E0401`, `E0347` keep their codes; new CLI surfaces are `lang audit` and
 `lang build --emit=header`. Existing identifiers named `drop` or `unchecked`
 must be renamed when migrating (no automatic rename). The M5 compatibility

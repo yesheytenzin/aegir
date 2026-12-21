@@ -1,0 +1,13 @@
+// test: optimizer preserves static trait method calls and folding
+// expect: 41
+trait Op {
+    i32 apply(Self v);
+}
+impl Op for i32 {
+    i32 apply(i32 v) { return v * 2 + 1; }
+}
+i32 main() {
+    i32 x = 20;
+    print_i32(x.apply()); print_nl();
+    return 0;
+}

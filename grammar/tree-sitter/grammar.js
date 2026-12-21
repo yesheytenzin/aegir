@@ -15,6 +15,7 @@ module.exports = grammar({
     [$.lvalue, $._primary_expr],
     [$._primary_expr, $.call_expr, $.variant_expr, $.struct_lit],
     [$.if_stmt],
+    [$.method_call, $.postfix_expr],
   ],
 
   rules: {
@@ -25,7 +26,8 @@ module.exports = grammar({
 
     top_decl: $ => choice($.function_decl, $.extern_decl,
                          $.struct_decl, $.enum_decl, $.drop_decl,
-                         $.const_decl, $.global_decl),
+                         $.const_decl, $.global_decl,
+                         $.trait_decl, $.impl_decl),
 
     const_decl: $ => seq("const", $.identifier, ":", $.type, "=",
                          $._expression, ";"),
@@ -50,8 +52,22 @@ module.exports = grammar({
                            optional(seq("(", $.type,
                                         repeat(seq(",", $.type)), ")"))),
 
-    generic_params: $ => seq("[", $.identifier,
-                             repeat(seq(",", $.identifier)), "]"),
+    trait_decl: $ => seq("trait", $.identifier,
+                         optional(seq(":", $.bound_list)), "{",
+                         repeat($.function_decl), "}"),
+    impl_decl: $ => seq("impl", optional($.generic_params), $.identifier,
+                        "for", $.type, "{",
+                        repeat($.function_decl), "}"),
+    bound_list: $ => seq($.identifier,
+                         repeat(seq("+", $.identifier))),
+
+    generic_params: $ => seq("[",
+                             seq($.identifier,
+                                 optional(seq(":", $.bound_list))),
+                             repeat(seq(",", seq($.identifier,
+                                                 optional(seq(":",
+                                                              $.bound_list))))),
+                             "]"),
     type_args: $ => seq("[", $.type, repeat(seq(",", $.type)), "]"),
 
     function_decl: $ => seq($.type, $.identifier, optional($.generic_params),
@@ -195,9 +211,12 @@ module.exports = grammar({
                             $.postfix_expr),
 
     postfix_expr: $ => prec.left(seq($._primary_expr,
-                                     repeat(choice(seq(".", $.identifier),
+                                     repeat(choice($.method_call,
+                                                   seq(".", $.identifier),
                                                    seq("[", $._expression, "]"),
                                                    "?")))),
+    method_call: $ => seq(".", $.identifier, optional($.type_args), "(",
+                          optional($.argument_list), ")"),
     _primary_expr: $ => choice($.int_literal, $.float_literal, $.bool_literal,
                                $.string_literal, $.interpolated_string,
                                $.array_literal, $.call_expr,

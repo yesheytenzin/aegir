@@ -336,6 +336,40 @@ static void canon_typeref(const TypeRef *tr, ABuf *b) {
     if (tr->is_array) ab_fmt(b, "[%u]", (unsigned)tr->array_len);
 }
 
+static void ab_generic_params(ABuf *b, GenericParamDecl *params,
+                              size_t n) {
+    size_t i;
+    if (n == 0) {
+        return;
+    }
+    ab_puts(b, "[");
+    for (i = 0; i < n; i++) {
+        size_t bi;
+        if (i > 0) ab_puts(b, ",");
+        ab_add(b, params[i].name.data, params[i].name.len);
+        for (bi = 0; bi < params[i].nbounds; bi++) {
+            ab_puts(b, bi == 0 ? ":" : "+");
+            ab_add(b, params[i].bounds[bi].name.data,
+                   params[i].bounds[bi].name.len);
+        }
+    }
+    ab_puts(b, "]");
+}
+
+static void ab_method_sig(ABuf *b, const FunctionDecl *m) {
+    size_t pi;
+    canon_typeref(&m->ret_type, b);
+    ab_puts(b, " ");
+    ab_add(b, m->name.data, m->name.len);
+    ab_generic_params(b, m->type_params, m->ntype_params);
+    ab_puts(b, "(");
+    for (pi = 0; pi < m->nparams; pi++) {
+        if (pi > 0) ab_puts(b, ",");
+        canon_typeref(&m->params[pi].type, b);
+    }
+    ab_puts(b, ")");
+}
+
 typedef struct ParsedUnit {
     char *rel;
     char *path;
@@ -872,16 +906,7 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             if (sd->origin != NULL) continue;
             memset(&b, 0, sizeof(b));
             ab_add(&b, sd->name.data, sd->name.len);
-            if (sd->ntype_params > 0) {
-                size_t gi;
-                ab_puts(&b, "[");
-                for (gi = 0; gi < sd->ntype_params; gi++) {
-                    if (gi > 0) ab_puts(&b, ",");
-                    ab_add(&b, sd->type_params[gi].data,
-                           sd->type_params[gi].len);
-                }
-                ab_puts(&b, "]");
-            }
+            ab_generic_params(&b, sd->type_params, sd->ntype_params);
             ab_puts(&b, " { ");
             for (fi = 0; fi < sd->nfields; fi++) {
                 if (fi > 0) ab_puts(&b, "; ");
@@ -918,16 +943,7 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             if (ed->origin != NULL) continue;
             memset(&b, 0, sizeof(b));
             ab_add(&b, ed->name.data, ed->name.len);
-            if (ed->ntype_params > 0) {
-                size_t gi;
-                ab_puts(&b, "[");
-                for (gi = 0; gi < ed->ntype_params; gi++) {
-                    if (gi > 0) ab_puts(&b, ",");
-                    ab_add(&b, ed->type_params[gi].data,
-                           ed->type_params[gi].len);
-                }
-                ab_puts(&b, "]");
-            }
+            ab_generic_params(&b, ed->type_params, ed->ntype_params);
             ab_puts(&b, " { ");
             for (vi = 0; vi < ed->nvariants; vi++) {
                 VariantDecl *vd = &ed->variants[vi];
@@ -1025,19 +1041,10 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             ABuf b;
             char *name;
             size_t pi;
-            if (fn->origin != NULL) continue;
+            if (fn->origin != NULL || fn->is_impl_method) continue;
             memset(&b, 0, sizeof(b));
             ab_add(&b, fn->name.data, fn->name.len);
-            if (fn->ntype_params > 0) {
-                size_t gi;
-                ab_puts(&b, "[");
-                for (gi = 0; gi < fn->ntype_params; gi++) {
-                    if (gi > 0) ab_puts(&b, ",");
-                    ab_add(&b, fn->type_params[gi].data,
-                           fn->type_params[gi].len);
-                }
-                ab_puts(&b, "]");
-            }
+            ab_generic_params(&b, fn->type_params, fn->ntype_params);
             ab_puts(&b, "(");
             for (pi = 0; pi < fn->nparams; pi++) {
                 if (pi > 0) ab_puts(&b, ", ");
@@ -1049,6 +1056,64 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             name = a_strndup(fn->name.data, fn->name.len);
             el_add(&exports, "fn", name, b.data != NULL ? b.data : "", "");
             free(name);
+            free(b.data);
+        }
+        for (k = 0; k < p->ntraits; k++) {
+            TraitDecl *td = p->traits[k];
+            ABuf b;
+            char *name;
+            size_t mi;
+            memset(&b, 0, sizeof(b));
+            ab_add(&b, td->name.data, td->name.len);
+            if (td->nsupertraits > 0) {
+                size_t si;
+                ab_puts(&b, " : ");
+                for (si = 0; si < td->nsupertraits; si++) {
+                    if (si > 0) ab_puts(&b, "+");
+                    ab_add(&b, td->supertraits[si].name.data,
+                           td->supertraits[si].name.len);
+                }
+            }
+            ab_puts(&b, " { ");
+            for (mi = 0; mi < td->nmethods; mi++) {
+                if (mi > 0) ab_puts(&b, "; ");
+                ab_method_sig(&b, td->methods[mi]);
+            }
+            ab_puts(&b, " }");
+            name = a_strndup(td->name.data, td->name.len);
+            el_add(&exports, "trait", name, b.data != NULL ? b.data : "",
+                   "");
+            free(name);
+            free(b.data);
+        }
+        for (k = 0; k < p->nimpls; k++) {
+            ImplDecl *im = p->impls[k];
+            ABuf b;
+            ABuf nb;
+            char *name;
+            size_t mi;
+            memset(&b, 0, sizeof(b));
+            memset(&nb, 0, sizeof(nb));
+            ab_puts(&b, "impl");
+            ab_generic_params(&b, im->type_params, im->ntype_params);
+            ab_puts(&b, " ");
+            ab_add(&b, im->trait_name.data, im->trait_name.len);
+            ab_puts(&b, " for ");
+            canon_typeref(&im->target, &b);
+            ab_puts(&b, " { ");
+            for (mi = 0; mi < im->nmethods; mi++) {
+                if (mi > 0) ab_puts(&b, "; ");
+                ab_method_sig(&b, im->methods[mi]);
+            }
+            ab_puts(&b, " }");
+            ab_add(&nb, im->trait_name.data, im->trait_name.len);
+            ab_puts(&nb, "_for_");
+            canon_typeref(&im->target, &nb);
+            name = a_strndup(nb.data != NULL ? nb.data : "", nb.len);
+            el_add(&exports, "impl", name, b.data != NULL ? b.data : "",
+                   "");
+            free(name);
+            free(nb.data);
             free(b.data);
         }
     }

@@ -467,6 +467,12 @@ static void lint_expr(LintCtx *x, Expr *e) {
             x->used[e->local_slot] = 1;
         }
         break;
+    case EX_METHOD_CALL:
+        lint_expr(x, e->u.method_call.receiver);
+        for (i = 0; i < e->u.method_call.nargs; i++) {
+            lint_expr(x, e->u.method_call.args[i]);
+        }
+        break;
     case EX_CALL:
         for (i = 0; i < e->u.call.nargs; i++) {
             lint_expr(x, e->u.call.args[i]);

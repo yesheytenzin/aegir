@@ -8,7 +8,7 @@
   '("import" "const" "struct" "enum" "extern" "if" "else" "while" "for"
     "loop" "do" "match" "return" "break" "continue" "spawn" "as" "mut"
     "requires" "ensures" "invariant" "decreases" "drop" "unchecked"
-    "goto")
+    "goto" "trait" "impl")
   "Aegir reserved keywords.")
 
 (defconst aegir-types

@@ -109,6 +109,12 @@ const char *diag_code_str(DiagCode code) {
     case E0359: return "E0359";
     case E0360: return "E0360";
     case E0361: return "E0361";
+    case E0362: return "E0362";
+    case E0363: return "E0363";
+    case E0364: return "E0364";
+    case E0365: return "E0365";
+    case E0366: return "E0366";
+    case E0367: return "E0367";
     }
     return "";
 }
@@ -192,6 +198,12 @@ const char *diag_base_message(DiagCode code) {
     case E0359: return "invalid function prototype";
     case E0360: return "invalid format specifier";
     case E0361: return "invalid goto statement";
+    case E0362: return "invalid trait declaration";
+    case E0363: return "unsatisfied trait bound";
+    case E0364: return "conflicting trait implementation";
+    case E0365: return "invalid trait implementation or method";
+    case E0366: return "unsupported trait or generic constraint form";
+    case E0367: return "recursive trait constraint";
     }
     return "";
 }

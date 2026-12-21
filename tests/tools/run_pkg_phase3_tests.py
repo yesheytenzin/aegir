@@ -308,6 +308,140 @@ def test_artifacts(td: pathlib.Path) -> None:
                   f"len={len(fixed)} vs {len(raw)}")
 
 
+def test_trait_interfaces_mono(td: pathlib.Path) -> None:
+    root = td / "traitpkg"
+    lib = make_path_pkg(root, "tlib", files={
+        "tlib.agr":
+            "trait Show {\n"
+            "    str show(Self v);\n"
+            "}\n"
+            "struct Box[T: Show] { T value; }\n"
+            "impl Show for i32 { str show(i32 v) { return \"i\"; } }\n"
+            "impl[T: Show] Show for Box[T] {\n"
+            "    str show(Box[T] b) { return b.value.show(); }\n"
+            "}\n"
+            "str box_show(Box[i32] b) { return b.show(); }\n"
+    })
+    app = root / "app"
+    write(app / "lang.toml",
+          'name = "app"\nversion = "0.1.0"\nentry = "main.agr"\n\n'
+          '[dependencies]\ntlib = { path = "../tlib" }\n')
+    write(app / "main.agr",
+          "import tlib;\n"
+          "i32 main() {\n"
+          "    Box[i32] b = Box[i32] { value: 1 };\n"
+          "    print_str(box_show(b)); print_nl();\n"
+          "    return 0;\n"
+          "}\n")
+    r = run([LANG, "build"], cwd=app)
+    check("trait_pkg_build", r.returncode == 0, r.stderr)
+    if r.returncode != 0:
+        return
+    check("trait_pkg_output",
+          run([str(app / "build/release/main")]).stdout == "i\n")
+    arts = artifact_files(app)
+
+    def tlib_ifaces(art_map):
+        out = set()
+        for k in art_map:
+            if k.startswith("interfaces/") and k.endswith(".iface"):
+                txt = (app / "build/release/artifacts" / k).read_text()
+                if "package tlib\n" in txt:
+                    out.add(txt)
+        return out
+
+    itexts = tlib_ifaces(arts)
+    check("trait_pkg_interface_file", len(itexts) == 1, str(len(itexts)))
+    itext = next(iter(itexts), "")
+    check("trait_pkg_interface_trait",
+          "export trait Show" in itext and "show(Self" in itext,
+          itext[:500])
+    check("trait_pkg_interface_impl",
+          "export impl" in itext and "Show for Box[T]" in itext
+          and "T:Show" in itext, itext[:500])
+    mono_dir = app / "build/release/artifacts/mono"
+    mono_before = sorted(p.name for p in mono_dir.glob("*.mono")) \
+        if mono_dir.is_dir() else []
+    check("trait_pkg_mono_instances", len(mono_before) >= 1,
+          str(mono_before))
+    app_ir_key = sorted(k for k in arts
+                        if k.startswith("packages/app/") and
+                        k.endswith(".ir"))
+    app_meta = sorted(k for k in arts
+                      if k.startswith("packages/app/") and
+                      k.endswith(".meta"))
+    before_meta = {k: (app / "build/release/artifacts" / k).read_text()
+                   for k in app_meta}
+    # Body-only edit to the trait impl keeps interfaces and dependent
+    # artifacts stable.
+    write(lib / "tlib.agr",
+          "trait Show {\n"
+          "    str show(Self v);\n"
+          "}\n"
+          "struct Box[T: Show] { T value; }\n"
+          "impl Show for i32 { str show(i32 v) { return \"i\"; } }\n"
+          "impl[T: Show] Show for Box[T] {\n"
+          "    str show(Box[T] b) { return b.value.show(); }\n"
+          "}\n"
+          "str box_show(Box[i32] b) { return b.show(); }\n"
+          "// body-only comment edit\n")
+    r = run([LANG, "update"], cwd=app)
+    r = run([LANG, "build"], cwd=app)
+    check("trait_pkg_body_edit_build", r.returncode == 0, r.stderr)
+    arts2 = artifact_files(app)
+    check("trait_pkg_interface_stable_body_edit",
+          tlib_ifaces(arts2) == {itext}, str(tlib_ifaces(arts2))[:300])
+    app_meta2 = sorted(k for k in arts2
+                       if k.startswith("packages/app/") and
+                       k.endswith(".meta"))
+    check("trait_pkg_dependent_interface_stable",
+          app_meta2 == app_meta and
+          all(before_meta.get(k) ==
+              (app / "build/release/artifacts" / k).read_text()
+              for k in app_meta2), str(app_meta2))
+    # Adding a required trait method changes the interface and invalidates
+    # the dependent artifact key/content.
+    write(lib / "tlib.agr",
+          "trait Show {\n"
+          "    str show(Self v);\n"
+          "    i32 code(Self v);\n"
+          "}\n"
+          "struct Box[T: Show] { T value; }\n"
+          "impl Show for i32 {\n"
+          "    str show(i32 v) { return \"i\"; }\n"
+          "    i32 code(i32 v) { return v; }\n"
+          "}\n"
+          "impl[T: Show] Show for Box[T] {\n"
+          "    str show(Box[T] b) { return b.value.show(); }\n"
+          "    i32 code(Box[T] b) { return b.value.code(); }\n"
+          "}\n"
+          "str box_show(Box[i32] b) { return b.show(); }\n")
+    r = run([LANG, "update"], cwd=app)
+    r = run([LANG, "build"], cwd=app)
+    check("trait_pkg_interface_change_build", r.returncode == 0, r.stderr)
+    arts3 = artifact_files(app)
+    itexts3 = tlib_ifaces(arts3)
+    itext3 = next((t for t in itexts3 if "code(Self" in t), "")
+    check("trait_pkg_interface_changed",
+          bool(itext3) and itext3 != itext, str(itexts3)[:400])
+    app_ir_key3 = sorted(k for k in arts3
+                         if k.startswith("packages/app/") and
+                         k.endswith(".ir"))
+    check("trait_pkg_dependent_invalidated",
+          app_ir_key3 != app_ir_key, f"{app_ir_key} vs {app_ir_key3}")
+    check("trait_pkg_output_after_change",
+          run([str(app / "build/release/main")]).stdout == "i\n")
+    # Deterministic clean rebuild with -j4.
+    shutil.rmtree(app / "build")
+    r = run([LANG, "build", "-j4"], cwd=app)
+    arts4 = artifact_files(app)
+    r2 = run([LANG, "build", "-j1"], cwd=app)
+    arts5 = artifact_files(app)
+    check("trait_pkg_rebuild_j4",
+          r.returncode == 0 and r2.returncode == 0 and arts4 == arts5,
+          r.stderr + r2.stderr)
+
+
 def test_parallel_determinism(td: pathlib.Path) -> None:
     root = td / "par"
     c = make_path_pkg(root, "c", files={"c.agr": "i32 c_val() { return 3; }\n"})
@@ -604,6 +738,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="aegir-p3-") as tdname:
         td = pathlib.Path(tdname)
         test_artifacts(td)
+        test_trait_interfaces_mono(td)
         test_parallel_determinism(td)
         test_git(td)
         test_registry(td)

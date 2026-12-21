@@ -29,8 +29,11 @@ Known production gaps from the M5 evaluation:
   prototypes (explicit atomic scalar globals and signature-only non-extern
   prototypes are accepted), reference fields/payloads and aggregate reference
   storage, refinement types, generic
-  concurrency payloads, async/M:N, and traits/interfaces
-  (compound/bitwise/shift assignment, integer bitwise/shift operators,
+  concurrency payloads, async/M:N, and associated types/higher-kinded
+  generics/generic traits/trait objects/inherent methods (static-dispatch
+  traits, implementations, bounds, supertraits, generic methods, and method
+  calls are accepted; compound/bitwise/shift assignment, integer bitwise/shift
+  operators,
   IEEE-754 `f32`/`f64`, `Result` `?`, `unchecked`, `@repr(c)`/C exports,
   RAII drop/guards, `loop`/`do ... while`/labeled control flow, `defer`,
   `for` loop contracts, match expressions/patterns/guards, `str`
@@ -144,8 +147,11 @@ optimizing the emitter or adding the large safety surface.
    items and policy decisions still needing maintainer sign-off before a
    future RFC: aggregate reference storage/partial moves/allocators; slice and
    raw-pointer syntax; exceptions/error combinators/conversions; pointer/
-   string/callback FFI and ownership transfer; trait/constraint syntax and
-   coherence; generic concurrency payloads, scoped threads, and async/M:N;
+   string/callback FFI and ownership transfer; associated types, higher-kinded
+   generics, generic traits, trait objects, and inherent methods (accepted
+   static-dispatch traits/impls/bounds/method calls are documented in
+   `spec/03-types.md` §03.22); generic concurrency payloads, scoped threads,
+   and async/M:N;
    module privacy, hosted registry, semver unions, and distributed caches;
    optional LLVM/PGO/LTO/direct-codegen flags and IR/SSA migration triggers.
    No deferred item is presented as accepted.
@@ -183,8 +189,13 @@ aggregate-cycle checks, `@repr(c)`/C exports/headers, RAII `MutexGuard`,
 match expressions/patterns/guards, string indexing/ordering comparisons and
 interpolation, module/block-scope constants, and explicit sequentially
 consistent atomic scalar module globals with signature-only non-extern
-prototypes are implemented and tested. Reference fields/payloads and aggregate reference
-storage, generic constraints/traits, pointer/string/callback FFI and ownership
+prototypes and static-dispatch generic constraints/traits (declarations,
+implementations with coherence/overlap rejection, bounds on structs/enums/
+functions/impls/methods, supertraits, generic implementations/methods, and
+static method calls; associated types, higher-kinded generics, generic traits,
+trait objects, and inherent methods remain deferred) are implemented and
+tested. Reference fields/payloads and aggregate reference
+storage, pointer/string/callback FFI and ownership
 transfer, generic concurrency payloads/scoped threads, and parts of the
 soundness/mutation campaign remain open.
 

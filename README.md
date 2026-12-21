@@ -122,7 +122,7 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   [`docs/reference/stdlib/`](docs/reference/stdlib/index.md), and executable
   doc examples. `os_channel_*` wrappers are deprecated in favor of `chan_*`
   (`W0200`, `lang fix --rule deprecated-item`) but remain accepted in M5.
-* **Diagnostics:** 76 compile codes (`E0000`–`E0361`), 14 traps
+* **Diagnostics:** 82 compile codes (`E0000`–`E0367`), 14 traps
   (`R0000`–`R0013`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
   registered in [`spec/diagnostics.md`](spec/diagnostics.md) with entries in
   [`docs/reference/errors.md`](docs/reference/errors.md). Bytecode/IR version
@@ -275,7 +275,10 @@ fields/payloads and aggregate reference
 storage, runtime-initialized/non-scalar mutable globals (explicit atomic
 scalar globals and signature-only non-extern prototypes are accepted),
 exceptions, refinement types, pointer/string/callback
-FFI, generic concurrency payloads/async/select, hosted registry
+FFI, associated types, higher-kinded generics, generic traits, trait
+objects/dynamic dispatch, inherent methods (static-dispatch traits,
+implementations, bounds, supertraits, generic methods, and method calls are
+accepted), generic concurrency payloads/async/select, hosted registry
 protocol/module privacy, **full-language self-hosting/host-compiler removal**
 (the M5 bootstrap subset compiler is real and fixpoint-verified; see
 `spec/bootstrap.md`), LLVM/direct native backends, and LTO/PGO remain explicitly

@@ -59,6 +59,7 @@ explicitly.
 | Semantic (labels/goto/loop forms/defer) | [E0354](#E0354) [E0355](#E0355) [E0357](#E0357) [E0361](#E0361) |
 | Semantic (globals/prototypes) | [E0358](#E0358) [E0359](#E0359) |
 | Semantic (interpolation format) | [E0360](#E0360) |
+| Semantic (traits/constraints) | [E0362](#E0362) [E0363](#E0363) [E0364](#E0364) [E0365](#E0365) [E0366](#E0366) [E0367](#E0367) |
 | Semantic (match extensions) | [E0356](#E0356) |
 | Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) |
 
@@ -3932,6 +3933,264 @@ i32 main() {
 Expected output: `42`.
 
 Spec: §20.2, §09.6, §17.2.
+
+
+### <a id="E0362"></a>E0362 — invalid trait declaration
+
+**Base message:** `invalid trait declaration`
+
+**Meaning:** a trait declaration or bound is malformed: an unknown trait in a
+supertrait list or generic/method bound; a duplicate supertrait or duplicate
+trait bound on one parameter; a trait method with a body or contract clauses;
+a trait method whose first parameter is not exactly by-value `Self`; or a
+bound list over 16 entries (`E0205`). Duplicate method/parameter names use
+`E0302`/`E0313`.
+
+**Trigger:** `trait Show { str show(i32 v); }` (first parameter is not
+`Self`, reported at the parameter type).
+
+```agr,expect_error=E0362
+trait Show { str show(i32 v); }
+i32 main() { return 0; }
+```
+
+**Fix:** declare a signature-only method whose first parameter is `Self` by
+value, list only declared traits with unique bounds, and keep at most 16
+bounds.
+
+```agr
+trait Show {
+    str show(Self v);
+}
+
+impl Show for i32 {
+    str show(i32 v) {
+        if (v == 7) { return "seven"; }
+        return "other";
+    }
+}
+
+i32 main() {
+    i32 x = 7;
+    print_str(x.show()); print_nl(); // expect: seven
+    return 0;
+}
+```
+
+Expected output: `seven`.
+
+Spec: §03.22, §06.16, §02.16.
+
+### <a id="E0363"></a>E0363 — unsatisfied trait bound
+
+**Base message:** `unsatisfied trait bound`
+
+**Meaning:** a concrete instantiation of a generic struct/enum/function/
+implementation/method supplies a type argument that does not implement a
+required trait bound (including supertraits), a generic implementation's
+target requires a bound not implied by its parameter bounds, a concrete
+implementation target lacks a supertrait implementation, or a method receiver
+matches a structural implementation whose bounds fail. Reported at the
+offending type argument start token, the method/call name, or the
+implementation trait name (for missing supertraits); bound resolution depth
+or cycles use `E0367`.
+
+**Trigger:** `f[i32](1)` with `str f[T: Show](T x)` but no `impl Show for
+i32`.
+
+```agr,expect_error=E0363
+trait Show { str show(Self v); }
+str describe[T: Show](T x) { return x.show(); }
+i32 main() { print_str(describe[i32](1)); print_nl(); return 0; }
+```
+
+**Fix:** implement every required trait (and supertrait) for the concrete
+type, or strengthen implementation parameter bounds so they imply the
+target's bounds.
+
+```agr
+trait Show { str show(Self v); }
+
+impl Show for i32 {
+    str show(i32 v) { return "int"; }
+}
+
+str describe[T: Show](T x) { return x.show(); }
+
+i32 main() {
+    print_str(describe[i32](1)); print_nl(); // expect: int
+    return 0;
+}
+```
+
+Expected output: `int`.
+
+Spec: §03.22, §06.16, §04.23.
+
+### <a id="E0364"></a>E0364 — conflicting trait implementation
+
+**Base message:** `conflicting trait implementation`
+
+**Meaning:** two implementations of the same trait have unifiable target
+types (duplicate, generic-vs-concrete, overlapping generic, or otherwise
+overlapping; coherence is checked by first-order unification with occurs
+checks), or trait method dispatch finds more than one applicable
+implementation carrying the method name for a concrete receiver. Reported at
+the second implementation's trait name token for coherence, or at the method
+name token for ambiguous dispatch.
+
+**Trigger:** two `impl Show for i32` declarations.
+
+```agr,expect_error=E0364
+trait Show { str show(Self v); }
+impl Show for i32 { str show(i32 v) { return "a"; } }
+impl Show for i32 { str show(i32 v) { return "b"; } }
+i32 main() { return 0; }
+```
+
+**Fix:** keep at most one non-overlapping implementation per trait/target and
+make method names unambiguous for a receiver type.
+
+```agr
+trait Show { str show(Self v); }
+
+impl Show for i32 { str show(i32 v) { return "i"; } }
+impl Show for bool { str show(bool b) { return "b"; } }
+
+i32 main() {
+    i32 x = 1;
+    print_str(x.show()); print_nl(); // expect: i
+    return 0;
+}
+```
+
+Expected output: `i`.
+
+Spec: §03.22, §06.16, §04.23.
+
+### <a id="E0365"></a>E0365 — invalid trait implementation or method
+
+**Base message:** `invalid trait implementation or method`
+
+**Meaning:** an implementation names an unknown trait; has an implementation
+method not declared by the trait; is missing a required trait method; has a
+method signature or method type-parameter bounds that do not match the trait
+method after `Self` substitution; has duplicate method/parameter names
+(`E0302`/`E0313`), uses a `;` prototype inside `impl`, has an implementation
+type parameter unused in the target, or a method call has no applicable
+implementation for the receiver or a receiver type mismatch. Reported at the
+trait identifier, implementation method name, unused type-parameter
+identifier, or call method identifier.
+
+**Trigger:** an `impl Show for i32` missing `show`.
+
+```agr,expect_error=E0365
+trait Show { str show(Self v); }
+impl Show for i32 { }
+i32 main() { return 0; }
+```
+
+**Fix:** implement exactly the trait's methods with matching signatures and
+only call methods provided by an implementation for the receiver type.
+
+```agr
+trait Show { str show(Self v); }
+
+impl Show for i32 {
+    str show(i32 v) { return "ok"; }
+}
+
+i32 main() {
+    i32 x = 1;
+    print_str(x.show()); print_nl(); // expect: ok
+    return 0;
+}
+```
+
+Expected output: `ok`.
+
+Spec: §03.22, §06.16, §04.23.
+
+### <a id="E0366"></a>E0366 — unsupported trait or generic constraint form
+
+**Base message:** `unsupported trait or generic constraint form`
+
+**Meaning:** an unsupported constraint/trait form is used: generic trait
+parameters or trait arguments/implementations (`trait T[U]`, `T: Tr[U]`,
+`impl Tr[U]`); associated type declarations (`type Item;` in a trait/impl) or
+projections (`Self::Item`); higher-kinded type applications (`T[U]`, a second
+non-array type-argument bracket, or `T` applied to type arguments when
+instantiated); a trait name used as a value type (trait objects); or a
+blanket implementation whose target is a bare type parameter. Reported at the
+offending token (`[`, `type`, `::`, application bracket, trait type token, or
+target token).
+
+**Trigger:** `trait It { type Item; bool next(Self s); }`.
+
+```agr,expect_error=E0366
+trait It { type Item; bool next(Self s); }
+i32 main() { return 0; }
+```
+
+**Fix:** use supported static traits without associated types, generic trait
+parameters/arguments, trait objects, blanket impls, or higher-kinded type
+applications.
+
+```agr
+trait Show { str show(Self v); }
+
+impl Show for i32 { str show(i32 v) { return "i"; } }
+
+i32 main() {
+    i32 x = 1;
+    print_str(x.show()); print_nl(); // expect: i
+    return 0;
+}
+```
+
+Expected output: `i`.
+
+Spec: §03.22, §06.16, §02.16.
+
+### <a id="E0367"></a>E0367 — recursive trait constraint
+
+**Base message:** `recursive trait constraint`
+
+**Meaning:** supertrait declarations form a cycle (reported at the supertrait
+identifier closing the cycle), or trait bound resolution repeats a
+`(trait, type)` constraint or exceeds the resolution depth (implementation
+matching depth 64 or target-bound validation depth 32).
+
+**Trigger:** mutually recursive supertraits `trait A: B {}` and `trait B: A
+{}`.
+
+```agr,expect_error=E0367
+trait A: B { }
+trait B: A { }
+i32 main() { return 0; }
+```
+
+**Fix:** remove the cycle so supertraits and implementation bounds resolve
+acyclically.
+
+```agr
+trait Eq { bool eq(Self a, Self b); }
+trait Ord: Eq { bool less(Self a, Self b); }
+
+impl Eq for i32 { bool eq(i32 a, i32 b) { return a == b; } }
+impl Ord for i32 { bool less(i32 a, i32 b) { return a < b; } }
+
+bool is_less[T: Ord](T a, T b) { return a.less(b); }
+
+i32 main() {
+    print_bool(is_less[i32](1, 2)); print_nl(); // expect: true
+    return 0;
+}
+```
+
+Expected output: `true`.
+
+Spec: §03.22, §06.16.
 
 ## See also
 
