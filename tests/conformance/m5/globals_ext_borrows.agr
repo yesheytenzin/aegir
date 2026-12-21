@@ -1,0 +1,25 @@
+// test: single-threaded global borrows and static reference globals
+// expect: 6
+// expect: 6
+// expect: 9
+// expect: 9
+// expect: 11
+// expect: 20
+i32 bump(&mut i32 p) { *p = *p + 1; return *p; }
+struct Box { i32 v; i32 w; }
+global x: i32 = 5;
+global y: i32 = 9;
+global box: Box = Box { v: 1, w: 20 };
+global ry: &i32 = &y;
+global rx: &mut Box = &mut box;
+i32 main() {
+    print_i32(bump(&mut x)); print_nl();
+    print_i32(x); print_nl();
+    &i32 view = ry;
+    print_i32(*view); print_nl();
+    print_i32(*ry); print_nl();
+    rx.v = rx.v + 10;
+    print_i32(rx.v); print_nl();
+    print_i32(rx.w); print_nl();
+    return 0;
+}

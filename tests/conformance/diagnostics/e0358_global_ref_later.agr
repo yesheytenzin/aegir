@@ -1,0 +1,5 @@
+// test: e0358_global_ref_later
+// expect-error: E0358
+global alias: &i32 = &target;
+global target: i32 = 1;
+i32 main() { return 0; }

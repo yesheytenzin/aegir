@@ -20,7 +20,7 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | `spec/08-errors.md` | phases, diagnostics, traps, exit codes, JSON | errors, CLI |
 | `spec/concurrency.md` §10 | threads/channels/mutex/atomics, Send/Share | language reference |
 | `spec/ffi.md` §11 | value-only `extern "C"`, ABI/layout/safety | language reference |
-| `spec/runtime.md` §12 | native pipeline, bytecode v8, optimizer, librt, timing, security | internals/pipeline, optimizer, abi |
+| `spec/runtime.md` §12 | native pipeline, bytecode v9, optimizer, librt, timing, security | internals/pipeline, optimizer, abi |
 | `spec/contracts.md` §13 | contracts, obligations, solvers, waivers, verify, traps | guide/tooling, errors |
 | `spec/modules.md` §14 | imports/resolution, prelude, module limits | guide/modules, internals/modules |
 | `spec/packages.md` §15 | manifest, lock, resolver, vendor/offline, cache | guide/modules, internals/packages |

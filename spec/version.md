@@ -15,10 +15,10 @@ and the normative compatibility rules are [`spec/compatibility.md`](compatibilit
 | Compiler/CLI version (`lang version`) | `aegir 0.6.0-m5` |
 | Milestone | M5 (maturity) |
 | Feature statuses in `spec/features.toml` | `accepted` (implemented in M5) or `deferred` (not in M5) |
-| Bytecode/IR version | `8` |
+| Bytecode/IR version | `9` |
 | Runtime ABI version | `5` |
 
-`lang version` MUST print exactly one line to standard output:
+`lang version` MUST print eyactly one line to standard output:
 
 ```text
 aegir 0.6.0-m5
@@ -85,10 +85,13 @@ Versions use `MAJOR.MINOR.PATCH-mN` for pre-1.0 milestone builds:
     equality, deterministic C emission, dual stdlib subset compilation, and
     parity tests. Full-language self-hosting remains deferred
     (`spec/bootstrap.md` §19).
-  * **Bytecode/IR is version 8** (v7 modules are rejected by the decoder;
-    the header adds `nglobals`, a globals table (`type` + canonical
-    initializer bits) is encoded, and `global_load`/`global_store` opcodes are
-    appended); runtime ABI is version **5**. Recompile stale artifacts.
+  * **Bytecode/IR is version 9** (v8 and older modules are rejected by the
+    decoder; the header adds hidden `init_index`/`fini_index`, the global
+    table records `type`/`flags`/canonical `init_bits`, `make_global_ref` is
+    appended, and hidden `__ag_init`/`__ag_fini` functions carry runtime
+    global initialization/cleanup); runtime ABI remains version **5**
+    (additive runtime helpers for global synchronization/float-bit atoms).
+    Recompile stale artifacts.
 * Within `0.6.0-m5`, implementations MUST conform exactly to this
   specification. Any divergence is an implementation bug and MUST be fixed in
   the implementation or, if the spec is defective, the spec must be amended
@@ -126,11 +129,12 @@ The deferred declarations feature accepts immutable module-scope and lexically
 scoped block-scope `const NAME: Type = expr;` declarations, the float vertical
 slice adds IEEE-754 `f32`/`f64` types, decimal float literals,
 arithmetic/comparison/cast semantics, FFI/layout support, and `print_f32`/
-`print_f64`; the restricted declarations slice accepts explicit atomic
-`bool`/integer module globals `global NAME: Type = const_expr;` and
-signature-only non-extern prototypes matching one definition (runtime-
-initialized/non-scalar globals, global borrows, and generic/contract
-prototypes remain deferred in `deferred.globals_ext`), the deferred loop-forms
+`print_f64`; the declarations slice accepts explicit module globals
+`global NAME: Type = expr;` (atomic scalar/float, runtime dependency-ordered
+initialization, synchronized non-scalar values, reverse-order drop cleanup,
+restricted single-thread borrows/reference aliases) and non-extern prototypes
+including generic templates and contract-bearing matching forms
+(completing the former `deferred.globals_ext` slice), the deferred loop-forms
 slice accepts `loop statement`, `do block while (condition);`, and loop labels
 with labeled `break`/`continue` on `while`/`for`/`loop`/`do`
 (`spec/05-statements.md` §05.8, §05.15–§05.16), the defer/for-contracts slice

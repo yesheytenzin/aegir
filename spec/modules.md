@@ -38,10 +38,12 @@ import collections::vec;
   exported/importable exactly like functions and types: any loaded module may
   reference any other module's constant/global by name, and there is no
   `pub`/visibility modifier; internal-only items are a naming convention
-  (prefix `_` or module prefix). Globals are initialized by their compile-time
-  constant initializer before `main`; their declaration order across modules is
-  not observable, and initializers cannot reference any mutable global
-  (§06.14). Block-scope constants
+  (prefix `_` or module prefix). Mutable globals are initialized before `main`:
+  pure bool/integer constants are installed statically, while all other
+  initializers run in deterministic dependency order (ties by combined
+  declaration/load order across modules) with self/cyclic dependencies and
+  reachable `spawn` rejected (`E0358`); hidden `__ag_init`/`__ag_fini`
+  functions run before `main` and after normal return (§06.14). Block-scope constants
   (§06.13) are local to their block/function and are never exported or part of
   a module interface; a block constant may reference imported module constants
   in its initializer.
@@ -85,7 +87,7 @@ simply disables the prelude (programs not using it still compile).
 ## §14.3 Module compilation, package artifacts, and cache keys
 
 Modules are compiled together into one typed program for a compilation unit
-(bytecode v8 module and native C translation unit). Within that unit every
+(bytecode v9 module and native C translation unit). Within that unit every
 module file is lexed and parsed once, deduplicated by canonical path; the
 stdlib and entry directories are resolved once per compilation rather than
 per import. A lexical or syntax error in any module is reported with that
@@ -95,7 +97,8 @@ program.
 Package builds add separate per-package compilation artifacts (§15.5):
 stable interface descriptors (exports/types/generic signatures/ABI/layout
 hashes, including module constant and global names, types, and initializer
-text so edits invalidate dependents), content-addressed normalized IR per
+text plus prototype signatures/contract clauses so edits invalidate
+dependents), content-addressed normalized IR per
 package keyed by
 compiler/IR/ABI/target/flags/features/source/dependency-interface hashes,
 and a monomorphization cache keyed by template source + concrete

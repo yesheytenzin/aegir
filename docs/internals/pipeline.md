@@ -1,7 +1,7 @@
 # Aegir M5 compiler pipeline
 
 This page explains how an M5 `.agr` source file (or package) becomes observable
-program behavior: the stages, module boundaries, IR/bytecode v8, native C
+program behavior: the stages, module boundaries, IR/bytecode v9, native C
 backend, runtime, toolkit, and caching. The normative details live in
 [`spec/runtime.md`](../../spec/runtime.md) §12,
 [`spec/modules.md`](../../spec/modules.md) §14,
@@ -58,12 +58,12 @@ tables are built with `memchr` and a single exact allocation (retaining
 BOM/CRLF/trailing-newline positions). Phase 3 item 3 still tracks parser/lexer
 throughput, arena/interner churn, and generic body-clone/typecheck caching.
 
-## IR, optimizer, bytecode v8
+## IR, optimizer, bytecode v9
 
 ```text
 typed AST
-  [ir/lower]   → BcModule v8 (type table incl. Option/Result/generic instances, globals table
-                 and array types, function name table, module/block constants folded to literals, globals,
+  [ir/lower]   → BcModule v9 (type table incl. Option/Result/generic instances, globals table/flags/init-fini indices
+                 and array types, function name table, module/block constants folded to literals, static/runtime globals,
                  line/column tables, contract check descriptors, extern decls,
                  string/buffer/array/layout metadata)
   [ir/optimize] → verified passes (small-function inlining, constant folding,
@@ -73,8 +73,8 @@ typed AST
   [ir/verify]  → module invariants: function/type indices, CFG targets,
                  abstract stack, local/field indices, string/type refs, call
                  arity/type signatures, extern/contract shapes
-  [ir/bytecode] → deterministic encoder/decoder/disassembler (`AGRM`, v8);
-                 decode is bounds-checked/total; disassembly `ir version 8`
+  [ir/bytecode] → deterministic encoder/decoder/disassembler (`AGRM`, v9);
+                 decode is bounds-checked/total; disassembly `ir version 9`
 ```
 
 `lang check` stops after sema. `lang run` builds/verifies the module and runs
@@ -135,7 +135,7 @@ primitives, threads/channels/mutex/atomics, and float/add IEEE helpers, and trap
 ## Tests and gates
 
 * `make unit` — host unit tests (including manifest/lock/SHA-256/LSP/frontend
-  helpers, bytecode v8, optimizer, solver).
+  helpers, bytecode v9, optimizer, solver).
 * `make spec-check` — feature/grammar/keyword/builtin/diagnostic/trap/warning
   budgets, docs anchors, deferred probes, docs-mode check.
 * `make CONFIG=<cfg> test` — spec-check, VM/reference/native parity, FFI,

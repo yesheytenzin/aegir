@@ -154,6 +154,7 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "str_from",
     "global_load",
     "global_store",
+    "make_global_ref",
 };
 
 const char *bc_op_name(BcOp op) {
@@ -165,6 +166,8 @@ const char *bc_op_name(BcOp op) {
 
 void bc_module_init(BcModule *mod) {
     memset(mod, 0, sizeof(*mod));
+    mod->init_index = UINT32_MAX;
+    mod->fini_index = UINT32_MAX;
 }
 
 void bc_buffer_free(BcBuffer *buf) {
@@ -318,12 +321,21 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             goto fail;
         }
     }
+    if ((mod->init_index != UINT32_MAX &&
+         mod->init_index >= mod->nfuncs) ||
+        (mod->fini_index != UINT32_MAX &&
+         mod->fini_index >= mod->nfuncs)) {
+        *err = "invalid hidden function index";
+        goto fail;
+    }
     if (!enc_u32(&b, BC_VERSION, err) ||
         !enc_u32(&b, mod->nstrings, err) ||
         !enc_u32(&b, mod->nfuncs, err) ||
         !enc_u32(&b, mod->main_index, err) ||
         !enc_u32(&b, mod->ntypes, err) ||
-        !enc_u32(&b, mod->nglobals, err)) {
+        !enc_u32(&b, mod->nglobals, err) ||
+        !enc_u32(&b, mod->init_index, err) ||
+        !enc_u32(&b, mod->fini_index, err)) {
         goto fail;
     }
 
@@ -427,8 +439,38 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             goto fail;
         }
         gk = (TypeKind)mod->types[g->type].kind;
-        if (!(gk == TY_BOOL || typekind_is_integer(gk))) {
-            *err = "global type must be bool or integer";
+        if (gk == TY_VOID || gk == TY_THREAD || gk == TY_BUF) {
+            *err = "invalid global storage type";
+            goto fail;
+        }
+        if ((gk == TY_REF_SHARED || gk == TY_REF_MUT) &&
+            (mod->types[g->type].base == TID_VOID ||
+             mod->types[g->type].base >= mod->ntypes)) {
+            *err = "invalid reference global type";
+            goto fail;
+        }
+        if ((g->flags & ~(BC_GLOBAL_ATOMIC | BC_GLOBAL_STATIC |
+                          BC_GLOBAL_DROP)) != 0) {
+            *err = "invalid global flags";
+            goto fail;
+        }
+        if ((g->flags & BC_GLOBAL_ATOMIC) != 0 &&
+            !(gk == TY_BOOL || typekind_is_integer(gk) ||
+              typekind_is_float(gk))) {
+            *err = "atomic global flag requires scalar storage";
+            goto fail;
+        }
+        if ((g->flags & BC_GLOBAL_STATIC) != 0 &&
+            !(gk == TY_BOOL || typekind_is_integer(gk))) {
+            *err = "static global flag requires bool/integer storage";
+            goto fail;
+        }
+        if ((g->flags & BC_GLOBAL_STATIC) == 0 && g->init_bits != 0) {
+            *err = "runtime global has static initializer";
+            goto fail;
+        }
+        if ((g->flags & BC_GLOBAL_DROP) != 0 && gk != TY_STRUCT) {
+            *err = "drop global flag requires struct storage";
             goto fail;
         }
         if ((gk == TY_BOOL && g->init_bits > 1u) ||
@@ -436,7 +478,8 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             *err = "global initializer out of range";
             goto fail;
         }
-        if (!enc_u32(&b, (uint32_t)g->type, err)) {
+        if (!enc_u32(&b, (uint32_t)g->type, err) ||
+            !enc_u32(&b, g->flags, err)) {
             goto fail;
         }
         {
@@ -585,7 +628,9 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
         !dec_u32(&b, &out->nfuncs, err) ||
         !dec_u32(&b, &out->main_index, err) ||
         !dec_u32(&b, &out->ntypes, err) ||
-        !dec_u32(&b, &out->nglobals, err)) {
+        !dec_u32(&b, &out->nglobals, err) ||
+        !dec_u32(&b, &out->init_index, err) ||
+        !dec_u32(&b, &out->fini_index, err)) {
         goto fail;
     }
 
@@ -603,7 +648,7 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             *err = "function count exceeds input";
             goto fail;
         }
-        if ((size_t)out->nglobals > rem / 12u) {
+        if ((size_t)out->nglobals > rem / 16u) {
             *err = "global count exceeds input";
             goto fail;
         }
@@ -766,7 +811,7 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
     if (out->nglobals > 0) {
         size_t bytes = 0;
         const uint8_t *gdata = NULL;
-        if (util_mul_overflow((size_t)out->nglobals, 12u, &bytes) ||
+        if (util_mul_overflow((size_t)out->nglobals, 16u, &bytes) ||
             !dec_bytes(&b, bytes, &gdata, err)) {
             if (*err == NULL) {
                 *err = "global table size overflow";
@@ -780,15 +825,29 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             goto fail;
         }
         for (i = 0; i < out->nglobals; i++) {
-            uint32_t gty = get_u32(gdata + (size_t)i * 12u);
-            uint64_t gbits = get_u64(gdata + (size_t)i * 12u + 4u);
+            const uint8_t *rec = gdata + (size_t)i * 16u;
+            uint32_t gty = get_u32(rec);
+            uint32_t gflags = get_u32(rec + 4u);
+            uint64_t gbits = get_u64(rec + 8u);
             TypeKind gk;
             if ((size_t)gty >= (size_t)out->ntypes) {
                 *err = "global type out of range";
                 goto fail;
             }
             gk = (TypeKind)out->types[gty].kind;
-            if (!(gk == TY_BOOL || typekind_is_integer(gk)) ||
+            if (gk == TY_VOID || gk == TY_THREAD || gk == TY_BUF ||
+                (gflags & ~(BC_GLOBAL_ATOMIC | BC_GLOBAL_STATIC |
+                            BC_GLOBAL_DROP)) != 0) {
+                *err = "invalid global record";
+                goto fail;
+            }
+            if (((gflags & BC_GLOBAL_ATOMIC) != 0 &&
+                 !(gk == TY_BOOL || typekind_is_integer(gk) ||
+                   typekind_is_float(gk))) ||
+                ((gflags & BC_GLOBAL_STATIC) != 0 &&
+                 !(gk == TY_BOOL || typekind_is_integer(gk))) ||
+                ((gflags & BC_GLOBAL_STATIC) == 0 && gbits != 0) ||
+                ((gflags & BC_GLOBAL_DROP) != 0 && gk != TY_STRUCT) ||
                 (gk == TY_BOOL && gbits > 1u) ||
                 ((gk == TY_I32 || gk == TY_U32) &&
                  gbits > UINT32_MAX)) {
@@ -796,6 +855,7 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
                 goto fail;
             }
             out->globals[i].type = (TypeId)gty;
+            out->globals[i].flags = gflags;
             out->globals[i].init_bits = gbits;
         }
     }

@@ -145,10 +145,12 @@ patterns), string indexing/ordering (`E0344`/`E0314` subset-only), `$"..."` inte
 statements and loop labels/labeled jumps (`loop`/`do` keywords are lexed and
 rejected subset-only with `E0201`), `defer` statements and `for` loop contracts
 (host-only; bootstrap rejects them), runtime-initialized/non-scalar mutable
-globals, generic/contract-bearing prototypes, and static traits/impls/bounds/
-method calls (`trait`/`impl`, `Self` methods, coherence, E0362–E0367; host-only
-and rejected by the subset; explicit atomic scalar globals and non-extern
-prototypes are also host-only), valid
+globals (including runtime initialization, scalar/float/str/handle/aggregate/
+array/reference storage, drop cleanup, restricted single-thread borrows and
+reference aliases), generic/contract-bearing prototypes, static
+traits/impls/bounds/method calls (`trait`/`impl`, `Self` methods, coherence,
+E0362–E0367; host-only and rejected by the subset; all mutable globals and
+non-extern prototypes are host-only), valid
 `@repr(c)` attribute acceptance (validation parity implemented, valid
 attributes rejected subset-only with `E0351`), `goto`/general statement labels
 (host-only; the bootstrap lexer reserves `goto` and the parser rejects

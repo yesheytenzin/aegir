@@ -1,0 +1,10 @@
+// test: e0358_global_init_spawn
+// expect-error: E0358
+void worker() {}
+i32 setup() {
+    Thread t = spawn worker();
+    join(t);
+    return 1;
+}
+global value: i32 = setup();
+i32 main() { return 0; }

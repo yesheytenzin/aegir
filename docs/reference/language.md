@@ -238,32 +238,52 @@ i32 main() {
 ## Globals and prototypes
 
 * **Mutable module globals:** `global NAME: Type = expr;` at top level declares
-  sequentially consistently atomic scalar storage. `Type` must be `bool`,
-  `i32`, `i64`, `u32`, or `u64` (`E0358` otherwise; `void` `E0319`, reference
-  `E0327`, unknown `E0303`). The initializer must be a compile-time constant
-  expression of that type (same rules as `const`, including module constants
-  in any order); calls, locals, and **any global reference** in an initializer
-  are `E0358`, literal range `E0317`, type mismatch `E0304`, compile-time
-  arithmetic traps `E0358`. Initial values are installed before `main`; there
-  is no runtime initializer code/ordering. Reads, assignments, and compound
-  assignment steps are sequentially consistent atomic operations, so
-  concurrent `spawn` workers cannot data-race a global (compound assignment
-  is separate load/store steps, not atomic RMW). Globals share the flat
-  top-level value namespace and cross-module visibility (duplicates/builtin
-  collisions `E0302`); locals/block constants may shadow them; borrowing a
-  global is `E0405`, contract references `E0333`, and using a global in a
-  constant initializer `E0352`.
-* **Non-extern prototypes:** `Type name(params);` at top level (optional
-  signature declaration; `i32 f();`). Prototypes share the function/value
-  namespace, must be non-generic and contract-free (`E0359` at the name), and
-  each must match exactly one body-defined function of the same name with
-  identical return type, parameter count, and parameter types (names may
-  differ; definition may precede or follow; missing/mismatched definition is
-  `E0359` at the prototype name). One prototype + one matching definition is
-  allowed; other same-name duplicates are `E0302`. Prototypes emit no runtime
-  code/bytecode; calls and `spawn` resolve the definition. Runtime-initialized
-  or non-scalar globals, global borrows, and generic/contract prototypes remain
-  deferred (`deferred.globals_ext`).
+  synchronized mutable storage. Supported types are atomic scalars
+  `bool`/`i32`/`i64`/`u32`/`u64`/`f32`/`f64`, and synchronized values `str`,
+  `chan`, `mutex`, `atomic`, Copy arrays, Send structs/enums, and restricted
+  references (`E0358` for unsupported/non-Send types; `void` `E0319`,
+  unknown `E0303`). Pure compile-time `bool`/integer constant initializers are
+  folded statically with `const` rules (compile-time traps `E0358`); all other
+  initializers (including floats/strings/aggregates/handles/references and
+  runtime scalar expressions) run before `main` in deterministic dependency
+  order (direct and transitive mutable-global references; ties by combined
+  declaration order). Self-references/cycles and `spawn` in reachable
+  initializers are `E0358`; type mismatches `E0304`, literal ranges `E0317`/
+  `E0353`. Non-Copy aggregate globals cannot be moved out by value (`E0401`);
+  field/index reads, field/index/whole assignment, compound numeric updates,
+  and whole-global replacement are supported. Drop-managed struct globals run
+  their destructor once on replacement and in reverse initialization order on
+  normal exit (single-threaded programs only). Atomic scalar cells use
+  sequentially consistent load/store; non-scalar cells copy under a runtime
+  process-wide lock (compound/field steps are not atomic RMW). Programs with
+  `spawn` reject reference globals, drop-managed globals (`E0358`), and global
+  borrows (`E0405`). Globals share the flat top-level value namespace
+  (duplicates/builtin collisions `E0302`); locals/block constants shadow them;
+  contract references are `E0333`.
+* **Global borrows and reference globals (single-threaded):** `&g`/`&mut g`
+  may temporarily borrow a mutable non-reference global in a call argument or
+  expression in programs without `spawn`, with the same borrow conflict rules
+  as locals (`E0402`/`E0403`); binding a borrow of a global into a reference
+  local is `E0408`, and returning a global reference is `E0408`.
+  `global r: &T = &g;` / `&mut T = &mut g;` creates a static alias to an
+  earlier-declared global of exact non-reference type; multiple shared aliases
+  are allowed, `&mut` is exclusive, direct uses of the aliased target are
+  `E0402`, and `r` supports `*r`, `r.field`, field assignment for `&mut`, and
+  reference-parameter passing. Reference-global bindings are not assignable
+  (`E0406`).
+* **Non-extern prototypes:** `Type name(params);` at top level shares the
+  function/value namespace and must match exactly one body-defined function
+  (or generic template). Non-generic signatures match by resolved types;
+  generic prototypes match a generic template with the same type-parameter
+  count and positionally alpha-equivalent return/parameter types. Prototype
+  `requires`/`ensures` clauses (allowed on non-generic and generic prototypes)
+  must each structurally match a distinct same-kind clause on the definition
+  (parameter/type-parameter names may differ; definition may have extra
+  clauses). Missing/mismatched definitions or unmatched clauses are `E0359`;
+  duplicates/genericity mismatches with other declarations follow `E0302`
+  (`E0359` when the prototype is left unmatched). Prototypes emit no runtime
+  code/bytecode; calls and `spawn` resolve the definition. Package interfaces
+  include prototype signatures and contract source text.
 
 ## Expressions
 
@@ -551,9 +571,10 @@ These additions extend M5 without changing existing programs:
   dropping the move-only guard unlocks the mutex (`stdlib/sync`).
 
 Module and block constants (`const NAME: Type = expr;`) are described above
-under Constants; mutable module globals and non-extern function prototypes
-are described under Globals and prototypes. Runtime-initialized/non-scalar
-globals, global borrows, and generic/contract prototypes remain deferred.
+under Constants; mutable module globals (runtime initialization, non-scalar
+storage, restricted borrows/reference aliases, drop cleanup) and non-extern
+prototypes (generic and contract-bearing matching) are described under
+Globals and prototypes.
 
 ## Float additions
 

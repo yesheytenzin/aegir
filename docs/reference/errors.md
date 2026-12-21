@@ -2213,7 +2213,7 @@ Expected output:
 
 **Meaning:** the operand of `&`/`&mut` is not exactly a local variable
 identifier, the target variable itself has a reference type, or the target is
-a constant or mutable module `global` (globals have no addressable borrow).
+a constant; a reference global; a global already statically aliased by a reference global; or any global in a program containing `spawn`. In single-threaded programs `&g`/`&mut g` may temporarily borrow a mutable non-reference global (§06.14).
 Reported at the `&` token (unresolved names use `E0301`/`E0316`). Spec: §04.5,
 §07.2, §06.14.
 
@@ -3665,53 +3665,62 @@ Spec: §02.14, §05.17.
 **Base message:** `invalid global declaration or use`
 
 **Meaning:** a mutable module-scope global declaration
-`global NAME: Type = expr;` (`§06.14`) has an unsupported type, a
-non-constant initializer, or a compile-time constant trap:
+`global NAME: Type = expr;` (`§06.14`) violates the storage, alias,
+initialization, or concurrency rules:
 
-* the declared type must be `bool`, `i32`, `i64`, `u32`, or `u64`; `void` is
-  `E0319`, a reference type is `E0327`, an unknown type is `E0303`, and any
-  other resolved type (including `str`, floats, structs/enums, arrays, or
-  handles) is rejected here;
-* the initializer must be a compile-time constant expression using the same
-  rules as module constants (`§04.21`); calls, field/index/array/struct/enum
-  accesses, borrows, dereference, `?`, `spawn`, and local/parameter references
-  are rejected, and **every reference to a mutable global** (itself, an
-  earlier global, or a later global) is rejected because globals are runtime
-  mutable storage and initialization is static;
-* signed overflow, division/modulo by zero, out-of-range shifts, or literal
-  range errors in the initializer are compile-time errors (`E0317` for literal
-  range).
+* the declared type must be atomic scalar `bool`/`i32`/`i64`/`u32`/`u64`/
+  `f32`/`f64`, or synchronized `str`/`chan`/`mutex`/`atomic`/Copy array/Send
+  struct or enum/reference storage. `void` is `E0319`, unknown names `E0303`,
+  non-Send types (`buf`, `Thread`, non-Send aggregates) and references or
+  drop-managed structs in programs containing `spawn` are rejected here;
+* a reference global (`&T`/`&mut T`) must initialize from a direct borrow of an
+  earlier-declared mutable global of the exact non-reference inner type and
+  matching mutability; multiple shared aliases are allowed, `&mut` requires
+  exclusivity, and direct uses of an aliased target global are `E0402`;
+* a static bool/integer pure-constant initializer that traps at compile time
+  (signed overflow, division/modulo by zero, invalid signed shift, `min / -1`)
+  reports here at the operator; type mismatch is `E0304`, literal range
+  `E0317`/`E0353`;
+* runtime initializers may not contain or transitively call `spawn`; a
+  self-reference or cyclic mutable-global dependency in runtime initialization
+  order reports here (self-reference at the referencing identifier; cycles at
+  the first remaining global).
 
-Globals are installed before `main` by static initialization (no runtime
-top-level code or ordering between globals). All reads, assignments, and
-compound assignments are sequentially consistent atomic accesses on the
-scalar storage; duplicate names (`E0302`), initializer type mismatches
-(`E0304`), borrows (`E0405`), and contract references (`E0333`) use their
-existing codes.
+Globals are initialized before `main` in deterministic dependency order
+(pure bool/integer constants statically; all other initializers in the hidden
+`__ag_init` function, ties broken by combined declaration order). On normal
+`main` return, drop-managed globals are destroyed in reverse initialization
+order in `__ag_fini`. Duplicate names (`E0302`), initializer type mismatches
+(`E0304`), borrow conflicts (`E0402`/`E0403`), global-borrow restrictions
+(`E0405`/`E0408`), and contract references (`E0333`) use their existing
+codes.
 
 **When it fires:** during semantic checking of top-level `global`
-declarations.
+declarations, reference-alias setup, runtime initializer checking, and the
+post-body dependency pass.
 
 **Trigger:**
 
 ```agr,expect_error=E0358
-global ratio: f32 = 1.0;
+global x: buf = buf_new();
 i32 main() { return 0; }
 ```
 
-**Fix:** use a supported bool/integer type and a constant initializer.
+**Fix:** use supported storage and satisfy single-thread/reference and
+acyclic initialization rules.
 
 ```agr
 global counter: i32 = 10;
+global label: str = "count";
+global step: i32 = 2;
 
 i32 bump() {
-    counter += 1;
+    counter += step;
     return counter;
 }
 
 i32 main() {
-    counter = 4;
-    print_i32(bump()); print_nl(); // expect: 5
+    print_str(label); print_str(": "); print_i32(bump()); print_nl(); // expect: count: 12
     return 0;
 }
 ```
@@ -3719,7 +3728,7 @@ i32 main() {
 Expected output:
 
 ```text
-5
+count: 12
 ```
 
 Spec: §06.14, §04.21, §03.19, §10.3.
@@ -3730,13 +3739,16 @@ Spec: §06.14, §04.21, §03.19, §10.3.
 **Base message:** `invalid function prototype`
 
 **Meaning:** a non-extern function prototype `Type name(params);` (§06.15)
-has no matching body-defined function in the program, its resolved return type
-or parameter types/count differ from the definition, or it carries generic
-parameters or contract clauses (prototypes are signature-only, non-generic,
-and contract-free; put contracts on the definition). Reported at the prototype
-name identifier. Duplicate prototypes or duplicate definitions share `E0302`;
-a prototype and one definition may share a name only when their signatures
-match.
+has no matching body-defined function in the program, its resolved return
+type or parameter types/count differ from the definition (or for a generic
+prototype its generic type-parameter count or return/parameter types are not
+positionally alpha-equivalent to a generic definition template), or one of its
+`requires`/`ensures` clauses does not structurally match a distinct clause of
+the same kind on the definition. Reported at the prototype name identifier.
+Generic and contract-bearing prototypes are supported; parameter/type-
+parameter names may differ between prototype and definition. Duplicate
+prototypes or duplicate definitions use `E0302`; a prototype paired with an
+extern/export/drop/const/global of the same name is `E0302`.
 
 **When it fires:** during signature checking and prototype matching before
 function bodies are checked.
@@ -3748,14 +3760,14 @@ i32 add(i32 a, i32 b);
 i32 main() { return 0; }
 ```
 
-**Fix:** provide exactly one matching definition with the same return and
-parameter types.
+**Fix:** provide exactly one matching definition (generic template for a
+generic prototype) with the same/alpha-equivalent signature and matching
+contract clauses.
 
 ```agr
-i32 add(i32 a, i32 b);
-
-i32 add(i32 a, i32 b) {
-    return a + b;
+i32 add(i32 a, i32 b) requires a >= 0;;
+i32 add(i32 x, i32 y) requires x >= 0; ensures result == x + y; {
+    return x + y;
 }
 
 i32 main() {

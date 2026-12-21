@@ -1,0 +1,6 @@
+// test: e0358_global_cycle
+// expect-error: E0358
+global first: i32 = second + 1;
+global second: i32 = third + 1;
+global third: i32 = first + 1;
+i32 main() { return 0; }

@@ -242,9 +242,12 @@ traps in threads preserve process-wide exit/output behavior.
   async/M:N remains an opt-in library/feature.
 * **Closures capturing caller locals** — rejected: creates lifetime/escape and
   Send complexity; spawned functions receive only evaluated, moved arguments.
-* **Shared mutable globals protected by locks** — rejected: mutable globals
-  are deferred/absent; communication is through synchronized handles or moved
-  values.
+* **Unrestricted shared mutable state** — rejected: communication is through
+  synchronized handles, moved values, or explicit module globals (§06.14)
+  whose scalar atoms use sequentially consistent accesses and whose
+  non-scalar cells copy under an internal runtime lock; borrowing globals,
+  reference globals, and drop-managed globals are restricted to
+  single-threaded programs so no implicit shared alias escapes synchronously.
 * **Generic payloads now** — deferred: `i64`-only channels/atomics and raw
   mutexes are simple and cover the current stdlib; generic payloads need
   Copy/move/drop and monomorphization-interface decisions.

@@ -1,0 +1,21 @@
+// test: optimizer preserves runtime globals, references, and cleanup order
+// expect: 5
+// expect: 10
+// expect: 8
+// expect: done
+// expect: drop 1
+i32 bump(&mut i32 p) { *p = *p + 1; return *p; }
+struct Token { i32 v; }
+drop Token { print_str("drop "); print_i32(self.v); print_nl(); }
+global x: i32 = 5;
+global r: &mut i32 = &mut x;
+global y: i32 = 7;
+global t: Token = Token { v: 1 };
+i32 main() {
+    print_i32(*r); print_nl();
+    *r += 5;
+    print_i32(*r); print_nl();
+    print_i32(bump(&mut y)); print_nl();
+    print_str("done"); print_nl();
+    return 0;
+}

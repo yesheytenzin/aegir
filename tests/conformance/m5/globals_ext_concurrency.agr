@@ -1,0 +1,47 @@
+// test: synchronized scalar and aggregate globals across spawned workers with explicit locking
+// expect: 3
+// expect: 5
+// expect: 6
+// expect: 1.5
+// expect: 4
+// expect: one
+// expect: 3
+struct Point { i32 x; i32 y; }
+global mu: mutex = mutex_create();
+global p: Point = Point { x: 0, y: 0 };
+global a: i32[2] = [0, 0];
+global f: f32 = 0.0;
+global n: i32 = 0;
+global s: str = "init";
+void w1() {
+    mutex_lock(mu);
+    p.x = 1;
+    a[0] = 5;
+    mutex_unlock(mu);
+    n = 3;
+    s = "one";
+    f = 1.5;
+}
+void w2() {
+    mutex_lock(mu);
+    p.y = 2;
+    a[1] = 6;
+    mutex_unlock(mu);
+}
+void w3() { n += 1; }
+i32 main() {
+    Thread t1 = spawn w1();
+    Thread t2 = spawn w2();
+    join(t1);
+    join(t2);
+    print_i32(p.x + p.y); print_nl();
+    print_i32(a[0]); print_nl();
+    print_i32(a[1]); print_nl();
+    print_f32(f); print_nl();
+    Thread t3 = spawn w3();
+    join(t3);
+    print_i32(n); print_nl();
+    print_str(s); print_nl();
+    print_i32(p.x + p.y); print_nl();
+    return 0;
+}

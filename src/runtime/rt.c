@@ -747,6 +747,62 @@ void rt_mutex_unlock(RtMutex *m) {
     }
 }
 
+static pthread_mutex_t rt_global_mu = PTHREAD_MUTEX_INITIALIZER;
+
+void rt_global_lock(void) {
+    if (pthread_mutex_lock(&rt_global_mu) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "global lock failed");
+    }
+}
+
+void rt_global_unlock(void) {
+    if (pthread_mutex_unlock(&rt_global_mu) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "global unlock failed");
+    }
+}
+
+float rt_atomic_load_f32(const float *ptr) {
+    uint32_t bits = 0;
+    float value;
+    if (ptr == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null float global");
+    }
+    __atomic_load((const uint32_t *)(const void *)ptr, &bits,
+                  __ATOMIC_SEQ_CST);
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+void rt_atomic_store_f32(float *ptr, float value) {
+    uint32_t bits;
+    if (ptr == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null float global");
+    }
+    memcpy(&bits, &value, sizeof(bits));
+    __atomic_store((uint32_t *)(void *)ptr, &bits, __ATOMIC_SEQ_CST);
+}
+
+double rt_atomic_load_f64(const double *ptr) {
+    uint64_t bits = 0;
+    double value;
+    if (ptr == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null float global");
+    }
+    __atomic_load((const uint64_t *)(const void *)ptr, &bits,
+                  __ATOMIC_SEQ_CST);
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+void rt_atomic_store_f64(double *ptr, double value) {
+    uint64_t bits;
+    if (ptr == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "null float global");
+    }
+    memcpy(&bits, &value, sizeof(bits));
+    __atomic_store((uint64_t *)(void *)ptr, &bits, __ATOMIC_SEQ_CST);
+}
+
 struct RtAtomic {
     uint64_t v;
 };

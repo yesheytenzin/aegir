@@ -1,0 +1,19 @@
+// test: generic and contract-bearing prototypes matching definitions
+// expect: 7
+// expect: ok
+// expect: 3
+// expect: 5
+T keep[T](T x) requires true;;
+U keep[U](U value) requires true; { return value; }
+i32 absval(i32 x) requires x >= (0 - 5); ensures result >= 0;;
+i32 absval(i32 y) requires y >= (0 - 5); ensures result >= 0; ensures result >= y; {
+    if (y < 0) { return 0 - y; }
+    return y;
+}
+i32 main() {
+    print_i32(keep[i32](7)); print_nl();
+    print_str(keep[str]("ok")); print_nl();
+    print_i32(absval(-3)); print_nl();
+    print_i32(absval(5)); print_nl();
+    return 0;
+}

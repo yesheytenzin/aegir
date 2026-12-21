@@ -1,0 +1,8 @@
+// test: e0402_global_ref_target
+// expect-error: E0402
+global value: i32 = 1;
+global alias: &i32 = &value;
+i32 main() {
+    print_i32(value);
+    return 0;
+}

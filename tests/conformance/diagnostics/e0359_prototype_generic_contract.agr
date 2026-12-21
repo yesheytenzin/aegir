@@ -1,0 +1,5 @@
+// test: e0359_prototype_generic_contract
+// expect-error: E0359
+T keep[T](T x) requires true;;
+T keep[U](U value) requires false; { return value; }
+i32 main() { return 0; }

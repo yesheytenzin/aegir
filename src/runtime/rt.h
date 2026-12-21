@@ -604,6 +604,16 @@ RtMutex *rt_mutex_create(void);
 void rt_mutex_lock(RtMutex *mutex);
 void rt_mutex_unlock(RtMutex *mutex);
 
+/* Module-global synchronization helpers used by generated C for non-scalar
+ * mutable globals (a single process-wide lock serializes complete cell copies)
+ * and sequentially consistent float/double atomic cells. */
+void rt_global_lock(void);
+void rt_global_unlock(void);
+float rt_atomic_load_f32(const float *ptr);
+void rt_atomic_store_f32(float *ptr, float value);
+double rt_atomic_load_f64(const double *ptr);
+void rt_atomic_store_f64(double *ptr, double value);
+
 RtAtomic *rt_atomic_create(int64_t initial);
 int64_t rt_atomic_load(RtAtomic *atomic);
 void rt_atomic_store(RtAtomic *atomic, int64_t value);

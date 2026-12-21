@@ -1,4 +1,4 @@
 // test: e0358_global_type
 // expect-error: E0358
-global x: str = "x";
+global x: buf = buf_new();
 i32 main() { return 0; }

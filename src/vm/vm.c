@@ -1,6 +1,7 @@
 #include "vm/vm.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -70,7 +71,10 @@ typedef struct Frame {
 typedef struct VmModuleRef {
     atomic_uint refs;
     BcModule mod;
-    _Atomic uint64_t *global_bits;
+    Value *global_vals;
+    Agg *global_aggs;
+    pthread_mutex_t global_lock;
+    bool global_lock_init;
 } VmModuleRef;
 
 typedef struct VmState {
@@ -130,8 +134,17 @@ static void vm_module_release(VmModuleRef *ref) {
         return;
     }
     if (atomic_fetch_sub(&ref->refs, 1u) == 1u) {
+        Agg *ag = ref->global_aggs;
         bc_module_destroy(&ref->mod);
-        free(ref->global_bits);
+        free(ref->global_vals);
+        while (ag != NULL) {
+            Agg *next = ag->next;
+            free(ag);
+            ag = next;
+        }
+        if (ref->global_lock_init) {
+            pthread_mutex_destroy(&ref->global_lock);
+        }
         free(ref);
     }
 }
@@ -162,19 +175,45 @@ static VmModuleRef *vm_module_clone(const BcModule *src, TrapCode *trap) {
         return NULL;
     }
     bc_buffer_free(&buf);
+    if (pthread_mutex_init(&ref->global_lock, NULL) != 0) {
+        bc_module_destroy(&ref->mod);
+        free(ref);
+        *trap = VM_TRAP_R0000;
+        return NULL;
+    }
+    ref->global_lock_init = true;
     if (ref->mod.nglobals > 0) {
         uint32_t gi;
-        ref->global_bits = (_Atomic uint64_t *)calloc(
-            (size_t)ref->mod.nglobals, sizeof(_Atomic uint64_t));
-        if (ref->global_bits == NULL) {
-            bc_module_destroy(&ref->mod);
-            free(ref);
+        ref->global_vals = (Value *)calloc((size_t)ref->mod.nglobals,
+                                            sizeof(Value));
+        if (ref->global_vals == NULL) {
+            vm_module_release(ref);
             *trap = VM_TRAP_R0000;
             return NULL;
         }
         for (gi = 0; gi < ref->mod.nglobals; gi++) {
-            atomic_init(&ref->global_bits[gi],
-                        ref->mod.globals[gi].init_bits);
+            const BcGlobal *g = &ref->mod.globals[gi];
+            Value *v = &ref->global_vals[gi];
+            TypeKind gk = (g->type < ref->mod.ntypes)
+                              ? (TypeKind)ref->mod.types[g->type].kind
+                              : TY_VOID;
+            v->type = g->type;
+            if ((g->flags & BC_GLOBAL_STATIC) != 0) {
+                uint64_t bits = g->init_bits;
+                switch (gk) {
+                case TY_BOOL: v->v.b = bits != 0; break;
+                case TY_I32: v->v.i32 = (int32_t)(uint32_t)bits; break;
+                case TY_I64: {
+                    int64_t x;
+                    memcpy(&x, &bits, sizeof(x));
+                    v->v.i64 = x;
+                    break;
+                }
+                case TY_U32: v->v.u32 = (uint32_t)bits; break;
+                case TY_U64: v->v.u64 = bits; break;
+                default: break;
+                }
+            }
         }
     }
     return ref;
@@ -383,8 +422,8 @@ static bool vm_pop_typed(VmState *vm, const Frame *fr, TypeId expect,
     return true;
 }
 
-static Agg *vm_alloc_agg(VmState *vm, TypeId type_id, uint32_t nfields,
-                         TrapCode *trap) {
+static Agg *vm_alloc_agg_head(Agg **head, TypeId type_id, uint32_t nfields,
+                              TrapCode *trap) {
     size_t extra = 0;
     size_t total = 0;
     Agg *agg;
@@ -399,12 +438,17 @@ static Agg *vm_alloc_agg(VmState *vm, TypeId type_id, uint32_t nfields,
         return NULL;
     }
     memset(agg, 0, total);
-    agg->next = vm->aggs;
+    agg->next = *head;
     agg->type_id = type_id;
     agg->nfields = nfields;
     agg->tag = 0;
-    vm->aggs = agg;
+    *head = agg;
     return agg;
+}
+
+static Agg *vm_alloc_agg(VmState *vm, TypeId type_id, uint32_t nfields,
+                         TrapCode *trap) {
+    return vm_alloc_agg_head(&vm->aggs, type_id, nfields, trap);
 }
 
 static bool vm_write_stdout(const void *data, size_t len, TrapCode *trap) {
@@ -1583,8 +1627,8 @@ static bool vm_enum_new(VmState *vm, const Frame *fr, uint32_t type_id,
 
 static VmResult vm_exec(VmState *vmp, bool require_i32);
 
-static bool vm_clone_value(VmState *vm, const Value *src, Value *out,
-                           TrapCode *trap) {
+static bool vm_clone_value_head(VmState *vm, Agg **head, const Value *src,
+                                Value *out, TrapCode *trap) {
     if (src->type == TID_STR) {
         *out = *src;
         return true;
@@ -1600,14 +1644,15 @@ static bool vm_clone_value(VmState *vm, const Value *src, Value *out,
                 *trap = VM_TRAP_R0000;
                 return false;
             }
-            agg = vm_alloc_agg(vm, src->type, src->v.agg->nfields, trap);
+            agg = vm_alloc_agg_head(head, src->type, src->v.agg->nfields,
+                                    trap);
             if (agg == NULL) {
                 return false;
             }
             agg->tag = src->v.agg->tag;
             for (k = 0; k < agg->nfields; k++) {
-                if (!vm_clone_value(vm, &src->v.agg->fields[k],
-                                    &agg->fields[k], trap)) {
+                if (!vm_clone_value_head(vm, head, &src->v.agg->fields[k],
+                                         &agg->fields[k], trap)) {
                     return false;
                 }
             }
@@ -1619,6 +1664,11 @@ static bool vm_clone_value(VmState *vm, const Value *src, Value *out,
     }
     *out = *src;
     return true;
+}
+
+static bool vm_clone_value(VmState *vm, const Value *src, Value *out,
+                           TrapCode *trap) {
+    return vm_clone_value_head(vm, &vm->aggs, src, out, trap);
 }
 
 typedef struct VmSpawnCtx {
@@ -1652,6 +1702,8 @@ static RtTrap vm_rt_trap(TrapCode trap) {
         return RT_TRAP_R0000;
     }
 }
+
+static void vm_cleanup(VmState *vm);
 
 static void vm_thread_entry(void *p) {
     VmSpawnCtx *ctx = (VmSpawnCtx *)p;
@@ -1714,6 +1766,7 @@ static void vm_thread_entry(void *p) {
     vm->frames[0].local_count = fn->local_count;
     vm->depth = 1;
     r = vm_exec(vm, false);
+    vm_cleanup(vm);
     free(vm);
     vm_module_release(ctx->ref);
     free(ctx);
@@ -1822,92 +1875,164 @@ static bool vm_do_spawn(VmState *vm, const Frame *fr, const BcInstr *ins,
     return true;
 }
 
-static uint64_t vm_i64_to_bits(int64_t v) {
-    uint64_t u;
-    memcpy(&u, &v, sizeof(u));
-    return u;
-}
-
-static int64_t vm_bits_to_i64(uint64_t u) {
-    int64_t v;
-    memcpy(&v, &u, sizeof(v));
-    return v;
-}
-
 static bool vm_global_load(VmState *vm, uint32_t idx, Value *out,
                            TrapCode *trap) {
     const BcModule *mod = vm->mod;
-    uint64_t bits;
-    TypeId t;
+    const BcGlobal *g;
     TypeKind k;
+    Value *cell;
     if (mod == NULL || idx >= mod->nglobals || vm->mod_ref == NULL ||
-        vm->mod_ref->global_bits == NULL) {
+        vm->mod_ref->global_vals == NULL) {
         *trap = VM_TRAP_R0000;
         return false;
     }
-    bits = atomic_load_explicit(&vm->mod_ref->global_bits[idx],
-                                memory_order_seq_cst);
-    t = mod->globals[idx].type;
-    k = vm_kind(mod, t);
-    switch (k) {
-    case TY_BOOL:
-        *out = make_bool(bits != 0);
-        return true;
-    case TY_I32:
-        *out = make_i32((int32_t)(uint32_t)bits);
-        return true;
-    case TY_I64:
-        *out = make_i64(vm_bits_to_i64(bits));
-        return true;
-    case TY_U32:
-        *out = make_u32((uint32_t)bits);
-        return true;
-    case TY_U64:
-        *out = make_u64(bits);
-        return true;
-    default:
+    g = &mod->globals[idx];
+    cell = &vm->mod_ref->global_vals[idx];
+    k = vm_kind(mod, g->type);
+    if (cell->type != g->type) {
         *trap = VM_TRAP_R0000;
         return false;
     }
+    if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
+        switch (k) {
+        case TY_BOOL: {
+            bool b = __atomic_load_n(&cell->v.b, __ATOMIC_SEQ_CST);
+            *out = make_bool(b);
+            return true;
+        }
+        case TY_I32: {
+            int32_t x = __atomic_load_n(&cell->v.i32, __ATOMIC_SEQ_CST);
+            *out = make_i32(x);
+            return true;
+        }
+        case TY_I64: {
+            int64_t x = __atomic_load_n(&cell->v.i64, __ATOMIC_SEQ_CST);
+            *out = make_i64(x);
+            return true;
+        }
+        case TY_U32: {
+            uint32_t x = __atomic_load_n(&cell->v.u32, __ATOMIC_SEQ_CST);
+            *out = make_u32(x);
+            return true;
+        }
+        case TY_U64: {
+            uint64_t x = __atomic_load_n(&cell->v.u64, __ATOMIC_SEQ_CST);
+            *out = make_u64(x);
+            return true;
+        }
+        case TY_F32: {
+            uint32_t bits = 0;
+            float f;
+            __atomic_load((const uint32_t *)(const void *)&cell->v.f32,
+                          &bits, __ATOMIC_SEQ_CST);
+            memcpy(&f, &bits, sizeof(f));
+            *out = make_f32(f);
+            return true;
+        }
+        case TY_F64: {
+            uint64_t bits = 0;
+            double d;
+            __atomic_load((const uint64_t *)(const void *)&cell->v.f64,
+                          &bits, __ATOMIC_SEQ_CST);
+            memcpy(&d, &bits, sizeof(d));
+            *out = make_f64(d);
+            return true;
+        }
+        default:
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+    }
+    {
+        Value snap;
+        if (pthread_mutex_lock(&vm->mod_ref->global_lock) != 0) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        snap = *cell;
+        (void)pthread_mutex_unlock(&vm->mod_ref->global_lock);
+        if (!vm_clone_value(vm, &snap, out, trap) || out->type != g->type) {
+            if (*trap == VM_TRAP_NONE) {
+                *trap = VM_TRAP_R0000;
+            }
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool vm_global_store(VmState *vm, const Frame *fr, uint32_t idx,
                             TrapCode *trap) {
     const BcModule *mod = vm->mod;
-    TypeId t;
+    const BcGlobal *g;
+    TypeKind k;
+    Value *cell;
     Value val;
-    uint64_t bits;
     if (mod == NULL || idx >= mod->nglobals || vm->mod_ref == NULL ||
-        vm->mod_ref->global_bits == NULL) {
+        vm->mod_ref->global_vals == NULL) {
         *trap = VM_TRAP_R0000;
         return false;
     }
-    t = mod->globals[idx].type;
-    if (!vm_pop_typed(vm, fr, t, &val, trap)) {
+    g = &mod->globals[idx];
+    cell = &vm->mod_ref->global_vals[idx];
+    k = vm_kind(mod, g->type);
+    if (!vm_pop_typed(vm, fr, g->type, &val, trap)) {
         return false;
     }
-    switch (vm_kind(mod, t)) {
-    case TY_BOOL:
-        bits = val.v.b ? 1u : 0u;
-        break;
-    case TY_I32:
-        bits = (uint64_t)(uint32_t)val.v.i32;
-        break;
-    case TY_I64:
-        bits = vm_i64_to_bits(val.v.i64);
-        break;
-    case TY_U32:
-        bits = (uint64_t)val.v.u32;
-        break;
-    case TY_U64:
-        bits = val.v.u64;
-        break;
-    default:
-        *trap = VM_TRAP_R0000;
-        return false;
+    if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
+        switch (k) {
+        case TY_BOOL:
+            __atomic_store_n(&cell->v.b, val.v.b, __ATOMIC_SEQ_CST);
+            return true;
+        case TY_I32:
+            __atomic_store_n(&cell->v.i32, val.v.i32, __ATOMIC_SEQ_CST);
+            return true;
+        case TY_I64:
+            __atomic_store_n(&cell->v.i64, val.v.i64, __ATOMIC_SEQ_CST);
+            return true;
+        case TY_U32:
+            __atomic_store_n(&cell->v.u32, val.v.u32, __ATOMIC_SEQ_CST);
+            return true;
+        case TY_U64:
+            __atomic_store_n(&cell->v.u64, val.v.u64, __ATOMIC_SEQ_CST);
+            return true;
+        case TY_F32: {
+            uint32_t bits;
+            memcpy(&bits, &val.v.f32, sizeof(bits));
+            __atomic_store((uint32_t *)(void *)&cell->v.f32, &bits,
+                           __ATOMIC_SEQ_CST);
+            return true;
+        }
+        case TY_F64: {
+            uint64_t bits;
+            memcpy(&bits, &val.v.f64, sizeof(bits));
+            __atomic_store((uint64_t *)(void *)&cell->v.f64, &bits,
+                           __ATOMIC_SEQ_CST);
+            return true;
+        }
+        default:
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
     }
-    atomic_store_explicit(&vm->mod_ref->global_bits[idx], bits,
-                          memory_order_seq_cst);
+    {
+        Value stored;
+        if (!vm_clone_value_head(vm, &vm->mod_ref->global_aggs, &val,
+                                 &stored, trap)) {
+            return false;
+        }
+        if (stored.type != g->type) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        if (pthread_mutex_lock(&vm->mod_ref->global_lock) != 0) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        *cell = stored;
+        cell->type = g->type;
+        (void)pthread_mutex_unlock(&vm->mod_ref->global_lock);
+    }
     return true;
 }
 
@@ -2517,6 +2642,35 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
             }
             break;
         }
+        case BC_MAKE_GLOBAL_REF: {
+            TypeId target_ty;
+            TypeId ref_ty;
+            const BcTypeDef *gtd;
+            if (vmp->mod_ref == NULL || vmp->mod_ref->global_vals == NULL ||
+                ins.operand >= module->nglobals || ins.imm > 1u) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            target_ty = module->globals[ins.operand].type;
+            gtd = vm_type(module, target_ty);
+            if (gtd == NULL || gtd->kind == (uint32_t)TY_VOID ||
+                gtd->kind == (uint32_t)TY_REF_SHARED ||
+                gtd->kind == (uint32_t)TY_REF_MUT) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            ref_ty = vm_find_ref_type(module, target_ty, ins.imm != 0);
+            if (ref_ty == TID_INVALID) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (!vm_push(&vm, make_ref(ref_ty,
+                                       &vmp->mod_ref->global_vals[ins.operand]),
+                         &trap)) {
+                goto finish;
+            }
+            break;
+        }
         case BC_DEREF_LOAD: {
             const BcTypeDef *td;
             if (!vm_pop_any(&vm, fr, &val, &trap)) {
@@ -2945,22 +3099,6 @@ finish:
         }
         rt_emit_trap_report(vm_rt_trap(trap), NULL, rf, nf, total);
     }
-    for (i = 0; i < vm.depth; i++) {
-        free(vm.frames[i].locals);
-    }
-    free(vm.frames);
-    free(vm.stack);
-    while (vm.aggs != NULL) {
-        Agg *next = vm.aggs->next;
-        free(vm.aggs);
-        vm.aggs = next;
-    }
-    while (vm.bufs != NULL) {
-        VmBuf *next = vm.bufs->next;
-        free(vm.bufs->items);
-        free(vm.bufs);
-        vm.bufs = next;
-    }
     if (trap != VM_TRAP_NONE) {
         result.trapped = true;
         result.trap = trap;
@@ -2972,6 +3110,82 @@ finish:
     return result;
 #undef vm
 }
+static void vm_cleanup(VmState *vm) {
+    size_t i;
+    if (vm == NULL) {
+        return;
+    }
+    if (vm->frames != NULL) {
+        for (i = 0; i < vm->depth; i++) {
+            free(vm->frames[i].locals);
+        }
+        free(vm->frames);
+        vm->frames = NULL;
+    }
+    free(vm->stack);
+    vm->stack = NULL;
+    while (vm->aggs != NULL) {
+        Agg *next = vm->aggs->next;
+        free(vm->aggs);
+        vm->aggs = next;
+    }
+    while (vm->bufs != NULL) {
+        VmBuf *next = vm->bufs->next;
+        free(vm->bufs->items);
+        free(vm->bufs);
+        vm->bufs = next;
+    }
+    vm->depth = 0;
+    vm->sp = 0;
+}
+
+static VmResult vm_run_phase(VmState *vm, uint32_t func_idx,
+                             bool require_i32) {
+    const BcFunction *fn;
+    Value *locals = NULL;
+    VmResult result;
+    size_t i;
+    memset(&result, 0, sizeof(result));
+    if (vm->mod == NULL || func_idx >= vm->mod->nfuncs ||
+        vm->frames == NULL || vm->stack == NULL) {
+        rt_emit_trap_report(vm_rt_trap(VM_TRAP_R0000), NULL, NULL, 0, 0);
+        result.trapped = true;
+        result.trap = VM_TRAP_R0000;
+        return result;
+    }
+    fn = &vm->mod->funcs[func_idx];
+    if (fn->local_count > 0) {
+        size_t bytes = 0;
+        if (util_mul_overflow((size_t)fn->local_count, sizeof(Value),
+                              &bytes)) {
+            rt_emit_trap_report(vm_rt_trap(VM_TRAP_R0000), NULL, NULL, 0, 0);
+            result.trapped = true;
+            result.trap = VM_TRAP_R0000;
+            return result;
+        }
+        locals = (Value *)calloc(1, bytes);
+        if (locals == NULL) {
+            rt_emit_trap_report(vm_rt_trap(VM_TRAP_R0000), NULL, NULL, 0, 0);
+            result.trapped = true;
+            result.trap = VM_TRAP_R0000;
+            return result;
+        }
+        for (i = 0; i < (size_t)fn->local_count; i++) {
+            locals[i].type = fn->local_types[i];
+        }
+    }
+    memset(&vm->frames[0], 0, sizeof(vm->frames[0]));
+    vm->frames[0].func_idx = func_idx;
+    vm->frames[0].pc = 0;
+    vm->frames[0].base = 0;
+    vm->frames[0].locals = locals;
+    vm->frames[0].local_count = fn->local_count;
+    vm->depth = 1;
+    vm->sp = 0;
+    vm->cur_pc = 0;
+    return vm_exec(vm, require_i32);
+}
+
 VmResult vm_run(const BcModule *module) {
     return vm_run_ex(module, NULL);
 }
@@ -2980,7 +3194,6 @@ VmResult vm_run_ex(const BcModule *module, const char *source_path) {
     VmState vm;
     VmResult result;
     TrapCode trap = VM_TRAP_NONE;
-    size_t i;
 
     memset(&vm, 0, sizeof(vm));
     memset(&result, 0, sizeof(result));
@@ -3009,58 +3222,41 @@ VmResult vm_run_ex(const BcModule *module, const char *source_path) {
         goto setup_fail;
     }
     vm.stack_cap = VM_INITIAL_STACK;
+
+    if (module->init_index != UINT32_MAX) {
+        result = vm_run_phase(&vm, module->init_index, false);
+        if (result.trapped) {
+            goto done;
+        }
+    }
     {
-        const BcFunction *main_fn = &module->funcs[module->main_index];
-        Value *locals = NULL;
-        if (main_fn->local_count > 0) {
-            size_t bytes = 0;
-            if (util_mul_overflow((size_t)main_fn->local_count,
-                                  sizeof(Value), &bytes)) {
-                trap = VM_TRAP_R0000;
-                goto setup_fail;
-            }
-            locals = (Value *)calloc(1, bytes);
-            if (locals == NULL) {
-                trap = VM_TRAP_R0000;
-                goto setup_fail;
-            }
-            for (i = 0; i < (size_t)main_fn->local_count; i++) {
-                locals[i].type = main_fn->local_types[i];
+        int32_t main_exit;
+        result = vm_run_phase(&vm, module->main_index, true);
+        if (result.trapped) {
+            goto done;
+        }
+        main_exit = result.exit_value;
+        if (module->fini_index != UINT32_MAX) {
+            VmResult fini_res = vm_run_phase(&vm, module->fini_index, false);
+            if (fini_res.trapped) {
+                result = fini_res;
+                goto done;
             }
         }
-        vm.frames[0].func_idx = module->main_index;
-        vm.frames[0].pc = 0;
-        vm.frames[0].base = 0;
-        vm.frames[0].locals = locals;
-        vm.frames[0].local_count = main_fn->local_count;
-        vm.depth = 1;
+        result.trapped = false;
+        result.trap = VM_TRAP_NONE;
+        result.exit_value = main_exit;
     }
 
-    result = vm_exec(&vm, true);
+done:
+    vm_cleanup(&vm);
     vm_module_release(vm.mod_ref);
     return result;
 
 setup_fail:
     {
+        vm_cleanup(&vm);
         vm_module_release(vm.mod_ref);
-        if (vm.frames != NULL) {
-            for (i = 0; i < vm.depth; i++) {
-                free(vm.frames[i].locals);
-            }
-        }
-        free(vm.frames);
-        free(vm.stack);
-        while (vm.aggs != NULL) {
-            Agg *next = vm.aggs->next;
-            free(vm.aggs);
-            vm.aggs = next;
-        }
-        while (vm.bufs != NULL) {
-            VmBuf *next = vm.bufs->next;
-            free(vm.bufs->items);
-            free(vm.bufs);
-            vm.bufs = next;
-        }
         result.trapped = true;
         result.trap = trap;
         result.exit_value = 0;

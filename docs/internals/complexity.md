@@ -19,7 +19,7 @@ harness run the checks). Budget increases require explicit justification in
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 8 | 8 |
 | Stdlib declarations | 0 | 88 | 88 | 90 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 266 / 8 (274 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 266 / 7 (273 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -45,16 +45,19 @@ productions and `E0302`/`E0303`/`E0304`/`E0317`/`E0319`/`E0327`/`E0405`/
 `E0329`, with no new builtins, traps, lint warnings, or prelude items. Block
 constants add lexical scoping/shadowing and ordered evaluation semantics on
 the same syntax without additional grammar, keyword, diagnostic, or runtime
-surface. The deferred declarations slice later added explicit mutable globals
-and prototypes: one keyword (`global`), one grammar production (`global_decl`),
-and two compile diagnostics (`E0358` invalid global declaration/use, `E0359`
-invalid function prototype), with prototyped `function_decl` extended in place;
-mutable globals are restricted to sequentially consistently atomic
-bool/integer scalars with compile-time constant initializers, and prototypes
-are signature-only declarations matching one definition. Runtime-initialized/
-non-scalar globals, global borrows, and generic/contract prototypes remain
-deferred (`deferred.globals_ext`). Justification is recorded in
-`spec/budgets.toml`.
+surface. The declarations slices added explicit mutable globals and
+prototypes: one keyword (`global`), one grammar production (`global_decl`), and
+two compile diagnostics (`E0358` invalid global declaration/use, `E0359`
+invalid function prototype), with prototyped `function_decl` extended in place.
+The completed `globals_ext` scope adds no keywords/grammar/diagnostic/trap/
+builtin budget: it extends `global_decl` types/initializers (atomic scalar
+floats, runtime dependency-ordered initialization, `str`/handles/Copy
+arrays/Send aggregates/reference aliases, runtime-lock synchronization,
+reverse-order drop cleanup, single-thread borrows), extends
+`function_decl` prototypes to generic templates and contract clauses,
+appends bytecode v9 global flags/hidden init-fini indices/`make_global_ref`,
+and adds additive runtime global-lock/float-atomic helpers (ABI 5).
+Justification is recorded in `spec/budgets.toml`.
 
 The trait/constraint slice adds only explicit static constructs: two keywords
 (`trait`, `impl`), four productions (`trait_decl`, `impl_decl`, `bound_list`,

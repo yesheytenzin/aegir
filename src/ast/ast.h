@@ -475,6 +475,7 @@ struct Stmt {
             uint32_t temp_slot;
             uint32_t temp_slot2;
             uint32_t temp_slot3;
+            uint32_t base_temp_slot;
         } assign;
         struct {
             Expr *expr;
@@ -639,6 +640,8 @@ typedef struct FunctionDecl {
     bool is_impl_method;     /* impl method template/instance (internal name) */
     ImplDecl *impl_decl;     /* owning impl for method templates/instances */
     struct FunctionDecl *trait_method; /* matched trait signature for impl methods */
+    bool is_init;            /* hidden runtime-global initializer */
+    bool is_fini;            /* hidden runtime-global cleanup */
     Ident drop_type_name;
     size_t drop_type_offset;
     uint32_t *param_drop_flags; /* hidden drop flag slots per param */
@@ -708,12 +711,19 @@ struct GlobalDecl {
     TypeRef type;
     Expr *init;
     uint32_t index;
-    /* Sema annotations (bool/integer constant initializer). */
+    /* Sema annotations. */
     TypeId type_id;
-    ConstKind value_kind;
+    ConstKind value_kind;      /* static bool/integer initializer */
     bool bool_value;
     bool int_neg;
     uint64_t int_mag;
+    bool is_runtime_init;      /* initializer runs before main */
+    bool needs_fini;           /* destructor runs after main returns */
+    bool has_ref_target;       /* static reference global aliases another global */
+    uint32_t ref_target_index;
+    bool ref_is_mut;
+    bool ref_borrowed;         /* target of a reference global */
+    bool ref_borrowed_mut;     /* target of a &mut reference global */
 };
 
 typedef enum TopItemKind {
@@ -767,6 +777,11 @@ typedef struct Program {
     size_t imports_cap;
     const struct SourceMap *srcmap;
     const SourceFile *entry_src;
+    uint32_t *init_order;    /* runtime global indices in init order */
+    size_t ninit_order;
+    FunctionDecl *init_fn;   /* hidden initializer (NULL if none) */
+    FunctionDecl *fini_fn;   /* hidden cleanup (NULL if none) */
+    bool has_spawn;          /* program contains any spawn expression */
 } Program;
 
 #endif

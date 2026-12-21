@@ -15,7 +15,7 @@ under the existing design-review process.
 ## Current baseline
 
 Aegir M5 has a working lexer/parser/sema pipeline, typed IR and verifier,
-bytecode v8 VM, native C backend (`cc -O2`), runtime ABI v5, contracts and
+bytecode v9 VM, native C backend (`cc -O2`), runtime ABI v5, contracts and
 `lang verify`, deterministic formatting/linting/fix/LSP/tooling, source
 packages with lock/vendor/offline/cache plus per-package interfaces/artifacts,
 a self-hosting subset compiler with a stage0→stage1→stage2/3 fixpoint, and a
@@ -26,9 +26,11 @@ Known production gaps from the M5 evaluation:
 - Version `0.6.0-m5` is pre-1.0 with no cross-milestone source guarantees.
 - Deferred language surface includes `i8`/`i16`/`u8`/`u16`, `usize`/`isize`,
   runtime-initialized/non-scalar mutable globals and generic/contract-bearing
-  prototypes (explicit atomic scalar globals and signature-only non-extern
-  prototypes are accepted), reference fields/payloads and aggregate reference
-  storage, refinement types, generic
+  prototypes are accepted (with dependency-ordered runtime initialization,
+  scalar/float/str/handle/aggregate/array/reference storage, drop cleanup,
+  restricted single-thread borrows/reference aliases, and alpha-equivalent
+  generic/contract prototype matching), reference fields/payloads and
+  aggregate reference storage, refinement types, generic
   concurrency payloads, async/M:N, and associated types/higher-kinded
   generics/generic traits/trait objects/inherent methods (static-dispatch
   traits, implementations, bounds, supertraits, generic methods, and method
@@ -189,13 +191,15 @@ aggregate-cycle checks, `@repr(c)`/C exports/headers, RAII `MutexGuard`,
 match expressions/patterns/guards, string indexing/ordering comparisons and
 interpolation, module/block-scope constants, and explicit sequentially
 consistent atomic scalar module globals with signature-only non-extern
-prototypes and static-dispatch generic constraints/traits (declarations,
+prototypes are implemented and tested, including runtime-initialized/
+non-scalar/reference global storage, dependency ordering, drop cleanup,
+restricted borrows/reference aliases, generic/contract-bearing prototype
+matching, and static-dispatch generic constraints/traits (declarations,
 implementations with coherence/overlap rejection, bounds on structs/enums/
 functions/impls/methods, supertraits, generic implementations/methods, and
 static method calls; associated types, higher-kinded generics, generic traits,
-trait objects, and inherent methods remain deferred) are implemented and
-tested. Reference fields/payloads and aggregate reference
-storage, pointer/string/callback FFI and ownership
+trait objects, and inherent methods remain deferred). Reference fields/payloads
+and aggregate reference storage, pointer/string/callback FFI and ownership
 transfer, generic concurrency payloads/scoped threads, and parts of the
 soundness/mutation campaign remain open.
 

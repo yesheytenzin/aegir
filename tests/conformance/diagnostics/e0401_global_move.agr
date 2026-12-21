@@ -1,0 +1,8 @@
+// test: e0401_global_move
+// expect-error: E0401
+struct Box { i32 v; }
+global box: Box = Box { v: 1 };
+i32 main() {
+    Box local = box;
+    return local.v;
+}

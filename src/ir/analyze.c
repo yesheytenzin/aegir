@@ -293,6 +293,7 @@ static bool op_effect(const BcModule *mod, const BcFunction *fn,
     case BC_PUSH_I32: case BC_PUSH_I64: case BC_PUSH_U32: case BC_PUSH_U64:
     case BC_PUSH_F32: case BC_PUSH_F64:
     case BC_PUSH_BOOL: case BC_PUSH_STR: case BC_LOAD: case BC_MAKE_REF:
+    case BC_MAKE_GLOBAL_REF:
         *pops = 0; *pushes = 1; return true;
     case BC_STORE: case BC_POP: case BC_RETURN_VALUE:
     case BC_CONTRACT_CHECK: case BC_FIELD_SET_LOCAL:
@@ -1280,6 +1281,22 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
         for (i = 0; i < mod->ntypes; i++) {
             if (mod->types[i].kind == want &&
                 mod->types[i].base == fn->local_types[ins->operand]) {
+                found = (TypeId)i;
+                break;
+            }
+        }
+        if (found == (TypeId)TID_INVALID) return false;
+        return push_val(w, val_top(found), a->maxd);
+    }
+    case BC_MAKE_GLOBAL_REF: {
+        TypeId found = (TypeId)TID_INVALID;
+        uint32_t i;
+        uint32_t want = (ins->imm & 1u) ? (uint32_t)TY_REF_MUT
+                                        : (uint32_t)TY_REF_SHARED;
+        if (ins->operand >= mod->nglobals) return false;
+        for (i = 0; i < mod->ntypes; i++) {
+            if (mod->types[i].kind == want &&
+                mod->types[i].base == mod->globals[ins->operand].type) {
                 found = (TypeId)i;
                 break;
             }

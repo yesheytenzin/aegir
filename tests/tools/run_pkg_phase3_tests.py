@@ -218,6 +218,32 @@ def test_artifacts(td: pathlib.Path) -> None:
     out = run([str(app / "build/release/main")])
     check("artifact_const_output", out.stdout == "40\n", out.stdout)
 
+    # runtime globals and generic/contract prototypes appear in interface exports
+    extpkg = td / "artext"
+    write(extpkg / "lang.toml", 'name = "artext"\nversion = "0.1.0"\nentry = "main.agr"\n')
+    write(extpkg / "main.agr",
+          'struct Box { i32 v; }\n'
+          'global label: str = "hi";\n'
+          'global box: Box = Box { v: 3 };\n'
+          'global ref: &mut Box = &mut box;\n'
+          'T keep[T](T x) requires true;;\n'
+          'U keep[U](U y) requires true; { return y; }\n'
+          'i32 main() { ref.v = keep[i32](ref.v) + 1; print_i32(ref.v); print_nl(); print_str(label); print_nl(); return 0; }\n')
+    r = run([LANG, "build"], cwd=extpkg)
+    check("artifact_extglobals_build", r.returncode == 0, r.stderr)
+    ext_arts = artifact_files(extpkg)
+    ext_ifaces = [k for k in ext_arts if k.endswith(".iface")]
+    ext_iface_txt = "\n".join(
+        (extpkg / "build/release/artifacts" / f).read_text() for f in ext_ifaces)
+    check("artifact_extglobals_interface",
+          "export global label" in ext_iface_txt
+          and "export global ref" in ext_iface_txt
+          and "export prototype keep[T](T) -> T requires true" in ext_iface_txt,
+          ext_iface_txt[:500])
+    if r.returncode == 0:
+        out = run([str(extpkg / "build/release/main")])
+        check("artifact_extglobals_output", out.stdout == "4\nhi\n", out.stdout)
+
     # flags/features invalidation
     r = run([LANG, "build", "--no-check-elision"], cwd=app)
     check("artifact_flag_build", r.returncode == 0, r.stderr)

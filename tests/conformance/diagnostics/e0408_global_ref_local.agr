@@ -1,0 +1,7 @@
+// test: e0408_global_ref_local
+// expect-error: E0408
+global value: i32 = 1;
+i32 main() {
+    &i32 view = &value;
+    return *view;
+}

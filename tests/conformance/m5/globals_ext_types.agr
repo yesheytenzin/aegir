@@ -1,0 +1,39 @@
+// test: runtime-initialized str/float/array/struct/enum/handle globals and field/index updates
+// expect: glob
+// expect: 1.75
+// expect: 4
+// expect: 0
+// expect: 9
+// expect: 5
+// expect: 42
+// expect: 7
+struct Box { i32 a; i32 b; }
+enum Kind { One(i64), Two }
+global label: str = "glob";
+global ratio: f64 = 1.5;
+global dir: f32 = 2.0;
+global arr: i32[3] = [1, 2, 3];
+global box: Box = Box { a: 10, b: 20 };
+global kind: Kind = Kind::Two;
+global counter: i32 = 40;
+global runtime_scalar: i32 = counter + 2;
+global handle: chan = chan_create(0);
+i32 main() {
+    print_str(label); print_nl();
+    ratio = ratio + 0.25;
+    print_f64(ratio); print_nl();
+    dir *= 2.0;
+    print_f32(dir); print_nl();
+    print_i32(arr[0] + arr[1] - arr[2]); print_nl();
+    arr[1] = 9;
+    print_i32(arr[1]); print_nl();
+    box.a = 5;
+    print_i32(box.a); print_nl();
+    print_i32(runtime_scalar); print_nl();
+    kind = Kind::One(99);
+    i64 got = 0;
+    chan_send(handle, 7);
+    chan_recv(handle, &mut got);
+    print_i64(got); print_nl();
+    return 0;
+}

@@ -1116,6 +1116,57 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             free(nb.data);
             free(b.data);
         }
+        for (k = 0; k < p->nprotos; k++) {
+            FunctionDecl *pr = p->protos[k];
+            ABuf b;
+            char *name;
+            size_t pi;
+            size_t ci;
+            memset(&b, 0, sizeof(b));
+            ab_add(&b, pr->name.data, pr->name.len);
+            if (pr->ntype_params > 0) {
+                size_t gi;
+                ab_puts(&b, "[");
+                for (gi = 0; gi < pr->ntype_params; gi++) {
+                    if (gi > 0) ab_puts(&b, ",");
+                    ab_add(&b, pr->type_params[gi].name.data,
+                           pr->type_params[gi].name.len);
+                }
+                ab_puts(&b, "]");
+            }
+            ab_puts(&b, "(");
+            for (pi = 0; pi < pr->nparams; pi++) {
+                if (pi > 0) ab_puts(&b, ", ");
+                canon_typeref(&pr->params[pi].type, &b);
+            }
+            ab_puts(&b, ") -> ");
+            canon_typeref(&pr->ret_type, &b);
+            for (ci = 0; ci < pr->nclauses; ci++) {
+                ContractClause *cl = &pr->clauses[ci];
+                size_t off = cl->expr != NULL ? cl->expr->span.offset : 0;
+                size_t len = cl->expr != NULL ? cl->expr->span.len : 0;
+                size_t qi;
+                ab_puts(&b, cl->kind == CONTRACT_REQUIRES ? " requires "
+                                                          : " ensures ");
+                if (off <= units[i].src.len &&
+                    len <= units[i].src.len - off) {
+                    for (qi = 0; qi < len; qi++) {
+                        unsigned char ch = units[i].src.data[off + qi];
+                        if (ch == '\n' || ch == '\r' || ch == '\t') {
+                            ab_puts(&b, " ");
+                        } else {
+                            char cch = (char)ch;
+                            ab_add(&b, &cch, 1u);
+                        }
+                    }
+                }
+            }
+            name = a_strndup(pr->name.data, pr->name.len);
+            el_add(&exports, "prototype", name,
+                   b.data != NULL ? b.data : "", "");
+            free(name);
+            free(b.data);
+        }
     }
     qsort(exports.items, exports.count, sizeof(ExportEntry), cmp_export);
     memset(&layout_buf, 0, sizeof(layout_buf));
@@ -1505,6 +1556,7 @@ static void normalize_bc_function(const BcModule *mod, const BcFunction *fn,
             break;
         case BC_GLOBAL_LOAD:
         case BC_GLOBAL_STORE:
+        case BC_MAKE_GLOBAL_REF:
             if (in->operand < mod->nglobals) {
                 bc_type_key(mod, mod->globals[in->operand].type, b, 0);
             } else {
@@ -1778,7 +1830,8 @@ static void normalize_one_function(NormCtx *ctx, size_t fi) {
         fd = ctx->compile->prog->funcs[fi];
     }
     if (fd != NULL && fd->is_template) return;
-    if (fd != NULL && ctx->compile != NULL) {
+    if (fd != NULL && ctx->compile != NULL &&
+        !(fd->is_init || fd->is_fini)) {
         size_t off = fd->name_offset;
         owned = offset_pkg_owned(ctx->compile, off, ctx->owned_mods);
         if (!owned && fd->origin != NULL) {

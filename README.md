@@ -270,15 +270,15 @@ coverage matrix are in [`docs/internals/unsafe-audit.md`](docs/internals/unsafe-
 
 ## Deferred beyond M5
 
-Slices/raw pointers, reference
-fields/payloads and aggregate reference
-storage, runtime-initialized/non-scalar mutable globals (explicit atomic
-scalar globals and signature-only non-extern prototypes are accepted),
-exceptions, refinement types, pointer/string/callback
-FFI, associated types, higher-kinded generics, generic traits, trait
+Slices/raw pointers, reference fields/payloads and aggregate reference
+storage, exceptions, refinement types, pointer/string/callback FFI,
+associated types, higher-kinded generics, generic traits, trait
 objects/dynamic dispatch, inherent methods (static-dispatch traits,
 implementations, bounds, supertraits, generic methods, and method calls are
-accepted), generic concurrency payloads/async/select, hosted registry
+accepted; runtime-initialized/non-scalar/reference mutable globals with
+deterministic ordering, drop cleanup, restricted single-thread borrows/aliases,
+and generic/contract-bearing prototypes are accepted), generic concurrency
+payloads/async/select, hosted registry
 protocol/module privacy, **full-language self-hosting/host-compiler removal**
 (the M5 bootstrap subset compiler is real and fixpoint-verified; see
 `spec/bootstrap.md`), LLVM/direct native backends, and LTO/PGO remain explicitly

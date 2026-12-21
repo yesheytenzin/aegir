@@ -1,7 +1,10 @@
 // test: e0405_global_borrow
 // expect-error: E0405
 global x: i32 = 1;
+void worker() {}
 i32 main() {
+    Thread t = spawn worker();
+    join(t);
     &x;
     return 0;
 }

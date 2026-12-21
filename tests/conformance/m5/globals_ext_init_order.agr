@@ -1,0 +1,25 @@
+// test: dependency-ordered runtime global initialization across calls and declared order
+// expect: 3
+// expect: 4
+// expect: 10
+// expect: 7
+// expect: ab
+// expect: 11
+global seed: i32 = 3;
+i32 doubled() { return seed * 2; }
+global derived: i32 = doubled() + tail;
+global tail: i32 = 4;
+global first: str = "a";
+global second: str = "b";
+global joined: str = str_concat(first, second);
+global via_fn: i32 = read_seed() + tail;
+i32 read_seed() { return seed; }
+i32 main() {
+    print_i32(seed); print_nl();
+    print_i32(tail); print_nl();
+    print_i32(derived); print_nl();
+    print_i32(via_fn); print_nl();
+    print_str(joined); print_nl();
+    print_i32(derived + 1); print_nl();
+    return 0;
+}

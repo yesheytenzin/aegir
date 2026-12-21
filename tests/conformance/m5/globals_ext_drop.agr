@@ -1,0 +1,17 @@
+// test: drop-managed globals replace-drop and reverse initialization cleanup order
+// expect: main
+// expect: drop 2
+// expect: drop 3
+// expect: drop 4
+// expect: drop 1
+struct Token { i32 id; }
+drop Token { print_str("drop "); print_i32(self.id); print_nl(); }
+global first: Token = Token { id: 1 };
+global second: Token = Token { id: 2 };
+Token make_token(i32 id) { return Token { id: id }; }
+global third: Token = make_token(3);
+i32 main() {
+    print_str("main"); print_nl();
+    second = Token { id: 4 };
+    return 0;
+}

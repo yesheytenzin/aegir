@@ -66,18 +66,27 @@ Type checking collects types and signatures before bodies:
    (§03.5, §03.7). Record every function's signature and parameter list before
    checking any body.
 2. **Prototype matching pass:** after all signatures are resolved, match
-   each non-extern prototype to its unique body-defined function and verify
-   return/parameter type equality (`E0359`, §06.15).
+   each non-extern prototype to its unique body-defined definition (generic
+   template when the prototype is generic), verify signature equivalence
+   (positional alpha-equivalence of generic signatures) and prototype-contract
+   matching (`E0359`, §06.15).
 3. **Constant pass:** validate module constant types and names in source
    order, then evaluate initializers in source order (with dependency
    resolution and cycle detection), folding each constant to its value
    (§06.13, §03.7).
-4. **Global pass:** validate module global types and names in source order,
-   then evaluate each initializer as a compile-time constant expression in
-   source order, folding its initial value before `main` runs (§06.14).
+4. **Global pass:** validate module global types/names and reference-global
+   aliases in source order; fold static bool/integer initializers and
+   type-check runtime initializers (including a hidden initializer function's
+   temporaries) before `main` runs (§06.14).
 5. **Body pass:** traverse function bodies in source order and check each body
    with all top-level types, signatures, constants, and globals already
    visible.
+6. **Global dependency pass:** after bodies are checked, collect direct and
+   transitive mutable-global references reachable from runtime initializers,
+   reject spawn in reachable functions and self/cyclic dependencies (`E0358`),
+   and topologically order runtime initialization before `main` (ties by
+   combined declaration order); append hidden initializer/cleanup functions
+   when needed (§06.14).
 
 Therefore:
 
@@ -268,8 +277,8 @@ Rules:
 | missing `main` | `E0315` | 1:1 |
 | wrong `main` signature | `E0315` | `main` identifier |
 | legacy global variable or nested function/prototype or block `global` | `E0204` | identifier/`global`/first token per §02.7 |
-| invalid global declaration or use | `E0358` | type/initializer/referencing identifier per §06.14 |
-| invalid non-extern function prototype (missing/mismatched/generic/contract) | `E0359` | prototype name identifier per §06.15 |
+| invalid global declaration or use | `E0358` | type token, offending initializer/alias/call/cycle identifier per §06.14 |
+| invalid non-extern function prototype (missing/mismatched/contract) | `E0359` | prototype name identifier per §06.15 |
 | invalid constant declaration or use | `E0352` | offending construct/type/constant/operator per §06.13 |
 | nested function | `E0204` | identifier |
 | too many parameters (>255) | `E0205` | 256th parameter's type token |
@@ -488,16 +497,14 @@ folded into literal values at every use.
   non-extern prototypes are outside the `spec/bootstrap.md` §19.1 subset; the
   host compiler accepts them and the self-hosted subset compiler rejects them
   cleanly (non-zero exit/diagnostic).
-* **Remaining deferred declarations:** the accepted mutable-global form is
-  deliberately restricted to explicit `global NAME: Type = expr;`
-  declarations of `bool`/integer scalars with compile-time constant
-  initializers and sequentially consistent atomic access (§06.14). Runtime
-  initializer evaluation/order, `str`/float/aggregate/handle/array global
-  types, global borrows/pointers, and generic or contract-bearing prototypes
-  remain deferred (`deferred.globals_ext` in `spec/features.toml`), because
-  they require aggregate synchronization/drop interaction, explicit runtime
-  initialization-order rules, and generic-proto monomorphization semantics.
-  Legacy `type name = expr;` globals remain `E0204`.
+* **Global and prototype completion:** mutable module globals (`global
+  NAME: Type = expr;`, §06.14) and non-extern prototypes (§06.15) now cover
+  runtime initialization with deterministic dependency ordering, `f32`/`f64`/
+  `str`/handles/Copy arrays/structs/enums/reference globals, restricted global
+  borrows and static reference aliases, drop cleanup on normal exit, and
+  generic or contract-bearing prototypes. Legacy `type name = expr;` globals
+  remain `E0204`; function pointers, global getters/setters, unchecked pointer
+  storage, and full-language self-hosting remain deferred outside this slice.
 
 
 ## §06.14 Module-scope global variables
@@ -508,108 +515,203 @@ Syntax: `global NAME : Type = expression ;` (`global_decl`, §02.11). A
 position is `E0204` at `global`. Legacy `type name = expr;`/`type name;`
 top-level forms remain `E0204` at the identifier.
 
-* **Type:** the type is mandatory and must resolve to one of the atomic Copy
-  scalars `bool`, `i32`, `i64`, `u32`, `u64`. Unknown names are `E0303`;
-  `void` is `E0319`; reference types are `E0327`; any other resolved type
-  (`f32`/`f64`, `str`, structs, enums, arrays, handles) is `E0358` at the
-  type's first token.
-* **Initializer / initialization model:** the initializer must be a
-  compile-time constant expression of exactly the declared type, using the
-  same operator/literal/module-constant rules as §06.13/§04.21 (literals,
-  parentheses, unary `-`/`!`/`~`, arithmetic/bitwise/shift/comparison/logical
-  operators, `as` casts, and references to module constants in any order,
-  including imported constants). Calls (including builtins), field access,
-  indexing, array/struct/enum constructors, borrows, dereferences, `?`,
-  `spawn`, local/parameter references, and **references to any mutable global**
-  (self, earlier, or later) are rejected with `E0358` at the offending
-  construct/identifier. Initializer type mismatch is `E0304`; literal range is
-  `E0317`; compile-time arithmetic/shift traps are `E0358` at the operator
-  (unsigned arithmetic wraps, signed overflow and division/modulo by zero are
-  errors, matching §06.13). Each initial value is folded at compile time and
-  installed in its global storage before `main` starts. There is no runtime
-  top-level initializer code, no cross-global initialization dependency, and
-  no observable declaration-order effect on initial values; source order only
-  determines diagnostic order and the global table index.
+* **Type:** the mandatory type must resolve to void-free storage:
+  * **Atomic scalar storage:** `bool`, `i32`, `i64`, `u32`, `u64`, `f32`,
+    `f64`.
+  * **Synchronized value storage:** `str`, `chan`, `mutex`, `atomic`, fixed
+    arrays `T[N]`, user structs/enums whose types are Send, and references
+    `&T`/`&mut T` subject to the reference-global rules below. Drop-managed
+    struct types are accepted only in single-threaded programs (no `spawn`).
+  * **Rejected:** unknown names `E0303`; `void` and reference-to-void
+    `E0319`; `buf`, `Thread`, or any non-Send aggregate `E0358`; any
+    reference global in a program containing a `spawn` expression `E0358`;
+    any drop-managed global in a program containing a `spawn` expression
+    `E0358`.
+* **Initializer / runtime initialization model:** every initializer is an
+  expression of exactly the declared type (`E0304` mismatch; literal range
+  `E0317`/`E0353`). There is no contextual conversion.
+  * **Static scalar fast path:** a `bool`/integer scalar global whose
+    initializer is a pure compile-time constant expression (literals,
+    parentheses, unary `-`/`!`/`~`, arithmetic/bitwise/shift/comparison/logical
+    chains, casts, and module constants; no calls, fields, indexing,
+    constructors, borrows, dereferences, `?`, `spawn`, floats, or mutable
+    globals) is evaluated at compile time with the exact §06.13 rules. Signed
+    overflow, division/modulo by zero, invalid signed shift counts, and
+    `min / -1` in that expression are `E0358` at the operator (unsigned
+    arithmetic wraps). Its folded value is installed in the global table
+    before runtime initialization starts.
+  * **Runtime initialization:** every other global initializer runs once,
+    before `main`, in the hidden module initializer function `__ag_init`.
+    This includes all `f32`/`f64`/`str`/handle/aggregate/array/reference
+    globals and any `bool`/integer initializer that contains calls, mutable
+    globals, constructors, fields, indexing, borrows, `?`, or other runtime
+    expression forms. Runtime initials may call user functions, construct
+    values, read/assign already-initialized globals, and use ternaries/match
+    expressions. `spawn` is `E0358` directly or transitively from an
+    initializer.
+  * **Initialization order and visibility:** runtime globals are initialized
+    in deterministic dependency order. A runtime global depends on every
+    mutable global read, written, or borrowed directly in its initializer, or
+    reachable through any function it calls (transitively through resolved
+    calls, including monomorphized generic instances); static bool/integer
+    globals count as already initialized. Dependencies are emitted first;
+    ties are broken by declaration order in the combined program (loaded
+    module order, then source order within each module). Self-reference is
+    `E0358` at the referencing identifier; a dependency cycle reports `E0358`
+    at the first remaining global's identifier. During initialization, reads
+    that follow the computed order observe initialized values; there is no
+    lazy initialization and no uninitialized read because every cycle is
+    rejected.
 * **Names / visibility:** global names share the single top-level value
   namespace with functions, prototypes, externs, module constants, and
   builtins; a duplicate or builtin collision is `E0302` at the second
   declaration's name. Globals are visible to every loaded module and all
   functions regardless of declaration order or imports (flat program
   namespace, §14.1); there is no visibility modifier. Locals, parameters, and
-  block constants may shadow a global from their scope (value lookup prefers
-  the innermost lexical local/block constant, then module constants, then
-  globals); a block constant referencing a global in its initializer is
-  `E0352`, and a global name used in a function contract clause is `E0333`.
-* **Use and mutability:** a global in value position reads its current value;
-  it may be the target of `=` or compound assignment (`+=`, `-=`, `*=`, `/=`,
-  `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`) where the target type rules match
-  ordinary integer/bool assignments. Globals are Copy scalars (no move state
-  or drop glue). A global cannot be callee (`E0318`), borrowed with
-  `&`/`&mut` (`E0405`), used as a field/index/deref base (normal type errors),
-  or used in a constant initializer (`E0352`).
-* **Concurrency / data-race prevention:** the explicit `global` declaration
-  denotes synchronized scalar storage. Every read of a global is a
-  sequentially consistent atomic load and every simple assignment or
-  compound-assignment steps is a sequentially consistent atomic store/load
-  (a compound assignment evaluates its RHS first and is **not** one atomic
-  read-modify-write operation; use `atomic` handles (`atomic_add`/`atomic_cas`)
-  for atomic RMW). Multiple threads may read/write the same global without
-  data races; concurrent compound assignments may lose updates by design of
-  the separate atomic accesses, exactly like ordinary atomic load/store code.
-  No other mutable module-scope state exists.
-* **Representation/backends:** bytecode v8 carries a global table
-  (`type`, canonical `init_bits`) and appends `global_load`/`global_store`
-  opcodes. The VM and Python reference interpreter allocate shared
-  synchronized/atomic scalar cells per run; native C emits `_Atomic` file-scope
-  variables and `atomic_load_explicit`/`atomic_store_explicit` with
-  `memory_order_seq_cst`. Verifiers validate global table types/initial
-  ranges and operand stack types; the optimizer never folds across or drops
-  visible global accesses; package interface descriptors include global names,
-  types, and initializer source text; formatter/LSP/tree-sitter cover
-  `global_decl`.
+  block constants may shadow a global from their scope; a block constant
+  referencing a global in its initializer is `E0352`, and a global name used
+  in a function contract clause is `E0333`.
+* **Use, ownership, mutability, and cleanup:**
+  * Copy storage (`bool`, integers, floats, `str`, handles, arrays) reads copy
+    their value. Reads of aggregate globals copy values for field/index access;
+    **moving a non-Copy struct/enum global out by value** (local initializer,
+    assignment RHS, call argument, return, match scrutinee, or discarded
+    expression) is `E0401` at the name; copy a field or borrow the global
+    instead. Moving a non-Copy field out of a global is `E0407`.
+  * Whole-global assignment (`g = expr;`) evaluates the RHS and replaces the
+    stored value; field (`g.f = expr;`), index (`g[i] = expr;`), and `*r = expr`
+    (through a reference) assignments mutate/copy back under synchronization.
+    Numeric scalar/field/index compound assignments (`+=`, `-=`, `*=`, `/=`,
+    `%=` where valid, `&=`/`|=`/`^=`/`<<=`/`>>=` on integers) follow ordinary
+    scalar rules. Neither a reference-typed global binding nor a global
+    reference binding may be assigned (`E0406`).
+  * A global struct with a `drop` destructor is **drop-managed**: replacing
+    it evaluates the RHS first, runs the old value's destructor once while the
+    old value is still stored, then stores the new value. On normal `main`
+    return (after `main`'s own locals/defers/destructors), the hidden cleanup
+    function `__ag_fini` runs each drop-managed global's destructor exactly
+    once in reverse initialization order. Traps (including during
+    initialization, `main`, or cleanup) abort with exit 101 and do not run
+    remaining global destructors.
+  * Globals cannot be callees (`E0318`), used in constant initializers
+    (`E0352`), or referenced in contract clauses (`E0333`).
+* **Global borrows and reference globals:** references are non-owning views
+  over static global storage.
+  * A borrow expression `&g`/`&mut g` may target a mutable global of a
+    non-reference type in a program with **no** `spawn` (`E0405` in a
+    spawning program). Borrow conflicts follow §07.2 against the target
+    global (`E0402`/`E0403`); borrows are temporary through the enclosing
+    call/statement. A reference local initialized from a global borrow is
+    `E0408`; pass the borrow directly to a reference parameter (or use a
+    reference global). Returning a reference to a global is `E0408`. Global
+    borrows are legal in global initializers only for the static reference
+    initializer form below; any other initializer borrow observes the same
+    single-threaded and dependency rules.
+  * A reference global `global r: &T = &g;` or `global r: &mut T = &mut g;`
+    must initialize from a direct borrow of an **earlier-declared** mutable
+    global `g` of exact non-reference inner type `T` and matching mutability
+    (`E0358` otherwise; target must be declared earlier). Multiple shared
+    reference globals to one target are allowed; a `&mut` reference global
+    requires no other reference global to the target. Once a global is a
+    static reference target, every direct use of its name (read, write,
+    borrow, field/index base) is `E0402`; access is only through reference
+    globals. `r` can be dereferenced (`*r` for Copy pointees), field-read or
+    field-assigned (`r.f = v` for `&mut` structs), and passed to a matching
+    reference parameter. Copying a shared reference global into a local view
+    is allowed; copying a `&mut` reference global into a local is `E0402`;
+    reference globals cannot be target of another reference global and cannot
+    be borrowed (`E0405`). Static reference aliases require a single-threaded
+    program (`E0358` if `spawn` appears anywhere).
+* **Concurrency / data-race prevention:** atomic scalar globals (`bool`,
+  integers, `f32`, `f64`) are sequentially consistent load/store cells; float
+  cells store IEEE bits behind sequentially consistent 32/64-bit atomic
+  operations. Non-scalar globals copy complete cells through a runtime
+  process-wide mutex: every direct read, whole-value store, and load-copy-
+  mutate-store field/index/compound step is data-race free, but a compound or
+  field/index update is **not** an atomic read-modify-write operation and
+  concurrent updates may lose updates (use `atomic`/mutex handles for RMW).
+  Programs containing `spawn` reject reference globals, drop-managed globals,
+  and global borrows, so no unsynchronized alias or exit cleanup race exists.
+* **Representation/backends:** bytecode v9 records each global as
+  `(type, flags, init_bits)` where flags mark `atomic`, `static`, and `drop`;
+  the header carries hidden `init_index`/`fini_index` entries and the
+  `make_global_ref` opcode creates static-lifetime global references.
+  `__ag_init`/`__ag_fini` are ordinary verified/lowered functions executed
+  before/after `main` by the VM, native C wrapper, and reference interpreter.
+  Native C emits plain file-scope variables, `__atomic_load_n`/`__atomic_store_n`
+  (runtime float-bit helpers) for atomic scalars, and `rt_global_lock`/
+  `rt_global_unlock` around non-scalar cell copies; VM cells use atomic
+  builtins and a module mutex with aggregate cloning into module-owned
+  storage. Verifiers validate global tables/flags/hidden indices and operand
+  stack types; the optimizer preserves global reads/writes and hidden
+  functions; package interfaces include global names, types, and initializer
+  source text; formatter/LSP/tree-sitter cover `global_decl`.
 
 ## §06.15 Non-extern function prototypes
 
-Syntax: `Type name ( [ Type param { "," Type param } ] ) ;` — a `function_decl`
-(§02.11) whose parameter list/contracts are followed by `;` instead of a
-`{ ... }` body. Prototypes are top-level declarations only; a prototype or
-nested function inside a block is `E0204`. A non-extern prototype does not
-require `extern`; `extern "C"` declarations remain the separate FFI form
-(§06.11).
+Syntax: `Type name ( [ Type param { "," Type param } ] ) [ generic_params ] ;`
+with zero or more `requires`/`ensures` clauses before `;` — a `function_decl`
+(§02.11) without a body. Prototypes are top-level declarations only; a
+prototype or nested function inside a block is `E0204`. A non-extern prototype
+does not require `extern`; `extern "C"` declarations remain the separate FFI
+form (§06.11).
 
 * **Signature validation:** return/parameter types resolve exactly like a
-  defined function (unknown types `E0303`, `void` parameter `E0319`,
-  reference restrictions `E0327`, duplicate parameter names `E0313`, >255
-  parameters `E0205`, reference returns permitted). Prototypes are
-  **non-generic** and **contract-free**: generic parameters or contract
-  clauses on a prototype report `E0359` at the prototype name. (Because a
-  contract clause itself ends in `;`, a syntactically parsed prototype with a
-  clause requires a following `;` for the declaration terminator.)
+  defined function, including generic parameter lists (`[T, ...]`, up to 8):
+  non-generic prototypes resolve concrete types (`E0303` unknown, `E0319` void
+  parameter/reference-to-void, `E0327` reference in disallowed positions,
+  `E0313` duplicate parameter names, `E0205` >255 parameters, reference
+  returns/params permitted). Generic prototypes validate every `TypeRef`
+  structurally against the prototype's type parameters, known structs/enums/
+  builtins, array element Copy-scalar/str rules, and reference restrictions
+  (`E0303`/`E0319`/`E0327`/`E0342`/`E0343`). Contract clauses are accepted on
+  both generic and non-generic prototypes; each clause is matched later and
+  need not be type-checked separately when it matches a definition clause
+  (the definition's clause does the typing/runtime checks).
 * **Names / duplicates:** prototype names share the top-level value namespace
   with functions, externs, constants, globals, and builtins. Builtin name
   collisions and duplicate declarations are `E0302` at the second name token.
-  The sole permitted shared name is **one** prototype paired with **one**
-  non-generic body-defined function of that name; two prototypes, two
-  definitions, a prototype paired with an extern/export/generic definition, or
-  a prototype paired with any const/global is `E0302` at the later declaration.
+  At most **one** prototype may pair with **one** body-defined function of the
+  same name; two prototypes, two definitions, a prototype paired with an
+  extern/export/drop declaration, or a prototype paired with any const/global
+  is `E0302` at the later declaration. A generic prototype pairs only with a
+  generic definition template, and a non-generic prototype with a non-generic
+  definition; a genericity mismatch leaves the prototype unmatched (`E0359`).
 * **Matching:** after all signatures are resolved, every prototype MUST match
-  exactly one non-extern, non-generic body-defined function with the same name
-  whose resolved return type is identical and whose parameter count and
-  resolved parameter types are identical (parameter names may differ, and the
-  definition may appear before or after the prototype; contracts live on the
-  definition). A prototype with no matching definition or with a mismatched
-  return/parameter signature reports `E0359` at the prototype name identifier.
-  A prototype named `main` must match the defined `i32 main()`; missing or
-  mismatched definitions follow these prototype checks, and the definition
-  remains subject to `E0315`.
+  exactly one non-extern, non-`drop` body-defined function with the same name
+  (definition may appear before or after the prototype):
+  * Non-generic: resolved return type and parameter count/types are identical
+    (parameter names may differ).
+  * Generic: definition has the same number of type parameters and every
+    return/parameter `TypeRef` is alpha-equivalent under one consistent
+    positional mapping of prototype type parameters to definition type
+    parameters; concrete type names, array lengths, and reference mutability
+    must match.
+  * Contracts: every prototype `requires`/`ensures` clause must structurally
+    match (same kind and alpha-equivalent expression under positional
+    parameter mapping; casts also alpha-match type parameters) a **distinct**
+    clause of the same kind on the definition. The definition may carry
+    additional clauses; a prototype with no clauses matches any definition
+    contracts. Matching prototype clauses are interface assertions; the
+    definition's clauses are the executable runtime checks (no duplicate code
+    is emitted from the prototype). Missing definition, signature mismatch,
+    or unmatched prototype contract reports `E0359` at the prototype name.
+  * A prototype named `main` must match the defined `i32 main()`; missing or
+    mismatched definitions follow these checks, and the definition remains
+    subject to `E0315`.
 * **Semantics/ordering:** prototypes are pure declarations. They introduce no
   runtime object, emit no bytecode/function record, and have no effect at
-  execution; calls and `spawn` always resolve to the body definition, which
-  is already collected before body checking (forward calls work with or
-  without a prototype). Prototype order relative to the definition or other
-  declarations does not affect name resolution or runtime behavior.
-* **Bootstrap:** prototypes are outside the bootstrap subset (§19.1) and are
-  rejected cleanly by the self-hosted subset compiler.
+  execution; calls and `spawn` always resolve to the body definition (or its
+  monomorphized instance), which is collected before body checking (forward
+  calls work with or without a prototype). Prototype order relative to the
+  definition or other declarations does not affect name resolution or runtime
+  behavior. Package interface descriptors include prototype entries with
+  generic parameters, parameter/return types, and contract clause source text
+  so prototype/contract edits invalidate dependents.
+* **Bootstrap:** prototypes (including generic/contract-bearing forms) and
+  globals are outside the bootstrap subset (§19.1) and are rejected cleanly by
+  the self-hosted subset compiler.
+
 
 ## §06.16 Trait and implementation declarations
 

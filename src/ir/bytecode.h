@@ -10,12 +10,14 @@
 /* Encoded module layout (all multi-byte values little-endian):
  *
  *   "AGRM"            4 bytes magic
- *   version           u32 (currently 8)
+ *   version           u32 (currently 9)
  *   nstrings          u32
  *   nfuncs            u32
  *   main_index        u32
  *   ntypes            u32
  *   nglobals          u32
+ *   init_index        u32 (UINT32_MAX when absent)
+ *   fini_index        u32 (UINT32_MAX when absent)
  *   strings[nstrings]:
  *     len             u32 (<= 65535)
  *     bytes[len]
@@ -29,8 +31,9 @@
  *       npayload      u32
  *       npayload * u32 TypeId
  *   globals[nglobals]:
- *     type            u32 (TypeId: bool/i32/i64/u32/u64)
- *     init            u64 (canonical bits; bool 0/1, i32/u32 low 32)
+ *     type            u32 (TypeId; value or reference storage type)
+ *     flags           u32 (BC_GLOBAL_*)
+ *     init            u64 (canonical bits for static bool/integer globals)
  *   funcs[nfuncs]:
  *     name_len        u32 (<= 255)
  *     name[name_len]  bytes
@@ -47,9 +50,9 @@
  *       imm           u64
  */
 
-#define BC_VERSION 8u
+#define BC_VERSION 9u
 #define BC_INSTR_SIZE 24u
-#define BC_HEADER_SIZE 28u
+#define BC_HEADER_SIZE 36u
 #define BC_MAX_STRING_LEN 65535u
 
 typedef enum BcOp {
@@ -201,8 +204,13 @@ typedef enum BcOp {
     BC_STR_FROM,
     BC_GLOBAL_LOAD,
     BC_GLOBAL_STORE,
+    BC_MAKE_GLOBAL_REF,
     BC_OP_COUNT
 } BcOp;
+
+#define BC_GLOBAL_ATOMIC 1u /* sequentially consistent atomic scalar cell */
+#define BC_GLOBAL_STATIC 2u /* init_bits prefilled before runtime init */
+#define BC_GLOBAL_DROP 4u   /* drop destructor registered for exit cleanup */
 
 /* Instruction operand bit used by proof-backed check elision for checked
  * arithmetic and division instructions; the verifier requires the analysis
@@ -264,6 +272,7 @@ typedef struct BcFunction {
 
 typedef struct BcGlobal {
     TypeId type;
+    uint32_t flags;
     uint64_t init_bits;
 } BcGlobal;
 
@@ -277,6 +286,8 @@ typedef struct BcModule {
     uint32_t nglobals;
     BcFunction *funcs; /* owned; length == nfuncs */
     uint32_t nfuncs;
+    uint32_t init_index; /* hidden global initializer or UINT32_MAX */
+    uint32_t fini_index; /* hidden global cleanup or UINT32_MAX */
 } BcModule;
 
 typedef struct BcBuffer {

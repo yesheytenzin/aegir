@@ -36,18 +36,21 @@ implicit synchronization in safe code.
   never cross a thread boundary.
 * **Share rule:** `chan`, `mutex`, and `atomic` are Copy, Send, and Share
   handles: copying a handle aliases the same runtime object, which is
-  synchronized internally. Explicit mutable module globals (§06.14) are
-  synchronized scalar storage (restricted to `bool`/integer atomic scalars
-  with compile-time constant initializers): every global read is a
-  sequentially consistent atomic load and every assignment/compound step is a
-  sequentially consistent atomic store/load, so safe code cannot create a data
-  race on a global (compound assignment is not one atomic RMW; use `atomic`
-  handles for RMW). Ordinary non-handle mutable state does not otherwise exist
-  across threads; `str` bytes are immutable. Structs/enums are values and are
-  moved (not aliased) into a spawned thread. Consequently safe code cannot
-  create a data race on ordinary memory: shared communication goes through
-  channels, mutexes, sequentially consistent atomics, or explicit atomic
-  globals, and all other values are transferred by move.
+  synchronized internally. Explicit mutable module globals (§06.14) use
+  synchronized cells: `bool`/integers/`f32`/`f64` are sequentially consistent
+  atomic load/store cells (float bits use 32/64-bit atoms); `str`, handles,
+  Copy arrays, structs, and enums copy complete values through a process-wide
+  runtime mutex so direct loads/stores/field-index-assignment steps cannot data
+  race, though compound/field steps are not atomic RMW operations (use `atomic`
+  handles for RMW). Programs containing `spawn` reject reference globals,
+  drop-managed globals (`E0358`), and global borrows (`E0405`), so static
+  aliases and exit cleanup never race with worker threads; weaker-type
+  synchronization is additive to `chan`/`mutex`/`atomic` handles. `str` bytes
+  are immutable; structs/enums are values moved (not aliased) into a spawned
+  thread. Consequently safe code cannot create a data race on ordinary memory:
+  shared communication goes through channels, mutexes, sequentially consistent
+  atomics, or explicit synchronized globals, and all other values transfer by
+  move.
 * A failed `pthread_create` traps `R0004` (`thread creation failed`). No thread
   is silently leaked by the language runtime (handles are joined/detached
   explicitly by safe code).

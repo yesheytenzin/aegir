@@ -644,7 +644,7 @@ static void test_optimizer_and_emitter(void) {
     CHECK(bc_format_ir(&m, &ir1, &in1, &err));
     CHECK(bc_format_ir(&m, &ir2, &in2, &err));
     CHECK(in1 == in2 && memcmp(ir1, ir2, in1) == 0);
-    CHECK(strstr(ir1, "ir version 8") != NULL);
+    CHECK(strstr(ir1, "ir version 9") != NULL);
     free(c1);
     free(c2);
     free(ir1);
@@ -2701,9 +2701,9 @@ static void test_globals_prototypes(void) {
             EmitCOptions eo;
             memset(&eo, 0, sizeof(eo));
             CHECK(emit_c_module(m, &eo, &c, &n, &err));
-            CHECK(c != NULL && strstr(c, "_Atomic int32_t ag_g_0 = 40;") != NULL);
-            CHECK(c != NULL && strstr(c, "atomic_load_explicit(&ag_g_0, memory_order_seq_cst)") != NULL);
-            CHECK(c != NULL && strstr(c, "atomic_store_explicit(&ag_g_1") != NULL);
+            CHECK(c != NULL && strstr(c, "static int32_t ag_g_0 = 40;") != NULL);
+            CHECK(c != NULL && strstr(c, "__atomic_load_n(&ag_g_0, __ATOMIC_SEQ_CST)") != NULL);
+            CHECK(c != NULL && strstr(c, "__atomic_store_n(&ag_g_1") != NULL);
             free(c);
         }
         destroy_text_module(m);
@@ -2768,20 +2768,102 @@ static void test_globals_prototypes(void) {
 
     /* Diagnostics for globals/prototypes. */
     {
-        const char *bad_type = "global x: f32 = 1.0;\ni32 main() { return 0; }\n";
+        const char *bad_type = "global x: buf = buf_new();\ni32 main() { return 0; }\n";
         CHECK(check_text_diag(bad_type, "unit_global_type.agr", E0358,
-                              (size_t)(strstr(bad_type, "f32") - bad_type)));
+                              (size_t)(strstr(bad_type, "buf") - bad_type)));
         const char *bad_ref =
-            "global a: i32 = 1;\nglobal b: i32 = a;\ni32 main() { return 0; }\n";
+            "global a: i32 = b;\nglobal b: i32 = a;\ni32 main() { return 0; }\n";
         CHECK(check_text_diag(bad_ref, "unit_global_ref.agr", E0358,
-                              (size_t)(strstr(bad_ref, "a;") - bad_ref)));
+                              (size_t)(strstr(bad_ref, "a:") - bad_ref)));
         const char *bad_proto = "i32 f(i32 x);\ni32 main() { return 0; }\n";
         CHECK(check_text_diag(bad_proto, "unit_proto_missing.agr", E0359,
                               (size_t)(strstr(bad_proto, "f") - bad_proto)));
         const char *bad_borrow =
-            "global g: i32 = 1;\ni32 main() { &g; return 0; }\n";
+            "global g: i32 = 1;\nvoid w() {}\n"
+            "i32 main() { Thread t = spawn w(); join(t); &g; return 0; }\n";
         CHECK(check_text_diag(bad_borrow, "unit_global_borrow.agr", E0405,
                               (size_t)(strstr(bad_borrow, "&g") - bad_borrow)));
+    }
+
+    /* Bytecode v9 runtime globals, reference globals, cleanup, and flags. */
+    {
+        const char *rt_src =
+            "struct Res { i32 id; }\n"
+            "drop Res { print_i32(self.id); print_nl(); }\n"
+            "global base: i32 = 5;\n"
+            "global s: str = \"hi\";\n"
+            "global r: f64 = 1.5;\n"
+            "global ref: &mut i32 = &mut base;\n"
+            "global res: Res = Res { id: 6 };\n"
+            "i32 main() { return *ref; }\n";
+        m = compile_text_module(rt_src, "unit_global_rt.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            CHECK(m->nglobals == 5);
+            CHECK(m->init_index != UINT32_MAX);
+            CHECK(m->fini_index != UINT32_MAX);
+            CHECK((m->globals[0].flags & BC_GLOBAL_STATIC) != 0);
+            CHECK((m->globals[1].flags & BC_GLOBAL_STATIC) == 0);
+            CHECK((m->globals[4].flags & BC_GLOBAL_DROP) != 0);
+            CHECK(bc_verify(m, &err));
+            {
+                BcBuffer buf;
+                BcModule dec;
+                CHECK(bc_encode(m, &buf, &err));
+                CHECK(bc_decode(buf.data, buf.len, &dec, &err));
+                CHECK(dec.init_index == m->init_index);
+                CHECK(dec.fini_index == m->fini_index);
+                CHECK(dec.globals[1].type == TID_STR);
+                CHECK(dec.globals[4].flags == m->globals[4].flags);
+                CHECK(bc_verify(&dec, &err));
+                vr = vm_run(&dec);
+                CHECK(!vr.trapped && vr.exit_value == 5);
+                bc_module_destroy(&dec);
+                bc_buffer_free(&buf);
+            }
+            {
+                char *c = NULL;
+                size_t n = 0;
+                EmitCOptions eo;
+                memset(&eo, 0, sizeof(eo));
+                CHECK(emit_c_module(m, &eo, &c, &n, &err));
+                CHECK(c != NULL && strstr(c, "rt_atomic_store_f64(&ag_g_2") != NULL);
+                CHECK(c != NULL && strstr(c, "rt_global_lock(); ag_g_1 =") != NULL);
+                free(c);
+            }
+            CHECK(optimize_module(m, 2, true, &stats, &err));
+            CHECK(bc_verify(m, &err));
+            vr = vm_run(m);
+            CHECK(!vr.trapped && vr.exit_value == 5);
+        }
+        destroy_text_module(m);
+
+        const char *generic_src =
+            "T id[T](T x) requires true;;\n"
+            "U id[U](U y) requires true; { return y; }\n"
+            "i32 main() { return id[i32](7) - 7; }\n";
+        m = compile_text_module(generic_src, "unit_proto_generic_ok.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            CHECK(bc_verify(m, &err));
+            vr = vm_run(m);
+            CHECK(!vr.trapped && vr.exit_value == 0);
+        }
+        destroy_text_module(m);
+
+        const char *bad_generic_contract =
+            "T id[T](T x) requires true;;\n"
+            "U id[U](U y) requires false; { return y; }\n"
+            "i32 main() { return 0; }\n";
+        CHECK(check_text_diag(bad_generic_contract, "unit_proto_generic_bad.agr",
+                              E0359,
+                              (size_t)(strstr(bad_generic_contract, "id") -
+                                       bad_generic_contract)));
+        const char *bad_cycle =
+            "global a: i32 = b;\nglobal b: i32 = a;\n"
+            "i32 main() { return 0; }\n";
+        CHECK(check_text_diag(bad_cycle, "unit_global_cycle.agr", E0358,
+                              (size_t)(strstr(bad_cycle, "a:") - bad_cycle)));
     }
 }
 

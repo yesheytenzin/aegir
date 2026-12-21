@@ -1067,7 +1067,9 @@ class ConstDecl:
 
 
 class GlobalDecl:
-    __slots__ = ("name_tok", "type_ref", "init", "kw_tok", "typ", "value")
+    __slots__ = ("name_tok", "type_ref", "init", "kw_tok", "typ", "value",
+                 "is_runtime_init", "needs_fini", "has_ref_target",
+                 "ref_target", "ref_mut", "ref_borrowed", "ref_borrowed_mut")
 
     def __init__(self, name_tok, type_ref, init, kw_tok):
         self.name_tok = name_tok
@@ -1076,6 +1078,13 @@ class GlobalDecl:
         self.kw_tok = kw_tok
         self.typ = None
         self.value = None
+        self.is_runtime_init = False
+        self.needs_fini = False
+        self.has_ref_target = False
+        self.ref_target = None
+        self.ref_mut = False
+        self.ref_borrowed = False
+        self.ref_borrowed_mut = False
 
 
 class Program:
@@ -3066,6 +3075,131 @@ def ident_eq_tok(tok, name):
     return tok is not None and tok.text == name
 
 
+
+def walk_ast_expr(e, cb):
+    if e is None:
+        return
+    cb(e)
+    if isinstance(e, Group):
+        walk_ast_expr(e.inner, cb)
+    elif isinstance(e, (Unary, Borrow, Cast, TryExpr)):
+        walk_ast_expr(e.operand, cb)
+    elif isinstance(e, Binary):
+        walk_ast_expr(e.left, cb)
+        walk_ast_expr(e.right, cb)
+    elif isinstance(e, Field):
+        walk_ast_expr(e.base, cb)
+    elif isinstance(e, Index):
+        walk_ast_expr(e.base, cb)
+        walk_ast_expr(e.idx, cb)
+    elif isinstance(e, (Call, Spawn, VariantCtor, ArrayLit)):
+        for a in e.args if isinstance(e, (Call, Spawn, VariantCtor)) else e.items:
+            walk_ast_expr(a, cb)
+    elif isinstance(e, StructLit):
+        for fi in e.fields:
+            walk_ast_expr(fi.value, cb)
+    elif isinstance(e, MatchExpr):
+        walk_ast_expr(e.scrutinee, cb)
+        for arm in e.arms:
+            if arm.guard is not None:
+                walk_ast_expr(arm.guard, cb)
+            walk_ast_expr(arm.value, cb)
+    elif isinstance(e, Interp):
+        for pkind, pval, _pspec in e.parts:
+            if pkind == "expr":
+                walk_ast_expr(pval, cb)
+
+
+def walk_ast_clauses(clauses, cb):
+    for cl in clauses or []:
+        walk_ast_expr(cl.expr, cb)
+
+
+def walk_ast_stmt(st, cb):
+    if st is None:
+        return
+    if isinstance(st, Block):
+        for it in st.items:
+            walk_ast_stmt(it, cb)
+    elif isinstance(st, UncheckedStmt):
+        walk_ast_stmt(st.body, cb)
+    elif isinstance(st, LocalDecl):
+        walk_ast_expr(st.init, cb)
+    elif isinstance(st, AssignStmt):
+        walk_ast_expr(st.target, cb)
+        walk_ast_expr(st.rhs, cb)
+    elif isinstance(st, ExprStmt):
+        walk_ast_expr(st.expr, cb)
+    elif isinstance(st, DeferStmt):
+        walk_ast_stmt(st.body, cb)
+    elif isinstance(st, IfStmt):
+        walk_ast_expr(st.cond, cb)
+        walk_ast_stmt(st.then_stmt, cb)
+        walk_ast_stmt(st.else_stmt, cb)
+    elif isinstance(st, WhileStmt):
+        walk_ast_expr(st.cond, cb)
+        walk_ast_clauses(st.clauses, cb)
+        walk_ast_stmt(st.body, cb)
+    elif isinstance(st, ForStmt):
+        walk_ast_stmt(st.init, cb)
+        walk_ast_expr(st.cond, cb)
+        walk_ast_stmt(st.step, cb)
+        walk_ast_clauses(st.clauses, cb)
+        walk_ast_stmt(st.body, cb)
+    elif isinstance(st, LoopStmt):
+        walk_ast_stmt(st.body, cb)
+    elif isinstance(st, DoWhileStmt):
+        walk_ast_stmt(st.body, cb)
+        walk_ast_expr(st.cond, cb)
+    elif isinstance(st, ReturnStmt):
+        walk_ast_expr(st.expr, cb)
+    elif isinstance(st, MatchStmt):
+        walk_ast_expr(st.scrutinee, cb)
+        for arm in st.arms:
+            if arm.guard is not None:
+                walk_ast_expr(arm.guard, cb)
+            walk_ast_stmt(arm.body, cb)
+    elif isinstance(st, ConstDecl):
+        walk_ast_expr(st.init, cb)
+
+
+def program_has_spawn(program):
+    found = False
+
+    def cb(e):
+        nonlocal found
+        if isinstance(e, Spawn):
+            found = True
+
+    for fn in program.funcs:
+        if fn.body is not None:
+            walk_ast_clauses(fn.clauses, cb)
+            walk_ast_stmt(fn.body, cb)
+    for gd in program.globals:
+        walk_ast_expr(gd.init, cb)
+    return found
+
+
+def expr_const_candidate(e, globals_):
+    if isinstance(e, (IntLit, BoolLit, StrLit)):
+        return True
+    if isinstance(e, FloatLit):
+        return False
+    if isinstance(e, Var):
+        return e.name not in globals_
+    if isinstance(e, Group):
+        return expr_const_candidate(e.inner, globals_)
+    if isinstance(e, Unary):
+        return (e.op != "*" and
+                expr_const_candidate(e.operand, globals_))
+    if isinstance(e, Binary):
+        return (expr_const_candidate(e.left, globals_) and
+                expr_const_candidate(e.right, globals_))
+    if isinstance(e, Cast):
+        return expr_const_candidate(e.operand, globals_)
+    return False
+
+
 class Sema:
     def __init__(self):
         self.funcs = {}
@@ -3099,6 +3233,10 @@ class Sema:
         self.globals = {}
         self.global_names = set()
         self.proto_names = set()
+        self.has_spawn = False
+        self.in_global_init = False
+        self.allow_global_borrow_init = None
+        self.global_init_order = []
         self.const_mode = False
         self.const_depth = 0
         self.const_error = "E0352"
@@ -3349,7 +3487,8 @@ class Sema:
             return True
         order = self.item_order.get(id(decl), 10**9)
         n_def = 0
-        n_proto = 0
+        n_proto_g = 0
+        n_proto_n = 0
         n_generic = 0
         n_other = 0
         for ikind, item in self.program.items:
@@ -3365,14 +3504,20 @@ class Sema:
                 if item.is_extern or item.is_export:
                     n_other += 1
                 elif getattr(item, "is_prototype", False):
-                    n_proto += 1
+                    if item.type_params:
+                        n_proto_g += 1
+                    else:
+                        n_proto_n += 1
                 elif item.type_params:
                     n_generic += 1
                 else:
                     n_def += 1
             elif ikind == "prototype":
                 if item.name_tok.text == name:
-                    n_proto += 1
+                    if item.type_params:
+                        n_proto_g += 1
+                    else:
+                        n_proto_n += 1
             elif ikind == "const":
                 if item.name_tok.text == name:
                     n_other += 1
@@ -3381,11 +3526,12 @@ class Sema:
                     n_other += 1
         if n_other > 0:
             return True
+        n_proto = n_proto_g + n_proto_n
         if kind == "prototype":
-            return n_proto > 0 or n_generic > 0 or n_def > 1
+            return n_proto > 0 or n_def > 0 or n_generic > 0
         if kind == "function":
             if is_generic:
-                return n_proto > 0 or n_def > 0 or n_generic > 0
+                return n_generic > 0 or n_def > 0 or n_proto > 1
             return n_def > 0 or n_generic > 0 or n_proto > 1
         return n_def > 0 or n_generic > 0 or n_proto > 0
 
@@ -3681,13 +3827,169 @@ class Sema:
                 return (self.scopes[si][name], "sym")
         return (None, None)
 
+    def validate_proto_typeref(self, tr, tparams, allow_ref):
+        if tr.is_ref and not allow_ref:
+            self.fail_tok("E0327", tr.start_tok)
+        if tr.is_ref and tr.array_len:
+            self.fail_tok("E0343", tr.start_tok)
+        base_kind = None
+        base_is_tp = False
+        if tr.is_builtin:
+            if tr.type_args:
+                self.fail_tok("E0342", tr.token)
+            base_kind = tr.name
+        elif any(gp.name == tr.name for gp in tparams):
+            base_is_tp = True
+            if tr.type_args:
+                self.fail_tok("E0342", tr.token)
+        elif tr.name == "Thread":
+            base_kind = "Thread"
+            if tr.type_args:
+                self.fail_tok("E0342", tr.token)
+        elif tr.name == "buf":
+            base_kind = "buf"
+            if tr.type_args:
+                self.fail_tok("E0342", tr.token)
+        elif tr.name in self.type_templates:
+            tmpl = self.type_templates[tr.name]
+            if len(tr.type_args) != len(tmpl.type_params):
+                self.fail_tok("E0342", tr.token)
+            base_kind = "struct"
+            for a in tr.type_args:
+                self.validate_proto_typeref(a, tparams, False)
+        elif tr.name in self.types:
+            if tr.type_args:
+                self.fail_tok("E0342", tr.token)
+            t = self.types[tr.name]
+            base_kind = "struct" if is_struct_type(t) else "enum"
+        else:
+            self.fail_tok("E0303", tr.token)
+        if tr.is_ref:
+            if not base_is_tp and base_kind == "void":
+                self.fail_tok("E0319", tr.token)
+        elif tr.array_len:
+            if not base_is_tp and base_kind == "void":
+                self.fail_tok("E0319", tr.token)
+            if (not base_is_tp and
+                    base_kind not in ("bool", "i32", "i64", "u32", "u64",
+                                      "f32", "f64", "str")):
+                self.fail_tok("E0343", tr.token)
+            if tr.array_len < 1 or tr.array_len > 65536:
+                self.fail_tok("E0343", tr.start_tok)
+
+    def typeref_alpha_equal(self, a, b, atp, btp):
+        if (a.is_ref != b.is_ref or a.ref_mut != b.ref_mut or
+                a.is_builtin != b.is_builtin or
+                (a.array_len != 0) != (b.array_len != 0) or
+                (a.array_len != 0 and a.array_len != b.array_len)):
+            return False
+        if a.is_builtin:
+            if a.name != b.name or len(a.type_args) != len(b.type_args):
+                return False
+        else:
+            anames = [gp.name for gp in atp]
+            bnames = [gp.name for gp in btp]
+            ai = anames.index(a.name) if a.name in anames else -1
+            bi = bnames.index(b.name) if b.name in bnames else -1
+            if ai >= 0 or bi >= 0:
+                if ai < 0 or bi < 0 or ai != bi:
+                    return False
+                if a.type_args or b.type_args:
+                    return False
+            elif a.name != b.name or len(a.type_args) != len(b.type_args):
+                return False
+        for x, y in zip(a.type_args, b.type_args):
+            if not self.typeref_alpha_equal(x, y, atp, btp):
+                return False
+        return True
+
+    def contract_expr_alpha_equal(self, a, b, afn, bfn):
+        while isinstance(a, Group):
+            a = a.inner
+        while isinstance(b, Group):
+            b = b.inner
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, IntLit):
+            return a.value == b.value
+        if isinstance(a, BoolLit):
+            return a.value == b.value
+        if isinstance(a, StrLit):
+            return a.value == b.value
+        if isinstance(a, FloatLit):
+            return a.text == b.text
+        if isinstance(a, Var):
+            ai = None
+            bi = None
+            for i, p in enumerate(afn.params):
+                if p.name_tok.text == a.name:
+                    ai = i
+                    break
+            for i, p in enumerate(bfn.params):
+                if p.name_tok.text == b.name:
+                    bi = i
+                    break
+            if ai is not None or bi is not None:
+                return ai is not None and bi is not None and ai == bi
+            return a.name == b.name
+        if isinstance(a, Unary):
+            return (a.op == b.op and
+                    self.contract_expr_alpha_equal(a.operand, b.operand,
+                                                   afn, bfn))
+        if isinstance(a, Binary):
+            return (a.op == b.op and
+                    self.contract_expr_alpha_equal(a.left, b.left, afn, bfn) and
+                    self.contract_expr_alpha_equal(a.right, b.right, afn, bfn))
+        if isinstance(a, Call):
+            if a.name != b.name or len(a.args) != len(b.args):
+                return False
+            return all(self.contract_expr_alpha_equal(x, y, afn, bfn)
+                       for x, y in zip(a.args, b.args))
+        if isinstance(a, Cast):
+            return (self.typeref_alpha_equal(
+                        a.type_ref, b.type_ref, afn.type_params,
+                        bfn.type_params) and
+                    self.contract_expr_alpha_equal(a.operand, b.operand,
+                                                   afn, bfn))
+        if isinstance(a, Field):
+            return (a.field_tok.text == b.field_tok.text and
+                    self.contract_expr_alpha_equal(a.base, b.base, afn, bfn))
+        return False
+
+    def prototype_clauses_match(self, pr, dfn):
+        if not pr.clauses:
+            return True
+        if len(dfn.clauses) < len(pr.clauses):
+            return False
+        used = [False] * len(dfn.clauses)
+        for pcl in pr.clauses:
+            found = False
+            for i, dcl in enumerate(dfn.clauses):
+                if used[i] or dcl.kind != pcl.kind:
+                    continue
+                if self.contract_expr_alpha_equal(pcl.expr, dcl.expr,
+                                                  pr, dfn):
+                    used[i] = True
+                    found = True
+                    break
+            if not found:
+                return False
+        return True
+
     def check_prototype_signature(self, fn):
-        if fn.type_params:
-            self.fail_tok("E0359", fn.name_tok,
-                          detail="function prototypes cannot be generic")
-        if fn.clauses:
-            self.fail_tok("E0359", fn.name_tok,
-                          detail="function prototypes cannot have contract clauses")
+        generic = bool(fn.type_params)
+        if generic:
+            self.validate_proto_typeref(fn.ret_type, fn.type_params, True)
+            seen = set()
+            for p in fn.params:
+                self.validate_proto_typeref(p.type_ref, fn.type_params, True)
+                if p.name_tok.text in seen:
+                    self.fail_tok("E0313", p.name_tok)
+                seen.add(p.name_tok.text)
+            if self.top_conflict(fn, "prototype"):
+                self.fail_tok("E0302", fn.name_tok)
+            self.proto_names.add(fn.name_tok.text)
+            return
         self.resolve_type_ref(fn.ret_type, True, True, False)
         fn.resolved_ret = fn.ret_type.resolved
         if self.top_conflict(fn, "prototype"):
@@ -3705,48 +4007,225 @@ class Sema:
     def prototype_match_pass(self, program):
         for pr in program.protos:
             dfn = None
+            generic = bool(pr.type_params)
             for fn in program.funcs:
                 if (fn.name_tok.text == pr.name_tok.text and
                         not fn.is_extern and not fn.is_export and
-                        not fn.is_drop and not fn.type_params and
-                        fn.body is not None):
+                        not fn.is_drop and fn.body is not None):
+                    if generic != bool(fn.type_params):
+                        continue
                     dfn = fn
                     break
             if dfn is None:
                 self.fail_tok("E0359", pr.name_tok,
                               detail="prototype has no matching definition")
-            if (pr.resolved_ret != dfn.resolved_ret or
+            if generic:
+                if (len(dfn.type_params) != len(pr.type_params) or
+                        not self.typeref_alpha_equal(
+                            pr.ret_type, dfn.ret_type, pr.type_params,
+                            dfn.type_params) or
+                        len(pr.params) != len(dfn.params) or
+                        any(not self.typeref_alpha_equal(
+                                a.type_ref, b.type_ref, pr.type_params,
+                                dfn.type_params)
+                            for a, b in zip(pr.params, dfn.params))):
+                    self.fail_tok("E0359", pr.name_tok,
+                                  detail="prototype does not match definition")
+            elif (pr.resolved_ret != dfn.resolved_ret or
                     len(pr.params) != len(dfn.params) or
                     any(a.resolved_type != b.resolved_type
                         for a, b in zip(pr.params, dfn.params))):
                 self.fail_tok("E0359", pr.name_tok,
                               detail="prototype does not match definition")
+            if not self.prototype_clauses_match(pr, dfn):
+                self.fail_tok("E0359", pr.name_tok,
+                              detail="prototype contracts do not match definition")
 
-    def global_pass(self, program):
+    def global_type_pass(self, program):
         for gd in program.globals:
-            t = self.resolve_type_ref(gd.type_ref, False, False, False)
-            if not (t == "bool" or is_int_type(t)):
-                self.fail_tok("E0358", gd.type_ref.start_tok,
-                              detail="global type must be bool or integer")
+            t = self.resolve_type_ref(gd.type_ref, True, False, False)
             gd.typ = t
+            if is_ref_type(t):
+                inner = t[1]
+                if inner in ("void", "Thread", "buf") or is_ref_type(inner):
+                    self.fail_tok("E0358", gd.type_ref.start_tok,
+                                  detail="reference global has unsupported target type")
+                if self.has_spawn:
+                    self.fail_tok("E0358", gd.type_ref.start_tok,
+                                  detail="reference globals require a single-threaded program")
+            else:
+                if t in ("void", "Thread", "buf") or not is_send_type(
+                        t, self.structs, self.enums):
+                    self.fail_tok("E0358", gd.type_ref.start_tok,
+                                  detail="global type must be readable and Send")
+                if self.type_contains_drop(t) and self.has_spawn:
+                    self.fail_tok("E0358", gd.type_ref.start_tok,
+                                  detail="drop-managed globals require a single-threaded program")
             if self.top_conflict(gd, "other"):
                 self.fail_tok("E0302", gd.name_tok)
+            self.globals[gd.name_tok.text] = gd
+
+    def global_ref_setup(self, program):
+        order = {id(gd): i for i, gd in enumerate(program.globals)}
         for gd in program.globals:
-            old_mode = self.const_mode
-            old_err = self.const_error
-            old_depth = self.const_depth
-            self.const_mode = True
-            self.const_error = "E0358"
-            self.const_depth = 0
+            if not is_ref_type(gd.typ):
+                continue
+            root = gd.init
+            while isinstance(root, Group):
+                root = root.inner
+            if not isinstance(root, Borrow) or not isinstance(root.operand, Var):
+                self.fail_pos("E0358", gd.init.pos if gd.init is not None else (gd.name_tok.line, gd.name_tok.col),
+                              detail="reference global initializer must borrow a module global")
+            op = root.operand
+            target = self.globals.get(op.name)
+            if target is None:
+                self.fail_tok("E0358", op.tok,
+                              detail="reference global initializer must borrow a module global")
+            inner = gd.typ[1]
+            want_mut = gd.typ[0] == "&mut"
+            if order[id(target)] >= order[id(gd)]:
+                self.fail_tok("E0358", op.tok,
+                              detail="reference global target must be declared earlier")
+            if is_ref_type(target.typ) or target.typ != inner:
+                self.fail_tok("E0358", op.tok,
+                              detail="reference global target type mismatch")
+            if root.is_mut != want_mut:
+                self.fail_tok("E0358", root.amp_tok,
+                              detail="reference global mutability mismatch")
+            if target.ref_borrowed_mut or (want_mut and target.ref_borrowed):
+                self.fail_tok("E0358", root.amp_tok,
+                              detail="global is already borrowed by a reference global")
+            target.ref_borrowed = True
+            if want_mut:
+                target.ref_borrowed_mut = True
+            gd.has_ref_target = True
+            gd.ref_target = target
+            gd.ref_mut = want_mut
+            gd.is_runtime_init = True
+
+    def global_init_pass(self, program):
+        for gd in program.globals:
+            scalar_ib = gd.typ in ("bool", "i32", "i64", "u32", "u64")
+            use_static = (scalar_ib and not gd.has_ref_target and
+                          expr_const_candidate(gd.init, self.globals))
+            if use_static:
+                old_mode = self.const_mode
+                old_err = self.const_error
+                old_depth = self.const_depth
+                old_init = self.in_global_init
+                self.const_mode = True
+                self.const_error = "E0358"
+                self.const_depth = 1
+                self.in_global_init = True
+                try:
+                    self.check(gd.init, gd.typ, "E0304")
+                    val = self.eval_const_expr(gd.init)
+                finally:
+                    self.const_mode = old_mode
+                    self.const_error = old_err
+                    self.const_depth = old_depth
+                    self.in_global_init = old_init
+                gd.value = val
+                gd.is_runtime_init = False
+                gd.needs_fini = False
+                continue
+            self.scopes = [{}]
+            self.const_scopes = [{}]
+            self.lex_scopes = [[]]
+            self.ref_external = {}
+            self.live = {}
+            self.borrow_s = {}
+            self.borrow_m = {}
+            self.marks = []
+            self.loop_limits = []
+            self.defer_cutoffs = []
+            self.defer_loop_watermarks = []
+            self.current_fn = None
+            self.contract_mode = False
+            self.contract_ensures = False
+            self.contract_fn = None
+            old_init = self.in_global_init
+            old_allow = self.allow_global_borrow_init
+            self.in_global_init = True
+            self.allow_global_borrow_init = (
+                gd.ref_target.name_tok.text if gd.has_ref_target else None)
             try:
                 self.check(gd.init, gd.typ, "E0304")
-                val = self.eval_const_expr(gd.init)
             finally:
-                self.const_mode = old_mode
-                self.const_error = old_err
-                self.const_depth = old_depth
-            gd.value = val
-            self.globals[gd.name_tok.text] = gd
+                self.release_marks(0)
+                self.in_global_init = old_init
+                self.allow_global_borrow_init = old_allow
+            gd.is_runtime_init = True
+            gd.needs_fini = self.type_needs_drop(gd.typ)
+
+    def global_dependency_pass(self, program):
+        runtime = [gd for gd in program.globals if gd.is_runtime_init]
+        for gd in runtime:
+            gd.needs_fini = self.type_needs_drop(gd.typ)
+        if not runtime:
+            self.global_init_order = []
+            return
+        deps = {gd.name_tok.text: set() for gd in runtime}
+        for gd in runtime:
+            seen = set()
+            offsets = {}
+            fn_seen = set()
+            saw_spawn = [False]
+
+            def walk_fn(fn):
+                if fn is None or fn.body is None or id(fn) in fn_seen:
+                    return
+                fn_seen.add(id(fn))
+                walk_ast_stmt(fn.body, cb)
+
+            def cb(e):
+                if isinstance(e, Spawn):
+                    saw_spawn[0] = True
+                if isinstance(e, Var) and getattr(e, "is_global", False):
+                    seen.add(e.name)
+                    offsets.setdefault(e.name, e.tok)
+                if (isinstance(e, Call) and
+                        e.resolved_name not in BUILTIN_SIGS and
+                        e.resolved_name is not None and
+                        e.resolved_name in self.funcs):
+                    walk_fn(self.funcs[e.resolved_name])
+
+            walk_ast_expr(gd.init, cb)
+            if saw_spawn[0]:
+                self.fail_tok("E0358", gd.name_tok,
+                              detail="global initializer cannot spawn threads")
+            if gd.name_tok.text in seen:
+                tok = offsets.get(gd.name_tok.text, gd.name_tok)
+                self.fail_tok("E0358", tok,
+                              detail="global initializer cannot reference itself")
+            for name in seen:
+                dep = self.globals.get(name)
+                if dep is not None and dep.is_runtime_init:
+                    deps[gd.name_tok.text].add(name)
+        order = []
+        done = set()
+        for gd in program.globals:
+            if not gd.is_runtime_init:
+                done.add(gd.name_tok.text)
+        while len(order) < len(runtime):
+            pick = None
+            for gd in runtime:
+                name = gd.name_tok.text
+                if name in done:
+                    continue
+                if all(d in done for d in deps[name]):
+                    pick = gd
+                    break
+            if pick is None:
+                for gd in runtime:
+                    if gd.name_tok.text not in done:
+                        self.fail_tok(
+                            "E0358", gd.name_tok,
+                            detail="cyclic global initialization dependency")
+                break
+            done.add(pick.name_tok.text)
+            order.append(pick)
+        self.global_init_order = order
 
     # -- program checking --------------------------------------------------
 
@@ -4457,6 +4936,7 @@ class Sema:
 
     def check_program(self, program):
         self.program = program
+        self.has_spawn = program_has_spawn(program)
         self.global_names = {gd.name_tok.text for gd in program.globals}
         self.item_order = {}
         for item_idx, (_kind, decl) in enumerate(program.items):
@@ -4577,10 +5057,6 @@ class Sema:
             self.funcs[fn.name_tok.text] = fn
             plain_funcs.append(fn)
 
-        self.prototype_match_pass(program)
-        self.const_pass(program)
-        self.global_pass(program)
-        self.impl_finalize_pass()
 
         for fn in plain_funcs:
             if not fn.is_drop:
@@ -4600,6 +5076,13 @@ class Sema:
                 self.fail_tok("E0349", fn.drop_type_tok,
                               detail="duplicate drop declaration")
             sd.drop_fn = fn
+
+        self.prototype_match_pass(program)
+        self.const_pass(program)
+        self.impl_finalize_pass()
+        self.global_type_pass(program)
+        self.global_ref_setup(program)
+        self.global_init_pass(program)
         for sd in list(self.structs.values()):
             if getattr(sd, "type_params", None) and sd.typ not in self.type_origins:
                 continue
@@ -4636,6 +5119,7 @@ class Sema:
                 continue
             checked.add(name)
             self.check_function(fn)
+        self.global_dependency_pass(program)
 
     def eval_const_expr(self, e):
         if isinstance(e, IntLit):
@@ -5248,7 +5732,7 @@ class Sema:
                         while isinstance(root, Group):
                             root = root.inner
                         ok = False
-                        if isinstance(root, Var):
+                        if isinstance(root, Var) and not getattr(root, "is_global", False):
                             sym, kind = self.lookup_lexical(root.name)
                             ok = (kind == "sym" and
                                   is_ref_type(sym.typ) and
@@ -5331,15 +5815,21 @@ class Sema:
                 if not isinstance(op, Var):
                     self.fail_pos("E0408", decl.init.pos,
                                   detail="reference initializer has no valid target")
+                if getattr(op, "is_global", False):
+                    self.fail_pos("E0408", decl.init.pos,
+                                  detail="reference local cannot borrow a global variable")
                 self.mark_lexical_borrow(op.sym.id, root.is_mut)
                 external = False
             elif isinstance(root, Var):
                 if T[0] == "&mut":
                     self.fail_pos("E0402", decl.init.pos,
                                   detail="cannot copy a mutable reference; borrow directly or pass it as a reborrow")
-                src, skind = self.lookup_lexical(root.name)
-                external = (skind == "sym" and
-                            self.ref_external.get(src.id, False))
+                if getattr(root, "is_global", False):
+                    external = True
+                else:
+                    src, skind = self.lookup_lexical(root.name)
+                    external = (skind == "sym" and
+                                self.ref_external.get(src.id, False))
             else:
                 self.fail_pos("E0408", decl.init.pos,
                               detail="reference local initializer must be a borrow expression or a reference variable")
@@ -5401,6 +5891,14 @@ class Sema:
                                   detail="cannot assign to constant")
                 gd = self.globals.get(target.name)
                 if gd is not None:
+                    if is_ref_type(gd.typ):
+                        self.fail_tok("E0406", target.tok)
+                    if gd.ref_borrowed or gd.ref_borrowed_mut:
+                        self.fail_tok("E0402", target.tok,
+                                      detail="global is borrowed by a reference global")
+                    bid = ("global", target.name)
+                    if self.borrow_s.get(bid, 0) > 0 or self.borrow_m.get(bid, 0) > 0:
+                        self.fail_tok("E0403", target.tok)
                     self.check_assign_rhs(target, gd.typ, rhs, stmt)
                     target.is_global = True
                     target.typ = gd.typ
@@ -5432,8 +5930,40 @@ class Sema:
                 if base.name in self.consts:
                     self.fail_tok("E0352", base.tok,
                                   detail="cannot assign to constant")
-                if base.name in self.globals:
-                    self.fail_tok("E0322", target.field_tok)
+                gd = self.globals.get(base.name)
+                if gd is not None:
+                    if gd.ref_borrowed or gd.ref_borrowed_mut:
+                        self.fail_tok("E0402", base.tok,
+                                      detail="global is borrowed by a reference global")
+                    rk = gd.typ
+                    if is_ref_type(rk) and rk[0] == "&":
+                        self.fail_tok("E0404", target.base.tok)
+                    if is_ref_type(rk):
+                        struct_tid = rk[1]
+                    else:
+                        bid = ("global", base.name)
+                        if self.borrow_s.get(bid, 0) > 0 or self.borrow_m.get(bid, 0) > 0:
+                            self.fail_tok("E0403", target.base.tok)
+                        struct_tid = rk
+                    if not is_struct_type(struct_tid):
+                        self.fail_tok("E0322", target.field_tok)
+                    base.is_global = True
+                    base.typ = rk
+                    base.sym = None
+                    sd = self.structs[struct_tid[1]]
+                    idx = None
+                    for i, fd in enumerate(sd.fields):
+                        if fd.name_tok.text == target.field_tok.text:
+                            idx = i
+                            break
+                    if idx is None:
+                        self.fail_tok("E0320", target.field_tok)
+                    ftype = sd.fields[idx].type_ref.resolved
+                    self.check_assign_rhs(target, ftype, rhs, stmt)
+                    target.sym = None
+                    target.field_index = idx
+                    target.typ = ftype
+                    return
                 if self.in_function_namespace(base.name):
                     self.fail_tok("E0316", base.tok)
                 self.fail_tok("E0310", base.tok)
@@ -5486,9 +6016,27 @@ class Sema:
                 if base.name in self.consts:
                     self.fail_tok("E0352", base.tok,
                                   detail="cannot assign to constant")
-                if base.name in self.globals:
-                    self.fail_tok("E0344", target.bracket_tok,
-                                  detail="index assignment requires an array variable")
+                gd = self.globals.get(base.name)
+                if gd is not None:
+                    if gd.ref_borrowed or gd.ref_borrowed_mut:
+                        self.fail_tok("E0402", base.tok,
+                                      detail="global is borrowed by a reference global")
+                    bid = ("global", base.name)
+                    if self.borrow_s.get(bid, 0) > 0 or self.borrow_m.get(bid, 0) > 0:
+                        self.fail_tok("E0403", target.bracket_tok)
+                    if not is_array_type(gd.typ):
+                        self.fail_tok("E0344", target.bracket_tok,
+                                      detail="index assignment requires an array variable")
+                    self.check(target.idx, "i64", "E0344")
+                    elem = gd.typ[1]
+                    self.check_assign_rhs(target, elem, rhs, stmt)
+                    base.is_global = True
+                    base.typ = gd.typ
+                    base.sym = None
+                    target.sym = None
+                    target.array_type = gd.typ
+                    target.typ = elem
+                    return
                 if self.in_function_namespace(base.name):
                     self.fail_tok("E0316", base.tok)
                 self.fail_tok("E0310", base.tok)
@@ -5515,8 +6063,23 @@ class Sema:
             if kind != "sym":
                 if kind == "const":
                     self.fail_tok("E0329", target.tok)
-                if kind is None and op.name in self.globals:
-                    self.fail_tok("E0329", target.tok)
+                gd = self.globals.get(op.name) if kind is None else None
+                if gd is not None:
+                    if gd.ref_borrowed or gd.ref_borrowed_mut:
+                        self.fail_tok("E0402", op.tok,
+                                      detail="global is borrowed by a reference global")
+                    if not is_ref_type(gd.typ):
+                        self.fail_tok("E0329", target.tok)
+                    if gd.typ[0] != "&mut":
+                        self.fail_tok("E0404", target.tok)
+                    base_t = gd.typ[1]
+                    self.check_assign_rhs(target, base_t, rhs, stmt)
+                    op.is_global = True
+                    op.typ = gd.typ
+                    op.sym = None
+                    target.sym = None
+                    target.typ = base_t
+                    return
                 if kind is None and self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0310", op.tok)
@@ -5858,6 +6421,12 @@ class Sema:
                 if self.const_mode:
                     self.fail_tok(self.const_error, e.tok,
                                   detail="global variable is not a compile-time constant")
+                if gd.ref_borrowed or gd.ref_borrowed_mut:
+                    self.fail_tok("E0402", e.tok,
+                                  detail="global is borrowed by a reference global")
+                if self.borrow_m.get(("global", e.name), 0) > 0:
+                    self.fail_tok("E0402", e.tok,
+                                  detail="global is mutably borrowed")
                 e.is_global = True
                 e.typ = gd.typ
                 return ("real", gd.typ)
@@ -5998,9 +6567,39 @@ class Sema:
                 if op.name in self.consts:
                     self.fail_tok("E0405", e.amp_tok,
                                   detail="cannot borrow a constant")
-                if op.name in self.globals:
-                    self.fail_tok("E0405", e.amp_tok,
-                                  detail="cannot borrow a global variable")
+                gd = self.globals.get(op.name)
+                if gd is not None:
+                    if (self.in_global_init and
+                            self.allow_global_borrow_init == op.name):
+                        if is_ref_type(gd.typ):
+                            self.fail_tok("E0405", e.amp_tok)
+                        op.is_global = True
+                        op.typ = gd.typ
+                        rtyp = ("&mut" if e.is_mut else "&", gd.typ)
+                        e.typ = rtyp
+                        return ("real", rtyp)
+                    if is_ref_type(gd.typ):
+                        self.fail_tok("E0405", e.amp_tok,
+                                      detail="cannot borrow a reference global")
+                    if self.has_spawn:
+                        self.fail_tok("E0405", e.amp_tok,
+                                      detail="cannot borrow a global in a program that spawns threads")
+                    if gd.ref_borrowed or gd.ref_borrowed_mut:
+                        self.fail_tok("E0402", e.amp_tok,
+                                      detail="global is borrowed by a reference global")
+                    bid = ("global", op.name)
+                    if e.is_mut:
+                        if self.borrow_m.get(bid, 0) > 0 or self.borrow_s.get(bid, 0) > 0:
+                            self.fail_tok("E0402", e.amp_tok)
+                    else:
+                        if self.borrow_m.get(bid, 0) > 0:
+                            self.fail_tok("E0402", e.amp_tok)
+                    self.mark_borrow(bid, e.is_mut)
+                    op.is_global = True
+                    op.typ = gd.typ
+                    rtyp = ("&mut" if e.is_mut else "&", gd.typ)
+                    e.typ = rtyp
+                    return ("real", rtyp)
                 if self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0301", op.tok)
@@ -6096,6 +6695,9 @@ class Sema:
         raise AssertionError("unknown expression node")
 
     def synth_spawn(self, e):
+        if self.in_global_init:
+            self.fail_pos("E0358", e.pos,
+                          detail="global initializer cannot spawn threads")
         if e.name_tok.text in BUILTIN_NAMES:
             self.fail_tok("E0331", e.name_tok)
         fn = self.funcs.get(e.name_tok.text)
@@ -6123,7 +6725,20 @@ class Sema:
             if kind is None:
                 if op.name in self.consts:
                     self.fail_tok("E0329", e.tok)
-                if op.name in self.globals:
+                gd = self.globals.get(op.name)
+                if gd is not None and is_ref_type(gd.typ):
+                    if gd.ref_borrowed or gd.ref_borrowed_mut:
+                        self.fail_tok("E0402", op.tok,
+                                      detail="global is borrowed by a reference global")
+                    base = gd.typ[1]
+                    op.is_global = True
+                    op.typ = gd.typ
+                    e.sym = None
+                    if not is_copy_value_type(base) and not is_ref_type(base):
+                        self.fail_tok("E0407", e.tok)
+                    e.typ = base
+                    return ("real", base)
+                if gd is not None:
                     self.fail_tok("E0329", e.tok)
                 if self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
@@ -6160,8 +6775,30 @@ class Sema:
             if kind is None:
                 if bv.name in self.consts:
                     self.fail_tok("E0322", e.field_tok)
-                if bv.name in self.globals:
-                    self.fail_tok("E0322", e.field_tok)
+                gd = self.globals.get(bv.name)
+                if gd is not None:
+                    if gd.ref_borrowed or gd.ref_borrowed_mut:
+                        self.fail_tok("E0402", bv.tok,
+                                      detail="global is borrowed by a reference global")
+                    bv.is_global = True
+                    bv.typ = gd.typ
+                    bv.sym = None
+                    vtype = gd.typ
+                    struct_tid = vtype[1] if is_ref_type(vtype) else vtype
+                    if not is_struct_type(struct_tid):
+                        self.fail_tok("E0322", e.field_tok)
+                    sd = self.structs[struct_tid[1]]
+                    idx = None
+                    for i, fd in enumerate(sd.fields):
+                        if fd.name_tok.text == e.field_tok.text:
+                            idx = i
+                            break
+                    if idx is None:
+                        self.fail_tok("E0320", e.field_tok)
+                    ftype = sd.fields[idx].type_ref.resolved
+                    e.field_index = idx
+                    e.typ = ftype
+                    return ("real", ftype)
                 if self.in_function_namespace(bv.name):
                     self.fail_tok("E0316", bv.tok)
                 self.fail_tok("E0301", bv.tok)
@@ -6211,6 +6848,9 @@ class Sema:
         if not isinstance(b, Var):
             self.fail_pos("E0407", e.pos)
         sym, kind = self.lookup_lexical(b.name)
+        if kind is None and b.name in self.globals:
+            self.fail_pos("E0407", e.pos,
+                          detail="cannot move a field out of a global variable")
         if kind != "sym":
             self.fail_tok("E0301", b.tok)
         if not is_struct_type(sym.typ):
@@ -6322,9 +6962,31 @@ class Sema:
                 if op.name in self.consts:
                     self.fail_tok("E0405", arg.amp_tok,
                                   detail="cannot borrow a constant")
-                if op.name in self.globals:
-                    self.fail_tok("E0405", arg.amp_tok,
-                                  detail="cannot borrow a global variable")
+                gd = self.globals.get(op.name)
+                if gd is not None:
+                    if is_ref_type(gd.typ):
+                        self.fail_tok("E0405", arg.amp_tok,
+                                      detail="cannot borrow a reference global")
+                    if self.has_spawn:
+                        self.fail_tok("E0405", arg.amp_tok,
+                                      detail="cannot borrow a global in a program that spawns threads")
+                    if gd.ref_borrowed or gd.ref_borrowed_mut:
+                        self.fail_tok("E0402", arg.amp_tok,
+                                      detail="global is borrowed by a reference global")
+                    if arg.is_mut != want_mut or gd.typ != base:
+                        self.fail_tok("E0306", arg.amp_tok)
+                    bid = ("global", op.name)
+                    if arg.is_mut:
+                        if self.borrow_m.get(bid, 0) > 0 or self.borrow_s.get(bid, 0) > 0:
+                            self.fail_tok("E0402", arg.amp_tok)
+                    else:
+                        if self.borrow_m.get(bid, 0) > 0:
+                            self.fail_tok("E0402", arg.amp_tok)
+                    self.mark_borrow(bid, arg.is_mut)
+                    op.is_global = True
+                    op.typ = gd.typ
+                    arg.typ = ptype
+                    return
                 if self.in_function_namespace(op.name):
                     self.fail_tok("E0316", op.tok)
                 self.fail_tok("E0301", op.tok)
@@ -6347,6 +7009,15 @@ class Sema:
             return
         if isinstance(arg, Var):
             sym, kind = self.lookup_lexical(arg.name)
+            if kind is None and arg.name in self.globals:
+                gd = self.globals[arg.name]
+                if is_ref_type(gd.typ) and gd.typ == ptype:
+                    if gd.ref_borrowed or gd.ref_borrowed_mut:
+                        self.fail_tok("E0402", arg.tok,
+                                      detail="global is borrowed by a reference global")
+                    arg.is_global = True
+                    arg.typ = gd.typ
+                    return
             if (kind == "sym" and sym is not None and
                     sym.typ == ptype and is_ref_type(sym.typ)):
                 if want_mut:
@@ -6590,6 +7261,9 @@ class Sema:
         if S != T:
             self.fail_pos(C, e.pos)
         e.typ = T
+        if isinstance(e, Var) and e.is_global and is_move_type(S):
+            self.fail_pos("E0401", e.pos,
+                          detail="cannot move out of a global variable")
         if isinstance(e, Field):
             self.consume_field_value(e)
 
@@ -7214,15 +7888,16 @@ class RtAtomic:
 class RtGlobal:
     def __init__(self, value):
         self.lock = threading.Lock()
-        self.value = value
+        self.cell = Cell(copy_value(value))
 
     def load(self):
         with self.lock:
-            return self.value
+            return copy_value(self.cell.value)
 
     def store(self, value):
         with self.lock:
-            self.value = value
+            self.cell.value = value
+            self.cell.live = True
 
 
 class RtThreadHandle:
@@ -7258,18 +7933,47 @@ def copy_value(v):
 
 
 class Evaluator:
-    def __init__(self, funcs, structs, path=None, globals_=None):
+    def __init__(self, funcs, structs, path=None, globals_=None, sema=None):
         self.program_args = []
         self.funcs = funcs
         self.structs = {decl.typ: decl for decl in structs.values()}
+        self.sema = sema
         self.globals = {}
-        if globals_:
-            for name, gd in globals_.items():
-                self.globals[name] = RtGlobal(copy_value(gd.value))
+        self.global_init_order = []
+        source = sema.globals if sema is not None else globals_
+        if source:
+            for name, gd in source.items():
+                runtime = sema is not None and getattr(
+                    gd, "is_runtime_init", False)
+                init_val = None if runtime else getattr(gd, "value", None)
+                self.globals[name] = RtGlobal(copy_value(init_val))
+        if sema is not None:
+            self.global_init_order = list(sema.global_init_order)
+        self.globals_initialized = False
         self.out = bytearray()
         self.out_lock = threading.Lock()
         self.path = path
         self.tls = threading.local()
+
+    def run_global_initializers(self):
+        if self.globals_initialized:
+            return
+        for gd in self.global_init_order:
+            val = self.eval_expr(gd.init, {}, 1)
+            self.globals[gd.name_tok.text].store(val)
+        self.globals_initialized = True
+
+    def run_global_cleanup(self):
+        for gd in reversed(self.global_init_order):
+            if not getattr(gd, "needs_fini", False):
+                continue
+            g = self.globals.get(gd.name_tok.text)
+            if g is None:
+                continue
+            cell = g.cell
+            if getattr(cell, "live", True):
+                cell.live = False
+                self.call_drop(cell.value, gd.typ, 1)
 
     def _init_tls(self):
         if not hasattr(self.tls, "frames"):
@@ -7420,25 +8124,27 @@ class Evaluator:
     def run(self, main_fn):
         self._init_tls()
         self.tls.aborting_trap = False
-        env = self.prepare_call_env(main_fn, [])
-        self.tls.frames.append({"func": main_fn.name_tok.text,
-                                "file": self.path, "line": 0, "col": 0})
-        self.tls.fn_stack.append(main_fn)
-        saved = self.drop_scope_depth()
-        self.push_drop_scope()
-        completed = False
+        rc = 0
         try:
+            self.run_global_initializers()
+            env = self.prepare_call_env(main_fn, [])
+            self.tls.frames.append({"func": main_fn.name_tok.text,
+                                    "file": self.path, "line": 0, "col": 0})
+            self.tls.fn_stack.append(main_fn)
+            saved = self.drop_scope_depth()
+            self.push_drop_scope()
+            completed = False
             try:
                 self.run_requires(main_fn, env, 1)
                 self.push_drop_scope()
                 self.exec_items(main_fn.body.items, env, 1)
                 self.run_ensures(main_fn, env, 1, None, False)
                 completed = True
-                return 0
+                rc = 0
             except ReturnSignal as r:
                 completed = True
                 v = r.value if r.value is not None else 0
-                return v & 0xFF
+                rc = v & 0xFF
             finally:
                 if completed:
                     self.pop_drop_scope(env, 1)
@@ -7451,6 +8157,8 @@ class Evaluator:
             self.flush_out()
             self.write_trap(t)
             raise
+        self.run_global_cleanup()
+        return rc
 
     def flush_out(self):
         with self.out_lock:
@@ -7771,6 +8479,10 @@ class Evaluator:
                 if stmt.op is not None:
                     rhs = self.apply_compound(stmt.op, cell_g.load(), rhs,
                                               target.typ, stmt.op_tok)
+                if (self.type_needs_drop(target.typ) and
+                        getattr(cell_g.cell, "live", True)):
+                    cell_g.cell.live = False
+                    self.call_drop(cell_g.cell.value, target.typ, depth)
                 cell_g.store(rhs)
                 return
             cell = env[target.sym.id]
@@ -7785,10 +8497,16 @@ class Evaluator:
             cell.value = rhs
             cell.live = True
         elif isinstance(target, Field):
-            cell = env[target.sym.id]
-            root = cell.value
-            if isinstance(root, Ref):
-                root = root.cell.value
+            if getattr(target.base, "is_global", False):
+                gcell = self.globals[target.base.name].cell
+                root = gcell.value
+                if isinstance(root, Ref):
+                    root = root.cell.value
+            else:
+                cell = env[target.sym.id]
+                root = cell.value
+                if isinstance(root, Ref):
+                    root = root.cell.value
             rhs = self.eval_expr(stmt.rhs, env, depth)
             if stmt.op is not None:
                 rhs = self.apply_compound(
@@ -7796,9 +8514,15 @@ class Evaluator:
                     target.typ, stmt.op_tok)
             root.fields[target.field_index] = rhs
         elif isinstance(target, Index):
-            root = env[target.sym.id].value
-            if isinstance(root, Ref):
-                root = root.cell.value
+            if getattr(target.base, "is_global", False):
+                gcell = self.globals[target.base.name].cell
+                root = gcell.value
+                if isinstance(root, Ref):
+                    root = root.cell.value
+            else:
+                root = env[target.sym.id].value
+                if isinstance(root, Ref):
+                    root = root.cell.value
             idx = self.eval_expr(target.idx, env, depth)
             rhs = self.eval_expr(stmt.rhs, env, depth)
             if not isinstance(root, list):
@@ -7810,7 +8534,12 @@ class Evaluator:
                                           target.typ, stmt.op_tok)
             root[idx] = rhs
         elif isinstance(target, Unary) and target.op == "*":
-            ref = env[target.sym.id].value
+            op = target.operand
+            if (isinstance(op, Var) and getattr(op, "is_global", False) and
+                    op.name in self.globals):
+                ref = self.globals[op.name].cell.value
+            else:
+                ref = env[target.sym.id].value
             if isinstance(ref, Ref):
                 rhs = self.eval_expr(stmt.rhs, env, depth)
                 if stmt.op is not None:
@@ -7907,6 +8636,8 @@ class Evaluator:
                 env[e.moved_sym.id].live = False
             return v
         if isinstance(e, Borrow):
+            if getattr(e.operand, "is_global", False):
+                return Ref(self.globals[e.operand.name].cell, e.is_mut)
             return Ref(env[e.operand.sym.id], e.is_mut)
         if isinstance(e, Cast):
             v = self.eval_expr(e.operand, env, depth)
@@ -8480,7 +9211,8 @@ def main(argv):
             sys.stderr.buffer.flush()
             return 1
         main_fn = sema.funcs["main"]
-        ev = Evaluator(sema.funcs, sema.structs, path, sema.globals)
+        ev = Evaluator(sema.funcs, sema.structs, path, sema.globals,
+                       sema=sema)
         ev.program_args = prog_args
         try:
             rc = ev.run(main_fn)

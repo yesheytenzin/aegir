@@ -195,7 +195,7 @@ def main():
         ei2 = run(["build", "--emit=ir", str(hello)])
         ok = (ec1.returncode == 0 and ec1.stdout == ec2.stdout and ec1.stdout and
               ei1.returncode == 0 and ei1.stdout == ei2.stdout and ei1.stdout and
-              b"ir version 8" in ei1.stdout)
+              b"ir version 9" in ei1.stdout)
         check("emit-deterministic", ok, lessons=("L009", "L012"))
         pkg = work / "pkg"
         pkg.mkdir()

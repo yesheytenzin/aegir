@@ -7,7 +7,6 @@ All notable changes to Aegir are documented here. Versions use
 
 ### Added
 
-<<<<<<< HEAD
 - Recursive aggregate definitions (`deferred.recursive_aggregates`,
   narrowed to trait/interface bounds only): user `struct`/`enum` types may
   participate in direct, mutual, and generic by-value recursion when the
@@ -118,7 +117,6 @@ All notable changes to Aegir are documented here. Versions use
   unit, formatter/lint, LSP, tree-sitter corpus, and bootstrap subset-exclusion
   fixtures (`goto`/labels reserved/rejected subset-only). The stage0 source pin
   was refreshed.
-=======
 - Deferred `generic_constraints` slice (narrowed): explicit static-dispatch
   traits/interfaces, implementations with coherence/overlap rejection,
   generic bounds on structs/enums/functions/implementations/methods, generic
@@ -162,8 +160,59 @@ All notable changes to Aegir are documented here. Versions use
     `trait_move_dispatch`, optimizer `traits`), 33 diagnostic fixtures with
     verified spans, plus formatter/LSP/tool/package tests and unit coverage;
     refreshed `bootstrap/stage0/SOURCES.sha256`.
->>>>>>> 8932da0 (Implement static-dispatch traits, bounds, and generic methods)
 
+- Completed the deferred `globals_ext` scope: runtime-initialized/non-scalar
+  and reference mutable module globals, restricted global borrows/pointers,
+  and generic or contract-bearing non-extern prototypes.
+  * **Globals:** `global NAME: Type = expr;` now accepts atomic scalar
+    `bool`/int/`f32`/`f64` cells and synchronized `str`/`chan`/`mutex`/
+    `atomic`/Copy-array/Send-struct-or-enum/`&T`/`&mut T` storage (`buf`,
+    `Thread`, non-Send types, and references/drop-managed globals in spawning
+    programs are `E0358`). Pure bool/integer constant initializers still fold
+    statically; every other initializer runs before `main` in a hidden
+    `__ag_init` function ordered by direct and transitive mutable-global
+    dependencies (ties by combined declaration/load order across modules),
+    with self/cyclic dependencies and reachable `spawn` rejected (`E0358`).
+    Runtime loads/stores use seq-cst atomics for atomic scalars (including
+    float-bit atoms) and a process-wide runtime lock with whole-cell copies
+    for non-scalar values (compound/field steps are not atomic RMW; no silent
+    data races). Non-Copy aggregate globals cannot be moved out by value
+    (`E0401`); field/index/whole assignments copy back correctly. Drop-managed
+    struct globals replace by destroying the old live value and on normal
+    `main` return run their destructor once in reverse initialization order
+    via hidden `__ag_fini` (single-threaded programs only). `lang run`,
+    native C, and the Python reference interpreter share initialization/
+    cleanup/synchronization parity.
+  * **Borrows/reference globals:** temporary `&g`/`&mut g` borrows of mutable
+    globals follow local borrow conflicts but are rejected in programs with
+    `spawn` (`E0405`) and cannot initialize reference locals/returns (`E0408`).
+    `global r: &T = &g;`/`&mut T = &mut g;` declares a static alias to an
+    earlier-declared global of exact non-reference type; shared aliases may
+    multiply, `&mut` is exclusive, direct uses of the aliased target are
+    `E0402`, reference bindings are not assignable (`E0406`), and deref/field/
+    call passing are supported.
+  * **Prototypes:** prototypes may be generic and/or carry `requires`/
+    `ensures` clauses. Generic prototypes match a generic definition template
+    with identical type-parameter count and positionally alpha-equivalent
+    return/parameter types; non-generic match resolved types. Each prototype
+    clause must match a distinct same-kind definition clause structurally under
+    positional parameter/type-parameter alpha-renaming (definition may add
+    clauses); mismatches report `E0359`. Prototype entries (signatures and
+    clause source text) are emitted in package interfaces and normalized IR
+    preserves/handles hidden init/fini and `make_global_ref`.
+  * **IR/bytecode/tooling:** bytecode/IR bumps to **version 9** (36-byte header
+    with `init_index`/`fini_index`, 16-byte global records with
+    `atomic`/`static`/`drop` flags, appended `make_global_ref` opcode; runtime
+    ABI remains 5 with additive global-lock and float-bit atomic helpers).
+    Updated AST/parser/lexer, sema passes/borrow/drop/contract checks, lowering,
+    verifier/analyzer/optimizer, VM cells/mutex/clone ownership, native C
+    emitter/runtime, Python reference interpreter, formatter/prototype `;;`
+    style, lint walkers, LSP hover for runtime initializers/generic
+    prototypes, package artifact/interface normalization, tree-sitter corpus,
+    specs/docs/budgets/features (removing `deferred.globals_ext`), migration
+    notes, goldens, and conformance/diagnostic/optimizer/tool/LSP/package/unit
+    tests. Bootstrap subset continues to reject globals and prototypes
+    cleanly; stage0 pin refreshed.
 - Deferred `compat_tooling` slice: versioned formatter configuration plus
   refreshed and additional editor packages.
   * **`lang.fmt.toml`:** a deterministic, strict line-oriented config subset

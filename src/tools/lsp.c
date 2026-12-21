@@ -907,6 +907,33 @@ static void global_value_str(StrBuf *b, const GlobalDecl *gd) {
     }
 }
 
+static void global_init_text(const AegirCompile *c, const GlobalDecl *gd,
+                             StrBuf *b) {
+    const SourceModule *mod = NULL;
+    size_t off;
+    size_t len;
+    size_t i;
+    if (c == NULL || c->prog == NULL || c->prog->srcmap == NULL ||
+        gd->init == NULL ||
+        !source_map_lookup(c->prog->srcmap, gd->init->span.offset,
+                           NULL, NULL, &mod) ||
+        mod == NULL || mod->src == NULL) {
+        return;
+    }
+    off = gd->init->span.offset - mod->base;
+    len = gd->init->span.len;
+    if (off > mod->src->len || len > mod->src->len - off) {
+        return;
+    }
+    for (i = 0; i < len; i++) {
+        uint8_t ch = mod->src->data[off + i];
+        if (ch == '\n' || ch == '\r' || ch == '\t') {
+            ch = ' ';
+        }
+        sb_add(b, (const char *)&ch, 1);
+    }
+}
+
 static void global_sig_str(StrBuf *b, const AegirCompile *c,
                            const GlobalDecl *gd) {
     sb_add(b, "global ", 7);
@@ -915,7 +942,11 @@ static void global_sig_str(StrBuf *b, const AegirCompile *c,
     sb_add(b, type_name(c, gd->type_id),
            strlen(type_name(c, gd->type_id)));
     sb_add(b, " = ", 3);
-    global_value_str(b, gd);
+    if (gd->is_runtime_init) {
+        global_init_text(c, gd, b);
+    } else {
+        global_value_str(b, gd);
+    }
 }
 
 static void global_hover_str(StrBuf *b, const AegirCompile *c,
@@ -926,7 +957,11 @@ static void global_hover_str(StrBuf *b, const AegirCompile *c,
     sb_add(b, type_name(c, gd->type_id),
            strlen(type_name(c, gd->type_id)));
     sb_add(b, "` = `", 5);
-    global_value_str(b, gd);
+    if (gd->is_runtime_init) {
+        global_init_text(c, gd, b);
+    } else {
+        global_value_str(b, gd);
+    }
     sb_add(b, "`", 1);
 }
 

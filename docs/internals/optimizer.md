@@ -109,7 +109,7 @@ for one function:
 Elided arithmetic/division uses the `BC_OPF_NOCHECK` operand flag on the
 original instruction. Elided fixed-array accesses use the dedicated
 `BC_ARRAY_GET_NC` and `BC_ARRAY_SET_LOCAL_NC` opcodes (still typed by the
-array `TypeId`). The opcode names are appended to bytecode v8 (global table/opcodes, float opcodes
+array `TypeId`). The opcode names are appended to bytecode v9 (global table/opcodes/flags, make_global_ref, float opcodes
 are also appended); existing opcode numbers and encoded module layout are
 unchanged for earlier instructions.
 

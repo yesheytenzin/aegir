@@ -1,12 +1,14 @@
 # Aegir M5 — Native Backend, Runtime ABI, and IR
 
-This section is normative for M5 (superseding M3/M4 additions; bytecode v8
+This section is normative for M5 (superseding M3/M4 additions; bytecode v9
 and ABI 5 extend the same contract; v7 added IEEE-754 float types/opcodes and
-`print_f32`/`print_f64`; v8 adds the module global table and
-`global_load`/`global_store` opcodes; M5 adds file/argument runtime helpers). It defines the release native pipeline, the
-versioned IR/bytecode, the runtime library (`librt`) ABI, memory layout, the
-small verified optimizer, debug information, stage timing, and the M3
-verification/security gates.
+`print_f32`/`print_f64`; v8 added the module global table and
+`global_load`/`global_store`; v9 adds global flags, hidden init/fini indices,
+and `make_global_ref` for runtime-initialized/non-scalar globals and reference
+globals; M5 adds file/argument runtime helpers). It defines the release native
+pipeline, the versioned IR/bytecode, the runtime library (`librt`) ABI, memory
+layout, the small verified optimizer, debug information, stage timing, and
+the M3 verification/security gates.
 
 ## §12.1 Native build pipeline and CLI
 
@@ -14,7 +16,7 @@ verification/security gates.
 `lang run`/`lang check` (on the first diagnostic it exits 1 with no backend
 artifacts), then:
 
-1. **Lower** the typed AST to the typed module/bytecode version 8
+1. **Lower** the typed AST to the typed module/bytecode version 9
    (`ir_lower_program`).
 2. **Verify** the IR/bytecode (`bc_verify`); failure is internal `E0000`.
 3. **Optimize** when the optimization level is >= 1 (`-O1`/`-O2`/`-O3`,
@@ -49,19 +51,21 @@ and removes temporary files. Native and VM/ref observables (stdout bytes,
 stderr bytes, exit code) MUST agree for every conformance program; observance
 of `R0005` is the documented VM limitation for `extern` calls.
 
-## §12.2 IR / bytecode version 8
+## §12.2 IR / bytecode version 9
 
-Bytecode v8 uses magic `AGRM`, version `8`, and extends the v7 header/layout
-with `nglobals` (u32) and a globals table plus `global_load`/`global_store`
-opcodes for explicit atomically synchronized module globals (§06.14); v7 and
-older modules are rejected by the decoder. The 28-byte header is magic `AGRM`
-(4 bytes), then u32 `version`, `nstrings`, `nfuncs`, `main_index`, `ntypes`,
-`nglobals`; the v7 builtin type table (`f32`/`f64` ids, float opcodes, and
-`print_f32`/`print_f64` builtin ids) is retained. Sections are encoded in
-order: strings, types, globals, funcs. Each global record is 12 bytes: `type`
-u32 (a TypeId resolving to `bool`/`i32`/`i64`/`u32`/`u64`) and `init` u64
-(canonical initializer bits: bool 0/1; i32/u32 low 32 two's-complement bits;
-i64/u64 64 bits). Each instruction record is 24 bytes: `op` u8, 3 zero padding
+Bytecode v9 uses magic `AGRM`, version `9`, and extends the v8 header/layout
+with hidden `init_index`/`fini_index` entries, global `flags`/`init_bits`, and
+the `make_global_ref` opcode; v8 and older modules are rejected by the
+decoder. The 36-byte header is magic `AGRM` (4 bytes), then u32 `version`,
+`nstrings`, `nfuncs`, `main_index`, `ntypes`, `nglobals`, `init_index`,
+`fini_index` (`UINT32_MAX` when absent); the v7 builtin type table
+(`f32`/`f64` ids, float opcodes, and `print_f32`/`print_f64` builtin ids) is
+retained. Sections are encoded in order: strings, types, globals, funcs. Each
+global record is 16 bytes: `type` u32 (storage TypeId: scalar/str/handle/
+array/struct/enum/reference), `flags` u32 (`BC_GLOBAL_ATOMIC` bit 0,
+`BC_GLOBAL_STATIC` bit 1, `BC_GLOBAL_DROP` bit 2), and `init` u64 (canonical
+initializer bits only for static bool/integer globals: bool 0/1; i32/u32 low
+32 two's-complement bits; i64/u64 64 bits; zero otherwise). Each instruction record is 24 bytes: `op` u8, 3 zero padding
 bytes, `operand` u32, `imm` u64, `line` u32, `col` u32 (the source line and
 byte column for trap/debug reports; 0 means unknown). Function records carry name (`name_len` u32 <= 255 followed by
 bytes), flags (`u32`; bit 0 `BC_FUNC_EXTERN`, bit 1 `BC_FUNC_EXPORT` for
@@ -125,11 +129,17 @@ copying), `field_set_ref` (field store through `&mut` reference), and `spawn`
 `contract_check` (operand = contract kind 0=requires, 1=ensures, 2=invariant,
 3=decreases; imm = 0; pops a `bool` and traps `R0006`–`R0009` when false).
 M5/M6 declarations append `global_load` (operand = global index, imm = 0;
-pushes the global's declared scalar type) and `global_store` (operand = global
-index, imm = 0; pops the global's declared scalar type). Both execute
-sequentially consistent atomic load/store on shared synchronized storage; the
-verifier checks the global index/type and operand stack type, and optimizer
-passes never reorder or leave unordered sibling copies of them.
+pushes the global's declared storage type), `global_store` (operand = global
+index, imm = 0; pops the declared type), and v9 `make_global_ref` (operand =
+global index, imm = 0 shared / 1 mutable; pushes the matching `&T`/`&mut T` to
+that static global cell). Atomic scalar globals execute sequentially consistent
+atomic load/store (floats via 32/64-bit bit atoms); non-scalar globals copy
+cells under the runtime global mutex. The verifier checks global indices,
+flags, hidden function indices, reference targets, and operand stack types;
+optimizer passes never reorder or leave unordered sibling copies of them.
+Hidden `init_index`/`fini_index` functions are ordinary void/direct-call
+functions (internal names `__ag_init`/`__ag_fini`) executed before/after
+`main`; if absent they are `UINT32_MAX`.
 All concurrency operations are lowered as `call_builtin` with the §03.2
 builtin IDs. Contract checks are lowered from clauses with hidden local slots
 for `old(param)` entry snapshots, `result`, and loop `decreases` previous/temp
@@ -141,7 +151,7 @@ values; hidden slots never appear in source syntax. The verifier validates:
 * function names/flags, extern signature shape/FFI-safe types, defined code
   presence, parameter/local type validity, FFI-safe float/integer/bool
   signatures, and `main` being defined `i32()`;
-* the globals table (in-range TypeIds, allowed bool/integer kinds, canonical initializer ranges);
+* the globals table (in-range valid storage TypeIds, flags matching scalar/static/drop constraints, canonical initializer ranges, and valid hidden init/fini indices);
 * every instruction's operand/imm ranges and opcode-specific type rules (including `global_load`/`global_store` stack types and indices);
 * CFG stack-depth/type consistency, definite non-empty stack at joins,
   terminators, no fallthrough, return type/stack emptiness, `spawn` target
@@ -151,8 +161,8 @@ values; hidden slots never appear in source syntax. The verifier validates:
 * decoder bounds/limits on arbitrary byte input (counts validated against
   remaining input, string/name limits, trailing-byte rejection).
 
-The disassembler format is `ir version 8 ... nglobals=<n>`, `type ...`,
-`string ...`, `global <i> type=<t> init=<bits>`, `func ...`, `local ...`, and
+The disassembler format is `ir version 9 main=<m> nfuncs=<n> ntypes=<t> nstrings=<s> nglobals=<g>`, `type ...`,
+`string ...`, `global <i> type=<t> init=<bits>` (init bits of zero for runtime globals), `func ...`, `local ...`, and
 `%04u: <op> <operand> <imm> @<line>:<col>` lines; it is deterministic and used
 for goldens (`tests/golden/ir/`).
 
@@ -264,12 +274,15 @@ LLVM/PGO/LTO for peak hot code) is documented in
 The runtime is a compiler-independent C11 library (`src/runtime/rt.c`,
 installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
 
-* **Startup/exit:** generated C defines `int main(int argc, char **argv)` and
-  calls the generated `i32 main` function; no interpreter/VM initialization,
-  no global init loop, no hidden startup allocation. The return value is
-  masked with `0xFF` like `lang run`. Standard output writes are unbuffered
-  and serialized per call by a single mutex; single-threaded startup
-  initializes no locks/threads.
+* **Startup/exit:** generated C defines `int main(int argc, char **argv)`,
+  calls the hidden generated `__ag_init` function when `init_index` is
+  present, calls the generated `i32 main` function, then calls hidden
+  `__ag_fini` when `fini_index` is present; non-scalar global values are
+  plain static variables copied under `rt_global_lock`/`rt_global_unlock`
+  and scalar atoms use `__atomic_load_n`/`__atomic_store_n` with runtime
+  float-bit helpers. The `main` return value is masked with `0xFF` like
+  `lang run`. Standard output writes are unbuffered and serialized per call
+  by a single mutex; single-threaded startup initializes no locks/threads.
 * **Traps:** `rt_trap(RtTrap)` flushes stdout, writes the §08.2 first line
   and deterministic source-located Aegir stack frames to stderr under the I/O
   lock, and `_Exit(101)`. Trap codes/messages: `R0000 internal VM error`

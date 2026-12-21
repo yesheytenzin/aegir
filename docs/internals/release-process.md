@@ -14,7 +14,7 @@ and CHANGELOG.
 * Source-incompatible changes or intentionally changed diagnostic/trap/CLI
   output must update the spec, grammar, features, tests, docs, and migration
   note in the same change. M5 adds deprecation/`lang fix`/`E0347`/`W0200`,
-  file/argument builtins, bytecode v8/ABI 5, agent JSON updates, and the
+  file/argument builtins, bytecode v9/ABI 5, agent JSON updates, and the
   bootstrap subset lane; see
   [`docs/guide/migration/0.6.0-m5.md`](../guide/migration/0.6.0-m5.md).
 * Tags are immutable: `v<version>` points at the release commit. A broken

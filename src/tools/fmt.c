@@ -837,8 +837,16 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
         } else if (t->kind == FK_PUNCT && tok_text_is(t, ";")) {
             oline_push(&line, t->s, t->len, false);
             if (paren_depth == 0) {
-                fmt_emit_line(&b, &line, indent, width);
-                at_line_start = true;
+                bool proto_term = sp == 0 && bracket_depth == 0 &&
+                                  i + 1u < toks.len &&
+                                  toks.items[i + 1u].kind == FK_PUNCT &&
+                                  tok_text_is(&toks.items[i + 1u], ";");
+                if (proto_term) {
+                    at_line_start = false;
+                } else {
+                    fmt_emit_line(&b, &line, indent, width);
+                    at_line_start = true;
+                }
             } else {
                 at_line_start = false;
             }

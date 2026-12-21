@@ -522,8 +522,10 @@ codes deterministic for tests and agents.
    duplicate parameter (`E0313`). Token order is return type, function name,
    parameter types/names.
 1b. **Prototype matching pass:** match each non-extern prototype to its
-   unique body-defined function and compare resolved return/parameter types
-   (`E0359` at the prototype name, §06.15).
+   unique body-defined function (generic template for generic prototypes)
+   comparing resolved or positionally alpha-equivalent generic signatures and
+   matching prototype contract clauses against definition clauses (`E0359` at
+   the prototype name, §06.15).
 2. **Constant pass:** check top-level module constants only. (a) Traverse
    them in source order, resolve each declared type (`E0303` unknown, `E0319`
    void, `E0327` reference, `E0352` unsupported constant type), and check
@@ -535,13 +537,19 @@ codes deterministic for tests and agents.
    compile-time trap errors (`E0352` at the operator/`-`/`~` token). Function
    signatures are already collected so const/function name conflicts report at
    the second declaration. Block constants are checked in the body pass below.
-2b. **Global pass:** validate top-level `global` declarations in source
+2b. **Global passes:** validate top-level `global` declarations in source
    order: resolve the mandatory type (`E0303`/`E0319`/`E0327`; unsupported
-   non-bool/integer types `E0358`), check names/duplicates against the flat
-   value namespace (`E0302`), then evaluate each initializer in source order
-   as a compile-time constant expression (`check(init, T, E0304)`; literal
-   range `E0317`; non-constant/global references and compile-time traps
-   `E0358`; module-constant cycles `E0352`), folding the initial value.
+   storage types or thread-restricted reference/drop globals `E0358`), check
+   names/duplicates (`E0302`), validate reference-global aliases against
+   earlier globals (`E0358`), then for scalar `bool`/integer pure constants
+   fold compile-time initializers (`E0304`/`E0317`/`E0358`) or type-check
+   runtime initializers in an empty scope (`check(init, T, E0304)`, `E0353`,
+   direct `spawn`/self/cycle `E0358`). After the body pass, a global
+   dependency pass collects direct/transitive mutable-global references from
+   initializers and transitively called functions, rejects reachable `spawn`
+   and cycles (`E0358`), orders runtime initialization topologically (ties by
+   combined declaration order), and appends hidden init/fini functions
+   (§06.14). Runtime global reductions/traps occur before `main`.
 3. **Main check:** after all signatures, constants, and globals are collected, require a
    function named `main` with return type `i32` and zero parameters (`E0315`;
    §06.5). Missing `main` is reported at line 1, column 1; a wrong signature is
@@ -847,8 +855,8 @@ M1 adds:
 | `E0408` | reference may outlive its target (escaping return or unprovable local initializer) | return expression/initializer start |
 | `E0353` | floating-point literal overflows to infinity or nonzero underflows to zero in its contextual `f32`/`f64` type | literal start (including folded `-`) |
 | `E0356` | match arm type mismatch (void arm, inconsistent arm expression type, or mismatch with expected result type) | arm expression start |
-| `E0358` | invalid global declaration or use (unsupported type, non-constant initializer/global reference, compile-time trap) | type token, offending initializer token, or referencing identifier |
-| `E0359` | invalid non-extern function prototype (missing/mismatched definition, generic, or contract clause) | prototype name identifier |
+| `E0358` | invalid global declaration or use (unsupported/thread-restricted type or alias, compile-time trap, invalid spawn/cycle in initializer) | type token, offending initializer/alias/call/identifier |
+| `E0359` | invalid non-extern function prototype (missing/mismatched definition or contract clause) | prototype name identifier |
 
 Exact positions and messages are normative in `spec/diagnostics.md`.
 
@@ -872,10 +880,14 @@ Exact positions and messages are normative in `spec/diagnostics.md`.
   Send while a recursive aggregate containing `buf`, `Thread`, or a reference
   is not). `Thread`, `buf`, and reference types
   `&T`/`&mut T` are not Send. `chan`, `mutex`,
-  and `atomic` are Share; mutable module `global` scalars (§06.14) are
-  explicitly synchronized atomic storage safe to access from any thread
-  (compound assignment is separate atomic load/store operations, not an
-  atomic RMW); immutable scalars/`str` and moved values are safe to transfer. A `spawn` argument whose parameter type is not Send (or a borrow
+  and `atomic` are Share; mutable module `global` cells (§06.14) are safe to
+  access from any thread: scalar atoms (`bool`/integers/`f32`/`f64`) use
+  sequentially consistent loads/stores, non-scalar values copy under a
+  process-wide runtime lock (compound/field steps are not atomic RMW), and
+  spawning programs reject global borrows, reference globals, and
+  drop-managed globals (`E0405`/`E0358`); immutable scalars/`str` and moved
+  values are safe to transfer. A `spawn` argument whose parameter type is not
+  Send (or a borrow
   expression passed to a reference parameter) is `E0332` at the argument
   start; sema checks each argument left-to-right after arity (`E0305`) and the
   callee must be a defined Aegir function returning `void` (`E0331` at the
@@ -1096,13 +1108,15 @@ constants are strictly ordered (no forward references; later names are not in
 scope) and are not exported across modules; module constants allow forward and
 imported references and participate in package interface descriptors.
 
-Mutable module globals (`global NAME: Type = expr;`, §06.14) use the same
-constant-expression evaluator for their initializers but restrict the declared
-type to `bool`/integer atomic scalars, fold the initial value at compile time
-before `main`, and reject any initializer reference to a mutable global with
-`E0358` (so there is no runtime initializer ordering). Global uses/assignments
-are typed as their declared Copy scalar and never move; borrowing a global is
-`E0405`, and globals are not visible in contract clauses (`E0333`).
+Mutable module globals (`global NAME: Type = expr;`, §06.14) accept atomic
+scalar storage (`bool`/integers/`f32`/`f64`) and synchronized non-scalar value
+storage (`str`, handles, Copy arrays, Send structs/enums, and restricted
+references). Pure `bool`/integer constant initializers fold statically; all
+other initializers execute before `main` in deterministic dependency order
+(§06.14). Non-Copy aggregate globals cannot be moved out by value (`E0401`);
+whole/field/index assignments and Copy reads are supported. Global borrows
+and reference globals are restricted to single-threaded programs; globals
+remain invisible in contract clauses (`E0333`).
 
 ## §03.20 Floating-point types (`f32`/`f64`)
 

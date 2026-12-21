@@ -64,7 +64,10 @@ conversions and `rt_format_spec_*` non-allocating helpers, `rt_buf_new`,
 `rt_box_alloc` (zeroed tracked box for recursive aggregate bodies, freed at
 process exit; additive ABI surface, version 5 unchanged)),
 concurrency (`rt_chan_*`,
-`rt_mutex_*`, `rt_atomic_*`, `rt_thread_*`), and FFI argument/return bridging
+`rt_mutex_*`, `rt_atomic_*`, `rt_thread_*`), global synchronization
+(`rt_global_lock`/`rt_global_unlock`, `rt_atomic_load_f32`/`_store_f32`,
+`rt_atomic_load_f64`/`_store_f64` for non-scalar cell locks and float-bit
+atomic atoms; additive symbols, ABI version stays 5), and FFI argument/return bridging
 helpers. `rt_abi_check(int version)` aborts/reports on mismatch.
 
 ## FFI (`extern "C"`)

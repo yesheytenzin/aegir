@@ -19,9 +19,13 @@ callee-local storage.
   and returned only under the non-escaping rules of §07.2. They cannot be
   assigned, copied when mutable (`E0402`), or placed in struct fields, enum
   payloads, arrays, or generic type arguments (`E0327`). Module-scope mutable
-  globals (§06.14) are restricted to Copy `bool`/integer scalars held in
-  explicitly synchronized storage; each read/write is a sequentially consistent
-  atomic operation, never a hidden borrow or alias.
+  globals (§06.14) hold explicit synchronized scalar atoms (`bool`/integers/
+  `f32`/`f64`, seq-cst load/store) or synchronized non-scalar values (`str`,
+  handles, Copy arrays, Send aggregates, and single-thread reference aliases).
+  Non-Copy aggregate globals are owned static cells: reading one by value is
+  `E0401`; field/index reads and assignments, whole replacement, borrowing in
+  no-`spawn` programs, and reverse-order drop cleanup on normal exit are
+  supported.
 * **Move-only (non-Copy) types:** every user `struct` and `enum` value, and
   the `Thread` join handle. `Thread` moves behave like aggregate moves; it is
   not Send and is consumed by `join`/`detach` (§10.1). Values of recursive
@@ -292,11 +296,11 @@ mutability, generic payload handles, pointer/string/callback FFI, and garbage
 collection (destructors/`drop`, `defer`, and annotated `unchecked` blocks are
 now accepted: §05.17, §07.9–§07.11) (never in the default model; an opt-in
 library type would be named `Gc[T]` in a later milestone). Mutable module
-globals are accepted only in the restricted explicitly synchronized scalar
-form of §06.14 (bool/integer `global NAME: Type = const_expr;`, sequentially
-consistent atomic reads/writes); runtime-initialized/non-scalar/aggregate/`str`/
-float/reference globals and global borrows remain deferred
-(`deferred.globals_ext`). M2 adds Copy/Send/Share
+globals follow the explicit synchronized cell model of §06.14: atomic scalar
+atoms, runtime initializers in deterministic dependency order before `main`,
+non-scalar values guarded by an internal copy lock, single-thread-only
+borrows/reference aliases, and drop cleanup in reverse initialization order.
+M2 adds Copy/Send/Share
 concurrency handles and value-only `extern "C"` declarations (§10, §11). See
 `spec/00-overview.md` §00.6 and the `deferred` rows in `spec/features.toml`.
 

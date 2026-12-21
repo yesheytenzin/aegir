@@ -1160,6 +1160,49 @@ i32 main() {
         check("document-symbols-globals",
               {"counter", "bump", "main"}.issubset(names), repr(names))
         c.notify("textDocument/didClose", {"textDocument": {"uri": glob_uri}})
+        # 10f. Extended globals (runtime/ref) and generic/contract prototypes.
+        ext_text = (
+            "global label: str = concat_label();\n"
+            "struct Box { i32 v; }\n"
+            "global box: Box = Box { v: 1 };\n"
+            "global box_ref: &mut Box = &mut box;\n"
+            "T keep[T](T x) requires true;;\n"
+            "U keep[U](U y) requires true; { return y; }\n"
+            "str concat_label() { return \"ok\"; }\n"
+            "i32 main() {\n"
+            "    print_i32(keep[i32](box_ref.v)); print_nl();\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        ext_path = td / "extglobals.agr"
+        ext_path.write_text(ext_text, encoding="utf-8")
+        ext_uri = f"file://{ext_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": ext_uri, "languageId": "aegir", "version": 1,
+            "text": ext_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == ext_uri)
+        check("extglobals-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        elines = ext_text.splitlines()
+        label_col = elines[0].index("label")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": ext_uri},
+            "position": {"line": 0, "character": label_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-extglobal-runtime", "global `label`" in hv
+              and "str" in hv and "concat_label()" in hv, repr(r))
+        proto_line = next(i for i, l in enumerate(elines) if l.startswith("T keep"))
+        proto_col = elines[proto_line].index("keep")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": ext_uri},
+            "position": {"line": proto_line, "character": proto_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-generic-prototype", "prototype" in hv
+              and "keep[T]" in hv, repr(r))
+        c.notify("textDocument/didClose", {"textDocument": {"uri": ext_uri}})
 
         # 10f. Traits/impls/bounds/method calls: hover/definition/completion/
         # document symbols.

@@ -1,0 +1,10 @@
+// test: e0358_global_ref_spawn
+// expect-error: E0358
+global target: i32 = 1;
+global alias: &i32 = &target;
+void worker() {}
+i32 main() {
+    Thread t = spawn worker();
+    join(t);
+    return 0;
+}

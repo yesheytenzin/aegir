@@ -259,7 +259,7 @@ d = json.load(open(sys.argv[1]))
 assert d["schema_version"] == 1
 assert d["format"] == "aegir-proof-certificate"
 assert d["compiler_version"] == open("VERSION").read().strip()
-assert d["ir_version"] == 8
+assert d["ir_version"] == 9
 sha = d["ir_sha256"]
 assert isinstance(sha, str) and len(sha) == 64
 assert all(c in "0123456789abcdef" for c in sha)
@@ -870,6 +870,58 @@ else
     fail fmt-globals-roundtrip "$(cat "$TMP/globfmt.agr")"
 fi
 check_rc lint-globals 0 "$LANG_BIN" lint "$TMP/globfmt.agr"
+
+# ---------------- extended globals: runtime init, borrows, generic/contract prototypes
+mkdir -p "$TMP/extglob"
+cat > "$TMP/extglob/mod.agr" <<'AGR'
+global MOD_BASE: i32 = 5;
+global MOD_TEXT: str = str_concat("mod", "-ok");
+T keep[T](T x) requires true;;
+U keep[U](U value) requires true; { return value; }
+i32 mod_value() { return keep[i32](MOD_BASE + 1); }
+AGR
+cat > "$TMP/extglob/main.agr" <<'AGR'
+import mod;
+global ENTRY_VALUE: i32 = MOD_BASE + 2;
+struct Box { i32 x; }
+global BOX: Box = Box { x: 7 };
+global BOX_REF: &mut Box = &mut BOX;
+i32 bump(&mut i32 p) { *p = *p + 1; return *p; }
+i32 read_entry() { return ENTRY_VALUE; }
+i32 main() {
+    print_i32(read_entry()); print_nl();
+    print_str(MOD_TEXT); print_nl();
+    print_i32(mod_value()); print_nl();
+    BOX_REF.x = BOX_REF.x + 3;
+    print_i32(BOX_REF.x); print_nl();
+    return 0;
+}
+AGR
+check_rc extglob-check 0 "$LANG_BIN" check "$TMP/extglob/main.agr"
+check_rc extglob-run 0 "$LANG_BIN" run "$TMP/extglob/main.agr"
+if printf '7\nmod-ok\n6\n10\n' | cmp -s - "$TMP/out"; then pass extglob-output; else fail extglob-output "$(cat "$TMP/out")"; fi
+check_rc extglob-native 0 "$LANG_BIN" build -O2 --no-cache "$TMP/extglob/main.agr" -o "$TMP/extglob/main.bin"
+"$TMP/extglob/main.bin" > "$TMP/extglob/native.out" 2>"$TMP/extglob/native.err" || true
+if printf '7\nmod-ok\n6\n10\n' | cmp -s - "$TMP/extglob/native.out"; then pass extglob-native-output; else fail extglob-native-output "$(cat "$TMP/extglob/native.out") $(cat "$TMP/extglob/native.err")"; fi
+if "$PYTHON" tools/reference/refinterp.py run "$TMP/extglob/main.agr" > "$TMP/extglob/ref.out" 2>/dev/null &&    printf '7\nmod-ok\n6\n10\n' | cmp -s - "$TMP/extglob/ref.out"; then pass extglob-ref-parity; else fail extglob-ref-parity "$(cat "$TMP/extglob/ref.out" 2>/dev/null)"; fi
+cat > "$TMP/extglobfmt.agr" <<'AGR'
+global  label:str="hi";
+struct  P{i32 x;}
+global  p:P=P{x:1};
+global  rp:&mut P=&mut p;
+T  keep[T](T x) requires true;;
+T  keep[T](T v) requires true;{return v;}
+i32 main(){print_i32(keep[i32](rp.x));print_nl();return 0;}
+AGR
+check_rc fmt-extglobals 0 "$LANG_BIN" fmt "$TMP/extglobfmt.agr"
+cp "$TMP/extglobfmt.agr" "$TMP/extglobfmt1.agr"
+check_rc fmt-extglobals-idempotent 0 "$LANG_BIN" fmt "$TMP/extglobfmt.agr"
+if cmp -s "$TMP/extglobfmt.agr" "$TMP/extglobfmt1.agr" &&    grep -q 'global label: str = "hi";' "$TMP/extglobfmt.agr" &&    grep -q 'global rp: &mut P = &mut p;' "$TMP/extglobfmt.agr" &&    grep -q 'T keep\[T\](T x) requires true;;' "$TMP/extglobfmt.agr" &&    "$LANG_BIN" fmt --check "$TMP/extglobfmt.agr" >/dev/null 2>&1; then
+    pass fmt-extglobals-roundtrip
+else
+    fail fmt-extglobals-roundtrip "$(cat "$TMP/extglobfmt.agr")"
+fi
+check_rc lint-extglobals 0 "$LANG_BIN" lint "$TMP/extglobfmt.agr"
 
 printf 'i32 main(){i32 n=0;outer:loop{n=n+1;if(n==2){continue outer;}if(n==3){break outer;}}do{n=n+1;}while(n<4);{n=n+1;}while(false){break;}print_i32(n);print_nl();return 0;}\n' > "$TMP/loopfmt.agr"
 check_rc fmt-loop 0 "$LANG_BIN" fmt "$TMP/loopfmt.agr"

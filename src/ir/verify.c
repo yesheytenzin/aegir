@@ -42,8 +42,26 @@ static bool validate_globals(const BcModule *mod, const char **err) {
             return vfail(err, "global type out of range");
         }
         k = (TypeKind)mod->types[g->type].kind;
-        if (!(k == TY_BOOL || typekind_is_integer(k))) {
+        if (k == TY_VOID || k == TY_THREAD || k == TY_BUF) {
             return vfail(err, "invalid global type");
+        }
+        if ((k == TY_REF_SHARED || k == TY_REF_MUT) &&
+            (mod->types[g->type].base == (TypeId)TID_VOID ||
+             mod->types[g->type].base >= mod->ntypes)) {
+            return vfail(err, "invalid reference global type");
+        }
+        if ((g->flags & ~(BC_GLOBAL_ATOMIC | BC_GLOBAL_STATIC |
+                          BC_GLOBAL_DROP)) != 0) {
+            return vfail(err, "invalid global flags");
+        }
+        if (((g->flags & BC_GLOBAL_ATOMIC) != 0 &&
+             !(k == TY_BOOL || typekind_is_integer(k) ||
+               typekind_is_float(k))) ||
+            ((g->flags & BC_GLOBAL_STATIC) != 0 &&
+             !(k == TY_BOOL || typekind_is_integer(k))) ||
+            ((g->flags & BC_GLOBAL_STATIC) == 0 && g->init_bits != 0) ||
+            ((g->flags & BC_GLOBAL_DROP) != 0 && k != TY_STRUCT)) {
+            return vfail(err, "invalid global record");
         }
         if ((k == TY_BOOL && g->init_bits > 1u) ||
             ((k == TY_I32 || k == TY_U32) &&
@@ -482,6 +500,25 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                 return vfail(err, "global slot out of range");
             }
             break;
+        case BC_MAKE_GLOBAL_REF: {
+            TypeId found;
+            if (ins->imm > 1u || ins->operand >= mod->nglobals) {
+                return vfail(err, "invalid global reference creation");
+            }
+            {
+                TypeKind gk = type_kind_of(mod, mod->globals[ins->operand].type);
+                if (gk == TY_REF_SHARED || gk == TY_REF_MUT ||
+                    gk == TY_VOID) {
+                    return vfail(err, "invalid global reference target");
+                }
+            }
+            found = find_ref_type(mod, mod->globals[ins->operand].type,
+                                  ins->imm != 0);
+            if (found == TID_INVALID) {
+                return vfail(err, "missing reference type definition");
+            }
+            break;
+        }
         case BC_JMP:
         case BC_JMP_IF_FALSE:
         case BC_JMP_IF_TRUE:
@@ -1391,6 +1428,18 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                     (void)vfail(err, "verifier node overflow");
                     goto cleanup;
                 }
+            } else if (op == BC_MAKE_GLOBAL_REF) {
+                TypeId target_ty = mod->globals[ins->operand].type;
+                TypeId ref_ty = find_ref_type(mod, target_ty,
+                                              ins->imm != 0);
+                if (ref_ty == TID_INVALID) {
+                    (void)vfail(err, "missing reference type");
+                    goto cleanup;
+                }
+                if (!v_push(&v, &out_head, ref_ty)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
             } else if (op == BC_DEREF_LOAD) {
                 TypeId ref_ty;
                 const BcTypeDef *td;
@@ -1608,6 +1657,20 @@ static bool bc_verify_impl(const BcModule *mod, bool require_main,
     }
     if (mod->main_index >= mod->nfuncs) {
         return vfail(err, "main index out of range");
+    }
+    if (mod->init_index != UINT32_MAX &&
+        (mod->init_index >= mod->nfuncs ||
+         (mod->funcs[mod->init_index].flags & BC_FUNC_EXTERN) != 0 ||
+         mod->funcs[mod->init_index].nparams != 0 ||
+         mod->funcs[mod->init_index].ret_type != (TypeId)TID_VOID)) {
+        return vfail(err, "invalid init function index");
+    }
+    if (mod->fini_index != UINT32_MAX &&
+        (mod->fini_index >= mod->nfuncs ||
+         (mod->funcs[mod->fini_index].flags & BC_FUNC_EXTERN) != 0 ||
+         mod->funcs[mod->fini_index].nparams != 0 ||
+         mod->funcs[mod->fini_index].ret_type != (TypeId)TID_VOID)) {
+        return vfail(err, "invalid fini function index");
     }
     if (mod->nstrings > 0 && mod->strings == NULL) {
         return vfail(err, "missing string table");

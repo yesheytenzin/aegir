@@ -25,7 +25,7 @@ trap print their own Aegir frames; no thread id/name is printed in M5. There is
 no C stack leak or allocation in the unwind path: the runtime writes a fixed
 thread-local frame array.
 
-* **Bytecode/VM and reference interpreter**: bytecode v8 carries a parallel
+* **Bytecode/VM and reference interpreter**: bytecode v9 carries a parallel
   line/column table for every instruction; the VM and
   `tools/reference/refinterp.py` maintain the same frame stack, so triple
   backend parity includes exact trap reports.

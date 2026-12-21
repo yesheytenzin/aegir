@@ -1,0 +1,5 @@
+// test: e0359_prototype_generic_mismatch
+// expect-error: E0359
+T keep[T](T x);
+i32 keep(i32 x) { return x; }
+i32 main() { return 0; }

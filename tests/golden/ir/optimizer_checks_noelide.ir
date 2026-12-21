@@ -1,4 +1,4 @@
-ir version 8 main=1 nfuncs=8 ntypes=15 nstrings=0 nglobals=0
+ir version 9 main=1 nfuncs=8 ntypes=15 nstrings=0 nglobals=0
 type 0 kind=0 base=0 fields=0 variants=0
 type 1 kind=1 base=0 fields=0 variants=0
 type 2 kind=2 base=0 fields=0 variants=0

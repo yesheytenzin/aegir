@@ -42,10 +42,12 @@ Constraints when editing `bootstrap/`:
   §19.1): no generics/type parameters, reference fields/payloads or stored
   §19.1): no generics/type parameters, reference fields/payloads or stored
   references in aggregates, `loop`/`do ... while`, loop labels/labeled jumps,
-  `defer`, `for` loop contracts, runtime-initialized/non-scalar mutable
-  globals, generic/contract-bearing prototypes, and static traits/impls/bounds/
-  method calls (host-only; explicit atomic scalar globals and non-extern
-  prototypes are host-only too), module/block-scope
+  `defer`, `for` loop contracts, mutable globals (including runtime
+  initialization, scalar/float/str/handle/aggregate/array/reference storage,
+  drop cleanup, restricted borrows and reference aliases), generic/contract-
+  bearing prototypes, and static traits/impls/bounds/method calls (host-only;
+  all mutable globals, non-extern prototypes, traits, and generic constraints
+  remain host-only), module/block-scope
   constants, bitwise/shift
   operators, floats, or closures. Contracts, enums/`match`, value-only
   `extern "C"`, `spawn`/`Thread`, `drop`/`unchecked`, compound assignment,

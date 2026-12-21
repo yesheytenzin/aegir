@@ -45,7 +45,14 @@ restricted declarations slice accepts
 non-extern function prototypes (`Type name(params);`, §06.15) and explicit
 mutable module globals (`global NAME: Type = expr;`) for `bool`/integer atomic
 scalars with compile-time constant initializers and sequentially consistent
-atomic accesses (§06.14). Bytecode/IR is version 8 and runtime ABI is 5.
+atomic accesses (§06.14); the completed globals-ext slice adds
+runtime-initialized `f32`/`f64`/`str`/handle/Copy-array/Send-aggregate/
+reference globals with deterministic dependency-ordered initialization before
+`main`, reverse-order drop cleanup on normal exit, data-race-free
+synchronization, restricted single-threaded global borrows and static
+reference aliases, and generic or contract-bearing prototypes with
+alpha-equivalent signature/clause matching (§06.14–§06.15). Bytecode/IR is
+version 9 and runtime ABI is 5.
 Full-language self-hosting, LLVM/direct
 backends, and the remaining deferred language features remain deferred; the
 bootstrap subset continues to exclude floats, `$"..."` interpolation, and the
@@ -56,7 +63,7 @@ Helix, VS Code TextMate fallback, Zed, and Emacs) covering the current
 language surface.
 
 The implementation is a C11 compiler with the M1–M4 front end extended for M5,
-a typed bytecode v8 VM (`lang run`), a native C emitter compiled by the system
+a typed bytecode v9 VM (`lang run`), a native C emitter compiled by the system
 `cc` (`lang build`), an independent Python reference interpreter, a `librt`
 runtime shared by the VM and native code, a verifier module (`src/verify`),
 tool modules (`src/tools`), an in-repo stdlib written in Aegir (`stdlib/`),
@@ -166,10 +173,10 @@ A program is compiled in-process as follows (normative details in §08.1,
    the first semantic error, report it and stop.
 5. **Lower** the typed AST to a typed module with its type table, global
    table, function names/flags, contract checks, source line/column spans, and
-   bytecode version 8.
+   bytecode version 9 (including hidden global init/fini functions).
 6. **Verify** the module; run the cheap verified optimizer at `-O1` or above
    (default `-O2` for native builds, verifier around every pass).
-7. **Dev path (`lang run`):** encode the module to bytecode v8, decode it
+7. **Dev path (`lang run`):** encode the module to bytecode v9, decode it
    (bounds-checked), verify the decoded module, and execute it on the
    stack-based VM starting at `main`.
 8. **Native path (`lang build`, `lang run --release`):** emit deterministic
@@ -239,10 +246,10 @@ remain deferred here.
 | Area | Deferred items |
 |---|---|
 | Control flow | — all loop forms, `goto`/general statement labels, labeled `break`/`continue` on all loop forms, `for` loop contracts, and `defer` are accepted (§05.7–§05.8, §05.13, §05.15–§05.18; match expressions, wildcard/bool/integer patterns, and guards are accepted in §03.9/§04.14/§05.12) |
-| Declarations | runtime-initialized/non-scalar mutable global variables, generic or contract-bearing function prototypes, function pointers, nested functions, overloading, default/variadic parameters, type aliases, inherent (traitless) methods, trait objects/dynamic dispatch, generic traits, associated types, higher-kinded generics, C callbacks/exports, full-language self-hosting/host removal (immutable module-scope and block-scope `const NAME: Type = expr;` declarations are accepted, §06.13; mutable module globals are accepted only as explicit atomic `bool`/integer `global NAME: Type = const_expr;` declarations, §06.14; non-extern prototypes are accepted as signature-only declarations that must match one definition, §06.15; static traits, implementations, bounds, supertraits, generic methods, and method calls are accepted in §03.22/§04.23/§06.16) |
+| Declarations | function pointers, nested functions, overloading, default/variadic parameters, type aliases, inherent (traitless) methods, trait objects/dynamic dispatch, generic traits, associated types, higher-kinded generics, C callbacks/exports, global getters/setters, unchecked pointer storage, full-language self-hosting/host removal (immutable module-scope and block-scope `const NAME: Type = expr;` declarations are accepted, §06.13; mutable module globals with runtime initialization, scalar/float/str/handle/aggregate/array/reference storage, deterministic dependency ordering, drop cleanup, restricted single-thread borrows/reference aliases are accepted, §06.14; non-extern prototypes including generic/contract-bearing matching are accepted, §06.15; static traits, implementations, bounds, supertraits, generic methods, and method calls are accepted in §03.22/§04.23/§06.16) |
 | Types | `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, slices, raw pointers, reference fields/payloads and storing references in aggregates, generic channel/mutex/atomic payloads (inhabited recursive aggregates with terminating enum base cases and boxed layout are accepted in §03.1/§03.9/§03.16/§07.8; trait/interface constraints on type parameters are accepted in §03.22/§06.16; uninhabited cycles remain `E0328`; IEEE-754 `f32`/`f64` are accepted in §03.20/§04.6; `str` indexing/ordering are accepted in §03.17/§04.18) |
 | Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, lambdas/closures (bitwise and shift operators are accepted in §04.20; string indexing/ordering in §04.18; `$"..."` string interpolation and per-placeholder format specifiers in §01.12/§02.16/§04.22; no separate printf-style macros are added; static trait method calls in §04.23) |
-| Memory/FFI | RC/Arc, allocators as language syntax, GC (never in the default model), escaping references, global borrows/pointers, reference fields/payloads and storing references in aggregates, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors, `defer`, and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals and non-escaping reference returns from reference parameters are accepted with E0408 lifetime diagnostics) |
+| Memory/FFI | RC/Arc, allocators as language syntax, GC (never in the default model), escaping references from locals, arbitrary global pointers/getters, reference fields/payloads and storing references in aggregates, pointer/string/callback FFI, ownership transfer across FFI (`drop`/destructors, `defer`, and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals and non-escaping reference returns from reference parameters are accepted with E0408 lifetime diagnostics; single-threaded global borrows and static reference globals with exclusive/shared target rules are accepted in §06.14) |
 | Concurrency | Send/Share opt-out/impl traits, generic payload handles, unsafe lock-free structures, thread-local state, async/M:N scheduling, scoped threads, channel select, non-seq_cst atomic orderings (RAII `MutexGuard` is accepted via `stdlib/sync`) |
 | Errors/verification | exceptions, proof-assistant export, refinement/range types, full symbolic loop/array verification (`Result` `?` propagation is accepted) |
 | Tooling/backends | LLVM/direct native backends, aggressive optimizations/LTO, distributed/remote caches/full-language self-hosting/host-compiler removal, hosted registry protocol/module privacy (separate per-package artifacts, monomorphization cache, git/registry source fetch, semver solving, signed release metadata, versioned `lang.fmt.toml` formatter configuration, and updated editor packages are accepted in production-track Phase 3) |
@@ -287,7 +294,7 @@ arbitrary cross-function or irreducible CFG jumps remain outside the language.
 | `spec/08-errors.md` | diagnostic rendering, streams, exit codes, traps, build/backend errors |
 | `spec/concurrency.md` | M2 threads, channels, mutexes, atomics, Send/Share, trap-in-thread policy (§10) |
 | `spec/ffi.md` | M2 `extern "C"` declarations, types, layout, ownership and safety (§11) |
-| `spec/runtime.md` | native pipeline, bytecode v8, optimizer, librt ABI, layout, debug info, timing, security/gates (§12) |
+| `spec/runtime.md` | native pipeline, bytecode v9, optimizer, librt ABI, layout, debug info, timing, security/gates (§12) |
 | `spec/contracts.md` | contracts, runtime enforcement, verification obligations, solvers, waivers, cache, `lang verify` (§13) |
 | `spec/modules.md` | modules/imports, resolver search order, prelude auto-import, module limits (§14) |
 | `spec/packages.md` | `lang.toml`, `lang.lock`, resolution/vendor/offline, package commands, build cache (§15) |

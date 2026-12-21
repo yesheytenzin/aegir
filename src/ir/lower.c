@@ -772,8 +772,13 @@ static void lower_expr(Lower *l, Expr *e) {
             lower_fail("bad borrow expression during lowering");
         }
         set_loc(l, e->u.borrow.amp_offset);
-        (void)emit(l, BC_MAKE_REF, op->local_slot,
-                   e->u.borrow.is_mut ? 1u : 0u);
+        if (op->is_global) {
+            (void)emit(l, BC_MAKE_GLOBAL_REF, op->global_index,
+                       e->u.borrow.is_mut ? 1u : 0u);
+        } else {
+            (void)emit(l, BC_MAKE_REF, op->local_slot,
+                       e->u.borrow.is_mut ? 1u : 0u);
+        }
         break;
     }
     case EX_VARIANT: {
@@ -1182,6 +1187,29 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
             (void)emit(l, BC_LOAD, temp, 0);
             (void)emit(l, BC_FIELD_SET_REF, (uint32_t)struct_id,
                        target->field_index);
+        } else if (base->is_global) {
+            uint32_t btemp = st->u.assign.base_temp_slot;
+            struct_id = base_ty;
+            if (btemp == UINT32_MAX || temp2 == UINT32_MAX) {
+                lower_fail("missing compound global field temp");
+            }
+            lower_expr(l, st->u.assign.value);
+            (void)emit(l, BC_STORE, temp, 0);
+            (void)emit(l, BC_GLOBAL_LOAD, base->global_index, 0);
+            (void)emit(l, BC_STORE, btemp, 0);
+            (void)emit(l, BC_LOAD, btemp, 0);
+            (void)emit(l, BC_FIELD_GET, (uint32_t)struct_id,
+                       target->field_index);
+            (void)emit(l, BC_LOAD, temp, 0);
+            set_loc(l, st->u.assign.op_offset);
+            (void)emit(l, aop, 0, 0);
+            (void)emit(l, BC_STORE, temp, 0);
+            (void)emit(l, BC_LOAD, temp, 0);
+            (void)emit(l, BC_FIELD_SET_LOCAL, (uint32_t)struct_id,
+                       ((uint64_t)target->field_index << 32) |
+                           (uint64_t)btemp);
+            (void)emit(l, BC_LOAD, btemp, 0);
+            (void)emit(l, BC_GLOBAL_STORE, base->global_index, 0);
         } else {
             struct_id = base_ty;
             lower_expr(l, st->u.assign.value);
@@ -1211,21 +1239,47 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
         (void)emit(l, BC_STORE, temp2, 0);
         lower_expr(l, st->u.assign.value);
         (void)emit(l, BC_STORE, temp, 0);
-        (void)emit(l, BC_LOAD, base->local_slot, 0);
-        (void)emit(l, BC_LOAD, temp2, 0);
-        set_loc(l, target->u.index.bracket_offset);
-        (void)emit(l, BC_ARRAY_GET, target->array_type, 0);
-        (void)emit(l, BC_LOAD, temp, 0);
-        set_loc(l, st->u.assign.op_offset);
-        (void)emit(l, aop, 0, 0);
-        (void)emit(l, BC_STORE, temp, 0);
-        (void)emit(l, BC_LOAD, temp2, 0);
-        (void)emit(l, BC_STORE, idx_temp, 0);
-        (void)emit(l, BC_LOAD, idx_temp, 0);
-        (void)emit(l, BC_LOAD, temp, 0);
-        set_loc(l, target->u.index.bracket_offset);
-        (void)emit(l, BC_ARRAY_SET_LOCAL, target->array_type,
-                   (uint64_t)base->local_slot);
+        if (base->is_global) {
+            uint32_t btemp = st->u.assign.base_temp_slot;
+            if (btemp == UINT32_MAX) {
+                lower_fail("missing compound global array temp");
+            }
+            (void)emit(l, BC_GLOBAL_LOAD, base->global_index, 0);
+            (void)emit(l, BC_STORE, btemp, 0);
+            (void)emit(l, BC_LOAD, btemp, 0);
+            (void)emit(l, BC_LOAD, temp2, 0);
+            set_loc(l, target->u.index.bracket_offset);
+            (void)emit(l, BC_ARRAY_GET, target->array_type, 0);
+            (void)emit(l, BC_LOAD, temp, 0);
+            set_loc(l, st->u.assign.op_offset);
+            (void)emit(l, aop, 0, 0);
+            (void)emit(l, BC_STORE, temp, 0);
+            (void)emit(l, BC_LOAD, temp2, 0);
+            (void)emit(l, BC_STORE, idx_temp, 0);
+            (void)emit(l, BC_LOAD, idx_temp, 0);
+            (void)emit(l, BC_LOAD, temp, 0);
+            set_loc(l, target->u.index.bracket_offset);
+            (void)emit(l, BC_ARRAY_SET_LOCAL, target->array_type,
+                       (uint64_t)btemp);
+            (void)emit(l, BC_LOAD, btemp, 0);
+            (void)emit(l, BC_GLOBAL_STORE, base->global_index, 0);
+        } else {
+            (void)emit(l, BC_LOAD, base->local_slot, 0);
+            (void)emit(l, BC_LOAD, temp2, 0);
+            set_loc(l, target->u.index.bracket_offset);
+            (void)emit(l, BC_ARRAY_GET, target->array_type, 0);
+            (void)emit(l, BC_LOAD, temp, 0);
+            set_loc(l, st->u.assign.op_offset);
+            (void)emit(l, aop, 0, 0);
+            (void)emit(l, BC_STORE, temp, 0);
+            (void)emit(l, BC_LOAD, temp2, 0);
+            (void)emit(l, BC_STORE, idx_temp, 0);
+            (void)emit(l, BC_LOAD, idx_temp, 0);
+            (void)emit(l, BC_LOAD, temp, 0);
+            set_loc(l, target->u.index.bracket_offset);
+            (void)emit(l, BC_ARRAY_SET_LOCAL, target->array_type,
+                       (uint64_t)base->local_slot);
+        }
     } else if (target->kind == EX_UNARY &&
                target->u.unary.op == UNARY_DEREF) {
         if (temp2 == UINT32_MAX) {
@@ -1260,6 +1314,15 @@ static void lower_assign(Lower *l, Stmt *st) {
         uint32_t flag = UINT32_MAX;
         uint32_t dfn = lower_drop_fn_index(l, target->resolved_type);
         if (target->is_global) {
+            if (dfn != UINT32_MAX && st->u.assign.temp_slot != UINT32_MAX) {
+                lower_expr(l, st->u.assign.value);
+                (void)emit(l, BC_STORE, st->u.assign.temp_slot, 0);
+                (void)emit(l, BC_GLOBAL_LOAD, target->global_index, 0);
+                (void)emit(l, BC_CALL, dfn, 0);
+                (void)emit(l, BC_LOAD, st->u.assign.temp_slot, 0);
+                (void)emit(l, BC_GLOBAL_STORE, target->global_index, 0);
+                return;
+            }
             lower_expr(l, st->u.assign.value);
             (void)emit(l, BC_GLOBAL_STORE, target->global_index, 0);
             return;
@@ -1298,6 +1361,20 @@ static void lower_assign(Lower *l, Stmt *st) {
             lower_expr(l, st->u.assign.value);
             (void)emit(l, BC_FIELD_SET_REF, (uint32_t)struct_id,
                        target->field_index);
+        } else if (base->is_global) {
+            uint32_t btemp = st->u.assign.base_temp_slot;
+            struct_id = base_ty;
+            if (btemp == UINT32_MAX) {
+                lower_fail("missing global field assignment temp");
+            }
+            (void)emit(l, BC_GLOBAL_LOAD, base->global_index, 0);
+            (void)emit(l, BC_STORE, btemp, 0);
+            lower_expr(l, st->u.assign.value);
+            (void)emit(l, BC_FIELD_SET_LOCAL, (uint32_t)struct_id,
+                       ((uint64_t)target->field_index << 32) |
+                           (uint64_t)btemp);
+            (void)emit(l, BC_LOAD, btemp, 0);
+            (void)emit(l, BC_GLOBAL_STORE, base->global_index, 0);
         } else {
             struct_id = base_ty;
             lower_expr(l, st->u.assign.value);
@@ -1310,10 +1387,25 @@ static void lower_assign(Lower *l, Stmt *st) {
         if (base->kind != EX_VAR) {
             lower_fail("array index assignment base is not a variable");
         }
-        lower_expr(l, target->u.index.index);
-        lower_expr(l, st->u.assign.value);
-        (void)emit(l, BC_ARRAY_SET_LOCAL, target->array_type,
-                   (uint64_t)base->local_slot);
+        if (base->is_global) {
+            uint32_t btemp = st->u.assign.base_temp_slot;
+            if (btemp == UINT32_MAX) {
+                lower_fail("missing global array assignment temp");
+            }
+            (void)emit(l, BC_GLOBAL_LOAD, base->global_index, 0);
+            (void)emit(l, BC_STORE, btemp, 0);
+            lower_expr(l, target->u.index.index);
+            lower_expr(l, st->u.assign.value);
+            (void)emit(l, BC_ARRAY_SET_LOCAL, target->array_type,
+                       (uint64_t)btemp);
+            (void)emit(l, BC_LOAD, btemp, 0);
+            (void)emit(l, BC_GLOBAL_STORE, base->global_index, 0);
+        } else {
+            lower_expr(l, target->u.index.index);
+            lower_expr(l, st->u.assign.value);
+            (void)emit(l, BC_ARRAY_SET_LOCAL, target->array_type,
+                       (uint64_t)base->local_slot);
+        }
     } else if (target->kind == EX_UNARY &&
                target->u.unary.op == UNARY_DEREF) {
         TypeId tty = target->resolved_type;
@@ -2151,8 +2243,24 @@ static bool copy_globals(const Program *prog, BcModule *mod,
             *err = "invalid global declaration during lowering";
             return false;
         }
-        mod->globals[i].type = gd->type_id;
-        mod->globals[i].init_bits = global_init_bits(gd);
+        {
+            TypeKind gk = prog->types[gd->type_id].kind;
+            uint32_t flags = 0;
+            if (gk == TY_BOOL || typekind_is_integer(gk) ||
+                typekind_is_float(gk)) {
+                flags |= BC_GLOBAL_ATOMIC;
+            }
+            if (!gd->is_runtime_init) {
+                flags |= BC_GLOBAL_STATIC;
+            }
+            if (gd->needs_fini) {
+                flags |= BC_GLOBAL_DROP;
+            }
+            mod->globals[i].type = gd->type_id;
+            mod->globals[i].flags = flags;
+            mod->globals[i].init_bits =
+                (flags & BC_GLOBAL_STATIC) != 0 ? global_init_bits(gd) : 0;
+        }
     }
     return true;
 }
@@ -2180,6 +2288,8 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
         return false;
     }
     l.mod = mod;
+    mod->init_index = UINT32_MAX;
+    mod->fini_index = UINT32_MAX;
     if (!copy_types(prog, mod, err)) {
         bc_module_destroy(mod);
         free(mod);
@@ -2290,7 +2400,7 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
             bf->code_len = 0;
             continue;
         }
-        if (fd->body == NULL) {
+        if (fd->body == NULL && !fd->is_init && !fd->is_fini) {
             bc_module_destroy(mod);
             free(mod);
             *err = "missing function body during lowering";
@@ -2354,6 +2464,52 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
             for (si = 0; si < l.slot_flag_n; si++) {
                 l.slot_flag[si] = UINT32_MAX;
             }
+        }
+        if (fd->is_init || fd->is_fini) {
+            if (fd->is_init) {
+                size_t oi;
+                for (oi = 0; oi < prog->ninit_order; oi++) {
+                    uint32_t gi = prog->init_order[oi];
+                    const GlobalDecl *gd;
+                    if ((size_t)gi >= prog->nglobals) {
+                        lower_fail("invalid global init order during lowering");
+                    }
+                    gd = prog->globals[gi];
+                    set_loc(&l, gd->init->span.offset);
+                    lower_expr(&l, gd->init);
+                    set_loc(&l, gd->name_offset);
+                    (void)emit(&l, BC_GLOBAL_STORE, gd->index, 0);
+                }
+            } else {
+                size_t oi = prog->ninit_order;
+                while (oi > 0) {
+                    const GlobalDecl *gd;
+                    uint32_t dfn;
+                    oi--;
+                    gd = prog->globals[prog->init_order[oi]];
+                    if (!gd->needs_fini) {
+                        continue;
+                    }
+                    dfn = lower_drop_fn_index(&l, gd->type_id);
+                    if (dfn == UINT32_MAX) {
+                        lower_fail("missing global drop function during lowering");
+                    }
+                    set_loc(&l, gd->name_offset);
+                    (void)emit(&l, BC_GLOBAL_LOAD, gd->index, 0);
+                    (void)emit(&l, BC_CALL, dfn, 0);
+                }
+            }
+            (void)emit(&l, BC_RETURN_VOID, 0, 0);
+            free(l.slot_flag);
+            l.slot_flag = NULL;
+            l.slot_flag_n = 0;
+            free(l.drops);
+            l.drops = NULL;
+            l.ndrops = 0;
+            l.drops_cap = 0;
+            bf->code = l.code.items;
+            bf->code_len = l.code.len;
+            continue;
         }
         drop_scope_push(&l);
         for (li = 0; li < (size_t)fd->nparams; li++) {
@@ -2431,6 +2587,12 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
         }
     }
 
+    if (prog->init_fn != NULL) {
+        mod->init_index = prog->init_fn->index;
+    }
+    if (prog->fini_fn != NULL) {
+        mod->fini_index = prog->fini_fn->index;
+    }
     *out = mod;
     return true;
 }

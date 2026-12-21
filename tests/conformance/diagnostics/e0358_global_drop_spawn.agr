@@ -1,0 +1,11 @@
+// test: e0358_global_drop_spawn
+// expect-error: E0358
+struct Resource { i32 id; }
+drop Resource { print_i32(self.id); }
+global res: Resource = Resource { id: 1 };
+void worker() {}
+i32 main() {
+    Thread t = spawn worker();
+    join(t);
+    return 0;
+}

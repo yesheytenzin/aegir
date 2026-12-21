@@ -198,6 +198,10 @@ typedef struct Sema {
     InstMap enum_insts;
     InstMap func_insts;
     DiagCode const_error; /* DIAG_NONE => E0352; E0358 for global initializers */
+    bool in_global_init;
+    bool has_spawn;
+    uint32_t allow_global_borrow_init; /* UINT32_MAX unless validating a reference global */
+    FunctionDecl *pending_init_fn;
 } Sema;
 
 typedef struct ConstValue {
@@ -3029,7 +3033,8 @@ static bool top_decl_conflict(const Sema *s, Ident name, size_t offset,
                               TopDeclKind kind, bool generic) {
     size_t i;
     int n_def = 0;
-    int n_proto = 0;
+    int n_proto_g = 0;
+    int n_proto_n = 0;
     int n_generic = 0;
     int n_other = 0;
     for (i = 0; i < BI_COUNT; i++) {
@@ -3055,7 +3060,11 @@ static bool top_decl_conflict(const Sema *s, Ident name, size_t offset,
             if (fn->is_extern || fn->is_export) {
                 n_other++;
             } else if (fn->is_prototype) {
-                n_proto++;
+                if (fn->ntype_params > 0) {
+                    n_proto_g++;
+                } else {
+                    n_proto_n++;
+                }
             } else if (fn->is_template) {
                 n_generic++;
             } else {
@@ -3068,7 +3077,11 @@ static bool top_decl_conflict(const Sema *s, Ident name, size_t offset,
             if (off >= offset || !ident_eq(n, name)) {
                 continue;
             }
-            n_proto++;
+            if (fn->ntype_params > 0) {
+                n_proto_g++;
+            } else {
+                n_proto_n++;
+            }
         } else if (it->kind == TOP_CONST) {
             ConstDecl *cd = (ConstDecl *)it->ptr;
             n = cd->name;
@@ -3090,17 +3103,303 @@ static bool top_decl_conflict(const Sema *s, Ident name, size_t offset,
     if (n_other > 0) {
         return true;
     }
+    (void)generic;
     if (kind == TD_PROTOTYPE) {
-        return n_proto > 0 || n_generic > 0 || n_def > 1;
+        return n_proto_g > 0 || n_proto_n > 0 || n_def > 0 ||
+               n_generic > 0;
     }
-    if (kind == TD_FUNCTION && !generic) {
-        return n_def > 0 || n_generic > 0 || n_proto > 1;
+    if (kind == TD_FUNCTION) {
+        if (generic) {
+            return n_generic > 0 || n_def > 0 ||
+                   (n_proto_g + n_proto_n) > 1;
+        }
+        return n_def > 0 || n_generic > 0 ||
+               (n_proto_g + n_proto_n) > 1;
     }
-    return n_def > 0 || n_generic > 0 || n_proto > 0;
+    return n_def > 0 || n_generic > 0 || n_proto_g > 0 ||
+           n_proto_n > 0;
 }
 
 static bool eval_const_decl(Sema *s, ConstDecl *cd);
 static bool resolve_const_ref(Sema *s, Expr *e, ConstDecl *cd);
+
+typedef struct GlobalWalk {
+    Sema *s;
+    uint8_t *seen;
+    size_t *offsets;
+    size_t nglobals;
+    uint8_t *fn_seen;
+    size_t nfn;
+    bool follow_calls;
+    bool saw_spawn;
+} GlobalWalk;
+
+static void walk_global_stmt(GlobalWalk *gw, Stmt *st);
+
+static void walk_global_fn(GlobalWalk *gw, FunctionDecl *fn) {
+    if (fn == NULL || fn->body == NULL || gw->fn_seen == NULL ||
+        (size_t)fn->index >= gw->nfn) {
+        return;
+    }
+    if (gw->fn_seen[fn->index] != 0u) {
+        return;
+    }
+    gw->fn_seen[fn->index] = 1u;
+    walk_global_stmt(gw, fn->body);
+}
+
+static void walk_global_expr(GlobalWalk *gw, Expr *e) {
+    size_t i;
+    if (e == NULL) {
+        return;
+    }
+    switch (e->kind) {
+    case EX_INT:
+    case EX_FLOAT:
+    case EX_BOOL:
+    case EX_STR:
+        break;
+    case EX_VAR:
+        if (e->is_global && gw->seen != NULL &&
+            (size_t)e->global_index < gw->nglobals) {
+            gw->seen[e->global_index] = 1u;
+            if (gw->offsets != NULL &&
+                gw->offsets[e->global_index] == SIZE_MAX) {
+                gw->offsets[e->global_index] = e->span.offset;
+            }
+        }
+        break;
+    case EX_CALL:
+        for (i = 0; i < e->u.call.nargs; i++) {
+            walk_global_expr(gw, e->u.call.args[i]);
+        }
+        if (gw->follow_calls && !e->call_is_builtin &&
+            e->call_target < gw->s->prog->nfuncs) {
+            walk_global_fn(gw, gw->s->prog->funcs[e->call_target]);
+        }
+        break;
+    case EX_UNARY:
+        walk_global_expr(gw, e->u.unary.operand);
+        break;
+    case EX_CHAIN:
+        walk_global_expr(gw, e->u.chain.first);
+        for (i = 0; i < e->u.chain.count; i++) {
+            walk_global_expr(gw, e->u.chain.rest[i]);
+        }
+        break;
+    case EX_GROUP:
+        walk_global_expr(gw, e->u.group.inner);
+        break;
+    case EX_FIELD:
+        walk_global_expr(gw, e->u.field.base);
+        break;
+    case EX_BORROW:
+        walk_global_expr(gw, e->u.borrow.operand);
+        break;
+    case EX_CAST:
+        walk_global_expr(gw, e->u.cast.operand);
+        break;
+    case EX_STRUCT_LIT:
+        for (i = 0; i < e->u.struct_lit.nfields; i++) {
+            walk_global_expr(gw, e->u.struct_lit.fields[i].value);
+        }
+        break;
+    case EX_VARIANT:
+        for (i = 0; i < e->u.variant.nargs; i++) {
+            walk_global_expr(gw, e->u.variant.args[i]);
+        }
+        break;
+    case EX_SPAWN:
+        gw->saw_spawn = true;
+        for (i = 0; i < e->u.spawn.nargs; i++) {
+            walk_global_expr(gw, e->u.spawn.args[i]);
+        }
+        break;
+    case EX_INDEX:
+        walk_global_expr(gw, e->u.index.base);
+        walk_global_expr(gw, e->u.index.index);
+        break;
+    case EX_ARRAY_LIT:
+        for (i = 0; i < e->u.array_lit.count; i++) {
+            walk_global_expr(gw, e->u.array_lit.items[i]);
+        }
+        break;
+    case EX_TRY:
+        walk_global_expr(gw, e->u.try_expr.operand);
+        break;
+    case EX_MATCH:
+        walk_global_expr(gw, e->u.match_e.scrutinee);
+        for (i = 0; i < e->u.match_e.narms; i++) {
+            MatchArm *arm = &e->u.match_e.arms[i];
+            walk_global_expr(gw, arm->guard);
+            walk_global_expr(gw, arm->value);
+        }
+        break;
+    case EX_INTERP:
+        for (i = 0; i < e->u.interp.nparts; i++) {
+            if (e->u.interp.parts[i].is_expr) {
+                walk_global_expr(gw, e->u.interp.parts[i].expr);
+            }
+        }
+        break;
+    case EX_METHOD_CALL:
+        walk_global_expr(gw, e->u.method_call.receiver);
+        for (i = 0; i < e->u.method_call.nargs; i++) {
+            walk_global_expr(gw, e->u.method_call.args[i]);
+        }
+        break;
+    }
+}
+
+static void walk_global_clauses(GlobalWalk *gw, ContractClause *clauses,
+                                size_t nclauses) {
+    size_t i;
+    for (i = 0; i < nclauses; i++) {
+        walk_global_expr(gw, clauses[i].expr);
+    }
+}
+
+static void walk_global_stmt(GlobalWalk *gw, Stmt *st) {
+    size_t i;
+    if (st == NULL) {
+        return;
+    }
+    switch (st->kind) {
+    case ST_BLOCK:
+        for (i = 0; i < st->u.block.count; i++) {
+            walk_global_stmt(gw, st->u.block.items[i]);
+        }
+        break;
+    case ST_LOCAL:
+        walk_global_expr(gw, st->u.local.init);
+        break;
+    case ST_IF:
+        walk_global_expr(gw, st->u.if_s.cond);
+        walk_global_stmt(gw, st->u.if_s.then_stmt);
+        walk_global_stmt(gw, st->u.if_s.else_stmt);
+        break;
+    case ST_WHILE:
+        walk_global_expr(gw, st->u.while_s.cond);
+        walk_global_clauses(gw, st->u.while_s.clauses,
+                            st->u.while_s.nclauses);
+        walk_global_stmt(gw, st->u.while_s.body);
+        break;
+    case ST_RETURN:
+        walk_global_expr(gw, st->u.return_s.value);
+        break;
+    case ST_BREAK:
+    case ST_CONTINUE:
+        break;
+    case ST_ASSIGN:
+        walk_global_expr(gw, st->u.assign.target);
+        walk_global_expr(gw, st->u.assign.value);
+        break;
+    case ST_EXPR:
+        walk_global_expr(gw, st->u.expr_s.expr);
+        break;
+    case ST_EMPTY:
+        break;
+    case ST_MATCH:
+        walk_global_expr(gw, st->u.match_s.scrutinee);
+        for (i = 0; i < st->u.match_s.narms; i++) {
+            MatchArm *arm = &st->u.match_s.arms[i];
+            walk_global_expr(gw, arm->guard);
+            walk_global_stmt(gw, arm->body);
+        }
+        break;
+    case ST_FOR:
+        walk_global_stmt(gw, st->u.for_s.init);
+        walk_global_expr(gw, st->u.for_s.cond);
+        walk_global_stmt(gw, st->u.for_s.step);
+        walk_global_clauses(gw, st->u.for_s.clauses,
+                            st->u.for_s.nclauses);
+        walk_global_stmt(gw, st->u.for_s.body);
+        break;
+    case ST_UNCHECKED:
+        walk_global_stmt(gw, st->u.unchecked_s.body);
+        break;
+    case ST_CONST:
+        if (st->u.const_stmt.decl != NULL) {
+            walk_global_expr(gw, st->u.const_stmt.decl->init);
+        }
+        break;
+    case ST_LOOP:
+        walk_global_stmt(gw, st->u.loop_s.body);
+        break;
+    case ST_DO_WHILE:
+        walk_global_stmt(gw, st->u.do_s.body);
+        walk_global_expr(gw, st->u.do_s.cond);
+        break;
+    case ST_DEFER:
+        walk_global_stmt(gw, st->u.defer_s.body);
+        break;
+    case ST_LABEL:
+        walk_global_stmt(gw, st->u.label_s.body);
+        break;
+    case ST_GOTO:
+        break;
+    }
+}
+
+static bool program_scan_spawn(Sema *s, bool *out_spawn) {
+    size_t i;
+    bool spawn = false;
+    for (i = 0; i < s->prog->nfuncs; i++) {
+        FunctionDecl *fn = s->prog->funcs[i];
+        GlobalWalk gw;
+        if (fn == NULL || fn->body == NULL) {
+            continue;
+        }
+        memset(&gw, 0, sizeof(gw));
+        gw.s = s;
+        gw.follow_calls = false;
+        walk_global_stmt(&gw, fn->body);
+        if (gw.saw_spawn) {
+            spawn = true;
+            break;
+        }
+    }
+    *out_spawn = spawn;
+    return true;
+}
+
+static bool expr_is_const_candidate(Sema *s, Expr *e) {
+    size_t i;
+    if (e == NULL) {
+        return false;
+    }
+    switch (e->kind) {
+    case EX_INT:
+    case EX_BOOL:
+    case EX_STR:
+        return true;
+    case EX_FLOAT:
+        return false;
+    case EX_VAR:
+        return global_lookup(s, e->u.var.name) == NULL;
+    case EX_GROUP:
+        return expr_is_const_candidate(s, e->u.group.inner);
+    case EX_UNARY:
+        if (e->u.unary.op == UNARY_DEREF) {
+            return false;
+        }
+        return expr_is_const_candidate(s, e->u.unary.operand);
+    case EX_CHAIN:
+        if (!expr_is_const_candidate(s, e->u.chain.first)) {
+            return false;
+        }
+        for (i = 0; i < e->u.chain.count; i++) {
+            if (!expr_is_const_candidate(s, e->u.chain.rest[i])) {
+                return false;
+            }
+        }
+        return true;
+    case EX_CAST:
+        return expr_is_const_candidate(s, e->u.cast.operand);
+    default:
+        return false;
+    }
+}
 
 static void sema_push_function(Sema *s, FunctionDecl *fn) {
     if (s->prog->nfuncs == s->prog->funcs_cap) {
@@ -3639,6 +3938,10 @@ static void clear_temp_borrows(Sema *s) {
     s->nborrows = w;
 }
 
+static uint32_t global_borrow_slot(uint32_t index) {
+    return UINT32_C(0x80000000) | index;
+}
+
 static uint8_t *moved_snapshot(const Sema *s, size_t n) {
     uint8_t *snap = (uint8_t *)xmalloc_or_fatal(n == 0 ? 1 : n);
     if (n > 0) {
@@ -3760,6 +4063,11 @@ static bool consume_value(Sema *s, Expr *e) {
         uint32_t slot = e->local_slot;
         if (type_is_copy_id(s, t)) {
             return true;
+        }
+        if (e->is_global) {
+            diag_set(s->diag, E0401, e->span.offset,
+                     "cannot move out of a global variable");
+            return false;
         }
         if (s->cur_fn != NULL && s->cur_fn->is_drop && slot == 0) {
             diag_set(s->diag, E0349, e->span.offset,
@@ -4877,10 +5185,70 @@ static bool synth_borrow(Sema *s, Expr *e, SType *out) {
                 const_lookup(s, op->u.var.name) != NULL) {
                 diag_set(s->diag, E0405, e->u.borrow.amp_offset,
                          "cannot borrow a constant");
-            } else if (global_lookup(s, op->u.var.name) != NULL) {
-                diag_set(s->diag, E0405, e->u.borrow.amp_offset,
-                         "cannot borrow a global variable");
-            } else if (function_name_any(s, op->u.var.name)) {
+                return false;
+            }
+            {
+                GlobalDecl *gd = global_lookup(s, op->u.var.name);
+                if (gd != NULL) {
+                    TypeId gty = gd->type_id;
+                    if (s->in_global_init &&
+                        s->allow_global_borrow_init != UINT32_MAX &&
+                        gd->index == s->allow_global_borrow_init) {
+                        if (type_is_ref_id(s, gty)) {
+                            diag_set(s->diag, E0405,
+                                     e->u.borrow.amp_offset,
+                                     "cannot borrow a reference global");
+                            return false;
+                        }
+                        op->is_global = true;
+                        op->global_index = gd->index;
+                        op->local_slot = UINT32_MAX;
+                        set_real(op, gty);
+                        ty = gty;
+                        ref_ty = intern_ref(s, ty, e->u.borrow.is_mut);
+                        set_real(e, ref_ty);
+                        *out = make_real(ref_ty);
+                        return true;
+                    }
+                    if (type_is_ref_id(s, gty)) {
+                        diag_set(s->diag, E0405, e->u.borrow.amp_offset,
+                                 "cannot borrow a reference global");
+                        return false;
+                    }
+                    if (s->has_spawn) {
+                        diag_set(s->diag, E0405, e->u.borrow.amp_offset,
+                                 "cannot borrow a global in a program that spawns threads");
+                        return false;
+                    }
+                    if (gd->ref_borrowed || gd->ref_borrowed_mut) {
+                        diag_set(s->diag, E0402, e->u.borrow.amp_offset,
+                                 "global is borrowed by a reference global");
+                        return false;
+                    }
+                    slot = global_borrow_slot(gd->index);
+                    if (e->u.borrow.is_mut) {
+                        if (has_borrow_any(s, slot)) {
+                            diag_set(s->diag, E0402,
+                                     e->u.borrow.amp_offset, NULL);
+                            return false;
+                        }
+                    } else if (has_mut_borrow(s, slot)) {
+                        diag_set(s->diag, E0402, e->u.borrow.amp_offset,
+                                 NULL);
+                        return false;
+                    }
+                    (void)add_borrow(s, slot, e->u.borrow.is_mut, false);
+                    op->is_global = true;
+                    op->global_index = gd->index;
+                    op->local_slot = UINT32_MAX;
+                    set_real(op, gty);
+                    ref_ty = intern_ref(s, gty, e->u.borrow.is_mut);
+                    set_real(e, ref_ty);
+                    *out = make_real(ref_ty);
+                    return true;
+                }
+            }
+            if (function_name_any(s, op->u.var.name)) {
                 diag_set(s->diag, E0316, op->u.var.name.offset, NULL);
             } else {
                 diag_set(s->diag, E0301, op->u.var.name.offset, NULL);
@@ -5119,37 +5487,59 @@ static bool synth_unary(Sema *s, Expr *e, SType *out) {
         Expr *op = e->u.unary.operand;
         TypeId ty;
         TypeId inner;
-        uint32_t slot;
+        uint32_t slot = UINT32_MAX;
         if (op == NULL) {
             diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
             return false;
         }
         if (op->kind == EX_VAR) {
             ScopeEntry *ent = lookup_scope_value(s, op->u.var.name);
-            if (ent == NULL || ent->cd != NULL) {
-                if ((ent != NULL && ent->cd != NULL) ||
-                    const_lookup(s, op->u.var.name) != NULL) {
+            if (ent != NULL && ent->cd == NULL) {
+                ty = ent->type;
+                slot = ent->slot;
+                op->local_slot = slot;
+                set_real(op, ty);
+                if (!type_is_ref_id(s, ty)) {
                     diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
-                } else if (function_name_any(s, op->u.var.name)) {
-                    diag_set(s->diag, E0316, op->u.var.name.offset, NULL);
-                } else {
-                    diag_set(s->diag, E0301, op->u.var.name.offset, NULL);
+                    return false;
                 }
-                return false;
-            }
-            ty = ent->type;
-            slot = ent->slot;
-            op->local_slot = slot;
-            set_real(op, ty);
-            if (!type_is_ref_id(s, ty)) {
+                if (has_mut_borrow(s, slot)) {
+                    diag_set(s->diag, E0402, e->u.unary.op_offset, NULL);
+                    return false;
+                }
+                inner = type_def(s, ty)->base;
+            } else if (ent == NULL || ent->cd != NULL) {
+                GlobalDecl *gd = global_lookup(s, op->u.var.name);
+                if (gd != NULL && ent == NULL && !s->const_mode &&
+                    type_is_ref_id(s, gd->type_id)) {
+                    if (gd->ref_borrowed || gd->ref_borrowed_mut) {
+                        diag_set(s->diag, E0402, op->u.var.name.offset,
+                                 "global is borrowed by a reference global");
+                        return false;
+                    }
+                    ty = gd->type_id;
+                    op->is_global = true;
+                    op->global_index = gd->index;
+                    op->local_slot = UINT32_MAX;
+                    set_real(op, ty);
+                    inner = type_def(s, ty)->base;
+                } else {
+                    if ((ent != NULL && ent->cd != NULL) ||
+                        const_lookup(s, op->u.var.name) != NULL) {
+                        diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
+                    } else if (gd != NULL) {
+                        diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
+                    } else if (function_name_any(s, op->u.var.name)) {
+                        diag_set(s->diag, E0316, op->u.var.name.offset, NULL);
+                    } else {
+                        diag_set(s->diag, E0301, op->u.var.name.offset, NULL);
+                    }
+                    return false;
+                }
+            } else {
                 diag_set(s->diag, E0329, e->u.unary.op_offset, NULL);
                 return false;
             }
-            if (has_mut_borrow(s, slot)) {
-                diag_set(s->diag, E0402, e->u.unary.op_offset, NULL);
-                return false;
-            }
-            inner = type_def(s, ty)->base;
         } else {
             SType opst;
             if (!synth(s, op, &opst)) {
@@ -5165,6 +5555,7 @@ static bool synth_unary(Sema *s, Expr *e, SType *out) {
             diag_set(s->diag, E0407, e->u.unary.op_offset, NULL);
             return false;
         }
+        (void)slot;
         set_real(e, inner);
         *out = make_real(inner);
         return true;
@@ -5266,6 +5657,11 @@ static bool synth_spawn(Sema *s, Expr *e, SType *out) {
     BuiltinId bid;
     FunctionDecl *fn;
     size_t i;
+    if (s->in_global_init) {
+        diag_set(s->diag, E0358, e->u.spawn.kw_offset,
+                 "global initializer cannot spawn threads");
+        return false;
+    }
     if (builtin_lookup(e->u.spawn.callee, &bid)) {
         (void)bid;
         diag_set(s->diag, E0331, e->u.spawn.callee.offset, NULL);
@@ -5478,6 +5874,16 @@ static bool synth(Sema *s, Expr *e, SType *out) {
                     diag_set(s->diag, const_error_code(s),
                              e->u.var.name.offset,
                              "global variable is not a compile-time constant");
+                    return false;
+                }
+                if (gd->ref_borrowed || gd->ref_borrowed_mut) {
+                    diag_set(s->diag, E0402, e->u.var.name.offset,
+                             "global is borrowed by a reference global");
+                    return false;
+                }
+                if (has_mut_borrow(s, global_borrow_slot(gd->index))) {
+                    diag_set(s->diag, E0402, e->u.var.name.offset,
+                             "global is mutably borrowed");
                     return false;
                 }
                 e->is_global = true;
@@ -6348,11 +6754,15 @@ static bool contract_prewalk(Sema *s, FunctionDecl *fn, Expr *e,
             if (fn->result_slot == UINT32_MAX) {
                 fn->result_slot = alloc_slot(s, fn->ret_type_id);
                 fn->uses_result = true;
-                scope_add(s, &s->scopes[s->scope_count - 1],
-                          synth_ident(s, "result", 0), fn->ret_type_id,
-                          fn->result_slot);
             }
-            e->u.var.name = synth_ident(s, "result", 0);
+            {
+                Ident rid = synth_ident(s, "result", 0);
+                if (scope_find_current(s, rid) == NULL) {
+                    scope_add(s, &s->scopes[s->scope_count - 1], rid,
+                              fn->ret_type_id, fn->result_slot);
+                }
+                e->u.var.name = rid;
+            }
             return true;
         }
         {
@@ -6435,10 +6845,12 @@ static bool contract_prewalk(Sema *s, FunctionDecl *fn, Expr *e,
                     if (fn->old_slots[idx] == UINT32_MAX) {
                         oslot = alloc_slot(s, pty);
                         fn->old_slots[idx] = oslot;
-                        scope_add(s, &s->scopes[s->scope_count - 1],
-                                  synth_ident(s, "old", idx), pty, oslot);
                     }
                     sid = synth_ident(s, "old", idx);
+                    if (scope_find_current(s, sid) == NULL) {
+                        scope_add(s, &s->scopes[s->scope_count - 1], sid,
+                                  pty, fn->old_slots[idx]);
+                    }
                     e->kind = EX_VAR;
                     memset(&e->u, 0, sizeof(e->u));
                     e->u.var.name = sid;
@@ -6615,6 +7027,12 @@ static bool check_local_decl(Sema *s, Stmt *st) {
                          "reference initializer has no valid target");
                 return false;
             }
+            if (op->is_global) {
+                diag_set(s->diag, E0408,
+                         st->u.local.init->span.offset,
+                         "reference local cannot borrow a global variable");
+                return false;
+            }
             add_lexical_borrow(s, op->local_slot,
                                root->u.borrow.is_mut);
             ext = false;
@@ -6625,7 +7043,8 @@ static bool check_local_decl(Sema *s, Stmt *st) {
                          "cannot copy a mutable reference; borrow directly or pass it as a reborrow");
                 return false;
             }
-            ext = ref_slot_external(s, root->local_slot);
+            ext = root->is_global ? true
+                                  : ref_slot_external(s, root->local_slot);
         } else {
             diag_set(s->diag, E0408,
                      st->u.local.init->span.offset,
@@ -6692,6 +7111,11 @@ static bool check_var_for_target(Sema *s, Expr *var, TypeId *out_type,
                      "cannot assign to constant");
         } else if (global_lookup(s, var->u.var.name) != NULL) {
             GlobalDecl *gd = global_lookup(s, var->u.var.name);
+            if (gd->ref_borrowed || gd->ref_borrowed_mut) {
+                diag_set(s->diag, E0402, var->u.var.name.offset,
+                         "global is borrowed by a reference global");
+                return false;
+            }
             var->is_global = true;
             var->global_index = gd->index;
             set_real(var, gd->type_id);
@@ -6726,6 +7150,15 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
             return false;
         }
         if (target->is_global) {
+            TypeId gty = ty;
+            if (type_is_ref_id(s, gty)) {
+                diag_set(s->diag, E0406, target->span.offset, NULL);
+                return false;
+            }
+            if (has_borrow_any(s, global_borrow_slot(target->global_index))) {
+                diag_set(s->diag, E0403, target->span.offset, NULL);
+                return false;
+            }
             *out_type = ty;
             return true;
         }
@@ -6769,7 +7202,7 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
                 diag_set(s->diag, E0404, target->span.offset, NULL);
                 return false;
             }
-            if (has_borrow_any(s, root_slot)) {
+            if (!base->is_global && has_borrow_any(s, root_slot)) {
                 diag_set(s->diag, E0402, base->span.offset, NULL);
                 return false;
             }
@@ -6780,13 +7213,20 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
                 return false;
             }
         } else {
-            if (root_slot != UINT32_MAX && s->moved.items[root_slot]) {
-                diag_set(s->diag, E0401, base->u.var.name.offset, NULL);
-                return false;
-            }
-            if (root_slot != UINT32_MAX && has_borrow_any(s, root_slot)) {
-                diag_set(s->diag, E0403, target->span.offset, NULL);
-                return false;
+            if (base->is_global) {
+                if (has_borrow_any(s, global_borrow_slot(base->global_index))) {
+                    diag_set(s->diag, E0403, target->span.offset, NULL);
+                    return false;
+                }
+            } else {
+                if (root_slot != UINT32_MAX && s->moved.items[root_slot]) {
+                    diag_set(s->diag, E0401, base->u.var.name.offset, NULL);
+                    return false;
+                }
+                if (root_slot != UINT32_MAX && has_borrow_any(s, root_slot)) {
+                    diag_set(s->diag, E0403, target->span.offset, NULL);
+                    return false;
+                }
             }
             if (type_kind(s, bty) != TY_STRUCT) {
                 diag_set(s->diag, E0322,
@@ -6832,7 +7272,12 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
                      "index assignment requires an array variable");
             return false;
         }
-        if (has_borrow_any(s, bslot)) {
+        if (base->is_global) {
+            if (has_borrow_any(s, global_borrow_slot(base->global_index))) {
+                diag_set(s->diag, E0403, target->span.offset, NULL);
+                return false;
+            }
+        } else if (has_borrow_any(s, bslot)) {
             diag_set(s->diag, E0403, target->span.offset, NULL);
             return false;
         }
@@ -6867,13 +7312,22 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
             diag_set(s->diag, E0404, target->span.offset, NULL);
             return false;
         }
-        if (has_borrow_any(s, oslot)) {
+        if (!operand->is_global && has_borrow_any(s, oslot)) {
             diag_set(s->diag, E0402, target->u.unary.op_offset, NULL);
             return false;
         }
-        if (s->moved.items[oslot]) {
+        if (!operand->is_global && s->moved.items[oslot]) {
             diag_set(s->diag, E0401, operand->u.var.name.offset, NULL);
             return false;
+        }
+        if (operand->is_global) {
+            GlobalDecl *ogd = global_lookup(s, operand->u.var.name);
+            if (ogd != NULL &&
+                (ogd->ref_borrowed || ogd->ref_borrowed_mut)) {
+                diag_set(s->diag, E0402, operand->u.var.name.offset,
+                         "global is borrowed by a reference global");
+                return false;
+            }
         }
         *out_type = type_def(s, oty)->base;
         set_real(target, *out_type);
@@ -6890,8 +7344,21 @@ static bool check_assign(Sema *s, Stmt *st) {
     st->u.assign.temp_slot = UINT32_MAX;
     st->u.assign.temp_slot2 = UINT32_MAX;
     st->u.assign.temp_slot3 = UINT32_MAX;
+    st->u.assign.base_temp_slot = UINT32_MAX;
     if (!check_lvalue(s, st->u.assign.target, &target_type)) {
         return false;
+    }
+    if (st->u.assign.target->kind == EX_FIELD) {
+        Expr *fb = st->u.assign.target->u.field.base;
+        if (fb->kind == EX_VAR && fb->is_global &&
+            !type_is_ref_id(s, fb->resolved_type)) {
+            st->u.assign.base_temp_slot = alloc_slot(s, fb->resolved_type);
+        }
+    } else if (st->u.assign.target->kind == EX_INDEX) {
+        Expr *ib = st->u.assign.target->u.index.base;
+        if (ib->kind == EX_VAR && ib->is_global) {
+            st->u.assign.base_temp_slot = alloc_slot(s, ib->resolved_type);
+        }
     }
     if (st->u.assign.is_compound) {
         TypeKind tk = type_kind(s, target_type);
@@ -6936,6 +7403,11 @@ static bool check_assign(Sema *s, Stmt *st) {
             st->u.assign.temp_slot = alloc_slot(s, target_type);
             st->u.assign.temp_slot2 = alloc_slot(
                 s, st->u.assign.target->u.unary.operand->resolved_type);
+        }
+        if (st->u.assign.target->kind == EX_VAR &&
+            st->u.assign.target->is_global &&
+            type_needs_drop(s, target_type)) {
+            st->u.assign.temp_slot = alloc_slot(s, target_type);
         }
     }
     if (st->u.assign.target->kind == EX_VAR &&
@@ -8243,6 +8715,7 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
         if (type_is_ref_id(s, s->cur_ret)) {
             Expr *root = unwrap_group_expr(st->u.return_s.value);
             if (root == NULL || root->kind != EX_VAR ||
+                root->is_global ||
                 !type_is_ref_id(s, root->resolved_type) ||
                 !ref_slot_external(s, root->local_slot)) {
                 diag_set(s->diag, E0408,
@@ -9095,17 +9568,323 @@ static bool signature_function(Sema *s, FunctionDecl *fn) {
     return true;
 }
 
-static bool signature_prototype(Sema *s, FunctionDecl *fn) {
-    size_t pi;
-    if (fn->ntype_params > 0) {
-        diag_set(s->diag, E0359, fn->name_offset,
-                 "function prototypes cannot be generic");
+static int typeref_type_param_index(Ident name, const GenericParamDecl *params,
+                                      size_t nparams) {
+    size_t i;
+    for (i = 0; i < nparams; i++) {
+        if (ident_eq(params[i].name, name)) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static bool validate_generic_typeref(Sema *s, TypeRef *tr,
+                                     const GenericParamDecl *tparams,
+                                     size_t ntparams,
+                                     bool allow_ref) {
+    TypeKind base_kind = TY_VOID;
+    bool base_is_tparam = false;
+    size_t i;
+    if (tr->is_ref) {
+        if (!allow_ref) {
+            diag_set(s->diag, E0327, tr->span.offset, NULL);
+            return false;
+        }
+        if (tr->is_array) {
+            diag_set(s->diag, E0343, tr->span.offset,
+                     "arrays cannot be the base of a reference type");
+            return false;
+        }
+    }
+    if (!tr->is_named) {
+        if ((size_t)tr->builtin > (size_t)TID_BUF) {
+            diag_set(s->diag, E0303, tr->base_span.offset, NULL);
+            return false;
+        }
+        base_kind = (TypeKind)tr->builtin;
+        if (tr->ntype_args != 0) {
+            diag_set(s->diag, E0342, tr->name.offset, NULL);
+            return false;
+        }
+    } else {
+        int idx = typeref_type_param_index(tr->name, tparams, ntparams);
+        if (idx >= 0) {
+            base_is_tparam = true;
+            if (tr->ntype_args != 0) {
+                diag_set(s->diag, E0342, tr->name.offset, NULL);
+                return false;
+            }
+        } else if (ident_eq_cstr(tr->name, SEMA_THREAD_TYPE_NAME,
+                                 sizeof(SEMA_THREAD_TYPE_NAME) - 1u)) {
+            base_kind = TY_THREAD;
+            if (tr->ntype_args != 0) {
+                diag_set(s->diag, E0342, tr->name.offset, NULL);
+                return false;
+            }
+        } else if (ident_eq_cstr(tr->name, "buf", 3)) {
+            base_kind = TY_BUF;
+            if (tr->ntype_args != 0) {
+                diag_set(s->diag, E0342, tr->name.offset, NULL);
+                return false;
+            }
+        } else {
+            StructDecl *sd = NULL;
+            EnumDecl *ed = NULL;
+            bool is_struct = false;
+            size_t want_args;
+            if (!type_decl_lookup(s, tr->name, &sd, &ed, &is_struct)) {
+                diag_set(s->diag, E0303, tr->base_span.offset, NULL);
+                return false;
+            }
+            want_args = is_struct ? sd->ntype_params : ed->ntype_params;
+            if (tr->ntype_args != want_args) {
+                diag_set(s->diag, E0342, tr->name.offset,
+                         want_args == 0 ? "non-generic type takes no type arguments"
+                                        : "wrong number of type arguments");
+                return false;
+            }
+            base_kind = is_struct ? TY_STRUCT : TY_ENUM;
+            for (i = 0; i < tr->ntype_args; i++) {
+                if (!validate_generic_typeref(s, &tr->type_args[i], tparams,
+                                              ntparams, false)) {
+                    return false;
+                }
+            }
+        }
+    }
+    if (tr->is_ref) {
+        if (!base_is_tparam && base_kind == TY_VOID) {
+            diag_set(s->diag, E0319, tr->base_span.offset, NULL);
+            return false;
+        }
+    } else if (tr->is_array) {
+        if (!base_is_tparam && base_kind == TY_VOID) {
+            diag_set(s->diag, E0319, tr->base_span.offset, NULL);
+            return false;
+        }
+        if (!base_is_tparam && !typekind_is_copy_scalar(base_kind)) {
+            diag_set(s->diag, E0343, tr->base_span.offset,
+                     "array element type must be Copy scalar or str");
+            return false;
+        }
+        if (tr->array_len == 0 || tr->array_len > AEGIR_MAX_ARRAY_LEN) {
+            diag_set(s->diag, E0343, tr->span.offset,
+                     "array length must be 1..65536");
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool typeref_alpha_equal(const TypeRef *a, const TypeRef *b,
+                                const GenericParamDecl *atp, size_t natp,
+                                const GenericParamDecl *btp, size_t nbtp) {
+    size_t i;
+    if (a->is_ref != b->is_ref || a->ref_mut != b->ref_mut ||
+        a->is_array != b->is_array || a->is_named != b->is_named) {
         return false;
     }
-    if (fn->nclauses > 0) {
-        diag_set(s->diag, E0359, fn->name_offset,
-                 "function prototypes cannot have contract clauses");
+    if (a->is_array && a->array_len != b->array_len) {
         return false;
+    }
+    if (!a->is_named) {
+        if (a->builtin != b->builtin || a->ntype_args != b->ntype_args) {
+            return false;
+        }
+    } else {
+        int ai = typeref_type_param_index(a->name, atp, natp);
+        int bi = typeref_type_param_index(b->name, btp, nbtp);
+        if (ai >= 0 || bi >= 0) {
+            if (ai < 0 || bi < 0 || ai != bi) {
+                return false;
+            }
+            if (a->ntype_args != 0 || b->ntype_args != 0) {
+                return false;
+            }
+        } else {
+            if (a->name.len != b->name.len ||
+                memcmp(a->name.data, b->name.data, a->name.len) != 0 ||
+                a->ntype_args != b->ntype_args) {
+                return false;
+            }
+        }
+    }
+    for (i = 0; i < a->ntype_args; i++) {
+        if (i >= b->ntype_args ||
+            !typeref_alpha_equal(&a->type_args[i], &b->type_args[i],
+                                 atp, natp, btp, nbtp)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool contract_expr_alpha_equal(const Expr *a, const Expr *b,
+                                      const FunctionDecl *afn,
+                                      const FunctionDecl *bfn) {
+    size_t i;
+    while (a != NULL && a->kind == EX_GROUP) {
+        a = a->u.group.inner;
+    }
+    while (b != NULL && b->kind == EX_GROUP) {
+        b = b->u.group.inner;
+    }
+    if (a == NULL || b == NULL) {
+        return a == b;
+    }
+    if (a->kind != b->kind) {
+        return false;
+    }
+    switch (a->kind) {
+    case EX_INT:
+        return a->u.int_lit.value == b->u.int_lit.value;
+    case EX_FLOAT:
+        return a->u.float_lit.len == b->u.float_lit.len &&
+               memcmp(a->u.float_lit.text, b->u.float_lit.text,
+                      a->u.float_lit.len) == 0;
+    case EX_BOOL:
+        return a->u.bool_lit.value == b->u.bool_lit.value;
+    case EX_STR:
+        return a->u.str_lit.len == b->u.str_lit.len &&
+               memcmp(a->u.str_lit.data, b->u.str_lit.data,
+                      a->u.str_lit.len) == 0;
+    case EX_VAR: {
+        size_t ai;
+        int apos = -1;
+        int bpos = -1;
+        for (ai = 0; ai < afn->nparams; ai++) {
+            if (ident_eq(afn->params[ai].name, a->u.var.name)) {
+                apos = (int)ai;
+                break;
+            }
+        }
+        for (ai = 0; ai < bfn->nparams; ai++) {
+            if (ident_eq(bfn->params[ai].name, b->u.var.name)) {
+                bpos = (int)ai;
+                break;
+            }
+        }
+        if (apos >= 0 || bpos >= 0) {
+            return apos >= 0 && bpos >= 0 && apos == bpos;
+        }
+        return ident_eq(a->u.var.name, b->u.var.name);
+    }
+    case EX_UNARY:
+        return a->u.unary.op == b->u.unary.op &&
+               contract_expr_alpha_equal(a->u.unary.operand,
+                                         b->u.unary.operand, afn, bfn);
+    case EX_CHAIN:
+        if (a->u.chain.count != b->u.chain.count ||
+            !contract_expr_alpha_equal(a->u.chain.first,
+                                       b->u.chain.first, afn, bfn)) {
+            return false;
+        }
+        for (i = 0; i < a->u.chain.count; i++) {
+            if (a->u.chain.ops[i].op != b->u.chain.ops[i].op ||
+                !contract_expr_alpha_equal(a->u.chain.rest[i],
+                                           b->u.chain.rest[i], afn, bfn)) {
+                return false;
+            }
+        }
+        return true;
+    case EX_CAST:
+        return typeref_alpha_equal(&a->u.cast.type, &b->u.cast.type,
+                                   afn->type_params, afn->ntype_params,
+                                   bfn->type_params, bfn->ntype_params) &&
+               contract_expr_alpha_equal(a->u.cast.operand,
+                                         b->u.cast.operand, afn, bfn);
+    case EX_FIELD:
+        return ident_eq(a->u.field.field, b->u.field.field) &&
+               contract_expr_alpha_equal(a->u.field.base,
+                                         b->u.field.base, afn, bfn);
+    case EX_CALL:
+        if (!ident_eq(a->u.call.callee, b->u.call.callee) ||
+            a->u.call.nargs != b->u.call.nargs) {
+            return false;
+        }
+        for (i = 0; i < a->u.call.nargs; i++) {
+            if (!contract_expr_alpha_equal(a->u.call.args[i],
+                                           b->u.call.args[i], afn, bfn)) {
+                return false;
+            }
+        }
+        return true;
+    case EX_BORROW:
+        return a->u.borrow.is_mut == b->u.borrow.is_mut &&
+               contract_expr_alpha_equal(a->u.borrow.operand,
+                                         b->u.borrow.operand, afn, bfn);
+    default:
+        return false;
+    }
+}
+
+static bool prototype_clauses_match(const Sema *s, const FunctionDecl *pr,
+                                    const FunctionDecl *def) {
+    size_t pi;
+    size_t di;
+    uint8_t *used;
+    bool ok = true;
+    (void)s;
+    if (pr->nclauses == 0) {
+        return true;
+    }
+    if (def->nclauses < pr->nclauses) {
+        return false;
+    }
+    used = (uint8_t *)calloc(def->nclauses, sizeof(uint8_t));
+    if (used == NULL) {
+        internal_error_fatal("out of memory matching prototype contracts");
+    }
+    for (pi = 0; pi < pr->nclauses && ok; pi++) {
+        bool found = false;
+        for (di = 0; di < def->nclauses; di++) {
+            if (used[di] != 0u || def->clauses[di].kind != pr->clauses[pi].kind) {
+                continue;
+            }
+            if (contract_expr_alpha_equal(pr->clauses[pi].expr,
+                                          def->clauses[di].expr, pr, def)) {
+                used[di] = 1u;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            ok = false;
+        }
+    }
+    free(used);
+    return ok;
+}
+
+static bool signature_prototype(Sema *s, FunctionDecl *fn) {
+    size_t pi;
+    bool generic = fn->ntype_params > 0;
+    if (generic) {
+        if (!validate_generic_typeref(s, &fn->ret_type, fn->type_params,
+                                      fn->ntype_params, true)) {
+            return false;
+        }
+        for (pi = 0; pi < fn->nparams; pi++) {
+            Param *pm = &fn->params[pi];
+            size_t pj;
+            if (!validate_generic_typeref(s, &pm->type, fn->type_params,
+                                          fn->ntype_params, true)) {
+                return false;
+            }
+            for (pj = 0; pj < pi; pj++) {
+                if (ident_eq(fn->params[pj].name, pm->name)) {
+                    diag_set(s->diag, E0313, pm->name.offset, NULL);
+                    return false;
+                }
+            }
+        }
+        if (top_decl_conflict(s, fn->name, fn->name_offset, TD_PROTOTYPE,
+                              true)) {
+            diag_set(s->diag, E0302, fn->name_offset, NULL);
+            return false;
+        }
+        return true;
     }
     if (!resolve_type(s, &fn->ret_type, true)) {
         return false;
@@ -9161,10 +9940,14 @@ static bool prototype_match_pass(Sema *s) {
         FunctionDecl *def = NULL;
         size_t j;
         size_t pi;
+        bool generic = pr->ntype_params > 0;
         for (j = 0; j < s->prog->nfuncs; j++) {
             FunctionDecl *fn = s->prog->funcs[j];
-            if (fn->origin != NULL || fn->is_template || fn->is_extern ||
+            if (fn->origin != NULL || fn->is_extern ||
                 fn->is_export || fn->is_drop || fn->body == NULL) {
+                continue;
+            }
+            if (generic ? !fn->is_template : fn->is_template) {
                 continue;
             }
             if (ident_eq(fn->name, pr->name)) {
@@ -9177,30 +9960,69 @@ static bool prototype_match_pass(Sema *s) {
                      "prototype has no matching definition");
             return false;
         }
-        if (pr->ret_type_id != def->ret_type_id ||
-            pr->nparams != def->nparams) {
-            diag_set(s->diag, E0359, pr->name_offset,
-                     "prototype does not match definition");
-            return false;
-        }
-        for (pi = 0; pi < pr->nparams; pi++) {
-            if (pr->params[pi].type.resolved !=
-                def->params[pi].type.resolved) {
+        if (generic) {
+            if (def->ntype_params != pr->ntype_params ||
+                !typeref_alpha_equal(&pr->ret_type, &def->ret_type,
+                                     pr->type_params, pr->ntype_params,
+                                     def->type_params, def->ntype_params) ||
+                pr->nparams != def->nparams) {
                 diag_set(s->diag, E0359, pr->name_offset,
                          "prototype does not match definition");
                 return false;
             }
+            for (pi = 0; pi < pr->nparams; pi++) {
+                if (!typeref_alpha_equal(&pr->params[pi].type,
+                                         &def->params[pi].type,
+                                         pr->type_params, pr->ntype_params,
+                                         def->type_params,
+                                         def->ntype_params)) {
+                    diag_set(s->diag, E0359, pr->name_offset,
+                             "prototype does not match definition");
+                    return false;
+                }
+            }
+        } else {
+            if (pr->ret_type_id != def->ret_type_id ||
+                pr->nparams != def->nparams) {
+                diag_set(s->diag, E0359, pr->name_offset,
+                         "prototype does not match definition");
+                return false;
+            }
+            for (pi = 0; pi < pr->nparams; pi++) {
+                if (pr->params[pi].type.resolved !=
+                    def->params[pi].type.resolved) {
+                    diag_set(s->diag, E0359, pr->name_offset,
+                             "prototype does not match definition");
+                    return false;
+                }
+            }
+        }
+        if (!prototype_clauses_match(s, pr, def)) {
+            diag_set(s->diag, E0359, pr->name_offset,
+                     "prototype contracts do not match definition");
+            return false;
         }
     }
     return true;
 }
 
-static bool global_pass(Sema *s) {
+static Ident sema_internal_ident(Sema *s, const char *text, size_t len) {
+    Ident id;
+    char *data = (char *)arena_alloc(s->arena, len + 1u);
+    memcpy(data, text, len);
+    data[len] = '\0';
+    id.data = data;
+    id.len = len;
+    id.offset = 0;
+    return id;
+}
+
+static bool global_type_pass(Sema *s) {
     size_t i;
     for (i = 0; i < s->prog->nglobals; i++) {
         GlobalDecl *gd = s->prog->globals[i];
         TypeKind k;
-        if (!resolve_type(s, &gd->type, false)) {
+        if (!resolve_type(s, &gd->type, true)) {
             return false;
         }
         gd->type_id = gd->type.resolved;
@@ -9209,10 +10031,40 @@ static bool global_pass(Sema *s) {
             diag_set(s->diag, E0319, gd->type.span.offset, NULL);
             return false;
         }
-        if (!(k == TY_BOOL || typekind_is_integer(k))) {
-            diag_set(s->diag, E0358, gd->type.span.offset,
-                     "global type must be bool or integer");
-            return false;
+        if (k == TY_REF_SHARED || k == TY_REF_MUT) {
+            TypeId inner = type_def(s, gd->type_id)->base;
+            TypeKind ik = type_kind(s, inner);
+            if (ik == TY_VOID) {
+                diag_set(s->diag, E0319, gd->type.base_span.offset, NULL);
+                return false;
+            }
+            if (ik == TY_BUF || ik == TY_THREAD ||
+                ik == TY_REF_SHARED || ik == TY_REF_MUT) {
+                diag_set(s->diag, E0358, gd->type.span.offset,
+                         "reference global has unsupported target type");
+                return false;
+            }
+            if (s->has_spawn) {
+                diag_set(s->diag, E0358, gd->type.span.offset,
+                         "reference globals require a single-threaded program");
+                return false;
+            }
+        } else {
+            if (k == TY_BUF || k == TY_THREAD) {
+                diag_set(s->diag, E0358, gd->type.span.offset,
+                         "global type must be readable and Send");
+                return false;
+            }
+            if (!type_is_send_id(s, gd->type_id)) {
+                diag_set(s->diag, E0358, gd->type.span.offset,
+                         "global type must be readable and Send");
+                return false;
+            }
+            if (type_contains_drop(s, gd->type_id) && s->has_spawn) {
+                diag_set(s->diag, E0358, gd->type.span.offset,
+                         "drop-managed globals require a single-threaded program");
+                return false;
+            }
         }
         if (top_decl_conflict(s, gd->name, gd->name_offset, TD_GLOBAL,
                               false)) {
@@ -9220,47 +10072,406 @@ static bool global_pass(Sema *s) {
             return false;
         }
     }
+    return true;
+}
+
+static bool global_ref_setup(Sema *s) {
+    size_t i;
     for (i = 0; i < s->prog->nglobals; i++) {
         GlobalDecl *gd = s->prog->globals[i];
-        ConstValue val;
-        bool old_mode = s->const_mode;
-        DiagCode old_error = s->const_error;
-        bool ok;
-        memset(&val, 0, sizeof(val));
-        s->const_mode = true;
-        s->const_error = E0358;
-        s->const_depth++;
-        ok = check_expr(s, gd->init, gd->type_id, E0304, SIZE_MAX) &&
-             const_eval_expr(s, gd->init, &val);
-        s->const_depth--;
-        s->const_mode = old_mode;
-        s->const_error = old_error;
-        if (!ok) {
+        TypeKind k = type_kind(s, gd->type_id);
+        Expr *root;
+        Expr *op;
+        GlobalDecl *target;
+        TypeId inner;
+        bool want_mut;
+        if (k != TY_REF_SHARED && k != TY_REF_MUT) {
+            continue;
+        }
+        root = unwrap_group_expr(gd->init);
+        if (root == NULL || root->kind != EX_BORROW ||
+            root->u.borrow.operand == NULL ||
+            root->u.borrow.operand->kind != EX_VAR) {
+            diag_set(s->diag, E0358, gd->init != NULL ? gd->init->span.offset
+                                                      : gd->name_offset,
+                     "reference global initializer must borrow a module global");
             return false;
         }
-        if (val.kind != CONST_BOOL && val.kind != CONST_INT) {
-            diag_set(s->diag, E0358, gd->init->span.offset,
-                     "global initializer is not a compile-time constant");
+        op = root->u.borrow.operand;
+        target = global_lookup(s, op->u.var.name);
+        if (target == NULL) {
+            diag_set(s->diag, E0358, op->u.var.name.offset,
+                     "reference global initializer must borrow a module global");
             return false;
         }
-        gd->value_kind = val.kind;
-        if (val.kind == CONST_BOOL) {
-            gd->bool_value = val.b;
-        } else if (const_signed(gd->type_id)) {
-            int64_t x = const_signed_value(gd->type_id, val.bits);
-            if (x < 0) {
-                gd->int_neg = true;
-                gd->int_mag = (uint64_t)(-(x + 1)) + 1u;
-            } else {
-                gd->int_neg = false;
-                gd->int_mag = (uint64_t)x;
-            }
-        } else {
-            gd->int_neg = false;
-            gd->int_mag = const_unsigned_value(gd->type_id, val.bits);
+        inner = type_def(s, gd->type_id)->base;
+        want_mut = type_is_ref_mut_id(s, gd->type_id);
+        if (target->index >= gd->index) {
+            diag_set(s->diag, E0358, op->u.var.name.offset,
+                     "reference global target must be declared earlier");
+            return false;
         }
+        if (type_is_ref_id(s, target->type_id) ||
+            target->type_id != inner) {
+            diag_set(s->diag, E0358, op->u.var.name.offset,
+                     "reference global target type mismatch");
+            return false;
+        }
+        if (root->u.borrow.is_mut != want_mut) {
+            diag_set(s->diag, E0358, root->u.borrow.amp_offset,
+                     "reference global mutability mismatch");
+            return false;
+        }
+        if (target->ref_borrowed_mut ||
+            (want_mut && target->ref_borrowed)) {
+            diag_set(s->diag, E0358, root->u.borrow.amp_offset,
+                     "global is already borrowed by a reference global");
+            return false;
+        }
+        target->ref_borrowed = true;
+        if (want_mut) {
+            target->ref_borrowed_mut = true;
+        }
+        gd->has_ref_target = true;
+        gd->ref_target_index = target->index;
+        gd->ref_is_mut = want_mut;
+        gd->is_runtime_init = true;
     }
     return true;
+}
+
+static bool global_init_pass(Sema *s) {
+    size_t i;
+    FunctionDecl *init_fn = NULL;
+    bool init_started = false;
+    for (i = 0; i < s->prog->nglobals; i++) {
+        GlobalDecl *gd = s->prog->globals[i];
+        TypeKind k = type_kind(s, gd->type_id);
+        bool is_scalar_int_bool = (k == TY_BOOL || typekind_is_integer(k));
+        bool use_static = is_scalar_int_bool &&
+                          expr_is_const_candidate(s, gd->init) &&
+                          !gd->has_ref_target;
+        if (use_static) {
+            ConstValue val;
+            bool old_mode = s->const_mode;
+            DiagCode old_error = s->const_error;
+            uint32_t old_depth = s->const_depth;
+            bool old_init = s->in_global_init;
+            bool ok;
+            memset(&val, 0, sizeof(val));
+            s->const_mode = true;
+            s->const_error = E0358;
+            s->const_depth++;
+            s->in_global_init = true;
+            ok = check_expr(s, gd->init, gd->type_id, E0304, SIZE_MAX) &&
+                 const_eval_expr(s, gd->init, &val);
+            s->const_depth = old_depth;
+            s->const_mode = old_mode;
+            s->const_error = old_error;
+            s->in_global_init = old_init;
+            if (!ok) {
+                return false;
+            }
+            if (val.kind != CONST_BOOL && val.kind != CONST_INT) {
+                diag_set(s->diag, E0358, gd->init->span.offset,
+                         "global initializer is not a compile-time constant");
+                return false;
+            }
+            gd->value_kind = val.kind;
+            if (val.kind == CONST_BOOL) {
+                gd->bool_value = val.b;
+            } else if (const_signed(gd->type_id)) {
+                int64_t x = const_signed_value(gd->type_id, val.bits);
+                if (x < 0) {
+                    gd->int_neg = true;
+                    gd->int_mag = (uint64_t)(-(x + 1)) + 1u;
+                } else {
+                    gd->int_neg = false;
+                    gd->int_mag = (uint64_t)x;
+                }
+            } else {
+                gd->int_neg = false;
+                gd->int_mag = const_unsigned_value(gd->type_id, val.bits);
+            }
+            gd->is_runtime_init = false;
+            gd->needs_fini = false;
+            continue;
+        }
+        if (!init_started) {
+            init_fn = (FunctionDecl *)arena_alloc(s->arena,
+                                                  sizeof(FunctionDecl));
+            memset(init_fn, 0, sizeof(*init_fn));
+            init_fn->name = sema_internal_ident(s, "__ag_init", 9u);
+            init_fn->ret_type_id = TID_VOID;
+            init_fn->nparams = 0;
+            init_fn->result_slot = UINT32_MAX;
+            init_fn->is_init = true;
+            init_fn->emitted = true;
+            init_fn->old_slots = NULL;
+            init_fn->param_drop_flags = NULL;
+            s->pending_init_fn = init_fn;
+            s->local_types.items = NULL;
+            s->local_types.len = 0;
+            s->local_types.cap = 0;
+            s->moved.items = NULL;
+            s->moved.len = 0;
+            s->moved.cap = 0;
+            s->ref_ext.items = NULL;
+            s->ref_ext.len = 0;
+            s->ref_ext.cap = 0;
+            s->borrows = NULL;
+            s->nborrows = 0;
+            s->borrows_cap = 0;
+            s->next_borrow_id = 1;
+            s->scope_count = 0;
+            s->loop_top = 0;
+            s->loop_depth = 0;
+            s->defer_top = 0;
+            s->contract_mode = false;
+            s->contract_ensures = false;
+            s->cur_fn = init_fn;
+            s->cur_ret = TID_VOID;
+            init_started = true;
+        }
+        {
+            bool old_init = s->in_global_init;
+            uint32_t old_allow = s->allow_global_borrow_init;
+            bool ok;
+            s->in_global_init = true;
+            s->allow_global_borrow_init = gd->has_ref_target
+                                              ? gd->ref_target_index
+                                              : UINT32_MAX;
+            s->nborrows = 0;
+            s->next_borrow_id = 1;
+            ok = check_expr(s, gd->init, gd->type_id, E0304, SIZE_MAX);
+            s->nborrows = 0;
+            s->in_global_init = old_init;
+            s->allow_global_borrow_init = old_allow;
+            if (!ok) {
+                return false;
+            }
+        }
+        gd->is_runtime_init = true;
+        gd->needs_fini = type_needs_drop(s, gd->type_id);
+    }
+    if (init_fn != NULL) {
+        if (s->local_types.len > (size_t)UINT32_MAX) {
+            internal_error_fatal("too many global initializer temps");
+        }
+        init_fn->local_count = (uint32_t)s->local_types.len;
+        init_fn->local_types = s->local_types.items;
+        s->prog->init_fn = init_fn;
+    }
+    return true;
+}
+
+typedef struct GlobalDeps {
+    uint32_t *items;
+    size_t len;
+    size_t cap;
+} GlobalDeps;
+
+static bool deps_add(GlobalDeps *d, uint32_t idx) {
+    if (d->len == d->cap) {
+        size_t new_cap = d->cap == 0 ? 4u : d->cap * 2u;
+        uint32_t *tmp;
+        if (new_cap < d->cap ||
+            new_cap > SIZE_MAX / sizeof(uint32_t)) {
+            return false;
+        }
+        tmp = (uint32_t *)realloc(d->items, new_cap * sizeof(uint32_t));
+        if (tmp == NULL) {
+            return false;
+        }
+        d->items = tmp;
+        d->cap = new_cap;
+    }
+    d->items[d->len++] = idx;
+    return true;
+}
+
+static bool global_dependency_pass(Sema *s) {
+    size_t n = s->prog->nglobals;
+    GlobalDeps *deps;
+    uint8_t *done;
+    size_t runtime_count = 0;
+    size_t i;
+    size_t emitted = 0;
+    size_t *order;
+    if (n == 0) {
+        return true;
+    }
+    deps = (GlobalDeps *)calloc(n, sizeof(GlobalDeps));
+    done = (uint8_t *)calloc(n, sizeof(uint8_t));
+    order = (size_t *)calloc(n, sizeof(size_t));
+    if (deps == NULL || done == NULL || order == NULL) {
+        free(deps);
+        free(done);
+        free(order);
+        internal_error_fatal("out of memory ordering global initializers");
+    }
+    for (i = 0; i < n; i++) {
+        GlobalDecl *gd = s->prog->globals[i];
+        if (!gd->is_runtime_init) {
+            done[i] = 1u;
+            continue;
+        }
+        runtime_count++;
+        {
+            GlobalWalk gw;
+            uint8_t *seen = (uint8_t *)calloc(n, sizeof(uint8_t));
+            size_t *offsets = (size_t *)malloc(n * sizeof(size_t));
+            uint8_t *fseen = (uint8_t *)calloc(
+                s->prog->nfuncs == 0 ? 1u : s->prog->nfuncs, 1u);
+            size_t j;
+            if (seen == NULL || offsets == NULL || fseen == NULL) {
+                free(seen);
+                free(offsets);
+                free(fseen);
+                internal_error_fatal("out of memory scanning global dependencies");
+            }
+            for (j = 0; j < n; j++) {
+                offsets[j] = SIZE_MAX;
+            }
+            memset(&gw, 0, sizeof(gw));
+            gw.s = s;
+            gw.seen = seen;
+            gw.offsets = offsets;
+            gw.nglobals = n;
+            gw.fn_seen = fseen;
+            gw.nfn = s->prog->nfuncs;
+            gw.follow_calls = true;
+            walk_global_expr(&gw, gd->init);
+            if (gw.saw_spawn) {
+                free(seen);
+                free(offsets);
+                free(fseen);
+                diag_set(s->diag, E0358, gd->name_offset,
+                         "global initializer cannot spawn threads");
+                goto fail;
+            }
+            if (seen[i] != 0u) {
+                size_t off = offsets[i] != SIZE_MAX ? offsets[i]
+                                                    : gd->name_offset;
+                free(seen);
+                free(offsets);
+                free(fseen);
+                diag_set(s->diag, E0358, off,
+                         "global initializer cannot reference itself");
+                goto fail;
+            }
+            for (j = 0; j < n; j++) {
+                if (seen[j] != 0u && s->prog->globals[j]->is_runtime_init) {
+                    if (!deps_add(&deps[i], (uint32_t)j)) {
+                        free(seen);
+                        free(offsets);
+                        free(fseen);
+                        internal_error_fatal("out of memory recording global dependency");
+                    }
+                }
+            }
+            free(seen);
+            free(offsets);
+            free(fseen);
+        }
+    }
+    while (emitted < runtime_count) {
+        size_t pick = n;
+        for (i = 0; i < n; i++) {
+            GlobalDecl *gd = s->prog->globals[i];
+            size_t di;
+            bool ready = true;
+            if (!gd->is_runtime_init || done[i] != 0u) {
+                continue;
+            }
+            for (di = 0; di < deps[i].len; di++) {
+                uint32_t dep = deps[i].items[di];
+                if (dep >= n || done[dep] == 0u) {
+                    ready = false;
+                    break;
+                }
+            }
+            if (ready) {
+                pick = i;
+                break;
+            }
+        }
+        if (pick == n) {
+            size_t first = n;
+            for (i = 0; i < n; i++) {
+                if (s->prog->globals[i]->is_runtime_init &&
+                    done[i] == 0u) {
+                    first = i;
+                    break;
+                }
+            }
+            diag_set(s->diag, E0358,
+                     first < n ? s->prog->globals[first]->name_offset : 0,
+                     "cyclic global initialization dependency");
+            goto fail;
+        }
+        done[pick] = 1u;
+        order[emitted++] = pick;
+    }
+    s->prog->ninit_order = emitted;
+    if (emitted > 0) {
+        size_t bytes = emitted * sizeof(uint32_t);
+        uint32_t *out = (uint32_t *)arena_alloc(s->arena, bytes);
+        for (i = 0; i < emitted; i++) {
+            out[i] = (uint32_t)order[i];
+        }
+        s->prog->init_order = out;
+    }
+    for (i = 0; i < n; i++) {
+        free(deps[i].items);
+    }
+    free(deps);
+    free(done);
+    free(order);
+    return true;
+fail:
+    for (i = 0; i < n; i++) {
+        free(deps[i].items);
+    }
+    free(deps);
+    free(done);
+    free(order);
+    return false;
+}
+
+static void sema_append_hidden_functions(Sema *s) {
+    size_t i;
+    bool need_fini = false;
+    if (s->pending_init_fn != NULL) {
+        sema_push_function(s, s->pending_init_fn);
+        s->prog->init_fn = s->pending_init_fn;
+    }
+    for (i = 0; i < s->prog->nglobals; i++) {
+        GlobalDecl *gd = s->prog->globals[i];
+        if (!gd->is_runtime_init) {
+            gd->needs_fini = false;
+            continue;
+        }
+        gd->needs_fini = type_needs_drop(s, gd->type_id);
+        if (gd->needs_fini) {
+            need_fini = true;
+        }
+    }
+    if (need_fini) {
+        FunctionDecl *fini = (FunctionDecl *)arena_alloc(
+            s->arena, sizeof(FunctionDecl));
+        memset(fini, 0, sizeof(*fini));
+        fini->name = sema_internal_ident(s, "__ag_fini", 9u);
+        fini->ret_type_id = TID_VOID;
+        fini->nparams = 0;
+        fini->result_slot = UINT32_MAX;
+        fini->is_fini = true;
+        fini->emitted = true;
+        fini->old_slots = NULL;
+        fini->param_drop_flags = NULL;
+        sema_push_function(s, fini);
+        s->prog->fini_fn = fini;
+    }
 }
 
 static bool drop_restrictions_check(Sema *s) {
@@ -9503,6 +10714,9 @@ static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
     s.src = src;
     s.arena = arena;
     s.diag = diag;
+    s.allow_global_borrow_init = UINT32_MAX;
+    (void)program_scan_spawn(&s, &s.has_spawn);
+    prog->has_spawn = s.has_spawn;
     sema_build_index(&s);
     if (!trait_impl_structural_pass(&s)) {
         return false;
@@ -9522,7 +10736,13 @@ static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
     if (!const_pass(&s)) {
         return false;
     }
-    if (!global_pass(&s)) {
+    if (!global_type_pass(&s)) {
+        return false;
+    }
+    if (!global_ref_setup(&s)) {
+        return false;
+    }
+    if (!global_init_pass(&s)) {
         return false;
     }
     if (!drop_restrictions_check(&s)) {
@@ -9531,7 +10751,14 @@ static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
     if (!main_check(&s, require_main)) {
         return false;
     }
-    return body_pass(&s);
+    if (!body_pass(&s)) {
+        return false;
+    }
+    if (!global_dependency_pass(&s)) {
+        return false;
+    }
+    sema_append_hidden_functions(&s);
+    return true;
 }
 
 bool sema_check(Program *prog, const SourceFile *src, Arena *arena, Diag *diag) {

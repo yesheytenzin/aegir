@@ -343,7 +343,8 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
     } else if ((op >= BC_PUSH_I32 && op <= BC_PUSH_STR) ||
                op == BC_PUSH_F32 || op == BC_PUSH_F64) {
         net = 1;
-    } else if (op == BC_LOAD || op == BC_GLOBAL_LOAD) {
+    } else if (op == BC_LOAD || op == BC_GLOBAL_LOAD ||
+               op == BC_MAKE_GLOBAL_REF) {
         net = 1;
     } else if (op == BC_STORE || op == BC_POP || op == BC_GLOBAL_STORE) {
         net = -1;
@@ -821,6 +822,21 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
                     return false;
                 }
                 scratch[nd++] = ref_ty;
+            } else if (op == BC_MAKE_GLOBAL_REF) {
+                TypeId ref_ty;
+                if (ins.operand >= mod->nglobals) {
+                    free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "invalid global reference";
+                    return false;
+                }
+                ref_ty = find_ref_type(mod, mod->globals[ins.operand].type,
+                                       ins.imm != 0);
+                if (ref_ty == TID_INVALID) {
+                    free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "missing reference type";
+                    return false;
+                }
+                scratch[nd++] = ref_ty;
             } else if (op == BC_DEREF_LOAD) {
                 TypeId ref_ty;
                 if (nd < 1) { free(scratch); free(next); free(queue2);
@@ -1283,38 +1299,41 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     }
     buf_str(b, "\n");
 
-    /* Mutable module globals (sequentially consistent atomic storage). */
+    /* Mutable module globals. Scalar bool/integer/float cells use
+     * sequentially consistent atomic operations; other values copy through
+     * the runtime global lock. */
     for (i = 0; i < mod->nglobals; i++) {
         const BcGlobal *g = &mod->globals[i];
         TypeKind gk = (TypeKind)mod->types[g->type].kind;
-        buf_fmt(b, "static _Atomic %s ag_g_%u = ",
-                gk == TY_BOOL ? "bool" : gk == TY_I32 ? "int32_t" :
-                gk == TY_I64 ? "int64_t" : gk == TY_U32 ? "uint32_t" :
-                                                   "uint64_t",
-                (unsigned)i);
-        if (gk == TY_BOOL) {
-            buf_str(b, g->init_bits != 0 ? "true" : "false");
-        } else if (gk == TY_I32) {
-            int32_t v = (int32_t)(uint32_t)g->init_bits;
-            if (v == INT32_MIN) {
-                buf_str(b, "INT32_MIN");
+        buf_str(b, "static ");
+        emit_value_type(b, mod, g->type);
+        buf_fmt(b, " ag_g_%u", (unsigned)i);
+        if ((g->flags & BC_GLOBAL_STATIC) != 0) {
+            buf_str(b, " = ");
+            if (gk == TY_BOOL) {
+                buf_str(b, g->init_bits != 0 ? "true" : "false");
+            } else if (gk == TY_I32) {
+                int32_t v = (int32_t)(uint32_t)g->init_bits;
+                if (v == INT32_MIN) {
+                    buf_str(b, "INT32_MIN");
+                } else {
+                    buf_fmt(b, "%ld", (long)v);
+                }
+            } else if (gk == TY_I64) {
+                int64_t v = bits_to_i64(g->init_bits);
+                if (v == INT64_MIN) {
+                    buf_str(b, "INT64_MIN");
+                } else if (v < 0) {
+                    buf_fmt(b, "((int64_t)-%lldLL)", (long long)(-v));
+                } else {
+                    buf_fmt(b, "INT64_C(%lld)", (long long)v);
+                }
+            } else if (gk == TY_U32) {
+                buf_fmt(b, "UINT32_C(%u)", (unsigned)(uint32_t)g->init_bits);
             } else {
-                buf_fmt(b, "%ld", (long)v);
+                buf_fmt(b, "UINT64_C(%llu)",
+                        (unsigned long long)g->init_bits);
             }
-        } else if (gk == TY_I64) {
-            int64_t v = bits_to_i64(g->init_bits);
-            if (v == INT64_MIN) {
-                buf_str(b, "INT64_MIN");
-            } else if (v < 0) {
-                buf_fmt(b, "((int64_t)-%lldLL)", (long long)(-v));
-            } else {
-                buf_fmt(b, "INT64_C(%lld)", (long long)v);
-            }
-        } else if (gk == TY_U32) {
-            buf_fmt(b, "UINT32_C(%u)", (unsigned)(uint32_t)g->init_bits);
-        } else {
-            buf_fmt(b, "UINT64_C(%llu)",
-                    (unsigned long long)g->init_bits);
         }
         buf_str(b, ";\n");
     }
@@ -1582,21 +1601,62 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             case BC_GLOBAL_LOAD: {
                 const BcGlobal *g = &mod->globals[ins.operand];
                 TypeKind gk = (TypeKind)mod->types[g->type].kind;
-                const char *field = gk == TY_BOOL ? "b" : gk == TY_I32 ? "i32" :
-                                    gk == TY_I64 ? "i64" : gk == TY_U32 ? "u32" :
-                                                                       "u64";
-                buf_fmt(b, "    ag_s[%d].%s = atomic_load_explicit(&ag_g_%u, memory_order_seq_cst);\n",
-                        d, field, (unsigned)ins.operand);
+                if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
+                    buf_str(b, "    ");
+                    emit_slot(b, (uint32_t)d, mod, g->type);
+                    if (gk == TY_F32) {
+                        buf_fmt(b, " = rt_atomic_load_f32(&ag_g_%u);\n",
+                                (unsigned)ins.operand);
+                    } else if (gk == TY_F64) {
+                        buf_fmt(b, " = rt_atomic_load_f64(&ag_g_%u);\n",
+                                (unsigned)ins.operand);
+                    } else {
+                        buf_fmt(b, " = __atomic_load_n(&ag_g_%u, __ATOMIC_SEQ_CST);\n",
+                                (unsigned)ins.operand);
+                    }
+                } else {
+                    buf_str(b, "    rt_global_lock(); ");
+                    emit_slot(b, (uint32_t)d, mod, g->type);
+                    buf_fmt(b, " = ag_g_%u; rt_global_unlock();\n",
+                            (unsigned)ins.operand);
+                }
                 break;
             }
             case BC_GLOBAL_STORE: {
                 const BcGlobal *g = &mod->globals[ins.operand];
                 TypeKind gk = (TypeKind)mod->types[g->type].kind;
-                const char *field = gk == TY_BOOL ? "b" : gk == TY_I32 ? "i32" :
-                                    gk == TY_I64 ? "i64" : gk == TY_U32 ? "u32" :
-                                                                       "u64";
-                buf_fmt(b, "    atomic_store_explicit(&ag_g_%u, ag_s[%d].%s, memory_order_seq_cst);\n",
-                        (unsigned)ins.operand, d - 1, field);
+                if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
+                    if (gk == TY_F32) {
+                        buf_fmt(b, "    rt_atomic_store_f32(&ag_g_%u, ag_s[%d].f32);\n",
+                                (unsigned)ins.operand, d - 1);
+                    } else if (gk == TY_F64) {
+                        buf_fmt(b, "    rt_atomic_store_f64(&ag_g_%u, ag_s[%d].f64);\n",
+                                (unsigned)ins.operand, d - 1);
+                    } else {
+                        buf_fmt(b, "    __atomic_store_n(&ag_g_%u, ",
+                                (unsigned)ins.operand);
+                        emit_slot(b, (uint32_t)(d - 1), mod, g->type);
+                        buf_str(b, ", __ATOMIC_SEQ_CST);\n");
+                    }
+                } else {
+                    buf_str(b, "    rt_global_lock(); ag_g_");
+                    buf_fmt(b, "%u = ", (unsigned)ins.operand);
+                    emit_slot(b, (uint32_t)(d - 1), mod, g->type);
+                    buf_str(b, "; rt_global_unlock();\n");
+                }
+                break;
+            }
+            case BC_MAKE_GLOBAL_REF: {
+                TypeId ref_ty = find_ref_type(
+                    mod, mod->globals[ins.operand].type, ins.imm != 0);
+                if (ref_ty == TID_INVALID) {
+                    analysis_free(&an);
+                    *err = "missing global reference type";
+                    return false;
+                }
+                buf_str(b, "    ");
+                emit_slot(b, (uint32_t)d, mod, ref_ty);
+                buf_fmt(b, " = (void *)&ag_g_%u;\n", (unsigned)ins.operand);
                 break;
             }
             case BC_POP:
@@ -2697,9 +2757,19 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             buf_str(b, ";\n");
         }
     }
+    if (mod->init_index != UINT32_MAX) {
+        buf_str(b, "    ");
+        emit_fn_name(b, &mod->funcs[mod->init_index], mod->init_index);
+        buf_str(b, "();\n");
+    }
     buf_str(b, "    int32_t ag_rc = ");
     emit_fn_name(b, &mod->funcs[mod->main_index], mod->main_index);
     buf_str(b, "();\n");
+    if (mod->fini_index != UINT32_MAX) {
+        buf_str(b, "    ");
+        emit_fn_name(b, &mod->funcs[mod->fini_index], mod->fini_index);
+        buf_str(b, "();\n");
+    }
     buf_str(b, "    return (int)((uint32_t)ag_rc & 0xFFu);\n}\n");
     return !b->failed;
 }
