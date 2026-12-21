@@ -6,6 +6,7 @@
 
 #include "common/diag.h"
 #include "common/util.h"
+#include "ir/builtins.h"
 #include "sema/sema.h"
 
 #define LOWER_MAX_LOOPS 300u
@@ -44,6 +45,7 @@ typedef struct DropEntry {
     uint32_t drop_fn;
     Stmt *defer_body;
     bool is_defer;
+    bool is_scope_exit;
 } DropEntry;
 
 typedef struct LabelMark {
@@ -552,6 +554,11 @@ static void defer_add(Lower *l, Stmt *body) {
     e->is_defer = true;
 }
 
+static void scope_exit_add(Lower *l) {
+    DropEntry *e = cleanup_append(l);
+    e->is_scope_exit = true;
+}
+
 static void lower_stmt(Lower *l, Stmt *st);
 static void drop_scope_pop(Lower *l);
 
@@ -629,6 +636,10 @@ static void goto_fixup_add(Lower *l, uint32_t patch_idx, uint32_t label_id,
 static void emit_cleanup_entry(Lower *l, const DropEntry *d) {
     uint32_t jfalse;
     uint32_t end_label;
+    if (d->is_scope_exit) {
+        (void)emit(l, BC_SCOPE_EXIT, 0, 0);
+        return;
+    }
     if (d->is_defer) {
         size_t mark = l->ndrops;
         bool old_suppress = l->suppress_labels;
@@ -808,7 +819,19 @@ static void lower_expr(Lower *l, Expr *e) {
         if (!e->call_is_builtin && (size_t)e->call_target < l->prog->nfuncs) {
             callee_decl = l->prog->funcs[e->call_target];
         }
-        for (i = 0; i < e->u.call.nargs; i++) {
+        bool skips_order = false;
+        size_t nlower;
+        uint64_t imm = 0;
+        if (e->call_is_builtin) {
+            skips_order =
+                bc_builtin_skips_ordering_arg(e->call_target);
+            if (bc_builtin_is_generic_shape(e->call_target)) {
+                imm = BC_BUILTIN_IMM_PACK(e->call_type_id,
+                                          e->call_aux_type_id);
+            }
+        }
+        nlower = e->u.call.nargs - (skips_order ? 1u : 0u);
+        for (i = 0; i < nlower; i++) {
             if (callee_decl != NULL && i < callee_decl->nparams &&
                 callee_decl->params[i].is_fn_param) {
                 emit_push_bool(l, false);
@@ -836,7 +859,7 @@ static void lower_expr(Lower *l, Expr *e) {
                    e->call_target == (uint32_t)BI_SLOT_TRY_PUSH) {
             (void)emit(l, BC_SLOT_TRY_PUSH, e->call_type_id, 0);
         } else if (e->call_is_builtin) {
-            (void)emit(l, BC_CALL_BUILTIN, e->call_target, 0);
+            (void)emit(l, BC_CALL_BUILTIN, e->call_target, imm);
         } else {
             (void)emit(l, BC_CALL, e->call_target, 0);
             if ((size_t)e->call_target < l->prog->nfuncs &&
@@ -958,12 +981,17 @@ static void lower_expr(Lower *l, Expr *e) {
         break;
     case EX_SPAWN: {
         size_t i;
+        uint64_t imm;
         for (i = 0; i < e->u.spawn.nargs; i++) {
             lower_expr(l, e->u.spawn.args[i]);
         }
         set_loc(l, e->u.spawn.kw_offset);
-        (void)emit(l, BC_SPAWN, e->call_target,
-                   (uint64_t)e->u.spawn.nargs);
+        imm = (uint64_t)e->u.spawn.nargs |
+              (e->u.spawn.is_async ? BC_SPAWN_ASYNC_FLAG : 0u);
+        (void)emit(l, BC_SPAWN, e->call_target, imm);
+        if (e->u.spawn.is_scoped) {
+            (void)emit(l, BC_SCOPE_TRACK, 0, 0);
+        }
         break;
     }
     case EX_METHOD_CALL: {
@@ -2140,6 +2168,59 @@ static void lower_stmt(Lower *l, Stmt *st) {
     case ST_UNCHECKED:
         lower_stmt(l, st->u.unchecked_s.body);
         break;
+    case ST_SCOPE: {
+        size_t mark = l->ndrops;
+        scope_exit_add(l);
+        (void)emit(l, BC_SCOPE_ENTER, 0, 0);
+        lower_stmt(l, st->u.scope_s.body);
+        emit_drops_to(l, mark);
+        l->ndrops = mark;
+        break;
+    }
+    case ST_SELECT: {
+        size_t n = st->u.select_s.narms;
+        uint32_t slot = st->u.select_s.index_slot;
+        uint32_t *end_jumps;
+        size_t end_count = 0;
+        size_t ai;
+        (void)emit(l, BC_SELECT_BEGIN, 0, 0);
+        for (ai = 0; ai < n; ai++) {
+            SelectArm *arm = &st->u.select_s.arms[ai];
+            if (arm->kind == SELECT_RECV || arm->kind == SELECT_SEND) {
+                lower_expr(l, arm->action->u.call.args[0]);
+                lower_expr(l, arm->action->u.call.args[1]);
+            } else if (arm->kind == SELECT_CLOSED) {
+                lower_expr(l, arm->action->u.call.args[0]);
+            }
+            set_loc(l, arm->span.offset);
+            (void)emit(l, BC_SELECT_ARM, (uint32_t)arm->kind, 0);
+        }
+        (void)emit(l, BC_SELECT_RUN, 0, 0);
+        (void)emit(l, BC_STORE, slot, 0);
+        end_jumps = (uint32_t *)malloc((n == 0 ? 1u : n) * sizeof(uint32_t));
+        if (end_jumps == NULL) {
+            lower_fail("out of memory lowering select");
+        }
+        for (ai = 0; ai < n; ai++) {
+            SelectArm *arm = &st->u.select_s.arms[ai];
+            uint32_t jfalse;
+            (void)emit(l, BC_LOAD, slot, 0);
+            (void)emit(l, BC_PUSH_I64, 0, i64_to_bits((int64_t)ai));
+            (void)emit(l, BC_EQ_I64, 0, 0);
+            jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
+            lower_stmt(l, arm->body);
+            end_jumps[end_count++] = emit(l, BC_JMP, 0, 0);
+            patch(l, jfalse, (uint32_t)l->code.len);
+        }
+        {
+            uint32_t end_label = (uint32_t)l->code.len;
+            for (ai = 0; ai < end_count; ai++) {
+                patch(l, end_jumps[ai], end_label);
+            }
+        }
+        free(end_jumps);
+        break;
+    }
     case ST_CONST:
         break;
     case ST_DEFER:

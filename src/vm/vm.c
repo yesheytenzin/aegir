@@ -10,8 +10,11 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <pthread.h>
+
 #include "common/io.h"
 #include "common/util.h"
+#include "ir/builtins.h"
 #include "runtime/rt.h"
 #include "sema/sema.h"
 
@@ -68,6 +71,8 @@ struct Value {
 
 struct Agg {
     Agg *next;
+    Agg *gnext;
+    bool shared;
     TypeId type_id;
     uint32_t tag;
     uint32_t nfields;
@@ -592,22 +597,187 @@ static bool vm_print_f64(double v, TrapCode *trap) {
     return vm_write_stdout(buf, n, trap);
 }
 
-static bool vm_do_builtin(VmState *vm, const Frame *fr, uint32_t bid,
-                          TrapCode *trap) {
-    const BuiltinSig *sig;
-    Value args[SEMA_MAX_BUILTIN_PARAMS];
+static pthread_mutex_t vm_shared_mu = PTHREAD_MUTEX_INITIALIZER;
+static Agg *vm_shared_head = NULL;
+static pthread_once_t vm_shared_once = PTHREAD_ONCE_INIT;
+
+static void vm_shared_cleanup(void) {
+    Agg *n;
+    (void)pthread_mutex_lock(&vm_shared_mu);
+    n = vm_shared_head;
+    vm_shared_head = NULL;
+    (void)pthread_mutex_unlock(&vm_shared_mu);
+    while (n != NULL) {
+        Agg *next = n->gnext;
+        free(n);
+        n = next;
+    }
+}
+
+static void vm_shared_register_cleanup(void) {
+    (void)atexit(vm_shared_cleanup);
+}
+
+static void vm_shared_link(Agg *a) {
+    (void)pthread_once(&vm_shared_once, vm_shared_register_cleanup);
+    (void)pthread_mutex_lock(&vm_shared_mu);
+    a->shared = true;
+    a->gnext = vm_shared_head;
+    vm_shared_head = a;
+    (void)pthread_mutex_unlock(&vm_shared_mu);
+}
+
+static void vm_value_share_tree(VmState *vm, Value *v);
+
+static void vm_agg_share_tree(VmState *vm, Agg *a) {
     uint32_t i;
-    if (bid >= (uint32_t)BI_COUNT) {
+    if (a == NULL) {
+        return;
+    }
+    if (!a->shared) {
+        Agg **pp = &vm->aggs;
+        while (*pp != NULL && *pp != a) {
+            pp = &(*pp)->next;
+        }
+        if (*pp == a) {
+            *pp = a->next;
+        }
+        a->next = NULL;
+        vm_shared_link(a);
+    }
+    for (i = 0; i < a->nfields; i++) {
+        vm_value_share_tree(vm, &a->fields[i]);
+    }
+}
+
+static void vm_value_share_tree(VmState *vm, Value *v) {
+    TypeKind k;
+    if (v == NULL) {
+        return;
+    }
+    k = vm_kind(vm->mod, v->type);
+    if ((k == TY_STRUCT || k == TY_ENUM || k == TY_ARRAY) &&
+        v->v.agg != NULL) {
+        vm_agg_share_tree(vm, v->v.agg);
+    }
+}
+
+static bool vm_value_clone_shared(const BcModule *mod, const Value *src,
+                                  Value *dst) {
+    TypeKind k;
+    if (src == NULL || dst == NULL) {
+        return false;
+    }
+    memset(dst, 0, sizeof(*dst));
+    dst->type = src->type;
+    k = vm_kind(mod, src->type);
+    if ((k == TY_STRUCT || k == TY_ENUM || k == TY_ARRAY) &&
+        src->v.agg != NULL) {
+        const Agg *sa = src->v.agg;
+        size_t extra = 0;
+        size_t total = 0;
+        Agg *na;
+        uint32_t i;
+        if (util_mul_overflow((size_t)sa->nfields, sizeof(Value), &extra) ||
+            util_add_overflow(sizeof(Agg), extra, &total)) {
+            return false;
+        }
+        na = (Agg *)calloc(1, total);
+        if (na == NULL) {
+            return false;
+        }
+        na->type_id = sa->type_id;
+        na->tag = sa->tag;
+        na->nfields = sa->nfields;
+        vm_shared_link(na);
+        for (i = 0; i < sa->nfields; i++) {
+            if (!vm_value_clone_shared(mod, &sa->fields[i],
+                                       &na->fields[i])) {
+                return false;
+            }
+        }
+        dst->v.agg = na;
+        return true;
+    }
+    *dst = *src;
+    return true;
+}
+
+static bool vm_payload_prepare(VmState *vm, Value *v) {
+    TypeKind k = vm_kind(vm->mod, v->type);
+    if (k == TY_ARRAY && v->v.agg != NULL) {
+        Value tmp;
+        if (!vm_value_clone_shared(vm->mod, v, &tmp)) {
+            return false;
+        }
+        *v = tmp;
+    } else if ((k == TY_STRUCT || k == TY_ENUM) && v->v.agg != NULL) {
+        vm_agg_share_tree(vm, v->v.agg);
+    }
+    return true;
+}
+
+static bool vm_scalar_bits_of(const Value *v, uint64_t *out) {
+    if (v == NULL || out == NULL) {
+        return false;
+    }
+    switch (v->type) {
+    case TID_BOOL: *out = v->v.b ? 1u : 0u; return true;
+    case TID_I32: *out = (uint64_t)(uint32_t)v->v.i32; return true;
+    case TID_I64: memcpy(out, &v->v.i64, sizeof(*out)); return true;
+    case TID_U32: *out = (uint64_t)v->v.u32; return true;
+    case TID_U64: *out = v->v.u64; return true;
+    default: return false;
+    }
+}
+
+static bool vm_scalar_from_bits(TypeId t, uint64_t bits, Value *out) {
+    memset(out, 0, sizeof(*out));
+    out->type = t;
+    switch ((TypeKind)t) {
+    case TY_BOOL: out->v.b = bits != 0u; return true;
+    case TY_I32: out->v.i32 = (int32_t)(uint32_t)bits; return true;
+    case TY_I64: memcpy(&out->v.i64, &bits, sizeof(bits)); return true;
+    case TY_U32: out->v.u32 = (uint32_t)bits; return true;
+    case TY_U64: out->v.u64 = bits; return true;
+    default: return false;
+    }
+}
+
+static uint32_t vm_atomic_width_of(TypeId t) {
+    switch ((TypeKind)t) {
+    case TY_BOOL: return 8u;
+    case TY_I32: case TY_U32: return 32u;
+    case TY_I64: case TY_U64: return 64u;
+    default: return 0u;
+    }
+}
+
+static bool vm_do_builtin(VmState *vm, const Frame *fr, uint32_t bid,
+                          uint64_t imm, TrapCode *trap) {
+    uint32_t np = 0;
+    TypeId rty = TID_VOID;
+    BcBuiltinParam bp;
+    Value args[4];
+    uint32_t i;
+    TypeId h;
+    TypeId t;
+    uint32_t aux;
+    memset(args, 0, sizeof(args));
+    if (bid >= (uint32_t)BI_COUNT ||
+        !bc_builtin_shape(vm->mod, bid, imm, &np, &rty) || np > 4u) {
         *trap = VM_TRAP_R0000;
         return false;
     }
-    sig = &SEMA_BUILTINS[bid];
-    memset(args, 0, sizeof(args));
-    for (i = sig->nparams; i > 0; i--) {
-        const BuiltinParam *bp = &sig->params[i - 1u];
-        TypeId want = bp->type;
-        if (bp->is_ref) {
-            want = vm_find_ref_type(vm->mod, bp->type, bp->is_mut);
+    for (i = np; i > 0; i--) {
+        TypeId want;
+        if (!bc_builtin_param(vm->mod, bid, imm, i - 1u, &bp)) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        want = bp.type;
+        if (bp.is_ref) {
+            want = vm_find_ref_type(vm->mod, bp.type, bp.is_mut);
             if (want == TID_INVALID) {
                 *trap = VM_TRAP_R0000;
                 return false;
@@ -617,6 +787,10 @@ static bool vm_do_builtin(VmState *vm, const Frame *fr, uint32_t bid,
             return false;
         }
     }
+    h = (TypeId)BC_BUILTIN_IMM_H(imm);
+    aux = BC_BUILTIN_IMM_AUX(imm);
+    t = bc_builtin_is_generic_shape(bid) && bid != (uint32_t)BI_ATOMIC_FENCE_ORD
+            ? bc_handle_payload(vm->mod, h) : TID_INVALID;
     switch ((BuiltinId)bid) {
     case BI_PRINT_I32:
         return vm_print_i32(args[0].v.i32, trap);
@@ -640,65 +814,271 @@ static bool vm_do_builtin(VmState *vm, const Frame *fr, uint32_t bid,
     case BI_PRINT_NL:
         return vm_write_stdout("\n", 1, trap);
     case BI_CHAN_CREATE: {
-        RtChan *c = rt_chan_create(args[0].v.i32);
-        return vm_push(vm, make_chan(c), trap);
+        RtChan *c = rt_chan_create_typed(args[0].v.i32,
+                                         (uint32_t)sizeof(Value));
+        Value cv = make_chan(c);
+        cv.type = h;
+        return vm_push(vm, cv, trap);
     }
-    case BI_CHAN_SEND: {
-        bool ok = rt_chan_send(args[0].v.chan, args[1].v.i64);
-        return vm_push(vm, make_bool(ok), trap);
-    }
-    case BI_CHAN_RECV: {
-        Value *ref = args[1].v.ref;
-        int64_t out = 0;
+    case BI_CHAN_SEND:
+    case BI_CHAN_TRY_SEND: {
         bool ok;
-        const BcTypeDef *td = vm_type(vm->mod, args[1].type);
-        if (td == NULL || td->base != TID_I64 || ref == NULL ||
-            ref->type != TID_I64) {
+        if (args[0].v.chan == NULL ||
+            !vm_payload_prepare(vm, &args[1])) {
             *trap = VM_TRAP_R0000;
             return false;
         }
-        ok = rt_chan_recv(args[0].v.chan, &out);
+        if (bid == (uint32_t)BI_CHAN_SEND) {
+            ok = rt_chan_send_bytes(args[0].v.chan, &args[1]);
+        } else {
+            ok = rt_chan_try_send_bytes(args[0].v.chan, &args[1]);
+        }
+        return vm_push(vm, make_bool(ok), trap);
+    }
+    case BI_CHAN_RECV:
+    case BI_CHAN_TRY_RECV: {
+        Value recv;
+        Value *ref = args[1].v.ref;
+        bool ok;
+        memset(&recv, 0, sizeof(recv));
+        if (args[0].v.chan == NULL || ref == NULL || ref->type != t) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        if (bid == (uint32_t)BI_CHAN_RECV) {
+            ok = rt_chan_recv_bytes(args[0].v.chan, &recv);
+        } else {
+            ok = rt_chan_try_recv_bytes(args[0].v.chan, &recv);
+        }
         if (ok) {
-            *ref = make_i64(out);
+            if (recv.type != t) {
+                *trap = VM_TRAP_R0000;
+                return false;
+            }
+            *ref = recv;
         }
         return vm_push(vm, make_bool(ok), trap);
     }
     case BI_CHAN_CLOSE:
+        if (args[0].v.chan == NULL) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
         rt_chan_close(args[0].v.chan);
         return true;
-    case BI_MUTEX_CREATE:
-        return vm_push(vm, make_mutex(rt_mutex_create()), trap);
+    case BI_CHAN_IS_CLOSED:
+        if (args[0].v.chan == NULL) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        return vm_push(vm, make_bool(rt_chan_is_closed(args[0].v.chan)),
+                       trap);
+    case BI_MUTEX_CREATE: {
+        RtMutex *m;
+        if (h == TID_MUTEX) {
+            m = rt_mutex_create();
+        } else {
+            if (!vm_payload_prepare(vm, &args[0])) {
+                *trap = VM_TRAP_R0000;
+                return false;
+            }
+            m = rt_mutex_create_payload(sizeof(Value), &args[0]);
+        }
+        {
+            Value mv = make_mutex(m);
+            mv.type = h;
+            return vm_push(vm, mv, trap);
+        }
+    }
     case BI_MUTEX_LOCK:
+        if (args[0].v.mutex == NULL) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
         rt_mutex_lock(args[0].v.mutex);
         return true;
     case BI_MUTEX_UNLOCK:
+        if (args[0].v.mutex == NULL) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
         rt_mutex_unlock(args[0].v.mutex);
         return true;
-    case BI_ATOMIC_CREATE:
-        return vm_push(vm, make_atomic(rt_atomic_create(args[0].v.i64)),
-                       trap);
-    case BI_ATOMIC_LOAD:
-        return vm_push(vm, make_i64(rt_atomic_load(args[0].v.atomic)),
-                       trap);
-    case BI_ATOMIC_STORE:
-        rt_atomic_store(args[0].v.atomic, args[1].v.i64);
+    case BI_MUTEX_GET: {
+        Value tmp;
+        Value outv;
+        Value *ref = args[1].v.ref;
+        memset(&tmp, 0, sizeof(tmp));
+        if (args[0].v.mutex == NULL || ref == NULL || ref->type != t) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        rt_mutex_get(args[0].v.mutex, &tmp);
+        if (tmp.type != t ||
+            !vm_value_clone_shared(vm->mod, &tmp, &outv)) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        *ref = outv;
         return true;
+    }
+    case BI_MUTEX_SWAP: {
+        Value in = args[1];
+        Value outv;
+        memset(&outv, 0, sizeof(outv));
+        if (args[0].v.mutex == NULL || !vm_payload_prepare(vm, &in)) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        rt_mutex_swap(args[0].v.mutex, &in, &outv);
+        if (outv.type != t) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        return vm_push(vm, outv, trap);
+    }
+    case BI_ATOMIC_CREATE: {
+        uint64_t bits;
+        uint32_t width = vm_atomic_width_of(t);
+        if (width == 0u || !vm_scalar_bits_of(&args[0], &bits)) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        {
+            Value av = make_atomic(rt_atomic_create_typed(bits, width));
+            av.type = h;
+            return vm_push(vm, av, trap);
+        }
+    }
+    case BI_ATOMIC_LOAD:
+    case BI_ATOMIC_LOAD_ORD: {
+        uint64_t bits;
+        Value outv;
+        int32_t order = bid == (uint32_t)BI_ATOMIC_LOAD ? 4 : (int32_t)aux;
+        if (args[0].v.atomic == NULL) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        bits = rt_atomic_load_ord(args[0].v.atomic, order);
+        if (!vm_scalar_from_bits(t, bits, &outv)) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        return vm_push(vm, outv, trap);
+    }
+    case BI_ATOMIC_STORE:
+    case BI_ATOMIC_STORE_ORD: {
+        uint64_t bits;
+        int32_t order = bid == (uint32_t)BI_ATOMIC_STORE ? 4 : (int32_t)aux;
+        if (args[0].v.atomic == NULL ||
+            !vm_scalar_bits_of(&args[1], &bits)) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        rt_atomic_store_ord(args[0].v.atomic, bits, order);
+        return true;
+    }
     case BI_ATOMIC_ADD:
-        return vm_push(vm,
-                       make_i64(rt_atomic_add(args[0].v.atomic,
-                                              args[1].v.i64)),
-                       trap);
+    case BI_ATOMIC_ADD_ORD: {
+        uint64_t bits;
+        uint64_t prev;
+        Value outv;
+        int32_t order = bid == (uint32_t)BI_ATOMIC_ADD ? 4 : (int32_t)aux;
+        if (args[0].v.atomic == NULL ||
+            !vm_scalar_bits_of(&args[1], &bits)) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        prev = rt_atomic_add_ord(args[0].v.atomic, bits, order);
+        if (!vm_scalar_from_bits(t, prev, &outv)) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        return vm_push(vm, outv, trap);
+    }
     case BI_ATOMIC_CAS:
-        return vm_push(vm,
-                       make_i64(rt_atomic_cas(args[0].v.atomic,
-                                              args[1].v.i64,
-                                              args[2].v.i64)),
-                       trap);
+    case BI_ATOMIC_CAS_ORD: {
+        uint64_t eb;
+        uint64_t db;
+        uint64_t prev;
+        Value outv;
+        int32_t order = bid == (uint32_t)BI_ATOMIC_CAS ? 4 : (int32_t)aux;
+        if (args[0].v.atomic == NULL ||
+            !vm_scalar_bits_of(&args[1], &eb) ||
+            !vm_scalar_bits_of(&args[2], &db)) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        prev = rt_atomic_cas_ord(args[0].v.atomic, eb, db, order);
+        if (!vm_scalar_from_bits(t, prev, &outv)) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        return vm_push(vm, outv, trap);
+    }
+    case BI_ATOMIC_FENCE_ORD:
+        rt_atomic_fence_ord((int32_t)aux);
+        return true;
+    case BI_ATOMIC_WAIT: {
+        uint64_t eb;
+        bool ok;
+        if (args[0].v.atomic == NULL ||
+            !vm_scalar_bits_of(&args[1], &eb)) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        ok = rt_atomic_wait(args[0].v.atomic, eb, args[2].v.i64);
+        return vm_push(vm, make_bool(ok), trap);
+    }
+    case BI_ATOMIC_WAKE_ONE:
+        if (args[0].v.atomic == NULL) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        rt_atomic_wake_one(args[0].v.atomic);
+        return true;
+    case BI_ATOMIC_WAKE_ALL:
+        if (args[0].v.atomic == NULL) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        rt_atomic_wake_all(args[0].v.atomic);
+        return true;
     case BI_JOIN:
+    case BI_AWAIT:
+        if (args[0].v.thread == NULL) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
         rt_thread_join(args[0].v.thread);
         return true;
     case BI_DETACH:
+        if (args[0].v.thread == NULL) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
         rt_thread_detach(args[0].v.thread);
+        return true;
+    case BI_TASK_CANCEL: {
+        Value *ref = args[0].v.ref;
+        bool ok;
+        if (ref == NULL || ref->type != TID_THREAD) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        ok = rt_task_cancel(ref->v.thread);
+        return vm_push(vm, make_bool(ok), trap);
+    }
+    case BI_TASK_CANCELLED:
+        return vm_push(vm, make_bool(rt_task_cancelled()), trap);
+    case BI_TASK_SLEEP_MS:
+        return vm_push(vm, make_bool(rt_task_sleep_ms(args[0].v.i64)),
+                       trap);
+    case BI_TASK_SET_WORKERS:
+        rt_task_set_workers(args[0].v.i32);
+        return true;
+    case BI_THREAD_YIELD:
+        rt_thread_yield();
         return true;
     case BI_STR_LEN:
         return vm_push(vm, make_i64((int64_t)args[0].v.str.len), trap);
@@ -1846,12 +2226,6 @@ static void vm_thread_entry(void *p) {
             rt_trap(RT_TRAP_R0000);
         }
     }
-    for (k = 0; k < fn->nparams; k++) {
-        TypeKind ak = vm_kind(ctx->mod, ctx->args[k].type);
-        if (ak == TY_STRUCT || ak == TY_ENUM) {
-            free(ctx->args[k].v.agg);
-        }
-    }
     vm->frames[0].func_idx = ctx->func_idx;
     vm->frames[0].pc = 0;
     vm->frames[0].base = 0;
@@ -1869,13 +2243,7 @@ static void vm_thread_entry(void *p) {
 }
 
 static void vm_spawn_ctx_discard(VmSpawnCtx *ctx, uint32_t copied) {
-    uint32_t i;
-    for (i = 0; i < copied; i++) {
-        TypeKind ak = vm_kind(ctx->mod, ctx->args[i].type);
-        if (ak == TY_STRUCT || ak == TY_ENUM) {
-            free(ctx->args[i].v.agg);
-        }
-    }
+    (void)copied;
     vm_module_release(ctx->ref);
     free(ctx);
 }
@@ -1885,7 +2253,8 @@ static bool vm_do_spawn(VmState *vm, const Frame *fr, const BcInstr *ins,
     const BcFunction *callee;
     Value *args;
     VmSpawnCtx *ctx;
-    uint32_t nargs = (uint32_t)ins->imm;
+    uint32_t nargs = (uint32_t)(ins->imm & BC_SPAWN_NARGS_MASK);
+    bool is_async = (ins->imm & BC_SPAWN_ASYNC_FLAG) != 0;
     uint32_t k;
     RtThread *th;
     size_t bytes = 0;
@@ -1904,10 +2273,10 @@ static bool vm_do_spawn(VmState *vm, const Frame *fr, const BcInstr *ins,
     for (k = 0; k < nargs; k++) {
         TypeKind pk = vm_kind(vm->mod, callee->local_types[k]);
         if (args[k].type != callee->local_types[k] ||
-            pk == TY_REF_SHARED || pk == TY_REF_MUT ||
             pk == TY_SLICE_SHARED || pk == TY_SLICE_MUT ||
-            pk == TY_PTR || pk == TY_PTR_MUT || pk == TY_THREAD ||
-            pk == TY_VOID) {
+            pk == TY_PTR || pk == TY_PTR_MUT ||
+            (is_async && (pk == TY_REF_SHARED || pk == TY_REF_MUT)) ||
+            pk == TY_THREAD || pk == TY_VOID) {
             *trap = VM_TRAP_R0000;
             return false;
         }
@@ -1929,41 +2298,20 @@ static bool vm_do_spawn(VmState *vm, const Frame *fr, const BcInstr *ins,
     ctx->nargs = nargs;
     for (k = 0; k < nargs; k++) {
         TypeKind ak = vm_kind(vm->mod, args[k].type);
-        ctx->args[k] = args[k];
-        if (ak == TY_STRUCT || ak == TY_ENUM) {
-            Agg *src_agg = args[k].v.agg;
-            size_t abytes = 0;
-            Agg *copy;
-            uint32_t f;
-            if (src_agg == NULL) {
+        if ((ak == TY_STRUCT || ak == TY_ENUM || ak == TY_ARRAY) &&
+            args[k].v.agg != NULL) {
+            if (!vm_value_clone_shared(vm->mod, &args[k], &ctx->args[k])) {
                 vm_spawn_ctx_discard(ctx, k);
                 *trap = VM_TRAP_R0000;
                 return false;
             }
-            if (util_mul_overflow((size_t)src_agg->nfields, sizeof(Value),
-                                  &abytes) ||
-                util_add_overflow(sizeof(Agg), abytes, &abytes)) {
-                vm_spawn_ctx_discard(ctx, k);
-                *trap = VM_TRAP_R0000;
-                return false;
-            }
-            copy = (Agg *)calloc(1, abytes);
-            if (copy == NULL) {
-                vm_spawn_ctx_discard(ctx, k);
-                *trap = VM_TRAP_R0000;
-                return false;
-            }
-            copy->type_id = src_agg->type_id;
-            copy->tag = src_agg->tag;
-            copy->nfields = src_agg->nfields;
-            for (f = 0; f < src_agg->nfields; f++) {
-                copy->fields[f] = src_agg->fields[f];
-            }
-            ctx->args[k].v.agg = copy;
+        } else {
+            ctx->args[k] = args[k];
         }
     }
     vm->sp -= (size_t)nargs;
-    th = rt_thread_spawn(vm_thread_entry, ctx);
+    th = is_async ? rt_task_spawn(vm_thread_entry, ctx)
+                  : rt_thread_spawn(vm_thread_entry, ctx);
     if (!vm_push(vm, make_thread(th), trap)) {
         return false;
     }
@@ -2563,7 +2911,7 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
             break;
         }
         case BC_CALL_BUILTIN:
-            if (!vm_do_builtin(&vm, fr, ins.operand, &trap)) {
+            if (!vm_do_builtin(&vm, fr, ins.operand, ins.imm, &trap)) {
                 goto finish;
             }
             break;
@@ -2840,6 +3188,88 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                 goto finish;
             }
             break;
+        case BC_SCOPE_ENTER:
+            rt_scope_enter();
+            break;
+        case BC_SCOPE_EXIT:
+            rt_scope_exit();
+            break;
+        case BC_SCOPE_TRACK: {
+            Value *tv;
+            if (vm.sp <= fr->base) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            tv = &vm.stack[vm.sp - 1u];
+            if (tv->type != TID_THREAD || tv->v.thread == NULL) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            rt_scope_track(tv->v.thread);
+            break;
+        }
+        case BC_SELECT_BEGIN:
+            rt_select_begin();
+            break;
+        case BC_SELECT_ARM: {
+            Value a;
+            Value b;
+            if (ins.operand == 0u) {
+                const BcTypeDef *rtd;
+                if (!vm_pop_any(&vm, fr, &a, &trap) ||
+                    !vm_pop_any(&vm, fr, &b, &trap)) {
+                    goto finish;
+                }
+                rtd = vm_type(module, a.type);
+                if (rtd == NULL ||
+                    rtd->kind != (uint32_t)TY_REF_MUT ||
+                    a.v.ref == NULL || a.v.ref->type != rtd->base ||
+                    b.v.chan == NULL ||
+                    vm_kind(module, b.type) != TY_CHAN) {
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                rt_select_add_recv(b.v.chan, a.v.ref);
+            } else if (ins.operand == 1u) {
+                if (!vm_pop_any(&vm, fr, &a, &trap) ||
+                    !vm_pop_any(&vm, fr, &b, &trap)) {
+                    goto finish;
+                }
+                if (b.v.chan == NULL ||
+                    vm_kind(module, b.type) != TY_CHAN) {
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                if (!vm_payload_prepare(&vm, &a)) {
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                rt_select_add_send(b.v.chan, &a);
+            } else if (ins.operand == 2u) {
+                if (!vm_pop_any(&vm, fr, &a, &trap)) {
+                    goto finish;
+                }
+                if (a.v.chan == NULL ||
+                    vm_kind(module, a.type) != TY_CHAN) {
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                rt_select_add_closed(a.v.chan);
+            } else if (ins.operand == 3u) {
+                rt_select_add_default();
+            } else {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            break;
+        }
+        case BC_SELECT_RUN: {
+            int64_t idx = rt_select_run();
+            if (!vm_push(&vm, make_i64(idx), &trap)) {
+                goto finish;
+            }
+            break;
+        }
         case BC_RETURN_VALUE:
         case BC_RETURN_VOID: {
             bool has_value = (op == BC_RETURN_VALUE);

@@ -763,9 +763,18 @@ static const char *type_name(const AegirCompile *c, TypeId t) {
     case TY_F32: return "f32";
     case TY_F64: return "f64";
     case TY_STR: return "str";
-    case TY_CHAN: return "chan";
-    case TY_MUTEX: return "mutex";
-    case TY_ATOMIC: return "atomic";
+    case TY_CHAN:
+        if (td->base == 0) return "chan";
+        snprintf(buf, 256, "chan[%s]", type_name(c, td->base));
+        return buf;
+    case TY_MUTEX:
+        if (td->base == 0) return "mutex";
+        snprintf(buf, 256, "mutex[%s]", type_name(c, td->base));
+        return buf;
+    case TY_ATOMIC:
+        if (td->base == 0) return "atomic";
+        snprintf(buf, 256, "atomic[%s]", type_name(c, td->base));
+        return buf;
     case TY_THREAD: return "Thread";
     case TY_BUF: return "buf";
     case TY_STRUCT:
@@ -1464,6 +1473,16 @@ static void hover_check_stmt(const AegirCompile *c, FunctionDecl *fn,
         hover_check_stmt(c, fn, st->u.for_s.body, pos, hr);
         hover_check_stmt(c, fn, st->u.for_s.step, pos, hr);
         break;
+    case ST_SCOPE:
+        hover_check_stmt(c, fn, st->u.scope_s.body, pos, hr);
+        break;
+    case ST_SELECT:
+        for (i = 0; i < st->u.select_s.narms; i++) {
+            SelectArm *arm = &st->u.select_s.arms[i];
+            hover_check_expr(c, fn, arm->action, pos, hr);
+            hover_check_stmt(c, fn, arm->body, pos, hr);
+        }
+        break;
     case ST_DEFER:
         hover_check_stmt(c, fn, st->u.defer_s.body, pos, hr);
         break;
@@ -1594,6 +1613,19 @@ static void find_match_binds_stmt(FunctionDecl *fn, const Stmt *st,
                               out_off, out_len, out_type, found, best);
         find_match_binds_stmt(fn, st->u.for_s.body, name, len, before,
                               out_off, out_len, out_type, found, best);
+        break;
+    case ST_SCOPE:
+        find_match_binds_stmt(fn, st->u.scope_s.body, name, len, before,
+                              out_off, out_len, out_type, found, best);
+        break;
+    case ST_SELECT:
+        for (i = 0; i < st->u.select_s.narms; i++) {
+            SelectArm *arm = &st->u.select_s.arms[i];
+            find_match_binds_expr(fn, arm->action, name, len, before,
+                                  out_off, out_len, out_type, found, best);
+            find_match_binds_stmt(fn, arm->body, name, len, before,
+                                  out_off, out_len, out_type, found, best);
+        }
         break;
     case ST_DEFER:
         find_match_binds_stmt(fn, st->u.defer_s.body, name, len, before,
@@ -1849,6 +1881,14 @@ static bool find_local_decl(FunctionDecl *fn, const char *name, size_t len,
             case ST_DO_WHILE:
                 if (st->u.do_s.body != NULL && sp < 512)
                     stack[sp++] = st->u.do_s.body;
+                break;
+            case ST_SCOPE:
+                if (st->u.scope_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.scope_s.body;
+                break;
+            case ST_SELECT:
+                for (k = 0; k < st->u.select_s.narms && sp < 512; k++)
+                    stack[sp++] = st->u.select_s.arms[k].body;
                 break;
             case ST_DEFER:
                 if (st->u.defer_s.body != NULL && sp < 512)
@@ -2301,6 +2341,16 @@ static void def_check_stmt(const AegirCompile *c, FunctionDecl *fn, Stmt *st,
         def_check_stmt(c, fn, st->u.for_s.body, pos, dr);
         def_check_stmt(c, fn, st->u.for_s.step, pos, dr);
         break;
+    case ST_SCOPE:
+        def_check_stmt(c, fn, st->u.scope_s.body, pos, dr);
+        break;
+    case ST_SELECT:
+        for (i = 0; i < st->u.select_s.narms; i++) {
+            SelectArm *arm = &st->u.select_s.arms[i];
+            def_check_expr(c, fn, arm->action, pos, dr);
+            def_check_stmt(c, fn, arm->body, pos, dr);
+        }
+        break;
     case ST_DEFER:
         def_check_stmt(c, fn, st->u.defer_s.body, pos, dr);
         break;
@@ -2747,6 +2797,19 @@ static void add_match_binds_stmt_completion(const AegirCompile *c,
         add_match_binds_stmt_completion(c, fn, st->u.for_s.body, pos, items,
                                         first);
         break;
+    case ST_SCOPE:
+        add_match_binds_stmt_completion(c, fn, st->u.scope_s.body, pos,
+                                        items, first);
+        break;
+    case ST_SELECT:
+        for (i = 0; i < st->u.select_s.narms; i++) {
+            SelectArm *arm = &st->u.select_s.arms[i];
+            add_match_binds_expr_completion(c, fn, arm->action, pos, items,
+                                            first);
+            add_match_binds_stmt_completion(c, fn, arm->body, pos, items,
+                                            first);
+        }
+        break;
     case ST_DEFER:
         add_match_binds_stmt_completion(c, fn, st->u.defer_s.body, pos,
                                         items, first);
@@ -3025,6 +3088,14 @@ static void collect_locals_completion(const AegirCompile *c, FunctionDecl *fn,
                 if (st->u.do_s.body != NULL && sp < 512)
                     stack[sp++] = st->u.do_s.body;
                 break;
+            case ST_SCOPE:
+                if (st->u.scope_s.body != NULL && sp < 512)
+                    stack[sp++] = st->u.scope_s.body;
+                break;
+            case ST_SELECT:
+                for (k = 0; k < st->u.select_s.narms && sp < 512; k++)
+                    stack[sp++] = st->u.select_s.arms[k].body;
+                break;
             case ST_DEFER:
                 if (st->u.defer_s.body != NULL && sp < 512)
                     stack[sp++] = st->u.defer_s.body;
@@ -3202,8 +3273,8 @@ static void handle_completion(Lsp *l, const JVal *id, const JVal *params) {
                 "ensures", "invariant", "decreases", "drop", "unchecked",
                 "i32", "i64", "u32", "u64", "f32", "f64", "bool", "str",
                 "void", "import", "const", "global", "goto", "trait", "impl",
-                "fn", "throw", "try", "catch",
-                "pub"
+                "fn", "throw", "try", "catch", "pub", "select", "scope",
+                "async"
             };
             for (wi = 0; wi < sizeof(kws) / sizeof(kws[0]); wi++) {
                 add_completion(&items, &first, kws[wi], "14", "keyword", 3);

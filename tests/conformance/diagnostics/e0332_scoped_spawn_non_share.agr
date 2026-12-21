@@ -1,0 +1,11 @@
+// test: scoped spawn reference borrow target must be Share
+// expect-error: E0332
+void touch(&mut buf b) {
+}
+i32 main() {
+    buf b = buf_new();
+    scope {
+        Thread t = spawn touch(&mut b);
+    }
+    return 0;
+}

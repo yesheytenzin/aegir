@@ -1,0 +1,33 @@
+// test: generic mutex payload get/swap and locked compound updates
+// expect: 5
+// expect: 5
+// expect: 9
+// expect: 209
+void bump(mutex[i64] m, i64 n) {
+    i64 i = 0;
+    while (i < n) {
+        i64 cur = 0;
+        mutex_lock(m);
+        mutex_get(m, &mut cur);
+        mutex_swap(m, cur + 1);
+        mutex_unlock(m);
+        i = i + 1;
+    }
+}
+
+i32 main() {
+    mutex[i64] m = mutex_create[i64](5);
+    i64 v = 0;
+    mutex_get(m, &mut v);
+    print_i64(v); print_nl();
+    i64 old = mutex_swap(m, 9);
+    print_i64(old); print_nl();
+    print_i64(mutex_swap(m, 9)); print_nl();
+    Thread t1 = spawn bump(m, 100);
+    Thread t2 = spawn bump(m, 100);
+    join(t1);
+    join(t2);
+    mutex_get(m, &mut v);
+    print_i64(v); print_nl();
+    return 0;
+}

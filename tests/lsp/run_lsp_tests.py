@@ -1527,6 +1527,103 @@ i32 main() {
               repr(names))
         c.notify("textDocument/didClose", {"textDocument": {"uri": pub_uri}})
 
+        # 10f. Concurrency extension: generic handles, select/scope/async,
+        # orderings, hover/definition/completion and E0362 diagnostics.
+        conc_text = (
+            "struct Msg {\n"
+            "    i64 a;\n"
+            "}\n"
+            "void worker(chan[Msg] c, i64 v) {\n"
+            "    chan_send(c, Msg { a: v });\n"
+            "}\n"
+            "i32 main() {\n"
+            "    chan[Msg] c = chan_create[Msg](1);\n"
+            "    i64 x = 0;\n"
+            "    scope {\n"
+            "        Thread _t = spawn worker(c, 7);\n"
+            "    }\n"
+            "    Thread t = async worker(c, x);\n"
+            "    Msg m = Msg { a: 0 };\n"
+            "    select {\n"
+            "        chan_recv(c, &mut m) => { x = m.a; }\n"
+            "        default => { x = 0; }\n"
+            "    }\n"
+            "    await(t);\n"
+            "    atomic[i64] a = atomic_create[i64](0);\n"
+            "    atomic_store_ord(a, 5, \"release\");\n"
+            "    unchecked \"lsp invariant\" {\n"
+            "        bool _v = atomic_wait(a, 0, 0);\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        conc_path = td / "conc.agr"
+        conc_path.write_text(conc_text, encoding="utf-8")
+        conc_uri = f"file://{conc_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": conc_uri, "languageId": "aegir", "version": 1,
+            "text": conc_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == conc_uri)
+        check("concurrency-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        clines = conc_text.splitlines()
+        cdecl_line = next(i for i, l in enumerate(clines) if "chan[Msg] c =" in l)
+        cdecl_col = clines[cdecl_line].index("c =")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": conc_uri},
+            "position": {"line": cdecl_line, "character": cdecl_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-concurrency-generic-handle",
+              "local `c`" in hv and "chan[Msg]" in hv, repr(r))
+        xdecl_line = next(i for i, l in enumerate(clines) if "i64 x = 0;" in l)
+        r = c.request("textDocument/completion", {
+            "textDocument": {"uri": conc_uri},
+            "position": {"line": xdecl_line, "character": 8},
+        })
+        labels = {it.get("label")
+                  for it in (r.get("result") or {}).get("items", [])}
+        check("completion-concurrency-keywords",
+              {"c", "x", "select", "scope", "async"}.issubset(labels),
+              f"labels={sorted(labels)[:30]}")
+        mdecl_line = next(i for i, l in enumerate(clines) if "Msg m =" in l)
+        mdecl_col = clines[mdecl_line].index("m =")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": conc_uri},
+            "position": {"line": mdecl_line, "character": mdecl_col},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-concurrency-payload-local",
+              "local `m`" in hv and "Msg" in hv, repr(r))
+        r = c.request("textDocument/documentSymbol", {
+            "textDocument": {"uri": conc_uri}})
+        syms = r.get("result")
+        names = {s.get("name") for s in syms} if isinstance(syms, list) else set()
+        check("document-symbols-concurrency",
+              {"Msg", "worker", "main"}.issubset(names), repr(names))
+        c.notify("textDocument/didClose", {"textDocument": {"uri": conc_uri}})
+        badord_text = (
+            "i32 main() {\n"
+            "    atomic a = atomic_create(1);\n"
+            "    i64 v = atomic_load_ord(a, \"release\");\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        badord_path = td / "badord.agr"
+        badord_path.write_text(badord_text, encoding="utf-8")
+        badord_uri = f"file://{badord_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": badord_uri, "languageId": "aegir", "version": 1,
+            "text": badord_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == badord_uri)
+        bdiags = note["params"]["diagnostics"] if note else []
+        check("concurrency-ordering-diagnostic",
+              len(bdiags) == 1 and bdiags[0].get("code") == "E0373",
+              repr(bdiags))
+        c.notify("textDocument/didClose", {"textDocument": {"uri": badord_uri}})
+
         # 11. shutdown/exit clean exit code, log written, no leftover stdout.
         r = c.request("shutdown")
         check("shutdown-result", r.get("result") is None and "error" not in r, repr(r))

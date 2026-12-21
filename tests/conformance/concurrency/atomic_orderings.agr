@@ -1,0 +1,57 @@
+// test: explicit atomic memory orderings, fences, and release/acquire litmus
+// expect: 1
+// expect: 1
+// expect: 1
+// expect: 4
+// expect: 4
+// expect: 5
+// expect: 5
+// expect: 6
+// expect: 6
+// expect: 42
+// expect: 77
+void publish(atomic[i32] data, atomic[i32] flag) {
+    atomic_store_ord(data, 42, "relaxed");
+    atomic_store_ord(flag, 1, "release");
+}
+
+void publish_fence(atomic[i32] data, atomic[i32] flag) {
+    atomic_store_ord(data, 77, "relaxed");
+    atomic_fence_ord("release");
+    atomic_store_ord(flag, 1, "relaxed");
+}
+
+i32 main() {
+    atomic[i32] a = atomic_create[i32](1);
+    print_i32(atomic_load_ord(a, "relaxed")); print_nl();
+    print_i32(atomic_load_ord(a, "acquire")); print_nl();
+    print_i32(atomic_load_ord(a, "seq_cst")); print_nl();
+    atomic_store_ord(a, 4, "relaxed");
+    print_i32(atomic_load(a)); print_nl();
+    print_i32(atomic_add_ord(a, 1, "acq_rel")); print_nl();
+    print_i32(atomic_load(a)); print_nl();
+    print_i32(atomic_cas_ord(a, 5, 6, "acquire")); print_nl();
+    print_i32(atomic_cas_ord(a, 0, 9, "release")); print_nl();
+    print_i32(atomic_load(a)); print_nl();
+    atomic_fence_ord("acquire");
+    atomic_fence_ord("acq_rel");
+    atomic_fence_ord("seq_cst");
+    atomic[i32] d1 = atomic_create[i32](0);
+    atomic[i32] f1 = atomic_create[i32](0);
+    Thread t1 = spawn publish(d1, f1);
+    // lint: allow(W0106): busy-wait polls the release flag
+    while (atomic_load_ord(f1, "acquire") == 0) {
+    }
+    print_i32(atomic_load_ord(d1, "relaxed")); print_nl();
+    join(t1);
+    atomic[i32] d2 = atomic_create[i32](0);
+    atomic[i32] f2 = atomic_create[i32](0);
+    Thread t2 = spawn publish_fence(d2, f2);
+    // lint: allow(W0106): busy-wait polls the release flag
+    while (atomic_load_ord(f2, "relaxed") == 0) {
+    }
+    atomic_fence_ord("acquire");
+    print_i32(atomic_load_ord(d2, "relaxed")); print_nl();
+    join(t2);
+    return 0;
+}

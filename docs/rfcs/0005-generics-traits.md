@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Author(s):** Aegir maintainers (production-track RFC set)
 - **Date:** 2026-12-21
-- **Feature matrix row:** `syntax.generics`, `types.prelude`, `types.recursive_aggregates`, `packages.separate_compilation`, `memory.drop_raii`, `concurrency.send_share`; deferred rows `deferred.generic_constraints`, `deferred.recursive_aggregates` (trait/interface bounds on recursive aggregates only), `deferred.concurrency_ext`
+- **Feature matrix row:** `syntax.generics`, `types.prelude`, `types.recursive_aggregates`, `packages.separate_compilation`, `memory.drop_raii`, `concurrency.send_share`; deferred rows `deferred.generic_constraints`, `deferred.recursive_aggregates` (trait/interface bounds on recursive aggregates only), `deferred.concurrency_advanced` (generic concurrency payload handles are accepted via the type table/cache key encoding in §03.16; Send/Share opt-out traits, thread-local state/allocators, stackful/preemptive async tasks, and pointer-level lock-free nodes remain deferred)
 - **Affects:** syntax / types / semantics / stdlib / packages / internals
 
 ## Summary
@@ -182,9 +182,11 @@ sign-off. Deferred items and policy decisions include:
 * Generic methods, associated types, higher-kinded generics, and any
   constraint-based error conversion (RFC [0003](0003-error-values.md)).
 * Non-Copy generic collection storage (current collections accept Copy scalar
-  or `str` elements/keys), generic concurrency payloads (RFC
-  [0006](0006-concurrency.md)), generic destructors (`E0349`), and trait
-  objects/dynamic dispatch (rejected by default).
+  or `str` elements/keys), generic destructors (`E0349`), and trait
+  objects/dynamic dispatch (rejected by default). Generic concurrency payload
+  handles (RFC [0006](0006-concurrency.md)) are accepted via type-table
+  interning and serialized `(kind, payload TypeId)` cache keys; Send/Share
+  opt-out traits remain deferred.
 * Whether constraints are purely static and erased/monomorphized, and how
   diagnostics and cache keys represent constraint instantiations. There is no
   accepted `where` clause, `impl` block, trait keyword, or operator overloading

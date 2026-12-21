@@ -8,6 +8,8 @@
 #include <string.h>
 
 #include "common/util.h"
+#include "ir/builtins.h"
+#include "ir/builtins.h"
 #include "ir/layout.h"
 #include "runtime/rt.h"
 #include "sema/sema.h"
@@ -212,7 +214,15 @@ static void emit_fn_name(Buf *b, const BcFunction *fn, uint32_t idx) {
     }
 }
 
+static TypeKind bc_kind_of(const BcModule *mod, TypeId id) {
+    if ((size_t)id < (size_t)mod->ntypes) {
+        return (TypeKind)mod->types[id].kind;
+    }
+    return (TypeKind)id;
+}
+
 static void emit_slot(Buf *b, uint32_t idx, const BcModule *mod, TypeId id) {
+    TypeKind k = bc_kind_of(mod, id);
     buf_fmt(b, "ag_s[%u].", (unsigned)idx);
     if ((size_t)id < (size_t)mod->ntypes) {
         const BcTypeDef *td = &mod->types[id];
@@ -235,7 +245,7 @@ static void emit_slot(Buf *b, uint32_t idx, const BcModule *mod, TypeId id) {
             return;
         }
     }
-    switch ((TypeKind)id) {
+    switch (k) {
     case TY_BOOL: buf_str(b, "b"); break;
     case TY_I32: buf_str(b, "i32"); break;
     case TY_I64: buf_str(b, "i64"); break;
@@ -316,6 +326,79 @@ static void emit_zero_slot(Buf *b, uint32_t idx, const BcModule *mod,
         buf_fmt(b, "ag_s[%u].ptr = NULL;", (unsigned)idx);
         break;
     }
+}
+
+static void emit_scalar_bits_expr(Buf *b, uint32_t slot,
+                                  const BcModule *mod, TypeId id) {
+    TypeKind k = bc_kind_of(mod, id);
+    switch (k) {
+    case TY_BOOL:
+        buf_str(b, "((uint64_t)(");
+        emit_slot(b, slot, mod, id);
+        buf_str(b, " ? 1u : 0u))");
+        break;
+    case TY_I32: case TY_U32:
+        buf_str(b, "((uint64_t)(uint32_t)(");
+        emit_slot(b, slot, mod, id);
+        buf_str(b, "))");
+        break;
+    default:
+        buf_str(b, "((uint64_t)(");
+        emit_slot(b, slot, mod, id);
+        buf_str(b, "))");
+        break;
+    }
+}
+
+static void emit_assign_bits(Buf *b, const char *bits_expr, uint32_t slot,
+                             const BcModule *mod, TypeId id) {
+    TypeKind k = bc_kind_of(mod, id);
+    switch (k) {
+    case TY_BOOL:
+        buf_fmt(b, "    ag_s[%u].b = ((%s) != 0u);\n", (unsigned)slot,
+                bits_expr);
+        break;
+    case TY_I32:
+        buf_fmt(b, "    ag_s[%u].i32 = (int32_t)(uint32_t)(%s);\n",
+                (unsigned)slot, bits_expr);
+        break;
+    case TY_I64:
+        buf_fmt(b, "    ag_s[%u].i64 = (int64_t)(uint64_t)(%s);\n",
+                (unsigned)slot, bits_expr);
+        break;
+    case TY_U32:
+        buf_fmt(b, "    ag_s[%u].u32 = (uint32_t)(%s);\n", (unsigned)slot,
+                bits_expr);
+        break;
+    default:
+        buf_fmt(b, "    ag_s[%u].u64 = (uint64_t)(%s);\n", (unsigned)slot,
+                bits_expr);
+        break;
+    }
+}
+
+static void emit_address_slot(Buf *b, uint32_t slot, const BcModule *mod,
+                              TypeId id) {
+    buf_str(b, "&");
+    emit_slot(b, slot, mod, id);
+}
+
+static unsigned emit_atomic_width(TypeId t) {
+    switch ((TypeKind)t) {
+    case TY_BOOL: return 8u;
+    case TY_I32: case TY_U32: return 32u;
+    case TY_I64: case TY_U64: return 64u;
+    default: return 0u;
+    }
+}
+
+static bool emit_type_size(const BcModule *mod, TypeId t, uint32_t *out) {
+    TypeLayout tl;
+    if (!layout_type(mod, t, &tl) || tl.size > UINT32_MAX) {
+        return false;
+    }
+    *out = tl.size;
+    return true;
 }
 
 static bool is_ref_kind(const BcModule *mod, TypeId id) {
@@ -502,8 +585,12 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
             net = -(int32_t)callee->nparams +
                   (callee->ret_type == TID_VOID ? 0 : 1);
         } else if (op == BC_CALL_BUILTIN) {
-            const BuiltinSig *sig = &SEMA_BUILTINS[ins->operand];
-            net = -(int32_t)sig->nparams + (sig->return_type == TID_VOID ? 0 : 1);
+            uint32_t np = 0;
+            TypeId rty = TID_VOID;
+            if (!bc_builtin_shape(mod, ins->operand, ins->imm, &np, &rty)) {
+                return false;
+            }
+            net = -(int32_t)np + (rty == TID_VOID ? 0 : 1);
         } else if (op == BC_STRUCT_NEW) {
             const BcTypeDef *td = &mod->types[ins->operand];
             net = 1 - (int32_t)td->nfields;
@@ -523,7 +610,17 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
         } else if (op == BC_MAKE_REF) {
             net = 1;
         } else if (op == BC_SPAWN) {
-            net = 1 - (int32_t)ins->imm;
+            net = 1 - (int32_t)(ins->imm & BC_SPAWN_NARGS_MASK);
+        } else if (op == BC_SCOPE_ENTER || op == BC_SCOPE_EXIT ||
+                   op == BC_SCOPE_TRACK || op == BC_SELECT_BEGIN) {
+            net = 0;
+        } else if (op == BC_SELECT_ARM) {
+            if (ins->operand <= 1u) net = -2;
+            else if (ins->operand == 2u) net = -1;
+            else if (ins->operand == 3u) net = 0;
+            else return false;
+        } else if (op == BC_SELECT_RUN) {
+            net = 1;
         } else if (op == BC_RETURN_VALUE) {
             net = -1;
             *out_terminal = true;
@@ -928,15 +1025,17 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
                     scratch[nd++] = callee->ret_type;
                 }
             } else if (op == BC_CALL_BUILTIN) {
-                const BuiltinSig *sig = &SEMA_BUILTINS[ins.operand];
-                if (nd < (int32_t)sig->nparams) {
+                uint32_t np = 0;
+                TypeId rty = TID_VOID;
+                if (!bc_builtin_shape(mod, ins.operand, ins.imm, &np, &rty) ||
+                    nd < (int32_t)np) {
                     free(scratch); free(next); free(queue2);
                     analysis_free(out); *err = "type stack underflow";
                     return false;
                 }
-                nd -= (int32_t)sig->nparams;
-                if (sig->return_type != TID_VOID) {
-                    scratch[nd++] = sig->return_type;
+                nd -= (int32_t)np;
+                if (rty != TID_VOID) {
+                    scratch[nd++] = rty;
                 }
             } else if (op == BC_STRUCT_NEW) {
                 const BcTypeDef *td = &mod->types[ins.operand];
@@ -1036,12 +1135,27 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
                 scratch[nd - 1] = (TypeId)ins.operand;
             } else if (op == BC_SPAWN) {
                 const BcFunction *callee = &mod->funcs[ins.operand];
-                if (nd < (int32_t)ins.imm) { free(scratch); free(next);
+                uint32_t nargs = (uint32_t)(ins.imm & BC_SPAWN_NARGS_MASK);
+                if (nd < (int32_t)nargs) { free(scratch); free(next);
                     free(queue2); analysis_free(out);
                     *err = "type stack underflow"; return false; }
-                nd -= (int32_t)ins.imm;
+                nd -= (int32_t)nargs;
                 scratch[nd++] = TID_THREAD;
                 (void)callee;
+            } else if (op == BC_SCOPE_ENTER || op == BC_SCOPE_EXIT ||
+                       op == BC_SCOPE_TRACK || op == BC_SELECT_BEGIN) {
+                /* no stack effect */
+            } else if (op == BC_SELECT_ARM) {
+                int32_t pops = ins.operand <= 1u ? 2 :
+                               (ins.operand == 2u ? 1 : 0);
+                if (ins.operand > 3u || nd < pops) {
+                    free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false;
+                }
+                nd -= pops;
+            } else if (op == BC_SELECT_RUN) {
+                scratch[nd++] = TID_I64;
             } else if (op == BC_CONTRACT_CHECK) {
                 if (nd < 1) { free(scratch); free(next); free(queue2);
                     analysis_free(out); *err = "type stack underflow";
@@ -1188,6 +1302,8 @@ static bool instr_may_trap(const BcInstr *ins) {
     case BC_SHR_I32: case BC_SHR_I64:
     case BC_SHR_U32: case BC_SHR_U64:
     case BC_CALL: case BC_CALL_BUILTIN: case BC_SPAWN:
+    case BC_SCOPE_ENTER: case BC_SCOPE_EXIT: case BC_SCOPE_TRACK:
+    case BC_SELECT_BEGIN: case BC_SELECT_ARM: case BC_SELECT_RUN:
     case BC_CONTRACT_CHECK: case BC_TRAP_INTERNAL:
     case BC_ARRAY_GET: case BC_ARRAY_SET_LOCAL:
     case BC_STR_GET: case BC_STR_FROM:
@@ -1416,7 +1532,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     buf_str(b, "typedef struct ag_slice { void *ptr; uint64_t len; } ag_slice;\n");
     buf_fmt(b, "_Static_assert(sizeof(ag_slice) == %uu, \"ag_slice layout\");\n",
             (unsigned)(AEGIR_LAYOUT_PTR_SIZE * 2u));
-    buf_str(b, "_Static_assert(AEGIR_RT_ABI_VERSION == 5u, \"runtime ABI\");\n");
+    buf_str(b, "_Static_assert(AEGIR_RT_ABI_VERSION == 6u, \"runtime ABI\");\n");
     /* Typed slot-buffer element wrappers. The wrapper struct gives the slot
      * memory a type distinct from RtBuf and the union temporaries, so strict
      * aliasing lets the C compiler keep RtBuf->slots/cap cached across loops
@@ -2152,9 +2268,23 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 break;
             }
             case BC_CALL_BUILTIN: {
-                const BuiltinSig *sig = &SEMA_BUILTINS[ins.operand];
-                uint32_t n = sig->nparams;
-                uint32_t base = (uint32_t)(d - (int32_t)n);
+                uint32_t np = 0;
+                TypeId rty = TID_VOID;
+                uint32_t base;
+                TypeId h;
+                TypeId t;
+                uint32_t aux;
+                if (!bc_builtin_shape(mod, ins.operand, ins.imm, &np, &rty)) {
+                    analysis_free(&an);
+                    *err = "invalid builtin shape in C emitter";
+                    return false;
+                }
+                base = (uint32_t)(d - (int32_t)np);
+                h = (TypeId)BC_BUILTIN_IMM_H(ins.imm);
+                aux = BC_BUILTIN_IMM_AUX(ins.imm);
+                t = bc_builtin_is_generic_shape(ins.operand) &&
+                            ins.operand != (uint32_t)BI_ATOMIC_FENCE_ORD
+                        ? bc_handle_payload(mod, h) : TID_INVALID;
                 switch ((BuiltinId)ins.operand) {
                 case BI_PRINT_I32:
                     buf_fmt(b, "    rt_print_i32(ag_s[%u].i32);\n", base);
@@ -2184,23 +2314,61 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 case BI_PRINT_NL:
                     buf_str(b, "    rt_print_nl();\n");
                     break;
-                case BI_CHAN_CREATE:
-                    buf_fmt(b, "    { int32_t ag_a0 = ag_s[%u].i32; ag_s[%u].chan = rt_chan_create(ag_a0); }\n",
-                            base, base);
+                case BI_CHAN_CREATE: {
+                    uint32_t esize = 0;
+                    if (!emit_type_size(mod, t, &esize)) {
+                        analysis_free(&an);
+                        *err = "invalid channel payload layout";
+                        return false;
+                    }
+                    buf_fmt(b, "    ag_s[%u].chan = rt_chan_create_typed(ag_s[%u].i32, %uu);\n",
+                            base, base, (unsigned)esize);
                     break;
+                }
                 case BI_CHAN_SEND:
-                    buf_fmt(b, "    { RtChan *ag_a0 = ag_s[%u].chan; int64_t ag_a1 = ag_s[%u].i64; ag_s[%u].b = rt_chan_send(ag_a0, ag_a1); }\n",
-                            base, base + 1u, base);
+                case BI_CHAN_TRY_SEND: {
+                    TypeId vt = stack_type_before(&an, pc, (uint32_t)d,
+                                                  (int32_t)(base + 1u));
+                    buf_fmt(b, "    ag_s[%u].b = %s(ag_s[%u].chan, ",
+                            base,
+                            ins.operand == (uint32_t)BI_CHAN_SEND
+                                ? "rt_chan_send_bytes" : "rt_chan_try_send_bytes",
+                            base);
+                    emit_address_slot(b, base + 1u, mod, vt);
+                    buf_str(b, ");\n");
                     break;
+                }
                 case BI_CHAN_RECV:
-                    buf_fmt(b, "    { RtChan *ag_a0 = ag_s[%u].chan; int64_t *ag_a1 = (int64_t *)ag_s[%u].ptr; ag_s[%u].b = rt_chan_recv(ag_a0, ag_a1); }\n",
-                            base, base + 1u, base);
+                case BI_CHAN_TRY_RECV:
+                    buf_fmt(b, "    ag_s[%u].b = %s(ag_s[%u].chan, ag_s[%u].ptr);\n",
+                            base,
+                            ins.operand == (uint32_t)BI_CHAN_RECV
+                                ? "rt_chan_recv_bytes" : "rt_chan_try_recv_bytes",
+                            base, base + 1u);
                     break;
                 case BI_CHAN_CLOSE:
                     buf_fmt(b, "    rt_chan_close(ag_s[%u].chan);\n", base);
                     break;
+                case BI_CHAN_IS_CLOSED:
+                    buf_fmt(b, "    ag_s[%u].b = rt_chan_is_closed(ag_s[%u].chan);\n",
+                            base, base);
+                    break;
                 case BI_MUTEX_CREATE:
-                    buf_fmt(b, "    ag_s[%u].mutex = rt_mutex_create();\n", base);
+                    if (h == (uint32_t)TID_MUTEX) {
+                        buf_fmt(b, "    ag_s[%u].mutex = rt_mutex_create();\n",
+                                base);
+                    } else {
+                        uint32_t psize = 0;
+                        if (!emit_type_size(mod, t, &psize)) {
+                            analysis_free(&an);
+                            *err = "invalid mutex payload layout";
+                            return false;
+                        }
+                        buf_fmt(b, "    ag_s[%u].mutex = rt_mutex_create_payload(%uu, ",
+                                base, (unsigned)psize);
+                        emit_address_slot(b, base, mod, t);
+                        buf_str(b, ");\n");
+                    }
                     break;
                 case BI_MUTEX_LOCK:
                     buf_fmt(b, "    rt_mutex_lock(ag_s[%u].mutex);\n", base);
@@ -2208,31 +2376,117 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 case BI_MUTEX_UNLOCK:
                     buf_fmt(b, "    rt_mutex_unlock(ag_s[%u].mutex);\n", base);
                     break;
-                case BI_ATOMIC_CREATE:
-                    buf_fmt(b, "    { int64_t ag_a0 = ag_s[%u].i64; ag_s[%u].atomic = rt_atomic_create(ag_a0); }\n",
-                            base, base);
-                    break;
-                case BI_ATOMIC_LOAD:
-                    buf_fmt(b, "    { RtAtomic *ag_a0 = ag_s[%u].atomic; ag_s[%u].i64 = rt_atomic_load(ag_a0); }\n",
-                            base, base);
-                    break;
-                case BI_ATOMIC_STORE:
-                    buf_fmt(b, "    { RtAtomic *ag_a0 = ag_s[%u].atomic; int64_t ag_a1 = ag_s[%u].i64; rt_atomic_store(ag_a0, ag_a1); }\n",
+                case BI_MUTEX_GET:
+                    buf_fmt(b, "    rt_mutex_get(ag_s[%u].mutex, ag_s[%u].ptr);\n",
                             base, base + 1u);
                     break;
-                case BI_ATOMIC_ADD:
-                    buf_fmt(b, "    { RtAtomic *ag_a0 = ag_s[%u].atomic; int64_t ag_a1 = ag_s[%u].i64; ag_s[%u].i64 = rt_atomic_add(ag_a0, ag_a1); }\n",
-                            base, base + 1u, base);
+                case BI_MUTEX_SWAP:
+                    buf_fmt(b, "    rt_mutex_swap(ag_s[%u].mutex, ", base);
+                    emit_address_slot(b, base + 1u, mod, t);
+                    buf_str(b, ", ");
+                    emit_address_slot(b, base, mod, t);
+                    buf_str(b, ");\n");
                     break;
+                case BI_ATOMIC_CREATE: {
+                    unsigned width = emit_atomic_width(t);
+                    if (width == 0u) {
+                        analysis_free(&an);
+                        *err = "invalid atomic payload type";
+                        return false;
+                    }
+                    buf_str(b, "    { uint64_t ag_b = ");
+                    emit_scalar_bits_expr(b, base, mod, t);
+                    buf_fmt(b, ";\n      ag_s[%u].atomic = rt_atomic_create_typed(ag_b, %uu); }\n",
+                            base, width);
+                    break;
+                }
+                case BI_ATOMIC_LOAD:
+                case BI_ATOMIC_LOAD_ORD: {
+                    int order = ins.operand == (uint32_t)BI_ATOMIC_LOAD
+                                    ? 4 : (int)aux;
+                    buf_fmt(b, "    { uint64_t ag_b = rt_atomic_load_ord(ag_s[%u].atomic, %d);\n",
+                            base, order);
+                    emit_assign_bits(b, "ag_b", base, mod, t);
+                    buf_str(b, "    }\n");
+                    break;
+                }
+                case BI_ATOMIC_STORE:
+                case BI_ATOMIC_STORE_ORD: {
+                    int order = ins.operand == (uint32_t)BI_ATOMIC_STORE
+                                    ? 4 : (int)aux;
+                    buf_str(b, "    { uint64_t ag_b = ");
+                    emit_scalar_bits_expr(b, base + 1u, mod, t);
+                    buf_fmt(b, ";\n      rt_atomic_store_ord(ag_s[%u].atomic, ag_b, %d); }\n",
+                            base, order);
+                    break;
+                }
+                case BI_ATOMIC_ADD:
+                case BI_ATOMIC_ADD_ORD: {
+                    int order = ins.operand == (uint32_t)BI_ATOMIC_ADD
+                                    ? 4 : (int)aux;
+                    buf_str(b, "    { uint64_t ag_b = ");
+                    emit_scalar_bits_expr(b, base + 1u, mod, t);
+                    buf_fmt(b, ";\n      uint64_t ag_r = rt_atomic_add_ord(ag_s[%u].atomic, ag_b, %d);\n",
+                            base, order);
+                    emit_assign_bits(b, "ag_r", base, mod, t);
+                    buf_str(b, "    }\n");
+                    break;
+                }
                 case BI_ATOMIC_CAS:
-                    buf_fmt(b, "    { RtAtomic *ag_a0 = ag_s[%u].atomic; int64_t ag_a1 = ag_s[%u].i64; int64_t ag_a2 = ag_s[%u].i64; ag_s[%u].i64 = rt_atomic_cas(ag_a0, ag_a1, ag_a2); }\n",
-                            base, base + 1u, base + 2u, base);
+                case BI_ATOMIC_CAS_ORD: {
+                    int order = ins.operand == (uint32_t)BI_ATOMIC_CAS
+                                    ? 4 : (int)aux;
+                    buf_str(b, "    { uint64_t ag_b = ");
+                    emit_scalar_bits_expr(b, base + 1u, mod, t);
+                    buf_str(b, "; uint64_t ag_d = ");
+                    emit_scalar_bits_expr(b, base + 2u, mod, t);
+                    buf_fmt(b, ";\n      uint64_t ag_r = rt_atomic_cas_ord(ag_s[%u].atomic, ag_b, ag_d, %d);\n",
+                            base, order);
+                    emit_assign_bits(b, "ag_r", base, mod, t);
+                    buf_str(b, "    }\n");
+                    break;
+                }
+                case BI_ATOMIC_FENCE_ORD:
+                    buf_fmt(b, "    rt_atomic_fence_ord(%d);\n", (int)aux);
+                    break;
+                case BI_ATOMIC_WAIT: {
+                    buf_str(b, "    { uint64_t ag_b = ");
+                    emit_scalar_bits_expr(b, base + 1u, mod, t);
+                    buf_fmt(b, ";\n      bool ag_r = rt_atomic_wait(ag_s[%u].atomic, ag_b, ag_s[%u].i64);\n      ag_s[%u].b = ag_r; }\n",
+                            base, base + 2u, base);
+                    break;
+                }
+                case BI_ATOMIC_WAKE_ONE:
+                    buf_fmt(b, "    rt_atomic_wake_one(ag_s[%u].atomic);\n",
+                            base);
+                    break;
+                case BI_ATOMIC_WAKE_ALL:
+                    buf_fmt(b, "    rt_atomic_wake_all(ag_s[%u].atomic);\n",
+                            base);
                     break;
                 case BI_JOIN:
+                case BI_AWAIT:
                     buf_fmt(b, "    rt_thread_join(ag_s[%u].thread);\n", base);
                     break;
                 case BI_DETACH:
                     buf_fmt(b, "    rt_thread_detach(ag_s[%u].thread);\n", base);
+                    break;
+                case BI_TASK_CANCEL:
+                    buf_fmt(b, "    { bool ag_r = rt_task_cancel(*(RtThread **)ag_s[%u].ptr); ag_s[%u].b = ag_r; }\n",
+                            base, base);
+                    break;
+                case BI_TASK_CANCELLED:
+                    buf_fmt(b, "    ag_s[%u].b = rt_task_cancelled();\n", base);
+                    break;
+                case BI_TASK_SLEEP_MS:
+                    buf_fmt(b, "    { bool ag_r = rt_task_sleep_ms(ag_s[%u].i64); ag_s[%u].b = ag_r; }\n",
+                            base, base);
+                    break;
+                case BI_TASK_SET_WORKERS:
+                    buf_fmt(b, "    rt_task_set_workers(ag_s[%u].i32);\n", base);
+                    break;
+                case BI_THREAD_YIELD:
+                    buf_str(b, "    rt_thread_yield();\n");
                     break;
                 case BI_STR_LEN:
                     buf_fmt(b, "    { ag_str ag_s0 = ag_s[%u].str; ag_s[%u].i64 = rt_str_len_fast(ag_s0.ptr, ag_s0.len); }\n",
@@ -2268,10 +2522,10 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                     buf_fmt(b, "    rt_buf_free(ag_s[%u].buf); ag_s[%u].buf = NULL;\n",
                             base, base);
                     break;
-                    case BI_SLOT_LOAD:
-                    case BI_SLOT_STORE:
-                    case BI_SLOT_GET_OPT:
-                    case BI_SLOT_TRY_PUSH:
+                case BI_SLOT_LOAD:
+                case BI_SLOT_STORE:
+                case BI_SLOT_GET_OPT:
+                case BI_SLOT_TRY_PUSH:
                     analysis_free(&an);
                     *err = "slot intrinsics must be lowered to slot ops";
                     return false;
@@ -3090,7 +3344,8 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             }
             case BC_SPAWN: {
                 const BcFunction *callee = &mod->funcs[ins.operand];
-                uint32_t nargs = (uint32_t)ins.imm;
+                uint32_t nargs = (uint32_t)(ins.imm & BC_SPAWN_NARGS_MASK);
+                bool is_async = (ins.imm & BC_SPAWN_ASYNC_FLAG) != 0;
                 uint32_t base = (uint32_t)(d - (int32_t)nargs);
                 uint32_t k;
                 buf_fmt(b, "    { ag_spawn_args_%u *ag_a = (ag_spawn_args_%u *)rt_alloc_checked(sizeof(*ag_a));\n",
@@ -3103,10 +3358,42 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                     emit_slot(b, base + k, mod, callee->local_types[k]);
                     buf_str(b, ";\n");
                 }
-                buf_fmt(b, "      ag_s[%u].thread = rt_thread_spawn(ag_spawn_trampoline_%u, ag_a); }\n",
-                        base, (unsigned)ins.operand);
+                buf_fmt(b, "      ag_s[%u].thread = %s(ag_spawn_trampoline_%u, ag_a); }\n",
+                        base, is_async ? "rt_task_spawn" : "rt_thread_spawn",
+                        (unsigned)ins.operand);
                 break;
             }
+            case BC_SCOPE_ENTER:
+                buf_str(b, "    rt_scope_enter();\n");
+                break;
+            case BC_SCOPE_EXIT:
+                buf_str(b, "    rt_scope_exit();\n");
+                break;
+            case BC_SCOPE_TRACK:
+                buf_fmt(b, "    rt_scope_track(ag_s[%d].thread);\n", d - 1);
+                break;
+            case BC_SELECT_BEGIN:
+                buf_str(b, "    rt_select_begin();\n");
+                break;
+            case BC_SELECT_ARM:
+                if (ins.operand == 0u) {
+                    buf_fmt(b, "    rt_select_add_recv(ag_s[%d].chan, ag_s[%d].ptr);\n",
+                            d - 2, d - 1);
+                } else if (ins.operand == 1u) {
+                    TypeId vt = stack_type_before(&an, pc, (uint32_t)d, d - 1);
+                    buf_fmt(b, "    rt_select_add_send(ag_s[%d].chan, ", d - 2);
+                    emit_address_slot(b, (uint32_t)(d - 1), mod, vt);
+                    buf_str(b, ");\n");
+                } else if (ins.operand == 2u) {
+                    buf_fmt(b, "    rt_select_add_closed(ag_s[%d].chan);\n",
+                            d - 1);
+                } else {
+                    buf_str(b, "    rt_select_add_default();\n");
+                }
+                break;
+            case BC_SELECT_RUN:
+                buf_fmt(b, "    ag_s[%d].i64 = rt_select_run();\n", d);
+                break;
             case BC_RETURN_VALUE:
                 if (trap_frames) {
                     buf_str(b, "    { rt_frame_leave(); return ");

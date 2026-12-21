@@ -352,6 +352,7 @@ static bool is_expr_start_token(const Token *t) {
     case TK_STAR:
     case TK_AMP:
     case TK_KW_SPAWN:
+    case TK_KW_ASYNC:
     case TK_LBRACKET:
         return true;
     default:
@@ -542,7 +543,12 @@ static bool parse_type_at(Parser *p, TypeRef *out, size_t depth) {
             return fail(p, E0343, peek(p)->span.offset,
                         "pointer types cannot have array or type-argument suffixes");
         }
-        if (tr.is_named && peek_at(p, 1)->kind != TK_INT) {
+        bool generic_kind = tr.is_named ||
+                            (!tr.is_named &&
+                             (tr.builtin == TY_CHAN ||
+                              tr.builtin == TY_MUTEX ||
+                              tr.builtin == TY_ATOMIC));
+        if (generic_kind && peek_at(p, 1)->kind != TK_INT) {
             if (!parse_type_args(p, &tr.type_args, &tr.ntype_args, depth)) {
                 return false;
             }
@@ -1100,14 +1106,18 @@ static Expr *parse_primary(Parser *p, size_t depth) {
         e->u.var.name = ident_from_token(p, t);
         return e;
     }
-    case TK_KW_SPAWN: {
+    case TK_KW_SPAWN:
+    case TK_KW_ASYNC: {
         const Token *kw = advance(p);
         const Token *name = peek(p);
         Expr **args = NULL;
         size_t nargs = 0;
         const Token *rp = NULL;
         if (name->kind != TK_IDENT) {
-            fail(p, E0202, name->span.offset, "expected function name after spawn");
+            fail(p, E0202, name->span.offset,
+                 kw->kind == TK_KW_ASYNC
+                     ? "expected function name after async"
+                     : "expected function name after spawn");
             return NULL;
         }
         advance(p);
@@ -1131,6 +1141,7 @@ static Expr *parse_primary(Parser *p, size_t depth) {
         e->u.spawn.args = args;
         e->u.spawn.nargs = nargs;
         e->u.spawn.kw_offset = kw->span.offset;
+        e->u.spawn.is_async = (kw->kind == TK_KW_ASYNC);
         return e;
     }
     case TK_KW_MATCH:
@@ -2743,6 +2754,91 @@ static Stmt *parse_unchecked(Parser *p, size_t depth) {
     return s;
 }
 
+static Stmt *parse_scope(Parser *p, size_t depth) {
+    const Token *kw = advance(p);
+    Stmt *body = parse_block(p, p->block_depth + 1, depth + 1);
+    Stmt *s;
+    if (body == NULL) {
+        return NULL;
+    }
+    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+    memset(s, 0, sizeof(*s));
+    s->kind = ST_SCOPE;
+    s->span.offset = kw->span.offset;
+    s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
+    s->u.scope_s.body = body;
+    return s;
+}
+
+typedef struct SelectArmVec {
+    SelectArm *items;
+    size_t len;
+    size_t cap;
+} SelectArmVec;
+
+static void selectarmvec_push(Parser *p, SelectArmVec *v, SelectArm arm) {
+    if (v->len == v->cap) {
+        size_t new_cap = v->cap == 0 ? 4 : v->cap * 2;
+        v->items = (SelectArm *)arena_grow(p->arena, v->items, v->len,
+                                           new_cap, sizeof(SelectArm));
+        v->cap = new_cap;
+    }
+    v->items[v->len++] = arm;
+}
+
+static Stmt *parse_select(Parser *p, size_t depth) {
+    const Token *kw = advance(p);
+    SelectArmVec arms = {NULL, 0, 0};
+    const Token *rb = NULL;
+    Stmt *s;
+    if (!expect_kind(p, TK_LBRACE, "expected '{'", NULL)) {
+        return NULL;
+    }
+    while (true) {
+        const Token *t = peek(p);
+        SelectArm arm;
+        if (t->kind == TK_RBRACE) {
+            rb = t;
+            advance(p);
+            break;
+        }
+        if (t->kind == TK_EOF) {
+            fail(p, E0202, t->span.offset, "expected '}'");
+            return NULL;
+        }
+        memset(&arm, 0, sizeof(arm));
+        arm.span = t->span;
+        arm.action = parse_expression(p, 0);
+        if (arm.action == NULL) {
+            return NULL;
+        }
+        if (!expect_kind(p, TK_FATARROW, "expected '=>'", NULL)) {
+            return NULL;
+        }
+        arm.body = parse_statement(p, depth + 1);
+        if (arm.body == NULL) {
+            return NULL;
+        }
+        arm.span.len = (arm.body->span.offset + arm.body->span.len) -
+                       arm.span.offset;
+        selectarmvec_push(p, &arms, arm);
+        if (peek(p)->kind == TK_COMMA) {
+            advance(p);
+        }
+    }
+    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
+    memset(s, 0, sizeof(*s));
+    s->kind = ST_SELECT;
+    s->span.offset = kw->span.offset;
+    s->span.len = (rb->span.offset + rb->span.len) - kw->span.offset;
+    s->u.select_s.arms = arms.items;
+    s->u.select_s.narms = arms.len;
+    s->u.select_s.kw_offset = kw->span.offset;
+    s->u.select_s.rbrace_offset = rb->span.offset;
+    s->u.select_s.index_slot = 0;
+    return s;
+}
+
 static Stmt *parse_statement(Parser *p, size_t depth) {
     const Token *t = peek(p);
     Stmt *s;
@@ -2824,6 +2920,10 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
         return parse_throw(p);
     case TK_KW_TRY:
         return parse_try(p, depth);
+    case TK_KW_SCOPE:
+        return parse_scope(p, depth);
+    case TK_KW_SELECT:
+        return parse_select(p, depth);
     case TK_SEMI:
         advance(p);
         s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));

@@ -159,6 +159,11 @@ They remain stable-accepted during the deprecation window and carry
   `MutexGuard { m: m }`; `m` must not already be held by the calling thread
   (non-reentrant per §10.3), and the returned guard owns the unlock.
 
+`MutexGuard` wraps the payload-less `mutex`; generic `mutex[T]` handles use
+`mutex_get`/`mutex_swap` (under an optional explicit `mutex_lock`/
+`mutex_unlock`) per §10.6. No generic guard is provided because `drop` targets
+must be non-generic (`E0349`).
+
 Example (doc-tested by `lang doc --check`/`lang test --docs`):
 `import sync; { MutexGuard g = mutex_guard(m); ... } mutex_lock(m);
 mutex_unlock(m);` demonstrates deterministic release. `sync` is independent

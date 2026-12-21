@@ -93,7 +93,7 @@ M4 additions (unchanged in M5) are explained in `spec/02-grammar.md` §02.10.
 | `bool`, `i32`, `i64`, `u32`, `u64` | Copy scalars; no implicit conversions; signed overflow and invalid shift counts trap `R0002`, unsigned arithmetic wraps; bitwise ops `& \| ^ ~` use two's-complement bits (§04.20) |
 | `f32`, `f64` | IEEE-754 binary32/binary64 Copy Send scalars; contextual decimal literals, `+ - * /`, unary `-`, comparisons; division by zero yields IEEE inf/NaN and never traps; no `%`/bitwise/logical ops; `==`/`!=`/ordering follow IEEE NaN and signed-zero rules (§03.20, §04.6) |
 | `str` | immutable byte string (len 0..65,535), Copy; byte indexing `s[i] -> i32`, bytewise ordering, and builtins |
-| `chan`, `mutex`, `atomic` | Copy Send/Share concurrency handles |
+| `chan`, `chan[T]`, `mutex`, `mutex[T]`, `atomic`, `atomic[T]` | Copy Send/Share concurrency handles; bare `chan`/`atomic` are `[i64]`, bare `mutex` has no payload (§10.2–§10.3, §10.6) |
 | `Thread` | predeclared move-only, non-Send thread handle (not storable in aggregates) |
 | `buf` | predeclared Copy handle to a runtime slot buffer (`buf_*` primitives) |
 | `T[N]` | fixed array of Copy scalar/`str` or reference elements (`&T[N]`/`&mut T[N]`), 1..65,536; Copy for scalar/str elements, move-only for reference elements |
@@ -529,10 +529,18 @@ support; single-file programs need no manifest. See
   and `buf_*`/`slot_*` primitives; no GC/RC/destructors; allocation failure
   traps `R0013`; bounds trap `R0010`/`R0011`.
 * **Concurrency:** `spawn f(args)` creates a move-only `Thread` for a defined
-  `void` top-level function; `join`/`detach` consume it. `chan` (bounded/
-  unbounded `i64`), `mutex` (OS mutex), and `atomic` (seq_cst `i64`) are Copy
-  Send/Share handles (`spec/concurrency.md` §10). Non-Send `spawn` arguments
-  are `E0332`.
+  `void` top-level function; `join`/`detach` consume it. `chan`/`chan[T]`,
+  `mutex`/`mutex[T]`, and `atomic`/`atomic[T]` are Copy Send/Share handles
+  (`spec/concurrency.md` §10): bare `chan`/`atomic` are `i64`, bare `mutex`
+  has no payload; `chan[T]`/`mutex[T]` require Send non-drop payloads,
+  `atomic[T]` accepts `bool`/`i32`/`i64`/`u32`/`u64`, and `*_ord` builtins
+  accept string-literal atomic orderings/fences. `select { ... }` chooses
+  ready `chan_recv`/`chan_send`/`chan_closed`/`default` arms with
+  deterministic cyclic fairness; `scope { ... }` auto-joins scoped spawns and
+  permits Share-checked borrows of enclosing locals; `async f(args)`/`await`
+  run FIFO M:N tasks (`task_set_workers`, `task_cancel`, `task_cancelled`,
+  `task_sleep_ms`); `atomic_wait`/`atomic_wake_*` require `unchecked`.
+  Non-Send `spawn` arguments are `E0332`.
 * **FFI:** `extern "C" Type name(params);` accepts only value-compatible
   types (`bool`/integers/`f32`/`f64`, flat such structs, optional void return)
   under the native backend (`f32`->`float`, `f64`->`double`); VM calls trap
@@ -694,11 +702,23 @@ raw pointer operations report `E0368` outside `unchecked`; error values report
 parameter; see the language reference entries below and
 `spec/03-types.md` §03.22.
 
+Concurrency extension (accepted, §10.6–§10.11): generic payload handles
+`chan[T]`/`mutex[T]`/`atomic[T]` (Send/Copy/drop bounds, try/closed probes,
+`mutex_get`/`mutex_swap`), explicit atomic orderings and fences via `*_ord`
+string-literal builtins (`E0373`), `select { chan_recv(...) | chan_send(...) |
+chan_closed(...) | default => stmt }` with deterministic cyclic fairness
+(`E0372`), `scope { ... }` scoped threads with Share-checked outer-local
+borrows and automatic joins, `async f(args)`/`await(t)` tasks on a
+configurable FIFO M:N worker pool with `task_cancel`/`task_cancelled`/
+`task_sleep_ms`, and unchecked-gated `atomic_wait`/`atomic_wake_one`/
+`atomic_wake_all`.
+
 Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, runtime function
 pointers/closures/lambdas, cross-thread exception propagation and structured
 backtraces, `?` on `Option`/custom error types, constraint-based error
 conversions, associated types, higher-kinded generics, generic traits, trait
 objects, inherent methods, non-Copy generic collections, printf-style string
 format macros, raw pointer/string/slice/callback FFI (`*T`/`&[T]` signatures
-are rejected `E0330`), ownership transfer, generic concurrency payloads, and
-scoped threads.
+are rejected `E0330`), ownership transfer, Send/Share opt-out traits/impls,
+thread-local state/allocators, stackful/preemptive async tasks, and
+pointer-level lock-free nodes.

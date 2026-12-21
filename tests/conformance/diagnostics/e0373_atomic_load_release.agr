@@ -1,0 +1,7 @@
+// test: atomic load rejects release ordering
+// expect-error: E0373
+i32 main() {
+    atomic a = atomic_create(1);
+    i64 v = atomic_load_ord(a, "release");
+    return 0;
+}

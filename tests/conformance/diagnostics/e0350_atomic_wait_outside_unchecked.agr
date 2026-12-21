@@ -1,0 +1,7 @@
+// test: atomic wait/wake are restricted to unchecked boundaries
+// expect-error: E0350
+i32 main() {
+    atomic a = atomic_create(1);
+    bool woke = atomic_wait(a, 1, 1);
+    return 0;
+}

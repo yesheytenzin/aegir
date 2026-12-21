@@ -112,8 +112,13 @@ subset**:
   Option/Result combinators, typed `throw`/`try`/`catch` exceptions with the
   prelude `Error` enum and `R0015` (host-only), non-extern prototypes and
   explicit `global NAME: Type = expr;` declarations (host-only; bootstrap
-  rejects them), `goto` and general statement labels (host-only; bootstrap
-  reserves `goto` and rejects `goto`/general labels subset-only), and
+  rejects them), the concurrency extension (`chan[T]`/`mutex[T]`/`atomic[T]`
+  payload handles, payload mutex/atomic/try builtins, `*_ord`
+  ordering/fence builtins, `select`, `scope`, `async`, `await`, `task_*`,
+  `thread_yield`, and unchecked-gated `atomic_wait`/`atomic_wake_*`; host-only
+  per §10.6–§10.11, bootstrap rejects the new syntax/keywords and unknown
+  generic/builtin forms), `goto` and general statement labels (host-only;
+  bootstrap reserves `goto` and rejects `goto`/general labels subset-only), and
   host-side tooling (`lang verify`, `fmt`,
   `lint`, `doc`, `test`, `lsp`, package commands). Package diagnostics
   `E0345`/`E0346` are host package-command codes with no manifest/package
@@ -201,7 +206,10 @@ keyword identifiers; `E0348` covers type-checked `?` operands (valid
 attribute validation and subset-only rejection of valid attributes. Error-value
 codes `E0369`/`E0370` and trap `R0015` are host-only with the error-value
 surface absent from the subset.
-`tests/bootstrap/cases/bad_*.agr` carry
+The concurrency-extension host diagnostics `E0372` (invalid select) and
+`E0373` (invalid atomic memory ordering) are outside the bootstrap subset
+parity coverage; bootstrap rejects `select`/`scope`/`async` and generic
+handle syntax as unsupported host-only syntax. `tests/bootstrap/cases/bad_*.agr` carry
 `// bootstrap-expect-error: E####`, `// bootstrap-expect-span: L:C`, and
 `// bootstrap-expect-message: <base message>` directives; `make selfhost-test`
 asserts that host and both self-hosted stages report the same code, span, and

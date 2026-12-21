@@ -92,7 +92,7 @@ Normative rules: [`spec/runtime.md`](../../spec/runtime.md) §12.1–§12.10,
 [`docs/internals/abi.md`](../internals/abi.md), and
 [`docs/internals/backend-tiering.md`](../internals/backend-tiering.md).
 CLI options are in [`docs/reference/cli.md`](../reference/cli.md); bytecode
-version 9 and runtime ABI 5 are recorded in
+version 9 and runtime ABI 6 are recorded in
 [`spec/version.md`](../../spec/version.md) §V.1.
 
 1. **Pipeline and CLI.** `lang check` stops after semantic analysis. `lang
@@ -211,7 +211,8 @@ includes LLVM/direct native backends and LTO/PGO;
 backends, aggressive optimizations/LTO, and distributed/remote caches). The
 production scope's explicit post-1.0 deferrals also include tracing GC (RFC
 [0001](0001-ownership-lifetimes-drop.md)), macros (rejected in RFC
-[0005](0005-generics-traits.md)), and async/M:N core syntax (RFC
+[0005](0005-generics-traits.md)), and advanced concurrency syntax/traits/thread-local
+state/stackful preemption/pointer lock-free nodes (RFC
 [0006](0006-concurrency.md)), none of which may be introduced by a backend
 change. Policy decisions requiring maintainer sign-off before future RFCs:
 
@@ -292,7 +293,7 @@ backends cannot bypass verified IR; no check is disabled for speed.
 ## Compatibility and migration
 
 `--backend=c` is the only accepted backend name and unknown backends remain
-usage errors (exit 2). Bytecode v9 and runtime ABI 5 are versioned; a future
+usage errors (exit 2). Bytecode v9 and runtime ABI 6 are versioned; a future
 IR/ABI change bumps versions, invalidates content-addressed caches/artifacts,
 and requires recompilation—documented in `CHANGELOG.md` and
 [`spec/version.md`](../../spec/version.md) §V.1. Generated C/IR text,

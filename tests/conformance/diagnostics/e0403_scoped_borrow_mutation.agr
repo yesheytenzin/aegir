@@ -1,0 +1,13 @@
+// test: parent cannot mutate an outer local borrowed by a scoped spawn
+// expect-error: E0403
+void bump(&mut i64 x) {
+    *x = *x + 1;
+}
+i32 main() {
+    i64 x = 0;
+    scope {
+        Thread t = spawn bump(&mut x);
+        x = x + 1;
+    }
+    return 0;
+}

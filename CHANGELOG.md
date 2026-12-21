@@ -124,6 +124,25 @@ All notable changes to Aegir are documented here. Versions use
     `docs/guide/migration/0.6.0-m6.md`, `SECURITY.md`, and tests/tool/LSP/
     security suites.
 
+- Concurrency extension (`deferred.concurrency_advanced` narrowed to
+  traits/thread-local/stackful preemption/pointer nodes): generic payload
+  handles `chan[T]`/`mutex[T]`/`atomic[T]` with Send/Copy/drop bounds
+  (`E0332`/`E0343`/`E0349`), type-table interning/interface keys, channel
+  try/closed probes, payload mutex get/swap, atomic payload widths/wrapping;
+  explicit relaxed/acquire/release/acq_rel/seq_cst orderings and fences via
+  `*_ord` string-literal builtins (`E0373`); channel `select` with
+  recv/send/closed/default arms, deterministic cyclic fairness cursor and
+  global select wakeup (`E0372`); scoped threads `scope { ... }` with
+  auto-join cleanup, Share-checked enclosing-local borrows and `E0331`/`E0332`
+  restrictions; `async`/`await` FIFO M:N task executor with `task_set_workers`,
+  cancellation (`task_cancel`, `task_cancelled`), cancellable `task_sleep_ms`,
+  and pending-skip/cooperative cancellation; unchecked-gated futex-style
+  `atomic_wait`/`atomic_wake_one`/`atomic_wake_all` (`E0350`); implemented
+  across lexer/parser/AST/sema, bytecode v9 (scope/select opcodes and async
+  spawn flag), VM, C emitter/native, Python reference interpreter,
+  verifier/analyzer/optimizer/proof, formatter/LSP/lint/doc/pkg
+  interfaces/artifacts/tree-sitter/editors, spec/grammar/features/budgets/
+  diagnostics/docs, and conformance/Tsan tests. Runtime ABI bumps to 6.
 - Recursive aggregate definitions (`deferred.recursive_aggregates`,
   narrowed to trait/interface bounds only): user `struct`/`enum` types may
   participate in direct, mutual, and generic by-value recursion when the

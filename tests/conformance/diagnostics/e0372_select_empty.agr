@@ -1,0 +1,7 @@
+// test: select requires at least one arm
+// expect-error: E0372
+i32 main() {
+    select {
+    }
+    return 0;
+}

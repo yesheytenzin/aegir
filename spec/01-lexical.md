@@ -102,7 +102,7 @@ digit      = "0".."9" ;
 * `_` alone is a valid identifier; in match pattern position a bare `_` is the wildcard pattern (§03.9).
 * A non-ASCII byte outside a string literal or comment is `E0101`.
 
-The following **48 keywords** are reserved and MUST NOT be used as identifiers:
+The following **51 keywords** are reserved and MUST NOT be used as identifiers:
 
 | Keywords |
 |---|
@@ -116,6 +116,7 @@ The following **48 keywords** are reserved and MUST NOT be used as identifiers:
 | `drop` `unchecked` `throw` `try` `catch` |
 | `trait` `impl` |
 | `pub` |
+| `select` `scope` `async` |
 
 Notes:
 
@@ -180,13 +181,17 @@ Notes:
   (`pub import`, `pub` at EOF, or `pub` in a block/statement position) reports
   `E0201`/`E0204`. `pub` is never allowed on trait/impl methods or inside
   expressions.
+* `select`, `scope`, and `async` are reserved keywords for channel select
+  statements, scoped thread blocks, and asynchronous task spawn expressions
+  (§10.8–§10.10). They are reserved in all positions; earlier identifiers
+  with those names must be renamed.
 * `Thread` and `buf` are **predeclared type names** (identifiers resolved in
   the type namespace, not keywords, §03.13, §03.17). A user `struct`/`enum`
   named `Thread` or `buf` is `E0302`. They remain usable as value/function/
   field identifier names in positions other than type and declaration names
   where keywords are not involved, although using them as a type name refers
   to the predeclared type.
-* The forty-four builtin function names listed in §03.2 are ordinary
+* The sixty-three builtin function names listed in §03.2 are ordinary
   identifiers, not keywords. They are predeclared function names (§06.6).
   `Option` and `Result` are generic enums provided in source form by the
   auto-imported `prelude` module (§14.2, §18.1).

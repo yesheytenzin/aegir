@@ -1,0 +1,14 @@
+// test: drop types cannot be stored in concurrency payloads
+// expect-error: E0349
+struct Res {
+    i32 id;
+}
+drop Res {
+    print_i32(self.id);
+}
+i32 main() {
+    mutex[Res] m = mutex_create[Res](Res {
+        id: 1
+    });
+    return 0;
+}

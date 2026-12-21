@@ -1,0 +1,7 @@
+// test: atomic store rejects acquire ordering
+// expect-error: E0373
+i32 main() {
+    atomic a = atomic_create(1);
+    atomic_store_ord(a, 2, "acquire");
+    return 0;
+}

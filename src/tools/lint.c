@@ -619,6 +619,19 @@ static bool stmt_terminates(const Stmt *st) {
         return stmt_terminates(st->u.label_s.body);
     case ST_UNCHECKED:
         return stmt_terminates(st->u.unchecked_s.body);
+    case ST_SCOPE:
+        return stmt_terminates(st->u.scope_s.body);
+    case ST_SELECT: {
+        if (st->u.select_s.narms == 0) {
+            return false;
+        }
+        for (i = 0; i < st->u.select_s.narms; i++) {
+            if (!stmt_terminates(st->u.select_s.arms[i].body)) {
+                return false;
+            }
+        }
+        return true;
+    }
     case ST_BLOCK:
         for (i = 0; i < st->u.block.count; i++) {
             if (stmt_terminates(st->u.block.items[i])) {
@@ -855,6 +868,21 @@ static void lint_stmt(LintCtx *x, Stmt *st, bool control_body) {
                        st->u.try_s.catch_name_offset);
         lint_stmt(x, st->u.try_s.catch_body, false);
         pop_scope_l(x);
+        break;
+    case ST_SCOPE:
+        if (st->u.scope_s.body != NULL &&
+            st->u.scope_s.body->kind == ST_BLOCK) {
+            lint_block(x, st->u.scope_s.body, false);
+        } else {
+            lint_stmt(x, st->u.scope_s.body, false);
+        }
+        break;
+    case ST_SELECT:
+        for (i = 0; i < st->u.select_s.narms; i++) {
+            SelectArm *arm = &st->u.select_s.arms[i];
+            lint_expr(x, arm->action);
+            lint_stmt(x, arm->body, false);
+        }
         break;
     case ST_BREAK:
     case ST_CONTINUE:

@@ -636,6 +636,60 @@ def test_privacy_interfaces(td: pathlib.Path) -> None:
     check("privacy_unpublish_build_rejected",
           r.returncode == 1 and "E0371" in r.stderr and "visible" in r.stderr,
           r.stderr)
+def test_generic_handle_interfaces(td: pathlib.Path) -> None:
+    root = td / "pkgconc"
+    lib_src = (
+        "pub struct Msg { i64 a; }\n"
+        "pub i64 msg_sum(chan[Msg] c, mutex[i64] m, atomic[i64] n) {\n"
+        "    chan_send(c, Msg { a: 5 });\n"
+        "    i64 cur = 0;\n"
+        "    mutex_get(m, &mut cur);\n"
+        "    return cur + atomic_load(n);\n"
+        "}\n"
+    )
+    make_path_pkg(root, "lib", files={"lib.agr": lib_src})
+    app = root / "app"
+    write(app / "lang.toml",
+          'name = "app"\nversion = "0.1.0"\nentry = "main.agr"\n\n'
+          '[dependencies]\nlib = { path = "../lib" }\n')
+    write(app / "main.agr",
+          'import lib;\n'
+          'i32 main() {\n'
+          '    chan[Msg] c = chan_create[Msg](1);\n'
+          '    mutex[i64] m = mutex_create[i64](5);\n'
+          '    atomic[i64] n = atomic_create[i64](4);\n'
+          '    print_i64(msg_sum(c, m, n));\n'
+          '    print_nl();\n'
+          '    return 0;\n'
+          '}\n')
+    r = run([LANG, "update"], cwd=app)
+    r = run([LANG, "build", "-j1"], cwd=app)
+    check("generic_handle_pkg_build", r.returncode == 0, r.stderr)
+    iface_txt = "\n".join(p.read_text() for p in sorted(
+        (app / "build/release/artifacts/interfaces").glob("*.iface")))
+    check("generic_handle_interface_types",
+          "export fn msg_sum(chan[Msg], mutex[i64], atomic[i64]) -> i64"
+          in iface_txt and "\nir 9\n" in iface_txt, iface_txt[:300])
+    if r.returncode == 0:
+        out = run([str(app / "build/release/main")])
+        check("generic_handle_pkg_output", out.stdout == "9\n", out.stdout)
+    app_irs_before = len([k for k in artifact_files(app)
+                          if k.startswith("packages/app/") and k.endswith(".ir")])
+    write(root / "lib" / "lib.agr", lib_src.replace("i64 a;", "i32 a;"))
+    r = run([LANG, "update"], cwd=app)
+    r = run([LANG, "build", "-j1"], cwd=app)
+    check("generic_handle_payload_change_build", r.returncode == 0, r.stderr)
+    iface_txt2 = "\n".join(p.read_text() for p in sorted(
+        (app / "build/release/artifacts/interfaces").glob("*.iface")))
+    app_irs_after = len([k for k in artifact_files(app)
+                         if k.startswith("packages/app/") and k.endswith(".ir")])
+    check("generic_handle_payload_changes_interface_key",
+          "export struct Msg { i32 a }" in iface_txt2
+          and app_irs_after == app_irs_before + 1,
+          f"before={app_irs_before} after={app_irs_after}")
+    if r.returncode == 0:
+        out = run([str(app / "build/release/main")])
+        check("generic_handle_payload_output", out.stdout == "9\n", out.stdout)
 
 
 def test_parallel_determinism(td: pathlib.Path) -> None:
@@ -937,6 +991,7 @@ def main() -> int:
         test_privacy_interfaces(td)
         test_trait_interfaces_mono(td)
         test_reference_storage_pkg(td)
+        test_generic_handle_interfaces(td)
         test_parallel_determinism(td)
         test_git(td)
         test_registry(td)

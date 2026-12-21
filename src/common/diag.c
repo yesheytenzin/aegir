@@ -119,6 +119,8 @@ const char *diag_code_str(DiagCode code) {
     case E0369: return "E0369";
     case E0370: return "E0370";
     case E0371: return "E0371";
+    case E0372: return "E0372";
+    case E0373: return "E0373";
     }
     return "";
 }
@@ -212,6 +214,8 @@ const char *diag_base_message(DiagCode code) {
     case E0369: return "invalid exception operation";
     case E0370: return "invalid function type parameter";
     case E0371: return "module-private declaration";
+    case E0372: return "invalid select statement";
+    case E0373: return "invalid atomic memory ordering";
     }
     return "";
 }

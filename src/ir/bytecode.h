@@ -51,6 +51,8 @@
  */
 
 #define BC_VERSION 9u
+#define BC_SPAWN_ASYNC_FLAG (UINT64_C(1) << 63)
+#define BC_SPAWN_NARGS_MASK UINT64_C(0xFF)
 #define BC_INSTR_SIZE 24u
 #define BC_HEADER_SIZE 36u
 #define BC_MAX_STRING_LEN 65535u
@@ -218,6 +220,12 @@ typedef enum BcOp {
     BC_EXC_CHECK,
     BC_EXC_TAKE,
     BC_ZERO,
+    BC_SCOPE_ENTER,
+    BC_SCOPE_EXIT,
+    BC_SCOPE_TRACK,
+    BC_SELECT_BEGIN,
+    BC_SELECT_ARM,
+    BC_SELECT_RUN,
     BC_OP_COUNT
 } BcOp;
 

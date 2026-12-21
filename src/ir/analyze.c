@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "common/util.h"
+#include "ir/builtins.h"
 #include "sema/sema.h"
 
 /* Bounds for bounded compile-time analysis. Functions larger than these get
@@ -340,11 +341,14 @@ static bool op_effect(const BcModule *mod, const BcFunction *fn,
         return true;
     }
     case BC_CALL_BUILTIN: {
-        const BuiltinSig *sig;
+        uint32_t np = 0;
+        TypeId rty = TID_VOID;
         if (ins->operand >= (uint32_t)BI_COUNT) return false;
-        sig = &SEMA_BUILTINS[ins->operand];
-        *pops = sig->nparams;
-        *pushes = sig->return_type != (TypeId)TID_VOID ? 1u : 0u;
+        if (!bc_builtin_shape(mod, ins->operand, ins->imm, &np, &rty)) {
+            return false;
+        }
+        *pops = np;
+        *pushes = rty != (TypeId)TID_VOID ? 1u : 0u;
         return true;
     }
     case BC_STRUCT_NEW:
@@ -364,9 +368,27 @@ static bool op_effect(const BcModule *mod, const BcFunction *fn,
     case BC_FIELD_SET: case BC_DEREF_STORE: case BC_FIELD_SET_REF:
         *pops = 2; *pushes = 0; return true;
     case BC_SPAWN:
-        *pops = (uint32_t)(ins->imm & UINT32_MAX);
+        *pops = (uint32_t)(ins->imm & BC_SPAWN_NARGS_MASK);
         *pushes = 1;
         return true;
+    case BC_SCOPE_ENTER:
+    case BC_SCOPE_EXIT:
+    case BC_SCOPE_TRACK:
+    case BC_SELECT_BEGIN:
+        *pops = 0; *pushes = 0; return true;
+    case BC_SELECT_ARM:
+        if (ins->operand <= 1u) {
+            *pops = 2; *pushes = 0; return true;
+        }
+        if (ins->operand == 2u) {
+            *pops = 1; *pushes = 0; return true;
+        }
+        if (ins->operand == 3u) {
+            *pops = 0; *pushes = 0; return true;
+        }
+        return false;
+    case BC_SELECT_RUN:
+        *pops = 0; *pushes = 1; return true;
     case BC_ARRAY_NEW:
         if (ins->operand >= mod->ntypes) return false;
         *pops = mod->types[ins->operand].array_len;
@@ -1383,28 +1405,47 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
         return true;
     }
     case BC_CALL_BUILTIN: {
-        const BuiltinSig *sig;
+        uint32_t np = 0;
+        TypeId rty = TID_VOID;
         uint32_t i;
         if (ins->operand >= (uint32_t)BI_COUNT) return false;
-        sig = &SEMA_BUILTINS[ins->operand];
-        for (i = 0; i < sig->nparams; i++) {
+        if (!bc_builtin_shape(mod, ins->operand, ins->imm, &np, &rty)) {
+            return false;
+        }
+        for (i = 0; i < np; i++) {
             if (!pop_any(w)) return false;
         }
-        if (sig->return_type != (TypeId)TID_VOID) {
-            if (!push_val(w, val_top(sig->return_type), a->maxd)) return false;
+        if (rty != (TypeId)TID_VOID) {
+            if (!push_val(w, val_top(rty), a->maxd)) return false;
         }
         /* Builtins may write through escaped reference locals, which are
          * kept at full range throughout the analysis. */
         return true;
     }
     case BC_SPAWN: {
-        uint32_t n = (uint32_t)ins->imm;
+        uint32_t n = (uint32_t)(ins->imm & BC_SPAWN_NARGS_MASK);
         uint32_t i;
         for (i = 0; i < n; i++) {
             if (!pop_any(w)) return false;
         }
         return push_val(w, val_top((TypeId)TID_THREAD), a->maxd);
     }
+    case BC_SCOPE_ENTER:
+    case BC_SCOPE_EXIT:
+    case BC_SCOPE_TRACK:
+    case BC_SELECT_BEGIN:
+        return true;
+    case BC_SELECT_ARM: {
+        uint32_t n = ins->operand <= 1u ? 2u : (ins->operand == 2u ? 1u : 0u);
+        uint32_t i;
+        if (ins->operand > 3u) return false;
+        for (i = 0; i < n; i++) {
+            if (!pop_any(w)) return false;
+        }
+        return true;
+    }
+    case BC_SELECT_RUN:
+        return push_val(w, val_top((TypeId)TID_I64), a->maxd);
     case BC_CONTRACT_CHECK: {
         if (!pop_any(w)) return false;
         return true;

@@ -1997,13 +1997,64 @@ status = "accepted"
 note = "Also covered by tests/ffi/run-ffi-tests.sh compiled C interop (generated header, @repr(c) struct ABI, C helper calling exported Aegir function)."
 
 [[feature]]
+id = "concurrency.generic_payloads"
+summary = "Generic payload handles chan[T]/mutex[T]/atomic[T]: Send/Copy/drop bounds, type-table interning and monomorphized serialization, payload move/copy/get/swap semantics, chan try/closed probes, atomic payload widths/wrapping, VM/native/reference parity"
+spec = ["10.6", "03.2", "03.13", "03.16", "04.16"]
+grammar_rules = ["type", "type_args"]
+tests = ["tests/conformance/concurrency/generic_payloads.agr", "tests/conformance/concurrency/generic_mutex.agr", "tests/conformance/concurrency/generic_atomic.agr", "tests/conformance/diagnostics/e0332_chan_payload_buf.agr", "tests/conformance/diagnostics/e0343_atomic_payload_str.agr", "tests/conformance/diagnostics/e0349_mutex_payload_drop.agr", "tests/conformance/diagnostics/e0401_payload_move.agr"]
+status = "accepted"
+
+[[feature]]
+id = "concurrency.atomic_orderings"
+summary = "Explicit relaxed/acquire/release/acq_rel/seq_cst atomic orderings and fences via string-literal *_ord builtins with per-operation validation (E0373), C11 mapping, acquire/release/fence litmus tests, VM/native/reference parity"
+spec = ["10.7", "03.13", "03.2", "04.16"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/atomic_orderings.agr", "tests/conformance/diagnostics/e0373_atomic_unknown.agr", "tests/conformance/diagnostics/e0373_atomic_load_release.agr", "tests/conformance/diagnostics/e0373_atomic_store_acquire.agr"]
+status = "accepted"
+note = "Covered by VM/native/reference differential conformance and TSan concurrency suite; Python reference implements atomic seq_cst-strength visibility for all orderings."
+
+[[feature]]
+id = "concurrency.channel_select"
+summary = "Channel select statement (recv/send/closed/default arms), deterministic cyclic fairness cursor, closed readiness, global select wakeup generation, E0372 validation, VM/native/reference parity"
+spec = ["10.8", "02.19", "03.13", "04.16"]
+grammar_rules = ["select_stmt", "select_arm"]
+tests = ["tests/conformance/concurrency/chan_select.agr", "tests/conformance/concurrency/select_closed_default.agr", "tests/conformance/diagnostics/e0372_select_bad_arm.agr", "tests/conformance/diagnostics/e0372_select_duplicate_default.agr", "tests/conformance/diagnostics/e0372_select_empty.agr"]
+status = "accepted"
+
+[[feature]]
+id = "concurrency.scoped_threads"
+summary = "scope blocks: auto-join scoped spawns in spawn order on normal/return/break/continue/? cleanup, Share-checked borrows of enclosing locals blocked for scope duration, detach/escaping-scope diagnostics, VM/native/reference parity"
+spec = ["10.9", "02.19", "03.13", "04.16"]
+grammar_rules = ["scope_stmt"]
+tests = ["tests/conformance/concurrency/scoped_threads.agr", "tests/conformance/diagnostics/e0331_detach_in_scope.agr", "tests/conformance/diagnostics/e0331_scoped_spawn_inner_local.agr", "tests/conformance/diagnostics/e0332_scoped_spawn_non_share.agr", "tests/conformance/diagnostics/e0402_scoped_borrow_read.agr", "tests/conformance/diagnostics/e0403_scoped_borrow_mutation.agr"]
+status = "accepted"
+
+[[feature]]
+id = "concurrency.async_tasks"
+summary = "async spawn/M:N FIFO task executor (task_set_workers 1..64, default 1 deterministic), await/join/detach on task handles, task_cancel pending-skip and cooperative running cancellation, task_cancelled, cancellable task_sleep_ms timer, VM/native/reference parity"
+spec = ["10.10", "03.13", "03.2", "02.19"]
+grammar_rules = ["spawn_expr"]
+tests = ["tests/conformance/concurrency/async_tasks.agr", "tests/conformance/concurrency/async_cancel.agr"]
+status = "accepted"
+note = "Run-to-completion tasks with global FIFO queue and configurable worker OS threads; stackful coroutine migration remains deferred (deferred.concurrency_advanced)."
+
+[[feature]]
+id = "concurrency.unsafe_lockfree"
+summary = "Unchecked-gated futex-style atomic_wait/atomic_wake_one/atomic_wake_all (timeout/generation wakeup) with safe atomic CAS/fences for lock-free algorithms; E0350 outside unchecked; audit reported"
+spec = ["10.11", "07.11", "03.2"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/unsafe_wait_wake.agr", "tests/conformance/diagnostics/e0350_atomic_wait_outside_unchecked.agr"]
+status = "accepted"
+note = "All wait/wake sites require a non-empty unchecked invariant/proof annotation (E0350 otherwise) and appear in lang audit; thread_yield is safe."
+
+[[feature]]
 id = "concurrency.raii_guard"
 summary = "stdlib/sync MutexGuard RAII guard built on Drop: mutex_guard locks, drop unlocks deterministically on scope exit/return; move-only guard; TSan/conformance covered"
 spec = ["10.5", "18.6", "07.9"]
 grammar_rules = []
 tests = ["tests/conformance/concurrency/guard_sync.agr"]
 status = "accepted"
-note = "Generic channel/mutex/atomic payloads and scoped threads remain deferred; see deferred.concurrency_ext."
+note = "Payload mutex[T] handles use mutex_get/mutex_swap (concurrency.generic_payloads); a generic RAII guard remains outside stdlib/sync because drop targets must be non-generic."
 
 [[feature]]
 id = "diag.E0348"
@@ -2026,7 +2077,7 @@ id = "diag.E0350"
 summary = "Invalid unchecked boundary annotation"
 spec = ["09.2", "05.14", "07.11"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0350_unchecked_empty.agr", "tests/conformance/diagnostics/e0350_unchecked_nul.agr", "tests/conformance/diagnostics/e0350_unchecked_control.agr"]
+tests = ["tests/conformance/diagnostics/e0350_unchecked_empty.agr", "tests/conformance/diagnostics/e0350_unchecked_nul.agr", "tests/conformance/diagnostics/e0350_unchecked_control.agr", "tests/conformance/diagnostics/e0350_atomic_wait_outside_unchecked.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2192,6 +2243,22 @@ summary = "Invalid interpolation format specifier (malformed syntax, width/preci
 spec = ["09.2", "01.12", "02.14", "03.21", "04.22"]
 grammar_rules = ["format_spec"]
 tests = ["tests/conformance/diagnostics/e0360_format_unknown_type.agr", "tests/conformance/diagnostics/e0360_format_empty.agr", "tests/conformance/diagnostics/e0360_format_width_zero.agr", "tests/conformance/diagnostics/e0360_format_width_lead.agr", "tests/conformance/diagnostics/e0360_format_width_range.agr", "tests/conformance/diagnostics/e0360_format_precision_range.agr", "tests/conformance/diagnostics/e0360_format_precision_missing.agr", "tests/conformance/diagnostics/e0360_format_zero_align.agr", "tests/conformance/diagnostics/e0360_format_trailing.agr", "tests/conformance/diagnostics/e0360_format_type_mismatch.agr", "tests/conformance/diagnostics/e0360_format_precision_int.agr", "tests/conformance/diagnostics/e0360_format_sign_str.agr", "tests/conformance/diagnostics/e0360_format_zero_str.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0372"
+summary = "Invalid select statement (empty select, bad arm action, duplicate default, wrong channel/action arity)"
+spec = ["09.2", "10.8", "02.19", "03.13"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0372_select_bad_arm.agr", "tests/conformance/diagnostics/e0372_select_duplicate_default.agr", "tests/conformance/diagnostics/e0372_select_empty.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0373"
+summary = "Invalid atomic memory ordering (non-literal, unknown spelling, or ordering disallowed for load/store/RMW/fence)"
+spec = ["09.2", "10.7", "03.13"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0373_atomic_unknown.agr", "tests/conformance/diagnostics/e0373_atomic_load_release.agr", "tests/conformance/diagnostics/e0373_atomic_store_acquire.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2435,10 +2502,10 @@ status = "deferred"
 note = "Value-only extern calls plus extern C definitions/headers/repr(c) are accepted; pointer/string/slice mapping, function-pointer callbacks, and raw ownership transfer remain deferred."
 
 [[feature]]
-id = "deferred.concurrency_ext"
-summary = "Generic channel/mutex/atomic payloads, non-seq_cst orderings, select, scoped threads, async/M:N scheduling, unsafe lock-free (RAII MutexGuard is accepted)"
+id = "deferred.concurrency_advanced"
+summary = "Send/Share opt-out/impl traits, thread-local state and allocators, stackful preemptive/work-stealing async tasks and timers, raw-pointer lock-free nodes"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "stdlib/sync MutexGuard RAII guarding is accepted via Drop; generic payload handles, scoped threads, select, non-seq_cst orderings, async/M:N, and unsafe lock-free remain deferred."
+note = "Generic payload handles/orderings/select/scoped threads/FIFO M:N async tasks/unchecked-gated wait-wake are accepted (concurrency.generic_payloads, atomic_orderings, channel_select, scoped_threads, async_tasks, unsafe_lockfree); impl/negative Send/Share traits, thread-local state/allocators, stackful coroutine migration/preemption, and pointer-level lock-free nodes remain deferred."

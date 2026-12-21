@@ -8,6 +8,7 @@
 #include "common/format.h"
 #include "common/util.h"
 #include "ir/analyze.h"
+#include "ir/builtins.h"
 #include "ir/layout.h"
 #include "sema/sema.h"
 
@@ -160,6 +161,26 @@ static bool v_pop_any(Verifier *v, int32_t *head, const char **err) {
     return true;
 }
 
+static bool v_top_type(const Verifier *v, int32_t head, TypeId *out) {
+    if (head < 0) {
+        return false;
+    }
+    *out = v->nodes[head].type;
+    return true;
+}
+
+static bool verify_chan_payload(const BcModule *mod, TypeId h, TypeId *out) {
+    if ((size_t)h >= (size_t)mod->ntypes) {
+        return false;
+    }
+    if (h != TID_CHAN &&
+        mod->types[h].kind != (uint32_t)TY_CHAN) {
+        return false;
+    }
+    *out = bc_handle_payload(mod, h);
+    return *out != TID_INVALID;
+}
+
 static bool is_scalar_copy_id(TypeId tid) {
     return tid >= (TypeId)TID_BOOL && tid <= (TypeId)TID_STR;
 }
@@ -295,10 +316,28 @@ static bool validate_types(const BcModule *mod, const char **err) {
         if (i < AEGIR_BUILTIN_TYPE_COUNT) {
             continue;
         }
-        if (td->kind < (uint32_t)TY_STRUCT) {
+        if (td->kind == (uint32_t)TY_CHAN ||
+            td->kind == (uint32_t)TY_MUTEX ||
+            td->kind == (uint32_t)TY_ATOMIC) {
+            TypeKind bk;
+            if (td->nfields != 0 || td->nvariants != 0 ||
+                td->array_len != 0 || td->field_types != NULL ||
+                td->variants != NULL || td->base == 0 ||
+                !type_id_valid(mod, td->base)) {
+                return vfail(err, "invalid generic handle type definition");
+            }
+            bk = type_kind_of(mod, td->base);
+            if (bk == TY_VOID || bk == TY_THREAD || bk == TY_BUF ||
+                bk == TY_REF_SHARED || bk == TY_REF_MUT) {
+                return vfail(err, "invalid handle payload type");
+            }
+            if (td->kind == (uint32_t)TY_ATOMIC &&
+                !(bk == TY_BOOL || typekind_is_integer(bk))) {
+                return vfail(err, "invalid atomic payload type");
+            }
+        } else if (td->kind < (uint32_t)TY_STRUCT) {
             return vfail(err, "duplicate builtin type definition");
-        }
-        if (td->kind == (uint32_t)TY_STRUCT) {
+        } else if (td->kind == (uint32_t)TY_STRUCT) {
             uint32_t j;
             if (td->base != 0 || td->array_len != 0 || td->nfields == 0 ||
                 td->nfields > 16 || td->nvariants != 0 ||
@@ -590,8 +629,9 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
             }
             break;
         case BC_CALL_BUILTIN:
-            if (ins->imm != 0 || ins->operand >= (uint32_t)BI_COUNT) {
-                return vfail(err, "builtin id out of range");
+            if (ins->operand >= (uint32_t)BI_COUNT ||
+                !bc_builtin_imm_valid(mod, ins->operand, ins->imm)) {
+                return vfail(err, "invalid builtin call");
             }
             break;
         case BC_STRUCT_NEW:
@@ -752,8 +792,23 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
             }
             break;
         case BC_SPAWN:
-            if (ins->operand >= mod->nfuncs || ins->imm > 255u) {
+            if (ins->operand >= mod->nfuncs ||
+                (ins->imm & ~(BC_SPAWN_ASYNC_FLAG | BC_SPAWN_NARGS_MASK)) != 0) {
                 return vfail(err, "invalid spawn target");
+            }
+            break;
+        case BC_SCOPE_ENTER:
+        case BC_SCOPE_EXIT:
+        case BC_SCOPE_TRACK:
+        case BC_SELECT_BEGIN:
+        case BC_SELECT_RUN:
+            if (ins->operand != 0 || ins->imm != 0) {
+                return vfail(err, "unexpected instruction operand");
+            }
+            break;
+        case BC_SELECT_ARM:
+            if (ins->operand > 3u || ins->imm != 0) {
+                return vfail(err, "invalid select arm");
             }
             break;
         case BC_CONTRACT_CHECK:
@@ -1404,13 +1459,25 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                     }
                 }
             } else if (op == BC_CALL_BUILTIN) {
-                const BuiltinSig *sig = &SEMA_BUILTINS[ins->operand];
+                uint32_t np = 0;
+                TypeId rty = TID_VOID;
                 uint32_t bi;
-                for (bi = sig->nparams; bi > 0; bi--) {
-                    const BuiltinParam *bp = &sig->params[bi - 1u];
-                    TypeId want = bp->type;
-                    if (bp->is_ref) {
-                        want = find_ref_type(mod, bp->type, bp->is_mut);
+                if (!bc_builtin_shape(mod, ins->operand, ins->imm, &np,
+                                      &rty)) {
+                    (void)vfail(err, "invalid builtin signature");
+                    goto cleanup;
+                }
+                for (bi = np; bi > 0; bi--) {
+                    BcBuiltinParam bp;
+                    TypeId want;
+                    if (!bc_builtin_param(mod, ins->operand, ins->imm,
+                                          bi - 1u, &bp)) {
+                        (void)vfail(err, "invalid builtin parameter");
+                        goto cleanup;
+                    }
+                    want = bp.type;
+                    if (bp.is_ref) {
+                        want = find_ref_type(mod, bp.type, bp.is_mut);
                         if (want == TID_INVALID) {
                             (void)vfail(err, "missing builtin reference type");
                             goto cleanup;
@@ -1420,22 +1487,25 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                         goto cleanup;
                     }
                 }
-                if (sig->return_type != TID_VOID) {
-                    if (!v_push(&v, &out_head, sig->return_type)) {
+                if (rty != TID_VOID) {
+                    if (!v_push(&v, &out_head, rty)) {
                         (void)vfail(err, "verifier node overflow");
                         goto cleanup;
                     }
                 }
             } else if (op == BC_SPAWN) {
                 uint32_t ai;
+                uint32_t nargs;
                 const BcFunction *callee;
+                bool is_async = (ins->imm & BC_SPAWN_ASYNC_FLAG) != 0;
                 if (ins->operand >= mod->nfuncs) {
                     (void)vfail(err, "spawn target out of range");
                     goto cleanup;
                 }
+                nargs = (uint32_t)(ins->imm & BC_SPAWN_NARGS_MASK);
                 callee = &mod->funcs[ins->operand];
                 if ((callee->flags & BC_FUNC_EXTERN) != 0 ||
-                    ins->imm != callee->nparams ||
+                    nargs != callee->nparams ||
                     callee->ret_type != TID_VOID) {
                     (void)vfail(err, "invalid spawn target");
                     goto cleanup;
@@ -1443,7 +1513,7 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                 for (ai = callee->nparams; ai > 0; ai--) {
                     TypeKind pk =
                         type_kind_of(mod, callee->local_types[ai - 1u]);
-                    if (pk == TY_REF_SHARED || pk == TY_REF_MUT ||
+                    if ((is_async && (pk == TY_REF_SHARED || pk == TY_REF_MUT)) ||
                         pk == TY_THREAD || pk == TY_VOID) {
                         (void)vfail(err, "invalid spawn parameter type");
                         goto cleanup;
@@ -1456,6 +1526,73 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                 if (!v_push(&v, &out_head, TID_THREAD)) {
                     (void)vfail(err, "verifier node overflow");
                     goto cleanup;
+                }
+            } else if (op == BC_SCOPE_ENTER || op == BC_SCOPE_EXIT ||
+                       op == BC_SELECT_BEGIN) {
+                /* no stack effect */
+            } else if (op == BC_SCOPE_TRACK) {
+                TypeId top = TID_INVALID;
+                if (!v_top_type(&v, out_head, &top) || top != TID_THREAD) {
+                    (void)vfail(err, "scope track requires a Thread operand");
+                    goto cleanup;
+                }
+            } else if (op == BC_SELECT_RUN) {
+                if (!v_push(&v, &out_head, TID_I64)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_SELECT_ARM) {
+                uint32_t kind = ins->operand;
+                if (kind == 0u) {
+                    TypeId ref_ty = TID_INVALID;
+                    TypeId chan_ty = TID_INVALID;
+                    TypeId payload = TID_INVALID;
+                    if (!v_top_type(&v, out_head, &ref_ty) ||
+                        (size_t)ref_ty >= (size_t)mod->ntypes ||
+                        mod->types[ref_ty].kind != (uint32_t)TY_REF_MUT) {
+                        (void)vfail(err, "select recv requires a mutable borrow");
+                        goto cleanup;
+                    }
+                    if (!v_pop_any(&v, &out_head, err) ||
+                        !v_top_type(&v, out_head, &chan_ty)) {
+                        (void)vfail(err, "select recv requires a channel");
+                        goto cleanup;
+                    }
+                    if (!verify_chan_payload(mod, chan_ty, &payload) ||
+                        mod->types[ref_ty].base != payload) {
+                        (void)vfail(err, "select recv type mismatch");
+                        goto cleanup;
+                    }
+                    if (!v_pop_any(&v, &out_head, err)) {
+                        goto cleanup;
+                    }
+                } else if (kind == 1u) {
+                    TypeId val_ty = TID_INVALID;
+                    TypeId chan_ty = TID_INVALID;
+                    TypeId payload = TID_INVALID;
+                    if (!v_top_type(&v, out_head, &val_ty) ||
+                        !v_pop_any(&v, &out_head, err) ||
+                        !v_top_type(&v, out_head, &chan_ty)) {
+                        (void)vfail(err, "select send requires a channel and value");
+                        goto cleanup;
+                    }
+                    if (!verify_chan_payload(mod, chan_ty, &payload) ||
+                        payload != val_ty) {
+                        (void)vfail(err, "select send type mismatch");
+                        goto cleanup;
+                    }
+                    if (!v_pop_any(&v, &out_head, err)) {
+                        goto cleanup;
+                    }
+                } else if (kind == 2u) {
+                    TypeId chan_ty = TID_INVALID;
+                    TypeId payload = TID_INVALID;
+                    if (!v_top_type(&v, out_head, &chan_ty) ||
+                        !verify_chan_payload(mod, chan_ty, &payload) ||
+                        !v_pop_any(&v, &out_head, err)) {
+                        (void)vfail(err, "select closed requires a channel");
+                        goto cleanup;
+                    }
                 }
             } else if (op == BC_STRUCT_NEW) {
                 const BcTypeDef *td = &mod->types[ins->operand];

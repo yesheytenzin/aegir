@@ -103,7 +103,7 @@ pub void sema_ref_init(&mut SemaCtx sc) {
     slot_store[i64](sc.loop_lim, 0, 0);
 }
 
-pub void sema_borrow_add(&mut SemaCtx sc, i64 slot, i64 is_mut, i64 is_lex, i64 scope, i64 is_match) {
+pub void sema_borrow_add(&mut SemaCtx sc, i64 slot, i64 is_mut, i64 is_lex, i64 lex_depth, i64 is_match) {
     i64 n = slot_load[i64](sc.borrows, 0);
     i64 id = slot_load[i64](sc.borrows, 1);
     slot_store[i64](sc.borrows, 1, id + 1);
@@ -112,7 +112,7 @@ pub void sema_borrow_add(&mut SemaCtx sc, i64 slot, i64 is_mut, i64 is_lex, i64 
     slot_store[i64](sc.borrows, base + 0, slot);
     slot_store[i64](sc.borrows, base + 1, is_mut);
     slot_store[i64](sc.borrows, base + 2, is_lex);
-    slot_store[i64](sc.borrows, base + 3, scope);
+    slot_store[i64](sc.borrows, base + 3, lex_depth);
     slot_store[i64](sc.borrows, base + 4, is_match);
     slot_store[i64](sc.borrows, base + 5, id);
     slot_store[i64](sc.borrows, 0, n + 1);

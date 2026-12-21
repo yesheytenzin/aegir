@@ -1,0 +1,24 @@
+==================
+generic handles, spawn, async, scope, select
+==================
+
+chan[i64] share(mutex[i64] m, atomic[i32] a) {
+    chan[str] names = chan_create[str](2);
+    Thread t = spawn worker(&m, names);
+    Thread u = async worker(&m, names);
+    await(u);
+    scope {
+        Thread s = spawn worker(&m, names);
+    }
+    select {
+        chan_recv(names, &mut out) => { print_str("recv"); }
+        chan_send(names, "ok") => { print_str("send"); }
+        chan_closed(names) => { print_str("closed"); }
+        default => { print_str("default"); }
+    }
+    i32 v = atomic_load_ord(a, "acquire");
+    atomic_store_ord(a, v, "release");
+    atomic_fence_ord("seq_cst");
+    bool woke = atomic_wait(a, 0, 10);
+    return names;
+}

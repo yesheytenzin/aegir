@@ -21,8 +21,9 @@ primitives define the cost model.
   pointer-sized owned boxes: `layout.c` reports 8/8 for recursive aggregate
   values and finite body layouts (fields of recursive aggregate type are
   8-byte pointers); native `struct_new`/`enum_new` allocate one boxed body via
-  `rt_alloc_checked`, while the VM already stores aggregates as arena `Agg*`
-  records and the reference interpreter uses Python objects. Uninhabited
+  `rt_alloc_checked`, while the VM stores aggregates as `Agg*` records
+  (per-VM arena, or process-global shared nodes when crossing a thread
+  boundary) and the reference interpreter uses Python objects. Uninhabited
   cycles (pure struct cycles or all-recursive enums) are rejected `E0328`
   before layout/lowering; generic instantiation depth > 32 is `E0343`.
   Moving a recursive aggregate is a pointer copy/ownership transfer.
@@ -44,6 +45,58 @@ primitives define the cost model.
 * `unchecked "annotation" { ... }` is lexical and annotation-gated; it does
   not disable runtime checks. `lang audit` reports every site and validates
   `waiver: <id>` entries in `spec/unchecked-waivers.toml`.
+
+## Concurrency handles and shared memory (M6 extension)
+
+* **Generic payload handles.** `chan[T]`, `mutex[T]`, and `atomic[T]` remain
+  8-byte Copy Send/Share handles whose runtime object is allocated once and
+  kept live until process exit (shared by aliases). The payload type is stored
+  in the interning type table as `(kind, payload TypeId)`; `chan[i64]`/
+  `atomic[i64]` canonicalize to the pre-existing handle TypeIds, while other
+  payload instances carry the payload TypeId in the type table's existing
+  `base` field and serialize into package/interface keys as kind+payload.
+  Non-`i64` payloads store opaque bytes equal to the compile-time payload
+  layout size (the VM stores tagged values in its own slots; native C uses C
+  value copies; the reference interpreter stores Python values with copy
+  semantics): bounded channels use one element-sized ring (`capacity *
+  elem_size` bytes), unbounded channels allocate linked element nodes, and
+  `mutex[T]` stores one width-sized payload word/bytes guarded by the mutex.
+* **Bounds and copy/move/drop.** `chan[T]`/`mutex[T]` require Send `T` and
+  reject `Thread`, references, `void`, and drop-managed payload types
+  (`E0332`/`E0349`); `atomic[T]` accepts only `bool`/`i32`/`i64`/`u32`/`u64`
+  (`E0343`). Copy payloads copy on send/init/swap/get; non-Copy Send payloads
+  move in/out with ordinary move-state checking (`E0401`); no payload
+  destructor runs because drop payload types are rejected. Buffered/overwritten
+  payload values are abandoned inside the process-lifetime runtime object.
+  `mutex_get` requires a Copy payload; `mutex_swap` exchanges by value under
+  the mutex (or under an already held `mutex_lock`).
+* **Atomic memory orderings.** `*_ord` builtins pack the validated ordering
+  code (0 relaxed, 1 acquire, 2 release, 3 acq_rel, 4 seq_cst) beside the
+  handle TypeId in the bytecode builtin immediate. Native/VM runtime maps
+  codes to C11 `__atomic_*`/`__atomic_thread_fence` operations on the payload
+  width (1 byte for bool, 4 for i32/u32, 8 for i64/u64); unsuffixed atomics are
+  seq_cst. The Python reference interpreter performs atomic operations with
+  seq_cst-strength visibility as a stronger oracle.
+* **Select/scope/task runtime state.** Select uses a process-global atomic
+  fairness cursor and a global mutex/condition/generation for blocked select
+  wakeups; each thread holds a TLS select descriptor stack. Scoped spawns
+  record per-thread TLS scope frames (max 64) and join in spawn order on scope
+  exit/early control transfer. Async tasks use a process-global FIFO queue
+  served by 1..64 worker pthreads (default 1, opt-in), with per-task mutex/
+  condition/completion/cancel flags; each task sleeps via bounded timed waits
+  polling cancellation. Runtime objects/tasks remain live until process exit.
+* **VM cross-thread aggregates.** Values moved/copied into a spawned or
+  async worker are deep-cloned into process-global shared VM `Agg` nodes
+  (`shared` flag linked on a process-global list freed at `atexit`) instead
+  of the parent VM arena, so worker VMs can tear down without dangling
+  pointers; Copy arrays are cloned member-wise and non-Copy structs/enums are
+  moved as shared nodes. `mutex_swap`/`mutex_get` likewise transfer shared
+  clones across threads.
+* **Unchecked wait/wake.** `atomic_wait`/`atomic_wake_one`/`atomic_wake_all`
+  are compiled only inside `unchecked` blocks (`E0350` otherwise) and use a
+  per-atomic mutex/condition plus wake generation and monotonic-clock timed
+  waits; stores/adds/CAS never implicitly wake waiters (callers publish then
+  wake), and waiters recheck expected value/generation after each return.
 
 ## Runtime heap (`librt`, VM, reference)
 

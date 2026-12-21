@@ -1,6 +1,6 @@
 # Production readiness plan (post-M5)
 
-Status: **Phase 3 fast compile/package architecture landed with item 3 frontend sema scope/declaration/instantiation indexing and line-table scanning (remaining frontend throughput work open); Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, module/block-scope constants, loop forms, `defer` and `for` loop contracts, match extensions, string indexing/ordering, `$"..."` interpolation and per-placeholder format specifiers, inhabited recursive aggregates with boxed layout, and `goto`/general statement labels accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 in progress (verifier-checked CFG/SSA IR layer, dominators/natural loops/SSA def-use, dominance-based constant propagation and dead-store elimination landed; remaining analyses/optimizations open); Phase 4 self-hosting/hardening partial**
+Status: **Phase 3 fast compile/package architecture landed with item 3 frontend sema scope/declaration/instantiation indexing and line-table scanning (remaining frontend throughput work open); Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, module/block-scope constants, loop forms, `defer` and `for` loop contracts, match extensions, string indexing/ordering, `$"..."` interpolation and per-placeholder format specifiers, inhabited recursive aggregates with boxed layout, generic concurrency payload handles, explicit atomic orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks with cancellation, unchecked-gated wait/wake, and `goto`/general statement labels accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 in progress (verifier-checked CFG/SSA IR layer, dominators/natural loops/SSA def-use, dominance-based constant propagation and dead-store elimination landed; remaining analyses/optimizations open); Phase 4 self-hosting/hardening partial**
 Last updated: 2026-12-21
 Starting point: `0.6.0-m5`
 
@@ -14,8 +14,9 @@ under the existing design-review process.
 
 ## Current baseline
 
-Aegir M5 has a working lexer/parser/sema pipeline, typed IR and verifier,
-bytecode v9 VM, native C backend (`cc -O2`), runtime ABI v5, contracts and
+Aegir M5 plus the production-track additions has a working lexer/parser/sema
+pipeline, typed IR and verifier, bytecode v9 VM, native C backend (`cc -O2`),
+runtime ABI 6, contracts and
 `lang verify`, deterministic formatting/linting/fix/LSP/tooling, source
 packages with lock/vendor/offline/cache plus per-package interfaces/artifacts,
 a self-hosting subset compiler with a stage0→stage1→stage2/3 fixpoint, and a
@@ -31,17 +32,21 @@ Known production gaps from the M5 evaluation:
   restricted single-thread borrows/reference aliases, and alpha-equivalent
   generic/contract prototype matching), slices/raw pointers, dynamic-array
   literals, and unchecked-gated pointer arithmetic are accepted, refinement
-  types, generic concurrency payloads, async/M:N, and associated types/higher-kinded
-  generics/generic traits/trait objects/inherent methods (static-dispatch
-  traits, implementations, bounds, supertraits, generic methods, and method
-  calls are accepted; compound/bitwise/shift assignment, integer bitwise/shift
-  operators,
+  types, Send/Share opt-out traits/impls, thread-local state/allocators,
+  stackful/preemptive async tasks, pointer-level lock-free nodes, and
+  associated types/higher-kinded generics/generic traits/trait objects/inherent
+  methods (static-dispatch traits, implementations, bounds, supertraits,
+  generic methods, and method calls are accepted; compound/bitwise/shift
+  assignment, integer bitwise/shift operators,
   IEEE-754 `f32`/`f64`, `Result` `?`, `unchecked`, `@repr(c)`/C exports,
   RAII drop/guards, `loop`/`do ... while`/labeled control flow, `defer`,
   `for` loop contracts, match expressions/patterns/guards, `str`
   indexing/ordering, `$"..."` string interpolation, `{expr:spec}` format
-  specifiers, inhabited recursive aggregates with boxed layout, and
-  function-scoped `goto`/general statement labels are accepted).
+  specifiers, inhabited recursive aggregates with boxed layout, generic
+  `chan[T]`/`mutex[T]`/`atomic[T]` payloads, explicit atomic orderings/fences,
+  channel `select`, scoped threads, FIFO M:N `async`/`await` tasks with
+  cancellation, unchecked-gated atomic wait/wake, and function-scoped
+  `goto`/general statement labels are accepted).
 - FFI supports value-only `extern "C"` calls plus `@repr(c)`, C→Aegir exports,
   generated headers, and compiled C interop; pointer/string/slice mapping,
   callbacks, and ownership/allocator transfer remain missing.
@@ -142,7 +147,8 @@ optimizing the emitter or adding the large safety surface.
    ownership/lifetimes/`Drop`, slices/pointers/`unchecked`, error values/`?`,
    FFI, generic constraints/traits, concurrency payloads/guards, packages/
    separate compilation, and backend strategy. Explicitly list post-1.0
-   deferrals (for example tracing GC, macros, and async/M:N core syntax).
+   deferrals (for example tracing GC, macros, and remaining advanced concurrency
+   traits/thread-local state/stackful preemption/pointer lock-free nodes).
 
    **Item 4 status (2026-12-21): documented.** The accepted production-scope
    RFC set is recorded in [`docs/rfcs/`](../rfcs/README.md) (0001 ownership/
@@ -159,8 +165,9 @@ optimizing the emitter or adding the large safety surface.
    and ownership transfer; associated types, higher-kinded generics, generic
    traits, trait objects, and inherent methods (accepted static-dispatch
    traits/impls/bounds/method calls are documented in
-   `spec/03-types.md` §03.22); generic concurrency payloads, scoped threads,
-   and async/M:N;
+   `spec/03-types.md` §03.22); Send/Share opt-out traits/impls, thread-local
+   state/allocators, stackful/preemptive async tasks, and pointer-level
+   lock-free nodes;
    publisher/advisory registry APIs beyond protocol v1, semver `||` unions,
    distributed caches, and build hooks (explicitly rejected);
    optional LLVM/PGO/LTO/direct-codegen flags and IR/SSA migration triggers.
@@ -180,8 +187,12 @@ optimizing the emitter or adding the large safety surface.
    tests are deterministic and nightly-extended (`PROPERTY_COUNT`/`PROP_SEEDS`);
    the deterministic conformance/negative mutation harness is runnable via
    `make mutation` (focused 55-mutant subset plus harness self-tests) and
-   `make mutation-full` (all 414 baseline corpus mutants), with nightly CI
-   running `mutation-nightly` so the default `make gate` stays bounded.
+   `make mutation-full` (all baseline corpus mutants), with nightly CI
+   running `mutation-nightly` so the default `make gate` stays bounded. The
+   concurrency extension adds unchecked-gated `atomic_wait`/`atomic_wake_*`
+   (E0350 outside unchecked, audit-reported) and TSan/litmus conformance for
+   ordered atomics, payload channels/mutexes/atomics, select, scoped threads,
+   FIFO M:N tasks, and cancellation.
 
 Exit gate: reproducible performance and compile-time baselines; ranked
 bottleneck list; accepted production-scope RFCs; benchmark gate cannot pass
@@ -203,14 +214,17 @@ consistent atomic scalar module globals with signature-only non-extern
   non-scalar/reference global storage, dependency ordering, drop cleanup,
   restricted borrows/reference aliases, generic/contract-bearing prototype
   matching, reference storage in struct fields/enum payloads/reference
-  arrays/generic aggregates, and static-dispatch generic constraints/traits
+  arrays/generic aggregates, static-dispatch generic constraints/traits
   (declarations, implementations with coherence/overlap rejection, bounds on
   structs/enums/functions/impls/methods, supertraits, generic
   implementations/methods, and static method calls; associated types,
   higher-kinded generics, generic traits, trait objects, and inherent methods
-  remain deferred). Pointer/string/callback FFI and ownership transfer,
-  generic concurrency payloads/scoped threads, and parts of the
-  soundness/mutation campaign remain open.
+  remain deferred), generic concurrency payload handles, explicit atomic
+  orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks with
+  cancellation, and unchecked-gated wait/wake. Pointer/string/callback FFI and
+  ownership transfer, remaining advanced concurrency traits/thread-local
+  state/allocators/stackful preemption/pointer-level lock-free nodes, and parts
+  of the soundness/mutation campaign remain open.
 
 Goal: Rust-equivalent safety guarantees in safe code, with one explicit unsafe
 boundary. Do not add a second overlapping ownership or error mechanism.
@@ -244,10 +258,15 @@ boundary. Do not add a second overlapping ownership or error mechanism.
    slice mapping, callbacks, C→Aegir exports, explicit ownership/allocator
    transfer, generated C headers, and compiled C interop tests. Keep raw calls
    inside the unsafe boundary with safe stdlib wrappers.
-7. **Concurrency safety.** Complete generic `Send`/`Share` derivation and
-   opt-out rules, generic channel/mutex/atomic payloads, RAII guards, scoped
-   threads, documented channel close/order rules, and trap-in-thread behavior.
-   Default to 1:1 OS threads; async/M:N remains an opt-in library/feature.
+7. **Concurrency safety.** Generic `Send`/`Share` derivation, generic
+   channel/mutex/atomic payloads with Send/Copy/drop bounds, explicit atomic
+   orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks
+   with cooperative cancellation, unchecked-gated wait/wake, RAII guards,
+   documented channel close/order rules, and trap-in-thread behavior are
+   accepted and tested. Remaining: Send/Share opt-out/implementation traits,
+   thread-local state/allocators, stackful preemption/migration, pointer-level
+   lock-free nodes. Default to 1:1 OS threads with an opt-in FIFO M:N worker
+   pool (`task_set_workers`).
 8. **Soundness gate.** Specify typing/borrow rules normatively; add progress/
    preservation property tests, negative conformance diagnostics, fuzz targets,
    mutation tests, ASan/UBSan/TSan runs, and translation validation of IR/optimizer

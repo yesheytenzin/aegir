@@ -1,0 +1,8 @@
+// test: select arm action must be a documented channel select action
+// expect-error: E0372
+i32 main() {
+    select {
+        print_nl() => { }
+    }
+    return 0;
+}

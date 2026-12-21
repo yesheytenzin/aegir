@@ -411,15 +411,6 @@ static void type_to_str(StrBuf *b, const TypeRef *tr) {
     }
     if (tr->is_named) {
         sb_putn(b, tr->name.data, tr->name.len);
-        if (tr->ntype_args > 0) {
-            size_t i;
-            sb_putc(b, '[');
-            for (i = 0; i < tr->ntype_args; i++) {
-                if (i > 0) sb_puts(b, ", ");
-                type_to_str(b, &tr->type_args[i]);
-            }
-            sb_putc(b, ']');
-        }
     } else {
         static const char *const names[] = {
             "void", "bool", "i32", "i64", "u32", "u64", "f32", "f64", "str",
@@ -430,6 +421,15 @@ static void type_to_str(StrBuf *b, const TypeRef *tr) {
         } else {
             sb_puts(b, "?");
         }
+    }
+    if (tr->ntype_args > 0) {
+        size_t i;
+        sb_putc(b, '[');
+        for (i = 0; i < tr->ntype_args; i++) {
+            if (i > 0) sb_puts(b, ", ");
+            type_to_str(b, &tr->type_args[i]);
+        }
+        sb_putc(b, ']');
     }
     if (tr->is_slice) sb_putc(b, ']');
     if (tr->is_array) {

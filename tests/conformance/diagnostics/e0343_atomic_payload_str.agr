@@ -1,0 +1,6 @@
+// test: atomic payload must be bool or an integer type
+// expect-error: E0343
+i32 main() {
+    atomic[str] a = atomic_create[str]("x");
+    return 0;
+}

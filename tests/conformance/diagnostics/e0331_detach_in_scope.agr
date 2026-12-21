@@ -1,0 +1,11 @@
+// test: detach is rejected inside a scope block
+// expect-error: E0331
+void work() {
+}
+i32 main() {
+    scope {
+        Thread t = spawn work();
+        detach(t);
+    }
+    return 0;
+}

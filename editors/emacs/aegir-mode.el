@@ -6,7 +6,7 @@
 
 (defconst aegir-keywords
   '("import" "const" "struct" "enum" "extern" "if" "else" "while" "for"
-    "loop" "do" "match" "return" "break" "continue" "spawn" "as" "mut"
+    "loop" "do" "match" "return" "break" "continue" "spawn" "async" "scope" "select" "as" "mut"
     "requires" "ensures" "invariant" "decreases" "drop" "unchecked"
     "goto" "trait" "impl" "fn" "throw" "try" "catch" "pub")
   "Aegir reserved keywords.")

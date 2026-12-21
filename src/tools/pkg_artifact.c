@@ -343,15 +343,15 @@ static void canon_typeref(const TypeRef *tr, ABuf *b) {
         }
     } else {
         ab_add(b, tr->name.data, tr->name.len);
-        if (tr->ntype_args > 0) {
-            size_t i;
-            ab_puts(b, "[");
-            for (i = 0; i < tr->ntype_args; i++) {
-                if (i > 0) ab_puts(b, ",");
-                canon_typeref(&tr->type_args[i], b);
-            }
-            ab_puts(b, "]");
+    }
+    if (tr->ntype_args > 0) {
+        size_t i;
+        ab_puts(b, "[");
+        for (i = 0; i < tr->ntype_args; i++) {
+            if (i > 0) ab_puts(b, ",");
+            canon_typeref(&tr->type_args[i], b);
         }
+        ab_puts(b, "]");
     }
     if (tr->is_slice) ab_puts(b, "]");
     if (tr->is_array) ab_fmt(b, "[%u]", (unsigned)tr->array_len);
@@ -1487,6 +1487,18 @@ static void bc_type_key_rec(const BcModule *mod, TypeId id, ABuf *b,
     case TY_PTR_MUT:
         ab_puts(b, "*mut ");
         bc_type_key_rec(mod, td->base, b, depth + 1, stack, nstack);
+        return;
+    case TY_CHAN:
+    case TY_MUTEX:
+    case TY_ATOMIC:
+        if (td->base != 0 && id >= (TypeId)AEGIR_BUILTIN_TYPE_COUNT) {
+            ab_puts(b, bc_builtin_name((TypeKind)td->kind));
+            ab_puts(b, "<");
+            bc_type_key_rec(mod, td->base, b, depth + 1, stack, nstack);
+            ab_puts(b, ">");
+            return;
+        }
+        ab_puts(b, bc_builtin_name((TypeKind)td->kind));
         return;
     default:
         ab_puts(b, bc_builtin_name((TypeKind)td->kind));

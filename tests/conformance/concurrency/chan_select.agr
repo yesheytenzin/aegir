@@ -1,0 +1,60 @@
+// test: channel select deterministic fairness, send arms, and concurrent selects
+// expect: 11
+// expect: 1
+// expect: 22
+// expect: 12
+// expect: sent
+// expect: 99
+// expect: 3
+// expect: 2
+// expect: 6
+void producer(chan[i64] c, i64 v) {
+    chan_send(c, v);
+}
+
+i32 main() {
+    chan[i64] c1 = chan_create[i64](1);
+    chan[i64] c2 = chan_create[i64](1);
+    chan[i64] c3 = chan_create[i64](1);
+    chan_send(c1, 11);
+    chan_send(c2, 22);
+    i64 v = 0;
+    i64 n = 0;
+    select {
+        chan_recv(c1, &mut v) => { n = n * 10 + 1; }
+        chan_recv(c2, &mut v) => { n = n * 10 + 2; }
+    }
+    print_i64(v); print_nl();
+    print_i64(n); print_nl();
+    select {
+        chan_recv(c1, &mut v) => { n = n * 10 + 1; }
+        chan_recv(c2, &mut v) => { n = n * 10 + 2; }
+    }
+    print_i64(v); print_nl();
+    print_i64(n); print_nl();
+    select {
+        chan_send(c3, 99) => { print_str("sent"); print_nl(); }
+        default => { print_str("default"); print_nl(); }
+    }
+    i64 got = 0;
+    chan_recv(c3, &mut got);
+    print_i64(got); print_nl();
+    chan[i64] a = chan_create[i64](1);
+    chan[i64] b = chan_create[i64](1);
+    Thread t1 = spawn producer(a, 1);
+    Thread t2 = spawn producer(b, 2);
+    i64 sum = 0;
+    i64 count = 0;
+    while (count < 2) {
+        select {
+            chan_recv(a, &mut v) => { sum = sum + v; count = count + 1; }
+            chan_recv(b, &mut v) => { sum = sum + v; count = count + 1; }
+        }
+    }
+    join(t1);
+    join(t2);
+    print_i64(sum); print_nl();
+    print_i64(count); print_nl();
+    print_i64(sum + count + 1); print_nl();
+    return 0;
+}

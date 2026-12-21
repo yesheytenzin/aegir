@@ -108,7 +108,8 @@ module.exports = grammar({
                             $.labeled_stmt, $.throw_stmt, $.try_stmt,
                             $.return_stmt,
                             $.break_stmt, $.continue_stmt, $.assign_stmt,
-                            $.expr_stmt, $.empty_stmt),
+                            $.expr_stmt, $.empty_stmt, $.scope_stmt,
+                            $.select_stmt),
 
     loop_label: $ => seq($.identifier, ":"),
 
@@ -126,6 +127,9 @@ module.exports = grammar({
     loop_stmt: $ => seq(optional($.loop_label), "loop", $._statement),
     do_stmt: $ => seq(optional($.loop_label), "do", $.block, "while", "(",
                       $._expression, ")", ";"),
+    scope_stmt: $ => seq("scope", $.block),
+    select_stmt: $ => seq("select", "{", repeat($.select_arm), "}"),
+    select_arm: $ => seq($._expression, "=>", $._statement),
 
     unchecked_stmt: $ => seq("unchecked", $.string_literal, $.block),
     defer_stmt: $ => seq("defer", $._statement),
@@ -252,7 +256,7 @@ module.exports = grammar({
     variant_expr: $ => seq($.identifier, optional($.type_args), "::",
                            $.identifier,
                            optional(seq("(", optional($.argument_list), ")"))),
-    spawn_expr: $ => seq("spawn", $.identifier, "(",
+    spawn_expr: $ => seq(choice("spawn", "async"), $.identifier, "(",
                          optional($.argument_list), ")"),
     struct_lit: $ => seq($.identifier, optional($.type_args), "{",
                          optional(seq($.field_init,

@@ -1,0 +1,69 @@
+// test: generic channel/mutex payload handles, moves, and non-blocking probes
+// expect: true
+// expect: 10
+// expect: 11
+// expect: true
+// expect: false
+// expect: true
+// expect: hello
+// expect: false
+// expect: true
+// expect: false
+// expect: false
+// expect: 1
+// expect: 2
+// expect: 3
+// expect: 4
+struct Msg {
+    i64 a;
+    i64 b;
+}
+
+void producer(chan[Msg] c, i64 x) {
+    chan_send(c, Msg {
+        a: x,
+        b: x + 1
+    });
+}
+
+i32 main() {
+    chan[Msg] c = chan_create[Msg](1);
+    Thread t = spawn producer(c, 10);
+    join(t);
+    Msg m = Msg {
+        a: 0,
+        b: 0
+    };
+    bool ok = chan_recv(c, &mut m);
+    print_bool(ok); print_nl();
+    print_i64(m.a); print_nl();
+    print_i64(m.b); print_nl();
+    chan[str] cs = chan_create[str](1);
+    print_bool(chan_try_send(cs, "hello")); print_nl();
+    print_bool(chan_try_send(cs, "full")); print_nl();
+    str out = "";
+    print_bool(chan_try_recv(cs, &mut out)); print_nl();
+    print_str(out); print_nl();
+    print_bool(chan_is_closed(cs)); print_nl();
+    chan_close(cs);
+    print_bool(chan_is_closed(cs)); print_nl();
+    print_bool(chan_try_send(cs, "x")); print_nl();
+    print_bool(chan_recv(cs, &mut out)); print_nl();
+    mutex[Msg] mm = mutex_create[Msg](Msg {
+        a: 1,
+        b: 2
+    });
+    Msg old = mutex_swap(mm, Msg {
+        a: 3,
+        b: 4
+    });
+    print_i64(old.a); print_nl();
+    print_i64(old.b); print_nl();
+    Msg now = mutex_swap(mm, Msg {
+        a: 5,
+        b: 6
+    });
+    print_i64(now.a); print_nl();
+    print_i64(now.b); print_nl();
+    return 0;
+}

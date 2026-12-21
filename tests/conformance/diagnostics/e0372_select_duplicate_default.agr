@@ -1,0 +1,9 @@
+// test: select permits at most one default arm
+// expect-error: E0372
+i32 main() {
+    select {
+        default => { }
+        default => { }
+    }
+    return 0;
+}

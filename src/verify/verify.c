@@ -4444,6 +4444,16 @@ static void walk_calls_stmt(ExtractCtx *x, FunctionDecl *caller,
             active->items[i].unsupported = true;
         }
         return;
+    case ST_SCOPE:
+        walk_calls_stmt(x, caller, ent, active, st->u.scope_s.body);
+        return;
+    case ST_SELECT:
+        for (i = 0; i < active->n; i++) {
+            Outcome *s = &active->items[i];
+            s->unsupported = true;
+            env_invalidate_all(s->env, nslots);
+        }
+        return;
     case ST_EMPTY:
     case ST_CONST:
         return;

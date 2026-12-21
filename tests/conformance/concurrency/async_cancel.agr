@@ -1,0 +1,78 @@
+// test: async cooperative cancellation, pending cancellation, and cancellable sleep
+// expect: true
+// expect: 99
+// expect: true
+// expect: false
+// expect: 0
+void poller(chan[i64] started, chan[i64] out) {
+    chan_send(started, 1);
+    i64 i = 0;
+    while (i < 1000000) {
+        if (task_cancelled()) {
+            break;
+        }
+        i = i + 1;
+    }
+    if (task_cancelled()) {
+        chan_send(out, 99);
+    } else {
+        chan_send(out, i);
+    }
+}
+
+void blocker(chan[i64] gate, chan[i64] started) {
+    chan_send(started, 1);
+    i64 v = 0;
+    chan_recv(gate, &mut v);
+}
+
+void never_runs(chan[i64] out) {
+    chan_send(out, 1);
+}
+
+void sleeper(chan[i64] started, chan[i64] out) {
+    chan_send(started, 1);
+    bool full = task_sleep_ms(10000);
+    if (full) {
+        chan_send(out, 1);
+    } else {
+        chan_send(out, 0);
+    }
+}
+
+i32 main() {
+    task_set_workers(1);
+    chan[i64] started = chan_create[i64](1);
+    chan[i64] out = chan_create[i64](1);
+    Thread t = async poller(started, out);
+    i64 tmp = 0;
+    chan_recv(started, &mut tmp);
+    bool c = task_cancel(&mut t);
+    print_bool(c); print_nl();
+    await(t);
+    chan_recv(out, &mut tmp);
+    print_i64(tmp); print_nl();
+    task_set_workers(1);
+    chan[i64] gate = chan_create[i64](1);
+    chan[i64] bstart = chan_create[i64](1);
+    chan[i64] dummy = chan_create[i64](1);
+    Thread b = async blocker(gate, bstart);
+    chan_recv(bstart, &mut tmp);
+    Thread q = async never_runs(dummy);
+    bool qc = task_cancel(&mut q);
+    print_bool(qc); print_nl();
+    await(q);
+    bool ran = chan_try_recv(dummy, &mut tmp);
+    print_bool(ran); print_nl();
+    chan_send(gate, 1);
+    await(b);
+    chan[i64] sstart = chan_create[i64](1);
+    chan[i64] sout = chan_create[i64](1);
+    Thread sl = async sleeper(sstart, sout);
+    chan_recv(sstart, &mut tmp);
+    task_cancel(&mut sl);
+    await(sl);
+    chan_recv(sout, &mut tmp);
+    print_i64(tmp); print_nl();
+    return 0;
+}

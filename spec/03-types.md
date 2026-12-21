@@ -25,9 +25,9 @@ declarations with the same name in the type namespace collide with `E0302`).
 | `f32` | IEEE-754 binary32 float | finite/subnormal/±0/±infinity/NaN; round-to-nearest-even; Copy; §03.20, §04.6 |
 | `f64` | IEEE-754 binary64 float | finite/subnormal/±0/±infinity/NaN; round-to-nearest-even; Copy; §03.20, §04.6 |
 | `str` | immutable byte string | byte sequence of length 0 .. 65,535; Copy; allocates only via `str_concat`/`str_slice` |
-| `chan` | channel handle | Copy Send/Share handle carrying `i64` messages (§10.2) |
-| `mutex` | mutex handle | Copy Send/Share OS mutex handle (§10.3) |
-| `atomic` | atomic i64 handle | Copy Send/Share sequentially consistent 64-bit atomic (§10.3) |
+| `chan[T]` | channel handle | Copy Send/Share handle carrying `T` messages (§10.2, §10.6); bare `chan` is `chan[i64]` |
+| `mutex[T]` | mutex handle | Copy Send/Share OS mutex handle; bare `mutex` has no payload, `mutex[T]` guards a `T` payload (§10.3, §10.6) |
+| `atomic[T]` | atomic handle | Copy Send/Share atomic of `bool`/integer `T` (§10.3, §10.6); bare `atomic` is `atomic[i64]` |
 | `Thread` | thread join handle | predeclared type name (not a keyword); move-only, not Send, consumed by `join`/`detach` (§10.1) |
 | `buf` | runtime slot buffer handle | predeclared type name (not a keyword); Copy handle (not Send) created by `buf_new`, used by `collections` (§03.17, §07.7) |
 | `T[N]` | fixed-length array | N in 1..65,536; element type may be a Copy scalar (`bool`/integers/`f32`/`f64`/`str`) or a reference type (`&T`/`&mut T`, lexed as `&T[N]`/`&mut T[N]`); never `void`, arrays, `Thread`, or user aggregates (`E0343`); Copy for scalar/str elements, move-only for reference elements; §03.15 |
@@ -111,7 +111,7 @@ declarations with the same name in the type namespace collide with `E0302`).
 
 ## §03.2 Built-in function signatures
 
-Forty-four builtin functions are predeclared in the function namespace
+Sixty-three builtin functions are predeclared in the function namespace
 (§06.6):
 
 | Name | Parameters | Return |
@@ -125,20 +125,39 @@ Forty-four builtin functions are predeclared in the function namespace
 | `print_str` | `str` | `void` |
 | `print_bool` | `bool` | `void` |
 | `print_nl` | none | `void` |
-| `chan_create` | `i32` | `chan` |
-| `chan_send` | `chan`, `i64` | `bool` |
-| `chan_recv` | `chan`, `&mut i64` | `bool` |
-| `chan_close` | `chan` | `void` |
-| `mutex_create` | none | `mutex` |
-| `mutex_lock` | `mutex` | `void` |
-| `mutex_unlock` | `mutex` | `void` |
-| `atomic_create` | `i64` | `atomic` |
-| `atomic_load` | `atomic` | `i64` |
-| `atomic_store` | `atomic`, `i64` | `void` |
-| `atomic_add` | `atomic`, `i64` | `i64` |
-| `atomic_cas` | `atomic`, `i64`, `i64` | `i64` |
+| `chan_create` | `i32` (plus optional explicit type argument `[T]`) | `chan[T]` (default `T = i64`) |
+| `chan_send` | `chan[T]`, `T` | `bool` |
+| `chan_recv` | `chan[T]`, `&mut T` | `bool` |
+| `chan_close` | `chan[T]` | `void` |
+| `chan_try_send` | `chan[T]`, `T` | `bool` |
+| `chan_try_recv` | `chan[T]`, `&mut T` | `bool` |
+| `chan_is_closed` | `chan[T]` | `bool` |
+| `mutex_create` | none, or explicit `[T]` with one `T` initializer | `mutex` (plain) or `mutex[T]` |
+| `mutex_lock` | `mutex` or `mutex[T]` | `void` |
+| `mutex_unlock` | `mutex` or `mutex[T]` | `void` |
+| `mutex_get` | `mutex[T]`, `&mut T` (`T` Copy) | `void` |
+| `mutex_swap` | `mutex[T]`, `T` | `T` (previous payload) |
+| `atomic_create` | `T` (plus optional explicit type argument `[T]`) | `atomic[T]` (default `T = i64`) |
+| `atomic_load` | `atomic[T]` | `T` |
+| `atomic_store` | `atomic[T]`, `T` | `void` |
+| `atomic_add` | `atomic[T]`, `T` (integer `T`) | `T` (previous value) |
+| `atomic_cas` | `atomic[T]`, `T`, `T` | `T` (observed value) |
+| `atomic_load_ord` | `atomic[T]`, `str` ordering (`relaxed`/`acquire`/`seq_cst`) | `T` |
+| `atomic_store_ord` | `atomic[T]`, `T`, `str` ordering (`relaxed`/`release`/`seq_cst`) | `void` |
+| `atomic_add_ord` | `atomic[T]`, `T` (integer), `str` ordering (any) | `T` |
+| `atomic_cas_ord` | `atomic[T]`, `T`, `T`, `str` ordering (any) | `T` |
+| `atomic_fence_ord` | `str` ordering (`acquire`/`release`/`acq_rel`/`seq_cst`) | `void` |
+| `atomic_wait` | `atomic[T]`, `T` expected, `i64` timeout ms (unchecked only) | `bool` |
+| `atomic_wake_one` | `atomic[T]` (unchecked only) | `void` |
+| `atomic_wake_all` | `atomic[T]` (unchecked only) | `void` |
 | `join` | `Thread` | `void` |
-| `detach` | `Thread` | `void` |
+| `detach` | `Thread` | `void` (rejected inside `scope`, `E0331`) |
+| `await` | `Thread` (async task handle; same join semantics) | `void` |
+| `task_cancel` | `&mut Thread` | `bool` |
+| `task_cancelled` | none | `bool` |
+| `task_sleep_ms` | `i64` | `bool` |
+| `task_set_workers` | `i32` | `void` |
+| `thread_yield` | none | `void` |
 | `str_len` | `str` | `i64` |
 | `str_byte` | `str`, `i64` | `i32` |
 | `str_slice` | `str`, `i64`, `i64` | `str` |
@@ -162,9 +181,12 @@ Forty-four builtin functions are predeclared in the function namespace
 | `slice_len` | `&[T]` or `&mut [T]` | `i64` (dynamic element count; `E0306` for non-slice) |
 
 Their observable behavior is in §04.4, §04.10, §04.18, §03.17,
-`spec/concurrency.md`, and `spec/stdlib.md`; `join`/`detach` consume (move)
-their `Thread` argument and `chan_recv` borrows its `&mut i64` argument for the
-call (so `&mut` rules of §07.2 apply). Builtins are functions, not values:
+`spec/concurrency.md`, and `spec/stdlib.md`; `join`/`detach`/`await` consume
+(move) their `Thread` argument and `chan_recv`/`chan_try_recv`/`mutex_get`
+borrow their `&mut T` argument for the call (so `&mut` rules of §07.2 apply).
+Generic handle builtins infer `T` from the handle argument (`chan[T]`,
+`mutex[T]`, `atomic[T]`); create builtins accept an optional explicit `[T]`
+type argument and reject it on other builtins (`E0342`). Builtins are functions, not values:
 they cannot be assigned, passed, or used as expressions except as the callee
 of a `call_expr`.
 
@@ -900,24 +922,34 @@ Exact positions and messages are normative in `spec/diagnostics.md`.
 ## §03.13 M2 handle types, Send/Share, and thread typing
 
 * `chan`, `mutex`, and `atomic` are built-in type keywords and Copy value
-  handles. Copying a handle shares the underlying runtime object; operations
-  on the object are synchronized. They are allowed as locals, parameters,
-  returns, and Copy scalar fields/payloads like `str` (subject to field scalar
-  restrictions), and as `spawn` arguments. They have no user-visible layout or
+  handles; `chan[T]` / `atomic[T]` default to `T = i64` when written bare and
+  `mutex[T]` adds a payload to the plain payload-less `mutex`. Copying a handle
+  shares the underlying runtime object; operations on the object are
+  synchronized. They are allowed as locals, parameters, returns, and Copy
+  scalar fields/payloads like `str` (subject to field scalar restrictions),
+  and as `spawn` arguments. They have no user-visible layout or
   arithmetic/equality operators.
+* **Generic payload bounds (§10.6):** `chan[T]` and `mutex[T]` require `T` to
+  be Send and reject `Thread`, references, `void`, and any type containing a
+  `drop` destructor (`E0332`/`E0343`/`E0327`/`E0319`/`E0349`). `atomic[T]`
+  requires `T` to be `bool`, `i32`, `i64`, `u32`, or `u64` (`E0343`). Payload
+  type arguments are cached/interned with the type table (no new syntax
+  beyond the existing `type_args` after a type); `chan[i64]` and `atomic[i64]`
+  are canonical with their bare forms.
 * `Thread` is a predeclared type name in the type namespace. It is move-only,
   may be used as a local, parameter, or return type (not a struct field/enum
   payload, `E0343`), is consumed by `join`/`detach`, cannot be copied, cannot
   be discarded as an expression statement (`E0331`), and is not Send.
-* **Send/Share rules:** Send types are `bool`, integers, `str`, `chan`,
-  `mutex`, `atomic`, arrays of Send elements, and structs/enums whose
+* **Send/Share rules:** Send types are `bool`, integers, `f32`/`f64`, `str`,
+  `chan[T]`, `mutex[T]`, `atomic[T]`, arrays of Send elements, and
+  structs/enums whose
   fields/payloads are recursively Send (coinductive for recursive aggregate
   cycles: a recursive aggregate is Send iff every field/payload reachable in
   its cycle is Send, so `List`/`Node` with only scalar/`str` payloads are
   Send while a recursive aggregate containing `buf`, `Thread`, or a reference
   is not). `Thread`, `buf`, and reference types
-  `&T`/`&mut T` are not Send. `chan`, `mutex`,
-  and `atomic` are Share; mutable module `global` cells (§06.14) are safe to
+  `&T`/`&mut T` are not Send. `chan`/`chan[T]`, `mutex`/`mutex[T]`, and
+  `atomic`/`atomic[T]` are Share; mutable module `global` cells (§06.14) are safe to
   access from any thread: scalar atoms (`bool`/integers/`f32`/`f64`) use
   sequentially consistent loads/stores, non-scalar values copy under a
   process-wide runtime lock (compound/field steps are not atomic RMW), and
@@ -936,6 +968,23 @@ Exact positions and messages are normative in `spec/diagnostics.md`.
 * Builtins with a `&mut` parameter (`chan_recv`) use the §07.2 borrow rules
   and `E0306`/`E0402`/`E0405` diagnostics exactly like user reference
   parameters; the borrow ends when the call completes.
+* Async tasks use the same `Thread` handle type: `async f(args...)` returns a
+  move-only `Thread` scheduled on the M:N task executor (§10.10); `await`
+  blocks/consumes it like `join`; `task_cancel(&mut t)` requests cooperative
+  cancellation (pending tasks are skipped; running tasks observe
+  `task_cancelled()` or cancellation-aware `task_sleep_ms`). Bare `Thread`
+  expression statements remain `E0331`.
+* Channel select (`select { ... }`) actions require `chan_recv(c, &mut v)`,
+  `chan_send(c, v)`, `chan_closed(c)`, or `default`; at most one `default`
+  (`E0372` otherwise). `chan_closed` is only valid as a select action.
+  `select`/`scope` are statements; `scope` (`E0331` on `detach` inside it)
+  auto-joins scoped `spawn` handles on scope exit and permits
+  `&T`/`&mut T` arguments to enclosing locals when `T` is Share and the
+  borrow targets a local declared outside the scope (`E0332`/`E0331`).
+* Atomic ordering strings are compile-time string literals validated per
+  operation (§10.7): invalid/unknown or disallowed orderings are `E0373` at
+  the string literal. `atomic_wait`/`atomic_wake_*` are allowed only inside
+  `unchecked` (`E0350`).
 * Trying to use `Thread` as a `extern` signature type is `E0330` (§11.2).
 
 ## §03.14 M2 FFI signature typing
@@ -1015,7 +1064,11 @@ monomorphization**:
   instantiation. Using a generic type without arguments, supplying the wrong
   number of arguments, or supplying arguments to a non-generic type/function
   is `E0342` at the type/callee name.
-* `Thread` and `buf` take no type arguments (`E0342` if given). Type
+* `Thread` and `buf` take no type arguments (`E0342` if given); `chan[T]`,
+  `mutex[T]`, and `atomic[T]` take exactly one payload type argument and any
+  other builtin type rejects type arguments (`E0342`). Generic handle
+  instances are interned in the type table by `(kind, payload TypeId)` and
+  monomorphized as part of the type table/interface descriptor. Type
   parameter names in a generic definition are ordinary identifiers in type
   positions; an unmatched identifier is `E0303`.
 * Instantiation recursively substitutes type arguments and interns a unique

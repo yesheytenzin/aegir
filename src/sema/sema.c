@@ -72,12 +72,46 @@ const BuiltinSig SEMA_BUILTINS[BI_COUNT] = {
                               {TID_I64, false, false},
                               {TID_I64, false, false},
                               {TID_I64, false, false}}, TID_I64},
-    {"slice_len", 9, 1, {{TID_STR, false, false}}, TID_I64}
+    {"slice_len", 9, 1, {{TID_STR, false, false}}, TID_I64},
+    {"chan_try_send", 13, 2, {{TID_CHAN, false, false},
+                              {TID_I64, false, false}}, TID_BOOL},
+    {"chan_try_recv", 13, 2, {{TID_CHAN, false, false},
+                              {TID_I64, true, true}}, TID_BOOL},
+    {"chan_is_closed", 14, 1, {{TID_CHAN, false, false}}, TID_BOOL},
+    {"mutex_get", 9, 2, {{TID_MUTEX, false, false},
+                         {TID_I64, true, true}}, TID_VOID},
+    {"mutex_swap", 10, 2, {{TID_MUTEX, false, false},
+                           {TID_I64, false, false}}, TID_I64},
+    {"atomic_load_ord", 15, 2, {{TID_ATOMIC, false, false},
+                                {TID_STR, false, false}}, TID_I64},
+    {"atomic_store_ord", 16, 3, {{TID_ATOMIC, false, false},
+                                 {TID_I64, false, false},
+                                 {TID_STR, false, false}}, TID_VOID},
+    {"atomic_add_ord", 14, 3, {{TID_ATOMIC, false, false},
+                               {TID_I64, false, false},
+                               {TID_STR, false, false}}, TID_I64},
+    {"atomic_cas_ord", 14, 4, {{TID_ATOMIC, false, false},
+                               {TID_I64, false, false},
+                               {TID_I64, false, false},
+                               {TID_STR, false, false}}, TID_I64},
+    {"atomic_fence_ord", 16, 1, {{TID_STR, false, false}}, TID_VOID},
+    {"atomic_wait", 11, 3, {{TID_ATOMIC, false, false},
+                            {TID_I64, false, false},
+                            {TID_I64, false, false}}, TID_BOOL},
+    {"atomic_wake_one", 15, 1, {{TID_ATOMIC, false, false}}, TID_VOID},
+    {"atomic_wake_all", 15, 1, {{TID_ATOMIC, false, false}}, TID_VOID},
+    {"await", 5, 1, {{TID_THREAD, false, false}}, TID_VOID},
+    {"task_cancel", 11, 1, {{TID_THREAD, true, true}}, TID_BOOL},
+    {"task_cancelled", 14, 0, {{0, false, false}}, TID_BOOL},
+    {"task_sleep_ms", 13, 1, {{TID_I64, false, false}}, TID_BOOL},
+    {"task_set_workers", 16, 1, {{TID_I32, false, false}}, TID_VOID},
+    {"thread_yield", 12, 0, {{0, false, false}}, TID_VOID}
 };
 
 #define SEMA_MAX_SCOPES 260u
 #define SEMA_MAX_LOOPS 260u
 #define SEMA_MAX_DEFERS 260u
+#define SEMA_MAX_THREAD_SCOPES 64u
 #define SEMA_MAX_AGG 16u
 #define SEMA_MAX_VARIANTS 64u
 
@@ -180,6 +214,9 @@ typedef struct Sema {
         size_t loop_watermark;
     } defers[SEMA_MAX_DEFERS];
     size_t defer_top;
+    size_t thread_scope_top;
+    size_t scope_cutoff[SEMA_MAX_THREAD_SCOPES];
+    uint32_t scope_borrow_depth[SEMA_MAX_THREAD_SCOPES];
     FunctionDecl *cur_fn;
     TypeId cur_ret;
     bool contract_mode;
@@ -751,6 +788,106 @@ static bool type_contains_ref(const Sema *s, TypeId id) {
 
 static bool type_contains_mut_ref(const Sema *s, TypeId id) {
     return type_contains_ref_any(s, id, true);
+}
+
+static bool type_is_share_id_depth(const Sema *s, TypeId id,
+                                   uint8_t *visiting) {
+    TypeKind k;
+    size_t i;
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    k = type_kind(s, id);
+    if (k == TY_THREAD || k == TY_REF_SHARED || k == TY_REF_MUT ||
+        k == TY_VOID || k == TY_BUF) {
+        return false;
+    }
+    if (k == TY_ARRAY) {
+        return type_is_share_id_depth(s, type_def(s, id)->base, visiting);
+    }
+    if (k == TY_STRUCT) {
+        const StructDecl *sd = type_def(s, id)->st;
+        if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL)) {
+            return false;
+        }
+        if (visiting[id] != 0u) {
+            return true;
+        }
+        visiting[id] = 1u;
+        for (i = 0; i < sd->nfields; i++) {
+            if (!type_is_share_id_depth(s, sd->fields[i].type.resolved,
+                                        visiting)) {
+                visiting[id] = 0u;
+                return false;
+            }
+        }
+        visiting[id] = 0u;
+        return true;
+    }
+    if (k == TY_ENUM) {
+        const EnumDecl *ed = type_def(s, id)->en;
+        if (ed == NULL || (ed->nvariants > 0 && ed->variants == NULL)) {
+            return false;
+        }
+        if (visiting[id] != 0u) {
+            return true;
+        }
+        visiting[id] = 1u;
+        for (i = 0; i < ed->nvariants; i++) {
+            size_t pi;
+            if (ed->variants[i].npayload > 0 &&
+                ed->variants[i].payload == NULL) {
+                visiting[id] = 0u;
+                return false;
+            }
+            for (pi = 0; pi < ed->variants[i].npayload; pi++) {
+                if (!type_is_share_id_depth(
+                        s, ed->variants[i].payload[pi].resolved,
+                        visiting)) {
+                    visiting[id] = 0u;
+                    return false;
+                }
+            }
+        }
+        visiting[id] = 0u;
+        return true;
+    }
+    return typekind_is_copy_value(k);
+}
+
+static bool type_is_share_id(const Sema *s, TypeId id) {
+    uint8_t *visiting;
+    bool ok;
+    if (s == NULL || s->prog == NULL ||
+        (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    visiting = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
+    if (visiting == NULL) {
+        internal_error_fatal("out of memory checking Share type");
+    }
+    ok = type_is_share_id_depth(s, id, visiting);
+    free(visiting);
+    return ok;
+}
+
+static TypeId handle_payload_type(const Sema *s, TypeId id) {
+    const TypeDef *td;
+    if (id == TID_CHAN || id == TID_ATOMIC) {
+        return TID_I64;
+    }
+    if (id == TID_MUTEX || (size_t)id >= s->prog->ntypes) {
+        return TID_INVALID;
+    }
+    td = &s->prog->types[id];
+    if (td->kind == TY_CHAN || td->kind == TY_ATOMIC || td->kind == TY_MUTEX) {
+        return td->base;
+    }
+    return TID_INVALID;
+}
+
+static bool type_is_handle_kind(TypeKind k) {
+    return k == TY_CHAN || k == TY_MUTEX || k == TY_ATOMIC;
 }
 
 static bool type_is_result_enum(const Sema *s, TypeId id, TypeId *ok_out,
@@ -1350,6 +1487,8 @@ static Expr *clone_expr(Sema *s, const Expr *in) {
         e->u.spawn.callee = in->u.spawn.callee;
         e->u.spawn.nargs = in->u.spawn.nargs;
         e->u.spawn.kw_offset = in->u.spawn.kw_offset;
+        e->u.spawn.is_async = in->u.spawn.is_async;
+        e->u.spawn.is_scoped = in->u.spawn.is_scoped;
         if (in->u.spawn.nargs > 0) {
             e->u.spawn.args = (Expr **)arena_alloc(
                 s->arena, in->u.spawn.nargs * sizeof(Expr *));
@@ -1605,6 +1744,31 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
         st->u.try_s.catch_name_offset = in->u.try_s.catch_name_offset;
         st->u.try_s.catch_slot = UINT32_MAX;
         break;
+    case ST_SCOPE:
+        st->u.scope_s.body = clone_stmt(s, in->u.scope_s.body);
+        break;
+    case ST_SELECT: {
+        size_t ai;
+        st->u.select_s.narms = in->u.select_s.narms;
+        st->u.select_s.kw_offset = in->u.select_s.kw_offset;
+        st->u.select_s.rbrace_offset = in->u.select_s.rbrace_offset;
+        if (in->u.select_s.narms > 0) {
+            st->u.select_s.arms = (SelectArm *)arena_alloc(
+                s->arena, in->u.select_s.narms * sizeof(SelectArm));
+            for (ai = 0; ai < in->u.select_s.narms; ai++) {
+                const SelectArm *ia = &in->u.select_s.arms[ai];
+                SelectArm *oa = &st->u.select_s.arms[ai];
+                memset(oa, 0, sizeof(*oa));
+                oa->kind = ia->kind;
+                oa->span = ia->span;
+                oa->action = clone_expr(s, ia->action);
+                oa->body = clone_stmt(s, ia->body);
+                oa->chan_type = ia->chan_type;
+                oa->payload_type = ia->payload_type;
+            }
+        }
+        break;
+    }
     }
     return st;
 }
@@ -1733,6 +1897,68 @@ static TypeId intern_ptr(Sema *s, TypeId inner, bool is_mut) {
     s->prog->types[s->prog->ntypes] = td;
     return (TypeId)s->prog->ntypes++;
 }
+
+static TypeId intern_handle_type(Sema *s, TypeKind kind, TypeId payload) {
+    size_t i;
+    if (kind == TY_CHAN && payload == TID_I64) {
+        return TID_CHAN;
+    }
+    if (kind == TY_ATOMIC && payload == TID_I64) {
+        return TID_ATOMIC;
+    }
+    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
+        if (s->prog->types[i].kind == kind &&
+            s->prog->types[i].base == payload) {
+            return (TypeId)i;
+        }
+    }
+    return sema_add_type(s, kind, payload, 0, NULL, NULL);
+}
+
+static bool validate_handle_payload(Sema *s, TypeKind kind, TypeId payload,
+                                    size_t off) {
+    TypeKind pk;
+    if (payload == TID_INVALID || (size_t)payload >= s->prog->ntypes) {
+        diag_set(s->diag, E0343, off, "invalid handle payload type");
+        return false;
+    }
+    pk = type_kind(s, payload);
+    if (pk == TY_VOID) {
+        diag_set(s->diag, E0319, off, NULL);
+        return false;
+    }
+    if (pk == TY_THREAD) {
+        diag_set(s->diag, E0343, off,
+                 "Thread cannot be stored in a concurrency payload");
+        return false;
+    }
+    if (pk == TY_REF_SHARED || pk == TY_REF_MUT) {
+        diag_set(s->diag, E0327, off,
+                 "references cannot be used as concurrency payloads");
+        return false;
+    }
+    if (type_contains_drop(s, payload)) {
+        diag_set(s->diag, E0349, off,
+                 "drop types cannot be stored in concurrency payloads");
+        return false;
+    }
+    if (kind == TY_ATOMIC) {
+        if (!(payload == TID_BOOL || payload == TID_I32 ||
+              payload == TID_I64 || payload == TID_U32 ||
+              payload == TID_U64)) {
+            diag_set(s->diag, E0343, off,
+                     "atomic payload must be bool or an integer type");
+            return false;
+        }
+        return true;
+    }
+    if (!type_is_send_id(s, payload)) {
+        diag_set(s->diag, E0332, off, NULL);
+        return false;
+    }
+    return true;
+}
+
 
 static bool resolve_type(Sema *s, TypeRef *tr, bool allow_ref);
 
@@ -3685,6 +3911,16 @@ static void walk_global_stmt(GlobalWalk *gw, Stmt *st) {
         break;
     case ST_GOTO:
         break;
+    case ST_SCOPE:
+        walk_global_stmt(gw, st->u.scope_s.body);
+        break;
+    case ST_SELECT:
+        for (i = 0; i < st->u.select_s.narms; i++) {
+            SelectArm *arm = &st->u.select_s.arms[i];
+            walk_global_expr(gw, arm->action);
+            walk_global_stmt(gw, arm->body);
+        }
+        break;
     }
 }
 
@@ -4459,6 +4695,13 @@ static void add_lexical_borrow(Sema *s, uint32_t slot, bool is_mut) {
     add_lexical_borrow_at(s, slot, is_mut, (uint32_t)s->scope_count);
 }
 
+static void add_scoped_borrow(Sema *s, uint32_t slot, bool is_mut,
+                              uint32_t depth) {
+    (void)add_borrow(s, slot, is_mut, false);
+    s->borrows[s->nborrows - 1].is_lexical = true;
+    s->borrows[s->nborrows - 1].scope_depth = depth;
+}
+
 static void remove_borrow_id(Sema *s, uint32_t id) {
     size_t i;
     for (i = 0; i < s->nborrows; i++) {
@@ -4864,6 +5107,30 @@ static bool resolve_base_type(Sema *s, TypeRef *tr, bool allow_ref,
         TypeId id = (TypeId)tr->builtin;
         if ((size_t)id > (size_t)TID_BUF) {
             internal_error_fatal("invalid builtin type kind");
+        }
+        if (tr->ntype_args > 0) {
+            TypeKind hk = (TypeKind)tr->builtin;
+            TypeId payload;
+            if (hk != TY_CHAN && hk != TY_MUTEX && hk != TY_ATOMIC) {
+                diag_set(s->diag, E0342, tr->base_span.offset,
+                         "builtin type takes no type arguments");
+                return false;
+            }
+            if (tr->ntype_args != 1) {
+                diag_set(s->diag, E0342, tr->base_span.offset,
+                         "wrong number of type arguments");
+                return false;
+            }
+            if (!resolve_type(s, &tr->type_args[0], false)) {
+                return false;
+            }
+            payload = tr->type_args[0].resolved;
+            if (!validate_handle_payload(s, hk, payload,
+                                         tr->type_args[0].span.offset)) {
+                return false;
+            }
+            *out = intern_handle_type(s, hk, payload);
+            return true;
         }
         *out = id;
         return true;
@@ -5686,6 +5953,367 @@ static bool synth_logical_chain(Sema *s, Expr *e, SType *out) {
     return true;
 }
 
+static bool synth_handle_arg(Sema *s, Expr *arg, TypeKind want,
+                             TypeId *out_h, TypeId *out_t) {
+    SType st;
+    if (!synth(s, arg, &st)) {
+        return false;
+    }
+    if (st.kind != SK_REAL || type_kind(s, st.type) != want ||
+        !type_is_handle_kind(type_kind(s, st.type))) {
+        diag_set(s->diag, E0306, arg->span.offset,
+                 "argument must be a concurrency handle of the expected kind");
+        return false;
+    }
+    *out_h = st.type;
+    *out_t = handle_payload_type(s, st.type);
+    return true;
+}
+
+static bool finish_generic_builtin(Sema *s, Expr *e, BuiltinId bid,
+                                   TypeId h, TypeId aux, TypeId ret,
+                                   SType *out) {
+    (void)s;
+    e->call_is_builtin = true;
+    e->call_target = (uint32_t)bid;
+    e->call_type_id = (uint32_t)h;
+    e->call_aux_type_id = (uint32_t)aux;
+    set_real(e, ret);
+    *out = make_real(ret);
+    return true;
+}
+
+static int atomic_ordering_code(Sema *s, Expr *arg, unsigned allowed) {
+    Expr *root = unwrap_group_expr(arg);
+    const uint8_t *d;
+    size_t n;
+    int code = -1;
+    if (root == NULL || root->kind != EX_STR) {
+        diag_set(s->diag, E0373, arg->span.offset,
+                 "atomic ordering must be a string literal");
+        return -1;
+    }
+    d = root->u.str_lit.data;
+    n = root->u.str_lit.len;
+    if (n == 7 && d != NULL) {
+        if (memcmp(d, "relaxed", 7) == 0) code = 0;
+        else if (memcmp(d, "acquire", 7) == 0) code = 1;
+        else if (memcmp(d, "release", 7) == 0) code = 2;
+        else if (memcmp(d, "acq_rel", 7) == 0) code = 3;
+        else if (memcmp(d, "seq_cst", 7) == 0) code = 4;
+    }
+    if (code < 0) {
+        diag_set(s->diag, E0373, arg->span.offset,
+                 "unknown atomic memory ordering");
+        return -1;
+    }
+    if ((allowed & (1u << (unsigned)code)) == 0u) {
+        diag_set(s->diag, E0373, arg->span.offset,
+                 "memory ordering is not allowed for this atomic operation");
+        return -1;
+    }
+    if (!check_expr(s, arg, TID_STR, E0306, SIZE_MAX)) {
+        return -1;
+    }
+    return code;
+}
+
+static int synth_handle_builtin(Sema *s, Expr *e, SType *out) {
+    BuiltinId bid;
+    TypeId h = TID_INVALID;
+    TypeId t = TID_INVALID;
+    TypeId ret = TID_VOID;
+    TypeId aux = 0;
+    if (!builtin_lookup(e->u.call.callee, &bid)) {
+        return -1;
+    }
+    switch (bid) {
+    case BI_CHAN_CREATE:
+    case BI_MUTEX_CREATE:
+    case BI_ATOMIC_CREATE: {
+        TypeKind hk = bid == BI_CHAN_CREATE ? TY_CHAN :
+                      bid == BI_MUTEX_CREATE ? TY_MUTEX : TY_ATOMIC;
+        if (e->u.call.ntype_args > 1) {
+            diag_set(s->diag, E0342, e->u.call.callee.offset,
+                     "wrong number of type arguments");
+            return 0;
+        }
+        if (e->u.call.ntype_args == 1) {
+            if (!resolve_type(s, &e->u.call.type_args[0], false)) {
+                return 0;
+            }
+            t = e->u.call.type_args[0].resolved;
+            if (!validate_handle_payload(s, hk, t,
+                                         e->u.call.type_args[0].span.offset)) {
+                return 0;
+            }
+            h = intern_handle_type(s, hk, t);
+        } else if (bid == BI_CHAN_CREATE) {
+            t = TID_I64;
+            h = TID_CHAN;
+        } else if (bid == BI_ATOMIC_CREATE) {
+            t = TID_I64;
+            h = TID_ATOMIC;
+        } else {
+            h = TID_MUTEX;
+        }
+        {
+            size_t wantn = (bid == BI_MUTEX_CREATE && h == TID_MUTEX) ? 0u : 1u;
+            if (e->u.call.nargs != wantn) {
+                diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+                return 0;
+            }
+            if (wantn == 1) {
+                if (bid == BI_CHAN_CREATE) {
+                    if (!check_expr(s, e->u.call.args[0], TID_I32, E0306,
+                                    SIZE_MAX)) {
+                        return 0;
+                    }
+                } else if (!check_expr(s, e->u.call.args[0], t, E0306,
+                                       SIZE_MAX)) {
+                    return 0;
+                }
+            }
+        }
+        ret = h;
+        if (!finish_generic_builtin(s, e, bid, h, 0, ret, out)) {
+            return 0;
+        }
+        return 1;
+    }
+    case BI_CHAN_SEND:
+    case BI_CHAN_RECV:
+    case BI_CHAN_CLOSE:
+    case BI_CHAN_TRY_SEND:
+    case BI_CHAN_TRY_RECV:
+    case BI_CHAN_IS_CLOSED: {
+        size_t wantn = (bid == BI_CHAN_CLOSE || bid == BI_CHAN_IS_CLOSED) ? 1u
+                       : 2u;
+        if (e->u.call.ntype_args > 0) {
+            diag_set(s->diag, E0342, e->u.call.callee.offset,
+                     "function is not generic");
+            return 0;
+        }
+        if (e->u.call.nargs != wantn) {
+            diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+            return 0;
+        }
+        if (!synth_handle_arg(s, e->u.call.args[0], TY_CHAN, &h, &t)) {
+            return 0;
+        }
+        if (bid == BI_CHAN_SEND || bid == BI_CHAN_TRY_SEND) {
+            if (!check_expr(s, e->u.call.args[1], t, E0306, SIZE_MAX)) {
+                return 0;
+            }
+        } else if (bid == BI_CHAN_RECV || bid == BI_CHAN_TRY_RECV) {
+            TypeId ref_ty = intern_ref(s, t, true);
+            if (!check_expr(s, e->u.call.args[1], ref_ty, E0306, SIZE_MAX)) {
+                return 0;
+            }
+        }
+        ret = (bid == BI_CHAN_CLOSE) ? TID_VOID : TID_BOOL;
+        if (!finish_generic_builtin(s, e, bid, h, 0, ret, out)) {
+            return 0;
+        }
+        return 1;
+    }
+    case BI_MUTEX_LOCK:
+    case BI_MUTEX_UNLOCK: {
+        if (e->u.call.ntype_args > 0) {
+            diag_set(s->diag, E0342, e->u.call.callee.offset,
+                     "function is not generic");
+            return 0;
+        }
+        if (e->u.call.nargs != 1) {
+            diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+            return 0;
+        }
+        if (!synth_handle_arg(s, e->u.call.args[0], TY_MUTEX, &h, &t)) {
+            return 0;
+        }
+        ret = TID_VOID;
+        if (!finish_generic_builtin(s, e, bid, h, 0, ret, out)) {
+            return 0;
+        }
+        return 1;
+    }
+    case BI_MUTEX_GET:
+    case BI_MUTEX_SWAP: {
+        if (e->u.call.ntype_args > 0) {
+            diag_set(s->diag, E0342, e->u.call.callee.offset,
+                     "function is not generic");
+            return 0;
+        }
+        if (e->u.call.nargs != 2) {
+            diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+            return 0;
+        }
+        if (!synth_handle_arg(s, e->u.call.args[0], TY_MUTEX, &h, &t)) {
+            return 0;
+        }
+        if (t == TID_INVALID) {
+            diag_set(s->diag, E0306, e->u.call.args[0]->span.offset,
+                     "operation requires a payload mutex[T] handle");
+            return 0;
+        }
+        if (bid == BI_MUTEX_GET) {
+            TypeId ref_ty;
+            if (!type_is_copy_id(s, t)) {
+                diag_set(s->diag, E0343, e->u.call.callee.offset,
+                         "mutex_get requires a Copy payload type");
+                return 0;
+            }
+            ref_ty = intern_ref(s, t, true);
+            if (!check_expr(s, e->u.call.args[1], ref_ty, E0306, SIZE_MAX)) {
+                return 0;
+            }
+            ret = TID_VOID;
+        } else {
+            if (!check_expr(s, e->u.call.args[1], t, E0306, SIZE_MAX)) {
+                return 0;
+            }
+            ret = t;
+        }
+        if (!finish_generic_builtin(s, e, bid, h, 0, ret, out)) {
+            return 0;
+        }
+        return 1;
+    }
+    case BI_ATOMIC_LOAD:
+    case BI_ATOMIC_STORE:
+    case BI_ATOMIC_ADD:
+    case BI_ATOMIC_CAS:
+    case BI_ATOMIC_LOAD_ORD:
+    case BI_ATOMIC_STORE_ORD:
+    case BI_ATOMIC_ADD_ORD:
+    case BI_ATOMIC_CAS_ORD:
+    case BI_ATOMIC_FENCE_ORD:
+    case BI_ATOMIC_WAIT:
+    case BI_ATOMIC_WAKE_ONE:
+    case BI_ATOMIC_WAKE_ALL: {
+        bool ordered = bid == BI_ATOMIC_LOAD_ORD ||
+                       bid == BI_ATOMIC_STORE_ORD ||
+                       bid == BI_ATOMIC_ADD_ORD ||
+                       bid == BI_ATOMIC_CAS_ORD ||
+                       bid == BI_ATOMIC_FENCE_ORD;
+        size_t wantn;
+        if (e->u.call.ntype_args > 0) {
+            diag_set(s->diag, E0342, e->u.call.callee.offset,
+                     "function is not generic");
+            return 0;
+        }
+        if (bid == BI_ATOMIC_FENCE_ORD) {
+            if (e->u.call.nargs != 1) {
+                diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+                return 0;
+            }
+            aux = (TypeId)atomic_ordering_code(
+                s, e->u.call.args[0],
+                (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4));
+            if ((int)aux < 0) {
+                return 0;
+            }
+            ret = TID_VOID;
+            if (!finish_generic_builtin(s, e, bid, 0, aux, ret, out)) {
+                return 0;
+            }
+            return 1;
+        }
+        if (bid == BI_ATOMIC_WAIT || bid == BI_ATOMIC_WAKE_ONE ||
+            bid == BI_ATOMIC_WAKE_ALL) {
+            if (s->unchecked_depth == 0) {
+                diag_set(s->diag, E0350, e->u.call.callee.offset,
+                         "atomic wait/wake is only allowed inside an unchecked boundary");
+                return 0;
+            }
+        }
+        if (bid == BI_ATOMIC_LOAD || bid == BI_ATOMIC_LOAD_ORD ||
+            bid == BI_ATOMIC_WAKE_ONE || bid == BI_ATOMIC_WAKE_ALL) {
+            wantn = (bid == BI_ATOMIC_LOAD_ORD) ? 2u : 1u;
+        } else if (bid == BI_ATOMIC_STORE || bid == BI_ATOMIC_ADD ||
+                   bid == BI_ATOMIC_STORE_ORD || bid == BI_ATOMIC_ADD_ORD) {
+            wantn = ordered ? 3u : 2u;
+        } else if (bid == BI_ATOMIC_WAIT) {
+            wantn = 3u;
+        } else {
+            wantn = ordered ? 4u : 3u;
+        }
+        if (e->u.call.nargs != wantn) {
+            diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+            return 0;
+        }
+        if (!synth_handle_arg(s, e->u.call.args[0], TY_ATOMIC, &h, &t)) {
+            return 0;
+        }
+        if (bid == BI_ATOMIC_LOAD || bid == BI_ATOMIC_LOAD_ORD ||
+            bid == BI_ATOMIC_WAKE_ONE || bid == BI_ATOMIC_WAKE_ALL) {
+            ret = (bid == BI_ATOMIC_LOAD || bid == BI_ATOMIC_LOAD_ORD)
+                      ? t : TID_VOID;
+        } else if (bid == BI_ATOMIC_STORE ||
+                   bid == BI_ATOMIC_STORE_ORD) {
+            if (!check_expr(s, e->u.call.args[1], t, E0306, SIZE_MAX)) {
+                return 0;
+            }
+            ret = TID_VOID;
+        } else if (bid == BI_ATOMIC_ADD || bid == BI_ATOMIC_ADD_ORD) {
+            if (t == TID_BOOL) {
+                diag_set(s->diag, E0343, e->u.call.callee.offset,
+                         "atomic_add requires an integer payload type");
+                return 0;
+            }
+            if (!check_expr(s, e->u.call.args[1], t, E0306, SIZE_MAX)) {
+                return 0;
+            }
+            ret = t;
+        } else if (bid == BI_ATOMIC_CAS || bid == BI_ATOMIC_CAS_ORD) {
+            if (!check_expr(s, e->u.call.args[1], t, E0306, SIZE_MAX) ||
+                !check_expr(s, e->u.call.args[2], t, E0306, SIZE_MAX)) {
+                return 0;
+            }
+            ret = t;
+        } else {
+            if (!check_expr(s, e->u.call.args[1], t, E0306, SIZE_MAX) ||
+                !check_expr(s, e->u.call.args[2], TID_I64, E0306, SIZE_MAX)) {
+                return 0;
+            }
+            ret = TID_BOOL;
+        }
+        if (ordered) {
+            unsigned allowed = 0;
+            size_t ord_arg;
+            if (bid == BI_ATOMIC_LOAD_ORD ||
+                bid == BI_ATOMIC_STORE_ORD) {
+                ord_arg = e->u.call.nargs - 1u;
+            } else {
+                ord_arg = e->u.call.nargs - 1u;
+            }
+            if (bid == BI_ATOMIC_LOAD_ORD) {
+                allowed = (1u << 0) | (1u << 1) | (1u << 4);
+            } else if (bid == BI_ATOMIC_STORE_ORD) {
+                allowed = (1u << 0) | (1u << 2) | (1u << 4);
+            } else {
+                allowed = (1u << 0) | (1u << 1) | (1u << 2) |
+                          (1u << 3) | (1u << 4);
+            }
+            {
+                int code = atomic_ordering_code(
+                    s, e->u.call.args[ord_arg], allowed);
+                if (code < 0) {
+                    return 0;
+                }
+                aux = (TypeId)code;
+            }
+        }
+        if (!finish_generic_builtin(s, e, bid, h, aux, ret, out)) {
+            return 0;
+        }
+        return 1;
+    }
+    default:
+        return -1;
+    }
+}
+
 static bool synth_call(Sema *s, Expr *e, SType *out) {
     BuiltinId bid = BI_COUNT;
     bool is_builtin;
@@ -5735,6 +6363,18 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
         fn = target;
         is_builtin = false;
         from_fn_param = true;
+    }
+    if (!from_fn_param) {
+        int gh = synth_handle_builtin(s, e, out);
+        if (gh >= 0) {
+            return gh != 0;
+        }
+        if (s->thread_scope_top > 0 &&
+            ident_eq_cstr(e->u.call.callee, "detach", 6)) {
+            diag_set(s->diag, E0331, e->u.call.callee.offset,
+                     "cannot detach a thread inside a scope");
+            return false;
+        }
     }
     if (!from_fn_param &&
         (ident_eq_cstr(e->u.call.callee, "slot_load", 9) ||
@@ -7020,9 +7660,50 @@ static bool synth_spawn(Sema *s, Expr *e, SType *out) {
         diag_set(s->diag, E0305, e->u.spawn.callee.offset, NULL);
         return false;
     }
+    e->u.spawn.is_scoped = false;
+    if (!e->u.spawn.is_async && s->thread_scope_top > 0) {
+        e->u.spawn.is_scoped = true;
+    }
     for (i = 0; i < fn->nparams; i++) {
         TypeId want = fn->params[i].type.resolved;
         Expr *arg = e->u.spawn.args[i];
+        if (e->u.spawn.is_scoped && type_is_ref_id(s, want)) {
+            Expr *root = unwrap_group_expr(arg);
+            ScopeEntry *ent;
+            TypeId pointee;
+            uint32_t depth;
+            if (root == NULL || root->kind != EX_BORROW ||
+                root->u.borrow.operand == NULL ||
+                root->u.borrow.operand->kind != EX_VAR) {
+                diag_set(s->diag, E0332, arg->span.offset,
+                         "scoped spawn reference argument must borrow an enclosing local");
+                return false;
+            }
+            ent = lookup_scope_value(s, root->u.borrow.operand->u.var.name);
+            if (ent == NULL || ent->cd != NULL || s->thread_scope_top == 0 ||
+                (size_t)ent->slot >=
+                    s->scope_cutoff[s->thread_scope_top - 1]) {
+                diag_set(s->diag, E0331, arg->span.offset,
+                         "scoped spawn may only borrow locals declared outside the scope");
+                return false;
+            }
+            pointee = type_def(s, want)->base;
+            if (ent->type != pointee) {
+                return report_mismatch(s, arg, E0306, SIZE_MAX);
+            }
+            if (!type_is_share_id(s, pointee)) {
+                diag_set(s->diag, E0332, arg->span.offset,
+                         "scoped borrow target is not Share");
+                return false;
+            }
+            if (!check_expr(s, arg, want, E0306, SIZE_MAX)) {
+                return false;
+            }
+            depth = s->scope_borrow_depth[s->thread_scope_top - 1];
+            add_scoped_borrow(s, ent->slot,
+                              type_is_ref_mut_id(s, want), depth);
+            continue;
+        }
         if (!type_is_send_id(s, want)) {
             diag_set(s->diag, E0332, arg->span.offset, NULL);
             return false;
@@ -8081,6 +8762,19 @@ static bool guarantees_return(const Stmt *st) {
     case ST_TRY:
         return guarantees_return(st->u.try_s.body) &&
                guarantees_return(st->u.try_s.catch_body);
+    case ST_SCOPE:
+        return guarantees_return(st->u.scope_s.body);
+    case ST_SELECT: {
+        if (st->u.select_s.narms == 0) {
+            return false;
+        }
+        for (i = 0; i < st->u.select_s.narms; i++) {
+            if (!guarantees_return(st->u.select_s.arms[i].body)) {
+                return false;
+            }
+        }
+        return true;
+    }
     default:
         return false;
     }
@@ -10240,6 +10934,130 @@ static bool check_defer(Sema *s, Stmt *st) {
     return ok;
 }
 
+static bool check_select_stmt(Sema *s, Stmt *st) {
+    size_t i;
+    size_t pre_len;
+    uint8_t *base_snap;
+    uint8_t *pre_snap;
+    uint8_t *accum;
+    bool seen_default = false;
+    if (st->u.select_s.narms == 0) {
+        diag_set(s->diag, E0372, st->u.select_s.kw_offset,
+                 "select requires at least one arm");
+        return false;
+    }
+    st->u.select_s.index_slot = alloc_slot(s, TID_I64);
+    for (i = 0; i < st->u.select_s.narms; i++) {
+        SelectArm *arm = &st->u.select_s.arms[i];
+        Expr *act = arm->action;
+        Expr *arg0 = NULL;
+        TypeId h = TID_INVALID;
+        TypeId t = TID_INVALID;
+        if (act == NULL) {
+            internal_error_fatal("missing select arm action");
+        }
+        if (act->kind == EX_VAR &&
+            ident_eq_cstr(act->u.var.name, "default", 7)) {
+            if (seen_default) {
+                diag_set(s->diag, E0372, act->span.offset,
+                         "duplicate default arm in select");
+                return false;
+            }
+            seen_default = true;
+            arm->kind = SELECT_DEFAULT;
+            arm->chan_type = TID_INVALID;
+            arm->payload_type = TID_INVALID;
+            set_real(act, TID_VOID);
+        } else if (act->kind == EX_CALL &&
+                   act->u.call.ntype_args == 0 &&
+                   (ident_eq_cstr(act->u.call.callee, "chan_recv", 9) ||
+                    ident_eq_cstr(act->u.call.callee, "chan_send", 9) ||
+                    ident_eq_cstr(act->u.call.callee, "chan_closed", 11))) {
+            bool is_recv = ident_eq_cstr(act->u.call.callee, "chan_recv", 9);
+            bool is_send = ident_eq_cstr(act->u.call.callee, "chan_send", 9);
+            size_t wantn = (is_recv || is_send) ? 2u : 1u;
+            if (act->u.call.nargs != wantn) {
+                diag_set(s->diag, E0305, act->u.call.callee.offset, NULL);
+                return false;
+            }
+            arg0 = act->u.call.args[0];
+            if (!synth_handle_arg(s, arg0, TY_CHAN, &h, &t)) {
+                if (s->diag->code == DIAG_NONE) {
+                    diag_set(s->diag, E0372, arg0->span.offset,
+                             "select arm requires a channel");
+                }
+                return false;
+            }
+            if (is_recv) {
+                TypeId ref_ty = intern_ref(s, t, true);
+                if (!check_expr(s, act->u.call.args[1], ref_ty, E0306,
+                                SIZE_MAX)) {
+                    return false;
+                }
+                arm->kind = SELECT_RECV;
+            } else if (is_send) {
+                if (!check_expr(s, act->u.call.args[1], t, E0306,
+                                SIZE_MAX)) {
+                    return false;
+                }
+                arm->kind = SELECT_SEND;
+            } else {
+                arm->kind = SELECT_CLOSED;
+            }
+            arm->chan_type = h;
+            arm->payload_type = t;
+            act->call_is_builtin = true;
+            set_real(act, TID_BOOL);
+        } else {
+            diag_set(s->diag, E0372, act->span.offset,
+                     "select arm must be chan_recv(c, &mut v), chan_send(c, v), chan_closed(c), or default");
+            return false;
+        }
+        clear_temp_borrows(s);
+    }
+    clear_temp_borrows(s);
+    pre_len = s->local_types.len;
+    base_snap = moved_snapshot(s, pre_len);
+    pre_snap = moved_snapshot(s, pre_len);
+    accum = (uint8_t *)calloc(pre_len == 0 ? 1u : pre_len, sizeof(uint8_t));
+    if (accum == NULL) {
+        free(base_snap);
+        free(pre_snap);
+        internal_error_fatal("out of memory checking select");
+    }
+    for (i = 0; i < st->u.select_s.narms; i++) {
+        SelectArm *arm = &st->u.select_s.arms[i];
+        moved_restore(s, pre_len, pre_snap);
+        if (!check_stmt(s, arm->body)) {
+            free(base_snap);
+            free(pre_snap);
+            free(accum);
+            return false;
+        }
+        {
+            size_t bi;
+            for (bi = 0; bi < pre_len; bi++) {
+                if (s->moved.items[bi]) {
+                    accum[bi] = 1u;
+                }
+            }
+        }
+    }
+    moved_restore(s, pre_len, base_snap);
+    {
+        size_t bi;
+        for (bi = 0; bi < pre_len; bi++) {
+            if (accum[bi]) {
+                s->moved.items[bi] = 1u;
+            }
+        }
+    }
+    free(base_snap);
+    free(pre_snap);
+    free(accum);
+    return true;
+}
+
 static bool check_stmt_inner(Sema *s, Stmt *st) {
     switch (st->kind) {
     case ST_BLOCK:
@@ -10675,6 +11493,24 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
         free(catch_snap);
         return true;
     }
+    case ST_SCOPE: {
+        size_t cutoff = s->local_types.len;
+        bool ok;
+        if (s->thread_scope_top >= SEMA_MAX_THREAD_SCOPES) {
+            diag_set(s->diag, E0205, st->span.offset,
+                     "scope nesting limit exceeded");
+            return false;
+        }
+        s->scope_cutoff[s->thread_scope_top] = cutoff;
+        s->scope_borrow_depth[s->thread_scope_top] =
+            (uint32_t)(s->scope_count + 1);
+        s->thread_scope_top++;
+        ok = check_stmt(s, st->u.scope_s.body);
+        s->thread_scope_top--;
+        return ok;
+    }
+    case ST_SELECT:
+        return check_select_stmt(s, st);
     case ST_EMPTY:
         return true;
     }
@@ -12927,6 +13763,20 @@ static bool effect_scan_stmt(Sema *s, const Stmt *st, bool in_cleanup,
                                 saw_throw) &&
                effect_scan_stmt(s, st->u.try_s.catch_body, in_cleanup,
                                 collect, saw_throw);
+    case ST_SCOPE:
+        return effect_scan_stmt(s, st->u.scope_s.body, in_cleanup, collect,
+                                saw_throw);
+    case ST_SELECT:
+        for (i = 0; i < st->u.select_s.narms; i++) {
+            SelectArm *arm = &st->u.select_s.arms[i];
+            if (!effect_scan_expr(s, arm->action, in_cleanup, collect,
+                                  saw_throw) ||
+                !effect_scan_stmt(s, arm->body, in_cleanup, collect,
+                                  saw_throw)) {
+                return false;
+            }
+        }
+        return true;
     }
     return true;
 }

@@ -801,3 +801,30 @@ exception statements over the prelude `Error` enum (§03.22, §02.18).
   bounds/string/allocation traps, contract traps (`R0006`–`R0009`), and
   recursion depth remain uncatchable process-aborting traps; they do not run
   pending `defer`/drop cleanup. Only explicit `throw` values are caught.
+
+## §05.20 `scope` statements
+
+`scope { ... }` is a statement whose body is a block. During evaluation,
+every `spawn f(args...)` evaluated lexically inside the body is registered
+with that scope frame (innermost scope wins); arguments may include
+`&T`/`&mut T` borrows of locals declared outside the scope when `T` is Share,
+with those borrows held by the borrow checker until the scope body exits.
+On normal exit and on any early transfer (`return`, `break`, `continue`, `?`)
+the body's drops/`defer` cleanups run first, then every still-unjoined scoped
+thread is joined in spawn order, then enclosing cleanups continue. `detach`
+inside a scope is `E0331`; borrowing a local declared inside the scope or a
+non-Share type is `E0331`/`E0332`; nesting depth > 64 is `E0205`.
+`async` tasks are not scoped. See §10.9.
+
+## §05.21 `select` statements
+
+`select { arm... }` is a statement with arms
+`chan_recv(c, &mut v) => statement`, `chan_send(c, value) => statement`,
+`chan_closed(c) => statement`, or `default => statement` (optional commas
+between arms). All non-default arm actions are evaluated once left-to-right
+before blocking; readiness and deterministic cyclic fairness use a per-program
+runtime cursor; closed-empty recv arms are not ready (use `chan_closed`),
+closed channels with buffered messages are recv-ready, send arms require an
+open channel with capacity, and `default` is selected only when no other arm
+is ready. Invalid/empty/duplicate-default arms are `E0372`; action type errors
+use `E0306`/`E0305`/`E0342`. See §10.8.

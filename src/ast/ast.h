@@ -338,6 +338,8 @@ struct Expr {
             Expr **args;
             size_t nargs;
             size_t kw_offset;
+            bool is_async;
+            bool is_scoped;
         } spawn;
         struct {
             Expr *base;
@@ -427,7 +429,9 @@ typedef enum StmtKind {
     ST_LABEL,
     ST_GOTO,
     ST_THROW,
-    ST_TRY
+    ST_TRY,
+    ST_SCOPE,
+    ST_SELECT
 } StmtKind;
 
 typedef enum PatternKind {
@@ -460,6 +464,23 @@ typedef struct MatchArm {
     uint32_t variant_index;
     uint32_t *bind_slots;
 } MatchArm;
+
+typedef enum SelectArmKind {
+    SELECT_RECV = 0,
+    SELECT_SEND,
+    SELECT_CLOSED,
+    SELECT_DEFAULT
+} SelectArmKind;
+
+typedef struct SelectArm {
+    SelectArmKind kind;
+    Span span;
+    Expr *action; /* chan_recv(c,&mut v), chan_send(c,v), chan_closed(c), default */
+    Stmt *body;
+    /* Sema annotations. */
+    TypeId chan_type;
+    TypeId payload_type;
+} SelectArm;
 
 struct Stmt {
     StmtKind kind;
@@ -594,6 +615,16 @@ struct Stmt {
             size_t catch_name_offset;
             uint32_t catch_slot;
         } try_s;
+        struct {
+            Stmt *body;
+        } scope_s;
+        struct {
+            SelectArm *arms;
+            size_t narms;
+            size_t kw_offset;
+            size_t rbrace_offset;
+            uint32_t index_slot;
+        } select_s;
     } u;
 };
 

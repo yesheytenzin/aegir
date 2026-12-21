@@ -1,0 +1,7 @@
+// test: atomic ordering spelling must be a valid string literal name
+// expect-error: E0373
+i32 main() {
+    atomic a = atomic_create(1);
+    i64 v = atomic_load_ord(a, "bogus");
+    return 0;
+}

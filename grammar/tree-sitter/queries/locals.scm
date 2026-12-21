@@ -7,6 +7,7 @@
 (defer_stmt) @local.scope
 (labeled_stmt) @local.scope
 (try_stmt) @local.scope
+(scope_stmt) @local.scope
 (match_arm) @local.scope
 (match_expr_arm) @local.scope
 (trait_decl) @local.scope

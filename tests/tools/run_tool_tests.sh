@@ -1226,6 +1226,31 @@ else
     fail slice-ir-opcodes "$(grep -E 'make_slice|slice_|ptr_|deref' "$TMP/out" | head -20)"
 fi
 
+# ---------------- concurrency extension: fmt/lint/IR/run --------
+cat > "$TMP/concfmt.agr" <<'AGR'
+struct Msg{i64 a;i64 b;}
+void bump(&mut i64 x){*x=*x+1;}
+void sendv(chan[i64] c){chan_send(c,42);}
+i32 main(){chan[Msg] cm=chan_create[Msg](1);chan_send(cm,Msg{a:1,b:2});Msg m=Msg{a:0,b:0};chan_recv(cm,&mut m);atomic[i64] a=atomic_create[i64](5);atomic_add_ord(a,2,"acq_rel");i64 x=0;scope{Thread _t=spawn bump(&mut x);}chan[i64] c=chan_create[i64](1);Thread t=async sendv(c);chan[i64] c2=chan_create[i64](1);chan_send(c2,3);i64 v=0;select{chan_recv(c2,&mut v)=>{v=v+1;}default=>{v=0;}}await(t);i64 tv=0;chan_recv(c,&mut tv);bool woke=false;unchecked "test invariant: wait on differing value returns immediately"{woke=atomic_wait(a,0,0);}print_bool(woke);print_nl();print_i64(m.a+m.b+atomic_load(a)+x+v+tv);print_nl();return 0;}
+AGR
+check_rc fmt-concurrency 0 "$LANG_BIN" fmt "$TMP/concfmt.agr"
+cp "$TMP/concfmt.agr" "$TMP/concfmt1.agr"
+check_rc fmt-concurrency-idempotent 0 "$LANG_BIN" fmt "$TMP/concfmt.agr"
+if cmp -s "$TMP/concfmt.agr" "$TMP/concfmt1.agr" &&    grep -q 'chan\[Msg\] cm' "$TMP/concfmt.agr" &&    grep -q 'select {' "$TMP/concfmt.agr" &&    grep -q 'scope {' "$TMP/concfmt.agr" &&    grep -q 'async sendv' "$TMP/concfmt.agr" &&    "$LANG_BIN" fmt --check "$TMP/concfmt.agr" >/dev/null 2>&1; then
+    pass fmt-concurrency-roundtrip
+else
+    fail fmt-concurrency-roundtrip "$(cat "$TMP/concfmt.agr")"
+fi
+check_rc lint-concurrency 0 "$LANG_BIN" lint "$TMP/concfmt.agr"
+check_rc concurrency-ir 0 "$LANG_BIN" build --emit=ir --no-cache "$TMP/concfmt.agr"
+if grep -q 'scope_enter' "$TMP/out" && grep -q 'select_begin' "$TMP/out" && grep -q 'spawn' "$TMP/out"; then
+    pass concurrency-ir-opcodes
+else
+    fail concurrency-ir-opcodes
+fi
+check_rc run-concurrency 0 "$LANG_BIN" run "$TMP/concfmt.agr"
+if printf 'true\n57\n' | cmp -s - "$TMP/out"; then pass concurrency-run-output; else fail concurrency-run-output "$(cat "$TMP/out")"; fi
+
 # ---------------- doc ----------------
 check_rc doc-check 0 "$LANG_BIN" doc --check
 check_rc doc-json 0 "$LANG_BIN" doc --check --json

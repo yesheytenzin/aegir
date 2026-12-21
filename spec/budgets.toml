@@ -252,7 +252,7 @@
 #   - Format specifiers reuse `E0101`/`E0102`/`E0306`/`E0352`/`E0333`/`R0013`;
 #     interpolation remains non-constant (`E0352`) and excluded from contracts
 #     (`E0333`). No new builtins, traps, warnings, or prelude items are added.
-#   - Bytecode stays version 9 and runtime ABI stays version 5: `BC_STR_FROM`
+#   - Bytecode stays version 9 and runtime ABI is version 6: `BC_STR_FROM`
 #     reuses its imm operand for packed `FormatSpec` bits (0 = canonical
 #     default), additive runtime helpers `rt_format_spec_*`/`rt_str_fmt_*`
 #     support formatting, and goto lowers to existing `jmp` plus cleanup/drop
@@ -277,7 +277,7 @@
 #   - +14 prelude items (`Error` plus 13 Option/Result combinators) => 22
 #     (budget 22). They are zero-allocation generic source functions in the
 #     auto-imported prelude; no new builtins, lint warnings, or bytecode
-#     version bump (v9 appends throw/exc_check/exc_take/zero opcodes; ABI 5).
+#     version bump (v9 appends throw/exc_check/exc_take/zero opcodes; ABI 6).
 #
 # Production Phase 3 registry/privacy/build-policy slice justification
 # (compiler-frontend, package-manager, security-and-threat-model,
@@ -291,11 +291,30 @@
 #     prototypes and E0201/E0204 for misplaced `pub`.
 #   - Registry protocol/auth/TLS and build-script rejection reuse E0345/E0346
 #     and add no keywords, grammar, builtins, diagnostics, or runtime surface.
+# Deferred concurrency extension slice update justification
+# (compiler-frontend, type-system, spec-and-grammar, diagnostics-and-errors,
+# native-codegen, runtime-and-ffi, concurrency-model, simplicity-guard):
+#   - +3 reserved keywords (`select`, `scope`, `async`) => 51.
+#   - +3 grammar productions (`scope_stmt`, `select_stmt`, `select_arm`) => 95
+#     (budget 95); `spawn_expr` is extended in place to accept `async`, and
+#     `type` already has `type_args` extended to `chan`/`mutex`/`atomic`.
+#   - +19 builtin functions (channel try/closed ops, payload mutex get/swap,
+#     ordered atomic load/store/add/cas/fence, atomic wait/wake, await/task
+#     cancellation/sleep/workers/yield) => 63.
+#   - +2 compile diagnostics (`E0372` invalid select, `E0373` invalid atomic
+#     ordering) => 88 (budget 88). Payload bounds reuse E0332/E0343/E0349/
+#     E0319/E0327; unchecked gating reuses E0350; scope detach/scoped-borrow
+#     rules reuse E0331/E0332/E0402/E0401.
+#   - no new runtime traps, lint warnings, prelude items, or bootstrap subset
+#     surface (bytecode version 9 adds select/scope opcodes and a spawn async
+#     flag; runtime ABI 6 adds generic payload/select/scope/task/wait/wake
+#     entry points).
+
 schema = 1
-max_keywords = 48
-max_grammar_productions = 92
-max_builtin_functions = 44
-max_compile_diagnostics = 86
+max_keywords = 51
+max_grammar_productions = 95
+max_builtin_functions = 63
+max_compile_diagnostics = 88
 max_runtime_traps = 16
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,

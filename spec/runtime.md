@@ -1,14 +1,14 @@
 # Aegir M5 — Native Backend, Runtime ABI, and IR
 
 This section is normative for M5 (superseding M3/M4 additions; bytecode v9
-and ABI 5 extend the same contract; v7 added IEEE-754 float types/opcodes and
+and ABI 6 extend the same contract; v7 added IEEE-754 float types/opcodes and
 `print_f32`/`print_f64`; v8 added the module global table and
 `global_load`/`global_store`; v9 adds global flags, hidden init/fini indices,
 and `make_global_ref` for runtime-initialized/non-scalar globals and reference
-globals; M5 adds file/argument runtime helpers). It defines the release native
-pipeline, the versioned IR/bytecode, the runtime library (`librt`) ABI, memory
-layout, the small verified optimizer, debug information, stage timing, and
-the M3 verification/security gates.
+globals, concurrency extension opcodes (`scope_enter`/`scope_exit`/
+`scope_track`, `select_begin`/`select_arm`/`select_run`) and the async spawn
+flag, plus ABI 6 typed/generic concurrency entry points; M5 adds
+file/argument runtime helpers).
 
 ## §12.1 Native build pipeline and CLI
 
@@ -16,7 +16,10 @@ the M3 verification/security gates.
 `lang run`/`lang check` (on the first diagnostic it exits 1 with no backend
 artifacts), then:
 
-1. **Lower** the typed AST to the typed module/bytecode version 9
+1. **Lower** the typed AST to the typed module/bytecode version 9 (adds
+   `scope_enter`/`scope_exit`/`scope_track`, `select_begin`/`select_arm`/
+   `select_run` opcodes, a spawn async flag, and generic builtin imm payload/
+   ordering encoding)
    (`ir_lower_program`).
 2. **Verify** the IR/bytecode (`bc_verify`); failure is internal `E0000`.
 3. **Optimize** when the optimization level is >= 1 (`-O1`/`-O2`/`-O3`,
@@ -55,9 +58,12 @@ of `R0005` is the documented VM limitation for `extern` calls.
 ## §12.2 IR / bytecode version 9
 
 Bytecode v9 uses magic `AGRM`, version `9`, and extends the v8 header/layout
-with hidden `init_index`/`fini_index` entries, global `flags`/`init_bits`, and
-the `make_global_ref` opcode; v8 and older modules are rejected by the
-decoder. The slices/pointers slice appends four type kinds
+with hidden `init_index`/`fini_index` entries, the `nglobals` global table
+(`global_load`/`global_store`), global `flags`/`init_bits`, and the
+`make_global_ref` opcode; v8 and older modules are rejected by the decoder.
+The concurrency extension appends `scope_enter`/`scope_exit`/`scope_track`
+and `select_begin`/`select_arm`/`select_run` opcodes and the spawn async flag
+to the same v9 encoding. The slices/pointers slice appends four type kinds
 (`TY_SLICE_SHARED`, `TY_SLICE_MUT`, `TY_PTR`, `TY_PTR_MUT`) and nine opcodes
 (`make_slice`, `slice_new`, `slice_get`, `slice_set`, `slice_range`,
 `slice_len`, `ptr_null`, `ptr_add`, `ptr_sub`) to the same v9 encoding
@@ -97,7 +103,16 @@ builtin type table contains 14 entries:
 | 12 | `Thread` | 8/8 |
 | 13 | `buf` | 8/8 |
 
-User struct/enum/array/reference types follow at IDs >= 14. The type table
+User struct/enum/array/reference types follow at IDs >= 14. Each type record
+encodes `kind` (u32), `base` (u32), `array_len` (u32), `nfields` (u32), and
+`nvariants` (u32) followed by the kind-specific field/variant types. Generic
+handle instances use the existing `TY_CHAN`/`TY_MUTEX`/`TY_ATOMIC` kinds with
+`base` equal to the payload TypeId: builtin IDs 9/11 are the canonical
+`chan[i64]`/`atomic[i64]` and builtin ID 10 with `base = 0` is payload-less
+`mutex`; `mutex[T]` and non-`i64` `chan[T]`/`atomic[T]` instances are interned
+as type records with nonzero `base`, and the decoder/verifier require a
+nonzero in-range payload base for those handle kinds (scalars have `base = 0`,
+references/arrays use `base` for their target/element type). The type table
 may encode recursive aggregate definitions (a bytecode round trip preserves
 them without a version bump); verified modules contain only inhabited cycles
 with a terminating enum base case, and `struct`/`enum` values in such cycles
@@ -171,8 +186,22 @@ stack well-typed before a function returns with a pending exception). Static
 `fn` parameters are not an opcode or runtime value: sema erases each one to a
 `bool` parameter/slot carrying a dummy `false`, and calls through it lower to
 a direct `call` to the resolved target function.
+The concurrency extension appends `scope_enter`/`scope_exit` (operand = 0,
+imm = 0; push/pop a per-thread scope frame and auto-join pending tracked
+threads on exit), `scope_track` (operand = 0, imm = 0; pops/registers a
+`Thread` in the innermost scope), `select_begin` (0, 0),
+`select_arm` (operand = action kind: 0 `chan_recv`, 1 `chan_send`, 2
+`chan_closed`, 3 `default`; imm = 0), and `select_run` (0, 0; pushes the
+selected arm index as `i64`). `spawn` imm packs the argument count in bits
+0–7 (`BC_SPAWN_NARGS_MASK`) and the async-task flag in bit 63
+(`BC_SPAWN_ASYNC_FLAG`); operand is the target function index.
 All concurrency operations are lowered as `call_builtin` with the §03.2
-builtin IDs. Contract checks are lowered from clauses with hidden local slots
+builtin IDs. For payload-parameterized builtins the `call_builtin` imm packs
+the handle TypeId in low 32 bits and the ordering/aux code in high 32 bits
+(low 32 bits = 0 for `atomic_fence_ord`); the compile-time ordering string
+literal of `*_ord` builtins is validated by sema and skipped during lowering,
+while the verifier rejects invalid packed order codes or handle/payload kinds
+(`E0373` at compile/link time; malformed modules fail bytecode verification). Contract checks are lowered from clauses with hidden local slots
 for `old(param)` entry snapshots, `result`, and loop `decreases` previous/temp
 values; hidden slots never appear in source syntax. The verifier validates:
 
@@ -388,6 +417,24 @@ default C path.
 
 ## §12.4 Runtime (`librt`) ABI and memory layout
 
+Runtime ABI version **6** adds generic-payload channel/select helpers
+(`rt_chan_create_typed`, `rt_chan_send_bytes`/`rt_chan_recv_bytes`,
+non-blocking try variants, `rt_chan_is_closed`, `rt_select_*`),
+typed/ordered atomics (`rt_atomic_create_typed`, `rt_atomic_*_ord`,
+`rt_atomic_fence_ord`, `rt_atomic_wait`/`wake_one`/`wake_all`), payload mutex
+ops (`rt_mutex_create_payload`, `rt_mutex_get`, `rt_mutex_swap`), scoped thread
+frames (`rt_scope_enter`/`rt_scope_track`/`rt_scope_exit`), the FIFO M:N task
+scheduler (`rt_task_spawn`, `rt_task_set_workers`, `rt_task_cancel`,
+`rt_task_cancelled`, `rt_task_sleep_ms`, `rt_thread_yield`), and the shared
+`rt_atomic_*` width/order entry points; existing ABI-5 symbols remain
+source/ABI-compatible wrappers. Channels store byte-sized payloads (VM stores
+its tagged value representation), ordered atomics map to C11
+`__atomic_*`/fence, the select runtime uses a global generation/condition
+with a per-program atomic fairness cursor, and task workers are pthreads with
+lazy creation. Runtime objects (including detached shared VM aggregate boxes)
+stay live until process exit.
+
+
 The runtime is a compiler-independent C11 library (`src/runtime/rt.c`,
 installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
 
@@ -424,7 +471,7 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 5`):
   *str`, `uint32_t str_len`, `int64_t i64`) is stored in `_Thread_local`
   `rt_exception`/`rt_exception_pending` with additive helpers
   `rt_exc_throw_str(tag, ptr, len)`, `rt_exc_throw_i64(tag, value)`,
-  `rt_exc_take()`, `rt_exc_clear()`, and `rt_exc_pending()` in runtime ABI 5
+  `rt_exc_take()`, `rt_exc_clear()`, and `rt_exc_pending()` in runtime ABI 6
   (no existing layout changes). Lowering emits `exc_check` after calls to
   statically `may_throw` functions; a pending exception propagates by the
   callee returning with empty/zeroed result slots and the caller branching to
@@ -552,7 +599,7 @@ accesses to one buffer must use the same element type `T` (as guaranteed by
 the supported contract (the VM traps `R0000` when a load observes a stored
 element of another type, and generated C's typed slot accesses assume the
 single-type invariant). `buf_free` releases storage idempotently. These
-layouts are internal to generated C and `librt` (runtime ABI 5).
+layouts are internal to generated C and `librt` (runtime ABI 6).
 
 ## §12.5 Security, determinism, and resource bounds
 

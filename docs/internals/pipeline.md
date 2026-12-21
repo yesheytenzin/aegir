@@ -32,14 +32,15 @@ entry .agr or lang.toml
   │  stdlib/prelude auto-import; entry-relative / stdlib / dependency roots
   │  cycle detection (E0340), missing (E0341), per-module parse+sema into
   │  one shared Program (single namespace; duplicates E0302)
-  ├─ [lexer/lexer] bytes → tokens (48 keywords, [ ] :: .. -> import for loop do defer goto trait impl drop unchecked const global pub f32 f64 fn throw try catch)
-  ├─ [parser/parser] tokens → AST (arrays, generics/bounds, traits/impls, method calls, slices/pointers, error values, for, strings, assert)
-  └─ [sema/sema] types/builtins (44), generics monomorphization incl.
-                 static fn targets (E0342/E0370),
+  ├─ [lexer/lexer] bytes → tokens (51 keywords incl. import for loop do defer goto trait impl drop unchecked const global pub f32 f64 fn throw try catch async select scope)
+  ├─ [parser/parser] tokens → AST (arrays, generics/bounds, traits/impls, method calls, slices/pointers, error values, for, strings, assert, select/scope/async)
+  └─ [sema/sema] types/builtins (63), generics monomorphization incl.
+                 static fn targets (E0342/E0370), handle payload instantiation,
                  traits/impls/bounds/coherence/static dispatch (E0362-E0367),
                  arrays (E0343/E0344), calls/control flow/contracts (E0333),
                  throw/try/catch and may_throw effect pass (E0369),
-                 FFI (E0330), Send/spawn (E0331/E0332), borrow/move rules,
+                 FFI (E0330), Send/spawn/scoped borrows (E0331/E0332),
+                 select/orderings (E0372/E0373), borrow/move rules,
                  pub visibility/module-private E0371, main check
 ```
 
@@ -111,8 +112,9 @@ hits skip C emission and `cc -c`, then link the verified object fresh and
 atomically install it; misses compile and store atomically. Runtime
 `[runtime/rt.c]` implements traps, printing, allocation/string/buffer
 primitives, threads/channels/mutex/atomics, threaded exception state
-(`rt_exception`/`rt_exc_*` for throw/try/catch and `R0015`), float/add IEEE
-helpers, and trap frames (ABI version 5).
+(`rt_exception`/`rt_exc_*` for throw/try/catch and `R0015`), generic
+payload/select/scope/task/wait/wake runtime entry points, float/add IEEE
+helpers, and trap frames (ABI version 6).
 
 ## Toolkit and verification
 
@@ -175,8 +177,10 @@ operators, associated types/higher-kinded generics/generic traits/trait
 objects/dynamic dispatch/inherent methods, destructors/allocator interfaces,
 pointer/string/slice-mapped FFI callbacks, cross-thread exception
 propagation/backtraces, `?` on `Option`/custom error types and constraint-based
-error conversion, async/M:N runtime, distributed/remote caches,
-publisher/advisory registry APIs beyond protocol v1, external package
-code/build hooks, and self-hosting beyond the M0 bootstrap lane. LSP features listed as
+error conversion, Send/Share opt-out traits, thread-local state/allocators,
+stackful/preemptive async tasks, pointer-level lock-free nodes, distributed/
+remote caches, publisher/advisory registry APIs beyond protocol v1, external
+package code/build hooks, and self-hosting beyond the M0 bootstrap lane. LSP
+features listed as
 deferred in `spec/tooling.md` (rename/refactor across workspace, semantic
 tokens push, code lenses) are not implemented.

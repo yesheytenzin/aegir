@@ -1,0 +1,38 @@
+// test: generic atomic payloads (i32, u32, u64, bool) with wraps
+// expect: 10
+// expect: -3
+// expect: -3
+// expect: 2
+// expect: 2
+// expect: 7
+// expect: 7
+// expect: 1
+// expect: 0
+// expect: 42
+// expect: false
+// expect: true
+// expect: true
+// expect: true
+i32 main() {
+    atomic[i32] a = atomic_create[i32](10);
+    print_i32(atomic_load(a)); print_nl();
+    atomic_store(a, 0 - 3);
+    print_i32(atomic_load(a)); print_nl();
+    print_i32(atomic_add(a, 5)); print_nl();
+    print_i32(atomic_load(a)); print_nl();
+    print_i32(atomic_cas(a, 2, 7)); print_nl();
+    print_i32(atomic_cas(a, 2, 9)); print_nl();
+    print_i32(atomic_load(a)); print_nl();
+    atomic[u32] u = atomic_create[u32](4294967295);
+    atomic_add(u, 2);
+    print_u32(atomic_load(u)); print_nl();
+    atomic[u64] w = atomic_create[u64](0);
+    print_u64(atomic_cas(w, 0, 42)); print_nl();
+    print_u64(atomic_load(w)); print_nl();
+    atomic[bool] b = atomic_create[bool](false);
+    print_bool(atomic_cas(b, false, true)); print_nl();
+    print_bool(atomic_load(b)); print_nl();
+    print_bool(atomic_cas(b, false, true)); print_nl();
+    print_bool(atomic_load(b)); print_nl();
+    return 0;
+}

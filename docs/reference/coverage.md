@@ -10,15 +10,15 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | Spec | Normative scope | Docs |
 |---|---|---|
 | `spec/00-overview.md` | goals, M5 model, deferred §00.6, conformance | README, guide index |
-| `spec/01-lexical.md` | bytes, keywords (48), integer/float/string/interpolated literals, punctuation (`..` range, `->`), limits | language reference |
+| `spec/01-lexical.md` | bytes, keywords (51), integer/float/string/interpolated literals, punctuation (`..` range, `->`), limits | language reference |
 | `spec/02-grammar.md` | grammar conventions, expressions, M2–M5 additions | language reference, `grammar.ebnf` |
-| `spec/03-types.md` | types, builtins (44, incl. `slice_len`), arrays/slices/raw pointers, generics, traits/bounds, static `fn` parameters and typed exceptions, casts, match (statements/expressions, patterns, guards), scopes, production safety typing (§03.22) | language reference, stdlib |
+| `spec/03-types.md` | types, builtins (63, incl. `slice_len`), arrays/slices/raw pointers, generics, traits/bounds, generic concurrency payload handles and builtins, static `fn` parameters and typed exceptions, casts, match (statements/expressions, patterns, guards), scopes, production safety typing (§03.22) | language reference, stdlib |
 | `spec/04-expressions.md` | evaluation, arithmetic/bitwise/shift operators and traps, aggregates, arrays, strings, interpolation/format specifiers, slice/pointer and error-value evaluation (§04.23) | language reference |
 | `spec/05-statements.md` | blocks, assignment, control flow, `for`, match | language reference |
 | `spec/06-declarations.md` | functions, structs, enums, generics, traits/impls, extern, main, module and block constants | language reference |
 | `spec/07-memory.md` | Copy/move, borrows, cost model, Send/Share, heap, aggregates, slices/pointers/dynamic-array storage (§07.12) | language reference, internals/memory |
 | `spec/08-errors.md` | phases, diagnostics, traps, exit codes, JSON | errors, CLI |
-| `spec/concurrency.md` §10 | threads/channels/mutex/atomics, Send/Share | language reference |
+| `spec/concurrency.md` §10 | threads/channels/mutex/atomics, generic payload handles, ordered atomics/fences, `select`, scoped threads, `async` tasks, Send/Share | language reference |
 | `spec/ffi.md` §11 | value-only `extern "C"`, ABI/layout/safety | language reference |
 | `spec/runtime.md` §12 | native pipeline, bytecode v9, optimizer, librt, timing, security | internals/pipeline, optimizer, abi |
 | `spec/contracts.md` §13 | contracts, obligations, solvers, waivers, verify, traps | guide/tooling, errors |
@@ -27,7 +27,7 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | `spec/style.md` §16 | canonical formatter rules | guide/tooling |
 | `spec/tooling.md` §17 | fmt/lint/doc/test/lsp/bench/audit/color CLI contracts | CLI reference, guide/tooling |
 | `spec/stdlib.md` §18 | stdlib modules, APIs, conventions | generated stdlib reference, guide/stdlib |
-| `spec/diagnostics.md` §09 | 86 E codes, 16 R traps, 8 W warnings | errors reference (anchors for every code) |
+| `spec/diagnostics.md` §09 | 88 E codes, 16 R traps, 8 W warnings | errors reference (anchors for every code) |
 | `spec/version.md` §V | version alignment, compatibility, history | CHANGELOG, migration notes |
 | `spec/features.toml` | accepted/deferred feature matrix + conformance paths | spec-check |
 | `spec/budgets.toml` | simplicity/compile budgets | spec-check, bench |

@@ -168,6 +168,12 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "exc_check",
     "exc_take",
     "zero",
+    "scope_enter",
+    "scope_exit",
+    "scope_track",
+    "select_begin",
+    "select_arm",
+    "select_run",
 };
 
 const char *bc_op_name(BcOp op) {
@@ -443,6 +449,26 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
                  td->kind == (uint32_t)TY_PTR_MUT) &&
                 td->base >= mod->ntypes) {
                 *err = "reference or pointer base type out of range";
+                goto fail;
+            }
+            if ((td->kind == (uint32_t)TY_CHAN ||
+                 td->kind == (uint32_t)TY_MUTEX ||
+                 td->kind == (uint32_t)TY_ATOMIC) &&
+                td->base >= mod->ntypes) {
+                *err = "handle payload type out of range";
+                goto fail;
+            }
+            if (td->kind != (uint32_t)TY_CHAN &&
+                td->kind != (uint32_t)TY_MUTEX &&
+                td->kind != (uint32_t)TY_ATOMIC &&
+                td->kind != (uint32_t)TY_REF_SHARED &&
+                td->kind != (uint32_t)TY_REF_MUT &&
+                td->kind != (uint32_t)TY_SLICE_SHARED &&
+                td->kind != (uint32_t)TY_SLICE_MUT &&
+                td->kind != (uint32_t)TY_PTR &&
+                td->kind != (uint32_t)TY_PTR_MUT &&
+                td->base != 0) {
+                *err = "scalar type has base";
                 goto fail;
             }
         }
@@ -746,6 +772,13 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             }
         } else if (td->array_len != 0) {
             *err = "unexpected array length";
+            goto fail;
+        }
+        if ((td->kind == (uint32_t)TY_CHAN ||
+             td->kind == (uint32_t)TY_MUTEX ||
+             td->kind == (uint32_t)TY_ATOMIC) &&
+            td->base >= out->ntypes) {
+            *err = "handle payload type out of range";
             goto fail;
         }
         if (td->kind == (uint32_t)TY_STRUCT) {

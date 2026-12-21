@@ -1,0 +1,10 @@
+// test: non-Copy channel payload is moved into chan_send
+// expect-error: E0401
+struct Msg { i64 a; }
+i32 main() {
+    chan[Msg] c = chan_create[Msg](1);
+    Msg m = Msg { a: 1 };
+    chan_send(c, m);
+    chan_send(c, m);
+    return 0;
+}

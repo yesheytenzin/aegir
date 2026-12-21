@@ -1,0 +1,56 @@
+// test: scoped threads auto-join, borrow outer locals, and join on early return
+// expect: 1000
+// expect: 1000
+// expect: 77
+// expect: 7
+void inc(&mut i64 x, i64 n) {
+    i64 i = 0;
+    while (i < n) {
+        *x = *x + 1;
+        i = i + 1;
+    }
+}
+
+void notify(chan[i64] out) {
+    chan_send(out, 77);
+}
+
+void slow_send(&mut i64 x, chan[i64] out) {
+    i64 i = 0;
+    while (i < 500) {
+        *x = *x + 1;
+        i = i + 1;
+    }
+    chan_send(out, 1);
+}
+
+i64 early(chan[i64] out, bool do_early) {
+    i64 _x = 0;
+    scope {
+        Thread _t = spawn slow_send(&mut _x, out);
+        if (do_early) {
+            return 7;
+        }
+    }
+    return 0;
+}
+
+i32 main() {
+    i64 x = 0;
+    i64 y = 0;
+    chan[i64] out = chan_create[i64](2);
+    scope {
+        Thread _t1 = spawn inc(&mut x, 1000);
+        Thread _t2 = spawn inc(&mut y, 1000);
+        Thread _t3 = spawn notify(out);
+    }
+    print_i64(x); print_nl();
+    print_i64(y); print_nl();
+    i64 v = 0;
+    chan_recv(out, &mut v);
+    print_i64(v); print_nl();
+    chan[i64] eout = chan_create[i64](1);
+    i64 r = early(eout, true);
+    print_i64(r); print_nl();
+    return 0;
+}

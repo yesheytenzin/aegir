@@ -566,12 +566,23 @@ the caller; observable interleaving of prints from different threads is not
 deterministic beyond per-call atomic writes, while joins, channel
 synchronization, and sequential-consistency atomics provide defined ordering.
 
-The concurrency builtins (`chan_*`, `mutex_*`, `atomic_*`, `join`, `detach`)
-evaluate arguments left-to-right exactly like §04.1 calls and then perform
-their specified blocking/atomic operation (`spec/concurrency.md` §10.2–§10.3).
-`chan_recv` writes the received value through its `&mut i64` argument before
-returning `true`; when it returns `false` the out variable is unchanged. A
-worker-thread trap aborts the whole process with `R####`/exit 101 per §08.2.
+`async f(args...)` evaluates/checks arguments identically and returns a
+move-only `Thread` task handle scheduled on the M:N executor (§10.10).
+`await(t)` joins a task handle exactly like `join`. `select { ... }` evaluates
+channel/send operands left-to-right before blocking and then runs the selected
+arm body (§10.8); `scope { ... }` establishes scoped spawn/join cleanup
+(§10.9).
+
+The concurrency builtins (`chan_*`, `mutex_*`, `atomic_*`, `join`, `detach`,
+`await`, `task_*`, ordered `*_ord` atomics, wait/wake) evaluate arguments
+left-to-right exactly like §04.1 calls and then perform their specified
+blocking/atomic operation (`spec/concurrency.md` §10.2–§10.11). `chan_recv`
+writes the received `T` (i64 for bare `chan`) through its `&mut T` argument
+before returning `true`; when it returns `false` the out variable is unchanged.
+`atomic_*_ord` validate their ordering string literal at compile time (`E0362`)
+and lower it to the runtime exact order; `atomic_wait`/wake are valid only in
+unchecked blocks (`E0350`). A worker-thread trap aborts the whole process with
+`R####`/exit 101 per §08.2.
 
 ## §04.17 Array literals and indexing
 

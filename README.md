@@ -102,7 +102,7 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
 
 * **Modules and types:** `import a::b;` across entry/stdlib/dependency roots,
   prelude `Option`/`Result`, `void`, `bool`, `i32`/`i64`/`u32`/`u64`,
-  `f32`/`f64`, `str`, `chan`/`mutex`/`atomic`/`atomic` handles, `Thread`/`buf`,
+  `f32`/`f64`, `str`, generic `chan[T]`/`mutex[T]`/`atomic[T]` handles, `Thread`/`buf`,
   fixed arrays
   `T[N]`, references (parameters, lexical locals, non-escaping returns),
   generic structs/enums/functions, nested aggregates.
@@ -112,7 +112,8 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   `eprint_*`, `buf_*`/`slot_*`, contracts
   (`requires`/`ensures`/`invariant`/`decreases`), `for` loop contracts,
   `loop`/`do ... while`/labeled loops, function-scoped `goto`/general statement
-  labels, `defer`, concurrency, value-only
+  labels, `defer`, concurrency (generic payloads, ordered atomics/fences,
+  `select`, `scope`, `async`/`await` M:N tasks, unchecked wait/wake), value-only
   `extern "C"` FFI, plus M5 file/argument builtins (`fs_read_file`,
   `fs_write_file`, `fs_exists`, `arg_count`, `arg_at`). Program arguments after
   `--` are forwarded to `lang run` (VM and native).
@@ -122,11 +123,11 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   [`docs/reference/stdlib/`](docs/reference/stdlib/index.md), and executable
   doc examples. `os_channel_*` wrappers are deprecated in favor of `chan_*`
   (`W0200`, `lang fix --rule deprecated-item`) but remain accepted in M5.
-* **Diagnostics:** 86 compile codes (`E0000`–`E0371`), 16 traps
+* **Diagnostics:** 88 compile codes (`E0000`–`E0373`), 16 traps
   (`R0000`–`R0015`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
   registered in [`spec/diagnostics.md`](spec/diagnostics.md) with entries in
   [`docs/reference/errors.md`](docs/reference/errors.md). Bytecode/IR version
-  is **9**; runtime ABI is **5**.
+  is **9**; runtime ABI is **6**.
 
 ## Tooling
 
@@ -279,17 +280,19 @@ Runtime function pointers/closures, cross-thread exception propagation and
 structured exception backtraces, `?` on `Option`/custom error types,
 constraint-based error conversion, printf-style string format macros,
 refinement types, pointer/string/slice-mapped/callback FFI,
-associated types, higher-kinded generics, generic traits, trait
+associated types, higher-kinded generics, generic traits, Send/Share
+opt-out traits, thread-local state/allocators, trait
 objects/dynamic dispatch, inherent methods (slices/raw pointers/dynamic array
 literals, static-dispatch traits, implementations, bounds, supertraits,
 generic methods, method calls, stored references in fields/payloads/arrays/
 generic aggregates, runtime-initialized/non-scalar/reference mutable globals
 with deterministic ordering, drop cleanup, restricted single-thread borrows/
-aliases, generic/contract-bearing prototypes, and explicit `pub` module
-privacy are accepted), generic concurrency payloads/async/select,
-distributed/remote caches, publisher/advisory registry APIs beyond protocol
-v1, external package code/build hooks, and **full-language
-self-hosting/host-compiler removal**
+aliases, generic/contract-bearing prototypes, explicit `pub` module privacy,
+generic concurrency payload handles/orderings/select/scoped threads/async
+tasks/unchecked wait-wake are accepted), stackful async preemption,
+pointer-level lock-free nodes, distributed/remote caches,
+publisher/advisory registry APIs beyond protocol v1, external package
+code/build hooks, and **full-language self-hosting/host-compiler removal**
 (the M5 bootstrap subset compiler is real and fixpoint-verified; see
 `spec/bootstrap.md`), LLVM/direct native backends, and LTO/PGO remain explicitly
 deferred in [`spec/features.toml`](spec/features.toml) and

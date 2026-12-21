@@ -9,7 +9,7 @@
 
 /* Public runtime ABI (versioned). Generated release programs and the
  * development VM both link this runtime. See docs/internals/abi.md. */
-#define AEGIR_RT_ABI_VERSION 5u
+#define AEGIR_RT_ABI_VERSION 6u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define AEGIR_RT_NORETURN __attribute__((noreturn))
@@ -611,18 +611,35 @@ typedef struct RtThread RtThread;
 typedef void (*rt_thread_entry)(void *arg);
 
 /* capacity <= 0 creates an unbounded channel; capacity > 0 creates a bounded
- * channel holding up to capacity i64 messages. */
+ * channel holding up to capacity messages. Messages are elem_size-byte
+ * values copied into and out of internal storage. */
 RtChan *rt_chan_create(int32_t capacity);
-/* Blocks while full. Returns false immediately if the channel is closed. */
+RtChan *rt_chan_create_typed(int32_t capacity, uint32_t elem_size);
 bool rt_chan_send(RtChan *chan, int64_t value);
-/* Blocks while empty and open. Returns true and stores *out when a message is
- * received; returns false once the channel is closed and drained. */
 bool rt_chan_recv(RtChan *chan, int64_t *out);
+bool rt_chan_send_bytes(RtChan *chan, const void *value);
+bool rt_chan_recv_bytes(RtChan *chan, void *out);
+bool rt_chan_try_send_bytes(RtChan *chan, const void *value);
+bool rt_chan_try_recv_bytes(RtChan *chan, void *out);
 void rt_chan_close(RtChan *chan);
+bool rt_chan_is_closed(RtChan *chan);
+
+/* Deterministic fair channel select. Each thread owns a TLS descriptor stack;
+ * rt_select_begin pushes a frame, each add appends one arm in source order,
+ * and rt_select_run pops the frame and returns the selected arm index. */
+void rt_select_begin(void);
+void rt_select_add_recv(RtChan *chan, void *out);
+void rt_select_add_send(RtChan *chan, const void *value);
+void rt_select_add_closed(RtChan *chan);
+void rt_select_add_default(void);
+int64_t rt_select_run(void);
 
 RtMutex *rt_mutex_create(void);
+RtMutex *rt_mutex_create_payload(size_t size, const void *initial);
 void rt_mutex_lock(RtMutex *mutex);
 void rt_mutex_unlock(RtMutex *mutex);
+void rt_mutex_get(RtMutex *mutex, void *out);
+void rt_mutex_swap(RtMutex *mutex, const void *in, void *out);
 
 /* Module-global synchronization helpers used by generated C for non-scalar
  * mutable globals (a single process-wide lock serializes complete cell copies)
@@ -635,14 +652,39 @@ double rt_atomic_load_f64(const double *ptr);
 void rt_atomic_store_f64(double *ptr, double value);
 
 RtAtomic *rt_atomic_create(int64_t initial);
+RtAtomic *rt_atomic_create_typed(uint64_t initial_bits, uint32_t width);
 int64_t rt_atomic_load(RtAtomic *atomic);
 void rt_atomic_store(RtAtomic *atomic, int64_t value);
 int64_t rt_atomic_add(RtAtomic *atomic, int64_t delta);
 int64_t rt_atomic_cas(RtAtomic *atomic, int64_t expected, int64_t desired);
+/* Explicit memory orderings: 0 relaxed, 1 acquire, 2 release, 3 acq_rel,
+ * 4 seq_cst. Loads accept 0/1/4, stores 0/2/4, RMW 0..4, fences 1..4. */
+uint64_t rt_atomic_load_ord(RtAtomic *atomic, int32_t order);
+void rt_atomic_store_ord(RtAtomic *atomic, uint64_t bits, int32_t order);
+uint64_t rt_atomic_add_ord(RtAtomic *atomic, uint64_t delta, int32_t order);
+uint64_t rt_atomic_cas_ord(RtAtomic *atomic, uint64_t expected,
+                           uint64_t desired, int32_t order);
+void rt_atomic_fence_ord(int32_t order);
+/* Unchecked-gated futex-style wait/wake on the atomic word. */
+bool rt_atomic_wait(RtAtomic *atomic, uint64_t expected, int64_t timeout_ms);
+void rt_atomic_wake_one(RtAtomic *atomic);
+void rt_atomic_wake_all(RtAtomic *atomic);
 
 RtThread *rt_thread_spawn(rt_thread_entry entry, void *arg);
 void rt_thread_join(RtThread *thread);
 void rt_thread_detach(RtThread *thread);
+RtThread *rt_task_spawn(rt_thread_entry entry, void *arg);
+void rt_task_set_workers(int32_t workers);
+bool rt_task_cancel(RtThread *thread);
+bool rt_task_cancelled(void);
+bool rt_task_sleep_ms(int64_t ms);
+void rt_thread_yield(void);
+
+/* Scoped threads: per-thread scope frames auto-join pending threads at scope
+ * exit (also on early return/break/continue/? cleanup). */
+void rt_scope_enter(void);
+void rt_scope_track(RtThread *thread);
+void rt_scope_exit(void);
 
 /* Dynamic value-slot buffer used by stdlib collections (buf builtin type).
  * Capacities are slot counts; storage reserves RT_BUF_SLOT_SIZE (16) bytes

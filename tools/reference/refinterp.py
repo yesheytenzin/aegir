@@ -22,6 +22,7 @@ import pathlib
 import struct
 import sys
 import threading
+import time
 from collections import deque
 from fractions import Fraction
 
@@ -145,6 +146,8 @@ DIAG_BASE = {
     "E0369": "invalid exception operation",
     "E0370": "invalid function type parameter",
     "E0371": "module-private declaration",
+    "E0372": "invalid select statement",
+    "E0373": "invalid atomic memory ordering",
 }
 
 BUILTIN_SIGS = {
@@ -187,6 +190,25 @@ BUILTIN_SIGS = {
     "fs_exists": (["str"], "bool"),
     "arg_count": ([], "i32"),
     "arg_at": (["i32"], "str"),
+    "chan_try_send": (["chan", "i64"], "bool"),
+    "chan_try_recv": (["chan", ("&mut", "i64")], "bool"),
+    "chan_is_closed": (["chan"], "bool"),
+    "mutex_get": (["mutex", ("&mut", "i64")], "void"),
+    "mutex_swap": (["mutex", "i64"], "i64"),
+    "atomic_load_ord": (["atomic", "str"], "i64"),
+    "atomic_store_ord": (["atomic", "i64", "str"], "void"),
+    "atomic_add_ord": (["atomic", "i64", "str"], "i64"),
+    "atomic_cas_ord": (["atomic", "i64", "i64", "str"], "i64"),
+    "atomic_fence_ord": (["str"], "void"),
+    "atomic_wait": (["atomic", "i64", "i64"], "bool"),
+    "atomic_wake_one": (["atomic"], "void"),
+    "atomic_wake_all": (["atomic"], "void"),
+    "await": (["Thread"], "void"),
+    "task_cancel": ([("&mut", "Thread")], "bool"),
+    "task_cancelled": ([], "bool"),
+    "task_sleep_ms": (["i64"], "bool"),
+    "task_set_workers": (["i32"], "void"),
+    "thread_yield": ([], "void"),
 }
 
 BUILTIN_NAMES = set(BUILTIN_SIGS) | {
@@ -257,6 +279,9 @@ KEYWORDS = {
     "try": "KW",
     "catch": "KW",
     "pub": "KW",
+    "select": "KW",
+    "scope": "KW",
+    "async": "KW",
 }
 
 BOM = b"\xef\xbb\xbf"
@@ -916,21 +941,83 @@ def is_scalar_type(t):
     return t in ("bool", "i32", "i64", "u32", "u64", "f32", "f64", "str")
 
 
+def handle_kind_of(t):
+    if t in ("chan", "mutex", "atomic"):
+        return t
+    if isinstance(t, tuple) and t[0] in ("chan", "mutex", "atomic"):
+        return t[0]
+    return None
+
+
+def handle_payload(t):
+    if t in ("chan", "atomic"):
+        return "i64"
+    if t == "mutex":
+        return None
+    if isinstance(t, tuple) and t[0] in ("chan", "mutex", "atomic"):
+        return t[1]
+    return None
+
+
+def make_handle_type(kind, payload):
+    if kind in ("chan", "atomic") and payload == "i64":
+        return kind
+    return (kind, payload)
+
+
 def is_copy_value_type(t):
     if t in ("bool", "i32", "i64", "u32", "u64", "f32", "f64", "str",
              "chan", "mutex", "atomic", "buf"):
         return True
     if is_ref_like_type(t) or is_ptr_type(t):
         return True
+    if isinstance(t, tuple) and t[0] in ("chan", "mutex", "atomic"):
+        return True
     if is_array_type(t):
         return is_copy_value_type(t[1]) and not is_ref_type(t[1])
     return False
+
+
+def is_share_type(t, structs=None, enums=None, seen=None):
+    if t is None or is_ref_type(t) or t in ("Thread", "void", "buf"):
+        return False
+    if handle_kind_of(t) is not None:
+        return True
+    if is_array_type(t):
+        return is_share_type(t[1], structs, enums, seen)
+    if is_struct_type(t) or is_enum_type(t):
+        if structs is None or enums is None:
+            return False
+        if seen is None:
+            seen = set()
+        if t in seen:
+            return True
+        seen.add(t)
+        try:
+            if is_struct_type(t):
+                sd = structs.get(t[1])
+                if sd is None:
+                    return False
+                return all(is_share_type(fd.type_ref.resolved, structs,
+                                         enums, seen)
+                           for fd in sd.fields)
+            ed = enums.get(t[1])
+            if ed is None:
+                return False
+            return all(is_share_type(ptr.resolved, structs, enums, seen)
+                       for vd in ed.variants for ptr in vd.payload)
+        finally:
+            seen.discard(t)
+    return t in ("bool", "i32", "i64", "u32", "u64", "f32", "f64", "str") or \
+        handle_kind_of(t) is not None
 
 
 def is_send_type(t, structs=None, enums=None, seen=None):
     if (t is None or is_ref_like_type(t) or is_ptr_type(t) or
             t in ("Thread", "void", "buf")):
         return False
+    if handle_kind_of(t) is not None:
+        return True
     if is_array_type(t):
         return is_send_type(t[1], structs, enums, seen)
     if is_struct_type(t) or is_enum_type(t):
@@ -1255,6 +1342,32 @@ class TryStmt:
         self.catch_name = catch_name
         self.catch_body = catch_body
         self.catch_sym = None
+class ScopeStmt:
+    __slots__ = ("tok", "body")
+
+    def __init__(self, tok, body):
+        self.tok = tok
+        self.body = body
+
+
+class SelectArm:
+    __slots__ = ("kind", "tok", "action", "body", "chan_type", "payload_type")
+
+    def __init__(self, kind, tok, action, body):
+        self.kind = kind
+        self.tok = tok
+        self.action = action
+        self.body = body
+        self.chan_type = None
+        self.payload_type = None
+
+
+class SelectStmt:
+    __slots__ = ("tok", "arms")
+
+    def __init__(self, tok, arms):
+        self.tok = tok
+        self.arms = arms
 
 
 class IfStmt:
@@ -1471,7 +1584,8 @@ class Var(Expr):
 
 class Call(Expr):
     __slots__ = ("name", "tok", "args", "is_old", "old_sym", "type_args",
-                 "resolved_name", "intrinsic_type")
+                 "resolved_name", "intrinsic_type", "payload_type",
+                 "order_code", "handle_type")
 
     def __init__(self, name, tok, args, type_args=None):
         super().__init__((tok.line, tok.col))
@@ -1483,6 +1597,9 @@ class Call(Expr):
         self.type_args = type_args if type_args is not None else []
         self.resolved_name = None
         self.intrinsic_type = None
+        self.payload_type = None
+        self.order_code = None
+        self.handle_type = None
 
 
 class Unary(Expr):
@@ -1648,12 +1765,14 @@ class ArrayLit(Expr):
 
 
 class Spawn(Expr):
-    __slots__ = ("name_tok", "args")
+    __slots__ = ("name_tok", "args", "is_async", "is_scoped")
 
-    def __init__(self, kw_tok, name_tok, args):
+    def __init__(self, kw_tok, name_tok, args, is_async=False):
         super().__init__((kw_tok.line, kw_tok.col))
         self.name_tok = name_tok
         self.args = args
+        self.is_async = is_async
+        self.is_scoped = False
 class MatchExpr(Expr):
     __slots__ = ("kw_tok", "scrutinee", "arms", "close_tok")
 
@@ -1906,7 +2025,8 @@ class Parser:
             if is_ptr:
                 self.error("E0343", self.cur,
                            detail="pointer types cannot have array or type-argument suffixes")
-            if tok.kind == "IDENT" and self.peek(1).kind != "INT":
+            generic_ok = tok.kind == "IDENT" or tok.text in ("chan", "mutex", "atomic")
+            if generic_ok and self.peek(1).kind != "INT":
                 tr.type_args = self.parse_type_args()
                 if self.cur.is_punct("[") and self.peek(1).kind != "INT":
                     self.error("E0366", self.cur,
@@ -1940,7 +2060,7 @@ class Parser:
     def can_start_expr(self, tok):
         if tok.kind in ("INT", "FLOAT", "STR", "BOOL", "IDENT"):
             return True
-        if tok.is_kw("spawn"):
+        if tok.is_kw("spawn") or tok.is_kw("async"):
             return True
         if tok.kind == "PUNCT" and tok.text in ("(", "[", "-", "!", "~", "*", "&"):
             return True
@@ -2455,6 +2575,26 @@ class Parser:
         body = self.parse_block(block_depth + 1, stmt_depth + 1)
         return UncheckedStmt(kw, proof_tok.value, proof_tok, body)
 
+    def parse_select(self, kw, stmt_depth, block_depth):
+        self.advance()
+        self.expect_punct("{")
+        arms = []
+        while True:
+            if self.cur.kind == "EOF":
+                self.error("E0202", detail="expected '}'")
+            if self.cur.is_punct("}"):
+                self.advance()
+                break
+            act = self.parse_expression(0)
+            if not self.cur.is_punct("=>"):
+                self.error("E0202", detail="expected '=>'")
+            self.advance()
+            body = self.parse_statement(stmt_depth + 1, block_depth)
+            arms.append(SelectArm("?", act.tok, act, body))
+            if self.cur.is_punct(","):
+                self.advance()
+        return SelectStmt(kw, arms)
+
     def parse_statement(self, stmt_depth, block_depth):
         if stmt_depth > MAX_STMT_DEPTH:
             self.error("E0205", detail="statement nesting depth exceeded")
@@ -2524,7 +2664,13 @@ class Parser:
                 return self.parse_throw(stmt_depth, block_depth)
             if tok.text == "try":
                 return self.parse_try(stmt_depth, block_depth)
-            if tok.text == "spawn":
+            if tok.text == "scope":
+                self.advance()
+                body = self.parse_block(block_depth + 1, stmt_depth + 1)
+                return ScopeStmt(tok, body)
+            if tok.text == "select":
+                return self.parse_select(tok, stmt_depth, block_depth)
+            if tok.text in ("spawn", "async"):
                 return self.parse_expr_or_assign()
             self.error("E0201")
         if tok.is_punct(";"):
@@ -3065,18 +3211,21 @@ class Parser:
             return ArrayLit(tok, items)
         if tok.is_kw("match"):
             return self.parse_match_expr(depth)
-        if tok.is_kw("spawn"):
+        if tok.is_kw("spawn") or tok.is_kw("async"):
+            is_async = tok.is_kw("async")
             self.advance()
             name = self.cur
             if name.kind != "IDENT":
-                self.error("E0202", name, detail="expected function name after spawn")
+                self.error("E0202", name,
+                           detail=("expected function name after async" if is_async
+                                   else "expected function name after spawn"))
             self.advance()
             if not self.cur.is_punct("("):
                 self.error("E0202", detail="expected '('")
             if depth + 1 > MAX_EXPR_DEPTH:
                 self.error("E0205", tok, detail="expression nesting depth exceeded")
             args = self.parse_arg_list(depth + 1)
-            return Spawn(tok, name, args)
+            return Spawn(tok, name, args, is_async=is_async)
         if tok.kind == "INT":
             self.advance()
             return IntLit(tok.value, tok)
@@ -3447,6 +3596,8 @@ class Sema:
         self.borrow_s = {}
         self.borrow_m = {}
         self.marks = []
+        self.thread_scopes = []
+        self.unchecked_depth = 0
         self.contract_mode = False
         self.contract_ensures = False
         self.contract_fn = None
@@ -4187,7 +4338,25 @@ class Sema:
         bound = self.tbind[-1] if self.tbind else {}
         if tr.is_builtin:
             base = tr.name
-            if base == "void" and not allow_void:
+            if tr.type_args:
+                if tr.name not in ("chan", "mutex", "atomic"):
+                    self.fail_tok("E0342", tr.token)
+                if len(tr.type_args) != 1:
+                    self.fail_tok("E0342", tr.token)
+                payload = self.resolve_type_ref(tr.type_args[0], False, False, False)
+                if payload == "void":
+                    self.fail_tok("E0319", tr.type_args[0].token)
+                if self.type_contains_drop(payload):
+                    self.fail_tok("E0349", tr.type_args[0].token,
+                                  detail="drop types cannot be stored in concurrency payloads")
+                if tr.name == "atomic":
+                    if payload not in ("bool", "i32", "i64", "u32", "u64"):
+                        self.fail_tok("E0343", tr.type_args[0].token,
+                                      detail="atomic payload must be bool or an integer type")
+                elif not is_send_type(payload, self.structs, self.enums):
+                    self.fail_tok("E0332", tr.type_args[0].token)
+                base = make_handle_type(tr.name, payload)
+            elif base == "void" and not allow_void:
                 self.fail_tok("E0319", tr.token)
         elif tr.name in bound and not tr.type_args:
             base = bound[tr.name]
@@ -6782,6 +6951,20 @@ class Sema:
                 self.check_block(item.body)
             finally:
                 self.unchecked_depth -= 1
+        elif isinstance(item, ScopeStmt):
+            if len(self.thread_scopes) >= 64:
+                self.fail_tok("E0205", item.tok,
+                              detail="scope nesting limit exceeded")
+            self.thread_scopes.append({
+                "cutoff": Symbol.next_id,
+                "lex": len(self.lex_scopes),
+            })
+            try:
+                self.check_stmt(item.body)
+            finally:
+                self.thread_scopes.pop()
+        elif isinstance(item, SelectStmt):
+            self.check_select_stmt(item)
         elif isinstance(item, EmptyStmt):
             pass
         elif isinstance(item, MatchStmt):
@@ -6798,6 +6981,54 @@ class Sema:
                     detail="goto is not allowed inside a defer body")
         else:
             raise AssertionError("unknown statement node")
+
+    def check_select_stmt(self, item):
+        if not item.arms:
+            self.fail_tok("E0372", item.tok,
+                          detail="select requires at least one arm")
+        seen_default = False
+        for arm in item.arms:
+            act = arm.action
+            if isinstance(act, Var) and act.name == "default":
+                if seen_default:
+                    self.fail_pos("E0372", act.pos,
+                                  detail="duplicate default arm in select")
+                seen_default = True
+                arm.kind = "default"
+                act.typ = "void"
+                continue
+            if (isinstance(act, Call) and not act.type_args and
+                    act.name in ("chan_recv", "chan_send", "chan_closed")):
+                wantn = 1 if act.name == "chan_closed" else 2
+                if len(act.args) != wantn:
+                    self.fail_tok("E0305", act.tok)
+                H = self.handle_channel_arg(act.args[0])
+                T = handle_payload(H)
+                if act.name == "chan_recv":
+                    mark_n = len(self.marks)
+                    self.check_ref_argument(act.args[1], ("&mut", T))
+                    self.release_marks(mark_n)
+                    arm.kind = "recv"
+                elif act.name == "chan_send":
+                    self.check(act.args[1], T, "E0306")
+                    arm.kind = "send"
+                else:
+                    arm.kind = "closed"
+                arm.chan_type = H
+                arm.payload_type = T
+                act.typ = "bool"
+                continue
+            self.fail_pos(
+                "E0372", act.pos,
+                detail="select arm must be chan_recv(c, &mut v), chan_send(c, v), chan_closed(c), or default")
+        base = dict(self.live)
+        accum = dict(base)
+        for arm in item.arms:
+            self.live = dict(base)
+            self.check_stmt(arm.body)
+            for k in base:
+                accum[k] = accum[k] and self.live.get(k, base[k])
+        self.live = dict(accum)
 
     def check_stmt(self, stmt):
         if isinstance(stmt, Block):
@@ -8057,8 +8288,41 @@ class Sema:
             self.fail_tok("E0331", e.name_tok)
         if len(e.args) != len(fn.params):
             self.fail_tok("E0305", e.name_tok)
+        e.is_scoped = (not e.is_async and bool(self.thread_scopes))
         for arg, p in zip(e.args, fn.params):
             want = p.resolved_type
+            if e.is_scoped and is_ref_type(want):
+                root = arg
+                while isinstance(root, Group):
+                    root = root.inner
+                if not isinstance(root, Borrow) or not isinstance(root.operand, Var):
+                    self.fail_pos("E0332", arg.pos)
+                op = root.operand
+                sym, kind = self.lookup_lexical(op.name)
+                scope = self.thread_scopes[-1]
+                if kind != "sym" or sym.id >= scope["cutoff"]:
+                    self.fail_pos(
+                        "E0331", arg.pos,
+                        detail="scoped spawn may only borrow locals declared outside the scope")
+                if not is_share_type(sym.typ, self.structs, self.enums):
+                    self.fail_pos("E0332", arg.pos)
+                want_mut = want[0] == "&mut"
+                if root.is_mut != want_mut or sym.typ != want[1]:
+                    self.fail_pos("E0306", arg.pos)
+                if is_move_type(sym.typ) and not self.live.get(sym.id, True):
+                    self.fail_tok("E0401", op.tok)
+                if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
+                    self.fail_tok("E0402", arg.pos)
+                if root.is_mut:
+                    self.borrow_m[sym.id] = self.borrow_m.get(sym.id, 0) + 1
+                else:
+                    self.borrow_s[sym.id] = self.borrow_s.get(sym.id, 0) + 1
+                self.lex_scopes[scope["lex"]].append((sym.id, root.is_mut))
+                op.sym = sym
+                op.typ = sym.typ
+                root.typ = want
+                arg.typ = want
+                continue
             if not is_send_type(want, self.structs, self.enums):
                 self.fail_pos("E0332", arg.pos)
             self.check(arg, want, "E0306")
@@ -8495,6 +8759,226 @@ class Sema:
     def is_slot_scalar(self, T):
         return T in ("bool", "i32", "i64", "u32", "u64", "f32", "f64", "str")
 
+    def validate_handle_payload(self, kind, payload, tok):
+        if payload == "void":
+            self.fail_tok("E0319", tok)
+        if is_ref_type(payload):
+            self.fail_tok("E0327", tok)
+        if self.type_contains_drop(payload):
+            self.fail_tok("E0349", tok,
+                          detail="drop types cannot be stored in concurrency payloads")
+        if kind == "atomic":
+            if payload not in ("bool", "i32", "i64", "u32", "u64"):
+                self.fail_tok("E0343", tok,
+                              detail="atomic payload must be bool or an integer type")
+        elif not is_send_type(payload, self.structs, self.enums):
+            self.fail_tok("E0332", tok)
+
+    def parse_order_arg(self, arg, allowed):
+        root = arg
+        while isinstance(root, Group):
+            root = root.inner
+        if not isinstance(root, StrLit):
+            self.fail_pos("E0373", arg.pos,
+                          detail="atomic ordering must be a string literal")
+        names = {b"relaxed": 0, b"acquire": 1, b"release": 2,
+                 b"acq_rel": 3, b"seq_cst": 4}
+        code = names.get(root.value)
+        if code is None:
+            self.fail_pos("E0373", arg.pos,
+                          detail="unknown atomic memory ordering")
+        if code not in allowed:
+            self.fail_pos("E0373", arg.pos,
+                          detail="memory ordering is not allowed for this atomic operation")
+        self.check(arg, "str", "E0306")
+        return code
+
+    def handle_channel_arg(self, arg):
+        r = self.synth(arg)
+        if r[0] != "real" or handle_kind_of(r[1]) != "chan":
+            self.fail_pos("E0306", arg.pos,
+                          detail="argument must be a channel handle")
+        arg.typ = r[1]
+        return r[1]
+
+    def handle_mutex_arg(self, arg):
+        r = self.synth(arg)
+        if r[0] != "real" or handle_kind_of(r[1]) != "mutex":
+            self.fail_pos("E0306", arg.pos,
+                          detail="argument must be a mutex handle")
+        arg.typ = r[1]
+        return r[1]
+
+    def handle_atomic_arg(self, arg):
+        r = self.synth(arg)
+        if r[0] != "real" or handle_kind_of(r[1]) != "atomic":
+            self.fail_pos("E0306", arg.pos,
+                          detail="argument must be an atomic handle")
+        arg.typ = r[1]
+        return r[1]
+
+    def synth_handle_builtin(self, e):
+        name = e.name
+        names = {
+            "chan_create", "chan_send", "chan_recv", "chan_close",
+            "chan_try_send", "chan_try_recv", "chan_is_closed",
+            "mutex_create", "mutex_lock", "mutex_unlock", "mutex_get",
+            "mutex_swap", "atomic_create", "atomic_load", "atomic_store",
+            "atomic_add", "atomic_cas", "atomic_load_ord",
+            "atomic_store_ord", "atomic_add_ord", "atomic_cas_ord",
+            "atomic_fence_ord", "atomic_wait", "atomic_wake_one",
+            "atomic_wake_all",
+        }
+        if name not in names:
+            return None
+        mark_n = len(self.marks)
+        if name in ("chan_create", "mutex_create", "atomic_create"):
+            kind = name.split("_")[0]
+            if len(e.type_args) > 1:
+                self.fail_tok("E0342", e.tok)
+            if len(e.type_args) == 1:
+                T = self.resolve_type_ref(e.type_args[0], False, False, False)
+                self.validate_handle_payload(kind, T, e.type_args[0].token)
+                H = make_handle_type(kind, T)
+            elif kind == "chan":
+                H = "chan"
+                T = "i64"
+            elif kind == "atomic":
+                H = "atomic"
+                T = "i64"
+            else:
+                H = "mutex"
+                T = None
+            if kind == "mutex" and T is None:
+                if len(e.args) != 0:
+                    self.fail_tok("E0305", e.tok)
+            else:
+                if len(e.args) != 1:
+                    self.fail_tok("E0305", e.tok)
+                if kind == "chan":
+                    self.check(e.args[0], "i32", "E0306")
+                else:
+                    self.check(e.args[0], T, "E0306")
+            e.handle_type = H
+            e.payload_type = T
+            e.typ = H
+            self.release_marks(mark_n)
+            return ("real", H)
+        if e.type_args:
+            self.fail_tok("E0342", e.tok)
+        if name in ("chan_send", "chan_recv", "chan_close",
+                    "chan_try_send", "chan_try_recv", "chan_is_closed"):
+            wantn = 1 if name in ("chan_close", "chan_is_closed") else 2
+            if len(e.args) != wantn:
+                self.fail_tok("E0305", e.tok)
+            H = self.handle_channel_arg(e.args[0])
+            T = handle_payload(H)
+            e.handle_type = H
+            e.payload_type = T
+            if name in ("chan_send", "chan_try_send"):
+                self.check(e.args[1], T, "E0306")
+            elif name in ("chan_recv", "chan_try_recv"):
+                self.check_ref_argument(e.args[1], ("&mut", T))
+            ret = "void" if name == "chan_close" else "bool"
+        elif name in ("mutex_lock", "mutex_unlock"):
+            if len(e.args) != 1:
+                self.fail_tok("E0305", e.tok)
+            H = self.handle_mutex_arg(e.args[0])
+            e.handle_type = H
+            e.payload_type = handle_payload(H)
+            ret = "void"
+        elif name in ("mutex_get", "mutex_swap"):
+            if len(e.args) != 2:
+                self.fail_tok("E0305", e.tok)
+            H = self.handle_mutex_arg(e.args[0])
+            T = handle_payload(H)
+            if T is None:
+                self.fail_pos("E0306", e.args[0].pos,
+                              detail="operation requires a payload mutex[T] handle")
+            e.handle_type = H
+            e.payload_type = T
+            if name == "mutex_get":
+                if not is_copy_value_type(T):
+                    self.fail_tok("E0343", e.tok,
+                                  detail="mutex_get requires a Copy payload type")
+                self.check_ref_argument(e.args[1], ("&mut", T))
+                ret = "void"
+            else:
+                self.check(e.args[1], T, "E0306")
+                ret = T
+        elif name in ("atomic_load", "atomic_store", "atomic_add",
+                      "atomic_cas", "atomic_load_ord", "atomic_store_ord",
+                      "atomic_add_ord", "atomic_cas_ord",
+                      "atomic_fence_ord", "atomic_wait", "atomic_wake_one",
+                      "atomic_wake_all"):
+            if name in ("atomic_wait", "atomic_wake_one", "atomic_wake_all"):
+                if self.unchecked_depth == 0:
+                    self.fail_tok("E0350", e.tok,
+                                  detail="atomic wait/wake is only allowed inside an unchecked boundary")
+            if name == "atomic_fence_ord":
+                if len(e.args) != 1:
+                    self.fail_tok("E0305", e.tok)
+                e.order_code = self.parse_order_arg(
+                    e.args[0], {1, 2, 3, 4})
+                e.handle_type = None
+                e.payload_type = None
+                ret = "void"
+            else:
+                ordered = name.endswith("_ord")
+                if name in ("atomic_load", "atomic_load_ord"):
+                    wantn = 2 if ordered else 1
+                elif name in ("atomic_store", "atomic_store_ord",
+                              "atomic_add", "atomic_add_ord"):
+                    wantn = 3 if ordered else 2
+                elif name in ("atomic_cas", "atomic_cas_ord"):
+                    wantn = 4 if ordered else 3
+                elif name == "atomic_wait":
+                    wantn = 3
+                else:
+                    wantn = 1
+                if len(e.args) != wantn:
+                    self.fail_tok("E0305", e.tok)
+                H = self.handle_atomic_arg(e.args[0])
+                T = handle_payload(H)
+                e.handle_type = H
+                e.payload_type = T
+                base_name = name[:-4] if ordered else name
+                if base_name == "atomic_load" or name == "atomic_wake_one" or name == "atomic_wake_all":
+                    ret = T if base_name == "atomic_load" else "void"
+                elif base_name == "atomic_store":
+                    self.check(e.args[1], T, "E0306")
+                    ret = "void"
+                elif base_name == "atomic_add":
+                    if T == "bool":
+                        self.fail_tok("E0343", e.tok,
+                                      detail="atomic_add requires an integer payload type")
+                    self.check(e.args[1], T, "E0306")
+                    ret = T
+                elif base_name == "atomic_cas":
+                    self.check(e.args[1], T, "E0306")
+                    self.check(e.args[2], T, "E0306")
+                    ret = T
+                else:
+                    self.check(e.args[1], T, "E0306")
+                    self.check(e.args[2], "i64", "E0306")
+                    ret = "bool"
+                if ordered:
+                    if base_name == "atomic_load":
+                        allowed = {0, 1, 4}
+                    elif base_name == "atomic_store":
+                        allowed = {0, 2, 4}
+                    else:
+                        allowed = {0, 1, 2, 3, 4}
+                    e.order_code = self.parse_order_arg(
+                        e.args[-1], allowed)
+                else:
+                    e.order_code = 4
+        else:
+            raise AssertionError("unhandled generic builtin")
+        self.release_marks(mark_n)
+        e.typ = ret
+        return ("real", ret)
+
     def synth_call(self, e):
         if e.name == "slice_len":
             if e.type_args:
@@ -8518,6 +9002,12 @@ class Sema:
             return self.finish_call(
                 e, [p.resolved_type for p in fn_param.params],
                 fn_param.resolved_ret, None)
+        if e.name == "detach" and self.thread_scopes:
+            self.fail_tok("E0331", e.tok,
+                          detail="cannot detach a thread inside a scope")
+        hb = self.synth_handle_builtin(e)
+        if hb is not None:
+            return hb
         if e.name in ("slot_load", "slot_store"):
             if len(e.type_args) != 1:
                 self.fail_tok("E0342", e.tok,
@@ -8851,6 +9341,11 @@ def guarantees_return(stmt):
         return guarantees_return(stmt.body)
     if isinstance(stmt, LabeledStmt):
         return guarantees_return(stmt.body)
+    if isinstance(stmt, ScopeStmt):
+        return guarantees_return(stmt.body)
+    if isinstance(stmt, SelectStmt):
+        return len(stmt.arms) > 0 and all(
+            guarantees_return(a.body) for a in stmt.arms)
     if isinstance(stmt, WhileStmt):
         return False
     return False
@@ -9382,9 +9877,19 @@ class RtChan:
                 self.cond.wait()
             if self.closed:
                 return False
-            self.buf.append(value)
+            self.buf.append(copy_value(value))
             self.cond.notify_all()
-            return True
+        _sel_notify()
+        return True
+
+    def try_send(self, value):
+        with self.cond:
+            if self.closed or (self.cap > 0 and len(self.buf) >= self.cap):
+                return False
+            self.buf.append(copy_value(value))
+            self.cond.notify_all()
+        _sel_notify()
+        return True
 
     def recv(self):
         with self.cond:
@@ -9393,30 +9898,84 @@ class RtChan:
             if self.buf:
                 value = self.buf.popleft()
                 self.cond.notify_all()
-                return True, value
-            return False, 0
+            else:
+                return False, None
+        _sel_notify()
+        return True, value
+
+    def try_recv(self):
+        with self.cond:
+            if not self.buf:
+                return False, None
+            value = self.buf.popleft()
+            self.cond.notify_all()
+        _sel_notify()
+        return True, value
+
+    def is_closed(self):
+        with self.cond:
+            return self.closed
 
     def close(self):
         with self.cond:
             self.closed = True
             self.cond.notify_all()
+        _sel_notify()
 
 
 class RtMutex:
     def __init__(self):
         self.lock = threading.Lock()
+        self.owner = None
+        self.has_payload = False
+        self.payload = None
 
     def acquire(self):
         self.lock.acquire()
+        self.owner = threading.get_ident()
 
     def release(self):
+        self.owner = None
         self.lock.release()
+
+    def set_payload(self, value):
+        self.has_payload = True
+        self.payload = copy_value(value)
+
+    def _enter_payload(self):
+        if self.owner == threading.get_ident():
+            return False
+        self.acquire()
+        return True
+
+    def _leave_payload(self, acquired):
+        if acquired:
+            self.release()
+
+    def payload_get(self):
+        acquired = self._enter_payload()
+        try:
+            return copy_value(self.payload)
+        finally:
+            self._leave_payload(acquired)
+
+    def payload_swap(self, value):
+        acquired = self._enter_payload()
+        try:
+            old = copy_value(self.payload)
+            self.payload = copy_value(value)
+            return old
+        finally:
+            self._leave_payload(acquired)
 
 
 class RtAtomic:
-    def __init__(self, initial):
+    def __init__(self, initial, typ="i64"):
         self.lock = threading.Lock()
-        self.value = wrap_i64(initial)
+        self.cond = threading.Condition(self.lock)
+        self.typ = typ
+        self.value = wrap_for_type(initial, typ)
+        self.wake_gen = 0
 
     def load(self):
         with self.lock:
@@ -9424,20 +9983,52 @@ class RtAtomic:
 
     def store(self, v):
         with self.lock:
-            self.value = wrap_i64(v)
+            self.value = wrap_for_type(v, self.typ)
 
     def add(self, delta):
         with self.lock:
             prev = self.value
-            self.value = wrap_i64(prev + delta)
+            self.value = wrap_for_type(prev + delta, self.typ)
             return prev
 
     def cas(self, expected, desired):
         with self.lock:
             prev = self.value
-            if prev == wrap_i64(expected):
-                self.value = wrap_i64(desired)
+            if prev == wrap_for_type(expected, self.typ):
+                self.value = wrap_for_type(desired, self.typ)
             return prev
+
+    def wait(self, expected, timeout_ms):
+        expected = wrap_for_type(expected, self.typ)
+        with self.cond:
+            if self.value != expected:
+                return True
+            if timeout_ms == 0:
+                return False
+            gen = self.wake_gen
+            deadline = None if timeout_ms < 0 else time.monotonic() + timeout_ms / 1000.0
+            while True:
+                if self.value != expected:
+                    return True
+                if self.wake_gen != gen:
+                    return True
+                if deadline is None:
+                    self.cond.wait()
+                else:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        return False
+                    self.cond.wait(rem)
+
+    def wake_one(self):
+        with self.cond:
+            self.wake_gen += 1
+            self.cond.notify()
+
+    def wake_all(self):
+        with self.cond:
+            self.wake_gen += 1
+            self.cond.notify_all()
 
 
 class RtGlobal:
@@ -9470,11 +10061,162 @@ class RtThreadHandle:
             self.joined = True
         self.thread.join()
 
+    def join_if_pending(self):
+        with self.lock:
+            if self.joined or self.detached:
+                return
+            self.joined = True
+        self.thread.join()
+
     def detach(self):
         with self.lock:
             if self.joined or self.detached:
                 raise AssertionError("invalid thread detach")
             self.detached = True
+
+    def cancel(self):
+        return False
+
+    def cancelled(self):
+        return False
+
+
+class RtTaskHandle:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.state = 0  # 0 pending, 1 running, 2 done, 3 cancelled
+        self.cancel_requested = False
+        self.done_event = threading.Event()
+        self.joined = False
+        self.detached = False
+
+    def start(self):
+        with self.lock:
+            if self.state == 0:
+                self.state = 1
+                return True
+            return False
+
+    def finish(self):
+        with self.lock:
+            if self.state != 3:
+                self.state = 2
+            self.done_event.set()
+
+    def join(self):
+        with self.lock:
+            if self.joined or self.detached:
+                raise AssertionError("invalid thread join")
+            self.joined = True
+        self.done_event.wait()
+
+    def join_if_pending(self):
+        with self.lock:
+            if self.joined or self.detached:
+                return
+            self.joined = True
+        self.done_event.wait()
+
+    def detach(self):
+        with self.lock:
+            if self.joined or self.detached:
+                raise AssertionError("invalid thread detach")
+            self.detached = True
+
+    def cancel(self):
+        with self.lock:
+            if self.state == 0:
+                self.state = 3
+                self.done_event.set()
+                return True
+            if self.state == 1:
+                self.cancel_requested = True
+                return True
+            return False
+
+    def cancelled(self):
+        return self.cancel_requested
+
+
+class RtTaskScheduler:
+    def __init__(self):
+        self.mu = threading.Lock()
+        self.cv = threading.Condition(self.mu)
+        self.q = deque()
+        self.desired = 1
+        self.started = 0
+
+    def set_workers(self, n):
+        if n < 1:
+            n = 1
+        if n > 64:
+            n = 64
+        with self.mu:
+            self.desired = n
+            self._ensure_locked()
+
+    def _ensure_locked(self):
+        while self.started < self.desired:
+            t = threading.Thread(target=self._worker, daemon=True)
+            t.start()
+            self.started += 1
+
+    def submit(self, job):
+        h = RtTaskHandle()
+        with self.mu:
+            self.q.append((h, job))
+            if self.started == 0:
+                self._ensure_locked()
+            self.cv.notify()
+        return h
+
+    def _worker(self):
+        while True:
+            with self.mu:
+                while not self.q:
+                    self.cv.wait()
+                h, job = self.q.popleft()
+            if h.start():
+                try:
+                    job(h)
+                finally:
+                    h.finish()
+            else:
+                h.finish()
+
+
+_SEL_LOCK = threading.Lock()
+_SEL_COND = threading.Condition(_SEL_LOCK)
+_SEL_GEN = 0
+_SEL_CURSOR = 0
+
+
+def _sel_notify():
+    global _SEL_GEN
+    with _SEL_COND:
+        _SEL_GEN += 1
+        _SEL_COND.notify_all()
+
+
+def _sel_next_start(n):
+    global _SEL_CURSOR
+    with _SEL_COND:
+        v = _SEL_CURSOR
+        _SEL_CURSOR += 1
+        return v % n
+
+
+_TASK_SCHED = RtTaskScheduler()
+
+
+def wrap_for_type(v, typ):
+    if typ == "bool":
+        return bool(v)
+    if typ in INT_TYPES:
+        return int_from_bits(int_bits(int(v), typ), typ)
+    if typ in FLOAT_TYPES:
+        return v
+    return v
 
 
 def copy_value(v):
@@ -9540,6 +10282,8 @@ class Evaluator:
             self.tls.fn_stack = []
             self.tls.drop_scopes = []
             self.tls.aborting_trap = False
+            self.tls.current_task = None
+            self.tls.thread_scopes = []
 
     def type_needs_drop(self, t):
         if not is_struct_type(t):
@@ -9817,6 +10561,54 @@ class Evaluator:
             return v.cell.value
         return v
 
+    def eval_select(self, stmt, env, depth):
+        arms = stmt.arms
+        prepared = []
+        nondefault = []
+        for arm in arms:
+            act = arm.action
+            if arm.kind == "recv":
+                chan = self.eval_expr(act.args[0], env, depth)
+                out = self.eval_expr(act.args[1], env, depth)
+                item = (arm, chan, out, None)
+            elif arm.kind == "send":
+                chan = self.eval_expr(act.args[0], env, depth)
+                value = self.eval_expr(act.args[1], env, depth)
+                item = (arm, chan, None, value)
+            elif arm.kind == "closed":
+                chan = self.eval_expr(act.args[0], env, depth)
+                item = (arm, chan, None, None)
+            else:
+                item = (arm, None, None, None)
+            prepared.append(item)
+            if arm.kind != "default":
+                nondefault.append(item)
+        start = _sel_next_start(len(nondefault)) if nondefault else 0
+        while True:
+            with _SEL_COND:
+                gen = _SEL_GEN
+            for k in range(len(nondefault)):
+                arm, chan, out, value = nondefault[(start + k) % len(nondefault)]
+                if arm.kind == "recv":
+                    ok, msg = chan.try_recv()
+                    if ok:
+                        if not isinstance(out, Ref):
+                            raise AssertionError("select recv out not reference")
+                        out.cell.value = copy_value(msg)
+                        return arm
+                elif arm.kind == "send":
+                    if chan.try_send(value):
+                        return arm
+                elif arm.kind == "closed":
+                    if chan.is_closed():
+                        return arm
+            for arm, _chan, _out, _value in prepared:
+                if arm.kind == "default":
+                    return arm
+            with _SEL_COND:
+                if _SEL_GEN == gen:
+                    _SEL_COND.wait()
+
     def exec_stmt(self, stmt, env, depth):
         if isinstance(stmt, Block):
             self.exec_block(stmt.items, env, depth)
@@ -9835,6 +10627,19 @@ class Evaluator:
                 self.call_drop(v, et, depth)
         elif isinstance(stmt, UncheckedStmt):
             self.exec_block(stmt.body.items, env, depth)
+        elif isinstance(stmt, ScopeStmt):
+            self._init_tls()
+            frame = []
+            self.tls.thread_scopes.append(frame)
+            try:
+                self.exec_stmt(stmt.body, env, depth)
+            finally:
+                self.tls.thread_scopes.pop()
+                for h in frame:
+                    h.join_if_pending()
+        elif isinstance(stmt, SelectStmt):
+            arm = self.eval_select(stmt, env, depth)
+            self.exec_stmt(arm.body, env, depth)
         elif isinstance(stmt, DeferStmt):
             self.register_defer(stmt)
         elif isinstance(stmt, ThrowStmt):
@@ -10541,15 +11346,19 @@ class Evaluator:
                 return idx + 1
             cname = e.resolved_name if e.resolved_name is not None else e.name
             if cname in BUILTIN_SIGS:
-                return self.call_builtin(cname, vals)
+                return self.call_builtin(cname, vals, e)
             fn = self.funcs[cname]
             return self.invoke_function(fn, vals, depth)
         if isinstance(e, Spawn):
             fn = self.funcs[e.name_tok.text]
-            vals = [copy_value(self.eval_expr(arg, env, depth))
-                    for arg in e.args]
+            vals = [self.eval_expr(arg, env, depth) for arg in e.args]
+            for i, arg in enumerate(e.args):
+                if not (isinstance(arg, Borrow) or is_ref_type(getattr(arg, "typ", None))):
+                    vals[i] = copy_value(vals[i])
 
-            def worker():
+            def worker(handle=None):
+                self._init_tls()
+                self.tls.current_task = handle
                 try:
                     self.invoke_function(fn, vals, 0)
                 except Trap as t:
@@ -10557,10 +11366,21 @@ class Evaluator:
                 except ThrowSignal:
                     self.worker_trap(
                         Trap("R0015", "uncaught exception", [], 0))
-            return RtThreadHandle(worker)
+                finally:
+                    self.tls.current_task = None
+
+            if e.is_async:
+                h = _TASK_SCHED.submit(worker)
+            else:
+                h = RtThreadHandle(lambda: worker(None))
+            if e.is_scoped:
+                self._init_tls()
+                if self.tls.thread_scopes:
+                    self.tls.thread_scopes[-1].append(h)
+            return h
         raise AssertionError("unknown expression in evaluator")
 
-    def call_builtin(self, name, vals):
+    def call_builtin(self, name, vals, e=None):
         if name in ("print_i32", "print_i64", "print_u32", "print_u64"):
             self.emit_out(str(vals[0]).encode("ascii"))
             return None
@@ -10583,41 +11403,109 @@ class Evaluator:
             return RtChan(vals[0])
         if name == "chan_send":
             return vals[0].send(vals[1])
+        if name == "chan_try_send":
+            return vals[0].try_send(vals[1])
         if name == "chan_recv":
             ok, v = vals[0].recv()
             ref = vals[1]
             if ok:
                 if not isinstance(ref, Ref):
                     raise AssertionError("chan_recv out not reference")
-                ref.cell.value = v
+                ref.cell.value = copy_value(v)
+            return ok
+        if name == "chan_try_recv":
+            ok, v = vals[0].try_recv()
+            if ok:
+                ref = vals[1]
+                if not isinstance(ref, Ref):
+                    raise AssertionError("chan_try_recv out not reference")
+                ref.cell.value = copy_value(v)
             return ok
         if name == "chan_close":
             vals[0].close()
             return None
+        if name == "chan_is_closed":
+            return vals[0].is_closed()
         if name == "mutex_create":
-            return RtMutex()
+            m = RtMutex()
+            if e is not None and isinstance(e.handle_type, tuple):
+                if len(vals) != 1:
+                    raise AssertionError("payload mutex missing initial value")
+                m.set_payload(vals[0])
+            return m
         if name == "mutex_lock":
             vals[0].acquire()
             return None
         if name == "mutex_unlock":
             vals[0].release()
             return None
+        if name == "mutex_get":
+            ref = vals[1]
+            if not isinstance(ref, Ref):
+                raise AssertionError("mutex_get out not reference")
+            ref.cell.value = vals[0].payload_get()
+            return None
+        if name == "mutex_swap":
+            return vals[0].payload_swap(vals[1])
         if name == "atomic_create":
-            return RtAtomic(vals[0])
-        if name == "atomic_load":
+            typ = e.payload_type if e is not None and e.payload_type is not None else "i64"
+            return RtAtomic(vals[0], typ)
+        if name in ("atomic_load", "atomic_load_ord"):
             return vals[0].load()
-        if name == "atomic_store":
+        if name in ("atomic_store", "atomic_store_ord"):
             vals[0].store(vals[1])
             return None
-        if name == "atomic_add":
+        if name in ("atomic_add", "atomic_add_ord"):
             return vals[0].add(vals[1])
-        if name == "atomic_cas":
+        if name in ("atomic_cas", "atomic_cas_ord"):
             return vals[0].cas(vals[1], vals[2])
-        if name == "join":
+        if name == "atomic_fence_ord":
+            return None
+        if name == "atomic_wait":
+            return vals[0].wait(vals[1], vals[2])
+        if name == "atomic_wake_one":
+            vals[0].wake_one()
+            return None
+        if name == "atomic_wake_all":
+            vals[0].wake_all()
+            return None
+        if name in ("join", "await"):
             vals[0].join()
             return None
         if name == "detach":
             vals[0].detach()
+            return None
+        if name == "task_cancel":
+            ref = vals[0]
+            if not isinstance(ref, Ref):
+                raise AssertionError("task_cancel argument not reference")
+            return ref.cell.value.cancel()
+        if name == "task_cancelled":
+            self._init_tls()
+            t = getattr(self.tls, "current_task", None)
+            return bool(t is not None and t.cancelled())
+        if name == "task_sleep_ms":
+            ms = vals[0]
+            self._init_tls()
+            t = getattr(self.tls, "current_task", None)
+            if ms <= 0:
+                if t is not None and t.cancelled():
+                    return False
+                time.sleep(0)
+                return True
+            rem = ms / 1000.0
+            while rem > 0:
+                if t is not None and t.cancelled():
+                    return False
+                chunk = min(rem, 0.01)
+                time.sleep(chunk)
+                rem -= chunk
+            return not (t is not None and t.cancelled())
+        if name == "task_set_workers":
+            _TASK_SCHED.set_workers(vals[0])
+            return None
+        if name == "thread_yield":
+            time.sleep(0)
             return None
         if name == "str_len":
             return len(vals[0])

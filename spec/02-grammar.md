@@ -110,7 +110,8 @@ function_decl  = type , identifier , "(" , [ param_list ] , ")" ,
 contract_clause = ( "requires" | "ensures" ) , expression , ";" ;
 param_list     = param , { "," , param } ;
 param          = type , identifier ;
-type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ;
+type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ,
+                 [ "[" , type , { "," , type } , "]" ] , [ "[" , int_literal , "]" ] ;
 builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
                | "f32" | "f64" | "str" | "chan" | "mutex" | "atomic" ;
 trait_decl     = "trait" , identifier , [ ":" , bound_list ] , "{" ,
@@ -177,6 +178,9 @@ unchecked_stmt = "unchecked" , string_literal , block ;
 defer_stmt     = "defer" , statement ;
 goto_stmt      = "goto" , identifier , ";" ;
 labeled_stmt   = identifier , ":" , statement ;
+scope_stmt     = "scope" , block ;
+select_stmt    = "select" , "{" , { select_arm , [ "," ] } , "}" ;
+select_arm     = expression , "=>" , statement ;
 match_stmt     = "match" , "(" , expression , ")" , "{" , { match_arm } , "}" ;
 match_arm      = pattern , [ "if" , expression ] , "=>" , statement ;
 match_expr     = "match" , "(" , expression , ")" , "{" ,
@@ -812,7 +816,7 @@ format_spec   = [ "<" | ">" | "^" ] , [ "+" | "-" ] , [ "0" ] ,
 ## §02.17 Trait, implementation, and bound grammar additions
 
 The trait/constraint slice appends four productions without renaming or
-removing existing productions (total **89** productions) and extends
+removing existing productions (the trait slice brought the total to **89** productions) and extends
 `generic_params`/`postfix_expr` in place:
 
 ```ebnf
@@ -857,7 +861,7 @@ method_call    = "." , identifier , [ type_args ] ,
 ## §02.18 Error values grammar additions (static `fn` parameters and typed exceptions)
 
 The error-values slice appends three productions without renaming or removing
-existing productions (total **92** productions, budget 92):
+existing productions (the error-values slice brought the total to **92** productions):
 
 ```ebnf
 type          = [ "&" , [ "mut" ] ] ,
@@ -894,3 +898,19 @@ try_stmt      = "try" , block , "catch" , "(" , identifier , ")" , block ;
   identifiers, checked and lowered by sema (§03.22).
 * Reserved keywords `fn`, `throw`, `try`, and `catch` join §01.5 (47 total);
   identifiers using them report `E0347` at the identifier position.
+## §02.19 Concurrency extension grammar additions
+
+`grammar/grammar.ebnf` adds three productions for the M6 concurrency
+extension (final total **95** productions, budget 95): `scope_stmt = "scope"
+block`, `select_stmt = "select" "{" { select_arm [ "," ] } "}"` with
+`select_arm = expression "=>" statement`, and `spawn_expr = ("spawn" |
+"async") identifier "(" [ argument_list ] ")"`.
+Select arm actions are ordinary expressions validated by sema: the call forms
+`chan_recv(c, &mut v)`, `chan_send(c, value)`, `chan_closed(c)`, and a bare
+`default` identifier. `type` permits an optional `type_args` list after any
+built-in or user type name; sema accepts exactly one type argument for
+`chan[T]`, `mutex[T]`, and `atomic[T]`, and rejects type arguments on other
+built-in types with `E0342`. A trailing array suffix remains syntactically
+available but arrays of handles/aggregates are rejected as before (`E0343`).
+Formally, every other production is unchanged; `select`, `scope`, and `async`
+are reserved keywords (§01.5).

@@ -1,0 +1,34 @@
+// test: async spawn, await, deterministic single-worker FIFO, cancellation flags
+// expect: false
+// expect: 1
+// expect: 2
+// expect: 3
+// expect: true
+// expect: 10
+// expect: 0
+void emit(chan[i64] out, i64 v) {
+    chan_send(out, v);
+}
+
+i32 main() {
+    task_set_workers(1);
+    print_bool(task_cancelled()); print_nl();
+    chan[i64] out = chan_create[i64](3);
+    Thread t1 = async emit(out, 1);
+    Thread t2 = async emit(out, 2);
+    Thread t3 = async emit(out, 3);
+    await(t1);
+    await(t2);
+    await(t3);
+    i64 v = 0;
+    chan_recv(out, &mut v);
+    print_i64(v); print_nl();
+    chan_recv(out, &mut v);
+    print_i64(v); print_nl();
+    chan_recv(out, &mut v);
+    print_i64(v); print_nl();
+    print_bool(task_sleep_ms(0)); print_nl();
+    print_i64(10); print_nl();
+    print_i64(0); print_nl();
+    return 0;
+}

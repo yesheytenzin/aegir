@@ -63,6 +63,7 @@ explicitly.
 | Semantic (unsafe boundary) | [E0368](#E0368) |
 | Semantic (error values) | [E0369](#E0369) [E0370](#E0370) |
 | Semantic (module privacy) | [E0371](#E0371) |
+| Semantic (concurrency extension) | [E0372](#E0372) [E0373](#E0373) |
 | Semantic (match extensions) | [E0356](#E0356) |
 | Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) [R0010](#R0010) [R0011](#R0011) [R0012](#R0012) [R0013](#R0013) [R0014](#R0014) [R0015](#R0015) |
 
@@ -3421,13 +3422,16 @@ Spec: §07.9, §07.10.
 
 **Meaning:** an `unchecked "<annotation>" { ... }` block has an empty
 annotation or an annotation containing a decoded NUL byte or another
-non-printable control byte. Every unchecked
+non-printable control byte, or `atomic_wait`/`atomic_wake_one`/
+`atomic_wake_all` is called outside any `unchecked` boundary. Every unchecked
 site requires a non-empty invariant/proof annotation; `waiver: <id>`
 annotations are validated by `lang audit` against the waiver registry.
 
 **Fix:** write a non-empty proof/invariant or a waiver reference, e.g.
 `unchecked "proof: bounds checked by caller" { ... }` or
-`unchecked "waiver: stdlib-vec-free-001" { ... }`.
+`unchecked "waiver: stdlib-vec-free-001" { ... }`; wrap atomic wait/wake
+protocols in an `unchecked` block whose annotation states the progress and
+ordering invariant (§10.11).
 
 ```agr
 i32 main() {
@@ -4123,6 +4127,93 @@ i32 main() {
 Expected output: `1`.
 
 Spec: §20.4, §09.2.
+
+### <a id="E0372"></a>E0372 — invalid select statement
+
+**Base message:** `invalid select statement`
+
+**Meaning:** a `select` statement has no arms, an arm action is not one of
+`chan_recv(c, &mut v)`, `chan_send(c, value)`, `chan_closed(c)`, or the bare
+`default` identifier, a second `default` arm appears, or a channel argument is
+not a `chan[T]` handle (`E0306` for wrong argument types, `E0305` for wrong
+arity, `E0342` for explicit type arguments). Type mismatches on recv targets
+or send values and borrow conflicts report `E0306`/`E0402` at the offending
+argument; `chan_recv` requires a mutable borrow `&mut v` of payload type `T`.
+
+**When it fires:** during semantic checking of a `select` statement.
+
+**Trigger:**
+
+```agr,expect_error=E0372
+i32 main() {
+    chan[i64] c = chan_create[i64](1);
+    select {
+        default => { }
+        default => { }
+    }
+    return 0;
+}
+```
+
+**Fix:** use only the documented select arm forms with channel handles,
+matching payload types, mutable borrow targets, and at most one `default` arm.
+
+```agr
+i32 main() {
+    chan[i64] c = chan_create[i64](1);
+    chan_send(c, 7);
+    i64 v = 0;
+    select {
+        chan_recv(c, &mut v) => { print_i64(v); print_nl(); }
+        default => { print_str("empty"); print_nl(); }
+    }
+    return 0;
+}
+```
+
+Expected output: `7`.
+
+Spec: §10.8, §01.5, §02.19.
+
+### <a id="E0373"></a>E0373 — invalid atomic memory ordering
+
+**Base message:** `invalid atomic memory ordering`
+
+**Meaning:** the ordering argument of `atomic_load_ord`, `atomic_store_ord`,
+`atomic_add_ord`, `atomic_cas_ord`, or `atomic_fence_ord` is not a string
+literal, is not one of the exact lowercase spellings `"relaxed"`,
+`"acquire"`, `"release"`, `"acq_rel"`, `"seq_cst"`, or is not permitted for
+that operation: loads allow relaxed/acquire/seq_cst, stores allow
+relaxed/release/seq_cst, RMW add/cas allow all five, and fences allow
+acquire/release/acq_rel/seq_cst (no relaxed fence).
+
+**When it fires:** during semantic checking of an ordered atomic builtin.
+
+**Trigger:**
+
+```agr,expect_error=E0373
+i32 main() {
+    atomic a = atomic_create(1);
+    i32 v = atomic_load_ord(a, "release");
+    return 0;
+}
+```
+
+**Fix:** pass the exact lowercase ordering string allowed for the operation
+(§10.7).
+
+```agr
+i32 main() {
+    atomic a = atomic_create(1);
+    atomic_store_ord(a, 2, "release");
+    print_i64(atomic_load_ord(a, "acquire")); print_nl();
+    return 0;
+}
+```
+
+Expected output: `2`.
+
+Spec: §10.7, §03.13.
 
 ### <a id="W0200"></a>W0200 — use of deprecated item
 

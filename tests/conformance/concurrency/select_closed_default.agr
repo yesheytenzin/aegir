@@ -1,0 +1,32 @@
+// test: select default, closed arm, closed+empty recv readiness, buffered drain
+// expect: default
+// expect: closed
+// expect: 5
+// expect: false
+// expect: false
+i32 main() {
+    chan[i64] c1 = chan_create[i64](1);
+    i64 v = 0;
+    select {
+        chan_recv(c1, &mut v) => { print_str("bad"); print_nl(); }
+        default => { print_str("default"); print_nl(); }
+    }
+    chan[i64] c2 = chan_create[i64](1);
+    chan_close(c2);
+    select {
+        chan_recv(c2, &mut v) => { print_str("bad"); print_nl(); }
+        chan_closed(c2) => { print_str("closed"); print_nl(); }
+        default => { print_str("bad"); print_nl(); }
+    }
+    chan[i64] c3 = chan_create[i64](1);
+    chan_send(c3, 5);
+    chan_close(c3);
+    select {
+        chan_recv(c3, &mut v) => { print_i64(v); print_nl(); }
+        chan_closed(c3) => { print_str("bad"); print_nl(); }
+    }
+    bool got = chan_recv(c3, &mut v);
+    print_bool(got); print_nl();
+    print_bool(chan_recv(c2, &mut v)); print_nl();
+    return 0;
+}

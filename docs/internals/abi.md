@@ -4,10 +4,12 @@ This page describes the M5 native ABI. Normative rules are in
 [`spec/ffi.md`](../../spec/ffi.md) §11 and
 [`spec/runtime.md`](../../spec/runtime.md) §12.
 
-`AEGIR_RT_ABI_VERSION` is `5` (bumped from 4 for the float runtime/formatting
-helpers and canonical `print_f32`/`print_f64` output; ABI 4 added the M5
-file/argument runtime entry points for strings/buffers/arrays/allocator hooks
-and expanded trap codes). The ABI version is compiled into `librt.a` and emitted C; mismatches
+`AEGIR_RT_ABI_VERSION` is `6` (ABI 6 adds typed/generic concurrency runtime
+entry points: generic channel payload bytes/try/select, payload mutex
+get/swap, ordered atomics/fence/wait/wake, scope frames, and the FIFO M:N task
+scheduler; ABI 5 added the float runtime/formatting helpers and canonical
+`print_f32`/`print_f64` output; ABI 4 added the M5 file/argument runtime entry
+points for strings/buffers/arrays/allocator hooks and expanded trap codes). The ABI version is compiled into `librt.a` and emitted C; mismatches
 are rejected at link time by a static assertion in generated C and at runtime
 by `rt_abi_check`.
 
@@ -22,7 +24,7 @@ by `rt_abi_check`.
 | `f32` | `float` (IEEE-754 binary32) | 4 |
 | `f64` | `double` (IEEE-754 binary64) | 8 |
 | `str` | `ag_str { const uint8_t *ptr; int64_t len; }` | 16 (8-align) |
-| `chan`, `mutex`, `atomic`, `buf` | pointer/handle-sized `void*`/struct handles | 8 |
+| `chan`, `chan[T]`, `mutex`, `mutex[T]`, `atomic`, `atomic[T]`, `buf` | pointer/handle-sized `RtChan *`/`RtMutex *`/`RtAtomic *`/`RtBuf *`; payload stored in runtime object (opaque bytes/VM value) | 8 |
 | `T[N]` | C array member `T f[N]` | element alignment |
 | struct | fields in source order with C padding | C-compatible |
 | enum | `int32_t` tag + anonymous union of payload structs | C-compatible |
@@ -40,10 +42,10 @@ return `0..255` at a byte offset (out-of-range traps `R0011`). Interpolated
 string literals `$"..."` lower to `str_from` (canonical or packed-spec
 formatting into one exact-length fresh buffer) plus `str_concat` calls, with
 total length bounded at 65,535 bytes (`R0013` otherwise). The `str_from`
-imm carries the packed `FormatSpec` (0 = canonical default); the runtime ABI
-stays version 5 because the helpers below are additive.
+imm carries the packed `FormatSpec` (0 = canonical default); the format helpers
+below are additive (introduced in ABI 5; current ABI is 6).
 
-## Runtime symbols (ABI 5)
+## Runtime symbols (ABI 6)
 
 Stable exported `librt` entry points include checked arithmetic helpers
 (`rt_add_i32`, `rt_div_i64`, ...), inline shift helpers
@@ -66,11 +68,16 @@ conversions and `rt_format_spec_*` non-allocating helpers, `rt_buf_new`,
 `rt_box_alloc` (zeroed tracked box for recursive aggregate bodies, freed at
 process exit; additive ABI surface, version 5 unchanged), `rt_slice_alloc`,
 `rt_ptr_add`, `rt_ptr_check`),
-concurrency (`rt_chan_*`,
-`rt_mutex_*`, `rt_atomic_*`, `rt_thread_*`), global synchronization
+concurrency (`rt_chan_*`, `rt_chan_create_typed`, `rt_chan_*_bytes`,
+`rt_chan_try_*`, `rt_chan_is_closed`, `rt_select_*`, `rt_mutex_*`,
+`rt_mutex_create_payload`, `rt_mutex_get`/`rt_mutex_swap`, `rt_atomic_*`,
+`rt_atomic_create_typed`, `rt_atomic_*_ord`/`rt_atomic_fence_ord`,
+`rt_atomic_wait`/`wake_one`/`wake_all`, `rt_scope_enter`/`track`/`exit`,
+`rt_task_spawn`/`set_workers`/`cancel`/`cancelled`/`sleep_ms`,
+`rt_thread_*`, `rt_thread_spawn`/`join`/`detach`/`yield`), global synchronization
 (`rt_global_lock`/`rt_global_unlock`, `rt_atomic_load_f32`/`_store_f32`,
 `rt_atomic_load_f64`/`_store_f64` for non-scalar cell locks and float-bit
-atomic atoms; additive symbols, ABI version stays 5), and FFI argument/return bridging
+atomic atoms; additive symbols introduced in ABI 6), and FFI argument/return bridging
 helpers. `rt_abi_check(int version)` aborts/reports on mismatch.
 
 ## FFI (`extern "C"`)
@@ -104,7 +111,7 @@ unbuffered before exiting 101.
 Pointers/strings/callbacks in FFI, C calling back into Aegir, ownership
 transfer across FFI, and custom calling conventions remain deferred
 (`spec/00-overview.md` §00.6). Language-level slice views (`&[T]`/`&mut [T]`)
-and raw pointers (`*T`/`*mut T`) are in-language values only (ABI 5 layout
+and raw pointers (`*T`/`*mut T`) are in-language values only (ABI 6 layout
 above, 16-byte `ag_slice` and 8-byte pointer); marshalling pointer/slice/string
 values or callbacks across `extern "C"`/exported signatures remains deferred
 and such signatures are rejected with `E0330`.

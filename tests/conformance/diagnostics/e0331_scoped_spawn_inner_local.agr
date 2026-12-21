@@ -1,0 +1,12 @@
+// test: scoped spawn cannot borrow a local declared inside the scope
+// expect-error: E0331
+void inc(&mut i64 x) {
+    *x = *x + 1;
+}
+i32 main() {
+    scope {
+        i64 x = 0;
+        Thread t = spawn inc(&mut x);
+    }
+    return 0;
+}

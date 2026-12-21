@@ -230,6 +230,8 @@ base_message() {
         E0369) echo "invalid exception operation" ;;
         E0370) echo "invalid function type parameter" ;;
         E0371) echo "module-private declaration" ;;
+        E0372) echo "invalid select statement" ;;
+        E0373) echo "invalid atomic memory ordering" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;

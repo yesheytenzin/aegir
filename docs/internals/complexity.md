@@ -11,15 +11,15 @@ harness run the checks). Budget increases require explicit justification in
 
 | Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
-| Keywords | 29 | 31 | 31 | 47 | 47 |
-| Grammar productions | 61 | 63 | 63 | 92 | 92 |
-| Builtin functions | 22 | 34 | 39 | 44 | 44 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 85 | 85 |
+| Keywords | 29 | 31 | 31 | 51 | 51 |
+| Grammar productions | 61 | 63 | 63 | 95 | 95 |
+| Builtin functions | 22 | 34 | 39 | 63 | 63 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 87 | 87 |
 | Runtime traps (`R####`) | 10 | 14 | 14 | 16 | 16 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 22 | 22 |
 | Stdlib declarations | 0 | 88 | 88 | 104 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 283 / 5 (288 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 291 / 5 (296 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -58,7 +58,7 @@ arrays/Send aggregates/reference aliases, runtime-lock synchronization,
 reverse-order drop cleanup, single-thread borrows), extends
 `function_decl` prototypes to generic templates and contract clauses,
 appends bytecode v9 global flags/hidden init-fini indices/`make_global_ref`,
-and adds additive runtime global-lock/float-atomic helpers (ABI 5).
+and adds additive runtime global-lock/float-atomic helpers (ABI 6).
 Justification is recorded in `spec/budgets.toml`.
 
 The trait/constraint slice adds only explicit static constructs: two keywords
@@ -113,7 +113,7 @@ and `R0013` bounds. It adds one grammar production (`format_spec`, total 83)
 and one compile diagnostic (`E0360` invalid format specifier, total 75) with
 no keyword, builtin, runtime trap, lint warning, or prelude budget change;
 bytecode stays at the current version (`str_from` imm carries packed spec bits) and runtime ABI
-stays 5 with additive `rt_format_spec_*`/`rt_str_fmt_*` helpers. It adds
+is 6 with additive `rt_format_spec_*`/`rt_str_fmt_*` helpers. It adds
 `semantics.string_format_specifiers` and `diag.E0360` rows and removes
 `deferred.string_index_ops`; the bootstrap subset still excludes
 interpolation. Justification is recorded in `spec/budgets.toml`.
@@ -153,7 +153,7 @@ diagnostic, trap, warning, or prelude budget change: the verifier-checked
 CFG/SSA IR layer (`src/ir/cfg.c`), dominance-based constant propagation and
 dead-store elimination, `--emit=cfg` dump, and the accepted
 `tooling.ir_cfg_ssa` row (`tooling.optimizer`/`tooling.cli_build` updated) are
-compiler/tooling capabilities over existing bytecode v9 and runtime ABI 5.
+compiler/tooling capabilities over existing bytecode v9 and runtime ABI 6.
 
 Match extensions (deferred match feature) add no keywords and two grammar
 productions (`match_expr`, `match_expr_arm`; `pattern` and `match_arm` are
@@ -164,6 +164,16 @@ binding arity reuse `E0326`, non-exhaustiveness reuses `E0325`, duplicate
 bindings reuse `E0302`, and no builtins, traps, lint warnings, or prelude items
 are added. The deferred `deferred.match_extensions` row is removed and
 replaced by accepted rows; justification is recorded in `spec/budgets.toml`.
+
+The concurrency extension adds three keywords (`select`, `scope`, `async`),
+three grammar productions (`scope_stmt`, `select_stmt`, `select_arm`), and 19
+builtins (payload channel/mutex/atomic operations, ordered atomic/fence
+variants, wait/wake, task/await/scope helpers), plus `E0372`/`E0373`
+diagnostics; it reuses existing types/move/Send/borrow rules and traps, and
+keeps bytecode v9 / runtime ABI 6 for scope/select opcodes, the async spawn
+flag, and new runtime entry points. This raises budgets to 51 keywords, 95
+grammar productions, 63 builtins, and 87 compile diagnostics; justification is
+recorded in `spec/budgets.toml`.
 
 M5 adds zero keywords and zero grammar productions: all M5 language additions
 are five runtime builtins (`fs_read_file`, `fs_write_file`, `fs_exists`,
@@ -208,15 +218,15 @@ memory.dynamic_array_literals, diag.E0368, diag.R0014) adds no reserved
 keywords and no grammar productions: `&[T]`/`&mut [T]` and `*T`/`*mut T`
 extend the existing `type` production in place, `a[lo..hi]` adds the `..`
 punctuation token to `postfix_expr`, and pointer dereference lvalues reuse
-`lvalue`/`unary_expr`; the final merged grammar total is 92 after the
-error-values additions. It adds one builtin (`slice_len` => 44), one compile
+`lvalue`/`unary_expr`; the final merged grammar total is 95 after the
+error-values and concurrency additions. It adds one builtin (`slice_len`), one compile
 diagnostic (`E0368` operation requires unchecked), and one runtime trap
 (`R0014` null pointer dereference), with no lint warnings or prelude items;
 slice/pointer
 misuse reuses `E0304`–`E0344`/`E0402`–`E0408`/`E0306`/`E0314`/`E0324`/`E0327`/
 `E0329` and slice bounds/allocation reuse `R0010`/`R0013`. The deferred
 `deferred.slices_pointers` row is removed; five accepted feature rows are
-added (the final merged matrix has 288 rows: 283 accepted / 5 deferred).
+added (the final merged matrix has 296 rows: 291 accepted / 5 deferred).
 Bytecode v9 appends
 four type kinds and nine opcodes to the existing 24-byte instruction/header
 encoding without a version bump; the bootstrap subset still excludes slices,
@@ -226,6 +236,6 @@ justification is recorded in `spec/budgets.toml`.
 The error-values slice spends four keywords, three grammar productions,
 two diagnostics, one trap (`R0015`), and 14 prelude items (`Error` plus 13
 combinators) to narrow `deferred.error_values` exceptions/combinators;
-runtime-exception state is per-thread and cleanup stays total, yielding 47
-keywords, 92 grammar productions, 85 compile diagnostics, 16 traps, and 22
-prelude items.
+runtime-exception state is per-thread and cleanup stays total, yielding the
+current 51 keywords, 95 grammar productions, 63 builtins, 87 compile
+diagnostics, 16 traps, 8 warnings, and 22 prelude items.

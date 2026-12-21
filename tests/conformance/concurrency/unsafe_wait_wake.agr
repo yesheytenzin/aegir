@@ -1,0 +1,44 @@
+// test: unchecked-gated atomic wait/wake futex-style protocol and timeout
+// expect: true
+// expect: 5
+// expect: false
+// expect: false
+void waiter(atomic[i64] a, chan[i64] ready, chan[i64] done) {
+    chan_send(ready, 1);
+    bool woke = false;
+    unchecked "waiter publishes readiness then blocks on the atomic word until woken or timed out" {
+        woke = atomic_wait(a, 0, 2000);
+    }
+    if (woke) {
+        chan_send(done, 1);
+    } else {
+        chan_send(done, 0);
+    }
+}
+
+i32 main() {
+    atomic[i64] a = atomic_create[i64](0);
+    chan[i64] ready = chan_create[i64](1);
+    chan[i64] done = chan_create[i64](1);
+    Thread t = spawn waiter(a, ready, done);
+    i64 r = 0;
+    chan_recv(ready, &mut r);
+    task_sleep_ms(20);
+    unchecked "main publishes the released value and wakes blocked waiters" {
+        atomic_store_ord(a, 5, "release");
+        atomic_wake_all(a);
+    }
+    join(t);
+    chan_recv(done, &mut r);
+    print_bool(r == 1); print_nl();
+    print_i64(atomic_load(a)); print_nl();
+    bool zero = true;
+    bool timed = true;
+    unchecked "nonblocking and timed waits on an already matching value timeout" {
+        zero = atomic_wait(a, 5, 0);
+        timed = atomic_wait(a, 5, 5);
+    }
+    print_bool(zero); print_nl();
+    print_bool(timed); print_nl();
+    return 0;
+}

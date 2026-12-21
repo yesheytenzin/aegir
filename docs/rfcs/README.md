@@ -37,8 +37,8 @@ package, or process changes before or with their implementation.
 | [0002](0002-slices-pointers-unchecked.md) | Accepted | Fixed arrays, slices, raw pointers, dynamic-array literals, `unchecked` boundary, waiver registry, and `lang audit` |
 | [0003](0003-error-values.md) | Accepted | Error values, prelude `Result[T, E]`/`Option[T]`/`Error`, `?` propagation, static `fn`-parameter combinators, and typed `throw`/`try`/`catch`; runtime function values/cross-thread exceptions deferred |
 | [0004](0004-ffi-contract.md) | Accepted | Value-only `extern "C"` FFI, `@repr(c)` layout, C→Aegir exports, and generated headers; pointer/string/callback FFI deferred |
-| [0005](0005-generics-traits.md) | Accepted | Explicit generic declarations, cached monomorphization, and deferred static-dispatch constraints/traits |
-| [0006](0006-concurrency.md) | Accepted | 1:1 OS threads, `Send`/`Share`, channels/mutex/atomics, RAII `MutexGuard`; generic payloads/scoped threads/async deferred |
+| [0005](0005-generics-traits.md) | Accepted | Explicit generic declarations, cached monomorphization, generic handle payload instances, and deferred static-dispatch constraints/traits |
+| [0006](0006-concurrency.md) | Accepted | 1:1 OS threads, `Send`/`Share`, channels/mutex/atomics, RAII `MutexGuard`; generic payloads, orderings/fences, `select`, scoped threads, FIFO M:N `async`/`await`, and unchecked wait/wake accepted; Send/Share opt-out traits, thread-local state/allocators, stackful preemption, and pointer lock-free nodes deferred |
 | [0007](0007-packages-separate-compilation.md) | Accepted | Packages, lock/vendor/offline/audit, supply-chain hardening, separate compilation artifacts, and caches; module privacy/hosted registry deferred |
 | [0008](0008-backend-strategy.md) | Accepted | Default C emitter/VM, verified optimizer/check elision, optional LLVM/PGO/LTO/direct-codegen deferrals |
 
