@@ -41,8 +41,9 @@ Known production gaps from the M5 evaluation:
   protocol, module privacy, and arbitrary build scripts remain open/deferred.
 - The bootstrap compiler covers a subset and now emits host diagnostic codes
   and spans for detected errors; full-language self-hosting (generics/prelude/
-  collections, reference locals/returns), tools/LSP/verify on stage1/stage2, and
-  host-compiler retirement remain deferred.
+  collections, reference fields/payloads and aggregate reference storage),
+  tools/LSP/verify on stage1/stage2, and host-compiler retirement remain
+  deferred.
 - Verification is bounded to the supported linear/bool fragment; unsupported
   formulas return `unknown`.
 - The original benchmark gate used a 10 ms absolute floor and tiny workloads
@@ -296,17 +297,20 @@ without claiming completion:
 - Bootstrap compiler now implements runtime contracts (`requires`/`ensures`/
   `invariant`/`decreases` with `result`/`old(p)` and trap codes `R0006`–`R0009`),
   enums and exhaustive `match`, value-only `extern "C"`, `spawn`/`Thread`/
-  `join`/`detach`, `drop`/`unchecked`, compound assignment, scalar reference
-  dereference, and host diagnostic codes/spans for detected errors; parity tests
-  cover host output/exit status, trap codes, extern C helper interop, negative
-  rejection, diagnostics, determinism, and stage1/stage2 byte-identical C;
+  `join`/`detach`, `drop`/`unchecked`, compound assignment, lexically scoped
+  reference locals, non-escaping reference returns, borrow/lifetime and
+  move-state conflict checks (`E0401`–`E0408`), dereference reads/writes, and
+  host diagnostic codes/spans for detected errors; parity tests cover host
+  output/exit status, trap codes, extern C helper interop, negative rejection,
+  diagnostics, determinism, and stage1/stage2 byte-identical C;
   stage1/stage2/stage3 fixpoint and stage2/stage3 binary equality remain
   enforced. Host retirement criteria (1), (2), and (4) remain unmet
-  (generics/prelude/collections, reference locals/returns, full diagnostics/tool
-  parity, no self-built releases); criterion (3) is partial (pinned
-  stage0→stage1→stage2→stage3 reproducible, stage0 still from host compiler);
-  criterion (5) rollback plan is documented. Exact evidence is in
-  `spec/bootstrap.md` §19.5 and `docs/internals/bootstrap.md`.
+  (generics/prelude/collections, reference fields/payloads and aggregate
+  reference storage, full diagnostics/tool parity, no self-built releases);
+  criterion (3) is partial (pinned stage0→stage1→stage2→stage3 reproducible,
+  stage0 still from host compiler); criterion (5) rollback plan is documented.
+  Exact evidence is in `spec/bootstrap.md` §19.5 and
+  `docs/internals/bootstrap.md`.
 - Release/platform hardening landed: Tier 1 Linux x86-64/ARM64 matrix doc and
   CI job (`docs/internals/platforms.md`, `.github/workflows/ci.yml`
   `linux-arm64`), deterministic CycloneDX 1.5 SBOM and SLSA-style provenance

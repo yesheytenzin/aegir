@@ -1,0 +1,9 @@
+// bootstrap-expect-error: E0402
+// bootstrap-expect-span: 7:18
+// bootstrap-expect-message: borrow conflict
+i32 main() {
+    i32 x = 1;
+    &i32 r = &x;
+    &mut i32 m = &mut x;
+    return 0;
+}

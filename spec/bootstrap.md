@@ -17,10 +17,18 @@ subset**:
   user structs with at most 16 fields declared before use (no recursive
   aggregates); user enums with 1..64 variants and 0..16 Copy scalar payload
   entries per variant; fixed arrays of Copy scalars; references `&T`/`&mut T`
-  only as parameter types with local borrow, reference-parameter reborrow,
-  and struct-field read/mutation through references, plus scalar `*p` reads and
-  writes/compound assignment for `&mut` parameters (reference locals/fields/
-  returns remain outside the subset).
+  as parameter, local, and return types with local borrows, lexically scoped
+  reference locals (initialized from borrow expressions or shared reference
+  copies, borrow ending at the enclosing scope), shared/mutable borrow
+  exclusivity and move-state checks (`E0401`–`E0403`), mutable-reference copy
+  rejection, reborrowing for parameters and locals, dereference reads and
+  `&mut` writes/compound assignment, struct-field read/mutation through
+  references, and non-escaping reference returns derived from reference
+  parameters or shared copies of external origin (`E0404`–`E0408`; reference
+  fields/payloads and storing references in aggregates remain outside the
+  subset). Reference-returning calls keep argument borrows active through the
+  enclosing statement so returned references can be dereferenced,
+  field-accessed, or reborrowed before the statement ends.
 * Top-level functions (no generics, type parameters, global variables,
   module or block constants, nested functions, overloading, or traits), local declarations
   with initializers, `if`/`else`, `while`, C-style `for`, `return`, `break`,
@@ -38,8 +46,8 @@ subset**:
 * Expressions: integer/bool/string literals, variables, field access, array
   literals/indexing (arrays only; `str` indexing and ordering are host-only,
   see below), string builtins, struct literals, enum constructors `Enum::Variant` /
-  `Enum::Variant(args...)`, unary `-`/`!`/`*` (parameter-reference scalar
-  dereference), binary arithmetic, comparison,
+  `Enum::Variant(args...)`, unary `-`/`!`/`*` (reference dereference of Copy
+  pointees for parameters, locals, and returned references), binary arithmetic, comparison,
   equality (`str` included), short-circuit `&&`/`||`, explicit casts, calls,
   `spawn callee(args...)` for defined `void` functions with Send arguments,
   and `&`/`&mut` borrow expressions.
@@ -71,8 +79,9 @@ subset**:
 * Not in the subset (rejected with a non-zero exit and diagnostic text):
   generics and type parameters (including the prelude `Option`/`Result` and
   generic stdlib collections), static contract verification, reference
-  locals/fields/returns (scalar `*p` for parameter references is accepted),
-  floating point,
+  fields/payloads and storing references in aggregates (`E0327`; reference
+  locals and non-escaping returns are accepted subject to §07.2 lifetime and
+  borrow rules), floating point,
   string indexing (`s[i]`) and string ordering comparisons (`< <= > >=` on
   `str`; the host accepts them per §03.17/§04.18, while bootstrap rejects
   them with `E0344`/`E0314`), slices/raw pointers, mutable globals and module
@@ -156,14 +165,14 @@ without a source offset (for example an unreadable module file) use
 `E0101`–`E0107`; syntax `E0201`–`E0205` (including struct-field/enum-payload/
 enum-variant limits); semantic `E0301`–`E0311`, `E0313`–`E0315`,
 `E0317`–`E0333`; and module/array/drop/unchecked/borrow/move codes `E0341`–
-`E0344`, `E0349`, `E0350`, and `E0404`–`E0407`. `tests/bootstrap/cases/
+`E0344`, `E0349`, `E0350`, and `E0401`–`E0408`. `tests/bootstrap/cases/
 bad_*.agr` carry `// bootstrap-expect-error: E####`, `// bootstrap-expect-span:
 L:C`, and `// bootstrap-expect-message: <base message>` directives;
 `make selfhost-test` asserts that host and both self-hosted stages report the
-same code, span, and registered base message (55 negative cases covering
+same code, span, and registered base message (68 negative cases covering
 `E0101`–`E0106`, `E0201`–`E0205`, `E0301`–`E0311`, `E0313`–`E0315`,
 `E0317`–`E0329`, `E0330`–`E0333`, `E0341`–`E0344`, `E0349`, `E0350`, and
-`E0404`–`E0407`). Subset-only rejections are marked
+`E0401`–`E0408`). Subset-only rejections are marked
 `// bootstrap-host-accepts` and use the nearest registered code (for example a
 generic declaration reports `E0204` at the unsupported `[` while the host
 accepts generics).
@@ -200,8 +209,8 @@ Phase 4 status against these criteria (2026-12-19 production track):
 
 | Criterion | Status | Evidence |
 |---|---|---|
-| 1. All accepted spec features | Not met | Generics/type parameters (including prelude `Option`/`Result`) and reference locals/fields/returns are absent in `bootstrap/`. Diagnostic code/span/base-message parity for the implemented subset is enforced by 55 negative cases; host-only diagnostic features (JSON/colors/fixes/warnings, missing-return/cycle/generic-syntax/attribute checks) remain absent. Contracts, enums/`match`, `extern "C"`, `spawn`/`Thread`, compound assignment, drop/unchecked, scalar `*p` parameter-reference dereference, and scalar literal range parity are implemented and parity-tested. |
-| 2. Full conformance/tooling parity | Not met | `make selfhost-test` covers subset parity incl. contracts, enums/match, spawn, extern interop, drop/unchecked, compound assignment, scalar dereference, literal ranges, trap codes, negative rejection with host diagnostic code/span/base-message parity, determinism, and dual stdlib (`io`/`testing`/`os`); full conformance corpus, `lang verify`, `fmt`/`lint`/`doc`/`test`/`lsp`, package commands, and full stdlib (`core`/`math`/`text`/`collections`) remain host-only. |
+| 1. All accepted spec features | Not met | Generics/type parameters (including prelude `Option`/`Result`) and reference fields/payloads or aggregate reference storage are absent in `bootstrap/`. Reference locals, non-escaping reference returns, borrow/lifetime conflict checks, and move-state checks (`E0401`–`E0408`) are implemented with host code/span/base-message parity; diagnostic parity for the implemented subset is enforced by 68 negative cases. Host-only diagnostic features (JSON/colors/fixes/warnings, missing-return/cycle/generic-syntax/attribute checks) remain absent. Contracts, enums/`match`, `extern "C"`, `spawn`/`Thread`, compound assignment, drop/unchecked, reference locals/returns/borrows, and scalar literal range parity are implemented and parity-tested. |
+| 2. Full conformance/tooling parity | Not met | `make selfhost-test` covers subset parity incl. contracts, enums/match, spawn, extern interop, drop/unchecked, compound assignment, reference locals/returns, borrow and move conflicts, literal ranges, trap codes, negative rejection with host diagnostic code/span/base-message parity, determinism, and dual stdlib (`io`/`testing`/`os`); full conformance corpus, `lang verify`, `fmt`/`lint`/`doc`/`test`/`lsp`, package commands, and full stdlib (`core`/`math`/`text`/`collections`) remain host-only. |
 | 3. Reproducible bootstrap from pinned stage0 | Partial | Source pin verification, stage1/stage2/stage3 byte-identical C and binaries, and offline bootstrap from a release tarball are enforced; the build still compiles `src/` to produce the pinned stage0 host compiler. |
 | 4. Two releases built only by self-hosted compiler | Not met | Releases are still built by the host compiler; no self-built release has shipped. |
 | 5. Rollback plan | Met | Documented in `docs/internals/bootstrap.md`: retain previous pinned stage0 source/tag and last host-built release; rebuild stage1/2 or publish a fixed version; tags are never moved. |
@@ -212,9 +221,10 @@ base.
 
 ## §19.6 Deferred items
 
-Full-language self-hosting (generics/prelude/collections, host-only diagnostic
-features such as JSON/fixes/warnings and remaining host-only checks, full
-tooling parity, tools/LSP/verify on stage1/stage2), removing the C host
+Full-language self-hosting (generics/prelude/collections, reference
+fields/payloads and aggregate reference storage, host-only diagnostic features
+such as JSON/fixes/warnings and remaining host-only checks, full tooling
+parity, tools/LSP/verify on stage1/stage2), removing the C host
 compiler, LLVM/direct machine code backends, LTO/PGO, and compiling the full
 stdlib/toolchain with the self-hosted compiler remain deferred (see
 `spec/00-overview.md` §00.6 and `spec/features.toml`).

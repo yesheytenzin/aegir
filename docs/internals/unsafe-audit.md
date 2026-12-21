@@ -150,8 +150,9 @@ See [`SECURITY.md`](../../SECURITY.md) and
   invoke `cc` via explicit argv; no network or shell interpolation.
 * **Open/deferred:** full-language self-hosting, LLVM/direct backends, raw
   pointer/string/callback/ownership-transfer FFI, non-Copy generic
-  collections, trait/interface constraints, reference locals/fields/returns,
-  generic concurrency payloads/scoped threads, and remaining deferred features
+  collections, trait/interface constraints, reference fields/payloads and
+  aggregate reference storage, generic concurrency payloads/scoped threads,
+  and remaining deferred features
   in `spec/features.toml`; the bootstrap subset limitations are documented in
   `spec/bootstrap.md` §19 rather than silently accepted. `lang audit` reports
   all unchecked sites and the checked-in waiver registry is validated by tool

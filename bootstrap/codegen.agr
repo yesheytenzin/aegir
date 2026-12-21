@@ -671,6 +671,40 @@ void cg_emit_all_drops(&mut CgCtx cg, &mut StructTab st, &mut TypeTab tyt) {
     cg_emit_drops_to(cg, st, tyt, 0);
 }
 
+i64 cg_field_read(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab
+    lt, &mut AstTab at, &mut CgCtx cg, i64 node) {
+    i64 base = node_a(at, node);
+    i64 bty = node_ty(at, base);
+    i64 fidx = node_b(at, node);
+    i64 ty = node_ty(at, node);
+    i64 bt = cg_expr(ss, tyt, st, ft, lt, at, cg, base);
+    i64 r = cg_new_temp(cg);
+    print_str("    ag_t");
+    print_i64(r);
+    print_str(".");
+    cg_member(tyt, ty);
+    print_str(" = ");
+    i64 bk = type_kind(tyt, bty);
+    if (bk == 13 || bk == 14) {
+        i64 inner = type_base(tyt, bty);
+        print_str("((ag_ty_");
+        print_i64(inner);
+        print_str(" *)ag_t");
+        print_i64(bt);
+        print_str(".ptr)->f");
+        print_i64(fidx);
+    } else {
+        print_str("ag_t");
+        print_i64(bt);
+        print_str(".s");
+        print_i64(bty);
+        print_str(".f");
+        print_i64(fidx);
+    }
+    print_str(";\n");
+    return r;
+}
+
 i64 cg_expr(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft, &mut ListTab lt,
     &mut AstTab at, &mut CgCtx cg, i64 node) {
     i64 k = node_kind(at, node);
@@ -1083,16 +1117,7 @@ i64 cg_expr(&mut StrTab ss, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft
         return r;
     }
     if (k == 8) {
-        i64 ty = node_ty(at, node);
-        i64 r = cg_new_temp(cg);
-        print_str("    ag_t");
-        print_i64(r);
-        print_str(".");
-        cg_member(tyt, ty);
-        print_str(" = ");
-        cg_lvalue(tyt, st, at, node);
-        print_str(";\n");
-        return r;
+        return cg_field_read(ss, tyt, st, ft, lt, at, cg, node);
     }
     if (k == 9) {
         i64 operand = node_a(at, node);

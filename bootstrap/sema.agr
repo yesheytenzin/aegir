@@ -63,6 +63,174 @@ bool sema_int_fits(i64 val, i64 neg, i64 ty) {
     return false;
 }
 
+bool sema_is_ref(&mut TypeTab tyt, i64 ty) {
+    i64 k = type_kind(tyt, ty);
+    return k == 13 || k == 14;
+}
+
+bool sema_is_copy(&mut TypeTab tyt, i64 ty) {
+    i64 k = type_kind(tyt, ty);
+    if (k >= 1 && k <= 10) {
+        return true;
+    }
+    if (k == 13 || k == 14) {
+        return true;
+    }
+    if (k == 12) {
+        i64 elem = type_base(tyt, ty);
+        i64 ek = type_kind(tyt, elem);
+        return ek >= 1 && ek <= 10;
+    }
+    return false;
+}
+
+// Borrow table layout in sc.borrows: slots 0 and 1 hold the active record
+// count and next record id; records begin at slot 8 with 6 i64 columns
+// (target slot, is_mut, is_lexical, scope depth, is_match, id).
+// Loop limits in sc.loop_lim: slot 0 is depth, limits follow at 1..depth.
+void sema_ref_init(&mut SemaCtx sc) {
+    buf_reserve(sc.borrows, 8);
+    buf_reserve(sc.loop_lim, 1);
+    slot_store[i64](sc.borrows, 0, 0);
+    slot_store[i64](sc.borrows, 1, 1);
+    slot_store[i64](sc.loop_lim, 0, 0);
+}
+
+void sema_borrow_add(&mut SemaCtx sc, i64 slot, i64 is_mut, i64 is_lex, i64 scope, i64 is_match) {
+    i64 n = slot_load[i64](sc.borrows, 0);
+    i64 id = slot_load[i64](sc.borrows, 1);
+    slot_store[i64](sc.borrows, 1, id + 1);
+    i64 base = 8 + n * 6;
+    buf_reserve(sc.borrows, base + 6);
+    slot_store[i64](sc.borrows, base + 0, slot);
+    slot_store[i64](sc.borrows, base + 1, is_mut);
+    slot_store[i64](sc.borrows, base + 2, is_lex);
+    slot_store[i64](sc.borrows, base + 3, scope);
+    slot_store[i64](sc.borrows, base + 4, is_match);
+    slot_store[i64](sc.borrows, base + 5, id);
+    slot_store[i64](sc.borrows, 0, n + 1);
+}
+
+i64 sema_borrow_any(&mut SemaCtx sc, i64 slot) {
+    i64 n = slot_load[i64](sc.borrows, 0);
+    i64 i = 0;
+    while (i < n) {
+        if (slot_load[i64](sc.borrows, 8 + i * 6) == slot) {
+            return 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+i64 sema_borrow_mut(&mut SemaCtx sc, i64 slot) {
+    i64 n = slot_load[i64](sc.borrows, 0);
+    i64 i = 0;
+    while (i < n) {
+        i64 base = 8 + i * 6;
+        if (slot_load[i64](sc.borrows, base) == slot && slot_load[i64](sc.borrows, base + 1) != 0) {
+            return 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+void sema_borrow_copy_row(&mut SemaCtx sc, i64 dst, i64 src) {
+    i64 bd = 8 + dst * 6;
+    i64 bs = 8 + src * 6;
+    slot_store[i64](sc.borrows, bd + 0, slot_load[i64](sc.borrows, bs + 0));
+    slot_store[i64](sc.borrows, bd + 1, slot_load[i64](sc.borrows, bs + 1));
+    slot_store[i64](sc.borrows, bd + 2, slot_load[i64](sc.borrows, bs + 2));
+    slot_store[i64](sc.borrows, bd + 3, slot_load[i64](sc.borrows, bs + 3));
+    slot_store[i64](sc.borrows, bd + 4, slot_load[i64](sc.borrows, bs + 4));
+    slot_store[i64](sc.borrows, bd + 5, slot_load[i64](sc.borrows, bs + 5));
+}
+
+void sema_borrow_remove_id(&mut SemaCtx sc, i64 id) {
+    i64 n = slot_load[i64](sc.borrows, 0);
+    i64 i = 0;
+    while (i < n) {
+        if (slot_load[i64](sc.borrows, 8 + i * 6 + 5) == id) {
+            i64 last = n - 1;
+            if (i != last) {
+                sema_borrow_copy_row(sc, i, last);
+            }
+            slot_store[i64](sc.borrows, 0, last);
+            return;
+        }
+        i = i + 1;
+    }
+}
+
+void sema_borrow_clear_temp(&mut SemaCtx sc) {
+    i64 n = slot_load[i64](sc.borrows, 0);
+    i64 w = 0;
+    i64 i = 0;
+    while (i < n) {
+        i64 base = 8 + i * 6;
+        i64 lex = slot_load[i64](sc.borrows, base + 2);
+        i64 mt = slot_load[i64](sc.borrows, base + 4);
+        if (lex != 0 || mt != 0) {
+            if (w != i) {
+                sema_borrow_copy_row(sc, w, i);
+            }
+            w = w + 1;
+        }
+        i = i + 1;
+    }
+    slot_store[i64](sc.borrows, 0, w);
+}
+
+void sema_borrow_pop_scope(&mut SemaCtx sc, i64 depth) {
+    i64 n = slot_load[i64](sc.borrows, 0);
+    i64 w = 0;
+    i64 i = 0;
+    while (i < n) {
+        i64 base = 8 + i * 6;
+        i64 lex = slot_load[i64](sc.borrows, base + 2);
+        i64 sp = slot_load[i64](sc.borrows, base + 3);
+        if (!(lex != 0 && sp == depth)) {
+            if (w != i) {
+                sema_borrow_copy_row(sc, w, i);
+            }
+            w = w + 1;
+        }
+        i = i + 1;
+    }
+    slot_store[i64](sc.borrows, 0, w);
+}
+
+i64 sema_loop_limit(&mut SemaCtx sc) {
+    i64 n = slot_load[i64](sc.loop_lim, 0);
+    if (n <= 0) {
+        return 0 - 1;
+    }
+    return slot_load[i64](sc.loop_lim, n);
+}
+
+void sema_loop_push(&mut SemaCtx sc, i64 lim) {
+    i64 n = slot_load[i64](sc.loop_lim, 0);
+    i64 idx = n + 1;
+    buf_reserve(sc.loop_lim, idx + 1);
+    slot_store[i64](sc.loop_lim, idx, lim);
+    slot_store[i64](sc.loop_lim, 0, idx);
+}
+
+void sema_loop_pop(&mut SemaCtx sc) {
+    i64 n = slot_load[i64](sc.loop_lim, 0);
+    if (n > 0) {
+        slot_store[i64](sc.loop_lim, 0, n - 1);
+    }
+}
+
+void sema_refs_free(&mut SemaCtx sc) {
+    buf_free(sc.moved);
+    buf_free(sc.refext);
+    buf_free(sc.borrows);
+    buf_free(sc.loop_lim);
+}
+
 void sema_scope_enter(&mut SemaCtx sc) {
     i64 d = sc.depth;
     buf_reserve(sc.scopes, d + 1);
@@ -71,7 +239,9 @@ void sema_scope_enter(&mut SemaCtx sc) {
 }
 
 void sema_scope_exit(&mut SemaCtx sc) {
-    i64 d = sc.depth - 1;
+    i64 leaving = sc.depth;
+    i64 d = leaving - 1;
+    sema_borrow_pop_scope(sc, leaving);
     sc.depth = d;
     sc.n = slot_load[i64](sc.scopes, d);
 }
@@ -110,13 +280,45 @@ i64 sema_add_local(&mut SemaCtx sc, i64 name, i64 ty) {
     i64 slot = sc.n;
     buf_reserve(sc.lname, slot + 1);
     buf_reserve(sc.lty, slot + 1);
+    buf_reserve(sc.moved, slot + 1);
+    buf_reserve(sc.refext, slot + 1);
     slot_store[i64](sc.lname, slot, name);
     slot_store[i64](sc.lty, slot, ty);
+    slot_store[i64](sc.moved, slot, 0);
+    slot_store[i64](sc.refext, slot, 0);
     sc.n = slot + 1;
     if (slot + 1 > sc.maxslots) {
         sc.maxslots = slot + 1;
     }
     return slot;
+}
+
+void sema_moved_set(&mut SemaCtx sc, i64 slot, i64 v) {
+    if (slot >= 0 && slot < sc.n) {
+        buf_reserve(sc.moved, slot + 1);
+        slot_store[i64](sc.moved, slot, v);
+    }
+}
+
+i64 sema_moved_get(&mut SemaCtx sc, i64 slot) {
+    if (slot < 0 || slot >= sc.n) {
+        return 0;
+    }
+    return slot_load[i64](sc.moved, slot);
+}
+
+void sema_refext_set(&mut SemaCtx sc, i64 slot, i64 v) {
+    if (slot >= 0) {
+        buf_reserve(sc.refext, slot + 1);
+        slot_store[i64](sc.refext, slot, v);
+    }
+}
+
+i64 sema_refext_get(&mut SemaCtx sc, i64 slot) {
+    if (slot < 0 || slot >= sc.n) {
+        return 0;
+    }
+    return slot_load[i64](sc.refext, slot);
 }
 
 i64 sema_alloc_hidden(&mut SemaCtx sc, i64 ty) {
@@ -185,6 +387,133 @@ bool sema_type_is_send(&mut TypeTab tyt, &mut StructTab st, i64 ty) {
     return true;
 }
 
+bool sema_consume_value(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
+    FuncTab ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 e) {
+    i64 k = node_kind(at, e);
+    if (k == 4) {
+        i64 ty = node_ty(at, e);
+        if (sema_is_copy(tyt, ty)) {
+            return true;
+        }
+        i64 slot = node_a(at, e);
+        i64 fnid = slot_load[i64](ft.name, sc.curfn);
+        str fnm = str_get(ss, fnid);
+        if (slot == 0 && str_len(fnm) > 5 && str_eq(str_slice(fnm, 0, 5), "drop$")) {
+            i64 diag_off = node_off(at, e);
+            sema_fail(tt, at, diag_off, "E0349",
+                "invalid drop declaration: cannot move self in a drop body");
+            return false;
+        }
+        if (sema_moved_get(sc, slot) != 0) {
+            i64 diag_off = node_off(at, e);
+            sema_fail(tt, at, diag_off, "E0401", "use of moved value");
+            return false;
+        }
+        i64 lim = sema_loop_limit(sc);
+        if (lim >= 0 && slot < lim) {
+            i64 diag_off = node_off(at, e);
+            sema_fail(tt, at, diag_off, "E0401",
+                "use of moved value: cannot move outer value inside loop");
+            return false;
+        }
+        if (sema_borrow_any(sc, slot) != 0) {
+            i64 diag_off = node_off(at, e);
+            sema_fail(tt, at, diag_off, "E0402", "borrow conflict");
+            return false;
+        }
+        sema_moved_set(sc, slot, 1);
+        return true;
+    }
+    if (k == 6 && node_b(at, e) == 3) {
+        i64 ty = node_ty(at, e);
+        if (!sema_is_copy(tyt, ty)) {
+            i64 diag_off = node_off(at, e);
+            sema_fail(tt, at, diag_off, "E0407", "cannot move out of borrowed content");
+            return false;
+        }
+        return true;
+    }
+    if (k == 8) {
+        i64 ty = node_ty(at, e);
+        if (sema_is_copy(tyt, ty)) {
+            return true;
+        }
+        i64 base = node_a(at, e);
+        i64 dot_off = node_c(at, e);
+        if (node_kind(at, base) != 4) {
+            sema_fail(tt, at, dot_off, "E0407", "cannot move out of borrowed content");
+            return false;
+        }
+        i64 slot = node_a(at, base);
+        i64 rty = sema_local_type(sc, slot);
+        if (sema_is_ref(tyt, rty)) {
+            sema_fail(tt, at, dot_off, "E0407", "cannot move out of borrowed content");
+            return false;
+        }
+        if (sema_type_has_drop(tyt, st, rty, 0)) {
+            i64 diag_off = node_off(at, e);
+            sema_fail(tt, at, diag_off, "E0349",
+                "invalid drop declaration: cannot move a field out of a type with a destructor");
+            return false;
+        }
+        i64 base_off = node_f(at, e);
+        if (sema_moved_get(sc, slot) != 0) {
+            sema_fail(tt, at, base_off, "E0401", "use of moved value");
+            return false;
+        }
+        i64 lim = sema_loop_limit(sc);
+        if (lim >= 0 && slot < lim) {
+            sema_fail(tt, at, base_off, "E0401",
+                "use of moved value: cannot move outer value inside loop");
+            return false;
+        }
+        if (sema_borrow_any(sc, slot) != 0) {
+            sema_fail(tt, at, base_off, "E0402", "borrow conflict");
+            return false;
+        }
+        sema_moved_set(sc, slot, 1);
+        return true;
+    }
+    return true;
+}
+
+bool sema_check_call_arg(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut
+    FuncTab ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 arg, i64 want) {
+    if (sema_is_ref(tyt, want) && node_kind(at, arg) == 4) {
+        i64 name = node_s1(at, arg);
+        i64 slot = sema_lookup(sc, name);
+        if (slot >= 0) {
+            i64 lty = sema_local_type(sc, slot);
+            if (lty == want && sema_is_ref(tyt, lty)) {
+                i64 arg_mut = 0;
+                if (type_kind(tyt, lty) == 13) {
+                    arg_mut = 1;
+                }
+                bool conflict = false;
+                if (arg_mut != 0) {
+                    if (sema_borrow_any(sc, slot) != 0) {
+                        conflict = true;
+                    }
+                } else {
+                    if (sema_borrow_mut(sc, slot) != 0) {
+                        conflict = true;
+                    }
+                }
+                if (conflict) {
+                    i64 diag_off = node_off(at, arg);
+                    sema_fail(tt, at, diag_off, "E0402", "borrow conflict");
+                    return false;
+                }
+                node_set_a(at, arg, slot);
+                node_set_ty(at, arg, want);
+                sema_borrow_add(sc, slot, arg_mut, 0, 0, 0);
+                return true;
+            }
+        }
+    }
+    return sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, arg, want, "E0306");
+}
+
 bool sema_check_expr(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
     ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node, i64 want, str ecode) {
     if (at.err != 0) {
@@ -241,7 +570,10 @@ bool sema_check_expr(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTa
         sema_fail(tt, at, diag_off, ecode, diag_base(ecode));
         return false;
     }
-    return true;
+    if (!sema_consume_value(ss, tt, tyt, st, ft, lt, at, sc, node)) {
+        return false;
+    }
+    return at.err == 0;
 }
 
 void sema_coerce(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
@@ -602,23 +934,27 @@ bool sema_check_builtin(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
         sema_fail(tt, at, diag_off, "E0305", "wrong number of arguments");
         return false;
     }
+    i64 bmark = slot_load[i64](sc.borrows, 0);
     if (has_t0) {
         i64 a0 = list_get(lt, start);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a0, t0, "E0306")) {
+        if (!sema_check_call_arg(ss, tt, tyt, st, ft, lt, at, sc, a0, t0)) {
             return false;
         }
     }
     if (has_t1) {
         i64 a1 = list_get(lt, start + 1);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a1, t1, "E0306")) {
+        if (!sema_check_call_arg(ss, tt, tyt, st, ft, lt, at, sc, a1, t1)) {
             return false;
         }
     }
     if (has_t2) {
         i64 a2 = list_get(lt, start + 2);
-        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, a2, t2, "E0306")) {
+        if (!sema_check_call_arg(ss, tt, tyt, st, ft, lt, at, sc, a2, t2)) {
             return false;
         }
+    }
+    if (!sema_is_ref(tyt, ret)) {
+        slot_store[i64](sc.borrows, 0, bmark);
     }
     node_set_c(at, node, bid);
     node_set_d(at, node, 1);
@@ -665,6 +1001,16 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         if (slot < 0) {
             i64 diag_off = node_off(at, node);
             sema_fail(tt, at, diag_off, sema_ident_code(sc), sema_ident_msg(sc));
+            return 0;
+        }
+        if (sema_moved_get(sc, slot) != 0) {
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0401", "use of moved value");
+            return 0;
+        }
+        if (sema_borrow_mut(sc, slot) != 0) {
+            i64 diag_off = node_off(at, node);
+            sema_fail(tt, at, diag_off, "E0402", "borrow conflict");
             return 0;
         }
         i64 ty = sema_local_type(sc, slot);
@@ -809,15 +1155,19 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
                 return 0;
             }
             i64 i = 0;
+            i64 bmark = slot_load[i64](sc.borrows, 0);
             while (i < pn) {
                 i64 pty = func_param_type(ft, fi, i);
                 i64 pnode = list_get(lt, start + i);
-                if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, pnode, pty, "E0306")) {
+                if (!sema_check_call_arg(ss, tt, tyt, st, ft, lt, at, sc, pnode, pty)) {
                     return 0;
                 }
                 i = i + 1;
             }
             i64 ret = slot_load[i64](ft.ret, fi);
+            if (!sema_is_ref(tyt, ret)) {
+                slot_store[i64](sc.borrows, 0, bmark);
+            }
             node_set_c(at, node, fi);
             node_set_d(at, node, 0);
             node_set_ty(at, node, ret);
@@ -844,25 +1194,44 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
                     "invalid contract: dereference is not allowed in contracts");
                 return 0;
             }
-            if (node_kind(at, operand) != 4) {
-                i64 diag_off = node_off(at, node);
-                sema_fail(tt, at, diag_off, "E0329",
-                    "invalid dereference: dereference requires a reference parameter");
-                return 0;
+            i64 inner = 0;
+            if (node_kind(at, operand) == 4) {
+                i64 oname = node_s1(at, operand);
+                i64 oslot = sema_lookup(sc, oname);
+                if (oslot < 0) {
+                    i64 diag_off = node_off(at, operand);
+                    sema_fail(tt, at, diag_off, "E0301", "unknown identifier");
+                    return 0;
+                }
+                i64 t = sema_local_type(sc, oslot);
+                node_set_a(at, operand, oslot);
+                node_set_ty(at, operand, t);
+                if (!sema_is_ref(tyt, t)) {
+                    i64 diag_off = node_off(at, node);
+                    sema_fail(tt, at, diag_off, "E0329",
+                        "invalid dereference: dereference requires a reference operand");
+                    return 0;
+                }
+                if (sema_borrow_mut(sc, oslot) != 0) {
+                    i64 diag_off = node_off(at, node);
+                    sema_fail(tt, at, diag_off, "E0402", "borrow conflict");
+                    return 0;
+                }
+                inner = type_base(tyt, t);
+            } else {
+                i64 t = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, operand);
+                if (at.err != 0) {
+                    return 0;
+                }
+                if (t < 0 || !sema_is_ref(tyt, t)) {
+                    i64 diag_off = node_off(at, node);
+                    sema_fail(tt, at, diag_off, "E0329",
+                        "invalid dereference: dereference requires a reference operand");
+                    return 0;
+                }
+                inner = type_base(tyt, t);
             }
-            i64 t = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, operand);
-            if (at.err != 0) {
-                return 0;
-            }
-            i64 tk = type_kind(tyt, t);
-            if (!type_is_ref(tk)) {
-                i64 diag_off = node_off(at, node);
-                sema_fail(tt, at, diag_off, "E0329",
-                    "invalid dereference: dereference requires a reference operand");
-                return 0;
-            }
-            i64 inner = type_base(tyt, t);
-            if (inner < 1 || inner > 6) {
+            if (!sema_is_copy(tyt, inner)) {
                 i64 diag_off = node_off(at, node);
                 sema_fail(tt, at, diag_off, "E0407",
                     "cannot move out of borrowed content: cannot move a non-Copy value out of a reference");
@@ -1040,7 +1409,7 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
             return 0;
         }
         i64 operand = node_a(at, node);
-        if (node_kind(at, operand) != 4) {
+        if (node_kind(at, operand) != 4 || node_c(at, node) != 0) {
             i64 diag_off = node_off(at, node);
             sema_fail(tt, at, diag_off, "E0405",
                 "invalid borrow target: borrow target must be a local variable");
@@ -1060,9 +1429,29 @@ i64 sema_synth(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
                 "invalid borrow target: cannot borrow a reference");
             return 0;
         }
+        if (sema_moved_get(sc, slot) != 0) {
+            i64 diag_off = node_off(at, operand);
+            sema_fail(tt, at, diag_off, "E0401", "use of moved value");
+            return 0;
+        }
+        i64 is_mut = node_b(at, node);
+        if (is_mut != 0) {
+            if (sema_borrow_any(sc, slot) != 0) {
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0402", "borrow conflict");
+                return 0;
+            }
+        } else {
+            if (sema_borrow_mut(sc, slot) != 0) {
+                i64 diag_off = node_off(at, node);
+                sema_fail(tt, at, diag_off, "E0402", "borrow conflict");
+                return 0;
+            }
+        }
+        sema_borrow_add(sc, slot, is_mut, 0, 0, 0);
         node_set_a(at, operand, slot);
         node_set_ty(at, operand, oty);
-        i64 rt = type_intern_ref(tyt, oty, node_b(at, node));
+        i64 rt = type_intern_ref(tyt, oty, is_mut);
         node_set_ty(at, node, rt);
         return rt;
     }
@@ -1224,6 +1613,11 @@ bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
             sema_fail(tt, at, diag_off, "E0406", "cannot assign to reference");
             return false;
         }
+        if (sema_borrow_any(sc, slot) != 0) {
+            i64 diag_off = node_off(at, target);
+            sema_fail(tt, at, diag_off, "E0403", "assignment to borrowed value");
+            return false;
+        }
         node_set_a(at, target, slot);
         node_set_ty(at, target, ty);
         return true;
@@ -1236,23 +1630,51 @@ bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
                 "not a struct: field assignment base must be a variable");
             return false;
         }
-        i64 bt = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, base);
-        if (at.err != 0) {
+        i64 bname = node_s1(at, base);
+        i64 bslot = sema_lookup(sc, bname);
+        if (bslot < 0) {
+            i64 diag_off = node_off(at, base);
+            sema_fail(tt, at, diag_off, "E0310", "assignment to undeclared variable");
             return false;
         }
-        i64 bk = type_kind(tyt, bt);
-        if (bk == 13) {
-            bt = type_base(tyt, bt);
-            bk = type_kind(tyt, bt);
-        } else if (bk == 14) {
-            i64 diag_off = node_f(at, target);
-            sema_fail(tt, at, diag_off, "E0404", "mutation through immutable reference");
-            return false;
-        }
-        if (bk != 11) {
-            i64 diag_off = node_f(at, target);
-            sema_fail(tt, at, diag_off, "E0322", "not a struct: field assignment on non-struct");
-            return false;
+        i64 bty = sema_local_type(sc, bslot);
+        node_set_a(at, base, bslot);
+        node_set_ty(at, base, bty);
+        i64 target_off = node_f(at, target);
+        i64 bt = bty;
+        if (sema_is_ref(tyt, bty)) {
+            if (type_kind(tyt, bty) == 14) {
+                sema_fail(tt, at, target_off, "E0404", "mutation through immutable reference");
+                return false;
+            }
+            if (sema_borrow_any(sc, bslot) != 0) {
+                i64 diag_off = node_off(at, base);
+                sema_fail(tt, at, diag_off, "E0402", "borrow conflict");
+                return false;
+            }
+            bt = type_base(tyt, bty);
+            if (type_kind(tyt, bt) != 11) {
+                i64 diag_off = node_off(at, target);
+                sema_fail(tt, at, diag_off, "E0322",
+                    "not a struct: field assignment on non-struct");
+                return false;
+            }
+        } else {
+            if (sema_moved_get(sc, bslot) != 0) {
+                i64 diag_off = node_off(at, base);
+                sema_fail(tt, at, diag_off, "E0401", "use of moved value");
+                return false;
+            }
+            if (sema_borrow_any(sc, bslot) != 0) {
+                sema_fail(tt, at, target_off, "E0403", "assignment to borrowed value");
+                return false;
+            }
+            if (type_kind(tyt, bty) != 11) {
+                i64 diag_off = node_off(at, target);
+                sema_fail(tt, at, diag_off, "E0322",
+                    "not a struct: field assignment on non-struct");
+                return false;
+            }
         }
         i64 fidx = struct_field_idx(st, bt, node_s1(at, target));
         if (fidx < 0) {
@@ -1273,14 +1695,25 @@ bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
                 "invalid index or size: index assignment requires an array variable");
             return false;
         }
-        i64 bt = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, base);
-        if (at.err != 0) {
+        i64 bname = node_s1(at, base);
+        i64 bslot = sema_lookup(sc, bname);
+        if (bslot < 0) {
+            i64 diag_off = node_off(at, base);
+            sema_fail(tt, at, diag_off, "E0310", "assignment to undeclared variable");
             return false;
         }
-        if (bt < 0 || type_kind(tyt, bt) != 12) {
+        i64 bt = sema_local_type(sc, bslot);
+        node_set_a(at, base, bslot);
+        node_set_ty(at, base, bt);
+        if (type_kind(tyt, bt) != 12) {
             i64 diag_off = node_off(at, target);
             sema_fail(tt, at, diag_off, "E0344",
                 "invalid index or size: index assignment requires an array variable");
+            return false;
+        }
+        if (sema_borrow_any(sc, bslot) != 0) {
+            i64 diag_off = node_off(at, base);
+            sema_fail(tt, at, diag_off, "E0403", "assignment to borrowed value");
             return false;
         }
         i64 tindex = node_b(at, target);
@@ -1299,10 +1732,16 @@ bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
                 "invalid dereference: dereference assignment requires a reference parameter");
             return false;
         }
-        i64 t = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, operand);
-        if (at.err != 0) {
+        i64 oname = node_s1(at, operand);
+        i64 oslot = sema_lookup(sc, oname);
+        if (oslot < 0) {
+            i64 diag_off = node_off(at, operand);
+            sema_fail(tt, at, diag_off, "E0310", "assignment to undeclared variable");
             return false;
         }
+        i64 t = sema_local_type(sc, oslot);
+        node_set_a(at, operand, oslot);
+        node_set_ty(at, operand, t);
         i64 tk = type_kind(tyt, t);
         if (!type_is_ref(tk)) {
             i64 diag_off = node_off(at, target);
@@ -1313,6 +1752,16 @@ bool sema_assign_target(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut Struc
         if (tk == 14) {
             i64 diag_off = node_off(at, target);
             sema_fail(tt, at, diag_off, "E0404", "mutation through immutable reference");
+            return false;
+        }
+        if (sema_borrow_any(sc, oslot) != 0) {
+            i64 diag_off = node_off(at, target);
+            sema_fail(tt, at, diag_off, "E0402", "borrow conflict");
+            return false;
+        }
+        if (sema_moved_get(sc, oslot) != 0) {
+            i64 diag_off = node_off(at, operand);
+            sema_fail(tt, at, diag_off, "E0401", "use of moved value");
             return false;
         }
         i64 inner = type_base(tyt, t);
@@ -1333,14 +1782,45 @@ bool sema_match(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
             "invalid match: match scrutinee must be a local variable");
         return false;
     }
-    i64 sty = sema_synth(ss, tt, tyt, st, ft, lt, at, sc, scrut);
-    if (at.err != 0) {
+    i64 sname = node_s1(at, scrut);
+    i64 sslot = sema_lookup(sc, sname);
+    if (sslot < 0) {
+        i64 diag_off = node_off(at, scrut);
+        sema_fail(tt, at, diag_off, "E0301", "unknown identifier");
         return false;
     }
-    if (sty < 0 || type_kind(tyt, sty) != 15 || struct_is_enum(st, sty) == 0) {
+    i64 sty = sema_local_type(sc, sslot);
+    node_set_a(at, scrut, sslot);
+    node_set_ty(at, scrut, sty);
+    if (sema_moved_get(sc, sslot) != 0) {
+        i64 diag_off = node_off(at, scrut);
+        sema_fail(tt, at, diag_off, "E0401", "use of moved value");
+        return false;
+    }
+    if (type_kind(tyt, sty) != 15 || struct_is_enum(st, sty) == 0) {
         i64 diag_off = node_off(at, scrut);
         sema_fail(tt, at, diag_off, "E0326", "invalid match: match scrutinee must have enum type");
         return false;
+    }
+    if (sema_borrow_mut(sc, sslot) != 0) {
+        i64 diag_off = node_off(at, scrut);
+        sema_fail(tt, at, diag_off, "E0402", "borrow conflict");
+        return false;
+    }
+    i64 match_bid = slot_load[i64](sc.borrows, 1);
+    sema_borrow_add(sc, sslot, 0, 0, 0, 1);
+    i64 pre_len = sc.n;
+    buf pre_moved = buf_new();
+    buf accum_moved = buf_new();
+    if (pre_len > 0) {
+        buf_reserve(pre_moved, pre_len);
+        buf_reserve(accum_moved, pre_len);
+    }
+    i64 pi = 0;
+    while (pi < pre_len) {
+        slot_store[i64](pre_moved, pi, slot_load[i64](sc.moved, pi));
+        slot_store[i64](accum_moved, pi, 0);
+        pi = pi + 1;
     }
     i64 first = struct_entry_first(st, sty);
     i64 vcount = struct_entry_count(st, sty);
@@ -1357,6 +1837,11 @@ bool sema_match(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
     i64 ai = 0;
     while (ai < acount) {
         i64 arm = list_get(lt, astart + ai);
+        pi = 0;
+        while (pi < pre_len) {
+            slot_store[i64](sc.moved, pi, slot_load[i64](pre_moved, pi));
+            pi = pi + 1;
+        }
         if (node_s1(at, arm) != ename) {
             i64 diag_off = node_f(at, arm);
             sema_fail(tt, at, diag_off, "E0323",
@@ -1427,7 +1912,16 @@ bool sema_match(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
         sema_scope_exit(sc);
         if (!ok) {
             buf_free(covered);
+            buf_free(pre_moved);
+            buf_free(accum_moved);
             return false;
+        }
+        pi = 0;
+        while (pi < pre_len) {
+            if (slot_load[i64](sc.moved, pi) != 0) {
+                slot_store[i64](accum_moved, pi, 1);
+            }
+            pi = pi + 1;
         }
         ai = ai + 1;
     }
@@ -1437,16 +1931,30 @@ bool sema_match(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st,
             i64 diag_off = node_off(at, node);
             sema_fail(tt, at, diag_off, "E0325", "non-exhaustive match");
             buf_free(covered);
+            buf_free(pre_moved);
+            buf_free(accum_moved);
             return false;
         }
         ci = ci + 1;
     }
+    pi = 0;
+    while (pi < pre_len) {
+        if (slot_load[i64](accum_moved, pi) != 0 || slot_load[i64](pre_moved, pi) != 0) {
+            sema_moved_set(sc, pi, 1);
+        } else {
+            sema_moved_set(sc, pi, 0);
+        }
+        pi = pi + 1;
+    }
+    sema_borrow_remove_id(sc, match_bid);
     buf_free(covered);
+    buf_free(pre_moved);
+    buf_free(accum_moved);
     return true;
 }
 
-bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
-    &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node) {
+bool sema_stmt_inner(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab
+    ft, &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node) {
     if (at.err != 0) {
         return false;
     }
@@ -1469,7 +1977,7 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
     }
     if (k == 21) {
         i64 ty = node_ty(at, node);
-        if (!sema_type_ok_value(tyt, ty, 0)) {
+        if (!sema_type_ok_value(tyt, ty, 1)) {
             i64 diag_off = node_f(at, node);
             sema_fail(tt, at, diag_off, "E0319",
                 "void is only valid as a function return type: invalid local variable type");
@@ -1486,7 +1994,34 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, init, ty, "E0304")) {
             return false;
         }
+        bool is_ref = sema_is_ref(tyt, ty);
+        i64 ext = 0;
+        if (is_ref) {
+            if (node_kind(at, init) == 9) {
+                i64 op = node_a(at, init);
+                i64 op_slot = node_a(at, op);
+                i64 lex_depth = sc.depth;
+                sema_borrow_add(sc, op_slot, node_b(at, init), 1, lex_depth, 0);
+                ext = 0;
+            } else if (node_kind(at, init) == 4) {
+                if (type_kind(tyt, ty) == 13) {
+                    i64 diag_off = node_off(at, init);
+                    sema_fail(tt, at, diag_off, "E0402",
+                        "borrow conflict: cannot copy a mutable reference; borrow directly or pass it as a reborrow");
+                    return false;
+                }
+                ext = sema_refext_get(sc, node_a(at, init));
+            } else {
+                i64 diag_off = node_off(at, init);
+                sema_fail(tt, at, diag_off, "E0408",
+                    "reference may outlive its target: reference local initializer must be a borrow expression or a reference variable");
+                return false;
+            }
+        }
         i64 slot = sema_add_local(sc, name, ty);
+        if (is_ref) {
+            sema_refext_set(sc, slot, ext);
+        }
         node_set_b(at, node, slot);
         return true;
     }
@@ -1497,22 +2032,67 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cond, 1, "E0307")) {
             return false;
         }
+        sema_borrow_clear_temp(sc);
+        i64 pre_len = sc.n;
+        buf pre_moved = buf_new();
+        buf then_moved = buf_new();
+        if (pre_len > 0) {
+            buf_reserve(pre_moved, pre_len);
+            buf_reserve(then_moved, pre_len);
+        }
+        i64 pi = 0;
+        while (pi < pre_len) {
+            slot_store[i64](pre_moved, pi, slot_load[i64](sc.moved, pi));
+            pi = pi + 1;
+        }
         if (!sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, then_s)) {
+            buf_free(pre_moved);
+            buf_free(then_moved);
             return false;
+        }
+        pi = 0;
+        while (pi < pre_len) {
+            slot_store[i64](then_moved, pi, slot_load[i64](sc.moved, pi));
+            slot_store[i64](sc.moved, pi, slot_load[i64](pre_moved, pi));
+            pi = pi + 1;
         }
         if (else_s >= 0) {
             if (!sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, else_s)) {
+                buf_free(pre_moved);
+                buf_free(then_moved);
                 return false;
             }
         }
+        pi = 0;
+        while (pi < pre_len) {
+            if (slot_load[i64](then_moved, pi) != 0) {
+                sema_moved_set(sc, pi, 1);
+            }
+            pi = pi + 1;
+        }
+        buf_free(pre_moved);
+        buf_free(then_moved);
         return true;
     }
     if (k == 23) {
         i64 cond = node_a(at, node);
         i64 body = node_b(at, node);
+        i64 pre_len = sc.n;
+        buf pre_moved = buf_new();
+        if (pre_len > 0) {
+            buf_reserve(pre_moved, pre_len);
+        }
+        i64 pi = 0;
+        while (pi < pre_len) {
+            slot_store[i64](pre_moved, pi, slot_load[i64](sc.moved, pi));
+            pi = pi + 1;
+        }
+        sema_loop_push(sc, pre_len);
         if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cond, 1, "E0307")) {
+            buf_free(pre_moved);
             return false;
         }
+        sema_borrow_clear_temp(sc);
         i64 cstart = node_c(at, node);
         i64 ccount = node_d(at, node);
         i64 prev_c = sc.in_contract;
@@ -1528,6 +2108,7 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
                 if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cexpr, 1, "E0333")) {
                     sc.in_contract = prev_c;
                     sc.in_ensures = prev_e;
+                    buf_free(pre_moved);
                     return false;
                 }
                 node_set_ty(at, cn, 1);
@@ -1536,6 +2117,7 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
                 if (at.err != 0) {
                     sc.in_contract = prev_c;
                     sc.in_ensures = prev_e;
+                    buf_free(pre_moved);
                     return false;
                 }
                 if (t < 0) {
@@ -1545,6 +2127,7 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
                 if (at.err != 0) {
                     sc.in_contract = prev_c;
                     sc.in_ensures = prev_e;
+                    buf_free(pre_moved);
                     return false;
                 }
                 if (!type_is_int(type_kind(tyt, t))) {
@@ -1553,6 +2136,7 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
                         "invalid contract: decreases requires an integer expression");
                     sc.in_contract = prev_c;
                     sc.in_ensures = prev_e;
+                    buf_free(pre_moved);
                     return false;
                 }
                 node_set_ty(at, cn, t);
@@ -1564,6 +2148,13 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         sc.loops = sc.loops + 1;
         bool ok = sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, body);
         sc.loops = sc.loops - 1;
+        pi = 0;
+        while (pi < pre_len) {
+            sema_moved_set(sc, pi, slot_load[i64](pre_moved, pi));
+            pi = pi + 1;
+        }
+        sema_loop_pop(sc);
+        buf_free(pre_moved);
         return ok;
     }
     if (k == 24) {
@@ -1572,22 +2163,44 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
         i64 step = node_c(at, node);
         i64 body = node_d(at, node);
         sema_scope_enter(sc);
+        i64 pre_len = sc.n;
+        buf pre_moved = buf_new();
+        if (pre_len > 0) {
+            buf_reserve(pre_moved, pre_len);
+        }
+        i64 pi = 0;
+        while (pi < pre_len) {
+            slot_store[i64](pre_moved, pi, slot_load[i64](sc.moved, pi));
+            pi = pi + 1;
+        }
         if (init >= 0) {
             if (!sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, init)) {
+                buf_free(pre_moved);
                 sema_scope_exit(sc);
                 return false;
             }
         }
+        sema_loop_push(sc, pre_len);
         if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, cond, 1, "E0307")) {
+            buf_free(pre_moved);
+            sema_loop_pop(sc);
             sema_scope_exit(sc);
             return false;
         }
+        sema_borrow_clear_temp(sc);
         sc.loops = sc.loops + 1;
         bool ok = sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, body);
         sc.loops = sc.loops - 1;
         if (ok && step >= 0) {
             ok = sema_stmt(ss, tt, tyt, st, ft, lt, at, sc, step);
         }
+        pi = 0;
+        while (pi < pre_len) {
+            sema_moved_set(sc, pi, slot_load[i64](pre_moved, pi));
+            pi = pi + 1;
+        }
+        sema_loop_pop(sc);
+        buf_free(pre_moved);
         sema_scope_exit(sc);
         return ok;
     }
@@ -1609,7 +2222,19 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
             return false;
         }
         i64 want = sc.curret;
-        return sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, expr, want, "E0308");
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, expr, want, "E0308")) {
+            return false;
+        }
+        if (sema_is_ref(tyt, want)) {
+            if (node_kind(at, expr) != 4 || !sema_is_ref(tyt, node_ty(at, expr)) ||
+                sema_refext_get(sc, node_a(at, expr)) == 0) {
+                i64 diag_off = node_off(at, expr);
+                sema_fail(tt, at, diag_off, "E0408",
+                    "reference may outlive its target: returned reference must derive from a reference parameter");
+                return false;
+            }
+        }
+        return true;
     }
     if (k == 26 || k == 27) {
         if (sc.loops == 0) {
@@ -1635,7 +2260,13 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
             }
         }
         i64 rhs = node_b(at, node);
-        return sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, rhs, ty, "E0311");
+        if (!sema_check_expr(ss, tt, tyt, st, ft, lt, at, sc, rhs, ty, "E0311")) {
+            return false;
+        }
+        if (node_kind(at, target) == 4) {
+            sema_moved_set(sc, node_a(at, target), 0);
+        }
+        return true;
     }
     if (k == 29) {
         i64 e = node_a(at, node);
@@ -1666,6 +2297,15 @@ bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, 
     sema_fail(tt, at, diag_off, "E0201",
         "unexpected token: unsupported statement in bootstrap subset");
     return false;
+}
+
+bool sema_stmt(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab st, &mut FuncTab ft,
+    &mut ListTab lt, &mut AstTab at, &mut SemaCtx sc, i64 node) {
+    if (!sema_stmt_inner(ss, tt, tyt, st, ft, lt, at, sc, node)) {
+        return false;
+    }
+    sema_borrow_clear_temp(sc);
+    return true;
 }
 
 bool sema_ffi_struct_ok(&mut TypeTab tyt, &mut StructTab st, i64 ty) {
@@ -1732,7 +2372,7 @@ bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab 
     &mut ListTab lt, &mut AstTab at, i64 fi) {
     i64 ret = slot_load[i64](ft.ret, fi);
     if (ret != 0) {
-        if (!sema_type_ok_value(tyt, ret, 0)) {
+        if (!sema_type_ok_value(tyt, ret, 1)) {
             i64 diag_off = span_sub(ast_meta_get(at.retoff, fi));
             sema_fail(tt, at, diag_off, "E0319",
                 "void is only valid as a function return type: invalid function return type");
@@ -1751,8 +2391,13 @@ bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab 
         loops: 0,
         in_contract: 0,
         in_ensures: 0,
-        curpn: 0
+        curpn: 0,
+        moved: buf_new(),
+        refext: buf_new(),
+        borrows: buf_new(),
+        loop_lim: buf_new()
     };
+    sema_ref_init(&mut sc);
     i64 pn = slot_load[i64](ft.pn, fi);
     i64 i = 0;
     while (i < pn) {
@@ -1762,9 +2407,16 @@ bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab 
             i64 diag_off = ast_meta_get(at.poff, slot_load[i64](ft.pfirst, fi) + i);
             sema_fail(tt, at, diag_off, "E0319",
                 "void is only valid as a function return type: invalid parameter type");
+            buf_free(sc.lname);
+            buf_free(sc.lty);
+            buf_free(sc.scopes);
+            sema_refs_free(&mut sc);
             return false;
         }
-        sema_add_local(&mut sc, pname, pty);
+        i64 pslot = sema_add_local(&mut sc, pname, pty);
+        if (sema_is_ref(tyt, pty)) {
+            sema_refext_set(&mut sc, pslot, 1);
+        }
         i = i + 1;
     }
     sc.curpn = pn;
@@ -1786,6 +2438,7 @@ bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab 
                 buf_free(sc.lname);
                 buf_free(sc.lty);
                 buf_free(sc.scopes);
+                sema_refs_free(&mut sc);
                 return false;
             }
             node_set_ty(at, cn, 1);
@@ -1809,6 +2462,7 @@ bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab 
                 buf_free(sc.lname);
                 buf_free(sc.lty);
                 buf_free(sc.scopes);
+                sema_refs_free(&mut sc);
                 return false;
             }
         }
@@ -1821,6 +2475,7 @@ bool sema_function(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &mut StructTab 
     buf_free(sc.lname);
     buf_free(sc.lty);
     buf_free(sc.scopes);
+    sema_refs_free(&mut sc);
     return ok && at.err == 0;
 }
 

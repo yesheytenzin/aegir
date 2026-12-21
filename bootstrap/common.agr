@@ -104,6 +104,10 @@ struct SemaCtx {
     i64 in_contract;
     i64 in_ensures;
     i64 curpn;
+    buf moved;
+    buf refext;
+    buf borrows;
+    buf loop_lim;
 }
 
 struct CgCtx {
@@ -363,6 +367,15 @@ str diag_base(str code) {
     if (str_eq(code, "E0350")) {
         return "invalid unchecked boundary";
     }
+    if (str_eq(code, "E0401")) {
+        return "use of moved value";
+    }
+    if (str_eq(code, "E0402")) {
+        return "borrow conflict";
+    }
+    if (str_eq(code, "E0403")) {
+        return "assignment to borrowed value";
+    }
     if (str_eq(code, "E0404")) {
         return "mutation through immutable reference";
     }
@@ -374,6 +387,9 @@ str diag_base(str code) {
     }
     if (str_eq(code, "E0407")) {
         return "cannot move out of borrowed content";
+    }
+    if (str_eq(code, "E0408")) {
+        return "reference may outlive its target";
     }
     return "error";
 }

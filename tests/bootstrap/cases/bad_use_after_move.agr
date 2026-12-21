@@ -1,0 +1,12 @@
+// bootstrap-expect-error: E0401
+// bootstrap-expect-span: 10:15
+// bootstrap-expect-message: use of moved value
+struct P {
+    i32 x;
+}
+i32 main() {
+    P p = P { x: 1 };
+    P q = p;
+    print_i32(p.x);
+    return 0;
+}

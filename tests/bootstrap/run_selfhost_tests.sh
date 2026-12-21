@@ -97,6 +97,12 @@ run_case eval_order tests/bootstrap/cases/eval_order.agr
 run_case drop_unchecked tests/bootstrap/cases/drop_unchecked.agr
 run_case drop_moves tests/bootstrap/cases/drop_moves.agr
 run_case deref_reference tests/bootstrap/cases/deref_reference.agr
+run_case ref_locals_conformance tests/conformance/memory/ref_locals.agr
+run_case borrows_conformance tests/conformance/memory/borrows.agr
+run_case moves_conformance tests/conformance/memory/moves.agr
+run_case field_move_conformance tests/conformance/memory/field_move.agr
+run_case ref_locals tests/bootstrap/cases/ref_locals.agr
+run_case ref_returns tests/bootstrap/cases/ref_returns.agr
 run_case literals_range tests/bootstrap/cases/literals_range.agr
 
 # Native FFI parity: extern "C" calls through a C helper object. Host uses
@@ -260,6 +266,8 @@ for stage in 1 2; do
                    tests/bootstrap/cases/drop_unchecked.agr \
                    tests/bootstrap/cases/drop_moves.agr \
                    tests/bootstrap/cases/deref_reference.agr \
+                   tests/bootstrap/cases/ref_locals.agr \
+                   tests/bootstrap/cases/ref_returns.agr \
                    tests/bootstrap/cases/literals_range.agr; do
         "$compiler" "$detfile" stdlib > "$TMP/det$stage.a"
         "$compiler" "$detfile" stdlib > "$TMP/det$stage.b"

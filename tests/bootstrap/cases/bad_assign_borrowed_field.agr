@@ -1,0 +1,12 @@
+// bootstrap-expect-error: E0403
+// bootstrap-expect-span: 10:5
+// bootstrap-expect-message: assignment to borrowed value
+struct Point {
+    i32 x;
+}
+i32 main() {
+    Point p = Point { x: 1 };
+    &Point r = &p;
+    p.x = 3;
+    return 0;
+}

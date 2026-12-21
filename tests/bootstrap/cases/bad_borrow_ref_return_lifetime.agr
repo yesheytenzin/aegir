@@ -1,0 +1,11 @@
+// bootstrap-expect-error: E0402
+// bootstrap-expect-span: 9:37
+// bootstrap-expect-message: borrow conflict
+&i32 same(&i32 p) { return p; }
+i32 consume(&i32 a, i32 b) { return *a + b; }
+i32 inc(&mut i32 p) { *p = *p + 1; return *p; }
+i32 main() {
+    i32 x = 1;
+    print_i32(consume(same(&x), inc(&mut x)));
+    return 0;
+}

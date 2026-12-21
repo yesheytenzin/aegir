@@ -1,0 +1,11 @@
+// bootstrap-expect-error: E0408
+// bootstrap-expect-span: 9:14
+// bootstrap-expect-message: reference may outlive its target
+&i32 same(&i32 p) {
+    return p;
+}
+i32 main() {
+    i32 x = 1;
+    &i32 r = same(&x);
+    return 0;
+}

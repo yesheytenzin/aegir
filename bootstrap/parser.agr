@@ -5,8 +5,8 @@
 // 5 <, 6 <=, 7 >, 8 >=, 9 +, 10 -, 11 *, 12 /, 13 %.
 // Unary codes: 1 neg, 2 not, 3 deref. Call: a=args start, b=nargs,
 // c=target, d=is_builtin, e=type_arg, s1=callee. Field: a=base, b=field idx,
-// s1=field name. Struct literal: a=values start, b=nfields, c=names start,
-// s1=type name. Index: a=base, b=index. Borrow: a=operand, b=is_mut.
+// c=dot offset, s1=field name. Struct literal: a=values start, b=nfields, c=names start,
+// s1=type name. Index: a=base, b=index. Borrow: a=operand, b=is_mut, c=paren.
 // Cast: a=operand, b=target type. Local: a=init, ty=type, s1=name, b=slot.
 // If: a=cond,b=then,c=else. While: a=cond,b=body. For: a=init,b=cond,
 // c=step,d=body. Return: a=expr. Assign: a=target,b=value,c=binop(0 for =).
@@ -88,6 +88,7 @@ i64 parse_type(&mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
         }
     }
     i64 base = 0 - 1;
+    i64 base_off = p_start(tt, cur);
     i64 k = p_kind(tt, cur);
     if (k == 40) {
         base = 0;
@@ -120,6 +121,11 @@ i64 parse_type(&mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
         if (p_kind(tt, cur) == 14) {
             perr(tt, at, ty_off, "E0343",
                 "invalid array or aggregate type: arrays cannot be the base of a reference type");
+            return 0 - 1;
+        }
+        if (base == 0 && allow_ref != 2) {
+            perr(tt, at, base_off, "E0319",
+                "void is only valid as a function return type: invalid reference base type");
             return 0 - 1;
         }
         return type_intern_ref(tyt, base, ref_mut);
@@ -336,11 +342,15 @@ i64 parse_unary(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab ty
             is_mut = 1;
             p_adv(tt, cur);
         }
+        i64 paren = 0;
+        if (p_kind(tt, cur) == 10) {
+            paren = 1;
+        }
         i64 operand = parse_unary(ss, tt, cur, tyt, st, ft, lt, at);
         if (operand < 0) {
             return operand;
         }
-        return ast_add(at, 9, uoff, operand, is_mut, 0, 0, 0, 0, 0 - 1, 0, 0);
+        return ast_add(at, 9, uoff, operand, is_mut, paren, 0, 0, 0, 0 - 1, 0, 0);
     }
     if (k == 29) {
         i64 uoff = p_start(tt, cur);
@@ -362,6 +372,7 @@ i64 parse_postfix(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab 
     }
     while (p_kind(tt, cur) == 18 || p_kind(tt, cur) == 14) {
         if (p_kind(tt, cur) == 18) {
+            i64 dot_off = p_start(tt, cur);
             p_adv(tt, cur);
             i64 field_off = p_start(tt, cur);
             i64 base_off = node_off(at, node);
@@ -369,7 +380,7 @@ i64 parse_postfix(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab 
             if (field < 0) {
                 return field;
             }
-            node = ast_add(at, 8, field_off, node, 0, 0, 0, 0, base_off, 0 - 1, field, 0);
+            node = ast_add(at, 8, field_off, node, 0, dot_off, 0, 0, base_off, 0 - 1, field, 0);
         } else {
             i64 brack_off = p_start(tt, cur);
             p_adv(tt, cur);
@@ -674,7 +685,7 @@ bool looks_local(&mut TokTab tt, &mut Cursor cur) {
 i64 parse_local_decl(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut
     StructTab st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 ty_off = p_start(tt, cur);
-    i64 ty = parse_type(tt, cur, tyt, st, at, 0);
+    i64 ty = parse_type(tt, cur, tyt, st, at, 1);
     if (ty < 0) {
         return ty;
     }
@@ -1322,7 +1333,7 @@ i64 parse_extern(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab t
         return 0 - 1;
     }
     i64 ret_off = p_start(tt, cur);
-    i64 ret = parse_type(tt, cur, tyt, st, at, 0);
+    i64 ret = parse_type(tt, cur, tyt, st, at, 2);
     if (ret < 0) {
         return 0 - 1;
     }
@@ -1348,7 +1359,7 @@ i64 parse_extern(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab t
     if (p_kind(tt, cur) != 11) {
         while (true) {
             i64 ptype_off = p_start(tt, cur);
-            i64 pty = parse_type(tt, cur, tyt, st, at, 1);
+            i64 pty = parse_type(tt, cur, tyt, st, at, 2);
             if (pty < 0) {
                 return 0 - 1;
             }
@@ -1390,7 +1401,7 @@ i64 parse_extern(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab t
 i64 parse_function(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut StructTab
     st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
     i64 ret_off = p_start(tt, cur);
-    i64 ret = parse_type(tt, cur, tyt, st, at, 0);
+    i64 ret = parse_type(tt, cur, tyt, st, at, 1);
     if (ret < 0) {
         return 0 - 1;
     }

@@ -1757,12 +1757,12 @@ status = "accepted"
 
 [[feature]]
 id = "bootstrap.subset_compiler"
-summary = "Self-hosting subset compiler in bootstrap/ (lexer/parser/sema/codegen/main) with contracts, enums/match, value-only extern C, spawn/Thread, compound assignment, scalar reference dereference, drop/unchecked, staged stage0->stage1->stage2 with pinned host stage0"
+summary = "Self-hosting subset compiler in bootstrap/ (lexer/parser/sema/codegen/main) with contracts, enums/match, value-only extern C, spawn/Thread, compound assignment, reference locals/returns and borrow/move checks, drop/unchecked, staged stage0->stage1->stage2 with pinned host stage0"
 spec = ["19.1", "19.2"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by make stage0/stage1/stage2/bootstrap and tests/bootstrap/run_selfhost_tests.sh; subset cases are under tests/bootstrap/cases (including enums_match, contracts, spawn, compound_assignment, deref_reference, drop_unchecked, extern_interop, and negative cases such as bad_spawn_send, bad_deref_immut, bad_deref_nonref, bad_drop_aggregate, and bad_unchecked_empty)."
+note = "Covered by make stage0/stage1/stage2/bootstrap and tests/bootstrap/run_selfhost_tests.sh; subset cases are under tests/bootstrap/cases (including enums_match, contracts, spawn, compound_assignment, ref_locals, ref_returns, deref_reference, drop_unchecked, extern_interop, and negative cases such as bad_spawn_send, bad_deref_immut, bad_deref_nonref, bad_borrow_*, bad_ref_*, bad_drop_aggregate, and bad_unchecked_empty)."
 
 [[feature]]
 id = "bootstrap.fixpoint"
@@ -2108,7 +2108,7 @@ spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn/drop/unchecked/compound-assignment/scalar-deref coverage, and dual stdlib subset; generics/prelude/collections, reference locals/fields/returns, full diagnostic/tooling parity (tools/lsp/verify on stage1/2), host retirement, and LLVM/direct backends remain deferred (spec 19.5-19.6)."
+note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn/drop/unchecked/compound-assignment/reference-locals-returns/borrow-and-move-check coverage, and dual stdlib subset; generics/prelude/collections, reference fields/payloads and aggregate reference storage, full diagnostic/tooling parity (tools/lsp/verify on stage1/2), host retirement, and LLVM/direct backends remain deferred (spec 19.5-19.6)."
 
 [[feature]]
 id = "packages.separate_compilation"

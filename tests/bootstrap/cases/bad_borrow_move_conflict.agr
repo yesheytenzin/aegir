@@ -1,0 +1,12 @@
+// bootstrap-expect-error: E0402
+// bootstrap-expect-span: 10:11
+// bootstrap-expect-message: borrow conflict
+struct P {
+    i32 x;
+}
+i32 main() {
+    P p = P { x: 1 };
+    &P r = &p;
+    P q = p;
+    return q.x;
+}

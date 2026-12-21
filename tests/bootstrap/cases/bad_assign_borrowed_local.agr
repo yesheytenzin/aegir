@@ -1,0 +1,9 @@
+// bootstrap-expect-error: E0403
+// bootstrap-expect-span: 7:5
+// bootstrap-expect-message: assignment to borrowed value
+i32 main() {
+    i32 x = 1;
+    &i32 r = &x;
+    x = 2;
+    return 0;
+}

@@ -1,0 +1,96 @@
+// test: reference locals, borrows, copies, deref, field mutation, compound assignment
+// expect: 10
+// expect: 10
+// expect: 16
+// expect: 19
+// expect: 21
+// expect: 7
+// expect: 39
+// expect: 39
+// expect: hi
+// expect: 21
+// expect: 22
+// expect: 24
+struct Point { i32 x; i32 y; }
+
+i32 read_i(&i32 p) {
+    return *p;
+}
+
+void bump(&mut i32 p) {
+    *p += 1;
+}
+
+i32 sum(&Point p) {
+    return p.x + p.y;
+}
+
+&i32 same(&i32 p) {
+    return p;
+}
+
+&mut i32 pick(&mut i32 p) {
+    return p;
+}
+
+i32 main() {
+    i32 x = 10;
+    {
+        &i32 r = &x;
+        &i32 r2 = r;
+        print_i32(read_i(r2));
+        print_nl();
+        print_i32(x);
+        print_nl();
+    }
+    x = x + 1;
+    {
+        &mut i32 m = &mut x;
+        *m = *m + 5;
+        print_i32(*m);
+        print_nl();
+        *m += 2;
+        bump(m);
+        print_i32(*m);
+        print_nl();
+    }
+    bump(pick(&mut x));
+    bump(pick(&mut x));
+    print_i32(x);
+    print_nl();
+    Point pt = Point { x: 3, y: 4 };
+    {
+        &Point pr = &pt;
+        print_i32(sum(pr));
+        print_nl();
+    }
+    {
+        &mut Point pm = &mut pt;
+        pm.x = 30;
+        pm.x += 5;
+        print_i32(pm.x + pm.y);
+        print_nl();
+    }
+    print_i32(sum(&pt));
+    print_nl();
+    str msg = "hi";
+    {
+        &str rs = &msg;
+        print_str(*rs);
+        print_nl();
+    }
+    print_i32(*same(&x));
+    print_nl();
+    x = x + 1;
+    print_i32(x);
+    print_nl();
+    i32 i = 0;
+    while (i < 2) {
+        &mut i32 wm = &mut x;
+        *wm += 1;
+        i = i + 1;
+    }
+    print_i32(x);
+    print_nl();
+    return 0;
+}
