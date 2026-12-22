@@ -348,15 +348,15 @@ uint32_t x64_tls_sym(X64Asm *a, const char *name, const void *data,
 /* Encoding primitives                                                 */
 /* ------------------------------------------------------------------ */
 
-static void x_rex(X64Asm *a, bool w, int r, int b) {
+static void x_rex(X64Asm *a, bool w, uint32_t r, uint32_t b) {
     uint8_t rex = 0x40u;
     if (w) {
         rex |= 0x08u;
     }
-    if (r >= 8) {
+    if (r >= 8u) {
         rex |= 0x04u;
     }
-    if (b >= 8) {
+    if (b >= 8u) {
         rex |= 0x01u;
     }
     if (rex != 0x40u) {
@@ -364,14 +364,14 @@ static void x_rex(X64Asm *a, bool w, int r, int b) {
     }
 }
 
-static void x_modrm_rr(X64Asm *a, int reg, int rm) {
-    x_text_u8(a, (uint8_t)(0xC0 | ((reg & 7) << 3) | (rm & 7)));
+static void x_modrm_rr(X64Asm *a, uint32_t reg, uint32_t rm) {
+    x_text_u8(a, (uint8_t)(0xC0u | ((reg & 7u) << 3) | (rm & 7u)));
 }
 
-static void x_modrm_mem(X64Asm *a, int reg, int base, int32_t disp) {
-    int rm = base & 7;
-    x_text_u8(a, (uint8_t)(0x80 | ((reg & 7) << 3) | rm));
-    if (rm == 4) {
+static void x_modrm_mem(X64Asm *a, uint32_t reg, uint32_t base, int32_t disp) {
+    uint32_t rm = base & 7u;
+    x_text_u8(a, (uint8_t)(0x80u | ((reg & 7u) << 3) | rm));
+    if (rm == 4u) {
         x_text_u8(a, 0x24u);
     }
     x64_emit_u32(a, (uint32_t)disp);
@@ -683,20 +683,20 @@ void x64_rep_stosb(X64Asm *a) {
 void x64_cld(X64Asm *a) { x_text_u8(a, 0xFCu); }
 void x64_std(X64Asm *a) { x_text_u8(a, 0xFDu); }
 
-static void x_sse_prefix_rex(X64Asm *a, uint8_t prefix, bool w, int reg,
-                             int base) {
+static void x_sse_prefix_rex(X64Asm *a, uint8_t prefix, bool w, uint32_t reg,
+                             uint32_t base) {
     if (prefix != 0u) {
         x_text_u8(a, prefix);
     }
-    if (w || reg >= 8 || base >= 8) {
+    if (w || reg >= 8u || base >= 8u) {
         uint8_t rex = 0x40u;
         if (w) {
             rex |= 0x08u;
         }
-        if (reg >= 8) {
+        if (reg >= 8u) {
             rex |= 0x04u;
         }
-        if (base >= 8) {
+        if (base >= 8u) {
             rex |= 0x01u;
         }
         x_text_u8(a, rex);
@@ -1108,7 +1108,7 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
     eb_u64(&symtab, 0);
     for (i = 1u; i < nfinals; i++) {
         const X64Sym *s = finals[i].sym;
-        uint8_t info = (uint8_t)((s->bind << 4) | (s->type & 0x0Fu));
+        uint8_t info = (uint8_t)(((uint32_t)s->bind << 4) | ((uint32_t)s->type & 0x0Fu));
         uint16_t shndx = (uint16_t)s->section;
         if (s->section == 0) {
             shndx = 0;
