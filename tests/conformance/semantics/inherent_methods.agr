@@ -1,0 +1,54 @@
+// test: inherent impls/methods, generic inherent impls, precedence vs trait methods, scalar/ref targets, multiple impl blocks
+// expect: 5
+// expect: 5
+// expect: 6
+// expect: 6
+// expect: 11
+// expect: 6
+trait Show {
+    i32 show(Self v);
+}
+impl Show for Box[i32] {
+    i32 show(Box[i32] b) { return 999; }
+}
+trait Double {
+    i32 double(Self v);
+}
+impl Double for i32 {
+    i32 double(i32 v) { return 1000 + v; }
+}
+struct Box[T] {
+    T value;
+}
+impl Box[i32] {
+    i32 get(Self b) { return b.value + 1; }
+    i32 show(Self b) { return b.value; }
+}
+impl[T] Box[T] {
+    T value_of(Box[T] b) { return b.value; }
+}
+impl i32 {
+    i32 double(Self v) { return v + v; }
+}
+impl i32 {
+    i32 plus_two(Self v) { return v + 2; }
+}
+impl &i32 {
+    i32 deref_plus(Self r) { return *r + 1; }
+}
+i32 main() {
+    Box[i32] b1 = Box[i32] { value: 4 };
+    print_i32(b1.get()); print_nl();
+    Box[i32] b2 = Box[i32] { value: 5 };
+    print_i32(b2.show()); print_nl();
+    Box[i32] b3 = Box[i32] { value: 6 };
+    print_i32(b3.value_of()); print_nl();
+    i32 x = 3;
+    print_i32(x.double()); print_nl();
+    i32 y = 10;
+    &i32 r = &y;
+    print_i32(r.deref_plus()); print_nl();
+    i32 z = 4;
+    print_i32(z.plus_two()); print_nl();
+    return 0;
+}

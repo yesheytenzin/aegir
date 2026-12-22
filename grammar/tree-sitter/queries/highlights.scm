@@ -15,6 +15,8 @@
 (impl_decl (identifier) @type)
 (method_call (identifier) @function.call)
 (bound_list (identifier) @type)
+(assoc_type_decl (identifier) @type)
+(assoc_type_binding (identifier) @type)
 (variant_decl (identifier) @constant)
 (variant_expr (identifier) @constant)
 (field_decl (identifier) @field)

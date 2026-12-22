@@ -376,7 +376,7 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
     for (i = 0; i < mod->ntypes; i++) {
         const BcTypeDef *td = &mod->types[i];
         uint32_t j;
-        if (td->kind > (uint32_t)TY_PTR_MUT) {
+        if (td->kind > (uint32_t)TY_CTOR) {
             *err = "invalid type kind";
             goto fail;
         }
@@ -433,6 +433,11 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             }
             if (td->base >= mod->ntypes || td->array_len == 0) {
                 *err = "invalid array type";
+                goto fail;
+            }
+        } else if (td->kind == (uint32_t)TY_CTOR) {
+            if (td->nvariants != 0 || td->base != 0 || td->nfields > 8u) {
+                *err = "invalid type constructor entry";
                 goto fail;
             }
         } else {
@@ -760,7 +765,7 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             !dec_u32(&b, &td->nvariants, err)) {
             goto fail;
         }
-        if (td->kind > (uint32_t)TY_PTR_MUT) {
+        if (td->kind > (uint32_t)TY_CTOR) {
             *err = "invalid type kind";
             goto fail;
         }
@@ -768,6 +773,11 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             if (td->base >= out->ntypes || td->array_len == 0 ||
                 td->nfields != 0 || td->nvariants != 0) {
                 *err = "invalid array type";
+                goto fail;
+            }
+        } else if (td->kind == (uint32_t)TY_CTOR) {
+            if (td->nvariants != 0 || td->base != 0 || td->nfields > 8u) {
+                *err = "invalid type constructor entry";
                 goto fail;
             }
         } else if (td->array_len != 0) {

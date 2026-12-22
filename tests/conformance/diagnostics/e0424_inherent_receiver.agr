@@ -1,0 +1,7 @@
+// test: e0424_inherent_receiver
+// expect-error: E0424
+// expect-error-span: 6:14-6:14
+struct S { i32 x; }
+struct T { i32 y; }
+impl S { i32 get(T t) { return t.y; } }
+i32 main() { return 0; }

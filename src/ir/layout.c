@@ -264,6 +264,10 @@ bool layout_type(const BcModule *mod, TypeId id, TypeLayout *out) {
         out->size = AEGIR_LAYOUT_PTR_SIZE * 2u;
         out->align = AEGIR_LAYOUT_PTR_SIZE;
         return true;
+    case TY_CTOR:
+        out->size = 0;
+        out->align = 1;
+        return true;
     case TY_ARRAY: {
         TypeLayout el;
         uint64_t total;

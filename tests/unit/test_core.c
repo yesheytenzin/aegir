@@ -3292,8 +3292,61 @@ static void test_traits_constraints(void) {
             "str f[T](Box[T[i32]] x) { return \"x\"; }\n"
             "i32 main() { Box[i32] b = Box[i32] { value: 1 };"
             " print_str(f[i32](b)); return 0; }\n";
-        CHECK(check_text_diag(hk, "unit_traits_hk.agr", E0366,
+        CHECK(check_text_diag(hk, "unit_traits_hk.agr", E0422,
                               (size_t)(strstr(hk, "T[i32]") - hk)));
+    }
+    {
+        const char *assoc =
+            "trait Iter { type Item; Self::Item next(Self s); }\n"
+            "struct C { i32 n; }\n"
+            "impl Iter for C {\n"
+            "    type Item = i32;\n"
+            "    Self::Item next(C c) { Self::Item v = c.n; return v; }\n"
+            "}\n"
+            "T::Item take[T: Iter](T v) { return v.next(); }\n"
+            "struct Box[T] { T value; }\n"
+            "impl Box[i32] { i32 bump(Self b) { return b.value + 1; } }\n"
+            "impl[T] Box[T] { T value_of(Box[T] b) { return b.value; } }\n"
+            "i32 main() {\n"
+            "    C c = C { n: 40 };\n"
+            "    i32 x = take[C](c);\n"
+            "    Box[i32] b = Box[i32] { value: 1 };\n"
+            "    return x + b.bump();\n"
+            "}\n";
+        BcModule *am = compile_text_module(assoc, "unit_traits_assoc.agr");
+        const char *verr = NULL;
+        CHECK(am != NULL);
+        if (am != NULL) {
+            VmResult vr;
+            CHECK(bc_verify(am, &verr));
+            vr = vm_run(am);
+            CHECK(!vr.trapped && vr.exit_value == 42);
+            destroy_text_module(am);
+        }
+    }
+    {
+        const char *dup =
+            "struct Box[T] { T value; }\n"
+            "impl Box[i32] { i32 get(Self b) { return 1; } }\n"
+            "impl[T] Box[T] { i32 get(Box[T] b) { return 2; } }\n"
+            "i32 main() { return 0; }\n";
+        const char *first = strstr(dup, "i32 get");
+        const char *second = first != NULL
+                                 ? strstr(first + 1, "i32 get")
+                                 : NULL;
+        CHECK(first != NULL && second != NULL);
+        if (second != NULL) {
+            CHECK(check_text_diag(dup, "unit_traits_dup_inherent.agr",
+                                  E0423,
+                                  (size_t)(second + 4 - dup)));
+        }
+    }
+    {
+        const char *hkarg =
+            "struct W[F[_]] { i32 x; }\n"
+            "i32 main() { W[i32] w = W[i32] { x: 0 }; return 0; }\n";
+        CHECK(check_text_diag(hkarg, "unit_traits_hk_arg.agr", E0422,
+                              (size_t)(strstr(hkarg, "i32]") - hkarg)));
     }
 }
 

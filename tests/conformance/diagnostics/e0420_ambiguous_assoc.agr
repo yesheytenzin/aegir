@@ -1,0 +1,9 @@
+// test: e0420_ambiguous_assoc
+// expect-error: E0420
+// expect-error-span: 9:15-9:15
+trait A { type Item; }
+trait B { type Item; }
+struct S { i32 x; }
+impl A for S { type Item = i32; }
+impl B for S { type Item = bool; }
+i32 main() { S::Item x = 1; return 0; }

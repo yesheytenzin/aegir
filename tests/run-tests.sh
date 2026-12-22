@@ -232,6 +232,12 @@ base_message() {
         E0371) echo "module-private declaration" ;;
         E0372) echo "invalid select statement" ;;
         E0373) echo "invalid atomic memory ordering" ;;
+        E0419) echo "invalid associated type declaration or binding" ;;
+        E0420) echo "invalid associated type projection" ;;
+        E0421) echo "invalid generic trait declaration or argument" ;;
+        E0422) echo "invalid higher-kinded type parameter or application" ;;
+        E0423) echo "duplicate or conflicting inherent method" ;;
+        E0424) echo "invalid inherent implementation or method" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;

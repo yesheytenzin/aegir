@@ -180,26 +180,44 @@ i32 main() {
 }
 ```
 
-* `trait Name [: Super+...] { Ret method(Self first, ...); ... }` declares
+* `trait Name[P...] [: Super+...] { type Item; Ret method(Self first, ...); ... }`
+  declares optional generic parameters, associated types (`type Item;`), and
   signature-only methods; the first parameter is exactly by-value `Self`.
-  Supertraits must be implemented too (`E0363` if missing; cyclic supertraits
-  are `E0367`). Trait names conflict with type names (`E0302`).
-* `impl[P: Bound+...] Trait for Type { method bodies... }` must provide
-  exactly the trait's methods with matching signatures/bounds
-  (`E0365`); implementation targets are coherent: overlapping/unifiable
-  targets are `E0364` at the second implementation's trait name. A blanket
-  implementation for a bare type parameter is `E0366`.
+  Supertraits (including generic supertraits `Super[Args]`) must be
+  implemented too (`E0363` if missing; wrong trait-argument counts are `E0421`;
+  cyclic supertraits are `E0367`). Trait names conflict with type names
+  (`E0302`).
+* `impl[P: Bound+...] Trait[Args] for Type { type Item = T; method bodies... }`
+  supplies trait arguments, associated type bindings, and exactly the trait's
+  methods with matching substituted signatures/bounds (`E0365`; missing/extra
+  associations are `E0419`). Implementation targets plus trait argument
+  patterns are coherent: overlapping/unifiable pairs are `E0364` at the second
+  implementation's trait name. A blanket implementation for a bare type
+  parameter is `E0366`.
+* `Self::Item`, `T::Item` (for a bound generic parameter), and concrete
+  `Base::Item` projections resolve statically through the unique applicable
+  implementation binding (`E0420` if unknown/unbound/ambiguous). They may be
+  used in trait/impl method signatures, impl bodies, generic bounds/returns/
+  fields, and nested type arguments.
+* Generic type parameters may be higher-kinded constructor parameters
+  `F[_]`/`F[_, _]` with matching-arity generic structs/enums passed as
+  arguments (`Wrap[Option, i32]`, `Wrap[Box, i32]`, `Wrap2[Result, i32, bool]`)
+  and applied as `F[T...]` in type positions; malformed kinds/applications
+  report `E0422`. Template parameter bounds are checked at application.
+* `impl Type { ... }` / `impl[T] Box[T] { ... }` declares inherent methods
+  without a trait. Methods take `Self` (or the target type) by value and take
+  precedence over trait methods with the same name; overlapping inherent impls
+  with the same method name are `E0423`, and prototypes/mismatched receivers
+  are `E0424`.
 * `x.method[U](args)` is a static call; the receiver is evaluated first, then
   arguments left-to-right, and is passed by value as `Self` (Copy receivers
   copy, move-only receivers move). There is no implicit borrow/dereference.
   Method calls are direct calls after monomorphization and are not allowed in
   contracts (`E0333`) or constants (`E0352`).
-* Unsupported forms report `E0366`: generic traits/arguments (`trait T[U]`,
-  `T: Tr[U]`, `impl Tr[U]`), associated type declarations/projections
-  (`type Item;`, `Self::Item`), higher-kinded type applications (`T[U]`),
-  trait objects, and blanket impls. Inherent (traitless) methods, trait
-  objects/dynamic dispatch, associated types, higher-kinded generics, generic
-  traits, and operator overloading remain deferred.
+* Remaining unsupported forms report `E0366`: trait objects/dynamic dispatch
+  and blanket implementations over bare type parameters. Operator overloading,
+  higher-order/curried HKT forms, and bounds on HKT constructor parameters do
+  not exist (`E0422` for the HKT forms).
 
 ### Constants (module and block scope)
 
@@ -716,8 +734,8 @@ configurable FIFO M:N worker pool with `task_cancel`/`task_cancelled`/
 Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, runtime function
 pointers/closures/lambdas, cross-thread exception propagation and structured
 backtraces, `?` on `Option`/custom error types, constraint-based error
-conversions, associated types, higher-kinded generics, generic traits, trait
-objects, inherent methods, non-Copy generic collections, printf-style string
+conversions, trait objects/dynamic dispatch, blanket trait implementations and
+higher-order/curried higher-kinded forms, non-Copy generic collections, printf-style string
 format macros, raw pointer/string/slice/callback FFI (`*T`/`&[T]` signatures
 are rejected `E0330`), ownership transfer, Send/Share opt-out traits/impls,
 thread-local state/allocators, stackful/preemptive async tasks, and

@@ -65,7 +65,9 @@ subset**:
   unification treating implementation parameters as variables and rejects any
   overlap (`E0364`). Trait names share the type namespace; traits cannot be
   value types, generic traits/arguments, associated types/projections, or
-  higher-kinded applications (`E0366`); blanket implementations over a bare
+  higher-kinded applications (`E0366`; the host accepts generic traits,
+  associated types, and practical higher-kinded constructor parameters);
+  blanket implementations over a bare
   type parameter are `E0366`. Concrete instantiations check every parameter
   bound recursively through supertraits (`E0363`), and recursion/depth limits
   report `E0367`. Method calls `receiver.method[type_args](args...)` dispatch
@@ -167,7 +169,10 @@ subset**:
   bootstrap accepts only statement match over a local enum variable with
   variant patterns), generic traits/arguments/implementations, associated
   types/projections, higher-kinded applications, trait objects, and inherent
-  (traitless) methods (`E0366`, matching host deferred forms), valid
+  (traitless) methods (`E0366`/`E0342` subset rejections; the host compiler
+  accepts generic traits/trait arguments, associated types/projections,
+  practical higher-kinded constructor parameters, and inherent methods with
+  E0419–E0424 diagnostics), valid
   `@repr(c)` attribute acceptance (bootstrap reproduces host attribute
   validation and rejects valid attributes subset-only with `E0351`),
   bitwise/shift operators, closures/lambdas, `export` definitions,

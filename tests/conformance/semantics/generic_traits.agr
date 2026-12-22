@@ -1,0 +1,79 @@
+// test: generic traits, trait arguments, generic supertraits, generic impl dispatch, multiple trait args
+// expect: 7
+// expect: true
+// expect: int
+// expect: yes
+// expect: 4
+// expect: 8
+// expect: ok
+trait Show {
+    str show(Self v);
+}
+impl Show for i32 {
+    str show(i32 v) { return "int"; }
+}
+trait Convert[U] {
+    U convert(Self v);
+}
+impl Convert[i64] for i32 {
+    i64 convert(i32 v) { return v as i64; }
+}
+impl Convert[bool] for i64 {
+    bool convert(i64 v) { return v > 0; }
+}
+trait Pick[A, B] {
+    A pick(Self v, B b);
+}
+impl Pick[str, bool] for i32 {
+    str pick(i32 v, bool b) {
+        if (b) { return "yes"; }
+        return "no";
+    }
+}
+struct Box[T: Show] {
+    T value;
+}
+impl Show for Box[i32] {
+    str show(Box[i32] b) { return b.value.show(); }
+}
+trait Wrapper[T] {
+    T unwrap(Self v);
+}
+trait Both[T]: Wrapper[T] + Show {
+    T both(Self v);
+}
+impl Wrapper[i32] for Box[i32] {
+    i32 unwrap(Box[i32] b) { return b.value; }
+}
+impl Both[i32] for Box[i32] {
+    i32 both(Box[i32] b) { return b.value; }
+}
+i64 use_conv[T: Convert[i64]](T v) { return v.convert(); }
+trait Unwrap[U] {
+    U get(Self v);
+}
+struct Cell[T] {
+    T value;
+}
+impl[T] Unwrap[T] for Cell[T] {
+    T get(Cell[T] c) { return c.value; }
+}
+str check_bound[T: Unwrap[i32]](T v) { return "ok"; }
+str describe[T: Both[i32]](T v) { return v.show(); }
+i32 main() {
+    i32 a = 7;
+    print_i64(use_conv[i32](a)); print_nl();
+    i64 b = 3;
+    print_bool(b.convert()); print_nl();
+    Box[i32] c = Box[i32] { value: 5 };
+    print_str(describe[Box[i32]](c)); print_nl();
+    i32 d = 2;
+    print_str(d.pick(true)); print_nl();
+    Box[i32] e = Box[i32] { value: 4 };
+    print_i32(e.unwrap()); print_nl();
+    Cell[i32] cell = Cell[i32] { value: 8 };
+    print_i32(cell.get()); print_nl();
+    Cell[i32] cell2 = Cell[i32] { value: 2 };
+    print_str(check_bound[Cell[i32]](cell2)); print_nl();
+    return 0;
+}

@@ -175,8 +175,10 @@ See `spec/00-overview.md` §00.6 and the `deferred.*` rows in
 (optional clang compilation of verified deterministic C and opt-in C LTO/PGO
 flags are accepted), generic
 collections of non-Copy types, runtime function pointers/closures/iterators/
-operators, associated types/higher-kinded generics/generic traits/trait
-objects/dynamic dispatch/inherent methods, destructors/allocator interfaces,
+operators, trait objects/dynamic dispatch/blanket impls and unsupported
+higher-order HKT forms (associated types, generic traits, practical
+higher-kinded constructor parameters, and inherent methods are accepted),
+destructors/allocator interfaces,
 pointer/string/slice-mapped FFI callbacks, cross-thread exception
 propagation/backtraces, `?` on `Option`/custom error types and constraint-based
 error conversion, Send/Share opt-out traits, thread-local state/allocators,

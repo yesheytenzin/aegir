@@ -355,6 +355,10 @@ static void canon_typeref(const TypeRef *tr, ABuf *b) {
         }
         ab_puts(b, "]");
     }
+    if (tr->is_projection) {
+        ab_puts(b, "::");
+        ab_add(b, tr->projection.data, tr->projection.len);
+    }
     if (tr->is_slice) ab_puts(b, "]");
     if (tr->is_array) ab_fmt(b, "[%u]", (unsigned)tr->array_len);
 }
@@ -370,10 +374,28 @@ static void ab_generic_params(ABuf *b, GenericParamDecl *params,
         size_t bi;
         if (i > 0) ab_puts(b, ",");
         ab_add(b, params[i].name.data, params[i].name.len);
+        if (params[i].kind_arity > 0) {
+            size_t ki;
+            ab_puts(b, "[");
+            for (ki = 0; ki < params[i].kind_arity; ki++) {
+                if (ki > 0) ab_puts(b, ",");
+                ab_puts(b, "_");
+            }
+            ab_puts(b, "]");
+        }
         for (bi = 0; bi < params[i].nbounds; bi++) {
+            size_t ai;
             ab_puts(b, bi == 0 ? ":" : "+");
             ab_add(b, params[i].bounds[bi].name.data,
                    params[i].bounds[bi].name.len);
+            if (params[i].bounds[bi].ntype_args > 0) {
+                ab_puts(b, "[");
+                for (ai = 0; ai < params[i].bounds[bi].ntype_args; ai++) {
+                    if (ai > 0) ab_puts(b, ",");
+                    canon_typeref(&params[i].bounds[bi].type_args[ai], b);
+                }
+                ab_puts(b, "]");
+            }
         }
     }
     ab_puts(b, "]");
@@ -1099,18 +1121,37 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             if (!td->is_pub) continue;
             memset(&b, 0, sizeof(b));
             ab_add(&b, td->name.data, td->name.len);
+            ab_generic_params(&b, td->type_params, td->ntype_params);
             if (td->nsupertraits > 0) {
                 size_t si;
                 ab_puts(&b, " : ");
                 for (si = 0; si < td->nsupertraits; si++) {
+                    size_t ai;
                     if (si > 0) ab_puts(&b, "+");
                     ab_add(&b, td->supertraits[si].name.data,
                            td->supertraits[si].name.len);
+                    if (td->supertraits[si].ntype_args > 0) {
+                        ab_puts(&b, "[");
+                        for (ai = 0; ai < td->supertraits[si].ntype_args;
+                             ai++) {
+                            if (ai > 0) ab_puts(&b, ",");
+                            canon_typeref(
+                                &td->supertraits[si].type_args[ai], &b);
+                        }
+                        ab_puts(&b, "]");
+                    }
                 }
             }
             ab_puts(&b, " { ");
-            for (mi = 0; mi < td->nmethods; mi++) {
+            for (mi = 0; mi < td->nassoc_types; mi++) {
                 if (mi > 0) ab_puts(&b, "; ");
+                ab_puts(&b, "type ");
+                ab_add(&b, td->assoc_types[mi].name.data,
+                       td->assoc_types[mi].name.len);
+                ab_puts(&b, ";");
+            }
+            for (mi = 0; mi < td->nmethods; mi++) {
+                if (mi > 0 || td->nassoc_types > 0) ab_puts(&b, "; ");
                 ab_method_sig(&b, td->methods[mi]);
             }
             ab_puts(&b, " }");
@@ -1132,17 +1173,41 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             ab_puts(&b, "impl");
             ab_generic_params(&b, im->type_params, im->ntype_params);
             ab_puts(&b, " ");
-            ab_add(&b, im->trait_name.data, im->trait_name.len);
-            ab_puts(&b, " for ");
+            if (!im->is_inherent) {
+                size_t ai;
+                ab_add(&b, im->trait_name.data, im->trait_name.len);
+                if (im->ntrait_args > 0) {
+                    ab_puts(&b, "[");
+                    for (ai = 0; ai < im->ntrait_args; ai++) {
+                        if (ai > 0) ab_puts(&b, ",");
+                        canon_typeref(&im->trait_args[ai], &b);
+                    }
+                    ab_puts(&b, "]");
+                }
+                ab_puts(&b, " for ");
+            }
             canon_typeref(&im->target, &b);
             ab_puts(&b, " { ");
-            for (mi = 0; mi < im->nmethods; mi++) {
+            for (mi = 0; mi < im->nassoc_bindings; mi++) {
                 if (mi > 0) ab_puts(&b, "; ");
+                ab_puts(&b, "type ");
+                ab_add(&b, im->assoc_bindings[mi].name.data,
+                       im->assoc_bindings[mi].name.len);
+                ab_puts(&b, " = ");
+                canon_typeref(&im->assoc_bindings[mi].type, &b);
+                ab_puts(&b, ";");
+            }
+            for (mi = 0; mi < im->nmethods; mi++) {
+                if (mi > 0 || im->nassoc_bindings > 0) ab_puts(&b, "; ");
                 ab_method_sig(&b, im->methods[mi]);
             }
             ab_puts(&b, " }");
-            ab_add(&nb, im->trait_name.data, im->trait_name.len);
-            ab_puts(&nb, "_for_");
+            if (!im->is_inherent) {
+                ab_add(&nb, im->trait_name.data, im->trait_name.len);
+                ab_puts(&nb, "_for_");
+            } else {
+                ab_puts(&nb, "inherent_");
+            }
             canon_typeref(&im->target, &nb);
             name = a_strndup(nb.data != NULL ? nb.data : "", nb.len);
             el_add(&exports, "impl", name, b.data != NULL ? b.data : "",
@@ -1408,6 +1473,7 @@ static const char *bc_builtin_name(TypeKind k) {
     case TY_ATOMIC: return "atomic";
     case TY_THREAD: return "Thread";
     case TY_BUF: return "buf";
+    case TY_CTOR: return "ctor";
     default: return "?";
     }
 }
@@ -1493,6 +1559,10 @@ static void bc_type_key_rec(const BcModule *mod, TypeId id, ABuf *b,
     case TY_PTR_MUT:
         ab_puts(b, "*mut ");
         bc_type_key_rec(mod, td->base, b, depth + 1, stack, nstack);
+        return;
+    case TY_CTOR:
+        ab_fmt(b, "ctor{%u}<%u>", (unsigned)td->array_len,
+               (unsigned)td->nfields);
         return;
     case TY_CHAN:
     case TY_MUTEX:

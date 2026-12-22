@@ -280,11 +280,14 @@ Runtime function pointers/closures, cross-thread exception propagation and
 structured exception backtraces, `?` on `Option`/custom error types,
 constraint-based error conversion, printf-style string format macros,
 refinement types, pointer/string/slice-mapped/callback FFI,
-associated types, higher-kinded generics, generic traits, Send/Share
+Send/Share
 opt-out traits, thread-local state/allocators, trait
-objects/dynamic dispatch, inherent methods (slices/raw pointers/dynamic array
-literals, static-dispatch traits, implementations, bounds, supertraits,
-generic methods, method calls, stored references in fields/payloads/arrays/
+objects/dynamic dispatch, blanket trait heuristics over bare type parameters,
+higher-order/curried higher-kinded forms (slices/raw pointers/dynamic array
+literals, static-dispatch traits, generic traits and trait arguments,
+associated types, practical higher-kinded constructor parameters,
+inherent methods, implementations, bounds, supertraits, generic methods,
+method calls, stored references in fields/payloads/arrays/
 generic aggregates, runtime-initialized/non-scalar/reference mutable globals
 with deterministic ordering, drop cleanup, restricted single-thread borrows/
 aliases, generic/contract-bearing prototypes, explicit `pub` module privacy,

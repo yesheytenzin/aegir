@@ -1,6 +1,6 @@
-// test: e0366_generic_bound
-// expect-error: E0366
-// expect-error-span: 5:19-5:19
+// test: e0421_bound_trait_arity
+// expect-error: E0421
+// expect-error-span: 5:15-5:15
 trait Show { str show(Self v); }
 struct Box[T: Show[i32]] { T value; }
 i32 main() { return 0; }

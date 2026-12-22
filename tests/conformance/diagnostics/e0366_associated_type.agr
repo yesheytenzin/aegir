@@ -1,5 +1,0 @@
-// test: e0366_associated_type
-// expect-error: E0366
-// expect-error-span: 4:12-4:12
-trait It { type Item; bool next(Self s); }
-i32 main() { return 0; }

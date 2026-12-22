@@ -12,14 +12,14 @@ harness run the checks). Budget increases require explicit justification in
 | Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
 | Keywords | 29 | 31 | 31 | 51 | 51 |
-| Grammar productions | 61 | 63 | 63 | 95 | 95 |
+| Grammar productions | 61 | 63 | 63 | 101 | 101 |
 | Builtin functions | 22 | 34 | 39 | 63 | 63 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 87 | 87 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 94 | 94 |
 | Runtime traps (`R####`) | 10 | 14 | 14 | 16 | 16 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 22 | 22 |
 | Stdlib declarations | 0 | 88 | 88 | 104 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 291 / 5 (296 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 305 / 5 (310 total) | tracked |
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -143,10 +143,18 @@ four grammar productions (`trait_decl`, `impl_decl`, `bound_list`,
 `method_call` => 86), and six compile diagnostics (`E0362`–`E0367` => 80),
 with `generic_params`/`postfix_expr` extended in place and trait/impl methods
 reusing `function_decl`; lowering emits ordinary direct calls with no new
-bytecode opcode, builtin, trap, lint warning, or prelude item. Associated
-types, higher-kinded generics, generic traits/arguments, trait objects, and
-inherent methods remain deferred (`deferred.generic_constraints`). Budget
-justification is recorded in `spec/budgets.toml`.
+bytecode opcode, builtin, trap, lint warning, or prelude item. The generic
+constraints completion adds six grammar productions (`assoc_type_decl`,
+`assoc_type_binding`, `trait_item`, `impl_item`, `bound`, `generic_param` =>
+101) and six compile diagnostics (`E0419`–`E0424` => 94) for associated
+types/projections, generic trait arguments, practical higher-kinded
+constructor parameters, and inherent methods; it adds no keywords, builtins,
+traps, warnings, prelude items, or bytecode opcodes (the existing type table
+records an opaque constructor descriptor), and narrows
+`deferred.generic_constraints` to trait objects/dynamic dispatch, blanket
+impls over bare type parameters, operator overloading/where clauses, and
+unsupported higher-order HKT forms. Budget justification is recorded in
+`spec/budgets.toml`.
 
 Phase 2 items 1–2 add no language syntax, grammar production, builtin,
 diagnostic, trap, warning, or prelude budget change: the verifier-checked
@@ -237,5 +245,5 @@ The error-values slice spends four keywords, three grammar productions,
 two diagnostics, one trap (`R0015`), and 14 prelude items (`Error` plus 13
 combinators) to narrow `deferred.error_values` exceptions/combinators;
 runtime-exception state is per-thread and cleanup stays total, yielding the
-current 51 keywords, 95 grammar productions, 63 builtins, 87 compile
+current 51 keywords, 101 grammar productions, 63 builtins, 94 compile
 diagnostics, 16 traps, 8 warnings, and 22 prelude items.

@@ -310,7 +310,7 @@ static bool validate_types(const BcModule *mod, const char **err) {
     }
     for (i = 0; i < mod->ntypes; i++) {
         const BcTypeDef *td = &mod->types[i];
-        if (td->kind > (uint32_t)TY_PTR_MUT) {
+        if (td->kind > (uint32_t)TY_CTOR) {
             return vfail(err, "invalid type kind");
         }
         if (i < AEGIR_BUILTIN_TYPE_COUNT) {
@@ -411,6 +411,11 @@ static bool validate_types(const BcModule *mod, const char **err) {
                 td->variants != NULL || !type_id_valid(mod, td->base) ||
                 !is_scalar_copy_id(td->base)) {
                 return vfail(err, "invalid pointer type definition");
+            }
+        } else if (td->kind == (uint32_t)TY_CTOR) {
+            if (td->base != 0 || td->nvariants != 0 || td->nfields > 8u ||
+                td->field_types != NULL || td->variants != NULL) {
+                return vfail(err, "invalid type constructor definition");
             }
         } else {
             return vfail(err, "invalid type kind");

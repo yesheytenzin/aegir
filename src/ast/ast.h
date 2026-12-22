@@ -34,7 +34,8 @@ typedef enum TypeKind {
     TY_SLICE_SHARED,
     TY_SLICE_MUT,
     TY_PTR,
-    TY_PTR_MUT
+    TY_PTR_MUT,
+    TY_CTOR
 } TypeKind;
 
 typedef uint32_t TypeId;
@@ -99,19 +100,21 @@ typedef struct ConstDecl ConstDecl;
 typedef struct GlobalDecl GlobalDecl;
 typedef struct ImplDecl ImplDecl;
 typedef struct TraitDecl TraitDecl;
+typedef struct TypeRef TypeRef;
 
 typedef struct TraitBoundRef {
     Ident name;
     size_t offset;
+    TypeRef *type_args;
+    size_t ntype_args;
 } TraitBoundRef;
 
 typedef struct GenericParamDecl {
     Ident name;
     TraitBoundRef *bounds;
     size_t nbounds;
+    uint8_t kind_arity; /* 0 = value kind *, n >= 1 = constructor arity */
 } GenericParamDecl;
-
-typedef struct TypeRef TypeRef;
 
 struct TypeRef {
     bool is_ref;
@@ -132,6 +135,9 @@ struct TypeRef {
     TypeRef *fn_params; /* static function parameter types */
     size_t nfn_params;
     TypeRef *fn_ret;     /* static function return type */
+    bool is_projection;  /* base::projection associated type */
+    Ident projection;
+    size_t projection_offset;
     TypeId resolved;
 };
 
@@ -686,11 +692,15 @@ typedef struct TypeDef {
     uint32_t array_len;
     StructDecl *st;
     EnumDecl *en;
+    uint8_t ctor_arity;  /* TY_CTOR constructor arity */
+    uint32_t ctor_hash;  /* stable template name hash for TY_CTOR keys */
+    Ident ctor_name;
 } TypeDef;
 
 typedef struct FunctionDecl {
     TypeRef ret_type;
     Ident name;
+    Ident orig_name; /* source name preserved across impl method renaming */
     Param *params;
     size_t nparams;
     Stmt *body; /* ST_BLOCK for defined functions; NULL for extern declarations */
@@ -734,13 +744,28 @@ typedef struct FunctionDecl {
     bool may_throw;             /* may propagate a catchable exception */
 } FunctionDecl;
 
+typedef struct AssocTypeDecl {
+    Ident name;
+    size_t name_offset;
+} AssocTypeDecl;
+
+typedef struct AssocTypeBinding {
+    Ident name;
+    size_t name_offset;
+    TypeRef type;
+} AssocTypeBinding;
+
 struct TraitDecl {
     Ident name;
     size_t name_offset;
     size_t kw_offset;
     Span span;
+    GenericParamDecl *type_params;
+    size_t ntype_params;
     TraitBoundRef *supertraits;
     size_t nsupertraits;
+    AssocTypeDecl *assoc_types;
+    size_t nassoc_types;
     FunctionDecl **methods;
     size_t nmethods;
     uint32_t index;
@@ -753,12 +778,17 @@ struct ImplDecl {
     size_t kw_offset;
     size_t kw_len;
     Span span;
+    TypeRef *trait_args;
+    size_t ntrait_args;
     GenericParamDecl *type_params;
     size_t ntype_params;
     TypeRef target;
+    AssocTypeBinding *assoc_bindings;
+    size_t nassoc_bindings;
     FunctionDecl **methods;
     size_t nmethods;
     uint32_t index;
+    bool is_inherent;
     /* Sema annotations. */
     TraitDecl *trait;
     TypeId self_type_id;

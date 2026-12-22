@@ -1,0 +1,6 @@
+// test: e0419_inherent_assoc
+// expect-error: E0419
+// expect-error-span: 5:10-5:10
+struct S { i32 x; }
+impl S { type Item = i32; i32 get(Self s) { return s.x; } }
+i32 main() { return 0; }

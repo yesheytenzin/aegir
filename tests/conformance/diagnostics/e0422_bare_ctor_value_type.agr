@@ -1,0 +1,6 @@
+// test: e0422_bare_ctor_value_type
+// expect-error: E0422
+// expect-error-span: 5:18-5:18
+struct Box[T] { T value; }
+struct W[F[_]] { F x; }
+i32 main() { W[Box] w = W[Box] { }; return 0; }

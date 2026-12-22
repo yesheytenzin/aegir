@@ -310,11 +310,33 @@
 #     flag; runtime ABI 6 adds generic payload/select/scope/task/wait/wake
 #     entry points).
 
+# Generic constraints completion slice update justification
+# (language-blueprint, type-system, spec-and-grammar, diagnostics-and-errors,
+# compiler-frontend, simplicity-guard):
+#   - no new keywords (`trait`, `impl`, `type`, `_`, constructor brackets all
+#     reuse existing tokens) or builtins/traps/warnings/prelude items.
+#   - +6 grammar productions: `assoc_type_decl`, `assoc_type_binding`,
+#     `trait_item`, `impl_item`, `bound`, `generic_param` => 101 (budget 101);
+#     `trait_decl`/`impl_decl`/`generic_params`/`bound_list`/`type` extend in
+#     place for generic traits, associated types, inherent impls, trait
+#     arguments, HKT kind holes, and `::` projections.
+#   - +6 compile diagnostics (`E0419` invalid associated type declaration/
+#     binding, `E0420` invalid associated type projection, `E0421` invalid
+#     generic trait declaration/argument, `E0422` invalid higher-kinded type
+#     parameter/application, `E0423` duplicate/conflicting inherent method,
+#     `E0424` invalid inherent implementation/method) => 94 (budget 94);
+#     duplicate/arity/visibility/recursive diagnostics reuse E0302/E0304/
+#     E0342/E0362/E0363/E0364/E0365/E0366/E0367/E0371/E0401-E0408.
+#   - no new bytecode opcode or version bump; the existing type table carries
+#     an opaque TY_CTOR descriptor (template-name hash + arity) for
+#     higher-kinded constructor arguments and cache keys, and method calls
+#     lower to ordinary direct calls. Runtime ABI unchanged.
+
 schema = 1
 max_keywords = 51
-max_grammar_productions = 95
+max_grammar_productions = 101
 max_builtin_functions = 63
-max_compile_diagnostics = 88
+max_compile_diagnostics = 94
 max_runtime_traps = 16
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,

@@ -1367,6 +1367,43 @@ check_rc build-traits 0 "$LANG_BIN" build --no-cache "$TMP/traitfmt/main.agr" -o
 "$TMP/traitfmt/main.bin" > "$TMP/trait_native.out" 2>"$TMP/trait_native.err" || true
 if printf 'ok\nok\n' | cmp -s - "$TMP/trait_native.out"; then pass build-traits-native-output; else fail build-traits-native-output "$(cat "$TMP/trait_native.out") $(cat "$TMP/trait_native.err")"; fi
 
+# ---------------- associated types/generic traits/HKT/inherent: fmt/lint/parity
+mkdir -p "$TMP/genericconstraints"
+cat > "$TMP/genericconstraints/main.agr" <<'AGR'
+trait Iter{type Item;Self::Item next(Self s);}
+struct Counter{i32 n;}
+impl Iter for Counter{type Item=i32;Self::Item next(Counter c){return c.n;}}
+impl Counter{i32 bump(Self c){return c.n+1;}}
+trait Convert[U]{U conv(Self v);}
+impl Convert[i64] for i32{i64 conv(i32 v){return v as i64;}}
+struct Wrap[F[_],T]{F[T] value;}
+i32 take[T:Iter](T v){return v.next();}
+i64 use_conv[T:Convert[i64]](T v){return v.conv();}
+i32 main(){Counter c=Counter{n:4};print_i32(take[Counter](c));print_nl();Counter d=Counter{n:5};print_i32(d.bump());print_nl();i32 x=6;print_i64(use_conv[i32](x));print_nl();Wrap[Option,i32] w=Wrap[Option,i32]{value:Option[i32]::Some(7)};match(w.value){Option::Some(v)=>{print_i32(v);print_nl();}Option::None=>{print_i32(0);print_nl();}}return 0;}
+AGR
+check_rc fmt-generic-constraints 0 "$LANG_BIN" fmt "$TMP/genericconstraints/main.agr"
+cp "$TMP/genericconstraints/main.agr" "$TMP/genericconstraints/main1.agr"
+check_rc fmt-generic-constraints-idempotent 0 "$LANG_BIN" fmt "$TMP/genericconstraints/main.agr"
+if cmp -s "$TMP/genericconstraints/main.agr" "$TMP/genericconstraints/main1.agr" && \
+   grep -q 'type Item;' "$TMP/genericconstraints/main.agr" && \
+   grep -q 'type Item = i32;' "$TMP/genericconstraints/main.agr" && \
+   grep -q 'impl Counter {' "$TMP/genericconstraints/main.agr" && \
+   grep -q 'trait Convert\[U\] {' "$TMP/genericconstraints/main.agr" && \
+   grep -q 'struct Wrap\[F\[_\], T\] {' "$TMP/genericconstraints/main.agr" && \
+   "$LANG_BIN" fmt --check "$TMP/genericconstraints/main.agr" >/dev/null 2>&1; then
+    pass fmt-generic-constraints-roundtrip
+else
+    fail fmt-generic-constraints-roundtrip "$(cat "$TMP/genericconstraints/main.agr")"
+fi
+check_rc lint-generic-constraints 0 "$LANG_BIN" lint "$TMP/genericconstraints/main.agr"
+check_rc run-generic-constraints 0 "$LANG_BIN" run "$TMP/genericconstraints/main.agr"
+if printf '4\n6\n6\n7\n' | cmp -s - "$TMP/out"; then pass run-generic-constraints-output; else fail run-generic-constraints-output "$(cat "$TMP/out")"; fi
+if "$PYTHON" tools/reference/refinterp.py run "$TMP/genericconstraints/main.agr" > "$TMP/gc_ref.out" 2>/dev/null && \
+   printf '4\n6\n6\n7\n' | cmp -s - "$TMP/gc_ref.out"; then pass run-generic-constraints-ref-parity; else fail run-generic-constraints-ref-parity "$(cat "$TMP/gc_ref.out" 2>/dev/null)"; fi
+check_rc build-generic-constraints 0 "$LANG_BIN" build --no-cache "$TMP/genericconstraints/main.agr" -o "$TMP/genericconstraints/main.bin"
+"$TMP/genericconstraints/main.bin" > "$TMP/gc_native.out" 2>"$TMP/gc_native.err" || true
+if printf '4\n6\n6\n7\n' | cmp -s - "$TMP/gc_native.out"; then pass build-generic-constraints-native-output; else fail build-generic-constraints-native-output "$(cat "$TMP/gc_native.out") $(cat "$TMP/gc_native.err")"; fi
+
 # ---------------- module privacy/exports (pub): fmt/lint roundtrip ----------
 cat > "$TMP/pubfmt.agr" <<'AGR'
 pub   const  LIMIT:i32=2;

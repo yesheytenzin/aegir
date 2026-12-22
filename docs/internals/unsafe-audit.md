@@ -181,8 +181,9 @@ See [`SECURITY.md`](../../SECURITY.md) and
   LTO/PGO flags are accepted), raw pointer/string/callback/ownership-transfer
   FFI (language-level raw pointers and pointer arithmetic are restricted to
   `unchecked` in-language operations), non-Copy generic collections,
-  associated types/higher-kinded generics/generic traits/trait objects/inherent
-  methods (static-dispatch traits, implementations, bounds, supertraits,
+  trait objects/dynamic dispatch/blanket impls/unsupported higher-order HKT
+  forms (associated types, generic traits, practical HKT constructor
+  parameters, and inherent methods are accepted) (static-dispatch traits, implementations, bounds, supertraits,
   generic methods, and method calls are accepted), Send/Share opt-out
   traits/impls, thread-local state/allocators, stackful/preemptive async tasks,
   pointer-level lock-free nodes (generic concurrency payload handles, ordered

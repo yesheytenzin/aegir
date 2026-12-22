@@ -1,6 +1,6 @@
-// test: e0366_generic_impl_trait
-// expect-error: E0366
-// expect-error-span: 5:10-5:10
+// test: e0421_impl_trait_arity
+// expect-error: E0421
+// expect-error-span: 5:6-5:6
 trait Show { str show(Self v); }
 impl Show[i32] for i32 { str show(i32 v) { return "a"; } }
 i32 main() { return 0; }

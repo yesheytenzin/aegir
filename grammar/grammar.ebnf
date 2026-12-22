@@ -68,14 +68,21 @@ enum_decl          = "enum" , identifier , [ generic_params ] , "{" ,
                      variant_decl , { "," , variant_decl } , "}" ;
 variant_decl       = identifier ,
                      [ "(" , type , { "," , type } , ")" ] ;
-trait_decl         = "trait" , identifier , [ ":" , bound_list ] , "{" ,
-                     { function_decl } , "}" ;
-impl_decl          = "impl" , [ generic_params ] , identifier , "for" , type ,
-                     "{" , { function_decl } , "}" ;
-bound_list         = identifier , { "+" , identifier } ;
+trait_decl         = "trait" , identifier , [ generic_params ] ,
+                     [ ":" , bound_list ] , "{" , { trait_item } , "}" ;
+impl_decl          = "impl" , [ generic_params ] ,
+                     [ identifier , [ type_args ] , "for" ] , type ,
+                     "{" , { impl_item } , "}" ;
+trait_item         = assoc_type_decl | function_decl ;
+impl_item          = assoc_type_binding | function_decl ;
+assoc_type_decl    = "type" , identifier , ";" ;
+assoc_type_binding = "type" , identifier , "=" , type , ";" ;
+bound              = identifier , [ type_args ] ;
+bound_list         = bound , { "+" , bound } ;
 
-generic_params     = "[" , identifier , [ ":" , bound_list ] ,
-                     { "," , identifier , [ ":" , bound_list ] } , "]" ;
+generic_param      = identifier , [ "[" , "_" , { "," , "_" } , "]" ] ,
+                     [ ":" , bound_list ] ;
+generic_params     = "[" , generic_param , { "," , generic_param } , "]" ;
 type_args          = "[" , type , { "," , type } , "]" ;
 
 function_decl      = type , identifier , [ generic_params ] , "(" ,
@@ -88,7 +95,8 @@ type               = "&" , [ "mut" ] , "[" , type , "]"
                    | "*" , [ "mut" ] , ( builtin_type | identifier ,
                      [ type_args ] )
                    | [ "&" , [ "mut" ] ] ,
-                     ( ( builtin_type | identifier ) , [ type_args ]
+                     ( ( builtin_type | identifier ) , [ type_args ] ,
+                       [ "::" , identifier ]
                        | function_type ) ,
                      [ "[" , int_literal , "]" ] ;
 function_type      = "fn" , "(" , [ type , { "," , type } ] , ")" ,

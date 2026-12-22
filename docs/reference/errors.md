@@ -59,7 +59,7 @@ explicitly.
 | Semantic (labels/goto/loop forms/defer) | [E0354](#E0354) [E0355](#E0355) [E0357](#E0357) [E0361](#E0361) |
 | Semantic (globals/prototypes) | [E0358](#E0358) [E0359](#E0359) |
 | Semantic (interpolation format) | [E0360](#E0360) |
-| Semantic (traits/constraints) | [E0362](#E0362) [E0363](#E0363) [E0364](#E0364) [E0365](#E0365) [E0366](#E0366) [E0367](#E0367) |
+| Semantic (traits/constraints) | [E0362](#E0362) [E0363](#E0363) [E0364](#E0364) [E0365](#E0365) [E0366](#E0366) [E0367](#E0367) [E0419](#E0419) [E0420](#E0420) [E0421](#E0421) [E0422](#E0422) [E0423](#E0423) [E0424](#E0424) |
 | Semantic (unsafe boundary) | [E0368](#E0368) |
 | Semantic (error values) | [E0369](#E0369) [E0370](#E0370) |
 | Semantic (module privacy) | [E0371](#E0371) |
@@ -4434,26 +4434,22 @@ Spec: §03.22, §06.16, §04.23.
 
 **Base message:** `unsupported trait or generic constraint form`
 
-**Meaning:** an unsupported constraint/trait form is used: generic trait
-parameters or trait arguments/implementations (`trait T[U]`, `T: Tr[U]`,
-`impl Tr[U]`); associated type declarations (`type Item;` in a trait/impl) or
-projections (`Self::Item`); higher-kinded type applications (`T[U]`, a second
-non-array type-argument bracket, or `T` applied to type arguments when
-instantiated); a trait name used as a value type (trait objects); or a
-blanket implementation whose target is a bare type parameter. Reported at the
-offending token (`[`, `type`, `::`, application bracket, trait type token, or
-target token).
+**Meaning:** a remaining unsupported trait/constraint form is used: a trait
+name as a value type or type constructor (trait objects/dynamic dispatch), or
+a blanket implementation whose target is a bare type parameter. Reported at
+the offending trait/target token. (Generic traits/arguments, associated
+types/projections, higher-kinded constructor parameters/applications, and
+inherent methods are accepted; their diagnostics are E0419–E0424.)
 
-**Trigger:** `trait It { type Item; bool next(Self s); }`.
+**Trigger:** `trait Show { str show(Self v); } i32 main() { Show x = 1; return 0; }`.
 
 ```agr,expect_error=E0366
-trait It { type Item; bool next(Self s); }
-i32 main() { return 0; }
+trait Show { str show(Self v); }
+i32 main() { Show x = 1; return 0; }
 ```
 
-**Fix:** use supported static traits without associated types, generic trait
-parameters/arguments, trait objects, blanket impls, or higher-kinded type
-applications.
+**Fix:** use static traits through bounds and implementations, not trait
+values or blanket impls.
 
 ```agr
 trait Show { str show(Self v); }
@@ -4469,7 +4465,7 @@ i32 main() {
 
 Expected output: `i`.
 
-Spec: §03.22, §06.16, §02.16.
+Spec: §03.22, §06.16, §02.17.
 
 ### <a id="E0367"></a>E0367 — recursive trait constraint
 
@@ -4605,6 +4601,235 @@ i32 main() {
 Expected output: `2`.
 
 Spec: §14.1, §15.5.
+
+### <a id="E0419"></a>E0419 — invalid associated type declaration or binding
+
+**Base message:** `invalid associated type declaration or binding`
+
+**Meaning:** an associated type form is invalid: a trait declaration binds a
+value (`type Item = ...;`), an associated type has generic parameters, an
+inherent impl declares `type`, an implementation is missing a binding for a
+trait associated type, binds an associated type the trait does not declare, or
+recursion in associated type bindings exceeds depth 32. Duplicate names use
+`E0302`. Reported at the offending `type`/`=`/`[`/name/trait token.
+
+**Trigger:** `trait Iter { type Item; Self::Item next(Self s); }` implemented
+without `type Item = ...;`.
+
+```agr,expect_error=E0419
+trait Iter { type Item; Self::Item next(Self s); }
+struct S { i32 x; }
+impl Iter for S { Self::Item next(S s) { return s.x; } }
+i32 main() { return 0; }
+```
+
+**Fix:** declare each trait associated type and bind it in every impl.
+
+```agr
+trait Iter { type Item; Self::Item next(Self s); }
+struct S { i32 x; }
+impl Iter for S {
+    type Item = i32;
+    Self::Item next(S s) { return s.x; }
+}
+
+i32 main() {
+    S s = S { x: 3 };
+    print_i32(s.next()); print_nl(); // expect: 3
+    return 0;
+}
+```
+
+Expected output: `3`.
+
+Spec: §03.22, §06.16, §02.17.
+
+### <a id="E0420"></a>E0420 — invalid associated type projection
+
+**Base message:** `invalid associated type projection`
+
+**Meaning:** an associated type projection `Base::Item` is invalid: `Self::Item`
+outside a matching trait/impl, an unknown associated type in a generic bound,
+no unique implementation binding it for the base type, multiple matching
+traits/implementations (ambiguous), a trait name as projection base, or
+chained projections `A::B::C`. Reported at the `::` token.
+
+**Trigger:** a projection names an associated type that no bound trait
+declares.
+
+```agr,expect_error=E0420
+trait Iter { type Item; Self::Item next(Self s); }
+struct S { i32 x; }
+impl Iter for S { type Item = i32; Self::Item next(S s) { return s.x; } }
+U::Nope bad[U: Iter](U u) { return u.next(); }
+i32 main() { S s = S { x: 1 }; bad[S](s); return 0; }
+```
+
+**Fix:** project an associated type declared by a bound trait and provided by
+the concrete implementation.
+
+```agr
+trait Iter { type Item; Self::Item next(Self s); }
+struct S { i32 x; }
+impl Iter for S {
+    type Item = i32;
+    Self::Item next(S s) { return s.x; }
+}
+
+U::Item take[U: Iter](U u) { return u.next(); }
+
+i32 main() {
+    S s = S { x: 4 };
+    print_i32(take[S](s)); print_nl(); // expect: 4
+    return 0;
+}
+```
+
+Expected output: `4`.
+
+Spec: §03.22, §06.16, §02.17.
+
+### <a id="E0421"></a>E0421 — invalid generic trait declaration or argument
+
+**Base message:** `invalid generic trait declaration or argument`
+
+**Meaning:** a generic trait argument list has the wrong arity for the trait
+declaration in a generic bound, supertrait, implementation trait header, or
+trait-argument resolution. Reported at the bound/trait token.
+
+**Trigger:** `trait Show { ... }` is used as `Show[i32]` in a bound.
+
+```agr,expect_error=E0421
+trait Show { str show(Self v); }
+struct Box[T: Show[i32]] { T value; }
+i32 main() { return 0; }
+```
+
+**Fix:** supply exactly the trait's declared type arguments.
+
+```agr
+trait Show { str show(Self v); }
+impl Show for i32 { str show(i32 v) { return "ok"; } }
+struct Box[T: Show] { T value; }
+
+i32 main() {
+    Box[i32] b = Box[i32] { value: 1 };
+    print_str(b.value.show()); print_nl(); // expect: ok
+    return 0;
+}
+```
+
+Expected output: `ok`.
+
+Spec: §03.22, §06.16, §02.17.
+
+### <a id="E0422"></a>E0422 — invalid higher-kinded type parameter or application
+
+**Base message:** `invalid higher-kinded type parameter or application`
+
+**Meaning:** a higher-kinded constructor parameter or application is
+malformed: a kind hole is not `_`, bounds on a constructor parameter, a
+constructor parameter used bare as a value type, a value-kind parameter
+applied to type arguments, a non-constructor or wrong-arity constructor
+argument, wrong application arity, chained applications, or a constructor-kind
+impl parameter. Reported at the offending parameter/application token.
+
+**Trigger:** `F[_]` is applied to the wrong number of type arguments.
+
+```agr,expect_error=E0422
+struct Box[T] { T value; }
+struct W[F[_]] { i32 x; }
+i32 main() { W[i32] w = W[i32] { x: 0 }; return 0; }
+```
+
+**Fix:** pass a matching-arity generic type constructor and apply `F` to the
+same arity.
+
+```agr
+struct Box[T] { T value; }
+struct Wrap[F[_], T] { F[T] value; }
+
+i32 main() {
+    Wrap[Box, i32] w = Wrap[Box, i32] { value: Box[i32] { value: 7 } };
+    print_i32(w.value.value); print_nl(); // expect: 7
+    return 0;
+}
+```
+
+Expected output: `7`.
+
+Spec: §03.22, §06.16, §02.17.
+
+### <a id="E0423"></a>E0423 — duplicate or conflicting inherent method
+
+**Base message:** `duplicate or conflicting inherent method`
+
+**Meaning:** two overlapping inherent implementations declare the same method
+name, or inherent method dispatch for a concrete receiver finds more than one
+applicable inherent implementation/method. Reported at the later method name
+or call method identifier.
+
+**Trigger:** overlapping inherent impls both define `get`.
+
+```agr,expect_error=E0423
+struct Box[T] { T value; }
+impl Box[i32] { i32 get(Self b) { return 1; } }
+impl[T] Box[T] { i32 get(Box[T] b) { return 2; } }
+i32 main() { return 0; }
+```
+
+**Fix:** keep distinct method names in overlapping inherent impls.
+
+```agr
+struct Box[T] { T value; }
+impl Box[i32] { i32 get(Self b) { return 1; } }
+impl[T] Box[T] { T value_of(Box[T] b) { return b.value; } }
+
+i32 main() {
+    Box[i32] b = Box[i32] { value: 5 };
+    print_i32(b.value_of()); print_nl(); // expect: 5
+    return 0;
+}
+```
+
+Expected output: `5`.
+
+Spec: §03.22, §06.16.
+
+### <a id="E0424"></a>E0424 — invalid inherent implementation or method
+
+**Base message:** `invalid inherent implementation or method`
+
+**Meaning:** an inherent `impl Type { ... }` is invalid: a method prototype
+has no body, a method has no receiver, its first parameter is not exactly
+`Self` or the resolved target by value, or the target is a bare type parameter
+or otherwise invalid target form. Reported at the target/method token.
+
+**Trigger:** an inherent method's first parameter has an unrelated type.
+
+```agr,expect_error=E0424
+struct S { i32 x; }
+struct T { i32 y; }
+impl S { i32 get(T t) { return t.y; } }
+i32 main() { return 0; }
+```
+
+**Fix:** make the first parameter `Self` (or the target type) by value.
+
+```agr
+struct S { i32 x; }
+impl S { i32 get(Self s) { return s.x; } }
+
+i32 main() {
+    S s = S { x: 8 };
+    print_i32(s.get()); print_nl(); // expect: 8
+    return 0;
+}
+```
+
+Expected output: `8`.
+
+Spec: §03.22, §06.16, §02.17.
 
 ## See also
 

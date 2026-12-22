@@ -1,5 +1,6 @@
 // bootstrap-expect-error: E0366
 // bootstrap-expect-span: 4:11
 // bootstrap-expect-message: unsupported trait or generic constraint form
+// bootstrap-host-accepts
 trait Show[T] { str show(Self v); }
 i32 main() { return 0; }

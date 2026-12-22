@@ -1,0 +1,6 @@
+// test: e0422_apply_arity
+// expect-error: E0422
+// expect-error-span: 5:21-5:21
+struct Box[T] { T value; }
+struct W[F[_], T] { F[T, T] x; }
+i32 main() { W[Box, i32] w = W[Box, i32] { x: 0 }; return 0; }

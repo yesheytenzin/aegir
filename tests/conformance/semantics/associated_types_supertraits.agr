@@ -1,0 +1,25 @@
+// test: associated types through generic supertraits and generic impls
+// expect: 4
+// expect: false
+struct Box[T] { T value; }
+trait Base[U] {
+    type Item;
+    Self::Item get(Self s);
+}
+trait Sub[T]: Base[T] {
+    Self::Item combine(Self s, T x);
+}
+impl[T] Base[T] for Box[T] {
+    type Item = T;
+    Self::Item get(Box[T] b) { return b.value; }
+}
+impl[T] Sub[T] for Box[T] {
+    T combine(Box[T] b, T x) { Self::Item v = b.value; return v; }
+}
+i32 main() {
+    Box[i32] b = Box[i32] { value: 4 };
+    print_i32(b.combine(3)); print_nl();
+    Box[bool] c = Box[bool] { value: false };
+    print_bool(c.combine(true)); print_nl();
+    return 0;
+}

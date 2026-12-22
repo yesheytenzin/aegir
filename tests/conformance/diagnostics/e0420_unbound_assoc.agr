@@ -1,0 +1,6 @@
+// test: e0420_unbound_assoc
+// expect-error: E0420
+// expect-error-span: 5:4-5:4
+trait Iter { type Item; }
+i32::Item get() { return 1; }
+i32 main() { return 0; }

@@ -163,6 +163,9 @@ static void emit_base_type(Buf *b, const BcModule *mod, TypeId id) {
     case TY_SLICE_MUT:
         buf_str(b, "ag_slice");
         break;
+    case TY_CTOR:
+        buf_str(b, "void");
+        break;
     }
 }
 

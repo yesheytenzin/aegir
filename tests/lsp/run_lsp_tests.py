@@ -1270,6 +1270,70 @@ i32 main() {
               {"Show", "main"}.issubset(names), repr(names))
         c.notify("textDocument/didClose", {"textDocument": {"uri": trait_uri}})
 
+        # 10f. Associated types / generic traits / inherent methods: no
+        # diagnostics, inherent-method hover/definition, symbols/completion.
+        adv_text = (
+            "trait Iter {\n"
+            "    type Item;\n"
+            "    Self::Item next(Self s);\n"
+            "}\n"
+            "struct Counter { i32 n; }\n"
+            "impl Iter for Counter {\n"
+            "    type Item = i32;\n"
+            "    Self::Item next(Counter c) { return c.n; }\n"
+            "}\n"
+            "impl Counter {\n"
+            "    i32 double(Self c) { return c.n * 2; }\n"
+            "}\n"
+            "i32 main() {\n"
+            "    Counter c = Counter { n: 2 };\n"
+            "    i32 x = c.next() + 1;\n"
+            "    Counter d = Counter { n: x };\n"
+            "    return d.double();\n"
+            "}\n"
+        )
+        adv_path = td / "advanced_traits.agr"
+        adv_path.write_text(adv_text, encoding="utf-8")
+        adv_uri = f"file://{adv_path}"
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": adv_uri, "languageId": "aegir", "version": 1,
+            "text": adv_text}})
+        note = c.wait_notification("textDocument/publishDiagnostics",
+                                   lambda m: m["params"]["uri"] == adv_uri)
+        check("advanced-traits-diagnostics", note is not None
+              and note["params"]["diagnostics"] == [], repr(note))
+        alines = adv_text.splitlines()
+        call_line = next(i for i, l in enumerate(alines)
+                         if "d.double()" in l)
+        call_col = alines[call_line].index("double")
+        decl_line = next(i for i, l in enumerate(alines)
+                         if "i32 double" in l)
+        decl_col = alines[decl_line].index("double")
+        r = c.request("textDocument/hover", {
+            "textDocument": {"uri": adv_uri},
+            "position": {"line": call_line, "character": call_col + 1},
+        })
+        hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+        check("hover-inherent-method", "inherent method `double`" in hv
+              and "i32" in hv, repr(r))
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": adv_uri},
+            "position": {"line": call_line, "character": call_col + 1},
+        })
+        res = r.get("result")
+        check("definition-inherent-method", isinstance(res, dict)
+              and res.get("range", {}).get("start", {}).get("line")
+              == decl_line
+              and res.get("range", {}).get("start", {}).get("character")
+              == decl_col, repr(r))
+        r = c.request("textDocument/documentSymbol", {
+            "textDocument": {"uri": adv_uri}})
+        syms = r.get("result")
+        names = {s.get("name") for s in syms} if isinstance(syms, list) else set()
+        check("document-symbols-advanced-traits",
+              {"Iter", "Counter", "main"}.issubset(names), repr(names))
+        c.notify("textDocument/didClose", {"textDocument": {"uri": adv_uri}})
+
         # 10f. Slices/raw pointers: diagnostics, hover types, definition,
         # completion.
         sp_text = (

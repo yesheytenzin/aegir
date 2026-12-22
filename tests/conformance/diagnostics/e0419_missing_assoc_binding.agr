@@ -1,0 +1,7 @@
+// test: e0419_missing_assoc_binding
+// expect-error: E0419
+// expect-error-span: 6:6-6:6
+trait Iter { type Item; Self::Item next(Self s); }
+struct S { i32 x; }
+impl Iter for S { Self::Item next(S s) { return s.x; } }
+i32 main() { return 0; }

@@ -2412,7 +2412,10 @@ static bool copy_types(const Program *prog, BcModule *mod, const char **err) {
         dst->kind = (uint32_t)src->kind;
         dst->base = src->base;
         dst->array_len = src->array_len;
-        if (src->kind == TY_ARRAY) {
+        if (src->kind == TY_CTOR) {
+            dst->array_len = src->ctor_hash;
+            dst->nfields = src->ctor_arity;
+        } else if (src->kind == TY_ARRAY) {
             if (src->array_len == 0 || src->base >= prog->ntypes) {
                 *err = "invalid array type during lowering";
                 return false;

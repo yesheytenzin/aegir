@@ -1,0 +1,65 @@
+// test: higher-kinded type parameters F[_] / F[_,_], constructor arguments, Option/Result/user types, template bounds
+// expect: five
+// expect: 6
+// expect: 7
+// expect: 3
+// expect: 9
+// expect: 1
+trait Show {
+    str show(Self v);
+}
+impl Show for i32 {
+    str show(i32 v) {
+        if (v == 5) { return "five"; }
+        return "other";
+    }
+}
+struct Box[T: Show] {
+    T value;
+}
+impl Show for Box[i32] {
+    str show(Box[i32] b) { return b.value.show(); }
+}
+struct Pair[A, B] {
+    A a;
+    B b;
+}
+struct Wrap[F[_], T: Show] {
+    F[T] value;
+}
+struct Wrap2[F[_, _], A, B] {
+    F[A, B] value;
+}
+F[T] pass[F[_], T](F[T] v) { return v; }
+F[A, B] pass2[F[_, _], A, B](F[A, B] v) { return v; }
+i32 main() {
+    Wrap[Box, i32] w = Wrap[Box, i32] { value: Box[i32] { value: 5 } };
+    print_str(w.value.show()); print_nl();
+    Wrap[Option, i32] o = Wrap[Option, i32] { value: Option[i32]::Some(6) };
+    match (o.value) {
+        Option::Some(x) => { print_i32(x); print_nl(); }
+        Option::None => { print_i32(0); print_nl(); }
+    }
+    Wrap2[Pair, i32, bool] p = Wrap2[Pair, i32, bool] {
+        value: Pair[i32, bool] { a: 7, b: true }
+    };
+    print_i32(p.value.a); print_nl();
+    Wrap2[Result, i32, bool] r = Wrap2[Result, i32, bool] {
+        value: Result[i32, bool]::Err(true)
+    };
+    match (r.value) {
+        Result::Ok(x) => { print_i32(x); print_nl(); }
+        Result::Err(flag) => {
+            if (flag) { print_i32(3); print_nl(); }
+            else { print_i32(0); print_nl(); }
+        }
+    }
+    Option[i32] moved = pass[Option, i32](Option[i32]::Some(9));
+    match (moved) {
+        Option::Some(x) => { print_i32(x); print_nl(); }
+        Option::None => { print_i32(0); print_nl(); }
+    }
+    Pair[i32, bool] q = pass2[Pair, i32, bool](Pair[i32, bool] { a: 1, b: false });
+    print_i32(q.a); print_nl();
+    return 0;
+}

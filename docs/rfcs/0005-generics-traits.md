@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Author(s):** Aegir maintainers (production-track RFC set)
 - **Date:** 2026-12-21
-- **Feature matrix row:** `syntax.generics`, `types.prelude`, `types.recursive_aggregates`, `packages.separate_compilation`, `memory.drop_raii`, `concurrency.send_share`; deferred rows `deferred.generic_constraints`, `deferred.recursive_aggregates` (trait/interface bounds on recursive aggregates only), `deferred.concurrency_advanced` (generic concurrency payload handles are accepted via the type table/cache key encoding in §03.16; Send/Share opt-out traits, thread-local state/allocators, stackful/preemptive async tasks, and pointer-level lock-free nodes remain deferred)
+- **Feature matrix row:** `syntax.generics`, `types.prelude`, `types.recursive_aggregates`, `syntax.associated_types`, `semantics.associated_types`, `semantics.generic_traits`, `semantics.higher_kinded_generics`, `semantics.inherent_methods`, `packages.separate_compilation`, `memory.drop_raii`, `concurrency.send_share`; deferred rows `deferred.generic_constraints` (remaining trait objects/dynamic dispatch, blanket impls over bare type parameters, and unsupported HKT forms), `deferred.recursive_aggregates` (trait/interface bounds on recursive aggregates only), `deferred.concurrency_advanced` (generic concurrency payload handles are accepted via the type table/cache key encoding in §03.16; Send/Share opt-out traits, thread-local state/allocators, stackful/preemptive async tasks, and pointer-level lock-free nodes remain deferred)
 - **Affects:** syntax / types / semantics / stdlib / packages / internals
 
 ## Summary
@@ -11,15 +11,17 @@
 Aegir generics are explicit, monomorphized templates for structs, enums, and
 functions with at most 8 type parameters and no type inference; instances are
 cached by `(template, resolved argument types)` in-process and by a
-content-addressed `.mono` artifact cache for package builds. Type parameters
-are currently unconstrained; there is no trait/interface syntax. This RFC
-freezes the accepted generics and monomorphization-cache contract in
-[`spec/03-types.md`](../../spec/03-types.md) §03.16,
-[`spec/06-declarations.md`](../../spec/06-declarations.md) §06.12,
+content-addressed `.mono` artifact cache for package builds. Static-dispatch
+traits, generic traits/trait arguments, associated types/projections,
+practical higher-kinded constructor parameters (`F[_]`/`F[T]`), inherent
+methods, and trait bounds are accepted (RFC slice update); trait objects,
+blanket implementations over bare type parameters, and higher-order/curried
+HKT forms remain deferred. This RFC freezes the accepted generics,
+constraints/associated types, and monomorphization-cache contract in
+[`spec/03-types.md`](../../spec/03-types.md) §03.16/§03.22,
+[`spec/06-declarations.md`](../../spec/06-declarations.md) §06.12/§06.16,
 [`spec/modules.md`](../../spec/modules.md) §14.3, and
-[`spec/packages.md`](../../spec/packages.md) §15.5, and records the planned
-minimal static-dispatch constraint/trait mechanism (and its deferrals) for
-future RFC sign-off.
+[`spec/packages.md`](../../spec/packages.md) §15.5.
 
 ## Motivation
 
@@ -88,12 +90,19 @@ compiler special cases are needed beyond monomorphization. Rules to remember:
   collection elements/keys use the same restriction today.
 * Repeated instantiations share one concrete definition; package builds cache
   normalized instantiation IR in `build/<config>/artifacts/mono/<key>.mono`.
-* Type parameters have no constraints yet: a generic body may only use
-  operations valid for every substitution it is instantiated with (for
-  example field access, moves, `match`), and `==`/`+` are usable only where
-  the concrete type supports them. Traits/constraints are not accepted
-  syntax; the planned direction is a minimal static-dispatch constraint
-  mechanism monomorphized through the same cache.
+* Type parameters may carry trait bounds `T: Trait[Args]`; traits declare
+  signature-only `Self` methods, associated types (`type Item;`), and optional
+  generic parameters; impls bind associated types (`type Item = ...;`) and are
+  checked for coherence over target plus trait arguments. Projections
+  `Self::Item`/`T::Item` resolve statically to the unique implementation
+  binding. Higher-kinded constructor parameters `F[_]`/`F[_, _]` accept
+  matching-arity generic struct/enum constructors (`Option`, `Result`, user
+  types) and apply them as `F[T...]`. Inherent impls `impl Type { ... }` /
+  `impl[T] Box[T] { ... }` declare traitless methods with precedence over trait
+  methods. All of these are monomorphized through the same cache; no runtime
+  metadata/vtables are emitted. Trait objects/dynamic dispatch, blanket
+  implementations over bare type parameters, and higher-order/curried HKT
+  forms remain rejected (`E0366`/`E0422`).
 
 ## Reference-level specification
 
@@ -167,30 +176,35 @@ Normative rules: [`spec/03-types.md`](../../spec/03-types.md) §03.16,
 
 ### Deferred items and open policy decisions
 
-Trait/interface constraints are **not accepted** today
-(`deferred.generic_constraints` in [`spec/features.toml`](../../spec/features.toml);
-[`spec/00-overview.md`](../../spec/00-overview.md) §00.6). The production
-plan's direction (Phase 1 item 5) is a minimal static-dispatch generic
-constraint/trait mechanism for production stdlib and user libraries,
-monomorphized through the monomorphization cache; it must reject HM inference,
-user operator overloading, macros, and dynamic dispatch by default and respect
-`spec/budgets.toml`. Its design requires a future RFC and maintainer
-sign-off. Deferred items and policy decisions include:
+The static-dispatch trait/constraint slice is accepted as documented in
+[`spec/03-types.md`](../../spec/03-types.md) §03.22 and
+[`spec/06-declarations.md`](../../spec/06-declarations.md) §06.16, including
+trait declarations (`trait`, `impl` keywords), generic trait parameters and
+argument lists, associated types/projections, bounds and supertraits, generic
+implementations/methods, practical higher-kinded constructor parameters, and
+inherent methods. `deferred.generic_constraints` is narrowed to remaining
+unsupported forms:
 
-* Constraint/trait syntax and declaration forms (`interface`/`trait`/bounds),
-  conformance checking, coherence/overlap rules, and static dispatch lowering.
-* Generic methods, associated types, higher-kinded generics, and any
-  constraint-based error conversion (RFC [0003](0003-error-values.md)).
-* Non-Copy generic collection storage (current collections accept Copy scalar
-  or `str` elements/keys), generic destructors (`E0349`), and trait
-  objects/dynamic dispatch (rejected by default). Generic concurrency payload
-  handles (RFC [0006](0006-concurrency.md)) are accepted via type-table
-  interning and serialized `(kind, payload TypeId)` cache keys; Send/Share
-  opt-out traits remain deferred.
-* Whether constraints are purely static and erased/monomorphized, and how
-  diagnostics and cache keys represent constraint instantiations. There is no
-  accepted `where` clause, `impl` block, trait keyword, or operator overloading
-  syntax; none should be assumed by users until an RFC is accepted.
+* Trait objects/dynamic dispatch (traits remain static/erased/monomorphized;
+  trait names as value types or type constructors report `E0366`).
+* Blanket implementations whose target is a bare type parameter (`E0366`),
+  user operator overloading, and `where` clauses (none are accepted syntax).
+* Higher-order/curried HKT forms beyond constructor parameters `F[_]`/
+  `F[_, _]` applied directly to matching-arity generic struct/enum
+  constructors; bounds on constructor parameters and constructor-kind impl
+  parameters remain `E0422`.
+* Constraint-based error conversion and `?` on `Option`/custom error types
+  (RFC [0003](0003-error-values.md)), non-Copy generic collection storage
+  (current collections accept Copy scalar or `str` elements/keys), generic
+  destructors (`E0349`), and Send/Share opt-out traits. Generic concurrency
+  payload handles (RFC [0006](0006-concurrency.md)) are accepted via type-table
+  interning and serialized `(kind, payload TypeId)` cache keys.
+* Diagnostic/cache representation of constraint instantiations: concrete
+  monomorphized arguments are part of instance keys, constructor arguments use
+  stable template-name-hash/arity descriptors, and associated projections
+  resolve before key formation; package interface descriptors include trait and
+  impl declarations (generic parameters, bounds, supertraits with arguments,
+  associated types/bindings, trait arguments, inherent flag) for invalidation.
 
 ## Proof obligations and tests
 
@@ -204,10 +218,15 @@ is emitted.
   `tests/conformance/m4/struct_nested.agr`,
   `tests/conformance/stdlib/vec.agr` / `map_set.agr` (generic collections),
   `tests/conformance/memory/ref_returns.agr` (generic identity reference
-  function), `tests/conformance/concurrency/e0332_spawn_generic_buf.agr`.
+  function), `tests/conformance/concurrency/e0332_spawn_generic_buf.agr`;
+  `tests/conformance/semantics/associated_types.agr`,
+  `generic_traits.agr`, `higher_kinded_generics.agr`,
+  `inherent_methods.agr`, `traits_basic.agr`, `trait_generic_bounds.agr`,
+  `trait_move_dispatch.agr`, `optimizer/traits.agr`.
 * Diagnostics: `tests/conformance/diagnostics/e0342_generic_args.agr`,
   `e0343_array_type.agr`, `e0328_indirect_cycle.agr` /
-  `e0328_indirect_enum_cycle.agr`, `e0349_generic_drop_aggregate.agr`.
+  `e0328_indirect_enum_cycle.agr`, `e0349_generic_drop_aggregate.agr`,
+  `e0366_*`, and `e0419_*`–`e0424_*`.
 * Package/cache tests: `tests/tools/run_pkg_phase3_tests.py` checks
   deterministic interface/artifact/mono keys, `mono_cache_entries`,
   `mono_unrelated_edit_reuses`, `mono_template_edit_invalidates`,
@@ -236,17 +255,19 @@ is emitted.
 * **Erasure-only generics** — rejected: current value layout needs concrete
   monomorphized layouts and no runtime type metadata; cached monomorphization
   gives predictable codegen.
-* **Traits accepted now** — rejected as premature: the current generic
-  surface is useful without constraints, and a trait design must be coherence-
-  checked, budgeted, and integrated with diagnostics/cache keys/monomorphization
-  before acceptance.
+* **Traits accepted now** — originally deferred as premature; the static
+  slice is now accepted with coherence checks, diagnostics/cache-key
+  integration, budgets, and no dynamic dispatch, as recorded above. Trait
+  objects/dynamic dispatch, blanket impls over bare type parameters, and
+  higher-order/curried HKT forms remain rejected.
 * **Unbounded monomorphization** — rejected: depth/cell limits and the `.mono`
   cache bound compile time; the generic-heavy budget prevents explosion.
 
 ## Compatibility and migration
 
-Explicit generic syntax and prelude generics are unchanged from M4/M5; no
-keywords or grammar productions are added by this RFC. `E0342`/`E0343` retain
+Explicit generic syntax and prelude generics are unchanged from M4/M5; the
+constraint slice adds `trait`/`impl` and trait/assoc/HKT/inherent grammar and
+diagnostics as documented in §02.17, §03.22, and §06.16. `E0342`/`E0343` retain
 their codes and meanings. The accepted monomorphization cache is an internal
 artifact format keyed by compiler/IR/ABI/target/flags; compiler or IR changes
 invalidate entries automatically, and corrupted entries are rebuilt, so no

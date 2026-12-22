@@ -1,0 +1,6 @@
+// test: e0422_ctor_arity
+// expect-error: E0422
+// expect-error-span: 6:16-6:16
+struct Pair[A, B] { A a; B b; }
+struct W[F[_]] { i32 x; }
+i32 main() { W[Pair] w = W[Pair] { x: 0 }; return 0; }

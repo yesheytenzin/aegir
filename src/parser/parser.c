@@ -372,6 +372,10 @@ static Ident ident_from_token(const Parser *p, const Token *t) {
     return id;
 }
 
+static bool ident_eq(Ident a, Ident b) {
+    return a.len == b.len && memcmp(a.data, b.data, a.len) == 0;
+}
+
 static TypeRef type_ref_invalid(void) {
     TypeRef tr;
     memset(&tr, 0, sizeof(tr));
@@ -554,8 +558,8 @@ static bool parse_type_at(Parser *p, TypeRef *out, size_t depth) {
             }
             if (peek(p)->kind == TK_LBRACKET &&
                 peek_at(p, 1)->kind != TK_INT) {
-                fail(p, E0366, peek(p)->span.offset,
-                     "higher-kinded type application is unsupported");
+                fail(p, E0422, peek(p)->span.offset,
+                     "chained type applications are unsupported");
                 return false;
             }
             if (peek(p)->kind == TK_LBRACKET &&
@@ -603,9 +607,23 @@ static bool parse_type_at(Parser *p, TypeRef *out, size_t depth) {
     }
     if (peek(p)->kind == TK_COLONCOLON) {
         const Token *cc = peek(p);
-        fail(p, E0366, cc->span.offset,
-             "associated type projections are unsupported");
-        return false;
+        const Token *proj;
+        advance(p);
+        proj = peek(p);
+        if (proj->kind != TK_IDENT) {
+            fail(p, E0202, proj->span.offset,
+                 "expected associated type name");
+            return false;
+        }
+        tr.is_projection = true;
+        tr.projection = ident_from_token(p, proj);
+        tr.projection_offset = cc->span.offset;
+        advance(p);
+        if (peek(p)->kind == TK_COLONCOLON) {
+            fail(p, E0420, peek(p)->span.offset,
+                 "chained associated type projections are unsupported");
+            return false;
+        }
     }
     *out = tr;
     return true;
@@ -1633,6 +1651,11 @@ static bool is_local_decl_start(const Parser *p) {
             i++;
         }
     }
+    while (i + 1 < count &&
+           p->tokens->items[i].kind == TK_COLONCOLON &&
+           p->tokens->items[i + 1].kind == TK_IDENT) {
+        i += 2;
+    }
     if (i + 1 >= count) {
         return false;
     }
@@ -2446,15 +2469,17 @@ static bool parse_bound_list(Parser *p, TraitBoundRef **out_bounds,
             fail(p, E0205, t->span.offset, "too many trait bounds (max 16)");
             return false;
         }
+        memset(&bounds[n], 0, sizeof(bounds[n]));
         bounds[n].name = ident_from_token(p, t);
         bounds[n].offset = t->span.offset;
-        n++;
         advance(p);
         if (peek(p)->kind == TK_LBRACKET) {
-            fail(p, E0366, peek(p)->span.offset,
-                 "generic trait bounds are unsupported");
-            return false;
+            if (!parse_type_args(p, &bounds[n].type_args,
+                                 &bounds[n].ntype_args, 0)) {
+                return false;
+            }
         }
+        n++;
         if (peek(p)->kind == TK_PLUS) {
             advance(p);
             continue;
@@ -2511,6 +2536,44 @@ static bool parse_generic_param_decl(Parser *p, GenericParamDecl **out_params,
         memset(&gp, 0, sizeof(gp));
         gp.name = ident_from_token(p, t);
         advance(p);
+        if (peek(p)->kind == TK_LBRACKET) {
+            size_t arity = 0;
+            advance(p);
+            if (peek(p)->kind == TK_RBRACKET) {
+                fail(p, E0422, peek(p)->span.offset,
+                     "higher-kinded parameter requires at least one '_' hole");
+                return false;
+            }
+            while (true) {
+                const Token *hole = peek(p);
+                Ident hid = ident_from_token(p, hole);
+                if (hole->kind != TK_IDENT || hid.len != 1u ||
+                    hid.data[0] != '_') {
+                    fail(p, E0422, hole->span.offset,
+                         "expected '_' kind hole");
+                    return false;
+                }
+                if (arity == AEGIR_MAX_GENERIC_PARAMS) {
+                    fail(p, E0205, hole->span.offset,
+                         "too many kind holes (max 8)");
+                    return false;
+                }
+                arity++;
+                advance(p);
+                if (peek(p)->kind == TK_COMMA) {
+                    advance(p);
+                    continue;
+                }
+                if (peek(p)->kind == TK_RBRACKET) {
+                    break;
+                }
+                fail(p, E0202, peek(p)->span.offset,
+                     "expected ',' or ']'");
+                return false;
+            }
+            advance(p);
+            gp.kind_arity = (uint8_t)arity;
+        }
         if (peek(p)->kind == TK_COLON) {
             advance(p);
             if (!parse_bound_list(p, &gp.bounds, &gp.nbounds)) {
@@ -3079,6 +3142,7 @@ static FunctionDecl *parse_function(Parser *p) {
     }
     fn->ret_type = ret;
     fn->name = ident_from_token(p, name_tok);
+    fn->orig_name = fn->name;
     fn->name_offset = name_tok->span.offset;
     fn->nparams = nparams;
     if (nparams > 0) {
@@ -3787,8 +3851,12 @@ static void program_push_impl(Parser *p, Program *prog, ImplDecl *id) {
 static TraitDecl *parse_trait(Parser *p) {
     const Token *kw = advance(p); /* trait */
     const Token *name_tok = peek(p);
+    GenericParamDecl *tparams = NULL;
+    size_t ntparams = 0;
     TraitBoundRef *supertraits = NULL;
     size_t nsupertraits = 0;
+    AssocTypeDecl assoc[AEGIR_MAX_GENERIC_PARAMS * 2u];
+    size_t nassoc = 0;
     PtrVec methods = {NULL, 0, 0};
     const Token *rb;
     TraitDecl *td;
@@ -3797,9 +3865,7 @@ static TraitDecl *parse_trait(Parser *p) {
         return NULL;
     }
     advance(p);
-    if (peek(p)->kind == TK_LBRACKET) {
-        fail(p, E0366, peek(p)->span.offset,
-             "generic traits and higher-kinded trait parameters are unsupported");
+    if (!parse_generic_param_decl(p, &tparams, &ntparams)) {
         return NULL;
     }
     if (peek(p)->kind == TK_COLON) {
@@ -3820,9 +3886,38 @@ static TraitDecl *parse_trait(Parser *p) {
         }
         if (token_word_is(p, t, "type") &&
             peek_at(p, 1)->kind == TK_IDENT) {
-            fail(p, E0366, t->span.offset,
-                 "associated types are unsupported");
-            return NULL;
+            AssocTypeDecl at;
+            size_t ai;
+            advance(p);
+            at.name = ident_from_token(p, peek(p));
+            at.name_offset = peek(p)->span.offset;
+            advance(p);
+            if (peek(p)->kind == TK_LBRACKET) {
+                fail(p, E0419, peek(p)->span.offset,
+                     "generic associated types are unsupported");
+                return NULL;
+            }
+            if (peek(p)->kind == TK_ASSIGN) {
+                fail(p, E0419, peek(p)->span.offset,
+                     "trait associated type declarations cannot have a binding");
+                return NULL;
+            }
+            if (!expect_kind(p, TK_SEMI, "expected ';'", NULL)) {
+                return NULL;
+            }
+            if (nassoc == sizeof(assoc) / sizeof(assoc[0])) {
+                fail(p, E0205, t->span.offset,
+                     "too many associated types (max 16)");
+                return NULL;
+            }
+            for (ai = 0; ai < nassoc; ai++) {
+                if (ident_eq(assoc[ai].name, at.name)) {
+                    fail(p, E0302, at.name_offset, NULL);
+                    return NULL;
+                }
+            }
+            assoc[nassoc++] = at;
+            continue;
         }
         m = parse_function(p);
         if (m == NULL) {
@@ -3848,8 +3943,17 @@ static TraitDecl *parse_trait(Parser *p) {
     td->kw_offset = kw->span.offset;
     td->span.offset = kw->span.offset;
     td->span.len = (rb->span.offset + rb->span.len) - kw->span.offset;
+    td->type_params = tparams;
+    td->ntype_params = ntparams;
     td->supertraits = supertraits;
     td->nsupertraits = nsupertraits;
+    if (nassoc > 0) {
+        size_t bytes = nassoc * sizeof(AssocTypeDecl);
+        AssocTypeDecl *copy = (AssocTypeDecl *)arena_alloc(p->arena, bytes);
+        memcpy(copy, assoc, bytes);
+        td->assoc_types = copy;
+        td->nassoc_types = nassoc;
+    }
     td->nmethods = methods.len;
     if (methods.len > 0) {
         size_t bytes = methods.len * sizeof(FunctionDecl *);
@@ -3861,31 +3965,69 @@ static TraitDecl *parse_trait(Parser *p) {
     return td;
 }
 
+static bool impl_has_trait_head(const Parser *p) {
+    size_t i = p->pos;
+    size_t depth = 0;
+    if (i >= p->tokens->count) {
+        return false;
+    }
+    if (p->tokens->items[i].kind != TK_IDENT) {
+        return false;
+    }
+    i++;
+    if (i < p->tokens->count &&
+        p->tokens->items[i].kind == TK_LBRACKET) {
+        depth = 1;
+        i++;
+        while (i < p->tokens->count && depth > 0) {
+            TokenKind k = p->tokens->items[i].kind;
+            if (k == TK_LBRACKET) {
+                depth++;
+            } else if (k == TK_RBRACKET) {
+                depth--;
+            } else if (k == TK_EOF) {
+                return false;
+            }
+            i++;
+        }
+        if (depth != 0) {
+            return false;
+        }
+    }
+    return i < p->tokens->count &&
+           p->tokens->items[i].kind == TK_KW_FOR;
+}
+
 static ImplDecl *parse_impl(Parser *p) {
     const Token *kw = advance(p); /* impl */
     GenericParamDecl *gparams = NULL;
     size_t ngparams = 0;
-    const Token *trait_tok;
+    const Token *trait_tok = NULL;
+    TypeRef *trait_args = NULL;
+    size_t ntrait_args = 0;
+    bool is_inherent = false;
     TypeRef target;
+    AssocTypeBinding bindings[16];
+    size_t nbindings = 0;
     PtrVec methods = {NULL, 0, 0};
     const Token *rb;
     ImplDecl *id;
     if (!parse_generic_param_decl(p, &gparams, &ngparams)) {
         return NULL;
     }
-    trait_tok = peek(p);
-    if (trait_tok->kind != TK_IDENT) {
-        fail_ident_expected(p, trait_tok, "expected trait name");
-        return NULL;
-    }
-    advance(p);
-    if (peek(p)->kind == TK_LBRACKET) {
-        fail(p, E0366, peek(p)->span.offset,
-             "generic trait implementations are unsupported");
-        return NULL;
-    }
-    if (!expect_kind(p, TK_KW_FOR, "expected 'for'", NULL)) {
-        return NULL;
+    if (impl_has_trait_head(p)) {
+        trait_tok = peek(p);
+        advance(p);
+        if (peek(p)->kind == TK_LBRACKET) {
+            if (!parse_type_args(p, &trait_args, &ntrait_args, 0)) {
+                return NULL;
+            }
+        }
+        if (!expect_kind(p, TK_KW_FOR, "expected 'for'", NULL)) {
+            return NULL;
+        }
+    } else {
+        is_inherent = true;
     }
     if (!parse_type(p, &target)) {
         return NULL;
@@ -3902,16 +4044,50 @@ static ImplDecl *parse_impl(Parser *p) {
         }
         if (token_word_is(p, t, "type") &&
             peek_at(p, 1)->kind == TK_IDENT) {
-            fail(p, E0366, t->span.offset,
-                 "associated types are unsupported");
-            return NULL;
+            AssocTypeBinding ab;
+            size_t bi;
+            if (is_inherent) {
+                fail(p, E0419, t->span.offset,
+                     "inherent impls cannot declare associated types");
+                return NULL;
+            }
+            advance(p);
+            memset(&ab, 0, sizeof(ab));
+            ab.name = ident_from_token(p, peek(p));
+            ab.name_offset = peek(p)->span.offset;
+            advance(p);
+            if (peek(p)->kind != TK_ASSIGN) {
+                fail(p, E0419, peek(p)->span.offset,
+                     "associated type binding requires '='");
+                return NULL;
+            }
+            advance(p);
+            if (!parse_type(p, &ab.type)) {
+                return NULL;
+            }
+            if (!expect_kind(p, TK_SEMI, "expected ';'", NULL)) {
+                return NULL;
+            }
+            if (nbindings == sizeof(bindings) / sizeof(bindings[0])) {
+                fail(p, E0205, t->span.offset,
+                     "too many associated type bindings (max 16)");
+                return NULL;
+            }
+            for (bi = 0; bi < nbindings; bi++) {
+                if (ident_eq(bindings[bi].name, ab.name)) {
+                    fail(p, E0302, ab.name_offset, NULL);
+                    return NULL;
+                }
+            }
+            bindings[nbindings++] = ab;
+            continue;
         }
         m = parse_function(p);
         if (m == NULL) {
             return NULL;
         }
         if (m->body == NULL || m->is_prototype) {
-            fail(p, E0365, m->name_offset,
+            fail(p, is_inherent ? E0424 : E0365, m->name_offset,
                  "impl methods must have a body");
             return NULL;
         }
@@ -3920,8 +4096,13 @@ static ImplDecl *parse_impl(Parser *p) {
     rb = advance(p); /* } */
     id = (ImplDecl *)arena_alloc(p->arena, sizeof(ImplDecl));
     memset(id, 0, sizeof(*id));
-    id->trait_name = ident_from_token(p, trait_tok);
-    id->trait_offset = trait_tok->span.offset;
+    if (trait_tok != NULL) {
+        id->trait_name = ident_from_token(p, trait_tok);
+        id->trait_offset = trait_tok->span.offset;
+    }
+    id->trait_args = trait_args;
+    id->ntrait_args = ntrait_args;
+    id->is_inherent = is_inherent;
     id->kw_offset = kw->span.offset;
     id->kw_len = kw->span.len;
     id->span.offset = kw->span.offset;
@@ -3929,6 +4110,14 @@ static ImplDecl *parse_impl(Parser *p) {
     id->type_params = gparams;
     id->ntype_params = ngparams;
     id->target = target;
+    if (nbindings > 0) {
+        size_t bytes = nbindings * sizeof(AssocTypeBinding);
+        AssocTypeBinding *copy = (AssocTypeBinding *)arena_alloc(p->arena,
+                                                                 bytes);
+        memcpy(copy, bindings, bytes);
+        id->assoc_bindings = copy;
+        id->nassoc_bindings = nbindings;
+    }
     id->nmethods = methods.len;
     if (methods.len > 0) {
         size_t bytes = methods.len * sizeof(FunctionDecl *);

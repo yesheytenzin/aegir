@@ -1,0 +1,7 @@
+// test: e0423_duplicate_inherent_method
+// expect-error: E0423
+// expect-error-span: 6:22-6:22
+struct Box[T] { T value; }
+impl Box[i32] { i32 get(Self b) { return 1; } }
+impl[T] Box[T] { i32 get(Box[T] b) { return 2; } }
+i32 main() { return 0; }

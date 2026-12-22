@@ -1,0 +1,5 @@
+// test: e0422_non_ctor_arg
+// expect-error: E0422
+// expect-error-span: 5:16-5:16
+struct W[F[_]] { i32 x; }
+i32 main() { W[i32] w = W[i32] { x: 0 }; return 0; }

@@ -1,0 +1,6 @@
+// test: e0422_bound_on_ctor_param
+// expect-error: E0422
+// expect-error-span: 5:16-5:16
+trait Show { str show(Self v); }
+struct W[F[_]: Show] { i32 x; }
+i32 main() { return 0; }

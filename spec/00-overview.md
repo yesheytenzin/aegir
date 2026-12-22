@@ -131,11 +131,12 @@ in RFC 2119.
    boxed layout, `loop`/`do ... while`/labeled loops, `goto`/general statement
    labels, `defer`, match expressions/patterns/guards, `$"..."` interpolation
    with format specifiers, static-dispatch traits/implementations/bounds/
-   method calls, static `fn` parameters and typed `throw`/`try`/`catch`
+   generic traits, associated types, HKT constructor parameters, inherent
+   methods, method calls, static `fn` parameters and typed `throw`/`try`/`catch`
    exceptions with prelude combinators, generic payload handles `chan[T]`/
    `mutex[T]`/`atomic[T]`, explicit atomic orderings/fences, channel `select`,
    scoped threads, FIFO M:N async tasks with cancellation, and unchecked-gated
-   wait/wake; 63 runtime builtins, 87 compile-time diagnostic codes, 16
+   wait/wake; 63 runtime builtins, 94 compile-time diagnostic codes, 16
    runtime trap codes, and 8 lint warning codes (`spec/diagnostics.md`),
    governed by
    `spec/budgets.toml`.
@@ -247,7 +248,7 @@ remain deferred here.
 | Area | Deferred items |
 |---|---|
 | Control flow | — all loop forms, `goto`/general statement labels, labeled `break`/`continue` on all loop forms, `for` loop contracts, and `defer` are accepted (§05.7–§05.8, §05.13, §05.15–§05.18; match expressions, wildcard/bool/integer patterns, and guards are accepted in §03.9/§04.14/§05.12) |
-| Declarations | runtime function pointers/closures/lambdas, nested functions, overloading, default/variadic parameters, type aliases, inherent (traitless) methods, trait objects/dynamic dispatch, generic traits, associated types, higher-kinded generics, C callbacks/exports, global getters/setters, unchecked pointer storage, full-language self-hosting/host removal (immutable module-scope and block-scope `const NAME: Type = expr;` declarations are accepted, §06.13; mutable module globals with runtime initialization, scalar/float/str/handle/aggregate/array/reference storage, deterministic dependency ordering, drop cleanup, restricted single-thread borrows/reference aliases are accepted, §06.14; non-extern prototypes including generic/contract-bearing matching are accepted, §06.15; static traits, implementations, bounds, supertraits, generic methods, and method calls are accepted in §03.22/§04.23/§06.16; static `fn` parameters of generic functions are accepted for zero-allocation combinators, §03.22) |
+| Declarations | runtime function pointers/closures/lambdas, nested functions, overloading, default/variadic parameters, type aliases, trait objects/dynamic dispatch, blanket trait implementations over bare type parameters, C callbacks/exports, global getters/setters, unchecked pointer storage, full-language self-hosting/host removal (immutable module-scope and block-scope `const NAME: Type = expr;` declarations are accepted, §06.13; mutable module globals with runtime initialization, scalar/float/str/handle/aggregate/array/reference storage, deterministic dependency ordering, drop cleanup, restricted single-thread borrows/reference aliases are accepted, §06.14; non-extern prototypes including generic/contract-bearing matching are accepted, §06.15; static traits, generic traits and trait arguments, associated types, practical higher-kinded constructor parameters, inherent methods, implementations, bounds, supertraits, generic methods, and method calls are accepted in §03.22/§04.23/§06.16; static `fn` parameters of generic functions are accepted for zero-allocation combinators, §03.22) |
 | Types | `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, Send/Share opt-out traits (inhabited recursive aggregates with terminating enum base cases and boxed layout are accepted in §03.1/§03.9/§03.16/§07.8; reference fields/payloads, reference arrays, and generic reference storage are accepted under §07.2 lexical-origin rules; trait/interface constraints on type parameters are accepted in §03.22/§06.16; slice types `&[T]`/`&mut [T]`, raw pointers `*T`/`*mut T`, dynamic-array literals, and unchecked-gated pointer operations are accepted in §03.22/§04.23/§07.12; generic payload handles `chan[T]`/`mutex[T]`/`atomic[T]` are accepted in §10.6/§03.13; uninhabited cycles remain `E0328`; IEEE-754 `f32`/`f64` are accepted in §03.20/§04.6; `str` indexing/ordering are accepted in §03.17/§04.18) |
 | Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, pointer comparisons/pointer-to-pointer casts, printf-style string format macros/specifiers, lambdas/closures (bitwise and shift operators are accepted in §04.20; string indexing/ordering in §04.18; `$"..."` string interpolation and per-placeholder format specifiers in §01.12/§02.16/§04.22; no separate printf-style macros are added; slice literals/indexing/range slicing and raw pointer arithmetic/deref are accepted in §04.23; static trait method calls in §04.23; static `fn` parameter calls and typed exception evaluation in §04.23) |
 | Memory/FFI | RC/Arc, allocators as language syntax, GC (never in the default model), escaping references from locals, arbitrary global pointers/getters, pointer/string/slice-mapped/callback FFI, ownership transfer across FFI (`drop`/destructors, `defer`, and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals, non-escaping reference returns from reference parameters, and stored references in struct fields/enum payloads/reference arrays/generic aggregates are accepted with E0408 lifetime diagnostics and §07.2 lexical-origin rules; single-threaded global borrows and static reference globals with exclusive/shared target rules are accepted in §06.14; dynamic-array literals and raw pointer types/operations gated by `unchecked` are accepted in §03.22/§07.12; typed `throw`/`try`/`catch` exceptions with lexical cleanup and `R0015` uncaught boundary are accepted in §03.22/§05.18; non-null OOB/dangling raw pointer deref remains the documented unchecked UB boundary) |
@@ -270,7 +271,7 @@ specifiers add `format_spec`; `defer_stmt`, `global_decl`, `goto_stmt`, and
 `impl_decl`, `bound_list`, and `method_call`; slices/raw pointers update
 `type`, `postfix_expr`, and `lvalue` in place; error values add
 `function_type`, `throw_stmt`, and `try_stmt`; the concurrency extension adds
-`scope_stmt`, `select_stmt`, and `select_arm` (95 total), extending `type`,
+`scope_stmt`, `select_stmt`, and `select_arm`, plus `bound`, `generic_param`, `trait_item`, `impl_item`, `assoc_type_decl`, and `assoc_type_binding` (101 total), extending `type`,
 `statement`, `param`/`primary_expr`, `pattern`, `match_arm`,
 `string_literal`, `spawn_expr`, and `for_stmt` in place. New diagnostic codes
 append after E0346 (M5 adds `E0347`; production safety adds `E0348`–`E0351`;
@@ -280,7 +281,7 @@ prototypes add `E0359`; format specifiers add `E0360`; goto adds `E0361`;
 traits/constraints add `E0362`–`E0367`; slices/pointers add `E0368`; error
 values add `E0369`/`E0370`; module privacy adds `E0371`; the concurrency
 extension adds `E0372` invalid select and `E0373` invalid atomic memory
-ordering => 87 total), traps after R0013 (`R0014` null pointer dereference,
+ordering; the trait/constraint extension adds `E0419`–`E0424` => 94 total), traps after R0013 (`R0014` null pointer dereference,
 `R0015` uncaught exception => 16 total), and lint warnings after W0199 (M5
 adds `W0200`); existing codes keep their meaning. M5 adds the five
 file/argument builtins, floats add `print_f32`/`print_f64`, and slices add

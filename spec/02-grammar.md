@@ -332,7 +332,7 @@ The normative file `grammar/grammar.ebnf` contains exactly these productions:
 | `block`, `block_item`, `statement` | §02.3 |
 | `local_decl`, `if_stmt`, `loop_label`, `while_stmt`, `loop_clause`, `for_stmt`, `loop_stmt`, `do_stmt`, `match_stmt`, `match_arm`, `match_expr`, `match_expr_arm`, `pattern`, `defer_stmt`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `compound_op`, `expr_stmt`, `empty_stmt` | §02.3, §02.10, §02.13, §02.14, §05, §13 |
 | `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `bit_or_expr`, `bit_xor_expr`, `bit_and_expr`, `shift_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list`, `method_call` | §02.4, §04, §10 |
-| `trait_decl`, `impl_decl`, `bound_list` | §02.17, §03.22, §04.23, §06.16 |
+| `trait_decl`, `impl_decl`, `bound_list`, `bound`, `generic_params`, `generic_param`, `trait_item`, `impl_item`, `assoc_type_decl`, `assoc_type_binding`, `method_call` | §02.17, §03.22, §04.23, §06.16 |
 | `int_literal`, `float_literal`, `bool_literal`, `string_literal`, `interpolated_string`, `interpolation`, `format_spec`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01, §02.14, §02.16 |
 
 ## §02.6 Parser limits
@@ -815,49 +815,82 @@ format_spec   = [ "<" | ">" | "^" ] , [ "+" | "-" ] , [ "0" ] ,
 
 ## §02.17 Trait, implementation, and bound grammar additions
 
-The trait/constraint slice appends four productions without renaming or
-removing existing productions (the trait slice brought the total to **89** productions) and extends
-`generic_params`/`postfix_expr` in place:
+The trait/constraint slices append ten productions without renaming or
+removing existing productions (`trait_decl`, `impl_decl`, `bound_list`,
+`method_call`, `bound`, `generic_param`, `trait_item`, `impl_item`,
+`assoc_type_decl`, `assoc_type_binding`; total **101** productions) and extend
+`generic_params`/`type`/`postfix_expr` in place:
 
 ```ebnf
-trait_decl     = "trait" , identifier , [ ":" , bound_list ] , "{" ,
-                 { function_decl } , "}" ;
-impl_decl      = "impl" , [ generic_params ] , identifier , "for" , type ,
-                 "{" , { function_decl } , "}" ;
-bound_list     = identifier , { "+" , identifier } ;
-generic_params = "[" , identifier , [ ":" , bound_list ] ,
-                 { "," , identifier , [ ":" , bound_list ] } , "]" ;
-postfix_expr   = primary_expr , { method_call | "." , identifier
-                   | "[" , expression , "]" | "?" } ;
-method_call    = "." , identifier , [ type_args ] ,
-                 "(" , [ argument_list ] , ")" ;
+trait_decl         = "trait" , identifier , [ generic_params ] ,
+                     [ ":" , bound_list ] , "{" , { trait_item } , "}" ;
+impl_decl          = "impl" , [ generic_params ] ,
+                     [ identifier , [ type_args ] , "for" ] , type ,
+                     "{" , { impl_item } , "}" ;
+trait_item         = assoc_type_decl | function_decl ;
+impl_item          = assoc_type_binding | function_decl ;
+assoc_type_decl    = "type" , identifier , ";" ;
+assoc_type_binding = "type" , identifier , "=" , type , ";" ;
+bound              = identifier , [ type_args ] ;
+bound_list         = bound , { "+" , bound } ;
+generic_param      = identifier , [ "[" , "_" , { "," , "_" } , "]" ] ,
+                     [ ":" , bound_list ] ;
+generic_params     = "[" , generic_param , { "," , generic_param } , "]" ;
+type               = [ "&" , [ "mut" ] ] ,
+                     ( ( builtin_type | identifier ) , [ type_args ] ,
+                       [ "::" , identifier ]
+                       | function_type ) ,
+                     [ "[" , int_literal , "]" ] ;
+postfix_expr       = primary_expr , { method_call | "." , identifier
+                       | "[" , expression , "]" | "?" } ;
+method_call        = "." , identifier , [ type_args ] ,
+                     "(" , [ argument_list ] , ")" ;
 ```
 
-* `trait` and `impl` are new reserved keywords (`E0347` when used as
-  identifiers; see `docs/guide/migration/0.6.0-m6.md`) and are top-level only
-  (`E0204` in a block/statement position). Both productions reuse
-  `function_decl` for method declarations: inside `trait_decl` a method MUST
-  end `;` (a body or contract clause is `E0362`), and inside `impl_decl` a
-  method MUST have a body (a prototype `;` is `E0365`).
-* `generic_params` entries may carry `: bound_list` (`+`-separated trait
-  identifiers), reused by structs, enums, functions, implementations, and
-  method type parameters; `trait_decl` supertraits and `bound_list` bounds
-  reuse the same production. Empty lists, trailing `+`, or non-identifier
-  bounds are `E0202`; a `[` immediately after a bound identifier is `E0366`
-  (generic trait bounds are unsupported).
+* `trait` and `impl` are reserved keywords (`E0347` when used as identifiers;
+  see `docs/guide/migration/0.6.0-m6.md`) and are top-level only (`E0204` in a
+  block/statement position). `trait_decl` accepts optional `generic_params`
+  (generic traits), optional supertrait `bound_list`, associated type
+  declarations (`type Item;`), and signature-only method declarations.
+  `impl_decl` has an optional trait header `[GenericParams] Trait[Args] for
+  Type`; when the token after an identifier (and optional `type_args` bracket)
+  is not `for`, the declaration is an inherent implementation `impl
+  [GenericParams] Type { ... }`. A method in `trait_decl` MUST end `;` and
+  carry no body/contracts (`E0362`); a trait method in an `impl` MUST have a
+  body (prototype in trait impl is `E0365`, in inherent impl `E0424`).
+* `bound` is a trait identifier with optional `type_args`; `bound_list` and
+  supertraits use it. Generic trait argument-count mismatches are `E0421` at
+  the bound/trait token. `generic_param` may declare a higher-kinded type
+  constructor parameter with one or more `_` holes (`F[_]`, `F[_, _]`); the
+  hole count is its arity. Malformed holes are `E0422`, bounds on a
+  constructor parameter are `E0422`, and generic parameter lists may refer to
+  parameters of the same declaration in bound arguments.
+* `type` accepts an optional `"::" identifier` associated type projection
+  after the base builtin/identifier and optional `type_args` (for example
+  `Self::Item`, `T::Item`, `Option[i32]::Item`, `i32::Item`); a chained
+  projection (`A::B::C`) is `E0420` at the second `::`. A second non-array
+  type-argument bracket (`Box[T][U]`) is `E0422` at the second `[`.
+  Type-argument positions accept bare type-constructor identifiers
+  (`Wrap[Option, i32]`, `Wrap[Box, i32]`) when the corresponding parameter has
+  constructor kind; bare constructors are rejected as value types with
+  `E0422` when applied as ordinary types.
+* Associated type declarations in traits and bindings in trait impls are
+  `type IDENT;` / `type IDENT = TYPE;`. Malformed forms, generic associated
+  types (`type Item[U];`), bindings in trait declarations (`type Item = ...;`),
+  inherent associated types, missing bindings, and extra bindings are `E0419`
+  at the offending token; duplicate names remain `E0302`.
 * `method_call` is selected in a postfix `.` chain when the identifier is
   followed by `(` or by explicit `type_args` whose closing `]` is followed by
   `(` (bounded lookahead scan). Otherwise `.` is field access; `[` remains
   indexing, so `x.f[i]` is field-then-index while `x.f[i](...)` is a method
   call with type argument `i`. A missing `(` after method type arguments is
   `E0202`.
-* Trait declaration parse checks: `trait Name[...]` (generic trait
-  parameters) is `E0366` at `[`; `type ...` associated-type declarations
-  inside trait/impl bodies are `E0366` at `type`; `Self::Item`/any type
-  `::` projection is `E0366` at `::`; a second non-array type-argument
-  bracket (`Box[T][U]`) is `E0366` at the second `[`. The parser accepts
-  method/parameter syntax inside trait/impl and semantic checks report
-  `E0362`/`E0365`/`E0313`/`E0302` with the spans in §03.22/§06.16.
+* Semantic trait/impl checks remain `E0362`/`E0365`/`E0313`/`E0302`; generic
+  trait/argument diagnostics are `E0421`, associated type/projection errors
+  `E0419`/`E0420`, higher-kinded kind/application errors `E0422`, inherent
+  method conflicts `E0423`, and invalid inherent declarations/methods `E0424`
+  with the spans in §03.22/§06.16.
+
 ## §02.18 Error values grammar additions (static `fn` parameters and typed exceptions)
 
 The error-values slice appends three productions without renaming or removing
@@ -901,7 +934,7 @@ try_stmt      = "try" , block , "catch" , "(" , identifier , ")" , block ;
 ## §02.19 Concurrency extension grammar additions
 
 `grammar/grammar.ebnf` adds three productions for the M6 concurrency
-extension (final total **95** productions, budget 95): `scope_stmt = "scope"
+extension (final total **101** productions, budget 101): `scope_stmt = "scope"
 block`, `select_stmt = "select" "{" { select_arm [ "," ] } "}"` with
 `select_arm = expression "=>" statement`, and `spawn_expr = ("spawn" |
 "async") identifier "(" [ argument_list ] ")"`.

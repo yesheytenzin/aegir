@@ -148,6 +148,12 @@ DIAG_BASE = {
     "E0371": "module-private declaration",
     "E0372": "invalid select statement",
     "E0373": "invalid atomic memory ordering",
+    "E0419": "invalid associated type declaration or binding",
+    "E0420": "invalid associated type projection",
+    "E0421": "invalid generic trait declaration or argument",
+    "E0422": "invalid higher-kinded type parameter or application",
+    "E0423": "duplicate or conflicting inherent method",
+    "E0424": "invalid inherent implementation or method",
 }
 
 BUILTIN_SIGS = {
@@ -859,7 +865,7 @@ class TypeRef:
     __slots__ = ("is_ref", "ref_mut", "is_builtin", "name", "token",
                  "start_tok", "resolved", "type_args", "array_len",
                  "is_slice", "is_ptr", "ptr_mut", "is_fn", "fn_params",
-                 "fn_ret")
+                 "fn_ret", "is_projection", "proj_tok", "proj_name")
 
     def __init__(self, is_ref, ref_mut, is_builtin, name, token, start_tok,
                  type_args=None, array_len=0, is_slice=False, is_ptr=False,
@@ -879,6 +885,9 @@ class TypeRef:
         self.is_fn = False
         self.fn_params = []
         self.fn_ret = None
+        self.is_projection = False
+        self.proj_tok = None
+        self.proj_name = None
 
 
 def is_ref_type(t):
@@ -1067,35 +1076,41 @@ def is_ffi_safe_type(t, structs, seen=None):
 
 
 class GenericParam:
-    __slots__ = ("name", "bounds", "tok")
+    __slots__ = ("name", "bounds", "tok", "kind_arity")
 
-    def __init__(self, name, tok, bounds=None):
+    def __init__(self, name, tok, bounds=None, kind_arity=0):
         self.name = name
         self.tok = tok
         self.bounds = bounds if bounds is not None else []
+        self.kind_arity = kind_arity
 
 
 class TraitDecl:
     __slots__ = ("name_tok", "supertraits", "methods", "tok", "index",
-                 "is_pub", "module")
+                 "is_pub", "module", "type_params", "assoc_types")
 
-    def __init__(self, name_tok, supertraits, methods, tok, index=0):
+    def __init__(self, name_tok, supertraits, methods, tok, index=0,
+                 type_params=None, assoc_types=None):
         self.name_tok = name_tok
-        self.supertraits = supertraits  # list of (name, tok)
+        self.supertraits = supertraits  # list of (name, tok, type_args)
         self.methods = methods
         self.tok = tok
         self.index = index
         self.is_pub = False
         self.module = None
+        self.type_params = type_params if type_params is not None else []
+        self.assoc_types = assoc_types if assoc_types is not None else []
 
 
 class ImplDecl:
     __slots__ = ("trait_tok", "type_params", "target", "methods", "tok",
                  "index", "resolved_trait", "self_typ", "target_resolved",
-                 "is_pub", "module")
+                 "is_pub", "module", "trait_args", "assoc_bindings",
+                 "is_inherent")
 
     def __init__(self, trait_tok, type_params, target, methods, tok,
-                 index=0):
+                 index=0, trait_args=None, assoc_bindings=None,
+                 is_inherent=False):
         self.trait_tok = trait_tok
         self.type_params = type_params if type_params is not None else []
         self.target = target
@@ -1107,6 +1122,10 @@ class ImplDecl:
         self.target_resolved = False
         self.is_pub = False
         self.module = None
+        self.trait_args = trait_args if trait_args is not None else []
+        self.assoc_bindings = (assoc_bindings
+                               if assoc_bindings is not None else [])
+        self.is_inherent = is_inherent
 
 
 class Param:
@@ -1167,12 +1186,12 @@ class EnumDecl:
 
 
 class FunctionDecl:
-    __slots__ = ("ret_type", "name_tok", "params", "body", "resolved_ret",
-                 "is_extern", "abi", "abi_tok", "clauses", "result_sym",
-                 "old_syms", "type_params", "bindings", "is_drop",
-                 "drop_type_tok", "is_export", "is_prototype",
-                 "is_impl_method", "impl_decl", "trait_method", "may_throw",
-                 "is_pub", "module")
+    __slots__ = ("ret_type", "name_tok", "orig_name_tok", "params", "body",
+                 "resolved_ret", "is_extern", "abi", "abi_tok", "clauses",
+                 "result_sym", "old_syms", "type_params", "bindings",
+                 "bind_gps", "is_drop", "drop_type_tok", "is_export",
+                 "is_prototype", "is_impl_method", "impl_decl",
+                 "trait_method", "may_throw", "is_pub", "module")
 
     def __init__(self, ret_type, name_tok, params, body, is_extern=False,
                  abi=None, abi_tok=None, clauses=None, type_params=None,
@@ -1180,6 +1199,7 @@ class FunctionDecl:
                  is_prototype=False):
         self.ret_type = ret_type
         self.name_tok = name_tok
+        self.orig_name_tok = name_tok
         self.params = params
         self.body = body
         self.resolved_ret = None
@@ -1191,6 +1211,7 @@ class FunctionDecl:
         self.old_syms = {}
         self.type_params = type_params if type_params is not None else []
         self.bindings = None
+        self.bind_gps = None
         self.is_drop = is_drop
         self.drop_type_tok = drop_type_tok
         self.is_export = is_export
@@ -1912,10 +1933,10 @@ class Parser:
             if len(bounds) == 16:
                 self.error("E0205", tok, detail="too many trait bounds (max 16)")
             self.advance()
-            bounds.append((tok.text, tok))
+            bargs = []
             if self.cur.is_punct("["):
-                self.error("E0366", self.cur,
-                           detail="generic trait bounds are unsupported")
+                bargs = self.parse_type_args()
+            bounds.append((tok.text, tok, bargs))
             if self.cur.is_punct("+"):
                 self.advance()
                 continue
@@ -1940,11 +1961,36 @@ class Parser:
             for p in params:
                 if p.name == tok.text:
                     self.error("E0302", tok, detail="duplicate type parameter")
+            kind_arity = 0
+            if self.cur.is_punct("["):
+                self.advance()
+                if self.cur.is_punct("]"):
+                    self.error("E0422", self.cur,
+                               detail="higher-kinded parameter requires at least one '_' hole")
+                arity = 0
+                while True:
+                    hole = self.cur
+                    if hole.kind != "IDENT" or hole.text != "_":
+                        self.error("E0422", hole,
+                                   detail="expected '_' kind hole")
+                    if arity == 8:
+                        self.error("E0205", hole,
+                                   detail="too many kind holes (max 8)")
+                    arity += 1
+                    self.advance()
+                    if self.cur.is_punct(","):
+                        self.advance()
+                        continue
+                    if self.cur.is_punct("]"):
+                        break
+                    self.error("E0202", detail="expected ',' or ']'")
+                self.advance()
+                kind_arity = arity
             bounds = []
             if self.cur.is_punct(":"):
                 self.advance()
                 bounds = self.parse_bound_list()
-            params.append(GenericParam(tok.text, tok, bounds))
+            params.append(GenericParam(tok.text, tok, bounds, kind_arity))
             if self.cur.is_punct(","):
                 self.advance()
                 continue
@@ -2029,8 +2075,8 @@ class Parser:
             if generic_ok and self.peek(1).kind != "INT":
                 tr.type_args = self.parse_type_args()
                 if self.cur.is_punct("[") and self.peek(1).kind != "INT":
-                    self.error("E0366", self.cur,
-                               detail="higher-kinded type application is unsupported")
+                    self.error("E0422", self.cur,
+                               detail="chained type applications are unsupported")
                 if self.cur.is_punct("[") and self.peek(1).kind == "INT":
                     self.expect_punct("[")
                     num = self.cur
@@ -2053,8 +2099,19 @@ class Parser:
                     self.error("E0343", num, detail="array length must be 1..65536")
                 tr.array_len = num.value
         if self.cur.is_punct("::"):
-            self.error("E0366", self.cur,
-                       detail="associated type projections are unsupported")
+            cc = self.cur
+            self.advance()
+            proj = self.cur
+            if proj.kind != "IDENT":
+                self.error("E0202", proj,
+                           detail="expected associated type name")
+            tr.is_projection = True
+            tr.proj_tok = cc
+            tr.proj_name = proj.text
+            self.advance()
+            if self.cur.is_punct("::"):
+                self.error("E0420", self.cur,
+                           detail="chained associated type projections are unsupported")
         return tr
 
     def can_start_expr(self, tok):
@@ -2231,21 +2288,44 @@ class Parser:
         return FunctionDecl(ret_type, name_tok, params, body,
                             clauses=clauses, type_params=type_params)
 
+    def impl_has_trait_head(self):
+        i = self.idx
+        toks = self.tokens
+        n = len(toks)
+        if i >= n or toks[i].kind != "IDENT":
+            return False
+        i += 1
+        if i < n and toks[i].is_punct("["):
+            depth = 0
+            while i < n:
+                t = toks[i]
+                if t.is_punct("["):
+                    depth += 1
+                elif t.is_punct("]"):
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+                elif t.kind == "EOF":
+                    return False
+                i += 1
+            if depth != 0:
+                return False
+        return i < n and toks[i].is_kw("for")
+
     def parse_trait_decl(self, index):
         kw = self.advance()  # trait
         name_tok = self.cur
         if name_tok.kind != "IDENT":
             self.error("E0202", name_tok, detail="expected trait name")
         self.advance()
-        if self.cur.is_punct("["):
-            self.error(
-                "E0366", self.cur,
-                detail="generic traits and higher-kinded trait parameters are unsupported")
+        type_params = self.parse_generic_params()
         supertraits = []
         if self.cur.is_punct(":"):
             self.advance()
             supertraits = self.parse_bound_list()
         self.expect_punct("{")
+        assoc_types = []
         methods = []
         while not self.cur.is_punct("}"):
             tok = self.cur
@@ -2253,8 +2333,26 @@ class Parser:
                 self.error("E0202", detail="expected '}'")
             if (tok.kind == "IDENT" and tok.text == "type" and
                     self.peek(1).kind == "IDENT"):
-                self.error("E0366", tok,
-                           detail="associated types are unsupported")
+                self.advance()
+                at = self.cur
+                if at.kind != "IDENT":
+                    self.error("E0202", at,
+                               detail="expected associated type name")
+                self.advance()
+                if self.cur.is_punct("["):
+                    self.error("E0419", self.cur,
+                               detail="generic associated types are unsupported")
+                if self.cur.is_punct("="):
+                    self.error(
+                        "E0419", self.cur,
+                        detail="trait associated type declarations cannot have a binding")
+                if not self.cur.is_punct(";"):
+                    self.error("E0202", detail="expected ';'")
+                self.advance()
+                if any(x.text == at.text for x in assoc_types):
+                    self.error("E0302", at, detail="duplicate associated type")
+                assoc_types.append(at)
+                continue
             m = self.parse_function_decl()
             if m.body is not None:
                 self.error("E0362", m.name_tok,
@@ -2264,23 +2362,30 @@ class Parser:
                            detail="trait methods cannot have contract clauses")
             methods.append(m)
         self.advance()  # }
-        return TraitDecl(name_tok, supertraits, methods, kw, index)
+        return TraitDecl(name_tok, supertraits, methods, kw, index,
+                         type_params=type_params, assoc_types=assoc_types)
 
     def parse_impl_decl(self, index):
         kw = self.advance()  # impl
         type_params = self.parse_generic_params()
-        trait_tok = self.cur
-        if trait_tok.kind != "IDENT":
-            self.error("E0202", trait_tok, detail="expected trait name")
-        self.advance()
-        if self.cur.is_punct("["):
-            self.error("E0366", self.cur,
-                       detail="generic trait implementations are unsupported")
-        if not self.cur.is_kw("for"):
-            self.error("E0202", detail="expected 'for'")
-        self.advance()
+        trait_tok = None
+        trait_args = []
+        is_inherent = False
+        if self.impl_has_trait_head():
+            trait_tok = self.cur
+            if trait_tok.kind != "IDENT":
+                self.error("E0202", trait_tok, detail="expected trait name")
+            self.advance()
+            if self.cur.is_punct("["):
+                trait_args = self.parse_type_args()
+            if not self.cur.is_kw("for"):
+                self.error("E0202", detail="expected 'for'")
+            self.advance()
+        else:
+            is_inherent = True
         target = self.parse_type()
         self.expect_punct("{")
+        assoc_bindings = []
         methods = []
         while not self.cur.is_punct("}"):
             tok = self.cur
@@ -2288,15 +2393,38 @@ class Parser:
                 self.error("E0202", detail="expected '}'")
             if (tok.kind == "IDENT" and tok.text == "type" and
                     self.peek(1).kind == "IDENT"):
-                self.error("E0366", tok,
-                           detail="associated types are unsupported")
+                if is_inherent:
+                    self.error("E0419", tok,
+                               detail="inherent impls cannot declare associated types")
+                self.advance()
+                at = self.cur
+                if at.kind != "IDENT":
+                    self.error("E0202", at,
+                               detail="expected associated type name")
+                self.advance()
+                if not self.cur.is_punct("="):
+                    self.error("E0419", self.cur,
+                               detail="associated type binding requires '='")
+                self.advance()
+                bty = self.parse_type()
+                if not self.cur.is_punct(";"):
+                    self.error("E0202", detail="expected ';'")
+                self.advance()
+                if any(x[0].text == at.text for x in assoc_bindings):
+                    self.error("E0302", at,
+                               detail="duplicate associated type binding")
+                assoc_bindings.append((at, bty))
+                continue
             m = self.parse_function_decl()
             if m.body is None or m.is_prototype:
-                self.error("E0365", m.name_tok,
+                self.error("E0424" if is_inherent else "E0365", m.name_tok,
                            detail="impl methods must have a body")
             methods.append(m)
         self.advance()  # }
-        return ImplDecl(trait_tok, type_params, target, methods, kw, index)
+        return ImplDecl(trait_tok, type_params, target, methods, kw, index,
+                        trait_args=trait_args,
+                        assoc_bindings=assoc_bindings,
+                        is_inherent=is_inherent)
 
     def parse_extern_decl(self):
         self.advance()  # extern
@@ -2506,6 +2634,9 @@ class Parser:
                 elif toks[i].kind == "EOF":
                     return False
                 i += 1
+        while (i + 1 < n and toks[i].is_punct("::") and
+               toks[i + 1].kind == "IDENT"):
+            i += 2
         if i + 1 >= n:
             return False
         if toks[i].kind != "IDENT" and not (
@@ -3334,6 +3465,14 @@ class Parser:
 # ---------------------------------------------------------------------------
 
 
+def _freeze_type(t):
+    if isinstance(t, list):
+        return tuple(_freeze_type(x) for x in t)
+    if isinstance(t, tuple):
+        return tuple(_freeze_type(x) for x in t)
+    return t
+
+
 def tpat_deref(pat, bindings):
     while (pat is not None and pat[0] == "var" and not pat[2] and
            pat[1] in bindings):
@@ -3607,6 +3746,10 @@ class Sema:
         self.func_templates = {}
         self.func_instances = {}
         self.tbind = []
+        self.tbind_gp = []
+        self.cur_trait = None
+        self.cur_impl = None
+        self.assoc_depth = 0
         self.pending_fns = []
         self.next_inst = 0
         self.inst_depth = 0
@@ -4263,6 +4406,7 @@ class Sema:
         self.inst_depth += 1
         self.tbind.append({gp.name: arg for gp, arg in
                            zip(tmpl.type_params, args)})
+        self.tbind_gp.append({gp.name: gp for gp in tmpl.type_params})
         try:
             try:
                 if kind == "struct":
@@ -4295,6 +4439,7 @@ class Sema:
                                               detail="drop types cannot be stored in aggregates")
             finally:
                 self.tbind.pop()
+                self.tbind_gp.pop()
         finally:
             self.inst_depth -= 1
             self.cur_module = saved_module
@@ -4309,6 +4454,9 @@ class Sema:
             elem_tr = TypeRef(False, False, tr.is_builtin, tr.name,
                               tr.token, tr.token, type_args=tr.type_args,
                               array_len=tr.array_len)
+            elem_tr.is_projection = tr.is_projection
+            elem_tr.proj_tok = tr.proj_tok
+            elem_tr.proj_name = tr.proj_name
             elem = self.resolve_type_ref(elem_tr, False, False, False)
             if elem == "void":
                 self.fail_tok("E0319", tr.token)
@@ -4321,6 +4469,9 @@ class Sema:
             elem_tr = TypeRef(False, False, tr.is_builtin, tr.name,
                               tr.token, tr.token, type_args=tr.type_args,
                               array_len=tr.array_len)
+            elem_tr.is_projection = tr.is_projection
+            elem_tr.proj_tok = tr.proj_tok
+            elem_tr.proj_name = tr.proj_name
             elem = self.resolve_type_ref(elem_tr, False, False, False)
             if elem == "void":
                 self.fail_tok("E0319", tr.token)
@@ -4335,8 +4486,9 @@ class Sema:
                 detail="fn types are only allowed as parameters of generic functions")
         if tr.is_ref and not allow_ref:
             self.fail_tok("E0327", tr.start_tok)
-        bound = self.tbind[-1] if self.tbind else {}
-        if tr.is_builtin:
+        if tr.is_projection:
+            base = self.resolve_projection(tr)
+        elif tr.is_builtin:
             base = tr.name
             if tr.type_args:
                 if tr.name not in ("chan", "mutex", "atomic"):
@@ -4358,11 +4510,36 @@ class Sema:
                 base = make_handle_type(tr.name, payload)
             elif base == "void" and not allow_void:
                 self.fail_tok("E0319", tr.token)
-        elif tr.name in bound and not tr.type_args:
-            base = bound[tr.name]
-        elif tr.name in bound and tr.type_args:
-            self.fail_tok("E0366", tr.token,
-                          detail="higher-kinded type parameters are unsupported")
+        elif self.bind_lookup(tr.name)[0] is not None:
+            val, gp = self.bind_lookup(tr.name)
+            if gp is not None and gp.kind_arity > 0:
+                if len(tr.type_args) != gp.kind_arity:
+                    self.fail_tok("E0422", tr.token,
+                                  detail="type constructor arity mismatch")
+                if not (isinstance(val, tuple) and val and
+                        val[0] == "ctor" and val[2] == gp.kind_arity):
+                    self.fail_tok("E0422", tr.token,
+                                  detail="invalid higher-kinded type parameter binding")
+                tmpl = self.type_templates.get(val[1])
+                arg_types = []
+                for ai, a in enumerate(tr.type_args):
+                    exp = (tmpl.type_params[ai]
+                           if tmpl is not None and ai < len(tmpl.type_params)
+                           else GenericParam("_", a.token))
+                    arg_types.append(self.resolve_type_arg(a, exp, False,
+                                                           a.start_tok))
+                if tmpl is not None:
+                    self.check_generic_bounds(tmpl.type_params, arg_types,
+                                              tr.type_args, tr.token)
+                    base = self.instantiate_type(val[1], arg_types, tr.token)
+                else:
+                    self.fail_tok("E0422", tr.token,
+                                  detail="invalid type constructor")
+            else:
+                if tr.type_args:
+                    self.fail_tok("E0422", tr.token,
+                                  detail="type parameter does not accept type arguments")
+                base = val
         elif tr.name in self.traits:
             self.require_visible_decl(self.traits[tr.name], tr.token)
             self.fail_tok(
@@ -4384,8 +4561,9 @@ class Sema:
             if len(tr.type_args) != len(tmpl.type_params):
                 self.fail_tok("E0342", tr.token)
             arg_types = []
-            for a in tr.type_args:
-                arg_types.append(self.resolve_type_ref(a, allow_ref, False, False))
+            for ai, a in enumerate(tr.type_args):
+                arg_types.append(self.resolve_type_arg(
+                    a, tmpl.type_params[ai], allow_ref, a.start_tok))
             self.check_generic_bounds(tmpl.type_params, arg_types,
                                       tr.type_args, tr.token)
             base = self.instantiate_type(tr.name, arg_types, tr.token)
@@ -4484,9 +4662,11 @@ class Sema:
         inst.type_params = []
         inst.bindings = {gp.name: arg for gp, arg in
                          zip(tmpl.type_params, type_args)}
+        inst.bind_gps = list(tmpl.type_params)
         self.func_instances[key] = inst
         self.funcs[inst_name] = inst
         self.tbind.append(inst.bindings)
+        self.tbind_gp.append({gp.name: gp for gp in tmpl.type_params})
         try:
             self.resolve_type_ref(inst.ret_type, True, True, False)
             seen = set()
@@ -4517,6 +4697,7 @@ class Sema:
             inst.resolved_ret = inst.ret_type.resolved
         finally:
             self.tbind.pop()
+            self.tbind_gp.pop()
             self.cur_module = saved_module
         self.pending_fns.append(inst)
         return inst
@@ -4526,8 +4707,8 @@ class Sema:
         if tok.text in tparams and not type_args:
             tid = tparams[tok.text]
         elif tok.text in tparams and type_args:
-            self.fail_tok("E0366", tok,
-                          detail="higher-kinded type parameters are unsupported")
+            self.fail_tok("E0422", tok,
+                          detail="type parameter does not accept type arguments")
         elif tok.text in self.traits:
             self.fail_tok(
                 "E0366", tok,
@@ -4540,8 +4721,9 @@ class Sema:
             if len(type_args) != len(tmpl.type_params):
                 self.fail_tok("E0342", err_tok)
             arg_types = []
-            for a in type_args:
-                arg_types.append(self.resolve_type_ref(a, True, False, False))
+            for ai, a in enumerate(type_args):
+                arg_types.append(self.resolve_type_arg(
+                    a, tmpl.type_params[ai], True, a.start_tok))
             self.check_generic_bounds(tmpl.type_params, arg_types,
                                       type_args, err_tok)
             tid = self.instantiate_type(tok.text, arg_types, err_tok)
@@ -4623,6 +4805,10 @@ class Sema:
         return (None, None)
 
     def validate_proto_typeref(self, tr, tparams, allow_ref):
+        if tr.is_projection:
+            self.validate_typeref_semantics(tr, False, tparams, None,
+                                            allow_ref, False)
+            return
         if tr.is_ref and not allow_ref:
             self.fail_tok("E0327", tr.start_tok)
         if tr.is_ref and tr.array_len:
@@ -4635,8 +4821,15 @@ class Sema:
             base_kind = tr.name
         elif any(gp.name == tr.name for gp in tparams):
             base_is_tp = True
-            if tr.type_args:
-                self.fail_tok("E0342", tr.token)
+            gp = next(gp for gp in tparams if gp.name == tr.name)
+            if gp.kind_arity > 0:
+                if len(tr.type_args) != gp.kind_arity:
+                    self.fail_tok("E0422", tr.token,
+                                  detail="type constructor arity mismatch")
+                for a in tr.type_args:
+                    self.validate_proto_typeref(a, tparams, False)
+            elif tr.type_args:
+                self.fail_tok("E0422", tr.token)
         elif tr.name == "Thread":
             base_kind = "Thread"
             if tr.type_args:
@@ -4650,7 +4843,22 @@ class Sema:
             if len(tr.type_args) != len(tmpl.type_params):
                 self.fail_tok("E0342", tr.token)
             base_kind = "struct"
-            for a in tr.type_args:
+            for ai, a in enumerate(tr.type_args):
+                gp = tmpl.type_params[ai]
+                if gp.kind_arity > 0:
+                    if (not a.is_builtin and not a.is_ref and not
+                            a.array_len and not a.type_args and
+                            not a.is_projection):
+                        val, bgp = self.bind_lookup(a.name)
+                        if val is not None:
+                            if bgp is None or bgp.kind_arity != gp.kind_arity:
+                                self.fail_tok("E0422", a.token)
+                            continue
+                        at = self.type_templates.get(a.name)
+                        if at is not None and len(at.type_params) == gp.kind_arity:
+                            continue
+                    self.fail_tok("E0422", a.token,
+                                  detail="higher-kinded type argument must be a type constructor")
                 self.validate_proto_typeref(a, tparams, False)
         elif tr.name in self.types:
             if tr.type_args:
@@ -4675,6 +4883,8 @@ class Sema:
     def typeref_alpha_equal(self, a, b, atp, btp):
         if (a.is_ref != b.is_ref or a.ref_mut != b.ref_mut or
                 a.is_builtin != b.is_builtin or
+                a.is_projection != b.is_projection or
+                (a.is_projection and a.proj_name != b.proj_name) or
                 (a.array_len != 0) != (b.array_len != 0) or
                 (a.array_len != 0 and a.array_len != b.array_len)):
             return False
@@ -5049,31 +5259,128 @@ class Sema:
             return False
         if from_td.name_tok.text == want_name:
             return True
-        for st_name, _st_tok in from_td.supertraits:
+        for st_name, _st_tok, _st_args in from_td.supertraits:
             st = self.traits.get(st_name)
             if st is not None and self.trait_implies(st, want_name,
                                                      depth + 1):
                 return True
         return False
 
+    def trait_assoc_direct(self, td, name):
+        if td is None:
+            return False
+        return any(t.text == name for t in td.assoc_types)
+
+    def trait_find_assoc(self, td, name, depth=0):
+        if td is None or depth > 64:
+            return False
+        if self.trait_assoc_direct(td, name):
+            return True
+        for st_name, _st_tok, _st_args in td.supertraits:
+            st = self.traits.get(st_name)
+            if st is not None and self.trait_find_assoc(st, name, depth + 1):
+                return True
+        return False
+
+    def trait_declaring_assoc(self, td, name, depth=0):
+        if td is None or depth > 64:
+            return None
+        if self.trait_assoc_direct(td, name):
+            return td
+        for st_name, _st_tok, _st_args in td.supertraits:
+            st = self.traits.get(st_name)
+            found = self.trait_declaring_assoc(st, name, depth + 1)
+            if found is not None:
+                return found
+        return None
+
     def generic_param_index(self, params, name):
+        if params is None:
+            return -1
         for i, gp in enumerate(params):
             if gp.name == name:
                 return i
         return -1
 
-    def validate_generic_param_bounds(self, params):
+    def lookup_gp(self, p1, p2, name):
+        p1 = p1 if p1 is not None else []
+        p2 = p2 if p2 is not None else []
+        idx = self.generic_param_index(p1, name)
+        if idx >= 0:
+            return p1[idx]
+        idx = self.generic_param_index(p2, name)
+        if idx >= 0:
+            return p2[idx]
+        return None
+
+    def bind_lookup(self, name):
+        for i in range(len(self.tbind) - 1, -1, -1):
+            if name in self.tbind[i]:
+                gp = self.tbind_gp[i].get(name) if i < len(self.tbind_gp) else None
+                return self.tbind[i][name], gp
+        return None, None
+
+    def push_bind_dict(self, bindings, params):
+        self.tbind.append(dict(bindings))
+        self.tbind_gp.append({gp.name: gp for gp in (params or [])})
+
+    def pop_bind(self):
+        self.tbind.pop()
+        self.tbind_gp.pop()
+
+    def validate_generic_param_bounds(self, params, outer=None,
+                                      allow_self=False):
         for gp in params:
+            if gp.kind_arity > 0 and gp.bounds:
+                self.fail_tok(
+                    "E0422", gp.bounds[0][1],
+                    detail="bounds on higher-kinded type parameters are unsupported")
             seen = set()
-            for bname, btok in gp.bounds:
-                if bname not in self.traits:
+            for bname, btok, bargs in gp.bounds:
+                td = self.traits.get(bname)
+                if td is None:
                     self.fail_tok("E0362", btok,
                                   detail="unknown trait in bound")
-                self.require_visible_decl(self.traits[bname], btok)
+                self.require_visible_decl(td, btok)
+                if len(bargs) != len(td.type_params):
+                    self.fail_tok("E0421", btok,
+                                  detail="wrong number of trait arguments")
+                for ai, arg in enumerate(bargs):
+                    self.validate_typeref_with_kind(
+                        arg, td.type_params[ai], allow_self, params, outer)
                 if bname in seen:
                     self.fail_tok("E0362", btok,
                                   detail="duplicate trait bound")
                 seen.add(bname)
+
+    def validate_typeref_with_kind(self, tr, expected, allow_self, p1, p2):
+        if expected is not None and expected.kind_arity > 0:
+            if (tr.is_ref or tr.array_len or tr.is_ptr or tr.is_slice or
+                    tr.is_projection):
+                self.fail_tok(
+                    "E0422", tr.start_tok,
+                    detail="higher-kinded type argument must be a type constructor")
+            if tr.is_builtin or tr.type_args:
+                self.fail_tok(
+                    "E0422", tr.token,
+                    detail="higher-kinded type argument must be a type constructor")
+            gp = self.lookup_gp(p1, p2, tr.name)
+            if gp is not None:
+                if gp.kind_arity != expected.kind_arity:
+                    self.fail_tok("E0422", tr.token,
+                                  detail="type constructor kind mismatch")
+                return
+            tmpl = self.type_templates.get(tr.name)
+            if tmpl is not None:
+                if len(tmpl.type_params) != expected.kind_arity:
+                    self.fail_tok("E0422", tr.token,
+                                  detail="type constructor arity mismatch")
+                self.require_visible_decl(tmpl, tr.token)
+                return
+            self.fail_tok(
+                "E0422", tr.token,
+                detail="higher-kinded type argument must be a type constructor")
+        self.validate_typeref_semantics(tr, allow_self, p1, p2, False, False)
 
     def validate_typeref_semantics(self, tr, allow_self, p1, p2,
                                    allow_ref, allow_void):
@@ -5085,17 +5392,86 @@ class Sema:
             if tr.array_len:
                 self.fail_tok("E0343", tr.start_tok,
                               detail="arrays cannot be the base of a reference type")
-        if not tr.is_builtin:
+        if tr.is_projection:
+            if not tr.is_builtin:
+                nm = tr.name
+                if allow_self and nm == "Self":
+                    if tr.type_args:
+                        self.fail_tok("E0422", tr.token,
+                                      detail="Self cannot take type arguments")
+                    if (self.cur_trait is not None and
+                            not self.trait_find_assoc(self.cur_trait,
+                                                      tr.proj_name)):
+                        self.fail_tok("E0420", tr.proj_tok,
+                                      detail="unknown associated type")
+                    if self.cur_trait is None and self.cur_impl is not None:
+                        td = self.cur_impl.resolved_trait
+                        if (self.cur_impl.is_inherent or td is None or
+                                not self.trait_find_assoc(td, tr.proj_name)):
+                            self.fail_tok("E0420", tr.proj_tok,
+                                          detail="unknown associated type")
+                else:
+                    gp = self.lookup_gp(p1, p2, nm)
+                    if gp is not None:
+                        if gp.kind_arity > 0:
+                            if len(tr.type_args) != gp.kind_arity:
+                                self.fail_tok(
+                                    "E0422", tr.token,
+                                    detail="invalid higher-kinded type application")
+                        elif tr.type_args:
+                            self.fail_tok(
+                                "E0422", tr.token,
+                                detail="type parameter does not accept type arguments")
+                        found = False
+                        for bname, _btok, _bargs in gp.bounds:
+                            bd = self.traits.get(bname)
+                            if (bd is not None and
+                                    self.trait_find_assoc(bd, tr.proj_name)):
+                                found = True
+                                break
+                        if not found:
+                            self.fail_tok("E0420", tr.proj_tok,
+                                          detail="unknown associated type")
+                        for a in tr.type_args:
+                            self.validate_typeref_semantics(
+                                a, allow_self, p1, p2, False, False)
+                    elif nm in self.traits:
+                        self.fail_tok("E0420", tr.proj_tok,
+                                      detail="trait projections are unsupported")
+                    elif nm in ("Thread", "buf"):
+                        self.fail_tok("E0420", tr.proj_tok,
+                                      detail="unknown associated type")
+                    else:
+                        b = copy.copy(tr)
+                        b.is_projection = False
+                        b.is_ref = False
+                        b.array_len = 0
+                        b.is_ptr = False
+                        b.is_slice = False
+                        self.validate_typeref_semantics(
+                            b, allow_self, p1, p2, False, False)
+            elif tr.name == "void" and not allow_void:
+                self.fail_tok("E0319", tr.token)
+        elif not tr.is_builtin:
             nm = tr.name
+            gp = self.lookup_gp(p1, p2, nm)
             if allow_self and nm == "Self":
                 if tr.type_args:
-                    self.fail_tok("E0366", tr.token,
+                    self.fail_tok("E0422", tr.token,
                                   detail="Self cannot take type arguments")
-            elif (self.generic_param_index(p1, nm) >= 0 or
-                  self.generic_param_index(p2, nm) >= 0):
-                if tr.type_args:
-                    self.fail_tok("E0366", tr.token,
-                                  detail="higher-kinded type parameters are unsupported")
+            elif gp is not None:
+                if gp.kind_arity > 0:
+                    if len(tr.type_args) != gp.kind_arity:
+                        self.fail_tok(
+                            "E0422", tr.token,
+                            detail="invalid higher-kinded type application")
+                    for a in tr.type_args:
+                        self.validate_typeref_semantics(
+                            a, allow_self, p1, p2, False, False)
+                elif tr.type_args:
+                    self.fail_tok(
+                        "E0422", tr.token,
+                        detail="type parameter does not accept type arguments")
             elif nm in ("Thread", "buf"):
                 if tr.type_args:
                     self.fail_tok("E0342", tr.token)
@@ -5109,9 +5485,9 @@ class Sema:
                 self.require_visible_decl(tmpl, tr.token)
                 if len(tr.type_args) != len(tmpl.type_params):
                     self.fail_tok("E0342", tr.token)
-                for a in tr.type_args:
-                    self.validate_typeref_semantics(
-                        a, allow_self, p1, p2, False, False)
+                for ai, a in enumerate(tr.type_args):
+                    self.validate_typeref_with_kind(
+                        a, tmpl.type_params[ai], allow_self, p1, p2)
             elif nm in self.types:
                 if nm in self.structs:
                     self.require_visible_decl(self.structs[nm], tr.token)
@@ -5124,10 +5500,13 @@ class Sema:
         elif tr.name == "void" and not allow_void:
             self.fail_tok("E0319", tr.token)
         if tr.array_len:
-            if not tr.is_builtin:
+            if tr.is_projection:
+                pass
+            elif not tr.is_builtin:
+                gp = self.lookup_gp(p1, p2, tr.name)
                 if not ((allow_self and tr.name == "Self") or
-                        self.generic_param_index(p1, tr.name) >= 0 or
-                        self.generic_param_index(p2, tr.name) >= 0):
+                        (gp is not None and not
+                         (gp.kind_arity > 0 and not tr.type_args))):
                     self.fail_tok("E0343", tr.token,
                                   detail="array element type must be Copy scalar or str")
             elif tr.name == "void":
@@ -5170,22 +5549,83 @@ class Sema:
             base = ("array", tr.array_len, base)
         return base
 
+    def resolve_bound_args_current(self, bound, tok):
+        bname, _btok, bargs = bound
+        td = self.traits.get(bname)
+        if td is None:
+            self.fail_tok("E0362", tok, detail="unknown trait")
+        if len(bargs) != len(td.type_params):
+            self.fail_tok("E0421", tok,
+                          detail="wrong number of trait arguments")
+        out = []
+        for i, a in enumerate(bargs):
+            out.append(self.resolve_type_arg(a, td.type_params[i], False,
+                                             a.start_tok))
+        return out
+
+    def resolve_type_arg(self, tr, gp, allow_ref, tok):
+        if gp is not None and gp.kind_arity > 0:
+            if (tr.is_ref or tr.is_slice or tr.is_ptr or tr.array_len or
+                    tr.is_projection or tr.is_builtin or tr.type_args):
+                self.fail_tok(
+                    "E0422", tr.start_tok,
+                    detail="higher-kinded type argument must be a type constructor")
+            val, bgp = self.bind_lookup(tr.name)
+            if val is not None:
+                if (bgp is None or bgp.kind_arity != gp.kind_arity or
+                        not (isinstance(val, tuple) and
+                             val[0] == "ctor" and val[2] == gp.kind_arity)):
+                    self.fail_tok("E0422", tr.token,
+                                  detail="type constructor kind mismatch")
+                return val
+            tmpl = self.type_templates.get(tr.name)
+            if tmpl is not None:
+                self.require_visible_decl(tmpl, tr.token)
+                if len(tmpl.type_params) != gp.kind_arity:
+                    self.fail_tok("E0422", tr.token,
+                                  detail="type constructor arity mismatch")
+                return ("ctor", tr.name, len(tmpl.type_params))
+            if tr.name in self.traits:
+                self.fail_tok("E0366", tr.token,
+                              detail="traits cannot be used as type constructors")
+            self.fail_tok(
+                "E0422", tr.token,
+                detail="higher-kinded type argument must be a type constructor")
+        tmp = copy.copy(tr)
+        tmp.resolved = None
+        ty = self.resolve_type_ref(tmp, allow_ref, False, False)
+        if isinstance(ty, tuple) and ty and ty[0] == "ctor":
+            self.fail_tok("E0422", tr.token,
+                          detail="type constructor requires type arguments")
+        return ty
+
     def check_generic_bounds(self, params, arg_types, type_refs, err_tok):
         if not params:
             return
-        for i, gp in enumerate(params):
-            if i >= len(arg_types):
-                break
-            for bname, _btok in gp.bounds:
-                if type_refs is not None and i < len(type_refs):
-                    tok = type_refs[i].start_tok
-                else:
-                    tok = err_tok
-                self.require_trait_impl(arg_types[i], bname, tok)
+        self.push_bind_dict({gp.name: arg for gp, arg in
+                             zip(params, arg_types)}, params)
+        try:
+            for i, gp in enumerate(params):
+                if i >= len(arg_types):
+                    break
+                for bound in gp.bounds:
+                    bname = bound[0]
+                    if type_refs is not None and i < len(type_refs):
+                        tok = type_refs[i].start_tok
+                    else:
+                        tok = err_tok
+                    bargs = self.resolve_bound_args_current(bound, tok)
+                    self.require_trait_impl(arg_types[i], bname, tok,
+                                            trait_args=bargs)
+        finally:
+            self.pop_bind()
 
-    def require_trait_impl(self, ty, trait_name, tok, emit=True, solve=None):
+    def require_trait_impl(self, ty, trait_name, tok, emit=True, solve=None,
+                           trait_args=None):
         if solve is None:
             solve = []
+        if trait_args is None:
+            trait_args = []
         if len(solve) >= 64:
             if emit:
                 self.fail_tok("E0367", tok,
@@ -5196,22 +5636,43 @@ class Sema:
             if emit:
                 self.fail_tok("E0362", tok, detail="unknown trait")
             return False
-        for t, typ in solve:
-            if t == trait_name and typ == ty:
-                if emit:
-                    self.fail_tok("E0367", tok,
-                                  detail="recursive trait constraint")
-                return False
-        solve.append((trait_name, ty))
+        if len(td.type_params) != len(trait_args):
+            if emit:
+                self.fail_tok("E0421", tok,
+                              detail="wrong number of trait arguments")
+            return False
+        key = (trait_name, ty, tuple(trait_args))
+        if key in solve:
+            if emit:
+                self.fail_tok("E0367", tok,
+                              detail="recursive trait constraint")
+            return False
+        solve.append(key)
         try:
+            if td.type_params:
+                self.push_bind_dict(
+                    {gp.name: trait_args[i]
+                     for i, gp in enumerate(td.type_params)},
+                    td.type_params)
+                try:
+                    for i, gp in enumerate(td.type_params):
+                        for bound in gp.bounds:
+                            bargs = self.resolve_bound_args_current(bound, tok)
+                            self.require_trait_impl(
+                                trait_args[i], bound[0], tok, emit, solve,
+                                bargs)
+                finally:
+                    self.pop_bind()
             nmatch = 0
             for impl in self.impls:
-                if impl.resolved_trait is not td:
+                if impl.is_inherent or impl.resolved_trait is not td:
                     continue
                 if not self.decl_visible(impl):
                     continue
                 bindings = {}
                 if not self.match_impl_target(impl, ty, bindings):
+                    continue
+                if not self.impl_trait_args_match(impl, bindings, trait_args):
                     continue
                 if not self.impl_bounds_hold(impl, bindings, tok, False,
                                              solve):
@@ -5227,26 +5688,75 @@ class Sema:
                     self.fail_tok("E0364", tok,
                                   detail="ambiguous trait implementation")
                 return False
-            for st_name, _st_tok in td.supertraits:
-                if not self.require_trait_impl(ty, st_name, tok, emit,
-                                               solve):
-                    return False
+            if td.supertraits:
+                if td.type_params:
+                    self.push_bind_dict(
+                        {gp.name: trait_args[i]
+                         for i, gp in enumerate(td.type_params)},
+                        td.type_params)
+                try:
+                    for st_name, _st_tok, _st_args in td.supertraits:
+                        sb = self.supertrait_bound(td, st_name)
+                        sargs = self.resolve_bound_args_current(sb, tok)
+                        if not self.require_trait_impl(
+                                ty, st_name, tok, emit, solve, sargs):
+                            return False
+                finally:
+                    if td.type_params:
+                        self.pop_bind()
             return True
         finally:
             solve.pop()
 
-    def impl_bounds_hold(self, impl, bindings, tok, emit, solve):
-        for gp in impl.type_params:
-            for bname, _btok in gp.bounds:
-                if not self.require_trait_impl(bindings[gp.name], bname, tok,
-                                               emit, solve):
+    def supertrait_bound(self, td, st_name):
+        for st in td.supertraits:
+            if st[0] == st_name:
+                return st
+        return (st_name, td.name_tok, [])
+
+    def impl_trait_args_match(self, impl, bindings, req_args):
+        td = impl.resolved_trait
+        if td is None or len(td.type_params) != len(req_args):
+            return False
+        if len(impl.trait_args) != len(req_args):
+            return False
+        if not req_args:
+            return True
+        if impl.type_params:
+            self.push_bind_dict(bindings, impl.type_params)
+        try:
+            for i, a in enumerate(impl.trait_args):
+                got = self.resolve_type_arg(a, td.type_params[i], False,
+                                            a.start_tok)
+                if got != req_args[i]:
                     return False
+        finally:
+            if impl.type_params:
+                self.pop_bind()
         return True
+
+    def impl_bounds_hold(self, impl, bindings, tok, emit, solve):
+        if impl.type_params:
+            self.push_bind_dict(bindings, impl.type_params)
+        try:
+            for gp in impl.type_params:
+                for bound in gp.bounds:
+                    bargs = self.resolve_bound_args_current(bound, tok)
+                    if not self.require_trait_impl(bindings[gp.name],
+                                                   bound[0], tok, emit,
+                                                   solve, bargs):
+                        return False
+            return True
+        finally:
+            if impl.type_params:
+                self.pop_bind()
 
     def match_impl_target(self, impl, ty, bindings):
         impl_names = {gp.name for gp in impl.type_params}
 
         def match(tr, concrete):
+            if tr.is_projection:
+                return False
             if tr.is_ref:
                 if not (isinstance(concrete, tuple) and
                         concrete[0] in ("&", "&mut")):
@@ -5280,6 +5790,9 @@ class Sema:
                 tmpl = self.type_templates[nm]
                 if len(tr.type_args) != len(tmpl.type_params):
                     return False
+                if not tr.type_args and isinstance(concrete, tuple) and \
+                        concrete and concrete[0] == "ctor":
+                    return concrete[1] == nm
                 if not (isinstance(concrete, tuple) and
                         concrete[0] in ("struct", "enum")):
                     return False
@@ -5300,6 +5813,8 @@ class Sema:
         return all(gp.name in bindings for gp in impl.type_params)
 
     def impl_targets_overlap(self, a, b):
+        if a.resolved_trait is not b.resolved_trait:
+            return False
         ma = {gp.name: i for i, gp in enumerate(a.type_params)}
         mb = {gp.name: len(a.type_params) + i
               for i, gp in enumerate(b.type_params)}
@@ -5307,69 +5822,224 @@ class Sema:
         pb = self.build_tpat(b.target, False, None, mb, False)
         if pa is None or pb is None:
             return False
-        return tpat_unify(pa, pb, {})
+        bindings = {}
+        if not tpat_unify(pa, pb, bindings):
+            return False
+        td = a.resolved_trait
+        nargs = len(td.type_params) if td is not None else 0
+        if len(a.trait_args) != nargs or len(b.trait_args) != nargs:
+            return False
+        for i in range(nargs):
+            ta = self.build_tpat(a.trait_args[i], False, None, ma, False)
+            tb = self.build_tpat(b.trait_args[i], False, None, mb, False)
+            if ta is None or tb is None:
+                return False
+            if not tpat_unify(ta, tb, bindings):
+                return False
+        return True
 
-    def bound_lists_equal(self, a, b):
-        an = [n for n, _t in a.bounds]
-        bn = [n for n, _t in b.bounds]
-        return sorted(an) == sorted(bn)
+    def typeref_shape_equal(self, a, b):
+        if (a.is_ref != b.is_ref or a.ref_mut != b.ref_mut or
+                a.is_slice != b.is_slice or a.is_ptr != b.is_ptr or
+                a.ptr_mut != b.ptr_mut or a.array_len != b.array_len or
+                a.is_builtin != b.is_builtin or a.name != b.name or
+                a.is_projection != b.is_projection or
+                a.proj_name != b.proj_name or
+                len(a.type_args) != len(b.type_args)):
+            return False
+        return all(self.typeref_shape_equal(x, y)
+                   for x, y in zip(a.type_args, b.type_args))
+
+    def subst_impl_typeref(self, impl, tr, trait_params, depth=0):
+        if depth > 32:
+            return None
+        out = copy.copy(tr)
+        out.resolved = None
+        out.type_args = []
+        out.fn_params = []
+        out.fn_ret = None
+        if tr.is_projection:
+            if (not tr.is_builtin and tr.name == "Self"):
+                for at, bty in impl.assoc_bindings:
+                    if at.text == tr.proj_name:
+                        return self.subst_impl_typeref(
+                            impl, bty, trait_params, depth + 1)
+                td = impl.resolved_trait
+                dt = self.trait_declaring_assoc(td, tr.proj_name)
+                if dt is not None and dt is not td:
+                    for cand in self.impls:
+                        if cand.is_inherent:
+                            continue
+                        ct = (cand.resolved_trait
+                              if cand.resolved_trait is not None
+                              else self.traits.get(cand.trait_tok.text))
+                        if ct is not dt:
+                            continue
+                        for at, bty in cand.assoc_bindings:
+                            if at.text == tr.proj_name:
+                                if self.typeref_shape_equal(cand.target,
+                                                            impl.target):
+                                    return self.subst_impl_typeref(
+                                        cand, bty, None, depth + 1)
+                return None
+            if tr.type_args:
+                out.type_args = []
+                for a in tr.type_args:
+                    sub = self.subst_impl_typeref(impl, a, trait_params,
+                                                  depth + 1)
+                    if sub is None:
+                        return None
+                    out.type_args.append(sub)
+            return out
+        if not tr.is_builtin:
+            if tr.name == "Self" and not tr.type_args:
+                return self.subst_impl_typeref(impl, impl.target, None,
+                                               depth + 1)
+            if trait_params is not None:
+                for i, gp in enumerate(trait_params):
+                    if gp.name == tr.name:
+                        if i >= len(impl.trait_args):
+                            return None
+                        base = self.subst_impl_typeref(
+                            impl, impl.trait_args[i], None, depth + 1)
+                        if base is None:
+                            return None
+                        if not tr.type_args:
+                            return base
+                        if (base.is_builtin or base.is_projection or
+                                base.type_args):
+                            return None
+                        out2 = copy.copy(base)
+                        out2.type_args = []
+                        for a in tr.type_args:
+                            sub = self.subst_impl_typeref(
+                                impl, a, trait_params, depth + 1)
+                            if sub is None:
+                                return None
+                            out2.type_args.append(sub)
+                        return out2
+        if tr.type_args:
+            for a in tr.type_args:
+                sub = self.subst_impl_typeref(impl, a, trait_params,
+                                              depth + 1)
+                if sub is None:
+                    return None
+                out.type_args.append(sub)
+        return out
+
+    def bounds_match_subst(self, impl, trait_params, a, b):
+        if len(a.bounds) != len(b.bounds):
+            return False
+        for bname, _t, bargs in a.bounds:
+            found = None
+            for ob in b.bounds:
+                if ob[0] == bname:
+                    found = ob
+                    break
+            if found is None:
+                return False
+            if len(bargs) != len(found[2]):
+                return False
+            for x, y in zip(bargs, found[2]):
+                sub = self.subst_impl_typeref(impl, x, trait_params)
+                if sub is None or not self.typeref_shape_equal(sub, y):
+                    return False
+        return True
 
     def impl_method_signature_matches(self, impl, tm, m):
         if (len(tm.params) != len(m.params) or
                 len(tm.type_params) != len(m.type_params)):
             return False
+        td = impl.resolved_trait
         for i in range(len(tm.type_params)):
-            if not self.bound_lists_equal(tm.type_params[i],
-                                          m.type_params[i]):
+            if (tm.type_params[i].kind_arity !=
+                    m.type_params[i].kind_arity):
+                return False
+            if not self.bounds_match_subst(
+                    impl, td.type_params if td is not None else None,
+                    tm.type_params[i], m.type_params[i]):
                 return False
         impl_map = {gp.name: i for i, gp in enumerate(impl.type_params)}
-        self_pat = self.build_tpat(impl.target, False, None, impl_map, False)
-        if self_pat is None:
-            return False
         map_t = dict(impl_map)
         for i, gp in enumerate(tm.type_params):
             map_t[gp.name] = len(impl.type_params) + i
         map_i = dict(impl_map)
         for i, gp in enumerate(m.type_params):
             map_i[gp.name] = len(impl.type_params) + i
-        tr_t = self.build_tpat(tm.ret_type, True, self_pat, map_t, False)
-        tr_i = self.build_tpat(m.ret_type, True, self_pat, map_i, False)
-        if not tpat_equal(tr_t, tr_i):
+        sub_t = self.subst_impl_typeref(
+            impl, tm.ret_type, td.type_params if td is not None else None)
+        sub_i = self.subst_impl_typeref(impl, m.ret_type, None)
+        if sub_t is None or sub_i is None:
+            return False
+        if not tpat_equal(self.build_tpat(sub_t, False, None, map_t, False),
+                          self.build_tpat(sub_i, False, None, map_i, False)):
             return False
         for pt, pi in zip(tm.params, m.params):
-            a = self.build_tpat(pt.type_ref, True, self_pat, map_t, False)
-            b = self.build_tpat(pi.type_ref, True, self_pat, map_i, False)
+            st = self.subst_impl_typeref(
+                impl, pt.type_ref, td.type_params if td is not None else None)
+            si = self.subst_impl_typeref(impl, pi.type_ref, None)
+            if st is None or si is None:
+                return False
+            a = self.build_tpat(st, False, None, map_t, False)
+            b = self.build_tpat(si, False, None, map_i, False)
             if not tpat_equal(a, b):
                 return False
         return True
 
-    def symbolic_satisfies_trait(self, outer, arg, trait_name, tok, depth):
-        want = self.traits.get(trait_name)
+    def symbolic_satisfies_trait(self, outer, arg, bound, tok, depth):
+        bname, _btok, bargs_refs = bound
+        want = self.traits.get(bname)
         if want is None:
             self.fail_tok("E0362", tok, detail="unknown trait")
+        if len(bargs_refs) != len(want.type_params):
+            self.fail_tok("E0421", tok,
+                          detail="wrong number of trait arguments")
         if depth > 32:
             self.fail_tok("E0367", tok, detail="recursive trait constraint")
         outer_map = {gp.name: i for i, gp in enumerate(outer.type_params)}
         if (not arg.is_builtin and not arg.is_ref and not arg.array_len and
-                not arg.type_args and arg.name in outer_map):
+                not arg.type_args and not arg.is_projection and
+                arg.name in outer_map):
             gp = outer.type_params[outer_map[arg.name]]
-            for bname, _btok in gp.bounds:
-                have = self.traits.get(bname)
-                if have is not None and self.trait_implies(have, trait_name):
-                    return
+            for ob in gp.bounds:
+                have = self.traits.get(ob[0])
+                if have is not None and self.trait_implies(have, bname):
+                    if len(want.type_params) == 0:
+                        return
+                    if len(ob[2]) == len(want.type_params) and all(
+                            self.typeref_shape_equal(x, y)
+                            for x, y in zip(ob[2], bargs_refs)):
+                        return
             self.fail_tok("E0363", arg.token,
                           detail="type parameter bound does not imply required trait")
-        probe = self.build_tpat(arg, False, None, outer_map, True)
-        if probe is None:
-            return
-        if not tpat_has_rigid_var(probe):
+        mentions_outer = self.typeref_mentions_outer(arg, outer.type_params) or \
+            any(self.typeref_mentions_outer(x, outer.type_params)
+                for x in bargs_refs)
+        if not mentions_outer:
             tmp = copy.copy(arg)
             tmp.resolved = None
             tt = self.resolve_type_ref(tmp, False, False, False)
-            self.require_trait_impl(tt, trait_name, arg.start_tok)
+            bargs = [self.resolve_type_arg(x, want.type_params[i], False,
+                                           x.start_tok)
+                     for i, x in enumerate(bargs_refs)]
+            self.require_trait_impl(tt, bname, arg.start_tok,
+                                    trait_args=bargs)
             return
+        probe = self.build_tpat(arg, False, None, outer_map, True)
+        if probe is None:
+            self.fail_tok("E0363", arg.start_tok,
+                          detail="type does not implement required trait")
+        want_pats = []
+        for ref in bargs_refs:
+            wp = self.build_tpat(ref, False, None, outer_map, True)
+            if wp is None:
+                self.fail_tok("E0363", arg.start_tok,
+                              detail="type does not implement required trait")
+            want_pats.append(wp)
         for cand_impl in self.impls:
-            if cand_impl.resolved_trait is not want:
+            if cand_impl.is_inherent or cand_impl.resolved_trait is not want:
+                continue
+            if not self.decl_visible(cand_impl):
                 continue
             cmap = {gp.name: i for i, gp in enumerate(cand_impl.type_params)}
             cpat = self.build_tpat(cand_impl.target, False, None, cmap,
@@ -5379,25 +6049,46 @@ class Sema:
             bindings = {}
             if not tpat_unify(cpat, probe, bindings):
                 continue
+            if want.type_params:
+                if len(cand_impl.trait_args) != len(want.type_params):
+                    continue
+                targs_ok = True
+                for i, a in enumerate(cand_impl.trait_args):
+                    ct = self.build_tpat(a, False, None, cmap, False)
+                    if ct is None or not tpat_unify(ct, want_pats[i],
+                                                     bindings):
+                        targs_ok = False
+                        break
+                if not targs_ok:
+                    continue
             bounds_ok = True
             for pi, gp in enumerate(cand_impl.type_params):
                 bpat = bindings.get(pi)
                 if bpat is not None:
                     bpat = tpat_deref(bpat, bindings)
-                for bname, _btok in gp.bounds:
+                for cb in gp.bounds:
                     if bpat is not None and bpat[0] == "var" and bpat[2]:
                         idx = bpat[1]
                         if idx < 0 or idx >= len(outer.type_params):
                             bounds_ok = False
                             break
                         ogp = outer.type_params[idx]
+                        cwt = self.traits.get(cb[0])
                         implied = False
-                        for ob, _otok in ogp.bounds:
-                            have = self.traits.get(ob)
-                            if (have is not None and
-                                    self.trait_implies(have, bname)):
+                        for ob in ogp.bounds:
+                            have = self.traits.get(ob[0])
+                            if (have is None or
+                                    not self.trait_implies(have, cb[0])):
+                                continue
+                            if cwt is None or not cwt.type_params:
                                 implied = True
                                 break
+                            if len(ob[2]) == len(cwt.type_params) and \
+                                    len(cb[2]) == len(cwt.type_params):
+                                if all(self.typeref_shape_equal(x, y)
+                                       for x, y in zip(ob[2], cb[2])):
+                                    implied = True
+                                    break
                         if not implied:
                             bounds_ok = False
                             break
@@ -5408,7 +6099,7 @@ class Sema:
                     break
             if bounds_ok:
                 return
-        self.fail_tok("E0363", arg.token,
+        self.fail_tok("E0363", arg.start_tok,
                       detail="type does not implement required trait")
 
     def validate_impl_target_bounds(self, impl, tr, depth):
@@ -5434,8 +6125,10 @@ class Sema:
                     break
                 arg = tr.type_args[i]
                 self.validate_impl_target_bounds(impl, arg, depth + 1)
-                for bname, _btok in gp.bounds:
-                    self.symbolic_satisfies_trait(impl, arg, bname,
+                if gp.kind_arity > 0:
+                    continue
+                for bound in gp.bounds:
+                    self.symbolic_satisfies_trait(impl, arg, bound,
                                                   arg.start_tok, depth + 1)
         elif nm in self.types:
             return
@@ -5443,13 +6136,294 @@ class Sema:
             self.fail_tok("E0303", tr.token)
 
     def typeref_mentions_param(self, tr, name):
-        if not tr.is_builtin and tr.name == name:
+        if not tr.is_builtin and tr.name == name and not tr.is_projection:
             return True
         return any(self.typeref_mentions_param(a, name)
                    for a in tr.type_args)
 
+    def typeref_mentions_outer(self, tr, params):
+        if (not tr.is_builtin and not tr.is_projection and not tr.type_args
+                and any(gp.name == tr.name for gp in params)):
+            return True
+        return any(self.typeref_mentions_outer(a, params)
+                   for a in tr.type_args)
+
+    def impl_assoc_lookup(self, impl, name):
+        for at, bty in impl.assoc_bindings:
+            if at.text == name:
+                return bty
+        return None
+
+    def current_impl(self):
+        if getattr(self, "cur_impl", None) is not None:
+            return self.cur_impl
+        fn = getattr(self, "current_fn", None)
+        if fn is not None and getattr(fn, "is_impl_method", False):
+            return fn.impl_decl
+        return None
+
+    def resolve_impl_assoc_binding(self, impl, self_ty, impl_bindings,
+                                   use_current, assoc, tok):
+        bty = self.impl_assoc_lookup(impl, assoc)
+        if bty is None:
+            self.fail_tok("E0420", tok, detail="unknown associated type")
+        if self.assoc_depth > 32:
+            self.fail_tok("E0419", tok,
+                          detail="recursive associated type binding")
+        tmp = copy.deepcopy(bty)
+        tmp.resolved = None
+        saved_impl = self.cur_impl
+        self.cur_impl = impl
+        self.assoc_depth += 1
+        pushed = False
+        try:
+            if not use_current:
+                self_gp = GenericParam("Self", impl.tok)
+                params = [self_gp] + list(impl.type_params)
+                bmap = {"Self": self_ty}
+                if isinstance(impl_bindings, dict):
+                    bmap.update(impl_bindings)
+                self.push_bind_dict(bmap, params)
+                pushed = True
+            return self.resolve_type_ref(tmp, True, False, False)
+        finally:
+            if pushed:
+                self.pop_bind()
+            self.assoc_depth -= 1
+            self.cur_impl = saved_impl
+
+    def resolve_projection_with_trait(self, ty, decl_trait, req_args, assoc,
+                                      tok):
+        if decl_trait is None:
+            self.fail_tok("E0420", tok, detail="unknown associated type")
+        if len(decl_trait.type_params) != len(req_args):
+            self.fail_tok("E0421", tok,
+                          detail="wrong number of trait arguments")
+        matches = []
+        for impl in self.impls:
+            if impl.is_inherent or impl.resolved_trait is not decl_trait:
+                continue
+            if self.impl_assoc_lookup(impl, assoc) is None:
+                continue
+            if not self.decl_visible(impl):
+                continue
+            bindings = {}
+            if not self.match_impl_target(impl, ty, bindings):
+                continue
+            if not self.impl_trait_args_match(impl, bindings, req_args):
+                continue
+            if not self.impl_bounds_hold(impl, bindings, tok, False, []):
+                continue
+            matches.append((impl, bindings))
+        if not matches:
+            self.fail_tok("E0420", tok,
+                          detail="associated type is not implemented for this type")
+        if len(matches) > 1:
+            self.fail_tok("E0420", tok,
+                          detail="ambiguous associated type projection")
+        impl, bindings = matches[0]
+        return self.resolve_impl_assoc_binding(impl, ty, bindings, False,
+                                               assoc, tok)
+
+    def resolve_projection_any(self, base_ty, assoc, tok):
+        matches = []
+        for impl in self.impls:
+            if (impl.is_inherent or impl.resolved_trait is None or
+                    self.impl_assoc_lookup(impl, assoc) is None or
+                    not self.trait_assoc_direct(impl.resolved_trait, assoc)):
+                continue
+            if not self.decl_visible(impl):
+                continue
+            bindings = {}
+            if not self.match_impl_target(impl, base_ty, bindings):
+                continue
+            if not self.impl_bounds_hold(impl, bindings, tok, False, []):
+                continue
+            matches.append((impl, bindings))
+        if not matches:
+            self.fail_tok("E0420", tok,
+                          detail="associated type is not implemented for this type")
+        if len(matches) > 1:
+            self.fail_tok("E0420", tok,
+                          detail="ambiguous associated type projection")
+        impl, bindings = matches[0]
+        return self.resolve_impl_assoc_binding(impl, base_ty, bindings, False,
+                                               assoc, tok)
+
+    def resolve_projection(self, tr):
+        tok = tr.proj_tok
+        assoc = tr.proj_name
+        if tr.is_builtin:
+            b = copy.copy(tr)
+            b.is_projection = False
+            b.is_ref = False
+            b.is_slice = False
+            b.is_ptr = False
+            b.array_len = 0
+            b.resolved = None
+            base_ty = self.resolve_type_ref(b, False, False, False)
+            return self.resolve_projection_any(base_ty, assoc, tok)
+        if tr.name == "Self":
+            impl = self.current_impl()
+            if impl is None:
+                self.fail_tok(
+                    "E0420", tok,
+                    detail="Self associated type projection outside implementation")
+            cur_map = self.tbind[-1] if self.tbind else {}
+            self_ty = None
+            if "Self" in cur_map:
+                self_ty = cur_map["Self"]
+                if self.impl_assoc_lookup(impl, assoc) is not None:
+                    return self.resolve_impl_assoc_binding(
+                        impl, self_ty, None, True, assoc, tok)
+            elif impl.target_resolved:
+                self_ty = impl.self_typ
+                return self.resolve_impl_assoc_binding(
+                    impl, self_ty, {}, False, assoc, tok)
+            elif not impl.type_params:
+                tmp = copy.copy(impl.target)
+                tmp.resolved = None
+                self_ty = self.resolve_type_ref(tmp, True, False, False)
+                if self.impl_assoc_lookup(impl, assoc) is not None:
+                    return self.resolve_impl_assoc_binding(
+                        impl, self_ty, {}, False, assoc, tok)
+            else:
+                self.fail_tok(
+                    "E0420", tok,
+                    detail="associated type projection requires a concrete implementation")
+            td = impl.resolved_trait
+            dt = self.trait_declaring_assoc(td, assoc)
+            if dt is not None and dt is not td:
+                if not dt.type_params:
+                    return self.resolve_projection_with_trait(
+                        self_ty, dt, [], assoc, tok)
+                ctargs = []
+                if td.type_params:
+                    for i, a in enumerate(impl.trait_args):
+                        ctargs.append(self.resolve_type_arg(
+                            a, td.type_params[i], False, a.start_tok))
+                pushed = False
+                if td.type_params:
+                    self.push_bind_dict(
+                        {gp.name: ctargs[i]
+                         for i, gp in enumerate(td.type_params)},
+                        td.type_params)
+                    pushed = True
+                try:
+                    for stb in td.supertraits:
+                        st = self.traits.get(stb[0])
+                        if st is dt:
+                            sargs = self.resolve_bound_args_current(stb, tok)
+                            return self.resolve_projection_with_trait(
+                                self_ty, st, sargs, assoc, tok)
+                finally:
+                    if pushed:
+                        self.pop_bind()
+            self.fail_tok("E0420", tok, detail="unknown associated type")
+        val, gp = self.bind_lookup(tr.name)
+        if val is not None:
+            if gp is not None and gp.kind_arity > 0 and \
+                    len(tr.type_args) == gp.kind_arity:
+                b = copy.copy(tr)
+                b.is_projection = False
+                b.is_ref = False
+                b.is_slice = False
+                b.is_ptr = False
+                b.array_len = 0
+                b.resolved = None
+                base_ty = self.resolve_type_ref(b, False, False, False)
+                return self.resolve_projection_any(base_ty, assoc, tok)
+            if gp is None or gp.kind_arity != 0 or tr.type_args:
+                self.fail_tok("E0422", tr.token,
+                              detail="invalid higher-kinded type application")
+            decl_trait = None
+            decl_args = []
+            ambiguous = False
+            for bound in gp.bounds:
+                bd = self.traits.get(bound[0])
+                if bd is None:
+                    continue
+                dt = self.trait_declaring_assoc(bd, assoc)
+                if dt is None:
+                    continue
+                targs = self.resolve_bound_args_current(bound, tok)
+                if dt is not bd:
+                    if dt.type_params:
+                        self.fail_tok(
+                            "E0420", tok,
+                            detail="associated type on a generic supertrait requires an explicit impl")
+                    targs = []
+                if decl_trait is None:
+                    decl_trait = dt
+                    decl_args = list(targs)
+                elif decl_trait is not dt or decl_args != targs:
+                    ambiguous = True
+            if ambiguous:
+                self.fail_tok("E0420", tok,
+                              detail="ambiguous associated type projection")
+            if decl_trait is None:
+                self.fail_tok("E0420", tok,
+                              detail="unknown associated type")
+            return self.resolve_projection_with_trait(
+                val, decl_trait, decl_args, assoc, tok)
+        if tr.array_len:
+            b = copy.copy(tr)
+            b.is_projection = False
+            b.is_ref = False
+            b.is_slice = False
+            b.is_ptr = False
+            b.resolved = None
+            base_ty = self.resolve_type_ref(b, False, False, False)
+            tr.array_len = 0
+        else:
+            b = copy.copy(tr)
+            b.is_projection = False
+            b.is_ref = False
+            b.is_slice = False
+            b.is_ptr = False
+            b.array_len = 0
+            b.resolved = None
+            base_ty = self.resolve_type_ref(b, False, False, False)
+        return self.resolve_projection_any(base_ty, assoc, tok)
+
+    def validate_impl_assoc_bindings(self, impl):
+        td = impl.resolved_trait
+        if impl.is_inherent:
+            if impl.assoc_bindings:
+                self.fail_tok(
+                    "E0419", impl.assoc_bindings[0][0],
+                    detail="inherent impls cannot declare associated types")
+            return
+        for at in td.assoc_types:
+            if not any(bt.text == at.text for bt, _tr in impl.assoc_bindings):
+                self.fail_tok("E0419", impl.trait_tok,
+                              detail="missing associated type binding")
+        for at, bty in impl.assoc_bindings:
+            if not self.trait_find_assoc(td, at.text):
+                self.fail_tok("E0419", at,
+                              detail="associated type does not exist in trait")
+            self.validate_typeref_semantics(
+                bty, True, impl.type_params, None, True, False)
+
+    def impl_method_receiver_matches(self, impl, m, inherent):
+        if not m.params:
+            self.fail_tok("E0424" if inherent else "E0365", m.name_tok,
+                          detail="impl methods require a leading receiver parameter")
+        sub = self.subst_impl_typeref(impl, m.params[0].type_ref, None)
+        if sub is None:
+            self.fail_tok("E0420", m.params[0].type_ref.start_tok,
+                          detail="unknown associated type")
+        impl_map = {gp.name: i for i, gp in enumerate(impl.type_params)}
+        self_pat = self.build_tpat(impl.target, False, None, impl_map, False)
+        p0_pat = self.build_tpat(sub, False, None, impl_map, False)
+        if self_pat is None or p0_pat is None or not tpat_equal(self_pat,
+                                                                p0_pat):
+            self.fail_tok(
+                "E0424" if inherent else "E0365", m.name_tok,
+                detail=("inherent method first parameter must match impl target"
+                        if inherent else "impl method receiver does not match target"))
+
     def trait_impl_structural_pass(self, program):
-        # Trait names and conflicts.
         self.traits = {}
         for i, td in enumerate(program.traits):
             nm = td.name_tok.text
@@ -5471,35 +6445,44 @@ class Sema:
                     else td.name_tok)
             self.traits[nm] = td
         self.impls = list(program.impls)
-        # Bounds on generic declarations.
         for kind, decl in program.items:
             if kind in ("struct", "enum", "function", "prototype"):
                 self.cur_module = decl.module
                 self.validate_generic_param_bounds(decl.type_params)
-        # Supertraits, cycles, method declarations.
         for td in program.traits:
-            seen_st = set()
             self.cur_module = td.module
-            for bname, btok in td.supertraits:
+            self.cur_trait = td
+            self.cur_impl = None
+            self.validate_generic_param_bounds(td.type_params)
+            seen_st = set()
+            for bname, btok, bargs in td.supertraits:
                 if bname not in self.traits:
                     self.fail_tok("E0362", btok,
                                   detail="unknown supertrait")
-                self.require_visible_decl(self.traits[bname], btok)
+                st = self.traits[bname]
+                self.require_visible_decl(st, btok)
+                if len(bargs) != len(st.type_params):
+                    self.fail_tok("E0421", btok,
+                                  detail="wrong number of trait arguments")
+                for ai, a in enumerate(bargs):
+                    self.validate_typeref_with_kind(
+                        a, st.type_params[ai], False, td.type_params, None)
                 if bname in seen_st:
                     self.fail_tok("E0362", btok,
                                   detail="duplicate supertrait")
                 seen_st.add(bname)
+            self.cur_trait = None
         state = {}
 
         def dfs(td):
             state[td.name_tok.text] = 1
-            for bname, btok in td.supertraits:
+            for bname, _btok, _bargs in td.supertraits:
                 st = self.traits.get(bname)
                 if st is None:
                     continue
                 st_state = state.get(bname, 0)
                 if st_state == 1:
-                    self.fail_tok("E0367", btok,
+                    self.fail_tok("E0367", _btok,
                                   detail="recursive trait supertrait constraint")
                 if st_state == 0:
                     dfs(st)
@@ -5509,8 +6492,10 @@ class Sema:
             if state.get(td.name_tok.text, 0) == 0:
                 dfs(td)
         for td in program.traits:
-            seen_methods = set()
             self.cur_module = td.module
+            self.cur_trait = td
+            self.cur_impl = None
+            seen_methods = set()
             for m in td.methods:
                 if m.name_tok.text in seen_methods:
                     self.fail_tok("E0302", m.name_tok)
@@ -5518,60 +6503,91 @@ class Sema:
                 if m.body is not None or m.clauses:
                     self.fail_tok("E0362", m.name_tok,
                                   detail="trait methods must be signature-only declarations")
-                self.validate_generic_param_bounds(m.type_params)
+                self.validate_generic_param_bounds(m.type_params,
+                                                   td.type_params, True)
                 self.validate_typeref_semantics(
-                    m.ret_type, True, m.type_params, None, True, True)
+                    m.ret_type, True, td.type_params, m.type_params,
+                    True, True)
                 if not m.params:
                     self.fail_tok("E0362", m.name_tok,
                                   detail="trait methods require a leading Self parameter")
                 seen_params = set()
                 for p in m.params:
                     self.validate_typeref_semantics(
-                        p.type_ref, True, m.type_params, None, True, False)
+                        p.type_ref, True, td.type_params, m.type_params,
+                        True, False)
                     if p.name_tok.text in seen_params:
                         self.fail_tok("E0313", p.name_tok)
                     seen_params.add(p.name_tok.text)
                 p0 = m.params[0].type_ref
                 if (p0.is_builtin or p0.name != "Self" or p0.is_ref or
-                        p0.array_len or p0.type_args):
+                        p0.array_len or p0.type_args or p0.is_projection):
                     self.fail_tok("E0362", p0.start_tok,
                                   detail="trait method first parameter must have type Self")
-        # Impl declarations.
+            self.cur_trait = None
         for impl in program.impls:
             self.cur_module = impl.module
-            td = self.traits.get(impl.trait_tok.text)
-            if td is None:
-                self.fail_tok("E0365", impl.trait_tok,
-                              detail="unknown trait in implementation")
-            self.require_visible_decl(td, impl.trait_tok)
-            impl.resolved_trait = td
+            self.cur_trait = None
+            self.cur_impl = impl
+            td = None
+            if not impl.is_inherent:
+                td = self.traits.get(impl.trait_tok.text)
+                if td is None:
+                    self.fail_tok("E0365", impl.trait_tok,
+                                  detail="unknown trait in implementation")
+                self.require_visible_decl(td, impl.trait_tok)
+                impl.resolved_trait = td
+                if len(impl.trait_args) != len(td.type_params):
+                    self.fail_tok("E0421", impl.trait_tok,
+                                  detail="wrong number of trait arguments")
+                for ai, a in enumerate(impl.trait_args):
+                    self.validate_typeref_with_kind(
+                        a, td.type_params[ai], False, impl.type_params, None)
+            else:
+                impl.resolved_trait = None
             self.validate_generic_param_bounds(impl.type_params)
             self.validate_typeref_semantics(
                 impl.target, False, impl.type_params, None, True, False)
             tg = impl.target
             if (not tg.is_builtin and not tg.is_ref and not tg.array_len and
-                    not tg.type_args and
-                    self.generic_param_index(impl.type_params,
-                                             tg.name) >= 0):
+                    not tg.type_args and not tg.is_projection and
+                    self.generic_param_index(impl.type_params, tg.name) >= 0):
                 self.fail_tok(
-                    "E0366", tg.start_tok,
-                    detail="blanket trait implementations for a bare type parameter are unsupported")
+                    "E0424" if impl.is_inherent else "E0366", tg.start_tok,
+                    detail=("inherent implementation target cannot be a bare type parameter"
+                            if impl.is_inherent else
+                            "blanket trait implementations for a bare type parameter are unsupported"))
+            if not impl.is_inherent:
+                for gp in impl.type_params:
+                    if gp.kind_arity > 0:
+                        self.fail_tok(
+                            "E0422", gp.tok,
+                            detail="higher-kinded impl type parameters are unsupported")
             for gp in impl.type_params:
                 if not self.typeref_mentions_param(impl.target, gp.name):
                     self.fail_tok("E0365", gp.tok,
                                   detail="impl type parameter is not used in target")
+            self.validate_impl_assoc_bindings(impl)
+            if not impl.is_inherent:
+                for ai, gp in enumerate(td.type_params):
+                    for bound in gp.bounds:
+                        self.symbolic_satisfies_trait(
+                            impl, impl.trait_args[ai], bound,
+                            impl.trait_args[ai].start_tok, 0)
             seen_methods = set()
             for m in impl.methods:
                 if m.name_tok.text in seen_methods:
                     self.fail_tok("E0302", m.name_tok)
                 seen_methods.add(m.name_tok.text)
                 if m.body is None or m.is_prototype:
-                    self.fail_tok("E0365", m.name_tok,
+                    self.fail_tok("E0424" if impl.is_inherent else "E0365",
+                                  m.name_tok,
                                   detail="impl methods must have a body")
-                self.validate_generic_param_bounds(m.type_params)
+                self.validate_generic_param_bounds(m.type_params,
+                                                   impl.type_params, True)
                 for gp in m.type_params:
-                    if self.generic_param_index(impl.type_params,
-                                                gp.name) >= 0:
+                    if (self.generic_param_index(impl.type_params,
+                                                 gp.name) >= 0):
                         self.fail_tok("E0302", gp.tok,
                                       detail="duplicate type parameter")
                 self.validate_typeref_semantics(
@@ -5585,6 +6601,9 @@ class Sema:
                     if p.name_tok.text in seen_params:
                         self.fail_tok("E0313", p.name_tok)
                     seen_params.add(p.name_tok.text)
+                self.impl_method_receiver_matches(impl, m, impl.is_inherent)
+                if impl.is_inherent:
+                    continue
                 tm = self.trait_method_lookup(td, m.name_tok.text)
                 if tm is None:
                     self.fail_tok("E0365", m.name_tok,
@@ -5593,25 +6612,41 @@ class Sema:
                     self.fail_tok("E0365", m.name_tok,
                                   detail="impl method signature does not match trait method")
                 m.trait_method = tm
-            for tm in td.methods:
-                if not any(m.name_tok.text == tm.name_tok.text
-                           for m in impl.methods):
-                    self.fail_tok("E0365", impl.trait_tok,
-                                  detail="missing required trait method")
+            if not impl.is_inherent:
+                for tm in td.methods:
+                    if not any(m.name_tok.text == tm.name_tok.text
+                               for m in impl.methods):
+                        self.fail_tok("E0365", impl.trait_tok,
+                                      detail="missing required trait method")
             for prev in program.impls[:impl.index]:
-                if (prev.resolved_trait is td and
+                if impl.is_inherent and prev.is_inherent:
+                    if not self.impl_targets_overlap(prev, impl):
+                        continue
+                    for m in impl.methods:
+                        for pm in prev.methods:
+                            if m.name_tok.text == pm.name_tok.text:
+                                self.fail_tok(
+                                    "E0423", m.name_tok,
+                                    detail="duplicate inherent method across overlapping implementations")
+                    continue
+                if (not impl.is_inherent and not prev.is_inherent and
+                        prev.resolved_trait is td and
                         self.impl_targets_overlap(prev, impl)):
                     self.fail_tok("E0364", impl.trait_tok,
                                   detail="conflicting or overlapping trait implementation")
+            self.cur_impl = None
 
     def instantiate_impl_method(self, impl, tmpl, self_ty, impl_bindings,
                                 method_args):
         combined_params = ([GenericParam("Self", tmpl.name_tok)] +
                            list(impl.type_params) + list(tmpl.type_params))
+        if impl_bindings is None:
+            impl_bindings = {}
         combined_args = ([self_ty] +
                          [impl_bindings[gp.name]
                           for gp in impl.type_params] + list(method_args))
-        key = (tmpl.name_tok.text, tuple(combined_args))
+        key = (impl.index, tmpl.orig_name_tok.text,
+               tuple(_freeze_type(a) for a in combined_args))
         if key in self.impl_method_instances:
             return self.impl_method_instances[key]
         saved_impl = tmpl.impl_decl
@@ -5627,15 +6662,20 @@ class Sema:
         self.next_inst += 1
         inst.name_tok = copy.copy(inst.name_tok)
         inst.name_tok.text = inst_name
+        inst.orig_name_tok = copy.copy(inst.orig_name_tok)
         inst.type_params = []
         inst.bindings = {gp.name: arg for gp, arg in
                          zip(combined_params, combined_args)}
+        inst.bind_gps = combined_params
         inst.is_impl_method = True
         inst.impl_decl = impl
         inst.trait_method = saved_tm
         self.impl_method_instances[key] = inst
         self.funcs[inst_name] = inst
+        saved_cur_impl = self.cur_impl
+        self.cur_impl = impl
         self.tbind.append(inst.bindings)
+        self.tbind_gp.append({gp.name: gp for gp in combined_params})
         try:
             self.resolve_type_ref(inst.ret_type, True, True, False)
             seen = set()
@@ -5650,12 +6690,15 @@ class Sema:
             inst.resolved_ret = inst.ret_type.resolved
         finally:
             self.tbind.pop()
+            self.tbind_gp.pop()
+            self.cur_impl = saved_cur_impl
         self.pending_fns.append(inst)
         return inst
 
     def impl_finalize_pass(self):
         for impl in self.impls:
             self.cur_module = impl.module
+            self.cur_impl = impl
             if not impl.type_params:
                 tmp = copy.copy(impl.target)
                 tmp.resolved = None
@@ -5665,20 +6708,42 @@ class Sema:
                 impl.self_typ = ty
                 impl.target_resolved = True
                 impl.target.resolved = ty
-                self.require_trait_impl(
-                    ty, impl.resolved_trait.name_tok.text, impl.trait_tok)
+                if not impl.is_inherent:
+                    td = impl.resolved_trait
+                    targs = [self.resolve_type_arg(
+                        a, td.type_params[i], False, a.start_tok)
+                        for i, a in enumerate(impl.trait_args)]
+                    self.require_trait_impl(
+                        ty, td.name_tok.text, impl.trait_tok,
+                        trait_args=targs)
+                for at, _bty in impl.assoc_bindings:
+                    self.resolve_impl_assoc_binding(
+                        impl, ty, {}, False, at.text, at)
             else:
                 self.validate_impl_target_bounds(impl, impl.target, 0)
             for mi, m in enumerate(impl.methods):
                 m.is_impl_method = True
                 m.impl_decl = impl
+                if getattr(m, "orig_name_tok", None) is None:
+                    m.orig_name_tok = m.name_tok
+                m.orig_name_tok = copy.copy(m.orig_name_tok)
                 m.name_tok = copy.copy(m.name_tok)
                 m.name_tok.text = f"$impl${impl.index}${mi}"
             if not impl.type_params:
                 for m in impl.methods:
                     if m.type_params:
                         continue
-                    self.instantiate_impl_method(impl, m, impl.self_typ, [], [])
+                    self.instantiate_impl_method(impl, m, impl.self_typ, {}, [])
+            self.cur_impl = None
+
+    def impl_method_lookup_name(self, impl, name):
+        for m in impl.methods:
+            nm = (m.orig_name_tok.text
+                  if getattr(m, "orig_name_tok", None) is not None
+                  else m.name_tok.text)
+            if nm == name:
+                return m
+        return None
 
     def synth_method_call(self, e):
         r = self.synth(e.receiver)
@@ -5688,49 +6753,95 @@ class Sema:
         recv_ty = r[1]
         matches = []
         nstructural = 0
+        inherent_structural = 0
         for impl in self.impls:
-            td = impl.resolved_trait
-            if td is None:
+            if not impl.is_inherent:
                 continue
             if not self.decl_visible(impl):
                 continue
-            tm = self.trait_method_lookup(td, e.method_tok.text)
-            if tm is None:
+            im = self.impl_method_lookup_name(impl, e.method_tok.text)
+            if im is None:
                 continue
             bindings = {}
             if not self.match_impl_target(impl, recv_ty, bindings):
                 continue
-            nstructural += 1
+            inherent_structural += 1
             if not self.impl_bounds_hold(impl, bindings, e.method_tok,
                                          False, []):
                 continue
-            im = None
-            for m in impl.methods:
-                if m.trait_method is tm:
-                    im = m
-                    break
-            if im is None:
-                continue
-            matches.append((impl, tm, im, bindings))
+            matches.append((impl, None, im, bindings))
+        if len(matches) > 1:
+            self.fail_tok("E0423", e.method_tok,
+                          detail="ambiguous inherent method dispatch")
         if not matches:
-            if nstructural > 0:
+            for impl in self.impls:
+                td = impl.resolved_trait
+                if impl.is_inherent or td is None:
+                    continue
+                if not self.decl_visible(impl):
+                    continue
+                tm = self.trait_method_lookup(td, e.method_tok.text)
+                if tm is None:
+                    continue
+                bindings = {}
+                if not self.match_impl_target(impl, recv_ty, bindings):
+                    continue
+                nstructural += 1
+                if not self.impl_bounds_hold(impl, bindings, e.method_tok,
+                                             False, []):
+                    continue
+                im = None
+                for m in impl.methods:
+                    if m.trait_method is tm:
+                        im = m
+                        break
+                if im is None:
+                    continue
+                matches.append((impl, tm, im, bindings))
+        if not matches:
+            if nstructural > 0 or inherent_structural > 0:
                 self.fail_tok("E0363", e.method_tok,
                               detail="receiver does not satisfy trait bounds")
             self.fail_tok("E0365", e.method_tok,
-                          detail="no trait implementation provides this method")
+                          detail="no trait impl or inherent impl provides this method")
         if len(matches) > 1:
             self.fail_tok("E0364", e.method_tok,
                           detail="ambiguous trait method dispatch")
         impl, tm, im, bindings = matches[0]
-        if len(e.type_args) != len(tm.type_params):
+        sel_type_params = (im.type_params if tm is None else tm.type_params)
+        if len(e.type_args) != len(sel_type_params):
             self.fail_tok("E0342", e.method_tok,
                           detail="wrong number of method type arguments")
         method_args = []
         for tr in e.type_args:
             method_args.append(self.resolve_type_ref(
                 tr, False, False, False))
-        self.check_generic_bounds(tm.type_params, method_args, e.type_args,
-                                  e.method_tok)
+        td = None if impl.is_inherent else impl.resolved_trait
+        trait_ids = []
+        if td is not None and td.type_params:
+            if impl.type_params:
+                self.push_bind_dict(bindings, impl.type_params)
+            try:
+                for i, a in enumerate(impl.trait_args):
+                    trait_ids.append(self.resolve_type_arg(
+                        a, td.type_params[i], False, a.start_tok))
+            finally:
+                if impl.type_params:
+                    self.pop_bind()
+        if impl.type_params:
+            self.push_bind_dict(bindings, impl.type_params)
+        if td is not None and td.type_params:
+            self.push_bind_dict(
+                {gp.name: trait_ids[i] for i, gp in enumerate(td.type_params)},
+                td.type_params)
+        try:
+            self.check_generic_bounds(sel_type_params, method_args,
+                                      e.type_args, e.method_tok)
+        finally:
+            if td is not None and td.type_params:
+                self.pop_bind()
+            if impl.type_params:
+                self.pop_bind()
         inst = self.instantiate_impl_method(impl, im, recv_ty, bindings,
                                             method_args)
         if len(inst.params) != len(e.args) + 1:
@@ -6619,11 +7730,14 @@ class Sema:
         self.cur_module = getattr(fn, "module", self.cur_module)
         if fn.bindings is not None:
             self.tbind.append(fn.bindings)
+            self.tbind_gp.append(
+                {gp.name: gp for gp in (getattr(fn, "bind_gps", None) or [])})
         try:
             self._check_function_inner(fn)
         finally:
             if fn.bindings is not None:
                 self.tbind.pop()
+                self.tbind_gp.pop()
             self.cur_module = saved_module
 
     def _check_function_inner(self, fn):
@@ -9069,8 +10183,9 @@ class Sema:
             if len(e.type_args) != len(tmpl.type_params):
                 self.fail_tok("E0342", e.tok)
             arg_types = []
-            for tr in e.type_args:
-                arg_types.append(self.resolve_type_ref(tr, True, False, False))
+            for ai, tr in enumerate(e.type_args):
+                arg_types.append(self.resolve_type_arg(
+                    tr, tmpl.type_params[ai], True, tr.start_tok))
             self.check_generic_bounds(tmpl.type_params, arg_types,
                                       e.type_args, e.tok)
             fn_targets = []

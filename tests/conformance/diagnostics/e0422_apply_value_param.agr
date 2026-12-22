@@ -1,5 +1,5 @@
-// test: e0366_hk_type_param
-// expect-error: E0366
+// test: e0422_apply_value_param
+// expect-error: E0422
 // expect-error-span: 5:14-5:14
 struct Box[T] { T value; }
 str f[T](Box[T[i32]] x) { return "x"; }

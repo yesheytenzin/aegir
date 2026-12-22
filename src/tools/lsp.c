@@ -857,6 +857,13 @@ static const char *type_name(const AegirCompile *c, TypeId t) {
     case TY_PTR_MUT:
         snprintf(buf, 256, "*mut %s", type_name(c, td->base));
         return buf;
+    case TY_CTOR:
+        if (td->ctor_name.data != NULL) {
+            snprintf(buf, 256, "%.*s<ctor>", (int)td->ctor_name.len,
+                     (const char *)td->ctor_name.data);
+            return buf;
+        }
+        return "<ctor>";
     }
     return "?";
 }
@@ -903,6 +910,10 @@ static void decl_type_str(StrBuf *b, const TypeRef *tr) {
         if ((size_t)tr->builtin < sizeof(names) / sizeof(names[0])) {
             sb_add(b, names[tr->builtin], strlen(names[tr->builtin]));
         }
+    }
+    if (tr->is_projection) {
+        sb_add(b, "::", 2);
+        sb_add(b, tr->projection.data, tr->projection.len);
     }
     if (tr->is_slice) {
         sb_add(b, "]", 1);
@@ -1324,7 +1335,10 @@ static void hover_check_expr(const AegirCompile *c, FunctionDecl *fn, Expr *e,
                     FunctionDecl *mfn = c->prog->funcs[e->call_target];
                     char tmp[256];
                     int n = snprintf(tmp, sizeof(tmp),
-                                     "trait method `%.*s` -> `%s`",
+                                     "%s method `%.*s` -> `%s`",
+                                     (mfn->impl_decl != NULL &&
+                                      mfn->impl_decl->is_inherent)
+                                         ? "inherent" : "trait",
                                      (int)e->u.method_call.method.len,
                                      e->u.method_call.method.data,
                                      type_name(c, mfn->ret_type_id));

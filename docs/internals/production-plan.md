@@ -34,8 +34,9 @@ Known production gaps from the M5 evaluation:
   literals, and unchecked-gated pointer arithmetic are accepted, refinement
   types, Send/Share opt-out traits/impls, thread-local state/allocators,
   stackful/preemptive async tasks, pointer-level lock-free nodes, and
-  associated types/higher-kinded generics/generic traits/trait objects/inherent
-  methods (static-dispatch traits, implementations, bounds, supertraits,
+  trait objects/dynamic dispatch/blanket impls and unsupported higher-order HKT
+  forms (associated types, generic traits, practical higher-kinded constructor
+  parameters, and inherent methods are accepted) (static-dispatch traits, implementations, bounds, supertraits,
   generic methods, and method calls are accepted; compound/bitwise/shift
   assignment, integer bitwise/shift operators,
   IEEE-754 `f32`/`f64`, `Result` `?`, `unchecked`, `@repr(c)`/C exports,
@@ -225,8 +226,10 @@ consistent atomic scalar module globals with signature-only non-extern
   arrays/generic aggregates, static-dispatch generic constraints/traits
   (declarations, implementations with coherence/overlap rejection, bounds on
   structs/enums/functions/impls/methods, supertraits, generic
-  implementations/methods, and static method calls; associated types,
-  higher-kinded generics, generic traits, trait objects, and inherent methods
+  implementations/methods, static method calls, associated types, generic
+  traits, practical higher-kinded constructor parameters, and inherent
+  methods; trait objects/dynamic dispatch, blanket impls, and unsupported
+  higher-order HKT forms
   remain deferred), generic concurrency payload handles, explicit atomic
   orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks with
   cancellation, and unchecked-gated wait/wake. Pointer/string/callback FFI and

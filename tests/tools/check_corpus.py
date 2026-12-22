@@ -36,6 +36,7 @@ grammar = req(TS / "grammar.js", [
     "interpolation", "format_spec", "goto_stmt", "labeled_stmt",
     "trait_decl", "impl_decl", "bound_list", "method_call", "line_comment",
     "function_type", "throw_stmt", "try_stmt",
+    "assoc_type_decl", "assoc_type_binding",
 ])
 for q in ("highlights.scm", "locals.scm", "folds.scm", "outline.scm"):
     qt = req(TS / "queries" / q, ["@"])
@@ -55,7 +56,9 @@ for construct in ("import", "struct", "enum", "for (", "requires",
                   "[1, 2, 3]", "match", "const", "f32", "unchecked",
                   "drop", "match_expr", "loop_stmt", "do_stmt", "goto_stmt",
                   "labeled_stmt", "trait_decl", "impl_decl", "bound_list",
-                  "method_call", "fn(", "throw", "try {", "catch ("):
+                  "method_call", "fn(", "throw", "try {", "catch (",
+                  "type Item;", "type Item = i32;", "F[_]", "Self::Item",
+                  "impl Box[i32]"):
     if construct not in corpus_text:
         errors.append(f"tree-sitter corpus missing construct {construct!r}")
 
@@ -153,6 +156,12 @@ if tree_sitter:
                 ROOT / "tests/conformance/semantics/goto_basic.agr",
                 ROOT / "tests/conformance/semantics/goto_cleanup.agr",
                 ROOT / "tests/conformance/semantics/traits_basic.agr",
+                ROOT / "tests/conformance/semantics/associated_types.agr",
+                ROOT / "tests/conformance/semantics/generic_traits.agr",
+                ROOT / "tests/conformance/semantics/higher_kinded_generics.agr",
+                ROOT / "tests/conformance/semantics/inherent_methods.agr",
+                ROOT / "tests/conformance/semantics/associated_types_supertraits.agr",
+                ROOT / "tests/conformance/semantics/higher_kinded_trait_params.agr",
                 ROOT / "tests/conformance/memory/reference_storage.agr",
                 ROOT / "tests/conformance/memory/reference_storage_move.agr",
                 ROOT / "tests/conformance/errors/throw_try.agr",

@@ -431,6 +431,10 @@ static void type_to_str(StrBuf *b, const TypeRef *tr) {
         }
         sb_putc(b, ']');
     }
+    if (tr->is_projection) {
+        sb_puts(b, "::");
+        sb_putn(b, tr->projection.data, tr->projection.len);
+    }
     if (tr->is_slice) sb_putc(b, ']');
     if (tr->is_array) {
         sb_fmt(b, "[%u]", (unsigned)tr->array_len);

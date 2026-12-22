@@ -1,0 +1,5 @@
+// test: e0419_trait_assoc_binding
+// expect-error: E0419
+// expect-error-span: 4:21-4:21
+trait T { type Item = i32; }
+i32 main() { return 0; }

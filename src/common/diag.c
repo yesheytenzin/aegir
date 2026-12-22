@@ -121,6 +121,12 @@ const char *diag_code_str(DiagCode code) {
     case E0371: return "E0371";
     case E0372: return "E0372";
     case E0373: return "E0373";
+    case E0419: return "E0419";
+    case E0420: return "E0420";
+    case E0421: return "E0421";
+    case E0422: return "E0422";
+    case E0423: return "E0423";
+    case E0424: return "E0424";
     }
     return "";
 }
@@ -216,6 +222,12 @@ const char *diag_base_message(DiagCode code) {
     case E0371: return "module-private declaration";
     case E0372: return "invalid select statement";
     case E0373: return "invalid atomic memory ordering";
+    case E0419: return "invalid associated type declaration or binding";
+    case E0420: return "invalid associated type projection";
+    case E0421: return "invalid generic trait declaration or argument";
+    case E0422: return "invalid higher-kinded type parameter or application";
+    case E0423: return "duplicate or conflicting inherent method";
+    case E0424: return "invalid inherent implementation or method";
     }
     return "";
 }

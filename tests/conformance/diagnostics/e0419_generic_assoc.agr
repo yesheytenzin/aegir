@@ -1,0 +1,5 @@
+// test: e0419_generic_assoc
+// expect-error: E0419
+// expect-error-span: 4:20-4:20
+trait T { type Item[U]; }
+i32 main() { return 0; }

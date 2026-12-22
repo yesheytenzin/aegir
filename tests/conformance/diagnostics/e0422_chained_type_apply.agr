@@ -1,5 +1,5 @@
-// test: e0366_hk_apply
-// expect-error: E0366
+// test: e0422_chained_type_apply
+// expect-error: E0422
 // expect-error-span: 5:27-5:27
 struct Box[T] { T value; }
 i32 main() { Box[Box[i32]][i32] b = 0; return 0; }

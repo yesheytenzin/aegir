@@ -1,0 +1,29 @@
+// test: higher-kinded trait parameters, constructor applications in trait/impl signatures, Option/Result constructors
+// expect: 7
+// expect: 5
+struct Box[T] { T value; }
+trait Wrap[F[_]] {
+    F[i32] make(Self s, i32 x);
+}
+struct S { i32 n; }
+impl Wrap[Box] for S {
+    Box[i32] make(S s, i32 x) { return Box[i32] { value: s.n + x }; }
+}
+trait Wrap2[F[_, _]] {
+    F[i32, bool] pair(Self s);
+}
+impl Wrap2[Result] for S {
+    Result[i32, bool] pair(S s) { return Result[i32, bool]::Ok(s.n); }
+}
+i32 main() {
+    S s = S { n: 4 };
+    Box[i32] b = s.make(3);
+    print_i32(b.value); print_nl();
+    S t = S { n: 5 };
+    Result[i32, bool] r = t.pair();
+    match (r) {
+        Result::Ok(v) => { print_i32(v); print_nl(); }
+        Result::Err(_) => { print_i32(0); print_nl(); }
+    }
+    return 0;
+}

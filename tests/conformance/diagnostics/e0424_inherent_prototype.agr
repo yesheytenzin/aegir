@@ -1,0 +1,6 @@
+// test: e0424_inherent_prototype
+// expect-error: E0424
+// expect-error-span: 5:14-5:14
+struct S { i32 x; }
+impl S { i32 get(Self s); }
+i32 main() { return 0; }

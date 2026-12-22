@@ -1,0 +1,6 @@
+// test: e0421_supertrait_arity
+// expect-error: E0421
+// expect-error-span: 5:10-5:10
+trait A[T] { T get(Self s); }
+trait B: A { i32 x(Self s); }
+i32 main() { return 0; }

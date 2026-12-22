@@ -1,0 +1,5 @@
+// test: e0424_inherent_bare_param
+// expect-error: E0424
+// expect-error-span: 4:9-4:9
+impl[T] T { i32 f(Self s) { return 0; } }
+i32 main() { return 0; }

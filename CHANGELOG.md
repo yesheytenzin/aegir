@@ -7,6 +7,38 @@ All notable changes to Aegir are documented here. Versions use
 
 ### Added
 
+- Completed `deferred.generic_constraints` across the C compiler, lowering/
+  bytecode/native/VM, Python reference interpreter, tools, spec/grammar/docs,
+  and conformance/unit/LSP tests:
+  * **Associated types:** trait declarations `type Item;`, impl bindings
+    `type Item = Type;`, `Self::Item`/`T::Item`/concrete `Base::Item`
+    projection types resolved statically through the unique applicable
+    implementation binding in trait/impl method signatures, impl bodies,
+    generic bounds/returns/fields, calls, and monomorphization keys
+    (`E0419` invalid declaration/binding, `E0420` invalid projection).
+  * **Generic traits and trait arguments:** `trait Name[P...]`, bounds
+    `T: Trait[Args]`, generic supertraits, `impl[G] Trait[Args] for Type`,
+    trait-argument-aware coherence/dispatch/monomorphization keys, trait
+    parameter bounds, and `E0421` arity diagnostics.
+  * **Higher-kinded generics (practical subset):** constructor parameters
+    `F[_]`/`F[_, _]`, applications `F[T...]`, kind/arity checking,
+    instantiation with `Option`/`Result`/user generic structs/enums, template
+    parameter bound checks, opaque `TY_CTOR` type-table descriptors for stable
+    cache keys (no new opcode/ABI), and `E0422` malformed-kind diagnostics.
+  * **Inherent methods:** `impl Type { ... }` and `impl[T] Box[T] { ... }`,
+    by-value `Self`/target receivers, inherent-over-trait dispatch precedence
+    with fallback, visibility, method-level generics/bounds, duplicate/
+    overlap/conflict diagnostics (`E0423`, `E0424`).
+  * Trait objects/dynamic dispatch and blanket implementations over bare type
+    parameters remain `E0366`; higher-order/curried HKT forms remain `E0422`;
+    `deferred.generic_constraints` narrowed accordingly. Added 6 grammar
+    productions (`assoc_type_decl`, `assoc_type_binding`, `trait_item`,
+    `impl_item`, `bound`, `generic_param` => 101), 6 diagnostics
+    (`E0419`–`E0424` => 94), positive/negative conformance tests, unit/LSP/
+    tool/corpus coverage, spec/RFC/reference/errors/complexity/budget updates,
+    and refreshed the stage0 source pin. No new keywords, builtins, traps,
+    warnings, prelude items, bytecode version, or runtime ABI changes.
+
 - Reference storage in aggregates (`memory.reference_storage`): references
   (`&T`/`&mut T`) may now be stored in struct fields, enum payloads, fixed
   reference arrays (`&T[N]`/`&mut T[N]`, lexed as an array of N references and

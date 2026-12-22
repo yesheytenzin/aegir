@@ -1,0 +1,8 @@
+// test: e0420_unknown_assoc
+// expect-error: E0420
+// expect-error-span: 7:2-7:2
+trait Iter { type Item; Self::Item next(Self s); }
+struct S { i32 x; }
+impl Iter for S { type Item = i32; Self::Item next(S s) { return s.x; } }
+U::Nope bad[U: Iter](U u) { return u.next(); }
+i32 main() { S s = S { x: 1 }; bad[S](s); return 0; }

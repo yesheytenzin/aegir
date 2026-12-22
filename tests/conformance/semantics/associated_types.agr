@@ -1,0 +1,56 @@
+// test: associated types declarations, impl bindings, Self/T projections, bounds, fields, monomorphization
+// expect: 9
+// expect: 12
+// expect: 21
+// expect: 7
+trait Iter {
+    type Item;
+    Self::Item next(Self s);
+}
+struct Counter {
+    i32 n;
+}
+impl Iter for Counter {
+    type Item = i32;
+    Self::Item next(Counter c) {
+        Self::Item out = c.n + 1;
+        return out;
+    }
+}
+trait Convert[U] {
+    U conv(Self s);
+}
+impl Convert[i64] for i32 {
+    i64 conv(i32 v) { return v as i64; }
+}
+impl Convert[i32] for i32 {
+    i32 conv(i32 v) { return v + 1; }
+}
+struct View[T: Iter] {
+    T::Item item;
+}
+T::Item get_item[T: Iter](T s) { return s.next(); }
+T::Item via_bound[T: Iter, U: Convert[T::Item]](T s, U u) {
+    return get_item[T](s);
+}
+Option[T::Item] maybe[T: Iter](T s) {
+    Option[T::Item] o = Option[T::Item]::Some(s.next());
+    return o;
+}
+i32 main() {
+    Counter c1 = Counter { n: 8 };
+    print_i32(c1.next()); print_nl();
+    Counter c2 = Counter { n: 10 };
+    View[Counter] v = View[Counter] { item: c2.next() };
+    print_i32(v.item + 1); print_nl();
+    Counter c3 = Counter { n: 20 };
+    i32 x = 5;
+    print_i32(via_bound[Counter, i32](c3, x)); print_nl();
+    Counter c4 = Counter { n: 6 };
+    Option[i32] o = maybe[Counter](c4);
+    match (o) {
+        Option::Some(r) => { print_i32(r); print_nl(); }
+        Option::None => { print_i32(0); print_nl(); }
+    }
+    return 0;
+}

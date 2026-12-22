@@ -1,5 +1,5 @@
-// test: e0366_associated_projection
-// expect-error: E0366
+// test: e0420_projection_outside_impl
+// expect-error: E0420
 // expect-error-span: 5:16-5:16
 trait It { bool next(Self s); }
 struct S { Self::Item x; }

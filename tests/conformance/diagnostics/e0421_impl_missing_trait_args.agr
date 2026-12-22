@@ -1,0 +1,6 @@
+// test: e0421_impl_missing_trait_args
+// expect-error: E0421
+// expect-error-span: 5:6-5:6
+trait Convert[U] { U conv(Self v); }
+impl Convert for i32 { i32 conv(i32 v) { return v; } }
+i32 main() { return 0; }
