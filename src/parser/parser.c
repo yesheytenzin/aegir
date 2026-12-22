@@ -1626,9 +1626,26 @@ static bool is_local_decl_start(const Parser *p) {
     if (i >= count) {
         return false;
     }
+    if (p->tokens->items[i].kind == TK_KW_FN) {
+        /* Local declaration with a function pointer type: scan to the
+         * declarator identifier followed by '='. */
+        size_t j = i + 1u;
+        while (j < count) {
+            TokenKind k = p->tokens->items[j].kind;
+            if (k == TK_ASSIGN) {
+                return j > i + 1u &&
+                       p->tokens->items[j - 1u].kind == TK_IDENT;
+            }
+            if (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE ||
+                k == TK_EOF) {
+                return false;
+            }
+            j++;
+        }
+        return false;
+    }
     if (!is_builtin_type_token(&p->tokens->items[i]) &&
-        p->tokens->items[i].kind != TK_IDENT &&
-        p->tokens->items[i].kind != TK_KW_FN) {
+        p->tokens->items[i].kind != TK_IDENT) {
         return false;
     }
     i++;

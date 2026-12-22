@@ -44,7 +44,11 @@
    (E0204).
    `buf` is a predeclared type identifier and `Thread` is a predeclared handle
    type identifier (neither is a keyword). `Option`/`Result` come from the
-   auto-imported prelude module (spec/modules.md §14).
+   auto-imported prelude module (spec/modules.md §14). `type` also covers
+   slices `&[T]`/`&mut [T]`, raw pointers `*T`/`*mut T`, and `function_type`
+   `fn(T...) -> R`; the latter are accepted in `extern "C"`/exported
+   signatures, `@repr(c)` fields, local declarations, and static generic
+   `fn` parameters (spec/ffi.md §11, spec/03-types.md §03.22).
    Limits (identifier length, literal size, nesting depth, parameter count,
    file size, aggregate/field/variant/generic/array limits) are normative in
    spec/01.9 and spec/02.6; they are not expressible in plain EBNF. *)

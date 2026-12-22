@@ -559,10 +559,14 @@ support; single-file programs need no manifest. See
   run FIFO M:N tasks (`task_set_workers`, `task_cancel`, `task_cancelled`,
   `task_sleep_ms`); `atomic_wait`/`atomic_wake_*` require `unchecked`.
   Non-Send `spawn` arguments are `E0332`.
-* **FFI:** `extern "C" Type name(params);` accepts only value-compatible
-  types (`bool`/integers/`f32`/`f64`, flat such structs, optional void return)
-  under the native backend (`f32`->`float`, `f64`->`double`); VM calls trap
-  `R0005`; invalid signatures are `E0330` (`spec/ffi.md` §11).
+* **FFI:** `extern "C" Type name(params);` accepts C-compatible scalars
+  (`bool`/integers/`f32`/`f64`), flat structs, pointers (`*T`/`*mut T`),
+  references (`&T`/`&mut T`), slices (`&[T]`/`&mut [T]`), length-delimited
+  `str`/C strings, and callback function pointers (`fn(...) -> ...`) under the
+  native backend (`f32`->`float`, `f64`->`double`); VM calls trap `R0005`;
+  invalid signatures are `E0330` (`spec/ffi.md` §11). FFI calls/callbacks
+  carrying pointer/reference/slice/string/callback types require a lexical
+  `unchecked` block (`E0368`); value-only calls remain safe.
 
 ## Standard library
 
@@ -620,8 +624,10 @@ These additions extend M5 without changing existing programs:
   with `E0351`, size/alignment/offset `_Static_assert`s emitted);
   `extern "C" Ret name(params) { body }` exports an Aegir function under the
   exact C symbol; `lang build --emit=header` prints the generated header.
-  Value-only ABI rules still apply (`E0330`); pointers/strings/callbacks and
-  ownership transfer remain deferred.
+  C ABI rules apply (`E0330`); pointers, references, slices, `str`/C strings,
+  callback function pointers, and ownership/allocator helpers are accepted
+  under the `unchecked` boundary; custom/non-C calling conventions remain
+  deferred.
 * **RAII guard:** `import sync;` provides `MutexGuard`/`mutex_guard(mutex)`;
   dropping the move-only guard unlocks the mutex (`stdlib/sync`).
 
@@ -641,8 +647,9 @@ Globals and prototypes.
   matches after type substitution (`E0370` otherwise). The parameter is
   compile-time-resolved: calls through it lower to a direct call and each
   distinct target creates a distinct monomorphized body, with a dummy `bool`
-  ABI slot and no runtime function pointers, closures, captures, or
-  allocation.
+  ABI slot and no Aegir runtime function values, closures, captures, or
+  allocation (separately, raw C callback function-pointer types are accepted
+  in FFI signatures/`@repr(c)` fields under `unchecked`, §11).
 * **Prelude combinators:** `Error` is a non-generic prelude enum
   `Message(str) | Code(i64)`. The prelude also provides zero-allocation
   generic helpers: `option_map`, `option_and_then`, `option_or_else`,
@@ -739,7 +746,8 @@ Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, runtime function
 pointers/closures/lambdas, cross-thread exception propagation and structured
 backtraces, `?` on `Option`/custom error types, constraint-based error
 conversions, trait objects/dynamic dispatch, blanket trait implementations and
-higher-order/curried higher-kinded forms, non-Copy generic collections, printf-style string
-format macros, raw pointer/string/slice/callback FFI (`*T`/`&[T]` signatures
-are rejected `E0330`), ownership transfer, forced preemption of pure-compute task loops, and
-distributed/remote concurrency surfaces.
+higher-order/curried higher-kinded forms, non-Copy generic collections,
+printf-style string format macros, custom/non-C calling conventions
+(pointer/slice/string/callback FFI and ownership/allocator helpers are
+accepted under `unchecked`), forced preemption of pure-compute task loops,
+and distributed/remote concurrency surfaces.

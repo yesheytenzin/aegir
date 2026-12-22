@@ -4764,7 +4764,8 @@ static void walk_calls_stmt(ExtractCtx *x, FunctionDecl *caller,
 /* Waivers, reporting, and public entry points                         */
 /* ------------------------------------------------------------------ */
 
-static bool type_ffi_safe_prog(const Program *prog, TypeId t) {
+static bool type_ffi_safe_prog_depth(const Program *prog, TypeId t,
+                                     uint8_t *visiting) {
     const TypeDef *td;
     if ((size_t)t >= prog->ntypes) {
         return false;
@@ -4778,30 +4779,88 @@ static bool type_ffi_safe_prog(const Program *prog, TypeId t) {
     case TY_U64:
     case TY_F32:
     case TY_F64:
+    case TY_STR:
         return true;
-    case TY_STRUCT: {
-        size_t i;
-        if (td->st == NULL) {
+    case TY_SLICE_SHARED:
+    case TY_SLICE_MUT:
+        return true;
+    case TY_PTR:
+    case TY_PTR_MUT:
+    case TY_REF_SHARED:
+    case TY_REF_MUT: {
+        TypeKind bk;
+        if ((size_t)td->base >= prog->ntypes) {
             return false;
         }
-        for (i = 0; i < td->st->nfields; i++) {
-            TypeId ft = td->st->fields[i].type.resolved;
-            TypeKind fk;
-            if ((size_t)ft >= prog->ntypes) {
-                return false;
+        if (td->base == TID_VOID) {
+            return td->kind == TY_PTR || td->kind == TY_PTR_MUT;
+        }
+        bk = prog->types[td->base].kind;
+        if (bk == TY_BOOL || typekind_is_integer(bk) ||
+            typekind_is_float(bk) || bk == TY_STR) {
+            return true;
+        }
+        if (bk == TY_STRUCT) {
+            if (visiting[td->base] != 0u) {
+                return true;
             }
-            fk = prog->types[ft].kind;
-            if (!(fk == TY_BOOL || fk == TY_I32 || fk == TY_I64 ||
-                  fk == TY_U32 || fk == TY_U64 || fk == TY_F32 ||
-                  fk == TY_F64)) {
+            return type_ffi_safe_prog_depth(prog, td->base, visiting);
+        }
+        return false;
+    }
+    case TY_FN_PTR: {
+        uint32_t pi;
+        if ((size_t)td->base >= prog->ntypes || td->nfn_params > 16u ||
+            (td->nfn_params > 0 && td->fn_params == NULL)) {
+            return false;
+        }
+        if (td->base != TID_VOID &&
+            !type_ffi_safe_prog_depth(prog, td->base, visiting)) {
+            return false;
+        }
+        for (pi = 0; pi < td->nfn_params; pi++) {
+            if (td->fn_params[pi] == TID_VOID ||
+                !type_ffi_safe_prog_depth(prog, td->fn_params[pi],
+                                          visiting)) {
                 return false;
             }
         }
+        return true;
+    }
+    case TY_STRUCT: {
+        size_t i;
+        if (td->st == NULL || visiting[t] != 0u) {
+            return false;
+        }
+        visiting[t] = 1u;
+        for (i = 0; i < td->st->nfields; i++) {
+            if (!type_ffi_safe_prog_depth(
+                    prog, td->st->fields[i].type.resolved, visiting)) {
+                visiting[t] = 0u;
+                return false;
+            }
+        }
+        visiting[t] = 0u;
         return true;
     }
     default:
         return false;
     }
+}
+
+static bool type_ffi_safe_prog(const Program *prog, TypeId t) {
+    uint8_t *visiting;
+    bool ok;
+    if (prog == NULL || prog->ntypes == 0 || (size_t)t >= prog->ntypes) {
+        return false;
+    }
+    visiting = (uint8_t *)calloc(prog->ntypes, sizeof(uint8_t));
+    if (visiting == NULL) {
+        return false;
+    }
+    ok = type_ffi_safe_prog_depth(prog, t, visiting);
+    free(visiting);
+    return ok;
 }
 
 bool verify_extern_waiver_justified(const Program *prog,
@@ -4820,12 +4879,8 @@ bool verify_extern_waiver_justified(const Program *prog,
     }
     for (i = 0; i < fn->nparams; i++) {
         TypeId pt = fn->params[i].type.resolved;
-        TypeKind pk;
-        if ((size_t)pt >= prog->ntypes) {
-            return false;
-        }
-        pk = prog->types[pt].kind;
-        if (pk == TY_REF_SHARED || pk == TY_REF_MUT || pk == TY_VOID ||
+        if ((size_t)pt >= prog->ntypes ||
+            prog->types[pt].kind == TY_VOID ||
             !type_ffi_safe_prog(prog, pt)) {
             return false;
         }
@@ -5191,13 +5246,13 @@ int verify_run(const Program *prog, const SourceFile *src, const char *path,
             w.justified = verify_extern_waiver_justified(prog, fn);
             if (w.justified) {
                 w.justification = vstrdup(
-                    "value-only extern \"C\" declaration checked by sema "
-                    "(E0330) and spec/ffi.md §11.3: no pointers, ownership "
-                    "transfer, or callbacks cross the boundary");
+                    "C-compatible extern \"C\" declaration checked by sema "
+                    "(E0330) and spec/ffi.md §11.2-§11.3; pointer/slice/"
+                    "string/callback calls require audited unchecked blocks");
             } else {
                 w.justification = vstrdup(
                     "UNJUSTIFIED: extern declaration is not covered by the "
-                    "value-only FFI contract");
+                    "C FFI contract");
             }
             if (!w.justified) {
                 rep->waivers_ok = false;

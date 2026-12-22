@@ -256,6 +256,7 @@ bool layout_type(const BcModule *mod, TypeId id, TypeLayout *out) {
     case TY_REF_MUT:
     case TY_PTR:
     case TY_PTR_MUT:
+    case TY_FN_PTR:
         out->size = AEGIR_LAYOUT_PTR_SIZE;
         out->align = AEGIR_LAYOUT_PTR_SIZE;
         return true;

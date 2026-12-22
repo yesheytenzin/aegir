@@ -1,0 +1,6 @@
+// test: exported FFI functions cannot throw across the C boundary
+// expect-error: E0369
+extern "C" i32 bad_export() {
+    throw Error::Code(1);
+}
+i32 main() { return 0; }

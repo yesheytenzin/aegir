@@ -1,0 +1,6 @@
+// test: invoking a C callback function pointer requires unchecked
+// expect-error: E0368
+extern "C" i32 apply_cb(fn(i32) -> i32 cb, i32 x) {
+    return cb(x);
+}
+i32 main() { return 0; }

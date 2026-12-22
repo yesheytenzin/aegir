@@ -14,7 +14,7 @@ removals work, and how migrations are automated. The normative companion is
 | Standard library public items (`stdlib/`, `Stability: stable`) | **Stable API** | Tracks the language major/minor version; removal requires a deprecation window |
 | CLI commands, flags, exit codes (`0/1/2/101`), `--json` schemas with `schema_version: 1` | **Stable** | Additive fields may appear in minor releases; removing/renaming fields requires a major release and migration |
 | Package manifest `lang.toml`, lockfile `lang.lock`, vendor checksums, `compiler` constraint | **Stable format** | New versions remain readable or fail with a migration diagnostic |
-| `extern "C"` value-only FFI ABI and `AEGIR_RT_ABI_VERSION` | **Stable ABI** | ABI/version bumps are documented in `CHANGELOG.md`; rebuild native artifacts when bumped |
+| `extern "C"` C FFI ABI (values, `ag_str`/`ag_slice`, pointers/refs, callback typedefs, ownership helpers) and `AEGIR_RT_ABI_VERSION` | **Stable ABI** | ABI/version bumps are documented in `CHANGELOG.md`; rebuild native artifacts when bumped |
 | Bytecode/IR format (`BC_VERSION`) | **Versioned** | Modules from older versions are rejected with a clear decode error; recompile stale artifacts |
 | Compiler internals (`src/`, `bootstrap/` layout, helper names, generated C/IR text) | **Not stable** | May change in any release; golden snapshots exist to detect unintended drift, not as a compatibility promise |
 | Diagnostic wording, benchmark numbers, performance, `unchecked`/internal names, deferred features | **Not stable** | May change without notice; performance is gated, not guaranteed |

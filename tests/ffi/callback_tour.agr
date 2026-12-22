@@ -1,0 +1,60 @@
+extern "C" i32 c_apply(fn(i32) -> i32 cb, i32 x);
+extern "C" i32 c_apply_ud(fn(*mut i32, i32) -> i32 cb, *mut i32 ud, i32 x);
+extern "C" i32 c_twice(fn(i32) -> i32 cb, i32 x);
+extern "C" i32 c_run_on_thread(fn(i32) -> i32 cb, i32 x);
+extern "C" i32 c_run_export_on_thread(i32 x);
+extern "C" i32 c_call_export_cb(fn(i32) -> i32 cb, i32 x);
+extern "C" i32 c_call_export_direct(i32 x);
+extern "C" i32 c_call_export_ud(*mut i32 ud, i32 x);
+
+extern "C" i32 aegir_apply_cb(fn(i32) -> i32 cb, i32 x) {
+    unchecked "proof: callback pointer supplied by C or Aegir" {
+        return cb(x);
+    }
+}
+
+extern "C" i32 aegir_cb_mul(i32 x) {
+    return x * 2;
+}
+
+extern "C" i32 aegir_cb_ud(*mut i32 ud, i32 x) {
+    unchecked "proof: caller supplies a valid user-data pointer" {
+        *ud = *ud + x;
+        return x + 1;
+    }
+}
+
+i32 internal_inc(i32 x) { return x + 1; }
+
+extern "C" i32 aegir_reenter_cb(i32 x) {
+    unchecked "proof: nested C/Aegir reentrant callback is valid" {
+        return c_apply(internal_inc, x) + 100;
+    }
+}
+
+i32 internal_reenter(i32 x) {
+    unchecked "proof: nested FFI callback invocation is valid" {
+        return c_apply(internal_inc, x) + 10;
+    }
+}
+
+i32 main() {
+    i32 ud = 5;
+    unchecked "proof: FFI callback registrations are valid" {
+        print_i32(c_apply(internal_inc, 4)); print_nl();
+        print_i32(c_apply(aegir_cb_mul, 4)); print_nl();
+        print_i32(c_apply_ud(aegir_cb_ud, &mut ud as *mut i32, 3)); print_nl();
+        print_i32(ud); print_nl();
+        print_i32(c_twice(internal_inc, 4)); print_nl();
+        print_i32(c_run_on_thread(internal_inc, 41)); print_nl();
+        print_i32(c_run_export_on_thread(21)); print_nl();
+        print_i32(c_call_export_cb(internal_inc, 9)); print_nl();
+        print_i32(c_call_export_cb(aegir_cb_mul, 9)); print_nl();
+        print_i32(c_call_export_direct(6)); print_nl();
+        print_i32(c_call_export_ud(&mut ud as *mut i32, 2)); print_nl();
+        print_i32(ud); print_nl();
+        print_i32(c_apply(aegir_reenter_cb, 5)); print_nl();
+        print_i32(internal_reenter(5)); print_nl();
+    }
+    return 0;
+}

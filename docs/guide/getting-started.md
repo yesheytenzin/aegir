@@ -451,7 +451,9 @@ build/release/lang build --emit=ir hello.agr
 build/release/lang build --emit=c hello.agr
 ```
 
-FFI uses value-only `extern "C"` declarations (native links the symbol; the VM
+FFI uses `extern "C"` declarations covering scalars, flat structs, pointers,
+references, slices, `str`/C strings, callbacks, and ownership helpers under
+the `unchecked` boundary (native links the symbol; the VM
 and reference interpreter trap `R0005` if an extern call executes):
 
 ```agr

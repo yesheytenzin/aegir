@@ -1,0 +1,7 @@
+// test: FFI calls returning pointer types require unchecked
+// expect-error: E0368
+extern "C" *i32 get_ptr();
+i32 main() {
+    *i32 p = get_ptr();
+    return 0;
+}

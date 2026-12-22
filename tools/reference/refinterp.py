@@ -939,6 +939,10 @@ def is_ref_like_type(t):
     return is_ref_type(t) or is_slice_type(t)
 
 
+def is_fn_type(t):
+    return isinstance(t, tuple) and t[0] == "fn"
+
+
 def is_array_type(t):
     return isinstance(t, tuple) and t[0] == "array"
 
@@ -1047,7 +1051,7 @@ def is_share_type(t, structs=None, enums=None, seen=None):
 
 
 def is_send_type(t, structs=None, enums=None, seen=None):
-    if (t is None or is_ref_like_type(t) or is_ptr_type(t) or
+    if (t is None or is_ref_like_type(t) or is_ptr_type(t) or is_fn_type(t) or
             t in ("Thread", "void", "buf")):
         return False
     if handle_kind_of(t) is not None:
@@ -1081,7 +1085,28 @@ def is_send_type(t, structs=None, enums=None, seen=None):
 
 
 def is_ffi_safe_type(t, structs, seen=None):
-    if t in ("bool", "i32", "i64", "u32", "u64", "f32", "f64"):
+    if t in ("bool", "i32", "i64", "u32", "u64", "f32", "f64", "str"):
+        return True
+    if is_slice_type(t):
+        return True
+    if is_ptr_type(t) or is_ref_type(t):
+        base = t[1]
+        if base == "void":
+            return is_ptr_type(t)
+        if is_scalar_type(base):
+            return True
+        if is_struct_type(base):
+            if seen is not None and base in seen:
+                return True
+            return is_ffi_safe_type(base, structs, seen)
+        return False
+    if is_fn_type(t):
+        params, ret = t[1], t[2]
+        if ret != "void" and not is_ffi_safe_type(ret, structs, seen):
+            return False
+        for pt in params:
+            if pt == "void" or not is_ffi_safe_type(pt, structs, seen):
+                return False
         return True
     if is_struct_type(t):
         sd = structs.get(t[1])
@@ -1618,7 +1643,7 @@ class StrLit(Expr):
 
 class Var(Expr):
     __slots__ = ("name", "tok", "sym", "moved_out", "is_const",
-                 "const_value", "is_global")
+                 "const_value", "is_global", "cb_target")
 
     def __init__(self, name, tok):
         super().__init__((tok.line, tok.col))
@@ -1629,12 +1654,13 @@ class Var(Expr):
         self.is_const = False
         self.const_value = None
         self.is_global = False
+        self.cb_target = None
 
 
 class Call(Expr):
     __slots__ = ("name", "tok", "args", "is_old", "old_sym", "type_args",
                  "resolved_name", "intrinsic_type", "payload_type",
-                 "order_code", "handle_type")
+                 "order_code", "handle_type", "is_indirect", "cb_sym")
 
     def __init__(self, name, tok, args, type_args=None):
         super().__init__((tok.line, tok.col))
@@ -1649,6 +1675,8 @@ class Call(Expr):
         self.payload_type = None
         self.order_code = None
         self.handle_type = None
+        self.is_indirect = False
+        self.cb_sym = None
 
 
 class Unary(Expr):
@@ -3813,6 +3841,8 @@ class Sema:
         self.impls = []
         self.impl_method_instances = {}
         self.unchecked_depth = 0
+        self.ffi_ctx = 0
+        self.local_fn_ctx = 0
         self.cur_module = None
 
     def decl_visible(self, decl):
@@ -4516,18 +4546,34 @@ class Sema:
             elem_tr.is_projection = tr.is_projection
             elem_tr.proj_tok = tr.proj_tok
             elem_tr.proj_name = tr.proj_name
-            elem = self.resolve_type_ref(elem_tr, False, False, False)
+            elem = self.resolve_type_ref(elem_tr, False, True, False)
             if elem == "void":
-                self.fail_tok("E0319", tr.token)
-            if not is_scalar_type(elem):
+                tr.resolved = ("ptr", "void", tr.ptr_mut)
+                return tr.resolved
+            if not is_scalar_type(elem) and not ((self.ffi_ctx > 0 or self.unchecked_depth > 0) and is_struct_type(elem)):
                 self.fail_tok("E0343", tr.token,
-                              detail="pointer target type must be a Copy scalar or str")
+                              detail="pointer target type must be a Copy scalar, str, void, or FFI struct")
             tr.resolved = ("ptr", elem, tr.ptr_mut)
             return tr.resolved
         if getattr(tr, "is_fn", False):
-            self.fail_tok(
-                "E0370", tr.token,
-                detail="fn types are only allowed as parameters of generic functions")
+            if tr.is_ref or tr.is_ptr or tr.is_slice or tr.array_len:
+                self.fail_tok(
+                    "E0370", tr.token,
+                    detail="function type cannot be wrapped by a reference, pointer, slice, or array")
+            if self.ffi_ctx == 0 and self.local_fn_ctx == 0:
+                self.fail_tok(
+                    "E0370", tr.token,
+                    detail="fn types are only allowed in FFI signatures")
+            fn_params = []
+            for pt in tr.fn_params:
+                pty = self.resolve_type_ref(pt, True, False, False)
+                if pty == "void" and not pt.is_ref:
+                    self.fail_tok("E0330", pt.start_tok,
+                                  detail="function pointer parameter cannot be void")
+                fn_params.append(pty)
+            fn_ret = self.resolve_type_ref(tr.fn_ret, True, True, False)
+            tr.resolved = ("fn", tuple(fn_params), fn_ret)
+            return tr.resolved
         if tr.is_ref and not allow_ref:
             self.fail_tok("E0327", tr.start_tok)
         if tr.is_projection:
@@ -7174,19 +7220,26 @@ class Sema:
             self.cur_module = decl.module
             if kind == "struct":
                 seen_fields = set()
-                for fd in decl.fields:
-                    self.resolve_type_ref(fd.type_ref, True, False, False)
-                    if is_slice_type(fd.type_ref.resolved):
-                        self.fail_tok("E0327", fd.type_ref.start_tok)
-                    self.check_type_aggregate_tree(
-                        fd.type_ref.resolved, fd.type_ref.token)
-                    if decl.repr_c and not is_ffi_safe_type(
-                            fd.type_ref.resolved, self.structs):
-                        self.fail_tok("E0351", fd.type_ref.start_tok,
-                                      detail="repr(c) struct fields must be C-compatible")
-                    if fd.name_tok.text in seen_fields:
-                        self.fail_tok("E0302", fd.name_tok)
-                    seen_fields.add(fd.name_tok.text)
+                if decl.repr_c:
+                    self.ffi_ctx += 1
+                try:
+                    for fd in decl.fields:
+                        self.resolve_type_ref(fd.type_ref, True, False, False)
+                        if (is_slice_type(fd.type_ref.resolved) and
+                                not decl.repr_c):
+                            self.fail_tok("E0327", fd.type_ref.start_tok)
+                        self.check_type_aggregate_tree(
+                            fd.type_ref.resolved, fd.type_ref.token)
+                        if decl.repr_c and not is_ffi_safe_type(
+                                fd.type_ref.resolved, self.structs):
+                            self.fail_tok("E0351", fd.type_ref.start_tok,
+                                          detail="repr(c) struct fields must be C-compatible")
+                        if fd.name_tok.text in seen_fields:
+                            self.fail_tok("E0302", fd.name_tok)
+                        seen_fields.add(fd.name_tok.text)
+                finally:
+                    if decl.repr_c:
+                        self.ffi_ctx -= 1
             else:
                 seen_variants = set()
                 for vd in decl.variants:
@@ -7225,27 +7278,27 @@ class Sema:
             if fn.is_extern or fn.is_export:
                 if fn.abi != b"C":
                     self.fail_tok("E0330", fn.abi_tok)
-                if fn.ret_type.is_ref:
-                    self.fail_tok("E0330", fn.ret_type.start_tok)
-                self.resolve_type_ref(fn.ret_type, True, True, False)
-                ret = fn.ret_type.resolved
-                if ret != "void" and not is_ffi_safe_type(ret, self.structs):
-                    self.fail_tok("E0330", fn.ret_type.token)
-                if self.top_conflict(fn, "other"):
-                    self.fail_tok("E0302", fn.name_tok)
-                seen = set()
-                for p in fn.params:
-                    if p.type_ref.is_ref:
-                        self.fail_tok("E0330", p.type_ref.start_tok)
-                    self.resolve_type_ref(p.type_ref, True, False, False)
-                    ptyp = p.type_ref.resolved
-                    if ptyp == "void" or not is_ffi_safe_type(ptyp, self.structs):
-                        self.fail_tok("E0330", p.type_ref.token)
-                    if p.name_tok.text in seen:
-                        self.fail_tok("E0313", p.name_tok)
-                    seen.add(p.name_tok.text)
-                    p.resolved_type = ptyp
-                    p.sym = Symbol(p.name_tok.text, ptyp)
+                self.ffi_ctx += 1
+                try:
+                    self.resolve_type_ref(fn.ret_type, True, True, False)
+                    ret = fn.ret_type.resolved
+                    if ret != "void" and not is_ffi_safe_type(ret, self.structs):
+                        self.fail_tok("E0330", fn.ret_type.token)
+                    if self.top_conflict(fn, "other"):
+                        self.fail_tok("E0302", fn.name_tok)
+                    seen = set()
+                    for p in fn.params:
+                        self.resolve_type_ref(p.type_ref, True, True, False)
+                        ptyp = p.type_ref.resolved
+                        if ptyp == "void" or not is_ffi_safe_type(ptyp, self.structs):
+                            self.fail_tok("E0330", p.type_ref.token)
+                        if p.name_tok.text in seen:
+                            self.fail_tok("E0313", p.name_tok)
+                        seen.add(p.name_tok.text)
+                        p.resolved_type = ptyp
+                        p.sym = Symbol(p.name_tok.text, ptyp)
+                finally:
+                    self.ffi_ctx -= 1
                 fn.resolved_ret = ret
                 if fn.is_extern:
                     self.funcs[fn.name_tok.text] = fn
@@ -7441,6 +7494,15 @@ class Sema:
                     return False, saw or s
                 saw = saw or s
             return True, saw
+        if isinstance(e, Var):
+            target = getattr(e, "cb_target", None)
+            if target is not None:
+                if getattr(target, "may_throw", False) and not collect:
+                    self.fail_tok(
+                        "E0369", e.tok,
+                        detail="throwing function cannot be used as an FFI callback")
+                    return False, saw
+            return True, False
         return True, False
 
     def scan_stmt_effect(self, st, in_cleanup, collect):
@@ -7594,6 +7656,10 @@ class Sema:
                     fn.body is None or
                     getattr(fn, "is_prototype", False)):
                 continue
+            if getattr(fn, "is_export", False) and getattr(fn, "may_throw", False):
+                self.fail_tok("E0369", fn.name_tok,
+                              detail="exported FFI function may throw")
+                return False
             ok, _saw = self.scan_stmt_effect(fn.body, fn.is_drop, False)
             if not ok:
                 return False
@@ -8018,6 +8084,9 @@ class Sema:
 
     def _check_function_inner(self, fn):
         self.current_fn = fn
+        saved_ffi = self.ffi_ctx
+        if getattr(fn, "is_export", False):
+            self.ffi_ctx = saved_ffi + 1
         self.loop_depth = 0
         self.loop_labels = []
         self.scopes = [{}]
@@ -8061,6 +8130,7 @@ class Sema:
                 self.check_block_item(item)
         finally:
             del self.goto_limits[goto_mark:]
+            self.ffi_ctx = saved_ffi
         if fn.resolved_ret != "void":
             if not guarantees_return(fn.body):
                 self.fail_tok("E0312", fn.body.close_tok)
@@ -8433,7 +8503,11 @@ class Sema:
                 del self.goto_limits[goto_mark:]
 
     def check_local_decl(self, decl):
-        T = self.resolve_type_ref(decl.type_ref, True, False, False)
+        self.local_fn_ctx += 1
+        try:
+            T = self.resolve_type_ref(decl.type_ref, True, False, False)
+        finally:
+            self.local_fn_ctx -= 1
         scope = self.scopes[-1]
         name = decl.name_tok.text
         if name in scope:
@@ -9938,11 +10012,15 @@ class Sema:
                 e.operand.typ = "i64"
                 e.null_ptr = True
             elif r[0] == "real" and (is_ref_type(r[1]) or
-                                     is_slice_type(r[1])):
+                                     is_slice_type(r[1]) or
+                                     is_ptr_type(r[1])):
                 sk = r[1]
-                if sk[1] != target[1]:
-                    self.fail_tok("E0324", e.as_tok)
-                src_mut = (sk[0] in ("&mut",) or is_slice_mut_type(sk))
+                if is_ptr_type(sk):
+                    src_mut = is_ptr_mut_type(sk)
+                else:
+                    if sk[1] != target[1]:
+                        self.fail_tok("E0324", e.as_tok)
+                    src_mut = (sk[0] in ("&mut",) or is_slice_mut_type(sk))
                 if is_ptr_mut_type(target) and not src_mut:
                     self.fail_tok("E0324", e.as_tok)
                 e.operand.typ = sk
@@ -10372,7 +10450,75 @@ class Sema:
         e.typ = ret
         return ("real", ret)
 
+    def type_needs_ffi_unchecked(self, t, seen=None):
+        if t in ("str",) or is_ptr_type(t) or is_ref_type(t) or                 is_slice_type(t) or is_fn_type(t):
+            return True
+        if is_struct_type(t):
+            sd = self.structs.get(t[1])
+            if sd is None:
+                return False
+            if seen is None:
+                seen = set()
+            if t in seen:
+                return False
+            seen.add(t)
+            try:
+                return any(self.type_needs_ffi_unchecked(
+                    fd.type_ref.resolved, seen) for fd in sd.fields)
+            finally:
+                seen.discard(t)
+        if is_array_type(t):
+            return self.type_needs_ffi_unchecked(t[1], seen)
+        return False
+
+    def try_fn_ref(self, e, T, C):
+        if not is_fn_type(T):
+            return False
+        if isinstance(e, Group):
+            if self.try_fn_ref(e.inner, T, C):
+                e.typ = T
+                return True
+            return False
+        if not isinstance(e, Var):
+            return False
+        _obj, kind = self.lookup_lexical(e.name)
+        if kind is not None:
+            return False
+        target = self.funcs.get(e.name)
+        if target is None:
+            return False
+        if (getattr(target, "type_params", None) or target.is_drop or
+                getattr(target, "is_prototype", False)):
+            self.fail_pos(C, e.pos,
+                          detail="callback target must be a non-generic function")
+        fparams = list(T[1])
+        if (len(target.params) != len(fparams) or
+                target.resolved_ret != T[2] or
+                any(p.resolved_type != fp or getattr(p, "is_fn_param", False)
+                    for p, fp in zip(target.params, fparams))):
+            self.fail_pos(C, e.pos,
+                          detail="callback function does not match function pointer type")
+        if self.unchecked_depth == 0:
+            self.fail_tok("E0368", e.tok,
+                          detail="taking a function pointer requires an unchecked block")
+        e.cb_target = target
+        e.typ = T
+        return True
+
     def synth_call(self, e):
+        cb_sym, cb_kind = self.lookup_lexical(e.name)
+        if (cb_kind == "sym" and cb_sym is not None and
+                is_fn_type(cb_sym.typ)):
+            if e.type_args:
+                self.fail_tok("E0342", e.tok,
+                              detail="function pointer call takes no type arguments")
+            if self.unchecked_depth == 0:
+                self.fail_tok("E0368", e.tok,
+                              detail="calling a function pointer requires an unchecked block")
+            fty = cb_sym.typ
+            e.is_indirect = True
+            e.cb_sym = cb_sym
+            return self.finish_call(e, list(fty[1]), fty[2], None)
         if e.name == "slice_len":
             if e.type_args:
                 self.fail_tok("E0342", e.tok,
@@ -10519,6 +10665,16 @@ class Sema:
             param_types = [p.resolved_type for p in fn.params]
             ret_type = fn.resolved_ret
             e.resolved_name = e.name
+            if fn.is_extern or fn.is_export:
+                need = (ret_type != "void" and
+                        self.type_needs_ffi_unchecked(ret_type))
+                if not need:
+                    need = any(self.type_needs_ffi_unchecked(pt)
+                               for pt in param_types)
+                if need and self.unchecked_depth == 0:
+                    self.fail_tok(
+                        "E0368", e.tok,
+                        detail="FFI call with pointer, slice, string, or callback types requires an unchecked block")
         else:
             self.fail_tok("E0318", e.tok)
         return self.finish_call(e, param_types, ret_type, None)
@@ -10638,6 +10794,8 @@ class Sema:
         if isinstance(e, Group) and isinstance(e.inner, ArrayLit):
             self.check_array_lit(e.inner, T, C)
             e.typ = T
+            return
+        if self.try_fn_ref(e, T, C):
             return
         r = self.synth(e)
         if r[0] == "lit":
@@ -10902,6 +11060,13 @@ _ALLOC_TLS = threading.local()
 
 def _clock_now_ms():
     return max(0, int((time.monotonic() - _CLOCK_BASE) * 1000.0))
+
+
+class FnPtrVal:
+    __slots__ = ("fn",)
+
+    def __init__(self, fn):
+        self.fn = fn
 
 
 class StructVal:
@@ -12760,6 +12925,8 @@ class Evaluator:
                     self.trap("R0013", "allocation failed")
             return bytes(out)
         if isinstance(e, Var):
+            if getattr(e, "cb_target", None) is not None:
+                return FnPtrVal(e.cb_target)
             if e.is_const:
                 return e.const_value
             if getattr(e, "is_global", False):
@@ -12827,6 +12994,8 @@ class Evaluator:
                     if v.length == 0:
                         return PtrVal()
                     return PtrVal(data=v.data, index=v.offset)
+                if isinstance(v, PtrVal):
+                    return PtrVal(cell=v.cell, data=v.data, index=v.index)
                 raise AssertionError("invalid pointer cast operand")
             v = self.eval_expr(e.operand, env, depth)
             return cast_value(v, e.operand.typ, e.typ)
@@ -13016,6 +13185,15 @@ class Evaluator:
         if isinstance(e, Call):
             if e.is_old:
                 return env[e.old_sym.id].value
+            if getattr(e, "is_indirect", False):
+                fnv = env[e.cb_sym.id].value
+                if isinstance(fnv, Ref):
+                    fnv = fnv.cell.value
+                vals = [self.eval_expr(arg, env, depth) for arg in e.args]
+                self.set_loc(e.tok.line, e.tok.col)
+                if not isinstance(fnv, FnPtrVal):
+                    raise AssertionError("indirect call on non-function")
+                return self.invoke_function(fnv.fn, vals, depth)
             cname = e.resolved_name if e.resolved_name is not None else e.name
             fn_hint = self.funcs.get(cname)
             if (fn_hint is not None and

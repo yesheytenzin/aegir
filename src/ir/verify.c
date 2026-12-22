@@ -209,8 +209,7 @@ static bool is_aggregate_field_type(const BcModule *mod, TypeId id) {
         return false;
     }
     k = type_kind_of(mod, id);
-    if (k == TY_VOID || k == TY_SLICE_SHARED || k == TY_SLICE_MUT ||
-        k == TY_THREAD) {
+    if (k == TY_VOID || k == TY_THREAD) {
         return false;
     }
     return true;
@@ -266,10 +265,15 @@ static bool type_valid_value(const BcModule *mod, TypeId id, bool allow_ref) {
         return true;
     }
     if (td->kind == (uint32_t)TY_PTR || td->kind == (uint32_t)TY_PTR_MUT) {
-        if (!type_id_valid(mod, td->base) ||
-            !is_scalar_copy_id(td->base)) {
+        TypeKind bk;
+        if (!type_id_valid(mod, td->base)) {
             return false;
         }
+        bk = type_kind_of(mod, td->base);
+        return bk == TY_VOID || is_scalar_copy_id(td->base) ||
+               bk == TY_STRUCT;
+    }
+    if (td->kind == (uint32_t)TY_FN_PTR) {
         return true;
     }
     return td->kind == (uint32_t)TY_BOOL ||
@@ -316,7 +320,7 @@ static bool validate_types(const BcModule *mod, const char **err) {
     }
     for (i = 0; i < mod->ntypes; i++) {
         const BcTypeDef *td = &mod->types[i];
-        if (td->kind > (uint32_t)TY_CTOR) {
+        if (td->kind > (uint32_t)TY_FN_PTR) {
             return vfail(err, "invalid type kind");
         }
         if (i < AEGIR_BUILTIN_TYPE_COUNT) {
@@ -412,16 +416,40 @@ static bool validate_types(const BcModule *mod, const char **err) {
             }
         } else if (td->kind == (uint32_t)TY_PTR ||
                    td->kind == (uint32_t)TY_PTR_MUT) {
+            TypeKind bk;
             if (td->nfields != 0 || td->nvariants != 0 ||
                 td->array_len != 0 || td->field_types != NULL ||
-                td->variants != NULL || !type_id_valid(mod, td->base) ||
-                !is_scalar_copy_id(td->base)) {
+                td->variants != NULL || !type_id_valid(mod, td->base)) {
+                return vfail(err, "invalid pointer type definition");
+            }
+            bk = type_kind_of(mod, td->base);
+            if (td->base != (TypeId)TID_VOID && !is_scalar_copy_id(td->base) &&
+                bk != TY_STRUCT) {
                 return vfail(err, "invalid pointer type definition");
             }
         } else if (td->kind == (uint32_t)TY_CTOR) {
             if (td->base != 0 || td->nvariants != 0 || td->nfields > 8u ||
                 td->field_types != NULL || td->variants != NULL) {
                 return vfail(err, "invalid type constructor definition");
+            }
+        } else if (td->kind == (uint32_t)TY_FN_PTR) {
+            uint32_t j;
+            if (td->nvariants != 0 || td->array_len != 0 ||
+                td->variants != NULL || td->nfields > 16u ||
+                (td->nfields > 0 && td->field_types == NULL) ||
+                !type_id_valid(mod, td->base)) {
+                return vfail(err, "invalid function pointer type definition");
+            }
+            if (td->base != (TypeId)TID_VOID &&
+                !type_valid_value(mod, td->base, true)) {
+                return vfail(err, "invalid function pointer return type");
+            }
+            for (j = 0; j < td->nfields; j++) {
+                TypeId pt = td->field_types[j];
+                if (!type_valid_value(mod, pt, true) ||
+                    type_kind_of(mod, pt) == TY_VOID) {
+                    return vfail(err, "invalid function pointer parameter type");
+                }
             }
         } else {
             return vfail(err, "invalid type kind");
@@ -438,13 +466,59 @@ static bool is_ffi_safe_id_depth(const BcModule *mod, TypeId id,
     if (id == TID_INVALID || (size_t)id >= (size_t)mod->ntypes) {
         return false;
     }
-    k = type_kind_of(mod, id);
-    if (k == TY_BOOL || typekind_is_integer(k) || typekind_is_float(k)) {
+    td = bc_type(mod, id);
+    if (td == NULL) {
+        return false;
+    }
+    k = (TypeKind)td->kind;
+    if (k == TY_BOOL || typekind_is_integer(k) || typekind_is_float(k) ||
+        k == TY_STR) {
+        return true;
+    }
+    if (k == TY_SLICE_SHARED || k == TY_SLICE_MUT) {
+        return true;
+    }
+    if (k == TY_PTR || k == TY_PTR_MUT || k == TY_REF_SHARED ||
+        k == TY_REF_MUT) {
+        TypeKind bk;
+        if (!type_id_valid(mod, td->base)) {
+            return false;
+        }
+        if (td->base == (TypeId)TID_VOID) {
+            return k == TY_PTR || k == TY_PTR_MUT;
+        }
+        bk = type_kind_of(mod, td->base);
+        if (bk == TY_BOOL || typekind_is_integer(bk) ||
+            typekind_is_float(bk) || bk == TY_STR) {
+            return true;
+        }
+        if (bk == TY_STRUCT) {
+            if (visiting[td->base] != 0u) {
+                return true;
+            }
+            return is_ffi_safe_id_depth(mod, td->base, visiting);
+        }
+        return false;
+    }
+    if (k == TY_FN_PTR) {
+        if ((td->nfields > 0 && td->field_types == NULL) ||
+            td->nfields > 16u || td->base >= mod->ntypes) {
+            return false;
+        }
+        if (td->base != (TypeId)TID_VOID &&
+            !is_ffi_safe_id_depth(mod, td->base, visiting)) {
+            return false;
+        }
+        for (j = 0; j < td->nfields; j++) {
+            if (td->field_types[j] == (TypeId)TID_VOID ||
+                !is_ffi_safe_id_depth(mod, td->field_types[j], visiting)) {
+                return false;
+            }
+        }
         return true;
     }
     if (k == TY_STRUCT) {
-        td = bc_type(mod, id);
-        if (td == NULL || (td->nfields > 0 && td->field_types == NULL) ||
+        if ((td->nfields > 0 && td->field_types == NULL) ||
             visiting[id] != 0u) {
             return false;
         }
@@ -496,9 +570,7 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
         return vfail(err, "return type out of range");
     }
     if (type_kind_of(mod, fn->ret_type) != TY_VOID &&
-        !type_valid_value(mod, fn->ret_type,
-                          !is_extern &&
-                              (fn->flags & BC_FUNC_EXPORT) == 0)) {
+        !type_valid_value(mod, fn->ret_type, true)) {
         return vfail(err, "invalid function return type");
     }
     if (fn->nparams > 255u) {
@@ -513,7 +585,7 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
     for (j = 0; j < fn->local_count; j++) {
         /* Reference-typed locals are valid for source-declared reference
          * bindings and for the optimizer's inliner temporaries. */
-        bool allow_ref = !is_extern;
+        bool allow_ref = true;
         if (!type_valid_value(mod, fn->local_types[j], allow_ref)) {
             return vfail(err, "invalid local type");
         }
@@ -645,6 +717,43 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
                 return vfail(err, "invalid builtin call");
             }
             break;
+        case BC_PUSH_FN: {
+            const BcTypeDef *ftd;
+            const BcFunction *target;
+            uint32_t k;
+            if (ins->operand >= mod->nfuncs || ins->imm >= mod->ntypes) {
+                return vfail(err, "invalid function reference");
+            }
+            ftd = &mod->types[ins->imm];
+            if (ftd->kind != (uint32_t)TY_FN_PTR ||
+                (ftd->nfields > 0 && ftd->field_types == NULL)) {
+                return vfail(err, "invalid function pointer type");
+            }
+            target = &mod->funcs[ins->operand];
+            if (target->nparams != ftd->nfields ||
+                target->ret_type != ftd->base) {
+                return vfail(err, "function reference signature mismatch");
+            }
+            for (k = 0; k < ftd->nfields; k++) {
+                if (target->local_types[k] != ftd->field_types[k]) {
+                    return vfail(err, "function reference parameter mismatch");
+                }
+            }
+            break;
+        }
+        case BC_CALL_INDIRECT: {
+            const BcTypeDef *ftd;
+            if (ins->operand >= mod->ntypes) {
+                return vfail(err, "invalid indirect call type");
+            }
+            ftd = &mod->types[ins->operand];
+            if (ftd->kind != (uint32_t)TY_FN_PTR ||
+                ins->imm != (uint64_t)ftd->nfields ||
+                (ftd->nfields > 0 && ftd->field_types == NULL)) {
+                return vfail(err, "invalid indirect call");
+            }
+            break;
+        }
         case BC_STRUCT_NEW:
             if (ins->imm != 0 || ins->operand >= mod->ntypes ||
                 mod->types[ins->operand].kind != (uint32_t)TY_STRUCT) {
@@ -1504,6 +1613,29 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                         goto cleanup;
                     }
                 }
+            } else if (op == BC_PUSH_FN) {
+                if (!v_push(&v, &out_head, (TypeId)ins->imm)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_CALL_INDIRECT) {
+                const BcTypeDef *ftd = &mod->types[ins->operand];
+                uint32_t ai;
+                for (ai = ftd->nfields; ai > 0; ai--) {
+                    if (!v_pop_expect(&v, &out_head, ftd->field_types[ai - 1u],
+                                      err)) {
+                        goto cleanup;
+                    }
+                }
+                if (!v_pop_expect(&v, &out_head, (TypeId)ins->operand, err)) {
+                    goto cleanup;
+                }
+                if (ftd->base != (TypeId)TID_VOID) {
+                    if (!v_push(&v, &out_head, ftd->base)) {
+                        (void)vfail(err, "verifier node overflow");
+                        goto cleanup;
+                    }
+                }
             } else if (op == BC_SPAWN) {
                 uint32_t ai;
                 uint32_t nargs;
@@ -1789,19 +1921,26 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                 if (dk == TY_PTR || dk == TY_PTR_MUT) {
                     const BcTypeDef *std;
                     const BcTypeDef *dtd = bc_type(mod, (TypeId)ins->operand);
+                    bool src_mut;
                     if (sk != TY_REF_SHARED && sk != TY_REF_MUT &&
-                        sk != TY_SLICE_SHARED && sk != TY_SLICE_MUT) {
+                        sk != TY_SLICE_SHARED && sk != TY_SLICE_MUT &&
+                        sk != TY_PTR && sk != TY_PTR_MUT) {
                         (void)vfail(err, "invalid pointer cast operand");
                         goto cleanup;
                     }
                     std = bc_type(mod, src_ty);
-                    if (std == NULL || dtd == NULL ||
+                    if (std == NULL || dtd == NULL) {
+                        (void)vfail(err, "invalid pointer cast operand");
+                        goto cleanup;
+                    }
+                    if (sk != TY_PTR && sk != TY_PTR_MUT &&
                         std->base != dtd->base) {
                         (void)vfail(err, "pointer cast element mismatch");
                         goto cleanup;
                     }
-                    if (dk == TY_PTR_MUT &&
-                        sk != TY_REF_MUT && sk != TY_SLICE_MUT) {
+                    src_mut = sk == TY_REF_MUT || sk == TY_SLICE_MUT ||
+                              sk == TY_PTR_MUT;
+                    if (dk == TY_PTR_MUT && !src_mut) {
                         (void)vfail(err, "mutable pointer from shared view");
                         goto cleanup;
                     }

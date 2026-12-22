@@ -799,6 +799,11 @@ static void lower_expr(Lower *l, Expr *e) {
         break;
     }
     case EX_VAR:
+        if (e->is_cb_ref) {
+            (void)emit(l, BC_PUSH_FN, e->cb_ref_target,
+                       (uint64_t)e->resolved_type);
+            break;
+        }
         if (e->is_global) {
             (void)emit(l, BC_GLOBAL_LOAD, e->global_index, 0);
             break;
@@ -831,6 +836,9 @@ static void lower_expr(Lower *l, Expr *e) {
             }
         }
         nlower = e->u.call.nargs - (skips_order ? 1u : 0u);
+        if (e->call_is_indirect) {
+            (void)emit(l, BC_LOAD, e->call_cb_slot, 0);
+        }
         for (i = 0; i < nlower; i++) {
             if (callee_decl != NULL && i < callee_decl->nparams &&
                 callee_decl->params[i].is_fn_param) {
@@ -840,7 +848,11 @@ static void lower_expr(Lower *l, Expr *e) {
             }
         }
         set_loc(l, e->u.call.callee.offset);
-        if (e->call_is_builtin &&
+        if (e->call_is_indirect) {
+            (void)emit(l, BC_CALL_INDIRECT, e->call_cb_type,
+                       (uint64_t)e->u.call.nargs);
+            emit_exception_check(l);
+        } else if (e->call_is_builtin &&
             e->call_target == (uint32_t)BI_SLICE_LEN) {
             (void)emit(l, BC_SLICE_LEN, 0, 0);
         } else if (e->call_is_builtin &&
@@ -2415,7 +2427,19 @@ static bool copy_types(const Program *prog, BcModule *mod, const char **err) {
         if (src->kind == TY_CTOR) {
             dst->array_len = src->ctor_hash;
             dst->nfields = src->ctor_arity;
-        } else if (src->kind == TY_ARRAY) {
+        }
+        if (src->kind == TY_STRUCT && src->st != NULL &&
+            src->st->name.data != NULL && src->st->name.len <= 255u) {
+            dst->name_len = (uint32_t)src->st->name.len;
+            dst->name = (char *)malloc(src->st->name.len + 1u);
+            if (dst->name == NULL) {
+                *err = "out of memory while lowering";
+                return false;
+            }
+            memcpy(dst->name, src->st->name.data, src->st->name.len);
+            dst->name[src->st->name.len] = '\0';
+        }
+        if (src->kind == TY_ARRAY) {
             if (src->array_len == 0 || src->base >= prog->ntypes) {
                 *err = "invalid array type during lowering";
                 return false;
@@ -2442,6 +2466,33 @@ static bool copy_types(const Program *prog, BcModule *mod, const char **err) {
             }
             for (j = 0; j < sd->nfields; j++) {
                 dst->field_types[j] = sd->fields[j].type.resolved;
+            }
+        } else if (src->kind == TY_FN_PTR) {
+            uint32_t j;
+            size_t fbytes = 0;
+            dst->nfields = src->nfn_params;
+            if (dst->nfields > 16u || src->base == TID_INVALID) {
+                *err = "invalid function pointer type during lowering";
+                return false;
+            }
+            if (dst->nfields > 0) {
+                if (src->fn_params == NULL) {
+                    *err = "missing function pointer parameters";
+                    return false;
+                }
+                if (util_mul_overflow((size_t)dst->nfields,
+                                      sizeof(TypeId), &fbytes)) {
+                    *err = "function pointer parameter table overflow";
+                    return false;
+                }
+                dst->field_types = (TypeId *)malloc(fbytes);
+                if (dst->field_types == NULL) {
+                    *err = "out of memory while lowering";
+                    return false;
+                }
+                for (j = 0; j < dst->nfields; j++) {
+                    dst->field_types[j] = src->fn_params[j];
+                }
             }
         } else if (src->kind == TY_ENUM) {
             const EnumDecl *ed = src->en;

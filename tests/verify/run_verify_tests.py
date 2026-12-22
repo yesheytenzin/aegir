@@ -306,6 +306,14 @@ def main():
         wdoc = json.loads((work / "build/verify/waivers.json").read_text())
         check("waivers-json", wdoc.get("schema_version") == 1 and
               len(wdoc.get("waivers", [])) == len(d["waivers"]))
+        pext = ROOT / "tests/ffi/ffi_abi_tour.agr"
+        r = run_verify([str(pext), "--json", "--no-cache"], work)
+        d = parse_json(r)
+        check("extern-waiver-extended-ffi",
+              d is not None and r.returncode == 0 and
+              len(d.get("waivers", [])) >= 10 and
+              all(w.get("justified") for w in d["waivers"]),
+              f"{r.returncode} {d}")
 
         # 7. External solver protocol (argv, stdin SMT, sat/unsat/unknown/timeout).
         solver = work / "fake-solver"

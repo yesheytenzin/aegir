@@ -116,8 +116,10 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   labels, `defer`, concurrency (generic payloads, ordered atomics/fences,
   `select`, `scope`, `async`/`await` stackful work-stealing tasks and timers,
   thread-local globals/allocators, Send/Share marker impls, unchecked wait/wake
-  and raw-pointer lock-free nodes), value-only
-  `extern "C"` FFI, plus M5 file/argument builtins (`fs_read_file`,
+  and raw-pointer lock-free nodes), C `extern "C"` FFI (scalars/flat structs,
+  pointers, references, slices, `str`, callback function pointers, and explicit
+  allocator/ownership helpers; the pointer/slice/string/callback surface
+  requires `unchecked`), plus M5 file/argument builtins (`fs_read_file`,
   `fs_write_file`, `fs_exists`, `arg_count`, `arg_at`). Program arguments after
   `--` are forwarded to `lang run` (VM and native).
 * **Standard library (in Aegir source):** `prelude`, `core`, `io`, `math`,
@@ -184,7 +186,8 @@ near matches. Common flags: `--color=auto|always|never`, `--no-color`,
   contracts with `R0006`–`R0009` trap-code parity, enums/`match`, spawn/Thread,
   compound assignment, `drop`/`unchecked`, scalar `*p` parameter-reference
   dereference, and value-only `extern "C"` interop, plus negative rejection
-  cases) and dual compilation of the supported stdlib subset (`io`, `testing`,
+  cases; pointer/slice/string/callback FFI remains outside the bootstrap
+  subset) and dual compilation of the supported stdlib subset (`io`, `testing`,
   `os`). See
   [`docs/internals/bootstrap.md`](docs/internals/bootstrap.md) and
   [`docs/internals/selfhosting-guide.md`](docs/internals/selfhosting-guide.md);
@@ -289,7 +292,7 @@ coverage matrix are in [`docs/internals/unsafe-audit.md`](docs/internals/unsafe-
 Runtime function pointers/closures, cross-thread exception propagation and
 structured exception backtraces, `?` on `Option`/custom error types,
 constraint-based error conversion, printf-style string format macros,
-refinement types, pointer/string/slice-mapped/callback FFI, forced preemption
+refinement types, custom/non-C calling conventions, forced preemption
 of pure-compute task loops, trait
 objects/dynamic dispatch, blanket trait heuristics over bare type parameters,
 higher-order/curried higher-kinded forms (slices/raw pointers/dynamic array

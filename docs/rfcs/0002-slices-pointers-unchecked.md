@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Author(s):** Aegir maintainers (production-track RFC set)
 - **Date:** 2026-12-21
-- **Feature matrix row:** `types.slices`, `types.raw_pointers`, `memory.dynamic_array_literals`, `safety.unchecked_boundary`, `safety.unchecked_report`, `types.arrays`, `memory.heap_buf`, `memory.reference_locals`, `memory.reference_returns`, `diag.E0368`, `diag.R0014`; deferred rows `deferred.ffi_pointers` (`deferred.string_index_ops` completed by later string-index/interpolation/format-specifier slices)
+- **Feature matrix row:** `types.slices`, `types.raw_pointers`, `memory.dynamic_array_literals`, `safety.unchecked_boundary`, `safety.unchecked_report`, `types.arrays`, `memory.heap_buf`, `memory.reference_locals`, `memory.reference_returns`, `diag.E0368`, `diag.R0014`; pointer/slice/string/callback FFI completed by the extended RFC [0004](0004-ffi-contract.md) (`deferred.string_index_ops` completed by later string-index/interpolation/format-specifier slices)
 - **Affects:** syntax / types / semantics / memory model / tooling / security
 
 ## Summary
@@ -23,7 +23,7 @@ audit report, and array/slice/pointer/string/buffer model from
 [`spec/03-types.md`](../../spec/03-types.md) §03.15/§03.17/§03.22,
 [`spec/04-expressions.md`](../../spec/04-expressions.md) §04.23, and
 [`spec/tooling.md`](../../spec/tooling.md) §17.9, and records the remaining
-deferral boundary (`deferred.ffi_pointers`).
+deferral boundary (later completed by the extended RFC [0004](0004-ffi-contract.md)).
 
 ## Motivation
 
@@ -92,8 +92,9 @@ out-of-bounds, or after-free use is the documented `unchecked` UB boundary.
 Dynamic-array literals `[e0, ...]` in slice context allocate fresh
 process-lifetime runtime-owned storage. `str_slice` returns a bounds-checked
 view of immutable string bytes (`R0011`), and `buf_*`/`slot_*` remain
-runtime-owned slot handles, not pointers. Pointer/string/slice FFI mapping is
-still deferred (`deferred.ffi_pointers`).
+runtime-owned slot handles, not pointers. Pointer/string/slice FFI mapping was
+completed by the extended RFC [0004](0004-ffi-contract.md) under the same
+`unchecked` boundary.
 
 ## Reference-level specification
 
@@ -207,7 +208,7 @@ Slices, raw pointers, and dynamic-array literals are accepted
 deferred and require a future RFC and maintainer sign-off:
 
 * Pointer/string/slice marshalling, callbacks, and raw ownership/allocator
-  transfer in FFI (`deferred.ffi_pointers`, RFC
+  transfer in FFI (completed by extended RFC [0004](0004-ffi-contract.md), RFC
   [0004](0004-ffi-contract.md)); FFI signatures involving pointers or slices
   remain `E0330` and any future surface must respect the `unchecked` boundary.
 * Pointer-to-pointer/pointer-to-integer/nonzero-integer-to-pointer casts,
@@ -306,7 +307,8 @@ rejected rather than silently ignored. Slices (`&[T]`/`&mut [T]`), raw
 pointers (`*T`/`*mut T`), dynamic-array literals, the `..` range token, and the
 `slice_len` builtin are additive M6 syntax/semantics; `E0368` and `R0014` are
 appended, `deferred.slices_pointers` is removed from the feature matrix, and
-pointer/string/slice FFI mapping remains `deferred.ffi_pointers`. They are
+pointer/string/slice FFI mapping was completed by extended RFC
+[0004](0004-ffi-contract.md). They are
 host-language features and remain excluded from the stage0 self-hosted subset
 ([`spec/bootstrap.md`](../../spec/bootstrap.md)). See
 [`spec/compatibility.md`](../../spec/compatibility.md) §20 and

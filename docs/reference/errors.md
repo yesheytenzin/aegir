@@ -2414,11 +2414,12 @@ Expected output:
 
 **Base message:** `invalid extern declaration`
 
-**Meaning:** an `extern` declaration has a non-`"C"` ABI string, a reference
-return/parameter, or a signature type that is not C-compatible (only
-`bool`/`i32`/`i64`/`u32`/`u64`, flat structs of those fields, and optional
-`void` return are accepted). Reported at the ABI string or offending type
-token. Spec: §03.14, §11.1, §11.2.
+**Meaning:** an `extern` declaration has a non-`"C"` ABI string or a signature
+type that is not C-compatible (handles, `Thread`, `buf`, enums, arrays, `void`
+parameters, or a struct with a non-FFI field; `bool`/integers/`f32`/`f64`,
+`str`, pointers, references, slices, callback function pointers, and
+C-compatible structs are accepted). Reported at the ABI string or offending
+type token. Spec: §03.14, §11.1, §11.2.
 
 **When it fires:** during the signature pass over top-level functions.
 
@@ -2429,7 +2430,7 @@ extern "Rust" i32 f(i32 x);
 i32 main() { return 0; }
 ```
 
-**Fix:** use `extern "C"` and C-compatible value types.
+**Fix:** use `extern "C"` and C-compatible value/pointer/reference/slice/string/callback types (FFI calls with pointer/slice/string/callback types require an `unchecked` block).
 
 ```agr
 extern "C" i32 abs(i32 x);
@@ -3461,12 +3462,13 @@ Spec: §05.14, §07.11.
 
 **Meaning:** an `@` attribute is not exactly `@repr(c)`, does not precede a
 `struct` declaration, is applied to a generic struct, or a `@repr(c)` struct
-has a field that is not C-compatible (`bool`, integer, `f32`/`f64`, or
-recursively flat C struct fields; array, string, enum, and recursive aggregate
-fields are not accepted). `@repr(c)` layout (size, alignment, and every field
-offset) is asserted by generated C `_Static_assert`s and by `--emit=header`.
+has a field that is not C-compatible (accepted: `bool`, integer, `f32`/`f64`,
+`str`, pointers, references, slices, callback function pointers, and
+recursively flat C structs; arrays, handles/enums, and recursive value cycles
+are not accepted). `@repr(c)` layout (size, alignment, and every field offset)
+is asserted by generated C `_Static_assert`s and by `--emit=header`.
 
-**Fix:** write `@repr(c) struct Name { ... }` with C-compatible fields.
+**Fix:** write `@repr(c) struct Name { ... }` with C-compatible scalar/string/pointer/reference/slice/callback/struct fields.
 
 ```agr
 @repr(c) struct Pair {
@@ -4075,11 +4077,14 @@ argument is invalid:
 * a `fn` parameter may be used only by calling it directly; using it as a value
   or supplying type arguments to it is rejected.
 
-There are no runtime function pointers or closures: calls through an `fn`
-parameter lower to a direct call to the compile-time-resolved target, so each
-distinct target produces a distinct monomorphized callee and no allocation
-occurs. Prelude combinators are generic functions whose `fn` parameters accept
-defined top-level functions only.
+As static specialization parameters there are no runtime function values or
+closures: calls through a static `fn` parameter lower to a direct call to the
+compile-time-resolved target, so each distinct target produces a distinct
+monomorphized callee and no allocation occurs. Prelude combinators are generic
+functions whose static `fn` parameters accept defined top-level functions only.
+(Separate raw C function-pointer FFI types `fn(...) -> ...` in `extern "C"`/
+export signatures, `@repr(c)` fields, and local declarations map to C function
+pointers and require `unchecked` callback invocation/references; see §11.)
 
 **Trigger:**
 
@@ -4522,13 +4527,15 @@ Spec: §03.22, §06.16.
 
 **Meaning:** raw pointer creation (`&x as *T`, `&mut x as *mut T`, a slice cast
 to a raw pointer, or `0 as *T`/`*mut T`), raw pointer dereference (`*p`), a
-write through `*mut T`, or raw pointer arithmetic (`p + n`/`p - n` and
-compound `+=`/`-=`) appears outside an enclosing
-`unchecked "annotation" { ... }` block. The detail names the operation.
-Pointer type declarations, Copy assignment, passing/returning pointer values,
-and reading/writing pointer fields do not themselves require `unchecked`;
-slice operations stay safe and bounds-checked. Reported at the `as`, `*`, or
-arithmetic operator token.
+write through `*mut T`, raw pointer arithmetic (`p + n`/`p - n` and compound
+`+=`/`-=`), an FFI call to an `extern "C"`/exported signature carrying
+pointer/reference/slice/`str`/callback types, a callback invocation, or taking
+a function pointer appears outside an enclosing `unchecked "annotation" { ... }`
+block. The detail names the operation. Pointer type declarations, Copy
+assignment, and reading/writing pointer fields do not themselves require
+`unchecked`; value-only FFI calls stay safe and slice operations stay safe and
+bounds-checked. Reported at the `as`, `*`, arithmetic operator, callee, or
+callback reference token.
 
 **When it fires:** during semantic checking while no lexically enclosing
 `unchecked` block is active.

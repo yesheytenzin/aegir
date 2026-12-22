@@ -1,0 +1,4 @@
+// test: reference-wrapped function pointer types are rejected
+// expect-error: E0370
+extern "C" void bad(&fn(i32) -> i32 cb);
+i32 main() { return 0; }

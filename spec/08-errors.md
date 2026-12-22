@@ -231,8 +231,10 @@ For a well-typed M1 program that stays within the documented limits:
 * There is no uninitialized read, no use-after-scope, no out-of-bounds access,
   no null dereference, no use-after-move, no dangling/aliasing mutable
   reference, no data race in safe code (Send/Share + move semantics +
-  synchronized handle types, §10), and no undefined numeric result. FFI calls
-  use value-only C-compatible layouts (§11).
+  synchronized handle types, §10), and no undefined numeric result. Value-only
+  FFI calls use C-compatible layouts; pointer/slice/string/callback FFI calls
+  and callback invocations require the audited `unchecked` boundary (§07.11,
+  §11) where provenance/lifetime/ownership obligations are the caller's.
 * Memory exhaustion or host resource limits during compilation/execution are
   outside the language semantics; an implementation MUST reject inputs beyond
   the normative limits with the specified diagnostics (`E0205`, `R0003`) and

@@ -138,8 +138,13 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
         net = 0;
     } else if (op == BC_ARRAY_NEW) {
         net = 1 - (int32_t)mod->types[ins->operand].array_len;
-    } else if (op == BC_MAKE_SLICE || op == BC_PTR_NULL) {
+    } else if (op == BC_MAKE_SLICE || op == BC_PTR_NULL ||
+               op == BC_PUSH_FN) {
         net = 1;
+    } else if (op == BC_CALL_INDIRECT) {
+        const BcTypeDef *td = &mod->types[ins->operand];
+        net = -(int32_t)(td->nfields + 1u) +
+              (td->base == TID_VOID ? 0 : 1);
     } else if (op == BC_SLICE_NEW) {
         net = 1 - (int32_t)ins->imm;
     } else if (op == BC_SLICE_RANGE) {
@@ -635,6 +640,24 @@ bool analyze_function(const BcModule *mod, const BcFunction *fn,
                 nd -= (int32_t)np;
                 if (rty != TID_VOID) {
                     scratch[nd++] = rty;
+                }
+            } else if (op == BC_PUSH_FN) {
+                if (nd >= (int32_t)md) {
+                    free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack overflow";
+                    return false;
+                }
+                scratch[nd++] = (TypeId)ins.imm;
+            } else if (op == BC_CALL_INDIRECT) {
+                const BcTypeDef *ftd = &mod->types[ins.operand];
+                if (nd < (int32_t)(ftd->nfields + 1u)) {
+                    free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false;
+                }
+                nd -= (int32_t)(ftd->nfields + 1u);
+                if (ftd->base != TID_VOID) {
+                    scratch[nd++] = ftd->base;
                 }
             } else if (op == BC_STRUCT_NEW) {
                 const BcTypeDef *td = &mod->types[ins.operand];

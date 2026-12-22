@@ -35,7 +35,8 @@ typedef enum TypeKind {
     TY_SLICE_MUT,
     TY_PTR,
     TY_PTR_MUT,
-    TY_CTOR
+    TY_CTOR,
+    TY_FN_PTR
 } TypeKind;
 
 typedef uint32_t TypeId;
@@ -88,6 +89,10 @@ static inline bool typekind_is_ptr(TypeKind k) {
 
 static inline bool typekind_is_ref_like(TypeKind k) {
     return k == TY_REF_SHARED || k == TY_REF_MUT || typekind_is_slice(k);
+}
+
+static inline bool typekind_is_fn_ptr(TypeKind k) {
+    return k == TY_FN_PTR;
 }
 
 typedef struct Ident {
@@ -258,6 +263,11 @@ struct Expr {
     bool is_global;
     bool is_fn_ref;
     uint32_t fn_ref_target;
+    bool is_cb_ref;
+    uint32_t cb_ref_target;
+    bool call_is_indirect;
+    uint32_t call_cb_type;
+    uint32_t call_cb_slot;
     uint32_t global_index;
     ConstDecl *const_ref;
     ConstKind const_kind;
@@ -688,13 +698,15 @@ struct EnumDecl {
 
 typedef struct TypeDef {
     TypeKind kind;
-    TypeId base; /* for reference types and array element types */
+    TypeId base; /* for reference types, array element, or fn return type */
     uint32_t array_len;
     StructDecl *st;
     EnumDecl *en;
     uint8_t ctor_arity;  /* TY_CTOR constructor arity */
     uint32_t ctor_hash;  /* stable template name hash for TY_CTOR keys */
     Ident ctor_name;
+    TypeId *fn_params; /* TY_FN_PTR parameter types */
+    uint32_t nfn_params;
 } TypeDef;
 
 typedef struct FunctionDecl {

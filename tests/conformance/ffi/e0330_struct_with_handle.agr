@@ -1,0 +1,5 @@
+// test: structs containing non-FFI-safe fields are rejected
+// expect-error: E0330
+struct Bad { chan c; }
+extern "C" void use_bad(Bad b);
+i32 main() { return 0; }

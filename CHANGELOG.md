@@ -124,6 +124,36 @@ All notable changes to Aegir are documented here. Versions use
   new conformance/diagnostic/TSan/unit tests cover VM/native/reference parity.
   The `deferred.concurrency_advanced` row is narrowed to forced preemption of
   pure-compute task loops and distributed/remote task surfaces.
+- Extended C FFI (`ffi.pointer_slice_ref_abi`, `ffi.string_cstr`,
+  `ffi.callbacks`, `ffi.ownership_alloc`; completes `deferred.ffi_pointers`):
+  `extern "C"` declarations and exported definitions now accept raw pointers
+  (`*T`/`*mut T`, including `*void`/`*mut void` and FFI structs), references
+  (`&T`/`&mut T`), slices (`&[T]`/`&mut [T]` mapped to `ag_slice { void *ptr;
+  uint64_t len; }`), length-delimited `str` (`ag_str { const uint8_t *ptr;
+  uint32_t len; }`) with C-string helpers (`ag_str_from_cstr`/
+  `ag_str_from_cstr_copy`/`ag_str_to_cstr`), and C function-pointer callbacks
+  (`fn(...) -> ...`, generated `ag_cbtype_<TypeId>` typedefs, C-ABI wrappers,
+  `ag_cb_trampoline_N` trampolines and invoke helpers) in both directions with
+  explicit user-data parameters, reentrancy, and C-created thread entry.
+  `@repr(c)` fields accept pointers, references, slices, `str`, callbacks, and
+  recursive pointer fields with complete C11/C++-compatible generated headers
+  and layout assertions. Added explicit allocator/ownership helpers
+  (`ag_alloc`/`ag_free`, additive runtime ABI helpers `rt_ffi_alloc`/
+  `rt_ffi_free`/`rt_ffi_strlen`/`rt_ffi_str_copy`/`rt_ffi_str_to_cstr`) with documented
+  borrowed-vs-owned/NUL/lifetime/free contracts. FFI calls carrying
+  pointer/reference/slice/string/callback types, callback invocation, and
+  function-pointer references require a lexical `unchecked` block (`E0368`);
+  throwing exported/callback functions are `E0369`; value-only FFI calls remain
+  safe. Bytecode stays v9 with additive `TY_FN_PTR` type metadata and
+  `push_fn`/`call_indirect` opcodes; runtime ABI remains 7 with additive
+  `rt_ffi_*` helpers; no new keywords, grammar productions, builtins,
+  diagnostics, or runtime traps were added. Implemented across
+  parser/sema/AST/lowering/verifier/VM/native C emitter/runtime/reference
+  interpreter/LSP/package type keys, updated spec/ffi/runtime/memory/types/
+  diagnostics/RFC-0004/ABI/feature/budget/complexity/README docs, and added
+  conformance positive/negative fixtures, FFI ABI/callback C interop tours
+  with header/layout/ownership/thread tests, and unit verifier coverage.
+  Refreshed the staged0 source hash.
 - Reference storage in aggregates (`memory.reference_storage`): references
   (`&T`/`&mut T`) may now be stored in struct fields, enum payloads, fixed
   reference arrays (`&T[N]`/`&mut T[N]`, lexed as an array of N references and

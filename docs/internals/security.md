@@ -39,7 +39,7 @@ and [`docs/internals/trusted-core.md`](trusted-core.md).
 | Lexer/parser/sema/frontend | Invalid UTF-8, huge/deeply nested sources, cyclic imports, generic instantiation bombs, hostile arrays/aggregates | Whole-file validation, 256-byte identifiers, 65,535-byte strings, 256 nesting, 8 generic params, depth-limited monomorphization (`E0343`), module cycle detection (`E0340`), module path/name validation and per-module size caps, error recovery bounds, ASan/UBSan/fuzz. |
 | Bytecode decoder/verifier | Arbitrary bytes fed to `bc_decode`/`bc_verify` | Total bounds-checked decode; size/count limits; overflow-checked allocation; structural/CFG/abstract-stack verifier; ASan/UBSan fuzz targets. |
 | Optimizer / C emitter | Verified IR (possibly from hostile source) | Identifier mangling (`ag_fn_N`, `ag_ty_N`, `ag_lN`, `fN`); strings as numeric byte arrays; extern names only from FFI-validated declarations; generated C compiled `-Wall -Wextra -Werror`; injection tests. |
-| Runtime / FFI | C libraries linked by user; program input values; allocation/size inputs; exported C entry points | Value-only FFI ABI (`E0330`) for extern declarations and exported definitions; no pointers/strings/callbacks in the model; runtime bounds/overflow/allocation checks with traps `R0010`–`R0013` and frame reports; host library trusted once linked. |
+| Runtime / FFI | C libraries linked by user; program input values; allocation/size inputs; exported C entry points; C-supplied pointers/slices/strings/callbacks | C FFI ABI (`E0330`) for extern declarations/exports: scalars/flat structs plus pointers/references/slices/`str`/callbacks and explicit allocator helpers; pointer/slice/string/callback calls, callback invocation, and function-pointer references require audited `unchecked` (`E0368`); throwing exports/callbacks rejected (`E0369`) and wrappers defensively trap `R0015`; runtime bounds/overflow/allocation checks with traps `R0010`–`R0014` and frame reports; host library trusted once linked. |
 | Contracts / verifier | Contract expressions, external solver binary, proof cache/waiver files, reports | `E0333` pure-fragment validation; built-in solver default; external solver via `fork`/`execvp` argv `["-smt2","-in"]` with stdin pipe, timeout `--timeout`; strict output parsing; waiver registry restricted; cache schema/version/hash checked, corrupted entries re-solved, symlinks refused; writes under `build/verify`. |
 | Packages / cache | `lang.toml`, `lang.lock`, registry index/archive/response, dependency directories, `vendor/`, `LANG_CACHE`, auth token/CA env | Bounded parsers (no recursion/alloc blowup; manifest/index 1 MiB, lock 8 MiB, index <=1024 versions), duplicate/unknown-field diagnostics with suggestions (`E0345`), strict protocol-v1 schema/name/hex/signature/URL validation, name/path validation (no `..`, absolute, empty, separators, URL credentials/control), path canonicalization inside dependency roots, vendor symlink refusal and tree copy limits, SHA-256 content/lock/cache-sidecar/tree-hash verification with hard fail on mismatch (`E0346`), HTTPS-only + TLSv1.2 + CA pin + bounded redirects/sizes, bearer token validation/0600 transient config, no execution of package code/build scripts/hooks (all keys/tables rejected), atomic mkstemp/rename fetch/lock/vendor/cache writes, failed update leaves existing lock/cache intact, corrupt cache rejected/refetched. |
 | Tools / LSP | Untrusted source, docs, markdown, LSP frames/URIs/incremental edits, `lang.fmt.toml` | `fmt`/`lint` parse-only bounded buffers; `lang.fmt.toml` strict bounded parser (64 KiB file, 1023-byte lines, no tables/NUL, regular non-symlink file, exit 2 before writes); parse errors write nothing/atomic writes; LSP Content-Length/frame bounds, UTF-16 offset validation, malformed JSON `-32700`, unknown method `-32601`, no crash on incomplete input, stdout protocol-only (logs to `$LANG_LSP_LOG`), in-memory buffers, shared compiler APIs (no shell-out), incremental reparse equality tests. |
@@ -80,7 +80,7 @@ site is reported by `lang audit`, and `waiver: <id>` references must match
 `spec/unchecked-waivers.toml`. The stdlib has exactly three `unchecked` sites:
 the documented `stdlib-vec-free-001` waiver for `vec_free` plus inline
 `unchecked` invariant sites in `map_free`/`set_free`; raw
-pointers/pointer-string/callback FFI remain absent. `drop`/`?`/`@repr(c)`/exports are verified by conformance, C interop,
+pointer/slice/string/callback FFI is accepted only inside `unchecked` calls/invocations (value-only calls stay safe). `drop`/`?`/`@repr(c)`/exports are verified by conformance, C interop,
 and tool tests. The allocator/string/buffer primitives live in `librt` and
 are covered by ASan/UBSan/TSan and conformance/security/property tests. Every
 `extern "C"` declaration is recorded as a waiver by `lang verify`. The audit of
@@ -90,7 +90,7 @@ coverage record are in [`unsafe-audit.md`](unsafe-audit.md).
 ## Verification and report
 
 The Phase 0 safety baseline inventory (stdlib `unchecked`, runtime C
-allocator/pthread/atomic/file-I/O, value-only FFI, compiler trusted core) and
+allocator/pthread/atomic/file-I/O, C FFI exports/linked libraries, compiler trusted core) and
 the full sanitizer/fuzzer/property/mutation coverage matrix with per-gate
 commands are recorded in [`unsafe-audit.md`](unsafe-audit.md) §"Phase 0 safety
 baseline". Summary of the gates:
@@ -159,7 +159,7 @@ or CI secret could be affected.
   rollback/yank, and continuous fuzzing/sanitizer status; external audit and
   long-running dedicated fuzzing remain open production-readiness items.
 * Bootstrap subset-compiler Phase 4 progress: runtime contracts, enums/`match`,
-  value-only `extern "C"`, and `spawn`/`Thread`/`join`/`detach` with parity
+  `extern "C"` FFI (including unchecked-gated pointer/slice/string/callback/allocator interop), and `spawn`/`Thread`/`join`/`detach` with parity
   tests; host retirement criteria remain unmet per `spec/bootstrap.md` §19.5.
 
 ## M5 additions

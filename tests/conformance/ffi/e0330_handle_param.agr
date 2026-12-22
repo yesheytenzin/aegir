@@ -1,0 +1,4 @@
+// test: concurrency handles are not C-compatible extern parameters
+// expect-error: E0330
+extern "C" void use_mutex(mutex m);
+i32 main() { return 0; }

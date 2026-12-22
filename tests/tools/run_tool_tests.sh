@@ -1586,6 +1586,40 @@ check_rc pgo-llvm-conflict 2 "$LANG_BIN" build --backend=llvm --pgo-generate "$T
 check_rc lto-emit-conflict 2 "$LANG_BIN" build --emit=c --lto "$BACKEND_SRC"
 check_rc pgo-emit-conflict 2 "$LANG_BIN" build --emit=proof --pgo-use "$TMP/pgo_profile" "$BACKEND_SRC"
 
+# ---------------- FFI header determinism/shape ----------------
+cat > "$TMP/ffi_header.agr" <<'AGR'
+@repr(c) struct FfiBox {
+    i32 id;
+    *mut i32 out;
+    &[i32] data;
+    str label;
+    fn(i32) -> i32 cb;
+}
+extern "C" i32 ffi_sum(&[i32] s);
+extern "C" i32 ffi_apply(fn(i32) -> i32 cb, i32 x) {
+    unchecked "proof: callback pointer is valid" { return cb(x); }
+}
+extern "C" i32 ffi_echo_ref(&i32 r) {
+    unchecked "proof: reference points to a live value" { return *r; }
+}
+i32 main() { return 0; }
+AGR
+"$LANG_BIN" build "$TMP/ffi_header.agr" --emit=header > "$TMP/ffi1.h"
+"$LANG_BIN" build "$TMP/ffi_header.agr" --emit=header > "$TMP/ffi2.h"
+if cmp -s "$TMP/ffi1.h" "$TMP/ffi2.h" && \
+   grep -q "typedef struct ag_slice" "$TMP/ffi1.h" && \
+   grep -q "ag_str_from_cstr" "$TMP/ffi1.h" && \
+   grep -q "ag_alloc" "$TMP/ffi1.h" && \
+   grep -q "typedef int32_t (\*ag_cbtype_" "$TMP/ffi1.h" && \
+   grep -q "_Static_assert(sizeof(FfiBox) ==" "$TMP/ffi1.h" && \
+   grep -q "int32_t ffi_sum(ag_slice s);" "$TMP/ffi1.h" && \
+   grep -q "int32_t ffi_apply(ag_cbtype_" "$TMP/ffi1.h" && \
+   grep -q "int32_t ffi_echo_ref(const int32_t \* r);" "$TMP/ffi1.h"; then
+    pass ffi-header-deterministic
+else
+    fail ffi-header-deterministic "$(head -5 "$TMP/ffi1.h")"
+fi
+
 # ---------------- package/cache, native cache, stdlib DAG, docs ----------------
 if "$PYTHON" tests/tools/run_native_cache_tests.py "$LANG_BIN" > "$TMP/native_cache.log" 2>&1; then
     pass native-cache-suite

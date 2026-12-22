@@ -1,0 +1,18 @@
+// test: extended FFI declarations cover pointers, references, slices, strings, callbacks, and runtime helpers
+// expect: ffi types ok
+extern "C" i32 c_ptr(*i32 p, *mut i32 q);
+extern "C" void c_refs(&i32 r, &mut i32 m);
+extern "C" i32 c_slices(&[i32] s, &mut [i32] m);
+extern "C" i32 c_string(str s);
+extern "C" i32 c_callback(fn(i32) -> i32 cb, i32 x);
+extern "C" *mut void rt_ffi_alloc(u64 size);
+extern "C" void rt_ffi_free(*mut void p);
+extern "C" u64 rt_ffi_strlen(*mut void s);
+extern "C" *mut void ag_alloc(u64 size);
+extern "C" void ag_free(*mut void p);
+
+i32 main() {
+    print_str("ffi types ok");
+    print_nl();
+    return 0;
+}

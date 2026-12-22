@@ -1,0 +1,5 @@
+// test: enum parameters are not part of the C FFI contract
+// expect-error: E0330
+enum Mode { Fast, Slow }
+extern "C" void use_mode(Mode m);
+i32 main() { return 0; }

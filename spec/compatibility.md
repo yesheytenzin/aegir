@@ -13,7 +13,7 @@ fix`, compatibility corpus, and removed-syntax diagnostics. Section number
 | Stable stdlib | `stdlib/` public items documented with `Stability: stable` | Follows language major/minor; deprecation cycle required before removal |
 | Stable CLI/JSON | subcommands, flags, `--json` schemas versioned `schema_version: 1`, exit codes 0/1/2/101 | Additive fields allowed in minor; removing/renaming fields needs major + migration |
 | Stable package formats | `lang.toml`, `lang.lock`, vendor checksums, manifest `compiler` constraint | Format versioned; old lockfiles remain readable or have migration errors |
-| Stable FFI ABI | `extern "C"` value-only ABI, `AEGIR_RT_ABI_VERSION` | Version bump documented; runtime ABI changes require rebuild |
+| Stable FFI ABI | `extern "C"` C ABI (scalars, flat/`@repr(c)` structs, `ag_str`, `ag_slice`, pointers/refs, `ag_cbtype_*` callback pointers, ownership helpers), `AEGIR_RT_ABI_VERSION` | Version bump documented; runtime ABI changes require rebuild |
 | Not stable | compiler internals, generated C/IR text beyond golden tests, diagnostic wording, benchmark numbers/performance, `unchecked`/internal names, deferred features | May change any release |
 
 Pre-1.0 (`0.y.z-mN`): minor/milestone releases may break with migration notes

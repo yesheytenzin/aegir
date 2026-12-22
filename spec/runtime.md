@@ -145,7 +145,14 @@ to the same v9 encoding. The slices/pointers slice appends four type kinds
 (`make_slice`, `slice_new`, `slice_get`, `slice_set`, `slice_range`,
 `slice_len`, `ptr_null`, `ptr_add`, `ptr_sub`) to the same v9 encoding
 (instruction record size and header unchanged); verified modules must pass
-the new operand/type checks in `bc_verify`. The 36-byte header is magic `AGRM`
+the new operand/type checks in `bc_verify`. The extended C FFI appends type
+kind `TY_FN_PTR` (encoded with `base` = return TypeId and `nfields`/`field_types` = parameter TypeIds, no version bump) and two opcodes: `push_fn`
+(operand = function index, imm = callback TypeId; pushes a C-compatible
+function pointer value) and `call_indirect` (operand = callback TypeId, imm
+= argument count; stack [fnptr, arg0..argN-1]; traps `R0014` on null and
+`R0005` when the target is an extern declaration). Value layout includes
+`ag_str` (16/8) and `ag_slice` (16/8); pointer/ref values are 8-byte machine
+pointers and `TY_FN_PTR` values are 8-byte machine function pointers. The 36-byte header is magic `AGRM`
 (4 bytes), then u32 `version`, `nstrings`, `nfuncs`, `main_index`, `ntypes`,
 `nglobals`, `init_index`, `fini_index` (`UINT32_MAX` when absent); the v7
 builtin type table (`f32`/`f64` ids, float opcodes, and `print_f32`/`print_f64`
@@ -292,9 +299,11 @@ values; hidden slots never appear in source syntax. The verifier validates:
   types and valid reference bases; `Thread`/void still rejected in
   aggregates), including uninhabited recursive aggregate cycle rejection
   (`E0328` semantics) and recursive boxed-layout validity;
-* function names/flags, extern signature shape/FFI-safe types, defined code
-  presence, parameter/local type validity, FFI-safe float/integer/bool
-  signatures, and `main` being defined `i32()`;
+* function names/flags, extern signature shape/FFI-safe types (scalars, flat/
+  `@repr(c)` structs including pointer/slice/str/callback fields, raw
+  pointers/references, `ag_slice`, `ag_str`, `TY_FN_PTR` callback signatures),
+  defined code presence, parameter/local type validity, and `main` being
+  defined `i32()`;
 * the globals table (in-range valid storage TypeIds, flags matching scalar/static/drop constraints, canonical initializer ranges, and valid hidden init/fini indices);
 * every instruction's operand/imm ranges and opcode-specific type rules (including `global_load`/`global_store` stack types and indices);
 * CFG stack-depth/type consistency, definite non-empty stack at joins,
@@ -554,6 +563,16 @@ types, hidden `sret` pointers for aggregates >16 bytes, and a weak hidden
 The runtime is a compiler-independent C11 library (`src/runtime/rt.c`,
 installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 7`):
 
+* **FFI ownership/string helpers (ABI 6 additive):** `rt_ffi_alloc(uint64_t)`
+  returns zeroed C-owned bytes (`NULL` on overflow/OOM), `rt_ffi_free(void *)`
+  releases them idempotently, `rt_ffi_strlen(void *)` returns NUL-terminated
+  length (`NULL`→0), `rt_ffi_str_copy(void *, const uint8_t **, uint32_t *)`
+  copies a C string into process-lifetime tracked storage (max 65,535 bytes;
+  `R0013` on oversize/OOM), and `rt_ffi_str_to_cstr(const uint8_t *, uint32_t)`
+  allocates a NUL-terminated caller-owned copy (`NULL` on embedded NUL/OOM).
+  Generated C headers expose `ag_alloc`/`ag_free` and C-string helpers over
+  these symbols; FFI `str` maps to `ag_str { const uint8_t *ptr; uint32_t len; }`
+  and slices to `ag_slice { void *ptr; uint64_t len; }`.
 * **Startup/exit:** generated C defines `int main(int argc, char **argv)`,
   calls the hidden generated `__ag_init` function when `init_index` is
   present, calls the generated `i32 main` function, then calls hidden

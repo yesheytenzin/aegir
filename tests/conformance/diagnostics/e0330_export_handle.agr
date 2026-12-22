@@ -1,6 +1,6 @@
 // test: exported extern "C" function signature must be FFI-safe
 // expect-error: E0330
-extern "C" i32 bad_export(str s) {
+extern "C" i32 bad_export(chan c) {
     return 0;
 }
 i32 main() {

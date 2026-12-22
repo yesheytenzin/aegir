@@ -255,12 +255,15 @@ clause or a bound changes the obligation from `proved` to `failed` or
 
 Every `extern "C"` declaration is recorded as a waiver in
 `build/verify/waivers.json` with file, line, column, kind `extern`, its name,
-and a justification string. Because M3 accepts only value-only, C-compatible
-`extern "C"` signatures already enforced by sema (`E0330`, §11.3), the verifier
-re-checks the declaration's ABI and FFI-safe types; a declaration outside that
-contract is recorded `"justified": false` and fails `lang verify`. There is no
-`unchecked` block surface in M3; if one is added later it must record a
-justification plus discharged obligation/test here. No silent waivers exist.
+and a justification string. Sema enforces the C-compatible `extern "C"`
+signature contract (`E0330`, §11.2–§11.3) including pointers, references,
+slices, `str`, and callback function pointers; the verifier re-checks the
+declaration's ABI and FFI-safe types and rejects a declaration outside that
+contract as `"justified": false`. Pointer/slice/string/callback FFI call
+sites, callback invocations, and raw pointer operations require audited
+`unchecked` boundaries (§07.11); `lang audit` separately reports every
+`unchecked` site and validates waiver/annotation policy. No silent waivers
+exist.
 `lang verify` writes `build/verify/obligations.json` and
 `build/verify/waivers.json` (creating `build/verify/` if needed) and never
 writes source files outside `build/`.

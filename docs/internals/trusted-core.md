@@ -37,7 +37,8 @@ justified by tests, verification, or an explicit waiver.
 * **External SMT solver** (optional `--solver <path>`): explicit argv + stdin,
   timeout-bounded; not trusted for built-in soundness; identity recorded.
 * **Linked FFI libraries** (`extern "C"`): native code outside Aegir's memory
-  model; recorded as waivers, restricted to value-only ABI.
+  model; recorded as waivers, restricted to the C-compatible ABI (including
+  pointers/slices/strings/callbacks/allocator helpers gated by `unchecked`).
 * **Package sources / vendored code**: user/chosen path/git/registry sources
   compiled by the same compiler; checksums and optional Ed25519 signatures
   verified, archive extraction hardened, hashes checked against lock/vendor
@@ -49,7 +50,8 @@ justified by tests, verification, or an explicit waiver.
   raw-node operations. Language-level raw pointers (`*T`/`*mut T`) are
   allowed only for creation/deref/store/arithmetic inside `unchecked`
   (`E0368` outside), with null traps `R0014` and the documented non-null
-  OOB/dangling UB boundary; C string/slice pointer callback FFI and ownership
+  OOB/dangling UB boundary; C string/slice/pointer/callback FFI and ownership
+  transfer are accepted under `unchecked` with explicit lifetime/free contracts
   transfer remain deferred/rejected (`E0330`).
 
 ## Changes to the TCB

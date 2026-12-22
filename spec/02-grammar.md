@@ -55,8 +55,10 @@ authoritative and this file is defective. Terminal spellings are defined in
 * The type grammar accepts fixed arrays `T[N]` (including reference arrays
   `&T[N]`/`&mut T[N]`), references `&T`/`&mut T` (parameters, locals, returns,
   struct fields, enum payloads, reference arrays, and generic arguments),
-  slices `&[T]`/`&mut [T]` (parameters, locals, returns), and raw pointers
-  `*T`/`*mut T` (any value type position excluding FFI signatures). `&[T]`
+  slices `&[T]`/`&mut [T]` (parameters, locals, returns, and `@repr(c)`
+  fields), and raw pointers `*T`/`*mut T` (any value type position, including
+  FFI signatures/exports and `@repr(c)` fields; FFI struct targets/void are
+  accepted in FFI/unchecked contexts). `&[T]`
   and `*T` are parsed as type forms, not expressions, in type position.
 * A cast `expression as Type` binds tighter than multiplicative operators and
   looser than unary operators; casts chain left-to-right
@@ -917,13 +919,17 @@ try_stmt      = "try" , block , "catch" , "(" , identifier , ")" , block ;
 
 * `fn` is a generalized type keyword token (not a `builtin_type`): a
   `function_type` begins with `fn`, so `fn(...) -> T` is accepted wherever a
-  `type` is parsed. Sema restricts it to a direct parameter type of a generic
-  function (`E0370` elsewhere); nested function types, `&fn`, array `fn`,
-  `Option[fn(...)]`, struct/enum fields, locals, globals, and returns are
-  still parsed and diagnosed `E0370`. `->` is a single maximal-munch token
-  (§01.8). The `type` production keeps its existing optional reference prefix
-  and array suffix shape; a function type never consumes `[N]` array suffix
-  or generic `[...]` arguments.
+  `type` is parsed. Sema accepts it as (a) a direct parameter of a generic
+  function template (static `fn` parameter, §03.22), or (b) a raw C
+  function-pointer type in `extern "C"`/exported signatures, `@repr(c)`
+  struct fields, and local declarations (§11.2–§11.4); callback invocation and
+  taking a function pointer require `unchecked` (`E0368`). Nested function
+  types, `&fn`, array `fn`, `Option[fn(...)]`, enum payloads, globals, and
+  ordinary non-generic function signature parameters/returns remain parsed and
+  diagnosed `E0370`. `->` is a single maximal-munch token (§01.8). The `type`
+  production keeps its existing optional reference prefix and array suffix
+  shape; a function type never consumes `[N]` array suffix or generic `[...]`
+  arguments.
 * `throw_stmt` and `try_stmt` are ordinary `statement` forms selectable in
   every statement position (`if`/loop/match bodies, blocks, etc.) and are
   listed in `statement`. `throw` requires a following `expression` and `;`
@@ -932,8 +938,10 @@ try_stmt      = "try" , block , "catch" , "(" , identifier , ")" , block ;
   offending token otherwise); `catch` binds a fresh local of the prelude
   `Error` type in the catch block (§03.22, §05.18).
 * In block-item/statement lookahead, `fn` at block-item start parses as a
-  local declaration and reports `E0370` through type resolution; in an
-  unbraced control body it is a declaration-not-allowed `E0204`. `throw` and
+  local declaration (`fn(...) -> ... name = init;`) and type resolution
+  accepts raw C function-pointer locals (callback references/invocations
+  require `unchecked`); in an unbraced control body it is a
+  declaration-not-allowed `E0204`. `throw` and
   `try` are statements in all positions (they are not declarations and add no
   new lookahead beyond their first keyword). A `fn` type parameter in a
   generic signature does not change call syntax: `f[T](...)` arguments still

@@ -1190,10 +1190,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0330"
-summary = "Invalid extern declaration (ABI/type not C-compatible)"
+summary = "Invalid extern declaration (ABI/type not C-compatible; handles, enums, void parameters, and non-FFI structs are rejected)"
 spec = ["09.2", "03.14", "11.1", "11.2"]
 grammar_rules = []
-tests = ["tests/conformance/ffi/e0330_bad_abi.agr", "tests/conformance/ffi/e0330_str_param.agr", "tests/conformance/ffi/e0330_ref_param.agr", "tests/conformance/ffi/e0330_struct_with_str.agr", "tests/conformance/diagnostics/e0330_export_str.agr"]
+tests = ["tests/conformance/ffi/e0330_bad_abi.agr", "tests/conformance/ffi/e0330_handle_param.agr", "tests/conformance/ffi/e0330_void_param.agr", "tests/conformance/ffi/e0330_enum_param.agr", "tests/conformance/ffi/e0330_struct_with_handle.agr", "tests/conformance/diagnostics/e0330_export_handle.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1341,10 +1341,10 @@ status = "accepted"
 
 [[feature]]
 id = "ffi.extern_c"
-summary = "Value-only extern \"C\" FFI: bool/int/LP64 scalar and flat struct signatures, native-only calls, VM trap R0005"
+summary = "extern \"C\" FFI: scalar, flat struct, pointer, reference, slice, string, and callback signatures with native-only calls and VM trap R0005"
 spec = ["03.14", "06.11", "11.1", "11.2", "11.3"]
 grammar_rules = []
-tests = ["tests/conformance/ffi/extern_declare.agr", "tests/conformance/ffi/e0330_bad_abi.agr", "tests/conformance/ffi/e0330_str_param.agr", "tests/conformance/ffi/e0330_ref_param.agr", "tests/conformance/ffi/e0330_struct_with_str.agr"]
+tests = ["tests/conformance/ffi/extern_declare.agr", "tests/conformance/ffi/ffi_declarations.agr", "tests/conformance/ffi/e0330_bad_abi.agr", "tests/conformance/ffi/e0330_handle_param.agr", "tests/conformance/ffi/e0330_void_param.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2034,11 +2034,47 @@ status = "accepted"
 note = "Covered by lang audit tests in tests/tools/run_tool_tests.sh (whole-stdlib JSON/text/determinism, malformed/duplicate/missing-path waiver registry rejection, and a checker enforcing every stdlib buf_free is inside an unchecked boundary) and the checked-in stdlib unchecked sites in vec/map/set."
 
 [[feature]]
+id = "ffi.pointer_slice_ref_abi"
+summary = "Raw pointer (*T/*mut T), reference (&T/&mut T), and slice (&[T]/&mut [T]) C ABI mappings across extern declarations, exports, @repr(c) fields, generated C/headers (ag_slice pointer+len), and unchecked call/operation boundaries"
+spec = ["11.2", "11.3", "11.4", "07.11", "07.12"]
+grammar_rules = []
+tests = ["tests/conformance/ffi/export_ffi_types.agr", "tests/conformance/ffi/repr_c_ffi_fields.agr", "tests/conformance/ffi/ffi_declarations.agr"]
+status = "accepted"
+note = "Also covered by tests/ffi/run-ffi-tests.sh (ffi_abi_tour.agr/ffi_abi_helper.c) pointer, ref, slice, header layout assertions, and C interop in both directions; FFI calls with pointer/slice/string/callback types require unchecked (E0368)."
+
+[[feature]]
+id = "ffi.string_cstr"
+summary = "FFI string ABI: length-delimited ag_str {ptr,len} mapping for str in extern/export/@repr(c) headers with explicit C-string helpers (ag_str_from_cstr/ag_str_from_cstr_copy/ag_str_to_cstr), borrowing/NUL/encoding rules, and unchecked boundary"
+spec = ["11.2", "11.3", "11.4", "07.11", "07.7"]
+grammar_rules = []
+tests = ["tests/conformance/ffi/export_ffi_types.agr", "tests/conformance/ffi/ffi_declarations.agr", "tests/conformance/ffi/repr_c_ffi_fields.agr"]
+status = "accepted"
+note = "Also covered by tests/ffi/run-ffi-tests.sh ffi_abi_tour.agr/ffi_abi_helper.c (ag_str_from_cstr, ag_str_to_cstr, ag_free, exported/imported str values, embedded-NUL-safe length-delimited bytes, C string NUL rules)."
+
+[[feature]]
+id = "ffi.callbacks"
+summary = "C function-pointer callbacks via fn(...) -> ... in FFI signatures and @repr(c) fields: Aegir calling C pointers, C calling Aegir exported/callback functions and trampolines, explicit user-data parameters, reentrancy/thread-entry rules, and generated callback typedefs/prototypes"
+spec = ["11.2", "11.3", "11.4", "07.11"]
+grammar_rules = ["function_type"]
+tests = ["tests/conformance/ffi/export_ffi_types.agr", "tests/conformance/ffi/repr_c_ffi_fields.agr"]
+status = "accepted"
+note = "Also covered by tests/ffi/run-ffi-tests.sh callback_tour.agr/callback_helper.c (C->Aegir, Aegir->C, user data, reentrancy, C-created thread entry, generated callback typedefs, and exported callback prototypes); throwing exported/callback functions and callback invocation/function-pointer references outside unchecked are rejected (E0369/E0368)."
+
+[[feature]]
+id = "ffi.ownership_alloc"
+summary = "Explicit FFI ownership/allocator transfer conventions and runtime/header helpers (ag_alloc/ag_free/rt_ffi_alloc/rt_ffi_free, borrowed ag_str/ag_slice views vs caller-owned C strings/allocations) with documented lifetime/free contracts"
+spec = ["11.3", "11.4", "07.7"]
+grammar_rules = []
+tests = ["tests/conformance/ffi/ffi_declarations.agr", "tests/conformance/ffi/export_ffi_types.agr"]
+status = "accepted"
+note = "Also covered by tests/ffi/run-ffi-tests.sh (ffi_abi_tour.agr/ffi_abi_helper.c): C allocates with ag_alloc, Aegir reads/frees via exported wrappers, Aegir/C transfer borrowed str/slice views, and C string copies are released with ag_free."
+
+[[feature]]
 id = "ffi.repr_c"
-summary = "@repr(c) struct attribute: restricts fields to C-compatible bool/integer/flat struct layout (no arrays), asserts size/alignment/field offsets in generated C and headers, and emits matching C struct definitions in generated headers"
+summary = "@repr(c) struct attribute: C-compatible fields (scalars, flat/nested structs, pointers, references, slices, str, callbacks), layout assertions in generated C and headers, and matching C struct definitions in headers"
 spec = ["11.4", "03.18", "06.8"]
 grammar_rules = ["attribute"]
-tests = ["tests/conformance/ffi/repr_c.agr", "tests/conformance/diagnostics/e0351_repr_bad_field.agr", "tests/conformance/diagnostics/e0351_attr_enum.agr"]
+tests = ["tests/conformance/ffi/repr_c.agr", "tests/conformance/ffi/repr_c_ffi_fields.agr", "tests/conformance/diagnostics/e0351_repr_bad_field.agr", "tests/conformance/diagnostics/e0351_attr_enum.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2046,9 +2082,9 @@ id = "ffi.export_header"
 summary = "extern \"C\" Aegir function definitions exported to C (callable from Aegir and linked C), generated C headers via lang build --emit=header, and compiled C->Aegir interop tests"
 spec = ["11.4", "06.11", "12.1"]
 grammar_rules = ["extern_decl"]
-tests = ["tests/conformance/ffi/export_define.agr", "tests/conformance/diagnostics/e0330_export_str.agr"]
+tests = ["tests/conformance/ffi/export_define.agr", "tests/conformance/ffi/export_ffi_types.agr", "tests/conformance/diagnostics/e0330_export_handle.agr"]
 status = "accepted"
-note = "Also covered by tests/ffi/run-ffi-tests.sh compiled C interop (generated header, @repr(c) struct ABI, C helper calling exported Aegir function)."
+note = "Also covered by tests/ffi/run-ffi-tests.sh compiled C interop (generated headers, pointer/slice/str/callback typedefs and layout assertions, C helpers calling exported Aegir functions and callbacks in both directions)."
 
 [[feature]]
 id = "concurrency.generic_payloads"
@@ -2168,7 +2204,7 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0351"
-summary = "Invalid attribute or @repr(c) layout (including array fields)"
+summary = "Invalid attribute or @repr(c) layout (non-C fields, array fields, recursive value structs)"
 spec = ["09.2", "11.4"]
 grammar_rules = []
 tests = ["tests/conformance/diagnostics/e0351_repr_bad_field.agr", "tests/conformance/diagnostics/e0351_repr_array_field.agr", "tests/conformance/diagnostics/e0351_attr_enum.agr", "tests/conformance/diagnostics/e0351_recursive_repr_c.agr"]
@@ -2222,18 +2258,18 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0369"
-summary = "Invalid exception operation (non-Error throw operand, throw/try in destructor, try in defer, cleanup calling a may_throw function, invalid prelude Error)"
+summary = "Invalid exception operation (non-Error throw operand, throw/try in destructor, try in defer, cleanup calling a may_throw function, exported/callback throwing function, invalid prelude Error)"
 spec = ["09.2", "03.22", "05.17", "05.18"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0369_throw_non_error.agr", "tests/conformance/diagnostics/e0369_try_in_drop.agr", "tests/conformance/diagnostics/e0369_throw_call_cleanup.agr"]
+tests = ["tests/conformance/diagnostics/e0369_throw_non_error.agr", "tests/conformance/diagnostics/e0369_try_in_drop.agr", "tests/conformance/diagnostics/e0369_throw_call_cleanup.agr", "tests/conformance/diagnostics/e0369_export_throw.agr"]
 status = "accepted"
 
 [[feature]]
 id = "diag.E0370"
-summary = "Invalid function type parameter (fn type outside a generic function parameter, bad signature/target, non-function argument, fn parameter used as a value)"
+summary = "Invalid function type parameter (fn type outside generic static fn/FFI callback contexts, wrapped fn type, bad signature/target, non-function argument, static fn parameter used as a value)"
 spec = ["09.2", "03.22", "06.4", "06.12"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0370_fn_non_generic.agr", "tests/conformance/diagnostics/e0370_fn_not_function.agr", "tests/conformance/diagnostics/e0370_fn_signature.agr", "tests/conformance/diagnostics/e0370_fn_param_value.agr"]
+tests = ["tests/conformance/diagnostics/e0370_fn_non_generic.agr", "tests/conformance/diagnostics/e0370_fn_not_function.agr", "tests/conformance/diagnostics/e0370_fn_signature.agr", "tests/conformance/diagnostics/e0370_fn_param_value.agr", "tests/conformance/diagnostics/e0370_fn_ref.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2606,10 +2642,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0368"
-summary = "Raw pointer creation, dereference, store, and arithmetic require a lexical unchecked boundary"
+summary = "Raw pointer creation, dereference, store, arithmetic, and pointer/slice/string/callback FFI operations require a lexical unchecked boundary"
 spec = ["03.22", "05.14", "07.12", "09.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0368_pointer_cast_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_arith_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_deref_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_store_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_raw_alloc_outside_unchecked.agr"]
+tests = ["tests/conformance/diagnostics/e0368_pointer_cast_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_arith_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_deref_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_store_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_raw_alloc_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_ffi_str_call.agr", "tests/conformance/diagnostics/e0368_ffi_pointer_call.agr", "tests/conformance/diagnostics/e0368_callback_call.agr", "tests/conformance/diagnostics/e0368_callback_ref.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2640,7 +2676,7 @@ spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "Typed `throw Error`/`try`/`catch` exceptions (errors.exceptions, E0369/E0370/R0015), static `fn(T...) -> R` parameters (types.static_fn_parameters), the 13 zero-allocation Option/Result combinators (types.prelude_combinators), and `Result` `?` propagation (errors.try_propagation) are accepted. Remaining deferred extensions are runtime function pointers/closures/lambdas, exception propagation across spawn/thread boundaries or structured exception backtraces/context, `?` on Option/custom error types, and trait/constraint-based error conversion (`deferred.generic_constraints`)."
+note = "Typed `throw Error`/`try`/`catch` exceptions (errors.exceptions, E0369/E0370/R0015), static `fn(T...) -> R` parameters (types.static_fn_parameters), the 13 zero-allocation Option/Result combinators (types.prelude_combinators), and `Result` `?` propagation (errors.try_propagation) are accepted. Remaining deferred extensions are runtime Aegir function values/closures/lambdas (raw C callback pointers are accepted in `ffi.callbacks`), exception propagation across spawn/thread boundaries or structured exception backtraces/context, `?` on Option/custom error types, and trait/constraint-based error conversion (`deferred.generic_constraints`)."
 
 
 [[feature]]
@@ -2697,15 +2733,6 @@ grammar_rules = []
 tests = []
 status = "accepted"
 note = "Covered by tests/tools/run_pkg_phase3_tests.py deterministic artifact/interface/mono cache, body/interface/flags/features invalidation, corruption recovery, -j1/-j4 determinism and concurrent cache-build tests; E0346 artifact failures."
-
-[[feature]]
-id = "deferred.ffi_pointers"
-summary = "Pointer/string/slice-mapped FFI and raw ownership/allocator transfer (C->Aegir exports, @repr(c), and generated headers are accepted)"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
-note = "Value-only extern calls plus extern C definitions/headers/repr(c) are accepted; pointer/string/slice mapping, function-pointer callbacks, and raw ownership transfer remain deferred."
 
 [[feature]]
 id = "deferred.concurrency_advanced"

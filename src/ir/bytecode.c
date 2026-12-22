@@ -174,6 +174,8 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "select_begin",
     "select_arm",
     "select_run",
+    "push_fn",
+    "call_indirect",
 };
 
 const char *bc_op_name(BcOp op) {
@@ -216,6 +218,7 @@ void bc_module_destroy(BcModule *mod) {
                 }
             }
             free(mod->types[i].variants);
+            free(mod->types[i].name);
         }
     }
     free(mod->types);
@@ -376,7 +379,7 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
     for (i = 0; i < mod->ntypes; i++) {
         const BcTypeDef *td = &mod->types[i];
         uint32_t j;
-        if (td->kind > (uint32_t)TY_CTOR) {
+        if (td->kind > (uint32_t)TY_FN_PTR) {
             *err = "invalid type kind";
             goto fail;
         }
@@ -387,13 +390,16 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             !enc_u32(&b, td->nvariants, err)) {
             goto fail;
         }
-        if (td->kind == (uint32_t)TY_STRUCT) {
+        if (td->kind == (uint32_t)TY_STRUCT ||
+            td->kind == (uint32_t)TY_FN_PTR) {
             if (td->nfields > 0 && td->field_types == NULL) {
-                *err = "missing struct field types";
+                *err = td->kind == (uint32_t)TY_FN_PTR
+                           ? "missing function pointer parameter types"
+                           : "missing struct field types";
                 goto fail;
             }
             if (td->nvariants != 0) {
-                *err = "struct type has variants";
+                *err = "aggregate type has variants";
                 goto fail;
             }
             for (j = 0; j < td->nfields; j++) {
@@ -772,7 +778,7 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             !dec_u32(&b, &td->nvariants, err)) {
             goto fail;
         }
-        if (td->kind > (uint32_t)TY_CTOR) {
+        if (td->kind > (uint32_t)TY_FN_PTR) {
             *err = "invalid type kind";
             goto fail;
         }
@@ -798,9 +804,10 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             *err = "handle payload type out of range";
             goto fail;
         }
-        if (td->kind == (uint32_t)TY_STRUCT) {
+        if (td->kind == (uint32_t)TY_STRUCT ||
+            td->kind == (uint32_t)TY_FN_PTR) {
             if ((size_t)td->nfields > (b.len - b.off) / 4u) {
-                *err = "struct fields exceed input";
+                *err = "aggregate fields exceed input";
                 goto fail;
             }
             if (td->nfields > 0) {

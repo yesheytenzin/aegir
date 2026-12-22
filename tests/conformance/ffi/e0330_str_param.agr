@@ -1,3 +1,0 @@
-// expect-error: E0330
-extern "C" void puts_c(str s);
-i32 main() { return 0; }

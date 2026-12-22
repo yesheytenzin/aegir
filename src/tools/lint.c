@@ -477,7 +477,11 @@ static void lint_expr(LintCtx *x, Expr *e) {
         for (i = 0; i < e->u.call.nargs; i++) {
             lint_expr(x, e->u.call.args[i]);
         }
-        if (!e->call_is_builtin && e->call_target < x->prog->nfuncs) {
+        if (e->call_is_indirect && e->call_cb_slot < x->used_len) {
+            x->used[e->call_cb_slot] = 1;
+        }
+        if (!e->call_is_builtin && !e->call_is_indirect &&
+            e->call_target < x->prog->nfuncs) {
             char rep[128];
             if (func_deprecated(x->c, x->prog->funcs[e->call_target], rep,
                                 sizeof(rep))) {

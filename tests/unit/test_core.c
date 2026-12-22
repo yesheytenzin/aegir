@@ -756,6 +756,8 @@ static void test_recursive_aggregate_layout(void) {
 }
 
 static BcModule *compile_text_module(const char *text, const char *name);
+static bool check_text_diag(const char *text, const char *name, DiagCode want,
+                            size_t offset);
 
 static void test_optimizer_and_emitter(void) {
     BcModule m = make_minimal_module(0);
@@ -972,6 +974,90 @@ static bool module_has_call_to(const BcModule *mod, const char *name) {
         return false;
     }
     return false;
+}
+
+static void test_ffi_callbacks(void) {
+    const char *err = NULL;
+    const char *ok_src =
+        "extern \"C\" i32 apply_cb(fn(i32) -> i32 cb, i32 x) {\n"
+        "    unchecked \"proof: callback pointer is valid\" { return cb(x); }\n"
+        "}\n"
+        "i32 inc(i32 x) { return x + 1; }\n"
+        "i32 main() {\n"
+        "    unchecked \"proof: callback reference is valid\" {\n"
+        "        return apply_cb(inc, 41);\n"
+        "    }\n"
+        "}\n";
+    const char *bad_src =
+        "i32 inc(i32 x) { return x + 1; }\n"
+        "extern \"C\" i32 install(fn(i32) -> i32 cb) {\n"
+        "    fn(i32) -> i32 local = inc;\n"
+        "    return 0;\n"
+        "}\n"
+        "i32 main() { return 0; }\n";
+    BcModule *m = compile_text_module(ok_src, "unit_ffi_callbacks.agr");
+    OptStats stats;
+    EmitCOptions eo;
+    char *c = NULL;
+    size_t n = 0;
+    VmResult vr;
+    CHECK(m != NULL);
+    if (m != NULL) {
+        bool saw_push = false;
+        bool saw_indirect = false;
+        bool saw_fn_type = false;
+        uint32_t i;
+        uint32_t pc;
+        for (i = 0; i < m->ntypes; i++) {
+            if (m->types[i].kind == (uint32_t)TY_FN_PTR) {
+                saw_fn_type = true;
+            }
+        }
+        for (i = 0; i < m->nfuncs; i++) {
+            for (pc = 0; pc < m->funcs[i].code_len; pc++) {
+                if ((BcOp)m->funcs[i].code[pc].op == BC_PUSH_FN) {
+                    saw_push = true;
+                }
+                if ((BcOp)m->funcs[i].code[pc].op == BC_CALL_INDIRECT) {
+                    saw_indirect = true;
+                }
+            }
+        }
+        CHECK(saw_fn_type && saw_push && saw_indirect);
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 42);
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        memset(&eo, 0, sizeof(eo));
+        CHECK(emit_c_module(m, &eo, &c, &n, &err));
+        CHECK(c != NULL && strstr(c, "typedef int32_t (*ag_cbtype_") != NULL &&
+              strstr(c, "ag_cb_trampoline_") != NULL &&
+              strstr(c, "ag_fninvoke_") != NULL);
+        free(c);
+        destroy_text_module(m);
+    }
+    CHECK(check_text_diag(bad_src, "unit_ffi_cb_unchecked.agr", E0368,
+                          (size_t)(strstr(bad_src, "inc;") - bad_src)));
+    {
+        void *p = rt_ffi_alloc(8);
+        const uint8_t *cp = NULL;
+        uint32_t cl = 0;
+        char *cs;
+        CHECK(p != NULL);
+        if (p != NULL) {
+            memset(p, 0, 8);
+            rt_ffi_free(p);
+        }
+        CHECK(rt_ffi_strlen((void *)"abc") == 3);
+        CHECK(rt_ffi_strlen(NULL) == 0);
+        rt_ffi_str_copy((void *)"xyz", &cp, &cl);
+        CHECK(cl == 3 && cp != NULL && memcmp(cp, "xyz", 3) == 0);
+        cs = (char *)rt_ffi_str_to_cstr((const uint8_t *)"ab", 2);
+        CHECK(cs != NULL && strcmp(cs, "ab") == 0);
+        rt_ffi_free(cs);
+        CHECK(rt_ffi_str_to_cstr((const uint8_t *)"a\0b", 3) == NULL);
+    }
 }
 
 static void test_bitwise_lex_parse(void) {
@@ -1647,14 +1733,22 @@ static void test_ffi_verifier_checks(void) {
     CHECK(bc_verify(&m, &err));
 
     /* Export with a non-FFI-safe parameter type must be rejected. */
-    m.funcs[1].local_types[0] = TID_STR;
+    m.funcs[1].local_types[0] = TID_CHAN;
     CHECK(!bc_verify(&m, &err));
     m.funcs[1].local_types[0] = (TypeId)(struct_id + 1u);
 
-    /* Export with a nested non-FFI field (str) must be rejected. */
-    m.types[struct_id + 1u].field_types[0] = TID_STR;
+    /* Export with a nested non-FFI field (channel handle) must be rejected. */
+    m.types[struct_id + 1u].field_types[0] = TID_CHAN;
     CHECK(!bc_verify(&m, &err));
     m.types[struct_id + 1u].field_types[0] = struct_id;
+
+    /* FFI-safe string fields and pointer/ref/slice parameters are accepted. */
+    m.types[struct_id + 1u].field_types[0] = TID_STR;
+    CHECK(bc_verify(&m, &err));
+    m.types[struct_id + 1u].field_types[0] = struct_id;
+    m.funcs[1].local_types[0] = TID_STR;
+    CHECK(bc_verify(&m, &err));
+    m.funcs[1].local_types[0] = (TypeId)(struct_id + 1u);
 
     /* Extern and export flags cannot both be set. */
     m.funcs[1].flags = BC_FUNC_EXPORT | BC_FUNC_EXTERN;
@@ -3746,6 +3840,7 @@ int main(void) {
     test_optimizer_and_emitter();
     test_slot_get_opt_sentinel();
     test_ffi_verifier_checks();
+    test_ffi_callbacks();
     test_bitwise_lex_parse();
     test_bitwise_optimizer();
     test_float_lex_parse_runtime();

@@ -292,8 +292,11 @@ static void test_waivers(void) {
         bad.abi_len = 4;
         CHECK(!verify_extern_waiver_justified(&prog, &bad));
         bad = good;
-        gp.type.resolved = TID_STR;
+        gp.type.resolved = TID_CHAN;
         CHECK(!verify_extern_waiver_justified(&prog, &bad));
+        bad = good;
+        gp.type.resolved = TID_STR;
+        CHECK(verify_extern_waiver_justified(&prog, &bad));
     }
     free(prog.types);
 }

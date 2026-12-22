@@ -19,7 +19,7 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | `spec/07-memory.md` | Copy/move, borrows, cost model, Send/Share, heap, aggregates, slices/pointers/dynamic-array storage (§07.12) | language reference, internals/memory |
 | `spec/08-errors.md` | phases, diagnostics, traps, exit codes, JSON | errors, CLI |
 | `spec/concurrency.md` §10 | threads/channels/mutex/atomics, generic payload handles, ordered atomics/fences, `select`, scoped threads, stackful work-stealing `async` tasks/timers, Send/Share marker impls, thread-local state/allocators, raw-pointer lock-free nodes | language reference |
-| `spec/ffi.md` §11 | value-only `extern "C"`, ABI/layout/safety | language reference |
+| `spec/ffi.md` §11 | `extern "C"` ABI: values, pointers, references, slices, `str`/C strings, callbacks, ownership helpers, `@repr(c)`, exports/headers, `unchecked` boundary | language reference |
 | `spec/runtime.md` §12 | native pipeline, bytecode v9, optimizer, librt, timing, security | internals/pipeline, optimizer, abi |
 | `spec/contracts.md` §13 | contracts, obligations, solvers, waivers, verify, traps | guide/tooling, errors |
 | `spec/modules.md` §14 | imports/resolution, prelude, `pub` visibility/E0371, module limits | guide/modules, internals/modules |
@@ -27,7 +27,7 @@ trap/warning budgets, error-doc anchors, deferred probes, and `--docs` mode).
 | `spec/style.md` §16 | canonical formatter rules | guide/tooling |
 | `spec/tooling.md` §17 | fmt/lint/doc/test/lsp/bench/audit/color CLI contracts | CLI reference, guide/tooling |
 | `spec/stdlib.md` §18 | stdlib modules, APIs, conventions | generated stdlib reference, guide/stdlib |
-| `spec/diagnostics.md` §09 | 91 E codes, 16 R traps, 8 W warnings | errors reference (anchors for every code) |
+| `spec/diagnostics.md` §09 | 97 E codes, 16 R traps, 8 W warnings | errors reference (anchors for every code) |
 | `spec/version.md` §V | version alignment, compatibility, history | CHANGELOG, migration notes |
 | `spec/features.toml` | accepted/deferred feature matrix + conformance paths | spec-check |
 | `spec/budgets.toml` | simplicity/compile budgets | spec-check, bench |

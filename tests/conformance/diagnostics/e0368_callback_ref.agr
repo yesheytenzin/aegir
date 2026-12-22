@@ -1,0 +1,8 @@
+// test: taking a function pointer for an FFI callback requires unchecked
+// expect-error: E0368
+i32 inc(i32 x) { return x + 1; }
+extern "C" i32 install(fn(i32) -> i32 cb) {
+    fn(i32) -> i32 local = inc;
+    return 0;
+}
+i32 main() { return 0; }

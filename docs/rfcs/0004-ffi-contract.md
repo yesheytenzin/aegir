@@ -1,24 +1,31 @@
-# 0004: FFI Contract (Value-Only C ABI, `@repr(c)`, Exports, and Headers)
+# 0004: FFI Contract (C ABI, `@repr(c)`, Pointers, Slices, Strings, Callbacks, Exports, and Headers)
 
-- **Status:** Accepted
+- **Status:** Accepted (extended)
 - **Author(s):** Aegir maintainers (production-track RFC set)
 - **Date:** 2026-12-21
-- **Feature matrix row:** `ffi.extern_c`, `ffi.repr_c`, `ffi.export_header`, `syntax.extern_decl`, `diag.E0330`, `diag.E0351`; deferred row `deferred.ffi_pointers`
+- **Feature matrix rows:** `ffi.extern_c`, `ffi.repr_c`, `ffi.export_header`,
+  `ffi.pointer_slice_ref_abi`, `ffi.string_cstr`, `ffi.callbacks`,
+  `ffi.ownership_alloc`, `syntax.extern_decl`, `diag.E0330`, `diag.E0351`,
+  `diag.E0368`
 - **Affects:** syntax / types / ABI / memory model / stdlib / CLI / security
 
 ## Summary
 
-The accepted C boundary is deliberately small and value-only:
+The C boundary uses one deterministic, LP64 C ABI across VM-accepted
+signatures, native execution, `@repr(c)` layout, and generated headers.
 `extern "C" Ret name(params);` calls a C symbol and
 `extern "C" Ret name(params) { ... }` exports an Aegir function under the exact
-C symbol. Signatures accept only `void` (return), `bool`, `i32`/`i64`/`u32`/
-`u64`, `f32`/`f64`, and flat structs composed of those by value.
-`@repr(c) struct` makes the declaration-order LP64 C layout explicit and emits
-`_Static_assert` size/alignment/field-offset checks; `lang build --emit=header`
-generates deterministic C/C++-compatible declarations for exports and
-`@repr(c)`/FFI-referenced flat structs. No pointer, string, slice, callback,
-or ownership/allocator transfer crosses the boundary; those remain deferred.
-This RFC freezes [`spec/ffi.md`](../../spec/ffi.md) §11,
+C symbol. Signatures accept scalars (`bool`, integers, `f32`/`f64`), flat
+structs, `str` (length-delimited `ag_str`), raw pointers (`*T`/`*mut T`),
+references (`&T`/`&mut T`), slices (`&[T]`/`&mut [T]` as `ag_slice`),
+C function-pointer callbacks (`fn(...) -> ...`), and explicit
+ownership/allocator transfer helpers. `@repr(c)` asserts size/alignment/field
+offsets in generated C and headers, including pointer/slice/string/callback
+fields. Pointer/slice/string/callback FFI operations are gated by the
+`unchecked` boundary (§07.11); value-only calls remain safe. Generated headers
+emit `ag_str`/`ag_slice`, C-string and allocator helpers, callback typedefs,
+struct definitions with layout asserts, and exact export/extern prototypes.
+This RFC updates and freezes [`spec/ffi.md`](../../spec/ffi.md) §11,
 [`spec/runtime.md`](../../spec/runtime.md) §12.4, and
 [`docs/internals/abi.md`](../internals/abi.md).
 
@@ -26,14 +33,13 @@ This RFC freezes [`spec/ffi.md`](../../spec/ffi.md) §11,
 
 A production systems language must interoperate with C libraries and be
 callable from C without giving up memory safety or ABI determinism. The
-value-only model is already implemented end-to-end (VM acceptance, native
-linking, C→Aegir exports, generated headers, layout assertions, and compiled C
-interop tests) and provides a safe boundary: a call borrows argument values
-only for the duration of the call and returns a fresh value, so no Aegir
-pointer or allocator ownership escapes. This RFC records the exact accepted
-contract and keeps pointer/string/callback/ownership transfer out of the
-accepted surface until its unsafe boundary, lifetime, and allocator rules have
-their own RFC.
+original value-only contract was extended only at one audited boundary:
+value-only signatures remain callable from safe code, while any boundary that
+can expose or retain a pointer, slice, `str`, or callback requires a lexical
+`unchecked` block (`E0368`) documenting the lifetime/provenance/ownership
+invariant. The ABI is uniform between the VM/ref semantics (which execute
+exported Aegir functions) and native C (which links extern symbols and
+generated wrappers/trampolines).
 
 ## Guide-level explanation
 
@@ -53,17 +59,8 @@ i32 main() {
 }
 ```
 
-Build and run natively (with `--release` or by linking the host C library):
-
-```sh
-lang build file.agr -o file
-./file
-```
-
-Expected output: `7`.
-
-Define a C-ABI export and a layout-annotated struct. Exports are ordinary
-Aegir functions inside the program and use the exact C symbol externally:
+Value-only calls need no `unchecked` block. Define a C-ABI export and a
+layout-annotated struct:
 
 ```agr
 @repr(c) struct Point {
@@ -87,7 +84,47 @@ i32 main() {
 }
 ```
 
-Expected output: `17`.
+Pointers, slices, strings, and callbacks follow the same declaration syntax
+and generated headers. Example Aegir export and calls in the unchecked
+boundary:
+
+```agr
+@repr(c) struct Packet {
+    i32 id;
+    *mut i32 out;
+    &[i32] data;
+    str label;
+    fn(i32) -> i32 cb;
+}
+
+extern "C" i32 sum_slice(&[i32] s) {
+    i64 n = slice_len(s);
+    i64 i = 0;
+    i32 total = 0;
+    while (i < n) {
+        total = total + s[i];
+        i = i + 1;
+    }
+    return total;
+}
+
+extern "C" i32 apply_cb(fn(i32) -> i32 cb, i32 x) {
+    unchecked "proof: callback pointer supplied by C or Aegir" {
+        return cb(x);
+    }
+}
+
+i32 inc(i32 x) { return x + 1; }
+
+i32 main() {
+    i32[3] a = [1, 2, 3];
+    unchecked "proof: bounded slice and callback registration are valid" {
+        print_i32(sum_slice(&a)); print_nl();        // expect: 6
+        print_i32(apply_cb(inc, 41)); print_nl();    // expect: 42
+    }
+    return 0;
+}
+```
 
 Emit the matching header (no C compiler invoked) for a C caller:
 
@@ -96,198 +133,216 @@ lang build export_tour.agr --emit=header > export_tour.h
 ```
 
 The header is include-guarded, C/C++ compatible, includes `stdbool.h`,
-`stdint.h`, and `stddef.h`, typedefs `@repr(c)` structs and FFI-referenced
-flat structs with C11 `_Static_assert` layout checks, and declares each
-exported prototype with exact C types and parameter names. A C helper includes
-the header, is compiled with the host C compiler, and is linked with
-`lang build --link helper.o`.
+`stdint.h`, and `stddef.h`, defines `ag_str`/`ag_slice` with C11 layout
+assertions, provides deterministic allocator/C-string helpers
+(`ag_alloc`, `ag_free`, `ag_str_from_cstr`, `ag_str_from_cstr_copy`,
+`ag_str_to_cstr`, `ag_slice_from_parts`), forward-typedefs and defines
+`@repr(c)`/FFI structs with `_Static_assert` size/alignment/field-offset
+checks, emits callback typedefs (`ag_cbtype_<TypeId>`) with layout assertions,
+and declares exported and `extern "C"`-declared prototypes with exact C types
+and parameter names.
 
-Rules a user must remember:
+Ownership/allocator conventions:
 
-* Only `"C"` ABI is accepted (`E0330` otherwise); generic `extern` is
-  rejected at parse time (`E0202`) and `main` cannot be `extern` or exported
-  (`E0315`).
-* Use only `bool`, integers, `f32`/`f64`, flat C structs, and `void` returns.
-  `str`, handles, `Thread`, enums, references, and `void` parameters are
-  `E0330`; unknown type names are `E0303`.
-* `@repr(c)` is the only accepted attribute, only on non-generic structs with
-  `bool`/integer/`f32`/`f64`/nested-flat-struct fields; array fields are
-  rejected (`E0351`). All structs already use LP64 declaration-order layout,
-  so `@repr(c)` is an explicit C-layout promise plus header/assert emission.
-* The boundary transfers values only. It performs no allocation and retains no
-  Aegir pointer/string; linked C libraries are trusted once linked and every
-  `extern "C"` declaration is recorded by `lang verify` as a waiver.
-* Raw pointers, C string/`str` marshalling, slices, callbacks, and
-  ownership/allocator transfer are not accepted syntax; when added they must
-  require `unchecked` and explicit ownership/thread-entry rules.
+* `ag_str`, `&T`/`&mut T`, `&[T]`/`&mut [T]`, raw pointers, and function
+  pointers are borrowed/machine views; the FFI performs no hidden allocation,
+  retain, or free.
+* `str` is length-delimited arbitrary bytes (including NUL); `ag_str_from_cstr`
+  borrows a NUL-terminated C string, `ag_str_from_cstr_copy` copies into
+  Aegir process-lifetime tracked storage (max 65,535 bytes), and
+  `ag_str_to_cstr` allocates a caller-owned NUL-terminated copy (returns NULL
+  on embedded NUL/allocation failure; free with `ag_free`).
+* `ag_alloc(size)` returns zeroed C-owned bytes (`NULL` on overflow/OOM);
+  `ag_free` releases them idempotently; the runtime also exports matching
+  `ag_alloc`/`ag_free` symbols for direct `extern "C"` declarations. C buffers
+  transferred to Aegir have an
+  explicit producer/consumer free contract; Aegir never frees a C pointer
+  implicitly.
+* Callbacks have no hidden user-data slot: pass context explicitly as a
+  pointer/reference parameter. Callbacks may be re-entered synchronously, run
+  on the invoking thread (including C-created pthreads, with lazy runtime TLS),
+  and must be thread-safe without assuming Aegir `Thread`/Send transfer.
+  Aegir exceptions cannot cross the C boundary: throwing exported/callback
+  functions are `E0369`; wrappers/trampolines defensively trap `R0015`, and a
+  NULL callback invocation traps `R0014`.
 
 ## Reference-level specification
 
-### Accepted current semantics
-
 Normative rules: [`spec/ffi.md`](../../spec/ffi.md) §11.1–§11.4,
-[`spec/03-types.md`](../../spec/03-types.md) §03.14/§03.18,
+[`spec/03-types.md`](../../spec/03-types.md) §03.1/§03.14/§03.18/§03.22,
 [`spec/06-declarations.md`](../../spec/06-declarations.md) §06.11,
-[`spec/runtime.md`](../../spec/runtime.md) §12.1/§12.4, and
-[`docs/internals/abi.md`](../internals/abi.md). Grammar:
-`extern_decl` and `attribute` in
-[`grammar/grammar.ebnf`](../../grammar/grammar.ebnf). Diagnostics `E0330` and
-`E0351` in [`spec/diagnostics.md`](../../spec/diagnostics.md) §09.2 and
+[`spec/07-memory.md`](../../spec/07-memory.md) §07.7/§07.11/§07.12,
+[`spec/runtime.md`](../../spec/runtime.md) §12.1/§12.2/§12.4, and
+[`docs/internals/abi.md`](../internals/abi.md). Grammar: `extern_decl`,
+`attribute`, and `function_type` in
+[`grammar/grammar.ebnf`](../../grammar/grammar.ebnf). Diagnostics `E0330`,
+`E0351`, `E0368`, and `E0369` in
+[`spec/diagnostics.md`](../../spec/diagnostics.md) §09.2 and
 [`docs/reference/errors.md`](../reference/errors.md#E0330) /
-[`#E0351`](../reference/errors.md#E0351).
+[`#E0351`](../reference/errors.md#E0351) /
+[`#E0368`](../reference/errors.md#E0368) /
+[`#E0369`](../reference/errors.md#E0369).
 
 1. **Declarations and exports.** `extern_decl` is top-level; a trailing `;`
-   declares an external C function with no body (not a value, forward
-   references allowed), and a trailing block defines a C-ABI-exported Aegir
-   function. The ABI string must decode to exactly `C` (`E0330` at the
-   string). Names share the top-level function namespace/builtins (`E0302`);
-   `main` cannot be `extern`/exported (`E0315`); parameter count is ≤255
-   (`E0205`); duplicate parameter names are `E0313`. Generic export
-   declarations are syntactically rejected (`E0202` on `[`). Empty parameter
-   lists emit C `(void)`.
-2. **Types and layout.** `void` is return-only; `bool`, `i32`, `i64`, `u32`,
-   `u64`, `f32`, `f64` map to C `bool`/`int32_t`/`int64_t`/`uint32_t`/
-   `uint64_t`/`float`/`double` (LP64); structs whose fields are all
-   `bool`/integers/`f32`/`f64` (nested flat structs allowed) pass/return by
-   value with declaration-order LP64 C layout. `str`, `chan`, `mutex`,
-   `atomic`, `Thread`, `&T`/`&mut T`, enum types, and `void` parameters are
-   `E0330`; a struct containing any non-FFI field is `E0330`; unknown type
-   names are `E0303`; reference types in an `extern` signature are `E0330`
-   (not `E0327`). `bool` is normalized at ABI boundaries; generated C and host
-   tests assert layout.
+   declares an external C function with no body (forward references allowed),
+   and a trailing block defines a C-ABI-exported Aegir function. The ABI string
+   must decode to exactly `C` (`E0330` at the string). Names share the
+   top-level function namespace/builtins (`E0302`); `main` cannot be
+   `extern`/exported (`E0315`); parameter count is ≤255 (`E0205`); duplicate
+   parameter names are `E0313`. Generic export/extern declarations are
+   syntactically rejected (`E0202` on `[`). Empty parameter lists emit C
+   `(void)`. Exported and extern declarations with `fn(...)` type signatures
+   are accepted in FFI contexts; ordinary non-generic function parameters with
+   `fn(...)` remain `E0370` (static `fn` parameters are accepted only for
+   generic functions per §03.22). Local `fn(...)` pointer bindings are allowed
+   in function bodies and must be initialized from callback parameters, fields,
+   or function references inside `unchecked`.
+2. **Types and ABI mapping.** `void` is return-only (`E0330` for parameters);
+   scalars map to `bool`/`int32_t`/`int64_t`/`uint32_t`/`uint64_t`/`float`/
+   `double`; `str` maps to `ag_str { const uint8_t *ptr; uint32_t len; }`
+   (16/8); `*T`/`&T` map to `const T *`, `*mut T`/`&mut T` to `T *` (nullable
+   or borrowed 8/8; `void` targets map to `const void *`/`void *`); slices map
+   to `ag_slice { void *ptr; uint64_t len; }` (16/8, element count);
+   `fn(P...) -> R` maps to `R (*)(C_P...)` (8/8, nullable, generated
+   `ag_cbtype_<TypeId>` typedef); flat/`@repr(c)` structs use declaration-order
+   LP64 C layout with fields recursively C-compatible. Handles
+   (`chan`/`mutex`/`atomic`), `Thread`, `buf`, enums, fixed arrays, and `void`
+   parameters are `E0330`; a struct containing any non-FFI field is `E0330`;
+   unknown type names are `E0303`. `bool` is normalized at ABI boundaries;
+   generated C and headers assert layout.
 3. **`@repr(c)`.** `@repr(c)` is the only accepted attribute (`E0351` for any
    other spelling/argument/placement, non-struct or generic target). Fields
-   must be `bool`, integer/`f32`/`f64`, or recursively C-compatible flat
-   structs; array fields and other types are `E0351`. Generated C and headers
-   emit `_Static_assert` checks for size, alignment, and every field offset;
-   the layout source of truth is the compiler layout implementation and these
-   assertions must hold for every `@repr(c)` struct and flat struct passed by
-   value.
+   may be scalars, `str`, pointers, references, slices, callbacks, or
+   recursively C-compatible structs; fixed arrays, non-C types, and recursive
+   value cycles are `E0351`. Generated C and headers emit `_Static_assert`
+   size/alignment/every-field-offset checks; the compiler layout implementation
+   is the source of truth and assertions must hold for every `@repr(c)`/FFI
+   struct passed by value.
 4. **Execution and linking.** `lang check` accepts valid `extern`
    declarations. The dev VM and reference interpreter cannot link host C
    symbols: reaching an external declaration call traps `R0005`; exported
-   definitions execute identically in VM/reference/native. `lang build` and
-   `lang run --release` compile and link native C; `lang build --link
-   <obj-or-lib>` (repeatable up to 16) adds objects/static libraries beyond
-   `librt`; generated programs link only `librt`, libc, and pthreads plus
-   explicit `--link` inputs. Host C compile/link failure reports compiler
-   diagnostics and `lang: error: C compiler failed`, exit 1; no shell is
-   invoked (explicit argv `fork`/`execvp`). `--link` builds bypass the
-   executable cache because link inputs are not in the cache key.
-5. **Exported symbols.** In native output, exported functions are emitted with
-   external linkage under the exact C symbol name; other functions remain
-   `static ag_fn_N`. `BC_FUNC_EXPORT` affects only C emission; VM/reference
-   execution ignores it. Exported calls still transfer values only: scalars and
-   flat structs are copied by value, with no pointer/allocator ownership
-   transfer.
+   definitions execute identically in VM/reference/native (internal Aegir
+   function semantics). `lang build` and `lang run --release` compile and link
+   native C; `lang build --link <obj-or-lib>` (repeatable up to 16) adds
+   objects/static libraries beyond `librt`; generated programs link only
+   `librt`, libc, and pthreads plus explicit `--link` inputs. Host C
+   compile/link failure reports compiler diagnostics and `lang: error: C
+   compiler failed`, exit 1; no shell is invoked (explicit argv `fork`/`execvp`).
+   `--link` builds bypass the executable cache because link inputs are not in
+   the cache key.
+5. **Exported symbols, trampolines, and callbacks.** In native output, each
+   exported function emits a non-static C-ABI wrapper under the exact C symbol
+   name forwarding to a static internal Aegir function (`ag_fn_N`); other
+   functions remain `static ag_fn_N`. Functions referenced by Aegir as
+   callbacks emit deterministic C trampolines (`ag_cb_trampoline_N`) with the
+   C callback ABI; C can call exported Aegir functions/callbacks directly via
+   generated typedefs/prototypes, and Aegir can call C function pointers via
+   generated invoke helpers. Null callback invocation traps `R0014`; throwing
+   exported/callback functions are `E0369`; C-boundary wrappers trap `R0015` if
+   an Aegir exception is pending. Callbacks run synchronously on the invoking
+   thread (including C-created threads; runtime TLS initializes lazily) with
+   no implicit user-data or Send conversion.
 6. **Generated headers.** `lang build <file.agr> --emit=header` prints a
    deterministic, include-guarded C/C++-compatible header to stdout containing
-   `stdbool.h`/`stdint.h`/`stddef.h`, typedefs with `_Static_assert` checks
-   for `@repr(c)` and FFI-referenced flat structs, and one prototype per
-   exported function using exact C types/parameter names. It does not invoke
-   the C compiler and cannot combine with `-o`/`--json` (same rule as
-   `--emit=c|ir|proof`); `--emit <mode>` spelling is accepted.
-7. **Safety and waiver model.** Because only value parameters/returns cross
-   the boundary, a call borrows argument values for its duration and returns a
-   fresh value; no Aegir pointer/string can be retained. External calls are
-   therefore allowed from safe Aegir code without `unchecked` (the `extern`
-   declaration itself is the trusted FFI contract). Linked C libraries are
-   trusted once linked ([`trusted-core.md`](../internals/trusted-core.md));
-   `lang verify` records every valid `extern` declaration as a waiver with its
-   signature and rejects unjustified waivers
+   `stdbool.h`/`stdint.h`/`stddef.h`, `ag_str`/`ag_slice` and layout asserts,
+   runtime/allocator/C-string helper declarations, forward struct typedefs,
+   callback typedefs with layout asserts, struct definitions with
+   `_Static_assert` checks, and prototypes for exported and `extern "C"`
+   functions. It does not invoke the C compiler and cannot combine with
+   `-o`/`--json` (same rule as `--emit=c|ir|proof|cfg`); `--emit <mode>`
+   spelling is accepted.
+7. **Safety and waiver model.** Value-only signatures (scalars/flat structs)
+   need no `unchecked`; any call to an extern/export signature containing
+   pointer/reference/slice/`str`/callback types requires a lexically enclosing
+   `unchecked` block (`E0368`), as do callback invocation and function-pointer
+   references. Raw pointer operations keep their `E0368` rules. Linked C
+   libraries are trusted once linked
+   ([`trusted-core.md`](../internals/trusted-core.md)); `lang verify` records
+   every valid `extern` declaration as a waiver with its signature and rejects
+   unjustified waivers
    ([`spec/contracts.md`](../../spec/contracts.md) §13.8).
-
-### Deferred items and open policy decisions
-
-Explicitly **not accepted** today (`deferred.ffi_pointers` in
-[`spec/features.toml`](../../spec/features.toml); §00.6; `spec/ffi.md`
-§11.4): pointer types, C string/`str` marshalling helpers, slices,
-function-pointer callbacks from C into Aegir, raw ownership/allocator transfer,
-custom calling conventions, and C-driven thread entry/callback thread rules.
-All future pointer/string/slice/callback FFI must require the `unchecked`
-boundary ([`spec/07-memory.md`](../../spec/07-memory.md) §07.11, RFC
-[0002](0002-slices-pointers-unchecked.md)) and explicit ownership/allocator
-rules (production-plan Phase 1 item 6). Policy decisions still needing
-maintainer sign-off before that future RFC:
-
-* Representation and ownership of borrowed vs owned C strings/byte slices,
-  length conventions, nullability, and whether safe stdlib wrappers exist.
-* Callback function-pointer types, calling convention, user-data passing,
-  reentrancy, and which thread a callback runs on (Send/Share/thread-entry
-  rules interacting with RFC [0006](0006-concurrency.md)).
-* Explicit ownership/allocator transfer conventions (who allocates/frees,
-  failure behavior, allocator interface) interacting with RFC
-  [0001](0001-ownership-lifetimes-drop.md).
-* Header generation coverage and layout assertions for any new pointer/slice
-  types; struct-by-value remains the accepted layout model.
+8. **Runtime helpers (ABI 6 additive).** `rt_ffi_alloc(uint64_t)` zeroed
+   allocation (`NULL` on failure/overflow), `rt_ffi_free(void *)`,
+   `rt_ffi_strlen(void *)` (C-string length, `NULL`→0), `rt_ffi_str_copy`
+   (NUL-terminated copy into tracked storage, max 65,535, `R0013` on
+   oversize/OOM), and `rt_ffi_str_to_cstr` (length-delimited to NUL-terminated
+   caller-owned copy, `NULL` on embedded NUL/OOM). ABI version remains 6;
+   the symbols are additive.
 
 ## Proof obligations and tests
 
-Invariants: every accepted FFI/export signature is value-only and FFI-safe
-(`E0330`); `@repr(c)` fields are C-compatible and layout assertions hold at
-compile time; generated headers match native symbols and layouts; VM traps
-`R0005` on external calls; exported functions behave identically across
-VM/reference/native; no Aegir pointer/ownership escapes.
+Invariants: every accepted FFI/export signature is FFI-safe (`E0330`);
+`@repr(c)` fields are C-compatible and layout assertions hold at compile time;
+generated headers match native symbols/layouts and compile as C11 and C++;
+VM traps `R0005` on external calls; exported functions and callbacks behave
+identically across VM/reference/native; pointer/slice/string/callback FFI
+operations and callback invocations outside `unchecked` are `E0368`; throwing
+exported/callback functions are `E0369`; ownership helpers follow documented
+borrowed/owned/free contracts.
 
-* Conformance: `tests/conformance/ffi/extern_declare.agr`, `repr_c.agr`,
-  `export_define.agr`, `float_repr_c.agr`; diagnostics
-  `e0330_bad_abi.agr`, `e0330_ref_param.agr`, `e0330_str_param.agr`,
-  `e0330_struct_with_str.agr`, `e0330_export_str.agr`,
+* Conformance positives: `tests/conformance/ffi/extern_declare.agr`,
+  `export_define.agr`, `export_ffi_types.agr`, `repr_c.agr`,
+  `repr_c_ffi_fields.agr`, `float_repr_c.agr`, `ffi_declarations.agr`;
+  negatives: `e0330_bad_abi.agr`, `e0330_handle_param.agr`,
+  `e0330_void_param.agr`, `e0330_enum_param.agr`,
+  `e0330_struct_with_handle.agr`, `diagnostics/e0330_export_handle.agr`,
   `e0351_attr_enum.agr`, `e0351_repr_bad_field.agr`,
-  `e0351_repr_array_field.agr`.
-* Compiled C interop: `tests/ffi/run-ffi-tests.sh` builds `helper.c` and
-  links with `--link`, checks native call output, checks the VM `R0005` trap
-  and frames, checks `lang run --release` with a libc symbol (`libc_tour.agr`),
-  generates `export_tour.h`, compiles `export_helper.c` against it under
-  `-std=c11 -O2 -Wall -Wextra -Werror`, and verifies C→Aegir calls and
-  `@repr(c)` struct by-value ABI (`export_tour.agr`); the float ABI suite
-  (`float_ffi_tour.agr`, `float_helper.c`) checks `float`/`double` prototypes
-  and struct layout.
+  `e0351_repr_array_field.agr`, `e0351_recursive_repr_c.agr`,
+  `diagnostics/e0368_ffi_str_call.agr`, `e0368_ffi_pointer_call.agr`,
+  `e0368_callback_call.agr`, `e0368_callback_ref.agr`,
+  `e0368_pointer_*.agr`, and `e0369_export_throw.agr`.
+* Compiled C interop: `tests/ffi/run-ffi-tests.sh` builds and links
+  `helper.c`/`float_helper.c` (value-only ABI), `ffi_abi_helper.c`
+  (pointers/refs/slices/`str`/allocator transfer, header layout assertions,
+  both directions), and `callback_helper.c` (callbacks both directions,
+  user-data, reentrancy, C-created thread entry, generated callback typedefs),
+  checks native outputs and VM `R0005`, generates headers and compiles C
+  helpers against them under `-std=c11 -O2 -Wall -Wextra -Werror`, and verifies
+  exports.
 * Verification/layout/unit: `tests/verify/run_verify_tests.py` covers extern
   waivers and unjustified-waiver rejection; host unit tests and generated C
-  `_Static_assert` checks cover layout; `tests/security/run_security_tests.py`
-  checks emitted-C injection and FFI boundary behavior; the ABI version
-  (`AEGIR_RT_ABI_VERSION = 5`) is statically asserted and checked at runtime.
+  `_Static_assert` checks cover layout and FFI-safe type acceptance; security
+  tests check emitted-C injection and FFI boundary behavior; ABI version
+  (`AEGIR_RT_ABI_VERSION = 6`) is statically asserted and checked at runtime.
 * Fuzzing/mutation/sanitizers: `fuzz_parser`, `fuzz_typecheck`,
   `fuzz_verify_ir`, and `fuzz_bytecode_load` exercise signatures/verifier
-  checks; `make mutation`, `make property`, `make CONFIG=asan test` cover
-  negative/parity paths. Coverage is recorded in
-  [`unsafe-audit.md`](../internals/unsafe-audit.md) §"Phase 0 safety baseline".
-* Benchmarks: value-only FFI calls add no marshalling allocation; FFI is in
-  the production benchmark corpus scope (production-plan Phase 2 item 6) and
-  must respect [`spec/budgets.toml`](../../spec/budgets.toml) compile/runtime
-  targets.
+  checks; `make mutation`, `make property`, and `make CONFIG=asan test` cover
+  negative/parity paths.
 
 ## Alternatives considered
 
-* **Allow raw pointers/strings immediately** — rejected for this RFC: requires
-  the lifetime, allocator, and `unchecked` boundary design first; pointers/
-  callbacks are deferred and must be auditable.
+* **Allow raw pointers/strings/callbacks from safe Aegir code** — rejected:
+  pointer/slice/string/callback calls must require `unchecked` (`E0368`) so
+  retention/lifetime/callback validity stays an audited contract; value-only
+  calls remain safe.
+* **Map `str` directly to `const char *`** — rejected: Aegir strings are
+  length-delimited immutable byte sequences allowing embedded NUL and are
+  16-byte values in structs; `ag_str` preserves layout consistency across
+  signatures, `@repr(c)` fields, and headers while `ag_str_from_cstr`/
+  `ag_str_to_cstr` provide explicit C-string conversion with clear NUL rules.
 * **Box structs/opaque handles for every C struct** — rejected: by-value flat
-  structs match the LP64 C layout already used by the backend and need no
-  allocation or lifetime transfer.
+  structs match LP64 C layout and need no allocation/lifetime transfer.
+* **Hidden user-data slot in callback trampolines** — rejected: the C ABI is
+  an exact `R (*)(C_P...)` function pointer; context is an explicit parameter
+  with explicit ownership/lifetime.
 * **Require `unchecked` around every value-only extern call** — rejected: a
   value-only declaration is a static, verifier-recorded contract with no
-  retained pointer; keeping it safe avoids noisy annotations while linked C
-  remains explicitly in the TCB/waiver list.
+  retained pointer; keeping it safe avoids noisy annotations.
 * **A generic/multi-ABI `extern` system** — rejected: only `"C"` is accepted;
-  generic exports are syntactically rejected (`E0202`) to avoid monomorphized
-  ABI/symbol explosion.
-* **Compiler-generated C++ or language-specific bindings** — rejected: the
-  header is plain deterministic C/C++-compatible C11 with layout asserts and
-  exact symbol names; no build scripts or code generation tools are added.
+  generic extern/export declarations are rejected (`E0202`).
 
 ## Compatibility and migration
 
-`extern "C"` declarations, C-compatible type/layout rules, and `libc`
-linking are unchanged; the additions are `extern "C"` definitions/exports,
-`@repr(c)` (`@` becomes a punctuation token), `--emit=header`, and `E0351`
-(appended; no code reuse). Existing code using `@`/attributes was invalid
-before. `@repr(c)` is optional for value passing but required for the explicit
-header/layout promise; adding it is non-breaking. The value-only FFI ABI and
-`AEGIR_RT_ABI_VERSION` are stable-tier surfaces
+`extern "C"` declarations, C-compatible value/layout rules, and `libc`
+linking are unchanged; the additions accept previously rejected FFI types
+(pointing/slice/str/callback fields and signatures), add `@repr(c)` field
+support for those types, and add header typedefs/helpers/prototypes plus
+additive runtime ABI-6 symbols. `@repr(c)` remains optional for value passing
+and non-breaking. Bytecode remains version 9 with additive `TY_FN_PTR` type
+metadata and `push_fn`/`call_indirect` opcodes; the value-type ABI and
+`AEGIR_RT_ABI_VERSION = 6` are stable-tier surfaces
 ([`docs/reference/stability.md`](../reference/stability.md),
-[`spec/compatibility.md`](../../spec/compatibility.md) §20.1); ABI version
-changes require rebuild and are documented in `CHANGELOG.md`. See
-`docs/guide/migration/0.6.0-m6.md` and
-[`spec/version.md`](../../spec/version.md) §V.3 for the pre-1.0 lane.
+[`spec/compatibility.md`](../../spec/compatibility.md) §20.1). Rebuild native
+artifacts after compiler/runtime updates and see `CHANGELOG.md`,
+`docs/guide/migration/0.6.0-m6.md`, and
+[`spec/version.md`](../../spec/version.md) §V.3.

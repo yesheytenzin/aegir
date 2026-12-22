@@ -67,6 +67,7 @@ struct Value {
         RtAtomic *atomic;
         RtThread *thread;
         VmBuf *vbuf;
+        uint32_t fn_idx;
     } v;
 };
 
@@ -527,6 +528,14 @@ static Value make_thread(RtThread *t) {
     memset(&out, 0, sizeof(out));
     out.type = TID_THREAD;
     out.v.thread = t;
+    return out;
+}
+
+static Value make_fn(TypeId type, uint32_t fn_idx) {
+    Value out;
+    memset(&out, 0, sizeof(out));
+    out.type = type;
+    out.v.fn_idx = fn_idx;
     return out;
 }
 
@@ -2129,9 +2138,17 @@ static bool vm_cast(VmState *vm, const Frame *fr, TypeId target,
         const BcTypeDef *std = vm_type(vm->mod, v.type);
         const BcTypeDef *dtd = vm_type(vm->mod, target);
         Value out;
-        if (std == NULL || dtd == NULL || std->base != dtd->base ||
-            !(sk == TY_REF_SHARED || sk == TY_REF_MUT ||
-              sk == TY_SLICE_SHARED || sk == TY_SLICE_MUT)) {
+        if (std == NULL || dtd == NULL) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        if (!(sk == TY_REF_SHARED || sk == TY_REF_MUT ||
+              sk == TY_SLICE_SHARED || sk == TY_SLICE_MUT ||
+              sk == TY_PTR || sk == TY_PTR_MUT)) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        if (sk != TY_PTR && sk != TY_PTR_MUT && std->base != dtd->base) {
             *trap = VM_TRAP_R0000;
             return false;
         }
@@ -2139,10 +2156,13 @@ static bool vm_cast(VmState *vm, const Frame *fr, TypeId target,
         out.type = target;
         if (sk == TY_REF_SHARED || sk == TY_REF_MUT) {
             out.v.ptr.base = v.v.ref;
-        } else {
+            out.v.ptr.index = 0;
+        } else if (sk == TY_SLICE_SHARED || sk == TY_SLICE_MUT) {
             out.v.ptr.base = v.v.slice.items;
+            out.v.ptr.index = 0;
+        } else {
+            out.v.ptr = v.v.ptr;
         }
-        out.v.ptr.index = 0;
         return vm_push(vm, out, trap);
     }
     if (sk == TY_F32) {
@@ -3178,6 +3198,116 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
             vm.sp -= (size_t)nparams;
             nf = &vm.frames[vm.depth];
             nf->func_idx = ins.operand;
+            nf->pc = 0;
+            nf->base = vm.sp;
+            nf->locals = locals;
+            nf->local_count = callee->local_count;
+            vm.depth++;
+            break;
+        }
+        case BC_PUSH_FN: {
+            const BcTypeDef *ftd;
+            if (ins.operand >= module->nfuncs || ins.imm >= module->ntypes) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            ftd = vm_type(module, (TypeId)ins.imm);
+            if (ftd == NULL || ftd->kind != (uint32_t)TY_FN_PTR) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (!vm_push(&vm, make_fn((TypeId)ins.imm, ins.operand), &trap)) {
+                goto finish;
+            }
+            break;
+        }
+        case BC_CALL_INDIRECT: {
+            const BcTypeDef *ftd;
+            const BcFunction *callee;
+            uint32_t nargs;
+            uint32_t fidx;
+            size_t loc_count;
+            Value *locals = NULL;
+            size_t k;
+            Frame *nf;
+            if (ins.operand >= module->ntypes ||
+                ins.imm > 255u) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            ftd = vm_type(module, (TypeId)ins.operand);
+            if (ftd == NULL || ftd->kind != (uint32_t)TY_FN_PTR ||
+                ins.imm != (uint64_t)ftd->nfields ||
+                (ftd->nfields > 0 && ftd->field_types == NULL)) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            nargs = (uint32_t)ins.imm;
+            if (vm.sp < fr->base ||
+                (size_t)nargs + 1u > vm.sp - fr->base) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            {
+                Value fval = vm.stack[vm.sp - (size_t)nargs - 1u];
+                if (fval.type != (TypeId)ins.operand) {
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                fidx = fval.v.fn_idx;
+            }
+            if (fidx == UINT32_MAX) {
+                trap = VM_TRAP_R0014;
+                goto finish;
+            }
+            if (fidx >= module->nfuncs) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            callee = &module->funcs[fidx];
+            if ((callee->flags & BC_FUNC_EXTERN) != 0) {
+                trap = VM_TRAP_R0005;
+                goto finish;
+            }
+            if (callee->nparams != nargs ||
+                callee->nparams > callee->local_count) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (vm.depth >= (size_t)VM_MAX_CALL_DEPTH) {
+                trap = VM_TRAP_R0003;
+                goto finish;
+            }
+            loc_count = (size_t)callee->local_count;
+            if (loc_count > 0) {
+                size_t bytes = 0;
+                if (callee->local_types == NULL ||
+                    util_mul_overflow(loc_count, sizeof(Value), &bytes)) {
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                locals = (Value *)calloc(1, bytes);
+                if (locals == NULL) {
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                for (k = 0; k < loc_count; k++) {
+                    locals[k].type = callee->local_types[k];
+                }
+            }
+            for (k = 0; k < (size_t)nargs; k++) {
+                Value arg = vm.stack[vm.sp - (size_t)nargs + k];
+                if (arg.type != ftd->field_types[k] ||
+                    arg.type != callee->local_types[k]) {
+                    free(locals);
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                locals[k] = arg;
+            }
+            vm.sp -= (size_t)nargs + 1u;
+            nf = &vm.frames[vm.depth];
+            nf->func_idx = fidx;
             nf->pc = 0;
             nf->base = vm.sp;
             nf->locals = locals;

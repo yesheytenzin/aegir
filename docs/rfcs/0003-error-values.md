@@ -315,8 +315,9 @@ The following remain **not accepted** and require a future RFC and maintainer
 sign-off:
 
 * Runtime function values, function pointers, closures/lambdas/captures, and
-  C callbacks remain deferred (`deferred.error_values`,
-  `deferred.ffi_pointers`); static `fn` parameters are not first-class values.
+  C function-pointer callbacks are accepted by the extended FFI RFC
+  [0004](0004-ffi-contract.md); runtime Aegir closures/lambdas remain deferred
+  (`deferred.error_values`); static `fn` parameters are not first-class values.
 * Exception propagation across `spawn`/thread boundaries, structured
   exception backtraces/context, and user-defined/generic exception types are
   not accepted; `Error` is the fixed non-generic prelude enum.

@@ -33,7 +33,7 @@ justification is recorded in `spec/budgets.toml`.
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 22 | 22 |
 | Stdlib declarations | 0 | 88 | 88 | 114 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 316 / 5 (321 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 320 / 4 (324 total) | tracked |
 
 The direct machine-code backend slice adds accepted feature rows
 `backend.native_machine` (direct x86-64 Linux bytecode→ELF64 machine-code
@@ -252,12 +252,12 @@ protocol/auth/TLS hardening and explicit build-script rejection reuse
 The direct LLVM IR lowering and cross-package/module LTO slice adds no
 keywords, grammar productions, builtins, compile diagnostics, runtime traps,
 lint warnings, or prelude items: `backend.direct_llvm` lowers the existing
-verified bytecode v9 / runtime ABI 6 directly to deterministic textual LLVM
+verified bytecode v9 / runtime ABI 7 directly to deterministic textual LLVM
 IR, and `backend.cross_package_lto` partitions package builds into deterministic
 per-module compilation units (C or direct LLVM IR) linked with full LTO
 bitcode/objects. Together with the direct machine-code rows
 (`backend.native_machine`, `tooling.native_emit`) and the concurrency-advanced
-rows, the matrix has 321 rows (316 accepted / 5 deferred),
+rows, the matrix has 324 rows (320 accepted / 4 deferred),
 `deferred.self_hosting` narrows to full-language self-hosting, full host C
 compiler retirement, and ARM64 direct codegen, and the budgets are 51
 keywords, 101 grammar productions, 82 builtins, 97 compile diagnostics, 16
@@ -287,7 +287,7 @@ slice/pointer
 misuse reuses `E0304`–`E0344`/`E0402`–`E0408`/`E0306`/`E0314`/`E0324`/`E0327`/
 `E0329` and slice bounds/allocation reuse `R0010`/`R0013`. The deferred
 `deferred.slices_pointers` row is removed; five accepted feature rows are
-added (the final merged matrix has 321 rows: 316 accepted / 5 deferred).
+added (the final merged matrix has 324 rows: 320 accepted / 4 deferred).
 Bytecode v9 appends
 four type kinds and nine opcodes to the existing 24-byte instruction/header
 encoding without a version bump; the bootstrap subset still excludes slices,
@@ -300,3 +300,17 @@ combinators) to narrow `deferred.error_values` exceptions/combinators;
 runtime-exception state is per-thread and cleanup stays total, yielding the
 current 51 keywords, 101 grammar productions, 82 builtins, 97 compile
 diagnostics, 16 traps, 8 warnings, and 22 prelude items.
+
+The extended C FFI slice (`ffi.pointer_slice_ref_abi`, `ffi.string_cstr`,
+`ffi.callbacks`, `ffi.ownership_alloc`) completes the former
+`deferred.ffi_pointers` row with zero keyword/grammar/builtin/diagnostic/trap/
+warning/prelude budget growth: raw pointers/references/slices/`str`/callbacks
+reuse existing type syntax, E0330/E0351/E0368/E0369 are updated/reused, and
+bytecode v9 gains only additive `TY_FN_PTR` metadata plus
+`push_fn`/`call_indirect` opcodes; runtime ABI remains 7 with additive
+`rt_ffi_alloc`/`rt_ffi_free`/`rt_ffi_strlen`/`rt_ffi_str_copy`/
+`rt_ffi_str_to_cstr` helpers exposed through generated-header `ag_alloc`/
+`ag_free`/C-string helpers. Four accepted FFI feature rows replace the
+deferred row, yielding 320 accepted / 4 deferred rows (324 total), with 51
+keywords, 101 grammar productions, 82 builtins, 97 compile diagnostics, 16
+runtime traps, 8 lint warnings, 22 prelude items, and 114 stdlib declarations.

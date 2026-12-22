@@ -2918,6 +2918,87 @@ void *rt_box_alloc(size_t size) {
     return ptr;
 }
 
+void *rt_ffi_alloc(uint64_t size) {
+    if (size > (uint64_t)SIZE_MAX) {
+        return NULL;
+    }
+    return rt_calloc(1u, (size_t)size);
+}
+
+void rt_ffi_free(void *ptr) {
+    rt_free(ptr);
+}
+
+void *ag_alloc(uint64_t size) {
+    return rt_ffi_alloc(size);
+}
+
+void ag_free(void *ptr) {
+    rt_ffi_free(ptr);
+}
+
+uint64_t rt_ffi_strlen(void *s) {
+    if (s == NULL) {
+        return 0;
+    }
+    return (uint64_t)strlen((const char *)s);
+}
+
+void rt_ffi_str_copy(void *s, const uint8_t **out_ptr, uint32_t *out_len) {
+    const char *cs = (const char *)s;
+    size_t n;
+    uint8_t *buf;
+    if (out_ptr != NULL) {
+        *out_ptr = NULL;
+    }
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    if (cs == NULL) {
+        return;
+    }
+    n = strlen(cs);
+    if (n > 65535u) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    if (n == 0) {
+        return;
+    }
+    buf = (uint8_t *)rt_track_alloc(n);
+    if (buf == NULL) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    memcpy(buf, cs, n);
+    if (out_ptr != NULL) {
+        *out_ptr = buf;
+    }
+    if (out_len != NULL) {
+        *out_len = (uint32_t)n;
+    }
+}
+
+void *rt_ffi_str_to_cstr(const uint8_t *ptr, uint32_t len) {
+    char *buf;
+    size_t i;
+    if (len > 0 && ptr == NULL) {
+        return NULL;
+    }
+    for (i = 0; i < (size_t)len; i++) {
+        if (ptr[i] == 0u) {
+            return NULL; /* C strings cannot represent embedded NUL bytes. */
+        }
+    }
+    buf = (char *)rt_alloc((size_t)len + 1u);
+    if (buf == NULL) {
+        return NULL;
+    }
+    if (len > 0) {
+        memcpy(buf, ptr, (size_t)len);
+    }
+    buf[len] = '\0';
+    return buf;
+}
+
 RtBuf *rt_buf_new(void) {
     RtBuf *buf = (RtBuf *)rt_track_alloc(sizeof(RtBuf));
     if (buf == NULL) {

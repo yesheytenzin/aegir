@@ -1,0 +1,88 @@
+// test: pointer, reference, slice, string, and callback FFI signatures and exports
+// expect: 12
+// expect: 6
+// expect: 12
+// expect: 5
+// expect: 19
+// expect: 16
+@repr(c) struct Packet {
+    i32 id;
+    *mut i32 out;
+    &[i32] data;
+    str label;
+    fn(i32) -> i32 cb;
+}
+
+extern "C" i32 bump_ptr(*mut i32 p, i32 v) {
+    unchecked "proof: caller supplies a valid pointer" {
+        *p = *p + v;
+        return *p;
+    }
+}
+
+extern "C" i32 sum_slice(&[i32] s) {
+    i64 n = slice_len(s);
+    i64 i = 0;
+    i32 total = 0;
+    while (i < n) {
+        total = total + s[i];
+        i = i + 1;
+    }
+    return total;
+}
+
+extern "C" void scale_slice(&mut [i32] s, i32 k) {
+    i64 n = slice_len(s);
+    i64 i = 0;
+    while (i < n) {
+        s[i] = s[i] * k;
+        i = i + 1;
+    }
+}
+
+extern "C" i32 add_ref(&i32 x, i32 y) {
+    unchecked "proof: reference points to a live caller value" {
+        return *x + y;
+    }
+}
+
+extern "C" i32 count_str(str s) {
+    return str_len(s) as i32;
+}
+
+extern "C" i32 apply_cb(fn(i32) -> i32 cb, i32 x) {
+    unchecked "proof: callback pointer registered by C or Aegir" {
+        return cb(x);
+    }
+}
+
+extern "C" i32 packet_value(Packet p) {
+    unchecked "proof: packet fields are valid for this call" {
+        fn(i32) -> i32 f = p.cb;
+        return f(p.id) + p.data[0] + *p.out;
+    }
+}
+
+i32 inc(i32 x) { return x + 1; }
+
+i32 main() {
+    i32 x = 5;
+    i32[3] arr = [1, 2, 3];
+    unchecked "proof: FFI pointers, slices, strings, and callbacks are valid" {
+        print_i32(bump_ptr(&mut x as *mut i32, 7)); print_nl();
+        print_i32(sum_slice(&arr)); print_nl();
+        scale_slice(&mut arr, 2);
+        print_i32(sum_slice(&arr)); print_nl();
+        print_i32(count_str("hello")); print_nl();
+        Packet p = Packet {
+            id: 4,
+            out: &mut x as *mut i32,
+            data: &arr,
+            label: "pkt",
+            cb: inc
+        };
+        print_i32(packet_value(p)); print_nl();
+        print_i32(add_ref(&x, 4)); print_nl();
+    }
+    return 0;
+}

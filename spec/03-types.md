@@ -38,8 +38,8 @@ declarations with the same name in the type namespace collide with `E0302`).
 | `&mut T` | unique mutable reference | read-write view of a local or caller target; allowed in the same positions; Copy view that cannot be copied from a reference place (`E0402`) and is consumed/reborrowed under §07.2 |
 | `&[T]` | shared slice view | fat pointer `(ptr, len)` over contiguous `T` elements (`T` Copy scalar or `str`); read-only; bounds-checked indexing/slicing; allowed as parameter/local/return; Copy view, not storable in fields/payloads/generic args (§03.22) |
 | `&mut [T]` | unique mutable slice view | fat pointer `(ptr, len)` permitting element writes; same placement and borrow rules as `&[T]`; cannot be copied into a local (§03.22) |
-| `*T` | shared raw pointer | nullable Copy machine pointer to `T` (Copy scalar or `str`); creation/dereference/arithmetic require `unchecked`; allowed in locals/params/returns/fields/payloads; not FFI-safe (§03.22) |
-| `*mut T` | mutable raw pointer | nullable Copy machine pointer permitting writes through `*p = v`; same rules as `*T` (§03.22) |
+| `*T` | shared raw pointer | nullable Copy machine pointer to `T` (Copy scalar/`str`, or FFI structs/`void` in FFI contexts); creation/dereference/arithmetic require `unchecked`; allowed in locals/params/returns/fields/payloads; FFI-safe as `const T *` with `unchecked` (§11) |
+| `*mut T` | mutable raw pointer | nullable Copy machine pointer permitting writes through `*p = v`; same rules as `*T`; FFI-safe as `T *` with `unchecked` (§11) |
 | module `global` storage | explicitly synchronized scalar cell (§06.14) | `global NAME: Type = expr;` where `Type` is `bool`, `i32`, `i64`, `u32`, or `u64`; each access is a sequentially consistent atomic load/store; no address/borrow; flat cross-module value namespace |
 
 * All four integer types have two's-complement representation when stored and
@@ -83,8 +83,9 @@ declarations with the same name in the type namespace collide with `E0302`).
   lexical-origin/borrow rules of §07.2. A mutable reference variable or
   reference place cannot be copied (`E0402`); mutable-reference capabilities
   can be consumed into stored reference positions instead. Raw pointers are
-  Copy values that may be stored in fields/payloads; slices are excluded from
-  FFI signatures (`E0330`).
+  Copy values that may be stored in fields/payloads; FFI pointer/slice/reference/
+  string/callback signatures are accepted with the `unchecked` boundary
+  (§11.2, §11.3).
 * **Production safety typing (M6):** a non-Copy struct may declare one
   `drop Type { ... }` destructor (the type becomes drop-managed, §07.9); the
   destructor body treats `self` as the moved-in value of `Type` (fields read
@@ -1023,23 +1024,34 @@ Exact positions and messages are normative in `spec/diagnostics.md`.
 
 ## §03.14 M2 FFI signature typing
 
-An `extern_decl` is checked in the signature pass after type declarations:
+An `extern_decl` (declaration or exported definition) is checked in the
+signature pass after type declarations:
 
 1. ABI string must be exactly `"C"`, else `E0330` at the string token.
 2. Duplicate function/builtin name is `E0302` at the name.
-3. Return type: unknown names are `E0303`; reference return is `E0330` at the
-   `&`/type start; `void` is allowed; any non-`void` type must be FFI-safe
-   (`bool`, integers, `f32`/`f64`, or a struct whose fields are all
-   `bool`/integers/floats), otherwise `E0330` at the type token.
-4. Parameters left-to-right: unknown names `E0303`; reference types `E0330` at
-   the type start; `void`/non-FFI-safe types (including `str`, handles,
-   `Thread`, enums) `E0330` at the type token; duplicate parameter name
-   `E0313`; more than 255 parameters `E0205` at parse time.
+3. Return type: unknown names are `E0303`; `void` is allowed; any non-`void`
+   type must be FFI-safe: `bool`, integers, `f32`/`f64`, `str`, raw pointers
+   (`*T`/`*mut T`, including `*void`/`*mut void`), references
+   (`&T`/`&mut T`), slices (`&[T]`/`&mut [T]`), C function pointers
+   (`fn(...) -> ...`), or a struct whose fields recursively satisfy this
+   predicate; otherwise `E0330` at the type token.
+4. Parameters left-to-right: unknown names `E0303`; `void`/non-FFI-safe types
+   (handles `chan`/`mutex`/`atomic`, `Thread`, `buf`, enums, arrays, and
+   structs containing any non-FFI field) `E0330` at the type token; duplicate
+   parameter name `E0313`; more than 255 parameters `E0205` at parse time.
+5. `fn(...) -> ...` types are accepted in FFI signatures and `@repr(c)` fields
+   (and local declarations), with `void` parameters rejected (`E0330`); in
+   ordinary non-generic function signatures a `fn` parameter type remains
+   `E0370` (static `fn` parameters are accepted only for generic functions,
+   §03.22).
+6. A call to an extern/export signature containing any pointer, reference,
+   slice, `str`, or callback type requires a lexical `unchecked` block
+   (`E0368` outside); value-only signatures remain callable from safe code.
 
 An `extern` function is callable with normal `call_expr` typing (arity
 `E0305`, argument types `E0306`, literal ranges `E0317`); its result type is
 its declared return type. `main` may not be `extern` (`E0315`). Detailed
-semantics are in `spec/ffi.md`.
+semantics and ABI mapping are in `spec/ffi.md`.
 
 ## §03.15 Arrays
 
@@ -1202,17 +1214,23 @@ The M4 builtin functions added in §03.2 have the following typing:
   moving `self` (`E0349`) and nested drop-managed fields are rejected.
 * **`@repr(c)`.** `@name(arg)` is accepted only as exactly `@repr(c)` before
   a non-generic `struct` declaration; any other spelling/placement is `E0351`.
-  Every field of a `@repr(c)` struct must satisfy the value-only C-compatible
-  field predicate (`bool`, integer scalar, or a struct whose fields recursively
-  satisfy it); array fields are not accepted (`E0351` at the field type). All structs in the native backend already use declaration-order
-  LP64 C layout; `@repr(c)` additionally promises that layout to C consumers
-  and is emitted in generated headers (§11.4).
+  Every field of a `@repr(c)` struct must satisfy the C-compatible field
+  predicate (`bool`/integer/`f32`/`f64`/`str` scalars, pointers, references,
+  slices, callback function pointers, or a struct whose fields recursively
+  satisfy it); array fields, non-C types, and recursive value cycles are not
+  accepted (`E0351` at the field type). All structs in the native backend
+  already use declaration-order LP64 C layout; `@repr(c)` additionally
+  promises that layout to C consumers and is emitted in generated headers
+  (§11.4).
 * **Exports.** An `extern "C"` declaration with a body is a defined Aegir
   function exported with its exact C symbol name. Its signature is checked by
   the same §11.2 FFI restrictions as an external declaration (`E0330`);
   `main` cannot be exported (`E0315`); generic exports are syntactically
   rejected. Inside Aegir an exported function is callable like any defined
-  function; in generated C it is non-`static` with the exact name.
+  function; in generated C it is emitted as a C-ABI wrapper under the exact
+  name forwarding to a static internal Aegir function. Signals/callbacks
+  crossing the C boundary require `unchecked` at calls/invocations, and
+  throwing exported/callback functions are rejected (`E0369`).
 
 ## §03.19 Module and block constant typing
 
@@ -1575,11 +1593,11 @@ methods, explicit implementations, and bounds (§06.16):
 
 * A raw pointer type is written `*T` (read-only through the pointer) or
   `*mut T` (read-write), where `T` is a Copy scalar type (`bool`, integers,
-  `f32`, `f64`, `str`). `*void` is `E0319`; any other target type is `E0343`
-  at the target type token. Raw pointers are allowed in locals, parameters,
-  returns, struct fields, and enum payloads, but not in arrays/slices (which
-  require Copy scalars) or FFI `extern "C"`/export signatures (`E0330`;
-  pointer/string/slice FFI mapping stays deferred, §11).
+  `f32`, `f64`, `str`), `void` (opaque C pointer), or a user struct inside an
+  FFI/`unchecked` context; any other target type is `E0343` at the target type
+  token. Raw pointers are allowed in locals, parameters, returns, struct
+  fields, enum payloads, and FFI `extern "C"`/export signatures
+  (§11.2; pointer/slice/string/callback FFI is accepted with `unchecked`).
 * Raw pointers are nullable Copy machine pointers (8-byte value, 8-byte
   alignment). A null pointer is produced by casting the integer literal `0`
   (`0 as *T`/`0 as *mut T`) or casting an empty slice to a pointer. Copying,
@@ -1649,7 +1667,7 @@ dereference, `E0343` invalid slice/pointer element type, `E0344` invalid
 index/range or bare array slicing, `E0306` wrong builtin argument,
 `E0314` invalid pointer arithmetic operand, `E0402`/`E0403`/`E0404`/`E0406`/
 `E0408` slice/pointer borrow/mutation/lifetime rules, `E0330` FFI signature
-restriction, and `E0368` operation outside `unchecked`. Runtime traps are
+restriction, and `E0368` operation or FFI call/invocation outside `unchecked`. Runtime traps are
 `R0010` (slice index/range out of bounds), `R0013` (slice literal allocation),
 `R0002` (pointer arithmetic offset overflow), and `R0014` (null raw pointer
 dereference/arithmetic).
@@ -1659,16 +1677,21 @@ dereference/arithmetic).
 #### Static function parameters (`fn`)
 
 A generic function may declare **static function parameters** whose type is
-`fn(T1, ..., Tn) -> R` (§02.18). There are no runtime function values,
-closures, captures, or first-class callables in Aegir: a `fn` parameter is a
-compile-time specialization coordinate resolved at each call site.
+`fn(T1, ..., Tn) -> R` (§02.18). Static `fn` parameters are compile-time
+specialization coordinates resolved at each call site. Separately, FFI
+signatures and `@repr(c)` fields accept raw C function-pointer types
+`fn(T1, ..., Tn) -> R` mapped to C `R (*)(...)` pointers with `unchecked`
+callback invocation (§11.2–§11.4); there are still no language closures,
+captures, lambdas, or first-class Aegir callables.
 
-* **Declaration rules.** A `fn` type is permitted only as the entire declared
-  type of a parameter of a generic function template (`ntype_params >= 1`).
-  Using `fn` in any other position (non-generic parameter/return, local or
-  global declaration, struct field, enum payload, array element, reference
-  base, generic type argument, or nested inside another `fn`) is `E0370` at
-  the first token of the offending type spelling. At most
+* **Declaration rules.** As a static specialization parameter, a `fn` type is
+  permitted only as the entire declared type of a parameter of a generic
+  function template (`ntype_params >= 1`). In ordinary non-generic function
+  signatures, a `fn` parameter/return is `E0370` at the first token. FFI
+  function-pointer types in `extern "C"`/exported signatures, `@repr(c)`
+  fields, and local declarations are the raw C callback surface of §11.2 and
+  §11.4; other placements (enum payload, array element, reference base,
+  generic type argument, nested inside a static `fn`) remain `E0370`. At most
   `AEGIR_MAX_GENERIC_PARAMS` (8) static function parameters are accepted per
   function (`E0370`); duplicate parameter names remain `E0313`.
 * **Call-site binding.** For a call to a generic template, each static

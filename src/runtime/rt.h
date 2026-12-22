@@ -914,6 +914,23 @@ static inline void rt_buf_set_fast(RtBuf *buf, int64_t index, const void *src,
     memcpy(buf->slots + (size_t)index * size, src, size);
 }
 
+/* FFI ownership and C-string marshalling helpers (additive, ABI 6).
+ * rt_ffi_alloc returns zeroed C-owned bytes (free with rt_ffi_free); returns
+ * NULL on failure or size overflow. rt_ffi_strlen returns the NUL-terminated
+ * length of a C string (NULL -> 0). rt_ffi_str_copy copies a NUL-terminated C
+ * string into process-lifetime runtime storage (max 65535 bytes; traps R0013
+ * on oversize/allocation failure). rt_ffi_str_to_cstr allocates a NUL-
+ * terminated copy of length-delimited bytes (returns NULL on embedded NUL or
+ * allocation failure; free with rt_ffi_free). */
+void *rt_ffi_alloc(uint64_t size);
+void rt_ffi_free(void *ptr);
+uint64_t rt_ffi_strlen(void *s);
+void rt_ffi_str_copy(void *s, const uint8_t **out_ptr, uint32_t *out_len);
+void *rt_ffi_str_to_cstr(const uint8_t *ptr, uint32_t len);
+/* Exported allocator aliases matching the generated-header helper names. */
+void *ag_alloc(uint64_t size);
+void ag_free(void *ptr);
+
 /* Raw pointer arithmetic: offset a pointer by n elements of elem_size with
  * null and overflow checks. Traps R0014 on NULL and R0002 on pointer offset
  * overflow. */

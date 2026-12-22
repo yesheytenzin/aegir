@@ -160,6 +160,10 @@ static void emit_base_type(Buf *b, const BcModule *mod, TypeId id) {
     case TY_PTR_MUT:
         buf_str(b, "void *");
         break;
+    case TY_FN_PTR:
+        buf_str(b, "ag_generic_fn");
+        break;
+        break;
     case TY_SLICE_SHARED:
     case TY_SLICE_MUT:
         buf_str(b, "ag_slice");
@@ -211,7 +215,7 @@ static void emit_param_type(Buf *b, const BcModule *mod, TypeId id) {
 }
 
 static void emit_fn_name(Buf *b, const BcFunction *fn, uint32_t idx) {
-    if ((fn->flags & (BC_FUNC_EXTERN | BC_FUNC_EXPORT)) != 0) {
+    if ((fn->flags & BC_FUNC_EXTERN) != 0) {
         buf_bytes(b, fn->name, fn->name_len);
     } else {
         buf_fmt(b, "ag_fn_%u", (unsigned)idx);
@@ -235,6 +239,10 @@ static void emit_slot(Buf *b, uint32_t idx, const BcModule *mod, TypeId id) {
             td->kind == (uint32_t)TY_PTR ||
             td->kind == (uint32_t)TY_PTR_MUT) {
             buf_str(b, "ptr");
+            return;
+        }
+        if (td->kind == (uint32_t)TY_FN_PTR) {
+            buf_str(b, "fn");
             return;
         }
         if (td->kind == (uint32_t)TY_SLICE_SHARED ||
@@ -719,7 +727,7 @@ static bool instr_may_trap(const BcInstr *ins) {
     case BC_SHL_U32: case BC_SHL_U64:
     case BC_SHR_I32: case BC_SHR_I64:
     case BC_SHR_U32: case BC_SHR_U64:
-    case BC_CALL: case BC_CALL_BUILTIN: case BC_SPAWN:
+    case BC_CALL: case BC_CALL_BUILTIN: case BC_CALL_INDIRECT: case BC_SPAWN:
     case BC_SCOPE_ENTER: case BC_SCOPE_EXIT: case BC_SCOPE_TRACK:
     case BC_SELECT_BEGIN: case BC_SELECT_ARM: case BC_SELECT_RUN:
     case BC_CONTRACT_CHECK: case BC_TRAP_INTERNAL:
@@ -931,6 +939,560 @@ static bool c_defined_here(const BcModule *mod, const EmitCOptions *opts,
     return true;
 }
 
+static bool module_has_fn_ptr(const BcModule *mod) {
+    uint32_t i;
+    for (i = 0; i < mod->ntypes; i++) {
+        if (mod->types[i].kind == (uint32_t)TY_FN_PTR) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void emit_struct_c_name(Buf *b, const BcModule *mod,
+                               const Program *prog, TypeId id) {
+    if ((size_t)id < (size_t)mod->ntypes && mod->types[id].name != NULL &&
+        mod->types[id].name_len > 0) {
+        buf_bytes(b, mod->types[id].name, mod->types[id].name_len);
+        return;
+    }
+    if (prog != NULL && (size_t)id < prog->ntypes &&
+        prog->types[id].st != NULL && prog->types[id].st->name.len > 0) {
+        buf_bytes(b, (const char *)prog->types[id].st->name.data,
+                  prog->types[id].st->name.len);
+        return;
+    }
+    buf_fmt(b, "ag_ty_%u", (unsigned)id);
+}
+
+static bool emit_c_abi_type(Buf *b, const BcModule *mod,
+                            const Program *prog, TypeId id,
+                            const char **err) {
+    const BcTypeDef *td;
+    if ((size_t)id >= (size_t)mod->ntypes) {
+        *err = "C ABI type out of range";
+        return false;
+    }
+    td = &mod->types[id];
+    switch ((TypeKind)td->kind) {
+    case TY_VOID: buf_str(b, "void"); return true;
+    case TY_BOOL: buf_str(b, "bool"); return true;
+    case TY_I32: buf_str(b, "int32_t"); return true;
+    case TY_I64: buf_str(b, "int64_t"); return true;
+    case TY_U32: buf_str(b, "uint32_t"); return true;
+    case TY_U64: buf_str(b, "uint64_t"); return true;
+    case TY_F32: buf_str(b, "float"); return true;
+    case TY_F64: buf_str(b, "double"); return true;
+    case TY_STR: buf_str(b, "ag_str"); return true;
+    case TY_SLICE_SHARED:
+    case TY_SLICE_MUT:
+        buf_str(b, "ag_slice");
+        return true;
+    case TY_STRUCT:
+        emit_struct_c_name(b, mod, prog, id);
+        return true;
+    case TY_FN_PTR:
+        buf_fmt(b, "ag_cbtype_%u", (unsigned)id);
+        return true;
+    case TY_PTR:
+    case TY_PTR_MUT:
+    case TY_REF_SHARED:
+    case TY_REF_MUT: {
+        bool is_const = td->kind == (uint32_t)TY_PTR ||
+                        td->kind == (uint32_t)TY_REF_SHARED;
+        if ((size_t)td->base >= (size_t)mod->ntypes) {
+            *err = "C ABI pointer base out of range";
+            return false;
+        }
+        if (is_const) {
+            buf_str(b, "const ");
+        }
+        if (td->base == (TypeId)TID_VOID) {
+            buf_str(b, "void");
+        } else if (!emit_c_abi_type(b, mod, prog, td->base, err)) {
+            return false;
+        }
+        buf_str(b, " *");
+        return true;
+    }
+    default:
+        *err = "type is not C ABI representable";
+        return false;
+    }
+}
+
+static void mark_c_abi_structs(const BcModule *mod, TypeId id, uint8_t *mark,
+                               uint8_t *visiting) {
+    const BcTypeDef *td;
+    uint32_t j;
+    if ((size_t)id >= (size_t)mod->ntypes) {
+        return;
+    }
+    td = &mod->types[id];
+    if (td->kind == (uint32_t)TY_STRUCT) {
+        mark[id] = 1u;
+        if (visiting[id] != 0u) {
+            return;
+        }
+        visiting[id] = 1u;
+        if (td->field_types != NULL) {
+            for (j = 0; j < td->nfields; j++) {
+                mark_c_abi_structs(mod, td->field_types[j], mark, visiting);
+            }
+        }
+        visiting[id] = 0u;
+        return;
+    }
+    if (td->kind == (uint32_t)TY_PTR || td->kind == (uint32_t)TY_PTR_MUT ||
+        td->kind == (uint32_t)TY_REF_SHARED ||
+        td->kind == (uint32_t)TY_REF_MUT) {
+        mark_c_abi_structs(mod, td->base, mark, visiting);
+        return;
+    }
+    if (td->kind == (uint32_t)TY_FN_PTR) {
+        mark_c_abi_structs(mod, td->base, mark, visiting);
+        if (td->field_types != NULL) {
+            for (j = 0; j < td->nfields; j++) {
+                mark_c_abi_structs(mod, td->field_types[j], mark, visiting);
+            }
+        }
+        return;
+    }
+    if (td->kind == (uint32_t)TY_ARRAY) {
+        mark_c_abi_structs(mod, td->base, mark, visiting);
+    }
+}
+
+static uint8_t *collect_c_abi_structs(const BcModule *mod,
+                                      const Program *prog) {
+    uint8_t *mark;
+    uint8_t *visiting;
+    uint32_t i;
+    mark = (uint8_t *)calloc(mod->ntypes == 0 ? 1u : mod->ntypes, 1u);
+    visiting = (uint8_t *)calloc(mod->ntypes == 0 ? 1u : mod->ntypes, 1u);
+    if (mark == NULL || visiting == NULL) {
+        free(mark);
+        free(visiting);
+        return NULL;
+    }
+    for (i = 0; i < mod->nfuncs; i++) {
+        const BcFunction *fn = &mod->funcs[i];
+        uint32_t j;
+        if ((fn->flags & (BC_FUNC_EXTERN | BC_FUNC_EXPORT)) == 0) {
+            continue;
+        }
+        mark_c_abi_structs(mod, fn->ret_type, mark, visiting);
+        for (j = 0; j < fn->nparams && j < fn->local_count; j++) {
+            mark_c_abi_structs(mod, fn->local_types[j], mark, visiting);
+        }
+    }
+    for (i = 0; i < mod->ntypes; i++) {
+        if (mod->types[i].kind == (uint32_t)TY_FN_PTR) {
+            mark_c_abi_structs(mod, (TypeId)i, mark, visiting);
+        }
+    }
+    if (prog != NULL) {
+        for (i = 0; i < mod->ntypes && (size_t)i < prog->ntypes; i++) {
+            if (prog->types[i].kind == TY_STRUCT && prog->types[i].st != NULL &&
+                prog->types[i].st->repr_c) {
+                mark_c_abi_structs(mod, (TypeId)i, mark, visiting);
+            }
+        }
+    }
+    free(visiting);
+    return mark;
+}
+
+static bool emit_c_callback_typedefs(Buf *b, const BcModule *mod,
+                                     const Program *prog,
+                                     const char **err) {
+    uint32_t i;
+    for (i = 0; i < mod->ntypes; i++) {
+        const BcTypeDef *td = &mod->types[i];
+        uint32_t j;
+        if (td->kind != (uint32_t)TY_FN_PTR) {
+            continue;
+        }
+        buf_str(b, "typedef ");
+        if (!emit_c_abi_type(b, mod, prog, td->base, err)) {
+            return false;
+        }
+        buf_fmt(b, " (*ag_cbtype_%u)(", (unsigned)i);
+        if (td->nfields == 0) {
+            buf_str(b, "void");
+        } else {
+            for (j = 0; j < td->nfields; j++) {
+                if (j > 0) {
+                    buf_str(b, ", ");
+                }
+                if (!emit_c_abi_type(b, mod, prog, td->field_types[j], err)) {
+                    return false;
+                }
+            }
+        }
+        buf_str(b, ");\n");
+        buf_str(b, "#if !defined(__cplusplus) && defined(__STDC_VERSION__) && "
+                   "__STDC_VERSION__ >= 201112L\n");
+        buf_fmt(b, "_Static_assert(sizeof(ag_cbtype_%u) == %uu, "
+                   "\"Aegir function pointer layout\");\n",
+                (unsigned)i, (unsigned)AEGIR_LAYOUT_PTR_SIZE);
+        buf_str(b, "#endif\n");
+    }
+    return true;
+}
+
+static bool emit_c_ffi_decls(Buf *b, const BcModule *mod,
+                             const Program *prog, const char **err) {
+    uint8_t *mark = collect_c_abi_structs(mod, prog);
+    uint32_t i;
+    bool any_alias = false;
+    if (mark == NULL) {
+        *err = "out of memory emitting FFI declarations";
+        return false;
+    }
+    for (i = 0; i < mod->ntypes; i++) {
+        if (mark[i] != 0u && mod->types[i].kind == (uint32_t)TY_STRUCT &&
+            mod->types[i].name != NULL && mod->types[i].name_len > 0) {
+            buf_str(b, "typedef ag_ty_");
+            buf_fmt(b, "%u ", (unsigned)i);
+            buf_bytes(b, mod->types[i].name, mod->types[i].name_len);
+            buf_str(b, ";\n");
+            any_alias = true;
+        }
+    }
+    if (any_alias) {
+        buf_str(b, "\n");
+    }
+    free(mark);
+    {
+        size_t before = b->len;
+        if (!emit_c_callback_typedefs(b, mod, prog, err)) {
+            return false;
+        }
+        if (b->len > before && b->len > 0 && b->data[b->len - 1u] == '\n') {
+            buf_str(b, "\n");
+        }
+    }
+    return true;
+}
+
+static bool emit_c_abi_param_list(Buf *b, const BcModule *mod,
+                                  const Program *prog, const BcFunction *fn,
+                                  const char *prefix, const char **err) {
+    uint32_t j;
+    if (fn->nparams == 0) {
+        buf_str(b, "void");
+        return true;
+    }
+    for (j = 0; j < fn->nparams; j++) {
+        if (j > 0) {
+            buf_str(b, ", ");
+        }
+        if (!emit_c_abi_type(b, mod, prog, fn->local_types[j], err)) {
+            return false;
+        }
+        buf_fmt(b, " %s%u", prefix, (unsigned)j);
+    }
+    return true;
+}
+
+static bool type_is_c_ptr_like(const BcModule *mod, TypeId id) {
+    if ((size_t)id >= (size_t)mod->ntypes) {
+        return false;
+    }
+    return mod->types[id].kind == (uint32_t)TY_PTR ||
+           mod->types[id].kind == (uint32_t)TY_PTR_MUT ||
+           mod->types[id].kind == (uint32_t)TY_REF_SHARED ||
+           mod->types[id].kind == (uint32_t)TY_REF_MUT;
+}
+
+static bool type_is_c_fn_ptr(const BcModule *mod, TypeId id) {
+    return (size_t)id < (size_t)mod->ntypes &&
+           mod->types[id].kind == (uint32_t)TY_FN_PTR;
+}
+
+/* Emit an internal-slot expression converted to the C ABI parameter type. */
+static bool emit_slot_as_c_abi_arg(Buf *b, const BcModule *mod, TypeId ty,
+                                   uint32_t slot, const char **err) {
+    if (type_is_c_ptr_like(mod, ty)) {
+        buf_str(b, "(");
+        if (!emit_c_abi_type(b, mod, NULL, ty, err)) {
+            return false;
+        }
+        buf_str(b, ")");
+        emit_slot(b, slot, mod, ty);
+        return true;
+    }
+    if (type_is_c_fn_ptr(mod, ty)) {
+        buf_fmt(b, "(ag_cbtype_%u)", (unsigned)ty);
+        emit_slot(b, slot, mod, ty);
+        return true;
+    }
+    emit_slot(b, slot, mod, ty);
+    return true;
+}
+
+/* Emit a C ABI parameter expression converted to the internal value type. */
+static bool emit_c_abi_param_as_internal(Buf *b, const BcModule *mod,
+                                         TypeId ty, const char *expr,
+                                         const char **err) {
+    if (type_is_c_ptr_like(mod, ty)) {
+        buf_str(b, "(void *)(uintptr_t)");
+        buf_str(b, expr);
+        return true;
+    }
+    if (type_is_c_fn_ptr(mod, ty)) {
+        buf_fmt(b, "(ag_generic_fn)%s", expr);
+        return true;
+    }
+    (void)err;
+    buf_str(b, expr);
+    return true;
+}
+
+static bool emit_internal_return_to_c(Buf *b, const BcModule *mod,
+                                      TypeId ty, const char *expr,
+                                      const char **err) {
+    if (type_is_c_ptr_like(mod, ty)) {
+        buf_str(b, "return (");
+        if (!emit_c_abi_type(b, mod, NULL, ty, err)) {
+            return false;
+        }
+        buf_fmt(b, ")(uintptr_t)%s;\n", expr);
+        return true;
+    }
+    if (type_is_c_fn_ptr(mod, ty)) {
+        buf_fmt(b, "return (ag_cbtype_%u)%s;\n", (unsigned)ty, expr);
+        return true;
+    }
+    buf_fmt(b, "return %s;\n", expr);
+    return true;
+}
+
+static bool emit_cb_invoke_helpers(Buf *b, const BcModule *mod,
+                                   const char **err) {
+    uint32_t i;
+    uint8_t *used = (uint8_t *)calloc(mod->ntypes == 0 ? 1u : mod->ntypes, 1u);
+    if (used == NULL) {
+        *err = "out of memory emitting callback invoke helpers";
+        return false;
+    }
+    for (i = 0; i < mod->nfuncs; i++) {
+        const BcFunction *fn = &mod->funcs[i];
+        uint32_t pc;
+        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        for (pc = 0; pc < fn->code_len; pc++) {
+            if ((BcOp)fn->code[pc].op == BC_CALL_INDIRECT &&
+                fn->code[pc].operand < mod->ntypes) {
+                used[fn->code[pc].operand] = 1u;
+            }
+        }
+    }
+    for (i = 0; i < mod->ntypes; i++) {
+        const BcTypeDef *td = &mod->types[i];
+        uint32_t j;
+        if (td->kind != (uint32_t)TY_FN_PTR || used[i] == 0u) {
+            continue;
+        }
+        buf_str(b, "static ");
+        emit_value_type(b, mod, td->base);
+        buf_fmt(b, " ag_fninvoke_%u(ag_generic_fn ag_fn", (unsigned)i);
+        for (j = 0; j < td->nfields; j++) {
+            buf_str(b, ", ");
+            emit_value_type(b, mod, td->field_types[j]);
+            buf_fmt(b, " ag_p%u", (unsigned)j);
+        }
+        buf_str(b, ") {\n");
+        buf_str(b, "    if (ag_fn == NULL) rt_trap(RT_TRAP_R0014);\n");
+        if (td->base == (TypeId)TID_VOID) {
+            buf_fmt(b, "    ((ag_cbtype_%u)ag_fn)(", (unsigned)i);
+        } else {
+            buf_str(b, "    ");
+            if (!emit_c_abi_type(b, mod, NULL, td->base, err)) {
+                return false;
+            }
+            buf_fmt(b, " ag_r = ((ag_cbtype_%u)ag_fn)(", (unsigned)i);
+        }
+        for (j = 0; j < td->nfields; j++) {
+            TypeId pt = td->field_types[j];
+            if (j > 0) {
+                buf_str(b, ", ");
+            }
+            if (type_is_c_ptr_like(mod, pt)) {
+                buf_str(b, "(");
+                if (!emit_c_abi_type(b, mod, NULL, pt, err)) {
+                    return false;
+                }
+                buf_fmt(b, ")ag_p%u", (unsigned)j);
+            } else if (type_is_c_fn_ptr(mod, pt)) {
+                buf_fmt(b, "(ag_cbtype_%u)ag_p%u", (unsigned)pt, (unsigned)j);
+            } else {
+                buf_fmt(b, "ag_p%u", (unsigned)j);
+            }
+        }
+        buf_str(b, ");\n");
+        if (td->base != (TypeId)TID_VOID) {
+            if (type_is_c_ptr_like(mod, td->base)) {
+                buf_str(b, "    return (void *)(uintptr_t)ag_r;\n");
+            } else if (type_is_c_fn_ptr(mod, td->base)) {
+                buf_str(b, "    return (ag_generic_fn)ag_r;\n");
+            } else {
+                buf_str(b, "    return ag_r;\n");
+            }
+        }
+        buf_str(b, "}\n\n");
+    }
+    free(used);
+    return true;
+}
+
+static bool emit_cb_trampolines(Buf *b, const BcModule *mod,
+                                const char **err) {
+    uint8_t *used;
+    uint32_t i;
+    used = (uint8_t *)calloc(mod->nfuncs == 0 ? 1u : mod->nfuncs, 1u);
+    if (used == NULL) {
+        *err = "out of memory emitting callback trampolines";
+        return false;
+    }
+    for (i = 0; i < mod->nfuncs; i++) {
+        const BcFunction *fn = &mod->funcs[i];
+        uint32_t pc;
+        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        for (pc = 0; pc < fn->code_len; pc++) {
+            if ((BcOp)fn->code[pc].op == BC_PUSH_FN &&
+                fn->code[pc].operand < mod->nfuncs) {
+                used[fn->code[pc].operand] = 1u;
+            }
+        }
+    }
+    for (i = 0; i < mod->nfuncs; i++) {
+        const BcFunction *target;
+        uint32_t j;
+        if (used[i] == 0u) {
+            continue;
+        }
+        target = &mod->funcs[i];
+        buf_str(b, "static ");
+        if (!emit_c_abi_type(b, mod, NULL, target->ret_type, err)) {
+            free(used);
+            return false;
+        }
+        buf_fmt(b, " ag_cb_trampoline_%u(", (unsigned)i);
+        if (!emit_c_abi_param_list(b, mod, NULL, target, "ag_a", err)) {
+            free(used);
+            return false;
+        }
+        buf_str(b, ") {\n");
+        if ((target->flags & BC_FUNC_EXTERN) != 0) {
+            if (target->ret_type != (TypeId)TID_VOID) {
+                buf_str(b, "    return ");
+            } else {
+                buf_str(b, "    ");
+            }
+            buf_fmt(b, "%.*s(", (int)target->name_len,
+                    (const char *)target->name);
+            for (j = 0; j < target->nparams; j++) {
+                if (j > 0) {
+                    buf_str(b, ", ");
+                }
+                buf_fmt(b, "ag_a%u", (unsigned)j);
+            }
+            buf_str(b, ");\n");
+        } else if (target->ret_type == (TypeId)TID_VOID) {
+            buf_fmt(b, "    ag_fn_%u(", (unsigned)i);
+            for (j = 0; j < target->nparams; j++) {
+                if (j > 0) {
+                    buf_str(b, ", ");
+                }
+                if (!emit_c_abi_param_as_internal(
+                        b, mod, target->local_types[j], "ag_a", err)) {
+                    free(used);
+                    return false;
+                }
+                buf_fmt(b, "%u", (unsigned)j);
+            }
+            buf_str(b, ");\n");
+        } else {
+            buf_str(b, "    ");
+            emit_value_type(b, mod, target->ret_type);
+            buf_fmt(b, " ag_res = ag_fn_%u(", (unsigned)i);
+            for (j = 0; j < target->nparams; j++) {
+                if (j > 0) {
+                    buf_str(b, ", ");
+                }
+                if (!emit_c_abi_param_as_internal(
+                        b, mod, target->local_types[j], "ag_a", err)) {
+                    free(used);
+                    return false;
+                }
+                buf_fmt(b, "%u", (unsigned)j);
+            }
+            buf_str(b, ");\n");
+            if (!emit_internal_return_to_c(b, mod, target->ret_type,
+                                           "ag_res", err)) {
+                free(used);
+                return false;
+            }
+        }
+        buf_str(b, "}\n\n");
+    }
+    free(used);
+    return true;
+}
+
+static bool emit_export_wrappers(Buf *b, const BcModule *mod,
+                                 const char **err) {
+    uint32_t i;
+    for (i = 0; i < mod->nfuncs; i++) {
+        const BcFunction *fn = &mod->funcs[i];
+        uint32_t j;
+        if ((fn->flags & BC_FUNC_EXPORT) == 0) {
+            continue;
+        }
+        if (!emit_c_abi_type(b, mod, NULL, fn->ret_type, err)) {
+            return false;
+        }
+        buf_str(b, " ");
+        buf_bytes(b, fn->name, fn->name_len);
+        buf_str(b, "(");
+        if (!emit_c_abi_param_list(b, mod, NULL, fn, "ag_a", err)) {
+            return false;
+        }
+        buf_str(b, ") {\n");
+        if (fn->ret_type == (TypeId)TID_VOID) {
+            buf_fmt(b, "    ag_fn_%u(", (unsigned)i);
+        } else {
+            buf_str(b, "    ");
+            emit_value_type(b, mod, fn->ret_type);
+            buf_fmt(b, " ag_res = ag_fn_%u(", (unsigned)i);
+        }
+        for (j = 0; j < fn->nparams; j++) {
+            if (j > 0) {
+                buf_str(b, ", ");
+            }
+            if (!emit_c_abi_param_as_internal(
+                    b, mod, fn->local_types[j], "ag_a", err)) {
+                return false;
+            }
+            buf_fmt(b, "%u", (unsigned)j);
+        }
+        buf_str(b, ");\n");
+        if (fn->ret_type != (TypeId)TID_VOID) {
+            if (!emit_internal_return_to_c(b, mod, fn->ret_type, "ag_res",
+                                           err)) {
+                return false;
+            }
+        }
+        buf_str(b, "}\n\n");
+    }
+    return true;
+}
+
 static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                              Buf *b, const char **err) {
     uint32_t i;
@@ -942,6 +1504,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     bool split = opts != NULL && opts->emit_defs != NULL;
     bool emit_main = !split || (opts != NULL && opts->emit_main);
     bool define_globals = !split || (opts != NULL && opts->define_globals);
+    bool has_fn = module_has_fn_ptr(mod);
 
     buf_str(b, "/* Generated by Aegir M3 C backend. Do not edit. */\n");
     buf_str(b, "#include <stdbool.h>\n#include <stddef.h>\n"
@@ -965,6 +1528,12 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     buf_str(b, "typedef struct ag_slice { void *ptr; uint64_t len; } ag_slice;\n");
     buf_fmt(b, "_Static_assert(sizeof(ag_slice) == %uu, \"ag_slice layout\");\n",
             (unsigned)(AEGIR_LAYOUT_PTR_SIZE * 2u));
+    if (has_fn) {
+        buf_str(b, "typedef void (*ag_generic_fn)(void);\n");
+        buf_fmt(b, "_Static_assert(sizeof(ag_generic_fn) == %uu, "
+                   "\"ag_generic_fn layout\");\n",
+                (unsigned)AEGIR_LAYOUT_PTR_SIZE);
+    }
     buf_str(b, "_Static_assert(AEGIR_RT_ABI_VERSION == 7u, \"runtime ABI\");\n");
     /* Typed slot-buffer element wrappers. The wrapper struct gives the slot
      * memory a type distinct from RtBuf and the union temporaries, so strict
@@ -1058,6 +1627,10 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     }
     buf_str(b, "\n");
 
+    if (!emit_c_ffi_decls(b, mod, NULL, err)) {
+        return false;
+    }
+
     /* Mutable module globals. Scalar bool/integer/float cells use
      * sequentially consistent atomic operations; other values copy through
      * the runtime global lock. */
@@ -1122,8 +1695,11 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                "    double f64;\n"
                "    ag_str str;\n"
                "    ag_slice slice;\n"
-               "    void *ptr;\n"
-               "    RtChan *chan;\n"
+               "    void *ptr;\n");
+    if (has_fn) {
+        buf_str(b, "    ag_generic_fn fn;\n");
+    }
+    buf_str(b, "    RtChan *chan;\n"
                "    RtMutex *mutex;\n"
                "    RtAtomic *atomic;\n"
                "    RtThread *thread;\n"
@@ -1140,22 +1716,16 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     /* Extern C prototypes. */
     for (i = 0; i < mod->nfuncs; i++) {
         const BcFunction *fn = &mod->funcs[i];
-        uint32_t j;
         if ((fn->flags & BC_FUNC_EXTERN) == 0) {
             continue;
         }
         buf_str(b, "extern ");
-        emit_value_type(b, mod, fn->ret_type);
+        if (!emit_c_abi_type(b, mod, NULL, fn->ret_type, err)) {
+            return false;
+        }
         buf_fmt(b, " %.*s(", (int)fn->name_len, (const char *)fn->name);
-        if (fn->nparams == 0) {
-            buf_str(b, "void");
-        } else {
-            for (j = 0; j < fn->nparams; j++) {
-                if (j > 0) {
-                    buf_str(b, ", ");
-                }
-                emit_param_type(b, mod, fn->local_types[j]);
-            }
+        if (!emit_c_abi_param_list(b, mod, NULL, fn, "ag_p", err)) {
+            return false;
         }
         buf_str(b, ");\n");
     }
@@ -1170,7 +1740,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         }
         if (split && !c_defined_here(mod, opts, i)) {
             buf_str(b, "extern ");
-        } else if (!split && (fn->flags & BC_FUNC_EXPORT) == 0) {
+        } else if (!split) {
             buf_str(b, "static ");
         }
         emit_value_type(b, mod, fn->ret_type);
@@ -1256,6 +1826,13 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     free(spawn_used);
     spawn_used = NULL;
 
+    if (!emit_cb_invoke_helpers(b, mod, err)) {
+        return false;
+    }
+    if (!emit_cb_trampolines(b, mod, err)) {
+        return false;
+    }
+
     /* Function bodies. */
     for (i = 0; i < mod->nfuncs; i++) {
         const BcFunction *fn = &mod->funcs[i];
@@ -1271,7 +1848,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         if (!analyze_function(mod, fn, &an, err)) {
             return false;
         }
-        if (!split && (fn->flags & BC_FUNC_EXPORT) == 0) {
+        if (!split) {
             buf_str(b, "static ");
         }
         emit_value_type(b, mod, fn->ret_type);
@@ -1745,6 +2322,40 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 const BcFunction *callee = &mod->funcs[ins.operand];
                 uint32_t k;
                 uint32_t base = (uint32_t)(d - (int32_t)callee->nparams);
+                bool callee_extern = (callee->flags & BC_FUNC_EXTERN) != 0;
+                if (callee_extern) {
+                    if (callee->ret_type != TID_VOID) {
+                        if (type_is_c_ptr_like(mod, callee->ret_type)) {
+                            buf_fmt(b, "    ag_s[%u].ptr = (void *)(uintptr_t)",
+                                    base);
+                        } else if (type_is_c_fn_ptr(mod,
+                                                    callee->ret_type)) {
+                            buf_fmt(b, "    ag_s[%u].fn = (ag_generic_fn)",
+                                    base);
+                        } else {
+                            buf_str(b, "    ");
+                            emit_slot(b, base, mod, callee->ret_type);
+                            buf_str(b, " = ");
+                        }
+                    } else {
+                        buf_str(b, "    ");
+                    }
+                    buf_bytes(b, callee->name, callee->name_len);
+                    buf_str(b, "(");
+                    for (k = 0; k < callee->nparams; k++) {
+                        TypeId pt = callee->local_types[k];
+                        if (k > 0) {
+                            buf_str(b, ", ");
+                        }
+                        if (!emit_slot_as_c_abi_arg(b, mod, pt, base + k,
+                                                    err)) {
+                            analysis_free(&an);
+                            return false;
+                        }
+                    }
+                    buf_str(b, ");\n");
+                    break;
+                }
                 buf_str(b, "    ");
                 if (callee->ret_type != TID_VOID) {
                     emit_slot(b, base, mod, callee->ret_type);
@@ -1767,6 +2378,41 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                     }
                 }
                 buf_str(b, ");\n");
+                break;
+            }
+            case BC_PUSH_FN:
+                buf_fmt(b, "    ag_s[%d].fn = (ag_generic_fn)&"
+                           "ag_cb_trampoline_%u;\n",
+                        d, (unsigned)ins.operand);
+                break;
+            case BC_CALL_INDIRECT: {
+                const BcTypeDef *ftd = &mod->types[ins.operand];
+                uint32_t nargs = (uint32_t)ins.imm;
+                uint32_t base = (uint32_t)(d - (int32_t)nargs - 1);
+                uint32_t k;
+                if (ftd->base == (TypeId)TID_VOID) {
+                    buf_fmt(b, "    ag_fninvoke_%u(ag_s[%u].fn",
+                            (unsigned)ins.operand, base);
+                    for (k = 0; k < nargs; k++) {
+                        buf_str(b, ", ");
+                        emit_slot(b, base + 1u + k, mod,
+                                  ftd->field_types[k]);
+                    }
+                    buf_str(b, ");\n");
+                } else {
+                    buf_str(b, "    { ");
+                    emit_value_type(b, mod, ftd->base);
+                    buf_fmt(b, " ag_r = ag_fninvoke_%u(ag_s[%u].fn",
+                            (unsigned)ins.operand, base);
+                    for (k = 0; k < nargs; k++) {
+                        buf_str(b, ", ");
+                        emit_slot(b, base + 1u + k, mod,
+                                  ftd->field_types[k]);
+                    }
+                    buf_str(b, "); ");
+                    emit_slot(b, base, mod, ftd->base);
+                    buf_str(b, " = ag_r; }\n");
+                }
                 break;
             }
             case BC_CALL_BUILTIN: {
@@ -2891,7 +3537,8 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                     if (sk == TY_SLICE_SHARED || sk == TY_SLICE_MUT) {
                         buf_fmt(b, "    ag_s[%d].ptr = ag_s[%d].slice.ptr;\n",
                                 d - 1, d - 1);
-                    } else if (sk == TY_REF_SHARED || sk == TY_REF_MUT) {
+                    } else if (sk == TY_REF_SHARED || sk == TY_REF_MUT ||
+                               sk == TY_PTR || sk == TY_PTR_MUT) {
                         /* reference and raw pointer both live in the ptr slot */
                     } else {
                         analysis_free(&an);
@@ -3127,6 +3774,10 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         analysis_free(&an);
     }
 
+    if (!emit_export_wrappers(b, mod, err)) {
+        return false;
+    }
+
     /* Process entry wrapper. */
     if (!emit_main) {
         return !b->failed;
@@ -3162,52 +3813,17 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
 }
 
 
-static bool header_c_type(Buf *b, const Program *prog, TypeId id) {
-    const char *name = NULL;
-    if ((size_t)id >= prog->ntypes) {
-        return false;
-    }
-    switch (prog->types[id].kind) {
-    case TY_VOID: name = "void"; break;
-    case TY_BOOL: name = "bool"; break;
-    case TY_I32: name = "int32_t"; break;
-    case TY_I64: name = "int64_t"; break;
-    case TY_U32: name = "uint32_t"; break;
-    case TY_U64: name = "uint64_t"; break;
-    case TY_F32: name = "float"; break;
-    case TY_F64: name = "double"; break;
-    case TY_STRUCT: {
-        const StructDecl *sd = prog->types[id].st;
-        if (sd == NULL) {
-            return false;
-        }
-        if (b != NULL) {
-            buf_bytes(b, (const char *)sd->name.data, sd->name.len);
-        }
-        return true;
-    }
-    default:
-        return false;
-    }
-    if (b != NULL) {
-        buf_str(b, name);
-    }
-    return true;
-}
-
 static bool header_emit_struct(Buf *b, const Program *prog,
                                const BcModule *mod, TypeId id, uint8_t *state,
                                const char **err) {
-    const BcTypeDef *td;
     const StructDecl *sd;
     uint32_t fi;
     TypeLayout tl;
-    if ((size_t)id >= prog->ntypes) {
+    if ((size_t)id >= (size_t)mod->ntypes || (size_t)id >= prog->ntypes) {
         *err = "header type out of range";
         return false;
     }
-    td = (const BcTypeDef *)&mod->types[id];
-    if ((TypeKind)td->kind != TY_STRUCT) {
+    if ((TypeKind)mod->types[id].kind != TY_STRUCT) {
         return true;
     }
     if (state[id] == 2u) {
@@ -3223,38 +3839,28 @@ static bool header_emit_struct(Buf *b, const Program *prog,
         *err = "invalid exported struct";
         return false;
     }
-    for (fi = 0; fi < td->nfields; fi++) {
-        TypeId ft = td->field_types[fi];
-        if ((size_t)ft < prog->ntypes &&
-            prog->types[ft].kind == TY_STRUCT) {
+    for (fi = 0; fi < sd->nfields; fi++) {
+        TypeId ft = sd->fields[fi].type.resolved;
+        if ((size_t)ft < (size_t)mod->ntypes &&
+            mod->types[ft].kind == (uint32_t)TY_STRUCT) {
             if (!header_emit_struct(b, prog, mod, ft, state, err)) {
                 return false;
             }
-        } else if (!header_c_type(NULL, prog, ft)) {
-            *err = "unsupported field type in exported struct";
-            return false;
         }
     }
-    buf_str(b, "typedef struct ");
+    buf_str(b, "struct ");
     buf_bytes(b, (const char *)sd->name.data, sd->name.len);
     buf_str(b, " {\n");
-    for (fi = 0; fi < td->nfields; fi++) {
-        TypeId ft = td->field_types[fi];
+    for (fi = 0; fi < sd->nfields; fi++) {
+        TypeId ft = sd->fields[fi].type.resolved;
         buf_str(b, "    ");
-        if ((size_t)ft < prog->ntypes &&
-            prog->types[ft].kind == TY_STRUCT) {
-            const StructDecl *fsd = prog->types[ft].st;
-            buf_bytes(b, (const char *)fsd->name.data, fsd->name.len);
-        } else if (!header_c_type(b, prog, ft)) {
-            *err = "unsupported field type in exported struct";
+        if (!emit_c_abi_type(b, mod, prog, ft, err)) {
             return false;
         }
         buf_fmt(b, " %.*s;\n", (int)sd->fields[fi].name.len,
                 (const char *)sd->fields[fi].name.data);
     }
-    buf_str(b, "} ");
-    buf_bytes(b, (const char *)sd->name.data, sd->name.len);
-    buf_str(b, ";\n");
+    buf_str(b, "};\n");
     if (layout_type(mod, id, &tl)) {
         buf_str(b, "#if !defined(__cplusplus) && defined(__STDC_VERSION__) && "
                    "__STDC_VERSION__ >= 201112L\n");
@@ -3268,7 +3874,7 @@ static bool header_emit_struct(Buf *b, const Program *prog,
                 (int)sd->name.len, (const char *)sd->name.data,
                 (unsigned)tl.align, (int)sd->name.len,
                 (const char *)sd->name.data);
-        for (fi = 0; fi < td->nfields; fi++) {
+        for (fi = 0; fi < sd->nfields; fi++) {
             uint32_t off = 0;
             if (!layout_struct_field(mod, id, fi, &off, NULL)) {
                 *err = "invalid repr(c) field layout";
@@ -3294,6 +3900,7 @@ bool emit_c_header(const Program *prog, const BcModule *mod,
                    char **out_data, size_t *out_len, const char **err) {
     Buf b;
     uint8_t *state;
+    uint8_t *mark;
     size_t i;
     size_t ni;
     *out_data = NULL;
@@ -3311,53 +3918,91 @@ bool emit_c_header(const Program *prog, const BcModule *mod,
                 "#include <stdbool.h>\n"
                 "#include <stddef.h>\n"
                 "#include <stdint.h>\n"
-                "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
+                "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n"
+                "typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;\n"
+                "typedef struct ag_slice { void *ptr; uint64_t len; } ag_slice;\n"
+                "#if !defined(__cplusplus) && defined(__STDC_VERSION__) && "
+                "__STDC_VERSION__ >= 201112L\n"
+                "_Static_assert(sizeof(ag_str) == 16u, \"ag_str layout\");\n"
+                "_Static_assert(sizeof(ag_slice) == 16u, \"ag_slice layout\");\n"
+                "#endif\n\n"
+                "/* Runtime FFI ownership and C-string marshalling helpers. */\n"
+                "void *rt_ffi_alloc(uint64_t size);\n"
+                "void rt_ffi_free(void *ptr);\n"
+                "uint64_t rt_ffi_strlen(void *s);\n"
+                "void rt_ffi_str_copy(void *s, const uint8_t **out_ptr, "
+                "uint32_t *out_len);\n"
+                "void *rt_ffi_str_to_cstr(const uint8_t *ptr, uint32_t len);\n"
+                "static inline void *ag_alloc(uint64_t size) "
+                "{ return rt_ffi_alloc(size); }\n"
+                "static inline void ag_free(void *ptr) "
+                "{ rt_ffi_free(ptr); }\n"
+                "static inline ag_str ag_str_from_cstr(const char *s) {\n"
+                "    ag_str out;\n"
+                "    out.ptr = NULL;\n"
+                "    out.len = 0;\n"
+                "    if (s != NULL) {\n"
+                "        out.ptr = (const uint8_t *)s;\n"
+                "        out.len = (uint32_t)rt_ffi_strlen((void *)s);\n"
+                "    }\n"
+                "    return out;\n"
+                "}\n"
+                "static inline ag_str ag_str_from_cstr_copy(const char *s) {\n"
+                "    ag_str out;\n"
+                "    const uint8_t *p = NULL;\n"
+                "    uint32_t n = 0;\n"
+                "    if (s != NULL) {\n"
+                "        rt_ffi_str_copy((void *)s, &p, &n);\n"
+                "    }\n"
+                "    out.ptr = p;\n"
+                "    out.len = n;\n"
+                "    return out;\n"
+                "}\n"
+                "static inline char *ag_str_to_cstr(ag_str s) "
+                "{ return (char *)rt_ffi_str_to_cstr(s.ptr, s.len); }\n"
+                "static inline ag_slice ag_slice_from_parts(void *ptr, "
+                "uint64_t len) {\n"
+                "    ag_slice out;\n"
+                "    out.ptr = ptr;\n"
+                "    out.len = len;\n"
+                "    return out;\n"
+                "}\n\n");
     state = (uint8_t *)calloc(prog->ntypes == 0 ? 1u : prog->ntypes, 1u);
-    if (state == NULL) {
+    mark = collect_c_abi_structs(mod, prog);
+    if (state == NULL || mark == NULL) {
+        free(state);
+        free(mark);
         *err = "out of memory emitting header";
         buf_free(&b);
         return false;
     }
-    /* Emit struct types used by exported signatures first. */
-    for (i = 0; i < prog->nfuncs; i++) {
-        const FunctionDecl *fn = prog->funcs[i];
-        if (!fn->is_export) {
-            continue;
-        }
-        if (fn->ret_type_id != TID_VOID &&
-            (size_t)fn->ret_type_id < prog->ntypes &&
-            prog->types[fn->ret_type_id].kind == TY_STRUCT) {
-            if (!header_emit_struct(&b, prog, mod, fn->ret_type_id, state,
-                                    err)) {
-                free(state);
-                buf_free(&b);
-                return false;
-            }
-        }
-        for (ni = 0; ni < fn->nparams; ni++) {
-            TypeId pt = fn->params[ni].type.resolved;
-            if ((size_t)pt < prog->ntypes &&
-                prog->types[pt].kind == TY_STRUCT) {
-                if (!header_emit_struct(&b, prog, mod, pt, state, err)) {
-                    free(state);
-                    buf_free(&b);
-                    return false;
-                }
-            }
+    /* Forward struct typedefs so pointer/ref/callback declarations work. */
+    for (i = 0; i < mod->ntypes; i++) {
+        if (mark[i] != 0u && mod->types[i].kind == (uint32_t)TY_STRUCT &&
+            (size_t)i < prog->ntypes && prog->types[i].st != NULL &&
+            prog->types[i].st->name.len > 0) {
+            buf_str(&b, "typedef struct ");
+            buf_bytes(&b, (const char *)prog->types[i].st->name.data,
+                      prog->types[i].st->name.len);
+            buf_str(&b, " ");
+            buf_bytes(&b, (const char *)prog->types[i].st->name.data,
+                      prog->types[i].st->name.len);
+            buf_str(&b, ";\n");
         }
     }
-    /* Also expose explicitly annotated @repr(c) structs. */
-    for (i = 0; i < prog->nitems; i++) {
-        if (prog->items[i].kind == TOP_STRUCT) {
-            const StructDecl *sd = (const StructDecl *)prog->items[i].ptr;
-            if (sd->repr_c && !sd->ntype_params && sd->type_id != TID_INVALID &&
-                (size_t)sd->type_id < prog->ntypes) {
-                if (!header_emit_struct(&b, prog, mod, sd->type_id, state,
-                                        err)) {
-                    free(state);
-                    buf_free(&b);
-                    return false;
-                }
+    if (!emit_c_callback_typedefs(&b, mod, prog, err)) {
+        free(state);
+        free(mark);
+        buf_free(&b);
+        return false;
+    }
+    for (i = 0; i < mod->ntypes; i++) {
+        if (mark[i] != 0u && mod->types[i].kind == (uint32_t)TY_STRUCT) {
+            if (!header_emit_struct(&b, prog, mod, (TypeId)i, state, err)) {
+                free(state);
+                free(mark);
+                buf_free(&b);
+                return false;
             }
         }
     }
@@ -3369,12 +4014,12 @@ bool emit_c_header(const Program *prog, const BcModule *mod,
     }
     for (i = 0; i < prog->nfuncs; i++) {
         const FunctionDecl *fn = prog->funcs[i];
-        if (!fn->is_export) {
+        if (!fn->is_export && !fn->is_extern) {
             continue;
         }
-        if (!header_c_type(&b, prog, fn->ret_type_id)) {
-            *err = "exported function has unsupported C return type";
+        if (!emit_c_abi_type(&b, mod, prog, fn->ret_type_id, err)) {
             free(state);
+            free(mark);
             buf_free(&b);
             return false;
         }
@@ -3389,14 +4034,15 @@ bool emit_c_header(const Program *prog, const BcModule *mod,
                 if (ni > 0) {
                     buf_str(&b, ", ");
                 }
-                if (!header_c_type(&b, prog, pt)) {
-                    *err = "exported function has unsupported C parameter type";
+                if (!emit_c_abi_type(&b, mod, prog, pt, err)) {
                     free(state);
+                    free(mark);
                     buf_free(&b);
                     return false;
                 }
                 buf_str(&b, " ");
-                buf_bytes(&b, (const char *)fn->params[ni].name.data,
+                buf_bytes(&b,
+                          (const char *)fn->params[ni].name.data,
                           fn->params[ni].name.len);
             }
         }
@@ -3404,6 +4050,7 @@ bool emit_c_header(const Program *prog, const BcModule *mod,
     }
     buf_str(&b, "\n#ifdef __cplusplus\n}\n#endif\n#endif\n");
     free(state);
+    free(mark);
     if (b.failed) {
         *err = "out of memory emitting header";
         buf_free(&b);

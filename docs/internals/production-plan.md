@@ -50,9 +50,11 @@ Known production gaps from the M5 evaluation:
   channel `select`, scoped threads, FIFO M:N `async`/`await` tasks with
   cancellation, unchecked-gated atomic wait/wake, and function-scoped
   `goto`/general statement labels are accepted).
-- FFI supports value-only `extern "C"` calls plus `@repr(c)`, C→Aegir exports,
-  generated headers, and compiled C interop; pointer/string/slice mapping,
-  callbacks, and ownership/allocator transfer remain missing.
+- FFI supports `extern "C"` calls/exports with scalars/flat structs,
+  pointers, references, slices, `str`/C strings, callbacks/trampolines,
+  ownership/allocator helpers, `@repr(c)`, generated headers, and compiled C
+  interop under the `unchecked` boundary; custom/non-C calling conventions
+  remain missing.
 - Packages include path/file/git/registry sources (protocol-v1 index metadata,
   HTTPS/TLS CA pin/bearer auth, bounded redirects, cache `.sha256` sidecars and
   offline tree-hash verification, deterministic lock/vendor/offline/audit),
@@ -170,14 +172,16 @@ optimizing the emitter or adding the large safety surface.
    items and policy decisions still needing maintainer sign-off before a
    future RFC: partial moves/allocators; runtime function pointers/closures,
    cross-thread exception propagation/backtraces, `?` on `Option`/custom error
-   types, and constraint-based error conversions; pointer/string/callback FFI
-   and ownership transfer; trait objects/dynamic dispatch, blanket impls over
-   bare type parameters, and unsupported higher-order HKT forms (accepted
-   static-dispatch traits/impls/bounds/method calls, associated types, generic
-   traits, practical higher-kinded constructor parameters, inherent methods,
-   Send/Share marker impls/opt-out, thread-local state/allocators, stackful
-   work-stealing tasks/timers, and raw-pointer lock-free nodes are documented
-   in `spec/03-types.md` §03.22 and `spec/concurrency.md` §10);
+   types, and constraint-based error conversions; custom/non-C calling
+   conventions (pointer/slice/string/callback FFI and ownership/allocator
+   transfer are accepted under `unchecked`, documented in `spec/ffi.md` §11);
+   trait objects/dynamic dispatch, blanket impls over bare type parameters,
+   and unsupported higher-order HKT forms (accepted static-dispatch traits/
+   impls/bounds/method calls, associated types, generic traits, practical
+   higher-kinded constructor parameters, inherent methods, Send/Share marker
+   impls/opt-out, thread-local state/allocators, stackful work-stealing
+   tasks/timers, and raw-pointer lock-free nodes are documented in
+   `spec/03-types.md` §03.22 and `spec/concurrency.md` §10);
    publisher/advisory registry APIs beyond protocol v1, semver `||` unions,
    distributed caches, and build hooks (explicitly rejected);
    direct ARM64 machine-code lowering, full host C compiler retirement, and
@@ -191,9 +195,10 @@ optimizing the emitter or adding the large safety surface.
    mutation-test the conformance corpus, and record sanitizer/fuzzer coverage.
 
    **Item 5 status (2026-12-21): landed.** The inventory of `unchecked` sites
-   (3 stdlib buffer-release boundaries: the `stdlib-vec-free-001` waiver plus
-   inline `map_free`/`set_free` invariants), runtime C unsafe primitives
-   (allocator/memory/pthread/atomic/file-I/O), value-only FFI/C exports, and
+   (11 stdlib sites: 3 buffer-release boundaries with the `stdlib-vec-free-001`
+   waiver plus inline `map_free`/`set_free` invariants, and 8 annotated
+   `collections::lockfree` node operations), runtime C unsafe primitives
+   (allocator/memory/pthread/atomic/file-I/O), C FFI/C exports/helpers, and
    the compiler trusted core is recorded with the sanitizer (ASan/UBSan/TSan),
    libFuzzer (6 targets), property differential, verify/security suites, and
    mutation coverage and exact commands in
@@ -237,8 +242,12 @@ consistent atomic scalar module globals with signature-only non-extern
   higher-order HKT forms
   remain deferred), generic concurrency payload handles, explicit atomic
   orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks with
-  cancellation, and unchecked-gated wait/wake. Pointer/string/callback FFI and
-  ownership transfer, forced preemption of compute-only task loops, and parts
+  cancellation, Send/Share marker impls/opt-out, thread-local
+  state/allocators, stackful work-stealing tasks/timers, raw-pointer
+  lock-free nodes, and unchecked-gated wait/wake. Pointer/slice/string/
+  callback FFI and ownership/allocator transfer are accepted under
+  `unchecked` (extended RFC 0004); forced preemption of compute-only task
+  loops and parts
   of the soundness/mutation campaign remain open.
 
 Goal: Rust-equivalent safety guarantees in safe code, with one explicit unsafe
@@ -439,7 +448,7 @@ security tests pass; emitted artifacts are deterministic.
 without claiming completion:
 - Bootstrap compiler now implements runtime contracts (`requires`/`ensures`/
   `invariant`/`decreases` with `result`/`old(p)` and trap codes `R0006`–`R0009`),
-  enums and exhaustive `match`, value-only `extern "C"`, `spawn`/`Thread`/
+  enums and exhaustive `match`, `extern "C"` FFI, `spawn`/`Thread`/
   `join`/`detach`, `drop`/`unchecked`, compound assignment, lexically scoped
   reference locals, non-escaping reference returns, borrow/lifetime and
   move-state conflict checks (`E0401`–`E0408`), dereference reads/writes,

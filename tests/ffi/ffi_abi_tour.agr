@@ -1,0 +1,120 @@
+@repr(c) struct Packet {
+    i32 id;
+    *mut i32 out;
+    &[i32] data;
+    str label;
+    fn(i32) -> i32 cb;
+}
+
+extern "C" i32 c_sum_ptr(*i32 p, i32 n);
+extern "C" void c_fill_ptr(*mut i32 p, i32 n, i32 start);
+extern "C" i32 c_sum_slice(&[i32] s);
+extern "C" void c_scale_slice(&mut [i32] s, i32 k);
+extern "C" i32 c_ref_add(&i32 x, i32 y);
+extern "C" *mut i32 c_alloc_pair(i32 a, i32 b);
+extern "C" void c_free_pair(*mut i32 p);
+extern "C" i32 c_str_len_c(str s);
+extern "C" str c_static_str();
+extern "C" i32 c_probe_packet();
+extern "C" i32 c_take_packet(Packet p);
+extern "C" i32 c_call_exports();
+extern "C" *mut void ag_alloc(u64 size);
+extern "C" void ag_free(*mut void p);
+
+extern "C" i32 aegir_bump(*mut i32 p, i32 v) {
+    unchecked "proof: caller supplies a valid pointer" {
+        *p = *p + v;
+        return *p;
+    }
+}
+
+extern "C" i32 aegir_sum(&[i32] s) {
+    i64 n = slice_len(s);
+    i64 i = 0;
+    i32 total = 0;
+    while (i < n) {
+        total = total + s[i];
+        i = i + 1;
+    }
+    return total;
+}
+
+extern "C" void aegir_scale(&mut [i32] s, i32 k) {
+    i64 n = slice_len(s);
+    i64 i = 0;
+    while (i < n) {
+        s[i] = s[i] * k;
+        i = i + 1;
+    }
+}
+
+extern "C" i32 aegir_add_ref(&i32 x, i32 y) {
+    unchecked "proof: reference points to a live caller value" {
+        return *x + y;
+    }
+}
+
+extern "C" i32 aegir_str_len(str s) {
+    return str_len(s) as i32;
+}
+
+extern "C" str aegir_str_pick(str s, i32 use_arg) {
+    if (use_arg != 0) {
+        return s;
+    }
+    return "default";
+}
+
+extern "C" i32 aegir_packet(Packet p) {
+    unchecked "proof: packet fields are valid for this call" {
+        fn(i32) -> i32 f = p.cb;
+        return f(p.id) + p.data[0] + *p.out + (str_len(p.label) as i32);
+    }
+}
+
+i32 inc(i32 x) { return x + 1; }
+
+i32 main() {
+    i32 x = 5;
+    i32[3] arr = [1, 2, 3];
+    i32[3] dst = [0, 0, 0];
+    unchecked "proof: C FFI pointers, slices, strings, and callbacks are valid" {
+        print_i32(c_sum_ptr(&arr as *i32, 3)); print_nl();
+        i32[3] fill_arr = [0, 0, 0];
+        c_fill_ptr(&mut fill_arr as *mut i32, 3, 10);
+        print_i32(c_sum_ptr(&fill_arr as *i32, 3)); print_nl();
+        print_i32(c_sum_slice(&arr)); print_nl();
+        c_scale_slice(&mut dst, 2);
+        print_i32(c_sum_slice(&dst)); print_nl();
+        print_i32(c_ref_add(&x, 4)); print_nl();
+        *mut i32 pair = c_alloc_pair(20, 22);
+        print_i32(*pair); print_nl();
+        pair = pair + 1;
+        print_i32(*pair); print_nl();
+        pair = pair - 1;
+        c_free_pair(pair);
+        print_i32(c_str_len_c("hello")); print_nl();
+        print_i32(str_len(c_static_str()) as i32); print_nl();
+        Packet p = Packet {
+            id: 4,
+            out: &mut x as *mut i32,
+            data: &arr,
+            label: "pkt",
+            cb: inc
+        };
+        print_i32(c_probe_packet()); print_nl();
+        print_i32(c_take_packet(p)); print_nl();
+        print_i32(c_call_exports()); print_nl();
+        print_i32(aegir_str_len(aegir_str_pick("chosen", 1))); print_nl();
+        print_i32(aegir_str_len(aegir_str_pick("ignored", 0))); print_nl();
+        print_i32(aegir_bump(&mut x as *mut i32, 2)); print_nl();
+        aegir_scale(&mut arr, 3);
+        print_i32(aegir_sum(&arr)); print_nl();
+        *mut void raw = ag_alloc(8);
+        *mut i32 owned = raw as *mut i32;
+        *owned = 123;
+        print_i32(*owned); print_nl();
+        ag_free(raw);
+    }
+    return 0;
+}

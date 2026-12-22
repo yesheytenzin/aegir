@@ -1,3 +1,0 @@
-// expect-error: E0330
-extern "C" void bump(&mut i32 x);
-i32 main() { return 0; }

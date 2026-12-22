@@ -118,7 +118,7 @@ atomically install it; misses compile and store atomically. Runtime
 primitives, threads/channels/mutex/atomics, threaded exception state
 (`rt_exception`/`rt_exc_*` for throw/try/catch and `R0015`), generic
 payload/select/scope/task/wait/wake runtime entry points, float/add IEEE
-helpers, and trap frames (ABI version 6).
+helpers, and trap frames (ABI version 7).
 
 ## Toolkit and verification
 
@@ -188,7 +188,8 @@ operators, trait objects/dynamic dispatch/blanket impls and unsupported
 higher-order HKT forms (associated types, generic traits, practical
 higher-kinded constructor parameters, and inherent methods are accepted),
 destructors/allocator interfaces,
-pointer/string/slice-mapped FFI callbacks, cross-thread exception
+custom/non-C calling-convention FFI (pointer/slice/string/callback/ownership
+C FFI is accepted under `unchecked`), cross-thread exception
 propagation/backtraces, `?` on `Option`/custom error types and constraint-based
 error conversion, forced preemption of pure-compute task loops,
 distributed/

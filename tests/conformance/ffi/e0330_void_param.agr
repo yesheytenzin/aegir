@@ -1,0 +1,4 @@
+// test: void is return-only in extern signatures
+// expect-error: E0330
+extern "C" void bad_void(void x);
+i32 main() { return 0; }

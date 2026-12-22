@@ -1564,6 +1564,18 @@ static void bc_type_key_rec(const BcModule *mod, TypeId id, ABuf *b,
         ab_fmt(b, "ctor{%u}<%u>", (unsigned)td->array_len,
                (unsigned)td->nfields);
         return;
+    case TY_FN_PTR: {
+        uint32_t j;
+        ab_puts(b, "fn(");
+        for (j = 0; j < td->nfields; j++) {
+            if (j > 0) ab_puts(b, ",");
+            bc_type_key_rec(mod, td->field_types[j], b, depth + 1,
+                            stack, nstack);
+        }
+        ab_puts(b, ")->");
+        bc_type_key_rec(mod, td->base, b, depth + 1, stack, nstack);
+        return;
+    }
     case TY_CHAN:
     case TY_MUTEX:
     case TY_ATOMIC:

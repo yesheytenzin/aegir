@@ -180,7 +180,8 @@ only in mutable reference types `&mut T` and mutable borrow expressions
     `defer` bodies cannot reference non-Copy outer aggregates (including
     reference-containing structs/enums and reference arrays) (`E0357`).
     Types containing references are **not Send**, so they cannot cross
-    `spawn` (`E0332`), and they are not FFI-safe (`E0330`/`E0351`).
+    `spawn` (`E0332`); in FFI contexts references map to borrowed C pointers
+    (`const T *`/`T *`) and require `unchecked` (§11).
 * **Reference returns:** a function may declare a reference return type
   `&T`/`&mut T` (non-`void`, non-`extern`/export). A `return e;` expression in
   such a function MUST be a reference place expression with **external
@@ -368,7 +369,7 @@ reference into a local, and assigning through a returned reference remain
 rejected (`E0408` / `E0402` / lvalue grammar). Still not accepted in this
 model: reference-counted containers, RC/Arc, language-level allocators,
 explicit heap allocation, interior mutability, generic payload handles,
-pointer/string/callback FFI, and garbage collection (fixed arrays, slices,
+garbage collection (fixed arrays, slices,
 dynamic-array literals, and unchecked-gated raw pointers are accepted, §03.22,
 §07.12) (destructors/`drop`, `defer`, and annotated `unchecked` blocks are
 now accepted: §05.17, §07.9–§07.11) (never in the default model; an opt-in
@@ -379,7 +380,9 @@ atoms, runtime initializers in deterministic dependency order before `main`,
 non-scalar values guarded by an internal copy lock, single-thread-only
 borrows/reference aliases, and drop cleanup in reverse initialization order.
 M2 adds Copy/Send/Share
-concurrency handles and value-only `extern "C"` declarations (§10, §11). See
+concurrency handles, value-only `extern "C"` declarations, and the
+`unchecked`-gated pointer/slice/string/callback/ownership C FFI contract (§10,
+§11). See
 `spec/00-overview.md` §00.6 and the `deferred` rows in `spec/features.toml`.
 
 ## §07.6 Send/Share and memory layout
@@ -416,6 +419,15 @@ allocation exists only through these documented runtime operations:
   users must not access slots afterward without re-reserving (the stdlib
   provides `*_free` ownership conventions). Negative capacity/index bounds trap
   `R0010`; allocation/overflow traps `R0013`.
+* FFI ownership/allocator transfer is explicit and additive: generated C
+  headers expose `ag_alloc(uint64_t)` (zeroed, `NULL` on overflow/OOM) and
+  `ag_free(void *)` (idempotent `NULL`), backed by `rt_ffi_alloc`/
+  `rt_ffi_free`; `ag_str_from_cstr`/`ag_str_from_cstr_copy`/`ag_str_to_cstr`
+  provide C-string marshalling with clear NUL/lifetime rules (`str` itself is
+  length-delimited arbitrary bytes). Borrowed views (`str`, references,
+  slices, raw pointers, function pointers) never transfer ownership; C
+  allocations passed to Aegir follow the caller's explicit free contract
+  (§11.3).
 * `spawn` allocates a thread handle and argument record; runtime handles
   (`chan`, `mutex`, `atomic`, `buf`) and thread records are process-lifetime or
   explicitly freed (`buf_free`, channel close) as documented in
@@ -568,8 +580,14 @@ The reference interpreter applies the same compile-time checks.
 * New/special code must not bypass this boundary with a second mechanism:
   raw pointer creation, dereference, stores, and arithmetic require a
   lexically enclosing `unchecked` block (`E0368` outside) with an annotation
-  or approved waiver (§03.22, §07.12); FFI pointer/slice/callback mapping
-  remains deferred and must also require `unchecked` when added.
+  or approved waiver (§03.22, §07.12). FFI calls with pointer, reference,
+  slice, `str`, or callback types, callback invocation, and taking a function
+  pointer also require a lexically enclosing `unchecked` block (`E0368`
+  outside); value-only scalar/flat-struct extern calls remain safe (§11.3).
+  The generated-header allocator/C-string helpers (`ag_alloc`/`ag_free`,
+  `ag_str_from_cstr`/`ag_str_from_cstr_copy`/`ag_str_to_cstr`) and the
+  additive runtime symbols they wrap are the only ownership/allocator
+  transfer helpers; no hidden ownership or GC exists.
 
 
 ## §07.12 Slices, raw pointers, and dynamic-array storage

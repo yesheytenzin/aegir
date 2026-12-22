@@ -24,7 +24,7 @@ by `rt_abi_check`.
 | `i64`/`u64` | `int64_t`/`uint64_t` | 8 |
 | `f32` | `float` (IEEE-754 binary32) | 4 |
 | `f64` | `double` (IEEE-754 binary64) | 8 |
-| `str` | `ag_str { const uint8_t *ptr; int64_t len; }` | 16 (8-align) |
+| `str` | `ag_str { const uint8_t *ptr; uint32_t len; }` | 16 (8-align) |
 | `chan`, `chan[T]`, `mutex`, `mutex[T]`, `atomic`, `atomic[T]`, `buf` | pointer/handle-sized `RtChan *`/`RtMutex *`/`RtAtomic *`/`RtBuf *`; payload stored in runtime object (opaque bytes/VM value) | 8 |
 | `T[N]` | C array member `T f[N]` | element alignment |
 | struct | fields in source order with C padding | C-compatible |
@@ -49,7 +49,7 @@ below are additive (introduced in ABI 5; current ABI is 7).
 ## Runtime symbols (ABI 7)
 
 Stable exported `librt` entry points include checked arithmetic helpers
-(`rt_add_i32`, `rt_div_i64`, ...), inline shift helpers
+(`rt_add_i32`, `rt_div_i64`, ...), FFI ownership/string helpers (`rt_ffi_alloc`/`rt_ffi_free`/`rt_ffi_strlen`/`rt_ffi_str_copy`/`rt_ffi_str_to_cstr`, additive symbols introduced in ABI 6 and present in ABI 7), inline shift helpers
 (`rt_shl_i32`/`rt_shr_i64`, ...; out-of-range counts trap `R0002`), inline
 IEEE float helpers (`rt_add_f32`/`rt_div_f64`/`rt_neg_f32`, bit constructors,
 and total `rt_f32_to_i32`/`rt_f64_to_i32`/`rt_f32_from_f64` cast helpers;
@@ -67,7 +67,7 @@ with the shared `rt_format_bool`/`rt_format_i32`/`rt_format_i64`/
 conversions and `rt_format_spec_*` non-allocating helpers, `rt_buf_new`,
 `rt_buf_reserve`, `rt_buf_free`, `rt_slot_load`, `rt_slot_store`, `rt_alloc`,
 `rt_box_alloc` (zeroed tracked box for recursive aggregate bodies, freed at
-process exit; additive ABI surface, version 6 unchanged), `rt_slice_alloc`,
+process exit; additive ABI surface, current ABI 7), `rt_slice_alloc`,
 `rt_ptr_add`, `rt_ptr_check`),
 concurrency (`rt_chan_*`, `rt_chan_create_typed`, `rt_chan_*_bytes`,
 `rt_chan_try_*`, `rt_chan_is_closed`, `rt_select_*`, `rt_mutex_*`,
@@ -92,19 +92,60 @@ allocator mutex while preserving NULL/size/counter behavior.
 
 ## FFI (`extern "C"`)
 
-Only value-compatible C layouts are accepted (`E0330` otherwise): `void`
-(return only), `bool`, integers, `f32` (`float`), `f64` (`double`), and flat
-structs composed only of those (C-compatible layout, fields in source order);
-no pointers, strings,
-references, arrays, enums with payloads, channels, mutexes, atomics, buffers,
-callbacks, or generic extern functions. `bool` is normalized at ABI boundaries
-(`uint8_t` 0/1); integers and floats use their C fixed-width/IEEE types
-(`float`/`double`). `extern` functions
-are called directly in native builds; in the VM they trap `R0005` unless
-implemented as builtins. Host C links via `lang build --link <obj-or-lib>`
-passed to the C compiler driver without a shell. `lang verify` records every
-valid `extern` as a waiver with its signature (and rejects unjustified
-waivers).
+C-compatible scalar, flat-struct, pointer, reference, slice, `str`, and
+callback signatures are accepted (`E0330` otherwise). Rejected types are
+`chan`/`mutex`/`atomic` handles, `Thread`, `buf`, enums, fixed arrays, `void`
+parameters, and structs containing any non-FFI field; unknown names are
+`E0303`; generic extern/export declarations are `E0202`.
+
+| Aegir FFI type | C ABI representation | Layout |
+|---|---|---|
+| `bool` | `bool` (normalized `0`/`1`) | 1/1 |
+| `i32`/`u32` | `int32_t`/`uint32_t` | 4/4 |
+| `i64`/`u64` | `int64_t`/`uint64_t` | 8/8 |
+| `f32`/`f64` | `float`/`double` | 4/4, 8/8 |
+| `str` | `ag_str { const uint8_t *ptr; uint32_t len; }` (length-delimited borrowed bytes, arbitrary NULs) | 16/8 |
+| `&T` / `*T` | `const T *` (nullable for `*T`; borrowed for `&T`) | 8/8 |
+| `&mut T` / `*mut T` | `T *` | 8/8 |
+| `&[T]` / `&mut [T]` | `ag_slice { void *ptr; uint64_t len; }` (element count, borrowed) | 16/8 |
+| `fn(P...) -> R` | `R (*)(C_P...)` (nullable; `ag_cbtype_<TypeId>` typedef in headers) | 8/8 |
+| flat/`@repr(c)` struct | fields in source order with C padding; recursive pointer fields allowed | C-compatible |
+
+`*void`/`*mut void` map to `const void *`/`void *`. `@repr(c)` structure
+fields may be scalars, `str`, pointers, references, slices, callbacks, or
+nested flat structs; fixed arrays, non-C fields, and recursive value cycles
+are `E0351`. Layout is asserted by `_Static_assert` in generated C and
+headers. Pointers/slices/`str`/callbacks are borrowed/machine views with no
+hidden ownership; allocator transfer is explicit through generated-header
+helpers `ag_alloc`/`ag_free` and `ag_str_from_cstr`/`ag_str_from_cstr_copy`/
+`ag_str_to_cstr` (backed by additive runtime helpers `rt_ffi_alloc`,
+`rt_ffi_free`, `rt_ffi_strlen`, `rt_ffi_str_copy`, `rt_ffi_str_to_cstr`
+introduced in ABI 6 and present in current ABI 7; `ag_alloc`/`ag_free` are
+also exported by the runtime for direct Aegir `extern "C"` use).
+C string rules: `ag_str` is arbitrary length-delimited bytes; `from_cstr`
+borrows NUL-terminated C bytes; `from_cstr_copy` copies into process-lifetime
+tracked storage (max 65,535 bytes; `R0013` on oversize/OOM); `to_cstr`
+allocates a caller-owned NUL-terminated copy (`NULL` on embedded NUL/OOM;
+release with `ag_free`).
+
+Calls to extern/export signatures containing pointer/reference/slice/`str`/
+callback types require a lexical `unchecked` block (`E0368`); value-only
+scalar/flat-struct calls remain safe. Callback invocation and function-pointer
+references also require `unchecked`. Native exports are emitted as C-ABI
+wrappers under the exact C symbol forwarding to static internal Aegir
+functions; Aegir callback function references use deterministic generated C
+trampolines; C callback pointers are called through generated invoke helpers.
+Callbacks use the exact C signature with no hidden user-data slot (pass
+context explicitly), are synchronous/reentrant, run on the invoking thread
+(including C-created pthreads with lazy runtime TLS), and cannot carry Aegir
+exceptions (throwing exported/callback functions are `E0369`; wrappers trap
+`R0015` defensively; null callback invocation traps `R0014`).
+
+`extern` functions are called directly in native builds; in the VM they trap
+`R0005` unless implemented as builtins. Host C links via
+`lang build --link <obj-or-lib>` passed to the C compiler driver without a
+shell. `lang verify` records every valid `extern` as a waiver with its
+signature (and rejects unjustified waivers).
 
 ## Machine-level conventions
 
@@ -152,13 +193,10 @@ section/symbol/relocation listing.
 
 ## Unresolved/deferred
 
-Pointers/strings/callbacks in FFI, C calling back into Aegir, ownership
-transfer across FFI, custom calling conventions, and ARM64 direct code
-generation remain deferred (`spec/00-overview.md` §00.6). Direct x86-64
-machine-code codegen and direct bytecode→LLVM IR lowering are accepted; the
-default C backend remains the portability/DWARF/debugger path. Language-level
-slice views (`&[T]`/`&mut [T]`)
-and raw pointers (`*T`/`*mut T`) are in-language values only (ABI 7 layout
-above, 16-byte `ag_slice` and 8-byte pointer); marshalling pointer/slice/string
-values or callbacks across `extern "C"`/exported signatures remains deferred
-and such signatures are rejected with `E0330`.
+Custom/non-C calling conventions remain rejected (`E0330`), and generic
+extern/export declarations remain syntactically rejected (`E0202`). All
+pointer/slice/string/callback/ownership C FFI mappings are accepted under the
+audited `unchecked` boundary above (`spec/ffi.md` §11). ARM64 direct
+machine-code codegen remains deferred (`spec/00-overview.md` §00.6); direct
+x86-64 machine-code codegen and direct bytecode→LLVM IR lowering are accepted,
+while the default C backend remains the portability/DWARF/debugger path.

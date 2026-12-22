@@ -390,6 +390,15 @@ static bool op_effect(const BcModule *mod, const BcFunction *fn,
         return false;
     case BC_SELECT_RUN:
         *pops = 0; *pushes = 1; return true;
+    case BC_PUSH_FN:
+        *pops = 0; *pushes = 1; return true;
+    case BC_CALL_INDIRECT: {
+        if (ins->operand >= mod->ntypes) return false;
+        td = &mod->types[ins->operand];
+        *pops = td->nfields + 1u;
+        *pushes = td->base != (TypeId)TID_VOID ? 1u : 0u;
+        return true;
+    }
     case BC_ARRAY_NEW:
         if (ins->operand >= mod->ntypes) return false;
         *pops = mod->types[ins->operand].array_len;
@@ -1626,6 +1635,22 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
         }
         /* Builtins may write through escaped reference locals, which are
          * kept at full range throughout the analysis. */
+        return true;
+    }
+    case BC_PUSH_FN:
+        return push_val(w, val_top((TypeId)ins->imm), a->maxd);
+    case BC_CALL_INDIRECT: {
+        const BcTypeDef *td;
+        uint32_t i;
+        if (ins->operand >= mod->ntypes) return false;
+        td = &mod->types[ins->operand];
+        for (i = 0; i < td->nfields; i++) {
+            if (!pop_any(w)) return false;
+        }
+        if (!pop_any(w)) return false;
+        if (td->base != (TypeId)TID_VOID) {
+            return push_val(w, val_top(td->base), a->maxd);
+        }
         return true;
     }
     case BC_SPAWN: {

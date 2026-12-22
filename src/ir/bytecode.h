@@ -226,6 +226,8 @@ typedef enum BcOp {
     BC_SELECT_BEGIN,
     BC_SELECT_ARM,
     BC_SELECT_RUN,
+    BC_PUSH_FN,
+    BC_CALL_INDIRECT,
     BC_OP_COUNT
 } BcOp;
 
@@ -265,6 +267,9 @@ typedef struct BcTypeDef {
     TypeId *field_types;
     uint32_t nvariants;
     BcVariantDef *variants;
+    /* Lowered-only struct name (not serialized); used for C ABI wrappers. */
+    char *name;
+    uint32_t name_len;
 } BcTypeDef;
 
 #define BC_FUNC_EXTERN 1u

@@ -286,8 +286,6 @@ def main():
         "global_var": "i32 g = 1; i32 main() { return 0; }",
         "slice_type": "i32 main() { i32[] a = [1]; return 0; }",
         "pointer_type": "i32 main() { *i32 p = 0; return 0; }",
-        "extern_str": 'extern "C" str f(); i32 main() { return 0; }',
-        "ffi_pointer": "extern \"C\" *u8 f(); i32 main() { return 0; }",
         "spawn_nonvoid": "i32 f() { return 1; } i32 main() { Thread t = spawn f(); join(t); return 0; }",
         "thread_field": "struct S { Thread t; } i32 main() { return 0; }",
         "unchecked_block": "i32 main() { unchecked { return 0; } }",

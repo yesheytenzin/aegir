@@ -1,0 +1,58 @@
+// test: @repr(c) structs carry pointer, reference, slice, string, and callback fields
+// expect: 7
+// expect: 7
+@repr(c) struct Node {
+    i32 v;
+    *mut Node next;
+}
+
+@repr(c) struct Fields {
+    i32 id;
+    *i32 p;
+    *mut i32 mp;
+    &i32 r;
+    &mut i32 mr;
+    &[i32] sl;
+    &mut [i32] sml;
+    str text;
+    fn(i32) -> i32 cb;
+    Node n;
+}
+
+extern "C" i32 read_fields(&Fields f) {
+    unchecked "proof: pointer field points to a live caller local" {
+        return f.id + (*f.p);
+    }
+}
+
+i32 cb(i32 x) { return x + 2; }
+
+i32 main() {
+    i32 x = 6;
+    i32 a = 1;
+    i32 b = 2;
+    i32 c = 3;
+    i32[2] arr = [1, 2];
+    i32[2] arr2 = [3, 4];
+    unchecked "proof: FFI layout-bearing fields are valid for the call" {
+        Node node = Node { v: 1, next: 0 as *mut Node };
+        Fields f = Fields {
+            id: 1,
+            p: &x as *i32,
+            mp: &mut a as *mut i32,
+            r: &b,
+            mr: &mut c,
+            sl: &arr,
+            sml: &mut arr2,
+            text: "fields",
+            cb: cb,
+            n: node
+        };
+        print_i32(read_fields(&f));
+        print_nl();
+        fn(i32) -> i32 apply = f.cb;
+        print_i32(apply(5));
+        print_nl();
+    }
+    return 0;
+}

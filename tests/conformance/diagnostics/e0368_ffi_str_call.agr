@@ -1,0 +1,6 @@
+// test: FFI calls carrying strings require unchecked
+// expect-error: E0368
+extern "C" i32 count_str(str s);
+i32 main() {
+    return count_str("hello");
+}

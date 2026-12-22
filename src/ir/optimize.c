@@ -1804,8 +1804,8 @@ static bool pass_local_copy(const BcModule *mod, BcFunction *fn,
             ver[y]++;
             memset(&info[y], 0, sizeof(LocalInfo));
         }
-        if (op == BC_CALL || op == BC_CALL_BUILTIN || op == BC_SPAWN ||
-            op == BC_MAKE_REF || op == BC_DEREF_STORE ||
+        if (op == BC_CALL || op == BC_CALL_BUILTIN || op == BC_CALL_INDIRECT ||
+            op == BC_SPAWN || op == BC_MAKE_REF || op == BC_DEREF_STORE ||
             op == BC_FIELD_SET_REF || op == BC_FIELD_SET_LOCAL ||
             op == BC_FIELD_SET || op == BC_ARRAY_SET_LOCAL ||
             op == BC_ARRAY_SET_LOCAL_NC || op == BC_SLICE_SET ||

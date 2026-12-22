@@ -256,6 +256,8 @@ typedef struct Sema {
     bool const_mode;
     uint32_t const_depth;
     uint32_t unchecked_depth;
+    uint32_t ffi_ctx;
+    uint32_t local_fn_ctx;
     size_t cur_mod;
     NameMap struct_names;
     NameMap enum_names;
@@ -595,6 +597,64 @@ static bool type_is_ptr_mut_id(const Sema *s, TypeId id) {
     return type_kind(s, id) == TY_PTR_MUT;
 }
 
+static bool type_is_fn_ptr_id(const Sema *s, TypeId id) {
+    return type_kind(s, id) == TY_FN_PTR;
+}
+
+static bool type_needs_ffi_unchecked_depth(const Sema *s, TypeId id,
+                                           uint8_t *visiting) {
+    TypeKind k;
+    const TypeDef *td;
+    size_t i;
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    td = &s->prog->types[id];
+    k = td->kind;
+    if (k == TY_PTR || k == TY_PTR_MUT || k == TY_REF_SHARED ||
+        k == TY_REF_MUT || k == TY_SLICE_SHARED || k == TY_SLICE_MUT ||
+        k == TY_STR || k == TY_FN_PTR) {
+        return true;
+    }
+    if (k == TY_STRUCT) {
+        const StructDecl *sd = td->st;
+        if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL) ||
+            visiting[id] != 0u) {
+            return false;
+        }
+        visiting[id] = 1u;
+        for (i = 0; i < sd->nfields; i++) {
+            if (type_needs_ffi_unchecked_depth(
+                    s, sd->fields[i].type.resolved, visiting)) {
+                visiting[id] = 0u;
+                return true;
+            }
+        }
+        visiting[id] = 0u;
+        return false;
+    }
+    if (k == TY_ARRAY) {
+        return type_needs_ffi_unchecked_depth(s, td->base, visiting);
+    }
+    return false;
+}
+
+static bool type_needs_ffi_unchecked(const Sema *s, TypeId id) {
+    uint8_t *visiting;
+    bool out;
+    if (s == NULL || s->prog == NULL || id == TID_INVALID ||
+        (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    visiting = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
+    if (visiting == NULL) {
+        internal_error_fatal("out of memory checking FFI types");
+    }
+    out = type_needs_ffi_unchecked_depth(s, id, visiting);
+    free(visiting);
+    return out;
+}
+
 static bool type_is_ref_like_id(const Sema *s, TypeId id) {
     return type_is_ref_id(s, id) || type_is_slice_id(s, id);
 }
@@ -632,7 +692,7 @@ static bool type_is_copy_id(const Sema *s, TypeId id) {
     }
     if (k == TY_REF_SHARED || k == TY_REF_MUT ||
         k == TY_SLICE_SHARED || k == TY_SLICE_MUT ||
-        k == TY_PTR || k == TY_PTR_MUT) {
+        k == TY_PTR || k == TY_PTR_MUT || k == TY_FN_PTR) {
         return true;
     }
     if (k == TY_ARRAY) {
@@ -1133,7 +1193,7 @@ static bool type_reaches_id(const Sema *s, TypeId from, TypeId target,
 
 static bool type_kind_is_constructible_base(TypeKind k) {
     return typekind_is_copy_value(k) || k == TY_REF_SHARED ||
-           k == TY_REF_MUT;
+           k == TY_REF_MUT || k == TY_FN_PTR;
 }
 
 /* Least fixed point of finite-value constructibility. A recursive aggregate
@@ -2061,6 +2121,79 @@ static TypeId intern_ptr(Sema *s, TypeId inner, bool is_mut) {
     td.base = inner;
     s->prog->types[s->prog->ntypes] = td;
     return (TypeId)s->prog->ntypes++;
+}
+
+static bool type_find_fn_ptr(const Sema *s, TypeId ret, const TypeId *params,
+                             size_t nparams) {
+    size_t i;
+    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
+        const TypeDef *td = &s->prog->types[i];
+        size_t j;
+        if (td->kind != TY_FN_PTR || td->base != ret ||
+            (size_t)td->nfn_params != nparams) {
+            continue;
+        }
+        for (j = 0; j < nparams; j++) {
+            if (td->fn_params[j] != params[j]) {
+                break;
+            }
+        }
+        if (j == nparams) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static TypeId intern_fn_ptr(Sema *s, TypeId ret, const TypeId *params,
+                            size_t nparams) {
+    size_t i;
+    TypeDef td;
+    TypeId id;
+    if (type_find_fn_ptr(s, ret, params, nparams)) {
+        for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
+            const TypeDef *cur = &s->prog->types[i];
+            size_t j;
+            if (cur->kind != TY_FN_PTR || cur->base != ret ||
+                (size_t)cur->nfn_params != nparams) {
+                continue;
+            }
+            for (j = 0; j < nparams; j++) {
+                if (cur->fn_params[j] != params[j]) {
+                    break;
+                }
+            }
+            if (j == nparams) {
+                return (TypeId)i;
+            }
+        }
+    }
+    if (s->prog->ntypes == s->prog->types_cap) {
+        size_t new_cap = s->prog->types_cap == 0 ? 16 : s->prog->types_cap * 2;
+        if (new_cap < s->prog->types_cap) {
+            internal_error_fatal("type table vector overflow");
+        }
+        s->prog->types = (TypeDef *)arena_grow(
+            s->arena, s->prog->types, s->prog->ntypes, new_cap,
+            sizeof(TypeDef));
+        s->prog->types_cap = new_cap;
+    }
+    memset(&td, 0, sizeof(td));
+    td.kind = TY_FN_PTR;
+    td.base = ret;
+    td.nfn_params = (uint32_t)nparams;
+    if (nparams > 0) {
+        TypeId *copy = (TypeId *)arena_alloc(s->arena,
+                                             nparams * sizeof(TypeId));
+        if (copy == NULL) {
+            internal_error_fatal("out of memory interning function pointer type");
+        }
+        memcpy(copy, params, nparams * sizeof(TypeId));
+        td.fn_params = copy;
+    }
+    id = (TypeId)s->prog->ntypes;
+    s->prog->types[s->prog->ntypes++] = td;
+    return id;
 }
 
 static TypeId intern_handle_type(Sema *s, TypeKind kind, TypeId payload) {
@@ -4290,7 +4423,7 @@ static bool resolve_projection(Sema *s, TypeRef *tr, TypeId *out) {
 }
 
 static bool validate_field_type(Sema *s, TypeRef *tr, TypeId self_id,
-                                bool is_field) {
+                                bool is_field, bool allow_slice) {
     TypeId t;
     TypeKind k;
     if (!resolve_type(s, tr, true)) {
@@ -4307,7 +4440,7 @@ static bool validate_field_type(Sema *s, TypeRef *tr, TypeId self_id,
                  "Thread cannot be stored in an aggregate");
         return false;
     }
-    if (k == TY_SLICE_SHARED || k == TY_SLICE_MUT) {
+    if ((k == TY_SLICE_SHARED || k == TY_SLICE_MUT) && !allow_slice) {
         diag_set(s->diag, E0327, tr->span.offset, NULL);
         return false;
     }
@@ -4369,7 +4502,7 @@ static bool instantiate_struct(Sema *s, StructDecl *tmpl,
     sema_push_bind(s, tmpl->type_params, args, nargs);
     s->inst_depth++;
     for (i = 0; i < sd->nfields; i++) {
-        if (!validate_field_type(s, &sd->fields[i].type, tid, true)) {
+        if (!validate_field_type(s, &sd->fields[i].type, tid, true, false)) {
             s->inst_depth--;
             sema_pop_bind(s);
             return false;
@@ -4481,7 +4614,7 @@ static bool instantiate_enum(Sema *s, EnumDecl *tmpl,
         }
         for (pi = 0; pi < ed->variants[i].npayload; pi++) {
             if (!validate_field_type(s, &ed->variants[i].payload[pi], tid,
-                                     true)) {
+                                     true, false)) {
                 s->inst_depth--;
                 sema_pop_bind(s);
                 return false;
@@ -4685,17 +4818,65 @@ static const StructDecl *struct_of_type(const Sema *s, TypeId id) {
 static bool type_is_ffi_safe_depth(const Sema *s, TypeId id,
                                    uint8_t *visiting) {
     TypeKind k;
+    const TypeDef *td;
     const StructDecl *sd;
     size_t i;
     if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
         return false;
     }
-    k = type_kind(s, id);
-    if (k == TY_BOOL || typekind_is_integer(k) || typekind_is_float(k)) {
+    td = &s->prog->types[id];
+    k = td->kind;
+    if (k == TY_BOOL || typekind_is_integer(k) || typekind_is_float(k) ||
+        k == TY_STR) {
+        return true;
+    }
+    if (k == TY_SLICE_SHARED || k == TY_SLICE_MUT) {
+        return true;
+    }
+    if (k == TY_PTR || k == TY_PTR_MUT || k == TY_REF_SHARED ||
+        k == TY_REF_MUT) {
+        TypeKind bk;
+        if (td->base == TID_INVALID || (size_t)td->base >= s->prog->ntypes) {
+            return false;
+        }
+        if (td->base == TID_VOID) {
+            return k == TY_PTR || k == TY_PTR_MUT;
+        }
+        bk = s->prog->types[td->base].kind;
+        if (bk == TY_BOOL || typekind_is_integer(bk) ||
+            typekind_is_float(bk) || bk == TY_STR) {
+            return true;
+        }
+        if (bk == TY_STRUCT) {
+            if (visiting[td->base] != 0u) {
+                return true;
+            }
+            return type_is_ffi_safe_depth(s, td->base, visiting);
+        }
+        return false;
+    }
+    if (k == TY_FN_PTR) {
+        uint32_t pi;
+        if (td->base == TID_INVALID || (size_t)td->base >= s->prog->ntypes ||
+            td->nfn_params > 16u ||
+            (td->nfn_params > 0 && td->fn_params == NULL)) {
+            return false;
+        }
+        if (td->base != TID_VOID) {
+            if (!type_is_ffi_safe_depth(s, td->base, visiting)) {
+                return false;
+            }
+        }
+        for (pi = 0; pi < td->nfn_params; pi++) {
+            TypeId pt = td->fn_params[pi];
+            if (pt == TID_VOID || !type_is_ffi_safe_depth(s, pt, visiting)) {
+                return false;
+            }
+        }
         return true;
     }
     if (k == TY_STRUCT) {
-        sd = struct_of_type(s, id);
+        sd = td->st;
         if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL) ||
             visiting[id] != 0u) {
             return false;
@@ -6558,21 +6739,73 @@ static bool resolve_type(Sema *s, TypeRef *tr, bool allow_ref) {
         }
         ek = type_kind(s, base);
         if (ek == TY_VOID) {
-            diag_set(s->diag, E0319, tr->base_span.offset, NULL);
-            return false;
+            /* Opaque C `void *`/`const void *` pointer. */
+            tr->resolved = intern_ptr(s, base, tr->ptr_mut);
+            return true;
         }
-        if (!typekind_is_copy_scalar(ek)) {
-            diag_set(s->diag, E0343, tr->base_span.offset,
-                     "pointer target type must be a Copy scalar or str");
-            return false;
+        if (typekind_is_copy_scalar(ek)) {
+            tr->resolved = intern_ptr(s, base, tr->ptr_mut);
+            return true;
         }
-        tr->resolved = intern_ptr(s, base, tr->ptr_mut);
-        return true;
+        if ((s->ffi_ctx > 0u || s->unchecked_depth > 0u) && ek == TY_STRUCT) {
+            tr->resolved = intern_ptr(s, base, tr->ptr_mut);
+            return true;
+        }
+        diag_set(s->diag, E0343, tr->base_span.offset,
+                 "pointer target type must be a Copy scalar, str, void, "
+                 "or FFI struct");
+        return false;
     }
     if (tr->is_fn) {
-        diag_set(s->diag, E0370, tr->base_span.offset,
-                 "fn types are only allowed as parameters of generic functions");
-        return false;
+        TypeId fn_ret;
+        TypeId fn_params[256];
+        size_t nfn = 0;
+        size_t fi;
+        if (tr->is_ref || tr->is_slice || tr->is_ptr || tr->is_array) {
+            diag_set(s->diag, E0370, tr->span.offset,
+                     "function type cannot be wrapped by a reference, "
+                     "pointer, slice, or array");
+            return false;
+        }
+        if (s->ffi_ctx == 0u && s->local_fn_ctx == 0u) {
+            diag_set(s->diag, E0370, tr->base_span.offset,
+                     "fn types are only allowed in FFI signatures");
+            return false;
+        }
+        if (tr->fn_ret == NULL) {
+            diag_set(s->diag, E0202, tr->base_span.offset,
+                     "invalid function type");
+            return false;
+        }
+        if (tr->nfn_params > 255u) {
+            diag_set(s->diag, E0205, tr->base_span.offset,
+                     "too many function type parameters");
+            return false;
+        }
+        for (fi = 0; fi < tr->nfn_params; fi++) {
+            TypeRef *pt = &tr->fn_params[fi];
+            TypeId pty;
+            if (!resolve_type(s, pt, true)) {
+                return false;
+            }
+            pty = pt->resolved;
+            if (pty == TID_INVALID ||
+                (!pt->is_ref && type_kind(s, pty) == TY_VOID)) {
+                diag_set(s->diag, E0330, pt->span.offset,
+                         "function pointer parameter cannot be void");
+                return false;
+            }
+            fn_params[nfn++] = pty;
+        }
+        if (!resolve_type(s, tr->fn_ret, true)) {
+            return false;
+        }
+        fn_ret = tr->fn_ret->resolved;
+        if (fn_ret == TID_INVALID) {
+            return false;
+        }
+        tr->resolved = intern_fn_ptr(s, fn_ret, fn_params, nfn);
+        return true;
     }
     if (tr->is_ref) {
         if (!allow_ref) {
@@ -6749,6 +6982,73 @@ static bool consume_value(Sema *s, Expr *e) {
     }
 }
 
+static int try_callback_ref(Sema *s, Expr *e, TypeId want, DiagCode mismatch,
+                            size_t mismatch_pos) {
+    const TypeDef *ftd;
+    FunctionDecl *target;
+    TypeKind wk = type_kind(s, want);
+    if (wk != TY_FN_PTR) {
+        return -1;
+    }
+    if (e->kind == EX_GROUP) {
+        int r = try_callback_ref(s, e->u.group.inner, want, mismatch,
+                                 mismatch_pos);
+        if (r == 1) {
+            set_real(e, want);
+            return 1;
+        }
+        return r;
+    }
+    if (e->kind != EX_VAR) {
+        return -1;
+    }
+    if (lookup_scope_value(s, e->u.var.name) != NULL ||
+        global_lookup(s, e->u.var.name) != NULL ||
+        const_lookup(s, e->u.var.name) != NULL) {
+        return -1;
+    }
+    target = function_lookup(s, e->u.var.name);
+    if (target == NULL) {
+        return -1;
+    }
+    ftd = type_def(s, want);
+    if (target->is_template || target->is_drop || target->is_prototype ||
+        target->origin != NULL) {
+        diag_set(s->diag, mismatch, e->span.offset,
+                 "callback target must be a non-generic function");
+        return 0;
+    }
+    {
+        size_t i;
+        bool ok = target->nparams == (size_t)ftd->nfn_params &&
+                  target->ret_type_id == ftd->base;
+        if (ok) {
+            for (i = 0; i < target->nparams; i++) {
+                if (target->params[i].is_fn_param ||
+                    target->params[i].type.resolved != ftd->fn_params[i]) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (!ok) {
+            diag_set(s->diag, mismatch, e->span.offset,
+                     "callback function does not match function pointer type");
+            return 0;
+        }
+    }
+    if (s->unchecked_depth == 0u) {
+        diag_set(s->diag, E0368, e->span.offset,
+                 "taking a function pointer requires an unchecked block");
+        return 0;
+    }
+    e->is_cb_ref = true;
+    e->cb_ref_target = target->index;
+    e->resolved_type = want;
+    (void)mismatch_pos;
+    return 1;
+}
+
 static bool check_untyped(Sema *s, Expr *e, TypeId want, DiagCode mismatch,
                           size_t mismatch_pos) {
     switch (e->kind) {
@@ -6906,6 +7206,15 @@ static bool check_expr(Sema *s, Expr *e, TypeId want, DiagCode mismatch,
                 set_real(g, want);
                 g = g->u.group.inner;
             }
+            return true;
+        }
+    }
+    if (type_kind(s, want) == TY_FN_PTR) {
+        int cb = try_callback_ref(s, e, want, mismatch, mismatch_pos);
+        if (cb == 0) {
+            return false;
+        }
+        if (cb == 1) {
             return true;
         }
     }
@@ -7758,6 +8067,97 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                  "contract expressions are pure and cannot call functions");
         return false;
     }
+    {
+        ScopeEntry *cb_ent = lookup_scope_value(s, e->u.call.callee);
+        if (cb_ent != NULL && cb_ent->cd == NULL &&
+            type_is_fn_ptr_id(s, cb_ent->type)) {
+            const TypeDef *ftd = type_def(s, cb_ent->type);
+            TypeId fret;
+            size_t ai;
+            size_t borrow_mark;
+            if (e->u.call.ntype_args != 0) {
+                diag_set(s->diag, E0342, e->u.call.callee.offset,
+                         "function pointer call takes no type arguments");
+                return false;
+            }
+            if (e->u.call.nargs != (size_t)ftd->nfn_params) {
+                diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+                return false;
+            }
+            if (s->unchecked_depth == 0u) {
+                diag_set(s->diag, E0368, e->u.call.callee.offset,
+                         "calling a function pointer requires an unchecked block");
+                return false;
+            }
+            borrow_mark = s->nborrows;
+            for (ai = 0; ai < e->u.call.nargs; ai++) {
+                Expr *arg = e->u.call.args[ai];
+                TypeId want = ftd->fn_params[ai];
+                bool handled = false;
+                if (type_is_ref_like_id(s, want) && arg->kind == EX_VAR) {
+                    ScopeEntry *ent = lookup_scope_value(s, arg->u.var.name);
+                    if (ent != NULL && ent->cd == NULL &&
+                        ent->type == want && type_is_ref_like_id(s, ent->type)) {
+                        bool arg_mut = type_is_mutable_view_id(s, ent->type);
+                        if (arg_mut ? has_borrow_any(s, ent->slot)
+                                    : has_mut_borrow(s, ent->slot)) {
+                            diag_set(s->diag, E0402, arg->span.offset, NULL);
+                            return false;
+                        }
+                        arg->local_slot = ent->slot;
+                        set_real(arg, want);
+                        (void)add_borrow(s, ent->slot, arg_mut, false);
+                        handled = true;
+                    }
+                }
+                if (!handled && type_is_ref_id(s, want)) {
+                    Expr *root = unwrap_group_expr(arg);
+                    if (root != NULL &&
+                        (root->kind == EX_VAR || root->kind == EX_FIELD ||
+                         root->kind == EX_INDEX ||
+                         (root->kind == EX_UNARY &&
+                          root->u.unary.op == UNARY_DEREF))) {
+                        SType arg_st;
+                        if (!synth(s, arg, &arg_st)) {
+                            return false;
+                        }
+                        if (arg_st.kind == SK_REAL && arg_st.type == want) {
+                            bool want_mut = type_is_ref_mut_id(s, want);
+                            uint32_t holder;
+                            if (expr_ref_holder_slot(s, root, &holder)) {
+                                if (want_mut ? has_borrow_any(s, holder)
+                                             : has_mut_borrow(s, holder)) {
+                                    diag_set(s->diag, E0402,
+                                             arg->span.offset, NULL);
+                                    return false;
+                                }
+                                (void)add_borrow(s, holder, want_mut, false);
+                            }
+                            set_real(arg, want);
+                            handled = true;
+                        }
+                    }
+                }
+                if (handled) {
+                    continue;
+                }
+                if (!check_expr(s, arg, want, E0306, SIZE_MAX)) {
+                    return false;
+                }
+            }
+            fret = ftd->base;
+            if (!type_is_ref_like_id(s, fret) && !type_contains_ref(s, fret) &&
+                s->nborrows > borrow_mark) {
+                s->nborrows = borrow_mark;
+            }
+            e->call_is_indirect = true;
+            e->call_cb_type = cb_ent->type;
+            e->call_cb_slot = cb_ent->slot;
+            set_real(e, fret);
+            *out = make_real(fret);
+            return true;
+        }
+    }
     if (ident_eq_cstr(e->u.call.callee, "slice_len", 9)) {
         SType ast;
         if (e->u.call.ntype_args != 0) {
@@ -8045,6 +8445,20 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
     if (e->u.call.nargs != nparams) {
         diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
         return false;
+    }
+    if (!is_builtin && fn != NULL && (fn->is_extern || fn->is_export)) {
+        bool needs = ret != TID_VOID && type_needs_ffi_unchecked(s, ret);
+        size_t ci;
+        for (ci = 0; !needs && ci < fn->nparams; ci++) {
+            needs = type_needs_ffi_unchecked(
+                s, fn->params[ci].type.resolved);
+        }
+        if (needs && s->unchecked_depth == 0u) {
+            diag_set(s->diag, E0368, e->u.call.callee.offset,
+                     "FFI call with pointer, slice, string, or callback types "
+                     "requires an unchecked block");
+            return false;
+        }
     }
     {
         size_t borrow_mark = s->nborrows;
@@ -8859,15 +9273,19 @@ static bool synth_cast(Sema *s, Expr *e, SType *out) {
         } else if (st.kind == SK_REAL) {
             TypeKind sk2 = type_kind(s, st.type);
             bool src_mut;
-            if (sk2 == TY_REF_SHARED || sk2 == TY_SLICE_SHARED) {
+            bool same_base;
+            if (sk2 == TY_REF_SHARED || sk2 == TY_SLICE_SHARED ||
+                sk2 == TY_PTR) {
                 src_mut = false;
-            } else if (sk2 == TY_REF_MUT || sk2 == TY_SLICE_MUT) {
+            } else if (sk2 == TY_REF_MUT || sk2 == TY_SLICE_MUT ||
+                       sk2 == TY_PTR_MUT) {
                 src_mut = true;
             } else {
                 diag_set(s->diag, E0324, e->u.cast.as_offset, NULL);
                 return false;
             }
-            if (type_def(s, st.type)->base != dst_base ||
+            same_base = type_def(s, st.type)->base == dst_base;
+            if ((!same_base && sk2 != TY_PTR && sk2 != TY_PTR_MUT) ||
                 (dk == TY_PTR_MUT && !src_mut)) {
                 diag_set(s->diag, E0324, e->u.cast.as_offset, NULL);
                 return false;
@@ -10618,9 +11036,12 @@ static bool check_local_decl(Sema *s, Stmt *st) {
     bool is_slice;
     bool contains_ref;
     bool ext = false;
+    s->local_fn_ctx++;
     if (!resolve_type(s, tr, true)) {
+        s->local_fn_ctx--;
         return false;
     }
+    s->local_fn_ctx--;
     t = tr->resolved;
     if (type_kind(s, t) == TY_VOID) {
         diag_set(s->diag, E0319, tr->span.offset, NULL);
@@ -14426,14 +14847,25 @@ static bool check_type_decls(Sema *s) {
             for (fi = 0; fi < sd->nfields; fi++) {
                 FieldDecl *fd = &sd->fields[fi];
                 size_t fj;
-                if (!validate_field_type(s, &fd->type, sd->type_id, true)) {
+                if (sd->repr_c) {
+                    s->ffi_ctx++;
+                }
+                if (!validate_field_type(s, &fd->type, sd->type_id, true,
+                                         sd->repr_c)) {
+                    if (sd->repr_c) {
+                        s->ffi_ctx--;
+                    }
                     return false;
+                }
+                if (sd->repr_c) {
+                    s->ffi_ctx--;
                 }
                 if (sd->repr_c &&
                     !type_is_ffi_safe(s, fd->type.resolved)) {
                     diag_set(s->diag, E0351, fd->type.span.offset,
                              "repr(c) struct fields must be C-compatible "
-                             "bool/integer/float or flat struct values");
+                             "values, pointers, references, slices, str, or "
+                             "function pointers");
                     return false;
                 }
                 for (fj = 0; fj < fi; fj++) {
@@ -14462,7 +14894,8 @@ static bool check_type_decls(Sema *s) {
                 }
                 for (pi = 0; pi < vd->npayload; pi++) {
                     TypeRef *pr = &vd->payload[pi];
-                    if (!validate_field_type(s, pr, ed->type_id, true)) {
+                    if (!validate_field_type(s, pr, ed->type_id, true,
+                                             false)) {
                         return false;
                     }
                 }
@@ -14501,46 +14934,46 @@ static bool signature_function(Sema *s, FunctionDecl *fn) {
             diag_set(s->diag, E0330, fn->abi_offset, NULL);
             return false;
         }
-        if (fn->ret_type.is_ref) {
-            diag_set(s->diag, E0330, fn->ret_type.span.offset, NULL);
-            return false;
-        }
+        s->ffi_ctx++;
         if (!resolve_type(s, &fn->ret_type, true)) {
+            s->ffi_ctx--;
             return false;
         }
         fn->ret_type_id = fn->ret_type.resolved;
         if (type_kind(s, fn->ret_type_id) != TY_VOID &&
             !type_is_ffi_safe(s, fn->ret_type_id)) {
+            s->ffi_ctx--;
             diag_set(s->diag, E0330, fn->ret_type.base_span.offset, NULL);
             return false;
         }
         if (top_decl_conflict(s, fn->name, fn->name_offset, TD_EXTERN,
                               false)) {
+            s->ffi_ctx--;
             diag_set(s->diag, E0302, fn->name_offset, NULL);
             return false;
         }
         for (pi = 0; pi < fn->nparams; pi++) {
             Param *pm = &fn->params[pi];
             size_t pj;
-            if (pm->type.is_ref) {
-                diag_set(s->diag, E0330, pm->type.span.offset, NULL);
-                return false;
-            }
             if (!resolve_type(s, &pm->type, true)) {
+                s->ffi_ctx--;
                 return false;
             }
             if (type_kind(s, pm->type.resolved) == TY_VOID ||
                 !type_is_ffi_safe(s, pm->type.resolved)) {
+                s->ffi_ctx--;
                 diag_set(s->diag, E0330, pm->type.base_span.offset, NULL);
                 return false;
             }
             for (pj = 0; pj < pi; pj++) {
                 if (ident_eq(fn->params[pj].name, pm->name)) {
+                    s->ffi_ctx--;
                     diag_set(s->diag, E0313, pm->name.offset, NULL);
                     return false;
                 }
             }
         }
+        s->ffi_ctx--;
         if (fn->is_extern) {
             fn->local_count = (uint32_t)fn->nparams;
             return true;
@@ -14550,6 +14983,7 @@ static bool signature_function(Sema *s, FunctionDecl *fn) {
                      "main cannot be exported");
             return false;
         }
+        s->ffi_ctx++;
     }
     if (!resolve_type(s, &fn->ret_type, true)) {
         return false;
@@ -14604,6 +15038,9 @@ static bool signature_function(Sema *s, FunctionDecl *fn) {
             return false;
         }
         sd->drop_fn = fn;
+    }
+    if (fn->is_export) {
+        s->ffi_ctx--;
     }
     return true;
 }
@@ -15793,7 +16230,13 @@ static bool body_pass(Sema *s) {
             }
             return false;
         }
+        if (fn->is_export) {
+            s->ffi_ctx++;
+        }
         ok = check_block_items(s, fn->body);
+        if (fn->is_export) {
+            s->ffi_ctx--;
+        }
         pop_scope(s);
         if (fn->origin != NULL) {
             sema_pop_bind(s);
@@ -15933,7 +16376,16 @@ static bool effect_scan_expr(Sema *s, const Expr *e, bool in_cleanup,
     case EX_FLOAT:
     case EX_BOOL:
     case EX_STR:
+        return true;
     case EX_VAR:
+        if (e->is_cb_ref && (size_t)e->cb_ref_target < s->prog->nfuncs) {
+            const FunctionDecl *cb = s->prog->funcs[e->cb_ref_target];
+            if (cb != NULL && cb->may_throw && !collect) {
+                diag_set(s->diag, E0369, e->span.offset,
+                         "throwing function cannot be used as an FFI callback");
+                return false;
+            }
+        }
         return true;
     case EX_CALL: {
         if (!e->call_is_builtin &&
@@ -16234,6 +16686,11 @@ static bool exception_effect_pass(Sema *s) {
         bool saw = false;
         if (fn->is_template || fn->is_extern || fn->body == NULL) {
             continue;
+        }
+        if (fn->is_export && fn->may_throw) {
+            diag_set(s->diag, E0369, fn->name_offset,
+                     "exported FFI function may throw");
+            return false;
         }
         if (!effect_scan_stmt(s, fn->body, fn->is_drop, false, &saw)) {
             return false;
