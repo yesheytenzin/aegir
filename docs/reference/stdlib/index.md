@@ -4,6 +4,7 @@
 
 | Module | Reference |
 |---|---|
+| `collections::lockfree` | [collections::lockfree](collections/lockfree.md) |
 | `collections::map` | [collections::map](collections/map.md) |
 | `collections::set` | [collections::set](collections/set.md) |
 | `collections::vec` | [collections::vec](collections/vec.md) |

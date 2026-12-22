@@ -37,13 +37,13 @@ module.exports = grammar({
 
     const_decl: $ => seq("const", $.identifier, ":", $.type, "=",
                          $._expression, ";"),
-    global_decl: $ => seq("global", $.identifier, ":", $.type, "=",
-                          $._expression, ";"),
+    global_decl: $ => seq(optional($.attribute), "global", $.identifier, ":",
+                          $.type, "=", $._expression, ";"),
 
     extern_decl: $ => seq("extern", $.string_literal, $.type, $.identifier,
                           "(", optional($.param_list), ")",
                           choice(";", $.block)),
-    attribute: $ => seq("@", $.identifier, "(", $.identifier, ")"),
+    attribute: $ => seq("@", $.identifier, optional(seq("(", $.identifier, ")"))),
     drop_decl: $ => seq("drop", $.identifier, $.block),
 
     struct_decl: $ => seq(optional($.attribute), "struct",
@@ -64,8 +64,8 @@ module.exports = grammar({
                          repeat(choice($.assoc_type_decl, $.function_decl)),
                          "}"),
     impl_decl: $ => seq("impl", optional($.generic_params),
-                        optional(seq($.identifier, optional($.type_args),
-                                     "for")),
+                        optional(seq(optional("!"), $.identifier,
+                                     optional($.type_args), "for")),
                         $.type, "{",
                         repeat(choice($.assoc_type_binding,
                                       $.function_decl)),

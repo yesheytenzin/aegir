@@ -1,0 +1,7 @@
+// test: @thread_local requires a bool/integer scalar type
+// expect-error: E0441
+@thread_local global g: str = "x";
+
+i32 main() {
+    return 0;
+}

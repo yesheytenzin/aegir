@@ -373,7 +373,8 @@ dynamic-array literals, and unchecked-gated raw pointers are accepted, §03.22,
 §07.12) (destructors/`drop`, `defer`, and annotated `unchecked` blocks are
 now accepted: §05.17, §07.9–§07.11) (never in the default model; an opt-in
 library type would be named `Gc[T]` in a later milestone). Mutable module
-globals follow the explicit synchronized cell model of §06.14: atomic scalar
+thread-local globals (§06.14) hold independent unsynchronized scalar cells per
+OS thread; ordinary shared mutable globals follow the explicit synchronized cell model of §06.14: atomic scalar
 atoms, runtime initializers in deterministic dependency order before `main`,
 non-scalar values guarded by an internal copy lock, single-thread-only
 borrows/reference aliases, and drop cleanup in reverse initialization order.
@@ -624,6 +625,18 @@ The reference interpreter applies the same compile-time checks.
     boundary**; no trap is guaranteed for such accesses. Programs must keep
     raw pointer uses inside checked/proof-backed bounds; ASan/UBSan runs catch
     memory errors in native execution.
+* **Raw allocation and lock-free ownership.** `raw_alloc(bytes)` (inside
+  `unchecked`) returns zeroed, 8-byte-aligned raw memory tracked by the
+  runtime and freed either explicitly with `raw_free(ptr)` or at process exit;
+  `raw_free` traps `R0000` on a non-null pointer not owned by raw allocation,
+  and size/overflow/OOM traps `R0013`. Raw allocation is the ownership
+  primitive used by `stdlib/collections/lockfree` nodes; nodes are never
+  freed/reused while the collection is live (avoiding ABA), and destruction is
+  quiescent after all using threads join. `ptr_atomic_load`/`store`/`cas`/
+  `add` perform sequentially consistent word operations on `*mut i64`
+  locations (null traps `R0014`); `ptr_addr`/`ptr_from_addr` round-trip
+  addresses as `u64`. All raw allocation/address/atomic builtins require a
+  lexical `unchecked` block (`E0368` outside) and are reported by `lang audit`.
 * **Cost model.** Slice indexing/range/len and `slice_len` are O(1) checked
   operations (one bounds compare, no allocation/copy); borrowing `&arr` is O(1)
   (no copy of elements); a slice literal is O(count) element stores plus one
@@ -631,5 +644,6 @@ The reference interpreter applies the same compile-time checks.
   assignment copies one element; raw pointer cast/arithmetic/dereference/store
   is O(1) plus explicit null/offset checks (no allocation, borrow-count, or
   hidden copy); all pointer operations remain confined to audited `unchecked`
-  blocks (`lang audit` reports every site; the checked-in stdlib has no raw
-  pointer sites and its 3 `buf_free` boundary sites are unchanged).
+  blocks (`lang audit` reports every site; the checked-in stdlib has the 3
+  `buf_free` boundary sites plus the annotated `collections::lockfree`
+  raw-node sites, all with inline invariant annotations/waivers).

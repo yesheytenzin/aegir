@@ -16,6 +16,7 @@ by CI (`tools/docs/check_stdlib_dag.py`).
 | `collections::vec` | `collections/vec.agr` | stable | growable `Vec[T]` over explicit slot buffers |
 | `collections::map` | `collections/map.agr` | stable | insertion-ordered `Map[K, V]` (linear scan) |
 | `collections::set` | `collections/set.agr` | stable | `Set[T]` over explicit slot buffers |
+| `collections::lockfree` | `collections/lockfree.agr` | stable | unchecked-gated raw-pointer `i64` Treiber stack and Michael-Scott queue |
 | `text::string` | `text/string.agr` | stable | prefix/suffix/find/contains, repeat, trim, digit/from_i64/parse_i64 |
 | `io` | `io/mod.agr` | stable | stdout/stderr line and label helpers |
 | `math` | `math/mod.agr` | stable | `gcd_u64`, `lcm_u64`, `clamp_i64`, `isqrt_u64`, seedable `Rng` |
@@ -96,6 +97,17 @@ and failures trap `R0013`; invalid indices/slots trap `R0010`.
   `set_insert[T](&mut Set[T], T) -> bool` (false if present),
   `set_remove[T](&mut Set[T], T) -> bool`, `set_len`, `set_clear`,
   `set_free`, and `set_find_index`.
+* `collections::lockfree` (§10.11): `LfStack` (`lf_stack_new() -> LfStack`,
+  `lf_stack_push(&LfStack, i64)`, `lf_stack_pop(&LfStack) -> Option[i64]`,
+  `lf_stack_destroy(&mut LfStack)`) and `LfQueue` (`lf_queue_new() ->
+  LfQueue`, `lf_queue_push(&LfQueue, i64)`, `lf_queue_pop(&LfQueue) ->
+  Option[i64]`, `lf_queue_destroy(&mut LfQueue)`). Nodes are raw-allocated
+  immutable `i64` words linked with pointer-level seq_cst atomics;
+  popped nodes remain in a retirement list until quiescent destroy (no ABA).
+  `LfStack`/`LfQueue` declare explicit `impl Send`/`impl Share` so scoped
+  borrows can share a handle with workers. The module's eight raw-node sites
+  carry inline `unchecked` invariant annotations and are reported by
+  `lang audit`; no unsafe operation is hidden outside those sites.
 
 ## §18.4 Text, math, I/O, OS, and testing APIs
 

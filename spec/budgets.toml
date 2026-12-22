@@ -309,6 +309,33 @@
 #     surface (bytecode version 9 adds select/scope opcodes and a spawn async
 #     flag; runtime ABI 6 adds generic payload/select/scope/task/wait/wake
 #     entry points).
+#
+# Concurrency advanced slice update justification (compiler-frontend,
+# type-system, spec-and-grammar, diagnostics-and-errors, native-codegen,
+# runtime-and-ffi, concurrency-model, simplicity-guard):
+#   - No new reserved keywords or grammar productions: `impl !Trait` extends
+#     `impl_decl` in place and `@thread_local` extends `attribute` with an
+#     optional argument; keyword count stays 51 and production count stays 101
+#     (with the generic-constraints additions above).
+#   - +19 builtin functions (clock/timer wheel queries, cancellation-aware
+#     timer wait, task_await_timeout, raw allocation/free, pointer address
+#     round-trip, pointer-level atomic load/store/cas/add, and per-thread
+#     allocator setup/reset/active/count/bytes) => 82 (budget 82).
+#   - +3 compile diagnostics (`E0439` invalid Send/Share trait implementation,
+#     `E0440` conflicting Send/Share implementation, `E0441` invalid
+#     thread-local declaration) => 97 (budget 97) with the generic-constraints
+#     codes above; raw allocation/pointer builtins outside `unchecked` reuse
+#     E0368 and Send/Share bound failures reuse E0332/E0363.
+#   - Adds accepted feature rows concurrency.send_share_markers,
+#     concurrency.thread_local, concurrency.stackful_timers,
+#     concurrency.raw_lockfree, and diag.E0439–E0441; narrows
+#     deferred.concurrency_advanced to forced preemption of pure-compute task
+#     loops and distributed/remote task surfaces.
+#   - No new runtime trap codes (raw allocation failure reuses R0013, null
+#     pointer operations reuse R0014), no new lint warnings, and no prelude
+#     items; stdlib gains `collections::lockfree` with eight annotated
+#     `unchecked` sites, bytecode stays v9 (the `BC_GLOBAL_TLS` global flag is
+#     additive), and runtime ABI bumps to 7 for the additive entry points.
 
 # Generic constraints completion slice update justification
 # (language-blueprint, type-system, spec-and-grammar, diagnostics-and-errors,
@@ -324,7 +351,8 @@
 #     binding, `E0420` invalid associated type projection, `E0421` invalid
 #     generic trait declaration/argument, `E0422` invalid higher-kinded type
 #     parameter/application, `E0423` duplicate/conflicting inherent method,
-#     `E0424` invalid inherent implementation/method) => 94 (budget 94);
+#     `E0424` invalid inherent implementation/method) => 94 before the
+#     concurrency-advanced additions (final merged 97; budget 97);
 #     duplicate/arity/visibility/recursive diagnostics reuse E0302/E0304/
 #     E0342/E0362/E0363/E0364/E0365/E0366/E0367/E0371/E0401-E0408.
 #   - no new bytecode opcode or version bump; the existing type table carries
@@ -348,8 +376,8 @@
 schema = 1
 max_keywords = 51
 max_grammar_productions = 101
-max_builtin_functions = 63
-max_compile_diagnostics = 94
+max_builtin_functions = 82
+max_compile_diagnostics = 97
 max_runtime_traps = 16
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,

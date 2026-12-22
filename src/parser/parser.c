@@ -4006,6 +4006,7 @@ static ImplDecl *parse_impl(Parser *p) {
     TypeRef *trait_args = NULL;
     size_t ntrait_args = 0;
     bool is_inherent = false;
+    const Token *bang_tok = NULL;
     TypeRef target;
     AssocTypeBinding bindings[16];
     size_t nbindings = 0;
@@ -4014,6 +4015,9 @@ static ImplDecl *parse_impl(Parser *p) {
     ImplDecl *id;
     if (!parse_generic_param_decl(p, &gparams, &ngparams)) {
         return NULL;
+    }
+    if (peek(p)->kind == TK_BANG) {
+        bang_tok = advance(p);
     }
     if (impl_has_trait_head(p)) {
         trait_tok = peek(p);
@@ -4103,6 +4107,11 @@ static ImplDecl *parse_impl(Parser *p) {
     id->trait_args = trait_args;
     id->ntrait_args = ntrait_args;
     id->is_inherent = is_inherent;
+    id->is_negative = bang_tok != NULL;
+    id->bang_offset = bang_tok != NULL
+                          ? bang_tok->span.offset
+                          : (trait_tok != NULL ? trait_tok->span.offset
+                                               : kw->span.offset);
     id->kw_offset = kw->span.offset;
     id->kw_len = kw->span.len;
     id->span.offset = kw->span.offset;
@@ -4174,6 +4183,25 @@ bool parse_program_into(const SourceFile *src, const TokenList *tokens,
                 return false;
             }
             an = advance(&p);
+            if (an->span.len == 12u &&
+                memcmp(p.src->data + (an->span.offset - p.base),
+                       "thread_local", 12) == 0) {
+                GlobalDecl *gd;
+                if (peek(&p)->kind != TK_KW_GLOBAL) {
+                    fail(&p, E0441, at->span.offset,
+                         "@thread_local applies only to global declarations");
+                    return false;
+                }
+                gd = parse_global_decl(&p);
+                if (gd == NULL) {
+                    return false;
+                }
+                gd->thread_local = true;
+                gd->is_pub = is_pub;
+                program_push_global(&p, prog, gd);
+                program_push_item(&p, prog, TOP_GLOBAL, gd);
+                continue;
+            }
             if (!(an->span.len == 4u &&
                   memcmp(p.src->data + (an->span.offset - p.base),
                          "repr", 4) == 0)) {

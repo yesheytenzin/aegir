@@ -111,7 +111,7 @@ declarations with the same name in the type namespace collide with `E0302`).
 
 ## §03.2 Built-in function signatures
 
-Sixty-three builtin functions are predeclared in the function namespace
+Eighty-two builtin functions are predeclared in the function namespace
 (§06.6):
 
 | Name | Parameters | Return |
@@ -157,7 +157,26 @@ Sixty-three builtin functions are predeclared in the function namespace
 | `task_cancelled` | none | `bool` |
 | `task_sleep_ms` | `i64` | `bool` |
 | `task_set_workers` | `i32` | `void` |
-| `thread_yield` | none | `void` |
+| `thread_yield` | none | `void` (cooperative task yield inside async tasks) |
+| `clock_now_ms` | none | `i64` (monotonic milliseconds since process start) |
+| `timer_after` | `i64` ms | `i64` absolute monotonic deadline (saturating; `ms <= 0` is now) |
+| `timer_expired` | `i64` deadline | `bool` |
+| `timer_remaining_ms` | `i64` deadline | `i64` (clamped to `>= 0`) |
+| `timer_wait` | `i64` deadline | `bool` (cancellable sleep until deadline; false if the calling task is cancelled) |
+| `task_await_timeout` | `&mut Thread`, `i64` ms | `bool` (true when task done within timeout; cancellation-aware) |
+| `raw_alloc` | `i64` bytes (unchecked only) | `*mut i64` zeroed raw allocation |
+| `raw_free` | `*mut i64` (unchecked only) | `void` (null is a no-op; invalid pointer traps `R0000`) |
+| `ptr_addr` | `*mut i64` (unchecked only) | `u64` (null is 0) |
+| `ptr_from_addr` | `u64` (unchecked only) | `*mut i64` (0 is null) |
+| `ptr_atomic_load` | `*mut i64` (unchecked only) | `i64` (seq_cst) |
+| `ptr_atomic_store` | `*mut i64`, `i64` (unchecked only) | `void` (seq_cst) |
+| `ptr_atomic_cas` | `*mut i64`, `i64` expected, `i64` desired (unchecked only) | `i64` observed value (seq_cst) |
+| `ptr_atomic_add` | `*mut i64`, `i64` delta (unchecked only) | `i64` previous value (seq_cst, wrapping) |
+| `thread_alloc_setup` | none | `void` (install/enable counted per-thread allocator, reset counters) |
+| `thread_alloc_reset` | none | `void` (uninstall hooks, zero counters) |
+| `thread_alloc_active` | none | `bool` |
+| `thread_alloc_count` | none | `i64` (successful routed allocations on this thread) |
+| `thread_alloc_bytes` | none | `i64` (requested bytes routed on this thread) |
 | `str_len` | `str` | `i64` |
 | `str_byte` | `str`, `i64` | `i32` |
 | `str_slice` | `str`, `i64`, `i64` | `str` |
@@ -940,16 +959,31 @@ Exact positions and messages are normative in `spec/diagnostics.md`.
   may be used as a local, parameter, or return type (not a struct field/enum
   payload, `E0343`), is consumed by `join`/`detach`, cannot be copied, cannot
   be discarded as an expression statement (`E0331`), and is not Send.
-* **Send/Share rules:** Send types are `bool`, integers, `f32`/`f64`, `str`,
-  `chan[T]`, `mutex[T]`, `atomic[T]`, arrays of Send elements, and
-  structs/enums whose
-  fields/payloads are recursively Send (coinductive for recursive aggregate
-  cycles: a recursive aggregate is Send iff every field/payload reachable in
-  its cycle is Send, so `List`/`Node` with only scalar/`str` payloads are
-  Send while a recursive aggregate containing `buf`, `Thread`, or a reference
-  is not). `Thread`, `buf`, and reference types
-  `&T`/`&mut T` are not Send. `chan`/`chan[T]`, `mutex`/`mutex[T]`, and
-  `atomic`/`atomic[T]` are Share; mutable module `global` cells (§06.14) are safe to
+* **Send/Share rules:** `Send` and `Share` are built-in marker traits
+  predeclared in the trait namespace (usable in generic bounds such as
+  `T: Send` or `T: Share+Send`, with `Share` implying `Send`). Send types are
+  `bool`, integers, `f32`/`f64`, `str`, `chan[T]`, `mutex[T]`, `atomic[T]`,
+  arrays of Send elements, and structs/enums whose fields/payloads are
+  recursively Send (coinductive for recursive aggregate cycles: a recursive
+  aggregate is Send iff every field/payload reachable in its cycle is Send, so
+  `List`/`Node` with only scalar/`str` payloads are Send while a recursive
+  aggregate containing `buf`, `Thread`, or a reference is not). `Thread`,
+  `buf`, references `&T`/`&mut T`, slices, and raw pointers `*T`/`*mut T` are
+  not Send (raw pointers are also not Share; a struct containing operators on
+  raw pointers remains move-only/Copy-field rules unchanged and must opt in via
+  an explicit marker impl). A named struct/enum may opt out with an empty
+  negative impl `impl !Send for T {}` or `impl !Share for T {}` (negative
+  impls are only valid for Send/Share), or opt in with `impl Send for T {}` /
+  `impl Share for T {}`; positive impls must be well-formed: no methods,
+  declared struct/enum target, and the target's fields/payloads may not
+  transitively contain references, slices, `buf`, or `Thread` (raw pointers are
+  permitted for lock-free node handles; nested explicit negative impls reject
+  the opt-in); generic positive impls require the matching Send/Share bound on
+  their type parameters (`E0439`). Overlapping/duplicate or positive/negative
+  conflicting marker impls are `E0440` at the second trait name. `Share`
+  implies `Send`; a type opted out of `Send` is not Share. `chan`/`chan[T]`,
+  `mutex`/`mutex[T]`, and `atomic`/`atomic[T]` are Share; mutable module
+  `global` cells (§06.14) are safe to
   access from any thread: scalar atoms (`bool`/integers/`f32`/`f64`) use
   sequentially consistent loads/stores, non-scalar values copy under a
   process-wide runtime lock (compound/field steps are not atomic RMW), and
@@ -1425,12 +1459,21 @@ methods, explicit implementations, and bounds (§06.16):
   `f[Arg]`, generic implementation instantiation, or method type argument
   `x.m[Arg]` — each type argument must satisfy every bound of the corresponding
   parameter, checked recursively through supertraits and generic trait
-  arguments. Bound resolution deeper than 64 or a recursive constraint cycle
+  arguments. A missing implementation reports `E0363` at the offending type
+  argument start token (or at the instantiation site when no argument token
+  exists). Bound resolution deeper than 64 or a recursive constraint cycle
   reports `E0367`. Generic implementation bounds are checked when the
   implementation is matched (`impl[T: Show] Show for Box[T]` requires
   `T: Show`); their bodies and method signatures are typechecked once per
   concrete instance like generic functions, with diagnostics against the
   originating template span.
+* **Built-in Send/Share marker traits.** `Send` and `Share` are predeclared
+  built-in marker traits (no user declaration is required; user traits and
+  types may not reuse the names, `E0302`) and follow the §03.13 opt-in/opt-out
+  and generic-bound rules. Empty `impl Send for T {}` / `impl Share for T {}`
+  and `impl !Send for T {}` / `impl !Share for T {}` declarations participate
+  in coherence checks with `E0439`/`E0440`; negative impls for any other trait
+  are `E0366`.
 * **Static dispatch and move rules.** A method call `receiver.method(args)`
   resolves inherent implementations first, then the unique applicable trait
   implementation for the receiver's concrete resolved type (§04.23); there are
@@ -1575,6 +1618,17 @@ methods, explicit implementations, and bounds (§06.16):
   by `n` elements (`n * sizeof(T)` bytes) with checked offset arithmetic
   (overflow traps `R0002`); null `p` traps `R0014`. No pointer-pointer
   subtraction or pointer comparisons/ordering are defined (`E0314`).
+* **Raw allocation, ownership, and pointer-level atomics (unchecked only).**
+  `raw_alloc(bytes)` returns a zero-initialized, naturally aligned allocation
+  tracked for process-lifetime cleanup and reclaimed explicitly by
+  `raw_free(ptr)` (null is a no-op; freeing an invalid/double-freed pointer
+  traps `R0000`; negative/overflowing sizes and allocation failure trap
+  `R0013`). `ptr_addr(p)`/`ptr_from_addr(a)` round-trip pointer addresses as
+  `u64` for opaque storage (0 is null), and `ptr_atomic_load/store/cas/add`
+  perform sequentially consistent 64-bit operations on the word at a
+  `*mut i64` (null traps `R0014`; alignment/validity is the caller's
+  `unchecked` obligation). All of these builtins are `E0368` outside an
+  enclosing `unchecked` block.
 * **Null, alignment, bounds, and UB boundary:** a null pointer dereference or
   null pointer arithmetic deterministically traps `R0014` in VM, reference,
   and native execution. Typed construction preserves natural alignment for

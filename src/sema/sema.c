@@ -105,7 +105,31 @@ const BuiltinSig SEMA_BUILTINS[BI_COUNT] = {
     {"task_cancelled", 14, 0, {{0, false, false}}, TID_BOOL},
     {"task_sleep_ms", 13, 1, {{TID_I64, false, false}}, TID_BOOL},
     {"task_set_workers", 16, 1, {{TID_I32, false, false}}, TID_VOID},
-    {"thread_yield", 12, 0, {{0, false, false}}, TID_VOID}
+    {"thread_yield", 12, 0, {{0, false, false}}, TID_VOID},
+    {"clock_now_ms", 12, 0, {{0, false, false}}, TID_I64},
+    {"timer_after", 11, 1, {{TID_I64, false, false}}, TID_I64},
+    {"timer_expired", 13, 1, {{TID_I64, false, false}}, TID_BOOL},
+    {"timer_remaining_ms", 18, 1, {{TID_I64, false, false}}, TID_I64},
+    {"timer_wait", 10, 1, {{TID_I64, false, false}}, TID_BOOL},
+    {"task_await_timeout", 18, 2, {{TID_THREAD, true, true},
+                                   {TID_I64, false, false}}, TID_BOOL},
+    {"raw_alloc", 9, 1, {{TID_I64, false, false}}, TID_I64},
+    {"raw_free", 8, 1, {{TID_I64, false, false}}, TID_VOID},
+    {"ptr_addr", 8, 1, {{TID_I64, false, false}}, TID_U64},
+    {"ptr_from_addr", 13, 1, {{TID_U64, false, false}}, TID_I64},
+    {"ptr_atomic_load", 15, 1, {{TID_I64, false, false}}, TID_I64},
+    {"ptr_atomic_store", 16, 2, {{TID_I64, false, false},
+                                 {TID_I64, false, false}}, TID_VOID},
+    {"ptr_atomic_cas", 14, 3, {{TID_I64, false, false},
+                               {TID_I64, false, false},
+                               {TID_I64, false, false}}, TID_I64},
+    {"ptr_atomic_add", 14, 2, {{TID_I64, false, false},
+                               {TID_I64, false, false}}, TID_I64},
+    {"thread_alloc_setup", 18, 0, {{0, false, false}}, TID_VOID},
+    {"thread_alloc_reset", 18, 0, {{0, false, false}}, TID_VOID},
+    {"thread_alloc_active", 19, 0, {{0, false, false}}, TID_BOOL},
+    {"thread_alloc_count", 18, 0, {{0, false, false}}, TID_I64},
+    {"thread_alloc_bytes", 18, 0, {{0, false, false}}, TID_I64}
 };
 
 #define SEMA_MAX_SCOPES 260u
@@ -241,6 +265,8 @@ typedef struct Sema {
     TraitDecl *cur_trait;
     ImplDecl *cur_impl;
     size_t assoc_depth;
+    TraitDecl *builtin_send;
+    TraitDecl *builtin_share;
     InstMap struct_insts;
     InstMap enum_insts;
     InstMap func_insts;
@@ -629,71 +655,178 @@ static bool sema_defer_check_ref(Sema *s, uint32_t slot, TypeId ty,
     return false;
 }
 
+static TraitDecl *trait_lookup_name(const Sema *s, Ident name);
+static bool match_impl_target_concrete(const Sema *s, const ImplDecl *impl,
+                                       TypeId ty, TypeId *bindings);
+static bool type_is_send_id(const Sema *s, TypeId id);
+static bool type_is_share_id(const Sema *s, TypeId id);
+
+static bool marker_name_is(Ident name, const char *lit, size_t len) {
+    return name.len == len && memcmp(name.data, lit, len) == 0;
+}
+
+static bool marker_impl_matches(const Sema *s, const ImplDecl *impl,
+                                TypeId ty, bool *out_pos, bool *out_neg) {
+    size_t i;
+    TypeId bindings[AEGIR_MAX_GENERIC_PARAMS];
+    *out_pos = false;
+    *out_neg = false;
+    if (!(marker_name_is(impl->trait_name, "Send", 4) ||
+          marker_name_is(impl->trait_name, "Share", 5))) {
+        return false;
+    }
+    if (!match_impl_target_concrete(s, impl, ty, bindings)) {
+        return false;
+    }
+    for (i = 0; i < impl->ntype_params; i++) {
+        GenericParamDecl *gp = &impl->type_params[i];
+        size_t bi;
+        for (bi = 0; bi < gp->nbounds; bi++) {
+            const TraitDecl *have;
+            bool is_send = marker_name_is(gp->bounds[bi].name, "Send", 4);
+            bool is_share = marker_name_is(gp->bounds[bi].name, "Share", 5);
+            if (!is_send && !is_share) {
+                return false;
+            }
+            have = (const TraitDecl *)trait_lookup_name(s,
+                                                        gp->bounds[bi].name);
+            if (have == NULL) {
+                return false;
+            }
+            if (is_share) {
+                if (!type_is_share_id(s, bindings[i])) {
+                    return false;
+                }
+            } else if (!type_is_send_id(s, bindings[i])) {
+                return false;
+            }
+        }
+    }
+    if (impl->is_negative) {
+        *out_neg = true;
+    } else {
+        *out_pos = true;
+    }
+    return true;
+}
+
+static bool marker_explicit_state(const Sema *s, TypeId ty, bool want_share,
+                                  bool *out_pos, bool *out_neg) {
+    size_t i;
+    *out_pos = false;
+    *out_neg = false;
+    if (s == NULL || s->prog == NULL) {
+        return false;
+    }
+    for (i = 0; i < s->prog->nimpls; i++) {
+        ImplDecl *impl = s->prog->impls[i];
+        bool pos = false;
+        bool neg = false;
+        bool is_share_trait;
+        if (!marker_impl_matches(s, impl, ty, &pos, &neg)) {
+            continue;
+        }
+        is_share_trait = marker_name_is(impl->trait_name, "Share", 5);
+        if (neg) {
+            if (!is_share_trait || want_share) {
+                *out_neg = true;
+            }
+        } else if (pos) {
+            if (!is_share_trait || want_share) {
+                *out_pos = true;
+            }
+        }
+    }
+    return *out_pos || *out_neg;
+}
+
 static bool type_is_send_id_depth(const Sema *s, TypeId id,
-                                   uint8_t *visiting) {
+                                  uint8_t *visiting, size_t depth) {
     TypeKind k;
     size_t i;
-    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+    bool pos = false;
+    bool neg = false;
+    if (depth > 128u || id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
         return false;
+    }
+    if (visiting[id] == 1u) {
+        return true;
+    }
+    if (visiting[id] == 2u) {
+        return true;
+    }
+    if (visiting[id] == 3u) {
+        return false;
+    }
+    visiting[id] = 1u;
+    (void)marker_explicit_state(s, id, false, &pos, &neg);
+    if (neg) {
+        visiting[id] = 3u;
+        return false;
+    }
+    if (pos) {
+        visiting[id] = 2u;
+        return true;
     }
     k = type_kind(s, id);
     if (k == TY_THREAD || k == TY_REF_SHARED || k == TY_REF_MUT ||
-        k == TY_SLICE_SHARED || k == TY_SLICE_MUT ||
-        k == TY_PTR || k == TY_PTR_MUT ||
-        k == TY_VOID || k == TY_BUF) {
+        k == TY_VOID || k == TY_BUF || k == TY_SLICE_SHARED ||
+        k == TY_SLICE_MUT || k == TY_PTR || k == TY_PTR_MUT) {
+        visiting[id] = 3u;
         return false;
     }
     if (k == TY_ARRAY) {
-        return type_is_send_id_depth(s, type_def(s, id)->base, visiting);
+        bool ok = type_is_send_id_depth(s, type_def(s, id)->base, visiting,
+                                        depth + 1u);
+        visiting[id] = ok ? 2u : 3u;
+        return ok;
     }
     if (k == TY_STRUCT) {
         const StructDecl *sd = type_def(s, id)->st;
         if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL)) {
+            visiting[id] = 3u;
             return false;
         }
-        if (visiting[id] != 0u) {
-            return true;
-        }
-        visiting[id] = 1u;
         for (i = 0; i < sd->nfields; i++) {
             if (!type_is_send_id_depth(s, sd->fields[i].type.resolved,
-                                       visiting)) {
-                visiting[id] = 0u;
+                                       visiting, depth + 1u)) {
+                visiting[id] = 3u;
                 return false;
             }
         }
-        visiting[id] = 0u;
+        visiting[id] = 2u;
         return true;
     }
     if (k == TY_ENUM) {
         const EnumDecl *ed = type_def(s, id)->en;
         if (ed == NULL || (ed->nvariants > 0 && ed->variants == NULL)) {
+            visiting[id] = 3u;
             return false;
         }
-        if (visiting[id] != 0u) {
-            return true;
-        }
-        visiting[id] = 1u;
         for (i = 0; i < ed->nvariants; i++) {
             size_t pi;
             if (ed->variants[i].npayload > 0 &&
                 ed->variants[i].payload == NULL) {
-                visiting[id] = 0u;
+                visiting[id] = 3u;
                 return false;
             }
             for (pi = 0; pi < ed->variants[i].npayload; pi++) {
                 if (!type_is_send_id_depth(
-                        s, ed->variants[i].payload[pi].resolved,
-                        visiting)) {
-                    visiting[id] = 0u;
+                        s, ed->variants[i].payload[pi].resolved, visiting,
+                        depth + 1u)) {
+                    visiting[id] = 3u;
                     return false;
                 }
             }
         }
-        visiting[id] = 0u;
+        visiting[id] = 2u;
         return true;
     }
-    return typekind_is_copy_value(k);
+    {
+        bool ok = typekind_is_copy_value(k);
+        visiting[id] = ok ? 2u : 3u;
+        return ok;
+    }
 }
 
 static bool type_is_send_id(const Sema *s, TypeId id) {
@@ -707,7 +840,7 @@ static bool type_is_send_id(const Sema *s, TypeId id) {
     if (visiting == NULL) {
         internal_error_fatal("out of memory checking Send type");
     }
-    ok = type_is_send_id_depth(s, id, visiting);
+    ok = type_is_send_id_depth(s, id, visiting, 0);
     free(visiting);
     return ok;
 }
@@ -794,68 +927,92 @@ static bool type_contains_mut_ref(const Sema *s, TypeId id) {
 }
 
 static bool type_is_share_id_depth(const Sema *s, TypeId id,
-                                   uint8_t *visiting) {
+                                   uint8_t *visiting, size_t depth) {
     TypeKind k;
     size_t i;
-    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+    bool pos = false;
+    bool neg = false;
+    if (depth > 128u || id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
         return false;
+    }
+    if (visiting[id] == 1u) {
+        return true;
+    }
+    if (visiting[id] == 2u) {
+        return true;
+    }
+    if (visiting[id] == 3u) {
+        return false;
+    }
+    visiting[id] = 1u;
+    (void)marker_explicit_state(s, id, true, &pos, &neg);
+    if (neg) {
+        visiting[id] = 3u;
+        return false;
+    }
+    if (pos) {
+        visiting[id] = 2u;
+        return true;
     }
     k = type_kind(s, id);
     if (k == TY_THREAD || k == TY_REF_SHARED || k == TY_REF_MUT ||
-        k == TY_VOID || k == TY_BUF) {
+        k == TY_VOID || k == TY_BUF || k == TY_SLICE_SHARED ||
+        k == TY_SLICE_MUT || k == TY_PTR || k == TY_PTR_MUT) {
+        visiting[id] = 3u;
         return false;
     }
     if (k == TY_ARRAY) {
-        return type_is_share_id_depth(s, type_def(s, id)->base, visiting);
+        bool ok = type_is_share_id_depth(s, type_def(s, id)->base, visiting,
+                                         depth + 1u);
+        visiting[id] = ok ? 2u : 3u;
+        return ok;
     }
     if (k == TY_STRUCT) {
         const StructDecl *sd = type_def(s, id)->st;
         if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL)) {
+            visiting[id] = 3u;
             return false;
         }
-        if (visiting[id] != 0u) {
-            return true;
-        }
-        visiting[id] = 1u;
         for (i = 0; i < sd->nfields; i++) {
             if (!type_is_share_id_depth(s, sd->fields[i].type.resolved,
-                                        visiting)) {
-                visiting[id] = 0u;
+                                        visiting, depth + 1u)) {
+                visiting[id] = 3u;
                 return false;
             }
         }
-        visiting[id] = 0u;
+        visiting[id] = 2u;
         return true;
     }
     if (k == TY_ENUM) {
         const EnumDecl *ed = type_def(s, id)->en;
         if (ed == NULL || (ed->nvariants > 0 && ed->variants == NULL)) {
+            visiting[id] = 3u;
             return false;
         }
-        if (visiting[id] != 0u) {
-            return true;
-        }
-        visiting[id] = 1u;
         for (i = 0; i < ed->nvariants; i++) {
             size_t pi;
             if (ed->variants[i].npayload > 0 &&
                 ed->variants[i].payload == NULL) {
-                visiting[id] = 0u;
+                visiting[id] = 3u;
                 return false;
             }
             for (pi = 0; pi < ed->variants[i].npayload; pi++) {
                 if (!type_is_share_id_depth(
-                        s, ed->variants[i].payload[pi].resolved,
-                        visiting)) {
-                    visiting[id] = 0u;
+                        s, ed->variants[i].payload[pi].resolved, visiting,
+                        depth + 1u)) {
+                    visiting[id] = 3u;
                     return false;
                 }
             }
         }
-        visiting[id] = 0u;
+        visiting[id] = 2u;
         return true;
     }
-    return typekind_is_copy_value(k);
+    {
+        bool ok = typekind_is_copy_value(k);
+        visiting[id] = ok ? 2u : 3u;
+        return ok;
+    }
 }
 
 static bool type_is_share_id(const Sema *s, TypeId id) {
@@ -869,7 +1026,7 @@ static bool type_is_share_id(const Sema *s, TypeId id) {
     if (visiting == NULL) {
         internal_error_fatal("out of memory checking Share type");
     }
-    ok = type_is_share_id_depth(s, id, visiting);
+    ok = type_is_share_id_depth(s, id, visiting, 0);
     free(visiting);
     return ok;
 }
@@ -2808,8 +2965,10 @@ static bool impl_targets_overlap(Sema *s, ImplDecl *a, ImplDecl *b) {
     return true;
 }
 
-static bool match_target_tr(Sema *s, ImplDecl *impl, const TypeRef *tr,
-                            TypeId ty, TypeId *bindings) {
+/* Match one impl target TypeRef shape against a concrete TypeId, binding the
+ * impl's type parameters. Returns false on structural mismatch. */
+static bool match_target_tr(const Sema *s, const ImplDecl *impl,
+                            const TypeRef *tr, TypeId ty, TypeId *bindings) {
     size_t i;
     if ((size_t)ty >= s->prog->ntypes) {
         return false;
@@ -2926,8 +3085,8 @@ static bool match_target_tr(Sema *s, ImplDecl *impl, const TypeRef *tr,
     return ty == (TypeId)tr->builtin;
 }
 
-static bool match_impl_target_concrete(Sema *s, ImplDecl *impl, TypeId ty,
-                                       TypeId *bindings) {
+static bool match_impl_target_concrete(const Sema *s, const ImplDecl *impl,
+                                       TypeId ty, TypeId *bindings) {
     size_t i;
     for (i = 0; i < impl->ntype_params; i++) {
         bindings[i] = TID_INVALID;
@@ -3084,6 +3243,15 @@ static bool require_trait_impl_ex(Sema *s, TypeId ty, Ident trait_name,
                      "wrong number of trait arguments");
         }
         return false;
+    }
+    if (td == s->builtin_send || td == s->builtin_share) {
+        bool marker_ok = td == s->builtin_send ? type_is_send_id(s, ty)
+                                               : type_is_share_id(s, ty);
+        if (!marker_ok && emit) {
+            diag_set(s->diag, E0363, off,
+                     "type does not implement required trait");
+        }
+        return marker_ok;
     }
     for (i = 0; i < ts->depth; i++) {
         if (ts->stack[i].type == ty &&
@@ -7223,6 +7391,74 @@ static int synth_handle_builtin(Sema *s, Expr *e, SType *out) {
         return -1;
     }
     switch (bid) {
+    case BI_RAW_ALLOC:
+    case BI_RAW_FREE:
+    case BI_PTR_ADDR:
+    case BI_PTR_FROM_ADDR:
+    case BI_PTR_ATOMIC_LOAD:
+    case BI_PTR_ATOMIC_STORE:
+    case BI_PTR_ATOMIC_CAS:
+    case BI_PTR_ATOMIC_ADD: {
+        TypeId ptr_ty = intern_ptr(s, TID_I64, true);
+        size_t wantn = 0;
+        if (e->u.call.ntype_args > 0) {
+            diag_set(s->diag, E0342, e->u.call.callee.offset,
+                     "function is not generic");
+            return 0;
+        }
+        if (s->unchecked_depth == 0) {
+            diag_set(s->diag, E0368, e->u.call.callee.offset,
+                     "raw memory operation requires an unchecked block");
+            return 0;
+        }
+        switch (bid) {
+        case BI_RAW_ALLOC: wantn = 1; ret = ptr_ty; break;
+        case BI_RAW_FREE: wantn = 1; ret = TID_VOID; break;
+        case BI_PTR_ADDR: wantn = 1; ret = TID_U64; break;
+        case BI_PTR_FROM_ADDR: wantn = 1; ret = ptr_ty; break;
+        case BI_PTR_ATOMIC_LOAD: wantn = 1; ret = TID_I64; break;
+        case BI_PTR_ATOMIC_STORE: wantn = 2; ret = TID_VOID; break;
+        case BI_PTR_ATOMIC_CAS: wantn = 3; ret = TID_I64; break;
+        default: wantn = 2; ret = TID_I64; break;
+        }
+        if (e->u.call.nargs != wantn) {
+            diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+            return 0;
+        }
+        if (bid == BI_RAW_ALLOC) {
+            if (!check_expr(s, e->u.call.args[0], TID_I64, E0306, SIZE_MAX)) {
+                return 0;
+            }
+        } else if (bid == BI_PTR_FROM_ADDR) {
+            if (!check_expr(s, e->u.call.args[0], TID_U64, E0306, SIZE_MAX)) {
+                return 0;
+            }
+        } else {
+            SType at;
+            if (!synth(s, e->u.call.args[0], &at)) {
+                return 0;
+            }
+            if (at.kind != SK_REAL || at.type != ptr_ty) {
+                diag_set(s->diag, E0306, e->u.call.args[0]->span.offset,
+                         "argument must be a *mut i64 raw pointer");
+                return 0;
+            }
+            set_real(e->u.call.args[0], at.type);
+            if (wantn == 2 &&
+                !check_expr(s, e->u.call.args[1], TID_I64, E0306, SIZE_MAX)) {
+                return 0;
+            }
+            if (wantn == 3 &&
+                (!check_expr(s, e->u.call.args[1], TID_I64, E0306, SIZE_MAX) ||
+                 !check_expr(s, e->u.call.args[2], TID_I64, E0306, SIZE_MAX))) {
+                return 0;
+            }
+        }
+        if (!finish_generic_builtin(s, e, bid, ptr_ty, 0, ret, out)) {
+            return 0;
+        }
+        return 1;
+    }
     case BI_CHAN_CREATE:
     case BI_MUTEX_CREATE:
     case BI_ATOMIC_CREATE: {
@@ -13236,6 +13472,253 @@ static bool validate_impl_assoc_bindings(Sema *s, ImplDecl *impl) {
     return true;
 }
 
+static bool marker_positive_typeid_ok(const Sema *s, TypeId id,
+                                      bool want_share, uint8_t *visiting,
+                                      size_t depth, bool check_explicit) {
+    TypeKind k;
+    size_t i;
+    bool pos = false;
+    bool neg = false;
+    if (depth > 64u || id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    if (visiting[id] != 0u) {
+        return true;
+    }
+    visiting[id] = 1u;
+    if (check_explicit) {
+        (void)marker_explicit_state(s, id, want_share, &pos, &neg);
+        if (neg) {
+            visiting[id] = 0u;
+            return false;
+        }
+        if (pos) {
+            visiting[id] = 0u;
+            return true;
+        }
+    }
+    k = type_kind(s, id);
+    if (k == TY_REF_SHARED || k == TY_REF_MUT || k == TY_SLICE_SHARED ||
+        k == TY_SLICE_MUT || k == TY_BUF || k == TY_THREAD ||
+        k == TY_VOID) {
+        visiting[id] = 0u;
+        return false;
+    }
+    if (k == TY_PTR || k == TY_PTR_MUT) {
+        visiting[id] = 0u;
+        return true;
+    }
+    if (k == TY_ARRAY) {
+        bool ok = marker_positive_typeid_ok(s, type_def(s, id)->base,
+                                            want_share, visiting, depth + 1u,
+                                            true);
+        visiting[id] = 0u;
+        return ok;
+    }
+    if (k == TY_STRUCT) {
+        const StructDecl *sd = type_def(s, id)->st;
+        if (sd == NULL) {
+            visiting[id] = 0u;
+            return false;
+        }
+        for (i = 0; i < sd->nfields; i++) {
+            if (!marker_positive_typeid_ok(s, sd->fields[i].type.resolved,
+                                           want_share, visiting, depth + 1u,
+                                           true)) {
+                visiting[id] = 0u;
+                return false;
+            }
+        }
+        visiting[id] = 0u;
+        return true;
+    }
+    if (k == TY_ENUM) {
+        const EnumDecl *ed = type_def(s, id)->en;
+        if (ed == NULL) {
+            visiting[id] = 0u;
+            return false;
+        }
+        for (i = 0; i < ed->nvariants; i++) {
+            size_t pi;
+            for (pi = 0; pi < ed->variants[i].npayload; pi++) {
+                if (!marker_positive_typeid_ok(
+                        s, ed->variants[i].payload[pi].resolved,
+                        want_share, visiting, depth + 1u, true)) {
+                    visiting[id] = 0u;
+                    return false;
+                }
+            }
+        }
+        visiting[id] = 0u;
+        return true;
+    }
+    visiting[id] = 0u;
+    return typekind_is_copy_value(k);
+}
+
+typedef struct MSub {
+    Ident name;
+    const TypeRef *tr;
+} MSub;
+
+static bool marker_scan_typeref(const Sema *s, const TypeRef *tr,
+                                const MSub *env, size_t nenv,
+                                GenericParamDecl *impl_params,
+                                size_t nimpl_params, bool want_share,
+                                size_t depth) {
+    size_t i;
+    if (depth > 48u) {
+        return false;
+    }
+    if (tr->is_ref || tr->is_slice) {
+        return false;
+    }
+    if (tr->is_ptr) {
+        return true;
+    }
+    if (tr->is_array) {
+        TypeRef base = *tr;
+        base.is_array = false;
+        base.array_len = 0;
+        return marker_scan_typeref(s, &base, env, nenv, impl_params,
+                                   nimpl_params, want_share, depth + 1u);
+    }
+    if (tr->is_fn) {
+        return false;
+    }
+    if (!tr->is_named) {
+        return tr->builtin != TY_VOID;
+    }
+    for (i = 0; i < nenv; i++) {
+        if (ident_eq(env[i].name, tr->name)) {
+            if (env[i].tr == tr) {
+                return true;
+            }
+            return marker_scan_typeref(s, env[i].tr, env, nenv, impl_params,
+                                       nimpl_params, want_share, depth + 1u);
+        }
+    }
+    if (generic_param_index(impl_params, nimpl_params, tr->name) >= 0) {
+        return true;
+    }
+    if (ident_eq_cstr(tr->name, "Thread", 6) ||
+        ident_eq_cstr(tr->name, "buf", 3)) {
+        return false;
+    }
+    {
+        StructDecl *sd = NULL;
+        EnumDecl *ed = NULL;
+        bool is_struct = false;
+        if (!type_decl_lookup(s, tr->name, &sd, &ed, &is_struct)) {
+            return false;
+        }
+        if (is_struct) {
+            GenericParamDecl *gps = sd->type_params;
+            size_t ng = sd->ntype_params;
+            MSub next[AEGIR_MAX_GENERIC_PARAMS * 2u];
+            if (depth > 0u && sd->type_id != TID_INVALID) {
+                bool pos = false;
+                bool neg = false;
+                (void)marker_explicit_state(s, sd->type_id, want_share,
+                                            &pos, &neg);
+                if (neg) {
+                    return false;
+                }
+            }
+            size_t nnext = 0;
+            size_t fi;
+            for (fi = 0; fi < nenv &&
+                         nnext < AEGIR_MAX_GENERIC_PARAMS * 2u; fi++) {
+                next[nnext++] = env[fi];
+            }
+            for (fi = 0; fi < ng && fi < tr->ntype_args &&
+                         nnext < AEGIR_MAX_GENERIC_PARAMS * 2u; fi++) {
+                next[nnext].name = gps[fi].name;
+                next[nnext].tr = &tr->type_args[fi];
+                nnext++;
+            }
+            for (fi = 0; fi < sd->nfields; fi++) {
+                if (!marker_scan_typeref(s, &sd->fields[fi].type, next,
+                                         nnext, impl_params, nimpl_params,
+                                         want_share, depth + 1u)) {
+                    return false;
+                }
+            }
+            return true;
+        } else {
+            GenericParamDecl *gps = ed->type_params;
+            size_t ng = ed->ntype_params;
+            MSub next[AEGIR_MAX_GENERIC_PARAMS * 2u];
+            if (depth > 0u && ed->type_id != TID_INVALID) {
+                bool pos = false;
+                bool neg = false;
+                (void)marker_explicit_state(s, ed->type_id, want_share,
+                                            &pos, &neg);
+                if (neg) {
+                    return false;
+                }
+            }
+            size_t nnext = 0;
+            size_t vi;
+            for (vi = 0; vi < nenv &&
+                         nnext < AEGIR_MAX_GENERIC_PARAMS * 2u; vi++) {
+                next[nnext++] = env[vi];
+            }
+            for (vi = 0; vi < ng && vi < tr->ntype_args &&
+                         nnext < AEGIR_MAX_GENERIC_PARAMS * 2u; vi++) {
+                next[nnext].name = gps[vi].name;
+                next[nnext].tr = &tr->type_args[vi];
+                nnext++;
+            }
+            for (vi = 0; vi < ed->nvariants; vi++) {
+                size_t pi;
+                for (pi = 0; pi < ed->variants[vi].npayload; pi++) {
+                    if (!marker_scan_typeref(
+                            s, &ed->variants[vi].payload[pi], next,
+                            nnext, impl_params, nimpl_params, want_share,
+                            depth + 1u)) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+    }
+}
+
+static bool marker_positive_target_ok(Sema *s, ImplDecl *impl, bool want_share,
+                                      size_t off) {
+    size_t i;
+    if (!marker_scan_typeref(s, &impl->target, NULL, 0, impl->type_params,
+                             impl->ntype_params, want_share, 0)) {
+        diag_set(s->diag, E0439, off,
+                 "cannot opt in a type containing references, slices, buf, or Thread");
+        return false;
+    }
+    for (i = 0; i < impl->ntype_params; i++) {
+        GenericParamDecl *gp = &impl->type_params[i];
+        size_t bi;
+        bool bound_ok = false;
+        for (bi = 0; bi < gp->nbounds; bi++) {
+            if (want_share) {
+                if (marker_name_is(gp->bounds[bi].name, "Share", 5)) {
+                    bound_ok = true;
+                }
+            } else if (marker_name_is(gp->bounds[bi].name, "Send", 4) ||
+                       marker_name_is(gp->bounds[bi].name, "Share", 5)) {
+                bound_ok = true;
+            }
+        }
+        if (!bound_ok) {
+            diag_set(s->diag, E0439, gp->name.offset,
+                     "generic Send/Share impl requires a Send/Share type-parameter bound");
+            return false;
+        }
+    }
+    return true;
+}
+
+
 static bool trait_impl_structural_pass(Sema *s) {
     size_t i;
     /* Trait names must be unique and disjoint from user type names. */
@@ -13245,7 +13728,9 @@ static bool trait_impl_structural_pass(Sema *s) {
         sema_set_mod(s, td->name_offset);
         if (ident_eq_cstr(td->name, SEMA_THREAD_TYPE_NAME,
                           sizeof(SEMA_THREAD_TYPE_NAME) - 1u) ||
-            ident_eq_cstr(td->name, "buf", 3)) {
+            ident_eq_cstr(td->name, "buf", 3) ||
+            ident_eq_cstr(td->name, "Send", 4) ||
+            ident_eq_cstr(td->name, "Share", 5)) {
             diag_set(s->diag, E0302, td->name_offset, NULL);
             return false;
         }
@@ -13505,6 +13990,48 @@ static bool trait_impl_structural_pass(Sema *s) {
             s->cur_impl = NULL;
             return false;
         }
+        if (impl->is_negative && td != s->builtin_send &&
+            td != s->builtin_share) {
+            diag_set(s->diag, E0366, impl->trait_offset,
+                     "negative implementations are only supported for Send/Share");
+            return false;
+        }
+        if (td == s->builtin_send || td == s->builtin_share) {
+            bool want_share = td == s->builtin_share;
+            TypeRef *tg = &impl->target;
+            StructDecl *msd = NULL;
+            EnumDecl *med = NULL;
+            bool mis_struct = false;
+            if (impl->nmethods != 0) {
+                diag_set(s->diag, E0439, impl->methods[0]->name_offset,
+                         "Send/Share implementations cannot declare methods");
+                return false;
+            }
+            if (!tg->is_named || tg->is_ref || tg->is_array || tg->is_ptr ||
+                tg->is_fn || ident_eq_cstr(tg->name, "Thread", 6) ||
+                ident_eq_cstr(tg->name, "buf", 3) ||
+                generic_param_index(impl->type_params, impl->ntype_params,
+                                    tg->name) >= 0 ||
+                !type_decl_lookup(s, tg->name, &msd, &med, &mis_struct)) {
+                diag_set(s->diag, E0439, tg->span.offset,
+                         "Send/Share impl target must be a declared struct or enum");
+                return false;
+            }
+            if (!impl->is_negative &&
+                !marker_positive_target_ok(s, impl, want_share,
+                                           impl->trait_offset)) {
+                return false;
+            }
+            for (j = 0; j < i; j++) {
+                ImplDecl *prev = s->prog->impls[j];
+                if (prev->trait == td && impl_targets_overlap(s, prev, impl)) {
+                    diag_set(s->diag, E0440, impl->trait_offset,
+                             "conflicting or overlapping Send/Share implementation");
+                    return false;
+                }
+            }
+            continue;
+        }
         {
             TypeRef *tg = &impl->target;
             if (tg->is_named && !tg->is_ref && !tg->is_array &&
@@ -13690,8 +14217,13 @@ static bool trait_impl_structural_pass(Sema *s) {
             }
             if (!impl->is_inherent && !prev->is_inherent &&
                 prev->trait == td && impl_targets_overlap(s, prev, impl)) {
-                diag_set(s->diag, E0364, impl->trait_offset,
-                         "conflicting or overlapping trait implementation");
+                if (td == s->builtin_send || td == s->builtin_share) {
+                    diag_set(s->diag, E0440, impl->trait_offset,
+                             "conflicting or overlapping Send/Share implementation");
+                } else {
+                    diag_set(s->diag, E0364, impl->trait_offset,
+                             "conflicting or overlapping trait implementation");
+                }
                 s->cur_impl = NULL;
                 return false;
             }
@@ -13729,7 +14261,29 @@ static bool impl_finalize_pass(Sema *s) {
             impl->self_type_id = tid;
             impl->target_resolved = true;
             impl->target.resolved = tid;
-            if (!impl->is_inherent) {
+            if (impl->trait == s->builtin_send ||
+                impl->trait == s->builtin_share) {
+                if (!impl->is_negative) {
+                    bool want_share = impl->trait == s->builtin_share;
+                    uint8_t *visiting = (uint8_t *)calloc(
+                        s->prog->ntypes, sizeof(uint8_t));
+                    bool ok;
+                    if (visiting == NULL) {
+                        internal_error_fatal(
+                            "out of memory validating Send/Share impl");
+                    }
+                    ok = marker_positive_typeid_ok(s, tid, want_share,
+                                                   visiting, 0, false);
+                    free(visiting);
+                    if (!ok) {
+                        diag_set(
+                            s->diag, E0439, impl->trait_offset,
+                            "cannot opt in a type containing references, slices, buf, or Thread");
+                        s->cur_impl = NULL;
+                        return false;
+                    }
+                }
+            } else if (!impl->is_inherent) {
                 TypeId targs[AEGIR_MAX_GENERIC_PARAMS];
                 size_t ti;
                 for (ti = 0; ti < impl->trait->ntype_params; ti++) {
@@ -13764,9 +14318,10 @@ static bool impl_finalize_pass(Sema *s) {
                 }
             }
         } else {
-            if (!validate_impl_target_bounds(s, impl, &impl->target, 0)) {
+            if (impl->trait != s->builtin_send &&
+                impl->trait != s->builtin_share &&
+                !validate_impl_target_bounds(s, impl, &impl->target, 0)) {
                 s->cur_impl = NULL;
-                return false;
             }
         }
         for (mi = 0; mi < impl->nmethods; mi++) {
@@ -13837,7 +14392,9 @@ static bool check_type_decls(Sema *s) {
         sema_set_mod(s, off);
         if (ident_eq_cstr(name, SEMA_THREAD_TYPE_NAME,
                           sizeof(SEMA_THREAD_TYPE_NAME) - 1u) ||
-            ident_eq_cstr(name, "buf", 3)) {
+            ident_eq_cstr(name, "buf", 3) ||
+            ident_eq_cstr(name, "Send", 4) ||
+            ident_eq_cstr(name, "Share", 5)) {
             diag_set(s->diag, E0302, off, NULL);
             return false;
         }
@@ -14582,6 +15139,19 @@ static bool global_type_pass(Sema *s) {
             diag_set(s->diag, E0319, gd->type.span.offset, NULL);
             return false;
         }
+        if (gd->thread_local) {
+            if (k != TY_BOOL && !typekind_is_integer(k)) {
+                diag_set(s->diag, E0441, gd->type.span.offset,
+                         "@thread_local requires a bool or integer scalar type");
+                return false;
+            }
+            if (top_decl_conflict(s, gd->name, gd->name_offset, TD_GLOBAL,
+                                  false)) {
+                diag_set(s->diag, E0302, gd->name_offset, NULL);
+                return false;
+            }
+            continue;
+        }
         if (k == TY_REF_SHARED || k == TY_REF_MUT) {
             TypeId inner = type_def(s, gd->type_id)->base;
             TypeKind ik = type_kind(s, inner);
@@ -14669,6 +15239,11 @@ static bool global_ref_setup(Sema *s) {
                      "reference global target type mismatch");
             return false;
         }
+        if (target->thread_local) {
+            diag_set(s->diag, E0441, op->u.var.name.offset,
+                     "reference globals cannot alias thread-local globals");
+            return false;
+        }
         if (root->u.borrow.is_mut != want_mut) {
             diag_set(s->diag, E0358, root->u.borrow.amp_offset,
                      "reference global mutability mismatch");
@@ -14704,6 +15279,12 @@ static bool global_init_pass(Sema *s) {
         bool use_static = is_scalar_int_bool &&
                           expr_is_const_candidate(s, gd->init) &&
                           !gd->has_ref_target;
+        if (gd->thread_local && !use_static) {
+            diag_set(s->diag, E0441, gd->init != NULL ? gd->init->span.offset
+                                                      : gd->name_offset,
+                     "thread-local global initializer must be a compile-time constant");
+            return false;
+        }
         if (use_static) {
             ConstValue val;
             bool old_mode = s->const_mode;
@@ -14713,7 +15294,7 @@ static bool global_init_pass(Sema *s) {
             bool ok;
             memset(&val, 0, sizeof(val));
             s->const_mode = true;
-            s->const_error = E0358;
+            s->const_error = gd->thread_local ? E0441 : E0358;
             s->const_depth++;
             s->in_global_init = true;
             ok = check_expr(s, gd->init, gd->type_id, E0304, SIZE_MAX) &&
@@ -15237,8 +15818,37 @@ static bool body_pass(Sema *s) {
     return true;
 }
 
+static void sema_make_builtin_traits(Sema *s) {
+    TraitDecl *send = (TraitDecl *)arena_alloc(s->arena, sizeof(TraitDecl));
+    TraitDecl *share = (TraitDecl *)arena_alloc(s->arena, sizeof(TraitDecl));
+    TraitBoundRef *sup;
+    memset(send, 0, sizeof(*send));
+    memset(share, 0, sizeof(*share));
+    send->name.data = "Send";
+    send->name.len = 4u;
+    send->name_offset = 0u;
+    send->index = UINT32_MAX;
+    send->is_pub = true;
+    share->name.data = "Share";
+    share->name.len = 5u;
+    share->name_offset = 0u;
+    share->index = UINT32_MAX;
+    share->is_pub = true;
+    sup = (TraitBoundRef *)arena_alloc(s->arena, sizeof(TraitBoundRef));
+    sup->name.data = "Send";
+    sup->name.len = 4u;
+    sup->offset = 0u;
+    share->supertraits = sup;
+    share->nsupertraits = 1u;
+    s->builtin_send = send;
+    s->builtin_share = share;
+    name_map_insert(s, &s->trait_names, send->name, send);
+    name_map_insert(s, &s->trait_names, share->name, share);
+}
+
 static void sema_build_index(Sema *s) {
     size_t i;
+    sema_make_builtin_traits(s);
     for (i = 0; i < s->prog->ntraits; i++) {
         TraitDecl *td = s->prog->traits[i];
         name_map_insert(s, &s->trait_names, td->name, td);

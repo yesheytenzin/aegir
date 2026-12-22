@@ -114,12 +114,14 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   (`requires`/`ensures`/`invariant`/`decreases`), `for` loop contracts,
   `loop`/`do ... while`/labeled loops, function-scoped `goto`/general statement
   labels, `defer`, concurrency (generic payloads, ordered atomics/fences,
-  `select`, `scope`, `async`/`await` M:N tasks, unchecked wait/wake), value-only
+  `select`, `scope`, `async`/`await` stackful work-stealing tasks and timers,
+  thread-local globals/allocators, Send/Share marker impls, unchecked wait/wake
+  and raw-pointer lock-free nodes), value-only
   `extern "C"` FFI, plus M5 file/argument builtins (`fs_read_file`,
   `fs_write_file`, `fs_exists`, `arg_count`, `arg_at`). Program arguments after
   `--` are forwarded to `lang run` (VM and native).
 * **Standard library (in Aegir source):** `prelude`, `core`, `io`, `math`,
-  `os`, `testing`, `text::string`, `collections::{vec,map,set}` — validated doc
+  `os`, `testing`, `text::string`, `collections::{vec,map,set,lockfree}` — validated doc
   comments, generated references in
   [`docs/reference/stdlib/`](docs/reference/stdlib/index.md), and executable
   doc examples. `os_channel_*` wrappers are deprecated in favor of `chan_*`
@@ -131,11 +133,11 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   deterministic `--emit=obj|asm`; links with system `ld`/CRT/libc and no C
   compiler (`CC=/bin/false`/compiler-free `PATH`). See
   [`docs/internals/backend-tiering.md`](docs/internals/backend-tiering.md).
-* **Diagnostics:** 94 compile codes (`E0000`–`E0424`), 16 traps
+* **Diagnostics:** 97 compile codes (`E0000`–`E0441`), 16 traps
   (`R0000`–`R0015`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
   registered in [`spec/diagnostics.md`](spec/diagnostics.md) with entries in
   [`docs/reference/errors.md`](docs/reference/errors.md). Bytecode/IR version
-  is **9**; runtime ABI is **6**.
+  is **9**; runtime ABI is **7**.
 
 ## Tooling
 
@@ -287,9 +289,8 @@ coverage matrix are in [`docs/internals/unsafe-audit.md`](docs/internals/unsafe-
 Runtime function pointers/closures, cross-thread exception propagation and
 structured exception backtraces, `?` on `Option`/custom error types,
 constraint-based error conversion, printf-style string format macros,
-refinement types, pointer/string/slice-mapped/callback FFI,
-Send/Share
-opt-out traits, thread-local state/allocators, trait
+refinement types, pointer/string/slice-mapped/callback FFI, forced preemption
+of pure-compute task loops, trait
 objects/dynamic dispatch, blanket trait heuristics over bare type parameters,
 higher-order/curried higher-kinded forms (slices/raw pointers/dynamic array
 literals, static-dispatch traits, generic traits and trait arguments,
@@ -300,8 +301,9 @@ generic aggregates, runtime-initialized/non-scalar/reference mutable globals
 with deterministic ordering, drop cleanup, restricted single-thread borrows/
 aliases, generic/contract-bearing prototypes, explicit `pub` module privacy,
 generic concurrency payload handles/orderings/select/scoped threads/async
-tasks/unchecked wait-wake are accepted), stackful async preemption,
-pointer-level lock-free nodes, distributed/remote caches,
+tasks/unchecked wait-wake, Send/Share marker impls/opt-out, thread-local
+state and allocators, stackful work-stealing async tasks/timers, and raw
+pointer lock-free nodes are accepted), distributed/remote caches,
 publisher/advisory registry APIs beyond protocol v1, external package
 code/build hooks, and **full-language self-hosting/host-compiler removal**
 (the M5 bootstrap subset compiler is real and fixpoint-verified; see

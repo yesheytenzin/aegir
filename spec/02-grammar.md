@@ -26,7 +26,7 @@ authoritative and this file is defective. Terminal spellings are defined in
   | match arm pattern | `_` is the wildcard pattern; `true`/`false` are bool patterns; an integer literal or `-` integer literal is an integer pattern; `IDENT "::"` is an enum pattern; any other token is `E0201` |
   | unary expression | leading `-`, `!`, `~`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
   | postfix expression | an expression followed by `.` and an identifier is field access, or a method call when followed by `(` optionally after explicit type arguments (lookahead scans balanced `[...]` then `(`), `[` starts indexing or range slicing `[lo..hi]`, and `?` is error propagation, repeatedly |
-  | top-level `@` | `@` starts the declaration attribute `@repr(c)` before `struct` (§11.4); any other attribute is `E0351` |
+  | top-level `@` | `@` starts the declaration attributes `@repr(c)` before `struct` (§11.4) or `@thread_local` before `global` (§06.14); any other attribute is `E0351`, and `@thread_local` on a non-global declaration is `E0441` |
   | top-level `drop` | `drop` starts `drop_decl` (`drop Type { ... }`, §07.9) |
   | statement `unchecked` | `unchecked` starts `unchecked_stmt` (`unchecked "annotation" block`, §05.14) |
   | block item `defer` | `defer` starts `defer_stmt` (`defer statement`, §05.17); outside direct block-item position it is `E0357` |
@@ -114,11 +114,17 @@ type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ,
                  [ "[" , type , { "," , type } , "]" ] , [ "[" , int_literal , "]" ] ;
 builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
                | "f32" | "f64" | "str" | "chan" | "mutex" | "atomic" ;
-trait_decl     = "trait" , identifier , [ ":" , bound_list ] , "{" ,
-                 { function_decl } , "}" ;
-impl_decl      = "impl" , [ generic_params ] , identifier , "for" , type ,
-                 "{" , { function_decl } , "}" ;
-bound_list     = identifier , { "+" , identifier } ;
+trait_decl     = "trait" , identifier , [ generic_params ] ,
+                 [ ":" , bound_list ] , "{" , { trait_item } , "}" ;
+impl_decl      = "impl" , [ generic_params ] ,
+                 [ [ "!" ] , identifier , [ type_args ] , "for" ] , type ,
+                 "{" , { impl_item } , "}" ;
+trait_item     = assoc_type_decl | function_decl ;
+impl_item      = assoc_type_binding | function_decl ;
+assoc_type_decl    = "type" , identifier , ";" ;
+assoc_type_binding = "type" , identifier , "=" , type , ";" ;
+bound          = identifier , [ type_args ] ;
+bound_list     = bound , { "+" , bound } ;
 ```
 
 * A file is a single module consisting of zero or more top-level function and
@@ -568,7 +574,7 @@ top_decl       = function_decl | extern_decl | struct_decl | enum_decl
                | drop_decl ;
 extern_decl    = "extern" , string_literal , type , identifier ,
                  "(" , [ param_list ] , ")" , ( ";" | block ) ;
-attribute      = "@" , identifier , "(" , identifier , ")" ;
+attribute      = "@" , identifier , [ "(" , identifier , ")" ] ;
 struct_decl    = [ attribute ] , "struct" , identifier ,
                  [ generic_params ] , "{" , field_decl ,
                  { field_decl } , "}" ;
@@ -580,9 +586,11 @@ postfix_expr   = primary_expr ,
 
 * `extern_decl` with a trailing `;` remains an external declaration (§11.1);
   with a `block` body it is an exported C-ABI Aegir function (§11.4).
-* `attribute` is syntactically generic (`@name(arg)`) and semantically only
-  `@repr(c)` is accepted; invalid names, arguments, placement, or generic
-  `@repr(c)` structs report `E0351` (§11.4).
+* `attribute` is syntactically generic (`@name` or `@name(arg)`) and semantically
+  `@repr(c)` before `struct` (§11.4) and `@thread_local` before scalar module
+  `global` declarations (§06.14) are accepted; invalid names, arguments,
+  placement, or generic `@repr(c)` structs report `E0351`, and invalid
+  `@thread_local` placement/type/initializer or alias use reports `E0441`.
 * `drop_decl` declares at most one destructor per non-generic struct
   (§07.9); `drop` is reserved in all positions.
 * `unchecked_stmt` requires a string literal annotation token immediately after
@@ -601,7 +609,7 @@ top_decl   = function_decl | extern_decl | struct_decl | enum_decl
            | drop_decl | const_decl | global_decl ;
 block_item = statement | local_decl | const_decl ;
 const_decl = "const" , identifier , ":" , type , "=" , expression , ";" ;
-global_decl = "global" , identifier , ":" , type , "=" , expression , ";" ;
+global_decl = [ attribute ] , "global" , identifier , ":" , type , "=" , expression , ";" ;
 function_decl = type , identifier , [ generic_params ] , "(" ,
                 [ param_list ] , ")" , { contract_clause } ,
                 ( block | ";" ) ;
@@ -825,7 +833,7 @@ removing existing productions (`trait_decl`, `impl_decl`, `bound_list`,
 trait_decl         = "trait" , identifier , [ generic_params ] ,
                      [ ":" , bound_list ] , "{" , { trait_item } , "}" ;
 impl_decl          = "impl" , [ generic_params ] ,
-                     [ identifier , [ type_args ] , "for" ] , type ,
+                     [ [ "!" ] , identifier , [ type_args ] , "for" ] , type ,
                      "{" , { impl_item } , "}" ;
 trait_item         = assoc_type_decl | function_decl ;
 impl_item          = assoc_type_binding | function_decl ;
@@ -853,9 +861,11 @@ method_call        = "." , identifier , [ type_args ] ,
   (generic traits), optional supertrait `bound_list`, associated type
   declarations (`type Item;`), and signature-only method declarations.
   `impl_decl` has an optional trait header `[GenericParams] Trait[Args] for
-  Type`; when the token after an identifier (and optional `type_args` bracket)
-  is not `for`, the declaration is an inherent implementation `impl
-  [GenericParams] Type { ... }`. A method in `trait_decl` MUST end `;` and
+  Type`, optionally prefixed by `!` for a negative marker implementation
+  (`impl !Send for Type {}` / `impl !Share for Type {}`; negative impls for
+  any other trait are `E0366`); when the token after an identifier (and
+  optional `type_args` bracket) is not `for`, the declaration is an inherent
+  implementation `impl [GenericParams] Type { ... }`. A method in `trait_decl` MUST end `;` and
   carry no body/contracts (`E0362`); a trait method in an `impl` MUST have a
   body (prototype in trait impl is `E0365`, in inherent impl `E0424`).
 * `bound` is a trait identifier with optional `type_args`; `bound_list` and

@@ -64,6 +64,7 @@ explicitly.
 | Semantic (error values) | [E0369](#E0369) [E0370](#E0370) |
 | Semantic (module privacy) | [E0371](#E0371) |
 | Semantic (concurrency extension) | [E0372](#E0372) [E0373](#E0373) |
+| Semantic (concurrency advanced) | [E0439](#E0439) [E0440](#E0440) [E0441](#E0441) |
 | Semantic (match extensions) | [E0356](#E0356) |
 | Runtime traps | [R0000](#R0000) [R0001](#R0001) [R0002](#R0002) [R0003](#R0003) [R0004](#R0004) [R0005](#R0005) [R0006](#R0006) [R0007](#R0007) [R0008](#R0008) [R0009](#R0009) [R0010](#R0010) [R0011](#R0011) [R0012](#R0012) [R0013](#R0013) [R0014](#R0014) [R0015](#R0015) |
 
@@ -4441,11 +4442,13 @@ Spec: §03.22, §06.16, §04.23.
 **Base message:** `unsupported trait or generic constraint form`
 
 **Meaning:** a remaining unsupported trait/constraint form is used: a trait
-name as a value type or type constructor (trait objects/dynamic dispatch), or
-a blanket implementation whose target is a bare type parameter. Reported at
-the offending trait/target token. (Generic traits/arguments, associated
-types/projections, higher-kinded constructor parameters/applications, and
-inherent methods are accepted; their diagnostics are E0419–E0424.)
+name as a value type or type constructor (trait objects/dynamic dispatch), a
+blanket implementation whose target is a bare type parameter, or a negative
+impl (`impl !Trait for T`) for a trait other than the built-in `Send`/`Share`
+markers. Reported at the offending trait/target token. (Generic
+traits/arguments, associated types/projections, higher-kinded constructor
+parameters/applications, and inherent methods are accepted; their diagnostics
+are E0419–E0424.)
 
 **Trigger:** `trait Show { str show(Self v); } i32 main() { Show x = 1; return 0; }`.
 
@@ -4836,6 +4839,133 @@ i32 main() {
 Expected output: `8`.
 
 Spec: §03.22, §06.16, §02.17.
+
+### <a id="E0439"></a>E0439 — invalid Send/Share trait implementation
+
+**Base message:** `invalid Send/Share trait implementation`
+
+**Meaning:** a built-in `Send`/`Share` marker implementation is malformed or
+unsound: it declares methods, its target is not a declared struct/enum, or its
+positive opt-in target transitively contains a reference, slice, `buf`, or
+`Thread` leaf (or a nested explicit negative marker impl); a generic positive
+impl type parameter lacks a required Send/Share bound. Reported at the trait
+name, first method token, target type start, or type-parameter identifier.
+
+**Trigger:**
+
+```agr,expect_error=E0439
+struct Bad {
+    &i64 r;
+}
+
+impl Send for Bad {}
+
+i32 main() {
+    return 0;
+}
+```
+
+**Fix:** opt in only sound struct/enum targets (raw-pointer aggregates such
+as lock-free node handles are permitted), keep marker impls method-free, and
+add the matching type-parameter bound for generic impls.
+
+```agr
+struct Node {
+    *mut i64 p;
+}
+
+impl Send for Node {}
+
+i32 main() {
+    unchecked "invariant: null pointer placeholder node" {
+        Node n = Node { p: 0 as *mut i64 };
+    }
+    print_bool(true); print_nl(); // expect: true
+    return 0;
+}
+```
+
+Expected output: `true`.
+
+Spec: §03.13, §03.22, §10.1, §09.2.
+
+### <a id="E0440"></a>E0440 — conflicting Send/Share trait implementation
+
+**Base message:** `conflicting Send/Share trait implementation`
+
+**Meaning:** two `Send`/`Share` marker implementations have overlapping targets
+(duplicate positive/negative impls or a conflicting positive and negative impl
+for the same type). Reported at the second impl's trait name token.
+
+**Trigger:**
+
+```agr,expect_error=E0440
+struct S {
+    i64 x;
+}
+
+impl !Send for S {}
+impl Send for S {}
+
+i32 main() {
+    return 0;
+}
+```
+
+**Fix:** keep at most one marker implementation per type/trait.
+
+```agr
+struct S {
+    i64 x;
+}
+
+impl Send for S {}
+
+i32 main() {
+    print_bool(true); print_nl(); // expect: true
+    return 0;
+}
+```
+
+Expected output: `true`.
+
+Spec: §03.13, §03.22, §10.1, §09.2.
+
+### <a id="E0441"></a>E0441 — invalid thread-local declaration
+
+**Base message:** `invalid thread-local declaration`
+
+**Meaning:** `@thread_local` appears on a non-`global` declaration, the global's
+type is not a bool/integer scalar, the initializer is not a compile-time
+constant, or a reference global aliases a thread-local global. Reported at the
+attribute, type start, initializer start, or alias target identifier.
+
+**Trigger:**
+
+```agr,expect_error=E0441
+@thread_local global g: str = "x";
+
+i32 main() {
+    return 0;
+}
+```
+
+**Fix:** apply `@thread_local` to scalar bool/integer module globals with
+constant initializers.
+
+```agr
+@thread_local global counter: i64 = 1;
+
+i32 main() {
+    counter = counter + 1;
+    print_i64(counter); print_nl(); // expect: 2
+    return 0;
+}
+```
+
+Expected output: `2`.
+
+Spec: §06.14, §10.12, §09.2.
 
 ## See also
 

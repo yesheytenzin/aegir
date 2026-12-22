@@ -1,0 +1,42 @@
+// test: explicit Send/Share marker impls allow raw-pointer handles across threads
+// expect: 7
+// expect: 1
+struct Node {
+    *mut i64 p;
+}
+
+impl Send for Node {
+}
+impl Share for Node {
+}
+
+void touch(&Node n) {
+    i64 v = 0;
+    unchecked "read the raw word stored in the shared node" {
+        v = ptr_atomic_load(n.p);
+    }
+    print_i64(v);
+    print_nl();
+}
+
+i64 needs_send[T: Send](T x) {
+    return 1;
+}
+
+i32 main() {
+    unchecked "allocate a shared word for the opted-in node" {
+        *mut i64 p = raw_alloc(8);
+        ptr_atomic_store(p, 7);
+        Node n = Node {
+            p: p
+        };
+        scope {
+            Thread t = spawn touch(&n);
+            join(t);
+        }
+        print_i64(needs_send[Node](n));
+        print_nl();
+        raw_free(p);
+    }
+    return 0;
+}

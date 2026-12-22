@@ -1,0 +1,9 @@
+// test: @thread_local applies only to global declarations
+// expect-error: E0441
+@thread_local struct S {
+    i64 x;
+}
+
+i32 main() {
+    return 0;
+}

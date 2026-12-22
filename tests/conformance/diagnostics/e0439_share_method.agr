@@ -1,0 +1,15 @@
+// test: Send/Share marker impls cannot declare methods
+// expect-error: E0439
+struct S {
+    i64 x;
+}
+
+impl Share for S {
+    i64 m(Self s) {
+        return s.x;
+    }
+}
+
+i32 main() {
+    return 0;
+}

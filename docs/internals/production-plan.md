@@ -1,6 +1,6 @@
 # Production readiness plan (post-M5)
 
-Status: **Phase 3 fast compile/package architecture landed with item 3 frontend sema scope/declaration/instantiation indexing and line-table scanning (remaining frontend throughput work open); Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, module/block-scope constants, loop forms, `defer` and `for` loop contracts, match extensions, string indexing/ordering, `$"..."` interpolation and per-placeholder format specifiers, inhabited recursive aggregates with boxed layout, generic concurrency payload handles, explicit atomic orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks with cancellation, unchecked-gated wait/wake, and `goto`/general statement labels accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 in progress (verifier-checked CFG/SSA IR layer, dominators/natural loops/SSA def-use, dominance-based constant propagation and dead-store elimination landed; remaining SSA/global analyses open) and items 3–6 landed for emitter fusion/runtime tuning/delayed-widening check elision/direct x86-64 machine-code backend (`--backend=native`, no host C compiler)/direct verified-bytecode→LLVM IR lowering (`--backend=llvm`/`--emit=llvm`) plus cross-package LTO and PGO tiers/expanded corpus (ARM64 direct codegen remains open); Phase 4 self-hosting/hardening partial**
+Status: **Phase 3 fast compile/package architecture landed with item 3 frontend sema scope/declaration/instantiation indexing and line-table scanning (remaining frontend throughput work open); Phase 1 safety model and language-surface hardening in progress (reference locals/returns, drop/unchecked, compound/bitwise/shift, floats, module/block-scope constants, loop forms, `defer` and `for` loop contracts, match extensions, string indexing/ordering, `$"..."` interpolation and per-placeholder format specifiers, inhabited recursive aggregates with boxed layout, generic constraints/associated types/generic traits/practical higher-kinded parameters/inherent methods, generic concurrency payload handles, explicit atomic orderings/fences, channel `select`, scoped threads, stackful work-stealing M:N async tasks/timers, Send/Share marker impls/opt-out, thread-local state/allocators, unchecked-gated wait/wake and raw-pointer lock-free nodes, and `goto`/general statement labels accepted); Phase 0 measurement, safety baseline, and production-scope RFC set documented; Phase 2 items 1–2 in progress (verifier-checked CFG/SSA IR layer, dominators/natural loops/SSA def-use, dominance-based constant propagation and dead-store elimination landed; remaining SSA/global analyses open) and items 3–6 landed for emitter fusion/runtime tuning/delayed-widening check elision/direct x86-64 machine-code backend (`--backend=native`, no host C compiler)/direct verified-bytecode→LLVM IR lowering (`--backend=llvm`/`--emit=llvm`) plus cross-package LTO and PGO tiers/expanded corpus (ARM64 direct codegen remains open); Phase 4 self-hosting/hardening partial**
 Last updated: 2026-12-21
 Starting point: `0.6.0-m5`
 
@@ -16,7 +16,7 @@ under the existing design-review process.
 
 Aegir M5 plus the production-track additions has a working lexer/parser/sema
 pipeline, typed IR and verifier, bytecode v9 VM, native C backend (`cc -O2`),
-runtime ABI 6, contracts and
+runtime ABI 7, contracts and
 `lang verify`, deterministic formatting/linting/fix/LSP/tooling, source
 packages with lock/vendor/offline/cache plus per-package interfaces/artifacts,
 a self-hosting subset compiler with a stage0→stage1→stage2/3 fixpoint, and a
@@ -32,11 +32,13 @@ Known production gaps from the M5 evaluation:
   restricted single-thread borrows/reference aliases, and alpha-equivalent
   generic/contract prototype matching), slices/raw pointers, dynamic-array
   literals, and unchecked-gated pointer arithmetic are accepted, refinement
-  types, Send/Share opt-out traits/impls, thread-local state/allocators,
-  stackful/preemptive async tasks, pointer-level lock-free nodes, and
-  trait objects/dynamic dispatch/blanket impls and unsupported higher-order HKT
-  forms (associated types, generic traits, practical higher-kinded constructor
-  parameters, and inherent methods are accepted) (static-dispatch traits, implementations, bounds, supertraits,
+  types, forced preemption of pure-compute task loops and distributed/remote
+  task surfaces, and trait objects/dynamic dispatch/blanket impls and
+  unsupported higher-order HKT forms (associated types, generic traits,
+  practical higher-kinded constructor parameters, and inherent methods are
+  accepted; Send/Share marker impls/opt-out, thread-local state/allocators,
+  stackful work-stealing tasks/timers, and raw-pointer lock-free nodes are
+  accepted) (static-dispatch traits, implementations, bounds, supertraits,
   generic methods, and method calls are accepted; compound/bitwise/shift
   assignment, integer bitwise/shift operators,
   IEEE-754 `f32`/`f64`, `Result` `?`, `unchecked`, `@repr(c)`/C exports,
@@ -169,12 +171,13 @@ optimizing the emitter or adding the large safety surface.
    future RFC: partial moves/allocators; runtime function pointers/closures,
    cross-thread exception propagation/backtraces, `?` on `Option`/custom error
    types, and constraint-based error conversions; pointer/string/callback FFI
-   and ownership transfer; associated types, higher-kinded generics, generic
-   traits, trait objects, and inherent methods (accepted static-dispatch
-   traits/impls/bounds/method calls are documented in
-   `spec/03-types.md` §03.22); Send/Share opt-out traits/impls, thread-local
-   state/allocators, stackful/preemptive async tasks, and pointer-level
-   lock-free nodes;
+   and ownership transfer; trait objects/dynamic dispatch, blanket impls over
+   bare type parameters, and unsupported higher-order HKT forms (accepted
+   static-dispatch traits/impls/bounds/method calls, associated types, generic
+   traits, practical higher-kinded constructor parameters, inherent methods,
+   Send/Share marker impls/opt-out, thread-local state/allocators, stackful
+   work-stealing tasks/timers, and raw-pointer lock-free nodes are documented
+   in `spec/03-types.md` §03.22 and `spec/concurrency.md` §10);
    publisher/advisory registry APIs beyond protocol v1, semver `||` unions,
    distributed caches, and build hooks (explicitly rejected);
    direct ARM64 machine-code lowering, full host C compiler retirement, and
@@ -235,8 +238,7 @@ consistent atomic scalar module globals with signature-only non-extern
   remain deferred), generic concurrency payload handles, explicit atomic
   orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks with
   cancellation, and unchecked-gated wait/wake. Pointer/string/callback FFI and
-  ownership transfer, remaining advanced concurrency traits/thread-local
-  state/allocators/stackful preemption/pointer-level lock-free nodes, and parts
+  ownership transfer, forced preemption of compute-only task loops, and parts
   of the soundness/mutation campaign remain open.
 
 Goal: Rust-equivalent safety guarantees in safe code, with one explicit unsafe
@@ -276,10 +278,11 @@ boundary. Do not add a second overlapping ownership or error mechanism.
    orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks
    with cooperative cancellation, unchecked-gated wait/wake, RAII guards,
    documented channel close/order rules, and trap-in-thread behavior are
-   accepted and tested. Remaining: Send/Share opt-out/implementation traits,
-   thread-local state/allocators, stackful preemption/migration, pointer-level
-   lock-free nodes. Default to 1:1 OS threads with an opt-in FIFO M:N worker
-   pool (`task_set_workers`).
+   accepted and tested, including Send/Share marker impls/opt-out,
+   thread-local state/allocators, stackful work-stealing task migration and
+   timers, and raw-pointer lock-free nodes. Remaining: force-preemption of
+   compute-only task loops and distributed/remote task surfaces. Default to
+   1:1 OS threads with an opt-in M:N worker pool (`task_set_workers`).
 8. **Soundness gate.** Specify typing/borrow rules normatively; add progress/
    preservation property tests, negative conformance diagnostics, fuzz targets,
    mutation tests, ASan/UBSan/TSan runs, and translation validation of IR/optimizer
@@ -328,7 +331,7 @@ drop/RAII, generic Map lookup/checksum, and a 10-dependency package DAG
 SSA/global range and check-elision improvements, SSA scalar replacement of
 aggregates, loop optimizations/GVN, explicit copy/ownership lowering, and
 inlining heuristics beyond the current small-function threshold; direct
-direct ARM64 machine-code generation remains deferred for Phase 2/4
+ARM64 machine-code generation remains deferred for Phase 2/4
 follow-up (x86-64 direct machine code and direct LLVM IR lowering are
 accepted).
 

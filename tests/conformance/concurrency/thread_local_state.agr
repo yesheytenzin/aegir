@@ -1,0 +1,47 @@
+// test: thread-local mutable state has per-thread storage and templates
+// expect: 9
+// expect: 28
+// expect: 4
+// expect: false
+// expect: 9
+@thread_local global counter: i64 = 5;
+@thread_local global flag: bool = false;
+
+void worker(chan[i64] out) {
+    counter = counter + 1;
+    counter = counter + 1;
+    flag = true;
+    chan_send(out, counter);
+}
+
+i32 main() {
+    counter = 9;
+    print_i64(counter);
+    print_nl();
+    chan[i64] out = chan_create[i64](4);
+    Thread t1 = spawn worker(out);
+    Thread t2 = spawn worker(out);
+    Thread t3 = spawn worker(out);
+    Thread t4 = spawn worker(out);
+    join(t1);
+    join(t2);
+    join(t3);
+    join(t4);
+    i64 sum = 0;
+    i64 got = 0;
+    i64 v = 0;
+    while (got < 4) {
+        chan_recv(out, &mut v);
+        sum = sum + v;
+        got = got + 1;
+    }
+    print_i64(sum);
+    print_nl();
+    print_i64(got);
+    print_nl();
+    print_bool(flag);
+    print_nl();
+    print_i64(counter);
+    print_nl();
+    return 0;
+}

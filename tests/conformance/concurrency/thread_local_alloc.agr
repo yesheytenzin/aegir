@@ -1,0 +1,56 @@
+// test: per-thread allocator setup/count/bytes/reset and isolation
+// expect: true
+// expect: 1
+// expect: 16
+// expect: false
+// expect: 0
+// expect: 432
+void worker(chan[i64] out) {
+    thread_alloc_setup();
+    unchecked "allocate and free one raw block under the thread allocator" {
+        *mut i64 p = raw_alloc(8);
+        raw_free(p);
+    }
+    i64 score = thread_alloc_count() * 100 + thread_alloc_bytes();
+    chan_send(out, score);
+    thread_alloc_reset();
+}
+
+i32 main() {
+    thread_alloc_setup();
+    unchecked "allocate one block under main's thread allocator" {
+        *mut i64 p = raw_alloc(16);
+        raw_free(p);
+    }
+    print_bool(thread_alloc_active());
+    print_nl();
+    print_i64(thread_alloc_count());
+    print_nl();
+    print_i64(thread_alloc_bytes());
+    print_nl();
+    thread_alloc_reset();
+    print_bool(thread_alloc_active());
+    print_nl();
+    print_i64(thread_alloc_count());
+    print_nl();
+    chan[i64] out = chan_create[i64](4);
+    Thread t1 = spawn worker(out);
+    Thread t2 = spawn worker(out);
+    Thread t3 = spawn worker(out);
+    Thread t4 = spawn worker(out);
+    join(t1);
+    join(t2);
+    join(t3);
+    join(t4);
+    i64 sum = 0;
+    i64 v = 0;
+    i64 got = 0;
+    while (got < 4) {
+        chan_recv(out, &mut v);
+        sum = sum + v;
+        got = got + 1;
+    }
+    print_i64(sum);
+    print_nl();
+    return 0;
+}

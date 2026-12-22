@@ -15,6 +15,7 @@ EXPECTED = {
     "collections::vec": set(),
     "collections::map": set(),
     "collections::set": set(),
+    "collections::lockfree": set(),
     "text::string": set(),
     "io": set(),
     "math": {"core"},

@@ -775,6 +775,8 @@ struct TraitDecl {
 struct ImplDecl {
     Ident trait_name;
     size_t trait_offset;
+    size_t bang_offset;
+    bool is_negative;
     size_t kw_offset;
     size_t kw_len;
     Span span;
@@ -843,6 +845,7 @@ struct GlobalDecl {
     bool has_ref_target;       /* static reference global aliases another global */
     uint32_t ref_target_index;
     bool ref_is_mut;
+    bool thread_local;         /* @thread_local per-thread scalar storage */
     bool ref_borrowed;         /* target of a reference global */
     bool ref_borrowed_mut;     /* target of a &mut reference global */
 };

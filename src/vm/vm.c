@@ -60,6 +60,7 @@ struct Value {
         struct {
             Value *base;
             int64_t index;
+            void *raw_base;
         } ptr;
         RtChan *chan;
         RtMutex *mutex;
@@ -109,6 +110,7 @@ typedef struct VmState {
     Agg *aggs;
     VmBuf *bufs;
     VmSliceBuf *slices;
+    Value *tls_vals;
     bool exc_pending;
     TypeId exc_type;
     Value exc_value;
@@ -368,7 +370,102 @@ static Value make_ptr(TypeId type, Value *base, int64_t index) {
     out.type = type;
     out.v.ptr.base = base;
     out.v.ptr.index = index;
+    out.v.ptr.raw_base = NULL;
     return out;
+}
+
+static Value make_raw_ptr(TypeId type, void *raw_base, int64_t index) {
+    Value out;
+    memset(&out, 0, sizeof(out));
+    out.type = type;
+    out.v.ptr.base = NULL;
+    out.v.ptr.index = index;
+    out.v.ptr.raw_base = raw_base;
+    return out;
+}
+
+typedef struct VmRawRegion {
+    void *base;
+    size_t size;
+    struct VmRawRegion *next;
+} VmRawRegion;
+
+static pthread_mutex_t vm_raw_mu = PTHREAD_MUTEX_INITIALIZER;
+static VmRawRegion *vm_raw_regions = NULL;
+
+static void vm_raw_register(void *base, size_t size) {
+    VmRawRegion *r = (VmRawRegion *)malloc(sizeof(VmRawRegion));
+    if (r == NULL) {
+        return;
+    }
+    r->base = base;
+    r->size = size;
+    (void)pthread_mutex_lock(&vm_raw_mu);
+    r->next = vm_raw_regions;
+    vm_raw_regions = r;
+    (void)pthread_mutex_unlock(&vm_raw_mu);
+}
+
+static bool vm_raw_unregister(void *base) {
+    VmRawRegion **pp;
+    bool found = false;
+    (void)pthread_mutex_lock(&vm_raw_mu);
+    pp = &vm_raw_regions;
+    while (*pp != NULL) {
+        if ((*pp)->base == base) {
+            VmRawRegion *r = *pp;
+            *pp = r->next;
+            free(r);
+            found = true;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    (void)pthread_mutex_unlock(&vm_raw_mu);
+    return found;
+}
+
+static void *vm_raw_lookup(uint64_t addr, void **out_base, int64_t *out_index) {
+    VmRawRegion *r;
+    bool found = false;
+    (void)pthread_mutex_lock(&vm_raw_mu);
+    for (r = vm_raw_regions; r != NULL; r = r->next) {
+        uintptr_t b = (uintptr_t)r->base;
+        if ((addr >= (uint64_t)b &&
+             addr < (uint64_t)b + (uint64_t)r->size) ||
+            (r->size == 0 && addr == (uint64_t)b)) {
+            uint64_t off = addr - (uint64_t)b;
+            if ((off % 8u) != 0u) {
+                break;
+            }
+            *out_base = r->base;
+            *out_index = (int64_t)(off / 8u);
+            found = true;
+            break;
+        }
+    }
+    (void)pthread_mutex_unlock(&vm_raw_mu);
+    return found ? (void *)1 : NULL;
+}
+
+static void *vm_raw_addr_of(const Value *pv, TrapCode *trap) {
+    uintptr_t base;
+    uint64_t off;
+    if (pv->v.ptr.raw_base == NULL) {
+        *trap = VM_TRAP_R0000;
+        return NULL;
+    }
+    if (pv->v.ptr.index > INT64_MAX / 8 || pv->v.ptr.index < INT64_MIN / 8) {
+        *trap = VM_TRAP_R0002;
+        return NULL;
+    }
+    off = (uint64_t)(pv->v.ptr.index * 8);
+    base = (uintptr_t)pv->v.ptr.raw_base;
+    if (off > (uint64_t)(UINTPTR_MAX - base)) {
+        *trap = VM_TRAP_R0002;
+        return NULL;
+    }
+    return (void *)(base + (uintptr_t)off);
 }
 
 static Value *vm_alloc_slice_items(VmState *vm, uint64_t count,
@@ -1080,6 +1177,127 @@ static bool vm_do_builtin(VmState *vm, const Frame *fr, uint32_t bid,
     case BI_THREAD_YIELD:
         rt_thread_yield();
         return true;
+    case BI_CLOCK_NOW_MS:
+        return vm_push(vm, make_i64(rt_clock_now_ms()), trap);
+    case BI_TIMER_AFTER:
+        return vm_push(vm, make_i64(rt_timer_after(args[0].v.i64)), trap);
+    case BI_TIMER_EXPIRED:
+        return vm_push(vm,
+                       make_bool(rt_timer_expired(args[0].v.i64)), trap);
+    case BI_TIMER_REMAINING_MS:
+        return vm_push(vm, make_i64(rt_timer_remaining_ms(args[0].v.i64)),
+                       trap);
+    case BI_TIMER_WAIT:
+        return vm_push(vm, make_bool(rt_timer_wait(args[0].v.i64)), trap);
+    case BI_TASK_AWAIT_TIMEOUT: {
+        Value *ref = args[0].v.ref;
+        bool ok;
+        if (ref == NULL || ref->type != TID_THREAD) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        ok = rt_task_await_timeout(ref->v.thread, args[1].v.i64);
+        return vm_push(vm, make_bool(ok), trap);
+    }
+    case BI_RAW_ALLOC: {
+        void *base;
+        if (args[0].v.i64 < 0 || (uint64_t)args[0].v.i64 > (uint64_t)SIZE_MAX) {
+            *trap = VM_TRAP_R0013;
+            return false;
+        }
+        base = rt_raw_alloc(args[0].v.i64);
+        vm_raw_register(base, (size_t)args[0].v.i64);
+        return vm_push(vm, make_raw_ptr(h, base, 0), trap);
+    }
+    case BI_RAW_FREE: {
+        if (args[0].v.ptr.raw_base != NULL) {
+            if (args[0].v.ptr.index != 0) {
+                *trap = VM_TRAP_R0000;
+                return false;
+            }
+            (void)vm_raw_unregister(args[0].v.ptr.raw_base);
+            rt_raw_free(args[0].v.ptr.raw_base);
+            return true;
+        }
+        if (args[0].v.ptr.base == NULL) {
+            return true;
+        }
+        *trap = VM_TRAP_R0000;
+        return false;
+    }
+    case BI_PTR_ADDR: {
+        uint64_t addr = 0;
+        if (args[0].v.ptr.raw_base != NULL) {
+            void *ap = vm_raw_addr_of(&args[0], trap);
+            if (ap == NULL) {
+                return false;
+            }
+            addr = (uint64_t)(uintptr_t)ap;
+        } else if (args[0].v.ptr.base != NULL) {
+            addr = (uint64_t)(uintptr_t)&args[0].v.ptr.base[
+                args[0].v.ptr.index];
+        }
+        return vm_push(vm, make_u64(addr), trap);
+    }
+    case BI_PTR_FROM_ADDR: {
+        uint64_t addr = args[0].v.u64;
+        void *raw_base = NULL;
+        int64_t index = 0;
+        if (addr == 0u) {
+            return vm_push(vm, make_raw_ptr(h, NULL, 0), trap);
+        }
+        if (vm_raw_lookup(addr, &raw_base, &index) == NULL) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        return vm_push(vm, make_raw_ptr(h, raw_base, index), trap);
+    }
+    case BI_PTR_ATOMIC_LOAD:
+    case BI_PTR_ATOMIC_STORE:
+    case BI_PTR_ATOMIC_CAS:
+    case BI_PTR_ATOMIC_ADD: {
+        void *ap;
+        if (args[0].v.ptr.raw_base == NULL) {
+            if (args[0].v.ptr.base == NULL) {
+                *trap = VM_TRAP_R0014;
+            } else {
+                *trap = VM_TRAP_R0000;
+            }
+            return false;
+        }
+        ap = vm_raw_addr_of(&args[0], trap);
+        if (ap == NULL) {
+            return false;
+        }
+        if (bid == (uint32_t)BI_PTR_ATOMIC_LOAD) {
+            return vm_push(vm, make_i64(rt_ptr_atomic_load(ap)), trap);
+        }
+        if (bid == (uint32_t)BI_PTR_ATOMIC_STORE) {
+            rt_ptr_atomic_store(ap, args[1].v.i64);
+            return true;
+        }
+        if (bid == (uint32_t)BI_PTR_ATOMIC_CAS) {
+            return vm_push(vm, make_i64(rt_ptr_atomic_cas(
+                                     ap, args[1].v.i64, args[2].v.i64)),
+                           trap);
+        }
+        return vm_push(vm, make_i64(rt_ptr_atomic_add(ap, args[1].v.i64)),
+                       trap);
+    }
+    case BI_THREAD_ALLOC_SETUP:
+        rt_thread_allocator_enable();
+        return true;
+    case BI_THREAD_ALLOC_RESET:
+        rt_thread_allocator_reset();
+        return true;
+    case BI_THREAD_ALLOC_ACTIVE:
+        return vm_push(vm, make_bool(rt_thread_allocator_active()), trap);
+    case BI_THREAD_ALLOC_COUNT:
+        return vm_push(vm,
+                       make_i64((int64_t)rt_thread_alloc_count()), trap);
+    case BI_THREAD_ALLOC_BYTES:
+        return vm_push(vm,
+                       make_i64((int64_t)rt_thread_alloc_bytes()), trap);
     case BI_STR_LEN:
         return vm_push(vm, make_i64((int64_t)args[0].v.str.len), trap);
     case BI_STR_BYTE:
@@ -2178,6 +2396,43 @@ static RtTrap vm_rt_trap(TrapCode trap) {
 
 static void vm_cleanup(VmState *vm);
 
+static bool vm_tls_init(VmState *vm) {
+    const BcModule *mod = vm->mod;
+    uint32_t gi;
+    if (mod == NULL || mod->nglobals == 0) {
+        return true;
+    }
+    vm->tls_vals = (Value *)calloc((size_t)mod->nglobals, sizeof(Value));
+    if (vm->tls_vals == NULL) {
+        return false;
+    }
+    for (gi = 0; gi < mod->nglobals; gi++) {
+        const BcGlobal *g = &mod->globals[gi];
+        TypeKind gk = (g->type < mod->ntypes)
+                          ? (TypeKind)mod->types[g->type].kind
+                          : TY_VOID;
+        Value *v = &vm->tls_vals[gi];
+        v->type = g->type;
+        if ((g->flags & BC_GLOBAL_STATIC) != 0) {
+            uint64_t bits = g->init_bits;
+            switch (gk) {
+            case TY_BOOL: v->v.b = bits != 0; break;
+            case TY_I32: v->v.i32 = (int32_t)(uint32_t)bits; break;
+            case TY_I64: {
+                int64_t x;
+                memcpy(&x, &bits, sizeof(x));
+                v->v.i64 = x;
+                break;
+            }
+            case TY_U32: v->v.u32 = (uint32_t)bits; break;
+            case TY_U64: v->v.u64 = bits; break;
+            default: break;
+            }
+        }
+    }
+    return true;
+}
+
 static void vm_thread_entry(void *p) {
     VmSpawnCtx *ctx = (VmSpawnCtx *)p;
     VmState *vm = (VmState *)calloc(1, sizeof(VmState));
@@ -2201,6 +2456,9 @@ static void vm_thread_entry(void *p) {
         rt_trap(RT_TRAP_R0000);
     }
     vm->stack_cap = VM_INITIAL_STACK;
+    if (!vm_tls_init(vm)) {
+        rt_trap(RT_TRAP_R0000);
+    }
     fn = &ctx->mod->funcs[ctx->func_idx];
     if (fn->nparams > fn->local_count) {
         rt_trap(RT_TRAP_R0000);
@@ -2330,6 +2588,14 @@ static bool vm_global_load(VmState *vm, uint32_t idx, Value *out,
         return false;
     }
     g = &mod->globals[idx];
+    if ((g->flags & BC_GLOBAL_TLS) != 0) {
+        if (vm->tls_vals == NULL || vm->tls_vals[idx].type != g->type) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        *out = vm->tls_vals[idx];
+        return true;
+    }
     cell = &vm->mod_ref->global_vals[idx];
     k = vm_kind(mod, g->type);
     if (cell->type != g->type) {
@@ -2417,11 +2683,20 @@ static bool vm_global_store(VmState *vm, const Frame *fr, uint32_t idx,
         return false;
     }
     g = &mod->globals[idx];
-    cell = &vm->mod_ref->global_vals[idx];
-    k = vm_kind(mod, g->type);
     if (!vm_pop_typed(vm, fr, g->type, &val, trap)) {
         return false;
     }
+    if ((g->flags & BC_GLOBAL_TLS) != 0) {
+        if (vm->tls_vals == NULL || vm->tls_vals[idx].type != g->type) {
+            *trap = VM_TRAP_R0000;
+            return false;
+        }
+        vm->tls_vals[idx] = val;
+        vm->tls_vals[idx].type = g->type;
+        return true;
+    }
+    cell = &vm->mod_ref->global_vals[idx];
+    k = vm_kind(mod, g->type);
     if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
         switch (k) {
         case TY_BOOL:
@@ -3135,11 +3410,25 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                 }
             } else if (td->kind == (uint32_t)TY_PTR ||
                        td->kind == (uint32_t)TY_PTR_MUT) {
-                if (val.v.ptr.base == NULL) {
+                if (val.v.ptr.raw_base != NULL) {
+                    int64_t rawv = 0;
+                    Value *ap = vm_raw_addr_of(&val, &trap);
+                    if (ap == NULL) {
+                        goto finish;
+                    }
+                    if (td->base != TID_I64) {
+                        trap = VM_TRAP_R0000;
+                        goto finish;
+                    }
+                    memcpy(&rawv, ap, sizeof(rawv));
+                    if (!vm_push(&vm, make_i64(rawv), &trap)) {
+                        goto finish;
+                    }
+                } else if (val.v.ptr.base == NULL) {
                     trap = VM_TRAP_R0014;
                     goto finish;
-                }
-                if (!vm_push(&vm, val.v.ptr.base[val.v.ptr.index], &trap)) {
+                } else if (!vm_push(&vm, val.v.ptr.base[val.v.ptr.index],
+                                    &trap)) {
                     goto finish;
                 }
             } else {
@@ -3167,11 +3456,22 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                 }
                 *rv.v.ref = val;
             } else if (td->kind == (uint32_t)TY_PTR_MUT) {
-                if (rv.v.ptr.base == NULL) {
+                if (rv.v.ptr.raw_base != NULL) {
+                    Value *ap = vm_raw_addr_of(&rv, &trap);
+                    if (ap == NULL) {
+                        goto finish;
+                    }
+                    if (td->base != TID_I64 || val.type != TID_I64) {
+                        trap = VM_TRAP_R0000;
+                        goto finish;
+                    }
+                    memcpy(ap, &val.v.i64, sizeof(val.v.i64));
+                } else if (rv.v.ptr.base == NULL) {
                     trap = VM_TRAP_R0014;
                     goto finish;
+                } else {
+                    rv.v.ptr.base[rv.v.ptr.index] = val;
                 }
-                rv.v.ptr.base[rv.v.ptr.index] = val;
             } else {
                 trap = VM_TRAP_R0000;
                 goto finish;
@@ -3790,7 +4090,7 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                 trap = VM_TRAP_R0000;
                 goto finish;
             }
-            if (pv.v.ptr.base == NULL) {
+            if (pv.v.ptr.base == NULL && pv.v.ptr.raw_base == NULL) {
                 trap = VM_TRAP_R0014;
                 goto finish;
             }
@@ -3805,8 +4105,13 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                 trap = VM_TRAP_R0002;
                 goto finish;
             }
-            if (!vm_push(&vm, make_ptr(pv.type, pv.v.ptr.base, new_index),
-                         &trap)) {
+            if (pv.v.ptr.raw_base != NULL) {
+                if (!vm_push(&vm, make_raw_ptr(pv.type, pv.v.ptr.raw_base,
+                                               new_index), &trap)) {
+                    goto finish;
+                }
+            } else if (!vm_push(&vm, make_ptr(pv.type, pv.v.ptr.base,
+                                              new_index), &trap)) {
                 goto finish;
             }
             break;
@@ -3961,6 +4266,8 @@ static void vm_cleanup(VmState *vm) {
     }
     free(vm->stack);
     vm->stack = NULL;
+    free(vm->tls_vals);
+    vm->tls_vals = NULL;
     while (vm->aggs != NULL) {
         Agg *next = vm->aggs->next;
         free(vm->aggs);
@@ -4065,6 +4372,10 @@ VmResult vm_run_ex(const BcModule *module, const char *source_path) {
         goto setup_fail;
     }
     vm.stack_cap = VM_INITIAL_STACK;
+    if (!vm_tls_init(&vm)) {
+        trap = VM_TRAP_R0000;
+        goto setup_fail;
+    }
 
     if (module->init_index != UINT32_MAX) {
         result = vm_run_phase(&vm, module->init_index, false);

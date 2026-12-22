@@ -1,14 +1,17 @@
 # Aegir M5 — Native Backend, Runtime ABI, and IR
 
 This section is normative for M5 (superseding M3/M4 additions; bytecode v9
-and ABI 6 extend the same contract; v7 added IEEE-754 float types/opcodes and
+and ABI 7 extend the same contract; v7 added IEEE-754 float types/opcodes and
 `print_f32`/`print_f64`; v8 added the module global table and
 `global_load`/`global_store`; v9 adds global flags, hidden init/fini indices,
 and `make_global_ref` for runtime-initialized/non-scalar globals and reference
 globals, concurrency extension opcodes (`scope_enter`/`scope_exit`/
 `scope_track`, `select_begin`/`select_arm`/`select_run`) and the async spawn
 flag, plus ABI 6 typed/generic concurrency entry points; M5 adds
-file/argument runtime helpers).
+file/argument runtime helpers; the concurrency-advanced slice is additive over
+bytecode v9 (global `BC_GLOBAL_TLS` flag) and bumps runtime ABI to 7 with
+stackful task/timer, raw-pointer, thread-local storage, and per-thread
+allocator entry points).
 
 ## §12.1 Native build pipeline and CLI
 
@@ -149,7 +152,8 @@ builtin type table (`f32`/`f64` ids, float opcodes, and `print_f32`/`print_f64`
 builtin ids) is retained. Sections are encoded in order: strings, types,
 globals, funcs. Each global record is 16 bytes: `type` u32 (storage TypeId:
 scalar/str/handle/array/struct/enum/reference), `flags` u32
-(`BC_GLOBAL_ATOMIC` bit 0, `BC_GLOBAL_STATIC` bit 1, `BC_GLOBAL_DROP` bit 2),
+(`BC_GLOBAL_ATOMIC` bit 0, `BC_GLOBAL_STATIC` bit 1, `BC_GLOBAL_DROP` bit 2,
+`BC_GLOBAL_TLS` bit 3 for `@thread_local` static integer/bool scalar storage),
 and `init` u64 (canonical initializer bits only for static bool/integer
 globals: bool 0/1; i32/u32 low 32 two's-complement bits; i64/u64 64 bits; zero
 otherwise). Each instruction record is 24 bytes: `op` u8, 3 zero padding
@@ -237,7 +241,10 @@ index, imm = 0; pops the declared type), and v9 `make_global_ref` (operand =
 global index, imm = 0 shared / 1 mutable; pushes the matching `&T`/`&mut T` to
 that static global cell). Atomic scalar globals execute sequentially consistent
 atomic load/store (floats via 32/64-bit bit atoms); non-scalar globals copy
-cells under the runtime global mutex. The verifier checks global indices,
+cells under the runtime global mutex; `@thread_local` scalar globals
+(`BC_GLOBAL_TLS`) use per-thread storage without locks (`_Thread_local` in
+native C, per-thread VM/reference arrays) and are excluded from the shared
+global cell and `__ag_fini` drop table. The verifier checks global indices,
 flags, hidden function indices, reference targets, and operand stack types;
 optimizer passes never reorder or leave unordered sibling copies of them.
 Hidden `init_index`/`fini_index` functions are ordinary void/direct-call
@@ -512,7 +519,15 @@ hosts return an explicit diagnostic).
 
 ## §12.4 Runtime (`librt`) ABI and memory layout
 
-Runtime ABI version **6** adds generic-payload channel/select helpers
+Runtime ABI version **7** adds stackful task/timer helpers
+(`rt_clock_now_ms`, `rt_timer_after`/`expired`/`remaining_ms`/`wait`,
+`rt_task_await_timeout`), raw allocation and pointer-level atomics
+(`rt_raw_alloc`/`rt_raw_free`, `rt_ptr_addr`/`rt_ptr_from_addr`,
+`rt_ptr_atomic_load`/`store`/`cas`/`add`), runtime TLS slots
+(`rt_tls_create`/`get`/`free`), and per-thread allocator hooks
+(`rt_thread_allocator_set`/`get`/`reset`/`enable`/`active`/`count`/`bytes`)
+with allocation routing and tracked-object free-hook capture; ABI 6 added
+generic-payload channel/select helpers
 (`rt_chan_create_typed`, `rt_chan_send_bytes`/`rt_chan_recv_bytes`,
 non-blocking try variants, `rt_chan_is_closed`, `rt_select_*`),
 typed/ordered atomics (`rt_atomic_create_typed`, `rt_atomic_*_ord`,
@@ -537,7 +552,7 @@ types, hidden `sret` pointers for aggregates >16 bytes, and a weak hidden
 `__dso_handle` so `ld` can resolve `libc_nonshared.a` without `crtbegin.o`.
 
 The runtime is a compiler-independent C11 library (`src/runtime/rt.c`,
-installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 6`):
+installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 7`):
 
 * **Startup/exit:** generated C defines `int main(int argc, char **argv)`,
   calls the hidden generated `__ag_init` function when `init_index` is
@@ -572,7 +587,7 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 6`):
   *str`, `uint32_t str_len`, `int64_t i64`) is stored in `_Thread_local`
   `rt_exception`/`rt_exception_pending` with additive helpers
   `rt_exc_throw_str(tag, ptr, len)`, `rt_exc_throw_i64(tag, value)`,
-  `rt_exc_take()`, `rt_exc_clear()`, and `rt_exc_pending()` in runtime ABI 6
+  `rt_exc_take()`, `rt_exc_clear()`, and `rt_exc_pending()` in runtime ABI 6+
   (no existing layout changes). Lowering emits `exc_check` after calls to
   statically `may_throw` functions; a pending exception propagates by the
   callee returning with empty/zeroed result slots and the caller branching to
@@ -705,7 +720,7 @@ accesses to one buffer must use the same element type `T` (as guaranteed by
 the supported contract (the VM traps `R0000` when a load observes a stored
 element of another type, and generated C's typed slot accesses assume the
 single-type invariant). `buf_free` releases storage idempotently. These
-layouts are internal to generated C and `librt` (runtime ABI 6).
+layouts are internal to generated C and `librt` (runtime ABI 7).
 
 ## §12.5 Security, determinism, and resource bounds
 

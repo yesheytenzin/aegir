@@ -11,7 +11,7 @@
 
 /* Public runtime ABI (versioned). Generated release programs and the
  * development VM both link this runtime. See docs/internals/abi.md. */
-#define AEGIR_RT_ABI_VERSION 6u
+#define AEGIR_RT_ABI_VERSION 7u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define AEGIR_RT_NORETURN __attribute__((noreturn))
@@ -111,6 +111,20 @@ size_t rt_format_f64(double v, char *buf, size_t cap);
 typedef void *(*rt_alloc_fn)(size_t size, void *ctx);
 typedef void (*rt_free_fn)(void *ptr, void *ctx);
 void rt_set_allocator(rt_alloc_fn alloc_fn, rt_free_fn free_fn, void *ctx);
+/* Per-thread allocator hooks. When installed on a thread, runtime allocation
+ * entry points on that thread route through the per-thread hooks instead of
+ * the process-wide hooks. rt_thread_allocator_get reports the installed
+ * hooks (NULL when the per-thread allocator is inactive);
+ * rt_thread_allocator_reset removes them and zeroes per-thread counters. */
+void rt_thread_allocator_set(rt_alloc_fn alloc_fn, rt_free_fn free_fn,
+                             void *ctx);
+void rt_thread_allocator_get(rt_alloc_fn *alloc_fn, rt_free_fn *free_fn,
+                             void **ctx);
+void rt_thread_allocator_reset(void);
+void rt_thread_allocator_enable(void);
+bool rt_thread_allocator_active(void);
+uint64_t rt_thread_alloc_count(void);
+uint64_t rt_thread_alloc_bytes(void);
 void *rt_alloc(size_t size);
 void *rt_calloc(size_t count, size_t size);
 void rt_free(void *ptr);
@@ -618,6 +632,7 @@ typedef struct RtMutex RtMutex;
 typedef struct RtAtomic RtAtomic;
 typedef struct RtThread RtThread;
 
+struct RtWaitNode;
 struct RtAtomic {
     _Atomic uint64_t v64;
     _Atomic uint32_t v32;
@@ -625,6 +640,7 @@ struct RtAtomic {
     pthread_mutex_t wmu;
     pthread_cond_t wcond;
     uint64_t wake_gen;
+    struct RtWaitNode *wait_tasks;
 };
 typedef void (*rt_thread_entry)(void *arg);
 
@@ -819,6 +835,31 @@ bool rt_task_cancel(RtThread *thread);
 bool rt_task_cancelled(void);
 bool rt_task_sleep_ms(int64_t ms);
 void rt_thread_yield(void);
+
+/* Stackful work-stealing task/timer helpers. */
+int64_t rt_clock_now_ms(void);
+int64_t rt_timer_after(int64_t ms);
+bool rt_timer_expired(int64_t deadline_ms);
+int64_t rt_timer_remaining_ms(int64_t deadline_ms);
+bool rt_timer_wait(int64_t deadline_ms);
+bool rt_task_await_timeout(RtThread *thread, int64_t timeout_ms);
+
+/* Unchecked-gated raw memory/pointer primitives used by stdlib lock-free
+ * nodes and generated raw-pointer operations. */
+void *rt_raw_alloc(int64_t bytes);
+void rt_raw_free(void *ptr);
+uint64_t rt_ptr_addr(const void *ptr);
+void *rt_ptr_from_addr(uint64_t addr);
+int64_t rt_ptr_atomic_load(const void *ptr);
+void rt_ptr_atomic_store(void *ptr, int64_t value);
+int64_t rt_ptr_atomic_cas(void *ptr, int64_t expected, int64_t desired);
+int64_t rt_ptr_atomic_add(void *ptr, int64_t delta);
+
+/* Runtime thread-local storage slots: per-thread copies initialized lazily
+ * from the template, reclaimed automatically when a thread exits. */
+uint64_t rt_tls_create(size_t size, const void *init);
+void *rt_tls_get(uint64_t slot);
+void rt_tls_free(uint64_t slot);
 
 /* Scoped threads: per-thread scope frames auto-join pending threads at scope
  * exit (also on early return/break/continue/? cleanup). */

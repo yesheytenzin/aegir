@@ -30,10 +30,29 @@ implicit synchronization in safe code.
   of caller locals.
 * **Send rule:** every value argument to `spawn` MUST have a Send type,
   otherwise `E0332` at the argument. Send types are `bool`, `i32`, `i64`,
-  `u32`, `u64`, `str`, `chan`, `mutex`, `atomic`, and user structs/enums whose
-  fields/payloads are recursively Send. Reference types (`&T`/`&mut T`),
-  `Thread`, and `buf` are **not Send**. Because references are not Send, a borrow can
-  never cross a thread boundary.
+  `u32`, `u64`, `f32`, `f64`, `str`, `chan`, `mutex`, `atomic`, arrays of Send
+  values, and user structs/enums whose fields/payloads are recursively Send.
+  Reference types (`&T`/`&mut T`), slices, `Thread`, `buf`, and raw pointers
+  (`*T`/`*mut T`) are **not Send** by default. Because references are not Send,
+  a borrow can never cross an ordinary thread boundary.
+* **Send/Share marker traits and opt-out/impl.** `Send` and `Share` are
+  predeclared built-in marker traits usable in generic bounds (`T: Send`,
+  `T: Share+Send`; `Share` implies `Send`). A declared struct/enum may opt out
+  with an empty negative impl `impl !Send for T {}` / `impl !Share for T {}`
+  (negative impls are accepted only for Send/Share; other traits report
+  `E0366`), or opt in with an empty positive `impl Send for T {}` /
+  `impl Share for T {}`. Marker impls cannot declare methods and their target
+  must be a declared struct/enum (`E0439`). Positive opt-ins are sound-gated:
+  a target whose fields/payloads transitively contain a reference, slice,
+  `buf`, or `Thread` leaf (or a nested explicit negative marker impl) cannot be
+  opted in (`E0439`), while structs containing raw pointers (the lock-free node
+  handle pattern) may be opted in; generic positive impls require a matching
+  Send/Share bound on their type parameters (`E0439`). Overlapping duplicate
+  positive/negative or positive-vs-negative impls for the same trait/target
+  report `E0440` at the second trait name. Spawn/async arguments, scoped
+  Share borrows, generic `T: Send`/`T: Share` bounds, and `chan[T]`/`mutex[T]`
+  payload checks all consult these declared/opt-out marker rules; a
+  Send-opted-out type is also not Share.
 * **Share rule:** `chan`, `mutex`, and `atomic` are Copy, Send, and Share
   handles: copying a handle aliases the same runtime object, which is
   synchronized internally. Explicit mutable module globals (§06.14) use
@@ -91,8 +110,9 @@ The unsuffixed atomic builtins are sequentially consistent; explicit
 orderings are exposed through the `*_ord`/fence builtins (§10.7), and generic
 payloads through `chan[T]`/`mutex[T]`/`atomic[T]` (§10.6). Mutable module
 globals remain sequentially consistent (§06.14). RAII mutex guards are
-provided by `stdlib/sync` (§10.5) for plain `mutex`; a thread-local allocator
-and Send/Share opt-out traits remain deferred (§10.12).
+provided by `stdlib/sync` (§10.5) for plain `mutex`; thread-local state,
+per-thread allocators, and Send/Share marker impls are defined in §10.12 and
+§10.1.
 
 ## §10.4 Traps and process behavior in threads
 
@@ -295,7 +315,7 @@ scoped and are not auto-joined by scope exit.
   those locals, only outer locals (whose drop flags remain live until after the
   join completes).
 
-## §10.10 Async tasks and M:N scheduling
+## §10.10 Stackful async tasks, work stealing, and timers
 
 * **Syntax/API.** `async f(args...)` is a spawn expression with the same
   callee/argument rules as `spawn` (defined top-level Aegir function returning
@@ -307,44 +327,68 @@ scoped and are not auto-joined by scope exit.
   consuming the handle: a still-pending task is marked cancelled and skipped
   (its completion is signalled immediately, returning `true`); a running task
   has its per-task cancellation flag set (returning `true`; completion waits
-  for the worker to observe it); an already completed or non-task handle
-  returns `false`. `task_cancelled() -> bool` reports whether the calling task's
+  for the task to observe it); an already completed or non-task handle returns
+  `false`. `task_cancelled() -> bool` reports whether the calling task's
   cancellation flag was set (false outside task workers).
-  `task_sleep_ms(ms) -> bool` sleeps (cancellable timer integration): returns
-  `true` after the full duration, or `false` promptly if the current task is
-  cancelled (it polls at ~10 ms granularity). Outside a task it performs a
-  normal sleep for the requested duration and returns `true`.
-* **Scheduler.** The runtime provides an explicit opt-in M:N executor: a FIFO
-  task queue served by a configurable number of worker OS threads (default 1,
-  `task_set_workers(n)` clamps to `1..64`). Tasks execute to completion on a
-  worker (no mid-task preemption); with one worker task execution order is
-  deterministic FIFO submission order; with N>1 tasks may run concurrently on
-  up to N workers and are assigned in FIFO queue order, so synchronization
-  must use channels/mutexes/atomics. The executor allocates worker threads
-  lazily, uses a condition variable for scheduler/queue wakeups, and does not
-  block task submission. A worker sets a thread-local current-task pointer so
-  `task_cancelled`/`task_sleep_ms` and cancellation checks observe the task.
-  Channels, mutexes, `atomic_wait`, and `await`/`join` may block worker
-  threads; programs must keep the worker count large enough for concurrently
-  blocked tasks (there is no stackful coroutine migration).
-* **Wakeup/timer/channel integration.** Task submission signals the pool
-  condition; task completion broadcasts the task handle condition (`await`
-  waits on it); channels wake blocked task/OS threads through their per-channel
-  conditions; `task_sleep_ms` uses bounded timed sleeps and checks cancellation
-  between slices; `atomic_wait` can also be used inside unchecked blocks with
-  an explicit timeout or wakeup. Traps in a task worker use the process-wide
-  trap behavior (exit 101), like any other thread.
+  `task_sleep_ms(ms) -> bool` sleeps through the timer wheel: returns `true`
+  after the full duration, or `false` promptly when the current task is
+  cancelled (waking the task without waiting for the timer); outside a task it
+  sleeps normally and returns `true`.
+* **Timers, clock, and timeout-aware await.** `clock_now_ms() -> i64` returns
+  nonnegative monotonic milliseconds since process start. `timer_after(ms)`
+  returns an absolute monotonic deadline (`ms <= 0` yields now, saturating at
+  `INT64_MAX`); `timer_expired(deadline)` tests `now >= deadline`;
+  `timer_remaining_ms(deadline)` returns `max(0, deadline - now)`;
+  `timer_wait(deadline)` suspends until the deadline through the timer wheel
+  and returns `true`, or returns `false` promptly if the calling task is
+  cancelled (same behaviour outside tasks minus cancellation).
+  `task_await_timeout(&mut t, ms) -> bool` waits up to `ms` for a task handle
+  to complete without consuming it: returns `true` if already/now done,
+  `false` on timeout, non-task handle, or cancellation of the calling task;
+  the caller still owns and must `await`/`join`/`detach` the handle. Awaiting a
+  pending-cancelled task returns immediately; running cancellation remains
+  cooperative.
+* **Scheduler (stackful fibers and work stealing).** The runtime provides an
+  explicit opt-in M:N executor with per-task stacks (ucontext fibers in the
+  native/VM runtime; scheduler-gated threads with identical observable
+  semantics in the reference interpreter) and a work-stealing worker pool
+  (default 1 worker, `task_set_workers(n)` clamps to `1..64`). Each worker owns
+  a run queue; idle workers steal runnable tasks from other workers' queue
+  tails, and a suspended task's continuation may resume on any worker.
+  Blocking runtime operations inside a task — `chan_send`/`chan_recv`,
+  `select`, `mutex_lock`, `atomic_wait`, `await`/`join`, `task_await_timeout`,
+  `timer_wait`/`task_sleep_ms`, and scoped joins — suspend the task on its
+  stack and switch to the worker loop, so a blocked task does **not** occupy a
+  worker and other tasks continue running (even with one worker). With one
+  worker and non-blocking tasks, execution order is deterministic FIFO
+  submission order; `thread_yield()` cooperatively yields the current task to
+  the back of the run queue (safe anywhere). With N>1 tasks run concurrently
+  on up to N workers, so synchronization must use channels/mutexes/atomics.
+  Timer-driven wakeups advance a 256-slot timer wheel under the scheduler lock,
+  and workers wait on a timed scheduler condition until the next deadline.
+  Preemption is cooperative at yield/suspension/timer points; arbitrary pure
+  compute loops are not forcibly interrupted (cancellation remains
+  cooperative).
+* **Wakeup integration.** Task submission signals the pool condition; task
+  completion broadcasts the task handle condition and wakes waiting
+  task/OS-thread joiners; channels, mutexes, select, and atomics wake parked
+  task waiters through their per-object waiter lists in addition to OS-thread
+  condition variables; `atomic_wait` remains usable inside unchecked blocks
+  with timeout/wakeup. Traps in a task worker use the process-wide trap
+  behavior (exit 101), like any other thread.
 * **Cancellation semantics.** Pending cancellation is immediate and means the
   task body may never run; running cancellation is cooperative: the task
-  observes `task_cancelled()` (or a cancelled `task_sleep_ms`/polling point) and
-  should return promptly. The runtime never forcibly unwinds or kills a running
-  task; a task that never polls completes normally even if cancelled. `await`
-  after cancellation waits for completion (immediately for a skipped pending
-  task). Cancellation does not interrupt blocked channel receives/sends; use
-  timeouts/try ops or wake protocols when cancellation is required while
-  blocked.
+  observes `task_cancelled()` (or a cancelled `task_sleep_ms`/`timer_wait`/
+  `task_await_timeout`/polling point) and should return promptly. The runtime
+  never forcibly unwinds or kills a running task; a task that never polls
+  completes normally even if cancelled. `await` after cancellation waits for
+  completion (immediately for a skipped pending task). Cancellation does not
+  interrupt blocked channel receives/sends, mutex/atomic waits, or plain
+  `await`; use `task_await_timeout`, try ops, or wake protocols when
+  cancellation is required while blocked. Scope auto-join semantics (§10.9)
+  are preserved for OS-thread spawns; async tasks are not scope-joined.
 
-## §10.11 Unsafe lock-free primitives
+## §10.11 Unsafe lock-free primitives and raw-pointer nodes
 
 Safe code can build synchronization using atomics, CAS, fences, mutexes, and
 channels (§10.2–§10.7). The raw futex-style wait/wake primitives
@@ -368,20 +412,67 @@ scheduling hint.
   futex protocol); the timeout path provides a liveness fallback. Wait/wake
   operations are atomic with respect to the same atomic word and never read or
   write non-atomic memory.
+* **Raw allocation and pointer-level atomics (unchecked-gated).** Inside
+  `unchecked`, `raw_alloc(bytes) -> *mut i64` returns zero-initialized,
+  8-byte-aligned raw memory tracked for process-lifetime cleanup (negative/
+  overflowing sizes or allocation failure trap `R0013`); `raw_free(ptr)` frees
+  a raw allocation (null is a no-op; an unowned/double-freed pointer traps
+  `R0000`). `ptr_addr(p) -> u64` and `ptr_from_addr(a) -> *mut i64` round-trip
+  pointer tokens (`0` is null; non-allocated pointers have implementation-
+  defined tokens; the VM uses addresses within live raw allocations).
+  `ptr_atomic_load(p) -> i64`, `ptr_atomic_store(p, v)`, `ptr_atomic_cas(p,
+  expected, desired) -> i64` (observed value), and `ptr_atomic_add(p, delta) ->
+  i64` (previous value, wrapping) operate with sequentially consistent ordering
+  on the 64-bit word at `p`; a null pointer traps `R0014`. All six raw
+  builtins are `E0368` outside a lexical `unchecked` block. Dereference/store
+  (`*p`, `*p = v`) and pointer arithmetic on raw allocation pointers use the
+  ordinary `*mut i64` rules (`R0014` null traps; OOB/dangling is unchecked UB).
+* **Lock-free node collections (`stdlib/collections/lockfree`).**
+  `collections::lockfree` implements an `i64` Treiber stack (`LfStack`,
+  `lf_stack_new/push/pop/destroy`) and Michael-Scott queue (`LfQueue`,
+  `lf_queue_new/push/pop/destroy`) over `raw_alloc` nodes linked with the
+  pointer atomics above. Nodes are immutable while linked and are never freed
+  or reused before quiescent `lf_*_destroy` after all threads join, so ABA
+  cannot occur; popped nodes remain in a retirement list until destroy.
+  `LfStack`/`LfQueue` explicitly `impl Send`/`impl Share` so scoped borrows
+  can share a handle with workers. All stdlib sites carry inline `unchecked`
+  invariant annotations and are reported by `lang audit`.
 * **Safety boundary.** Lock-free algorithms using these primitives require a
   manual progress/ordering proof (ABA avoidance, no lost wakeup, no data-race
   on non-atomic state); the `unchecked` annotation records that obligation and
-  `lang audit` reports each site. All atomic/CAS/fence operations outside
-  these wait/wake calls remain safe and are checked/typed as §10.6–§10.7; raw
-  pointers and unchecked memory access do not exist in Aegir, so lock-free
-  code is limited to these atomic words and shared handles.
+  `lang audit` reports each site. Safe atomic/CAS/fence operations remain
+  checked/typed as §10.6–§10.7.
 
-## §10.12 Remaining deferred concurrency surface
+## §10.12 Thread-local state and per-thread allocators
 
-Still deferred (see `spec/features.toml` `deferred.concurrency_advanced`):
-Send/Share opt-out/implementation traits (`impl Send`/`Share` or negative
-bounds), thread-local state and thread-local allocators, stackful coroutines /
-work-stealing preemption for async tasks (current tasks are run-to-completion
-on a FIFO worker pool and blocking calls occupy a worker), timer wheel/wakeup
-abstractions beyond `task_sleep_ms`, and raw pointer/lock-free node allocation
-(blocked on the slices/pointers/FFI boundary).
+* **Thread-local globals (`@thread_local`).** `@thread_local global NAME:
+  Type = expr;` declares mutable per-OS-thread scalar storage (type
+  `bool`/`i32`/`i64`/`u32`/`u64`, compile-time constant initializer; invalid
+  forms report `E0441` per §06.14). Each thread receives an independent copy
+  of the template value at first access; modifications are visible only to
+  that thread and concurrent threads do not race (no Send/reference/global
+  borrow restrictions apply to these cells). On native builds the storage is
+  C `_Thread_local`; the VM keeps per-thread value arrays and the reference
+  interpreter per-thread dictionaries with identical observable behavior.
+  Thread-local storage is released at thread exit/process exit; async task
+  fibers observe the storage of the current OS worker thread (tasks may
+  migrate between workers). Reference globals cannot alias thread-local
+  globals (`E0441`).
+* **Per-thread allocators.** The runtime routes `rt_alloc`/`rt_alloc_zeroed`/
+  `rt_calloc`/`rt_free` and tracked box/buffer/slice/string/raw allocations
+  through a calling-thread hook when installed. C API:
+  `rt_thread_allocator_set(alloc_fn, free_fn, ctx)`,
+  `rt_thread_allocator_get(&alloc_fn, &free_fn, &ctx)`, and
+  `rt_thread_allocator_reset()` (also `rt_thread_allocator_enable/active/
+  count/bytes`). Language builtins: `thread_alloc_setup()` enables the
+  runtime's counted per-thread allocator and resets this thread's counters,
+  `thread_alloc_reset()` removes hooks and zeroes the counters,
+  `thread_alloc_active()` reports installation, and
+  `thread_alloc_count()`/`thread_alloc_bytes()` report successful allocations
+  and requested bytes routed through the current thread's allocator. Hooks are
+  strictly per-thread and take precedence over process-wide
+  `rt_set_allocator` hooks while active; tracked objects remember the free
+  hook active at allocation time so process-exit cleanup frees them with the
+  matching allocator. Allocations made while a per-thread allocator is active
+  are released with that allocator; resetting a thread's hot spot does not
+  affect other threads or process-wide hooks.

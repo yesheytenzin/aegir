@@ -1,0 +1,90 @@
+// test: concurrent lock-free stack and queue stress with scoped workers
+// expect: 400
+// expect: 619800
+// expect: 11175
+// expect: true
+import collections::lockfree;
+
+void push_stack(&LfStack s, i64 base, i64 n) {
+    i64 i = 0;
+    while (i < n) {
+        lf_stack_push(s, base + i);
+        i = i + 1;
+    }
+}
+
+void push_queue(&LfQueue q, i64 base, i64 n) {
+    i64 i = 0;
+    while (i < n) {
+        lf_queue_push(q, base + i);
+        i = i + 1;
+    }
+}
+
+void consume_queue(&LfQueue q, i64 n, atomic[i64] total) {
+    i64 i = 0;
+    while (i < n) {
+        Option[i64] o = lf_queue_pop(q);
+        match (o) {
+            Option::Some(v) => {
+                atomic_add(total, v);
+                i = i + 1;
+            }
+            Option::None => {
+                thread_yield();
+            }
+        }
+    }
+}
+
+i32 main() {
+    LfStack s = lf_stack_new();
+    scope {
+        Thread t1 = spawn push_stack(&s, 0, 100);
+        Thread t2 = spawn push_stack(&s, 1000, 100);
+        Thread t3 = spawn push_stack(&s, 2000, 100);
+        Thread t4 = spawn push_stack(&s, 3000, 100);
+        join(t1);
+        join(t2);
+        join(t3);
+        join(t4);
+    }
+    i64 count = 0;
+    i64 sum = 0;
+    bool more = true;
+    while (more) {
+        Option[i64] o = lf_stack_pop(&s);
+        match (o) {
+            Option::Some(v) => {
+                sum = sum + v;
+                count = count + 1;
+            }
+            Option::None => {
+                more = false;
+            }
+        }
+    }
+    print_i64(count);
+    print_nl();
+    print_i64(sum);
+    print_nl();
+    lf_stack_destroy(&mut s);
+    LfQueue q = lf_queue_new();
+    atomic[i64] total = atomic_create[i64](0);
+    scope {
+        Thread p1 = spawn push_queue(&q, 0, 75);
+        Thread p2 = spawn push_queue(&q, 75, 75);
+        Thread c1 = spawn consume_queue(&q, 75, total);
+        Thread c2 = spawn consume_queue(&q, 75, total);
+        join(p1);
+        join(p2);
+        join(c1);
+        join(c2);
+    }
+    print_i64(atomic_load(total));
+    print_nl();
+    print_bool(option_is_none[i64](lf_queue_pop(&q)));
+    print_nl();
+    lf_queue_destroy(&mut q);
+    return 0;
+}

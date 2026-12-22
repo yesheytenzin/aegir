@@ -1,0 +1,14 @@
+// test: conflicting positive and negative Send impls
+// expect-error: E0440
+struct S {
+    i64 x;
+}
+
+impl !Send for S {
+}
+impl Send for S {
+}
+
+i32 main() {
+    return 0;
+}

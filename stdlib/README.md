@@ -14,6 +14,7 @@ module graph is acyclic and checked in CI (`tools/docs/check_stdlib_dag.py`).
 | `collections::vec` | `collections/vec.agr` | stable | growable `Vec<T>` over explicit slot buffers |
 | `collections::map` | `collections/map.agr` | stable | insertion-ordered `Map<K, V>` (linear scan) |
 | `collections::set` | `collections/set.agr` | stable | `Set<T>` over explicit slot buffers |
+| `collections::lockfree` | `collections/lockfree.agr` | stable | unchecked-gated raw-pointer Treiber stack and Michael-Scott queue |
 | `text::string` | `text/string.agr` | stable | byte-string prefix/search/trim/format/parse |
 | `io` | `io/mod.agr` | stable | stdout/stderr line helpers |
 | `math` | `math/mod.agr` | stable | unsigned gcd/lcm/isqrt, clamp, seedable LCG `Rng` |

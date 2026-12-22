@@ -2539,8 +2539,10 @@ static bool copy_globals(const Program *prog, BcModule *mod,
         {
             TypeKind gk = prog->types[gd->type_id].kind;
             uint32_t flags = 0;
-            if (gk == TY_BOOL || typekind_is_integer(gk) ||
-                typekind_is_float(gk)) {
+            if (gd->thread_local) {
+                flags |= BC_GLOBAL_TLS;
+            } else if (gk == TY_BOOL || typekind_is_integer(gk) ||
+                       typekind_is_float(gk)) {
                 flags |= BC_GLOBAL_ATOMIC;
             }
             if (!gd->is_runtime_init) {

@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Author(s):** Aegir maintainers (production-track RFC set)
 - **Date:** 2026-12-21
-- **Feature matrix row:** `types.concurrency_handles`, `concurrency.channels`, `concurrency.mutex`, `concurrency.atomic`, `concurrency.threads`, `concurrency.send_share`, `concurrency.raii_guard`, `syntax.spawn_expr`, `concurrency.generic_payloads`, `concurrency.atomic_orderings`, `concurrency.channel_select`, `concurrency.scoped_threads`, `concurrency.async_tasks`, `concurrency.unsafe_lockfree`; deferred row `deferred.concurrency_advanced`
+- **Feature matrix row:** `types.concurrency_handles`, `concurrency.channels`, `concurrency.mutex`, `concurrency.atomic`, `concurrency.threads`, `concurrency.send_share`, `concurrency.send_share_markers`, `concurrency.thread_local`, `concurrency.stackful_timers`, `concurrency.raw_lockfree`, `concurrency.raii_guard`, `syntax.spawn_expr`, `concurrency.generic_payloads`, `concurrency.atomic_orderings`, `concurrency.channel_select`, `concurrency.scoped_threads`, `concurrency.async_tasks`, `concurrency.unsafe_lockfree`
 - **Affects:** types / semantics / memory model / stdlib / runtime / internals
 
 ## Summary
@@ -20,11 +20,10 @@ closure capture, or implicit synchronization in safe code. This RFC freezes
 [`spec/03-types.md`](../../spec/03-types.md) §03.13,
 [`spec/stdlib.md`](../../spec/stdlib.md) §18.6, and the relevant
 `spec/07-memory.md`/`spec/runtime.md` rules, including the accepted concurrency extension (generic payload handles,
-explicit atomic orderings/fences, channel `select`, scoped threads, FIFO M:N
-async tasks, and unchecked-gated wait/wake), and records the remaining
-`deferred.concurrency_advanced` surface (Send/Share opt-out traits,
-thread-local state/allocators, stackful/preemptive tasks, and pointer-level
-lock-free nodes).
+explicit atomic orderings/fences, channel `select`, scoped threads, stackful
+work-stealing async tasks/timers, unchecked-gated wait/wake, Send/Share marker
+impls/opt-out, thread-local state/allocators, and raw-pointer lock-free
+nodes).
 
 ## Motivation
 
@@ -77,8 +76,13 @@ Rules a user must remember:
   the handle (double join/detach is `E0401`).
 * Every `spawn` argument must be `Send`: `bool`, integers, `f32`/`f64`, `str`,
   `chan`, `mutex`, `atomic`, arrays of `Send` elements, and structs/enums whose
-  fields/payloads are recursively `Send`. `Thread`, `buf`, and references
-  `&T`/`&mut T` are not Send (`E0332`); borrows never cross threads.
+  fields/payloads are recursively `Send`. `Thread`, `buf`, references
+  `&T`/`&mut T`, slices, and raw pointers are not Send (`E0332`); borrows never
+  cross ordinary thread boundaries. User types can opt out with
+  `impl !Send for T {}` / `impl !Share for T {}` or opt in a raw-pointer
+  containing struct (`impl Send for Node {}` / `impl Share for Node {}`);
+  positive opt-ins are rejected for types containing references/slices/`buf`/
+  `Thread` (`E0439`), and conflicting marker impls are `E0440`.
 * `chan` carries `i64` messages with bounded/unbounded buffers, blocking
   send/receive, and idempotent close with drain semantics. `mutex` is a
   non-reentrant OS lock; `atomic` provides sequentially consistent `i64`
@@ -157,11 +161,10 @@ exposes `os_platform`/`os_path_separator` and wrappers mirroring the builtins;
    `R0002`; `atomic_cas(atomic, expected, desired) -> i64` replaces when equal
    and returns the observed value. `*_ord` builtins expose relaxed/acquire/
    release/acq_rel/seq_cst orderings and fences (`E0373` validation); generic
-   payload handles, select, scoped threads, FIFO M:N async tasks with
-   cancellation, and unchecked-gated wait/wake are accepted (§10.6–§10.11).
-   Send/Share opt-out traits, thread-local state/allocators, stackful/
-   preemption, and pointer-level lock-free nodes remain deferred
-   (`deferred.concurrency_advanced`).
+   payload handles, select, scoped threads, stackful work-stealing async tasks
+   with timers/timeouts and cancellation-aware sleeps, Send/Share marker
+   impls/opt-out, thread-local state/allocators, unchecked-gated wait/wake,
+   and raw-pointer lock-free nodes are accepted (§10.6–§10.12).
 6. **RAII guard (`stdlib/sync`).** `stdlib/sync.agr` defines
    `struct MutexGuard { mutex m; }`, `drop MutexGuard` calling
    `mutex_unlock(self.m)`, and `MutexGuard mutex_guard(mutex m)` which locks
@@ -230,14 +233,20 @@ The extension extends [`spec/concurrency.md`](../../spec/concurrency.md)
   enclosing-local and `T` is Share; the parent's access/move/borrow is blocked
   for the scope duration, and inner-local/non-Share borrows are `E0331`/
   `E0332`. Async tasks are not scope-joined.
-* **Async/M:N tasks (`concurrency.async_tasks`):** `async f(args...)` returns
-  a move-only `Thread` scheduled on a process-global FIFO run-to-completion
-  task queue with `task_set_workers(1..64)` (default 1, deterministic FIFO
-  with one worker); `await(t)` joins/consumes, `task_cancel(&mut t)` skips
-  pending tasks and sets cooperative cancellation on running tasks,
-  `task_cancelled()` observes the flag, `task_sleep_ms(ms)` sleeps in ~10 ms
-  cancellable slices, and `thread_yield()` is a safe scheduling hint. Traps
-  keep process-wide exit 101 behavior; no stackful migration/preemption.
+* **Async/M:N tasks (`concurrency.async_tasks`, `concurrency.stackful_timers`):**
+  `async f(args...)` returns a move-only `Thread` scheduled as a stackful
+  coroutine task on a work-stealing worker pool (`task_set_workers(1..64)`,
+  default 1, deterministic FIFO with one worker). Blocking runtime operations
+  inside a task suspend the task stack and release the worker; `thread_yield`
+  cooperatively yields, and suspended tasks may resume on a different worker.
+  `await(t)` joins/consumes, `task_cancel(&mut t)` skips pending tasks and sets
+  cooperative cancellation on running tasks, `task_cancelled()` observes the
+  flag, and `task_sleep_ms(ms)` uses the timer wheel (cancellable promptly).
+  `clock_now_ms`, `timer_after`/`timer_expired`/`timer_remaining_ms`/
+  `timer_wait`, and `task_await_timeout` expose clock/timer/timeout APIs;
+  cancellation-aware sleeps/timer waits/timeout awaits wake promptly on
+  cancellation. Traps keep process-wide exit 101 behavior; preemption is
+  cooperative and timers wake through the wheel.
 * **Unsafe lock-free primitives (`concurrency.unsafe_lockfree`):**
   `atomic_wait(a, expected, timeout_ms) -> bool`, `atomic_wake_one(a)`, and
   `atomic_wake_all(a)` are legal only inside `unchecked "annotation" { ... }`
@@ -246,27 +255,58 @@ The extension extends [`spec/concurrency.md`](../../spec/concurrency.md)
   with optional timeout (`0` nonblocking, `<0` indefinite); stores/adds/CAS do
   not implicitly wake; callers follow the publish-then-wake futex protocol.
   Bytecode remains v9 (new scope/select opcodes and async spawn flag);
-  runtime ABI 6 adds the entry points.
+  runtime ABI 6 adds the entry points. The concurrency-advanced slice adds
+  no opcodes (global `BC_GLOBAL_TLS` flag) and bumps runtime ABI to 7.
+* **Send/Share marker traits (`concurrency.send_share_markers`):** built-in
+  `Send`/`Share` marker traits are predeclared and usable in generic bounds
+  (`Share` implies `Send`). Empty `impl Send for T {}` / `impl Share for T {}`
+  opt in (raw-pointer aggregates are permitted; targets containing
+  references/slices/`buf`/`Thread` or nested negative marker impls are
+  `E0439`), and `impl !Send for T {}` / `impl !Share for T {}` opt out.
+  Coherence conflicts are `E0440`; negative impls of other traits are `E0366`.
+  Spawn/scoped/async/generic-bound and `chan[T]`/`mutex[T]` payload checks all
+  consult these rules.
+* **Thread-local state and allocators (`concurrency.thread_local`):**
+  `@thread_local global NAME: Type = const;` declares per-OS-thread mutable
+  scalar (`bool`/integer) storage with template initialization (`E0441` for
+  non-scalar/non-constant/non-global/alias-target misuse), independent per
+  thread and released at thread exit/process exit. Runtime TLS slots
+  (`rt_tls_create`/`get`/`free`) and per-thread allocator hooks
+  (`rt_thread_allocator_set`/`get`/`reset` plus builtins
+  `thread_alloc_setup`/`reset`/`active`/`count`/`bytes`) route runtime
+  allocations on the calling thread with tracked-object free-hook capture.
+* **Raw-pointer lock-free nodes (`concurrency.raw_lockfree`):**
+  unchecked-gated `raw_alloc`/`raw_free`, `ptr_addr`/`ptr_from_addr`, and
+  `ptr_atomic_load`/`store`/`cas`/`add` (seq_cst) back
+  `stdlib/collections/lockfree` (`LfStack` Treiber stack and `LfQueue`
+  Michael-Scott queue). Nodes are immutable while linked and never freed/reused
+  until quiescent destroy (ABA-free); `LfStack`/`LfQueue` explicitly implement
+  `Send`/`Share` for scoped borrows; all stdlib raw sites carry annotated
+  `unchecked` blocks reported by `lang audit`.
 
-### Deferred items and open policy decisions
+### Advanced concurrency policy decisions
 
-Explicitly **not accepted** today (`deferred.concurrency_advanced` in
-[`spec/features.toml`](../../spec/features.toml); §00.6; production-plan
-Phase 1 item 7): Send/Share opt-out/implementation traits (`impl Send`/`Share`
-or negative bounds), thread-local state and thread-local allocators, stackful
-coroutines / work-stealing preemption for async tasks (current tasks are
-run-to-completion on a FIFO worker pool and blocking calls occupy a worker),
-timer-wheel/wakeup abstractions beyond `task_sleep_ms`, and raw pointer/
-pointer-level lock-free node allocation (blocked on slices/pointers/FFI).
-Policy decisions requiring maintainer sign-off before future RFCs:
+The previously deferred `deferred.concurrency_advanced` surface is accepted
+and removed from [`spec/features.toml`](../../spec/features.toml); normative
+rules are in [`spec/concurrency.md`](../../spec/concurrency.md) §10.1,
+§10.10–§10.12 and [`spec/03-types.md`](../../spec/03-types.md) §03.13/§03.22.
+Accepted policy decisions:
 
-* Send/Share opt-out traits and coherence/dispatch rules (RFC
-  [0005](0005-generics-traits.md)); scope-based thread-local state and
-  allocator placement rules.
-* Stackful/preemptive task migration, work-stealing executor internals, and
-  timer/FFI callback thread-entry rules (RFC [0004](0004-ffi-contract.md)).
-* Raw pointer/slice-based lock-free nodes and unchecked memory access (RFC
-  [0002](0002-slices-pointers-unchecked.md)).
+* Send/Share opt-out/impl markers follow coherent sound-gating rules (no
+  positive opt-in for references/slices/`buf`/`Thread`; raw-pointer aggregates
+  may opt in) and interoperate with generic bounds and payload checks.
+* Thread-local state is per-OS-thread scalar storage; async task fibers see
+  the current worker thread's storage. Per-thread allocators are hooks/APIs
+  with strict per-thread isolation and process-exit cleanup matching the
+  allocating hook.
+* Stackful tasks suspend at runtime blocking operations and migrate across a
+  work-stealing worker pool; preemption is cooperative at yield/suspension/
+  timer points (no forced unwinding of compute loops), and timers/timeouts use
+  a runtime timer wheel with cancellation-aware sleeps/await-timeout.
+* Raw-pointer lock-free nodes live inside audited `unchecked` blocks with
+  immutable-node/retirement-list ownership and TSan-clean stress coverage;
+  pointer/string/callback FFI remains deferred (RFC
+  [0004](0004-ffi-contract.md)).
 
 ## Proof obligations and tests
 
@@ -277,10 +317,15 @@ move/temporary; channel close wakes and drains without sending; generic
 payloads obey Send/Copy/move/drop bounds; ordered atomics/CAS/fences map to
 C11 orderings with supported operations validated (`E0373`); select chooses
 only ready arms with deterministic single-thread rotation and no lost wakeup
-(`E0372`); scoped threads join in spawn order on all exits; async tasks
-follow FIFO/worker semantics and cooperative cancellation; wait/wake requires
-`unchecked` (`E0350`) and never disables runtime checks; no safe-code data
-race; traps in threads preserve process-wide exit/output behavior.
+(`E0372`); scoped threads join in spawn order on all exits; stackful async tasks follow
+FIFO/worker semantics, suspend/resume correctly, and keep cooperative
+cancellation; timer/timeout/cancellation-aware waits wake promptly; Send/Share
+marker impls honor sound opt-in/opt-out coherence (`E0439`/`E0440`) and bounds;
+thread-local state/templates are per-thread and allocator hooks route/free
+consistently; raw-pointer lock-free nodes are ABA-free via immortal-until-
+destroy nodes; wait/wake and raw-pointer builtins require `unchecked`
+(`E0350`/`E0368`) and never disable runtime checks; no safe-code data race;
+traps in threads preserve process-wide exit/output behavior.
 
 * Conformance: `tests/conformance/concurrency/atomic_ops.agr`,
   `chan_basic.agr`, `chan_close_worker.agr`, `chan_multiple.agr`,
@@ -291,7 +336,11 @@ race; traps in threads preserve process-wide exit/output behavior.
 * Extension conformance: `tests/conformance/concurrency/generic_payloads.agr`,
   `generic_mutex.agr`, `generic_atomic.agr`, `atomic_orderings.agr`,
   `chan_select.agr`, `select_closed_default.agr`, `scoped_threads.agr`,
-  `async_tasks.agr`, `async_cancel.agr`, and `unsafe_wait_wake.agr`.
+  `async_tasks.agr`, `async_cancel.agr`, `unsafe_wait_wake.agr`,
+  `send_share_opt_in.agr`, `thread_local_state.agr`, `thread_local_alloc.agr`,
+  `stackful_tasks.agr`, `stackful_yield.agr`, `task_timers.agr`,
+  `task_work_stealing.agr`, `raw_pointer_atomics.agr`, `lockfree_nodes.agr`,
+  and `lockfree_stress.agr`.
 * Negative diagnostics: `e0331_discard_thread.agr`, `e0331_spawn_builtin.agr`,
   `e0331_spawn_nonvoid.agr`, `e0332_spawn_buf_enum_payload.agr`,
   `e0332_spawn_buf_field.agr`, `e0332_spawn_generic_buf.agr`,
@@ -302,8 +351,11 @@ race; traps in threads preserve process-wide exit/output behavior.
   `e0349_mutex_payload_drop.agr`, `e0350_atomic_wait_outside_unchecked.agr`,
   `e0351_*`, `e0331_detach_in_scope.agr`,
   `e0331_scoped_spawn_inner_local.agr`, `e0332_scoped_spawn_non_share.agr`,
-  `e0361_select_*.agr`, and `e0362_atomic_*.agr` under
-  `tests/conformance/diagnostics/`.
+  `e0361_select_*.agr`, `e0362_atomic_*.agr`,
+  `e0363_send_opt_out_bound.agr`, `e0368_raw_alloc_outside_unchecked.agr`,
+  `e0439_*.agr`, `e0440_send_conflict.agr`, and `e0441_*.agr` under
+  `tests/conformance/diagnostics/`, plus `e0332_send_opt_out.agr` and
+  `e0332_scoped_share_opt_out.agr` under `tests/conformance/concurrency/`.
 * TSan and sanitizers: `make tsan-test` runs `tests/run-tests.sh --native
   -run 'concurrency/' build/tsan/lang` under `-fsanitize=thread`;
   `make CONFIG=asan test` runs the full conformance/FFI/security suites under
@@ -318,9 +370,9 @@ race; traps in threads preserve process-wide exit/output behavior.
 
 * **Async/M:N or green threads by default** — rejected: hidden scheduler and
   stack management would violate the deterministic no-hidden-runtime model;
-  the accepted `async` FIFO M:N task executor is explicit opt-in
-  (`task_set_workers`, default one worker) and run-to-completion rather than
-  preemptive hidden scheduling.
+  the accepted stackful `async` work-stealing executor is explicit opt-in
+  (`task_set_workers`, default one worker, cooperative yield/preemption points,
+  deterministic FIFO in single-worker programs).
 * **Closures capturing caller locals** — rejected: creates lifetime/escape and
   Send complexity; spawned functions receive only evaluated, moved arguments.
 * **Unrestricted shared mutable state** — rejected: communication is through
@@ -334,8 +386,11 @@ race; traps in threads preserve process-wide exit/output behavior.
   integer payloads, payload drop types stay rejected (`E0349`), and generic
   instances reuse the interning type table/cache keys, keeping runtime
   representation explicit and bounds checkable.
-* **Lock-free/unsafe structures in safe syntax** — rejected: any such future
-  surface belongs inside `unchecked` with proofs/waivers and TSan coverage.
+* **Lock-free/unsafe structures in safe syntax** — rejected: raw allocation
+  and pointer-level atomics live inside audited `unchecked` blocks with
+  proofs/waivers and TSan coverage; `stdlib/collections/lockfree` wraps them
+  behind annotated sites while ordinary safe code uses channels/mutexes/
+  atomics.
 * **Automatic RAII guard via language builtin** — rejected: `MutexGuard` is an
   ordinary `stdlib/sync` type built on the accepted `drop` semantics, keeping
   the language surface small.

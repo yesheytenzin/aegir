@@ -154,6 +154,9 @@ DIAG_BASE = {
     "E0422": "invalid higher-kinded type parameter or application",
     "E0423": "duplicate or conflicting inherent method",
     "E0424": "invalid inherent implementation or method",
+    "E0439": "invalid Send/Share trait implementation",
+    "E0440": "conflicting Send/Share trait implementation",
+    "E0441": "invalid thread-local declaration",
 }
 
 BUILTIN_SIGS = {
@@ -215,9 +218,31 @@ BUILTIN_SIGS = {
     "task_sleep_ms": (["i64"], "bool"),
     "task_set_workers": (["i32"], "void"),
     "thread_yield": ([], "void"),
+    "clock_now_ms": ([], "i64"),
+    "timer_after": (["i64"], "i64"),
+    "timer_expired": (["i64"], "bool"),
+    "timer_remaining_ms": (["i64"], "i64"),
+    "timer_wait": (["i64"], "bool"),
+    "task_await_timeout": ([("&mut", "Thread"), "i64"], "bool"),
+    "thread_alloc_setup": ([], "void"),
+    "thread_alloc_reset": ([], "void"),
+    "thread_alloc_active": ([], "bool"),
+    "thread_alloc_count": ([], "i64"),
+    "thread_alloc_bytes": ([], "i64"),
 }
 
-BUILTIN_NAMES = set(BUILTIN_SIGS) | {
+RAW_BUILTIN_SIGS = {
+    "raw_alloc": (["i64"], ("ptr", "i64", True)),
+    "raw_free": ([("ptr", "i64", True)], "void"),
+    "ptr_addr": ([("ptr", "i64", True)], "u64"),
+    "ptr_from_addr": (["u64"], ("ptr", "i64", True)),
+    "ptr_atomic_load": ([("ptr", "i64", True)], "i64"),
+    "ptr_atomic_store": ([("ptr", "i64", True), "i64"], "void"),
+    "ptr_atomic_cas": ([("ptr", "i64", True), "i64", "i64"], "i64"),
+    "ptr_atomic_add": ([("ptr", "i64", True), "i64"], "i64"),
+}
+
+BUILTIN_NAMES = set(BUILTIN_SIGS) | set(RAW_BUILTIN_SIGS) | {
     "slot_load", "slot_store", "slot_get_opt", "slot_try_push",
     "slice_len",
 }
@@ -1105,13 +1130,15 @@ class TraitDecl:
 class ImplDecl:
     __slots__ = ("trait_tok", "type_params", "target", "methods", "tok",
                  "index", "resolved_trait", "self_typ", "target_resolved",
-                 "is_pub", "module", "trait_args", "assoc_bindings",
-                 "is_inherent")
+                 "is_negative", "bang_tok", "is_pub", "module",
+                 "trait_args", "assoc_bindings", "is_inherent")
 
     def __init__(self, trait_tok, type_params, target, methods, tok,
                  index=0, trait_args=None, assoc_bindings=None,
-                 is_inherent=False):
+                 is_inherent=False, is_negative=False, bang_tok=None):
         self.trait_tok = trait_tok
+        self.is_negative = is_negative
+        self.bang_tok = bang_tok
         self.type_params = type_params if type_params is not None else []
         self.target = target
         self.methods = methods
@@ -1243,8 +1270,8 @@ class ConstDecl:
 class GlobalDecl:
     __slots__ = ("name_tok", "type_ref", "init", "kw_tok", "typ", "value",
                  "is_runtime_init", "needs_fini", "has_ref_target",
-                 "ref_target", "ref_mut", "ref_borrowed", "ref_borrowed_mut",
-                 "is_pub", "module")
+                 "ref_target", "ref_mut", "thread_local", "ref_borrowed",
+                 "ref_borrowed_mut", "is_pub", "module")
 
     def __init__(self, name_tok, type_ref, init, kw_tok):
         self.name_tok = name_tok
@@ -1258,6 +1285,7 @@ class GlobalDecl:
         self.has_ref_target = False
         self.ref_target = None
         self.ref_mut = False
+        self.thread_local = False
         self.ref_borrowed = False
         self.ref_borrowed_mut = False
         self.is_pub = False
@@ -2175,7 +2203,19 @@ class Parser:
             elif self.cur.is_punct("@"):
                 at = self.advance()
                 an = self.cur
-                if an.kind != "IDENT" or an.text != "repr":
+                if an.kind != "IDENT":
+                    self.error("E0351", an, detail="expected attribute name")
+                if an.text == "thread_local":
+                    self.advance()
+                    if not self.cur.is_kw("global"):
+                        self.error("E0441", at,
+                                   detail="@thread_local applies only to global declarations")
+                    gd = finish(self.parse_global_decl(), pub_tok)
+                    gd.thread_local = True
+                    globals_.append(gd)
+                    items.append(("global", gd))
+                    continue
+                if an.text != "repr":
                     self.error("E0351", an, detail="unknown attribute")
                 self.advance()
                 self.expect_punct("(")
@@ -2368,6 +2408,9 @@ class Parser:
     def parse_impl_decl(self, index):
         kw = self.advance()  # impl
         type_params = self.parse_generic_params()
+        bang_tok = None
+        if self.cur.is_punct("!"):
+            bang_tok = self.advance()
         trait_tok = None
         trait_args = []
         is_inherent = False
@@ -2424,7 +2467,8 @@ class Parser:
         return ImplDecl(trait_tok, type_params, target, methods, kw, index,
                         trait_args=trait_args,
                         assoc_bindings=assoc_bindings,
-                        is_inherent=is_inherent)
+                        is_inherent=is_inherent,
+                        is_negative=bang_tok is not None, bang_tok=bang_tok)
 
     def parse_extern_decl(self):
         self.advance()  # extern
@@ -4505,7 +4549,7 @@ class Sema:
                     if payload not in ("bool", "i32", "i64", "u32", "u64"):
                         self.fail_tok("E0343", tr.type_args[0].token,
                                       detail="atomic payload must be bool or an integer type")
-                elif not is_send_type(payload, self.structs, self.enums):
+                elif not self.is_send_ty(payload):
                     self.fail_tok("E0332", tr.type_args[0].token)
                 base = make_handle_type(tr.name, payload)
             elif base == "void" and not allow_void:
@@ -5054,6 +5098,14 @@ class Sema:
             self.cur_module = gd.module
             t = self.resolve_type_ref(gd.type_ref, True, False, False)
             gd.typ = t
+            if gd.thread_local:
+                if t not in ("bool", "i32", "i64", "u32", "u64"):
+                    self.fail_tok("E0441", gd.type_ref.start_tok,
+                                  detail="@thread_local requires a bool or integer scalar type")
+                if self.top_conflict(gd, "other"):
+                    self.fail_tok("E0302", gd.name_tok)
+                self.globals[gd.name_tok.text] = gd
+                continue
             if is_ref_type(t):
                 inner = t[1]
                 if inner in ("void", "Thread", "buf") or is_ref_type(inner):
@@ -5063,8 +5115,7 @@ class Sema:
                     self.fail_tok("E0358", gd.type_ref.start_tok,
                                   detail="reference globals require a single-threaded program")
             else:
-                if t in ("void", "Thread", "buf") or not is_send_type(
-                        t, self.structs, self.enums):
+                if t in ("void", "Thread", "buf") or not self.is_send_ty(t):
                     self.fail_tok("E0358", gd.type_ref.start_tok,
                                   detail="global type must be readable and Send")
                 if self.type_contains_drop(t) and self.has_spawn:
@@ -5100,6 +5151,9 @@ class Sema:
             if is_ref_type(target.typ) or target.typ != inner:
                 self.fail_tok("E0358", op.tok,
                               detail="reference global target type mismatch")
+            if getattr(target, "thread_local", False):
+                self.fail_tok("E0441", op.tok,
+                              detail="reference globals cannot alias thread-local globals")
             if root.is_mut != want_mut:
                 self.fail_tok("E0358", root.amp_tok,
                               detail="reference global mutability mismatch")
@@ -5121,13 +5175,19 @@ class Sema:
             scalar_ib = gd.typ in ("bool", "i32", "i64", "u32", "u64")
             use_static = (scalar_ib and not gd.has_ref_target and
                           expr_const_candidate(gd.init, self.globals))
+            if gd.thread_local and not use_static:
+                self.fail_pos(
+                    "E0441",
+                    gd.init.pos if gd.init is not None
+                    else (gd.name_tok.line, gd.name_tok.col),
+                    detail="thread-local global initializer must be a compile-time constant")
             if use_static:
                 old_mode = self.const_mode
                 old_err = self.const_error
                 old_depth = self.const_depth
                 old_init = self.in_global_init
                 self.const_mode = True
-                self.const_error = "E0358"
+                self.const_error = "E0441" if gd.thread_local else "E0358"
                 self.const_depth = 1
                 self.in_global_init = True
                 try:
@@ -5244,6 +5304,173 @@ class Sema:
     # -- program checking --------------------------------------------------
 
     # -- traits and constraints -------------------------------------------
+
+    def _marker_explicit(self, ty, want_share, depth):
+        pos = False
+        neg = False
+        impls = getattr(self, "impls", None)
+        if impls is None:
+            impls = getattr(getattr(self, "program", None), "impls", []) or []
+        for impl in impls:
+            name = impl.trait_tok.text
+            if name not in ("Send", "Share"):
+                continue
+            bindings = {}
+            try:
+                if not self.match_impl_target(impl, ty, bindings):
+                    continue
+            except Exception:
+                continue
+            ok = True
+            for gp in impl.type_params:
+                if gp.name not in bindings:
+                    ok = False
+                    break
+                for bname, _btok, _bargs in gp.bounds:
+                    if bname not in ("Send", "Share"):
+                        ok = False
+                        break
+                    if not self._effective_marker(
+                            bindings[gp.name], bname == "Share",
+                            depth + 1, set()):
+                        ok = False
+                        break
+                if not ok:
+                    break
+            if not ok:
+                continue
+            if impl.is_negative:
+                if name == "Send" or want_share:
+                    neg = True
+            else:
+                if name == "Share" or not want_share:
+                    pos = True
+        return pos, neg
+
+    def _effective_marker(self, t, want_share, depth=0, seen=None):
+        if seen is None:
+            seen = set()
+        if depth > 512 or t is None:
+            return False
+        if t in ("bool", "i32", "i64", "u32", "u64", "f32", "f64", "str",
+                 "chan", "mutex", "atomic"):
+            return True
+        if isinstance(t, tuple) and t and t[0] in ("chan", "mutex", "atomic"):
+            return True
+        if (t in ("Thread", "void", "buf") or is_ref_type(t) or
+                is_slice_type(t) or is_ptr_type(t)):
+            return False
+        if is_array_type(t):
+            return self._effective_marker(t[1], want_share, depth + 1, seen)
+        pos, neg = self._marker_explicit(t, want_share, depth)
+        if neg:
+            return False
+        if pos:
+            return True
+        if is_struct_type(t) or is_enum_type(t):
+            if t in seen:
+                return True
+            seen.add(t)
+            try:
+                if is_struct_type(t):
+                    sd = self.structs.get(t[1])
+                    if sd is None:
+                        return False
+                    return all(self._effective_marker(fd.type_ref.resolved,
+                                                      want_share, depth + 1,
+                                                      seen)
+                               for fd in sd.fields)
+                ed = self.enums.get(t[1])
+                if ed is None:
+                    return False
+                return all(self._effective_marker(ptr.resolved, want_share,
+                                                  depth + 1, seen)
+                           for vd in ed.variants for ptr in vd.payload)
+            finally:
+                seen.discard(t)
+        return False
+
+    def is_send_ty(self, t):
+        return self._effective_marker(t, False, 0, set())
+
+    def is_share_ty(self, t):
+        return self._effective_marker(t, True, 0, set())
+
+    def _marker_scan_typeref(self, tr, env, impl, depth=0):
+        if depth > 48:
+            return False
+        if tr.is_ref or tr.is_slice:
+            return False
+        if tr.is_ptr:
+            return True
+        if tr.array_len:
+            b = copy.copy(tr)
+            b.array_len = 0
+            return self._marker_scan_typeref(b, env, impl, depth + 1)
+        if getattr(tr, "is_fn", False):
+            return False
+        if tr.is_builtin:
+            return tr.name != "void"
+        nm = tr.name
+        if nm in env:
+            if env[nm] is tr:
+                return True
+            return self._marker_scan_typeref(env[nm], env, impl, depth + 1)
+        if self.generic_param_index(impl.type_params, nm) >= 0:
+            return True
+        if nm in ("Thread", "buf"):
+            return False
+        decl = self.type_templates.get(nm)
+        if decl is None:
+            decl = self.structs.get(nm)
+        if decl is None:
+            decl = self.enums.get(nm)
+        if decl is None:
+            return False
+        # Nested explicit negative marker opt-out.
+        if (depth > 0 and not tr.type_args and
+                (nm in self.structs or nm in self.enums)):
+            cty = getattr(decl, "typ", None)
+            if cty is None:
+                cty = ("struct" if nm in self.structs else "enum", nm)
+            pos, neg = self._marker_explicit(
+                cty, impl.trait_tok.text == "Share", 0)
+            if neg:
+                return False
+        next_env = dict(env)
+        for i, gp in enumerate(decl.type_params):
+            if i < len(tr.type_args):
+                next_env[gp.name] = tr.type_args[i]
+        if hasattr(decl, "fields"):
+            for fd in decl.fields:
+                if not self._marker_scan_typeref(fd.type_ref, next_env, impl,
+                                                 depth + 1):
+                    return False
+            return True
+        for vd in decl.variants:
+            for ptr in vd.payload:
+                if not self._marker_scan_typeref(ptr, next_env, impl,
+                                                 depth + 1):
+                    return False
+        return True
+
+    def validate_marker_positive(self, impl, want_share):
+        if not self._marker_scan_typeref(impl.target, {}, impl, 0):
+            self.fail_tok(
+                "E0439", impl.trait_tok,
+                detail="cannot opt in a type containing references, slices, buf, or Thread")
+        for gp in impl.type_params:
+            bound_ok = False
+            for bname, _btok, _bargs in gp.bounds:
+                if want_share:
+                    if bname == "Share":
+                        bound_ok = True
+                elif bname in ("Send", "Share"):
+                    bound_ok = True
+            if not bound_ok:
+                self.fail_tok(
+                    "E0439", gp.tok,
+                    detail="generic Send/Share impl requires a Send/Share type-parameter bound")
 
     def trait_lookup(self, name):
         return self.traits.get(name)
@@ -5641,6 +5868,13 @@ class Sema:
                 self.fail_tok("E0421", tok,
                               detail="wrong number of trait arguments")
             return False
+        if trait_name in ("Send", "Share") and getattr(td, "index", 0) == -1:
+            marker_ok = (self.is_share_ty(ty) if trait_name == "Share"
+                         else self.is_send_ty(ty))
+            if not marker_ok and emit:
+                self.fail_tok("E0363", tok,
+                              detail="type does not implement required trait")
+            return marker_ok
         key = (trait_name, ty, tuple(trait_args))
         if key in solve:
             if emit:
@@ -6427,7 +6661,7 @@ class Sema:
         self.traits = {}
         for i, td in enumerate(program.traits):
             nm = td.name_tok.text
-            if nm in ("Thread", "buf"):
+            if nm in ("Thread", "buf", "Send", "Share"):
                 self.fail_tok("E0302", td.name_tok)
             if nm in self.traits:
                 self.fail_tok("E0302", td.name_tok)
@@ -6444,6 +6678,14 @@ class Sema:
                     other_tok if other_tok.offset > td.name_tok.offset
                     else td.name_tok)
             self.traits[nm] = td
+        for bnm in ("Send", "Share"):
+            btok = Token("IDENT", bnm, bnm, 0, 0, 0)
+            btd = TraitDecl(btok,
+                            [("Send", btok)] if bnm == "Share" else [],
+                            [], btok, -1)
+            btd.is_pub = True
+            btd.module = None
+            self.traits[bnm] = btd
         self.impls = list(program.impls)
         for kind, decl in program.items:
             if kind in ("struct", "enum", "function", "prototype"):
@@ -6549,6 +6791,36 @@ class Sema:
             self.validate_typeref_semantics(
                 impl.target, False, impl.type_params, None, True, False)
             tg = impl.target
+            is_marker_impl = (impl.trait_tok.text in ("Send", "Share") and
+                              getattr(td, "index", 0) == -1)
+            if impl.is_negative and not is_marker_impl:
+                self.fail_tok(
+                    "E0366", impl.trait_tok,
+                    detail="negative implementations are only supported for Send/Share")
+            if is_marker_impl:
+                if impl.methods:
+                    self.fail_tok(
+                        "E0439", impl.methods[0].name_tok,
+                        detail="Send/Share implementations cannot declare methods")
+                if (tg.is_builtin or tg.is_ref or tg.is_ptr or tg.array_len or
+                        tg.name in ("Thread", "buf") or
+                        self.generic_param_index(impl.type_params, tg.name) >= 0 or
+                        (tg.name not in self.type_templates and
+                         tg.name not in self.structs and
+                         tg.name not in self.enums)):
+                    self.fail_tok(
+                        "E0439", tg.start_tok,
+                        detail="Send/Share impl target must be a declared struct or enum")
+                if not impl.is_negative:
+                    self.validate_marker_positive(
+                        impl, impl.trait_tok.text == "Share")
+                for prev in program.impls[:impl.index]:
+                    if (prev.resolved_trait is td and
+                            self.impl_targets_overlap(prev, impl)):
+                        self.fail_tok(
+                            "E0440", impl.trait_tok,
+                            detail="conflicting or overlapping Send/Share implementation")
+                continue
             if (not tg.is_builtin and not tg.is_ref and not tg.array_len and
                     not tg.type_args and not tg.is_projection and
                     self.generic_param_index(impl.type_params, tg.name) >= 0):
@@ -6632,6 +6904,10 @@ class Sema:
                 if (not impl.is_inherent and not prev.is_inherent and
                         prev.resolved_trait is td and
                         self.impl_targets_overlap(prev, impl)):
+                    if impl.trait_tok.text in ("Send", "Share"):
+                        self.fail_tok(
+                            "E0440", impl.trait_tok,
+                            detail="conflicting or overlapping Send/Share implementation")
                     self.fail_tok("E0364", impl.trait_tok,
                                   detail="conflicting or overlapping trait implementation")
             self.cur_impl = None
@@ -6708,7 +6984,7 @@ class Sema:
                 impl.self_typ = ty
                 impl.target_resolved = True
                 impl.target.resolved = ty
-                if not impl.is_inherent:
+                if not impl.is_inherent and impl.trait_tok.text not in ("Send", "Share"):
                     td = impl.resolved_trait
                     targs = [self.resolve_type_arg(
                         a, td.type_params[i], False, a.start_tok)
@@ -6719,7 +6995,7 @@ class Sema:
                 for at, _bty in impl.assoc_bindings:
                     self.resolve_impl_assoc_binding(
                         impl, ty, {}, False, at.text, at)
-            else:
+            elif impl.trait_tok.text not in ("Send", "Share"):
                 self.validate_impl_target_bounds(impl, impl.target, 0)
             for mi, m in enumerate(impl.methods):
                 m.is_impl_method = True
@@ -6878,7 +7154,7 @@ class Sema:
         for kind, decl in program.items:
             if kind != "struct" and kind != "enum":
                 continue
-            if decl.name_tok.text in ("Thread", "buf"):
+            if decl.name_tok.text in ("Thread", "buf", "Send", "Share"):
                 self.fail_tok("E0302", decl.name_tok)
             if decl.name_tok.text in seen_type_names:
                 self.fail_tok("E0302", decl.name_tok)
@@ -9418,18 +9694,21 @@ class Sema:
                     self.fail_pos(
                         "E0331", arg.pos,
                         detail="scoped spawn may only borrow locals declared outside the scope")
-                if not is_share_type(sym.typ, self.structs, self.enums):
+                if not self.is_share_ty(sym.typ):
                     self.fail_pos("E0332", arg.pos)
                 want_mut = want[0] == "&mut"
                 if root.is_mut != want_mut or sym.typ != want[1]:
                     self.fail_pos("E0306", arg.pos)
                 if is_move_type(sym.typ) and not self.live.get(sym.id, True):
                     self.fail_tok("E0401", op.tok)
-                if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
-                    self.fail_tok("E0402", arg.pos)
                 if root.is_mut:
+                    if (self.borrow_m.get(sym.id, 0) > 0 or
+                            self.borrow_s.get(sym.id, 0) > 0):
+                        self.fail_pos("E0402", arg.pos)
                     self.borrow_m[sym.id] = self.borrow_m.get(sym.id, 0) + 1
                 else:
+                    if self.borrow_m.get(sym.id, 0) > 0:
+                        self.fail_pos("E0402", arg.pos)
                     self.borrow_s[sym.id] = self.borrow_s.get(sym.id, 0) + 1
                 self.lex_scopes[scope["lex"]].append((sym.id, root.is_mut))
                 op.sym = sym
@@ -9437,7 +9716,7 @@ class Sema:
                 root.typ = want
                 arg.typ = want
                 continue
-            if not is_send_type(want, self.structs, self.enums):
+            if not self.is_send_ty(want):
                 self.fail_pos("E0332", arg.pos)
             self.check(arg, want, "E0306")
         e.typ = "Thread"
@@ -9885,7 +10164,7 @@ class Sema:
             if payload not in ("bool", "i32", "i64", "u32", "u64"):
                 self.fail_tok("E0343", tok,
                               detail="atomic payload must be bool or an integer type")
-        elif not is_send_type(payload, self.structs, self.enums):
+        elif not self.is_send_ty(payload):
             self.fail_tok("E0332", tok)
 
     def parse_order_arg(self, arg, allowed):
@@ -10119,6 +10398,15 @@ class Sema:
         if e.name == "detach" and self.thread_scopes:
             self.fail_tok("E0331", e.tok,
                           detail="cannot detach a thread inside a scope")
+        if e.name in RAW_BUILTIN_SIGS:
+            if e.type_args:
+                self.fail_tok("E0342", e.tok)
+            if self.unchecked_depth == 0:
+                self.fail_tok("E0368", e.tok,
+                              detail="raw memory operation requires an unchecked block")
+            param_types, ret_type = RAW_BUILTIN_SIGS[e.name]
+            e.resolved_name = e.name
+            return self.finish_call(e, param_types, ret_type, None)
         hb = self.synth_handle_builtin(e)
         if hb is not None:
             return hb
@@ -10536,16 +10824,84 @@ class SliceVal:
         self.is_mut = is_mut
 
 
-class PtrVal:
-    __slots__ = ("cell", "data", "index")
+class RawBlock:
+    __slots__ = ("data", "size", "base", "lock", "alive")
 
-    def __init__(self, cell=None, data=None, index=0):
+    def __init__(self, size, base):
+        self.size = size
+        self.data = bytearray(size)
+        self.base = base
+        self.lock = threading.RLock()
+        self.alive = True
+
+
+_RAW_MU = threading.Lock()
+_RAW_BLOCKS = {}
+_RAW_NEXT_BASE = 1 << 40
+_PTR_TOKENS = {}
+_PTR_TOKEN_NEXT = 1 << 60
+
+
+class PtrVal:
+    __slots__ = ("cell", "data", "index", "raw")
+
+    def __init__(self, cell=None, data=None, index=0, raw=None):
         self.cell = cell
         self.data = data
         self.index = index
+        self.raw = raw
 
     def is_null(self):
-        return self.cell is None and self.data is None
+        return self.cell is None and self.data is None and self.raw is None
+
+
+def _raw_new_block(size):
+    global _RAW_NEXT_BASE
+    step = 1 << 20
+    with _RAW_MU:
+        base = _RAW_NEXT_BASE
+        while any(b.base <= base < b.base + max(b.size, 8)
+                  for b in _RAW_BLOCKS.values()):
+            base += step
+        _RAW_NEXT_BASE = base + step
+        blk = RawBlock(size, base)
+        _RAW_BLOCKS[base] = blk
+    return blk
+
+
+def _raw_lookup_addr(addr):
+    with _RAW_MU:
+        for blk in _RAW_BLOCKS.values():
+            if blk.base <= addr < blk.base + max(blk.size, 1):
+                return blk
+            if blk.size == 0 and addr == blk.base:
+                return blk
+    return None
+
+
+def _raw_read_i64(blk, index):
+    off = index * 8
+    if index < 0 or off + 8 > max(blk.size, 8) or not blk.alive:
+        raise AssertionError("raw pointer out of bounds")
+    with blk.lock:
+        return int.from_bytes(blk.data[off:off + 8], "little", signed=True)
+
+
+def _raw_write_i64(blk, index, value):
+    off = index * 8
+    if index < 0 or off + 8 > max(blk.size, 8) or not blk.alive:
+        raise AssertionError("raw pointer out of bounds")
+    ib = int(value) & ((1 << 64) - 1)
+    with blk.lock:
+        blk.data[off:off + 8] = ib.to_bytes(8, "little", signed=False)
+
+
+_CLOCK_BASE = time.monotonic()
+_ALLOC_TLS = threading.local()
+
+
+def _clock_now_ms():
+    return max(0, int((time.monotonic() - _CLOCK_BASE) * 1000.0))
 
 
 class StructVal:
@@ -10978,87 +11334,228 @@ def wrap_i64(x):
     return x - (1 << 64) if x >= (1 << 63) else x
 
 
+_CUR_CTX = threading.local()
+_TASK_CTX_SEQ = 0
+
+
+class _TaskSlot:
+    __slots__ = ("handle", "job", "event", "state", "pending", "cancelable",
+                 "seq")
+
+    def __init__(self, handle, job, seq):
+        self.handle = handle
+        self.job = job
+        self.event = threading.Event()
+        self.state = "ready"
+        self.pending = False
+        self.cancelable = False
+        self.seq = seq
+
+
+class _TaskWaiter:
+    __slots__ = ("ctx",)
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+
+def _ctx_current():
+    return getattr(_CUR_CTX, "v", None)
+
+
+def _ctx_resume(ctx):
+    _TASK_SCHED.resume(ctx)
+
+
+def _task_block(ctx):
+    with _TASK_SCHED.mu:
+        ctx.event.clear()
+        if ctx.state == "running":
+            if ctx.pending:
+                ctx.pending = False
+                return
+            ctx.state = "blocked"
+            _TASK_SCHED.running -= 1
+            _TASK_SCHED._grant_locked()
+    ctx.event.wait()
+    ctx.event.clear()
+
+
+def _task_block_timeout(ctx, timeout):
+    if timeout is None:
+        _task_block(ctx)
+        return
+    with _TASK_SCHED.mu:
+        ctx.event.clear()
+        if ctx.state == "running":
+            if ctx.pending:
+                ctx.pending = False
+                return
+            ctx.state = "blocked"
+            _TASK_SCHED.running -= 1
+            _TASK_SCHED._grant_locked()
+    if not ctx.event.wait(max(0.0, timeout)):
+        with _TASK_SCHED.mu:
+            if ctx.state == "blocked":
+                if _TASK_SCHED.running < _TASK_SCHED.desired:
+                    ctx.state = "running"
+                    _TASK_SCHED.running += 1
+                    ctx.event.set()
+                else:
+                    ctx.state = "ready"
+                    _TASK_SCHED.readyq.append(ctx)
+                    _TASK_SCHED._grant_locked()
+        ctx.event.wait()
+    ctx.event.clear()
+
+
+def _task_yield_current(ctx):
+    with _TASK_SCHED.mu:
+        ctx.event.clear()
+        if ctx.state == "running":
+            ctx.state = "ready"
+            _TASK_SCHED.running -= 1
+            _TASK_SCHED.readyq.append(ctx)
+            _TASK_SCHED._grant_locked()
+    ctx.event.wait()
+    ctx.event.clear()
+
+
+def _cv_wait(cv, waiters, timeout=None, cancelable=False):
+    ctx = _ctx_current()
+    if ctx is None:
+        if timeout is None:
+            cv.wait()
+        else:
+            cv.wait(max(0.0, timeout))
+        return
+    w = _TaskWaiter(ctx)
+    waiters.append(w)
+    if cancelable:
+        ctx.cancelable = True
+    cv.release()
+    try:
+        if timeout is None:
+            _task_block(ctx)
+        else:
+            _task_block_timeout(ctx, timeout)
+    finally:
+        if cancelable:
+            ctx.cancelable = False
+    cv.acquire()
+    try:
+        waiters.remove(w)
+    except ValueError:
+        pass
+
+
+def _cv_notify(cv, waiters, one=False):
+    if one:
+        if waiters:
+            w = waiters.pop(0)
+            _ctx_resume(w.ctx)
+        cv.notify()
+    else:
+        while waiters:
+            w = waiters.pop(0)
+            _ctx_resume(w.ctx)
+        cv.notify_all()
+
+
 class RtChan:
     def __init__(self, capacity):
-        self.lock = threading.Lock()
-        self.cond = threading.Condition(self.lock)
+        self.cv = threading.Condition(threading.Lock())
         self.cap = capacity if capacity > 0 else 0
         self.buf = deque()
         self.closed = False
+        self.waiters_empty = []
+        self.waiters_full = []
 
     def send(self, value):
-        with self.cond:
+        with self.cv:
             while self.cap > 0 and len(self.buf) >= self.cap and not self.closed:
-                self.cond.wait()
+                _cv_wait(self.cv, self.waiters_full)
             if self.closed:
                 return False
             self.buf.append(copy_value(value))
-            self.cond.notify_all()
+            _cv_notify(self.cv, self.waiters_empty, one=True)
         _sel_notify()
         return True
 
     def try_send(self, value):
-        with self.cond:
+        with self.cv:
             if self.closed or (self.cap > 0 and len(self.buf) >= self.cap):
                 return False
             self.buf.append(copy_value(value))
-            self.cond.notify_all()
+            _cv_notify(self.cv, self.waiters_empty, one=True)
         _sel_notify()
         return True
 
     def recv(self):
-        with self.cond:
+        with self.cv:
             while not self.buf and not self.closed:
-                self.cond.wait()
+                _cv_wait(self.cv, self.waiters_empty)
             if self.buf:
                 value = self.buf.popleft()
-                self.cond.notify_all()
+                _cv_notify(self.cv, self.waiters_full, one=True)
             else:
                 return False, None
         _sel_notify()
         return True, value
 
     def try_recv(self):
-        with self.cond:
+        with self.cv:
             if not self.buf:
                 return False, None
             value = self.buf.popleft()
-            self.cond.notify_all()
+            _cv_notify(self.cv, self.waiters_full, one=True)
         _sel_notify()
         return True, value
 
     def is_closed(self):
-        with self.cond:
+        with self.cv:
             return self.closed
 
     def close(self):
-        with self.cond:
+        with self.cv:
             self.closed = True
-            self.cond.notify_all()
+            _cv_notify(self.cv, self.waiters_empty, one=False)
+            _cv_notify(self.cv, self.waiters_full, one=False)
         _sel_notify()
 
 
 class RtMutex:
     def __init__(self):
-        self.lock = threading.Lock()
+        self.cv = threading.Condition(threading.Lock())
         self.owner = None
+        self.waiters = []
         self.has_payload = False
         self.payload = None
 
+    def _cur_owner(self):
+        ctx = _ctx_current()
+        if ctx is not None:
+            return ("task", ctx.seq)
+        return ("thread", threading.get_ident())
+
     def acquire(self):
-        self.lock.acquire()
-        self.owner = threading.get_ident()
+        me = self._cur_owner()
+        with self.cv:
+            while self.owner is not None:
+                _cv_wait(self.cv, self.waiters)
+            self.owner = me
 
     def release(self):
-        self.owner = None
-        self.lock.release()
+        with self.cv:
+            self.owner = None
+            _cv_notify(self.cv, self.waiters, one=True)
 
     def set_payload(self, value):
         self.has_payload = True
         self.payload = copy_value(value)
 
     def _enter_payload(self):
-        if self.owner == threading.get_ident():
+        if self.owner == self._cur_owner():
             return False
         self.acquire()
         return True
@@ -11086,28 +11583,28 @@ class RtMutex:
 
 class RtAtomic:
     def __init__(self, initial, typ="i64"):
-        self.lock = threading.Lock()
-        self.cond = threading.Condition(self.lock)
+        self.cv = threading.Condition(threading.Lock())
         self.typ = typ
         self.value = wrap_for_type(initial, typ)
         self.wake_gen = 0
+        self.waiters = []
 
     def load(self):
-        with self.lock:
+        with self.cv:
             return self.value
 
     def store(self, v):
-        with self.lock:
+        with self.cv:
             self.value = wrap_for_type(v, self.typ)
 
     def add(self, delta):
-        with self.lock:
+        with self.cv:
             prev = self.value
             self.value = wrap_for_type(prev + delta, self.typ)
             return prev
 
     def cas(self, expected, desired):
-        with self.lock:
+        with self.cv:
             prev = self.value
             if prev == wrap_for_type(expected, self.typ):
                 self.value = wrap_for_type(desired, self.typ)
@@ -11115,7 +11612,7 @@ class RtAtomic:
 
     def wait(self, expected, timeout_ms):
         expected = wrap_for_type(expected, self.typ)
-        with self.cond:
+        with self.cv:
             if self.value != expected:
                 return True
             if timeout_ms == 0:
@@ -11128,22 +11625,22 @@ class RtAtomic:
                 if self.wake_gen != gen:
                     return True
                 if deadline is None:
-                    self.cond.wait()
+                    _cv_wait(self.cv, self.waiters)
                 else:
                     rem = deadline - time.monotonic()
                     if rem <= 0:
                         return False
-                    self.cond.wait(rem)
+                    _cv_wait(self.cv, self.waiters, timeout=rem)
 
     def wake_one(self):
-        with self.cond:
+        with self.cv:
             self.wake_gen += 1
-            self.cond.notify()
+            _cv_notify(self.cv, self.waiters, one=True)
 
     def wake_all(self):
-        with self.cond:
+        with self.cv:
             self.wake_gen += 1
-            self.cond.notify_all()
+            _cv_notify(self.cv, self.waiters, one=False)
 
 
 class RtGlobal:
@@ -11198,68 +11695,107 @@ class RtThreadHandle:
 
 class RtTaskHandle:
     def __init__(self):
-        self.lock = threading.Lock()
+        self.cv = threading.Condition(threading.Lock())
         self.state = 0  # 0 pending, 1 running, 2 done, 3 cancelled
         self.cancel_requested = False
-        self.done_event = threading.Event()
+        self.done = False
         self.joined = False
         self.detached = False
+        self.waiters = []
+        self.ctx = None
 
     def start(self):
-        with self.lock:
+        with self.cv:
             if self.state == 0:
                 self.state = 1
                 return True
             return False
 
     def finish(self):
-        with self.lock:
+        with self.cv:
             if self.state != 3:
                 self.state = 2
-            self.done_event.set()
+            self.done = True
+            _cv_notify(self.cv, self.waiters, one=False)
+
+    def _wait_done(self, timeout_ms=None, cancel_aware=False):
+        with self.cv:
+            if self.done:
+                return True
+            deadline = None
+            if timeout_ms is not None:
+                if timeout_ms <= 0:
+                    return False
+                deadline = _clock_now_ms() + timeout_ms
+            while not self.done:
+                if cancel_aware:
+                    cctx = _ctx_current()
+                    if (cctx is not None and
+                            getattr(cctx.handle, "cancelled", lambda: False)()):
+                        return False
+                if deadline is not None:
+                    rem = deadline - _clock_now_ms()
+                    if rem <= 0:
+                        return False
+                    _cv_wait(self.cv, self.waiters, timeout=rem / 1000.0,
+                             cancelable=cancel_aware)
+                else:
+                    _cv_wait(self.cv, self.waiters)
+            return True
 
     def join(self):
-        with self.lock:
+        with self.cv:
             if self.joined or self.detached:
                 raise AssertionError("invalid thread join")
             self.joined = True
-        self.done_event.wait()
+        self._wait_done()
 
     def join_if_pending(self):
-        with self.lock:
+        with self.cv:
             if self.joined or self.detached:
                 return
             self.joined = True
-        self.done_event.wait()
+        self._wait_done()
 
     def detach(self):
-        with self.lock:
+        with self.cv:
             if self.joined or self.detached:
                 raise AssertionError("invalid thread detach")
             self.detached = True
 
     def cancel(self):
-        with self.lock:
+        with self.cv:
             if self.state == 0:
                 self.state = 3
-                self.done_event.set()
+                self.done = True
+                _cv_notify(self.cv, self.waiters, one=False)
                 return True
             if self.state == 1:
                 self.cancel_requested = True
+                ctx = self.ctx
+                if ctx is not None and ctx.cancelable:
+                    _ctx_resume(ctx)
                 return True
             return False
 
     def cancelled(self):
         return self.cancel_requested
 
+    def await_timeout(self, timeout_ms):
+        return self._wait_done(timeout_ms=timeout_ms, cancel_aware=True)
+
 
 class RtTaskScheduler:
     def __init__(self):
         self.mu = threading.Lock()
-        self.cv = threading.Condition(self.mu)
-        self.q = deque()
         self.desired = 1
-        self.started = 0
+        self.running = 0
+        self.readyq = deque()
+        self.next_seq = 1
+        self.launchq = deque()
+        self.launch_cv = threading.Condition(threading.Lock())
+        self.launcher = None
+        self.started_ctx = set()
 
     def set_workers(self, n):
         if n < 1:
@@ -11268,49 +11804,95 @@ class RtTaskScheduler:
             n = 64
         with self.mu:
             self.desired = n
-            self._ensure_locked()
+            self._grant_locked()
 
-    def _ensure_locked(self):
-        while self.started < self.desired:
-            t = threading.Thread(target=self._worker, daemon=True)
+    def _grant_locked(self):
+        while self.running < self.desired and self.readyq:
+            ctx = self.readyq.popleft()
+            if ctx.state != "ready":
+                continue
+            ctx.state = "running"
+            self.running += 1
+            ctx.event.set()
+            if id(ctx) not in self.started_ctx:
+                self.started_ctx.add(id(ctx))
+                with self.launch_cv:
+                    self.launchq.append(ctx)
+                    self.launch_cv.notify()
+
+    def _launcher_main(self):
+        while True:
+            with self.launch_cv:
+                while not self.launchq:
+                    self.launch_cv.wait()
+                ctx = self.launchq.popleft()
+            t = threading.Thread(target=self._task_thread, args=(ctx,),
+                                 daemon=True)
             t.start()
-            self.started += 1
+
+    def resume(self, ctx):
+        with self.mu:
+            if ctx.state == "blocked":
+                if self.running < self.desired:
+                    ctx.state = "running"
+                    self.running += 1
+                    ctx.event.set()
+                else:
+                    ctx.state = "ready"
+                    self.readyq.append(ctx)
+            elif ctx.state == "running":
+                ctx.pending = True
 
     def submit(self, job):
         h = RtTaskHandle()
         with self.mu:
-            self.q.append((h, job))
-            if self.started == 0:
-                self._ensure_locked()
-            self.cv.notify()
+            seq = self.next_seq
+            self.next_seq += 1
+            ctx = _TaskSlot(h, job, seq)
+            h.ctx = ctx
+            self.readyq.append(ctx)
+            if self.launcher is None:
+                self.launcher = threading.Thread(target=self._launcher_main,
+                                                 daemon=True)
+                self.launcher.start()
+            self._grant_locked()
         return h
 
-    def _worker(self):
-        while True:
-            with self.mu:
-                while not self.q:
-                    self.cv.wait()
-                h, job = self.q.popleft()
-            if h.start():
+    def _task_thread(self, ctx):
+        ctx.event.wait()
+        ctx.event.clear()
+        _CUR_CTX.v = ctx
+        try:
+            if ctx.handle.start():
                 try:
-                    job(h)
+                    ctx.job(ctx.handle)
                 finally:
-                    h.finish()
+                    ctx.handle.finish()
             else:
-                h.finish()
+                ctx.handle.finish()
+        finally:
+            _CUR_CTX.v = None
+            with self.mu:
+                if ctx.state == "running":
+                    ctx.state = "done"
+                    self.running -= 1
+                    self._grant_locked()
+                else:
+                    ctx.state = "done"
 
 
 _SEL_LOCK = threading.Lock()
 _SEL_COND = threading.Condition(_SEL_LOCK)
 _SEL_GEN = 0
 _SEL_CURSOR = 0
+_SEL_WAITERS = []
 
 
 def _sel_notify():
     global _SEL_GEN
     with _SEL_COND:
         _SEL_GEN += 1
-        _SEL_COND.notify_all()
+        _cv_notify(_SEL_COND, _SEL_WAITERS, one=False)
 
 
 def _sel_next_start(n):
@@ -11342,7 +11924,7 @@ def copy_value(v):
     if isinstance(v, SliceVal):
         return SliceVal(v.data, v.offset, v.length, v.is_mut)
     if isinstance(v, PtrVal):
-        return PtrVal(v.cell, v.data, v.index)
+        return PtrVal(v.cell, v.data, v.index, v.raw)
     if isinstance(v, list):
         return [copy_value(x) for x in v]
     return v
@@ -11357,6 +11939,7 @@ class Evaluator:
         self.globals = {}
         self.global_init_order = []
         source = sema.globals if sema is not None else globals_
+        self.global_specs = dict(source) if source else {}
         if source:
             for name, gd in source.items():
                 runtime = sema is not None and getattr(
@@ -11399,6 +11982,17 @@ class Evaluator:
             self.tls.aborting_trap = False
             self.tls.current_task = None
             self.tls.thread_scopes = []
+            self.tls.thread_globals = {}
+
+    def _global_obj(self, name):
+        gd = self.global_specs.get(name)
+        if gd is not None and getattr(gd, "thread_local", False):
+            self._init_tls()
+            tg = self.tls.thread_globals
+            if name not in tg:
+                tg[name] = RtGlobal(copy_value(gd.value))
+            return tg[name]
+        return self.globals[name]
 
     def type_needs_drop(self, t):
         if not is_struct_type(t):
@@ -11722,7 +12316,7 @@ class Evaluator:
                     return arm
             with _SEL_COND:
                 if _SEL_GEN == gen:
-                    _SEL_COND.wait()
+                    _cv_wait(_SEL_COND, _SEL_WAITERS)
 
     def exec_stmt(self, stmt, env, depth):
         if isinstance(stmt, Block):
@@ -11923,7 +12517,7 @@ class Evaluator:
         idx = p.index + delta
         if idx < -(1 << 63) or idx > (1 << 63) - 1:
             self.trap("R0002", "integer overflow")
-        return PtrVal(p.cell, p.data, idx)
+        return PtrVal(p.cell, p.data, idx, p.raw)
 
     def apply_compound(self, op, a, b, typ, tok):
         self.set_loc(tok.line, tok.col)
@@ -11990,7 +12584,7 @@ class Evaluator:
         if isinstance(target, Var):
             if getattr(target, "is_global", False):
                 rhs = self.eval_expr(stmt.rhs, env, depth)
-                cell_g = self.globals[target.name]
+                cell_g = self._global_obj(target.name)
                 if stmt.op is not None:
                     rhs = self.apply_compound(stmt.op, cell_g.load(), rhs,
                                               target.typ, stmt.op_tok)
@@ -12015,7 +12609,7 @@ class Evaluator:
             if (isinstance(target.base, Var) and
                     getattr(target.base, "is_global", False) and
                     target.base.name in self.globals):
-                gcell = self.globals[target.base.name].cell
+                gcell = self._global_obj(target.base.name).cell
                 root = gcell.value
                 if isinstance(root, Ref):
                     root = root.cell.value
@@ -12033,7 +12627,7 @@ class Evaluator:
             root.fields[target.field_index] = rhs
         elif isinstance(target, Index):
             if getattr(target.base, "is_global", False):
-                gcell = self.globals[target.base.name].cell
+                gcell = self._global_obj(target.base.name).cell
                 root = gcell.value
                 if isinstance(root, Ref):
                     root = root.cell.value
@@ -12064,7 +12658,7 @@ class Evaluator:
             if (isinstance(target.operand, Var) and
                     getattr(target.operand, "is_global", False) and
                     target.operand.name in self.globals):
-                holder = self.globals[target.operand.name].cell.value
+                holder = self._global_obj(target.operand.name).cell.value
             else:
                 holder = self.eval_expr(target.operand, env, depth)
             rhs = self.eval_expr(stmt.rhs, env, depth)
@@ -12082,7 +12676,19 @@ class Evaluator:
                 if holder.is_null():
                     self.set_loc(target.tok.line, target.tok.col)
                     self.trap("R0014", "null pointer dereference")
-                if holder.cell is not None:
+                if holder.raw is not None:
+                    if stmt.op is not None:
+                        try:
+                            cur = _raw_read_i64(holder.raw, holder.index)
+                        except AssertionError:
+                            self.trap("R0000", "internal VM error")
+                        rhs = self.apply_compound(stmt.op, cur, rhs,
+                                                  target.typ, stmt.op_tok)
+                    try:
+                        _raw_write_i64(holder.raw, holder.index, rhs)
+                    except AssertionError:
+                        self.trap("R0000", "internal VM error")
+                elif holder.cell is not None:
                     if holder.index != 0:
                         self.trap("R0000", "internal VM error")
                     if stmt.op is not None:
@@ -12157,7 +12763,7 @@ class Evaluator:
             if e.is_const:
                 return e.const_value
             if getattr(e, "is_global", False):
-                return self.globals[e.name].load()
+                return self._global_obj(e.name).load()
             cell = env[e.sym.id]
             v = cell.value
             if getattr(e, "moved_out", False):
@@ -12186,7 +12792,7 @@ class Evaluator:
         if isinstance(e, Borrow):
             op = e.operand
             if isinstance(op, Var) and getattr(op, "is_global", False):
-                return Ref(self.globals[op.name].cell, e.is_mut)
+                return Ref(self._global_obj(op.name).cell, e.is_mut)
             if isinstance(op, Var) and is_array_type(getattr(op, "typ", None)):
                 arr = env[op.sym.id].value
                 return SliceVal(arr, 0, len(arr), e.is_mut)
@@ -12257,6 +12863,11 @@ class Evaluator:
                     if ref.is_null():
                         self.set_loc(e.tok.line, e.tok.col)
                         self.trap("R0014", "null pointer dereference")
+                    if ref.raw is not None:
+                        try:
+                            return _raw_read_i64(ref.raw, ref.index)
+                        except AssertionError:
+                            self.trap("R0000", "internal VM error")
                     if ref.cell is not None:
                         if ref.index != 0:
                             self.trap("R0000", "internal VM error")
@@ -12460,7 +13071,7 @@ class Evaluator:
                 b.slots[idx] = vals[3]
                 return idx + 1
             cname = e.resolved_name if e.resolved_name is not None else e.name
-            if cname in BUILTIN_SIGS:
+            if cname in BUILTIN_SIGS or cname in RAW_BUILTIN_SIGS:
                 return self.call_builtin(cname, vals, e)
             fn = self.funcs[cname]
             return self.invoke_function(fn, vals, depth)
@@ -12494,6 +13105,29 @@ class Evaluator:
                     self.tls.thread_scopes[-1].append(h)
             return h
         raise AssertionError("unknown expression in evaluator")
+
+    def _task_sleep_until(self, deadline_ms, cancel_aware):
+        ctx = _ctx_current()
+        handle = getattr(self.tls, "current_task", None)
+        if ctx is None:
+            while _clock_now_ms() < deadline_ms:
+                rem = (deadline_ms - _clock_now_ms()) / 1000.0
+                time.sleep(min(0.05, max(0.001, rem)))
+            return True
+        while True:
+            if cancel_aware and handle is not None and handle.cancelled():
+                return False
+            now = _clock_now_ms()
+            if now >= deadline_ms:
+                return True
+            rem = max(0.001, (deadline_ms - now) / 1000.0)
+            ctx.cancelable = cancel_aware
+            try:
+                _task_block_timeout(ctx, rem)
+            finally:
+                ctx.cancelable = False
+            if cancel_aware and handle is not None and handle.cancelled():
+                return False
 
     def call_builtin(self, name, vals, e=None):
         if name in ("print_i32", "print_i64", "print_u32", "print_u64"):
@@ -12606,22 +13240,173 @@ class Evaluator:
             if ms <= 0:
                 if t is not None and t.cancelled():
                     return False
-                time.sleep(0)
-                return True
-            rem = ms / 1000.0
-            while rem > 0:
-                if t is not None and t.cancelled():
-                    return False
-                chunk = min(rem, 0.01)
-                time.sleep(chunk)
-                rem -= chunk
-            return not (t is not None and t.cancelled())
+                ctx = _ctx_current()
+                if ctx is not None:
+                    _task_yield_current(ctx)
+                else:
+                    time.sleep(0)
+                return not (t is not None and t.cancelled())
+            deadline = _clock_now_ms() + ms
+            return self._task_sleep_until(deadline, True)
         if name == "task_set_workers":
             _TASK_SCHED.set_workers(vals[0])
             return None
         if name == "thread_yield":
-            time.sleep(0)
+            ctx = _ctx_current()
+            if ctx is not None:
+                _task_yield_current(ctx)
+            else:
+                time.sleep(0)
             return None
+        if name == "clock_now_ms":
+            return _clock_now_ms()
+        if name == "timer_after":
+            now = _clock_now_ms()
+            ms = vals[0]
+            if ms <= 0:
+                return now
+            return now + ms
+        if name == "timer_expired":
+            return _clock_now_ms() >= vals[0]
+        if name == "timer_remaining_ms":
+            now = _clock_now_ms()
+            return max(0, vals[0] - now)
+        if name == "timer_wait":
+            self._init_tls()
+            deadline = vals[0]
+            t = getattr(self.tls, "current_task", None)
+            if t is not None and t.cancelled():
+                return False
+            if _clock_now_ms() >= deadline:
+                return True
+            ok = self._task_sleep_until(deadline, True)
+            if t is not None and t.cancelled():
+                return False
+            return ok
+        if name == "task_await_timeout":
+            ref = vals[0]
+            if isinstance(ref, Ref):
+                handle = ref.cell.value
+            elif isinstance(ref, Cell):
+                handle = ref.value
+            else:
+                handle = ref
+            if not isinstance(handle, RtTaskHandle):
+                return False
+            return handle.await_timeout(vals[1])
+        if name == "raw_alloc":
+            size = vals[0]
+            if size < 0 or size > (1 << 30):
+                self.trap("R0013", "allocation failed")
+            blk = _raw_new_block(size)
+            if getattr(_ALLOC_TLS, "active", False):
+                _ALLOC_TLS.count = getattr(_ALLOC_TLS, "count", 0) + 1
+                _ALLOC_TLS.bytes = (getattr(_ALLOC_TLS, "bytes", 0) +
+                                    (size if size > 0 else 1))
+            return PtrVal(raw=blk, index=0)
+        if name == "raw_free":
+            p = vals[0]
+            if not isinstance(p, PtrVal):
+                raise AssertionError("raw_free operand not pointer")
+            if p.is_null():
+                return None
+            if p.raw is None or p.index != 0 or not p.raw.alive:
+                self.trap("R0000", "internal VM error")
+            with _RAW_MU:
+                _RAW_BLOCKS.pop(p.raw.base, None)
+            p.raw.alive = False
+            return None
+        if name == "ptr_addr":
+            p = vals[0]
+            if p.is_null():
+                return 0
+            if p.raw is not None:
+                return p.raw.base + p.index * 8
+            key = ("cell", id(p.cell)) if p.cell is not None else ("data", id(p.data))
+            with _RAW_MU:
+                global _PTR_TOKEN_NEXT
+                ent = _PTR_TOKENS.get(key)
+                if ent is None:
+                    base = _PTR_TOKEN_NEXT
+                    _PTR_TOKEN_NEXT += 1 << 20
+                    ent = (base, p.cell, p.data)
+                    _PTR_TOKENS[key] = ent
+            return ent[0] + p.index * 8
+        if name == "ptr_from_addr":
+            addr = vals[0]
+            if addr == 0:
+                return PtrVal()
+            blk = _raw_lookup_addr(addr)
+            if blk is not None:
+                off = addr - blk.base
+                if off < 0 or off % 8 != 0:
+                    self.trap("R0000", "internal VM error")
+                return PtrVal(raw=blk, index=off // 8)
+            with _RAW_MU:
+                for base, cell, data in _PTR_TOKENS.values():
+                    if base <= addr < base + (1 << 20):
+                        off = addr - base
+                        if off % 8 != 0:
+                            break
+                        return PtrVal(cell=cell, data=data, index=off // 8)
+            self.trap("R0000", "internal VM error")
+        if name in ("ptr_atomic_load", "ptr_atomic_store", "ptr_atomic_cas", "ptr_atomic_add"):
+            p = vals[0]
+            if not isinstance(p, PtrVal) or p.is_null():
+                self.trap("R0014", "null pointer dereference")
+            if p.raw is not None:
+                try:
+                    if name == "ptr_atomic_load":
+                        return _raw_read_i64(p.raw, p.index)
+                    if name == "ptr_atomic_store":
+                        _raw_write_i64(p.raw, p.index, vals[1])
+                        return None
+                    if name == "ptr_atomic_cas":
+                        with p.raw.lock:
+                            cur = _raw_read_i64(p.raw, p.index)
+                            if cur == wrap_i64(vals[1]):
+                                _raw_write_i64(p.raw, p.index,
+                                               wrap_i64(vals[2]))
+                            return cur
+                    with p.raw.lock:
+                        cur = _raw_read_i64(p.raw, p.index)
+                        _raw_write_i64(p.raw, p.index,
+                                       wrap_i64(cur + vals[1]))
+                        return cur
+                except AssertionError:
+                    self.trap("R0000", "internal VM error")
+            if p.cell is not None and p.index == 0:
+                with p.raw.lock if p.raw is not None else _RAW_MU:
+                    if name == "ptr_atomic_load":
+                        return p.cell.value
+                    if name == "ptr_atomic_store":
+                        p.cell.value = wrap_i64(vals[1])
+                        return None
+                    if name == "ptr_atomic_cas":
+                        cur = p.cell.value
+                        if cur == wrap_i64(vals[1]):
+                            p.cell.value = wrap_i64(vals[2])
+                        return cur
+                    cur = p.cell.value
+                    p.cell.value = wrap_i64(cur + vals[1])
+                    return cur
+            self.trap("R0000", "internal VM error")
+        if name == "thread_alloc_setup":
+            _ALLOC_TLS.active = True
+            _ALLOC_TLS.count = 0
+            _ALLOC_TLS.bytes = 0
+            return None
+        if name == "thread_alloc_reset":
+            _ALLOC_TLS.active = False
+            _ALLOC_TLS.count = 0
+            _ALLOC_TLS.bytes = 0
+            return None
+        if name == "thread_alloc_active":
+            return bool(getattr(_ALLOC_TLS, "active", False))
+        if name == "thread_alloc_count":
+            return int(getattr(_ALLOC_TLS, "count", 0))
+        if name == "thread_alloc_bytes":
+            return int(getattr(_ALLOC_TLS, "bytes", 0))
         if name == "str_len":
             return len(vals[0])
         if name == "str_byte":

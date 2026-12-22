@@ -533,6 +533,22 @@ top-level forms remain `E0204` at the identifier.
     reference global in a program containing a `spawn` expression `E0358`;
     any drop-managed global in a program containing a `spawn` expression
     `E0358`.
+* **Thread-local globals (`@thread_local`):** `@thread_local global NAME:
+  Type = expr;` declares per-OS-thread mutable scalar storage. `@thread_local`
+  may only precede a top-level `global` declaration (`E0441` at the attribute
+  otherwise), the type must be a scalar `bool`/`i32`/`i64`/`u32`/`u64`
+  (`E0441` at the type otherwise), and the initializer must be a pure
+  compile-time constant expression of that type (`E0441` at the initializer
+  otherwise; the §06.13 constant rules apply). Each thread has an independent
+  value initialized from the declaration's template value at first access, so
+  writes in one thread are never observed by another; spawning and joining are
+  unconstrained (no Send/reference/global-borrow restrictions apply to these
+  scalar cells), and reference globals cannot alias thread-local globals
+  (`E0441`). Thread-local globals are not drop-managed and do not participate
+  in `__ag_fini`. Native builds emit `_Thread_local` storage; VM per-thread
+  state and the Python reference interpreter provide identical observable
+  behavior. Async task fibers see the per-OS-worker thread storage (tasks may
+  migrate between workers).
 * **Initializer / runtime initialization model:** every initializer is an
   expression of exactly the declared type (`E0304` mismatch; literal range
   `E0317`/`E0353`). There is no contextual conversion.

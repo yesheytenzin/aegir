@@ -1,0 +1,38 @@
+// test: multi-worker work-stealing pool runs async tasks on multiple workers
+// expect: 619800
+void worker(chan[i64] out, i64 base) {
+    i64 i = 0;
+    i64 sum = 0;
+    while (i < 100) {
+        sum = sum + base + i;
+        if (i == 50) {
+            thread_yield();
+        }
+        i = i + 1;
+    }
+    chan_send(out, sum);
+}
+
+i32 main() {
+    task_set_workers(4);
+    chan[i64] out = chan_create[i64](4);
+    Thread t1 = async worker(out, 0);
+    Thread t2 = async worker(out, 1000);
+    Thread t3 = async worker(out, 2000);
+    Thread t4 = async worker(out, 3000);
+    await(t1);
+    await(t2);
+    await(t3);
+    await(t4);
+    i64 total = 0;
+    i64 v = 0;
+    i64 got = 0;
+    while (got < 4) {
+        chan_recv(out, &mut v);
+        total = total + v;
+        got = got + 1;
+    }
+    print_i64(total);
+    print_nl();
+    return 0;
+}

@@ -4,8 +4,9 @@ This page describes the M5 native ABI. Normative rules are in
 [`spec/ffi.md`](../../spec/ffi.md) §11 and
 [`spec/runtime.md`](../../spec/runtime.md) §12.
 
-`AEGIR_RT_ABI_VERSION` is `6` (ABI 6 adds typed/generic concurrency runtime
-entry points: generic channel payload bytes/try/select, payload mutex
+`AEGIR_RT_ABI_VERSION` is `7` (ABI 7 adds stackful task/timer, raw-pointer
+allocation/atomic, runtime TLS-slot, and per-thread allocator entry points;
+ABI 6 added typed/generic concurrency runtime entry points: generic channel payload bytes/try/select, payload mutex
 get/swap, ordered atomics/fence/wait/wake, scope frames, and the FIFO M:N task
 scheduler; ABI 5 added the float runtime/formatting helpers and canonical
 `print_f32`/`print_f64` output; ABI 4 added the M5 file/argument runtime entry
@@ -43,9 +44,9 @@ string literals `$"..."` lower to `str_from` (canonical or packed-spec
 formatting into one exact-length fresh buffer) plus `str_concat` calls, with
 total length bounded at 65,535 bytes (`R0013` otherwise). The `str_from`
 imm carries the packed `FormatSpec` (0 = canonical default); the format helpers
-below are additive (introduced in ABI 5; current ABI is 6).
+below are additive (introduced in ABI 5; current ABI is 7).
 
-## Runtime symbols (ABI 6)
+## Runtime symbols (ABI 7)
 
 Stable exported `librt` entry points include checked arithmetic helpers
 (`rt_add_i32`, `rt_div_i64`, ...), inline shift helpers
@@ -73,7 +74,13 @@ concurrency (`rt_chan_*`, `rt_chan_create_typed`, `rt_chan_*_bytes`,
 `rt_mutex_create_payload`, `rt_mutex_get`/`rt_mutex_swap`, `rt_atomic_*`,
 `rt_atomic_create_typed`, `rt_atomic_*_ord`/`rt_atomic_fence_ord`,
 `rt_atomic_wait`/`wake_one`/`wake_all`, `rt_scope_enter`/`track`/`exit`,
-`rt_task_spawn`/`set_workers`/`cancel`/`cancelled`/`sleep_ms`,
+`rt_task_spawn`/`set_workers`/`cancel`/`cancelled`/`sleep_ms`, stackful task
+timers/clock (`rt_clock_now_ms`, `rt_timer_after`/`expired`/`remaining_ms`/
+`wait`, `rt_task_await_timeout`), raw allocation/pointer atomics
+(`rt_raw_alloc`/`rt_raw_free`, `rt_ptr_addr`/`rt_ptr_from_addr`,
+`rt_ptr_atomic_load`/`store`/`cas`/`add`), runtime TLS slots
+(`rt_tls_create`/`get`/`free`), per-thread allocator hooks
+(`rt_thread_allocator_set`/`get`/`reset`/`enable`/`active`/`count`/`bytes`),
 `rt_thread_*`, `rt_thread_spawn`/`join`/`detach`/`yield`), global synchronization
 (`rt_global_lock`/`rt_global_unlock`, `rt_atomic_load_f32`/`_store_f32`,
 `rt_atomic_load_f64`/`_store_f64` for non-scalar cell locks and float-bit
@@ -115,7 +122,7 @@ unbuffered before exiting 101.
 ## Direct native backend ABI (x86-64 Linux)
 
 `--backend=native` emits SysV AMD64 ABI machine code directly from the
-verified bytecode module and links with system `ld`, the system CRT objects
+verified bytecode v9 module and links with system `ld`, the system CRT objects
 (`crt1.o`/`Scrt1.o`, `crti.o`, `crtn.o`), the dynamic linker, `libc`, and
 optional `libpthread`, without invoking a C compiler or LLVM. Parameter and
 return classification follows the C ABI for every Aegir value: scalar
@@ -128,7 +135,7 @@ and linked host objects (`--link`). Recursive aggregate values are
 pointer-sized boxed handles as in the C layout above; globals use `.data` for
 static scalar initializers and `.bss` for runtime-initialized values.
 
-The runtime ABI version stays 6. Additive out-of-line wrappers exist for the
+The runtime ABI version is 7. Additive out-of-line wrappers exist for the
 direct emitter (the C emitter inlines the header helpers):
 `rt_native_frame_enter(func, file)`, `rt_native_frame_leave()`,
 `rt_native_set_loc(line, col)` (equivalent to `rt_frame_enter`/`leave`/
@@ -146,11 +153,12 @@ section/symbol/relocation listing.
 ## Unresolved/deferred
 
 Pointers/strings/callbacks in FFI, C calling back into Aegir, ownership
-transfer across FFI, custom calling conventions, ARM64 direct code generation,
-and direct bytecode→LLVM IR lowering remain deferred
-(`spec/00-overview.md` §00.6). Direct x86-64 codegen is accepted; the default
-C backend remains the portability/DWARF/debugger path. Language-level slice views (`&[T]`/`&mut [T]`)
-and raw pointers (`*T`/`*mut T`) are in-language values only (ABI 6 layout
+transfer across FFI, custom calling conventions, and ARM64 direct code
+generation remain deferred (`spec/00-overview.md` §00.6). Direct x86-64
+machine-code codegen and direct bytecode→LLVM IR lowering are accepted; the
+default C backend remains the portability/DWARF/debugger path. Language-level
+slice views (`&[T]`/`&mut [T]`)
+and raw pointers (`*T`/`*mut T`) are in-language values only (ABI 7 layout
 above, 16-byte `ag_slice` and 8-byte pointer); marshalling pointer/slice/string
 values or callbacks across `extern "C"`/exported signatures remains deferred
 and such signatures are rejected with `E0330`.

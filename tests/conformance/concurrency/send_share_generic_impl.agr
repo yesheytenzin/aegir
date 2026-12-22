@@ -1,0 +1,24 @@
+// test: generic explicit Send/Share marker impls with type-parameter bounds
+// expect: 3
+struct Wrap[T] {
+    T v;
+}
+
+impl[T: Send] Send for Wrap[T] {
+}
+impl[T: Share] Share for Wrap[T] {
+}
+
+void f(Wrap[i64] w) {
+    print_i64(w.v);
+    print_nl();
+}
+
+i32 main() {
+    Wrap[i64] w = Wrap[i64] {
+        v: 3
+    };
+    Thread t = spawn f(w);
+    join(t);
+    return 0;
+}

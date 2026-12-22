@@ -1,0 +1,22 @@
+// test: negative Send impl rejects spawn argument
+// expect-error: E0332
+struct Token {
+    i64 v;
+}
+
+impl !Send for Token {
+}
+
+void worker(Token t) {
+    print_i64(t.v);
+    print_nl();
+}
+
+i32 main() {
+    Token t = Token {
+        v: 1
+    };
+    Thread th = spawn worker(t);
+    join(th);
+    return 0;
+}

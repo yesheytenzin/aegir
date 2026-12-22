@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <ucontext.h>
 
 /* ------------------------------------------------------------------ */
 /* Startup-independent thread-safe output and traps                    */
@@ -428,6 +429,18 @@ static _Atomic uint64_t rt_allocs = 0;
 static _Atomic uint64_t rt_frees = 0;
 static _Atomic uint64_t rt_bytes = 0;
 
+typedef struct RtThreadAllocator {
+    bool active;
+    rt_alloc_fn alloc_fn;
+    rt_free_fn free_fn;
+    void *ctx;
+    uint64_t count;
+    uint64_t bytes;
+} RtThreadAllocator;
+
+static AEGIR_RT_THREAD_LOCAL RtThreadAllocator rt_talloc = {false, NULL, NULL,
+                                                             NULL, 0, 0};
+
 static void *rt_default_alloc(size_t size, void *ctx) {
     (void)ctx;
     if (size == 0) {
@@ -441,6 +454,19 @@ static void rt_default_free(void *ptr, void *ctx) {
     free(ptr);
 }
 
+static void rt_current_free_hook(rt_free_fn *out_fn, void **out_ctx) {
+    if (rt_talloc.active) {
+        *out_fn = rt_talloc.free_fn != NULL ? rt_talloc.free_fn
+                                            : rt_default_free;
+        *out_ctx = rt_talloc.free_fn != NULL ? rt_talloc.ctx : NULL;
+        return;
+    }
+    (void)pthread_mutex_lock(&rt_alloc_mu);
+    *out_fn = rt_free_hook != NULL ? rt_free_hook : rt_default_free;
+    *out_ctx = rt_free_hook != NULL ? rt_alloc_ctx : NULL;
+    (void)pthread_mutex_unlock(&rt_alloc_mu);
+}
+
 void rt_set_allocator(rt_alloc_fn alloc_fn, rt_free_fn free_fn, void *ctx) {
     (void)pthread_mutex_lock(&rt_alloc_mu);
     rt_alloc_hook = alloc_fn;
@@ -452,11 +478,77 @@ void rt_set_allocator(rt_alloc_fn alloc_fn, rt_free_fn free_fn, void *ctx) {
     (void)pthread_mutex_unlock(&rt_alloc_mu);
 }
 
+void rt_thread_allocator_set(rt_alloc_fn alloc_fn, rt_free_fn free_fn,
+                             void *ctx) {
+    rt_talloc.active = alloc_fn != NULL || free_fn != NULL;
+    rt_talloc.alloc_fn = alloc_fn;
+    rt_talloc.free_fn = free_fn;
+    rt_talloc.ctx = ctx;
+}
+
+void rt_thread_allocator_get(rt_alloc_fn *alloc_fn, rt_free_fn *free_fn,
+                             void **ctx) {
+    if (alloc_fn != NULL) {
+        *alloc_fn = rt_talloc.active ? rt_talloc.alloc_fn : NULL;
+    }
+    if (free_fn != NULL) {
+        *free_fn = rt_talloc.active ? rt_talloc.free_fn : NULL;
+    }
+    if (ctx != NULL) {
+        *ctx = rt_talloc.active ? rt_talloc.ctx : NULL;
+    }
+}
+
+void rt_thread_allocator_reset(void) {
+    rt_talloc.active = false;
+    rt_talloc.alloc_fn = NULL;
+    rt_talloc.free_fn = NULL;
+    rt_talloc.ctx = NULL;
+    rt_talloc.count = 0;
+    rt_talloc.bytes = 0;
+}
+
+void rt_thread_allocator_enable(void) {
+    rt_talloc.active = true;
+    rt_talloc.alloc_fn = NULL;
+    rt_talloc.free_fn = NULL;
+    rt_talloc.ctx = NULL;
+    rt_talloc.count = 0;
+    rt_talloc.bytes = 0;
+}
+
+bool rt_thread_allocator_active(void) {
+    return rt_talloc.active;
+}
+
+uint64_t rt_thread_alloc_count(void) {
+    return rt_talloc.count;
+}
+
+uint64_t rt_thread_alloc_bytes(void) {
+    return rt_talloc.bytes;
+}
+
 void *rt_alloc(size_t size) {
     rt_alloc_fn fn;
     void *ctx;
     void *p;
     size_t counted = size == 0 ? 1u : size;
+    if (rt_talloc.active) {
+        fn = rt_talloc.alloc_fn != NULL ? rt_talloc.alloc_fn
+                                        : rt_default_alloc;
+        ctx = rt_talloc.alloc_fn != NULL ? rt_talloc.ctx : NULL;
+        p = fn(size, ctx);
+        if (p != NULL) {
+            rt_talloc.count++;
+            rt_talloc.bytes += (uint64_t)counted;
+            (void)atomic_fetch_add_explicit(&rt_allocs, 1u,
+                                            memory_order_relaxed);
+            (void)atomic_fetch_add_explicit(&rt_bytes, (uint64_t)counted,
+                                            memory_order_relaxed);
+        }
+        return p;
+    }
     if (!atomic_load_explicit(&rt_has_hooks, memory_order_acquire)) {
         p = rt_default_alloc(size, NULL);
         if (p != NULL) {
@@ -499,6 +591,14 @@ void rt_free(void *ptr) {
     rt_free_fn fn;
     void *ctx;
     if (ptr == NULL) {
+        return;
+    }
+    if (rt_talloc.active) {
+        fn = rt_talloc.free_fn != NULL ? rt_talloc.free_fn : rt_default_free;
+        ctx = rt_talloc.free_fn != NULL ? rt_talloc.ctx : NULL;
+        fn(ptr, ctx);
+        (void)atomic_fetch_add_explicit(&rt_frees, 1u,
+                                        memory_order_relaxed);
         return;
     }
     if (!atomic_load_explicit(&rt_has_hooks, memory_order_acquire)) {
@@ -614,6 +714,68 @@ bool rt_cstr(char *dst, size_t cap, const uint8_t *src, uint32_t len) {
 /* Concurrency primitives                                              */
 /* ------------------------------------------------------------------ */
 
+typedef struct RtTask RtTask;
+typedef struct RtWaitNode {
+    RtTask *task;
+    struct RtWaitNode *next;
+    bool woken;
+} RtWaitNode;
+
+static AEGIR_RT_THREAD_LOCAL RtTask *rt_current_task = NULL;
+static AEGIR_RT_THREAD_LOCAL ucontext_t *rt_current_worker_ctx = NULL;
+#if defined(AEGIR_CONFIG_ASAN)
+static AEGIR_RT_THREAD_LOCAL bool rt_worker_switching = false;
+#endif
+
+static void rt_task_wake(RtTask *task, bool force);
+static void rt_task_park_current(bool cancel_wake, bool has_deadline,
+                                 uint64_t deadline_ms);
+static bool rt_task_timer_cancel(RtTask *task);
+static uint64_t rt_current_owner_id(void);
+
+static void rt_waitnode_push(RtWaitNode *node, RtWaitNode **head) {
+    node->task = rt_current_task;
+    node->woken = false;
+    node->next = *head;
+    *head = node;
+}
+
+static bool rt_waitnode_remove(RtWaitNode *node, RtWaitNode **head) {
+    RtWaitNode **pp = head;
+    while (*pp != NULL) {
+        if (*pp == node) {
+            *pp = node->next;
+            node->next = NULL;
+            return true;
+        }
+        pp = &(*pp)->next;
+    }
+    return false;
+}
+
+static void rt_wake_one_list_locked(RtWaitNode **head) {
+    RtWaitNode *node = *head;
+    if (node == NULL) {
+        return;
+    }
+    *head = node->next;
+    node->next = NULL;
+    node->woken = true;
+    rt_task_wake(node->task, true);
+}
+
+static void rt_wake_all_list_locked(RtWaitNode **head) {
+    RtWaitNode *node = *head;
+    *head = NULL;
+    while (node != NULL) {
+        RtWaitNode *next = node->next;
+        node->next = NULL;
+        node->woken = true;
+        rt_task_wake(node->task, true);
+        node = next;
+    }
+}
+
 typedef struct RtNode {
     struct RtNode *next;
     void *ptr;
@@ -650,11 +812,13 @@ static pthread_mutex_t rt_sel_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t rt_sel_cond = PTHREAD_COND_INITIALIZER;
 static uint64_t rt_sel_gen = 0;
 static _Atomic uint64_t rt_sel_cursor = 0;
+static RtWaitNode *rt_sel_wait_tasks = NULL;
 
 static void rt_sel_notify(void) {
     (void)pthread_mutex_lock(&rt_sel_mu);
     rt_sel_gen++;
     (void)pthread_cond_broadcast(&rt_sel_cond);
+    rt_wake_all_list_locked(&rt_sel_wait_tasks);
     (void)pthread_mutex_unlock(&rt_sel_mu);
 }
 
@@ -676,6 +840,8 @@ struct RtChan {
     uint8_t *ring;
     RtChanNode *first;
     RtChanNode *last;
+    RtWaitNode *wait_empty_tasks;
+    RtWaitNode *wait_full_tasks;
 };
 
 static void rt_chan_copy_in(uint8_t *dst, const void *src, size_t n) {
@@ -769,6 +935,7 @@ static bool rt_chan_try_send_locked(RtChan *c, const void *value) {
         c->count++;
     }
     (void)pthread_cond_signal(&c->not_empty);
+    rt_wake_one_list_locked(&c->wait_empty_tasks);
     return true;
 }
 
@@ -793,6 +960,7 @@ static void rt_chan_pop_locked(RtChan *c, void *out) {
     c->count--;
     if (c->bounded) {
         (void)pthread_cond_signal(&c->not_full);
+        rt_wake_one_list_locked(&c->wait_full_tasks);
     }
 }
 
@@ -808,7 +976,18 @@ bool rt_chan_send_bytes(RtChan *c, const void *value) {
     }
     if (c->bounded) {
         while (c->count == c->cap && !c->closed) {
-            (void)pthread_cond_wait(&c->not_full, &c->mu);
+            if (rt_current_task != NULL) {
+                RtWaitNode node;
+                rt_waitnode_push(&node, &c->wait_full_tasks);
+                (void)pthread_mutex_unlock(&c->mu);
+                rt_task_park_current(false, false, 0);
+                (void)pthread_mutex_lock(&c->mu);
+                if (!node.woken) {
+                    (void)rt_waitnode_remove(&node, &c->wait_full_tasks);
+                }
+            } else {
+                (void)pthread_cond_wait(&c->not_full, &c->mu);
+            }
         }
         if (c->closed) {
             (void)pthread_mutex_unlock(&c->mu);
@@ -848,7 +1027,18 @@ bool rt_chan_recv_bytes(RtChan *c, void *out) {
     }
     (void)pthread_mutex_lock(&c->mu);
     while (c->count == 0 && !c->closed) {
-        (void)pthread_cond_wait(&c->not_empty, &c->mu);
+        if (rt_current_task != NULL) {
+            RtWaitNode node;
+            rt_waitnode_push(&node, &c->wait_empty_tasks);
+            (void)pthread_mutex_unlock(&c->mu);
+            rt_task_park_current(false, false, 0);
+            (void)pthread_mutex_lock(&c->mu);
+            if (!node.woken) {
+                (void)rt_waitnode_remove(&node, &c->wait_empty_tasks);
+            }
+        } else {
+            (void)pthread_cond_wait(&c->not_empty, &c->mu);
+        }
     }
     if (c->count == 0) {
         bool closed = c->closed;
@@ -905,6 +1095,8 @@ void rt_chan_close(RtChan *c) {
     c->closed = true;
     (void)pthread_cond_broadcast(&c->not_empty);
     (void)pthread_cond_broadcast(&c->not_full);
+    rt_wake_all_list_locked(&c->wait_empty_tasks);
+    rt_wake_all_list_locked(&c->wait_full_tasks);
     (void)pthread_mutex_unlock(&c->mu);
     rt_sel_notify();
 }
@@ -1118,7 +1310,18 @@ int64_t rt_select_run(void) {
         }
         (void)pthread_mutex_lock(&rt_sel_mu);
         if (rt_sel_gen == gen) {
-            (void)pthread_cond_wait(&rt_sel_cond, &rt_sel_mu);
+            if (rt_current_task != NULL) {
+                RtWaitNode node;
+                rt_waitnode_push(&node, &rt_sel_wait_tasks);
+                (void)pthread_mutex_unlock(&rt_sel_mu);
+                rt_task_park_current(false, false, 0);
+                (void)pthread_mutex_lock(&rt_sel_mu);
+                if (!node.woken) {
+                    (void)rt_waitnode_remove(&node, &rt_sel_wait_tasks);
+                }
+            } else {
+                (void)pthread_cond_wait(&rt_sel_cond, &rt_sel_mu);
+            }
         }
         (void)pthread_mutex_unlock(&rt_sel_mu);
     }
@@ -1130,13 +1333,14 @@ int64_t rt_select_run(void) {
 }
 
 struct RtMutex {
-    pthread_mutex_t mu;
     pthread_mutex_t state_mu;
-    pthread_t owner;
+    pthread_cond_t cond;
+    uint64_t owner_id;
     bool owned;
     bool has_payload;
     size_t payload_size;
     uint8_t *payload;
+    RtWaitNode *wait_tasks;
 };
 
 static RtMutex *rt_mutex_alloc(void) {
@@ -1144,8 +1348,8 @@ static RtMutex *rt_mutex_alloc(void) {
     if (m == NULL) {
         rt_trap_detail(RT_TRAP_R0000, "out of memory");
     }
-    if (pthread_mutex_init(&m->mu, NULL) != 0 ||
-        pthread_mutex_init(&m->state_mu, NULL) != 0) {
+    if (pthread_mutex_init(&m->state_mu, NULL) != 0 ||
+        pthread_cond_init(&m->cond, NULL) != 0) {
         rt_trap_detail(RT_TRAP_R0000, "mutex init failed");
     }
     return m;
@@ -1173,32 +1377,45 @@ RtMutex *rt_mutex_create_payload(size_t size, const void *initial) {
 }
 
 void rt_mutex_lock(RtMutex *m) {
-    int rc;
+    uint64_t self;
     if (m == NULL) {
         rt_trap_detail(RT_TRAP_R0000, "null mutex");
     }
-    rc = pthread_mutex_lock(&m->mu);
-    if (rc != 0) {
+    self = rt_current_owner_id();
+    if (pthread_mutex_lock(&m->state_mu) != 0) {
         rt_trap_detail(RT_TRAP_R0000, "mutex lock failed");
     }
-    (void)pthread_mutex_lock(&m->state_mu);
-    m->owner = pthread_self();
+    while (m->owned) {
+        if (rt_current_task != NULL) {
+            RtWaitNode node;
+            rt_waitnode_push(&node, &m->wait_tasks);
+            (void)pthread_mutex_unlock(&m->state_mu);
+            rt_task_park_current(false, false, 0);
+            if (pthread_mutex_lock(&m->state_mu) != 0) {
+                rt_trap_detail(RT_TRAP_R0000, "mutex lock failed");
+            }
+            if (!node.woken) {
+                (void)rt_waitnode_remove(&node, &m->wait_tasks);
+            }
+        } else {
+            (void)pthread_cond_wait(&m->cond, &m->state_mu);
+        }
+    }
+    m->owner_id = self;
     m->owned = true;
     (void)pthread_mutex_unlock(&m->state_mu);
 }
 
 void rt_mutex_unlock(RtMutex *m) {
-    int rc;
     if (m == NULL) {
         rt_trap_detail(RT_TRAP_R0000, "null mutex");
     }
     (void)pthread_mutex_lock(&m->state_mu);
     m->owned = false;
+    m->owner_id = 0;
+    rt_wake_one_list_locked(&m->wait_tasks);
+    (void)pthread_cond_signal(&m->cond);
     (void)pthread_mutex_unlock(&m->state_mu);
-    rc = pthread_mutex_unlock(&m->mu);
-    if (rc != 0) {
-        rt_trap_detail(RT_TRAP_R0000, "mutex unlock failed");
-    }
 }
 
 static pthread_mutex_t rt_global_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -1259,8 +1476,9 @@ void rt_atomic_store_f64(double *ptr, double value) {
 
 static bool rt_mutex_enter_payload(RtMutex *m) {
     bool self;
+    uint64_t cur = rt_current_owner_id();
     (void)pthread_mutex_lock(&m->state_mu);
-    self = m->owned && pthread_equal(m->owner, pthread_self());
+    self = m->owned && m->owner_id == cur;
     (void)pthread_mutex_unlock(&m->state_mu);
     if (!self) {
         rt_mutex_lock(m);
@@ -1553,6 +1771,45 @@ bool rt_atomic_wait(RtAtomic *a, uint64_t expected, int64_t timeout_ms) {
     }
     mask = rt_atomic_mask(a->width);
     expected &= mask;
+    if (rt_current_task != NULL) {
+        int64_t mono_deadline = 0;
+        int64_t now;
+        if (timeout_ms > 0) {
+            now = rt_clock_now_ms();
+            mono_deadline = now > INT64_MAX - timeout_ms
+                                ? INT64_MAX : now + timeout_ms;
+        }
+        (void)pthread_mutex_lock(&a->wmu);
+        gen = a->wake_gen;
+        for (;;) {
+            if ((rt_atomic_raw_load(a, 1) & mask) != expected) {
+                (void)pthread_mutex_unlock(&a->wmu);
+                return true;
+            }
+            if (timeout_ms == 0) {
+                (void)pthread_mutex_unlock(&a->wmu);
+                return false;
+            }
+            if (a->wake_gen != gen) {
+                (void)pthread_mutex_unlock(&a->wmu);
+                return true;
+            }
+            if (timeout_ms > 0 && rt_clock_now_ms() >= mono_deadline) {
+                (void)pthread_mutex_unlock(&a->wmu);
+                return false;
+            }
+            {
+                RtWaitNode node;
+                rt_waitnode_push(&node, &a->wait_tasks);
+                (void)pthread_mutex_unlock(&a->wmu);
+                rt_task_park_current(false, timeout_ms > 0, (uint64_t)mono_deadline);
+                (void)pthread_mutex_lock(&a->wmu);
+                if (!node.woken) {
+                    (void)rt_waitnode_remove(&node, &a->wait_tasks);
+                }
+            }
+        }
+    }
     if (timeout_ms > 0) {
         if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
             rt_trap_detail(RT_TRAP_R0000, "clock_gettime failed");
@@ -1607,6 +1864,7 @@ void rt_atomic_wake_one(RtAtomic *a) {
     (void)pthread_mutex_lock(&a->wmu);
     a->wake_gen++;
     (void)pthread_cond_signal(&a->wcond);
+    rt_wake_one_list_locked(&a->wait_tasks);
     (void)pthread_mutex_unlock(&a->wmu);
 }
 
@@ -1617,12 +1875,12 @@ void rt_atomic_wake_all(RtAtomic *a) {
     (void)pthread_mutex_lock(&a->wmu);
     a->wake_gen++;
     (void)pthread_cond_broadcast(&a->wcond);
+    rt_wake_all_list_locked(&a->wait_tasks);
     (void)pthread_mutex_unlock(&a->wmu);
 }
 
-/* Threads, async tasks, and the deterministic FIFO M:N executor. */
+/* Threads, async tasks, and the stackful work-stealing M:N executor. */
 typedef struct RtThread RtThread;
-typedef struct RtTask RtTask;
 
 struct RtThread {
     pthread_mutex_t mu;
@@ -1637,27 +1895,467 @@ struct RtThread {
     bool done;
     _Atomic bool cancel_requested;
     _Atomic int state; /* 0 pending, 1 running, 2 done, 3 cancelled */
+    RtWaitNode *wait_tasks;
+    RtTask *task;
 };
+
+#define RT_TASK_MAX_WORKERS 64
+#define RT_TASK_STACK_SIZE (512u * 1024u)
+#define RT_TIMER_WHEEL 256u
+#define RT_TASK_RUNNING 1
+#define RT_TASK_WAITING 2
+#define RT_TASK_READY 3
 
 struct RtTask {
     rt_thread_entry entry;
     void *arg;
     RtThread *handle;
+    ucontext_t ctx;
+    uint8_t *stack;
+    pthread_mutex_t mu;
+    _Atomic int state;
+    _Atomic bool cancel_requested;
+    uint64_t id;
+    bool fresh;
+    bool finished;
+    bool yielded;
+    bool parked_with_lock;
+    bool wake_pending;
+    bool cancel_wake;
+    bool queued;
+    bool resume_flag;
+    /* Timer wheel entry. */
+    bool timer_active;
+    int64_t deadline_ms;
+    int tw_bucket;
+    RtTask *tw_next;
+    RtTask **tw_pprev;
+    /* Per-worker run-queue links. */
     RtTask *next;
+    RtTask *qprev;
 };
 
-#define RT_TASK_MAX_WORKERS 64
+typedef struct RtWorkerQueue {
+    RtTask *head;
+    RtTask *tail;
+} RtWorkerQueue;
+
 static pthread_mutex_t rt_pool_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t rt_pool_cv = PTHREAD_COND_INITIALIZER;
-static RtTask *rt_pool_head = NULL;
-static RtTask *rt_pool_tail = NULL;
+static RtWorkerQueue rt_pool_q[RT_TASK_MAX_WORKERS];
 static int rt_pool_desired = 1;
 static int rt_pool_started = 0;
-static _Thread_local RtThread *rt_current_task = NULL;
+static uint64_t rt_task_next_id = 1;
+static uint64_t rt_pool_rr = 0;
+static RtTask *rt_timer_buckets[RT_TIMER_WHEEL];
+
+static uint64_t rt_current_owner_id(void) {
+    if (rt_current_task != NULL) {
+        return UINT64_C(0x8000000000000000) | rt_current_task->id;
+    }
+    return ((uint64_t)(uintptr_t)pthread_self()) & UINT64_C(0x7FFFFFFFFFFFFFFF);
+}
+
+static void rt_cond_timedwait_ms(pthread_cond_t *cv, pthread_mutex_t *mu,
+                                 int64_t delay_ms) {
+    struct timespec ts;
+    int64_t sec;
+    int64_t nsec;
+    if (delay_ms < 0) {
+        delay_ms = 0;
+    }
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+        return;
+    }
+    sec = delay_ms / 1000;
+    nsec = (delay_ms % 1000) * 1000000;
+    ts.tv_sec += (time_t)sec;
+    ts.tv_nsec += (long)nsec;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+    (void)pthread_cond_timedwait(cv, mu, &ts);
+}
+
+static void rt_timer_remove_locked(RtTask *tk) {
+    if (!tk->timer_active) {
+        return;
+    }
+    *tk->tw_pprev = tk->tw_next;
+    if (tk->tw_next != NULL) {
+        tk->tw_next->tw_pprev = tk->tw_pprev;
+    }
+    tk->tw_next = NULL;
+    tk->tw_pprev = NULL;
+    tk->timer_active = false;
+}
+
+static void rt_timer_add_locked(RtTask *tk, int64_t deadline_ms) {
+    int b;
+    if (tk->timer_active) {
+        rt_timer_remove_locked(tk);
+    }
+    b = (int)((uint64_t)deadline_ms % (uint64_t)RT_TIMER_WHEEL);
+    tk->deadline_ms = deadline_ms;
+    tk->tw_bucket = b;
+    tk->tw_next = rt_timer_buckets[b];
+    tk->tw_pprev = &rt_timer_buckets[b];
+    if (tk->tw_next != NULL) {
+        tk->tw_next->tw_pprev = &tk->tw_next;
+    }
+    rt_timer_buckets[b] = tk;
+    tk->timer_active = true;
+}
+
+static void rt_pool_enqueue_locked(RtTask *tk) {
+    int n;
+    int idx;
+    RtWorkerQueue *q;
+    if (tk->queued) {
+        return;
+    }
+    tk->queued = true;
+    n = rt_pool_started > 0 ? rt_pool_started : 1;
+    if (n > RT_TASK_MAX_WORKERS) {
+        n = RT_TASK_MAX_WORKERS;
+    }
+    idx = n == 1 ? 0 : (int)(rt_pool_rr++ % (uint64_t)n);
+    q = &rt_pool_q[idx];
+    tk->next = NULL;
+    tk->qprev = q->tail;
+    if (q->tail != NULL) {
+        q->tail->next = tk;
+    } else {
+        q->head = tk;
+    }
+    q->tail = tk;
+    (void)pthread_cond_signal(&rt_pool_cv);
+}
+
+static void rt_task_wake_locked_pool(RtTask *tk, bool force) {
+    bool enqueue = false;
+    (void)pthread_mutex_lock(&tk->mu);
+    if (atomic_load(&tk->state) == RT_TASK_WAITING) {
+        atomic_store(&tk->state, RT_TASK_READY);
+        tk->wake_pending = false;
+        enqueue = true;
+    } else if (force) {
+        tk->wake_pending = true;
+    }
+    (void)pthread_mutex_unlock(&tk->mu);
+    if (enqueue) {
+        rt_pool_enqueue_locked(tk);
+    }
+}
+
+static void rt_task_wake(RtTask *tk, bool force) {
+    if (tk == NULL) {
+        return;
+    }
+    (void)pthread_mutex_lock(&rt_pool_mu);
+    rt_task_wake_locked_pool(tk, force);
+    (void)pthread_mutex_unlock(&rt_pool_mu);
+}
+
+static void rt_advance_timers_locked(void) {
+    int64_t now = rt_clock_now_ms();
+    int b;
+    for (b = 0; b < (int)RT_TIMER_WHEEL; b++) {
+        RtTask *tk = rt_timer_buckets[b];
+        while (tk != NULL) {
+            RtTask *next = tk->tw_next;
+            if (tk->deadline_ms <= now) {
+                rt_timer_remove_locked(tk);
+                rt_task_wake_locked_pool(tk, true);
+            }
+            tk = next;
+        }
+    }
+}
+
+static int64_t rt_next_timer_wait_locked(void) {
+    int64_t now = rt_clock_now_ms();
+    int64_t best = -1;
+    int b;
+    for (b = 0; b < (int)RT_TIMER_WHEEL; b++) {
+        RtTask *tk = rt_timer_buckets[b];
+        while (tk != NULL) {
+            if (best < 0 || tk->deadline_ms < best) {
+                best = tk->deadline_ms;
+            }
+            tk = tk->tw_next;
+        }
+    }
+    if (best < 0) {
+        return -1;
+    }
+    if (best <= now) {
+        return 0;
+    }
+    return best - now;
+}
+
+static bool rt_task_timer_cancel(RtTask *tk) {
+    bool was;
+    (void)pthread_mutex_lock(&rt_pool_mu);
+    was = tk->timer_active;
+    rt_timer_remove_locked(tk);
+    (void)pthread_mutex_unlock(&rt_pool_mu);
+    return was;
+}
+
+static void rt_sched_switch_to_task(RtTask *tk, ucontext_t *worker_ctx) {
+#if defined(AEGIR_CONFIG_ASAN)
+    if (getcontext(worker_ctx) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "task context save failed");
+    }
+    if (!rt_worker_switching) {
+        rt_worker_switching = true;
+        if (setcontext(&tk->ctx) != 0) {
+            rt_trap_detail(RT_TRAP_R0000, "task context restore failed");
+        }
+    }
+    rt_worker_switching = false;
+#else
+    if (swapcontext(worker_ctx, &tk->ctx) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "task context switch failed");
+    }
+#endif
+}
+
+static void rt_task_switch_to_sched(RtTask *tk, ucontext_t *worker_ctx) {
+#if defined(AEGIR_CONFIG_ASAN)
+    if (getcontext(&tk->ctx) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "task context save failed");
+    }
+    if (!tk->resume_flag) {
+        tk->resume_flag = true;
+        if (setcontext(worker_ctx) != 0) {
+            rt_trap_detail(RT_TRAP_R0000, "task context restore failed");
+        }
+    }
+    tk->resume_flag = false;
+#else
+    if (swapcontext(&tk->ctx, worker_ctx) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "task context switch failed");
+    }
+#endif
+}
+
+static void rt_task_finish_current(RtTask *tk) {
+#if defined(AEGIR_CONFIG_ASAN)
+    (void)tk;
+    if (setcontext(rt_current_worker_ctx) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "task context restore failed");
+    }
+#else
+    if (swapcontext(&tk->ctx, rt_current_worker_ctx) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "task context switch failed");
+    }
+#endif
+}
+
+static void rt_task_park_current(bool cancel_wake, bool has_deadline,
+                                 uint64_t deadline_ms) {
+    RtTask *tk = rt_current_task;
+    if (tk == NULL) {
+        return;
+    }
+    if (has_deadline) {
+        (void)pthread_mutex_lock(&rt_pool_mu);
+        rt_timer_add_locked(tk, (int64_t)deadline_ms);
+        (void)pthread_mutex_unlock(&rt_pool_mu);
+    }
+    (void)pthread_mutex_lock(&tk->mu);
+    tk->cancel_wake = cancel_wake;
+    if (tk->wake_pending ||
+        (cancel_wake && atomic_load(&tk->cancel_requested))) {
+        tk->wake_pending = false;
+        tk->cancel_wake = false;
+        (void)pthread_mutex_unlock(&tk->mu);
+        if (has_deadline) {
+            (void)rt_task_timer_cancel(tk);
+        }
+        return;
+    }
+    atomic_store(&tk->state, RT_TASK_WAITING);
+    tk->parked_with_lock = true;
+    rt_task_switch_to_sched(tk, rt_current_worker_ctx);
+    (void)pthread_mutex_lock(&tk->mu);
+    tk->cancel_wake = false;
+    (void)pthread_mutex_unlock(&tk->mu);
+    if (has_deadline) {
+        (void)rt_task_timer_cancel(tk);
+    }
+}
+
+static void rt_task_yield_current(void) {
+    RtTask *tk = rt_current_task;
+    if (tk == NULL) {
+        (void)sched_yield();
+        return;
+    }
+    tk->yielded = true;
+    rt_task_switch_to_sched(tk, rt_current_worker_ctx);
+}
+
+static void rt_task_trampoline(void) {
+    RtTask *tk = rt_current_task;
+    tk->entry(tk->arg);
+    tk->finished = true;
+    rt_task_finish_current(tk);
+}
+
+static RtTask *rt_pool_pop_locked(int wid) {
+    int n = rt_pool_started > 0 ? rt_pool_started : 1;
+    int k;
+    RtWorkerQueue *q;
+    RtTask *tk;
+    if (n > RT_TASK_MAX_WORKERS) {
+        n = RT_TASK_MAX_WORKERS;
+    }
+    q = &rt_pool_q[wid];
+    if (q->head != NULL) {
+        tk = q->head;
+        q->head = tk->next;
+        if (q->head != NULL) {
+            q->head->qprev = NULL;
+        } else {
+            q->tail = NULL;
+        }
+        tk->next = NULL;
+        tk->qprev = NULL;
+        return tk;
+    }
+    for (k = 1; k < n; k++) {
+        int j = (wid + k) % n;
+        RtWorkerQueue *oq = &rt_pool_q[j];
+        if (oq->tail != NULL) {
+            tk = oq->tail;
+            oq->tail = tk->qprev;
+            if (oq->tail != NULL) {
+                oq->tail->next = NULL;
+            } else {
+                oq->head = NULL;
+            }
+            tk->next = NULL;
+            tk->qprev = NULL;
+            return tk;
+        }
+    }
+    return NULL;
+}
+
+static void *rt_task_worker_main(void *arg);
+
+static void rt_pool_ensure_workers_locked(void) {
+    while (rt_pool_started < rt_pool_desired &&
+           rt_pool_started < RT_TASK_MAX_WORKERS) {
+        pthread_t th;
+        int rc = pthread_create(&th, NULL, rt_task_worker_main,
+                                (void *)(uintptr_t)rt_pool_started);
+        if (rc != 0) {
+            rt_trap_detail(RT_TRAP_R0000, "task worker creation failed");
+        }
+        (void)pthread_detach(th);
+        rt_pool_started++;
+    }
+}
+
+static void *rt_task_worker_main(void *arg) {
+    int wid = (int)(uintptr_t)arg;
+    ucontext_t worker_ctx;
+    for (;;) {
+        RtTask *task;
+        (void)pthread_mutex_lock(&rt_pool_mu);
+        rt_advance_timers_locked();
+        task = rt_pool_pop_locked(wid);
+        if (task == NULL) {
+            int64_t wait_ms = rt_next_timer_wait_locked();
+            if (wait_ms < 0) {
+                (void)pthread_cond_wait(&rt_pool_cv, &rt_pool_mu);
+            } else if (wait_ms > 0) {
+                rt_cond_timedwait_ms(&rt_pool_cv, &rt_pool_mu, wait_ms);
+            }
+            (void)pthread_mutex_unlock(&rt_pool_mu);
+            continue;
+        }
+        task->queued = false;
+        (void)pthread_mutex_unlock(&rt_pool_mu);
+        if (task->fresh) {
+            int expect = 0;
+            if (!atomic_compare_exchange_strong(&task->handle->state,
+                                                &expect, 1)) {
+                (void)pthread_mutex_lock(&task->handle->mu);
+                task->handle->task = NULL;
+                (void)pthread_mutex_unlock(&task->handle->mu);
+                free(task->stack);
+                pthread_mutex_destroy(&task->mu);
+                free(task);
+                continue;
+            }
+            task->fresh = false;
+        }
+        atomic_store(&task->state, RT_TASK_RUNNING);
+        rt_current_task = task;
+        rt_current_worker_ctx = &worker_ctx;
+        rt_sched_switch_to_task(task, &worker_ctx);
+        rt_current_task = NULL;
+        if (task->parked_with_lock) {
+            task->parked_with_lock = false;
+            (void)pthread_mutex_unlock(&task->mu);
+        }
+        if (task->finished) {
+            RtThread *h = task->handle;
+            (void)atomic_exchange(&h->state, 2);
+            (void)pthread_mutex_lock(&h->mu);
+            h->done = true;
+            h->task = NULL;
+            {
+                RtWaitNode *node = h->wait_tasks;
+                h->wait_tasks = NULL;
+                while (node != NULL) {
+                    RtWaitNode *next = node->next;
+                    node->next = NULL;
+                    node->woken = true;
+                    rt_task_wake(node->task, true);
+                    node = next;
+                }
+            }
+            (void)pthread_cond_broadcast(&h->done_cv);
+            (void)pthread_mutex_unlock(&h->mu);
+            pthread_mutex_destroy(&task->mu);
+            free(task->stack);
+            free(task);
+        } else if (task->yielded) {
+            task->yielded = false;
+            (void)pthread_mutex_lock(&rt_pool_mu);
+            rt_pool_enqueue_locked(task);
+            (void)pthread_mutex_unlock(&rt_pool_mu);
+        }
+    }
+    return NULL;
+}
 
 static void *rt_thread_main(void *p) {
     RtThread *t = (RtThread *)p;
     t->entry(t->arg);
+    (void)pthread_mutex_lock(&t->mu);
+    t->done = true;
+    pthread_cond_broadcast(&t->done_cv);
+    {
+        RtWaitNode *node = t->wait_tasks;
+        t->wait_tasks = NULL;
+        while (node != NULL) {
+            RtWaitNode *next = node->next;
+            node->next = NULL;
+            node->woken = true;
+            rt_task_wake(node->task, true);
+            node = next;
+        }
+    }
+    (void)pthread_mutex_unlock(&t->mu);
     return NULL;
 }
 
@@ -1679,7 +2377,7 @@ static RtThread *rt_thread_alloc(rt_thread_entry entry, void *arg,
     t->arg = arg;
     t->started = false;
     t->is_task = is_task;
-    t->done = !is_task;
+    t->done = false;
     atomic_init(&t->cancel_requested, false);
     atomic_init(&t->state, is_task ? 0 : 1);
     return t;
@@ -1696,79 +2394,43 @@ RtThread *rt_thread_spawn(rt_thread_entry entry, void *arg) {
     return (RtThread *)rt_register(t);
 }
 
-static void *rt_task_worker(void *unused) {
-    (void)unused;
-    for (;;) {
-        RtTask *task;
-        RtThread *h;
-        RtThread *prev_task;
-        int expect = 0;
-        (void)pthread_mutex_lock(&rt_pool_mu);
-        while (rt_pool_head == NULL) {
-            (void)pthread_cond_wait(&rt_pool_cv, &rt_pool_mu);
-        }
-        task = rt_pool_head;
-        rt_pool_head = task->next;
-        if (rt_pool_head == NULL) {
-            rt_pool_tail = NULL;
-        }
-        (void)pthread_mutex_unlock(&rt_pool_mu);
-        h = task->handle;
-        if (atomic_compare_exchange_strong(&h->state, &expect, 1)) {
-            prev_task = rt_current_task;
-            rt_current_task = h;
-            task->entry(task->arg);
-            rt_current_task = prev_task;
-            (void)pthread_mutex_lock(&h->mu);
-            h->done = true;
-            atomic_store(&h->state, 2);
-            (void)pthread_cond_broadcast(&h->done_cv);
-            (void)pthread_mutex_unlock(&h->mu);
-        } else {
-            (void)pthread_mutex_lock(&h->mu);
-            h->done = true;
-            (void)pthread_cond_broadcast(&h->done_cv);
-            (void)pthread_mutex_unlock(&h->mu);
-        }
-        free(task);
-    }
-    return NULL;
-}
-
-static void rt_pool_ensure_workers_locked(void) {
-    while (rt_pool_started < rt_pool_desired) {
-        pthread_t th;
-        int rc = pthread_create(&th, NULL, rt_task_worker, NULL);
-        if (rc != 0) {
-            rt_trap_detail(RT_TRAP_R0000, "task worker creation failed");
-        }
-        (void)pthread_detach(th);
-        rt_pool_started++;
-    }
-}
-
 RtThread *rt_task_spawn(rt_thread_entry entry, void *arg) {
     RtThread *t = rt_thread_alloc(entry, arg, true);
-    RtTask *task = (RtTask *)calloc(1, sizeof(RtTask));
-    if (task == NULL) {
+    RtTask *tk = (RtTask *)calloc(1, sizeof(RtTask));
+    if (tk == NULL) {
         rt_trap_detail(RT_TRAP_R0000, "out of memory");
     }
-    task->entry = entry;
-    task->arg = arg;
-    task->handle = t;
-    task->next = NULL;
-    t->started = true;
-    (void)pthread_mutex_lock(&rt_pool_mu);
-    if (rt_pool_tail == NULL) {
-        rt_pool_head = task;
-        rt_pool_tail = task;
-    } else {
-        rt_pool_tail->next = task;
-        rt_pool_tail = task;
+    if (pthread_mutex_init(&tk->mu, NULL) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "task mutex init failed");
     }
-    rt_pool_ensure_workers_locked();
-    (void)pthread_cond_signal(&rt_pool_cv);
-    (void)pthread_mutex_unlock(&rt_pool_mu);
+    tk->entry = entry;
+    tk->arg = arg;
+    tk->handle = t;
+    tk->stack = (uint8_t *)malloc(RT_TASK_STACK_SIZE);
+    if (tk->stack == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "task stack allocation failed");
+    }
+    atomic_init(&tk->state, RT_TASK_RUNNING);
+    atomic_init(&tk->cancel_requested, false);
+    tk->fresh = true;
+    if (getcontext(&tk->ctx) != 0) {
+        rt_trap_detail(RT_TRAP_R0000, "task context init failed");
+    }
+    tk->ctx.uc_stack.ss_sp = tk->stack;
+    tk->ctx.uc_stack.ss_size = RT_TASK_STACK_SIZE;
+    tk->ctx.uc_link = NULL;
+    makecontext(&tk->ctx, rt_task_trampoline, 0);
+    t->started = true;
+    {
+        uint64_t id;
+        (void)pthread_mutex_lock(&rt_pool_mu);
+        id = rt_task_next_id++;
+        tk->id = id;
+        t->task = tk;
+        rt_pool_ensure_workers_locked();
+        rt_pool_enqueue_locked(tk);
+        (void)pthread_mutex_unlock(&rt_pool_mu);
+    }
     return (RtThread *)rt_register(t);
 }
 
@@ -1778,35 +2440,115 @@ void rt_task_set_workers(int32_t workers) {
                                    : (int)workers);
     (void)pthread_mutex_lock(&rt_pool_mu);
     rt_pool_desired = n;
-    if (rt_pool_started > 0 || rt_pool_head != NULL) {
-        rt_pool_ensure_workers_locked();
+    if (rt_pool_started > 0 || rt_pool_desired > 0) {
+        if (rt_pool_started > 0) {
+            rt_pool_ensure_workers_locked();
+        }
     }
     (void)pthread_mutex_unlock(&rt_pool_mu);
 }
 
+static bool rt_wait_handle_done(RtThread *t, int64_t timeout_ms,
+                                bool cancel_aware, bool *timed_out) {
+    bool has_deadline = timeout_ms > 0;
+    int64_t deadline = 0;
+    if (timed_out != NULL) {
+        *timed_out = false;
+    }
+    if (has_deadline) {
+        int64_t now = rt_clock_now_ms();
+        deadline = now > INT64_MAX - timeout_ms ? INT64_MAX
+                                                : now + timeout_ms;
+    }
+    (void)pthread_mutex_lock(&t->mu);
+    if (t->done) {
+        (void)pthread_mutex_unlock(&t->mu);
+        return true;
+    }
+    if (rt_current_task != NULL) {
+        while (!t->done) {
+            RtWaitNode node;
+            if (has_deadline && rt_clock_now_ms() >= deadline) {
+                if (timed_out != NULL) {
+                    *timed_out = true;
+                }
+                (void)pthread_mutex_unlock(&t->mu);
+                return false;
+            }
+            if (cancel_aware &&
+                atomic_load(&rt_current_task->cancel_requested)) {
+                if (timed_out != NULL) {
+                    *timed_out = true;
+                }
+                (void)pthread_mutex_unlock(&t->mu);
+                return false;
+            }
+            rt_waitnode_push(&node, &t->wait_tasks);
+            (void)pthread_mutex_unlock(&t->mu);
+            rt_task_park_current(cancel_aware, has_deadline,
+                                 (uint64_t)deadline);
+            (void)pthread_mutex_lock(&t->mu);
+            if (!node.woken) {
+                (void)rt_waitnode_remove(&node, &t->wait_tasks);
+            }
+        }
+        (void)pthread_mutex_unlock(&t->mu);
+        return true;
+    }
+    while (!t->done) {
+        if (has_deadline) {
+            int64_t rem;
+            if (rt_clock_now_ms() >= deadline) {
+                if (timed_out != NULL) {
+                    *timed_out = true;
+                }
+                (void)pthread_mutex_unlock(&t->mu);
+                return false;
+            }
+            rem = deadline - rt_clock_now_ms();
+            rt_cond_timedwait_ms(&t->done_cv, &t->mu, rem);
+        } else {
+            (void)pthread_cond_wait(&t->done_cv, &t->mu);
+        }
+    }
+    (void)pthread_mutex_unlock(&t->mu);
+    return true;
+}
+
+bool rt_task_await_timeout(RtThread *t, int64_t timeout_ms) {
+    bool timed = false;
+    if (t == NULL || !t->is_task) {
+        return false;
+    }
+    (void)pthread_mutex_lock(&t->mu);
+    if (t->done) {
+        (void)pthread_mutex_unlock(&t->mu);
+        return true;
+    }
+    (void)pthread_mutex_unlock(&t->mu);
+    if (timeout_ms <= 0) {
+        return false;
+    }
+    return rt_wait_handle_done(t, timeout_ms, true, &timed);
+}
+
 static void rt_thread_join_impl(RtThread *t, bool from_scope) {
-    bool do_join = false;
+    bool timed = false;
     if (t == NULL) {
         rt_trap_detail(RT_TRAP_R0000, "null thread handle");
     }
     (void)pthread_mutex_lock(&t->mu);
     if (t->joined || t->detached) {
+        (void)pthread_mutex_unlock(&t->mu);
         if (from_scope) {
-            (void)pthread_mutex_unlock(&t->mu);
             return;
         }
-        (void)pthread_mutex_unlock(&t->mu);
         rt_trap_detail(RT_TRAP_R0000, "invalid thread join");
     }
     t->joined = true;
-    do_join = true;
-    if (t->is_task) {
-        while (!t->done) {
-            (void)pthread_cond_wait(&t->done_cv, &t->mu);
-        }
-    }
     (void)pthread_mutex_unlock(&t->mu);
-    if (do_join && !t->is_task) {
+    (void)rt_wait_handle_done(t, 0, false, &timed);
+    if (!t->is_task) {
         if (pthread_join(t->tid, NULL) != 0) {
             rt_trap_detail(RT_TRAP_R0000, "thread join failed");
         }
@@ -1836,39 +2578,76 @@ void rt_thread_detach(RtThread *t) {
 }
 
 bool rt_task_cancel(RtThread *t) {
-    bool result = false;
     int expect = 0;
+    int cur;
     if (t == NULL || !t->is_task) {
         return false;
     }
     if (atomic_compare_exchange_strong(&t->state, &expect, 3)) {
         (void)pthread_mutex_lock(&t->mu);
         t->done = true;
+        {
+            RtWaitNode *node = t->wait_tasks;
+            t->wait_tasks = NULL;
+            while (node != NULL) {
+                RtWaitNode *next = node->next;
+                node->next = NULL;
+                node->woken = true;
+                rt_task_wake(node->task, true);
+                node = next;
+            }
+        }
         (void)pthread_cond_broadcast(&t->done_cv);
         (void)pthread_mutex_unlock(&t->mu);
-        result = true;
-    } else {
-        int cur = atomic_load(&t->state);
-        if (cur == 1) {
-            atomic_store(&t->cancel_requested, true);
-            result = true;
-        } else if (cur == 0) {
-            atomic_store(&t->cancel_requested, true);
-            result = true;
-        }
+        return true;
     }
-    return result;
+    cur = atomic_load(&t->state);
+    if (cur == 0 || cur == 1) {
+        bool cw = false;
+        RtTask *tk = NULL;
+        (void)pthread_mutex_lock(&t->mu);
+        tk = t->task;
+        if (tk != NULL) {
+            atomic_store(&tk->cancel_requested, true);
+            (void)pthread_mutex_lock(&tk->mu);
+            cw = tk->cancel_wake;
+            (void)pthread_mutex_unlock(&tk->mu);
+        }
+        if (tk != NULL && cw) {
+            rt_task_wake(tk, true);
+        }
+        (void)pthread_mutex_unlock(&t->mu);
+        return true;
+    }
+    return false;
 }
 
 bool rt_task_cancelled(void) {
-    RtThread *t = rt_current_task;
-    if (t == NULL) {
+    RtTask *tk = rt_current_task;
+    if (tk == NULL) {
         return false;
     }
-    return atomic_load(&t->cancel_requested);
+    return atomic_load(&tk->cancel_requested);
 }
 
 bool rt_task_sleep_ms(int64_t ms) {
+    RtTask *tk = rt_current_task;
+    if (tk != NULL) {
+        int64_t deadline;
+        if (ms <= 0) {
+            if (atomic_load(&tk->cancel_requested)) {
+                return false;
+            }
+            rt_task_yield_current();
+            return !atomic_load(&tk->cancel_requested);
+        }
+        if (atomic_load(&tk->cancel_requested)) {
+            return false;
+        }
+        deadline = rt_timer_after(ms);
+        rt_task_park_current(true, true, (uint64_t)deadline);
+        return !atomic_load(&tk->cancel_requested);
+    }
     if (ms <= 0) {
         if (rt_task_cancelled()) {
             return false;
@@ -1891,8 +2670,42 @@ bool rt_task_sleep_ms(int64_t ms) {
     return !rt_task_cancelled();
 }
 
+bool rt_timer_wait(int64_t deadline_ms) {
+    RtTask *tk = rt_current_task;
+    if (tk != NULL) {
+        if (atomic_load(&tk->cancel_requested)) {
+            return false;
+        }
+        if (rt_clock_now_ms() >= deadline_ms) {
+            return true;
+        }
+        rt_task_park_current(true, true, (uint64_t)deadline_ms);
+        return !atomic_load(&tk->cancel_requested);
+    }
+    for (;;) {
+        int64_t now = rt_clock_now_ms();
+        int64_t rem;
+        struct timespec ts;
+        if (now >= deadline_ms) {
+            return true;
+        }
+        rem = deadline_ms - now;
+        if (rem > 10) {
+            rem = 10;
+        }
+        ts.tv_sec = (time_t)(rem / 1000);
+        ts.tv_nsec = (long)((rem % 1000) * 1000000);
+        while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+        }
+    }
+}
+
 void rt_thread_yield(void) {
-    (void)sched_yield();
+    if (rt_current_task != NULL) {
+        rt_task_yield_current();
+    } else {
+        (void)sched_yield();
+    }
 }
 
 /* Scoped threads: each lexical `scope` block owns a per-thread frame that
@@ -1966,6 +2779,8 @@ void rt_scope_exit(void) {
 
 typedef struct RtTrackNode {
     void *ptr;
+    rt_free_fn free_fn;
+    void *free_ctx;
     struct RtTrackNode *next;
 } RtTrackNode;
 
@@ -1981,7 +2796,7 @@ static void rt_track_cleanup(void) {
     (void)pthread_mutex_unlock(&rt_track_mu);
     while (n != NULL) {
         RtTrackNode *next = n->next;
-        free(n->ptr);
+        n->free_fn(n->ptr, n->free_ctx);
         free(n);
         n = next;
     }
@@ -1996,6 +2811,22 @@ static void *rt_alloc_zeroed(size_t size) {
     rt_alloc_fn fn;
     void *ctx;
     void *ptr;
+    if (rt_talloc.active) {
+        fn = rt_talloc.alloc_fn != NULL ? rt_talloc.alloc_fn
+                                        : rt_default_alloc;
+        ctx = rt_talloc.alloc_fn != NULL ? rt_talloc.ctx : NULL;
+        ptr = fn(bytes, ctx);
+        if (ptr != NULL) {
+            memset(ptr, 0, bytes);
+            rt_talloc.count++;
+            rt_talloc.bytes += (uint64_t)bytes;
+            (void)atomic_fetch_add_explicit(&rt_allocs, 1u,
+                                            memory_order_relaxed);
+            (void)atomic_fetch_add_explicit(&rt_bytes, (uint64_t)bytes,
+                                            memory_order_relaxed);
+        }
+        return ptr;
+    }
     if (!atomic_load_explicit(&rt_has_hooks, memory_order_acquire)) {
         ptr = calloc(1u, bytes);
         if (ptr != NULL) {
@@ -2041,6 +2872,7 @@ static void *rt_track_alloc_raw(size_t size, bool zeroed) {
         return NULL;
     }
     node->ptr = ptr;
+    rt_current_free_hook(&node->free_fn, &node->free_ctx);
     (void)pthread_mutex_lock(&rt_track_mu);
     node->next = rt_track_head;
     rt_track_head = node;
@@ -2056,10 +2888,10 @@ static void *rt_track_alloc_zeroed(size_t size) {
     return rt_track_alloc_raw(size, true);
 }
 
-static void rt_track_free(void *ptr) {
+static bool rt_track_free(void *ptr) {
     RtTrackNode **pp;
     if (ptr == NULL) {
-        return;
+        return false;
     }
     (void)pthread_mutex_lock(&rt_track_mu);
     pp = &rt_track_head;
@@ -2068,13 +2900,14 @@ static void rt_track_free(void *ptr) {
             RtTrackNode *found = *pp;
             *pp = found->next;
             (void)pthread_mutex_unlock(&rt_track_mu);
-            free(found->ptr);
+            found->free_fn(found->ptr, found->free_ctx);
             free(found);
-            return;
+            return true;
         }
         pp = &(*pp)->next;
     }
     (void)pthread_mutex_unlock(&rt_track_mu);
+    return false;
 }
 
 void *rt_box_alloc(size_t size) {
@@ -2210,6 +3043,295 @@ void rt_ptr_check(const void *ptr) {
     if (ptr == NULL) {
         rt_trap(RT_TRAP_R0014);
     }
+}
+
+void *rt_raw_alloc(int64_t bytes) {
+    void *p;
+    if (bytes < 0 || (uint64_t)bytes > (uint64_t)SIZE_MAX) {
+        rt_trap_detail(RT_TRAP_R0013, "invalid raw allocation size");
+    }
+    p = rt_track_alloc_zeroed((size_t)bytes);
+    if (p == NULL) {
+        rt_trap_detail(RT_TRAP_R0013, "raw allocation failed");
+    }
+    return p;
+}
+
+void rt_raw_free(void *ptr) {
+    if (ptr == NULL) {
+        return;
+    }
+    if (!rt_track_free(ptr)) {
+        rt_trap_detail(RT_TRAP_R0000, "invalid raw free");
+    }
+}
+
+uint64_t rt_ptr_addr(const void *ptr) {
+    return (uint64_t)(uintptr_t)ptr;
+}
+
+void *rt_ptr_from_addr(uint64_t addr) {
+    if (addr == 0u) {
+        return NULL;
+    }
+    if (addr > (uint64_t)UINTPTR_MAX) {
+        rt_trap(RT_TRAP_R0014);
+    }
+    return (void *)(uintptr_t)addr;
+}
+
+int64_t rt_ptr_atomic_load(const void *ptr) {
+    if (ptr == NULL) {
+        rt_trap(RT_TRAP_R0014);
+    }
+    return __atomic_load_n((const int64_t *)ptr, __ATOMIC_SEQ_CST);
+}
+
+void rt_ptr_atomic_store(void *ptr, int64_t value) {
+    if (ptr == NULL) {
+        rt_trap(RT_TRAP_R0014);
+    }
+    __atomic_store_n((int64_t *)ptr, value, __ATOMIC_SEQ_CST);
+}
+
+int64_t rt_ptr_atomic_cas(void *ptr, int64_t expected, int64_t desired) {
+    int64_t cur = expected;
+    if (ptr == NULL) {
+        rt_trap(RT_TRAP_R0014);
+    }
+    if (__atomic_compare_exchange_n((int64_t *)ptr, &cur, desired, false,
+                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+        return expected;
+    }
+    return cur;
+}
+
+int64_t rt_ptr_atomic_add(void *ptr, int64_t delta) {
+    if (ptr == NULL) {
+        rt_trap(RT_TRAP_R0014);
+    }
+    return __atomic_fetch_add((int64_t *)ptr, delta, __ATOMIC_SEQ_CST);
+}
+
+/* ------------------------------------------------------------------ */
+/* Monotonic clock, runtime TLS slots, and timer helpers               */
+/* ------------------------------------------------------------------ */
+
+static pthread_once_t rt_clock_once = PTHREAD_ONCE_INIT;
+static int64_t rt_clock_base_ns = 0;
+
+static void rt_clock_init(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        rt_clock_base_ns = (int64_t)ts.tv_sec * INT64_C(1000000000) +
+                           (int64_t)ts.tv_nsec;
+    } else {
+        rt_clock_base_ns = 0;
+    }
+}
+
+static int64_t rt_clock_raw_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return rt_clock_base_ns;
+    }
+    return (int64_t)ts.tv_sec * INT64_C(1000000000) +
+           (int64_t)ts.tv_nsec;
+}
+
+int64_t rt_clock_now_ms(void) {
+    int64_t now_ns;
+    pthread_once(&rt_clock_once, rt_clock_init);
+    now_ns = rt_clock_raw_ns() - rt_clock_base_ns;
+    if (now_ns < 0) {
+        now_ns = 0;
+    }
+    return now_ns / INT64_C(1000000);
+}
+
+int64_t rt_timer_after(int64_t ms) {
+    int64_t now = rt_clock_now_ms();
+    if (ms <= 0) {
+        return now;
+    }
+    if (now > INT64_MAX - ms) {
+        return INT64_MAX;
+    }
+    return now + ms;
+}
+
+bool rt_timer_expired(int64_t deadline_ms) {
+    return rt_clock_now_ms() >= deadline_ms;
+}
+
+int64_t rt_timer_remaining_ms(int64_t deadline_ms) {
+    int64_t now = rt_clock_now_ms();
+    if (deadline_ms <= now) {
+        return 0;
+    }
+    return deadline_ms - now;
+}
+
+/* Runtime thread-local storage slots. Each thread lazily receives a copy of
+ * the template on first rt_tls_get; per-thread blocks are released by the
+ * pthread key destructor (or the process-exit handler for the main thread). */
+typedef struct RtTlsSlot {
+    bool used;
+    size_t size;
+    uint8_t *init;
+} RtTlsSlot;
+
+typedef struct RtTlsThread {
+    uint8_t **blocks;
+    size_t nblocks;
+} RtTlsThread;
+
+static pthread_mutex_t rt_tls_mu = PTHREAD_MUTEX_INITIALIZER;
+static RtTlsSlot *rt_tls_slots = NULL;
+static size_t rt_tls_nslots = 0;
+static size_t rt_tls_cap = 0;
+static pthread_key_t rt_tls_key;
+static pthread_once_t rt_tls_once = PTHREAD_ONCE_INIT;
+static AEGIR_RT_THREAD_LOCAL RtTlsThread *rt_tls_self = NULL;
+
+static void rt_tls_thread_destroy(void *p) {
+    RtTlsThread *t = (RtTlsThread *)p;
+    size_t i;
+    if (t == NULL) {
+        return;
+    }
+    for (i = 0; i < t->nblocks; i++) {
+        free(t->blocks[i]);
+    }
+    free(t->blocks);
+    free(t);
+    rt_tls_self = NULL;
+}
+
+static void rt_tls_atexit(void) {
+    if (rt_tls_self != NULL) {
+        rt_tls_thread_destroy(rt_tls_self);
+    }
+}
+
+static void rt_tls_key_init(void) {
+    if (pthread_key_create(&rt_tls_key, rt_tls_thread_destroy) == 0) {
+        (void)atexit(rt_tls_atexit);
+    }
+}
+
+uint64_t rt_tls_create(size_t size, const void *init) {
+    RtTlsSlot *slot;
+    size_t bytes = size == 0 ? 1u : size;
+    uint8_t *copy;
+    pthread_once(&rt_tls_once, rt_tls_key_init);
+    copy = (uint8_t *)calloc(1u, bytes);
+    if (copy == NULL) {
+        rt_trap_detail(RT_TRAP_R0013, "thread-local template allocation failed");
+    }
+    if (init != NULL) {
+        memcpy(copy, init, size);
+    }
+    (void)pthread_mutex_lock(&rt_tls_mu);
+    if (rt_tls_nslots == rt_tls_cap) {
+        size_t new_cap = rt_tls_cap == 0 ? 8u : rt_tls_cap * 2u;
+        RtTlsSlot *grown;
+        if (new_cap > SIZE_MAX / sizeof(RtTlsSlot)) {
+            (void)pthread_mutex_unlock(&rt_tls_mu);
+            free(copy);
+            rt_trap_detail(RT_TRAP_R0013, "thread-local slot table overflow");
+        }
+        grown = (RtTlsSlot *)realloc(rt_tls_slots,
+                                     new_cap * sizeof(RtTlsSlot));
+        if (grown == NULL) {
+            (void)pthread_mutex_unlock(&rt_tls_mu);
+            free(copy);
+            rt_trap_detail(RT_TRAP_R0013, "thread-local slot table failed");
+        }
+        memset(grown + rt_tls_cap, 0,
+               (new_cap - rt_tls_cap) * sizeof(RtTlsSlot));
+        rt_tls_slots = grown;
+        rt_tls_cap = new_cap;
+    }
+    slot = &rt_tls_slots[rt_tls_nslots];
+    slot->used = true;
+    slot->size = size;
+    slot->init = copy;
+    rt_tls_nslots++;
+    {
+        uint64_t id = (uint64_t)rt_tls_nslots;
+        (void)pthread_mutex_unlock(&rt_tls_mu);
+        return id;
+    }
+}
+
+void *rt_tls_get(uint64_t slot_id) {
+    RtTlsSlot *slot;
+    uint8_t *block;
+    size_t idx;
+    if (slot_id == 0u || slot_id > (uint64_t)rt_tls_nslots) {
+        rt_trap_detail(RT_TRAP_R0000, "invalid thread-local slot");
+    }
+    idx = (size_t)(slot_id - 1u);
+    pthread_once(&rt_tls_once, rt_tls_key_init);
+    if (rt_tls_self == NULL) {
+        rt_tls_self = (RtTlsThread *)calloc(1, sizeof(RtTlsThread));
+        if (rt_tls_self == NULL) {
+            rt_trap_detail(RT_TRAP_R0013, "thread-local state allocation failed");
+        }
+        (void)pthread_setspecific(rt_tls_key, rt_tls_self);
+    }
+    (void)pthread_mutex_lock(&rt_tls_mu);
+    slot = &rt_tls_slots[idx];
+    if (!slot->used) {
+        (void)pthread_mutex_unlock(&rt_tls_mu);
+        rt_trap_detail(RT_TRAP_R0000, "invalid thread-local slot");
+    }
+    if (rt_tls_self->nblocks <= idx) {
+        size_t new_n = idx + 1u;
+        uint8_t **grown = (uint8_t **)realloc(
+            rt_tls_self->blocks, new_n * sizeof(uint8_t *));
+        if (grown == NULL) {
+            (void)pthread_mutex_unlock(&rt_tls_mu);
+            rt_trap_detail(RT_TRAP_R0013, "thread-local block table failed");
+        }
+        memset(grown + rt_tls_self->nblocks, 0,
+               (new_n - rt_tls_self->nblocks) * sizeof(uint8_t *));
+        rt_tls_self->blocks = grown;
+        rt_tls_self->nblocks = new_n;
+    }
+    if (rt_tls_self->blocks[idx] == NULL) {
+        size_t bytes = slot->size == 0 ? 1u : slot->size;
+        block = (uint8_t *)calloc(1u, bytes);
+        if (block == NULL) {
+            (void)pthread_mutex_unlock(&rt_tls_mu);
+            rt_trap_detail(RT_TRAP_R0013,
+                           "thread-local block allocation failed");
+        }
+        if (slot->init != NULL && slot->size > 0) {
+            memcpy(block, slot->init, slot->size);
+        }
+        rt_tls_self->blocks[idx] = block;
+    }
+    block = rt_tls_self->blocks[idx];
+    (void)pthread_mutex_unlock(&rt_tls_mu);
+    return (void *)block;
+}
+
+void rt_tls_free(uint64_t slot_id) {
+    size_t idx;
+    if (slot_id == 0u || slot_id > (uint64_t)rt_tls_nslots) {
+        rt_trap_detail(RT_TRAP_R0000, "invalid thread-local slot");
+    }
+    idx = (size_t)(slot_id - 1u);
+    (void)pthread_mutex_lock(&rt_tls_mu);
+    if (rt_tls_slots[idx].used) {
+        rt_tls_slots[idx].used = false;
+        free(rt_tls_slots[idx].init);
+        rt_tls_slots[idx].init = NULL;
+        rt_tls_slots[idx].size = 0;
+    }
+    (void)pthread_mutex_unlock(&rt_tls_mu);
 }
 
 int64_t rt_str_len(const uint8_t *ptr, uint32_t len) {

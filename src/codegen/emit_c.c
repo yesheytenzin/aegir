@@ -965,7 +965,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     buf_str(b, "typedef struct ag_slice { void *ptr; uint64_t len; } ag_slice;\n");
     buf_fmt(b, "_Static_assert(sizeof(ag_slice) == %uu, \"ag_slice layout\");\n",
             (unsigned)(AEGIR_LAYOUT_PTR_SIZE * 2u));
-    buf_str(b, "_Static_assert(AEGIR_RT_ABI_VERSION == 6u, \"runtime ABI\");\n");
+    buf_str(b, "_Static_assert(AEGIR_RT_ABI_VERSION == 7u, \"runtime ABI\");\n");
     /* Typed slot-buffer element wrappers. The wrapper struct gives the slot
      * memory a type distinct from RtBuf and the union temporaries, so strict
      * aliasing lets the C compiler keep RtBuf->slots/cap cached across loops
@@ -1072,6 +1072,9 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         }
         if (!split) {
             buf_str(b, "static ");
+        }
+        if ((g->flags & BC_GLOBAL_TLS) != 0) {
+            buf_str(b, "AEGIR_RT_THREAD_LOCAL ");
         }
         emit_value_type(b, mod, g->type);
         buf_fmt(b, " ag_g_%u", (unsigned)i);
@@ -1417,6 +1420,12 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             case BC_GLOBAL_LOAD: {
                 const BcGlobal *g = &mod->globals[ins.operand];
                 TypeKind gk = (TypeKind)mod->types[g->type].kind;
+                if ((g->flags & BC_GLOBAL_TLS) != 0) {
+                    buf_str(b, "    ");
+                    emit_slot(b, (uint32_t)d, mod, g->type);
+                    buf_fmt(b, " = ag_g_%u;\n", (unsigned)ins.operand);
+                    break;
+                }
                 if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
                     buf_str(b, "    ");
                     emit_slot(b, (uint32_t)d, mod, g->type);
@@ -1441,6 +1450,12 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             case BC_GLOBAL_STORE: {
                 const BcGlobal *g = &mod->globals[ins.operand];
                 TypeKind gk = (TypeKind)mod->types[g->type].kind;
+                if ((g->flags & BC_GLOBAL_TLS) != 0) {
+                    buf_fmt(b, "    ag_g_%u = ", (unsigned)ins.operand);
+                    emit_slot(b, (uint32_t)(d - 1), mod, g->type);
+                    buf_str(b, ";\n");
+                    break;
+                }
                 if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
                     if (gk == TY_F32) {
                         buf_fmt(b, "    rt_atomic_store_f32(&ag_g_%u, ag_s[%d].f32);\n",
@@ -1998,6 +2013,78 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                     break;
                 case BI_THREAD_YIELD:
                     buf_str(b, "    rt_thread_yield();\n");
+                    break;
+                case BI_CLOCK_NOW_MS:
+                    buf_fmt(b, "    ag_s[%u].i64 = rt_clock_now_ms();\n", base);
+                    break;
+                case BI_TIMER_AFTER:
+                    buf_fmt(b, "    ag_s[%u].i64 = rt_timer_after(ag_s[%u].i64);\n",
+                            base, base);
+                    break;
+                case BI_TIMER_EXPIRED:
+                    buf_fmt(b, "    ag_s[%u].b = rt_timer_expired(ag_s[%u].i64);\n",
+                            base, base);
+                    break;
+                case BI_TIMER_REMAINING_MS:
+                    buf_fmt(b, "    ag_s[%u].i64 = rt_timer_remaining_ms(ag_s[%u].i64);\n",
+                            base, base);
+                    break;
+                case BI_TIMER_WAIT:
+                    buf_fmt(b, "    ag_s[%u].b = rt_timer_wait(ag_s[%u].i64);\n",
+                            base, base);
+                    break;
+                case BI_TASK_AWAIT_TIMEOUT:
+                    buf_fmt(b, "    { bool ag_r = rt_task_await_timeout(*(RtThread **)ag_s[%u].ptr, ag_s[%u].i64); ag_s[%u].b = ag_r; }\n",
+                            base, base + 1u, base);
+                    break;
+                case BI_RAW_ALLOC:
+                    buf_fmt(b, "    ag_s[%u].ptr = rt_raw_alloc(ag_s[%u].i64);\n",
+                            base, base);
+                    break;
+                case BI_RAW_FREE:
+                    buf_fmt(b, "    rt_raw_free(ag_s[%u].ptr);\n", base);
+                    break;
+                case BI_PTR_ADDR:
+                    buf_fmt(b, "    ag_s[%u].u64 = rt_ptr_addr(ag_s[%u].ptr);\n",
+                            base, base);
+                    break;
+                case BI_PTR_FROM_ADDR:
+                    buf_fmt(b, "    ag_s[%u].ptr = rt_ptr_from_addr(ag_s[%u].u64);\n",
+                            base, base);
+                    break;
+                case BI_PTR_ATOMIC_LOAD:
+                    buf_fmt(b, "    ag_s[%u].i64 = rt_ptr_atomic_load(ag_s[%u].ptr);\n",
+                            base, base);
+                    break;
+                case BI_PTR_ATOMIC_STORE:
+                    buf_fmt(b, "    rt_ptr_atomic_store(ag_s[%u].ptr, ag_s[%u].i64);\n",
+                            base, base + 1u);
+                    break;
+                case BI_PTR_ATOMIC_CAS:
+                    buf_fmt(b, "    ag_s[%u].i64 = rt_ptr_atomic_cas(ag_s[%u].ptr, ag_s[%u].i64, ag_s[%u].i64);\n",
+                            base, base, base + 1u, base + 2u);
+                    break;
+                case BI_PTR_ATOMIC_ADD:
+                    buf_fmt(b, "    ag_s[%u].i64 = rt_ptr_atomic_add(ag_s[%u].ptr, ag_s[%u].i64);\n",
+                            base, base, base + 1u);
+                    break;
+                case BI_THREAD_ALLOC_SETUP:
+                    buf_str(b, "    rt_thread_allocator_enable();\n");
+                    break;
+                case BI_THREAD_ALLOC_RESET:
+                    buf_str(b, "    rt_thread_allocator_reset();\n");
+                    break;
+                case BI_THREAD_ALLOC_ACTIVE:
+                    buf_fmt(b, "    ag_s[%u].b = rt_thread_allocator_active();\n",
+                            base);
+                    break;
+                case BI_THREAD_ALLOC_COUNT:
+                    buf_fmt(b, "    ag_s[%u].i64 = (int64_t)rt_thread_alloc_count();\n",
+                            base);
+                    break;
+                case BI_THREAD_ALLOC_BYTES:
+                    buf_fmt(b, "    ag_s[%u].i64 = (int64_t)rt_thread_alloc_bytes();\n",
+                            base);
                     break;
                 case BI_STR_LEN:
                     buf_fmt(b, "    { ag_str ag_s0 = ag_s[%u].str; ag_s[%u].i64 = rt_str_len_fast(ag_s0.ptr, ag_s0.len); }\n",

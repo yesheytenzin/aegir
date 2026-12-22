@@ -252,6 +252,9 @@ base_message() {
         E0422) echo "invalid higher-kinded type parameter or application" ;;
         E0423) echo "duplicate or conflicting inherent method" ;;
         E0424) echo "invalid inherent implementation or method" ;;
+        E0439) echo "invalid Send/Share trait implementation" ;;
+        E0440) echo "conflicting Send/Share trait implementation" ;;
+        E0441) echo "invalid thread-local declaration" ;;
         R0010) echo "array index out of bounds" ;;
         R0011) echo "string index out of bounds" ;;
         R0012) echo "assertion failed" ;;

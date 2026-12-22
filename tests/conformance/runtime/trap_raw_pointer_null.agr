@@ -1,0 +1,11 @@
+// test: pointer-level atomic operations on null trap R0014
+// expect-exit: 101
+// expect-stderr: runtime error[R0014]: null pointer dereference
+i32 main() {
+    i64 v = 0;
+    unchecked "proof: intentionally null for raw atomic trap test" {
+        *mut i64 p = 0 as *mut i64;
+        v = ptr_atomic_load(p);
+    }
+    return 0;
+}

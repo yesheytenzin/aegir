@@ -1,0 +1,11 @@
+// test: @thread_local initializer must be a compile-time constant
+// expect-error: E0441
+i64 seed() {
+    return 9;
+}
+
+@thread_local global g: i64 = seed();
+
+i32 main() {
+    return 0;
+}

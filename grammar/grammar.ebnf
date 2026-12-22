@@ -14,7 +14,8 @@
    `drop` starts a drop_decl, `const` starts a const_decl, `global` starts a
    global_decl, `trait` starts a trait_decl, `impl` starts an impl_decl, and a
    builtin type keyword, `&`, or `IDENT` starts a function declaration (or
-   prototype when the parameter list is followed by `;`).
+   prototype when the parameter list is followed by `;`). `@thread_local`
+   before `global` marks a per-thread scalar global (spec/06.14).
    After a function's `)` or a while's `)` the clause keywords
    `requires`/`ensures` or `invariant`/`decreases` start contract clauses
    (all clauses precede the body/statement); after a `for` header `)` the
@@ -55,10 +56,10 @@ top_decl           = [ "pub" ] , ( function_decl | extern_decl
                    | struct_decl | enum_decl | drop_decl | const_decl
                    | global_decl | trait_decl | impl_decl ) ;
 const_decl         = "const" , identifier , ":" , type , "=" , expression , ";" ;
-global_decl        = "global" , identifier , ":" , type , "=" , expression , ";" ;
+global_decl        = [ attribute ] , "global" , identifier , ":" , type , "=" , expression , ";" ;
 extern_decl        = "extern" , string_literal , type , identifier ,
                      "(" , [ param_list ] , ")" , ( ";" | block ) ;
-attribute          = "@" , identifier , "(" , identifier , ")" ;
+attribute          = "@" , identifier , [ "(" , identifier , ")" ] ;
 struct_decl        = [ attribute ] , "struct" , identifier ,
                      [ generic_params ] , "{" ,
                      field_decl , { field_decl } , "}" ;
@@ -71,7 +72,7 @@ variant_decl       = identifier ,
 trait_decl         = "trait" , identifier , [ generic_params ] ,
                      [ ":" , bound_list ] , "{" , { trait_item } , "}" ;
 impl_decl          = "impl" , [ generic_params ] ,
-                     [ identifier , [ type_args ] , "for" ] , type ,
+                     [ [ "!" ] , identifier , [ type_args ] , "for" ] , type ,
                      "{" , { impl_item } , "}" ;
 trait_item         = assoc_type_decl | function_decl ;
 impl_item          = assoc_type_binding | function_decl ;

@@ -1,0 +1,7 @@
+// test: raw allocation requires an unchecked block
+// expect-error: E0368
+i32 main() {
+    *mut i64 p = raw_alloc(8);
+    raw_free(p);
+    return 0;
+}

@@ -1,0 +1,76 @@
+// test: timer/clock/timeout APIs and cancellation-aware sleeps/await
+// expect: true
+// expect: false
+// expect: true
+// expect: 2
+// expect: false
+// expect: 0
+// expect: 0
+// expect: true
+void fast(chan[i64] out) {
+    i64 dl = timer_after(5);
+    if (timer_wait(dl)) {
+        chan_send(out, 2);
+    }
+}
+
+void sleeper(chan[i64] out) {
+    i64 dl = timer_after(5000);
+    if (timer_wait(dl)) {
+        chan_send(out, 1);
+    } else {
+        chan_send(out, 0);
+    }
+}
+
+void sleepy(chan[i64] started, chan[i64] out) {
+    chan_send(started, 1);
+    if (task_sleep_ms(10000)) {
+        chan_send(out, 1);
+    } else {
+        chan_send(out, 0);
+    }
+}
+
+i32 main() {
+    task_set_workers(1);
+    print_bool(clock_now_ms() >= 0);
+    print_nl();
+    i64 dl = timer_after(50);
+    print_bool(timer_expired(dl));
+    print_nl();
+    print_bool(timer_remaining_ms(dl) > 0);
+    print_nl();
+    chan[i64] out = chan_create[i64](4);
+    Thread f = async fast(out);
+    i64 v = 0;
+    chan_recv(out, &mut v);
+    print_i64(v);
+    print_nl();
+    await(f);
+    Thread s = async sleeper(out);
+    bool timed_out = task_await_timeout(&mut s, 5);
+    print_bool(timed_out);
+    print_nl();
+    task_cancel(&mut s);
+    await(s);
+    chan_recv(out, &mut v);
+    print_i64(v);
+    print_nl();
+    chan[i64] started = chan_create[i64](1);
+    Thread sl = async sleepy(started, out);
+    i64 st = 0;
+    chan_recv(started, &mut st);
+    task_cancel(&mut sl);
+    await(sl);
+    chan_recv(out, &mut v);
+    print_i64(v);
+    print_nl();
+    Thread f2 = async fast(out);
+    bool done = task_await_timeout(&mut f2, 5000);
+    print_bool(done);
+    print_nl();
+    await(f2);
+    chan_recv(out, &mut v);
+    return 0;
+}

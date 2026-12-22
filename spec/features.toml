@@ -1800,10 +1800,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.R0013"
-summary = "Allocation failed trap (buffers, str_concat, interpolation formatting/bounds)"
-spec = ["09.3", "07.7", "04.22"]
+summary = "Allocation failed trap (buffers, str_concat, interpolation formatting/bounds, raw allocation)"
+spec = ["09.3", "07.7", "04.22", "07.12"]
 grammar_rules = []
-tests = ["tests/conformance/runtime/trap_alloc.agr", "tests/conformance/runtime/trap_interpolation_overflow.agr"]
+tests = ["tests/conformance/runtime/trap_alloc.agr", "tests/conformance/runtime/trap_interpolation_overflow.agr", "tests/conformance/runtime/trap_raw_alloc_negative.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2085,12 +2085,44 @@ status = "accepted"
 
 [[feature]]
 id = "concurrency.async_tasks"
-summary = "async spawn/M:N FIFO task executor (task_set_workers 1..64, default 1 deterministic), await/join/detach on task handles, task_cancel pending-skip and cooperative running cancellation, task_cancelled, cancellable task_sleep_ms timer, VM/native/reference parity"
+summary = "async spawn/stackful M:N work-stealing task executor (task_set_workers 1..64, default 1 deterministic FIFO), await/join/detach on task handles, cooperative yield/suspension at blocking runtime ops, task_cancel pending-skip and cooperative running cancellation, task_cancelled, VM/native/reference parity"
 spec = ["10.10", "03.13", "03.2", "02.19"]
 grammar_rules = ["spawn_expr"]
-tests = ["tests/conformance/concurrency/async_tasks.agr", "tests/conformance/concurrency/async_cancel.agr"]
+tests = ["tests/conformance/concurrency/async_tasks.agr", "tests/conformance/concurrency/async_cancel.agr", "tests/conformance/concurrency/stackful_tasks.agr", "tests/conformance/concurrency/stackful_yield.agr"]
 status = "accepted"
-note = "Run-to-completion tasks with global FIFO queue and configurable worker OS threads; stackful coroutine migration remains deferred (deferred.concurrency_advanced)."
+note = "Tasks run on per-task stacks with ucontext fibers in native/VM and scheduler-gated threads in the reference interpreter; suspension releases the worker and tasks may migrate across the work-stealing pool. Cooperative preemption at thread_yield/runtime wait points plus timer-driven wakeups; no forced unwind of compute loops."
+
+[[feature]]
+id = "concurrency.send_share_markers"
+summary = "Built-in marker traits Send/Share usable in generic bounds, explicit positive impls and negative opt-out (impl !Send/impl !Share), sound opt-in rules (raw-pointer aggregates allowed; refs/slices/buf/Thread rejected), coherence/conflict diagnostics E0439/E0440, and Send/Share-conscious spawn/scoped/async/generic-payload checks"
+spec = ["03.13", "03.22", "10.1", "09.2"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/send_share_opt_in.agr", "tests/conformance/concurrency/send_share_generic_impl.agr", "tests/conformance/concurrency/e0332_send_opt_out.agr", "tests/conformance/concurrency/e0332_scoped_share_opt_out.agr"]
+status = "accepted"
+
+[[feature]]
+id = "concurrency.thread_local"
+summary = "@thread_local scalar module globals with per-thread storage and templates plus per-thread allocator setup/get/reset/count/bytes APIs (rt_thread_allocator_*), allocation routing, lifecycle cleanup, VM/native/reference parity"
+spec = ["06.14", "10.12", "07.11", "03.2"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/thread_local_state.agr", "tests/conformance/concurrency/thread_local_alloc.agr"]
+status = "accepted"
+
+[[feature]]
+id = "concurrency.stackful_timers"
+summary = "Stackful work-stealing async task runtime with timer wheel and timer/clock/timeout builtins (clock_now_ms, timer_after, timer_expired, timer_remaining_ms, timer_wait, task_await_timeout), cancellation-aware sleeps/await, deterministic FIFO single-worker behavior"
+spec = ["10.10", "03.2", "07.11"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/task_timers.agr", "tests/conformance/concurrency/task_work_stealing.agr"]
+status = "accepted"
+
+[[feature]]
+id = "concurrency.raw_lockfree"
+summary = "Unchecked-gated raw allocation/free and pointer-level sequential-consistency atomics (raw_alloc, raw_free, ptr_addr, ptr_from_addr, ptr_atomic_load/store/cas/add) plus stdlib collections::lockfree Treiber stack and Michael-Scott queue nodes with multi-thread stress and TSan-clean behavior"
+spec = ["10.11", "03.22", "07.12", "18.3", "03.2"]
+grammar_rules = []
+tests = ["tests/conformance/concurrency/raw_pointer_atomics.agr", "tests/conformance/concurrency/lockfree_nodes.agr", "tests/conformance/concurrency/lockfree_stress.agr"]
+status = "accepted"
 
 [[feature]]
 id = "concurrency.unsafe_lockfree"
@@ -2316,6 +2348,30 @@ tests = ["tests/conformance/diagnostics/e0373_atomic_unknown.agr", "tests/confor
 status = "accepted"
 
 [[feature]]
+id = "diag.E0439"
+summary = "Invalid Send/Share trait implementation (method body, non-struct/enum target, or unsound positive opt-in containing references/slices/buf/Thread)"
+spec = ["09.2", "03.13", "03.22"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0439_send_opt_in_ref.agr", "tests/conformance/diagnostics/e0439_send_bad_target.agr", "tests/conformance/diagnostics/e0439_share_method.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0440"
+summary = "Conflicting or overlapping Send/Share trait implementation (duplicate or positive/negative conflict)"
+spec = ["09.2", "03.13", "03.22"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0440_send_conflict.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0441"
+summary = "Invalid @thread_local declaration (non-scalar type, non-constant initializer, non-global target, or reference alias target)"
+spec = ["09.2", "06.14", "10.12"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0441_thread_local_non_scalar.agr", "tests/conformance/diagnostics/e0441_thread_local_nonconst.agr", "tests/conformance/diagnostics/e0441_thread_local_attr_target.agr"]
+status = "accepted"
+
+[[feature]]
 id = "diag.E0354"
 summary = "Invalid label (duplicate/conflicting general or loop label, unknown/ambiguous goto target, or unknown labeled break/continue target)"
 spec = ["09.2", "02.13", "05.8", "05.15", "05.16", "05.18"]
@@ -2489,7 +2545,7 @@ id = "diag.E0363"
 summary = "Unsatisfied trait bound (missing impl for concrete type argument, impl target bound implication failure, missing supertrait impl, or method receiver impl bounds)"
 spec = ["09.2", "03.22", "06.16", "04.23"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0363_missing_impl.agr", "tests/conformance/diagnostics/e0363_struct_bound.agr", "tests/conformance/diagnostics/e0363_impl_target_bound.agr", "tests/conformance/diagnostics/e0363_supertrait_missing.agr", "tests/conformance/diagnostics/e0363_method_bound.agr", "tests/conformance/diagnostics/e0363_receiver_bound.agr"]
+tests = ["tests/conformance/diagnostics/e0363_missing_impl.agr", "tests/conformance/diagnostics/e0363_struct_bound.agr", "tests/conformance/diagnostics/e0363_impl_target_bound.agr", "tests/conformance/diagnostics/e0363_supertrait_missing.agr", "tests/conformance/diagnostics/e0363_method_bound.agr", "tests/conformance/diagnostics/e0363_receiver_bound.agr", "tests/conformance/diagnostics/e0363_send_opt_out_bound.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2510,10 +2566,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0366"
-summary = "Unsupported trait or generic constraint form (trait objects/traits as types or constructors, blanket implementation over a bare type parameter)"
+summary = "Unsupported trait or generic constraint form (trait objects/traits as types or constructors, blanket implementation over a bare type parameter, negative impls for non-Send/Share traits)"
 spec = ["09.2", "03.22", "06.16", "02.17"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0366_trait_as_type.agr", "tests/conformance/diagnostics/e0366_blanket_impl.agr"]
+tests = ["tests/conformance/diagnostics/e0366_trait_as_type.agr", "tests/conformance/diagnostics/e0366_blanket_impl.agr", "tests/conformance/diagnostics/e0366_negative_impl_user_trait.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2553,7 +2609,7 @@ id = "diag.E0368"
 summary = "Raw pointer creation, dereference, store, and arithmetic require a lexical unchecked boundary"
 spec = ["03.22", "05.14", "07.12", "09.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0368_pointer_cast_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_arith_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_deref_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_store_outside_unchecked.agr"]
+tests = ["tests/conformance/diagnostics/e0368_pointer_cast_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_arith_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_deref_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_store_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_raw_alloc_outside_unchecked.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2561,7 +2617,7 @@ id = "diag.R0014"
 summary = "Null raw pointer dereference or pointer arithmetic traps R0014 (exit 101)"
 spec = ["03.22", "04.23", "07.12", "08.2", "09.3"]
 grammar_rules = []
-tests = ["tests/conformance/runtime/trap_null_pointer.agr", "tests/conformance/runtime/trap_null_pointer_arith.agr", "tests/conformance/optimizer/trap_null_pointer.agr"]
+tests = ["tests/conformance/runtime/trap_null_pointer.agr", "tests/conformance/runtime/trap_null_pointer_arith.agr", "tests/conformance/runtime/trap_raw_pointer_null.agr", "tests/conformance/optimizer/trap_null_pointer.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2653,9 +2709,9 @@ note = "Value-only extern calls plus extern C definitions/headers/repr(c) are ac
 
 [[feature]]
 id = "deferred.concurrency_advanced"
-summary = "Send/Share opt-out/impl traits, thread-local state and allocators, stackful preemptive/work-stealing async tasks and timers, raw-pointer lock-free nodes"
+summary = "Remaining advanced concurrency exclusions: forced preemption of arbitrary pure-compute task loops and distributed/remote task surfaces"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "Generic payload handles/orderings/select/scoped threads/FIFO M:N async tasks/unchecked-gated wait-wake are accepted (concurrency.generic_payloads, atomic_orderings, channel_select, scoped_threads, async_tasks, unsafe_lockfree); impl/negative Send/Share traits, thread-local state/allocators, stackful coroutine migration/preemption, and pointer-level lock-free nodes remain deferred."
+note = "Send/Share marker impls/opt-out (concurrency.send_share_markers), thread-local state/allocators (concurrency.thread_local), stackful work-stealing M:N async tasks/timers (concurrency.stackful_timers), raw-pointer lock-free nodes (concurrency.raw_lockfree), and generic payload handles/orderings/select/scoped threads/async tasks/unchecked wait-wake (concurrency.generic_payloads, atomic_orderings, channel_select, scoped_threads, async_tasks, unsafe_lockfree) are accepted. Forced preemption of arbitrary pure-compute task loops (tasks yield cooperatively at runtime wait points) and distributed/remote task surfaces remain deferred."

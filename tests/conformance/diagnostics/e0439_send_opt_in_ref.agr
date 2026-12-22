@@ -1,0 +1,12 @@
+// test: positive Send impl cannot opt in a type containing a reference
+// expect-error: E0439
+struct Bad {
+    &i64 r;
+}
+
+impl Send for Bad {
+}
+
+i32 main() {
+    return 0;
+}

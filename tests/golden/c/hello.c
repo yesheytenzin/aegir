@@ -13,7 +13,7 @@ typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;
 _Static_assert(sizeof(ag_str) == 16u, "ag_str layout");
 typedef struct ag_slice { void *ptr; uint64_t len; } ag_slice;
 _Static_assert(sizeof(ag_slice) == 16u, "ag_slice layout");
-_Static_assert(AEGIR_RT_ABI_VERSION == 6u, "runtime ABI");
+_Static_assert(AEGIR_RT_ABI_VERSION == 7u, "runtime ABI");
 typedef struct ag_slot_bool { bool v; } ag_slot_bool;
 typedef struct ag_slot_i32 { int32_t v; } ag_slot_i32;
 typedef struct ag_slot_i64 { int64_t v; } ag_slot_i64;

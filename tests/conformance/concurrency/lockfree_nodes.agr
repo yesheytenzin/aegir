@@ -1,0 +1,34 @@
+// test: stdlib lock-free stack and queue nodes
+// expect: 9
+// expect: 7
+// expect: true
+// expect: 3
+// expect: 5
+// expect: true
+import collections::lockfree;
+
+i32 main() {
+    LfStack s = lf_stack_new();
+    lf_stack_push(&s, 7);
+    lf_stack_push(&s, 9);
+    Option[i64] a = lf_stack_pop(&s);
+    Option[i64] b = lf_stack_pop(&s);
+    print_i64(option_unwrap_or[i64](a, 0));
+    print_nl();
+    print_i64(option_unwrap_or[i64](b, 0));
+    print_nl();
+    print_bool(option_is_none[i64](lf_stack_pop(&s)));
+    print_nl();
+    lf_stack_destroy(&mut s);
+    LfQueue q = lf_queue_new();
+    lf_queue_push(&q, 3);
+    lf_queue_push(&q, 5);
+    print_i64(option_unwrap_or[i64](lf_queue_pop(&q), 0));
+    print_nl();
+    print_i64(option_unwrap_or[i64](lf_queue_pop(&q), 0));
+    print_nl();
+    print_bool(option_is_none[i64](lf_queue_pop(&q)));
+    print_nl();
+    lf_queue_destroy(&mut q);
+    return 0;
+}

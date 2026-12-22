@@ -514,6 +514,146 @@ static void test_runtime_concurrency(void) {
     CHECK(counter == 1);
 }
 
+typedef struct UnitTlsCtx {
+    uint64_t slot;
+    int64_t seen;
+} UnitTlsCtx;
+
+static void unit_tls_thread(void *p) {
+    UnitTlsCtx *ctx = (UnitTlsCtx *)p;
+    int64_t *v = (int64_t *)rt_tls_get(ctx->slot);
+    ctx->seen = *v;
+    *v = 7;
+}
+
+typedef struct UnitRawCtx {
+    int ok;
+} UnitRawCtx;
+
+static void unit_raw_thread(void *p) {
+    UnitRawCtx *ctx = (UnitRawCtx *)p;
+    void *ptr = rt_raw_alloc(16);
+    rt_ptr_atomic_store(ptr, 100);
+    ctx->ok = (rt_ptr_atomic_add(ptr, 1) == 100 &&
+               rt_ptr_atomic_load(ptr) == 101 &&
+               rt_ptr_atomic_cas(ptr, 101, 55) == 101 &&
+               rt_ptr_atomic_cas(ptr, 1, 2) == 55 &&
+               rt_ptr_atomic_load(ptr) == 55);
+    rt_raw_free(ptr);
+}
+
+typedef struct UnitTaskCtx {
+    RtChan *chan;
+    RtAtomic *sink;
+} UnitTaskCtx;
+
+static void unit_task_waiter(void *p) {
+    UnitTaskCtx *ctx = (UnitTaskCtx *)p;
+    int64_t v = 0;
+    if (rt_chan_recv(ctx->chan, &v)) {
+        rt_atomic_add(ctx->sink, v);
+    }
+}
+
+static void unit_task_sender(void *p) {
+    UnitTaskCtx *ctx = (UnitTaskCtx *)p;
+    rt_thread_yield();
+    (void)rt_chan_send(ctx->chan, 42);
+}
+
+static void test_runtime_advanced(void) {
+    void *p;
+    uint64_t slot;
+    int64_t tmpl = 5;
+    int64_t *tlsv;
+    UnitTlsCtx tctx;
+    RtThread *th;
+    UnitRawCtx rctx;
+    HookStats hs;
+    rt_alloc_fn af = NULL;
+    rt_free_fn ff = NULL;
+    void *actx = NULL;
+    int64_t now;
+    int64_t dl;
+    UnitTaskCtx taskctx;
+    RtThread *tw;
+    RtThread *ts;
+
+    p = rt_raw_alloc(16);
+    CHECK(p != NULL);
+    rt_ptr_atomic_store(p, 41);
+    CHECK(rt_ptr_atomic_add(p, 1) == 41);
+    CHECK(rt_ptr_atomic_load(p) == 42);
+    CHECK(rt_ptr_atomic_cas(p, 42, 9) == 42);
+    CHECK(rt_ptr_atomic_cas(p, 0, 1) == 9);
+    CHECK(rt_ptr_addr(p) != 0);
+    CHECK(rt_ptr_from_addr(rt_ptr_addr(p)) == p);
+    CHECK(rt_ptr_from_addr(0) == NULL);
+    rt_raw_free(p);
+
+    rctx.ok = 0;
+    th = rt_thread_spawn(unit_raw_thread, &rctx);
+    rt_thread_join(th);
+    CHECK(rctx.ok == 1);
+
+    slot = rt_tls_create(sizeof(int64_t), &tmpl);
+    CHECK(slot != 0);
+    tlsv = (int64_t *)rt_tls_get(slot);
+    CHECK(tlsv != NULL && *tlsv == 5);
+    *tlsv = 9;
+    tctx.slot = slot;
+    tctx.seen = -1;
+    th = rt_thread_spawn(unit_tls_thread, &tctx);
+    rt_thread_join(th);
+    CHECK(tctx.seen == 5);
+    tlsv = (int64_t *)rt_tls_get(slot);
+    CHECK(*tlsv == 9);
+    rt_tls_free(slot);
+
+    rt_thread_allocator_reset();
+    CHECK(!rt_thread_allocator_active());
+    rt_thread_allocator_enable();
+    CHECK(rt_thread_allocator_active());
+    p = rt_alloc(16);
+    CHECK(p != NULL);
+    CHECK(rt_thread_alloc_count() == 1);
+    CHECK(rt_thread_alloc_bytes() == 16);
+    rt_free(p);
+    rt_thread_allocator_reset();
+    CHECK(!rt_thread_allocator_active());
+    CHECK(rt_thread_alloc_count() == 0);
+    rt_thread_allocator_get(&af, &ff, &actx);
+    CHECK(af == NULL && ff == NULL && actx == NULL);
+    hs.allocs = 0;
+    hs.frees = 0;
+    rt_thread_allocator_set(unit_alloc, unit_free, &hs);
+    rt_thread_allocator_get(&af, &ff, &actx);
+    CHECK(af == unit_alloc && ff == unit_free && actx == &hs);
+    p = rt_alloc(8);
+    CHECK(p != NULL && hs.allocs == 1);
+    rt_free(p);
+    CHECK(hs.frees == 1);
+    rt_thread_allocator_reset();
+    CHECK(!rt_thread_allocator_active());
+
+    now = rt_clock_now_ms();
+    CHECK(now >= 0);
+    dl = rt_timer_after(5);
+    CHECK(dl >= now);
+    CHECK(rt_timer_remaining_ms(dl) >= 0);
+    CHECK(rt_timer_wait(dl));
+    CHECK(rt_timer_expired(dl));
+
+    rt_task_set_workers(1);
+    taskctx.chan = rt_chan_create(1);
+    taskctx.sink = rt_atomic_create(0);
+    tw = rt_task_spawn(unit_task_waiter, &taskctx);
+    ts = rt_task_spawn(unit_task_sender, &taskctx);
+    rt_thread_join(tw);
+    rt_thread_join(ts);
+    CHECK(rt_atomic_load(taskctx.sink) == 42);
+}
+
 static void test_layout(void) {
     BcModule m;
     TypeLayout tl;
@@ -3600,6 +3740,7 @@ int main(void) {
     test_m1_struct_and_enum();
     test_runtime_helpers();
     test_runtime_concurrency();
+    test_runtime_advanced();
     test_layout();
     test_recursive_aggregate_layout();
     test_optimizer_and_emitter();

@@ -90,10 +90,30 @@ bool bc_builtin_is_generic_shape(uint32_t bid) {
     case BI_ATOMIC_WAIT:
     case BI_ATOMIC_WAKE_ONE:
     case BI_ATOMIC_WAKE_ALL:
+    case BI_RAW_ALLOC:
+    case BI_RAW_FREE:
+    case BI_PTR_ADDR:
+    case BI_PTR_FROM_ADDR:
+    case BI_PTR_ATOMIC_LOAD:
+    case BI_PTR_ATOMIC_STORE:
+    case BI_PTR_ATOMIC_CAS:
+    case BI_PTR_ATOMIC_ADD:
         return true;
     default:
         return false;
     }
+}
+
+static bool ptr_i64_valid(const BcModule *mod, TypeId h) {
+    const BcTypeDef *td;
+    if (h == TID_INVALID || mod == NULL || (size_t)h >= (size_t)mod->ntypes) {
+        return false;
+    }
+    td = &mod->types[h];
+    if (td->kind != (uint32_t)TY_PTR_MUT && td->kind != (uint32_t)TY_PTR) {
+        return false;
+    }
+    return td->base == TID_I64;
 }
 
 static bool order_allowed(BuiltinId bid, uint32_t aux) {
@@ -126,6 +146,13 @@ bool bc_builtin_imm_valid(const BcModule *mod, uint32_t bid, uint64_t imm) {
     if (b == BI_ATOMIC_FENCE_ORD) {
         return BC_BUILTIN_IMM_H(imm) == 0u &&
                order_allowed(b, BC_BUILTIN_IMM_AUX(imm));
+    }
+    if (b == BI_RAW_ALLOC || b == BI_RAW_FREE || b == BI_PTR_ADDR ||
+        b == BI_PTR_FROM_ADDR || b == BI_PTR_ATOMIC_LOAD ||
+        b == BI_PTR_ATOMIC_STORE || b == BI_PTR_ATOMIC_CAS ||
+        b == BI_PTR_ATOMIC_ADD) {
+        return ptr_i64_valid(mod, BC_BUILTIN_IMM_H(imm)) &&
+               BC_BUILTIN_IMM_AUX(imm) == 0u;
     }
     h = BC_BUILTIN_IMM_H(imm);
     if (!handle_kind_valid(mod, h, &hk, &payload)) {
@@ -185,6 +212,50 @@ bool bc_builtin_shape(const BcModule *mod, uint32_t bid, uint64_t imm,
         *nparams = 0;
         *ret_type = TID_VOID;
         return true;
+    }
+    switch (b) {
+    case BI_RAW_ALLOC:
+        if (!ptr_i64_valid(mod, h)) return false;
+        *nparams = 1;
+        *ret_type = h;
+        return true;
+    case BI_RAW_FREE:
+        if (!ptr_i64_valid(mod, h)) return false;
+        *nparams = 1;
+        *ret_type = TID_VOID;
+        return true;
+    case BI_PTR_ADDR:
+        if (!ptr_i64_valid(mod, h)) return false;
+        *nparams = 1;
+        *ret_type = TID_U64;
+        return true;
+    case BI_PTR_FROM_ADDR:
+        if (!ptr_i64_valid(mod, h)) return false;
+        *nparams = 1;
+        *ret_type = h;
+        return true;
+    case BI_PTR_ATOMIC_LOAD:
+        if (!ptr_i64_valid(mod, h)) return false;
+        *nparams = 1;
+        *ret_type = TID_I64;
+        return true;
+    case BI_PTR_ATOMIC_STORE:
+        if (!ptr_i64_valid(mod, h)) return false;
+        *nparams = 2;
+        *ret_type = TID_VOID;
+        return true;
+    case BI_PTR_ATOMIC_CAS:
+        if (!ptr_i64_valid(mod, h)) return false;
+        *nparams = 3;
+        *ret_type = TID_I64;
+        return true;
+    case BI_PTR_ATOMIC_ADD:
+        if (!ptr_i64_valid(mod, h)) return false;
+        *nparams = 2;
+        *ret_type = TID_I64;
+        return true;
+    default:
+        break;
     }
     if (!handle_kind_valid(mod, h, &hk, &t)) {
         return false;
@@ -302,6 +373,38 @@ bool bc_builtin_param(const BcModule *mod, uint32_t bid, uint64_t imm,
         return true;
     }
     if (b == BI_ATOMIC_FENCE_ORD) {
+        return false;
+    }
+    if (b == BI_RAW_ALLOC) {
+        if (!ptr_i64_valid(mod, h)) return false;
+        if (index == 0) { out->type = TID_I64; return true; }
+        return false;
+    }
+    if (b == BI_RAW_FREE || b == BI_PTR_ADDR) {
+        if (!ptr_i64_valid(mod, h)) return false;
+        if (index == 0) { out->type = h; return true; }
+        return false;
+    }
+    if (b == BI_PTR_FROM_ADDR) {
+        if (!ptr_i64_valid(mod, h)) return false;
+        if (index == 0) { out->type = TID_U64; return true; }
+        return false;
+    }
+    if (b == BI_PTR_ATOMIC_LOAD) {
+        if (!ptr_i64_valid(mod, h)) return false;
+        if (index == 0) { out->type = h; return true; }
+        return false;
+    }
+    if (b == BI_PTR_ATOMIC_STORE || b == BI_PTR_ATOMIC_ADD) {
+        if (!ptr_i64_valid(mod, h)) return false;
+        if (index == 0) { out->type = h; return true; }
+        if (index == 1) { out->type = TID_I64; return true; }
+        return false;
+    }
+    if (b == BI_PTR_ATOMIC_CAS) {
+        if (!ptr_i64_valid(mod, h)) return false;
+        if (index == 0) { out->type = h; return true; }
+        if (index == 1 || index == 2) { out->type = TID_I64; return true; }
         return false;
     }
     if (!handle_kind_valid(mod, h, &hk, &t)) {

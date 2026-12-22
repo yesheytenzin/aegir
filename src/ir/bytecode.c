@@ -498,8 +498,15 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             goto fail;
         }
         if ((g->flags & ~(BC_GLOBAL_ATOMIC | BC_GLOBAL_STATIC |
-                          BC_GLOBAL_DROP)) != 0) {
+                          BC_GLOBAL_DROP | BC_GLOBAL_TLS)) != 0) {
             *err = "invalid global flags";
+            goto fail;
+        }
+        if ((g->flags & BC_GLOBAL_TLS) != 0 &&
+            ((g->flags & BC_GLOBAL_STATIC) == 0 ||
+             (g->flags & (BC_GLOBAL_ATOMIC | BC_GLOBAL_DROP)) != 0 ||
+             !(gk == TY_BOOL || typekind_is_integer(gk)))) {
+            *err = "thread-local global flag requires static bool/integer storage";
             goto fail;
         }
         if ((g->flags & BC_GLOBAL_ATOMIC) != 0 &&
@@ -897,7 +904,14 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             gk = (TypeKind)out->types[gty].kind;
             if (gk == TY_VOID || gk == TY_THREAD || gk == TY_BUF ||
                 (gflags & ~(BC_GLOBAL_ATOMIC | BC_GLOBAL_STATIC |
-                            BC_GLOBAL_DROP)) != 0) {
+                            BC_GLOBAL_DROP | BC_GLOBAL_TLS)) != 0) {
+                *err = "invalid global record";
+                goto fail;
+            }
+            if ((gflags & BC_GLOBAL_TLS) != 0 &&
+                ((gflags & BC_GLOBAL_STATIC) == 0 ||
+                 (gflags & (BC_GLOBAL_ATOMIC | BC_GLOBAL_DROP)) != 0 ||
+                 !(gk == TY_BOOL || typekind_is_integer(gk)))) {
                 *err = "invalid global record";
                 goto fail;
             }

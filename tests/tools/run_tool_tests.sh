@@ -109,14 +109,15 @@ check_rc audit-stdlib-all 0 "$LANG_BIN" audit stdlib --json
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["schema_version"] == 1 and d["ok"] is True
-assert d["count"] == 3 and d["annotated"] == 2 and d["waived"] == 1 and d["invalid"] == 0
+assert d["count"] == 11 and d["annotated"] == 10 and d["waived"] == 1 and d["invalid"] == 0
 sites = {(s["path"].split("stdlib/")[-1], s["kind"], s["waiver"]) for s in d["sites"]}
 assert ("collections/vec.agr", "waiver", "stdlib-vec-free-001") in sites
 assert ("collections/map.agr", "annotation", None) in sites
 assert ("collections/set.agr", "annotation", None) in sites
+assert ("collections/lockfree.agr", "annotation", None) in sites
 PY
 check_rc audit-stdlib-text 0 "$LANG_BIN" audit stdlib
-if grep -q "unchecked report: sites=3 annotated=2 waived=1 invalid=0 ok=true" "$TMP/out"; then pass audit-stdlib-text-report; else fail audit-stdlib-text-report "$(cat "$TMP/out")"; fi
+if grep -q "unchecked report: sites=11 annotated=10 waived=1 invalid=0 ok=true" "$TMP/out"; then pass audit-stdlib-text-report; else fail audit-stdlib-text-report "$(cat "$TMP/out")"; fi
 "$LANG_BIN" audit stdlib --json > "$TMP/audit1.json"
 "$LANG_BIN" audit stdlib --json > "$TMP/audit2.json"
 if cmp -s "$TMP/audit1.json" "$TMP/audit2.json"; then pass audit-stdlib-deterministic; else fail audit-stdlib-deterministic; fi
@@ -1257,7 +1258,7 @@ check_rc doc-json 0 "$LANG_BIN" doc --check --json
 "$PYTHON" - "$TMP/out" <<'PY' && pass doc-json-schema || fail doc-json-schema
 import json,sys
 d=json.load(open(sys.argv[1]))
-assert d["schema_version"]==1 and d["ok"] is True and d["modules"]==11
+assert d["schema_version"]==1 and d["ok"] is True and d["modules"]==12
 PY
 check_rc doc-build-tmp 0 env AEGIR_DOCS_DIR="$TMP/docs" "$LANG_BIN" doc build
 if diff -r "$TMP/docs" docs/reference/stdlib >/dev/null 2>&1; then pass doc-no-drift; else fail doc-no-drift; fi

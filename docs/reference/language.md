@@ -720,16 +720,20 @@ raw pointer operations report `E0368` outside `unchecked`; error values report
 parameter; see the language reference entries below and
 `spec/03-types.md` §03.22.
 
-Concurrency extension (accepted, §10.6–§10.11): generic payload handles
+Concurrency extension (accepted, §10.6–§10.12): generic payload handles
 `chan[T]`/`mutex[T]`/`atomic[T]` (Send/Copy/drop bounds, try/closed probes,
 `mutex_get`/`mutex_swap`), explicit atomic orderings and fences via `*_ord`
 string-literal builtins (`E0373`), `select { chan_recv(...) | chan_send(...) |
 chan_closed(...) | default => stmt }` with deterministic cyclic fairness
 (`E0372`), `scope { ... }` scoped threads with Share-checked outer-local
 borrows and automatic joins, `async f(args)`/`await(t)` tasks on a
-configurable FIFO M:N worker pool with `task_cancel`/`task_cancelled`/
-`task_sleep_ms`, and unchecked-gated `atomic_wait`/`atomic_wake_one`/
-`atomic_wake_all`.
+work-stealing stackful M:N worker pool with `task_cancel`/`task_cancelled`/
+`task_sleep_ms`, `clock_now_ms`/`timer_after`/`timer_expired`/
+`timer_remaining_ms`/`timer_wait`/`task_await_timeout`, unchecked-gated
+`atomic_wait`/`atomic_wake_one`/`atomic_wake_all`, unchecked-gated
+`raw_alloc`/`raw_free`/`ptr_addr`/`ptr_from_addr`/`ptr_atomic_*` and
+`collections::lockfree`, `@thread_local` globals with per-thread allocator
+builtins, and Send/Share marker impls/opt-out (`E0439`/`E0440`/`E0441`).
 
 Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, runtime function
 pointers/closures/lambdas, cross-thread exception propagation and structured
@@ -737,6 +741,5 @@ backtraces, `?` on `Option`/custom error types, constraint-based error
 conversions, trait objects/dynamic dispatch, blanket trait implementations and
 higher-order/curried higher-kinded forms, non-Copy generic collections, printf-style string
 format macros, raw pointer/string/slice/callback FFI (`*T`/`&[T]` signatures
-are rejected `E0330`), ownership transfer, Send/Share opt-out traits/impls,
-thread-local state/allocators, stackful/preemptive async tasks, and
-pointer-level lock-free nodes.
+are rejected `E0330`), ownership transfer, forced preemption of pure-compute task loops, and
+distributed/remote concurrency surfaces.

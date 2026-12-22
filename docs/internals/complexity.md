@@ -7,19 +7,33 @@ harness run the checks). Budget increases require explicit justification in
 [`spec/budgets.toml`](../../spec/budgets.toml) and design review
 ([`design-review.md`](design-review.md)).
 
+The concurrency-advanced slice adds no keywords or grammar productions
+(`impl !Trait` extends `impl_decl` in place; `@thread_local` extends
+`attribute` with an optional argument), 19 builtins (timers/clock/timeouts,
+raw allocation/pointer atomics, per-thread allocator setup/count/reset),
+three compile diagnostics (`E0439` invalid Send/Share marker impl, `E0440`
+conflicting Send/Share impl, `E0441` invalid thread-local declaration), and
+no traps, lint warnings, or prelude items. Runtime ABI bumps to 7 with
+additive runtime entry points; bytecode remains v9 with an additive global
+`BC_GLOBAL_TLS` flag. `stdlib/collections::lockfree` adds eight annotated
+`unchecked` sites reported by `lang audit` (total 11 sites: 10 annotated,
+1 waived). `deferred.concurrency_advanced` is narrowed to forced preemption of
+pure-compute task loops and distributed/remote task surfaces; detailed
+justification is recorded in `spec/budgets.toml`.
+
 ## Current inventory (0.6.0-m5)
 
 | Metric | M3 | M4 | M5 | Current | Budget |
 |---|---|---|---|---|---|
 | Keywords | 29 | 31 | 31 | 51 | 51 |
 | Grammar productions | 61 | 63 | 63 | 101 | 101 |
-| Builtin functions | 22 | 34 | 39 | 63 | 63 |
-| Compile diagnostics (`E####`) | 53 | 60 | 61 | 94 | 94 |
+| Builtin functions | 22 | 34 | 39 | 82 | 82 |
+| Compile diagnostics (`E####`) | 53 | 60 | 61 | 97 | 97 |
 | Runtime traps (`R####`) | 10 | 14 | 14 | 16 | 16 |
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 22 | 22 |
-| Stdlib declarations | 0 | 88 | 88 | 104 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 309 / 5 (314 total) | tracked |
+| Stdlib declarations | 0 | 88 | 88 | 114 | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 316 / 5 (321 total) | tracked |
 
 The direct machine-code backend slice adds accepted feature rows
 `backend.native_machine` (direct x86-64 Linux bytecode→ELF64 machine-code
@@ -30,8 +44,18 @@ and narrows `deferred.self_hosting` to full-language self-hosting, full host C
 compiler retirement, and ARM64 direct codegen. It adds **zero** keywords,
 grammar productions, builtins, compile diagnostics, runtime traps, lint
 warnings, or prelude items: the new CLI/backend surface reuses existing
-bytecode v9/ABI 6 semantics and exit-1 toolchain diagnostics, and additive
+bytecode v9 semantics and exit-1 toolchain diagnostics, and additive
 `rt_native_*`/`rt_exc_pending_any` runtime symbols do not bump the ABI.
+Justification is recorded in `spec/budgets.toml`.
+
+The concurrency-advanced slice adds accepted feature rows
+`concurrency.send_share_markers`, `concurrency.thread_local`,
+`concurrency.stackful_timers`, `concurrency.raw_lockfree`, and
+`diag.E0439`–`diag.E0441`; it adds 19 builtins (82 total) and three compile
+diagnostics (97 total) with no keywords, grammar productions, traps, lint
+warnings, or prelude items, narrows `deferred.concurrency_advanced` to forced
+preemption of pure-compute task loops and distributed/remote task surfaces,
+keeps bytecode v9 (`BC_GLOBAL_TLS` flag), and bumps runtime ABI to 7.
 Justification is recorded in `spec/budgets.toml`.
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
@@ -232,11 +256,12 @@ verified bytecode v9 / runtime ABI 6 directly to deterministic textual LLVM
 IR, and `backend.cross_package_lto` partitions package builds into deterministic
 per-module compilation units (C or direct LLVM IR) linked with full LTO
 bitcode/objects. Together with the direct machine-code rows
-(`backend.native_machine`, `tooling.native_emit`), the matrix has 314 rows
-(309 accepted / 5 deferred), `deferred.self_hosting` narrows to full-language
-self-hosting, full host C compiler retirement, and ARM64 direct codegen, and
-the budgets stay at 51 keywords, 101 grammar productions, 63 builtins, 94
-compile diagnostics, 16 traps, 8 warnings, and 22 prelude items.
+(`backend.native_machine`, `tooling.native_emit`) and the concurrency-advanced
+rows, the matrix has 321 rows (316 accepted / 5 deferred),
+`deferred.self_hosting` narrows to full-language self-hosting, full host C
+compiler retirement, and ARM64 direct codegen, and the budgets are 51
+keywords, 101 grammar productions, 82 builtins, 97 compile diagnostics, 16
+traps, 8 warnings, and 22 prelude items (runtime ABI 7).
 Justification is recorded in `spec/budgets.toml`.
 
 ## Trend notes
@@ -254,15 +279,15 @@ memory.dynamic_array_literals, diag.E0368, diag.R0014) adds no reserved
 keywords and no grammar productions: `&[T]`/`&mut [T]` and `*T`/`*mut T`
 extend the existing `type` production in place, `a[lo..hi]` adds the `..`
 punctuation token to `postfix_expr`, and pointer dereference lvalues reuse
-`lvalue`/`unary_expr`; the final merged grammar total is 95 after the
-error-values and concurrency additions. It adds one builtin (`slice_len`), one compile
+`lvalue`/`unary_expr`; the final merged grammar total is 101 after the
+error-values, concurrency, and generic-constraints additions. It adds one builtin (`slice_len`), one compile
 diagnostic (`E0368` operation requires unchecked), and one runtime trap
 (`R0014` null pointer dereference), with no lint warnings or prelude items;
 slice/pointer
 misuse reuses `E0304`–`E0344`/`E0402`–`E0408`/`E0306`/`E0314`/`E0324`/`E0327`/
 `E0329` and slice bounds/allocation reuse `R0010`/`R0013`. The deferred
 `deferred.slices_pointers` row is removed; five accepted feature rows are
-added (the final merged matrix has 296 rows: 291 accepted / 5 deferred).
+added (the final merged matrix has 321 rows: 316 accepted / 5 deferred).
 Bytecode v9 appends
 four type kinds and nine opcodes to the existing 24-byte instruction/header
 encoding without a version bump; the bootstrap subset still excludes slices,
@@ -273,5 +298,5 @@ The error-values slice spends four keywords, three grammar productions,
 two diagnostics, one trap (`R0015`), and 14 prelude items (`Error` plus 13
 combinators) to narrow `deferred.error_values` exceptions/combinators;
 runtime-exception state is per-thread and cleanup stays total, yielding the
-current 51 keywords, 101 grammar productions, 63 builtins, 94 compile
+current 51 keywords, 101 grammar productions, 82 builtins, 97 compile
 diagnostics, 16 traps, 8 warnings, and 22 prelude items.

@@ -1,0 +1,20 @@
+// test: negative impls are only supported for Send/Share marker traits
+// expect-error: E0366
+trait Show {
+    void show(Self s);
+}
+
+struct S {
+    i64 x;
+}
+
+impl !Show for S {
+    void show(Self s) {
+        print_i64(s.x);
+        print_nl();
+    }
+}
+
+i32 main() {
+    return 0;
+}

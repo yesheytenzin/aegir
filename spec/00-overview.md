@@ -52,7 +52,7 @@ reference globals with deterministic dependency-ordered initialization before
 synchronization, restricted single-threaded global borrows and static
 reference aliases, and generic or contract-bearing prototypes with
 alpha-equivalent signature/clause matching (§06.14–§06.15). Bytecode/IR is
-version 9 and runtime ABI is 6.
+version 9 and runtime ABI is 7.
 Full-language self-hosting, full host C compiler retirement, and ARM64 direct
 machine-code codegen remain deferred (direct x86-64 machine-code backend
 `--backend=native`, opt-in direct bytecode→LLVM IR lowering for
@@ -122,9 +122,9 @@ in RFC 2119.
 3. **Small, machine-checkable surface.** M5 plus production safety, deferred
    declarations, floats, loop forms, goto/general labels, defer, for contracts,
    restricted declarations, static-dispatch traits, error values, and the
-   concurrency extension has 51 keywords, 12 built-in type keywords (plus
-   predeclared `Thread`/`buf` identifiers and prelude `Option`/`Result`/
-   `Error`), structs/enums (generic and nested), fixed arrays (including
+   concurrency extension and concurrency-advanced slice have 51 keywords, 12
+   built-in type keywords (plus predeclared `Thread`/`buf` identifiers and
+   prelude `Option`/`Result`/`Error`), structs/enums (generic and nested), fixed arrays (including
    reference arrays), references (parameters, lexically scoped locals,
    non-escaping returns, struct fields, enum payloads, reference arrays, and
    generic arguments with lexical-origin rules), module-scope and block-scope
@@ -137,8 +137,10 @@ in RFC 2119.
    methods, method calls, static `fn` parameters and typed `throw`/`try`/`catch`
    exceptions with prelude combinators, generic payload handles `chan[T]`/
    `mutex[T]`/`atomic[T]`, explicit atomic orderings/fences, channel `select`,
-   scoped threads, FIFO M:N async tasks with cancellation, and unchecked-gated
-   wait/wake; 63 runtime builtins, 94 compile-time diagnostic codes, 16
+   scoped threads, stackful work-stealing M:N async tasks with timers and
+   cancellation, unchecked-gated wait/wake and raw-pointer lock-free nodes,
+   Send/Share marker impls/opt-out, and `@thread_local` globals with per-thread
+   allocator APIs; 82 runtime builtins, 97 compile-time diagnostic codes, 16
    runtime trap codes, and 8 lint warning codes (`spec/diagnostics.md`),
    governed by
    `spec/budgets.toml`.
@@ -177,7 +179,7 @@ A program is compiled in-process as follows (normative details in §08.1,
    the first semantic error, report it and stop.
 5. **Lower** the typed AST to a typed module with its type table, global
    table, function names/flags, contract checks, source line/column spans, and
-   bytecode version 9 (including hidden global init/fini functions and concurrency scope/select/task opcodes).
+   bytecode version 9 (including hidden global init/fini functions, concurrency scope/select/task opcodes, and the additive `BC_GLOBAL_TLS` global flag).
 6. **Verify** the module; run the cheap verified optimizer at `-O1` or above
    (default `-O2` for native builds, verifier around every pass).
 7. **Dev path (`lang run`):** encode the module to bytecode v9, decode it
@@ -251,10 +253,10 @@ remain deferred here.
 |---|---|
 | Control flow | — all loop forms, `goto`/general statement labels, labeled `break`/`continue` on all loop forms, `for` loop contracts, and `defer` are accepted (§05.7–§05.8, §05.13, §05.15–§05.18; match expressions, wildcard/bool/integer patterns, and guards are accepted in §03.9/§04.14/§05.12) |
 | Declarations | runtime function pointers/closures/lambdas, nested functions, overloading, default/variadic parameters, type aliases, trait objects/dynamic dispatch, blanket trait implementations over bare type parameters, C callbacks/exports, global getters/setters, unchecked pointer storage, full-language self-hosting/host removal (immutable module-scope and block-scope `const NAME: Type = expr;` declarations are accepted, §06.13; mutable module globals with runtime initialization, scalar/float/str/handle/aggregate/array/reference storage, deterministic dependency ordering, drop cleanup, restricted single-thread borrows/reference aliases are accepted, §06.14; non-extern prototypes including generic/contract-bearing matching are accepted, §06.15; static traits, generic traits and trait arguments, associated types, practical higher-kinded constructor parameters, inherent methods, implementations, bounds, supertraits, generic methods, and method calls are accepted in §03.22/§04.23/§06.16; static `fn` parameters of generic functions are accepted for zero-allocation combinators, §03.22) |
-| Types | `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char`, Send/Share opt-out traits (inhabited recursive aggregates with terminating enum base cases and boxed layout are accepted in §03.1/§03.9/§03.16/§07.8; reference fields/payloads, reference arrays, and generic reference storage are accepted under §07.2 lexical-origin rules; trait/interface constraints on type parameters are accepted in §03.22/§06.16; slice types `&[T]`/`&mut [T]`, raw pointers `*T`/`*mut T`, dynamic-array literals, and unchecked-gated pointer operations are accepted in §03.22/§04.23/§07.12; generic payload handles `chan[T]`/`mutex[T]`/`atomic[T]` are accepted in §10.6/§03.13; uninhabited cycles remain `E0328`; IEEE-754 `f32`/`f64` are accepted in §03.20/§04.6; `str` indexing/ordering are accepted in §03.17/§04.18) |
+| Types | `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, `char` (inhabited recursive aggregates with terminating enum base cases and boxed layout are accepted in §03.1/§03.9/§03.16/§07.8; reference fields/payloads, reference arrays, and generic reference storage are accepted under §07.2 lexical-origin rules; trait/interface constraints on type parameters are accepted in §03.22/§06.16; slice types `&[T]`/`&mut [T]`, raw pointers `*T`/`*mut T`, dynamic-array literals, and unchecked-gated pointer operations are accepted in §03.22/§04.23/§07.12; Send/Share marker impls/opt-out, thread-local state/allocators, stackful work-stealing tasks/timers, and raw-pointer lock-free nodes are accepted in §10.1/§10.6–§10.12/§03.13; generic payload handles `chan[T]`/`mutex[T]`/`atomic[T]` are accepted in §10.6/§03.13; uninhabited cycles remain `E0328`; IEEE-754 `f32`/`f64` are accepted in §03.20/§04.6; `str` indexing/ordering are accepted in §03.17/§04.18) |
 | Expressions | assignment as an expression, increments (`++`/`--`), ternary `?:`, pointer comparisons/pointer-to-pointer casts, printf-style string format macros/specifiers, lambdas/closures (bitwise and shift operators are accepted in §04.20; string indexing/ordering in §04.18; `$"..."` string interpolation and per-placeholder format specifiers in §01.12/§02.16/§04.22; no separate printf-style macros are added; slice literals/indexing/range slicing and raw pointer arithmetic/deref are accepted in §04.23; static trait method calls in §04.23; static `fn` parameter calls and typed exception evaluation in §04.23) |
-| Memory/FFI | RC/Arc, allocators as language syntax, GC (never in the default model), escaping references from locals, arbitrary global pointers/getters, pointer/string/slice-mapped/callback FFI, ownership transfer across FFI (`drop`/destructors, `defer`, and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals, non-escaping reference returns from reference parameters, and stored references in struct fields/enum payloads/reference arrays/generic aggregates are accepted with E0408 lifetime diagnostics and §07.2 lexical-origin rules; single-threaded global borrows and static reference globals with exclusive/shared target rules are accepted in §06.14; dynamic-array literals and raw pointer types/operations gated by `unchecked` are accepted in §03.22/§07.12; typed `throw`/`try`/`catch` exceptions with lexical cleanup and `R0015` uncaught boundary are accepted in §03.22/§05.18; non-null OOB/dangling raw pointer deref remains the documented unchecked UB boundary) |
-| Concurrency | Send/Share opt-out/impl traits, stackful/preemptive async scheduling and timers, thread-local state and allocators, raw-pointer lock-free nodes (generic payload handles, explicit atomic orderings/fences, channel select, scoped threads, FIFO M:N async tasks with cooperative cancellation, and unchecked-gated futex wait/wake are accepted in §10.6–§10.11; RAII `MutexGuard` is accepted via `stdlib/sync`) |
+| Memory/FFI | RC/Arc, declarative allocator syntax, GC (never in the default model), escaping references from locals, arbitrary global pointers/getters, pointer/string/slice-mapped/callback FFI, ownership transfer across FFI (`drop`/destructors, `defer`, and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals, non-escaping reference returns from reference parameters, and stored references in struct fields/enum payloads/reference arrays/generic aggregates are accepted with E0408 lifetime diagnostics and §07.2 lexical-origin rules; single-threaded global borrows and static reference globals with exclusive/shared target rules are accepted in §06.14; dynamic-array literals and raw pointer types/operations gated by `unchecked` are accepted in §03.22/§07.12; typed `throw`/`try`/`catch` exceptions with lexical cleanup and `R0015` uncaught boundary are accepted in §03.22/§05.18; non-null OOB/dangling raw pointer deref remains the documented unchecked UB boundary) |
+| Concurrency | Force-preemption of pure-compute task loops and distributed/remote task surfaces (generic payload handles, explicit atomic orderings/fences, channel select, scoped threads, stackful work-stealing M:N async tasks/timers, Send/Share marker impls/opt-out, thread-local state/allocators, unchecked-gated futex wait/wake and raw-pointer lock-free nodes are accepted in §10.1/§10.6–§10.12; RAII `MutexGuard` is accepted via `stdlib/sync`) |
 | Errors/verification | cross-thread exception propagation, exception backtraces/context, `?` on `Option`/custom error types, trait/constraint-based error conversion, proof-assistant export, refinement/range types, full symbolic loop/array verification (typed `Error` `throw`/`try`/`catch`, static `fn`-parameter Option/Result combinators, and `Result` `?` propagation are accepted, §03.22, §05.18) |
 | Tooling/backends | ARM64 direct codegen, aggressive optimizer/SSA passes, distributed/remote caches/full-language self-hosting/full host-compiler retirement, hosted registry protocol/module privacy (separate per-package artifacts, monomorphization cache, git/registry source fetch, semver solving, signed release metadata, versioned `lang.fmt.toml` formatter configuration, and updated editor packages are accepted in production-track Phase 3; direct x86-64 Linux machine-code backend `--backend=native` with deterministic ELF64 objects, `--emit=obj|asm`, system `ld` linking without a C compiler, and stage0→stage1 native bootstrap build are accepted, as are direct verified-bytecode→LLVM IR lowering for `--emit=llvm`/`--backend=llvm` with opt-in clang/llc/LTO toolchain use, cross-package/module package LTO, C PGO `--pgo-generate`/`--pgo-use`, and `--lto`; the default C backend, stage0 source build, and stage2 bootstrap C compile still require a host C compiler) |
 
@@ -283,12 +285,14 @@ prototypes add `E0359`; format specifiers add `E0360`; goto adds `E0361`;
 traits/constraints add `E0362`–`E0367`; slices/pointers add `E0368`; error
 values add `E0369`/`E0370`; module privacy adds `E0371`; the concurrency
 extension adds `E0372` invalid select and `E0373` invalid atomic memory
-ordering; the trait/constraint extension adds `E0419`–`E0424` => 94 total), traps after R0013 (`R0014` null pointer dereference,
+ordering; the trait/constraint extension adds `E0419`–`E0424` and concurrency
+advanced adds `E0439`–`E0441` => 97 total), traps after R0013 (`R0014` null pointer dereference,
 `R0015` uncaught exception => 16 total), and lint warnings after W0199 (M5
 adds `W0200`); existing codes keep their meaning. M5 adds the five
 file/argument builtins, floats add `print_f32`/`print_f64`, and slices add
-`slice_len`; the concurrency extension adds 19 builtins (63 builtins total in
-§03.2). `goto` is function-scoped and validated structurally
+`slice_len`; the concurrency extension adds 19 builtins (63 total), and the
+concurrency-advanced slice adds 19 timer/raw-pointer/thread-local-allocator
+builtins (82 builtins total in §03.2). `goto` is function-scoped and validated structurally
 (same/enclosing scope target, no direct declaration/defer bypass or re-entry,
 cleanup emitted for exited scopes, and backward-cycle move barriers);
 arbitrary cross-function or irreducible CFG jumps remain outside the language.
@@ -306,7 +310,7 @@ arbitrary cross-function or irreducible CFG jumps remain outside the language.
 | `spec/06-declarations.md` | functions, parameters, structs, enums, generics, extern declarations, entry point, builtins, duplicate rules |
 | `spec/07-memory.md` | value/move semantics, Copy types, references, loop/branch ownership, cost model, Send/Share, heap/allocation, nested aggregates |
 | `spec/08-errors.md` | diagnostic rendering, streams, exit codes, traps, build/backend errors |
-| `spec/concurrency.md` | threads, generic channel/mutex/atomic payloads, orderings/fences, select, scoped threads, async/M:N tasks, unchecked wait/wake, Send/Share, trap-in-thread policy (§10) |
+| `spec/concurrency.md` | threads, generic channel/mutex/atomic payloads, orderings/fences, select, scoped threads, stackful work-stealing async/M:N tasks/timers, unchecked wait/wake and raw-pointer lock-free nodes, Send/Share marker impls, thread-local state/allocators, trap-in-thread policy (§10) |
 | `spec/ffi.md` | M2 `extern "C"` declarations, types, layout, ownership and safety (§11) |
 | `spec/runtime.md` | native pipeline, bytecode v9, optimizer, librt ABI, layout, debug info, timing, security/gates (§12) |
 | `spec/contracts.md` | contracts, runtime enforcement, verification obligations, solvers, waivers, cache, `lang verify` (§13) |

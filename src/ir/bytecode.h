@@ -232,6 +232,7 @@ typedef enum BcOp {
 #define BC_GLOBAL_ATOMIC 1u /* sequentially consistent atomic scalar cell */
 #define BC_GLOBAL_STATIC 2u /* init_bits prefilled before runtime init */
 #define BC_GLOBAL_DROP 4u   /* drop destructor registered for exit cleanup */
+#define BC_GLOBAL_TLS 8u    /* per-thread thread-local scalar storage */
 
 /* Instruction operand bit used by proof-backed check elision for checked
  * arithmetic and division instructions; the verifier requires the analysis

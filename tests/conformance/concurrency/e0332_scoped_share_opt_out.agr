@@ -1,0 +1,23 @@
+// test: negative Share impl rejects scoped borrow
+// expect-error: E0332
+struct Token {
+    i64 v;
+}
+
+impl !Share for Token {
+}
+
+void worker(&Token t) {
+    print_i64(t.v);
+    print_nl();
+}
+
+i32 main() {
+    Token t = Token {
+        v: 1
+    };
+    scope {
+        Thread th = spawn worker(&t);
+    }
+    return 0;
+}

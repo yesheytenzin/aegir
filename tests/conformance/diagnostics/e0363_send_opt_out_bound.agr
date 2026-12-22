@@ -1,0 +1,21 @@
+// test: generic Send bound rejects a negative-opted-out type
+// expect-error: E0363
+struct Token {
+    i64 v;
+}
+
+impl !Send for Token {
+}
+
+i64 need[T: Send](T x) {
+    return 1;
+}
+
+i32 main() {
+    Token t = Token {
+        v: 1
+    };
+    print_i64(need[Token](t));
+    print_nl();
+    return 0;
+}

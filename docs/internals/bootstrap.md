@@ -154,8 +154,10 @@ attributes with a subset-only `E0351`; `E0362`–`E0367` cover trait declaration
 bounds, coherence, implementation/method conformance, dispatch, unsupported
 forms, and recursive constraints. Error-value codes `E0369`/`E0370` and trap
 `R0015` remain host-only with the error-value surface absent. The
-concurrency-extension host diagnostics `E0372` (invalid select) and `E0373`
-(invalid atomic memory ordering) are outside bootstrap subset parity coverage;
+concurrency-extension host diagnostics `E0372` (invalid select), `E0373`
+(invalid atomic memory ordering), and `E0439`–`E0441` (Send/Share marker
+impls and thread-local declarations) are outside bootstrap subset parity
+coverage;
 bootstrap rejects `select`/`scope`/`async` and generic handle syntax as
 unsupported host-only syntax. Diagnostics without a source offset (e.g.
 unreadable module file) use `<path>: error[E####]: <message>`; CLI usage errors
@@ -185,7 +187,9 @@ bootstrap rejects them), the concurrency extension (`chan[T]`/`mutex[T]`/
 `atomic[T]` payload handles, payload mutex/atomic/try builtins, `*_ord`
 ordering/fence builtins, `select`, `scope`, `async`, `await`, `task_*`,
 `thread_yield`, and unchecked-gated `atomic_wait`/`atomic_wake_*`; host-only
-per §10.6–§10.11, with `E0372`/`E0373` host-only), valid `@repr(c)` attribute
+per §10.6–§10.12, with `E0372`/`E0373` and `E0439`–`E0441` host-only;
+`@thread_local` globals, Send/Share marker impls/opt-out, stackful timers and
+raw-pointer `collections::lockfree` are host-only), valid `@repr(c)` attribute
 acceptance (validation parity implemented, valid attributes rejected
 subset-only with `E0351`), bitwise/shift operators, closures, `export`
 definitions, `goto`/general statement labels (host-only; the bootstrap lexer

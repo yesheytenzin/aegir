@@ -127,6 +127,9 @@ const char *diag_code_str(DiagCode code) {
     case E0422: return "E0422";
     case E0423: return "E0423";
     case E0424: return "E0424";
+    case E0439: return "E0439";
+    case E0440: return "E0440";
+    case E0441: return "E0441";
     }
     return "";
 }
@@ -228,6 +231,9 @@ const char *diag_base_message(DiagCode code) {
     case E0422: return "invalid higher-kinded type parameter or application";
     case E0423: return "duplicate or conflicting inherent method";
     case E0424: return "invalid inherent implementation or method";
+    case E0439: return "invalid Send/Share trait implementation";
+    case E0440: return "conflicting Send/Share trait implementation";
+    case E0441: return "invalid thread-local declaration";
     }
     return "";
 }

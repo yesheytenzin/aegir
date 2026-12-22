@@ -105,6 +105,25 @@ All notable changes to Aegir are documented here. Versions use
   deferred (direct bytecode→LLVM IR lowering and cross-package LTO are
   accepted in the preceding entry); the default backend remains deterministic
   C11. Refreshed `bootstrap/stage0/SOURCES.sha256`.
+- Concurrency advanced surface (`concurrency.send_share_markers`,
+  `concurrency.thread_local`, `concurrency.stackful_timers`,
+  `concurrency.raw_lockfree`): built-in `Send`/`Share` marker traits usable in
+  generic bounds with explicit `impl Send/Share for T` opt-in and
+  `impl !Send/Share for T` negative opt-out (sound opt-in rules, `E0439`/
+  `E0440` coherence diagnostics); `@thread_local` scalar module globals with
+  per-thread storage/templates and per-thread allocator hooks/builtins
+  (`thread_alloc_setup/reset/active/count/bytes`, `rt_thread_allocator_*`,
+  `rt_tls_*`, `E0441`); stackful ucontext task fibers with a work-stealing
+  worker pool, cooperative yield/suspension at blocking runtime operations,
+  timer wheel and `clock_now_ms`/`timer_after`/`timer_expired`/
+  `timer_remaining_ms`/`timer_wait`/`task_await_timeout` timer/timeout APIs,
+  cancellation-aware sleeps/await; unchecked-gated `raw_alloc`/`raw_free`/
+  `ptr_addr`/`ptr_from_addr`/`ptr_atomic_load/store/cas/add` and
+  `stdlib/collections/lockfree` Treiber stack/Michael-Scott queue nodes.
+  Bytecode stays v9 (`BC_GLOBAL_TLS` global flag), runtime ABI bumps to 7,
+  new conformance/diagnostic/TSan/unit tests cover VM/native/reference parity.
+  The `deferred.concurrency_advanced` row is narrowed to forced preemption of
+  pure-compute task loops and distributed/remote task surfaces.
 - Reference storage in aggregates (`memory.reference_storage`): references
   (`&T`/`&mut T`) may now be stored in struct fields, enum payloads, fixed
   reference arrays (`&T[N]`/`&mut T[N]`, lexed as an array of N references and

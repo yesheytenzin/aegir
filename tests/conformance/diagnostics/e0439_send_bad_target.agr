@@ -1,0 +1,8 @@
+// test: Send impl target must be a declared struct or enum
+// expect-error: E0439
+impl Send for i64 {
+}
+
+i32 main() {
+    return 0;
+}

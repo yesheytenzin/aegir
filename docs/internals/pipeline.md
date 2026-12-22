@@ -38,7 +38,7 @@ entry .agr or lang.toml
   │  one shared Program (single namespace; duplicates E0302)
   ├─ [lexer/lexer] bytes → tokens (51 keywords incl. import for loop do defer goto trait impl drop unchecked const global pub f32 f64 fn throw try catch async select scope)
   ├─ [parser/parser] tokens → AST (arrays, generics/bounds, traits/impls, method calls, slices/pointers, error values, for, strings, assert, select/scope/async)
-  └─ [sema/sema] types/builtins (63), generics monomorphization incl.
+  └─ [sema/sema] types/builtins (82), generics monomorphization incl.
                  static fn targets (E0342/E0370), handle payload instantiation,
                  traits/impls/bounds/coherence/static dispatch (E0362-E0367),
                  arrays (E0343/E0344), calls/control flow/contracts (E0333),
@@ -190,8 +190,8 @@ higher-kinded constructor parameters, and inherent methods are accepted),
 destructors/allocator interfaces,
 pointer/string/slice-mapped FFI callbacks, cross-thread exception
 propagation/backtraces, `?` on `Option`/custom error types and constraint-based
-error conversion, Send/Share opt-out traits, thread-local state/allocators,
-stackful/preemptive async tasks, pointer-level lock-free nodes, distributed/
+error conversion, forced preemption of pure-compute task loops,
+distributed/
 remote caches, publisher/advisory registry APIs beyond protocol v1, external
 package code/build hooks, and self-hosting beyond the M0 bootstrap lane. LSP
 features listed as

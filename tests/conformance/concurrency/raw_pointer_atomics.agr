@@ -1,0 +1,36 @@
+// test: unchecked-gated raw allocation and pointer-level atomic operations
+// expect: 10
+// expect: 15
+// expect: 15
+// expect: 42
+// expect: 0
+// expect: 7
+// expect: 42
+// expect: true
+i32 main() {
+    unchecked "raw allocation word atomics and address round trip" {
+        *mut i64 p = raw_alloc(24);
+        ptr_atomic_store(p, 10);
+        print_i64(ptr_atomic_add(p, 5));
+        print_nl();
+        print_i64(ptr_atomic_load(p));
+        print_nl();
+        print_i64(ptr_atomic_cas(p, 15, 42));
+        print_nl();
+        print_i64(ptr_atomic_cas(p, 15, 99));
+        print_nl();
+        print_i64(ptr_atomic_load(p + 1));
+        print_nl();
+        *(p + 1) = 7;
+        print_i64(*(p + 1));
+        print_nl();
+        u64 a = ptr_addr(p);
+        *mut i64 q = ptr_from_addr(a);
+        print_i64(ptr_atomic_load(q));
+        print_nl();
+        print_bool(ptr_addr(0 as *mut i64) == 0);
+        print_nl();
+        raw_free(p);
+    }
+    return 0;
+}

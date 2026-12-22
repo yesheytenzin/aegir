@@ -1,0 +1,51 @@
+// test: cooperative yield switches FIFO tasks on one worker
+// expect: 1
+// expect: 2
+// expect: 3
+void holder(atomic[i64] started, atomic[i64] stop) {
+    atomic_store(started, 1);
+    while (atomic_load(stop) == 0) {
+        i64 s = atomic_load(stop);
+        if (s != 0) {
+            break;
+        }
+    }
+}
+
+void a(chan[i64] out) {
+    chan_send(out, 1);
+    thread_yield();
+    chan_send(out, 3);
+}
+
+void b(chan[i64] out) {
+    chan_send(out, 2);
+}
+
+i32 main() {
+    task_set_workers(1);
+    atomic[i64] started = atomic_create[i64](0);
+    atomic[i64] stop = atomic_create[i64](0);
+    chan[i64] out = chan_create[i64](4);
+    Thread h = async holder(started, stop);
+    while (atomic_load(started) == 0) {
+        thread_yield();
+    }
+    Thread ta = async a(out);
+    Thread tb = async b(out);
+    atomic_store(stop, 1);
+    await(h);
+    await(ta);
+    await(tb);
+    i64 v = 0;
+    chan_recv(out, &mut v);
+    print_i64(v);
+    print_nl();
+    chan_recv(out, &mut v);
+    print_i64(v);
+    print_nl();
+    chan_recv(out, &mut v);
+    print_i64(v);
+    print_nl();
+    return 0;
+}

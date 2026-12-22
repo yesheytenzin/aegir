@@ -65,8 +65,14 @@ static bool validate_globals(const BcModule *mod, const char **err) {
             return vfail(err, "invalid reference global type");
         }
         if ((g->flags & ~(BC_GLOBAL_ATOMIC | BC_GLOBAL_STATIC |
-                          BC_GLOBAL_DROP)) != 0) {
+                          BC_GLOBAL_DROP | BC_GLOBAL_TLS)) != 0) {
             return vfail(err, "invalid global flags");
+        }
+        if ((g->flags & BC_GLOBAL_TLS) != 0 &&
+            ((g->flags & BC_GLOBAL_STATIC) == 0 ||
+             (g->flags & (BC_GLOBAL_ATOMIC | BC_GLOBAL_DROP)) != 0 ||
+             !(k == TY_BOOL || typekind_is_integer(k)))) {
+            return vfail(err, "invalid global record");
         }
         if (((g->flags & BC_GLOBAL_ATOMIC) != 0 &&
              !(k == TY_BOOL || typekind_is_integer(k) ||

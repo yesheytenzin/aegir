@@ -1,0 +1,27 @@
+// test: stackful async task blocks on a channel without occupying the worker
+// expect: 42
+void waiter(chan[i64] c, chan[i64] out) {
+    i64 v = 0;
+    chan_recv(c, &mut v);
+    chan_send(out, v + 1);
+}
+
+void producer(chan[i64] c) {
+    thread_yield();
+    chan_send(c, 41);
+}
+
+i32 main() {
+    task_set_workers(1);
+    chan[i64] c = chan_create[i64](1);
+    chan[i64] out = chan_create[i64](1);
+    Thread w = async waiter(c, out);
+    Thread p = async producer(c);
+    await(w);
+    await(p);
+    i64 v = 0;
+    chan_recv(out, &mut v);
+    print_i64(v);
+    print_nl();
+    return 0;
+}
