@@ -27,6 +27,7 @@ REF_CMD="$PYTHON $ROOT/tools/reference/refinterp.py"
 
 REF=${REF:-0}
 NATIVE=${NATIVE:-0}
+NATIVE_BACKEND=${NATIVE_BACKEND:-}
 FILTER=""
 SINGLE=""
 CMD_PARTS=""
@@ -44,6 +45,7 @@ Options:
   --ref          also run the Python reference interpreter and compare
   --native       build and run native binaries (lang build) and compare all
                  three: dev VM, native backend, and (with --ref) reference
+  --backend <b>  native build backend passed to lang build (default: default)
   -run <regex>   run only tests whose path matches the extended regex
   <test.agr>     run a single test file (when no command is given)
   --             end option parsing
@@ -59,6 +61,18 @@ while [ $# -gt 0 ]; do
             ;;
         --native)
             NATIVE=1
+            shift
+            ;;
+        --backend)
+            if [ $# -lt 2 ]; then
+                echo "tests/run-tests.sh: --backend requires a name" >&2
+                exit 2
+            fi
+            NATIVE_BACKEND=$2
+            shift 2
+            ;;
+        --backend=*)
+            NATIVE_BACKEND=${1#--backend=}
             shift
             ;;
         -run|--run)
@@ -605,7 +619,11 @@ for TEST_FILE in $TEST_LIST; do
     else
         # Valid program: run and compare stdout, stderr, exit code.
         if [ "$NATIVE" = "1" ]; then
-            invoke "$CMD" "$OUT2" "$ERR2" build --trap-frames "$TEST_FILE" -o "$TEST_DIR/native_prog"
+            if [ -n "$NATIVE_BACKEND" ]; then
+                invoke "$CMD" "$OUT2" "$ERR2" build --backend="$NATIVE_BACKEND" --trap-frames "$TEST_FILE" -o "$TEST_DIR/native_prog"
+            else
+                invoke "$CMD" "$OUT2" "$ERR2" build --trap-frames "$TEST_FILE" -o "$TEST_DIR/native_prog"
+            fi
             BRC=$?
             if [ "$BRC" != "0" ]; then
                 FAIL_REASON="native build exit $BRC"

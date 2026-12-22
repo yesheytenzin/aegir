@@ -30,6 +30,7 @@ build/release/lang test tests/stdlib
 build/release/lang doc --check
 build/release/lang verify examples/tour/m3_tour.agr --list
 build/release/lang build examples/tour/hello.agr -o /tmp/hello_native
+build/release/lang build --backend=native examples/tour/hello.agr -o /tmp/hello_machine   # direct x86-64 ELF, no C compiler
 build/release/lang build --emit=ir examples/tour/hello.agr
 build/release/lang check examples/tour/hello.agr --json
 make spec-check                      # spec/grammar/features/diagnostics/budget lockstep
@@ -123,7 +124,14 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   [`docs/reference/stdlib/`](docs/reference/stdlib/index.md), and executable
   doc examples. `os_channel_*` wrappers are deprecated in favor of `chan_*`
   (`W0200`, `lang fix --rule deprecated-item`) but remain accepted in M5.
-* **Diagnostics:** 88 compile codes (`E0000`–`E0373`), 16 traps
+* **Direct native backend:** verified bytecode v9 lowers in-process to baseline
+  x86-64 SSE2/SysV ELF64 machine code (`--backend=native`), with runtime ABI
+  calls, traps/contracts/trap frames, globals/drop, slices/pointers, floats,
+  exceptions, concurrency primitives, builtins, extern/export symbols, and
+  deterministic `--emit=obj|asm`; links with system `ld`/CRT/libc and no C
+  compiler (`CC=/bin/false`/compiler-free `PATH`). See
+  [`docs/internals/backend-tiering.md`](docs/internals/backend-tiering.md).
+* **Diagnostics:** 94 compile codes (`E0000`–`E0424`), 16 traps
   (`R0000`–`R0015`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
   registered in [`spec/diagnostics.md`](spec/diagnostics.md) with entries in
   [`docs/reference/errors.md`](docs/reference/errors.md). Bytecode/IR version
@@ -133,8 +141,8 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
 
 | Command | Purpose |
 |---|---|
-| `lang run <file> [--release] [--json] [-v] [-- args...]` | compile/execute (VM default, native `--release`); `--json` emits a deterministic result envelope with captured stdout/stderr |
-| `lang build [<file>] [-o P] [--emit=c\|ir] [-O0..-O3] ...` | native C backend build; package executable cache and single-file object cache |
+| `lang run <file> [--release] [--backend=c\|llvm\|native] [--json] [-v] [-- args...]` | compile/execute (VM default, native `--release`; direct machine-code `--release --backend=native`); `--json` emits a deterministic result envelope with captured stdout/stderr |
+| `lang build [<file>] [-o P] [--emit=c\|ir\|header\|proof\|cfg\|llvm\|obj\|asm] [--backend=c\|llvm\|native] [-O0..-O3] ...` | default native C backend build (or direct x86-64 machine-code `--backend=native` without a C compiler); package executable cache and single-file object cache |
 | `lang check [<file>] [--json] [-v]` | parse + typecheck only |
 | `lang verify <file> [--list] [--json] [--no-cache] [--solver P]` | contract proof obligations, waivers, proof cache |
 | `lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N] [--config=PATH] [--no-config]` | canonical comment-preserving formatter with versioned `lang.fmt.toml` width config |
@@ -297,10 +305,16 @@ pointer-level lock-free nodes, distributed/remote caches,
 publisher/advisory registry APIs beyond protocol v1, external package
 code/build hooks, and **full-language self-hosting/host-compiler removal**
 (the M5 bootstrap subset compiler is real and fixpoint-verified; see
-`spec/bootstrap.md`), and direct machine-code native backends remain
-explicitly deferred in [`spec/features.toml`](spec/features.toml) and
-`spec/00-overview.md` §00.6. Direct verified-bytecode→LLVM IR lowering
-(`--emit=llvm` with no toolchain, `--backend=llvm` compiled/linked with
-clang/`$LLVM_CC`), cross-package/module package LTO (`--lto` multi-unit C or
-LLVM IR builds), and C PGO flags (`--pgo-generate`, `--pgo-use`) are accepted
-(see [`docs/internals/backend-tiering.md`](docs/internals/backend-tiering.md)).
+`spec/bootstrap.md`), and direct ARM64 machine-code codegen remain explicitly
+deferred in [`spec/features.toml`](spec/features.toml) and
+`spec/00-overview.md` §00.6. The direct x86-64 Linux machine-code backend
+(`--backend=native`, deterministic `--emit=obj|asm`, system `ld` linking with
+no C compiler/LLVM, and stage0→stage1 native bootstrap build) is accepted
+alongside direct verified-bytecode→LLVM IR lowering (`--emit=llvm` with no
+toolchain, `--backend=llvm` compiled/linked with clang/`$LLVM_CC`),
+cross-package/module package LTO (`--lto` multi-unit C or LLVM IR builds),
+and C PGO flags (`--pgo-generate`, `--pgo-use`); the default C backend,
+stage0 source build, and stage2 bootstrap C compile still require a host C
+compiler (see
+[`docs/internals/backend-tiering.md`](docs/internals/backend-tiering.md) and
+[`docs/internals/abi.md`](docs/internals/abi.md)).

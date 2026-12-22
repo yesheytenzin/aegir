@@ -344,12 +344,14 @@ use the executable cache in §15.4 of `spec/packages.md`.
 * **Key:** SHA-256 hex of a domain-separated, length-prefixed record covering:
   the canonical encoded optimized module (`bc_encode`, including line/column
   spans), the source path used for `#line`/trap frames, optimization level,
-  check-elision and trap-frames flags, backend name (`c`/`llvm`), LTO flag,
-  PGO generate/use paths and `--pgo-use` profile SHA-256, config
+  check-elision and trap-frames flags, backend name (`c`/`llvm`/`native`), LTO
+  flag, PGO generate/use paths and `--pgo-use` profile SHA-256, config
   (`debug`/`release`), compiler version, IR version, runtime ABI version,
   target identifier, content identity of the running compiler executable (ELF
   GNU build-id, falling back to its SHA-256), selected compiler (`$CC` or
-  `$LLVM_CC`/`clang`) identity and `--version` output, compile flags
+  `$LLVM_CC`/`clang`) identity and `--version` output for the C/LLVM tiers (or
+  the fixed `aegir-native-backend-v1` identity for `--backend=native`, which
+  never invokes a host C compiler), compile flags
   (sanitizer configuration, optional `-flto`/PGO flags, and the normalized
   `-ffile-prefix-map=<tmpdir>=aegir-build` mapping), absolute runtime include
   directory, and SHA-256 of the runtime `rt.h`. Output paths, `--link` inputs,
@@ -357,16 +359,21 @@ use the executable cache in §15.4 of `spec/packages.md`.
   fresh.
 * **Location and layout:** `<cwd>/build/<config>/cache/<key>.o` and
   `<key>.meta` (`schema=1`, `key`, `sha256`, `size`); `$LANG_CACHE` overrides
-  the cache directory. `--emit=c|ir|header|proof|cfg|llvm` neither reads nor
-  writes the cache and invokes no C compiler/toolchain (`--emit=llvm` renders
-  direct deterministic LLVM IR text in-process).
+  the cache directory. `--emit=c|ir|header|proof|cfg|llvm|obj|asm` neither
+  reads nor writes the cache and creates no build artifacts: `c`/`ir`/
+  `header`/`proof`/`cfg` invoke no C compiler/toolchain, `llvm` renders
+  deterministic textual LLVM IR in-process with no C compiler/clang/`$CC`,
+  and `obj`/`asm` are produced in-process by the native emitter without any
+  external tool.
   `--no-cache` bypasses all cache reads and
   writes and leaves the cache directory untouched.
 * **Hit/miss semantics:** a hit requires readable regular (non-symlink) files,
   metadata naming the requested key, and matching SHA-256 and byte size for
   the object. Hits skip C emission and `cc` compilation and link the cached
   object with current runtime/link inputs into a temporary sibling of the
-  output path, then `rename` it into place. Misses, corrupt/truncated/missing/
+  output path, then `rename` it into place (`--backend=native` stages the
+  cached object under the stable basename `gen.o` and links with `ld`, never a
+  C compiler). Misses, corrupt/truncated/missing/
   symlinked/unreadable entries, and cache I/O failures fall back to a fresh
   compile; corrupt entries are removed when possible. Cache directories are
   created on demand and cache failures never change build success or

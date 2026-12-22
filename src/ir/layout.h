@@ -34,7 +34,7 @@ bool layout_aggregate_body(const BcModule *mod, TypeId id, TypeLayout *out);
 bool layout_validate_recursive_aggregates(const BcModule *mod, const char **err);
 bool layout_struct_field(const BcModule *mod, TypeId id, uint32_t field,
                          uint32_t *out_offset, TypeLayout *out_type);
-bool layout_enum_variant(struct BcModule *mod, TypeId id, uint32_t variant,
+bool layout_enum_variant(const BcModule *mod, TypeId id, uint32_t variant,
                          uint32_t *out_offset, TypeLayout *out_payload);
 
 #endif

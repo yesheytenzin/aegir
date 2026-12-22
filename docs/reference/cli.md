@@ -11,10 +11,10 @@ normative sources are [`spec/08-errors.md`](../../spec/08-errors.md),
 ## Synopsis
 
 ```text
-lang run [<file.agr>] [--release] [--json] [-v] [--locked] [--offline]
-         [--no-cache] [--features a,b] [-- args...]
-lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg|llvm] [-O0|-O1|-O2|-O3]
-           [--release] [--trap-frames] [--no-check-elision] [--backend=c|llvm]
+lang run [<file.agr>] [--release] [--backend=c|llvm|native] [--json] [-v]
+         [--locked] [--offline] [--no-cache] [--features a,b] [-- args...]
+lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg|llvm|obj|asm] [-O0|-O1|-O2|-O3]
+           [--release] [--trap-frames] [--no-check-elision] [--backend=c|llvm|native]
            [--lto] [--pgo-generate <dir>] [--pgo-use <dir>] [--link <input>]...
            [--json] [-v] [--locked] [--offline] [--no-cache]
            [--features a,b] [-j N]
@@ -65,10 +65,14 @@ suggestions for near-miss command names).
   Without a manifest and with a file, single-file zero-setup mode is used.
 * Without `--release`, compiles in-process (modules/prelude → lex/parse/sema →
   lower/encode/decode/verify bytecode v9) and runs in the dev VM.
-* `--release` runs the native C backend pipeline (`cc` via explicit argv) into
-  a temp directory, executes it, and forwards its exit status; package mode
-  uses the content-addressed executable cache and single-file mode uses the
-  content-addressed object cache unless `--no-cache`.
+* `--release` runs the default native C backend pipeline (`cc` via explicit
+  argv) into a temp directory, executes it, and forwards its exit status;
+  package mode uses the content-addressed executable cache and single-file
+  mode uses the content-addressed object cache unless `--no-cache`. For a
+  host-C-compiler-free build use `lang build --backend=native` (x86-64 Linux,
+  direct machine code + system `ld`); `lang run --release --backend=native`
+  builds/executes through the same direct backend (`--backend` requires
+  `--release`, and accepts `c`/`llvm`/`native`).
 * `--locked`, `--offline`, `--features <csv>`, `--no-cache` configure package
   resolution (§15).
 * Tokens after the first `--` become the program arguments visible through
@@ -99,9 +103,11 @@ suggestions for near-miss command names).
 
 Compiles an `.agr` file or package to a native executable through the default
 deterministic C11 backend (`cc`, or `$CC`, invoked with explicit argv, no
-shell) or the opt-in LLVM backend (`--backend=llvm`); package builds with
-`--lto` compile dependency/root modules as separate LTO units and link them
-together. Options:
+shell), the opt-in direct verified-bytecode→LLVM IR backend (`--backend=llvm`),
+or the direct x86-64 machine-code backend (`--backend=native`, x86-64 Linux;
+in-process ELF64 emission linked with system `ld` and no C compiler); package
+builds with `--lto` compile dependency/root modules as separate LTO units (C
+or direct LLVM IR) and link them together. Options:
 
 | Option | Meaning |
 |---|---|
@@ -112,14 +118,17 @@ together. Options:
 | `--emit=proof` | Print a deterministic one-line JSON proof-carrying IR certificate (`"format":"aegir-proof-certificate"`, `"schema_version":1`) for the verified optimized module to stdout: compiler version, IR version and encoded-module SHA-256, optimization settings (`opt_level`, `check_elision`), `"verified":true`, summary counts, and per-function per-elided-site entries (`name`, `index`, `pc`, emitted `opcode`, `checked_opcode`, `proof` class `overflow`/`div`/`bounds`, `elision` mechanism, `operand`, and `line`/`col` or `null`) in module function/instruction order. `-O0` or `--no-check-elision` yields an empty `functions` array with zero summary counts. No `cc`, toolchain, or temporary executable is required; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
 | `--emit=cfg` | Print the deterministic textual CFG/SSA view (`cfg version 1 ir_version 9 ...` plus per-function blocks, dominance/reverse-postorder, predecessors/successors, natural loops, SSA entry/phi/def/use/version metadata, and the constant/copy facts) for the verified module to stdout. Every defined function's CFG/SSA is structurally verified against bytecode before printing. No `cc`, toolchain, cache, or temporary executable is used; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
 | `--emit=llvm` | Print deterministic textual LLVM IR lowered directly from the verified optimized bytecode by the in-process C emitter (`src/codegen/llvm.c`) to stdout; emits runtime ABI declarations/calls, traps/contracts, exceptions, globals, drop, slices/pointers, concurrency, builtins, extern/export symbols, DWARF line metadata, and `--trap-frames` source locations. It never invokes `$CC`, `clang`, or `$LLVM_CC`, creates no build/output/cache files, and cannot combine with `-o`/`--json`. `--emit llvm` is accepted. |
+| `--emit=obj` | Print the deterministic ELF64 relocatable x86-64 object (direct native backend, no C compiler/assembler/linker) to stdout; cannot combine with `-o`/`--json`. `--emit obj` is accepted. |
+| `--emit=asm` | Print a deterministic textual native machine-code listing (`.text` hex bytes, `.symbols`, `.relocations`; in-process, no external tool) to stdout; cannot combine with `-o`/`--json`. `--emit asm` is accepted. |
 | `-O0` … `-O3` | Optimization level (default `-O2`). `-O0` disables front-end passes; `-O1`/`-O2` run the verified cheap optimizer and map to `cc -O1/-O2`; `-O3` maps to `cc -O3`. |
 | `--release` | Synonym for the release pipeline (level at least `-O2`). |
 | `--trap-frames` | Emit native trap-frame tracking (`rt_frame_enter`/`rt_frame_leave`/`rt_set_loc`) in optimized builds and disable small-function inlining so exact call frames are preserved. Frames are enabled by default at `-O0`; optimized native builds default to fast trap reports with only the exact first line, while the VM and reference interpreter always keep frames. |
 | `--no-check-elision` | Disable proof-backed identity/overflow/division/bounds check elision (folding/DCE/inlining remain active at `-O>0`). |
 | `--backend=c` | Select the default deterministic C emitter with host `cc`/`$CC` (the default; also `--backend c`). |
 | `--backend=llvm` | Opt-in LLVM backend tier: lower the verified optimized bytecode directly to textual LLVM IR in-process (same emitter as `--emit=llvm`), then compile/link that IR with `clang` (or `$LLVM_CC`, including `llc`/LTO toolchain support); never the default; unknown backend names are usage errors (exit 2), a missing LLVM compiler is exit 1. `$CC` is not invoked; supports `--lto`; rejects PGO flags. Also `--backend llvm`. |
-| `--lto` | Opt-in LTO: append host `-flto` to compile and link (`--backend=c` and `--backend=llvm`). Package builds compile dependency/root modules as separate deterministic per-module compilation units (C or direct LLVM IR) and link all units with full LTO bitcode/objects, preserving multi-module symbols, globals, spawn trampolines, deterministic binaries, and cache keys. Off by default; cannot combine with any `--emit` mode (exit 2). Optional-tier artifacts omit DWARF (`-g0`) and use `-frandom-seed`/relative prefix maps for reproducible output across fresh/cached builds. |
-| `--pgo-generate <dir>` | Opt-in C-backend PGO instrumentation: compile+link with `-fprofile-generate=<abs-dir>` (and a temporary-dir profile prefix path). `<dir>` must exist; running the binary writes `<dir>/gen.gcda`. `=` form accepted; cannot combine with `--pgo-use`, any `--emit`, or `--backend=llvm` (exit 2). Off by default; omits DWARF for reproducible artifacts. |
+| `--backend=native` | Direct verified-bytecode machine-code backend for x86-64 Linux: emits deterministic ELF64 and links `librt.a` with system `ld`/CRT/libc discovery; never invokes `cc`/`gcc`/`clang`/LLVM (works with `CC=/bin/false` and without a C compiler on `PATH`). Covers all accepted bytecode ops, runtime ABI, traps/contracts/frames, globals/drop, slices/pointers, floats, concurrency, builtins, and `extern`/export symbols; `-O*`/`--trap-frames` behave like the C path. Requires prebuilt `librt.a`; unsupported hosts (non-x86-64 Linux) and missing linker/runtime report exit-1 diagnostics. Rejects `--lto`/`--pgo-*` (exit 2). Also `--backend native`. |
+| `--lto` | Opt-in LTO: append host `-flto` to compile and link (`--backend=c` and `--backend=llvm`). Package builds compile dependency/root modules as separate deterministic per-module compilation units (C or direct LLVM IR) and link all units with full LTO bitcode/objects, preserving multi-module symbols, globals, spawn trampolines, deterministic binaries, and cache keys. Off by default; cannot combine with any `--emit` mode or `--backend=native` (exit 2). Optional-tier artifacts omit DWARF (`-g0`) and use `-frandom-seed`/relative prefix maps for reproducible output across fresh/cached builds. |
+| `--pgo-generate <dir>` | Opt-in C-backend PGO instrumentation: compile+link with `-fprofile-generate=<abs-dir>` (and a temporary-dir profile prefix path). `<dir>` must exist; running the binary writes `<dir>/gen.gcda`. `=` form accepted; cannot combine with `--pgo-use`, any `--emit`, or `--backend=llvm`/`--backend=native` (exit 2). Off by default; omits DWARF for reproducible artifacts. |
 | `--pgo-use <dir>` | Opt-in C-backend profile-guided optimization: requires an existing `<dir>/gen.gcda` (from `--pgo-generate`); compile adds `-fprofile-use=<abs-dir>`, profile prefix path, and `-fprofile-correction`. `=` form accepted; same conflicts/exit-2 diagnostics as `--pgo-generate`; deterministic across fresh/cached builds. |
 | `--link <input>` | Append a C object/static library path to the host link (repeatable, up to 16; used by FFI tests). |
 | `--json` | Emit the versioned JSON diagnostics object on stdout on compile failure, or the empty diagnostics object on success. Cannot combine with `--emit`. Optimizer statistics with `-v` remain on stderr. |
@@ -147,7 +156,9 @@ host `cc` compilation, then perform a fresh link and atomic install:
   compiler version/IR version/runtime ABI/target, the compiler executable's
   content identity (ELF GNU build-id, falling back to a SHA-256 of the
   executable), the selected compiler (`$CC` or `$LLVM_CC`/`clang`) identity
-  plus `--version` output, all compile flags (including sanitizer
+  plus `--version` output for the C/LLVM tiers (or the fixed
+  `aegir-native-backend-v1` identity for `--backend=native`, which never
+  invokes `$CC`), all compile flags (including sanitizer
   configuration, optional `-flto`/profile flags, and the normalized
   temporary-directory prefix mappings to `aegir-build`), the absolute runtime
   include directory, and the SHA-256 of `rt.h`. Output paths and `--link`
@@ -166,13 +177,20 @@ host `cc` compilation, then perform a fresh link and atomic install:
   debug info, and the source path is part of the key, so cached objects keep
   valid `.agr` line mappings and trap frames. Cached and `--no-cache` builds
   produce identical binaries for identical inputs.
-* **Emit modes:** `--emit=c|ir|header|proof|cfg|llvm` never read or write the
-  cache and create no build artifacts; none invokes a C compiler (`--emit=llvm`
-  renders the direct in-process LLVM IR and needs no clang/toolchain either).
+* **Emit modes:** `--emit=c|ir|header|proof|cfg|llvm|obj|asm` never read or
+  write the cache and create no build artifacts; none invokes a C compiler
+  (`c`/`ir`/`header`/`proof`/`cfg` need no toolchain, `llvm` renders the
+  direct in-process LLVM IR with no clang/toolchain, and `obj`/`asm` are
+  produced in-process by the native emitter with no external tool).
 
 On success `lang build` prints nothing (unless `--emit`/`--json`) and exits 0.
 Host `cc`/link failure prints compiler diagnostics then
 `lang: error: C compiler failed`, exit 1, with no partial output installed.
+Direct native builds report `lang: error: native backend: ...`, missing
+linker (`lang: error: cannot execute native linker (ld)`), missing toolchain
+(`lang: error: cannot locate native linker toolchain (ld, crt objects, libc)`),
+or missing runtime (`lang: error: native backend requires prebuilt librt.a`)
+diagnostics and exit 1 without installing partial output.
 
 ## `lang check`
 
@@ -414,7 +432,7 @@ bad regex, and `--json` with `--emit`.
 ## Streams, diagnostics, and environment
 
 * Diagnostics, trap reports, human lint findings, usage errors, and `-v`
-  timings go to stderr. Program output, `--emit=ir|c|header|proof|cfg`, `version`/`--help`,
+  timings go to stderr. Program output, `--emit=ir|c|header|proof|cfg|obj|asm`, `version`/`--help`,
   successful JSON results/diagnostics, package/tool JSON, and `--json`
   outputs go to stdout.
 * Human compile diagnostic format: `<path>:<line>:<col>: error[E####]:

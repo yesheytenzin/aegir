@@ -7,8 +7,10 @@ and [`docs/internals/trusted-core.md`](trusted-core.md).
 ## Assets
 
 1. **User machine and processes** — the compiler parses untrusted `.agr`
-   files, `lang.toml`/`lang.lock`, vendor trees, and LSP buffers, and may
-   invoke a host C compiler for native builds.
+   files, `lang.toml`/`lang.lock`, vendor trees, and LSP buffers; the default
+   C/LLVM tiers invoke a host C compiler for native builds, while
+   `--backend=native` emits machine code in-process and invokes only the system
+   linker (`ld`, explicit argv, no shell) with no C compiler.
 2. **Compiler correctness** — silent miscompilation, accepting invalid
    bytecode, formatting/lint fixes that alter semantics, or LSP/editor actions
    that corrupt files are security bugs.

@@ -204,6 +204,22 @@ AEGIR_RT_NORETURN void rt_trap(RtTrap trap) {
     rt_trap_detail(trap, NULL);
 }
 
+void rt_native_frame_enter(const char *func, const char *file) {
+    rt_frame_enter(func, file);
+}
+
+void rt_native_frame_leave(void) {
+    rt_frame_leave();
+}
+
+void rt_native_set_loc(uint32_t line, uint32_t col) {
+    rt_set_loc(line, col);
+}
+
+bool rt_exc_pending_any(void) {
+    return rt_exc_pending();
+}
+
 static void rt_write_or_trap(const char *data, size_t len) {
     if (len > 0 && !rt_write_stdout(data, len)) {
         rt_trap_detail(RT_TRAP_R0000, "stdout write failed");

@@ -102,18 +102,54 @@ waivers).
 ## Machine-level conventions
 
 Generated C is pure C11 with no GNU extensions required. Aegir `main` returns
-`i32`; the runtime `main` wrapper returns `(int)(value & 0xFF)`. Evaluation is
+`i32`; the runtime `main` wrapper returns `(int)(value & 0xFF)`. The direct
+native backend emits the same wrapper in machine code (calling
+`rt_set_program_args`, hidden `__ag_init`/`__ag_fini`, checking pending
+exceptions, and returning `value & 0xFF`). Evaluation is
 strict left-to-right; short-circuit `&&`/`||` preserve side effects. Arrays
 store elements inline; indexing computes `base + index * sizeof(T)` with a
 bounds check. Struct copies are by-value C assignment; move-only values are
 never copied by generated code. Trap paths flush stdout and write stderr
 unbuffered before exiting 101.
 
+## Direct native backend ABI (x86-64 Linux)
+
+`--backend=native` emits SysV AMD64 ABI machine code directly from the
+verified bytecode module and links with system `ld`, the system CRT objects
+(`crt1.o`/`Scrt1.o`, `crti.o`, `crtn.o`), the dynamic linker, `libc`, and
+optional `libpthread`, without invoking a C compiler or LLVM. Parameter and
+return classification follows the C ABI for every Aegir value: scalar
+`bool`/integers/pointers/references/handles use INTEGER registers, `f32`/`f64`
+use SSE registers, `str`/slices use two INTEGER eightbytes, aggregates up to
+16 bytes classify each eightbyte as INTEGER/SSE (INTEGER wins on merge), and
+aggregates larger than 16 bytes use hidden `sret` pointers. This preserves
+interop with `extern "C"` declarations, `@repr(c)` exported structs/functions,
+and linked host objects (`--link`). Recursive aggregate values are
+pointer-sized boxed handles as in the C layout above; globals use `.data` for
+static scalar initializers and `.bss` for runtime-initialized values.
+
+The runtime ABI version stays 6. Additive out-of-line wrappers exist for the
+direct emitter (the C emitter inlines the header helpers):
+`rt_native_frame_enter(func, file)`, `rt_native_frame_leave()`,
+`rt_native_set_loc(line, col)` (equivalent to `rt_frame_enter`/`leave`/
+`rt_set_loc`), and `rt_exc_pending_any()` (returns the per-thread pending
+exception flag). Native objects also provide a weak hidden `__dso_handle`
+symbol so `libc_nonshared.a`'s `atexit` resolves without `crtbegin.o` from a C
+compiler toolchain. Emitted trap/contract/overflow/bounds/division behavior
+uses the same `rt_trap` codes and exact runtime trap messages as the C backend;
+checked arithmetic is emitted inline with overflow/division guards and calls
+the shared `rt_*` string/format/buffer/channel/mutex/atomic/point/global
+helpers and concurrency entry points. `--emit=obj` emits the deterministic
+ELF64 relocatable object; `--emit=asm` emits its deterministic
+section/symbol/relocation listing.
+
 ## Unresolved/deferred
 
 Pointers/strings/callbacks in FFI, C calling back into Aegir, ownership
-transfer across FFI, and custom calling conventions remain deferred
-(`spec/00-overview.md` §00.6). Language-level slice views (`&[T]`/`&mut [T]`)
+transfer across FFI, custom calling conventions, ARM64 direct code generation,
+and direct bytecode→LLVM IR lowering remain deferred
+(`spec/00-overview.md` §00.6). Direct x86-64 codegen is accepted; the default
+C backend remains the portability/DWARF/debugger path. Language-level slice views (`&[T]`/`&mut [T]`)
 and raw pointers (`*T`/`*mut T`) are in-language values only (ABI 6 layout
 above, 16-byte `ag_slice` and 8-byte pointer); marshalling pointer/slice/string
 values or callbacks across `extern "C"`/exported signatures remains deferred

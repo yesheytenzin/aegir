@@ -16,17 +16,25 @@ behind the same verified IR; none is required or invoked on the default path.
 | LLVM IR preview (`--emit=llvm`) | accepted, opt-in inspection | print deterministic textual LLVM IR lowered directly from the verified `BcModule` in-process; no C intermediate and no clang/`$LLVM_CC`/`$CC` invocation | lowest (no toolchain) |
 | Optional LTO (`--lto`) | accepted, opt-in, off by default | pass `-flto` for compile+link; package builds partition dependency/root modules into separate per-module compilation units (C or direct LLVM IR) and link them with full LTO bitcode/objects | higher link/compile cost |
 | Optional C PGO (`--pgo-generate=<dir>`, `--pgo-use=<dir>`) | accepted, opt-in, off by default, C backend only | GCC-style instrumentation/profile-use flags with isolated profile directories | higher compile/run cost |
-| Direct x86-64/ARM64 backend | deferred | only if startup/compile-speed/self-hosting targets require bypassing the host C compiler | highest |
+| Direct x86-64 Linux machine-code backend (`--backend=native`) | **accepted, opt-in** | emit baseline x86-64 SSE2/SysV machine code + deterministic ELF64 object directly from verified bytecode; link with system `ld`/crt/libc, no C compiler or LLVM | in-process object emission (fast); no host C compiler required |
+| Direct native preview (`--emit=obj`, `--emit=asm`) | **accepted, opt-in inspection** | deterministic ELF64 object / textual section-symbol-relocation listing produced in-process by the native emitter | no external tool |
+| Direct ARM64 backend | deferred | ARM64 Linux machine code; non-x86-64 hosts report an explicit unsupported-host error | highest |
 
 `--backend=c` (the default) is the only backend used by `make gate`/CI
-without optional toolchains. The LLVM tier lowers the verified `BcModule`
+without optional toolchains (the gate also exercises the direct x86-64
+`--backend=native` tests on x86-64 hosts without requiring LLVM or a host C
+compiler for that backend). The LLVM tier lowers the verified `BcModule`
 directly to textual LLVM IR in C (`src/codegen/llvm.c`) without an
 intermediate C translation unit: every accepted bytecode operation, runtime
 ABI call, trap/contract/exception path, global/drop/slice/pointer/concurrency
 construct, builtin, extern/export symbol, DWARF line metadata, and
 `--trap-frames` source location is emitted deterministically. `--emit=llvm`
 uses only that in-process lowering (no clang/cc); `--backend=llvm` compiles
-the emitted `.ll` with clang/`$LLVM_CC` (and links with `librt.a`). Every tier
+the emitted `.ll` with clang/`$LLVM_CC` (and links with `librt.a`). The direct
+x86-64 backend consumes the same verified/optimized `BcModule`, preserves
+checks/traps/contracts/frames and runtime ABI calls, and invokes no C
+compiler/LLVM; `CC=/bin/false` and a C-compiler-free `PATH` work (system
+`ld`/crt/libc discovery is used). Every tier
 consumes the same verified `BcModule`/optimizer result, preserves checked
 helpers/traps for unproven operations, and keeps the C emitter buildable and
 tested without LLVM.
@@ -48,24 +56,35 @@ Any non-default backend or toolchain tier must:
 
 ## CLI and diagnostics
 
-* `--backend=c|llvm` (default `c`, also accepted as `--backend <name>`):
+* `--backend=c|llvm|native` (default `c`, also accepted as `--backend <name>`):
   `llvm` lowers the verified bytecode directly to LLVM IR in-process and
   selects `clang`/`$LLVM_CC` only to compile that `.ll` unit and link the
-  executable; `$CC` is never invoked. Unknown names are usage errors (exit 2),
-  and a missing LLVM compiler is an exit-1 compile error, not a silent
-  fallback. `--emit=c|ir|header|proof` remains backend-independent.
+  executable; `$CC` is never invoked. `native` selects the direct x86-64 Linux
+  machine-code emitter and system-`ld` linking with no C compiler invocation
+  (rejects `--lto`/`--pgo-*`, exit 2); unknown names are usage errors (exit 2).
+  `--emit=c|ir|header|proof|cfg` remains backend-independent; `--emit=obj|asm`
+  are produced in-process by the native emitter without any external tool and
+  must not combine with `-o`/`--json`. A missing compiler/linker/toolchain/
+  runtime (`librt.a`) is an exit-1 compile error, not a silent fallback;
+  non-x86-64 Linux hosts report
+  `native machine-code backend requires an x86-64 Linux host`.
 * `--emit=llvm` prints deterministic textual LLVM IR to stdout directly from
   the verified bytecode; no C emitter clang phase is used, and it never
   invokes `$CC`, `clang`, or `$LLVM_CC`, never creates output files/build
   artifacts, and rejects `-o`/`--json` (exit 2). `CC=/bin/false` and missing
   `LLVM_CC`/clang have no effect on it.
+* `--emit=obj` prints the deterministic ELF64 x86-64 relocatable object
+  (`emit_native_object`) to stdout; `--emit=asm` prints a deterministic
+  textual `.text`/`.symbols`/`.relocations` listing. Both are in-process
+  (never invoke `cc`, `clang`, `as`, or `ld`), reject `-o`/`--json` (exit 2),
+  and never read/write the build cache.
 * `--lto` adds `-flto` to both compile and link for the C or LLVM tier. In
   package builds it partitions the verified module into deterministic
   per-module compilation units (source-map ownership; entry unit owns `main`
   and globals; other units declare cross-module definitions/spawn trampolines
   external), compiles each unit with `-flto` (C or direct LLVM IR), and links
   all units with full LTO bitcode/objects. `--lto` cannot combine with any
-  `--emit` mode (usage error).
+  `--emit` mode or `--backend=native` (usage error).
 * `--pgo-generate <dir>` / `--pgo-generate=<dir>` adds
   `-fprofile-generate=<abs-dir>`, `-fprofile-prefix-path=<tmpdir>` on compile
   and link; the directory must already exist. Generated binaries write the
@@ -74,7 +93,7 @@ Any non-default backend or toolchain tier must:
   containing `gen.gcda` and adds `-fprofile-use=<abs-dir>`,
   `-fprofile-prefix-path=<tmpdir>`, and `-fprofile-correction` on compile.
   `--pgo-generate`/`--pgo-use` cannot be combined with each other, any
-  `--emit` mode, or `--backend=llvm` (usage errors, exit 2).
+  `--emit` mode, or `--backend=llvm`/`--backend=native` (usage errors, exit 2).
 * Flag parse/validation errors exit 2 with `lang: error: ...` on stderr;
   missing toolchains/compiler/link failures exit 1. Emitted stdout and
   generated artifacts remain deterministic.
@@ -88,10 +107,14 @@ Any non-default backend or toolchain tier must:
   `--pgo-use`'s `gen.gcda`; package executable cache keys likewise include
   backend/LTO/PGO paths and the profile digest (root/dependency source and
   interface hashes keep cross-package LTO cache keys deterministic and
-  invalidation-correct). Optional-tier builds never collide with default
-  cached objects or executables. Direct LLVM IR text is a pure function of the
-  verified module, options, and source path; repeated `--emit=llvm` runs are
-  byte-identical and never touch caches.
+  invalidation-correct). `--backend=native` keys use a fixed
+  `aegir-native-backend-v1` identity instead of invoking `$CC`, store
+  deterministic ELF64 objects, and link fresh with system `ld`; cached native
+  objects are staged as `gen.o` before linking so fresh and cache-hit
+  executables are byte-identical. Optional-tier builds never collide with
+  default cached objects or executables. Direct LLVM IR text is a pure
+  function of the verified module, options, and source path; repeated
+  `--emit=llvm` runs are byte-identical and never touch caches.
 * LTO/PGO artifacts omit DWARF (`-g0`), pass `-frandom-seed=aegir-build`, and
   apply a relative temporary-directory `-fdebug-prefix-map`; this prevents GCC
   producer/gcov stamps and LTO link-time paths from causing nondeterministic
@@ -116,10 +139,18 @@ Any non-default backend or toolchain tier must:
 
 ## Remaining gaps
 
-Direct x86-64/ARM64 machine-code generation, richer LLVM-native profile
+Direct ARM64 machine code generation, richer LLVM-native profile
 formats (`-fprofile-instr-generate`/sample profiles), and whole-language
-self-hosting/host-compiler removal remain deferred. Optional LTO/PGO builds
-omit DWARF line tables (`-g0`); `--backend=llvm` default builds include
-DWARF line metadata for `.agr` source mapping. `--backend=llvm` and
-`--pgo-*`/`--lto` are `lang build` flags only; `lang run` keeps its documented
-option surface.
+self-hosting/full host-compiler retirement remain deferred. The direct x86-64
+backend emits no DWARF line tables (trap frames/locations are exact with
+`--trap-frames`/`-O0`), so debugger-attached sessions and `-g` workflows
+should use the default C or direct-LLVM tier; optional LTO/PGO builds also
+omit DWARF (`-g0`); `--backend=llvm` default builds include DWARF line
+metadata for `.agr` source mapping. Full host-C-compiler retirement remains
+deferred for the default C backend, stage0 source build, and stage2
+bootstrap C compile (`spec/bootstrap.md` §19.5–§19.6); `--backend=native` and
+the stage0→stage1 bootstrap build need no C compiler. `--backend=llvm`/
+`--backend=native` and `--pgo-*`/`--lto` are `lang build` flags only;
+`lang run` keeps its documented option surface and accepts
+`--backend=c|llvm|native` with `--release` (`lang run --release` otherwise
+uses the default C backend).

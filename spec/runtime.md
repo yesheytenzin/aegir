@@ -42,6 +42,34 @@ artifacts), then:
 6. **Atomically install** the executable (compile to a temporary output name,
    then rename).
 
+`--backend=native` replaces steps 4–5 with a direct backend that consumes the
+same verified/optimized `BcModule` and emits a real ELF64 x86-64 relocatable
+object (`emit_native_object` in `src/codegen/emit_native.c`; deterministic
+assembler/ELF writer in `src/codegen/native_x64.c`). Lowering emits baseline
+x86-64 (SSE2, SysV AMD64 ABI) machine code for every accepted bytecode v9
+opcode and runtime ABI call: checked/unchecked integer arithmetic and
+overflow/division traps, floats with canonical NaN/division semantics, casts,
+struct/enum/array layout and field/payload access, recursive aggregate boxes,
+strings/interpolation/formatting, slices/pointers, globals/drop, contracts,
+typed exceptions (`rt_exc_*`), spawn trampolines/tasks, channel/mutex/atomic
+payload helpers, select/scope opcodes, trap-frame tracking
+(`rt_native_frame_enter`/`leave`/`set_loc` with source line/column), and
+`extern "C"`/export symbols. The driver locates `librt.a` (prebuilt required;
+a missing library is an exit-1 error) and links the object with the system
+`ld` discovered from `PATH`/fallbacks plus CRT object, dynamic-linker, and
+libc/libpthread discovery; `ld` is invoked with explicit argv and no shell.
+Neither codegen nor linking invokes a C compiler (`cc`/`gcc`/`clang`) or
+LLVM; `CC=$...` and `LLVM_CC` are ignored, `--lto`/`--pgo-*` are rejected for
+`--backend=native` (exit 2), and `--link` object/library inputs are passed to
+`ld`. Native objects are deterministic (fixed symbol/section ordering, no
+timestamps/paths, `--build-id=none`, stable input object basename); the
+direct backend also runs under `-O0`/`-O1`/`-O2`/`-O3` (selecting the same
+verified IR optimizer) and `--trap-frames` parity. The direct backend requires
+an x86-64 Linux host; other hosts report a clear exit-1 diagnostic
+(`native machine-code backend requires an x86-64 Linux host`). Missing
+linker/toolchain/library diagnostics are exit 1 and never fall back to a C
+compiler.
+
 The default output path is `build/<config>/<stem>` (`config` is `debug` for
 `-O0`, otherwise `release`); `-o <path>` overrides it. `--emit=c` prints the
 generated C to stdout, `--emit=ir` prints the stable textual IR disassembly,
@@ -53,15 +81,20 @@ lowered directly from the verified `BcModule` by the in-process C emitter
 (`src/codegen/llvm.c`); it covers all bytecode operations, runtime ABI calls,
 traps/contracts/exceptions, globals/drop, slices/pointers, concurrency,
 builtins, extern/export symbols, DWARF line metadata, and `--trap-frames`
-source locations, and never invokes `$CC`, `clang`, or `$LLVM_CC`. None of the
-`--emit` modes invokes the C compiler/linker `cc` to produce a program.
-`--backend=c` selects the default deterministic C emitter + host `cc` path;
-optional `--backend=llvm` lowers the same verified `BcModule`/optimizer result
-directly to textual LLVM IR and compiles/links that IR with `clang` (or
-`$LLVM_CC`; `llc`/LTO toolchain use is supported), and is never the default;
-`$CC` is not invoked by `--backend=llvm`. Unknown backend names/modes and
-`--emit=llvm` with `-o`/`--json` are usage errors (exit 2); a missing LLVM
-compiler is a compile error (exit 1).
+source locations, and never invokes `$CC`, `clang`, or `$LLVM_CC`. `--emit=obj`
+writes the deterministic ELF64 native object to stdout, and `--emit=asm`
+writes the deterministic native section/symbol/relocation listing to stdout;
+both are produced in-process by the native emitter and never invoke `cc`,
+`clang`, `as`, or `ld`. None of the `--emit` modes invokes the C
+compiler/linker `cc` to produce a program. `--backend=c` selects the default
+deterministic C emitter + host `cc` path; optional `--backend=llvm` lowers
+the same verified `BcModule`/optimizer result directly to textual LLVM IR and
+compiles/links that IR with `clang` (or `$LLVM_CC`; `llc`/LTO toolchain use
+is supported), and is never the default; `$CC` is not invoked by
+`--backend=llvm`. `--backend=native` selects the direct x86-64 machine-code
+backend above. Unknown backend names/modes and `--emit=*` with `-o`/`--json`
+are usage errors (exit 2); a missing LLVM compiler or native linker is a
+compile error (exit 1).
 `--lto` is off by default and adds host `-flto` to compile and link for
 `--backend=c` or `--backend=llvm`. In package builds, `--lto` partitions the
 verified module into deterministic per-module compilation units (entry unit
@@ -74,18 +107,25 @@ remain deterministic. `--pgo-generate <dir>` (compile/link with
 `-fprofile-use=<dir> -fprofile-prefix-path=<tmpdir> -fprofile-correction`)
 are opt-in C-backend-only flags requiring an existing directory (`--pgo-use`
 requires the generated `<dir>/gen.gcda` profile and rejects `--backend=llvm`,
-conflicting PGO modes, and all `--emit` modes with exit 2). Optional LTO/PGO
-builds omit DWARF (`-g0`), pass `-frandom-seed=aegir-build` and a relative
-`-fdebug-prefix-map` for the temporary directory so repeated and cache-hit
-builds are byte-identical; default builds keep `-g`. The single-file and
+`--backend=native`, conflicting PGO modes, and all `--emit` modes with exit
+2). Optional LTO/PGO builds omit DWARF (`-g0`), pass
+`-frandom-seed=aegir-build` and a relative `-fdebug-prefix-map` for the
+temporary directory so repeated and cache-hit builds are byte-identical;
+default builds keep `-g`. The single-file and
 package executable cache keys include backend, LTO, PGO directory paths, and
 the SHA-256 of the `--pgo-use` profile, so optional-tier artifacts never
-collide with default builds. `--link` may be repeated up to 16 times.
+collide with default builds; the native backend key uses a fixed backend
+identity instead of invoking `$CC --version`, and cached native objects are
+staged under the stable basename `gen.o` before linking so fresh and cached
+native executables are byte-identical. `--link` may be repeated up to 16
+times.
 
 `lang run <file.agr>` executes the verified bytecode on the dev VM;
 `lang run --release <file.agr>` builds through the native pipeline into a
-temporary directory, runs the resulting executable, forwards its exit status,
-and removes temporary files. Native and VM/ref observables (stdout bytes,
+temporary directory (default C backend; optional `--backend=c|llvm|native`
+requires `--release`, with `native` using the direct machine-code path),
+runs the resulting executable, forwards its exit status, and removes
+temporary files. Native and VM/ref observables (stdout bytes,
 stderr bytes, exit code) MUST agree for every conformance program; observance
 of `R0005` is the documented VM limitation for `extern` calls.
 
@@ -461,11 +501,14 @@ optimization. Backend tiering is opt-in and documented in
 `docs/internals/backend-tiering.md`: `--backend=llvm` lowers the verified
 bytecode directly to LLVM IR and compiles/links that IR with clang, `--emit=llvm`
 renders that deterministic IR in-process without a C intermediate/toolchain,
-and `--lto` (including cross-package/module multi-unit package LTO)/
+`--lto` (including cross-package/module multi-unit package LTO)/
 `--pgo-generate`/`--pgo-use` map to host compiler/toolchain flags with
-isolated cache keys. None of these tiers changes the default C path or
-bypasses the verifier; a direct x86-64/ARM64 machine-code backend remains
-deferred.
+isolated cache keys, and `--backend=native` emits direct x86-64 Linux
+machine code and deterministic ELF64 objects linked with system `ld` (no C
+compiler; `--emit=obj`/`--emit=asm` previews) while rejecting
+`--lto`/`--pgo-*`. None of these tiers changes the default C path or bypasses
+the verifier; ARM64 direct machine-code codegen remains deferred (unsupported
+hosts return an explicit diagnostic).
 
 ## §12.4 Runtime (`librt`) ABI and memory layout
 
@@ -484,8 +527,14 @@ its tagged value representation), ordered atomics map to C11
 `__atomic_*`/fence, the select runtime uses a global generation/condition
 with a per-program atomic fairness cursor, and task workers are pthreads with
 lazy creation. Runtime objects (including detached shared VM aggregate boxes)
-stay live until process exit.
-
+stay live until process exit. Additive out-of-line wrappers
+`rt_native_frame_enter(func, file)`, `rt_native_frame_leave()`,
+`rt_native_set_loc(line, col)`, and `rt_exc_pending_any()` support the direct
+machine-code backend's frame/exception lowering without bumping ABI 6 (the C
+emitter continues to inline the header helpers). Direct native objects use
+SysV AMD64 value classification for all scalar/aggregate/`str`/slice/pointer
+types, hidden `sret` pointers for aggregates >16 bytes, and a weak hidden
+`__dso_handle` so `ld` can resolve `libc_nonshared.a` without `crtbegin.o`.
 
 The runtime is a compiler-independent C11 library (`src/runtime/rt.c`,
 installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 6`):
@@ -667,9 +716,14 @@ data is emitted as byte arrays, never as unescaped C literals, so arbitrary
 string bytes cannot inject C code. Identifiers are mangled as `ag_fn_<index>`,
 `ag_ty_<index>`, `ag_l<slot>`, and field `f<index>`, preventing collisions
 with C keywords/runtime symbols; only `extern` names are emitted verbatim per
-the trusted FFI contract. Temporary build directories use `mkdtemp`; outputs
-are installed with atomic rename and removed on failure. Source/temp inputs
-remain bounded by §01.9 limits.
+the trusted FFI contract. The direct native backend is likewise a pure
+function of the verified module/options: fixed instruction encodings, section
+and symbol ordering, local `ag_fn_<index>`/`ag_strtab_<index>` names, no
+timestamps/absolute temp paths, `--build-id=none`, and a stable staged object
+basename produce byte-identical objects, assembly listings, fresh/cached
+executables; it never uses a shell or external assembler/compiler. Temporary
+build directories use `mkdtemp`; outputs are installed with atomic rename and
+removed on failure. Source/temp inputs remain bounded by §01.9 limits.
 
 ## §12.6 Verification gates
 
@@ -705,7 +759,15 @@ remain bounded by §01.9 limits.
   diagnostics and deterministic outputs, cached backend/LTO/PGO invalidation,
   and the benchmark corpus validator; `tests/tools/run_pkg_lto_tests.py` covers
   cross-package/module multi-unit LTO builds, symbols, globals/drop/spawn,
-  deterministic binaries, and package cache isolation/invalidation.
+  deterministic binaries, and package cache isolation/invalidation. It also
+  runs `tests/tools/run_native_backend_tests.sh`, which exercises
+  `--backend=native` with `CC=/bin/false` and a compiler-free `PATH`, logging
+  fake `cc`/`gcc`/`clang` wrappers to prove no C compiler is invoked,
+  `--emit=obj` ELF64/readelf and `--emit=asm` determinism, fresh/cache-hit
+  executable determinism, full conformance parity via
+  `tests/run-tests.sh --native --backend native`, FFI/export symbol linking,
+  package builds, and linker/librt/conflict diagnostics. The same script runs
+  the conformance smoke test `tests/conformance/runtime/native_backend_features.agr`.
 * `make verify` runs `lang verify` over the contract conformance corpus; CI
   runs verify in debug and release configurations.
 * `make fuzz` builds libFuzzer targets (`tests/fuzz`) for lexer, parser,
@@ -731,6 +793,12 @@ remain bounded by §01.9 limits.
 Bytecode v9 instructions carry source line/column spans from lowering through
 verification, optimization, the VM, and the native emitter.
 
+* **Direct native backend:** emits no DWARF line tables; when trap-frame
+  tracking is enabled (`-O0` or `--trap-frames`) it records the same source
+  path, function names, and per-instruction line/column via
+  `rt_native_frame_enter`/`rt_native_set_loc`/`rt_native_frame_leave` so trap
+  reports match VM/C frames exactly. Debugger source breakpoints remain a C
+  backend (`-g`) feature; use the default `--backend=c` for gdb/lldb sessions.
 * **C emitter:** emits `#line <line> "<source-path>"` directives before
   generated statements whenever the source line changes; when trap-frame
   tracking is enabled (`-O0` default or `--trap-frames`), each potentially

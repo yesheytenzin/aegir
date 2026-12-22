@@ -74,7 +74,7 @@ LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 
 .DELETE_ON_ERROR:
 .PHONY: all debug release asan tsan run test test-vm test-native unit spec-check \
-	fuzz property mutation mutation-full golden-check optimizer-test test-ffi bench bench-report bench-strict tsan-test clean distclean help \
+	fuzz property mutation mutation-full golden-check optimizer-test test-ffi bench bench-report bench-strict tsan-test clean distclean help native-backend-test \
 	verify security debug-test gate ci-local release-dry-run tools-test lsp-test docs-test \
 	stage0 stage1 stage2 fixpoint bootstrap selfhost-test stage0-update-pin \
 	compat-test fix-test agent-test onboarding-test lint-check platform-test release-test
@@ -210,6 +210,9 @@ release-test: ## Run reproducible release, SBOM/provenance, signing, and tamper 
 unit: $(UNIT_BIN) ## Build and run host-side unit tests
 	"$(UNIT_BIN)"
 
+native-backend-test: $(BIN) $(LIBRT) ## Run direct machine-code backend tests
+	tests/tools/run_native_backend_tests.sh "$(BIN)"
+
 # libFuzzer targets (clang -fsanitize=fuzzer,address,undefined).
 FUZZ_CC ?= clang
 FUZZ_DIR := build/fuzz
@@ -275,8 +278,10 @@ $(OBJDIR)/tests/security/%.o: tests/security/%.c
 	$(COMPILE) "$<" -o "$@"
 
 # Self-hosting bootstrap lane. stage0 = host compiler from src/, stage1 = host
-# compiles bootstrap/, stage2 = stage1 compiles bootstrap/ -> C -> cc, fixpoint
+# compiles bootstrap/ through the direct native backend (--backend=native, no
+# C compiler), stage2 = stage1 compiles bootstrap/ -> C -> cc, fixpoint
 # verifies stage1==stage2==stage3 C emission and stage2==stage3 binaries.
+# BOOT_BACKEND=c selects the legacy host-C stage1 build.
 BOOT_CONFIG ?= release
 BOOTDIR := build/$(BOOT_CONFIG)
 

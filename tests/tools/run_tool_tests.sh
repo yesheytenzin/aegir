@@ -1428,8 +1428,8 @@ if "$PYTHON" tools/reference/refinterp.py run "$TMP/pubfmt.agr" > "$TMP/pub_ref.
 
 # ---------------- optional backend tiers, LTO/PGO flags, diagnostics ----
 BACKEND_SRC="$ROOT/examples/tour/hello.agr"
-check_rc backend-unknown 2 "$LANG_BIN" build --backend=native "$BACKEND_SRC"
-check_rc backend-unknown-space 2 "$LANG_BIN" build --backend native "$BACKEND_SRC"
+check_rc backend-unknown 2 "$LANG_BIN" build --backend=wasm "$BACKEND_SRC"
+check_rc backend-unknown-space 2 "$LANG_BIN" build --backend wasm "$BACKEND_SRC"
 check_rc backend-missing 2 "$LANG_BIN" build --backend
 check_rc emit-unknown 2 "$LANG_BIN" build --emit=wasm "$BACKEND_SRC"
 check_rc emit-unknown-space 2 "$LANG_BIN" build --emit wasm "$BACKEND_SRC"
@@ -1590,6 +1590,11 @@ if "$PYTHON" tests/tools/run_native_cache_tests.py "$LANG_BIN" > "$TMP/native_ca
     pass native-cache-suite
 else
     fail native-cache-suite; cat "$TMP/native_cache.log"
+fi
+if tests/tools/run_native_backend_tests.sh "$LANG_BIN" > "$TMP/native_backend.log" 2>&1; then
+    pass native-backend-suite
+else
+    fail native-backend-suite; cat "$TMP/native_backend.log"
 fi
 if "$PYTHON" tests/tools/run_pkg_cache_tests.py "$LANG_BIN" > "$TMP/pkg.log" 2>&1; then
     pass package-cache-suite

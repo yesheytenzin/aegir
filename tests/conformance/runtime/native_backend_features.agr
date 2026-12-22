@@ -1,0 +1,76 @@
+// test: native backend feature smoke: globals, contracts, slices, structs/drop,
+// enums/match, exceptions, strings/interpolation, floats, and concurrency.
+// expect: 10
+// expect: 10
+// expect: 10
+// expect: 2.5
+// expect: 42
+// expect: n=10
+// expect: 5
+// expect: 9
+// expect: 1
+// expect: drop 1 2
+// expect: drop 5 5
+struct Pair { i32 a; i32 b; }
+drop Pair {
+    print_str("drop "); print_i32(self.a); print_str(" "); print_i32(self.b); print_nl();
+}
+enum Kind { One(i64), Two(str), None }
+global counter: i32 = 7;
+global ratio: f64 = 1.25;
+i32 checked_add(i32 a, i32 b) requires b >= 0;
+{
+    return a + b;
+}
+i32 sum_slice(&[i32] s) {
+    i64 n = slice_len(s);
+    i64 i = 0;
+    i32 total = 0;
+    while (i < n) {
+        total += s[i];
+        i += 1;
+    }
+    return total;
+}
+void bump_pair(&mut Pair p) {
+    p.a = p.a + 1;
+}
+void worker(chan[i64] c) {
+    chan_send(c, 9);
+}
+i32 main() {
+    i32[4] arr = [1, 2, 3, 4];
+    print_i32(sum_slice(&arr)); print_nl();
+    Pair p = Pair { a: 4, b: 5 };
+    bump_pair(&mut p);
+    print_i32(p.a + p.b); print_nl();
+    counter = checked_add(counter, 3);
+    print_i32(counter); print_nl();
+    ratio = ratio * 2.0;
+    print_f64(ratio); print_nl();
+    Kind k = Kind::One(42);
+    match (k) {
+        Kind::One(v) => { print_i64(v); print_nl(); }
+        Kind::Two(t) => { print_str(t); print_nl(); }
+        Kind::None => { print_str(""); }
+    }
+    str msg = $"n={counter}";
+    print_str(msg); print_nl();
+    try {
+        throw Error::Code(5);
+    } catch (e) {
+        match (e) {
+            Error::Message(m) => { print_str(m); print_nl(); }
+            Error::Code(c) => { print_i64(c); print_nl(); }
+        }
+    }
+    chan[i64] c = chan_create[i64](1);
+    Thread t = spawn worker(c);
+    i64 got = 0;
+    chan_recv(c, &mut got);
+    join(t);
+    print_i64(got); print_nl();
+    Pair q = Pair { a: 1, b: 2 };
+    print_i32(q.a); print_nl();
+    return 0;
+}

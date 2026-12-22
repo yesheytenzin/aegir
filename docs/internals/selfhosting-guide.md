@@ -8,9 +8,10 @@ keeping spec, host, bootstrap, tests, and docs in lockstep.
 ## Rule: spec and tests first
 
 1. Add the feature to `spec/` (and grammar/features/diagnostics as needed) and
-   to the host C compiler with conformance tests; `make spec-check` and
-   `make test` must pass with the host compiler first. The host compiler and
-   reference interpreter are the semantic oracle.
+   to the host C compiler/native backends with conformance tests (including
+   `--backend=native` direct machine-code parity where relevant);
+   `make spec-check` and `make test` must pass with the host compiler first.
+   The host compiler and reference interpreter are the semantic oracle.
 2. Decide subset status:
    * **In subset:** update `spec/bootstrap.md` §19.1, implement in `bootstrap/`
      using only already-supported subset constructs (or extend the subset in a
@@ -21,7 +22,9 @@ keeping spec, host, bootstrap, tests, and docs in lockstep.
      the reason and migration/limitation in `spec/bootstrap.md` §19.6 and
      `docs/internals/bootstrap.md`, and ensure the self-hosted compiler rejects
      the construct cleanly (non-zero exit + diagnostic text).
-3. Run `make bootstrap selfhost-test` and `make gate`. A fixpoint diff is a
+3. Run `make bootstrap selfhost-test` and `make gate`. Stage1 is built by
+   stage0 with `--backend=native` (no host C compiler); stage2/fixpoint still
+   compile emitted C with the host `CC`. A fixpoint diff is a
    compiler/determinism bug: diagnose with `diff -u` on emitted C; never accept
    a new golden blindly.
 

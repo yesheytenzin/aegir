@@ -1,11 +1,11 @@
-lang - Aegir compiler, VM, native C/LLVM backends, and toolchain (M5)
+lang - Aegir compiler, VM, native C/LLVM/machine-code backends, and toolchain (M5)
 
 usage:
-  lang run <file.agr> [--release] [--json] [-v] [--locked]
-           [--offline] [--no-cache] [--features a,b] [-- args...]
-  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg|llvm]
+  lang run <file.agr> [--release] [--backend=c|llvm|native] [--json] [-v]
+           [--locked] [--offline] [--no-cache] [--features a,b] [-- args...]
+  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg|llvm|asm|obj]
              [-O0..-O3] [--release] [--trap-frames] [--no-check-elision]
-             [--backend=c|llvm] [--lto] [--pgo-generate <dir>]
+             [--backend=c|llvm|native] [--lto] [--pgo-generate <dir>]
              [--pgo-use <dir>] [--link <obj-or-lib>] [--json] [-v] [--locked]
              [--offline] [--no-cache] [--features a,b] [-j N]
   lang check [<file.agr>] [--json] [-v] [--locked] [--offline]
@@ -34,7 +34,7 @@ usage:
 commands:
   run      compile and execute an .agr file or package (VM by default;
            --release builds and runs the native C backend)
-  build    compile an .agr file or package to a native executable (C or direct LLVM IR)
+  build    compile an .agr file or package to a native executable (C, direct LLVM IR, or native machine code)
   check    parse and typecheck without lowering or executing
   verify   extract and discharge contract proof obligations
   fmt      format sources to the canonical style (--check/--stdin/--config)

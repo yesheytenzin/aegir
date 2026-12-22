@@ -142,12 +142,15 @@ site, C runtime primitive, FFI surface, or safety gate is added.
   SMT solver remain trusted/out of scope per [`trusted-core.md`](trusted-core.md).
 * Package-level interface descriptors, per-package IR artifacts, and
   monomorphization caching are implemented; default native code emission and
-  linking remain whole-program C, while opt-in direct verified-bytecode→LLVM IR
+  linking remain whole-program C, while the direct x86-64 Linux machine-code
+  backend (`--backend=native`, `--emit=obj|asm`; ELF64 in-process, system `ld`
+  link with no C compiler or shell), opt-in direct verified-bytecode→LLVM IR
   lowering (`--emit=llvm`/`--backend=llvm`), cross-package/module package LTO
   (`--lto` multi-unit C or LLVM IR compilation + full bitcode/object link), and
-  C PGO `--pgo-*` flags are isolated in cache keys. Direct machine-code
-  backends remain deferred. Cache/artifact hits are content-hash verified and
-  corrupt entries rebuild.
+  C PGO `--pgo-*` flags are isolated in cache keys. ARM64 direct machine-code
+  codegen remains deferred. Native subprocesses use explicit argv (`ld`, `cc`,
+  optional solver/bench tools), no shell. Cache/artifact hits are content-hash
+  verified and corrupt entries rebuild.
 
 ## Reporting
 
@@ -165,8 +168,10 @@ See [`SECURITY.md`](../../SECURITY.md) and
   into temp files with bounded reads and restores fds even on traps.
 * **Reviewed:** bootstrap `bootstrap/*.agr` uses only explicit fixed tables,
   bounds-checked `buf` slots, and bounded `fs_read_file`; parser/sema/codegen
-  reject unsupported input with non-zero exit and no emitted C. Stage builds
-  invoke `cc` via explicit argv; no network or shell interpolation.
+  reject unsupported input with non-zero exit and no emitted C. Stage1 uses
+  stage0 `build --backend=native` (direct ELF64 + system `ld`, no C compiler);
+  stage2/fixpoint compile emitted C with `cc` via explicit argv; no network or
+  shell interpolation.
 * **Reviewed (concurrency extension):** generic `chan[T]`/`mutex[T]`/
   `atomic[T]` payload storage is bounded by runtime element-size checks and
   caller-provided compile-time widths; select descriptors are TLS-bounded with
@@ -177,9 +182,11 @@ See [`SECURITY.md`](../../SECURITY.md) and
 * **Reviewed (allocator fast path):** the no-hook allocator path uses C11
   atomic counters without the runtime mutex; hook installation switches to the
   mutex-serialized hook path while preserving NULL/size/counter semantics.
-* **Open/deferred:** full-language self-hosting, direct machine-code native
-  backends (direct bytecode→LLVM IR lowering, opt-in clang/llc/LTO toolchain
-  use, cross-package/module package LTO, and C PGO flags are accepted), raw
+* **Open/deferred:** full-language self-hosting, full host C compiler
+  retirement (default C backend/stage0 source build/stage2 C compile), and
+  ARM64 direct codegen (x86-64 direct machine-code backend, direct
+  verified-bytecode→LLVM IR lowering, opt-in clang/llc/LTO toolchain use,
+  cross-package/module package LTO, and C LTO/PGO flags are accepted), raw
   pointer/string/callback/ownership-transfer
   FFI (language-level raw pointers and pointer arithmetic are restricted to
   `unchecked` in-language operations), non-Copy generic collections,

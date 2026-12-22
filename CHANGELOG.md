@@ -67,10 +67,44 @@ All notable changes to Aegir are documented here. Versions use
     `tests/tools/run_pkg_lto_tests.py`; default package builds remain
     single-unit deterministic C. Spec/budget/feature/doc updates add
     `backend.direct_llvm`/`backend.cross_package_lto`, narrow
-    `deferred.self_hosting` to self-hosting/host-removal/direct machine-code
-    backends, and add LLVM IR/package LTO tests/goldens. The stage0 source pin
-    is refreshed.
+    `deferred.self_hosting` to full-language self-hosting, full host C
+    compiler retirement, and ARM64 direct codegen, and add LLVM IR/package LTO
+    tests/goldens. The stage0 source pin is refreshed.
 
+- Direct machine-code native backend and host-C-compiler removal slice
+  (`backend.native_machine`, `tooling.native_emit`): added a real direct
+  backend (`--backend=native`) that lowers verified bytecode v9 to baseline
+  x86-64 SSE2/SysV machine code and deterministic ELF64 relocatable objects
+  in-process (`src/codegen/emit_native.c`, `src/codegen/native_x64.c`) without
+  invoking a C compiler, assembler, or LLVM. It covers every accepted opcode
+  and runtime ABI path: checked/unchecked arithmetic and overflow/division
+  traps, floats (canonical NaN/division), casts, strings/interpolation/format
+  specifiers, structs/enums/arrays/recursive boxes, slices/pointers, globals
+  and drop cleanup, contracts, typed exceptions, concurrency (spawn
+  trampolines/tasks, channels/mutex/atomics payloads, select/scope/async),
+  builtins, trap frames/locations, and extern/export symbols with SysV ABI
+  classification. Linking uses system `ld` plus CRT/dynamic-linker/libc/
+  libpthread discovery (explicit argv, `--build-id=none`, stable `gen.o`
+  staging) and never a C compiler: `CC=/bin/false` and a compiler-free `PATH`
+  work, fake `cc`/`gcc`/`clang` wrappers are never invoked, and missing
+  `ld`/CRT/libc/`librt.a` or non-x86-64 Linux hosts report clear exit-1
+  diagnostics. Added deterministic `--emit=obj` (ELF64 object) and
+  `--emit=asm` (section/symbol/relocation listing), backend-aware cache keys
+  without `$CC --version`, additive runtime helpers
+  (`rt_native_frame_enter`/`leave`/`set_loc`, `rt_exc_pending_any`; ABI 6
+  unchanged), and stage0→stage1 bootstrap builds via `--backend=native`
+  (`BOOT_BACKEND=c` retains the legacy path). Updated CLI/spec/docs/features/
+  budgets/complexity/RFC/CHANGELOG/README and added
+  `tests/tools/run_native_backend_tests.sh` (full native conformance parity,
+  determinism, ELF/no-CC/PATH/FFI/export/package/error checks),
+  `tests/conformance/runtime/native_backend_features.agr`, `tests/run-tests.sh
+  --backend`, and `make native-backend-test`. Remaining limits: ARM64 direct
+  codegen, full-language self-hosting, and full host-C-compiler retirement
+  (default C backend, stage0 source build from `src/`, and stage2/fixpoint
+  compile of bootstrap-emitted C still require a host C compiler) remain
+  deferred (direct bytecode→LLVM IR lowering and cross-package LTO are
+  accepted in the preceding entry); the default backend remains deterministic
+  C11. Refreshed `bootstrap/stage0/SOURCES.sha256`.
 - Reference storage in aggregates (`memory.reference_storage`): references
   (`&T`/`&mut T`) may now be stored in struct fields, enum payloads, fixed
   reference arrays (`&T[N]`/`&mut T[N]`, lexed as an array of N references and

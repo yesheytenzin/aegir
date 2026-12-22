@@ -1,9 +1,11 @@
 # Bootstrap and self-hosting (M5)
 
 M5 ships a real self-hosting **subset** compiler written in Aegir under
-[`bootstrap/`](../../bootstrap/main.agr). It is compiled first by the host C
-compiler (`stage0`), then by itself (`stage1`, `stage2`, `stage3`), and proves
-fixpoint equality. The normative subset and acceptance scope are in
+[`bootstrap/`](../../bootstrap/main.agr). It is compiled first by the stage0
+host compiler (`src/`, itself built with the host C compiler) using the direct
+machine-code backend (`--backend=native`, no C compiler for the build/link),
+then by itself (`stage1`, `stage2`, `stage3`), and proves fixpoint equality.
+The normative subset and acceptance scope are in
 [`spec/bootstrap.md`](../../spec/bootstrap.md) §19.
 
 ## Stage graph
@@ -23,9 +25,10 @@ bootstrap/stage0/README.md pin/upgrade policy
 
 build/<config>/            isolated lanes (default BOOT_CONFIG=release)
   stage0/lang              host compiler copied after pin verification
-  stage1/langc             stage0 compiles bootstrap/ via host C backend
+  stage1/langc             stage0 compiles bootstrap/ via --backend=native
+                           (direct x86-64 ELF64 + system ld; no host C compiler)
   stage2/bootstrap.c       C emitted by stage1 for bootstrap/
-  stage2/langc             stage2 compiled from stage2/bootstrap.c
+  stage2/langc             stage2 compiled from stage2/bootstrap.c (host cc)
   fixpoint/bootstrap.c     C emitted by stage2 (must equal stage2/bootstrap.c)
   fixpoint/langc_stage3    stage3 compiled from fixpoint/bootstrap.c (equals stage2/langc)
 ```
@@ -33,7 +36,14 @@ build/<config>/            isolated lanes (default BOOT_CONFIG=release)
 Targets: `make stage0` (verify pin, build/copy host compiler), `make stage1`,
 `make stage2`, `make fixpoint`, `make bootstrap` (all), `make selfhost-test`
 (parity/determinism/dual stdlib), `make stage0-update-pin` (deliberate host
-bump). The bootstrap subset excludes slices (`&[T]`/`&mut [T]`), raw pointers
+bump). Stage1 is built by `scripts/bootstrap-build.sh` with
+`--backend=native` by default (`BOOT_BACKEND=c` selects the legacy host-C
+stage1 path), so that step succeeds with `CC=/bin/false` and without a C
+compiler on `PATH`. The pinned stage0 source build (`make stage0` from `src/`)
+and the stage2/fixpoint compilation of bootstrap-emitted C still require a
+host C compiler; those are the remaining host-compiler requirements.
+
+The bootstrap subset excludes slices (`&[T]`/`&mut [T]`), raw pointers
 (`*T`/`*mut T`), range slicing (`..`), dynamic-array literals, and
 unchecked-gated pointer operations; these are host-only features
 (`spec/bootstrap.md` §19). The self-hosted compiler CLI is
@@ -81,9 +91,10 @@ Debugging tips:
   then compile with `cc -std=c11 -O0 -g -I src/runtime /tmp/x.c build/release/librt.a -pthread`.
 * Compare host vs stage output per case; `tests/bootstrap/run_selfhost_tests.sh`
   prints PASS/FAIL per stage and compares stage1/stage2 emitted C.
-* Stage1 is host-emitted C (so host compiler bugs surface there); stage2 is
-  self-emitted C (so subset backend bugs surface there). Isolate which stage
-  diverges with `cmp` and `diff`.
+* Stage1 is host-native machine code emitted by stage0's direct backend (so
+  host native backend bugs surface there); stage2 is self-emitted C compiled
+  by the host C compiler (so subset backend bugs surface there). Isolate which
+  stage diverges with `cmp` and `diff`.
 
 ## Dual stdlib, parity, and metrics
 

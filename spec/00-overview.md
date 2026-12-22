@@ -53,11 +53,12 @@ synchronization, restricted single-threaded global borrows and static
 reference aliases, and generic or contract-bearing prototypes with
 alpha-equivalent signature/clause matching (§06.14–§06.15). Bytecode/IR is
 version 9 and runtime ABI is 6.
-Full-language self-hosting and direct machine-code native backends remain
-deferred (opt-in direct bytecode→LLVM IR lowering for `--emit=llvm`/
-`--backend=llvm`, cross-package/module package LTO, and C PGO flags are
-accepted via `backend.llvm_tier`/`backend.direct_llvm`/`backend.lto_pgo`/
-`backend.cross_package_lto`); the
+Full-language self-hosting, full host C compiler retirement, and ARM64 direct
+machine-code codegen remain deferred (direct x86-64 machine-code backend
+`--backend=native`, opt-in direct bytecode→LLVM IR lowering for
+`--emit=llvm`/`--backend=llvm`, cross-package/module package LTO, and C PGO
+flags are accepted via `backend.native_machine`/`backend.llvm_tier`/
+`backend.direct_llvm`/`backend.lto_pgo`/`backend.cross_package_lto`); the
 bootstrap subset continues to exclude floats, `$"..."` interpolation, and the
 new string operators (`spec/bootstrap.md` §19.1). The production-track tooling
 slice adds versioned formatter configuration (`lang.fmt.toml`,
@@ -255,7 +256,7 @@ remain deferred here.
 | Memory/FFI | RC/Arc, allocators as language syntax, GC (never in the default model), escaping references from locals, arbitrary global pointers/getters, pointer/string/slice-mapped/callback FFI, ownership transfer across FFI (`drop`/destructors, `defer`, and annotation-gated `unchecked` blocks are accepted in production-track Phase 1; RAII `MutexGuard` is accepted; lexically scoped reference locals, non-escaping reference returns from reference parameters, and stored references in struct fields/enum payloads/reference arrays/generic aggregates are accepted with E0408 lifetime diagnostics and §07.2 lexical-origin rules; single-threaded global borrows and static reference globals with exclusive/shared target rules are accepted in §06.14; dynamic-array literals and raw pointer types/operations gated by `unchecked` are accepted in §03.22/§07.12; typed `throw`/`try`/`catch` exceptions with lexical cleanup and `R0015` uncaught boundary are accepted in §03.22/§05.18; non-null OOB/dangling raw pointer deref remains the documented unchecked UB boundary) |
 | Concurrency | Send/Share opt-out/impl traits, stackful/preemptive async scheduling and timers, thread-local state and allocators, raw-pointer lock-free nodes (generic payload handles, explicit atomic orderings/fences, channel select, scoped threads, FIFO M:N async tasks with cooperative cancellation, and unchecked-gated futex wait/wake are accepted in §10.6–§10.11; RAII `MutexGuard` is accepted via `stdlib/sync`) |
 | Errors/verification | cross-thread exception propagation, exception backtraces/context, `?` on `Option`/custom error types, trait/constraint-based error conversion, proof-assistant export, refinement/range types, full symbolic loop/array verification (typed `Error` `throw`/`try`/`catch`, static `fn`-parameter Option/Result combinators, and `Result` `?` propagation are accepted, §03.22, §05.18) |
-| Tooling/backends | Direct native machine-code backends, aggressive optimizer/SSA passes, distributed/remote caches/full-language self-hosting/host-compiler removal, hosted registry protocol/module privacy (separate per-package artifacts, monomorphization cache, git/registry source fetch, semver solving, signed release metadata, versioned `lang.fmt.toml` formatter configuration, and updated editor packages are accepted in production-track Phase 3; direct bytecode→LLVM IR lowering for `--emit=llvm`/`--backend=llvm`, cross-package/module package LTO, C PGO `--pgo-generate`/`--pgo-use`, and `--lto` are accepted) |
+| Tooling/backends | ARM64 direct codegen, aggressive optimizer/SSA passes, distributed/remote caches/full-language self-hosting/full host-compiler retirement, hosted registry protocol/module privacy (separate per-package artifacts, monomorphization cache, git/registry source fetch, semver solving, signed release metadata, versioned `lang.fmt.toml` formatter configuration, and updated editor packages are accepted in production-track Phase 3; direct x86-64 Linux machine-code backend `--backend=native` with deterministic ELF64 objects, `--emit=obj|asm`, system `ld` linking without a C compiler, and stage0→stage1 native bootstrap build are accepted, as are direct verified-bytecode→LLVM IR lowering for `--emit=llvm`/`--backend=llvm` with opt-in clang/llc/LTO toolchain use, cross-package/module package LTO, C PGO `--pgo-generate`/`--pgo-use`, and `--lto`; the default C backend, stage0 source build, and stage2 bootstrap C compile still require a host C compiler) |
 
 Reserved words for remaining deferred features are not added; only the 51
 keywords in §01.5 are reserved (M4 appended `import` and `for`; production

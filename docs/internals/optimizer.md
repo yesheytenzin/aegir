@@ -339,4 +339,6 @@ capacity-checked. The optional direct verified-bytecode→LLVM IR tier
 (`--emit=llvm`/`--backend=llvm`), cross-package/module package LTO, and opt-in
 PGO flags are implemented with deterministic cache behavior as documented in
 [`backend-tiering.md`](backend-tiering.md); LLVM is still not part of the
-default build path, and direct machine-code codegen remains deferred.
+default build path, direct x86-64 machine-code emission is accepted via
+`--backend=native` (consuming the same verified optimized bytecode), and
+direct ARM64 machine-code codegen remains deferred.

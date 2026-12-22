@@ -1357,13 +1357,22 @@ status = "accepted"
 note = "Covered by tests/golden/{ir,c} snapshots (including aggregate_array_access), tests/ffi/run-ffi-tests.sh, host unit tests, and the --native conformance differential runner, not a direct language conformance file."
 
 [[feature]]
+id = "backend.native_machine"
+summary = "Direct verified-bytecode x86-64 Linux machine-code backend (--backend=native): in-process ELF64 object emission, runtime ABI calls, all bytecode ops/traps/contracts/frames/globals/slices/exceptions/concurrency, system ld/crt/libc linking without a C compiler, deterministic objects/binaries, explicit unsupported-host diagnostics"
+spec = ["12.1", "12.2", "12.4", "12.5"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/native_backend_features.agr", "tests/conformance/runtime/trap_call_depth.agr", "tests/conformance/concurrency/chan_select.agr", "tests/conformance/errors/throw_try.agr", "tests/conformance/memory/slices_basic.agr", "tests/conformance/m5/globals_ext_types.agr", "tests/conformance/types/structs.agr"]
+status = "accepted"
+note = "Direct backend lowers verified bytecode v9 directly to baseline x86-64 machine code and ELF64 relocatable objects in C (src/codegen/emit_native.c, src/codegen/native_x64.c) and links with system ld plus crt/libc discovery; it never invokes cc/gcc/clang/LLVM. Covers every accepted opcode, runtime ABI calls, trap frames/contracts, globals/drop, slices/pointers, floats, casts, strings/builtins, extern/export symbols, spawn/select/scope/async tasks, and deterministic ELF/asm/exe output. Covered by tests/tools/run_native_backend_tests.sh (full conformance parity via tests/run-tests.sh --backend native, CC=/bin/false and no-compiler PATH, fake cc/gcc/clang invocation log, ELF magic/readelf, fresh/cache-hit determinism, FFI link/export interop, missing linker/librt and conflict diagnostics, package build) and the new conformance smoke test. ARM64 hosts return a clear unsupported-host diagnostic; the default backend remains deterministic C (backend.native_aot)."
+
+[[feature]]
 id = "backend.llvm_tier"
 summary = "Opt-in LLVM backend tier (--backend=llvm) and deterministic LLVM IR preview (--emit=llvm) using direct verified-bytecode→LLVM IR lowering in C; --emit=llvm needs no toolchain, --backend=llvm uses clang/llc/LTO on the emitted IR; never default; toolchain/conflict diagnostics"
 spec = ["12.1", "12.6"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by tests/tools/run_tool_tests.sh (backend/emit selection, direct IR shape/determinism, --emit=llvm with CC=/bin/false and missing LLVM_CC, no-tool invocation marker, clang unit .ll compilation/parity/LTO, trap-frame parity), tests/tools/run_native_cache_tests.py (separate deterministic cache entries), and tests/unit/test_core.c. Direct machine-code backends remain deferred (deferred.self_hosting)."
+note = "Covered by tests/tools/run_tool_tests.sh (backend/emit selection, direct IR shape/determinism, --emit=llvm with CC=/bin/false and missing LLVM_CC, no-tool invocation marker, clang unit .ll compilation/parity/LTO, trap-frame parity), tests/tools/run_native_cache_tests.py (separate deterministic cache entries), and tests/unit/test_core.c. Direct x86-64 machine-code native builds are accepted via backend.native_machine and deterministic --emit=obj|asm previews via tooling.native_emit; ARM64 direct codegen remains deferred (deferred.self_hosting)."
 
 [[feature]]
 id = "backend.direct_llvm"
@@ -1372,7 +1381,16 @@ spec = ["12.1", "12.2", "12.4", "12.6", "12.7"]
 grammar_rules = []
 tests = ["tests/conformance/backend/llvm_lowering.agr"]
 status = "accepted"
-note = "Covered by tests/unit/test_core.c (direct LLVM emitter determinism, opcode/helper coverage, trap-frame calls, DWARF metadata, split-unit declarations), tests/golden/llvm/{hello,optimizer_checks}.ll via tests/golden/check-goldens.sh, tests/tools/run_tool_tests.sh (IR shape, opcode coverage, determinism, no-tool invocation, trap-frame parity, clang .ll unit compilation), and the full conformance suite differential-tested against the C backend; the direct x86-64/ARM64 machine-code backend remains deferred (deferred.self_hosting)."
+note = "Covered by tests/unit/test_core.c (direct LLVM emitter determinism, opcode/helper coverage, trap-frame calls, DWARF metadata, split-unit declarations), tests/golden/llvm/{hello,optimizer_checks}.ll via tests/golden/check-goldens.sh, tests/tools/run_tool_tests.sh (IR shape, opcode coverage, determinism, no-tool invocation, trap-frame parity, clang .ll unit compilation), and the full conformance suite differential-tested against the C backend; the x86-64 direct machine-code backend is accepted via backend.native_machine, while ARM64 direct codegen remains deferred (deferred.self_hosting)."
+
+[[feature]]
+id = "tooling.native_emit"
+summary = "Deterministic native machine-code inspection modes --emit=obj (ELF64 relocatable object on stdout) and --emit=asm (textual section/symbol/relocation listing), backend-independent selection, conflict diagnostics, no C compiler invocation"
+spec = ["12.1", "12.6"]
+grammar_rules = []
+tests = ["tests/conformance/runtime/native_backend_features.agr"]
+status = "accepted"
+note = "Covered by tests/tools/run_native_backend_tests.sh (ELF magic and readelf header, object/asm byte-determinism, output/json conflicts, default-backend selection) and tests/tools/run_tool_tests.sh (unknown emit/backend diagnostics and help snapshot)."
 
 [[feature]]
 id = "backend.lto_pgo"
@@ -1421,12 +1439,12 @@ note = "Covered by host unit tests in tests/unit/test_core.c (allocator counters
 
 [[feature]]
 id = "tooling.cli_build"
-summary = "CLI build/run --release/emit (c|ir|header|proof|cfg|llvm)/optimization/check-elision/trap-frames/backend(c|llvm)/lto/pgo/link flags, diagnostics and exit-code behavior"
+summary = "CLI build/run --release/emit (c|ir|header|proof|cfg|llvm|obj|asm)/optimization/check-elision/trap-frames/backend(c|llvm|native)/lto/pgo/link flags, diagnostics and exit-code behavior"
 spec = ["12.1", "08.4"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by tests/tools/run_tool_tests.sh (flag selection, --emit=c|ir|cfg|llvm, direct LLVM IR shape/determinism/no-tool behavior, LLVM/LTO/PGO diagnostics, trap-frame parity, help snapshot), tests/tools/run_native_cache_tests.py, tests/tools/run_pkg_lto_tests.py, tests/ffi/run-ffi-tests.sh, tests/golden/check-goldens.sh, and tests/run-tests.sh --native."
+note = "Covered by tests/tools/run_tool_tests.sh (flag selection, --emit=c|ir|cfg|llvm, direct LLVM IR shape/determinism/no-tool behavior, LLVM/LTO/PGO diagnostics, trap-frame parity, help snapshot), tests/tools/run_native_cache_tests.py, tests/tools/run_pkg_lto_tests.py, tests/tools/run_native_backend_tests.sh (--backend=native, --emit=obj|asm, no-compiler checks and conflicts), tests/ffi/run-ffi-tests.sh, tests/golden/check-goldens.sh, and tests/run-tests.sh --native."
 
 [[feature]]
 id = "tooling.fuzz_property_bench"
@@ -2608,12 +2626,12 @@ note = "Covered by manifest and dependency-manifest rejection tests in tests/sec
 
 [[feature]]
 id = "deferred.self_hosting"
-summary = "Full-language self-hosting, host C compiler removal, and direct machine-code native backends"
+summary = "Full-language self-hosting, full host C compiler retirement, and ARM64 direct machine-code codegen"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn/drop/unchecked/compound-assignment/reference-locals-returns/borrow-and-move-check coverage, explicit generics/type parameters with monomorphization, static traits/bounds/supertraits/method dispatch, auto-loaded prelude Option/Result and valid ? propagation, generic core/math/string/collections stdlib subset, and host code/span/base-message diagnostic parity for ast-level checks including E0312/E0316/E0328/E0340/E0342/E0347/E0348/E0349/E0351/E0362-E0367; inhabited recursive aggregates/boxed layout, reference fields/payloads and aggregate reference storage, module/block constants, prototypes/globals, floats, match extensions/non-local scrutinees, string indexing/ordering, interpolation/format specifiers, loop/defer/goto forms, valid @repr(c) acceptance, host-only diagnostic rendering/tooling parity (JSON/fixes/warnings/tools/lsp/verify on stage1/2), package commands, host retirement, and direct machine-code native backends remain deferred (spec 19.5-19.6). Host-side direct verified-bytecode→LLVM IR lowering (--emit=llvm/--backend=llvm), opt-in clang/llc/LTO toolchain use, C PGO flags, and cross-package/module package LTO (--lto, --pgo-generate, --pgo-use) are accepted via backend.llvm_tier/backend.direct_llvm/backend.lto_pgo/backend.cross_package_lto."
+note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn/drop/unchecked/compound-assignment/reference-locals-returns/borrow-and-move-check coverage, explicit generics/type parameters with monomorphization, static traits/bounds/supertraits/method dispatch, auto-loaded prelude Option/Result and valid ? propagation, generic core/math/string/collections stdlib subset, and host code/span/base-message diagnostic parity for ast-level checks including E0312/E0316/E0328/E0340/E0342/E0347/E0348/E0349/E0351/E0362-E0367; inhabited recursive aggregates/boxed layout, reference fields/payloads and aggregate reference storage, module/block constants, prototypes/globals, floats, match extensions/non-local scrutinees, string indexing/ordering, interpolation/format specifiers, loop/defer/goto forms, valid @repr(c) acceptance, host-only diagnostic rendering/tooling parity (JSON/fixes/warnings/tools/lsp/verify on stage1/2), and package commands remain deferred (spec 19.5-19.6). The direct x86-64 machine-code backend (--backend=native) and deterministic --emit=obj|asm preview are accepted via backend.native_machine/tooling.native_emit and remove the host C compiler from the explicit direct-backend build/link path (including the stage0->stage1 bootstrap build); full host C compiler retirement remains deferred because the default C backend, the stage0 source build from src/, and the bootstrap compiler's stage2 C-emission compile still require a host C compiler. Host-side direct verified-bytecode→LLVM IR lowering (--emit=llvm/--backend=llvm), opt-in clang/llc/LTO toolchain use, C PGO flags, and cross-package/module package LTO (--lto, --pgo-generate, --pgo-use) are accepted via backend.llvm_tier/backend.direct_llvm/backend.lto_pgo/backend.cross_package_lto. ARM64 direct machine-code codegen remains deferred."
 
 [[feature]]
 id = "packages.separate_compilation"

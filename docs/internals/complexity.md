@@ -19,7 +19,20 @@ harness run the checks). Budget increases require explicit justification in
 | Lint warnings (`W####`) | 0 | 7 | 8 | 8 | 8 |
 | Prelude stdlib items | 0 | 8 | 8 | 22 | 22 |
 | Stdlib declarations | 0 | 88 | 88 | 104 | tracked |
-| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 305 / 5 (310 total) | tracked |
+| Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 309 / 5 (314 total) | tracked |
+
+The direct machine-code backend slice adds accepted feature rows
+`backend.native_machine` (direct x86-64 Linux bytecode→ELF64 machine-code
+backend `--backend=native`, system `ld`/CRT/libc linking without a C compiler,
+deterministic objects/executables, full opcode/runtime/trap/frame coverage)
+and `tooling.native_emit` (`--emit=obj|asm` deterministic in-process previews),
+and narrows `deferred.self_hosting` to full-language self-hosting, full host C
+compiler retirement, and ARM64 direct codegen. It adds **zero** keywords,
+grammar productions, builtins, compile diagnostics, runtime traps, lint
+warnings, or prelude items: the new CLI/backend surface reuses existing
+bytecode v9/ABI 6 semantics and exit-1 toolchain diagnostics, and additive
+`rt_native_*`/`rt_exc_pending_any` runtime symbols do not bump the ABI.
+Justification is recorded in `spec/budgets.toml`.
 
 Production-track Phase 1 (safety) adds two keywords (`drop`, `unchecked`),
 three grammar productions (`attribute`, `drop_decl`, `unchecked_stmt`), four
@@ -218,12 +231,13 @@ lint warnings, or prelude items: `backend.direct_llvm` lowers the existing
 verified bytecode v9 / runtime ABI 6 directly to deterministic textual LLVM
 IR, and `backend.cross_package_lto` partitions package builds into deterministic
 per-module compilation units (C or direct LLVM IR) linked with full LTO
-bitcode/objects. Two accepted feature rows are added (the matrix has 300 rows:
-295 accepted / 5 deferred), `deferred.self_hosting` narrows to
-full-language self-hosting/host removal/direct machine-code backends, and the
-budgets stay at 51 keywords, 95 grammar productions, 63 builtins, 88 compile
-diagnostics, 16 traps, 8 warnings, and 22 prelude items. Justification is
-recorded in `spec/budgets.toml`.
+bitcode/objects. Together with the direct machine-code rows
+(`backend.native_machine`, `tooling.native_emit`), the matrix has 314 rows
+(309 accepted / 5 deferred), `deferred.self_hosting` narrows to full-language
+self-hosting, full host C compiler retirement, and ARM64 direct codegen, and
+the budgets stay at 51 keywords, 101 grammar productions, 63 builtins, 94
+compile diagnostics, 16 traps, 8 warnings, and 22 prelude items.
+Justification is recorded in `spec/budgets.toml`.
 
 ## Trend notes
 

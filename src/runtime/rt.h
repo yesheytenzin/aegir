@@ -172,6 +172,13 @@ static inline void rt_set_loc(uint32_t line, uint32_t col) {
     }
 }
 
+/* Out-of-line wrappers for the direct machine-code backend, whose emitted
+ * code cannot inline the header helpers above. Additive ABI surface. */
+void rt_native_frame_enter(const char *func, const char *file);
+void rt_native_frame_leave(void);
+void rt_native_set_loc(uint32_t line, uint32_t col);
+bool rt_exc_pending_any(void);
+
 static inline int32_t rt_add_i32(int32_t a, int32_t b) {
     int64_t r = (int64_t)a + (int64_t)b;
     if (r < INT32_MIN || r > INT32_MAX) {

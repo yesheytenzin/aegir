@@ -24,6 +24,7 @@
 #include "ast/ast.h"
 #include "codegen/emit_c.h"
 #include "codegen/llvm.h"
+#include "codegen/emit_native.h"
 #include "common/arena.h"
 #include "common/diag.h"
 #include "common/io.h"
@@ -57,14 +58,14 @@ static const char *const USAGE_LINE =
     "commands: run build check verify fmt lint fix doc test lsp bench version "
     "add remove update tree fetch vendor audit\n";
 static const char *const HELP_TEXT =
-    "lang - Aegir compiler, VM, native C/LLVM backends, and toolchain (M5)\n"
+    "lang - Aegir compiler, VM, native C/LLVM/machine-code backends, and toolchain (M5)\n"
     "\n"
     "usage:\n"
-    "  lang run <file.agr> [--release] [--json] [-v] [--locked]\n"
-    "           [--offline] [--no-cache] [--features a,b] [-- args...]\n"
-    "  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg|llvm]\n"
+    "  lang run <file.agr> [--release] [--backend=c|llvm|native] [--json] [-v]\n"
+    "           [--locked] [--offline] [--no-cache] [--features a,b] [-- args...]\n"
+    "  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg|llvm|asm|obj]\n"
     "             [-O0..-O3] [--release] [--trap-frames] [--no-check-elision]\n"
-    "             [--backend=c|llvm] [--lto] [--pgo-generate <dir>]\n"
+    "             [--backend=c|llvm|native] [--lto] [--pgo-generate <dir>]\n"
     "             [--pgo-use <dir>] [--link <obj-or-lib>] [--json] [-v] [--locked]\n"
     "             [--offline] [--no-cache] [--features a,b] [-j N]\n"
     "  lang check [<file.agr>] [--json] [-v] [--locked] [--offline]\n"
@@ -93,7 +94,7 @@ static const char *const HELP_TEXT =
     "commands:\n"
     "  run      compile and execute an .agr file or package (VM by default;\n"
     "           --release builds and runs the native C backend)\n"
-    "  build    compile an .agr file or package to a native executable (C or direct LLVM IR)\n"
+    "  build    compile an .agr file or package to a native executable (C, direct LLVM IR, or native machine code)\n"
     "  check    parse and typecheck without lowering or executing\n"
     "  verify   extract and discharge contract proof obligations\n"
     "  fmt      format sources to the canonical style (--check/--stdin/--config)\n"
@@ -458,9 +459,10 @@ static int usage_error_quoted(const char *prefix, const char *tok,
     static const char *const flags[] = {
         "--release", "--json", "-v", "--locked", "--offline", "--no-cache",
         "--features", "--emit", "--emit=c", "--emit=ir", "--emit=header",
-        "--emit=proof", "--emit=cfg", "--emit=llvm", "-o", "--link", "--lto",
+        "--emit=proof", "--emit=cfg", "--emit=llvm", "--emit=obj", "--emit=asm",
+        "-o", "--link", "--lto",
         "--pgo-generate", "--pgo-use",
-        "--backend=c", "--backend=llvm", "--trap-frames",
+        "--backend=c", "--backend=llvm", "--backend=native", "--trap-frames",
         "--no-check-elision", "--check", "--stdin",
         "--line-width", "--config", "--no-config", "--fix", "--allow",
         "--deny", "--rule", "--write",
@@ -1236,6 +1238,229 @@ static int invoke_cc_link(const char *const *objs, size_t nobjs,
     argv[n] = NULL;
     rc = run_process_cwd(argv, tmpdir);
     for (i = 0; i < n; i++) {
+        free(argv[i]);
+    }
+    return rc;
+}
+
+static char *find_ld_program(void) {
+    const char *env = getenv("AEGIR_LD");
+    const char *path;
+    if (env != NULL && env[0] != '\0') {
+        return xstrdup(env);
+    }
+    path = getenv("PATH");
+    if (path != NULL && path[0] != '\0') {
+        char *copy = xstrdup(path);
+        char *save = NULL;
+        char *dir = strtok_r(copy, ":", &save);
+        while (dir != NULL) {
+            char *cand = path_join(dir[0] == '\0' ? "." : dir, "ld");
+            if (access(cand, X_OK) == 0) {
+                free(copy);
+                return cand;
+            }
+            free(cand);
+            dir = strtok_r(NULL, ":", &save);
+        }
+        free(copy);
+    }
+    {
+        static const char *const fallbacks[] = {
+            "/usr/bin/ld", "/bin/ld", "/usr/sbin/ld", "/sbin/ld"
+        };
+        size_t k;
+        for (k = 0; k < sizeof(fallbacks) / sizeof(fallbacks[0]); k++) {
+            if (access(fallbacks[k], X_OK) == 0) {
+                return xstrdup(fallbacks[k]);
+            }
+        }
+    }
+    return xstrdup("ld");
+}
+
+typedef struct LinkPaths {
+    char crt1[PATH_MAX];
+    char crti[PATH_MAX];
+    char crtn[PATH_MAX];
+    char interp[PATH_MAX];
+    char dirs[8][PATH_MAX];
+    size_t ndirs;
+    bool pie;
+} LinkPaths;
+
+static bool probe_in_std_dirs(const char *name, char out[PATH_MAX]) {
+    static const char *const dirs[] = {
+        "/usr/lib/x86_64-linux-gnu", "/usr/lib/x86_64-pc-linux-gnu",
+        "/usr/lib64", "/usr/lib", "/lib/x86_64-linux-gnu", "/lib64",
+        "/lib", "/usr/local/lib"
+    };
+    size_t k;
+    for (k = 0; k < sizeof(dirs) / sizeof(dirs[0]); k++) {
+        char path[PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/%s", dirs[k], name) <
+                (int)sizeof(path) &&
+            access(path, R_OK) == 0) {
+            memcpy(out, path, strlen(path) + 1u);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool collect_link_paths(LinkPaths *lp) {
+    static const char *const dirs[] = {
+        "/usr/lib/x86_64-linux-gnu", "/usr/lib/x86_64-pc-linux-gnu",
+        "/usr/lib64", "/usr/lib", "/lib/x86_64-linux-gnu", "/lib64",
+        "/lib", "/usr/local/lib"
+    };
+    static const char *const interps[] = {
+        "/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-x86-64.so.2",
+        "/usr/lib/ld-linux-x86-64.so.2",
+        "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+        "/usr/lib64/ld-linux-x86-64.so.2",
+        "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
+    };
+    size_t k;
+    memset(lp, 0, sizeof(*lp));
+    if (probe_in_std_dirs("crt1.o", lp->crt1)) {
+        lp->pie = false;
+    } else if (probe_in_std_dirs("Scrt1.o", lp->crt1)) {
+        lp->pie = true;
+    } else {
+        return false;
+    }
+    if (!probe_in_std_dirs("crti.o", lp->crti) ||
+        !probe_in_std_dirs("crtn.o", lp->crtn)) {
+        return false;
+    }
+    for (k = 0; k < sizeof(interps) / sizeof(interps[0]); k++) {
+        if (access(interps[k], R_OK) == 0) {
+            memcpy(lp->interp, interps[k], strlen(interps[k]) + 1u);
+            break;
+        }
+    }
+    if (lp->interp[0] == '\0') {
+        return false;
+    }
+    for (k = 0; k < sizeof(dirs) / sizeof(dirs[0]) && lp->ndirs < 8u; k++) {
+        char cand[PATH_MAX];
+        struct stat sb;
+        bool has_libc = false;
+        if (snprintf(cand, sizeof(cand), "%s/libc.so", dirs[k]) <
+                (int)sizeof(cand) &&
+            access(cand, R_OK) == 0) {
+            has_libc = true;
+        }
+        if (!has_libc &&
+            snprintf(cand, sizeof(cand), "%s/libc.a", dirs[k]) <
+                (int)sizeof(cand) &&
+            access(cand, R_OK) == 0) {
+            has_libc = true;
+        }
+        if (!has_libc) {
+            continue;
+        }
+        if (stat(dirs[k], &sb) != 0 || !S_ISDIR(sb.st_mode)) {
+            continue;
+        }
+        if (strlen(dirs[k]) < sizeof(lp->dirs[0])) {
+            size_t j;
+            bool dup = false;
+            for (j = 0; j < lp->ndirs; j++) {
+                if (strcmp(lp->dirs[j], dirs[k]) == 0) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                memcpy(lp->dirs[lp->ndirs], dirs[k], strlen(dirs[k]) + 1u);
+                lp->ndirs++;
+            }
+        }
+    }
+    if (lp->ndirs == 0) {
+        return false;
+    }
+    return true;
+}
+
+static int invoke_ld_link(const char *obj_path, const char *out_path,
+                          const char *rt_lib, const char *const *links,
+                          size_t nlinks, const BuildOptions *bo) {
+    enum { MAX_ARGS = 160 };
+    char *argv[MAX_ARGS];
+    int n = 0;
+    size_t i;
+    int rc;
+    char *ld;
+    LinkPaths lp;
+    bool want_pthread = false;
+    (void)bo;
+    if (!collect_link_paths(&lp)) {
+        return 126;
+    }
+    ld = find_ld_program();
+    argv[n++] = ld;
+    argv[n++] = xstrdup("-m");
+    argv[n++] = xstrdup("elf_x86_64");
+    argv[n++] = xstrdup("--build-id=none");
+    argv[n++] = xstrdup("-z");
+    argv[n++] = xstrdup("noexecstack");
+    if (lp.pie) {
+        argv[n++] = xstrdup("-pie");
+    }
+    argv[n++] = xstrdup("-o");
+    argv[n++] = path_absolute_copy(out_path);
+    argv[n++] = path_absolute_copy(lp.crt1);
+    argv[n++] = path_absolute_copy(lp.crti);
+#ifdef AEGIR_CONFIG_ASAN
+    argv[n++] = xstrdup("-lasan");
+#endif
+#ifdef AEGIR_CONFIG_TSAN
+    argv[n++] = xstrdup("-ltsan");
+#endif
+    argv[n++] = path_absolute_copy(obj_path);
+    argv[n++] = path_absolute_copy(rt_lib);
+    for (i = 0; i < nlinks && (size_t)n < MAX_ARGS - 24u; i++) {
+        if (links[i][0] == '-') {
+            argv[n++] = xstrdup(links[i]);
+        } else {
+            argv[n++] = path_absolute_copy(links[i]);
+        }
+    }
+    for (i = 0; i < lp.ndirs && (size_t)n < MAX_ARGS - 16u; i++) {
+        char *flag = flag_with_path("-L", lp.dirs[i]);
+        argv[n++] = flag;
+        {
+            char cand[PATH_MAX];
+            if (!want_pthread &&
+                (snprintf(cand, sizeof(cand), "%s/libpthread.so",
+                          lp.dirs[i]) < (int)sizeof(cand) &&
+                     access(cand, R_OK) == 0)) {
+                want_pthread = true;
+            }
+            if (!want_pthread &&
+                (snprintf(cand, sizeof(cand), "%s/libpthread.a",
+                          lp.dirs[i]) < (int)sizeof(cand) &&
+                 access(cand, R_OK) == 0)) {
+                want_pthread = true;
+            }
+        }
+    }
+#ifdef AEGIR_CONFIG_ASAN
+    argv[n++] = xstrdup("-lubsan");
+#endif
+    argv[n++] = xstrdup("-lc");
+    if (want_pthread) {
+        argv[n++] = xstrdup("-lpthread");
+    }
+    argv[n++] = xstrdup("-dynamic-linker");
+    argv[n++] = path_absolute_copy(lp.interp);
+    argv[n++] = path_absolute_copy(lp.crtn);
+    argv[n] = NULL;
+    rc = run_process_cwd(argv, NULL);
+    for (i = 0; i < (size_t)n; i++) {
         free(argv[i]);
     }
     return rc;
@@ -2032,20 +2257,29 @@ static void pkg_fill_cache_identity(PkgOptions *po) {
     sha256_hex(digest, hex);
     memcpy(po->compiler_identity, hex, 65u);
 
-    cc_arg = cc_program_for_backend(po->backend);
-    cc_env = cc_arg;
-    cc_argv[0] = cc_arg;
-    cc_argv[1] = (char *)"--version";
-    cc_argv[2] = NULL;
-    (void)run_process_capture(cc_argv, &cc_out, &cc_out_len,
-                              &cc_err, &cc_err_len);
-    sha256_init(&sh);
-    hash_field_str(&sh, cc_env);
-    hash_field_bytes(&sh, cc_out != NULL ? cc_out : "", cc_out_len);
-    hash_field_bytes(&sh, cc_err != NULL ? cc_err : "", cc_err_len);
-    sha256_final(&sh, digest);
-    sha256_hex(digest, hex);
-    memcpy(po->cc_identity, hex, 65u);
+    if (po->backend != NULL && strcmp(po->backend, "native") == 0) {
+        sha256_init(&sh);
+        hash_field_str(&sh, "aegir-native-backend-v1");
+        sha256_final(&sh, digest);
+        sha256_hex(digest, hex);
+        memcpy(po->cc_identity, hex, 65u);
+        cc_arg = NULL;
+    } else {
+        cc_arg = cc_program_for_backend(po->backend);
+        cc_env = cc_arg;
+        cc_argv[0] = cc_arg;
+        cc_argv[1] = (char *)"--version";
+        cc_argv[2] = NULL;
+        (void)run_process_capture(cc_argv, &cc_out, &cc_out_len,
+                                  &cc_err, &cc_err_len);
+        sha256_init(&sh);
+        hash_field_str(&sh, cc_env);
+        hash_field_bytes(&sh, cc_out != NULL ? cc_out : "", cc_out_len);
+        hash_field_bytes(&sh, cc_err != NULL ? cc_err : "", cc_err_len);
+        sha256_final(&sh, digest);
+        sha256_hex(digest, hex);
+        memcpy(po->cc_identity, hex, 65u);
+    }
     if (po->pgo_use != NULL && po->pgo_use[0] != '\0') {
         char *prof = path_join(po->pgo_use, "gen.gcda");
         if (hash_file_path(prof, digest)) {
@@ -2117,13 +2351,19 @@ static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
         goto done;
     }
     cc_inc = cc_include_dir_arg(include_dir);
-    cc_arg = cc_program_for_backend(backend_name_of(bo));
-    cc_env = cc_arg;
-    cc_argv[0] = cc_arg;
-    cc_argv[1] = (char *)"--version";
-    cc_argv[2] = NULL;
-    cc_rc = run_process_capture(cc_argv, &cc_out, &cc_out_len, &cc_err,
-                                &cc_err_len);
+    if (strcmp(backend_name_of(bo), "native") == 0) {
+        cc_arg = xstrdup("aegir-native-backend-v1");
+        cc_env = cc_arg;
+        cc_rc = 0;
+    } else {
+        cc_arg = cc_program_for_backend(backend_name_of(bo));
+        cc_env = cc_arg;
+        cc_argv[0] = cc_arg;
+        cc_argv[1] = (char *)"--version";
+        cc_argv[2] = NULL;
+        cc_rc = run_process_capture(cc_argv, &cc_out, &cc_out_len, &cc_err,
+                                    &cc_err_len);
+    }
     if (bo->pgo_use != NULL && bo->pgo_use[0] != '\0') {
         pgo_prof = path_join(bo->pgo_use, "gen.gcda");
         have_pgo_digest = hash_file_path(pgo_prof, pgo_digest);
@@ -2496,8 +2736,11 @@ static int build_native(BuildOptions *bo, bool run_after,
     char *out_tmp = NULL;
     char *cache_dir = NULL;
     char *cache_obj = NULL;
+    uint8_t *native_obj = NULL;
+    size_t native_obj_len = 0;
     char cache_key[65] = {0};
     bool cache_hit = false;
+    bool is_native;
     int result = 1;
     LtoSplitPlan split_plan;
     bool have_split = false;
@@ -2678,6 +2921,50 @@ static int build_native(BuildOptions *bo, bool run_after,
         result = 0;
         goto done;
     }
+    if (bo->emit != NULL &&
+        (strcmp(bo->emit, "obj") == 0 || strcmp(bo->emit, "asm") == 0)) {
+        NativeEmitOptions no;
+        memset(&no, 0, sizeof(no));
+        no.trap_frames = bo->trap_frames;
+        no.source_path = bo->input;
+        t0 = timing_now_ms();
+        if (strcmp(bo->emit, "obj") == 0) {
+            if (!emit_native_object(mod, &no, &native_obj, &native_obj_len,
+                                    &err)) {
+                timing_add(st, STAGE_EMIT, t0);
+                err_str("lang: error: native backend: ");
+                err_str(err != NULL ? err : "object emission failed");
+                err_str("\n");
+                goto done;
+            }
+            timing_add(st, STAGE_EMIT, t0);
+            if (!io_write_all(1, native_obj, native_obj_len)) {
+                result = 1;
+                goto done;
+            }
+        } else {
+            char *asm_text = NULL;
+            size_t asm_len = 0;
+            if (!emit_native_asm(mod, &no, &asm_text, &asm_len, &err)) {
+                timing_add(st, STAGE_EMIT, t0);
+                err_str("lang: error: native backend: ");
+                err_str(err != NULL ? err : "assembly emission failed");
+                err_str("\n");
+                goto done;
+            }
+            timing_add(st, STAGE_EMIT, t0);
+            if (!io_write_all(1, asm_text, asm_len)) {
+                free(asm_text);
+                result = 1;
+                goto done;
+            }
+            free(asm_text);
+        }
+        result = 0;
+        goto done;
+    }
+    is_native = strcmp(backend_name_of(bo), "native") == 0 &&
+                bo->emit == NULL;
     if (bo->emit == NULL && bo->lto &&
         (bo->pkg_active || (bo->pkg != NULL && bo->pkg->active))) {
         const char *perr = NULL;
@@ -2696,6 +2983,10 @@ static int build_native(BuildOptions *bo, bool run_after,
             err_str("lang: error: cannot locate Aegir runtime (librt.a/rt.h)\n");
             goto done;
         }
+        if (is_native && rt_lib == NULL) {
+            err_str("lang: error: native backend requires prebuilt librt.a (run make)\n");
+            goto done;
+        }
         if (bo->pkg == NULL && !bo->no_cache) {
             if (native_cache_key_build(mod, bo, inc_dir, cache_key)) {
                 cache_dir = native_cache_dir(bo->config);
@@ -2706,7 +2997,33 @@ static int build_native(BuildOptions *bo, bool run_after,
             }
         }
     }
-    if (!cache_hit) {
+    if (!cache_hit && is_native) {
+        NativeEmitOptions no;
+        memset(&no, 0, sizeof(no));
+        no.trap_frames = bo->trap_frames;
+        no.source_path = bo->input;
+        tmpdir = make_temp_dir();
+        if (tmpdir == NULL) {
+            err_str("lang: error: cannot create temporary directory\n");
+            goto done;
+        }
+        gen_obj = path_join(tmpdir, "gen.o");
+        t0 = timing_now_ms();
+        if (!emit_native_object(mod, &no, &native_obj, &native_obj_len,
+                                &err)) {
+            timing_add(st, STAGE_EMIT, t0);
+            err_str("lang: error: native backend: ");
+            err_str(err != NULL ? err : "native code emission failed");
+            err_str("\n");
+            goto done;
+        }
+        timing_add(st, STAGE_EMIT, t0);
+        if (!write_file(gen_obj, (const char *)native_obj, native_obj_len)) {
+            err_str("lang: error: cannot write native object\n");
+            goto done;
+        }
+    }
+    if (!cache_hit && !is_native) {
         if (have_split) {
             split_nunits = split_plan.nunits;
             unit_src = (char **)calloc(split_nunits, sizeof(char *));
@@ -2831,7 +3148,7 @@ static int build_native(BuildOptions *bo, bool run_after,
             }
         }
     }
-    if (!cache_hit && !have_split) {
+    if (!cache_hit && !have_split && !is_native) {
         tmpdir = make_temp_dir();
         if (tmpdir == NULL) {
             err_str("lang: error: cannot create temporary directory\n");
@@ -2893,11 +3210,24 @@ static int build_native(BuildOptions *bo, bool run_after,
         }
     }
     out_tmp = path_join(tmpdir, "aegir_link_out");
+    if (is_native && cache_hit && cache_obj != NULL) {
+        char *cached_obj_copy = path_join(tmpdir, "gen.o");
+        if (!copy_binary_atomic(cache_obj, cached_obj_copy)) {
+            free(cached_obj_copy);
+            err_str("lang: error: cannot stage cached native object\n");
+            goto done;
+        }
+        free(gen_obj);
+        gen_obj = cached_obj_copy;
+    }
     t0 = timing_now_ms();
     if (have_split) {
         rc = invoke_cc_link((const char *const *)unit_obj, split_nunits,
                             "aegir_link_out", rt_lib, rt_src, bo->links,
                             bo->nlinks, bo, tmpdir);
+    } else if (is_native) {
+        rc = invoke_ld_link(gen_obj, out_tmp, rt_lib,
+                            bo->links, bo->nlinks, bo);
     } else {
         const char *single_obj[1];
         single_obj[0] = cache_hit ? cache_obj : gen_obj;
@@ -2906,7 +3236,15 @@ static int build_native(BuildOptions *bo, bool run_after,
     }
     timing_add(st, STAGE_LINK, t0);
     if (rc != 0) {
-        if (rc == 127) {
+        if (is_native) {
+            if (rc == 126) {
+                err_str("lang: error: cannot locate native linker toolchain (ld, crt objects, libc)\n");
+            } else if (rc == 127) {
+                err_str("lang: error: cannot execute native linker (ld)\n");
+            } else {
+                err_str("lang: error: native linker failed\n");
+            }
+        } else if (rc == 127) {
             err_str("lang: error: cannot execute native compiler\n");
         } else {
             err_str("lang: error: C compiler failed\n");
@@ -2957,6 +3295,7 @@ done:
     }
     bc_module_destroy(&decoded);
     free(c_text);
+    free(native_obj);
     if (gen_ll != NULL) {
         (void)unlink(gen_ll);
         free(gen_ll);
@@ -3082,6 +3421,9 @@ static int cmd_build(int argc, char **argv) {
         } else if (strcmp(tok, "--backend=llvm") == 0) {
             bo.backend = "llvm";
             i++;
+        } else if (strcmp(tok, "--backend=native") == 0) {
+            bo.backend = "native";
+            i++;
         } else if (strcmp(tok, "--backend") == 0) {
             if (i + 1 >= argc) {
                 return usage_error("missing argument for '--backend'");
@@ -3090,6 +3432,8 @@ static int cmd_build(int argc, char **argv) {
                 bo.backend = "c";
             } else if (strcmp(argv[i + 1], "llvm") == 0) {
                 bo.backend = "llvm";
+            } else if (strcmp(argv[i + 1], "native") == 0) {
+                bo.backend = "native";
             } else {
                 return usage_error_quoted("unknown backend '", argv[i + 1],
                                           "'");
@@ -3133,6 +3477,12 @@ static int cmd_build(int argc, char **argv) {
         } else if (strcmp(tok, "--emit=llvm") == 0) {
             bo.emit = "llvm";
             i++;
+        } else if (strcmp(tok, "--emit=obj") == 0) {
+            bo.emit = "obj";
+            i++;
+        } else if (strcmp(tok, "--emit=asm") == 0) {
+            bo.emit = "asm";
+            i++;
         } else if (strcmp(tok, "--emit") == 0) {
             if (i + 1 >= argc) {
                 return usage_error("missing argument for '--emit'");
@@ -3149,6 +3499,10 @@ static int cmd_build(int argc, char **argv) {
                 bo.emit = "cfg";
             } else if (strcmp(argv[i + 1], "llvm") == 0) {
                 bo.emit = "llvm";
+            } else if (strcmp(argv[i + 1], "obj") == 0) {
+                bo.emit = "obj";
+            } else if (strcmp(argv[i + 1], "asm") == 0) {
+                bo.emit = "asm";
             } else {
                 return usage_error_quoted("unknown emit mode '", argv[i + 1],
                                           "'");
@@ -3217,6 +3571,13 @@ static int cmd_build(int argc, char **argv) {
     if (strcmp(bo.backend, "llvm") == 0 &&
         (raw_pgo_gen != NULL || raw_pgo_use != NULL)) {
         return usage_error("PGO flags require --backend=c");
+    }
+    if (strcmp(bo.backend, "native") == 0 &&
+        (raw_pgo_gen != NULL || raw_pgo_use != NULL)) {
+        return usage_error("PGO flags require --backend=c");
+    }
+    if (strcmp(bo.backend, "native") == 0 && bo.lto) {
+        return usage_error("--lto requires --backend=c or --backend=llvm");
     }
     if (raw_pgo_gen != NULL) {
         int pr = resolve_pgo_dir(raw_pgo_gen, pgo_gen_resolved, false);
@@ -3300,6 +3661,7 @@ static int cmd_build(int argc, char **argv) {
 
 static int cmd_run(int argc, char **argv) {
     const char *path = NULL;
+    const char *run_backend = NULL;
     bool release = false;
     bool verbose = false;
     bool json = false;
@@ -3325,6 +3687,38 @@ static int cmd_run(int argc, char **argv) {
         if (strcmp(tok, "--release") == 0) {
             release = true;
             i++;
+            continue;
+        }
+        if (strcmp(tok, "--backend=c") == 0) {
+            run_backend = "c";
+            i++;
+            continue;
+        }
+        if (strcmp(tok, "--backend=llvm") == 0) {
+            run_backend = "llvm";
+            i++;
+            continue;
+        }
+        if (strcmp(tok, "--backend=native") == 0) {
+            run_backend = "native";
+            i++;
+            continue;
+        }
+        if (strcmp(tok, "--backend") == 0) {
+            if (i + 1 >= argc) {
+                return usage_error("missing argument for '--backend'");
+            }
+            if (strcmp(argv[i + 1], "c") == 0) {
+                run_backend = "c";
+            } else if (strcmp(argv[i + 1], "llvm") == 0) {
+                run_backend = "llvm";
+            } else if (strcmp(argv[i + 1], "native") == 0) {
+                run_backend = "native";
+            } else {
+                return usage_error_quoted("unknown backend '", argv[i + 1],
+                                          "'");
+            }
+            i += 2;
             continue;
         }
         if (strcmp(tok, "-v") == 0) {
@@ -3355,9 +3749,13 @@ static int cmd_run(int argc, char **argv) {
     if (path == NULL && !path_exists("lang.toml")) {
         return usage_error("missing input file");
     }
+    if (run_backend != NULL && !release) {
+        return usage_error("--backend requires --release for 'lang run'");
+    }
     po.json = json;
     po.opt_level = release ? 2 : 0;
     po.native = release;
+    po.backend = run_backend != NULL ? run_backend : "c";
     po.trap_frames = false;
     po.check_elision = true;
     po.artifacts = release;
@@ -3378,6 +3776,7 @@ static int cmd_run(int argc, char **argv) {
         bo.check_elision = true;
         bo.trap_frames = false;
         bo.release = true;
+        bo.backend = run_backend != NULL ? run_backend : "c";
         bo.verbose = verbose;
         bo.json = json;
         bo.capture = json;

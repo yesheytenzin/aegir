@@ -1,8 +1,8 @@
 # Aegir M5 compiler pipeline
 
 This page explains how an M5 `.agr` source file (or package) becomes observable
-program behavior: the stages, module boundaries, IR/bytecode v9, native C
-backend, runtime, toolkit, and caching. The normative details live in
+program behavior: the stages, module boundaries, IR/bytecode v9, native C and
+direct machine-code backends, runtime, toolkit, and caching. The normative details live in
 [`spec/runtime.md`](../../spec/runtime.md) §12,
 [`spec/modules.md`](../../spec/modules.md) §14,
 [`spec/packages.md`](../../spec/packages.md) §15,
@@ -16,11 +16,15 @@ implementation is organized.
 * No undefined behavior in well-typed programs; runtime checks trap with
   registered codes and source-located frames.
 * Well-typed programs agree across the dev VM, the Python reference
-  interpreter, and the native C backend (stdout, trap report, exit code).
+  interpreter, the native C backend, and the direct machine-code backend
+  (`--backend=native`; stdout, trap report, exit code).
 * Bytecode is decoded/verified before execution; untrusted source/bytecode/
   manifest/lock parsing is bounded and total.
-* No shell invocation: subprocesses (`cc`, optional solver, bench tools) use
-  `fork`/`execvp` with explicit argv.
+* No shell invocation: subprocesses (`cc`, `ld` for `--backend=native`,
+  optional solver, bench tools) use `fork`/`execvp` with explicit argv.
+* The direct native backend (`--backend=native`) lowers verified bytecode to
+  deterministic x86-64 ELF64 machine code and links with `ld`/CRT/libc without
+  invoking a C compiler; default builds keep the deterministic C emitter.
 
 ## Frontend: package, modules, lex, parse, sema
 
@@ -173,9 +177,12 @@ helpers, and trap frames (ABI version 6).
 ## Deferred beyond M5
 
 See `spec/00-overview.md` §00.6 and the `deferred.*` rows in
-`spec/features.toml`: direct machine-code backend (direct
-bytecode→LLVM IR lowering, optional clang/llc/LTO toolchain use, and
-cross-package/module package LTO are accepted), generic
+`spec/features.toml`: ARM64 direct machine-code codegen (the direct x86-64
+machine-code backend `--backend=native`/`--emit=obj|asm`, direct
+verified-bytecode→LLVM IR lowering for `--emit=llvm`/`--backend=llvm` with
+opt-in clang/llc/LTO toolchain use, cross-package/module package LTO, and
+opt-in C LTO/PGO flags are accepted), full host-C-compiler retirement
+(default C backend/stage0 source build/stage2 bootstrap C compile), generic
 collections of non-Copy types, runtime function pointers/closures/iterators/
 operators, trait objects/dynamic dispatch/blanket impls and unsupported
 higher-order HKT forms (associated types, generic traits, practical

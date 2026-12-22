@@ -28,7 +28,9 @@ and CHANGELOG.
    unit, spec-check, conformance/VM/ref/native under debug/release/asan,
    concurrency under TSan, verify, security, debug/gdb, examples, stdlib DAG,
    `lang test` (stdlib/conformance/docs), `lang doc --check`, fmt/lint corpus,
-   tool/package/cache/LSP/tree-sitter tests, compatibility/fix/agent,
+   tool/package/cache/LSP/tree-sitter tests, native backend tests
+   (`make native-backend-test`; no host C compiler for `--backend=native` and
+   stage0->stage1), compatibility/fix/agent,
    onboarding, complexity, self-hosting bootstrap stage0->stage1->stage2 and
    fixpoint/selfhost tests, fuzz smoke, property checks, FFI, goldens,
    platform matrix tests, release artifact/signing tests, benchmarks/compile
@@ -47,7 +49,10 @@ and CHANGELOG.
    subset/`lang fix`/release verification).
 7. The stage0 source pin (`bootstrap/stage0/SOURCES.sha256`) matches `src/` and
    `make bootstrap fixpoint selfhost-test` passes; release artifacts include
-   host source, `bootstrap/` source, and the stage0 pin.
+   host source, `bootstrap/` source, and the stage0 pin. The stage0 source
+   build still requires a host C compiler; stage1 is built with
+   `--backend=native` (system `ld`/`librt.a`, no C compiler), while
+   stage2/fixpoint compile bootstrap-emitted C with the host `CC`.
 8. Verify a staged release artifact set with
    `scripts/verify-release.sh <out-dir> --pubkey <release-key.pem> --extract <tmp>`
    and, for final candidates, add `--bootstrap` to prove offline bootstrap

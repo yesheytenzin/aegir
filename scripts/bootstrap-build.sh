@@ -1,5 +1,8 @@
 #!/bin/sh
 # Build the self-hosting bootstrap lane in isolated per-stage directories.
+# Stage1 uses the direct native backend (--backend=native, no C compiler) by
+# default; set BOOT_BACKEND=c to use the legacy host-C path. Stage2/fixpoint
+# still compile the bootstrap compiler's emitted C with the host CC.
 # Usage: scripts/bootstrap-build.sh stage1|stage2|fixpoint|all
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -8,6 +11,7 @@ cd "$ROOT"
 CFG=${BOOT_CONFIG:-release}
 DIR="$ROOT/build/$CFG"
 CC=${CC:-cc}
+BOOT_BACKEND=${BOOT_BACKEND:-native}
 STEP=${1:-all}
 BOOT_CFLAGS="-std=c11 -O2 -DNDEBUG -D_POSIX_C_SOURCE=200809L -fno-ident -Wall -Wextra -Werror -Wno-infinite-recursion"
 export LC_ALL=C
@@ -28,8 +32,13 @@ need_stage0() {
 do_stage1() {
     need_stage0
     mkdir -p "$DIR/stage1"
-    echo "bootstrap-build: stage1 (stage0 compiles bootstrap/)"
-    "$DIR/stage0/lang" build bootstrap/main.agr -o "$DIR/stage1/langc"
+    if [ "$BOOT_BACKEND" = "c" ]; then
+        echo "bootstrap-build: stage1 (stage0 compiles bootstrap/ via C backend)"
+        "$DIR/stage0/lang" build bootstrap/main.agr -o "$DIR/stage1/langc"
+    else
+        echo "bootstrap-build: stage1 (stage0 compiles bootstrap/ via --backend=$BOOT_BACKEND; no host C compiler)"
+        "$DIR/stage0/lang" build --backend="$BOOT_BACKEND" bootstrap/main.agr -o "$DIR/stage1/langc"
+    fi
     echo "bootstrap-build: stage1 -> $DIR/stage1/langc"
 }
 

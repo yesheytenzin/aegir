@@ -28,7 +28,15 @@ Tier 1 platforms provide:
 * A C11 compiler with `-std=c11 -Wall -Wextra -Werror` support and a linker
   that accepts `-pthread` and `-Wl,-z,relro,-z,now` (the release flags in the
   `Makefile`). The default build invokes `${CC:-cc}`; set `CC` to select a
-  specific host compiler.
+  specific host compiler. The compiler runtime/stage0 source build also uses
+  this host C compiler.
+* On Linux x86-64, the direct machine-code backend (`lang build
+  --backend=native`, `--emit=obj|asm`) requires system `ld`, CRT objects
+  (`crt1.o`/`Scrt1.o`, `crti.o`, `crtn.o`), the dynamic linker, and libc (plus
+  `libpthread` when present); it invokes no C compiler/assembler. `make
+  native-backend-test` exercises CC-free builds. ARM64 hosts receive an
+  explicit unsupported-host diagnostic for `--backend=native` and continue to
+  use the default C backend (`--backend=c`).
 * `make`, POSIX `sh`, `tar` (GNU or compatible `--sort`/`--mtime`/`--transform`
   options for reproducible release tarballs), `gzip -n`, `sha256sum`, `find`,
   `sed`, `awk`, and `git` for release/pin verification.
@@ -43,7 +51,8 @@ Optional tools used by specific gates:
 | `clang` | libFuzzer smoke/nightly targets (`make fuzz`) | Fuzz targets are skipped only on developer machines; CI installs clang. |
 | `gdb` | Debug-info/gdb tests (`make debug-test`) | CI installs gdb; local absence fails only that target. |
 | `rustc` | C/Rust benchmark baselines (`make bench`) | Bench checks report a missing baseline as a failure unless the harness is explicitly run with a subset. |
-| `gcc`/`cc`, `ar` | Building the host compiler/runtime and native programs | Required; build fails clearly if missing. |
+| `gcc`/`cc`, `ar` | Building the host compiler/runtime and default C-backend programs | Required for stage0/default C builds; `--backend=native` user builds and the stage0→stage1 lane work without a C compiler on x86-64 Linux. |
+| `ld` + CRT/libc dev files | Linking direct `--backend=native` programs (x86-64 Linux) | Required for native-backend builds; missing toolchain reports an exit-1 diagnostic. |
 
 ## CI matrix definitions
 

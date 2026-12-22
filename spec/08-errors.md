@@ -19,11 +19,14 @@ order:
    exit 1.
 5. **Lower/encode/verify** to the typed module with its type table and
    bytecode version 9 (internal errors `E0000`); for native builds, optimize
-   (verified before/after passes) and emit C (`spec/runtime.md` §12).
+   (verified before/after passes) and emit C or direct x86-64 machine code
+   (`spec/runtime.md` §12).
 6. For **`lang run` (VM):** execute the bytecode VM. For **`lang build`** /
-   **`lang run --release`:** invoke the host C compiler with explicit argv and
-   link `librt`; a C compiler/link failure prints `lang: error: ...` and exits
-   1. Runtime traps are `R####` (§08.2).
+   **`lang run --release`:** invoke the selected backend with explicit argv:
+   the default C/LLVM tiers invoke a host C compiler and link `librt`;
+   `--backend=native` emits ELF64 machine code in-process and links with the
+   system `ld` (never a C compiler); a compiler/linker/toolchain failure
+   prints `lang: error: ...` and exits 1. Runtime traps are `R####` (§08.2).
 7. **`lang verify`** stops after sema, extracts and discharges contract proof
    obligations (`spec/contracts.md` §13), writes `build/verify/` reports, and
    exits 0/1 (or 2 on usage/report-write errors).
@@ -249,9 +252,9 @@ For a well-typed M1 program that stays within the documented limits:
 
 `lang version` and `lang --help` always exit 0 on success; extra/unknown
 arguments are usage errors exiting 2. `lang build` options (`-o`,
-`--emit=c|ir|header|proof|cfg`, `-O0..-O3`, `--release`, `--no-check-elision`,
-`--backend=c`, `--link <input>`) and `lang run --release` are specified in
-§12.1 and `docs/reference/cli.md`.
+`--emit=c|ir|header|proof|cfg|llvm|obj|asm`, `-O0..-O3`, `--release`,
+`--no-check-elision`, `--backend=c|llvm|native`, `--link <input>`) and
+`lang run --release` are specified in §12.1 and `docs/reference/cli.md`.
 
 ## §08.9 JSON diagnostics
 

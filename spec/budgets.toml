@@ -342,8 +342,8 @@
 #   - adds accepted feature rows backend.direct_llvm (tests:
 #     tests/conformance/backend/llvm_lowering.agr plus tool/unit/golden tests)
 #     and backend.cross_package_lto (tests/tools/run_pkg_lto_tests.py), and
-#     narrows deferred.self_hosting to full-language self-hosting/host removal/
-#     direct machine-code backends. No language/budget changes.
+#     narrows deferred.self_hosting to full-language self-hosting, full host C
+#     compiler retirement, and ARM64 direct codegen. No language/budget changes.
 
 schema = 1
 max_keywords = 51
@@ -428,3 +428,23 @@ map = 1.25
 #     boundary. No lint warnings or prelude items are added. Bytecode v9 gains
 #     nine appended opcodes and four appended type kinds without changing the
 #     instruction/header encoding size.
+
+# Direct machine-code native backend slice update justification
+# (compiler-frontend, native-codegen, runtime-and-ffi, security-and-threat-
+# model, tooling-and-release, simplicity-guard):
+#   - No new keywords, grammar productions, builtin functions, compile
+#     diagnostics (`E####`), runtime traps (`R####`), lint warnings, or
+#     prelude items. `--backend=native` and the deterministic `--emit=obj|asm`
+#     modes are additive CLI/backend tiers over the same verified bytecode v9
+#     and runtime ABI 6; unsupported hosts/linkers/runtime use existing
+#     driver exit-1 diagnostics rather than new compile codes.
+#   - Bytecode v9, ABI 6, and the default C backend are unchanged;
+#     `rt_native_frame_enter`/`rt_native_frame_leave`/`rt_native_set_loc` and
+#     `rt_exc_pending_any` are additive runtime symbols (like the ABI 6
+#     additive entry points). Adds accepted backend.native_machine and
+#     tooling.native_emit feature rows and narrows deferred.self_hosting to
+#     full-language self-hosting, full host C compiler retirement, and ARM64
+#     direct codegen.
+#   - `make bench-strict` and its default C `-O2` compile/runtime budgets are
+#     unchanged; the direct backend is measured only by its deterministic
+#     output/parity/no-CC gates.

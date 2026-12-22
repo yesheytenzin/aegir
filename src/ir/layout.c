@@ -443,7 +443,7 @@ bool layout_struct_field(const BcModule *mod, TypeId id, uint32_t field,
     return false;
 }
 
-bool layout_enum_variant(struct BcModule *mod, TypeId id, uint32_t variant,
+bool layout_enum_variant(const BcModule *mod, TypeId id, uint32_t variant,
                          uint32_t *out_offset, TypeLayout *out_payload) {
     const BcTypeDef *td;
     uint64_t union_align = 1;
