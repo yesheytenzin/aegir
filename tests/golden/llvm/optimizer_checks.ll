@@ -4,6 +4,7 @@ target triple = "x86_64-unknown-linux-gnu"
 
 %ag_str = type { ptr, i32 }
 %ag_slice = type { ptr, i64 }
+%ag_fn = type { ptr, ptr }
 %RtTrapFrame = type { ptr, ptr, i32, i32, i32 }
 %RtException = type { i32, ptr, i32, i64 }
 %ag_ty_14 = type { i32, [4 x i8], [2 x i64] }
@@ -11,7 +12,7 @@ target triple = "x86_64-unknown-linux-gnu"
 
 @ag_nl = private unnamed_addr constant [1 x i8] c"\0a", align 1
 
-; Runtime ABI declarations (Aegir runtime ABI 6)
+; Runtime ABI declarations (Aegir runtime ABI 7)
 declare void @rt_trap(i32) noreturn
 declare void @rt_trap_detail(i32, ptr) noreturn
 declare i8 @rt_write_stdout(ptr, i64)
@@ -112,6 +113,26 @@ declare void @rt_exc_throw_str(i32, ptr, i32)
 declare void @rt_exc_throw_i64(i32, i64)
 declare %RtException @rt_exc_take()
 declare void @rt_exc_clear()
+declare void @rt_exc_trap_uncaught() noreturn
+declare i64 @rt_clock_now_ms()
+declare i64 @rt_timer_after(i64)
+declare i8 @rt_timer_expired(i64)
+declare i64 @rt_timer_remaining_ms(i64)
+declare i8 @rt_timer_wait(i64)
+declare i8 @rt_task_await_timeout(ptr, i64)
+declare ptr @rt_raw_alloc(i64)
+declare void @rt_raw_free(ptr)
+declare i64 @rt_ptr_addr(ptr)
+declare ptr @rt_ptr_from_addr(i64)
+declare i64 @rt_ptr_atomic_load(ptr)
+declare void @rt_ptr_atomic_store(ptr, i64)
+declare i64 @rt_ptr_atomic_cas(ptr, i64, i64)
+declare i64 @rt_ptr_atomic_add(ptr, i64)
+declare void @rt_thread_allocator_enable()
+declare void @rt_thread_allocator_reset()
+declare i8 @rt_thread_allocator_active()
+declare i64 @rt_thread_alloc_count()
+declare i64 @rt_thread_alloc_bytes()
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
 declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
@@ -119,6 +140,7 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
 @rt_call_depth = external thread_local global i32
 @rt_frames = external thread_local global [1024 x %RtTrapFrame]
 @rt_exception_pending = external thread_local global i8
+@rt_trap_report_frames = external thread_local global i8
 
 define internal float @ag_canon_nan_f32() {
 entry:
@@ -1048,11 +1070,16 @@ L0:
 
 define i32 @main(i32 %argc, ptr %argv) !dbg !85 {
 entry:
+  store i8 0, ptr @rt_trap_report_frames, align 1, !dbg !86
   call void @rt_set_program_args(i32 %argc, ptr %argv), !dbg !86
   %ag_rc = call i32 @ag_fn_1(), !dbg !86
   %ag_pend = call i8 @ag_exc_pending(), !dbg !86
   %ag_pbad = icmp ne i8 %ag_pend, 0, !dbg !86
-  call void @ag_trap_if(i1 %ag_pbad, i32 16), !dbg !86
+  br i1 %ag_pbad, label %ag_uncaught, label %ag_return, !dbg !86
+ag_uncaught:
+  call void @rt_exc_trap_uncaught(), !dbg !86
+  unreachable, !dbg !86
+ag_return:
   %ag_mask = and i32 %ag_rc, 255, !dbg !86
   ret i32 %ag_mask, !dbg !86
 }

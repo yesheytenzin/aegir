@@ -79,6 +79,20 @@ static void lb_str(LBuf *b, const char *s) {
     lb_bytes(b, s, strlen(s));
 }
 
+static void copy_cstr(char *dst, size_t cap, const char *src) {
+    size_t n = src != NULL ? strlen(src) : 0;
+    if (cap == 0) {
+        return;
+    }
+    if (n >= cap) {
+        n = cap - 1u;
+    }
+    if (n > 0) {
+        memcpy(dst, src, n);
+    }
+    dst[n] = '\0';
+}
+
 static void lb_fmt(LBuf *b, const char *fmt, ...) AEGIR_PRINTF_FMT(2, 3);
 static void lb_fmt(LBuf *b, const char *fmt, ...) {
     va_list ap;
@@ -139,6 +153,16 @@ static void lb_dwarf_string(LBuf *b, const uint8_t *data, size_t len) {
     lb_str(b, "\"");
 }
 
+typedef struct LlvmClosureInfo {
+    bool used;
+    uint32_t ncap;
+    TypeId ftype;
+    uint32_t nexp;
+    uint32_t env_size;
+    uint32_t env_align;
+    uint32_t *env_offsets;
+} LlvmClosureInfo;
+
 typedef struct LlvmCtx {
     const BcModule *mod;
     const EmitLlvmOptions *opts;
@@ -153,6 +177,8 @@ typedef struct LlvmCtx {
     uint32_t slot_size;
     uint32_t max_depth;
     bool trap_frames;
+    bool track_frames;
+    LlvmClosureInfo *closures;
     const char *source_path;
     uint32_t next_tmp;
     LBuf *dbg_buf;
@@ -196,6 +222,26 @@ static TypeId find_ref_type(const BcModule *mod, TypeId base, bool is_mut) {
     return TID_INVALID;
 }
 
+static bool module_has_throw(const BcModule *mod) {
+    uint32_t fi;
+    uint32_t ci;
+    for (fi = 0; fi < mod->nfuncs; fi++) {
+        const BcFunction *fn = &mod->funcs[fi];
+        for (ci = 0; ci < fn->code_len; ci++) {
+            if ((BcOp)fn->code[ci].op == BC_THROW) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void slot_ptr(LlvmCtx *ctx, uint32_t slot, char *out, size_t cap);
+static void slot_load(LlvmCtx *ctx, uint32_t slot, TypeId ty, char *out,
+                      size_t cap);
+static void slot_store(LlvmCtx *ctx, uint32_t slot, TypeId ty,
+                       const char *val);
+
 /* Value representation type for a stack slot, local, field, or function
  * parameter (non-reference). Writes a short type spelling. */
 static bool llvm_value_type(const LlvmCtx *ctx, TypeId id, char *out,
@@ -217,6 +263,9 @@ static bool llvm_value_type(const LlvmCtx *ctx, TypeId id, char *out,
         case TY_STR: (void)snprintf(out, cap, "%%ag_str"); return true;
         case TY_SLICE_SHARED:
         case TY_SLICE_MUT: (void)snprintf(out, cap, "%%ag_slice"); return true;
+        case TY_FN: (void)snprintf(out, cap, "%%ag_fn"); return true;
+        case TY_FN_PTR: (void)snprintf(out, cap, "ptr"); return true;
+        case TY_CTOR: (void)snprintf(out, cap, "ptr"); return true;
         case TY_STRUCT:
         case TY_ENUM:
         case TY_ARRAY:
@@ -371,6 +420,670 @@ static bool struct_layout_of_types(const BcModule *mod, const TypeId *types,
     return true;
 }
 
+/* Field offsets and total size for a C-layout struct whose fields are the
+ * given value types (used for closure environment structs). */
+static bool field_offsets_of_types(const BcModule *mod, const TypeId *types,
+                                   uint32_t n, uint32_t *out_offsets,
+                                   uint32_t *out_size, uint32_t *out_align) {
+    uint64_t off = 0;
+    uint64_t max_align = 1;
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        TypeLayout fl;
+        uint64_t aligned;
+        TypeId tid = types[i];
+        if (is_ref_kind(mod, tid)) {
+            fl.size = AEGIR_LAYOUT_PTR_SIZE;
+            fl.align = AEGIR_LAYOUT_PTR_SIZE;
+        } else if (!layout_type(mod, tid, &fl)) {
+            return false;
+        }
+        aligned = (off + fl.align - 1u) / fl.align * fl.align;
+        if (out_offsets != NULL) {
+            out_offsets[i] = (uint32_t)aligned;
+        }
+        off = aligned + fl.size;
+        if (fl.align > max_align) {
+            max_align = fl.align;
+        }
+    }
+    off = (off + max_align - 1u) / max_align * max_align;
+    if (out_size != NULL) {
+        *out_size = (uint32_t)(off == 0 ? 1u : off);
+    }
+    if (out_align != NULL) {
+        *out_align = (uint32_t)max_align;
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* C ABI lowering for the LLVM direct backend                         */
+/*                                                                    */
+/* LLVM's IR calling convention for aggregates is not the platform C   */
+/* ABI (it passes/returns aggregate fields individually). The direct   */
+/* backend therefore classifies aggregates like the SysV x86-64 C ABI */
+/* (and the equivalent small-aggregate split used by the compiler ABI) */
+/* and emits coerced scalar register arguments/returns, byval pointers */
+/* for memory-class parameters, and sret pointers for memory-class     */
+/* returns. This matches clang's C ABI IR for clang-compiled FFI code. */
+/* ------------------------------------------------------------------ */
+
+typedef enum LlvmAbiKind {
+    LLVM_ABI_DIRECT = 0,
+    LLVM_ABI_SMALL,
+    LLVM_ABI_MEMORY
+} LlvmAbiKind;
+
+typedef struct LlvmAbiInfo {
+    LlvmAbiKind kind;
+    TypeLayout layout;
+    uint32_t neight;
+    char cls[2]; /* 1 = INTEGER, 2 = SSE */
+} LlvmAbiInfo;
+
+typedef struct LlvmArg {
+    char type[48];
+    char attr[80];
+    char val[48];
+} LlvmArg;
+
+static bool abi_is_aggregate_kind(const BcModule *mod, TypeId id,
+                                  TypeKind *out_kind) {
+    if ((size_t)id >= (size_t)mod->ntypes) {
+        return false;
+    }
+    *out_kind = (TypeKind)mod->types[id].kind;
+    switch (*out_kind) {
+    case TY_STR:
+    case TY_SLICE_SHARED:
+    case TY_SLICE_MUT:
+    case TY_STRUCT:
+    case TY_ENUM:
+    case TY_ARRAY:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void abi_merge_class(char cls[2], uint64_t byte_off, bool is_sse) {
+    uint32_t eb;
+    char c = is_sse ? 2 : 1;
+    if (byte_off >= 16u) {
+        return;
+    }
+    eb = (uint32_t)(byte_off / 8u);
+    if (cls[eb] == 0u) {
+        cls[eb] = c;
+    } else if (cls[eb] == 1u || c == 1) {
+        cls[eb] = 1u;
+    } else {
+        cls[eb] = 2u;
+    }
+}
+
+static bool abi_classify_type(const BcModule *mod, TypeId id, uint64_t base,
+                              char cls[2]) {
+    const BcTypeDef *td;
+    TypeKind k;
+    if ((size_t)id >= (size_t)mod->ntypes) {
+        return false;
+    }
+    td = &mod->types[id];
+    k = (TypeKind)td->kind;
+    if ((k == TY_STRUCT || k == TY_ENUM) &&
+        layout_type_is_recursive(mod, id)) {
+        abi_merge_class(cls, base, false);
+        return true;
+    }
+    switch (k) {
+    case TY_BOOL:
+    case TY_I32:
+    case TY_I64:
+    case TY_U32:
+    case TY_U64:
+    case TY_PTR:
+    case TY_PTR_MUT:
+    case TY_REF_SHARED:
+    case TY_REF_MUT:
+    case TY_FN_PTR:
+    case TY_CHAN:
+    case TY_MUTEX:
+    case TY_ATOMIC:
+    case TY_THREAD:
+    case TY_BUF:
+        abi_merge_class(cls, base, false);
+        return true;
+    case TY_F32:
+    case TY_F64:
+        abi_merge_class(cls, base, true);
+        return true;
+    case TY_STR:
+    case TY_SLICE_SHARED:
+    case TY_SLICE_MUT:
+    case TY_FN:
+        abi_merge_class(cls, base, false);
+        abi_merge_class(cls, base + 8u, false);
+        return true;
+    case TY_STRUCT: {
+        uint32_t j;
+        if (td->nfields > 0 && td->field_types == NULL) {
+            return false;
+        }
+        for (j = 0; j < td->nfields; j++) {
+            uint32_t foff = 0;
+            if (!layout_struct_field(mod, id, j, &foff, NULL)) {
+                return false;
+            }
+            if (!abi_classify_type(mod, td->field_types[j],
+                                   base + (uint64_t)foff, cls)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    case TY_ARRAY: {
+        TypeLayout el;
+        uint32_t i;
+        if (!layout_type(mod, td->base, &el)) {
+            return false;
+        }
+        for (i = 0; i < td->array_len; i++) {
+            if (!abi_classify_type(mod, td->base,
+                                   base + (uint64_t)i * el.size, cls)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    case TY_ENUM: {
+        TypeLayout tl;
+        if (!layout_type(mod, id, &tl)) {
+            return false;
+        }
+        abi_merge_class(cls, base, false);
+        if (tl.size > 8u) {
+            abi_merge_class(cls, base + 8u, false);
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+static bool llvm_abi_info(const BcModule *mod, TypeId id, LlvmAbiInfo *out) {
+    TypeKind k = TY_VOID;
+    memset(out, 0, sizeof(*out));
+    out->kind = LLVM_ABI_DIRECT;
+    if (id == TID_VOID || mod == NULL ||
+        (size_t)id >= (size_t)mod->ntypes) {
+        out->layout.size = 0;
+        out->layout.align = 1;
+        return true;
+    }
+    if (!abi_is_aggregate_kind(mod, id, &k)) {
+        if (!layout_type(mod, id, &out->layout)) {
+            out->layout.size = 8;
+            out->layout.align = 8;
+        }
+        return true;
+    }
+    if ((k == TY_STRUCT || k == TY_ENUM) &&
+        layout_type_is_recursive(mod, id)) {
+        out->kind = LLVM_ABI_DIRECT;
+        out->layout.size = AEGIR_LAYOUT_PTR_SIZE;
+        out->layout.align = AEGIR_LAYOUT_PTR_SIZE;
+        return true;
+    }
+    if (!layout_type(mod, id, &out->layout)) {
+        return false;
+    }
+    if (out->layout.size > 16u) {
+        out->kind = LLVM_ABI_MEMORY;
+        return true;
+    }
+    if (!abi_classify_type(mod, id, 0, out->cls)) {
+        return false;
+    }
+    out->neight = (out->layout.size + 7u) / 8u;
+    if (out->neight == 0u) {
+        out->neight = 1u;
+    }
+    if (out->neight > 2u) {
+        out->kind = LLVM_ABI_MEMORY;
+        return true;
+    }
+    {
+        uint32_t i;
+        for (i = 0; i < out->neight; i++) {
+            if (out->cls[i] == 0u) {
+                out->cls[i] = 1u;
+            }
+        }
+    }
+    out->kind = LLVM_ABI_SMALL;
+    return true;
+}
+
+static void abi_scalar_type_text(char c, char *out, size_t cap) {
+    copy_cstr(out, cap, c == 2 ? "double" : "i64");
+}
+
+static void abi_small_return_type(const LlvmAbiInfo *info, char *out,
+                                  size_t cap) {
+    char a[16];
+    char b[16];
+    if (info->neight <= 1u) {
+        abi_scalar_type_text(info->cls[0], out, cap);
+        return;
+    }
+    abi_scalar_type_text(info->cls[0], a, sizeof(a));
+    abi_scalar_type_text(info->cls[1], b, sizeof(b));
+    (void)snprintf(out, cap, "{ %s, %s }", a, b);
+}
+
+static void abi_aggregate_llvm_type(const LlvmCtx *ctx, TypeId id, char *out,
+                                    size_t cap) {
+    if ((size_t)id < (size_t)ctx->mod->ntypes) {
+        TypeKind k = (TypeKind)ctx->mod->types[id].kind;
+        if (k == TY_STR) {
+            (void)snprintf(out, cap, "%%ag_str");
+            return;
+        }
+        if (k == TY_SLICE_SHARED || k == TY_SLICE_MUT) {
+            (void)snprintf(out, cap, "%%ag_slice");
+            return;
+        }
+    }
+    (void)snprintf(out, cap, "%%ag_ty_%u", (unsigned)id);
+}
+
+static bool abi_c_return_type(const LlvmCtx *ctx, TypeId ret_type,
+                              LlvmAbiInfo *info_out, char *out, size_t cap) {
+    LlvmAbiInfo info;
+    if (!llvm_abi_info(ctx->mod, ret_type, &info)) {
+        return false;
+    }
+    if (info_out != NULL) {
+        *info_out = info;
+    }
+    if (ret_type == TID_VOID) {
+        (void)snprintf(out, cap, "void");
+        return true;
+    }
+    switch (info.kind) {
+    case LLVM_ABI_DIRECT:
+        (void)llvm_value_type(ctx, ret_type, out, cap);
+        break;
+    case LLVM_ABI_SMALL:
+        abi_small_return_type(&info, out, cap);
+        break;
+    case LLVM_ABI_MEMORY:
+        (void)snprintf(out, cap, "void");
+        break;
+    }
+    return true;
+}
+
+static bool emit_c_abi_param_list(const LlvmCtx *ctx, LBuf *b,
+                                  const TypeId *types, uint32_t n,
+                                  TypeId ret_type, const char *prefix,
+                                  bool with_names, const char **err) {
+    LlvmAbiInfo ret_info;
+    char ret_ty[64];
+    bool first = true;
+    uint32_t j;
+    if (!abi_c_return_type(ctx, ret_type, &ret_info, ret_ty, sizeof(ret_ty))) {
+        *err = "invalid C ABI return type";
+        return false;
+    }
+    if (ret_type != TID_VOID && ret_info.kind == LLVM_ABI_MEMORY) {
+        char agg[48];
+        abi_aggregate_llvm_type(ctx, ret_type, agg, sizeof(agg));
+        if (with_names) {
+            lb_fmt(b, "ptr sret(%s) align %u %%ag_sret", agg,
+                   (unsigned)ret_info.layout.align);
+        } else {
+            lb_fmt(b, "ptr sret(%s) align %u", agg,
+                   (unsigned)ret_info.layout.align);
+        }
+        first = false;
+    }
+    for (j = 0; j < n; j++) {
+        LlvmAbiInfo pi;
+        if (!llvm_abi_info(ctx->mod, types[j], &pi)) {
+            *err = "invalid C ABI parameter type";
+            return false;
+        }
+        if (pi.kind == LLVM_ABI_DIRECT) {
+            char pt[48];
+            (void)llvm_param_type(ctx, types[j], pt, sizeof(pt));
+            if (!first) {
+                lb_str(b, ", ");
+            }
+            if (with_names) {
+                lb_fmt(b, "%s %%%s%u", pt, prefix, (unsigned)j);
+            } else {
+                lb_str(b, pt);
+            }
+            first = false;
+        } else if (pi.kind == LLVM_ABI_SMALL) {
+            uint32_t k;
+            for (k = 0; k < pi.neight; k++) {
+                char st[16];
+                abi_scalar_type_text(pi.cls[k], st, sizeof(st));
+                if (!first) {
+                    lb_str(b, ", ");
+                }
+                if (with_names) {
+                    lb_fmt(b, "%s %%%s%u_%u", st, prefix, (unsigned)j,
+                           (unsigned)k);
+                } else {
+                    lb_str(b, st);
+                }
+                first = false;
+            }
+        } else {
+            char agg[48];
+            abi_aggregate_llvm_type(ctx, types[j], agg, sizeof(agg));
+            if (!first) {
+                lb_str(b, ", ");
+            }
+            if (with_names) {
+                lb_fmt(b, "ptr byval(%s) align %u %%%s%u", agg,
+                       (unsigned)pi.layout.align, prefix, (unsigned)j);
+            } else {
+                lb_fmt(b, "ptr byval(%s) align %u", agg,
+                       (unsigned)pi.layout.align);
+            }
+            first = false;
+        }
+    }
+    return true;
+}
+
+static bool llvm_arg_push(LlvmArg **args, uint32_t *n, uint32_t *cap,
+                          const char *type, const char *attr,
+                          const char *val) {
+    if (*n == *cap) {
+        uint32_t new_cap = *cap == 0 ? 8u : *cap * 2u;
+        LlvmArg *tmp = (LlvmArg *)realloc(*args,
+                                          (size_t)new_cap * sizeof(LlvmArg));
+        if (tmp == NULL) {
+            return false;
+        }
+        *args = tmp;
+        *cap = new_cap;
+    }
+    copy_cstr((*args)[*n].type, sizeof((*args)[*n].type), type);
+    copy_cstr((*args)[*n].attr, sizeof((*args)[*n].attr),
+              attr != NULL ? attr : "");
+    copy_cstr((*args)[*n].val, sizeof((*args)[*n].val), val);
+    (*n)++;
+    return true;
+}
+
+static void emit_llvm_arg_list(LBuf *b, const LlvmArg *args, uint32_t n) {
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        if (i > 0) {
+            lb_str(b, ", ");
+        }
+        lb_str(b, args[i].type);
+        if (args[i].attr[0] != '\0') {
+            lb_str(b, " ");
+            lb_str(b, args[i].attr);
+        }
+        lb_str(b, " ");
+        lb_str(b, args[i].val);
+    }
+}
+
+static bool emit_abi_extract_small(const LlvmAbiInfo *info, LBuf *b,
+                                   uint32_t *tmp, const char *mem_ptr,
+                                   char vals[2][32]) {
+    uint32_t k;
+    for (k = 0; k < info->neight; k++) {
+        uint32_t p = *tmp;
+        uint32_t l;
+        (*tmp)++;
+        lb_fmt(b, "  %%t%u = getelementptr i8, ptr %s, i64 %llu\n",
+               (unsigned)p, mem_ptr,
+               (unsigned long long)k * (unsigned long long)AEGIR_LAYOUT_I64_SIZE);
+        l = *tmp;
+        (*tmp)++;
+        lb_fmt(b, "  %%t%u = load i64, ptr %%t%u, align 1\n", (unsigned)l,
+               (unsigned)p);
+        if (info->cls[k] == 2u) {
+            uint32_t d = *tmp;
+            (*tmp)++;
+            lb_fmt(b, "  %%t%u = bitcast i64 %%t%u to double\n",
+                   (unsigned)d, (unsigned)l);
+            (void)snprintf(vals[k], 32, "%%t%u", (unsigned)d);
+        } else {
+            (void)snprintf(vals[k], 32, "%%t%u", (unsigned)l);
+        }
+    }
+    return true;
+}
+
+static bool emit_abi_store_small_values(const LlvmAbiInfo *info, LBuf *b,
+                                        uint32_t *tmp, const char *mem_ptr,
+                                        const char *const vals[2]) {
+    uint32_t k;
+    for (k = 0; k < info->neight; k++) {
+        uint32_t p = *tmp;
+        (*tmp)++;
+        lb_fmt(b, "  %%t%u = getelementptr i8, ptr %s, i64 %llu\n",
+               (unsigned)p, mem_ptr,
+               (unsigned long long)k * (unsigned long long)AEGIR_LAYOUT_I64_SIZE);
+        if (info->cls[k] == 2u) {
+            uint32_t d = *tmp;
+            (*tmp)++;
+            lb_fmt(b, "  %%t%u = bitcast double %s to i64\n", (unsigned)d,
+                   vals[k]);
+            lb_fmt(b, "  store i64 %%t%u, ptr %%t%u, align 1\n",
+                   (unsigned)d, (unsigned)p);
+        } else {
+            lb_fmt(b, "  store i64 %s, ptr %%t%u, align 1\n", vals[k],
+                   (unsigned)p);
+        }
+    }
+    return true;
+}
+
+static bool emit_abi_return_components(const LlvmAbiInfo *info, LBuf *b,
+                                       uint32_t *tmp, const char *retval,
+                                       const char *ret_ty_text,
+                                       char vals[2][32]) {
+    if (info->neight <= 1u) {
+        copy_cstr(vals[0], 32, retval);
+        return true;
+    }
+    {
+        uint32_t e0 = *tmp;
+        uint32_t e1;
+        (*tmp)++;
+        e1 = *tmp;
+        (*tmp)++;
+        lb_fmt(b, "  %%t%u = extractvalue %s %s, 0\n", (unsigned)e0,
+               ret_ty_text, retval);
+        lb_fmt(b, "  %%t%u = extractvalue %s %s, 1\n", (unsigned)e1,
+               ret_ty_text, retval);
+        (void)snprintf(vals[0], 32, "%%t%u", (unsigned)e0);
+        (void)snprintf(vals[1], 32, "%%t%u", (unsigned)e1);
+    }
+    return true;
+}
+
+static bool emit_abi_build_small_return(const LlvmAbiInfo *info, LBuf *b,
+                                        uint32_t *tmp, char vals[2][32],
+                                        char *out, size_t cap) {
+    char rt[64];
+    char t0[16];
+    char t1[16];
+    uint32_t a;
+    uint32_t c;
+    if (info->neight <= 1u) {
+        copy_cstr(out, cap, vals[0]);
+        return true;
+    }
+    abi_small_return_type(info, rt, sizeof(rt));
+    abi_scalar_type_text(info->cls[0], t0, sizeof(t0));
+    abi_scalar_type_text(info->cls[1], t1, sizeof(t1));
+    a = *tmp;
+    (*tmp)++;
+    lb_fmt(b, "  %%t%u = insertvalue %s zeroinitializer, %s %s, 0\n",
+           (unsigned)a, rt, t0, vals[0]);
+    c = *tmp;
+    (*tmp)++;
+    lb_fmt(b, "  %%t%u = insertvalue %s %%t%u, %s %s, 1\n", (unsigned)c, rt,
+           (unsigned)a, t1, vals[1]);
+    (void)snprintf(out, cap, "%%t%u", (unsigned)c);
+    return true;
+}
+
+static bool build_c_abi_args_from_slots(LlvmCtx *ctx, LBuf *b,
+                                        const TypeId *types, uint32_t n,
+                                        uint32_t base_slot,
+                                        LlvmArg **out_args, uint32_t *out_n,
+                                        const char **err) {
+    LlvmArg *args = NULL;
+    uint32_t an = 0;
+    uint32_t ac = 0;
+    uint32_t j;
+    for (j = 0; j < n; j++) {
+        LlvmAbiInfo info;
+        if (!llvm_abi_info(ctx->mod, types[j], &info)) {
+            free(args);
+            *err = "invalid C ABI parameter type";
+            return false;
+        }
+        if (info.kind == LLVM_ABI_DIRECT) {
+            char pty[48];
+            char val[32];
+            (void)llvm_param_type(ctx, types[j], pty, sizeof(pty));
+            slot_load(ctx, base_slot + j, types[j], val, sizeof(val));
+            if (!llvm_arg_push(&args, &an, &ac, pty, "", val)) {
+                free(args);
+                *err = "out of memory emitting C ABI call";
+                return false;
+            }
+        } else if (info.kind == LLVM_ABI_SMALL) {
+            char addr[32];
+            char vals[2][32];
+            uint32_t k;
+            slot_ptr(ctx, base_slot + j, addr, sizeof(addr));
+            emit_abi_extract_small(&info, b, &ctx->next_tmp, addr, vals);
+            for (k = 0; k < info.neight; k++) {
+                char st[16];
+                abi_scalar_type_text(info.cls[k], st, sizeof(st));
+                if (!llvm_arg_push(&args, &an, &ac, st, "", vals[k])) {
+                    free(args);
+                    *err = "out of memory emitting C ABI call";
+                    return false;
+                }
+            }
+        } else {
+            char addr[32];
+            char agg[48];
+            char attr[80];
+            slot_ptr(ctx, base_slot + j, addr, sizeof(addr));
+            abi_aggregate_llvm_type(ctx, types[j], agg, sizeof(agg));
+            (void)snprintf(attr, sizeof(attr), "byval(%s) align %u", agg,
+                           (unsigned)info.layout.align);
+            if (!llvm_arg_push(&args, &an, &ac, "ptr", attr, addr)) {
+                free(args);
+                *err = "out of memory emitting C ABI call";
+                return false;
+            }
+        }
+    }
+    *out_args = args;
+    *out_n = an;
+    return true;
+}
+
+static bool emit_c_abi_call_in_body(LlvmCtx *ctx, LBuf *b,
+                                    const TypeId *param_types,
+                                    uint32_t nparams, TypeId ret_type,
+                                    const char *callee_expr,
+                                    uint32_t arg_base_slot,
+                                    uint32_t result_slot,
+                                    const char **err) {
+    LlvmAbiInfo ret_info;
+    char ret_ty[64];
+    LlvmArg *args = NULL;
+    uint32_t an = 0;
+    uint32_t ac = 0;
+    LlvmArg *pargs = NULL;
+    uint32_t pn = 0;
+    uint32_t i;
+    if (!abi_c_return_type(ctx, ret_type, &ret_info, ret_ty, sizeof(ret_ty))) {
+        *err = "invalid C ABI return type";
+        return false;
+    }
+    if (ret_type != TID_VOID && ret_info.kind == LLVM_ABI_MEMORY) {
+        char agg[48];
+        char attr[80];
+        char addr[32];
+        abi_aggregate_llvm_type(ctx, ret_type, agg, sizeof(agg));
+        (void)snprintf(attr, sizeof(attr), "sret(%s) align %u", agg,
+                       (unsigned)ret_info.layout.align);
+        slot_ptr(ctx, result_slot, addr, sizeof(addr));
+        if (!llvm_arg_push(&args, &an, &ac, "ptr", attr, addr)) {
+            *err = "out of memory emitting C ABI call";
+            return false;
+        }
+    }
+    if (!build_c_abi_args_from_slots(ctx, b, param_types, nparams,
+                                     arg_base_slot, &pargs, &pn, err)) {
+        free(args);
+        return false;
+    }
+    for (i = 0; i < pn; i++) {
+        if (!llvm_arg_push(&args, &an, &ac, pargs[i].type, pargs[i].attr,
+                           pargs[i].val)) {
+            free(pargs);
+            free(args);
+            *err = "out of memory emitting C ABI call";
+            return false;
+        }
+    }
+    free(pargs);
+    if (ret_type == TID_VOID || ret_info.kind == LLVM_ABI_MEMORY) {
+        lb_fmt(b, "  call void %s(", callee_expr);
+        emit_llvm_arg_list(b, args, an);
+        lb_str(b, ")\n");
+    } else {
+        uint32_t rid = ctx->next_tmp++;
+        char resname[32];
+        lb_fmt(b, "  %%t%u = call %s %s(", (unsigned)rid, ret_ty,
+               callee_expr);
+        emit_llvm_arg_list(b, args, an);
+        lb_str(b, ")\n");
+        (void)snprintf(resname, sizeof(resname), "%%t%u", (unsigned)rid);
+        if (ret_info.kind == LLVM_ABI_DIRECT) {
+            slot_store(ctx, result_slot, ret_type, resname);
+        } else {
+            char vals[2][32];
+            const char *vp[2];
+            char addr[32];
+            emit_abi_return_components(&ret_info, b, &ctx->next_tmp, resname,
+                                       ret_ty, vals);
+            vp[0] = vals[0];
+            vp[1] = vals[1];
+            slot_ptr(ctx, result_slot, addr, sizeof(addr));
+            emit_abi_store_small_values(&ret_info, b, &ctx->next_tmp, addr,
+                                        vp);
+        }
+    }
+    free(args);
+    return true;
+}
+
 /* ------------------------------------------------------------------ */
 /* Fixed runtime/toolchain declarations and internal helper definitions */
 /* ------------------------------------------------------------------ */
@@ -378,7 +1091,7 @@ static bool struct_layout_of_types(const BcModule *mod, const TypeId *types,
 static void emit_runtime_decls(LBuf *b) {
     lb_str(b,
         
-                "; Runtime ABI declarations (Aegir runtime ABI 6)\n"
+                "; Runtime ABI declarations (Aegir runtime ABI 7)\n"
         "declare void @rt_trap(i32) noreturn\n"
         "declare void @rt_trap_detail(i32, ptr) noreturn\n"
         "declare i8 @rt_write_stdout(ptr, i64)\n"
@@ -481,16 +1194,37 @@ lb_str(b,
         "declare void @rt_exc_throw_i64(i32, i64)\n"
         "declare %RtException @rt_exc_take()\n"
         "declare void @rt_exc_clear()\n"
+        "declare void @rt_exc_trap_uncaught() noreturn\n"
+        "declare i64 @rt_clock_now_ms()\n"
+        "declare i64 @rt_timer_after(i64)\n"
+        "declare i8 @rt_timer_expired(i64)\n"
+        "declare i64 @rt_timer_remaining_ms(i64)\n"
+        "declare i8 @rt_timer_wait(i64)\n"
+        "declare i8 @rt_task_await_timeout(ptr, i64)\n"
+        "declare ptr @rt_raw_alloc(i64)\n"
+        "declare void @rt_raw_free(ptr)\n"
+        "declare i64 @rt_ptr_addr(ptr)\n"
+        "declare ptr @rt_ptr_from_addr(i64)\n"
+        "declare i64 @rt_ptr_atomic_load(ptr)\n"
+        "declare void @rt_ptr_atomic_store(ptr, i64)\n"
+        "declare i64 @rt_ptr_atomic_cas(ptr, i64, i64)\n"
+        "declare i64 @rt_ptr_atomic_add(ptr, i64)\n"
+        "declare void @rt_thread_allocator_enable()\n"
+        "declare void @rt_thread_allocator_reset()\n"
+        "declare i8 @rt_thread_allocator_active()\n"
+        "declare i64 @rt_thread_alloc_count()\n"
+        "declare i64 @rt_thread_alloc_bytes()\n"
         "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n"
         "declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)\n"
         "declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)\n"
         "declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)\n"
         "@rt_call_depth = external thread_local global i32\n"
         "@rt_frames = external thread_local global [1024 x %RtTrapFrame]\n"
-        "@rt_exception_pending = external thread_local global i8\n\n");
+        "@rt_exception_pending = external thread_local global i8\n"
+        "@rt_trap_report_frames = external thread_local global i8\n\n");
 }
 
-static void emit_helper_defs(LBuf *b, bool trap_frames) {
+static void emit_helper_defs(LBuf *b, bool track_frames) {
     lb_str(b,
         "define internal float @ag_canon_nan_f32() {\n"
         "entry:\n"
@@ -542,7 +1276,7 @@ static void emit_helper_defs(LBuf *b, bool trap_frames) {
         "  store i64 0, ptr %cap_out, align 1\n"
         "  ret void\n"
         "}\n\n");
-    if (trap_frames) {
+    if (track_frames) {
         lb_str(b,
             "define internal void @ag_frame_enter(ptr %func, i32 %flen, ptr %file) {\n"
             "entry:\n"
@@ -1045,7 +1779,7 @@ lb_str(b,
 
 static void emit_fn_symbol(LBuf *b, const BcModule *mod, uint32_t idx) {
     const BcFunction *fn = &mod->funcs[idx];
-    if ((fn->flags & (BC_FUNC_EXTERN | BC_FUNC_EXPORT)) != 0) {
+    if ((fn->flags & BC_FUNC_EXTERN) != 0) {
         lb_bytes(b, fn->name, fn->name_len);
     } else {
         lb_fmt(b, "ag_fn_%u", (unsigned)idx);
@@ -1093,6 +1827,7 @@ static bool emit_type_defs(const LlvmCtx *ctx, LBuf *b, const char **err) {
     uint32_t i;
     lb_str(b, "%ag_str = type { ptr, i32 }\n"
               "%ag_slice = type { ptr, i64 }\n"
+              "%ag_fn = type { ptr, ptr }\n"
               "%RtTrapFrame = type { ptr, ptr, i32, i32, i32 }\n"
               "%RtException = type { i32, ptr, i32, i64 }\n");
     for (i = AEGIR_BUILTIN_TYPE_COUNT; i < mod->ntypes; i++) {
@@ -1182,12 +1917,15 @@ static void emit_globals(const LlvmCtx *ctx, LBuf *b) {
             tl.align = 8;
         }
         if (ctx->split && !ctx->define_globals) {
-            lb_fmt(b, "@ag_g_%u = external global %s, align %u\n",
-                   (unsigned)i, ty, (unsigned)tl.align);
+            lb_fmt(b, "@ag_g_%u = external%s global %s, align %u\n",
+                   (unsigned)i,
+                   (g->flags & BC_GLOBAL_TLS) != 0 ? " thread_local" : "", ty,
+                   (unsigned)tl.align);
             continue;
         }
-        lb_fmt(b, "@ag_g_%u = %sglobal %s ", (unsigned)i,
-               ctx->split ? "" : "internal ", ty);
+        lb_fmt(b, "@ag_g_%u = %s%sglobal %s ", (unsigned)i,
+               ctx->split ? "" : "internal ",
+               (g->flags & BC_GLOBAL_TLS) != 0 ? "thread_local " : "", ty);
         if ((g->flags & BC_GLOBAL_STATIC) != 0 && gk == TY_BOOL) {
             lb_fmt(b, "%s", g->init_bits != 0 ? "1" : "0");
         } else if ((g->flags & BC_GLOBAL_STATIC) != 0 && gk == TY_I32) {
@@ -1213,7 +1951,7 @@ static void emit_source_constants(const LlvmCtx *ctx, LBuf *b) {
     const BcModule *mod = ctx->mod;
     const char *src = ctx->source_path != NULL ? ctx->source_path : "<unknown>";
     uint32_t i;
-    if (!ctx->trap_frames) {
+    if (!ctx->track_frames) {
         return;
     }
     lb_str(b, "@ag_srcpath = private unnamed_addr constant [");
@@ -1352,17 +2090,457 @@ static bool emit_spawn_support(LlvmCtx *ctx, LBuf *b, const char **err) {
             lb_str(b, ")\n");
         }
         lb_str(b, "  call void @rt_free(ptr %arg)\n");
-        {
-            uint32_t pid = ctx->next_tmp++;
-            uint32_t bad = ctx->next_tmp++;
-            lb_fmt(b, "  %%t%u = call i8 @ag_exc_pending()\n", (unsigned)pid);
-            lb_fmt(b, "  %%t%u = icmp ne i8 %%t%u, 0\n", (unsigned)bad,
-                   (unsigned)pid);
-            lb_fmt(b, "  call void @ag_trap_if(i1 %%t%u, i32 16)\n",
-                   (unsigned)bad);
-        }
         lb_str(b, "  ret void\n}\n\n");
         free(vals);
+    }
+    return true;
+}
+
+static bool collect_closure_info(LlvmCtx *ctx, const char **err) {
+    const BcModule *mod = ctx->mod;
+    uint32_t fi;
+    for (fi = 0; fi < mod->nfuncs; fi++) {
+        const BcFunction *fn = &mod->funcs[fi];
+        uint32_t pc;
+        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        for (pc = 0; pc < fn->code_len; pc++) {
+            const BcInstr *ins = &fn->code[pc];
+            uint32_t target;
+            uint32_t ncap;
+            TypeId ft;
+            LlvmClosureInfo *info;
+            const BcTypeDef *ftd;
+            const BcFunction *callee;
+            if ((BcOp)ins->op != BC_MAKE_CLOSURE) {
+                continue;
+            }
+            target = ins->operand;
+            ncap = BC_CLOSURE_IMM_NCAP(ins->imm);
+            ft = BC_CLOSURE_IMM_TYPE(ins->imm);
+            if (target >= mod->nfuncs || (size_t)ft >= (size_t)mod->ntypes) {
+                *err = "invalid closure target in LLVM backend";
+                return false;
+            }
+            info = &ctx->closures[target];
+            if (info->used &&
+                (info->ncap != ncap || info->ftype != ft)) {
+                *err = "conflicting closure target in LLVM backend";
+                return false;
+            }
+            if (!info->used) {
+                ftd = &mod->types[ft];
+                callee = &mod->funcs[target];
+                info->used = true;
+                info->ncap = ncap;
+                info->ftype = ft;
+                info->nexp = ftd->nfields;
+                if (info->nexp + ncap > callee->nparams ||
+                    (callee->nparams > 0 && callee->local_types == NULL)) {
+                    *err = "invalid closure signature in LLVM backend";
+                    return false;
+                }
+                if (ncap > 0) {
+                    info->env_offsets =
+                        (uint32_t *)calloc(ncap, sizeof(uint32_t));
+                    if (info->env_offsets == NULL) {
+                        *err = "out of memory collecting closure environment";
+                        return false;
+                    }
+                    if (!field_offsets_of_types(
+                            mod, &callee->local_types[info->nexp], ncap,
+                            info->env_offsets, &info->env_size,
+                            &info->env_align)) {
+                        *err = "invalid closure capture layout";
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+static void free_closure_info(LlvmCtx *ctx) {
+    uint32_t i;
+    if (ctx->closures == NULL) {
+        return;
+    }
+    for (i = 0; i < ctx->mod->nfuncs; i++) {
+        free(ctx->closures[i].env_offsets);
+    }
+    free(ctx->closures);
+    ctx->closures = NULL;
+}
+
+static bool emit_closure_support(LlvmCtx *ctx, LBuf *b, const char **err) {
+    const BcModule *mod = ctx->mod;
+    uint32_t i;
+    for (i = 0; i < mod->nfuncs; i++) {
+        const LlvmClosureInfo *info = &ctx->closures[i];
+        const BcFunction *target;
+        const BcTypeDef *ftd;
+        uint32_t nexp;
+        uint32_t ncap;
+        uint32_t j;
+        char (*argvals)[32];
+        char (*capvals)[32];
+        char rt[48];
+        if (!info->used) {
+            continue;
+        }
+        target = &mod->funcs[i];
+        ftd = &mod->types[info->ftype];
+        nexp = info->nexp;
+        ncap = info->ncap;
+        argvals = (char (*)[32])calloc(nexp == 0 ? 1u : nexp, sizeof(*argvals));
+        capvals = (char (*)[32])calloc(ncap == 0 ? 1u : ncap, sizeof(*capvals));
+        if (argvals == NULL || capvals == NULL) {
+            free(argvals);
+            free(capvals);
+            *err = "out of memory emitting closure invoker";
+            return false;
+        }
+        lb_fmt(b,
+               "define internal void @ag_invoke_%u(ptr %%envp, ptr %%args, "
+               "ptr %%ret) {\nentry:\n",
+               (unsigned)i);
+        for (j = 0; j < nexp; j++) {
+            TypeId pt = ftd->field_types[j];
+            char ty[48];
+            (void)llvm_value_type(ctx, pt, ty, sizeof(ty));
+            lb_fmt(b,
+                   "  %%av%u_p = getelementptr i8, ptr %%args, i64 %llu\n",
+                   (unsigned)j, (unsigned long long)j * 8u);
+            lb_fmt(b,
+                   "  %%av%u_pp = load ptr, ptr %%av%u_p, align 1\n",
+                   (unsigned)j, (unsigned)j);
+            lb_fmt(b, "  %%av%u = load %s, ptr %%av%u_pp, align 1\n",
+                   (unsigned)j, ty, (unsigned)j);
+            (void)snprintf(argvals[j], 32, "%%av%u", (unsigned)j);
+        }
+        for (j = 0; j < ncap; j++) {
+            TypeId ct = target->local_types[nexp + j];
+            char ty[48];
+            (void)llvm_value_type(ctx, ct, ty, sizeof(ty));
+            lb_fmt(b,
+                   "  %%cv%u_p = getelementptr i8, ptr %%envp, i64 %u\n",
+                   (unsigned)j, (unsigned)info->env_offsets[j]);
+            lb_fmt(b, "  %%cv%u = load %s, ptr %%cv%u_p, align 1\n",
+                   (unsigned)j, ty, (unsigned)j);
+            (void)snprintf(capvals[j], 32, "%%cv%u", (unsigned)j);
+        }
+        (void)llvm_value_type(ctx, target->ret_type, rt, sizeof(rt));
+        if (target->ret_type == TID_VOID) {
+            lb_str(b, "  call void @");
+        } else {
+            lb_fmt(b, "  %%ag_res = call %s @", rt);
+        }
+        emit_fn_symbol(b, mod, i);
+        lb_str(b, "(");
+        for (j = 0; j < target->nparams; j++) {
+            TypeId pt = target->local_types[j];
+            char pty[48];
+            const char *val = j < nexp ? argvals[j] : capvals[j - nexp];
+            (void)llvm_param_type(ctx, pt, pty, sizeof(pty));
+            lb_fmt(b, "%s%s %s", j == 0 ? "" : ", ", pty, val);
+        }
+        lb_str(b, ")\n");
+        if (target->ret_type != TID_VOID) {
+            lb_fmt(b, "  store %s %%ag_res, ptr %%ret, align 1\n", rt);
+        }
+        lb_str(b, "  ret void\n}\n\n");
+        free(argvals);
+        free(capvals);
+    }
+    return true;
+}
+
+static bool emit_wrapper_call_body(LlvmCtx *ctx, LBuf *b, uint32_t fn_index,
+                                   const TypeId *param_types,
+                                   uint32_t nparams, TypeId ret_type,
+                                   const char **err) {
+    const BcModule *mod = ctx->mod;
+    LlvmAbiInfo ret_info;
+    char ret_abi_ty[64];
+    char ret_int_ty[64];
+    char (*vals)[32];
+    uint32_t tmp = 0;
+    uint32_t j;
+    vals = (char (*)[32])calloc(nparams == 0 ? 1u : nparams, sizeof(*vals));
+    if (vals == NULL) {
+        *err = "out of memory emitting C ABI wrapper";
+        return false;
+    }
+    if (!abi_c_return_type(ctx, ret_type, &ret_info, ret_abi_ty,
+                           sizeof(ret_abi_ty))) {
+        free(vals);
+        *err = "invalid C ABI return type";
+        return false;
+    }
+    (void)llvm_value_type(ctx, ret_type, ret_int_ty, sizeof(ret_int_ty));
+    if (ret_type != TID_VOID && ret_info.kind == LLVM_ABI_SMALL) {
+        lb_str(b, "  %ag_abir = alloca [16 x i8], align 16\n");
+    }
+    for (j = 0; j < nparams; j++) {
+        LlvmAbiInfo pi;
+        if (!llvm_abi_info(mod, param_types[j], &pi)) {
+            free(vals);
+            *err = "invalid C ABI parameter type";
+            return false;
+        }
+        if (pi.kind == LLVM_ABI_DIRECT) {
+            (void)snprintf(vals[j], 32, "%%ag_a%u", (unsigned)j);
+        } else if (pi.kind == LLVM_ABI_SMALL) {
+            char bufname[32];
+            char anames[2][32];
+            const char *av[2];
+            char ity[48];
+            uint32_t lid;
+            uint32_t k;
+            (void)snprintf(bufname, sizeof(bufname), "%%ag_abip_%u",
+                           (unsigned)j);
+            for (k = 0; k < pi.neight; k++) {
+                (void)snprintf(anames[k], sizeof(anames[k]),
+                               "%%ag_a%u_%u", (unsigned)j, (unsigned)k);
+            }
+            av[0] = anames[0];
+            av[1] = pi.neight > 1u ? anames[1] : anames[0];
+            lb_fmt(b, "  %s = alloca [16 x i8], align 16\n", bufname);
+            emit_abi_store_small_values(&pi, b, &tmp, bufname, av);
+            (void)llvm_param_type(ctx, param_types[j], ity, sizeof(ity));
+            lid = tmp++;
+            lb_fmt(b, "  %%t%u = load %s, ptr %s, align 1\n",
+                   (unsigned)lid, ity, bufname);
+            (void)snprintf(vals[j], 32, "%%t%u", (unsigned)lid);
+        } else {
+            char ity[48];
+            uint32_t lid;
+            (void)llvm_param_type(ctx, param_types[j], ity, sizeof(ity));
+            lid = tmp++;
+            lb_fmt(b, "  %%t%u = load %s, ptr %%ag_a%u, align 1\n",
+                   (unsigned)lid, ity, (unsigned)j);
+            (void)snprintf(vals[j], 32, "%%t%u", (unsigned)lid);
+        }
+    }
+    if (ret_type == TID_VOID) {
+        lb_str(b, "  call void @");
+    } else {
+        lb_fmt(b, "  %%ag_res = call %s @", ret_int_ty);
+    }
+    emit_fn_symbol(b, mod, fn_index);
+    lb_str(b, "(");
+    for (j = 0; j < nparams; j++) {
+        char pty[48];
+        (void)llvm_param_type(ctx, param_types[j], pty, sizeof(pty));
+        lb_fmt(b, "%s%s %s", j == 0 ? "" : ", ", pty, vals[j]);
+    }
+    lb_str(b, ")\n");
+    if (ret_type == TID_VOID) {
+        lb_str(b, "  ret void\n");
+    } else if (ret_info.kind == LLVM_ABI_DIRECT) {
+        lb_fmt(b, "  ret %s %%ag_res\n", ret_abi_ty);
+    } else if (ret_info.kind == LLVM_ABI_SMALL) {
+        char vals2[2][32];
+        char retval[32];
+        lb_fmt(b, "  store %s %%ag_res, ptr %%ag_abir, align 1\n", ret_int_ty);
+        emit_abi_extract_small(&ret_info, b, &tmp, "%ag_abir", vals2);
+        emit_abi_build_small_return(&ret_info, b, &tmp, vals2, retval,
+                                    sizeof(retval));
+        lb_fmt(b, "  ret %s %s\n", ret_abi_ty, retval);
+    } else {
+        lb_fmt(b, "  store %s %%ag_res, ptr %%ag_sret, align 1\n",
+               ret_int_ty);
+        lb_str(b, "  ret void\n");
+    }
+    free(vals);
+    return true;
+}
+
+static bool emit_trampoline_extern_body(LlvmCtx *ctx, LBuf *b,
+                                        const BcFunction *target,
+                                        const char **err) {
+    LlvmAbiInfo ret_info;
+    char ret_abi_ty[64];
+    LlvmArg *args = NULL;
+    uint32_t an = 0;
+    uint32_t ac = 0;
+    uint32_t j;
+    if (!abi_c_return_type(ctx, target->ret_type, &ret_info, ret_abi_ty,
+                           sizeof(ret_abi_ty))) {
+        *err = "invalid C ABI return type";
+        return false;
+    }
+    if (target->ret_type != TID_VOID && ret_info.kind == LLVM_ABI_MEMORY) {
+        char agg[48];
+        char attr[80];
+        abi_aggregate_llvm_type(ctx, target->ret_type, agg, sizeof(agg));
+        (void)snprintf(attr, sizeof(attr), "sret(%s) align %u", agg,
+                       (unsigned)ret_info.layout.align);
+        if (!llvm_arg_push(&args, &an, &ac, "ptr", attr,
+                           "%ag_sret")) {
+            *err = "out of memory emitting callback trampoline";
+            return false;
+        }
+    }
+    for (j = 0; j < target->nparams; j++) {
+        LlvmAbiInfo pi;
+        TypeId pt = target->local_types[j];
+        if (!llvm_abi_info(ctx->mod, pt, &pi)) {
+            free(args);
+            *err = "invalid C ABI parameter type";
+            return false;
+        }
+        if (pi.kind == LLVM_ABI_DIRECT) {
+            char pty[48];
+            char name[32];
+            (void)llvm_param_type(ctx, pt, pty, sizeof(pty));
+            (void)snprintf(name, sizeof(name), "%%ag_a%u", (unsigned)j);
+            if (!llvm_arg_push(&args, &an, &ac, pty, "", name)) {
+                free(args);
+                *err = "out of memory emitting callback trampoline";
+                return false;
+            }
+        } else if (pi.kind == LLVM_ABI_SMALL) {
+            uint32_t k;
+            char st[16];
+            char name[32];
+            for (k = 0; k < pi.neight; k++) {
+                abi_scalar_type_text(pi.cls[k], st, sizeof(st));
+                (void)snprintf(name, sizeof(name), "%%ag_a%u_%u",
+                               (unsigned)j, (unsigned)k);
+                if (!llvm_arg_push(&args, &an, &ac, st, "", name)) {
+                    free(args);
+                    *err = "out of memory emitting callback trampoline";
+                    return false;
+                }
+            }
+        } else {
+            char agg[48];
+            char attr[80];
+            char name[32];
+            abi_aggregate_llvm_type(ctx, pt, agg, sizeof(agg));
+            (void)snprintf(attr, sizeof(attr), "byval(%s) align %u", agg,
+                           (unsigned)pi.layout.align);
+            (void)snprintf(name, sizeof(name), "%%ag_a%u", (unsigned)j);
+            if (!llvm_arg_push(&args, &an, &ac, "ptr", attr, name)) {
+                free(args);
+                *err = "out of memory emitting callback trampoline";
+                return false;
+            }
+        }
+    }
+    if (target->ret_type == TID_VOID ||
+        ret_info.kind == LLVM_ABI_MEMORY) {
+        lb_str(b, "  call void @");
+    } else {
+        lb_fmt(b, "  %%ag_res = call %s @", ret_abi_ty);
+    }
+    lb_bytes(b, target->name, target->name_len);
+    lb_str(b, "(");
+    emit_llvm_arg_list(b, args, an);
+    lb_str(b, ")\n");
+    free(args);
+    if (target->ret_type == TID_VOID ||
+        ret_info.kind == LLVM_ABI_MEMORY) {
+        lb_str(b, "  ret void\n");
+    } else {
+        lb_fmt(b, "  ret %s %%ag_res\n", ret_abi_ty);
+    }
+    return true;
+}
+
+static bool emit_cb_trampolines(LlvmCtx *ctx, LBuf *b, const char **err) {
+    const BcModule *mod = ctx->mod;
+    uint8_t *used;
+    uint32_t i;
+    used = (uint8_t *)calloc(mod->nfuncs == 0 ? 1u : mod->nfuncs, 1u);
+    if (used == NULL) {
+        *err = "out of memory emitting callback trampolines";
+        return false;
+    }
+    for (i = 0; i < mod->nfuncs; i++) {
+        const BcFunction *fn = &mod->funcs[i];
+        uint32_t pc;
+        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        for (pc = 0; pc < fn->code_len; pc++) {
+            if ((BcOp)fn->code[pc].op == BC_PUSH_FN &&
+                fn->code[pc].operand < mod->nfuncs) {
+                used[fn->code[pc].operand] = 1u;
+            }
+        }
+    }
+    for (i = 0; i < mod->nfuncs; i++) {
+        const BcFunction *target;
+        LlvmAbiInfo ret_info;
+        char ret_abi_ty[64];
+        if (used[i] == 0u) {
+            continue;
+        }
+        target = &mod->funcs[i];
+        if (!abi_c_return_type(ctx, target->ret_type, &ret_info, ret_abi_ty,
+                               sizeof(ret_abi_ty))) {
+            free(used);
+            *err = "invalid C ABI return type in callback trampoline";
+            return false;
+        }
+        lb_fmt(b, "define internal %s @ag_cb_trampoline_%u(", ret_abi_ty,
+               (unsigned)i);
+        if (!emit_c_abi_param_list(ctx, b, target->local_types,
+                                   target->nparams, target->ret_type, "ag_a",
+                                   true, err)) {
+            free(used);
+            return false;
+        }
+        lb_str(b, ") {\nentry:\n");
+        if ((target->flags & BC_FUNC_EXTERN) != 0) {
+            if (!emit_trampoline_extern_body(ctx, b, target, err)) {
+                free(used);
+                return false;
+            }
+        } else if (!emit_wrapper_call_body(ctx, b, i, target->local_types,
+                                           target->nparams, target->ret_type,
+                                           err)) {
+            free(used);
+            return false;
+        }
+        lb_str(b, "}\n\n");
+    }
+    free(used);
+    return true;
+}
+
+static bool emit_export_wrappers(LlvmCtx *ctx, LBuf *b, const char **err) {
+    const BcModule *mod = ctx->mod;
+    uint32_t i;
+    for (i = 0; i < mod->nfuncs; i++) {
+        const BcFunction *fn = &mod->funcs[i];
+        LlvmAbiInfo ret_info;
+        char ret_abi_ty[64];
+        if ((fn->flags & BC_FUNC_EXPORT) == 0) {
+            continue;
+        }
+        if (!abi_c_return_type(ctx, fn->ret_type, &ret_info, ret_abi_ty,
+                               sizeof(ret_abi_ty))) {
+            *err = "invalid C ABI return type in export wrapper";
+            return false;
+        }
+        lb_fmt(b, "define %s @", ret_abi_ty);
+        lb_bytes(b, fn->name, fn->name_len);
+        lb_str(b, "(");
+        if (!emit_c_abi_param_list(ctx, b, fn->local_types, fn->nparams,
+                                   fn->ret_type, "ag_a", true, err)) {
+            return false;
+        }
+        lb_str(b, ") {\nentry:\n");
+        if (!emit_wrapper_call_body(ctx, b, i, fn->local_types, fn->nparams,
+                                    fn->ret_type, err)) {
+            return false;
+        }
+        lb_str(b, "}\n\n");
     }
     return true;
 }
@@ -1405,7 +2583,7 @@ static bool instr_may_trap(const BcInstr *ins) {
     case BC_SHL_U32: case BC_SHL_U64:
     case BC_SHR_I32: case BC_SHR_I64:
     case BC_SHR_U32: case BC_SHR_U64:
-    case BC_CALL: case BC_CALL_BUILTIN: case BC_SPAWN:
+    case BC_CALL: case BC_CALL_BUILTIN: case BC_CALL_INDIRECT: case BC_SPAWN:
     case BC_SCOPE_ENTER: case BC_SCOPE_EXIT: case BC_SCOPE_TRACK:
     case BC_SELECT_BEGIN: case BC_SELECT_ARM: case BC_SELECT_RUN:
     case BC_CONTRACT_CHECK: case BC_TRAP_INTERNAL:
@@ -1416,6 +2594,7 @@ static bool instr_may_trap(const BcInstr *ins) {
     case BC_SLICE_SET: case BC_SLICE_RANGE:
     case BC_DEREF_LOAD: case BC_DEREF_STORE:
     case BC_PTR_ADD: case BC_PTR_SUB:
+    case BC_THROW: case BC_MAKE_CLOSURE: case BC_CALL_FN:
         return true;
     default:
         return false;
@@ -1657,64 +2836,100 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
     ctx->max_depth = an.max_depth == 0 ? 1u : an.max_depth;
     ctx->next_tmp = 0;
 
-    /* Prologue allocas are emitted into out_body first. */
     {
-        uint32_t j;
-        uint64_t total = (uint64_t)ctx->max_depth * (uint64_t)ctx->slot_size;
-        char dsuf[32];
-        if (ctx->dbg_buf != NULL) {
-            uint32_t ploc = ctx->next_mdid++;
-            lb_fmt(ctx->dbg_buf,
-                   "!%u = !DILocation(line: %u, column: 1, scope: !%u)\n",
-                   (unsigned)ploc, (unsigned)ctx->cur_sub_line,
-                   (unsigned)ctx->cur_sub_mdid);
-            (void)snprintf(dsuf, sizeof(dsuf), ", !dbg !%u", (unsigned)ploc);
-        } else {
-            dsuf[0] = '\0';
-        }
-        lb_str(out_body, "entry:\n");
-        lb_fmt(out_body,
-               "  %%ag_s = alloca [%u x [%u x i8]], align 8%s\n",
-               (unsigned)ctx->max_depth, (unsigned)ctx->slot_size, dsuf);
-        lb_fmt(out_body,
-               "  call void @llvm.memset.p0.i64(ptr %%ag_s, i8 0, i64 %llu, "
-               "i1 false)%s\n",
-               (unsigned long long)total, dsuf);
-        for (j = 0; j < fn->local_count; j++) {
-            TypeId lt = fn->local_types[j];
-            char ty[48];
-            TypeLayout tl;
-            (void)llvm_value_type(ctx, lt, ty, sizeof(ty));
-            if (!layout_type(mod, lt, &tl)) {
-                tl.size = 8;
-                tl.align = 8;
+        uint32_t max_call_args = 0;
+        uint32_t max_call_ret = 0;
+        for (pc = 0; pc < fn->code_len; pc++) {
+            const BcInstr *ci = &fn->code[pc];
+            if ((BcOp)ci->op == BC_CALL_FN &&
+                (size_t)ci->operand < (size_t)mod->ntypes &&
+                mod->types[ci->operand].kind == (uint32_t)TY_FN) {
+                const BcTypeDef *ftd = &mod->types[ci->operand];
+                uint32_t sz = 0;
+                if (ftd->nfields > max_call_args) {
+                    max_call_args = ftd->nfields;
+                }
+                if (ftd->base != TID_VOID) {
+                    if (!emit_type_size(ctx, ftd->base, &sz)) {
+                        sz = ctx->slot_size;
+                    }
+                    if (sz > max_call_ret) {
+                        max_call_ret = sz;
+                    }
+                }
             }
-            lb_fmt(out_body, "  %%ag_v%u = alloca %s, align %u%s\n",
-                   (unsigned)j, ty, (unsigned)tl.align, dsuf);
-            if (j >= fn->nparams) {
-                char zl[32];
-                zero_literal(ty, zl, sizeof(zl));
-                lb_fmt(out_body,
-                       "  store %s %s, ptr %%ag_v%u, align 1%s\n", ty, zl,
-                       (unsigned)j, dsuf);
+        }
+        /* Prologue allocas are emitted into out_body first. */
+        {
+            uint32_t j;
+            uint64_t total =
+                (uint64_t)ctx->max_depth * (uint64_t)ctx->slot_size;
+            char dsuf[32];
+            if (ctx->dbg_buf != NULL) {
+                uint32_t ploc = ctx->next_mdid++;
+                lb_fmt(ctx->dbg_buf,
+                       "!%u = !DILocation(line: %u, column: 1, scope: !%u)\n",
+                       (unsigned)ploc, (unsigned)ctx->cur_sub_line,
+                       (unsigned)ctx->cur_sub_mdid);
+                (void)snprintf(dsuf, sizeof(dsuf), ", !dbg !%u",
+                               (unsigned)ploc);
             } else {
-                char pt[48];
-                (void)llvm_param_type(ctx, lt, pt, sizeof(pt));
-                lb_fmt(out_body,
-                       "  store %s %%ag_l%u, ptr %%ag_v%u, align 1%s\n", pt,
-                       (unsigned)j, (unsigned)j, dsuf);
+                dsuf[0] = '\0';
             }
-        }
-        lb_fmt(out_body, "  %%sp = alloca ptr, align 8%s\n", dsuf);
-        lb_fmt(out_body, "  %%si32 = alloca i32, align 4%s\n", dsuf);
-        lb_fmt(out_body, "  %%si64 = alloca i64, align 8%s\n", dsuf);
-        if (ctx->trap_frames) {
+            lb_str(out_body, "entry:\n");
             lb_fmt(out_body,
-                   "  call void @ag_frame_enter(ptr @ag_fnname_%u, i32 %u, "
-                   "ptr @ag_srcpath)%s\n",
-                   (unsigned)fi, (unsigned)fn->name_len, dsuf);
+                   "  %%ag_s = alloca [%u x [%u x i8]], align 8%s\n",
+                   (unsigned)ctx->max_depth, (unsigned)ctx->slot_size, dsuf);
+            lb_fmt(out_body,
+                   "  call void @llvm.memset.p0.i64(ptr %%ag_s, i8 0, i64 "
+                   "%llu, i1 false)%s\n",
+                   (unsigned long long)total, dsuf);
+            if (max_call_args > 0) {
+                lb_fmt(out_body,
+                       "  %%ag_args = alloca [%u x ptr], align 8%s\n",
+                       (unsigned)max_call_args, dsuf);
+            }
+            if (max_call_ret > 0) {
+                lb_fmt(out_body,
+                       "  %%ag_ret = alloca [%u x i8], align 16%s\n",
+                       (unsigned)max_call_ret, dsuf);
+            }
+            for (j = 0; j < fn->local_count; j++) {
+                TypeId lt = fn->local_types[j];
+                char ty[48];
+                TypeLayout tl;
+                (void)llvm_value_type(ctx, lt, ty, sizeof(ty));
+                if (!layout_type(mod, lt, &tl)) {
+                    tl.size = 8;
+                    tl.align = 8;
+                }
+                lb_fmt(out_body, "  %%ag_v%u = alloca %s, align %u%s\n",
+                       (unsigned)j, ty, (unsigned)tl.align, dsuf);
+                if (j >= fn->nparams) {
+                    char zl[32];
+                    zero_literal(ty, zl, sizeof(zl));
+                    lb_fmt(out_body,
+                           "  store %s %s, ptr %%ag_v%u, align 1%s\n", ty,
+                           zl, (unsigned)j, dsuf);
+                } else {
+                    char pt[48];
+                    (void)llvm_param_type(ctx, lt, pt, sizeof(pt));
+                    lb_fmt(out_body,
+                           "  store %s %%ag_l%u, ptr %%ag_v%u, align 1%s\n",
+                           pt, (unsigned)j, (unsigned)j, dsuf);
+                }
+            }
+            lb_fmt(out_body, "  %%sp = alloca ptr, align 8%s\n", dsuf);
+            lb_fmt(out_body, "  %%si32 = alloca i32, align 4%s\n", dsuf);
+            lb_fmt(out_body, "  %%si64 = alloca i64, align 8%s\n", dsuf);
+            if (ctx->track_frames) {
+                lb_fmt(out_body,
+                       "  call void @ag_frame_enter(ptr @ag_fnname_%u, i32 %u, "
+                       "ptr @ag_srcpath)%s\n",
+                       (unsigned)fi, (unsigned)fn->name_len, dsuf);
+            }
+            lb_fmt(out_body, "  br label %%L0%s\n", dsuf);
         }
-        lb_fmt(out_body, "  br label %%L0%s\n", dsuf);
     }
 
     for (pc = 0; pc < fn->code_len; pc++) {
@@ -1741,7 +2956,7 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
                    (unsigned)ctx->cur_sub_mdid);
             lb_fmt(&body, ";@dbg %u\n", (unsigned)loc);
         }
-        if (ctx->trap_frames && ins.line != 0u && instr_may_trap(&ins)) {
+        if (ctx->track_frames && ins.line != 0u && instr_may_trap(&ins)) {
             lb_fmt(&body, "  call void @ag_set_loc(i32 %u, i32 %u)\n",
                    (unsigned)ins.line, (unsigned)ins.col);
         }
@@ -1840,7 +3055,14 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
             char ty[48];
             char out[32];
             (void)llvm_value_type(ctx, g->type, ty, sizeof(ty));
-            if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
+            if ((g->flags & BC_GLOBAL_TLS) != 0) {
+                uint32_t id = ctx->next_tmp++;
+                lb_fmt(&body,
+                       "  %%t%u = load %s, ptr @ag_g_%u, align %u\n",
+                       (unsigned)id, ty, (unsigned)ins.operand,
+                       (unsigned)ctx->layouts[g->type].align);
+                (void)snprintf(out, sizeof(out), "%%t%u", (unsigned)id);
+            } else if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
                 if (gk == TY_F32) {
                     uint32_t id = ctx->next_tmp++;
                     lb_fmt(&body,
@@ -1882,7 +3104,12 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
             char val[32];
             (void)llvm_value_type(ctx, g->type, ty, sizeof(ty));
             slot_load(ctx, (uint32_t)(d - 1), g->type, val, sizeof(val));
-            if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
+            if ((g->flags & BC_GLOBAL_TLS) != 0) {
+                lb_fmt(&body,
+                       "  store %s %s, ptr @ag_g_%u, align %u\n", ty, val,
+                       (unsigned)ins.operand,
+                       (unsigned)ctx->layouts[g->type].align);
+            } else if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
                 if (gk == TY_F32) {
                     lb_fmt(&body,
                            "  call void @rt_atomic_store_f32(ptr @ag_g_%u, "
@@ -2324,45 +3551,236 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
         case BC_CALL: {
             const BcFunction *callee = &mod->funcs[ins.operand];
             uint32_t base = (uint32_t)(d - (int32_t)callee->nparams);
-            char (*args)[32];
-            uint32_t k;
-            char rt[48];
-            args = (char (*)[32])calloc(callee->nparams == 0 ? 1u
-                                                             : callee->nparams,
-                                        sizeof(*args));
-            if (args == NULL) {
-                *err = "out of memory emitting call";
+            if ((callee->flags & BC_FUNC_EXTERN) != 0) {
+                LBuf sym;
+                bool ok;
+                lb_init(&sym);
+                lb_str(&sym, "@");
+                lb_bytes(&sym, callee->name, callee->name_len);
+                if (sym.failed || sym.data == NULL) {
+                    lb_free(&sym);
+                    *err = "out of memory emitting external call";
+                    goto fail;
+                }
+                ok = emit_c_abi_call_in_body(
+                    ctx, &body, callee->local_types, callee->nparams,
+                    callee->ret_type, sym.data, base, base, err);
+                lb_free(&sym);
+                if (!ok) {
+                    goto fail;
+                }
+                break;
+            }
+            {
+                char (*args)[32];
+                uint32_t k;
+                char rt[48];
+                args = (char (*)[32])calloc(callee->nparams == 0 ? 1u
+                                                                 : callee->nparams,
+                                            sizeof(*args));
+                if (args == NULL) {
+                    *err = "out of memory emitting call";
+                    goto fail;
+                }
+                for (k = 0; k < callee->nparams; k++) {
+                    TypeId pt = callee->local_types[k];
+                    char ty[48];
+                    (void)llvm_param_type(ctx, pt, ty, sizeof(ty));
+                    slot_load(ctx, base + k, pt, args[k], sizeof(args[k]));
+                }
+                (void)llvm_value_type(ctx, callee->ret_type, rt, sizeof(rt));
+                if (callee->ret_type == TID_VOID) {
+                    lb_str(&body, "  call void @");
+                    emit_fn_symbol(&body, mod, ins.operand);
+                    lb_str(&body, "(");
+                } else {
+                    uint32_t rid = ctx->next_tmp++;
+                    lb_fmt(&body, "  %%t%u = call %s @", (unsigned)rid, rt);
+                    emit_fn_symbol(&body, mod, ins.operand);
+                    lb_str(&body, "(");
+                    (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                                   (unsigned)rid);
+                }
+                for (k = 0; k < callee->nparams; k++) {
+                    char pty[48];
+                    (void)llvm_param_type(ctx, callee->local_types[k], pty,
+                                          sizeof(pty));
+                    lb_fmt(&body, "%s%s %s", k == 0 ? "" : ", ", pty,
+                           args[k]);
+                }
+                lb_str(&body, ")\n");
+                free(args);
+                if (callee->ret_type != TID_VOID) {
+                    slot_store(ctx, base, callee->ret_type, scratch);
+                }
+            }
+            break;
+        }
+        case BC_PUSH_FN: {
+            TypeId ft = (TypeId)ins.imm;
+            char sym[48];
+            if ((size_t)ins.operand >= (size_t)mod->nfuncs ||
+                (size_t)ft >= (size_t)mod->ntypes) {
+                *err = "invalid function reference in LLVM backend";
                 goto fail;
             }
-            for (k = 0; k < callee->nparams; k++) {
-                TypeId pt = callee->local_types[k];
-                char ty[48];
-                (void)llvm_param_type(ctx, pt, ty, sizeof(ty));
-                slot_load(ctx, base + k, pt, args[k], sizeof(args[k]));
+            (void)snprintf(sym, sizeof(sym), "@ag_cb_trampoline_%u",
+                           (unsigned)ins.operand);
+            slot_store(ctx, (uint32_t)d, ft, sym);
+            break;
+        }
+        case BC_CALL_INDIRECT: {
+            const BcTypeDef *ftd;
+            uint32_t nargs;
+            uint32_t base;
+            char fnp[32];
+            uint32_t cid;
+            if ((size_t)ins.operand >= (size_t)mod->ntypes) {
+                *err = "invalid indirect call type in LLVM backend";
+                goto fail;
             }
-            (void)llvm_value_type(ctx, callee->ret_type, rt, sizeof(rt));
-            if (callee->ret_type == TID_VOID) {
-                lb_str(&body, "  call void @");
-                emit_fn_symbol(&body, mod, ins.operand);
-                lb_str(&body, "(");
+            ftd = &mod->types[ins.operand];
+            if (ftd->kind != (uint32_t)TY_FN_PTR) {
+                *err = "invalid indirect call type in LLVM backend";
+                goto fail;
+            }
+            nargs = ftd->nfields;
+            base = (uint32_t)(d - (int32_t)nargs - 1);
+            slot_load(ctx, base, (TypeId)ins.operand, fnp, sizeof(fnp));
+            cid = ctx->next_tmp++;
+            lb_fmt(&body, "  %%t%u = icmp eq ptr %s, null\n", (unsigned)cid,
+                   fnp);
+            lb_fmt(&body, "  call void @ag_trap_if(i1 %%t%u, i32 15)\n",
+                   (unsigned)cid);
+            if (!emit_c_abi_call_in_body(ctx, &body, ftd->field_types,
+                                         nargs, ftd->base, fnp, base + 1u,
+                                         base, err)) {
+                goto fail;
+            }
+            break;
+        }
+        case BC_MAKE_CLOSURE: {
+            uint32_t target = ins.operand;
+            TypeId ft = BC_CLOSURE_IMM_TYPE(ins.imm);
+            uint32_t ncap = BC_CLOSURE_IMM_NCAP(ins.imm);
+            uint32_t base = (uint32_t)(d - (int32_t)ncap);
+            const LlvmClosureInfo *info;
+            const BcFunction *target_fn;
+            char env[32];
+            char invoke_sym[48];
+            uint32_t cj;
+            if ((size_t)target >= (size_t)mod->nfuncs ||
+                (size_t)ft >= (size_t)mod->ntypes) {
+                *err = "invalid closure creation in LLVM backend";
+                goto fail;
+            }
+            info = &ctx->closures[target];
+            if (!info->used || info->ncap != ncap || info->ftype != ft) {
+                *err = "invalid closure creation in LLVM backend";
+                goto fail;
+            }
+            target_fn = &mod->funcs[target];
+            if (ncap == 0) {
+                (void)snprintf(env, sizeof(env), "null");
             } else {
-                uint32_t rid = ctx->next_tmp++;
-                lb_fmt(&body, "  %%t%u = call %s @", (unsigned)rid, rt);
-                emit_fn_symbol(&body, mod, ins.operand);
-                lb_str(&body, "(");
+                uint32_t aid = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = call ptr @rt_box_alloc(i64 %u)\n",
+                       (unsigned)aid, (unsigned)info->env_size);
+                (void)snprintf(env, sizeof(env), "%%t%u", (unsigned)aid);
+                for (cj = 0; cj < ncap; cj++) {
+                    TypeId ct = target_fn->local_types[info->nexp + cj];
+                    char ty[48];
+                    char val[32];
+                    char addr[32];
+                    (void)llvm_value_type(ctx, ct, ty, sizeof(ty));
+                    slot_load(ctx, base + cj, ct, val, sizeof(val));
+                    emit_gep_offset(ctx, env, info->env_offsets[cj], addr,
+                                    sizeof(addr));
+                    store_at(ctx, addr, ty, val);
+                }
+            }
+            (void)snprintf(invoke_sym, sizeof(invoke_sym),
+                           "@ag_invoke_%u", (unsigned)target);
+            {
+                uint32_t a = ctx->next_tmp++;
+                uint32_t b = ctx->next_tmp++;
+                lb_fmt(&body,
+                       "  %%t%u = insertvalue %%ag_fn zeroinitializer, ptr %s, "
+                       "0\n",
+                       (unsigned)a, invoke_sym);
+                lb_fmt(&body,
+                       "  %%t%u = insertvalue %%ag_fn %%t%u, ptr %s, 1\n",
+                       (unsigned)b, (unsigned)a, env);
                 (void)snprintf(scratch, sizeof(scratch), "%%t%u",
-                               (unsigned)rid);
+                               (unsigned)b);
+                slot_store(ctx, base, ft, scratch);
             }
-            for (k = 0; k < callee->nparams; k++) {
-                char pty[48];
-                (void)llvm_param_type(ctx, callee->local_types[k], pty,
-                                      sizeof(pty));
-                lb_fmt(&body, "%s%s %s", k == 0 ? "" : ", ", pty, args[k]);
+            break;
+        }
+        case BC_CALL_FN: {
+            TypeId ft = (TypeId)ins.operand;
+            const BcTypeDef *ftd;
+            uint32_t np;
+            uint32_t fn_slot;
+            uint32_t base;
+            uint32_t j;
+            char fnval[32];
+            char invoke[32];
+            char env[32];
+            char argsptr[32];
+            char retptr[32];
+            if ((size_t)ft >= (size_t)mod->ntypes ||
+                mod->types[ft].kind != (uint32_t)TY_FN) {
+                *err = "invalid function value call in LLVM backend";
+                goto fail;
             }
-            lb_str(&body, ")\n");
-            free(args);
-            if (callee->ret_type != TID_VOID) {
-                slot_store(ctx, base, callee->ret_type, scratch);
+            ftd = &mod->types[ft];
+            np = ftd->nfields;
+            fn_slot = (uint32_t)(d - 1);
+            base = (uint32_t)(d - 1 - (int32_t)np);
+            slot_load(ctx, fn_slot, ft, fnval, sizeof(fnval));
+            {
+                uint32_t iid = ctx->next_tmp++;
+                uint32_t eid = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = extractvalue %%ag_fn %s, 0\n",
+                       (unsigned)iid, fnval);
+                lb_fmt(&body, "  %%t%u = extractvalue %%ag_fn %s, 1\n",
+                       (unsigned)eid, fnval);
+                (void)snprintf(invoke, sizeof(invoke), "%%t%u",
+                               (unsigned)iid);
+                (void)snprintf(env, sizeof(env), "%%t%u", (unsigned)eid);
+            }
+            if (np == 0) {
+                (void)snprintf(argsptr, sizeof(argsptr), "null");
+            } else {
+                (void)snprintf(argsptr, sizeof(argsptr), "%%ag_args");
+                for (j = 0; j < np; j++) {
+                    char addr[32];
+                    uint32_t gid = ctx->next_tmp++;
+                    slot_ptr(ctx, base + j, addr, sizeof(addr));
+                    lb_fmt(&body,
+                           "  %%t%u = getelementptr i8, ptr %%ag_args, i64 "
+                           "%llu\n",
+                           (unsigned)gid, (unsigned long long)j * 8u);
+                    lb_fmt(&body,
+                           "  store ptr %s, ptr %%t%u, align 8\n", addr,
+                           (unsigned)gid);
+                }
+            }
+            if (ftd->base == TID_VOID) {
+                (void)snprintf(retptr, sizeof(retptr), "null");
+            } else {
+                (void)snprintf(retptr, sizeof(retptr), "%%ag_ret");
+            }
+            lb_fmt(&body,
+                   "  call void %s(ptr %s, ptr %s, ptr %s)\n", invoke, env,
+                   argsptr, retptr);
+            if (ftd->base != TID_VOID) {
+                char rt[48];
+                char rv[32];
+                (void)llvm_value_type(ctx, ftd->base, rt, sizeof(rt));
+                load_at(ctx, "%ag_ret", rt, rv, sizeof(rv));
+                slot_store(ctx, base, ftd->base, rv);
             }
             break;
         }
@@ -3053,6 +4471,214 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
                 load_at(ctx, "%si32", "i32", outn, sizeof(outn));
                 make_str(ctx, outp, outn, scratch, sizeof(scratch));
                 slot_store(ctx, base, TID_STR, scratch);
+                break;
+            }
+            case BI_CLOCK_NOW_MS: {
+                uint32_t id = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = call i64 @rt_clock_now_ms()\n",
+                       (unsigned)id);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, TID_I64, scratch);
+                break;
+            }
+            case BI_TIMER_AFTER: {
+                char v[32];
+                uint32_t id;
+                slot_load(ctx, base, TID_I64, v, sizeof(v));
+                id = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = call i64 @rt_timer_after(i64 %s)\n",
+                       (unsigned)id, v);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, TID_I64, scratch);
+                break;
+            }
+            case BI_TIMER_EXPIRED: {
+                char v[32];
+                uint32_t id;
+                slot_load(ctx, base, TID_I64, v, sizeof(v));
+                id = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = call i8 @rt_timer_expired(i64 %s)\n",
+                       (unsigned)id, v);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, TID_BOOL, scratch);
+                break;
+            }
+            case BI_TIMER_REMAINING_MS: {
+                char v[32];
+                uint32_t id;
+                slot_load(ctx, base, TID_I64, v, sizeof(v));
+                id = ctx->next_tmp++;
+                lb_fmt(&body,
+                       "  %%t%u = call i64 @rt_timer_remaining_ms(i64 %s)\n",
+                       (unsigned)id, v);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, TID_I64, scratch);
+                break;
+            }
+            case BI_TIMER_WAIT: {
+                char v[32];
+                uint32_t id;
+                slot_load(ctx, base, TID_I64, v, sizeof(v));
+                id = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = call i8 @rt_timer_wait(i64 %s)\n",
+                       (unsigned)id, v);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, TID_BOOL, scratch);
+                break;
+            }
+            case BI_TASK_AWAIT_TIMEOUT: {
+                char outer[32];
+                char inner[32];
+                char ms[32];
+                uint32_t id;
+                slot_load(ctx, base, TID_THREAD, outer, sizeof(outer));
+                load_at(ctx, outer, "ptr", inner, sizeof(inner));
+                slot_load(ctx, base + 1u, TID_I64, ms, sizeof(ms));
+                id = ctx->next_tmp++;
+                lb_fmt(&body,
+                       "  %%t%u = call i8 @rt_task_await_timeout(ptr %s, "
+                       "i64 %s)\n",
+                       (unsigned)id, inner, ms);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, TID_BOOL, scratch);
+                break;
+            }
+            case BI_RAW_ALLOC: {
+                char sz[32];
+                uint32_t id;
+                slot_load(ctx, base, TID_I64, sz, sizeof(sz));
+                id = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = call ptr @rt_raw_alloc(i64 %s)\n",
+                       (unsigned)id, sz);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, h, scratch);
+                break;
+            }
+            case BI_RAW_FREE: {
+                char p[32];
+                slot_load(ctx, base, h, p, sizeof(p));
+                lb_fmt(&body, "  call void @rt_raw_free(ptr %s)\n", p);
+                break;
+            }
+            case BI_PTR_ADDR: {
+                char p[32];
+                uint32_t id;
+                slot_load(ctx, base, h, p, sizeof(p));
+                id = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = call i64 @rt_ptr_addr(ptr %s)\n",
+                       (unsigned)id, p);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, TID_U64, scratch);
+                break;
+            }
+            case BI_PTR_FROM_ADDR: {
+                char a[32];
+                uint32_t id;
+                slot_load(ctx, base, TID_U64, a, sizeof(a));
+                id = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = call ptr @rt_ptr_from_addr(i64 %s)\n",
+                       (unsigned)id, a);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, h, scratch);
+                break;
+            }
+            case BI_PTR_ATOMIC_LOAD: {
+                char p[32];
+                uint32_t id;
+                slot_load(ctx, base, h, p, sizeof(p));
+                id = ctx->next_tmp++;
+                lb_fmt(&body,
+                       "  %%t%u = call i64 @rt_ptr_atomic_load(ptr %s)\n",
+                       (unsigned)id, p);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, TID_I64, scratch);
+                break;
+            }
+            case BI_PTR_ATOMIC_STORE: {
+                char p[32];
+                char v[32];
+                slot_load(ctx, base, h, p, sizeof(p));
+                slot_load(ctx, base + 1u, TID_I64, v, sizeof(v));
+                lb_fmt(&body,
+                       "  call void @rt_ptr_atomic_store(ptr %s, i64 %s)\n",
+                       p, v);
+                break;
+            }
+            case BI_PTR_ATOMIC_CAS: {
+                char p[32];
+                char e[32];
+                char dval[32];
+                uint32_t id;
+                slot_load(ctx, base, h, p, sizeof(p));
+                slot_load(ctx, base + 1u, TID_I64, e, sizeof(e));
+                slot_load(ctx, base + 2u, TID_I64, dval, sizeof(dval));
+                id = ctx->next_tmp++;
+                lb_fmt(&body,
+                       "  %%t%u = call i64 @rt_ptr_atomic_cas(ptr %s, i64 %s, "
+                       "i64 %s)\n",
+                       (unsigned)id, p, e, dval);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, TID_I64, scratch);
+                break;
+            }
+            case BI_PTR_ATOMIC_ADD: {
+                char p[32];
+                char dval[32];
+                uint32_t id;
+                slot_load(ctx, base, h, p, sizeof(p));
+                slot_load(ctx, base + 1u, TID_I64, dval, sizeof(dval));
+                id = ctx->next_tmp++;
+                lb_fmt(&body,
+                       "  %%t%u = call i64 @rt_ptr_atomic_add(ptr %s, i64 %s)\n",
+                       (unsigned)id, p, dval);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, TID_I64, scratch);
+                break;
+            }
+            case BI_THREAD_ALLOC_SETUP:
+                lb_str(&body, "  call void @rt_thread_allocator_enable()\n");
+                break;
+            case BI_THREAD_ALLOC_RESET:
+                lb_str(&body, "  call void @rt_thread_allocator_reset()\n");
+                break;
+            case BI_THREAD_ALLOC_ACTIVE: {
+                uint32_t id = ctx->next_tmp++;
+                lb_fmt(&body,
+                       "  %%t%u = call i8 @rt_thread_allocator_active()\n",
+                       (unsigned)id);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, TID_BOOL, scratch);
+                break;
+            }
+            case BI_THREAD_ALLOC_COUNT: {
+                uint32_t id = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = call i64 @rt_thread_alloc_count()\n",
+                       (unsigned)id);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, TID_I64, scratch);
+                break;
+            }
+            case BI_THREAD_ALLOC_BYTES: {
+                uint32_t id = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = call i64 @rt_thread_alloc_bytes()\n",
+                       (unsigned)id);
+                (void)snprintf(scratch, sizeof(scratch), "%%t%u",
+                               (unsigned)id);
+                slot_store(ctx, base, TID_I64, scratch);
                 break;
             }
             case BI_COUNT:
@@ -4299,7 +5925,8 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
                     slot_load(ctx, (uint32_t)(d - 1), src, sv, sizeof(sv));
                     extract_slice(ctx, sv, p, sizeof(p), n, sizeof(n));
                     (void)n;
-                } else if (sk == TY_REF_SHARED || sk == TY_REF_MUT) {
+                } else if (sk == TY_REF_SHARED || sk == TY_REF_MUT ||
+                           sk == TY_PTR || sk == TY_PTR_MUT) {
                     slot_load_raw(ctx, (uint32_t)(d - 1), "ptr", p, sizeof(p));
                 } else {
                     *err = "invalid pointer cast source";
@@ -4547,7 +6174,7 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
         case BC_RETURN_VALUE: {
             char rty[48];
             char val[32];
-            if (ctx->trap_frames) {
+            if (ctx->track_frames) {
                 lb_str(&body, "  call void @ag_frame_leave()\n");
             }
             if (fn->ret_type == TID_VOID) {
@@ -4562,7 +6189,7 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
             break;
         }
         case BC_RETURN_VOID:
-            if (ctx->trap_frames) {
+            if (ctx->track_frames) {
                 lb_str(&body, "  call void @ag_frame_leave()\n");
             }
             lb_str(&body, "  ret void\n");
@@ -4876,6 +6503,9 @@ static void emit_main_wrapper(LlvmCtx *ctx, LBuf *b) {
     lb_fmt(b, "define i32 @main(i32 %%argc, ptr %%argv)%s {\n", fdsuf);
     lb_str(b, "entry:\n");
     lb_fmt(b,
+           "  store i8 %d, ptr @rt_trap_report_frames, align 1%s\n",
+           ctx->trap_frames ? 1 : 0, dsuf);
+    lb_fmt(b,
            "  call void @rt_set_program_args(i32 %%argc, ptr %%argv)%s\n",
            dsuf);
     if (mod->init_index != UINT32_MAX) {
@@ -4901,7 +6531,12 @@ static void emit_main_wrapper(LlvmCtx *ctx, LBuf *b) {
     }
     lb_fmt(b, "  %%ag_pend = call i8 @ag_exc_pending()%s\n", dsuf);
     lb_fmt(b, "  %%ag_pbad = icmp ne i8 %%ag_pend, 0%s\n", dsuf);
-    lb_fmt(b, "  call void @ag_trap_if(i1 %%ag_pbad, i32 16)%s\n", dsuf);
+    lb_fmt(b, "  br i1 %%ag_pbad, label %%ag_uncaught, label %%ag_return%s\n",
+           dsuf);
+    lb_str(b, "ag_uncaught:\n");
+    lb_fmt(b, "  call void @rt_exc_trap_uncaught()%s\n", dsuf);
+    lb_fmt(b, "  unreachable%s\n", dsuf);
+    lb_str(b, "ag_return:\n");
     lb_fmt(b, "  %%ag_mask = and i32 %%ag_rc, 255%s\n", dsuf);
     lb_fmt(b, "  ret i32 %%ag_mask%s\n", dsuf);
     lb_str(b, "}\n");
@@ -4918,6 +6553,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitLlvmOptions *opts,
     ctx.mod = mod;
     ctx.opts = opts;
     ctx.trap_frames = opts != NULL && opts->trap_frames;
+    ctx.track_frames = ctx.trap_frames || module_has_throw(mod);
     ctx.source_path = (opts != NULL && opts->source_path != NULL)
                           ? opts->source_path : "<unknown>";
     ctx.split = opts != NULL && opts->emit_defs != NULL;
@@ -4933,9 +6569,13 @@ static bool emit_module_impl(const BcModule *mod, const EmitLlvmOptions *opts,
                                        sizeof(TypeLayout));
     ctx.recursive = (bool *)calloc(mod->ntypes == 0 ? 1u : mod->ntypes,
                                    sizeof(bool));
-    if (ctx.layouts == NULL || ctx.recursive == NULL) {
+    ctx.closures = (LlvmClosureInfo *)calloc(
+        mod->nfuncs == 0 ? 1u : mod->nfuncs, sizeof(LlvmClosureInfo));
+    if (ctx.layouts == NULL || ctx.recursive == NULL ||
+        ctx.closures == NULL) {
         free(ctx.layouts);
         free(ctx.recursive);
+        free(ctx.closures);
         *err = "out of memory emitting LLVM IR";
         return false;
     }
@@ -4947,6 +6587,12 @@ static bool emit_module_impl(const BcModule *mod, const EmitLlvmOptions *opts,
         }
         ctx.layouts[i] = tl;
         ctx.recursive[i] = layout_type_is_recursive(mod, (TypeId)i);
+    }
+    if (!collect_closure_info(&ctx, err)) {
+        free(ctx.layouts);
+        free(ctx.recursive);
+        free_closure_info(&ctx);
+        return false;
     }
     {
         uint32_t max = 16u;
@@ -4992,18 +6638,49 @@ static bool emit_module_impl(const BcModule *mod, const EmitLlvmOptions *opts,
     emit_string_tables(mod, out);
     emit_source_constants(&ctx, out);
     emit_runtime_decls(out);
-    emit_helper_defs(out, ctx.trap_frames);
+    emit_helper_defs(out, ctx.track_frames);
     if (!emit_spawn_support(&ctx, out, err)) {
         ok = false;
         goto done;
     }
+    if (!emit_cb_trampolines(&ctx, out, err)) {
+        ok = false;
+        goto done;
+    }
+    if (!emit_closure_support(&ctx, out, err)) {
+        ok = false;
+        goto done;
+    }
     for (i = 0; i < mod->nfuncs; i++) {
+        const BcFunction *fn = &mod->funcs[i];
         if (defined_here(&ctx, i)) {
             continue;
         }
-        lb_str(out, "declare ");
-        emit_fn_signature(&ctx, out, i, false);
-        lb_str(out, "\n");
+        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+            LlvmAbiInfo ret_info;
+            char ret_ty[64];
+            if (!abi_c_return_type(&ctx, fn->ret_type, &ret_info, ret_ty,
+                                   sizeof(ret_ty))) {
+                *err = "invalid C ABI return type in extern declaration";
+                ok = false;
+                goto done;
+            }
+            lb_str(out, "declare ");
+            lb_fmt(out, "%s @", ret_ty);
+            lb_bytes(out, fn->name, fn->name_len);
+            lb_str(out, "(");
+            if (!emit_c_abi_param_list(&ctx, out, fn->local_types,
+                                       fn->nparams, fn->ret_type, "ag_p",
+                                       false, err)) {
+                ok = false;
+                goto done;
+            }
+            lb_str(out, ")\n");
+        } else {
+            lb_str(out, "declare ");
+            emit_fn_signature(&ctx, out, i, false);
+            lb_str(out, "\n");
+        }
     }
     if (mod->nfuncs > 0) {
         lb_str(out, "\n");
@@ -5016,6 +6693,10 @@ static bool emit_module_impl(const BcModule *mod, const EmitLlvmOptions *opts,
             ok = false;
             goto done;
         }
+    }
+    if (!emit_export_wrappers(&ctx, out, err)) {
+        ok = false;
+        goto done;
     }
     if (ctx.emit_main) {
         if (mod->main_index >= mod->nfuncs) {
@@ -5031,6 +6712,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitLlvmOptions *opts,
     ctx.dbg_buf = NULL;
 done:
     lb_free(&dbg);
+    free_closure_info(&ctx);
     free(ctx.layouts);
     free(ctx.recursive);
     return ok;
