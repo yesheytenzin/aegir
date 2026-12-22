@@ -79,7 +79,13 @@ source line or caret and exits 1.
 
 **When it fires:** on an internal compiler invariant failure; a conforming
 compiler never reports E0000 for source input within the M1 limits. It cannot
-be triggered by a valid or invalid `.agr` program.
+be triggered by a valid or invalid `.agr` program. Direct verified-bytecode→
+LLVM IR lowering invariant/unsupported-IR failures and verifier/optimizer
+failures also report E0000. Optional backend toolchain/compiler failures
+(missing clang/`$LLVM_CC`, LLVM/C compilation or LTO link failure) and
+`--backend`/`--emit`/LTO/PGO flag conflicts are exit-1/exit-2 `lang: error:`
+messages, not `E####` diagnostics; no new compile diagnostic codes are needed
+for direct LLVM lowering or cross-package LTO.
 
 **Trigger:** not triggerable from source (implementation defect).
 

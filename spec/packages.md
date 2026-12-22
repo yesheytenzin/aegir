@@ -266,9 +266,13 @@ use the separate object cache in `spec/tooling.md` §17.11:
   independent of `-j` parallelism; source maps use stable paths. Body-only
   changes to a dependency change its tree hash and lock, invalidating the
   executable key, while dependency interface changes change the interface hash
-  and package artifact keys. Concurrent builds sharing a cache or artifact
-  directory use per-process temporary names and atomic renames so readers see
-  complete files; corruption tests recover by rebuilding.
+  and package artifact keys. `--lto` builds use deterministic per-module
+  compilation units (C or direct LLVM IR) with deterministic unit names/order
+  and full LTO bitcode/object linking; fresh and cache-hit binaries are
+  byte-identical and LTO cache keys remain isolated from default keys.
+  Concurrent builds sharing a cache or artifact directory use per-process
+  temporary names and atomic renames so readers see complete files; corruption
+  tests recover by rebuilding.
 
 ## §15.5 Separate compilation, interfaces, artifacts, and monomorphizations
 
@@ -320,9 +324,15 @@ use the separate object cache in `spec/tooling.md` §17.11:
   (`-j` defaults to 1). Independent packages may build in parallel while a
   package waits for its dependencies' interfaces; results are deterministic
   regardless of `-j`. Root package artifacts are recorded from the verified
-  optimized program restricted to root-owned functions. Native code emission
-  and linking remain whole-program deterministic C `-O2` (cross-package
-  inlining/LTO is optional, not required for correctness). Stdlib/runtime
+  optimized program restricted to root-owned functions. Default native code
+  emission and linking remain whole-program deterministic C `-O2`; opt-in
+  `--lto` package builds partition the verified module into deterministic
+  per-module compilation units (dependency/root modules; entry unit owns
+  `main` and globals, other units declare cross-module definitions and spawn
+  trampolines external) and compile/link all units with full LTO bitcode/objects
+  (host `-flto` for C, or direct LLVM IR units with `clang -flto` for
+  `--backend=llvm`), preserving multi-module symbol resolution, deterministic
+  binaries, and cache correctness. Stdlib/runtime
   interface descriptors and artifacts are cached by the same content-addressed
   keys across builds, and repeated module loads within a compilation are
   deduplicated by canonical path while stdlib/entry directories are resolved

@@ -103,8 +103,10 @@ are not expected to be byte-identical; release binaries built from the same
 toolchain and source path are deterministic. Optional `--lto`/`--pgo-*` builds
 are reproducible across fresh/cache-hit builds via `-g0`,
 `-frandom-seed=aegir-build`, relative prefix maps, and cache keys that include
-backend/LTO/PGO/profile inputs; the opt-in `--backend=llvm`/`--emit=llvm` tier
-produces deterministic clang artifacts from the same verified C. Release
+backend/LTO/PGO/profile inputs and deterministic per-module LTO units; direct
+`--emit=llvm` produces deterministic textual LLVM IR in-process (no toolchain)
+and optional `--backend=llvm` compiles/links that IR deterministically with
+clang/`$LLVM_CC` (never `$CC`). Release
 gates continue to exercise the default C `cc -O2` path (`make bench-strict`)
 and validate optional-tier flags/determinism in `tests/tools/`.
 

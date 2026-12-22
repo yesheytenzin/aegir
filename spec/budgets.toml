@@ -331,6 +331,19 @@
 #     an opaque TY_CTOR descriptor (template-name hash + arity) for
 #     higher-kinded constructor arguments and cache keys, and method calls
 #     lower to ordinary direct calls. Runtime ABI unchanged.
+# Direct LLVM IR lowering and cross-package/module LTO slice (backend.direct_llvm,
+# backend.cross_package_lto, compiler backend, runtime/ABI, packages,
+# simplicity-guard):
+#   - no new keywords, grammar productions, builtins, compile diagnostics,
+#     runtime traps, lint warnings, or prelude items: the direct textual LLVM
+#     IR emitter consumes verified bytecode v9/runtime ABI 6 unchanged, and
+#     package LTO splits the same verified module into deterministic per-module
+#     compilation units (C or direct LLVM IR) linked with full bitcode/objects.
+#   - adds accepted feature rows backend.direct_llvm (tests:
+#     tests/conformance/backend/llvm_lowering.agr plus tool/unit/golden tests)
+#     and backend.cross_package_lto (tests/tools/run_pkg_lto_tests.py), and
+#     narrows deferred.self_hosting to full-language self-hosting/host removal/
+#     direct machine-code backends. No language/budget changes.
 
 schema = 1
 max_keywords = 51

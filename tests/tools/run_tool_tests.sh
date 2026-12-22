@@ -1436,37 +1436,102 @@ check_rc emit-unknown-space 2 "$LANG_BIN" build --emit wasm "$BACKEND_SRC"
 check_rc backend-c 0 "$LANG_BIN" build --emit=c --backend=c "$BACKEND_SRC"
 check_rc backend-llvm-emit-c 0 "$LANG_BIN" build --emit=c --backend=llvm "$BACKEND_SRC"
 check_rc emit-llvm 0 "$LANG_BIN" build --emit=llvm "$BACKEND_SRC"
-if grep -q "target triple" "$TMP/out" && grep -q "define" "$TMP/out"; then
-    pass emit-llvm-ir-shape
+if grep -q "target triple" "$TMP/out" && grep -q "define" "$TMP/out" &&
+   grep -q "@rt_print_str" "$TMP/out" && grep -q "%ag_str" "$TMP/out" &&
+   ! grep -q "#include" "$TMP/out" && ! grep -q "^#line" "$TMP/out"; then
+    pass emit-llvm-direct-ir-shape
 else
-    fail emit-llvm-ir-shape "$(head -c 200 "$TMP/out")"
+    fail emit-llvm-direct-ir-shape "$(head -c 200 "$TMP/out")"
 fi
 cp "$TMP/out" "$TMP/emit_llvm1.ll"
 check_rc emit-llvm-repeat 0 "$LANG_BIN" build --emit=llvm "$BACKEND_SRC"
 if cmp -s "$TMP/out" "$TMP/emit_llvm1.ll"; then pass emit-llvm-deterministic; else fail emit-llvm-deterministic; fi
-if (cd "$TMP" && env CC=/bin/false "$LANG_BIN" build --emit=llvm "$BACKEND_SRC" > "$TMP/emit_llvm_cc.ll" 2>"$TMP/emit_llvm_cc.err") && cmp -s "$TMP/emit_llvm_cc.ll" "$TMP/emit_llvm1.ll" && [ ! -e "$TMP/build" ]; then
-    pass emit-llvm-no-c-compiler
+if (cd "$TMP" && env CC=/bin/false LLVM_CC=/nonexistent/aegir-clang "$LANG_BIN" build --emit=llvm "$BACKEND_SRC" > "$TMP/emit_llvm_cc.ll" 2>"$TMP/emit_llvm_cc.err") && cmp -s "$TMP/emit_llvm_cc.ll" "$TMP/emit_llvm1.ll" && [ ! -e "$TMP/build" ]; then
+    pass emit-llvm-no-toolchain
 else
-    fail emit-llvm-no-c-compiler "$(cat "$TMP/emit_llvm_cc.err")"
+    fail emit-llvm-no-toolchain "$(cat "$TMP/emit_llvm_cc.err")"
+fi
+cat > "$TMP/fake_llvm.sh" <<EOF
+#!/bin/sh
+echo invoked > "$TMP/llvm_invoked"
+exit 1
+EOF
+chmod +x "$TMP/fake_llvm.sh"
+rm -f "$TMP/llvm_invoked"
+check_rc emit-llvm-no-invocation 0 env CC="$TMP/fake_llvm.sh" LLVM_CC="$TMP/fake_llvm.sh" "$LANG_BIN" build --emit=llvm "$BACKEND_SRC"
+if [ ! -e "$TMP/llvm_invoked" ] && cmp -s "$TMP/out" "$TMP/emit_llvm1.ll"; then
+    pass emit-llvm-does-not-invoke-tools
+else
+    fail emit-llvm-does-not-invoke-tools "marker=$(test -e "$TMP/llvm_invoked" && echo yes || echo no)"
 fi
 check_rc emit-llvm-output-conflict 2 "$LANG_BIN" build --emit=llvm "$BACKEND_SRC" -o "$TMP/nope"
 check_rc emit-llvm-json-conflict 2 "$LANG_BIN" build --emit=llvm --json "$BACKEND_SRC"
-set +e
-env LLVM_CC=/nonexistent/aegir-clang "$LANG_BIN" build --emit=llvm "$BACKEND_SRC" > "$TMP/llvm_missing.out" 2> "$TMP/llvm_missing.err"
-llvm_missing_rc=$?
-set -e
-if [ "$llvm_missing_rc" = "1" ] && grep -qi "LLVM" "$TMP/llvm_missing.err"; then
-    pass emit-llvm-missing-toolchain
+LLVM_COVERAGE_SRC="$ROOT/tests/conformance/backend/llvm_lowering.agr"
+check_rc emit-llvm-coverage 0 "$LANG_BIN" build --emit=llvm --trap-frames "$LLVM_COVERAGE_SRC"
+if grep -q "ag_frame_enter" "$TMP/out" && grep -q "ag_set_loc" "$TMP/out" &&
+   grep -q "ag_chk_add_i32" "$TMP/out" && grep -q "ag_chk_mul_i32" "$TMP/out" &&
+   grep -q "ag_shl_i64" "$TMP/out" && grep -q "ag_fdiv_f64" "$TMP/out" &&
+   grep -q "rt_str_concat" "$TMP/out" && grep -q "rt_str_slice" "$TMP/out" &&
+   grep -q "rt_chan_create_typed" "$TMP/out" && grep -q "rt_atomic_load_ord" "$TMP/out" &&
+   grep -q "rt_mutex_lock" "$TMP/out" && grep -q "rt_exc_take" "$TMP/out" &&
+   grep -q "ag_spawn_trampoline_" "$TMP/out" && grep -q "!llvm.dbg.cu" "$TMP/out"; then
+    pass emit-llvm-opcode-coverage
 else
-    fail emit-llvm-missing-toolchain "rc=$llvm_missing_rc $(cat "$TMP/llvm_missing.err")"
+    fail emit-llvm-opcode-coverage
 fi
 if command -v clang >/dev/null 2>&1; then
-    check_rc backend-llvm 0 "$LANG_BIN" build --no-cache --backend=llvm "$BACKEND_SRC" -o "$TMP/hello_llvm"
+    REAL_CLANG=$(command -v clang)
+    cat > "$TMP/clang_args_log.sh" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$TMP/clang_args.log"
+exec "$REAL_CLANG" "\$@"
+EOF
+    chmod +x "$TMP/clang_args_log.sh"
+    rm -f "$TMP/clang_args.log"
+    check_rc backend-llvm 0 env CC=/bin/false LLVM_CC="$TMP/clang_args_log.sh" "$LANG_BIN" build --no-cache --backend=llvm "$BACKEND_SRC" -o "$TMP/hello_llvm"
     "$TMP/hello_llvm" > "$TMP/hello_llvm.out" 2> "$TMP/hello_llvm.err" || true
     if printf 'hello, world!\n' | cmp -s - "$TMP/hello_llvm.out"; then pass backend-llvm-output; else fail backend-llvm-output "$(cat "$TMP/hello_llvm.out") $(cat "$TMP/hello_llvm.err")"; fi
-    check_rc backend-llvm-lto 0 "$LANG_BIN" build --no-cache --backend=llvm --lto "$BACKEND_SRC" -o "$TMP/hello_llvm_lto"
+    if grep -q -- "-c gen.ll" "$TMP/clang_args.log" && ! grep -q -- "gen.c" "$TMP/clang_args.log"; then
+        pass backend-llvm-direct-unit-ir
+    else
+        fail backend-llvm-direct-unit-ir "$(cat "$TMP/clang_args.log")"
+    fi
+    rm -f "$TMP/clang_args.log"
+    check_rc backend-llvm-lto 0 env CC=/bin/false LLVM_CC="$TMP/clang_args_log.sh" "$LANG_BIN" build --no-cache --backend=llvm --lto "$BACKEND_SRC" -o "$TMP/hello_llvm_lto"
     "$TMP/hello_llvm_lto" > "$TMP/hello_llvm_lto.out" 2>/dev/null || true
     if printf 'hello, world!\n' | cmp -s - "$TMP/hello_llvm_lto.out"; then pass backend-llvm-lto-output; else fail backend-llvm-lto-output; fi
+    if grep -q -- "-flto" "$TMP/clang_args.log" && grep -q -- "-c gen.ll" "$TMP/clang_args.log"; then
+        pass backend-llvm-lto-direct-ir
+    else
+        fail backend-llvm-lto-direct-ir "$(cat "$TMP/clang_args.log")"
+    fi
+    check_rc backend-llvm-coverage-build 0 "$LANG_BIN" build --no-cache --backend=llvm "$LLVM_COVERAGE_SRC" -o "$TMP/llvm_cov"
+    grep '^// expect:' "$LLVM_COVERAGE_SRC" | sed 's#^// expect: ##' > "$TMP/llvm_cov.expect"
+    "$TMP/llvm_cov" > "$TMP/llvm_cov.out" 2>/dev/null || true
+    if cmp -s "$TMP/llvm_cov.expect" "$TMP/llvm_cov.out"; then pass backend-llvm-coverage-output; else fail backend-llvm-coverage-output "$(cat "$TMP/llvm_cov.out")"; fi
+    check_rc backend-llvm-coverage-c-build 0 "$LANG_BIN" build --no-cache "$LLVM_COVERAGE_SRC" -o "$TMP/llvm_cov_c"
+    "$TMP/llvm_cov_c" > "$TMP/llvm_cov_c.out" 2>/dev/null || true
+    check_rc backend-llvm-coverage-vm 0 "$LANG_BIN" run "$LLVM_COVERAGE_SRC"
+    cp "$TMP/out" "$TMP/llvm_cov_vm.out"
+    if cmp -s "$TMP/llvm_cov.expect" "$TMP/llvm_cov_c.out" &&
+       cmp -s "$TMP/llvm_cov.expect" "$TMP/llvm_cov_vm.out" &&
+       cmp -s "$TMP/llvm_cov_c.out" "$TMP/llvm_cov.out" &&
+       cmp -s "$TMP/llvm_cov_vm.out" "$TMP/llvm_cov.out"; then
+        pass backend-llvm-vm-native-equivalence
+    else
+        fail backend-llvm-vm-native-equivalence "c=$(cat "$TMP/llvm_cov_c.out") vm=$(cat "$TMP/llvm_cov_vm.out") llvm=$(cat "$TMP/llvm_cov.out")"
+    fi
+    "$LANG_BIN" build --no-cache --trap-frames "$ROOT/tests/conformance/contracts/requires_fail.agr" -o "$TMP/trap_c" >/dev/null 2>&1 || true
+    "$LANG_BIN" build --no-cache --trap-frames --backend=llvm "$ROOT/tests/conformance/contracts/requires_fail.agr" -o "$TMP/trap_llvm" >/dev/null 2>&1 || true
+    set +e
+    "$TMP/trap_c" > "$TMP/trap_c.out" 2> "$TMP/trap_c.err"; trap_c_rc=$?
+    "$TMP/trap_llvm" > "$TMP/trap_llvm.out" 2> "$TMP/trap_llvm.err"; trap_llvm_rc=$?
+    set -e
+    if [ "$trap_c_rc" = "$trap_llvm_rc" ] && cmp -s "$TMP/trap_c.out" "$TMP/trap_llvm.out" && cmp -s "$TMP/trap_c.err" "$TMP/trap_llvm.err"; then
+        pass backend-llvm-trap-frames-parity
+    else
+        fail backend-llvm-trap-frames-parity "rc=$trap_c_rc/$trap_llvm_rc err=$(cat "$TMP/trap_llvm.err")"
+    fi
 else
     pass backend-llvm-skipped-no-clang
 fi
@@ -1540,6 +1605,11 @@ if "$PYTHON" tests/tools/run_pkg_registry_tests.py "$LANG_BIN" > "$TMP/pkgreg.lo
     pass package-registry-suite
 else
     fail package-registry-suite; cat "$TMP/pkgreg.log"
+fi
+if "$PYTHON" tests/tools/run_pkg_lto_tests.py "$LANG_BIN" > "$TMP/pkglto.log" 2>&1; then
+    pass package-lto-suite
+else
+    fail package-lto-suite; cat "$TMP/pkglto.log"
 fi
 if "$PYTHON" tools/docs/check_stdlib_dag.py > "$TMP/dag.log" 2>&1; then pass stdlib-dag; else fail stdlib-dag; cat "$TMP/dag.log"; fi
 if "$PYTHON" tests/tools/check_bench_corpus.py "$LANG_BIN" > "$TMP/bench_corpus.log" 2>&1; then

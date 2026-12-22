@@ -122,8 +122,11 @@ DAG order with `-j` parallelism; a body-only change to a dependency rebuilds
 that package and the final executable but leaves unchanged dependent package
 artifacts untouched, while interface changes invalidate dependents. The root
 executable cache key includes the full source/lock/interface hashes as in
-§15.4. Cross-package inlining/LTO is optional and not required for
-correctness; native emission currently stays whole-program deterministic C.
+§15.4. Default native emission stays whole-program deterministic C; opt-in
+`--lto` package builds compile deterministic per-module units (C or direct
+LLVM IR) across dependency/root module boundaries and link them with full LTO
+bitcode/objects, preserving multi-module symbol resolution and deterministic
+artifacts/cache keys.
 
 Module and import limits are normative implementation limits; exceeding them
 produces diagnostics/traps listed in `spec/diagnostics.md` and never unbounded

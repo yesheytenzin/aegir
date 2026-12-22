@@ -48,17 +48,28 @@ generated C to stdout, `--emit=ir` prints the stable textual IR disassembly,
 `--emit=cfg` prints the verified deterministic CFG/SSA view (§12.2),
 `--emit=header` prints the generated C header (§11.4), `--emit=proof`
 prints the deterministic JSON proof-carrying IR certificate (§17.10 of
-`spec/tooling.md`), and `--emit=llvm` prints deterministic LLVM IR text
-(`clang -S -emit-llvm` over the verified generated C) to stdout; none invoke
-the C compiler/linker `cc` to produce a program (`--emit=llvm` requires a
-host `clang` or `$LLVM_CC`; it never invokes `$CC`). `--backend=c` selects the
-default deterministic C emitter + host `cc` path; optional `--backend=llvm`
-uses the same verified `BcModule`, optimizer, and deterministic C emission
-but compiles/links with `clang` (or `$LLVM_CC`), and is never the default.
-Unknown backend names/modes and `--emit=llvm` with `-o`/`--json` are usage
-errors (exit 2); a missing LLVM compiler is a compile error (exit 1).
+`spec/tooling.md`), and `--emit=llvm` prints deterministic textual LLVM IR
+lowered directly from the verified `BcModule` by the in-process C emitter
+(`src/codegen/llvm.c`); it covers all bytecode operations, runtime ABI calls,
+traps/contracts/exceptions, globals/drop, slices/pointers, concurrency,
+builtins, extern/export symbols, DWARF line metadata, and `--trap-frames`
+source locations, and never invokes `$CC`, `clang`, or `$LLVM_CC`. None of the
+`--emit` modes invokes the C compiler/linker `cc` to produce a program.
+`--backend=c` selects the default deterministic C emitter + host `cc` path;
+optional `--backend=llvm` lowers the same verified `BcModule`/optimizer result
+directly to textual LLVM IR and compiles/links that IR with `clang` (or
+`$LLVM_CC`; `llc`/LTO toolchain use is supported), and is never the default;
+`$CC` is not invoked by `--backend=llvm`. Unknown backend names/modes and
+`--emit=llvm` with `-o`/`--json` are usage errors (exit 2); a missing LLVM
+compiler is a compile error (exit 1).
 `--lto` is off by default and adds host `-flto` to compile and link for
-`--backend=c` or `--backend=llvm`. `--pgo-generate <dir>` (compile/link with
+`--backend=c` or `--backend=llvm`. In package builds, `--lto` partitions the
+verified module into deterministic per-module compilation units (entry unit
+owns `main`/globals; dependency/root modules form separate units with
+cross-module symbols/globals/spawn trampolines resolved through the link),
+compiles each unit with `-flto` (C or direct LLVM IR), and links all units
+with full LTO bitcode/objects; package cache keys and fresh-build binaries
+remain deterministic. `--pgo-generate <dir>` (compile/link with
 `-fprofile-generate=<dir>`) and `--pgo-use <dir>` (compile with
 `-fprofile-use=<dir> -fprofile-prefix-path=<tmpdir> -fprofile-correction`)
 are opt-in C-backend-only flags requiring an existing directory (`--pgo-use`
@@ -447,12 +458,14 @@ global value numbering, SSA scalar replacement of aggregates, escape/alias
 analysis, auto-vectorization, and slot-capacity elision across aggregate alias
 state remain deferred; the host C compiler performs the remaining local
 optimization. Backend tiering is opt-in and documented in
-`docs/internals/backend-tiering.md`: `--backend=llvm` compiles the
-deterministic verified-C output with clang, `--emit=llvm` renders deterministic
-LLVM IR from that output, and `--lto`/`--pgo-generate`/`--pgo-use` map to host
-C compiler flags with isolated cache keys. None of these tiers changes the
-default C path or bypasses the verifier; a direct verified-bytecode-to-LLVM-IR
-lowering and direct x86-64/ARM64 machine-code backend remain deferred.
+`docs/internals/backend-tiering.md`: `--backend=llvm` lowers the verified
+bytecode directly to LLVM IR and compiles/links that IR with clang, `--emit=llvm`
+renders that deterministic IR in-process without a C intermediate/toolchain,
+and `--lto` (including cross-package/module multi-unit package LTO)/
+`--pgo-generate`/`--pgo-use` map to host compiler/toolchain flags with
+isolated cache keys. None of these tiers changes the default C path or
+bypasses the verifier; a direct x86-64/ARM64 machine-code backend remains
+deferred.
 
 ## §12.4 Runtime (`librt`) ABI and memory layout
 
@@ -647,8 +660,9 @@ layouts are internal to generated C and `librt` (runtime ABI 6).
 
 ## §12.5 Security, determinism, and resource bounds
 
-Generated C is a pure function of the verified module and optimization flags;
-the same input/flags produce byte-identical C and IR (golden gate). String
+Generated C and direct LLVM IR are pure functions of the verified module,
+options, and source path; the same input/flags produce byte-identical C and
+IR (golden gate). String
 data is emitted as byte arrays, never as unescaped C literals, so arbitrary
 string bytes cannot inject C code. Identifiers are mangled as `ag_fn_<index>`,
 `ag_ty_<index>`, `ag_l<slot>`, and field `f<index>`, preventing collisions
@@ -684,11 +698,14 @@ remain bounded by §01.9 limits.
   IR/C goldens (`tests/golden/{ir,c}/optimizer_checks*.{ir,c}` and
   `aggregate_array_access`) cover optimized, `--no-check-elision`, `-O0`, and
   fused aggregate/array access output.
-* `tests/tools/run_tool_tests.sh` covers optional `--backend=llvm` and
-  `--emit=llvm` (when clang is installed; otherwise the LLVM case is skipped),
-  `--lto`, `--pgo-generate`/`--pgo-use` flag forwarding, diagnostics and
-  deterministic outputs, cached backend/LTO/PGO invalidation, and the
-  benchmark corpus validator.
+* `tests/tools/run_tool_tests.sh` covers direct `--emit=llvm` IR shape/opcode
+  coverage/determinism/no-toolchain invocation, optional `--backend=llvm`
+  (when clang is installed: direct `.ll` unit compilation, parity, trap
+  frames, and `--lto`), `--lto`, `--pgo-generate`/`--pgo-use` flag forwarding,
+  diagnostics and deterministic outputs, cached backend/LTO/PGO invalidation,
+  and the benchmark corpus validator; `tests/tools/run_pkg_lto_tests.py` covers
+  cross-package/module multi-unit LTO builds, symbols, globals/drop/spawn,
+  deterministic binaries, and package cache isolation/invalidation.
 * `make verify` runs `lang verify` over the contract conformance corpus; CI
   runs verify in debug and release configurations.
 * `make fuzz` builds libFuzzer targets (`tests/fuzz`) for lexer, parser,
@@ -726,6 +743,13 @@ verification, optimization, the VM, and the native emitter.
   `file.agr:line` work in `-O0` builds; optimized builds may move/inline code
   and local variables may be unavailable (documented in
   `docs/internals/debugging.md`).
+* **LLVM IR emitter:** emits deterministic DWARF compile-unit/subprogram/
+  `DILocation` metadata for each function/instruction using the source path
+  and bytecode spans, so `--backend=llvm` `-g` builds map `.agr` lines in line
+  tables; with `--trap-frames` it also emits the same `ag_frame_enter`/
+  `ag_set_loc`/`ag_frame_leave` runtime-equivalent frame updates as the C
+  emitter (source-located trap frames match the C backend byte-for-byte).
+  `--emit=llvm` exposes the same stable debug metadata directly in its text.
 * **VM/reference:** trap reports use the per-instruction line/col and logical
   activation stack; VM frames keep the call-site location for callers and the
   faulting instruction location for the innermost frame.

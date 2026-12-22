@@ -10,6 +10,13 @@ typedef struct EmitCOptions {
     bool emit_line_comments;
     bool trap_frames; /* emit rt_frame_enter/leave and rt_set_loc calls */
     const char *source_path; /* source path used in #line and trap frames */
+    /* Optional per-function definition mask for split LTO compilation units.
+     * Non-owned defined functions are declared extern; owned functions use
+     * external linkage; non-entry units omit main and globals are defined by
+     * the entry unit. */
+    const bool *emit_defs;
+    bool emit_main;
+    bool define_globals;
 } EmitCOptions;
 
 /* Emit deterministic plain C11 for a verified bytecode module. Returns false

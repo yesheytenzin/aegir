@@ -211,6 +211,20 @@ protocol/auth/TLS hardening and explicit build-script rejection reuse
 `E0345`/`E0346` and add no language surface. Justification is recorded in
 `spec/budgets.toml`.
 
+
+The direct LLVM IR lowering and cross-package/module LTO slice adds no
+keywords, grammar productions, builtins, compile diagnostics, runtime traps,
+lint warnings, or prelude items: `backend.direct_llvm` lowers the existing
+verified bytecode v9 / runtime ABI 6 directly to deterministic textual LLVM
+IR, and `backend.cross_package_lto` partitions package builds into deterministic
+per-module compilation units (C or direct LLVM IR) linked with full LTO
+bitcode/objects. Two accepted feature rows are added (the matrix has 300 rows:
+295 accepted / 5 deferred), `deferred.self_hosting` narrows to
+full-language self-hosting/host removal/direct machine-code backends, and the
+budgets stay at 51 keywords, 95 grammar productions, 63 builtins, 88 compile
+diagnostics, 16 traps, 8 warnings, and 22 prelude items. Justification is
+recorded in `spec/budgets.toml`.
+
 ## Trend notes
 
 * M2 added concurrency handles/builtins; M3 stayed additive for contracts/debug

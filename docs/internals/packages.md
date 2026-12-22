@@ -97,9 +97,14 @@ Under `<root>/build/<config>/artifacts/`:
 Dependency packages are compiled in a DAG scheduler with up to `-j N`
 concurrent child processes (default 1); a package waits for its dependency
 artifacts before compiling. Root package artifacts are recorded from the
-verified optimized program restricted to root-owned functions. Native
-emission/linking remains whole-program deterministic C (`cc -O2`); cross-
-package inlining/LTO is optional and not required for correctness.
+verified optimized program restricted to root-owned functions. Default native
+emission/linking remains whole-program deterministic C (`cc -O2`). Opt-in
+`--lto` package builds partition the verified module by source module into
+deterministic compilation units (entry unit owns `main` and module globals;
+dependency/root units declare cross-module functions and spawn trampolines
+external), emit each unit as C or direct LLVM IR, compile with `-flto`, and
+link all units with full LTO bitcode/objects, preserving multi-module symbol
+resolution, deterministic binaries, and cache-key/cache-hit correctness.
 
 ## Content-addressed executable cache
 

@@ -358,8 +358,8 @@ use the executable cache in §15.4 of `spec/packages.md`.
 * **Location and layout:** `<cwd>/build/<config>/cache/<key>.o` and
   `<key>.meta` (`schema=1`, `key`, `sha256`, `size`); `$LANG_CACHE` overrides
   the cache directory. `--emit=c|ir|header|proof|cfg|llvm` neither reads nor
-  writes the cache (`c`/`ir`/`header`/`proof`/`cfg` invoke no C compiler; `llvm`
-  invokes the clang toolchain only to render deterministic IR text).
+  writes the cache and invokes no C compiler/toolchain (`--emit=llvm` renders
+  direct deterministic LLVM IR text in-process).
   `--no-cache` bypasses all cache reads and
   writes and leaves the cache directory untouched.
 * **Hit/miss semantics:** a hit requires readable regular (non-symlink) files,

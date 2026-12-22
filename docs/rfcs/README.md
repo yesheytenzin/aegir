@@ -40,7 +40,7 @@ package, or process changes before or with their implementation.
 | [0005](0005-generics-traits.md) | Accepted | Explicit generic declarations, cached monomorphization, generic handle payload instances, and deferred static-dispatch constraints/traits |
 | [0006](0006-concurrency.md) | Accepted | 1:1 OS threads, `Send`/`Share`, channels/mutex/atomics, RAII `MutexGuard`; generic payloads, orderings/fences, `select`, scoped threads, FIFO M:N `async`/`await`, and unchecked wait/wake accepted; Send/Share opt-out traits, thread-local state/allocators, stackful preemption, and pointer lock-free nodes deferred |
 | [0007](0007-packages-separate-compilation.md) | Accepted | Packages, lock/vendor/offline/audit, supply-chain hardening, separate compilation artifacts, and caches; module privacy/hosted registry deferred |
-| [0008](0008-backend-strategy.md) | Accepted | Default C emitter/VM, verified optimizer/check elision, opt-in clang/LLVM tier and C LTO/PGO flags; direct bytecode→LLVM IR/direct codegen deferred |
+| [0008](0008-backend-strategy.md) | Accepted | Default C emitter/VM, verified optimizer/check elision, opt-in direct bytecode→LLVM IR tier (`--emit=llvm`/`--backend=llvm`), cross-package/module LTO, C PGO flags; direct machine-code codegen deferred |
 
 The production-scope RFC set (0001–0008) records the implemented production
 semantics and their explicit deferral boundaries. Each RFC separates accepted

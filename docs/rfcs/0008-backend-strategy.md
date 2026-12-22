@@ -1,9 +1,9 @@
 # 0008: Backend Strategy (Default C Emitter, Optional LLVM Tiering, and Deferrals)
 
-- **Status:** Accepted (implemented optional clang/LLVM tier, deterministic `--emit=llvm` preview, and opt-in C LTO/PGO flags; direct bytecode→LLVM IR and direct machine-code backend remain deferred)
+- **Status:** Accepted (implemented direct verified-bytecode→LLVM IR lowering for `--emit=llvm`/`--backend=llvm`, deterministic LLVM IR goldens, cross-package/module LTO for package builds, and opt-in C PGO flags; direct machine-code backend, SSA/CFG IR migration, and LLVM-native PGO remain deferred)
 - **Author(s):** Aegir maintainers (production-track RFC set)
 - **Date:** 2026-12-21 (backend-tiering implementation update recorded 2026-12-21)
-- **Feature matrix row:** `backend.native_aot`, `tooling.optimizer`, `tooling.runtime`, `tooling.cli_build`, `tooling.timing_json`, `tooling.fuzz_property_bench`, `security.suite`; deferred row `deferred.self_hosting`
+- **Feature matrix row:** `backend.native_aot`, `backend.direct_llvm`, `backend.cross_package_lto`, `backend.llvm_tier`, `backend.lto_pgo`, `tooling.optimizer`, `tooling.runtime`, `tooling.cli_build`, `tooling.timing_json`, `tooling.fuzz_property_bench`, `security.suite`; deferred row `deferred.self_hosting`
 - **Affects:** internals / CLI / runtime / IR / codegen / performance / security
 
 ## Summary
@@ -15,11 +15,16 @@ version 9 is the single semantic contract: it is verified before execution,
 verified before/after every optimizer pass, and decoded with total bounds
 checks. Check elision is proof-backed only; unproven/forged elision is rejected
 by the verifier, and the VM keeps checked operations as defense in depth.
-The opt-in clang/LLVM toolchain tier (`--backend=llvm`, `--emit=llvm`) and
-opt-in C LTO/PGO driver flags (`--lto`, `--pgo-generate`, `--pgo-use`) are
-implemented without replacing the default C path; direct verified-bytecode→
-LLVM IR lowering and direct x86-64/ARM64 codegen remain **deferred**, and no
-optional tier may replace the default C path without a new RFC. This RFC freezes
+The opt-in LLVM backend tier (`--backend=llvm`), deterministic `--emit=llvm`
+IR preview, and opt-in LTO/PGO driver flags (`--lto`, `--pgo-generate`,
+`--pgo-use`) are implemented without replacing the default C path. `--emit=llvm`
+and `--backend=llvm` now use a direct in-process verified-bytecode→LLVM IR
+lowering (`src/codegen/llvm.c`) with no C intermediate; package builds with
+`--lto` compile deterministic dependency/root per-module units (C or direct
+LLVM IR) and link them with full LTO bitcode/objects. Direct x86-64/ARM64
+machine-code generation, SSA/CFG IR migration, and LLVM-native PGO remain
+**deferred**, and no optional tier may replace the default C path without a
+new RFC. This RFC freezes
 [`spec/runtime.md`](../../spec/runtime.md) §12,
 [`docs/internals/backend-tiering.md`](../internals/backend-tiering.md),
 [`docs/internals/pipeline.md`](../internals/pipeline.md), and the compile/
@@ -47,9 +52,10 @@ lang build prog.agr            # default release: deterministic C11 + cc -O2 + l
 lang build prog.agr --emit=c   # inspect deterministic generated C (no cc)
 lang build prog.agr --emit=ir  # deterministic bytecode v9 disassembly
 lang build prog.agr --emit=proof
-lang build prog.agr --backend=llvm      # optional clang tier (never default)
-lang build prog.agr --emit=llvm         # deterministic LLVM IR preview
-lang build prog.agr --lto               # opt-in host -flto compile+link
+lang build prog.agr --backend=llvm      # optional direct-IR LLVM tier (never default)
+lang build prog.agr --emit=llvm         # deterministic direct LLVM IR (no toolchain)
+lang build prog.agr --lto               # opt-in -flto compile+link (multi-unit in packages)
+lang build pkg/ --lto                   # cross-package/module LTO units + link
 lang build prog.agr --pgo-generate=dir  # instrumented native build
 lang build prog.agr --pgo-use=dir       # profile-guided native build
 ```
@@ -80,28 +86,35 @@ Options a user can rely on:
   elision while retaining folding/DCE/inlining; `--trap-frames` emits frame
   tracking and disables small-function inlining for exact frames.
 * `--backend=c` (default) selects the deterministic C emitter with host
-  `cc`/`$CC`; optional `--backend=llvm` compiles/links the same verified,
-  deterministic C output with `clang`/`$LLVM_CC`. Unknown backend names are
-  usage errors (exit 2); a missing compiler is exit 1. `--emit=c|ir|header|proof`
+  `cc`/`$CC`; optional `--backend=llvm` lowers the same verified `BcModule`
+  directly to textual LLVM IR in-process and compiles/links that IR with
+  `clang`/`$LLVM_CC` (never `$CC`). Unknown backend names are usage errors
+  (exit 2); a missing LLVM compiler is exit 1. `--emit=c|ir|header|proof`
   never invokes a C compiler and cannot combine with `-o`/`--json`;
-  `--emit=llvm` prints deterministic textual LLVM IR from the verified C via
-  `clang -S -emit-llvm` (requires clang, never invokes `$CC`, cannot combine
-  with `-o`/`--json`).
-* `--lto` (off by default) adds host `-flto` to compile and link.
-  `--pgo-generate=<dir>` (compile/link `-fprofile-generate=<dir>`) and
-  `--pgo-use=<dir>` (compile `-fprofile-use=<dir>`, `-fprofile-correction`,
-  requiring `<dir>/gen.gcda`) are opt-in C-backend-only PGO flags; they reject
-  `--emit=*`, conflict with each other, require an existing directory, and
-  reject `--backend=llvm` (usage errors, exit 2). Optional LTO/PGO builds omit
-  DWARF (`-g0`) and use `-frandom-seed`/relative debug-prefix maps for
-  byte-reproducible artifacts across fresh and cached builds; default builds
-  keep `-g`.
+  `--emit=llvm` prints deterministic textual LLVM IR directly from the
+  verified bytecode (all bytecode ops/runtime ABI/traps/contracts/exceptions/
+  globals/drop/slices/pointers/concurrency/builtins/extern/export/DWARF line
+  metadata/`--trap-frames` locations), never invokes `$CC`/clang/`$LLVM_CC`,
+  and cannot combine with `-o`/`--json`.
+* `--lto` (off by default) adds host `-flto` to compile and link. Package
+  builds split the verified module into deterministic per-module compilation
+  units (C or direct LLVM IR; entry unit owns `main`/globals and other units
+  declare cross-module symbols/spawn trampolines) and link all units with
+  full LTO bitcode/objects. `--pgo-generate=<dir>` (compile/link
+  `-fprofile-generate=<dir>`) and `--pgo-use=<dir>` (compile
+  `-fprofile-use=<dir>`, `-fprofile-correction`, requiring `<dir>/gen.gcda`)
+  are opt-in C-backend-only PGO flags; they reject `--emit=*`, conflict with
+  each other, require an existing directory, and reject `--backend=llvm`
+  (usage errors, exit 2). Optional LTO/PGO builds omit DWARF (`-g0`) and use
+  `-frandom-seed`/relative debug-prefix maps for byte-reproducible artifacts
+  across fresh and cached builds; default builds keep `-g`.
 * `-v`/`-v --json` exposes deterministic stage timings and final-module
   elided/retained overflow/division/bounds counts; optimizer pass failures are
   fail-closed internal `E0000` diagnostics naming phase/pass/function.
-* Direct verified-bytecode→LLVM IR lowering, direct machine-code backends, and
-  LLVM-native PGO profile formats are not available and never run on the
-  default path; the optional append-only C/clang flags are additive and
+* Direct machine-code backends, SSA/CFG IR migration, and LLVM-native PGO
+  profile formats are not available and never run on the default path; direct
+  verified-bytecode→LLVM IR lowering and cross-package/module package LTO are
+  implemented opt-in tiers, and the optional append-only flags are additive and
   disabled by default.
 
 ## Reference-level specification
@@ -176,29 +189,32 @@ version 9 and runtime ABI 6 are recorded in
    aggregate alias state) are deferred.
 4. **Default backend and optional tiers.** Tiers are: dev VM (default for
    development); C emitter with host `cc -O2`/`--release` (**default release
-   backend**); C emitter `-O3` (supported host optimization); optional clang/
-   LLVM toolchain tier `--backend=llvm` (same verified deterministic C output
-   compiled/linked by `clang`, plus `--emit=llvm` deterministic LLVM IR
-   preview; never default); optional PGO/LTO (`--lto`, `--pgo-generate=<dir>`,
-   `--pgo-use=<dir>`; opt-in, off by default, PGO C-only); direct
-   bytecode→LLVM IR lowering (deferred); direct x86-64/ARM64 codegen
-   (deferred, highest cost). Any non-default backend/tier must: (a) consume
-   the same verified `BcModule` after verified optimizer passes; (b) re-run
-   the IR verifier and preserve checked helpers/traps for every unproven
-   operation, emitting proof-backed `BC_OPF_NOCHECK`/`*_NC` only when the
-   verifier accepted the proof bits; (c) emit deterministic artifacts/symbol
-   names and pass VM/reference/native parity and trap-preservation suites
-   (including goldens where applicable); (d) keep the C emitter buildable and
-   tested — CI/`make gate` must not require LLVM. The implemented LLVM tier
-   uses the verified C translation unit and clang rather than a separate
-   bytecode→LLVM IR lowering; a future direct lowering would translate
-   verified stack/CFG bytecode to LLVM IR (one basic block per bytecode block,
-   scalar slots promoted by `mem2reg`, calls to the same `librt` helpers) and
-   is excluded from default compile budgets. The C emitter remains the default
-   and artifact-diff reference. LTO/PGO driver flags keep deterministic
-   emitted C and the same verification pipeline; cache keys include backend,
-   LTO, PGO directory paths, and `--pgo-use` profile SHA-256; they are never
-   default and not needed for the gate.
+   backend**); C emitter `-O3` (supported host optimization); optional direct
+   verified-bytecode→LLVM IR backend `--backend=llvm` and in-process
+   deterministic `--emit=llvm` IR emission (never default, no C intermediate;
+   `--emit=llvm` needs no toolchain and `--backend=llvm` compiles/links the
+   emitted IR with `clang`/`$LLVM_CC`); optional `--lto` (host `-flto`, with
+   deterministic per-module compilation units for package builds) and C-only
+   PGO (`--pgo-generate=<dir>`, `--pgo-use=<dir>`; opt-in, off by default);
+   direct x86-64/ARM64 machine-code generation (deferred, highest cost). Any
+   non-default backend/tier must: (a) consume the same verified `BcModule`
+   after verified optimizer passes; (b) re-run the IR verifier and preserve
+   checked helpers/traps for every unproven operation, emitting proof-backed
+   `BC_OPF_NOCHECK`/`*_NC` only when the verifier accepted the proof bits;
+   (c) emit deterministic artifacts/symbol names and pass
+   VM/reference/native parity and trap-preservation suites (including goldens
+   where applicable); (d) keep the C emitter buildable and tested — CI/`make
+   gate` must not require LLVM. The direct LLVM IR emitter translates verified
+   stack/CFG bytecode to deterministic textual LLVM IR (runtime ABI calls,
+   checked helpers/traps, contracts/exceptions, globals/drop, slices/pointers,
+   concurrency, builtins, extern/export symbols, DWARF line metadata, and
+   `--trap-frames` source locations) and is excluded from default compile
+   budgets. The C emitter remains the default and artifact-diff reference.
+   LTO/PGO driver flags keep deterministic emitted artifacts and the same
+   verification pipeline; package LTO partitions dependency/root modules into
+   deterministic units with cross-module symbol/global/spawn resolution;
+   cache keys include backend, LTO, PGO directory paths, and `--pgo-use`
+   profile SHA-256; they are never default and not needed for the gate.
 5. **Trap semantics, frames, layout, determinism, caches.** Traps flush stdout,
    write the exact `runtime error[R####]` first line (and deterministic
    Aegir frames when tracking is active: VM/reference always; native `-O0` or
@@ -233,39 +249,35 @@ version 9 and runtime ABI 6 are recorded in
 
 ### Deferred items and open policy decisions
 
-Explicitly **not implemented/accepted** today: direct verified-bytecode→
-LLVM IR lowering, direct x86-64/ARM64 code generation, SSA/CFG IR migration
-and expensive global analyses, cross-package inlining/LTO, LLVM-native PGO/
-sample-profile formats, translation validation of every IR/optimizer
-transformation, and full-language self-hosting/host-compiler retirement. The
-optional clang/LLVM toolchain tier (`--backend=llvm`, `--emit=llvm`) and
-opt-in C LTO/PGO flags (`--lto`, `--pgo-generate`, `--pgo-use`) **are
-implemented** and documented in
-[`backend-tiering.md`](../internals/backend-tiering.md) and CLI docs. Direct
-bytecode→LLVM IR lowering, direct native backends, and cross-package LTO remain
-deferred (for example `deferred.self_hosting` in
-[`spec/features.toml`](../../spec/features.toml) includes direct
-bytecode→LLVM IR/direct machine-code backends and cross-package LTO;
-[`spec/00-overview.md`](../../spec/00-overview.md) §00.6 lists direct
-bytecode→LLVM IR/direct native backends, aggressive optimizations/SSA passes
-and cross-package LTO, and distributed/remote caches). The
-production scope's explicit post-1.0 deferrals also include tracing GC (RFC
-[0001](0001-ownership-lifetimes-drop.md)), macros (rejected in RFC
-[0005](0005-generics-traits.md)), and advanced concurrency syntax/traits/thread-local
-state/stackful preemption/pointer lock-free nodes (RFC
-[0006](0006-concurrency.md)), none of which may be introduced by a backend
-change. Policy decisions requiring maintainer sign-off before future RFCs:
+Explicitly **not implemented/accepted** today: direct x86-64/ARM64
+machine-code generation, SSA/CFG IR migration and expensive global analyses,
+LLVM-native PGO/sample-profile formats, translation validation of every
+IR/optimizer transformation, distributed/remote caches, and full-language
+self-hosting/host-compiler retirement. Direct verified-bytecode→LLVM IR
+lowering (`--emit=llvm`, `--backend=llvm`), cross-package/module package LTO,
+and opt-in C PGO flags (`--pgo-generate`, `--pgo-use`) **are implemented** and
+documented in [`backend-tiering.md`](../internals/backend-tiering.md) and CLI
+docs; `deferred.self_hosting` now retains only full-language self-hosting,
+host-compiler removal, and direct machine-code backends, while
+[`spec/00-overview.md`](../../spec/00-overview.md) §00.6 likewise lists direct
+native machine-code backends, aggressive optimizations/SSA passes, and
+distributed/remote caches. The production scope's explicit post-1.0 deferrals
+also include tracing GC (RFC [0001](0001-ownership-lifetimes-drop.md)), macros
+(rejected in RFC [0005](0005-generics-traits.md)), and advanced concurrency
+syntax/traits/thread-local state/stackful preemption/pointer lock-free nodes
+(RFC [0006](0006-concurrency.md)), none of which may be introduced by a
+backend change. Policy decisions requiring maintainer sign-off before future
+RFCs:
 
-* Whether/when to replace the current clang-compiled-C `--backend=llvm` tier
-  with direct verified-bytecode→LLVM IR lowering (LLVM dependency/version
-  policy, IR pass pipeline, proof/trap parity, and whether it remains the same
-  binary). The opt-in `--backend=llvm` flag spelling, deterministic C/clang
-  implementation, `--emit=llvm` IR preview, and cache isolation are accepted.
-* Whether to add LLVM-native PGO profiles/sample profiles or cross-package LTO
-  beyond the accepted C-backend `--lto`/`--pgo-generate`/`--pgo-use` flags
-  (profile format/reproducibility policy, cache interactions, default budgets).
-  The accepted C PGO flags omit DWARF to keep artifacts reproducible across
-  caches and temp directories; debugger sessions use default C builds.
+* Whether/when to add direct x86-64/ARM64 machine-code lowering (trigger
+  criteria, verification/trap-layout obligations, self-hosting budgets). The
+  accepted direct LLVM IR lowering keeps deterministic textual IR, complete
+  runtime ABI/trap/exception/drop/pointer/concurrency lowering, DWARF line
+  metadata, and `--trap-frames` source locations.
+* Whether to add LLVM-native PGO profiles/sample profiles (profile
+  format/reproducibility policy, cache interactions, default budgets). Accepted
+  C PGO flags omit DWARF to keep artifacts reproducible across caches and temp
+  directories; debugger sessions use default C or direct-LLVM tier builds.
 * Direct x86-64/ARM64 codegen trigger criteria (only if startup/compile-speed/
   self-hosting requirements require bypassing the host C compiler) and its
   verification/trap-layout obligations.
@@ -291,14 +303,17 @@ backends cannot bypass verified IR; no check is disabled for speed.
   `tests/optimizer/run-optimizer-tests.sh` compares VM/reference/native
   `-O0`, `-O2`, `-O2 --no-check-elision`, and `-O2 --trap-frames` fixtures
   for output and trap/frame parity; `tests/golden/check-goldens.sh` checks
-  deterministic C/IR goldens; `tests/properties/run-properties.sh` runs typed
-  differential properties; `tests/mutation/run-mutation-tests.sh` checks
+  deterministic C/IR/CFG/LLVM IR goldens; `tests/tools/run_pkg_lto_tests.py`
+  validates cross-package multi-unit LTO builds, deterministic binaries/cache
+  keys, and multi-module symbols; `tests/properties/run-properties.sh` runs
+  typed differential properties; `tests/mutation/run-mutation-tests.sh` checks
   trap/source/diagnostic mutants.
 * Verifier/optimizer/unit/fuzz: host unit tests cover bytecode v9 codec,
-  verifier/analyzer/optimizer accounting; `fuzz_bytecode_load` and
+  verifier/analyzer/optimizer accounting and direct LLVM emitter
+  determinism/opcode/split-unit coverage; `fuzz_bytecode_load` and
   `fuzz_verify_ir` fuzz decoding/verification; `tests/optimizer` fixtures
   include invalid/elision/aggregate/array/float trap cases; `--emit=proof`
-  and `--emit=c|ir` are covered by `tests/tools/run_tool_tests.sh`,
+  and `--emit=c|ir|llvm` are covered by `tests/tools/run_tool_tests.sh`,
   `tests/golden/`, `tests/debug/run-debug-tests.sh`, and
   `tests/security/run_security_tests.py` (emitted-C injection/safety).
 * Caches/reproducibility: `tests/tools/run_native_cache_tests.py`,
@@ -324,9 +339,10 @@ backends cannot bypass verified IR; no check is disabled for speed.
 * **Enable PGO/LTO by default** — rejected: non-deterministic profiles and
   longer builds; users can emit C and use host toolchain optimization, or use
   a future explicitly opted-in flag.
-* **A different IR per backend** — rejected: every backend must consume the
-  same verified bytecode/IR and re-run verification, preserving one semantic
-  contract and trap/parity suites.
+* **A different IR per backend** — rejected: every backend consumes the same
+  verified bytecode/IR and re-runs verification, preserving one semantic
+  contract and trap/parity suites; the direct LLVM emitter lowers that IR
+  in-process rather than adding a C intermediate.
 * **Turn on aggressive SSA/vectorized optimizations before Phase 2** —
   rejected: semantics/ownership rules and IR shape must stabilize first; the
   current verified cheap optimizer plus host C compiler meets the baseline,
@@ -339,8 +355,10 @@ backends cannot bypass verified IR; no check is disabled for speed.
 
 `--backend=c` and opt-in `--backend=llvm` are the accepted backend names;
 unknown backends remain usage errors (exit 2). `--emit=llvm` is an additive
-emit mode alongside `c|ir|cfg|header|proof`; `--lto`, `--pgo-generate=<dir>`,
-and `--pgo-use=<dir>` are opt-in build flags (default path unchanged). Bytecode
+emit mode alongside `c|ir|cfg|header|proof` using the direct in-process
+bytecode→LLVM IR lowering; `--lto` (including cross-package/module package
+units), `--pgo-generate=<dir>`, and `--pgo-use=<dir>` are opt-in build flags
+(default path unchanged). Bytecode
 v9 and runtime ABI 6 are versioned; future non-additive IR/ABI changes bump
 versions, invalidate content-addressed caches/artifacts, and require
 recompilation—documented in `CHANGELOG.md` and
@@ -352,8 +370,9 @@ snapshots detect unintended drift
 `--link`, `-v`, `--json`, `--emit=llvm`, `--backend=llvm`, `--lto`,
 `--pgo-generate`, `--pgo-use`) are additive/stable-tier; any further
 `--backend` or PGO/LTO flag requires its own RFC, spec/CLI/docs updates,
-deterministic-artifact rules, and migration notes. Direct bytecode→LLVM IR
-lowering/direct machine-code backends remain deferred and are not accepted
-flags; the default C path and whole-program deterministic emission stay
-compatible with prior M2–M5 builds after version-matched recompilation per
+deterministic-artifact rules, and migration notes. Direct machine-code
+backends remain deferred and are not accepted flags; the default C path stays
+whole-program deterministic C, and direct LLVM IR lowering plus package LTO
+are additive opt-in tiers. Emitted C/IR/LLVM text remain compatible with prior
+M2–M5 builds after version-matched recompilation per
 [`spec/compatibility.md`](../../spec/compatibility.md) §20.

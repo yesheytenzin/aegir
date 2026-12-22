@@ -144,11 +144,13 @@ helpers, and trap frames (ABI version 6).
   refuses
   symlinks, and deletes corrupt entries; writes are atomic (unique temp +
   rename). `--no-cache` bypasses reads/writes and `--emit` never caches.
-* Tiered compilation is not implemented in M5: compilation is whole-program
-  per invocation (one frontend/IR/C emission unit); incremental reuse is at
-  the cache level: package executable cache (`spec/packages.md` §15.4) and
-  single-file object cache with fresh link (`spec/tooling.md` §17.11). This is
-  documented in `spec/packages.md` §15.9.
+* Tiered compilation is not implemented in M5: default compilation is
+  whole-program per invocation (one frontend/IR/C emission unit); opt-in
+  package `--lto` builds partition the verified module into deterministic
+  per-module compilation units (C or direct LLVM IR) and link them with full
+  LTO bitcode/objects. Incremental reuse is at the cache level: package
+  executable cache (`spec/packages.md` §15.4) and single-file object cache
+  with fresh link (`spec/tooling.md` §17.11).
 * Emitted C/IR ordering is deterministic for identical options/inputs; native
   binaries are reproducible with `-fdebug-prefix-map`.
 
@@ -171,9 +173,9 @@ helpers, and trap frames (ABI version 6).
 ## Deferred beyond M5
 
 See `spec/00-overview.md` §00.6 and the `deferred.*` rows in
-`spec/features.toml`: direct bytecode→LLVM IR/direct-machine-code backend
-(optional clang compilation of verified deterministic C and opt-in C LTO/PGO
-flags are accepted), generic
+`spec/features.toml`: direct machine-code backend (direct
+bytecode→LLVM IR lowering, optional clang/llc/LTO toolchain use, and
+cross-package/module package LTO are accepted), generic
 collections of non-Copy types, runtime function pointers/closures/iterators/
 operators, trait objects/dynamic dispatch/blanket impls and unsupported
 higher-order HKT forms (associated types, generic traits, practical

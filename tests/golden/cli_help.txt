@@ -1,4 +1,4 @@
-lang - Aegir compiler, VM, native C backend, and toolchain (M5)
+lang - Aegir compiler, VM, native C/LLVM backends, and toolchain (M5)
 
 usage:
   lang run <file.agr> [--release] [--json] [-v] [--locked]
@@ -34,7 +34,7 @@ usage:
 commands:
   run      compile and execute an .agr file or package (VM by default;
            --release builds and runs the native C backend)
-  build    compile an .agr file or package to a native executable
+  build    compile an .agr file or package to a native executable (C or direct LLVM IR)
   check    parse and typecheck without lowering or executing
   verify   extract and discharge contract proof obligations
   fmt      format sources to the canonical style (--check/--stdin/--config)

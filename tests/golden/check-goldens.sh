@@ -38,6 +38,8 @@ check cfg/cfg_ssa_o0.cfg "$SCRIPT_DIR/cfg/cfg_ssa_o0.cfg" --emit=cfg -O0 tests/g
 check cfg/cfg_ssa_o2.cfg "$SCRIPT_DIR/cfg/cfg_ssa_o2.cfg" --emit=cfg -O2 tests/golden/inputs/cfg_ssa.agr
 check ir/aggregate_array_access.ir "$SCRIPT_DIR/ir/aggregate_array_access.ir" --emit=ir -O2 tests/golden/inputs/aggregate_array_access.agr
 check c/aggregate_array_access.c "$SCRIPT_DIR/c/aggregate_array_access.c" --emit=c -O2 tests/golden/inputs/aggregate_array_access.agr
+check llvm/hello.ll "$SCRIPT_DIR/llvm/hello.ll" --emit=llvm -O2 examples/tour/hello.agr
+check llvm/optimizer_checks.ll "$SCRIPT_DIR/llvm/optimizer_checks.ll" --emit=llvm -O2 tests/golden/inputs/optimizer_checks.agr
 if [ "$failed" -eq 0 ]; then
     exit 0
 fi

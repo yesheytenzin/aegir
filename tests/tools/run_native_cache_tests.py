@@ -533,8 +533,9 @@ def main() -> int:
         m_objs, _ = cache_entries(multi_cache)
         check("lto_cache_key_distinct", len(m_objs) == 2, str(m_objs))
 
-        # 15. Optional --backend=llvm tier compiles through clang, is cached
-        #     separately, and produces the same observable behavior.
+        # 15. Optional --backend=llvm tier lowers directly to LLVM IR, builds
+        #     through clang, is cached separately, and produces the same
+        #     observable behavior.
         if shutil.which("clang") is not None:
             ll_cache = td / "llvm_cache"
             ll_env = env_with(LANG_CACHE=ll_cache)

@@ -335,8 +335,8 @@ aggregates, loop-invariant code motion, global value numbering,
 auto-vectorization, broader cross-block check-elision proofs, ownership-lowering
 IR, and cross-function inlining beyond the small-function threshold. Slot
 bounds proofs remain limited to fixed arrays; runtime slot buffers stay
-capacity-checked. The optional clang/LLVM toolchain tier and opt-in LTO/PGO
-flags are implemented with deterministic cache behavior as documented in
+capacity-checked. The optional direct verified-bytecode→LLVM IR tier
+(`--emit=llvm`/`--backend=llvm`), cross-package/module package LTO, and opt-in
+PGO flags are implemented with deterministic cache behavior as documented in
 [`backend-tiering.md`](backend-tiering.md); LLVM is still not part of the
-default build path, and direct bytecode→LLVM IR lowering/direct machine-code
-codegen remain deferred.
+default build path, and direct machine-code codegen remains deferred.

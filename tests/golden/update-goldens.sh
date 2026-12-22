@@ -20,4 +20,7 @@ mkdir -p tests/golden/cfg
 "$LANG_BIN" build --emit=cfg -O2 tests/golden/inputs/cfg_ssa.agr > tests/golden/cfg/cfg_ssa_o2.cfg
 "$LANG_BIN" build --emit=ir -O2 tests/golden/inputs/aggregate_array_access.agr > tests/golden/ir/aggregate_array_access.ir
 "$LANG_BIN" build --emit=c -O2 tests/golden/inputs/aggregate_array_access.agr > tests/golden/c/aggregate_array_access.c
+mkdir -p tests/golden/llvm
+"$LANG_BIN" build --emit=llvm -O2 examples/tour/hello.agr > tests/golden/llvm/hello.ll
+"$LANG_BIN" build --emit=llvm -O2 tests/golden/inputs/optimizer_checks.agr > tests/golden/llvm/optimizer_checks.ll
 echo "goldens: updated"

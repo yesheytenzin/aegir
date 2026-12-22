@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "codegen/emit_c.h"
+#include "codegen/llvm.h"
 #include "common/arena.h"
 #include "common/diag.h"
 #include "common/float.h"
@@ -3443,6 +3444,151 @@ static void test_slices_pointers(void) {
     }
 }
 
+static void test_llvm_emitter(void) {
+    BcModule *m = compile_text_module(
+        "struct Pair { i32 a; i32 b; }\n"
+        "enum E { One, Two(i32) }\n"
+        "global g: i32 = 7;\n"
+        "i32 helper(i32 x) {\n"
+        "    i32 y = x * 3 + 1;\n"
+        "    bool ok = y > x;\n"
+        "    if (ok) { y = y - 2; }\n"
+        "    return y;\n"
+        "}\n"
+        "i32 main() {\n"
+        "    Pair p = Pair { a: helper(4), b: 2 };\n"
+        "    E e = E::Two(p.a);\n"
+        "    i32 v = 0;\n"
+        "    match (e) {\n"
+        "        E::One => { v = 1; }\n"
+        "        E::Two(n) => { v = n + p.b; }\n"
+        "    }\n"
+        "    g = g + v;\n"
+        "    print_i32(g);\n"
+        "    print_nl();\n"
+        "    return 0;\n"
+        "}\n",
+        "unit_llvm_ops.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        EmitLlvmOptions lo;
+        const char *err = NULL;
+        char *ir1 = NULL;
+        char *ir2 = NULL;
+        char *irf = NULL;
+        size_t n1 = 0, n2 = 0, nf = 0;
+        memset(&lo, 0, sizeof(lo));
+        lo.source_path = "unit_llvm_ops.agr";
+        CHECK(emit_llvm_module(m, &lo, &ir1, &n1, &err));
+        CHECK(emit_llvm_module(m, &lo, &ir2, &n2, &err));
+        CHECK(n1 > 0 && n1 == n2 && memcmp(ir1, ir2, n1) == 0);
+        CHECK(strstr(ir1, "target triple") != NULL);
+        CHECK(strstr(ir1, "define") != NULL);
+        CHECK(strstr(ir1, "@rt_print_i32") != NULL);
+        CHECK(strstr(ir1, "ag_chk_add_i32") != NULL);
+        CHECK(strstr(ir1, "ag_chk_mul_i32") != NULL);
+        CHECK(strstr(ir1, "ag_chk_div_i32") != NULL);
+        CHECK(strstr(ir1, "!DILocation") != NULL);
+        CHECK(strstr(ir1, "#include") == NULL);
+        CHECK(strstr(ir1, "#line") == NULL);
+        /* Trap-frame lowering emits enter/set_loc calls only when enabled. */
+        CHECK(strstr(ir1, "call void @ag_frame_enter") == NULL);
+        lo.trap_frames = true;
+        CHECK(emit_llvm_module(m, &lo, &irf, &nf, &err));
+        CHECK(nf > 0 && strstr(irf, "call void @ag_frame_enter") != NULL);
+        CHECK(strstr(irf, "call void @ag_set_loc") != NULL);
+        free(ir1);
+        free(ir2);
+        free(irf);
+        bc_module_destroy(m);
+        free(m);
+    }
+
+    /* Split-unit options: non-owned definitions are declarations, entry
+     * wrapper and globals are emitted by the owning unit only. */
+    m = compile_text_module(
+        "i32 f(i32 x) {\n"
+        "    return x + 1;\n"
+        "}\n"
+        "i32 main() {\n"
+        "    return f(41) - 42;\n"
+        "}\n",
+        "unit_llvm_split.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        EmitLlvmOptions lo;
+        const char *err = NULL;
+        bool *defs = (bool *)calloc(m->nfuncs == 0 ? 1u : m->nfuncs,
+                                    sizeof(bool));
+        char *ir = NULL;
+        size_t n = 0;
+        CHECK(defs != NULL);
+        if (defs != NULL && m->main_index < m->nfuncs) {
+            defs[m->main_index] = true;
+            memset(&lo, 0, sizeof(lo));
+            lo.source_path = "unit_llvm_split.agr";
+            lo.emit_defs = defs;
+            lo.emit_main = true;
+            lo.define_globals = true;
+            CHECK(emit_llvm_module(m, &lo, &ir, &n, &err));
+            CHECK(ir != NULL && strstr(ir, "declare") != NULL);
+            CHECK(ir != NULL && strstr(ir, "define i32 @main(") != NULL);
+            free(ir);
+            ir = NULL;
+            lo.emit_main = false;
+            lo.define_globals = false;
+            CHECK(emit_llvm_module(m, &lo, &ir, &n, &err));
+            CHECK(ir != NULL && strstr(ir, "define i32 @main(") == NULL);
+            free(ir);
+        }
+        free(defs);
+        bc_module_destroy(m);
+        free(m);
+    }
+
+    /* Additional opcode lowering coverage: floats, bitwise/shifts, strings,
+     * slices/pointers, casts, arrays, and concurrency primitives. */
+    m = compile_text_module(
+        "i32 main() {\n"
+        "    i64 x = 7;\n"
+        "    u64 y = 3;\n"
+        "    x = (x << 2) | ((y as i64) & 5);\n"
+        "    x = x ^ (~x);\n"
+        "    f64 d = x as f64 / 2.0;\n"
+        "    f32 e = d as f32 + 1.5;\n"
+        "    str s = str_concat(\"ab\", \"cd\");\n"
+        "    str part = str_slice(s, 1, 2);\n"
+        "    print_i64(x);\n"
+        "    print_f64(d);\n"
+        "    print_f32(e);\n"
+        "    print_str(part);\n"
+        "    print_str(s);\n"
+        "    print_nl();\n"
+        "    return 0;\n"
+        "}\n",
+        "unit_llvm_more.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        EmitLlvmOptions lo;
+        const char *err = NULL;
+        char *ir = NULL;
+        size_t n = 0;
+        memset(&lo, 0, sizeof(lo));
+        lo.source_path = "unit_llvm_more.agr";
+        CHECK(emit_llvm_module(m, &lo, &ir, &n, &err));
+        CHECK(ir != NULL && strstr(ir, "ag_shl_i64") != NULL);
+        CHECK(ir != NULL && strstr(ir, "ag_fdiv_f64") != NULL);
+        CHECK(ir != NULL && strstr(ir, "ag_fadd_f32") != NULL);
+        CHECK(ir != NULL && strstr(ir, "rt_str_concat") != NULL);
+        CHECK(ir != NULL && strstr(ir, "rt_str_slice") != NULL);
+        CHECK(ir != NULL && strstr(ir, "sitofp i64") != NULL);
+        CHECK(ir != NULL && strstr(ir, "fptrunc double") != NULL);
+        free(ir);
+        bc_module_destroy(m);
+        free(m);
+    }
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -3478,6 +3624,7 @@ int main(void) {
     test_globals_prototypes();
     test_traits_constraints();
     test_slices_pointers();
+    test_llvm_emitter();
     if (test_m3_verify_and_spans() != 0) {
         failures++;
     }

@@ -32,6 +32,13 @@ Sections of this file are numbered §09.1–§09.6.
   commands rather than `.agr` compilation and are covered by package CLI tests
   (`tests/tools/`) rather than conformance fixtures; `E0000`, `R0004`, and
   `R0005` similarly name implementation/environment/backend paths.
+  Backend/emit flag validation (invalid `--backend`/`--emit`, `--emit=llvm`
+  with `-o`/`--json`, LTO/PGO conflicts) are CLI usage errors (exit 2), and
+  toolchain/compiler/link failures (missing clang/`$LLVM_CC`, failed LLVM IR or
+  C compilation, failed LTO link) are exit-1 `lang: error:` diagnostics, not
+  `E####` source/tool diagnostics; internal direct-LLVM-lowering invariant
+  failures report `E0000`. No new `E` codes are registered for direct LLVM IR
+  lowering or cross-package LTO (the `E0449`–`E0452` range remains available).
 * The **Position** column gives the token/span whose first byte is reported as
   `line:col` in the three-line diagnostic format (§08.3). Byte columns are
   defined in §01.2.

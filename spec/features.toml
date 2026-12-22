@@ -1358,21 +1358,39 @@ note = "Covered by tests/golden/{ir,c} snapshots (including aggregate_array_acce
 
 [[feature]]
 id = "backend.llvm_tier"
-summary = "Opt-in clang/LLVM toolchain tier (--backend=llvm) and deterministic LLVM IR preview (--emit=llvm) over the same verified deterministic C; never default; missing toolchain/conflict diagnostics"
+summary = "Opt-in LLVM backend tier (--backend=llvm) and deterministic LLVM IR preview (--emit=llvm) using direct verified-bytecode→LLVM IR lowering in C; --emit=llvm needs no toolchain, --backend=llvm uses clang/llc/LTO on the emitted IR; never default; toolchain/conflict diagnostics"
 spec = ["12.1", "12.6"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by tests/tools/run_tool_tests.sh (backend/emit selection, IR shape/determinism, --emit=llvm with CC=/bin/false, missing LLVM_CC, clang output/parity, LLVM+LTO when clang is present) and tests/tools/run_native_cache_tests.py (separate deterministic cache entries). Direct bytecode→LLVM IR lowering and direct machine-code backends remain deferred (deferred.self_hosting)."
+note = "Covered by tests/tools/run_tool_tests.sh (backend/emit selection, direct IR shape/determinism, --emit=llvm with CC=/bin/false and missing LLVM_CC, no-tool invocation marker, clang unit .ll compilation/parity/LTO, trap-frame parity), tests/tools/run_native_cache_tests.py (separate deterministic cache entries), and tests/unit/test_core.c. Direct machine-code backends remain deferred (deferred.self_hosting)."
+
+[[feature]]
+id = "backend.direct_llvm"
+summary = "Direct verified-bytecode→LLVM IR lowering in C for --emit=llvm (pure deterministic textual IR, no C compiler/clang/CC) and --backend=llvm (clang/llc/LTO backend over emitted IR): all bytecode ops, runtime ABI calls, traps/contracts/exceptions/globals/drop/slices/pointers/concurrency/builtins/extern/export, DWARF line metadata and --trap-frames source locations"
+spec = ["12.1", "12.2", "12.4", "12.6", "12.7"]
+grammar_rules = []
+tests = ["tests/conformance/backend/llvm_lowering.agr"]
+status = "accepted"
+note = "Covered by tests/unit/test_core.c (direct LLVM emitter determinism, opcode/helper coverage, trap-frame calls, DWARF metadata, split-unit declarations), tests/golden/llvm/{hello,optimizer_checks}.ll via tests/golden/check-goldens.sh, tests/tools/run_tool_tests.sh (IR shape, opcode coverage, determinism, no-tool invocation, trap-frame parity, clang .ll unit compilation), and the full conformance suite differential-tested against the C backend; the direct x86-64/ARM64 machine-code backend remains deferred (deferred.self_hosting)."
 
 [[feature]]
 id = "backend.lto_pgo"
-summary = "Opt-in native C LTO (--lto -> host -flto) and PGO (--pgo-generate/--pgo-use with profile dir validation) flags, isolated cache keys, reproducible artifacts"
+summary = "Opt-in native C/LLVM LTO (--lto -> host -flto), cross-package/module multi-unit package LTO, and PGO (--pgo-generate/--pgo-use with profile dir validation) flags, isolated cache keys, reproducible artifacts"
 spec = ["12.1", "12.4", "12.6"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Off by default; PGO is C-backend-only and optional LTO/PGO builds omit DWARF (-g0) with fixed random-seed/prefix maps for byte-reproducible fresh and cache-hit artifacts. Covered by tests/tools/run_tool_tests.sh (host flag forwarding, determinism, output parity, missing-dir/profile/conflict diagnostics) and tests/tools/run_native_cache_tests.py (LTO/PGO cache isolation, profile digest key, deterministic hits)."
+note = "Off by default; PGO is C-backend-only and optional LTO/PGO builds omit DWARF (-g0) with fixed random-seed/prefix maps for byte-reproducible fresh and cache-hit artifacts. Cross-package/module package LTO compiles per-module units (C or direct LLVM IR) and links them with full --lto bitcode/objects, preserving deterministic binaries/caches and multi-module symbol resolution. Covered by tests/tools/run_tool_tests.sh (host flag forwarding, determinism, output parity, missing-dir/profile/conflict diagnostics), tests/tools/run_native_cache_tests.py (LTO/PGO cache isolation, profile digest key, deterministic hits), and tests/tools/run_pkg_lto_tests.py (cross-package multi-module units, symbols, globals/drop/spawn, cache keys/hits/body invalidation)."
+
+[[feature]]
+id = "backend.cross_package_lto"
+summary = "Cross-package/module LTO in package builds: --lto partitions the verified module into deterministic per-module compilation units (direct LLVM IR for --backend=llvm, C for --backend=c), compiles each with LTO flags, and links all dependency/root units together preserving deterministic binaries, cache keys, and multi-module symbol resolution"
+spec = ["12.1", "12.4", "12.6", "14.3", "15.4", "15.5"]
+grammar_rules = []
+tests = []
+status = "accepted"
+note = "Covered by tests/tools/run_pkg_lto_tests.py (multi-package/multi-module fixture, single-unit default vs multi-unit LTO compile/link logs, --backend=c and --backend=llvm --lto parity, fresh-build byte determinism, package/lto cache isolation and hits, dependency body invalidation, cross-unit globals/drop/spawn, and distinct module symbols) plus tests/unit/test_core.c split-unit emitter declarations; fixture output also exercised by tests/conformance/backend/llvm_lowering.agr."
 
 [[feature]]
 id = "tooling.optimizer"
@@ -1408,7 +1426,7 @@ spec = ["12.1", "08.4"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by tests/tools/run_tool_tests.sh (flag selection, --emit=cfg, LLVM/LTO/PGO diagnostics, determinism, help snapshot), tests/tools/run_native_cache_tests.py, tests/ffi/run-ffi-tests.sh, tests/golden/check-goldens.sh, and tests/run-tests.sh --native."
+note = "Covered by tests/tools/run_tool_tests.sh (flag selection, --emit=c|ir|cfg|llvm, direct LLVM IR shape/determinism/no-tool behavior, LLVM/LTO/PGO diagnostics, trap-frame parity, help snapshot), tests/tools/run_native_cache_tests.py, tests/tools/run_pkg_lto_tests.py, tests/ffi/run-ffi-tests.sh, tests/golden/check-goldens.sh, and tests/run-tests.sh --native."
 
 [[feature]]
 id = "tooling.fuzz_property_bench"
@@ -2590,12 +2608,12 @@ note = "Covered by manifest and dependency-manifest rejection tests in tests/sec
 
 [[feature]]
 id = "deferred.self_hosting"
-summary = "Full-language self-hosting, host C compiler removal, direct bytecode→LLVM IR lowering and direct machine-code native backends, cross-package LTO"
+summary = "Full-language self-hosting, host C compiler removal, and direct machine-code native backends"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn/drop/unchecked/compound-assignment/reference-locals-returns/borrow-and-move-check coverage, explicit generics/type parameters with monomorphization, static traits/bounds/supertraits/method dispatch, auto-loaded prelude Option/Result and valid ? propagation, generic core/math/string/collections stdlib subset, and host code/span/base-message diagnostic parity for ast-level checks including E0312/E0316/E0328/E0340/E0342/E0347/E0348/E0349/E0351/E0362-E0367; inhabited recursive aggregates/boxed layout, reference fields/payloads and aggregate reference storage, module/block constants, prototypes/globals, floats, match extensions/non-local scrutinees, string indexing/ordering, interpolation/format specifiers, loop/defer/goto forms, valid @repr(c) acceptance, host-only diagnostic rendering/tooling parity (JSON/fixes/warnings/tools/lsp/verify on stage1/2), package commands, host retirement, direct bytecode→LLVM IR lowering/direct machine-code backends, and cross-package LTO remain deferred (spec 19.5-19.6). Host-side opt-in clang compilation (--backend=llvm/--emit=llvm) and C LTO/PGO driver flags (--lto/--pgo-generate/--pgo-use) are accepted via backend.llvm_tier/backend.lto_pgo."
+note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn/drop/unchecked/compound-assignment/reference-locals-returns/borrow-and-move-check coverage, explicit generics/type parameters with monomorphization, static traits/bounds/supertraits/method dispatch, auto-loaded prelude Option/Result and valid ? propagation, generic core/math/string/collections stdlib subset, and host code/span/base-message diagnostic parity for ast-level checks including E0312/E0316/E0328/E0340/E0342/E0347/E0348/E0349/E0351/E0362-E0367; inhabited recursive aggregates/boxed layout, reference fields/payloads and aggregate reference storage, module/block constants, prototypes/globals, floats, match extensions/non-local scrutinees, string indexing/ordering, interpolation/format specifiers, loop/defer/goto forms, valid @repr(c) acceptance, host-only diagnostic rendering/tooling parity (JSON/fixes/warnings/tools/lsp/verify on stage1/2), package commands, host retirement, and direct machine-code native backends remain deferred (spec 19.5-19.6). Host-side direct verified-bytecode→LLVM IR lowering (--emit=llvm/--backend=llvm), opt-in clang/llc/LTO toolchain use, C PGO flags, and cross-package/module package LTO (--lto, --pgo-generate, --pgo-use) are accepted via backend.llvm_tier/backend.direct_llvm/backend.lto_pgo/backend.cross_package_lto."
 
 [[feature]]
 id = "packages.separate_compilation"

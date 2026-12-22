@@ -196,9 +196,11 @@ feature/compiler-constraint/artifact/cache) are registered in
 7. **Incremental/parallel builds and caches.** Dependency packages compile in
    DAG order with up to `-j N` concurrent child processes (default 1); a
    package waits for dependency artifacts. Results are deterministic across
-   `-j`; unchanged packages are not reparsed/rebuilt; native emission/linking
-   remains whole-program deterministic C `-O2`; cross-package inlining/LTO is
-   optional and not required for correctness. Package `lang build`/`lang run
+   `-j`; unchanged packages are not reparsed/rebuilt; default native
+   emission/linking remains whole-program deterministic C `-O2`; opt-in
+   `--lto` package builds partition dependency/root modules into deterministic
+   compilation units (C or direct LLVM IR) linked with full LTO bitcode/objects
+   (see RFC [0008](0008-backend-strategy.md)). Package `lang build`/`lang run
    --release` use `<root>/build/<config>/cache/<key>.{bin,meta}` (override
    `$LANG_CACHE`), keyed by compiler version/identity, host `$CC`
    identity/version, `rt.h` hash, IR version, runtime ABI, target, backend,
@@ -236,8 +238,9 @@ Explicitly **not accepted/deferred** today
 ([`spec/packages.md`](../../spec/packages.md) §15.3;
 [`spec/00-overview.md`](../../spec/00-overview.md) §00.6): module
 visibility/privacy modifiers, a hosted dynamic registry protocol beyond the
-static signed index, semver range unions `||`, distributed/remote build caches,
-and cross-package inlining/LTO. Arbitrary build scripts are **forbidden, not
+static signed index, semver range unions `||`, and distributed/remote build
+caches (cross-package/module LTO is accepted opt-in via `--lto` per RFC
+[0008](0008-backend-strategy.md)). Arbitrary build scripts are **forbidden, not
 deferred** (manifests reject `build` keys and never execute package code).
 Policy decisions requiring maintainer sign-off before future RFCs:
 
@@ -252,8 +255,9 @@ Policy decisions requiring maintainer sign-off before future RFCs:
 * Distributed/remote cache protocol, authentication, and trust model; caches
   are currently local optimization state, not a trust boundary for untrusted
   local attackers.
-* Cross-package inlining/LTO and whether/when it becomes an opt-in build
-  feature (see RFC [0008](0008-backend-strategy.md)).
+* Broader cross-package inlining/LTO tuning beyond the accepted deterministic
+  opt-in `--lto` per-module unit split (see RFC
+  [0008](0008-backend-strategy.md)).
 
 ## Proof obligations and tests
 

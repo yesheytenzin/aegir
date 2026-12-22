@@ -3,8 +3,6 @@
 All notable changes to Aegir are documented here. Versions use
 `MAJOR.MINOR.PATCH-mN` pre-1.0; see `docs/internals/release-process.md`.
 
-## [Unreleased] - 2026-12-19
-
 ### Added
 
 - Completed `deferred.generic_constraints` across the C compiler, lowering/
@@ -38,6 +36,40 @@ All notable changes to Aegir are documented here. Versions use
     tool/corpus coverage, spec/RFC/reference/errors/complexity/budget updates,
     and refreshed the stage0 source pin. No new keywords, builtins, traps,
     warnings, prelude items, bytecode version, or runtime ABI changes.
+- Direct verified-bytecode→LLVM IR lowering and cross-package/module LTO
+  (`backend.direct_llvm`, `backend.cross_package_lto`):
+  * **Direct LLVM IR emitter (`src/codegen/llvm.c`):** `--emit=llvm` and
+    `--backend=llvm` now lower the verified optimized `BcModule` directly to
+    deterministic textual LLVM IR in C, with no C intermediate. The emitter
+    covers every accepted bytecode operation (stack/CFG lowering, locals,
+    globals/atomics, checked/unchecked integer/float/bitwise/shift/cast
+    operations, strings, arrays/structs/enums/match, slices/raw pointers,
+    slots/buffers, drop/cleanup, contracts/traps, typed exceptions, spawn/
+    thread/task/mutex/atomic/channel/select concurrency, builtins, and
+    extern/export symbols), emits runtime ABI declarations/calls to `librt`,
+    canonical NaN/IEEE/saturation helper semantics, and deterministic DWARF
+    compile-unit/subprogram/`DILocation` metadata plus `--trap-frames` source
+    locations (`ag_frame_enter`/`ag_set_loc`/`ag_frame_leave`) with exact C
+    trap-frame parity. `--emit=llvm` never invokes `$CC`, `clang`, or
+    `$LLVM_CC` (no toolchain needed); `--backend=llvm` compiles/links the
+    emitted `.ll` with `clang`/`$LLVM_CC` (never `$CC`, supports `--lto/llc`
+    toolchain flags) and remains opt-in/non-default. Deterministic golden
+    snapshots live at `tests/golden/llvm/`; unit tests cover determinism,
+    opcode/helper coverage, trap frames, metadata, and split-unit declarations.
+  * **Cross-package/module LTO:** package builds with `--lto` now partition the
+    verified module by source module into deterministic compilation units
+    (entry unit owns `main` and globals; dependency/root units declare
+    cross-module functions/globals/spawn trampolines external), emit each unit
+    as C or direct LLVM IR, compile each with `-flto`, and link all units with
+    full LTO bitcode/objects. Multi-module symbol resolution, drop/spawn/global
+    references, deterministic fresh/cached binaries, isolated LTO cache keys,
+    and dependency body-change invalidation are covered by
+    `tests/tools/run_pkg_lto_tests.py`; default package builds remain
+    single-unit deterministic C. Spec/budget/feature/doc updates add
+    `backend.direct_llvm`/`backend.cross_package_lto`, narrow
+    `deferred.self_hosting` to self-hosting/host-removal/direct machine-code
+    backends, and add LLVM IR/package LTO tests/goldens. The stage0 source pin
+    is refreshed.
 
 - Reference storage in aggregates (`memory.reference_storage`): references
   (`&T`/`&mut T`) may now be stored in struct fields, enum payloads, fixed
