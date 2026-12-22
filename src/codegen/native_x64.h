@@ -55,7 +55,8 @@ typedef enum XSymBind {
 typedef enum XSymType {
     XSYM_TYPE_NOTYPE = 0,
     XSYM_TYPE_OBJECT = 1,
-    XSYM_TYPE_FUNC = 2
+    XSYM_TYPE_FUNC = 2,
+    XSYM_TYPE_TLS = 6
 } XSymType;
 
 typedef enum XSymVis {
@@ -100,6 +101,9 @@ typedef struct X64Asm {
     uint8_t *data;
     size_t data_len;
     size_t data_cap;
+    uint8_t *tdata;
+    size_t tdata_len;
+    size_t tdata_cap;
     uint64_t bss_len;
     X64Sym *syms;
     size_t nsyms;
@@ -130,6 +134,8 @@ uint32_t x64_rodata_sym(X64Asm *a, const char *name, const void *data,
 uint32_t x64_data_sym(X64Asm *a, const char *name, const void *data,
                       size_t len, size_t align);
 uint32_t x64_bss_sym(X64Asm *a, const char *name, size_t size, size_t align);
+uint32_t x64_tls_sym(X64Asm *a, const char *name, const void *data,
+                     size_t len, size_t align);
 
 /* Finalize the relocatable ELF64 object. Caller owns *out. */
 bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
@@ -146,8 +152,11 @@ void x64_jmp_label(X64Asm *a, uint32_t label);
 void x64_jcc_label(X64Asm *a, XCond cond, uint32_t label);
 void x64_call_label(X64Asm *a, uint32_t label);
 void x64_call_sym(X64Asm *a, uint32_t sym);
+void x64_call_reg(X64Asm *a, XReg reg);
 void x64_lea_label(X64Asm *a, XReg dst, uint32_t label);
 void x64_lea_sym(X64Asm *a, XReg dst, uint32_t sym);
+/* Compute the thread-local address of a TLS symbol into dst (local exec). */
+void x64_tls_addr(X64Asm *a, XReg dst, uint32_t sym);
 
 /* GPR / memory moves and arithmetic. Memory operands use [base + disp32]. */
 void x64_push(X64Asm *a, XReg reg);

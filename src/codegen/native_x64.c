@@ -5,6 +5,7 @@
 
 #define X64_R_X86_64_PC32 2u
 #define X64_R_X86_64_PLT32 4u
+#define X64_R_X86_64_TPOFF32 23u
 
 static void x_fail(X64Asm *a) {
     a->failed = true;
@@ -52,6 +53,7 @@ void x64_free(X64Asm *a) {
     free(a->text);
     free(a->rodata);
     free(a->data);
+    free(a->tdata);
     for (i = 0; i < a->nsyms; i++) {
         free(a->syms[i].name);
     }
@@ -307,6 +309,41 @@ uint32_t x64_bss_sym(X64Asm *a, const char *name, size_t size, size_t align) {
     return id;
 }
 
+uint32_t x64_tls_sym(X64Asm *a, const char *name, const void *data,
+                     size_t len, size_t align) {
+    size_t off;
+    size_t bytes = len == 0 ? 1u : len;
+    if (align == 0) {
+        align = 1;
+    }
+    off = x_align_up(a->tdata_len, align);
+    if (off > SIZE_MAX - bytes ||
+        !x_reserve_u8(&a->tdata, &a->tdata_cap, off + bytes)) {
+        x_fail(a);
+        return 0;
+    }
+    if (off > a->tdata_len) {
+        memset(a->tdata + a->tdata_len, 0, off - a->tdata_len);
+    }
+    if (len > 0 && data != NULL) {
+        memcpy(a->tdata + off, data, len);
+    } else {
+        memset(a->tdata + off, 0, bytes);
+    }
+    a->tdata_len = off + bytes;
+    {
+        uint32_t id = x_add_sym_raw(a, name, XSYM_LOCAL, XSYM_TYPE_TLS,
+                                    XSYM_VIS_DEFAULT);
+        if (a->failed) {
+            return 0;
+        }
+        a->syms[id].section = 10u;
+        a->syms[id].offset = off;
+        a->syms[id].size = len;
+        return id;
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Encoding primitives                                                 */
 /* ------------------------------------------------------------------ */
@@ -373,6 +410,14 @@ void x64_call_sym(X64Asm *a, uint32_t sym) {
     x_emit_disp_reloc(a, sym, X64_R_X86_64_PLT32);
 }
 
+void x64_call_reg(X64Asm *a, XReg reg) {
+    if (reg >= 8) {
+        x_text_u8(a, 0x41u);
+    }
+    x_text_u8(a, 0xFFu);
+    x_text_u8(a, (uint8_t)(0xD0u | ((unsigned)reg & 7u)));
+}
+
 void x64_lea_label(X64Asm *a, XReg dst, uint32_t label) {
     x_rex(a, true, dst, 0);
     x_text_u8(a, 0x8Du);
@@ -385,6 +430,27 @@ void x64_lea_sym(X64Asm *a, XReg dst, uint32_t sym) {
     x_text_u8(a, 0x8Du);
     x_text_u8(a, (uint8_t)(((dst & 7) << 3) | 0x05));
     x_emit_disp_reloc(a, sym, X64_R_X86_64_PC32);
+}
+
+void x64_tls_addr(X64Asm *a, XReg dst, uint32_t sym) {
+    size_t off;
+    if ((size_t)sym < a->nsyms && a->syms[sym].section == 0) {
+        a->syms[sym].type = XSYM_TYPE_TLS;
+    }
+    /* movq %fs:0, dst */
+    x_text_u8(a, 0x64u);
+    x_rex(a, true, dst, 0);
+    x_text_u8(a, 0x8Bu);
+    x_text_u8(a, (uint8_t)(((dst & 7) << 3) | 0x04u));
+    x_text_u8(a, 0x25u);
+    x64_emit_u32(a, 0u);
+    /* addq $tpoff, dst with the relocation on the imm32 field. */
+    x_rex(a, true, 0, dst);
+    x_text_u8(a, 0x81u);
+    x_modrm_rr(a, 0, dst);
+    off = a->text_len;
+    x64_emit_u32(a, 0u);
+    x_add_reloc(a, off, sym, X64_R_X86_64_TPOFF32, 0);
 }
 
 void x64_push(X64Asm *a, XReg reg) {
@@ -925,9 +991,9 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
     EBuf symtab;
     EBuf rela;
     EBuf file;
-    uint32_t sh_name[10];
-    uint64_t sh_offset[10];
-    uint64_t sh_size[10];
+    uint32_t sh_name[11];
+    uint64_t sh_offset[11];
+    uint64_t sh_size[11];
     uint32_t sec_strtab_idx;
     uint32_t nlocals_total;
     uint64_t shoff;
@@ -935,9 +1001,9 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
     memset(sh_offset, 0, sizeof(sh_offset));
     memset(sh_size, 0, sizeof(sh_size));
     memset(sh_name, 0, sizeof(sh_name));
-    const char *sec_names[10] = {
+    const char *sec_names[11] = {
         "", ".text", ".rodata", ".data", ".bss", ".symtab", ".strtab",
-        ".shstrtab", ".rela.text", ".note.GNU-stack"
+        ".shstrtab", ".rela.text", ".note.GNU-stack", ".tdata"
     };
     memset(&symtab, 0, sizeof(symtab));
     memset(&rela, 0, sizeof(rela));
@@ -1016,7 +1082,7 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
             break;
         }
     }
-    for (i = 0; i < 10u; i++) {
+    for (i = 0; i < 11u; i++) {
         sh_name[i] = (uint32_t)shstr_len;
         if (!blob_append(&shstrtab, &shstr_len, &shstr_cap, sec_names[i],
                          strlen(sec_names[i]) + 1u, &s_failed)) {
@@ -1138,6 +1204,12 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
         sh_offset[8] = off;
         sh_size[8] = (uint64_t)rela.len;
         eb_bytes(&file, rela.data, rela.len);
+        /* .tdata (TLS initialized data) */
+        (void)eb_align(&file, 16u);
+        off = (uint64_t)file.len;
+        sh_offset[10] = off;
+        sh_size[10] = (uint64_t)a->tdata_len;
+        eb_bytes(&file, a->tdata, a->tdata_len);
         /* .note.GNU-stack */
         off = (uint64_t)file.len;
         sh_offset[9] = off;
@@ -1150,7 +1222,7 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
         uint64_t type, flags, addr, offset, size, link, info, addralign,
             entsize;
         uint32_t j;
-        for (j = 0; j < 10u; j++) {
+        for (j = 0; j < 11u; j++) {
             type = 0;
             flags = 0;
             addr = 0;
@@ -1203,6 +1275,11 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
                 break;
             case 9:
                 type = 1;
+                break;
+            case 10:
+                type = 1;
+                flags = 0x403;
+                addralign = 16;
                 break;
             default:
                 break;
@@ -1260,12 +1337,12 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
             file.data[p + 40u + k] = (uint8_t)((v >> (8u * k)) & 0xFFu);
         }
     }
-    /* e_ehsize=64, e_shentsize=64, e_shnum=10, e_shstrndx=7 */
+    /* e_ehsize=64, e_shentsize=64, e_shnum=11, e_shstrndx=7 */
     file.data[p + 52u] = 64u;
     file.data[p + 53u] = 0u;
     file.data[p + 58u] = 64u;
     file.data[p + 59u] = 0u;
-    file.data[p + 60u] = 10u;
+    file.data[p + 60u] = 11u;
     file.data[p + 61u] = 0u;
     file.data[p + 62u] = 7u;
     file.data[p + 63u] = 0u;

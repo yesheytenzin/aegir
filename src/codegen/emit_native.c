@@ -118,8 +118,19 @@ static bool ins_effect(const BcModule *mod, const BcInstr *ins,
         net = 0;
     } else if (op == BC_ARRAY_NEW) {
         net = 1 - (int32_t)mod->types[ins->operand].array_len;
-    } else if (op == BC_MAKE_SLICE || op == BC_PTR_NULL) {
+    } else if (op == BC_MAKE_SLICE || op == BC_PTR_NULL ||
+               op == BC_PUSH_FN) {
         net = 1;
+    } else if (op == BC_CALL_INDIRECT) {
+        const BcTypeDef *td = &mod->types[ins->operand];
+        net = -(int32_t)(td->nfields + 1u) +
+              (td->base == TID_VOID ? 0 : 1);
+    } else if (op == BC_MAKE_CLOSURE) {
+        net = 1 - (int32_t)BC_CLOSURE_IMM_NCAP(ins->imm);
+    } else if (op == BC_CALL_FN) {
+        const BcTypeDef *ftd = &mod->types[ins->operand];
+        net = -((int32_t)ftd->nfields + 1) +
+              (ftd->base == (TypeId)TID_VOID ? 0 : 1);
     } else if (op == BC_SLICE_NEW) {
         net = 1 - (int32_t)ins->imm;
     } else if (op == BC_SLICE_RANGE) {
@@ -523,6 +534,49 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
             } else if (op == BC_SLICE_LEN) {
                 if (nd < 1) { NF("type stack underflow"); }
                 scratch[nd - 1] = TID_I64;
+            } else if (op == BC_PUSH_FN) {
+                if (nd >= (int32_t)md) { NF("type stack overflow"); }
+                scratch[nd++] = (TypeId)ins.imm;
+            } else if (op == BC_CALL_INDIRECT) {
+                const BcTypeDef *ftd;
+                if (ins.operand >= mod->ntypes) {
+                    NF("invalid indirect call type");
+                }
+                ftd = &mod->types[ins.operand];
+                if (ftd->kind != (uint32_t)TY_FN_PTR ||
+                    nd < (int32_t)(ftd->nfields + 1u)) {
+                    NF("type stack underflow");
+                }
+                nd -= (int32_t)(ftd->nfields + 1u);
+                if (ftd->base != (TypeId)TID_VOID) {
+                    scratch[nd++] = ftd->base;
+                }
+            } else if (op == BC_MAKE_CLOSURE) {
+                uint32_t ncap = BC_CLOSURE_IMM_NCAP(ins.imm);
+                TypeId ft = BC_CLOSURE_IMM_TYPE(ins.imm);
+                if (ft >= mod->ntypes ||
+                    mod->types[ft].kind != (uint32_t)TY_FN) {
+                    NF("invalid closure type");
+                }
+                if (nd < (int32_t)ncap) { NF("type stack underflow"); }
+                nd -= (int32_t)ncap;
+                scratch[nd++] = ft;
+            } else if (op == BC_CALL_FN) {
+                const BcTypeDef *ftd;
+                if (ins.operand >= mod->ntypes) {
+                    NF("invalid function call type");
+                }
+                ftd = &mod->types[ins.operand];
+                if (ftd->kind != (uint32_t)TY_FN) {
+                    NF("invalid function call type");
+                }
+                if (nd < (int32_t)(ftd->nfields + 1u)) {
+                    NF("type stack underflow");
+                }
+                nd -= (int32_t)(ftd->nfields + 1u);
+                if (ftd->base != (TypeId)TID_VOID) {
+                    scratch[nd++] = ftd->base;
+                }
             } else if (op == BC_PTR_ADD || op == BC_PTR_SUB) {
                 if (nd < 2) { NF("type stack underflow"); }
                 nd -= 2;
@@ -786,7 +840,7 @@ static bool instr_may_trap(const BcInstr *ins) {
     case BC_SHL_U32: case BC_SHL_U64:
     case BC_SHR_I32: case BC_SHR_I64:
     case BC_SHR_U32: case BC_SHR_U64:
-    case BC_CALL: case BC_CALL_BUILTIN: case BC_SPAWN:
+    case BC_CALL: case BC_CALL_BUILTIN: case BC_CALL_INDIRECT: case BC_SPAWN:
     case BC_SCOPE_ENTER: case BC_SCOPE_EXIT: case BC_SCOPE_TRACK:
     case BC_SELECT_BEGIN: case BC_SELECT_ARM: case BC_SELECT_RUN:
     case BC_CONTRACT_CHECK: case BC_TRAP_INTERNAL:
@@ -797,10 +851,26 @@ static bool instr_may_trap(const BcInstr *ins) {
     case BC_SLICE_SET: case BC_SLICE_RANGE:
     case BC_DEREF_LOAD: case BC_DEREF_STORE:
     case BC_PTR_ADD: case BC_PTR_SUB:
+    case BC_THROW:
+    case BC_MAKE_CLOSURE: case BC_CALL_FN:
         return true;
     default:
         return false;
     }
+}
+
+static bool module_has_throw(const BcModule *mod) {
+    uint32_t fi;
+    uint32_t ci;
+    for (fi = 0; fi < mod->nfuncs; fi++) {
+        const BcFunction *fn = &mod->funcs[fi];
+        for (ci = 0; ci < fn->code_len; ci++) {
+            if ((BcOp)fn->code[ci].op == BC_THROW) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -921,6 +991,17 @@ static bool classify_leaf(const BcModule *mod, TypeId id, uint32_t off,
         return true;
     }
     if (td->kind == (uint32_t)TY_STR) {
+        uint32_t i0 = off / 8u;
+        uint32_t i1 = (off + 8u) / 8u;
+        if (i0 >= 2u || i1 >= 2u) {
+            sig->memory = true;
+            return true;
+        }
+        merge_class(&sig->cls[i0], AC_INT);
+        merge_class(&sig->cls[i1], AC_INT);
+        return true;
+    }
+    if (td->kind == (uint32_t)TY_FN) {
         uint32_t i0 = off / 8u;
         uint32_t i1 = (off + 8u) / 8u;
         if (i0 >= 2u || i1 >= 2u) {
@@ -1115,11 +1196,16 @@ typedef struct NCtx {
     const char *err;
     bool failed;
     bool trap_frames;
+    bool track_frames;
     uint32_t *func_labels;
     uint32_t *func_syms;
     XSymBind *func_binds;
     uint32_t *tramp_labels;
     bool *tramp_used;
+    uint32_t *closure_labels;
+    bool *closure_used;
+    uint32_t *closure_ncap;
+    uint32_t *closure_ftype;
     uint32_t *str_syms;
     uint32_t *global_syms;
     uint32_t *funcname_syms;
@@ -1151,6 +1237,11 @@ typedef struct FnCode {
     uint32_t tmp_disp;
     uint32_t sret_ptr_disp;
     uint32_t sret_temp_disp; /* 32-byte RtException temp */
+    uint32_t cl_args_disp;   /* pointer array for BC_CALL_FN */
+    uint32_t cl_args_max;
+    uint32_t cl_ret_disp;    /* closure return temp */
+    uint32_t cl_ret_size;
+    uint32_t cl_ret_align;
     uint32_t used_before_out;
     uint32_t frame_size;
     uint32_t out_area;
@@ -1512,10 +1603,11 @@ static void emit_store_ret(NCtx *c, const TypeSig *sig, uint32_t dest_disp,
     }
 }
 
-static void emit_call_generic(NCtx *c, uint32_t out_area, bool use_sym,
-                              uint32_t target, TypeId ret_ty,
-                              const CallVal *args, uint32_t nargs,
-                              uint32_t dest_disp, int32_t dest_off) {
+static void emit_call_kind(NCtx *c, uint32_t out_area, bool use_sym,
+                           uint32_t target, TypeId ret_ty,
+                           const CallVal *args, uint32_t nargs,
+                           uint32_t dest_disp, int32_t dest_off,
+                           bool indirect, XReg target_reg) {
     uint32_t total = 0;
     uint32_t stack_bytes = 0;
     ResolvedArg *ra = resolve_call_args(c, out_area, ret_ty, args, nargs,
@@ -1611,7 +1703,9 @@ static void emit_call_generic(NCtx *c, uint32_t out_area, bool use_sym,
         }
     }
     x64_mov_ri32(&c->a, XRAX, (uint32_t)sse_count);
-    if (use_sym) {
+    if (indirect) {
+        x64_call_reg(&c->a, target_reg);
+    } else if (use_sym) {
         x64_call_sym(&c->a, target);
     } else {
         x64_call_label(&c->a, target);
@@ -1623,6 +1717,14 @@ static void emit_call_generic(NCtx *c, uint32_t out_area, bool use_sym,
     }
     emit_store_ret(c, &ret_sig, dest_disp, dest_off);
     free(ra);
+}
+
+static void emit_call_generic(NCtx *c, uint32_t out_area, bool use_sym,
+                              uint32_t target, TypeId ret_ty,
+                              const CallVal *args, uint32_t nargs,
+                              uint32_t dest_disp, int32_t dest_off) {
+    emit_call_kind(c, out_area, use_sym, target, ret_ty, args, nargs,
+                   dest_disp, dest_off, false, XR11);
 }
 
 static void emit_assign_bits(NCtx *c, uint32_t dst_disp, int32_t dst_off,
@@ -1772,7 +1874,7 @@ static void emit_return_value(FnCode *fc, uint32_t slot_disp) {
     int int_idx = 0;
     int sse_idx = 0;
     int j;
-    if (c->trap_frames) {
+    if (c->track_frames) {
         x64_call_sym(&c->a, rt_sym(c, "rt_native_frame_leave"));
     }
     if (sig->memory) {
@@ -1812,7 +1914,7 @@ static void emit_return_value(FnCode *fc, uint32_t slot_disp) {
 
 static void emit_return_void(FnCode *fc) {
     NCtx *c = fc->c;
-    if (c->trap_frames) {
+    if (c->track_frames) {
         x64_call_sym(&c->a, rt_sym(c, "rt_native_frame_leave"));
     }
     emit_epilogue(c);
@@ -1981,12 +2083,12 @@ static bool fn_setup(NCtx *c, FnCode *fc, const BcFunction *fn,
         fc->sret_ptr_disp = fn_frame_alloc(&used, 8u, 8u);
     }
     for (i = 0; i < fn->code_len; i++) {
+        const BcInstr *ins = &fn->code[(size_t)i];
         if (!fc->an.reachable[i]) {
             continue;
         }
-        if (fc->fn->code[(size_t)i].op == (uint8_t)BC_CALL) {
-            const BcFunction *callee =
-                &mod->funcs[fn->code[(size_t)i].operand];
+        if (ins->op == (uint8_t)BC_CALL) {
+            const BcFunction *callee = &mod->funcs[ins->operand];
             uint32_t cb = 0;
             if (!call_stack_bytes_for(mod, callee->ret_type,
                                       callee->local_types, callee->nparams,
@@ -1997,8 +2099,54 @@ static bool fn_setup(NCtx *c, FnCode *fc, const BcFunction *fn,
             if (cb > max_out) {
                 max_out = cb;
             }
+        } else if (ins->op == (uint8_t)BC_CALL_INDIRECT) {
+            const BcTypeDef *ftd;
+            uint32_t cb = 0;
+            if (ins->operand >= mod->ntypes) {
+                nc_set_err(c, "invalid indirect call signature");
+                return false;
+            }
+            ftd = &mod->types[ins->operand];
+            if (!call_stack_bytes_for(mod, ftd->base, ftd->field_types,
+                                      ftd->nfields, &cb)) {
+                nc_set_err(c, "invalid indirect callee signature");
+                return false;
+            }
+            if (cb > max_out) {
+                max_out = cb;
+            }
+        } else if (ins->op == (uint8_t)BC_CALL_FN) {
+            const BcTypeDef *ftd;
+            TypeLayout rtl;
+            if (ins->operand >= mod->ntypes ||
+                mod->types[ins->operand].kind != (uint32_t)TY_FN) {
+                nc_set_err(c, "invalid closure call signature");
+                return false;
+            }
+            ftd = &mod->types[ins->operand];
+            if (ftd->nfields > fc->cl_args_max) {
+                fc->cl_args_max = ftd->nfields;
+            }
+            if (ftd->base != (TypeId)TID_VOID) {
+                if (!layout_type(mod, ftd->base, &rtl)) {
+                    nc_set_err(c, "invalid closure return layout");
+                    return false;
+                }
+                if (rtl.size > fc->cl_ret_size) {
+                    fc->cl_ret_size = rtl.size;
+                }
+                if (rtl.align > fc->cl_ret_align) {
+                    fc->cl_ret_align = rtl.align;
+                }
+            }
         }
     }
+    fc->cl_args_disp = fn_frame_alloc(
+        &used, (uint32_t)(fc->cl_args_max == 0 ? 1u : fc->cl_args_max) * 8u,
+        8u);
+    fc->cl_ret_disp = fn_frame_alloc(
+        &used, fc->cl_ret_size == 0 ? 1u : fc->cl_ret_size,
+        fc->cl_ret_align == 0 ? 1u : fc->cl_ret_align);
     used = align_up_u32(used, 16u);
     fc->used_before_out = used;
     fc->out_area = align_up_u32(max_out, 16u);
@@ -2043,7 +2191,7 @@ static void emit_frame_zero(FnCode *fc) {
 
 static void emit_frame_enter(FnCode *fc) {
     NCtx *c = fc->c;
-    if (!c->trap_frames) {
+    if (!c->track_frames) {
         return;
     }
     x64_lea_sym(&c->a, XRDI, c->funcname_syms[fc->fn_index]);
@@ -2549,7 +2697,8 @@ static void emit_cast_at(FnCode *fc, uint32_t pc, const BcInstr *ins,
     dk = (TypeKind)mod->types[dst].kind;
     if (dk == TY_PTR || dk == TY_PTR_MUT) {
         if (sk == TY_SLICE_SHARED || sk == TY_SLICE_MUT ||
-            sk == TY_REF_SHARED || sk == TY_REF_MUT) {
+            sk == TY_REF_SHARED || sk == TY_REF_MUT ||
+            sk == TY_PTR || sk == TY_PTR_MUT) {
             return;
         }
         nc_set_err(c, "invalid pointer cast source");
@@ -3039,8 +3188,130 @@ static void emit_builtin_call(FnCode *fc, const BcInstr *ins, int32_t d) {
                           rt_sym(c, "rt_thread_yield"), TID_VOID,
                           NULL, 0u, UINT32_MAX, 0);
         break;
+    case BI_CLOCK_NOW_MS:
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_clock_now_ms"), TID_I64,
+                          NULL, 0u, bdisp, 0);
+        break;
+    case BI_TIMER_AFTER:
+        args[0] = cv_slot(fc, base, TID_I64);
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_timer_after"), TID_I64,
+                          args, 1u, bdisp, 0);
+        break;
+    case BI_TIMER_EXPIRED:
+        args[0] = cv_slot(fc, base, TID_I64);
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_timer_expired"), TID_BOOL,
+                          args, 1u, bdisp, 0);
+        break;
+    case BI_TIMER_REMAINING_MS:
+        args[0] = cv_slot(fc, base, TID_I64);
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_timer_remaining_ms"), TID_I64,
+                          args, 1u, bdisp, 0);
+        break;
+    case BI_TIMER_WAIT:
+        args[0] = cv_slot(fc, base, TID_I64);
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_timer_wait"), TID_BOOL,
+                          args, 1u, bdisp, 0);
+        break;
+    case BI_TASK_AWAIT_TIMEOUT:
+        x64_mov_rm(&c->a, true, XRAX, XRBP, mem_disp(bdisp, 0));
+        x64_mov_rm(&c->a, true, XRAX, XRAX, 0);
+        x64_mov_mr(&c->a, true, XRBP,
+                   mem_disp(fc->tmp_disp, (int32_t)TMP_QWORD0), XRAX);
+        args[0] = cv_mem((int32_t)fc->tmp_disp, (int32_t)TMP_QWORD0,
+                         TID_U64);
+        args[1] = cv_slot(fc, base + 1u, TID_I64);
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_task_await_timeout"), TID_BOOL,
+                          args, 2u, bdisp, 0);
+        break;
+    case BI_RAW_ALLOC:
+        args[0] = cv_slot(fc, base, TID_I64);
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_raw_alloc"), h,
+                          args, 1u, bdisp, 0);
+        break;
+    case BI_RAW_FREE:
+        args[0] = cv_slot(fc, base, h);
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_raw_free"), TID_VOID,
+                          args, 1u, UINT32_MAX, 0);
+        break;
+    case BI_PTR_ADDR:
+        args[0] = cv_slot(fc, base, h);
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_ptr_addr"), TID_U64,
+                          args, 1u, bdisp, 0);
+        break;
+    case BI_PTR_FROM_ADDR:
+        args[0] = cv_slot(fc, base, TID_U64);
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_ptr_from_addr"), h,
+                          args, 1u, bdisp, 0);
+        break;
+    case BI_PTR_ATOMIC_LOAD:
+        args[0] = cv_slot(fc, base, h);
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_ptr_atomic_load"), TID_I64,
+                          args, 1u, bdisp, 0);
+        break;
+    case BI_PTR_ATOMIC_STORE:
+        args[0] = cv_slot(fc, base, h);
+        args[1] = cv_slot(fc, base + 1u, TID_I64);
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_ptr_atomic_store"), TID_VOID,
+                          args, 2u, UINT32_MAX, 0);
+        break;
+    case BI_PTR_ATOMIC_CAS:
+        args[0] = cv_slot(fc, base, h);
+        args[1] = cv_slot(fc, base + 1u, TID_I64);
+        args[2] = cv_slot(fc, base + 2u, TID_I64);
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_ptr_atomic_cas"), TID_I64,
+                          args, 3u, bdisp, 0);
+        break;
+    case BI_PTR_ATOMIC_ADD:
+        args[0] = cv_slot(fc, base, h);
+        args[1] = cv_slot(fc, base + 1u, TID_I64);
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_ptr_atomic_add"), TID_I64,
+                          args, 2u, bdisp, 0);
+        break;
+    case BI_THREAD_ALLOC_SETUP:
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_thread_allocator_enable"), TID_VOID,
+                          NULL, 0u, UINT32_MAX, 0);
+        break;
+    case BI_THREAD_ALLOC_RESET:
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_thread_allocator_reset"), TID_VOID,
+                          NULL, 0u, UINT32_MAX, 0);
+        break;
+    case BI_THREAD_ALLOC_ACTIVE:
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_thread_allocator_active"), TID_BOOL,
+                          NULL, 0u, bdisp, 0);
+        break;
+    case BI_THREAD_ALLOC_COUNT:
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_thread_alloc_count"), TID_I64,
+                          NULL, 0u, bdisp, 0);
+        break;
+    case BI_THREAD_ALLOC_BYTES:
+        emit_call_generic(c, fc->out_area, true,
+                          rt_sym(c, "rt_thread_alloc_bytes"), TID_I64,
+                          NULL, 0u, bdisp, 0);
+        break;
     case BI_STR_LEN:
         x64_mov_rm(&c->a, false, XRAX, XRBP, mem_disp(bdisp, 8));
+        x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 0), XRAX);
+        break;
+    case BI_SLICE_LEN:
+        x64_mov_rm(&c->a, true, XRAX, XRBP, mem_disp(bdisp, 8));
         x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 0), XRAX);
         break;
     case BI_STR_BYTE:
@@ -3218,6 +3489,37 @@ static uint32_t spawn_args_layout(const BcModule *mod, const BcFunction *fn,
     }
     off = align_up_u32(off, maxa);
     return off == 0 ? 1u : off;
+}
+
+static bool closure_env_layout(const BcModule *mod, const BcFunction *target,
+                               uint32_t nexp, uint32_t ncap,
+                               uint32_t *offs, uint32_t *out_size,
+                               uint32_t *out_align) {
+    uint32_t off = 0;
+    uint32_t maxa = 1;
+    uint32_t j;
+    for (j = 0; j < ncap; j++) {
+        TypeLayout tl;
+        if (nexp + j >= target->local_count ||
+            !layout_type(mod, target->local_types[nexp + j], &tl)) {
+            return false;
+        }
+        off = align_up_u32(off, tl.align == 0 ? 1u : tl.align);
+        if (offs != NULL) {
+            offs[j] = off;
+        }
+        off += tl.size;
+        if (tl.align > maxa) {
+            maxa = tl.align;
+        }
+    }
+    off = align_up_u32(off, maxa);
+    if (off == 0) {
+        off = 1;
+    }
+    *out_size = off;
+    *out_align = maxa;
+    return true;
 }
 
 static void emit_throw_op(FnCode *fc, const BcInstr *ins, int32_t d) {
@@ -3402,7 +3704,15 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
         const BcGlobal *g = &mod->globals[ins->operand];
         TypeKind gk = (TypeKind)mod->types[g->type].kind;
         uint32_t gdisp = fc->stack_disp[(uint32_t)d];
-        if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
+        if ((g->flags & BC_GLOBAL_TLS) != 0) {
+            TypeLayout tl;
+            if (!layout_type(mod, g->type, &tl)) {
+                nc_set_err(c, "invalid thread-local global layout");
+                return;
+            }
+            x64_tls_addr(&c->a, XR10, c->global_syms[ins->operand]);
+            emit_copy_fixed(c, XRBP, mem_disp(gdisp, 0), XR10, 0, tl.size);
+        } else if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
             if (gk == TY_F32 || gk == TY_F64) {
                 CallVal args[1];
                 args[0] = cv_sym(c->global_syms[ins->operand]);
@@ -3447,7 +3757,15 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
         const BcGlobal *g = &mod->globals[ins->operand];
         TypeKind gk = (TypeKind)mod->types[g->type].kind;
         uint32_t sdisp = fc->stack_disp[(uint32_t)(d - 1)];
-        if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
+        if ((g->flags & BC_GLOBAL_TLS) != 0) {
+            TypeLayout tl;
+            if (!layout_type(mod, g->type, &tl)) {
+                nc_set_err(c, "invalid thread-local global layout");
+                return;
+            }
+            x64_tls_addr(&c->a, XR10, c->global_syms[ins->operand]);
+            emit_copy_fixed(c, XR10, 0, XRBP, mem_disp(sdisp, 0), tl.size);
+        } else if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
             if (gk == TY_F32 || gk == TY_F64) {
                 CallVal args[2];
                 args[0] = cv_sym(c->global_syms[ins->operand]);
@@ -3493,7 +3811,15 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
     }
     case BC_MAKE_GLOBAL_REF: {
         uint32_t slot = (uint32_t)d;
-        x64_lea_sym(&c->a, XRAX, c->global_syms[ins->operand]);
+        if (ins->operand >= mod->nglobals) {
+            nc_set_err(c, "invalid global reference");
+            return;
+        }
+        if ((mod->globals[ins->operand].flags & BC_GLOBAL_TLS) != 0) {
+            x64_tls_addr(&c->a, XRAX, c->global_syms[ins->operand]);
+        } else {
+            x64_lea_sym(&c->a, XRAX, c->global_syms[ins->operand]);
+        }
         x64_mov_mr(&c->a, true, XRBP,
                    mem_disp(fc->stack_disp[slot], 0), XRAX);
         break;
@@ -3636,6 +3962,190 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
     case BC_CALL_BUILTIN:
         emit_builtin_call(fc, ins, d);
         break;
+    case BC_PUSH_FN: {
+        uint32_t target = ins->operand;
+        TypeId ft = (TypeId)ins->imm;
+        uint32_t slot = (uint32_t)d;
+        uint32_t sdisp = fc->stack_disp[slot];
+        if (target >= mod->nfuncs || (size_t)ft >= mod->ntypes ||
+            mod->types[ft].kind != (uint32_t)TY_FN_PTR) {
+            nc_set_err(c, "invalid function reference");
+            return;
+        }
+        if ((mod->funcs[target].flags & BC_FUNC_EXTERN) != 0) {
+            x64_lea_sym(&c->a, XRAX, extern_func_sym(c, target));
+        } else {
+            x64_lea_label(&c->a, XRAX, c->func_labels[target]);
+        }
+        x64_mov_mr(&c->a, true, XRBP, mem_disp(sdisp, 0), XRAX);
+        break;
+    }
+    case BC_CALL_INDIRECT: {
+        TypeId ft = (TypeId)ins->operand;
+        const BcTypeDef *ftd;
+        uint32_t np;
+        uint32_t base;
+        uint32_t fn_disp;
+        uint32_t dest;
+        uint32_t k;
+        uint32_t ok;
+        CallVal *args = NULL;
+        if ((size_t)ft >= mod->ntypes ||
+            mod->types[ft].kind != (uint32_t)TY_FN_PTR) {
+            nc_set_err(c, "invalid indirect call type");
+            return;
+        }
+        ftd = &mod->types[ft];
+        np = ftd->nfields;
+        base = (uint32_t)(d - 1 - (int32_t)np);
+        fn_disp = fc->stack_disp[base];
+        x64_mov_rm(&c->a, true, XR11, XRBP, mem_disp(fn_disp, 0));
+        ok = x64_new_label(&c->a);
+        x64_test_rr(&c->a, true, XR11, XR11);
+        x64_jcc_label(&c->a, XCC_JNE, ok);
+        emit_trap(c, (uint32_t)RT_TRAP_R0014);
+        x64_bind_label(&c->a, ok);
+        if (np > 0) {
+            args = (CallVal *)calloc(np, sizeof(CallVal));
+            if (args == NULL) {
+                nc_set_err(c, "out of memory lowering indirect call");
+                return;
+            }
+            for (k = 0; k < np; k++) {
+                args[k] = cv_slot(fc, base + 1u + k, ftd->field_types[k]);
+            }
+        }
+        dest = ftd->base != (TypeId)TID_VOID ? fc->stack_disp[base]
+                                             : UINT32_MAX;
+        emit_call_kind(c, fc->out_area, false, 0, (TypeId)ftd->base, args,
+                       np, dest, 0, true, XR11);
+        free(args);
+        break;
+    }
+    case BC_MAKE_CLOSURE: {
+        uint32_t target = ins->operand;
+        TypeId ft = BC_CLOSURE_IMM_TYPE(ins->imm);
+        uint32_t ncap = BC_CLOSURE_IMM_NCAP(ins->imm);
+        const BcTypeDef *ftd;
+        const BcFunction *callee;
+        uint32_t base;
+        uint32_t rdisp;
+        uint32_t nexp;
+        uint32_t j;
+        uint32_t *offs = NULL;
+        uint32_t env_size = 0;
+        uint32_t env_align = 1;
+        if (target >= mod->nfuncs || (size_t)ft >= mod->ntypes ||
+            mod->types[ft].kind != (uint32_t)TY_FN ||
+            c->closure_labels[target] == UINT32_MAX) {
+            nc_set_err(c, "invalid closure creation");
+            return;
+        }
+        ftd = &mod->types[ft];
+        callee = &mod->funcs[target];
+        nexp = ftd->nfields;
+        base = (uint32_t)(d - (int32_t)ncap);
+        rdisp = fc->stack_disp[base];
+        if (ncap > 0) {
+            offs = (uint32_t *)calloc(ncap, sizeof(uint32_t));
+            if (offs == NULL ||
+                !closure_env_layout(mod, callee, nexp, ncap, offs,
+                                    &env_size, &env_align)) {
+                free(offs);
+                nc_set_err(c, "invalid closure environment layout");
+                return;
+            }
+            {
+                CallVal alloc_args[1];
+                alloc_args[0] = cv_imm(env_size, TID_U64);
+                emit_call_generic(c, fc->out_area, true,
+                                  rt_sym(c, "rt_box_alloc"), TID_U64,
+                                  alloc_args, 1u, fc->tmp_disp,
+                                  (int32_t)TMP_QWORD0);
+            }
+            x64_mov_rm(&c->a, true, XR10, XRBP,
+                       mem_disp(fc->tmp_disp, (int32_t)TMP_QWORD0));
+            for (j = 0; j < ncap; j++) {
+                TypeLayout tl;
+                if (!layout_type(mod, callee->local_types[nexp + j], &tl)) {
+                    free(offs);
+                    nc_set_err(c, "invalid closure capture layout");
+                    return;
+                }
+                emit_copy_fixed(c, XR10, (int32_t)offs[j], XRBP,
+                                mem_disp(fc->stack_disp[base + j], 0),
+                                tl.size);
+            }
+            free(offs);
+            x64_mov_mr(&c->a, true, XRBP, mem_disp(rdisp, 8), XR10);
+            x64_lea_label(&c->a, XRAX, c->closure_labels[target]);
+            x64_mov_mr(&c->a, true, XRBP, mem_disp(rdisp, 0), XRAX);
+        } else {
+            x64_lea_label(&c->a, XRAX, c->closure_labels[target]);
+            x64_mov_mr(&c->a, true, XRBP, mem_disp(rdisp, 0), XRAX);
+            x64_mov_m64_ri32(&c->a, XRBP, mem_disp(rdisp, 8), 0);
+        }
+        (void)env_align;
+        break;
+    }
+    case BC_CALL_FN: {
+        TypeId ft = (TypeId)ins->operand;
+        const BcTypeDef *ftd;
+        uint32_t np;
+        uint32_t base;
+        uint32_t fn_slot;
+        uint32_t fn_disp;
+        TypeId rt;
+        uint32_t k;
+        uint32_t ok;
+        if ((size_t)ft >= mod->ntypes ||
+            mod->types[ft].kind != (uint32_t)TY_FN) {
+            nc_set_err(c, "invalid function call value type");
+            return;
+        }
+        ftd = &mod->types[ft];
+        np = ftd->nfields;
+        rt = (TypeId)ftd->base;
+        fn_slot = (uint32_t)(d - 1);
+        base = (uint32_t)(d - 1 - (int32_t)np);
+        fn_disp = fc->stack_disp[fn_slot];
+        if (np > fc->cl_args_max) {
+            nc_set_err(c, "closure argument area overflow");
+            return;
+        }
+        for (k = 0; k < np; k++) {
+            x64_lea(&c->a, XRAX, XRBP,
+                    mem_disp(fc->stack_disp[base + k], 0));
+            x64_mov_mr(&c->a, true, XRBP,
+                       mem_disp(fc->cl_args_disp, (int32_t)(k * 8u)), XRAX);
+        }
+        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(fn_disp, 8));
+        x64_mov_rm(&c->a, true, XR11, XRBP, mem_disp(fn_disp, 0));
+        ok = x64_new_label(&c->a);
+        x64_test_rr(&c->a, true, XR11, XR11);
+        x64_jcc_label(&c->a, XCC_JNE, ok);
+        emit_trap(c, (uint32_t)RT_TRAP_R0014);
+        x64_bind_label(&c->a, ok);
+        x64_mov_rr(&c->a, true, XRDI, XR10);
+        if (np > 0) {
+            x64_lea(&c->a, XRSI, XRBP,
+                    mem_disp(fc->cl_args_disp, 0));
+        } else {
+            x64_mov_ri32(&c->a, XRSI, 0);
+        }
+        if (rt != TID_VOID) {
+            x64_lea(&c->a, XRDX, XRBP,
+                    mem_disp(fc->cl_ret_disp, 0));
+        } else {
+            x64_mov_ri32(&c->a, XRDX, 0);
+        }
+        x64_call_reg(&c->a, XR11);
+        if (rt != TID_VOID) {
+            emit_copy_value(c, fc->stack_disp[base], 0, fc->cl_ret_disp, 0,
+                            rt);
+        }
+        break;
+    }
     case BC_RETURN_VALUE:
         emit_return_value(fc, fc->stack_disp[(uint32_t)(d - 1)]);
         break;
@@ -4626,7 +5136,7 @@ static void emit_function(NCtx *c, const BcFunction *fn, uint32_t fidx) {
         if (fc.an.edge_target[i]) {
             x64_bind_label(&c->a, pc_label(&fc, i));
         }
-        if (c->trap_frames && ins->line != 0u && instr_may_trap(ins)) {
+        if (c->track_frames && ins->line != 0u && instr_may_trap(ins)) {
             x64_mov_ri32(&c->a, XRDI, ins->line);
             x64_mov_ri32(&c->a, XRSI, ins->col);
             x64_call_sym(&c->a, rt_sym(c, "rt_native_set_loc"));
@@ -4764,20 +5274,174 @@ static void emit_trampoline(NCtx *c, uint32_t target_idx) {
     free(args);
     free(param_disp);
     free(offs);
-    {
-        uint32_t ok = x64_new_label(&c->a);
-        x64_mov_rm(&c->a, true, XRDI, XRBP, mem_disp(vp_disp, 0));
-        x64_call_sym(&c->a, rt_sym(c, "rt_free"));
-        x64_call_sym(&c->a, rt_sym(c, "rt_exc_pending_any"));
-        x64_alu_ri32(&c->a, 4u, false, XRAX, 0xFF);
-        x64_jcc_label(&c->a, XCC_JE, ok);
-        emit_trap(c, (uint32_t)RT_TRAP_R0015);
-        x64_bind_label(&c->a, ok);
-    }
+    x64_mov_rm(&c->a, true, XRDI, XRBP, mem_disp(vp_disp, 0));
+    x64_call_sym(&c->a, rt_sym(c, "rt_free"));
     x64_leave(&c->a);
     x64_ret(&c->a);
     end = x64_text_len(&c->a);
     x64_define_func_sym(&c->a, sym, start, end - start);
+}
+
+static void emit_closure_invoke(NCtx *c, uint32_t target_idx) {
+    const BcModule *mod = c->mod;
+    const BcFunction *target = &mod->funcs[target_idx];
+    TypeId ft = (TypeId)c->closure_ftype[target_idx];
+    const BcTypeDef *ftd = &mod->types[ft];
+    uint32_t ncap = c->closure_ncap[target_idx];
+    uint32_t nexp = ftd->nfields;
+    uint32_t nparams = target->nparams;
+    uint32_t used = 0;
+    uint32_t vp_disp;
+    uint32_t args_disp;
+    uint32_t retp_disp;
+    uint32_t *param_disp = NULL;
+    uint32_t *env_offs = NULL;
+    uint32_t ret_tmp_disp = 0;
+    uint32_t env_size = 0;
+    uint32_t env_align = 1;
+    TypeLayout rtl;
+    uint32_t out_bytes = 0;
+    uint32_t out_area;
+    uint32_t frame_size;
+    uint32_t k;
+    uint32_t label;
+    uint32_t dest = UINT32_MAX;
+    uint32_t call_target = 0;
+    bool use_sym = false;
+    CallVal *args = NULL;
+    memset(&rtl, 0, sizeof(rtl));
+    if (nexp + ncap != nparams ||
+        (ncap > 0 &&
+         !closure_env_layout(mod, target, nexp, ncap, NULL, &env_size,
+                             &env_align))) {
+        nc_set_err(c, "invalid closure invoke layout");
+        return;
+    }
+    vp_disp = fn_frame_alloc(&used, 8u, 8u);
+    args_disp = fn_frame_alloc(&used, 8u, 8u);
+    retp_disp = fn_frame_alloc(&used, 8u, 8u);
+    param_disp = (uint32_t *)calloc(nparams == 0 ? 1u : nparams,
+                                    sizeof(uint32_t));
+    env_offs = (uint32_t *)calloc(ncap == 0 ? 1u : ncap,
+                                  sizeof(uint32_t));
+    if (param_disp == NULL || env_offs == NULL) {
+        free(param_disp);
+        free(env_offs);
+        nc_set_err(c, "out of memory emitting closure invoke");
+        return;
+    }
+    if (ncap > 0 &&
+        !closure_env_layout(mod, target, nexp, ncap, env_offs, &env_size,
+                            &env_align)) {
+        free(param_disp);
+        free(env_offs);
+        nc_set_err(c, "invalid closure environment layout");
+        return;
+    }
+    for (k = 0; k < nparams; k++) {
+        TypeLayout tl;
+        if (!layout_type(mod, target->local_types[k], &tl)) {
+            free(param_disp);
+            free(env_offs);
+            nc_set_err(c, "invalid closure parameter layout");
+            return;
+        }
+        param_disp[k] = fn_frame_alloc(&used, tl.size, tl.align);
+    }
+    if (target->ret_type != TID_VOID) {
+        if (!layout_type(mod, target->ret_type, &rtl)) {
+            free(param_disp);
+            free(env_offs);
+            nc_set_err(c, "invalid closure return layout");
+            return;
+        }
+        ret_tmp_disp = fn_frame_alloc(&used, rtl.size, rtl.align);
+    }
+    if (!call_stack_bytes_for(mod, target->ret_type, target->local_types,
+                              nparams, &out_bytes)) {
+        free(param_disp);
+        free(env_offs);
+        nc_set_err(c, "invalid closure target signature");
+        return;
+    }
+    used = align_up_u32(used, 16u);
+    out_area = align_up_u32(out_bytes, 16u);
+    frame_size = used + out_area;
+    if ((uint64_t)frame_size > 0x7FFF0000u) {
+        free(param_disp);
+        free(env_offs);
+        nc_set_err(c, "closure invoke frame too large");
+        return;
+    }
+    label = c->closure_labels[target_idx];
+    x64_bind_label(&c->a, label);
+    x64_push(&c->a, XRBP);
+    x64_mov_rr(&c->a, true, XRBP, XRSP);
+    x64_alu_ri32(&c->a, 5u, true, XRSP, (int32_t)frame_size);
+    x64_mov_mr(&c->a, true, XRBP, mem_disp(vp_disp, 0), XRDI);
+    x64_mov_mr(&c->a, true, XRBP, mem_disp(args_disp, 0), XRSI);
+    x64_mov_mr(&c->a, true, XRBP, mem_disp(retp_disp, 0), XRDX);
+    for (k = 0; k < nexp; k++) {
+        TypeLayout tl;
+        if (!layout_type(mod, target->local_types[k], &tl)) {
+            free(param_disp);
+            free(env_offs);
+            nc_set_err(c, "invalid closure argument layout");
+            return;
+        }
+        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(args_disp, 0));
+        x64_mov_rm(&c->a, true, XR11, XR10, (int32_t)(k * 8u));
+        emit_copy_fixed(c, XRBP, mem_disp(param_disp[k], 0), XR11, 0,
+                        tl.size);
+    }
+    for (k = 0; k < ncap; k++) {
+        TypeLayout tl;
+        if (!layout_type(mod, target->local_types[nexp + k], &tl)) {
+            free(param_disp);
+            free(env_offs);
+            nc_set_err(c, "invalid closure capture layout");
+            return;
+        }
+        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(vp_disp, 0));
+        emit_copy_fixed(c, XRBP, mem_disp(param_disp[nexp + k], 0), XR10,
+                        (int32_t)env_offs[k], tl.size);
+    }
+    if (nparams > 0) {
+        args = (CallVal *)calloc(nparams, sizeof(CallVal));
+        if (args == NULL) {
+            free(param_disp);
+            free(env_offs);
+            nc_set_err(c, "out of memory emitting closure invoke call");
+            return;
+        }
+        for (k = 0; k < nparams; k++) {
+            args[k] = cv_mem((int32_t)param_disp[k], 0,
+                             target->local_types[k]);
+        }
+    }
+    if ((target->flags & BC_FUNC_EXTERN) != 0) {
+        use_sym = true;
+        call_target = extern_func_sym(c, target_idx);
+    } else {
+        call_target = c->func_labels[target_idx];
+    }
+    if (target->ret_type != TID_VOID) {
+        dest = ret_tmp_disp;
+    }
+    emit_call_generic(c, out_area, use_sym, call_target, target->ret_type,
+                      args, nparams, dest, 0);
+    free(args);
+    free(param_disp);
+    free(env_offs);
+    if (target->ret_type != TID_VOID) {
+        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(retp_disp, 0));
+        emit_copy_fixed(c, XR10, 0, XRBP, mem_disp(ret_tmp_disp, 0),
+                        rtl.size);
+    }
+    (void)env_size;
+    (void)env_align;
+    x64_leave(&c->a);
+    x64_ret(&c->a);
 }
 
 static void emit_main_wrapper(NCtx *c) {
@@ -4787,22 +5451,29 @@ static void emit_main_wrapper(NCtx *c) {
     uint32_t ok = x64_new_label(&c->a);
     x64_push(&c->a, XRBP);
     x64_mov_rr(&c->a, true, XRBP, XRSP);
-    x64_alu_ri32(&c->a, 5u, true, XRSP, 16);
+    x64_alu_ri32(&c->a, 5u, true, XRSP, 32);
+    x64_mov_mr(&c->a, true, XRBP, -16, XRDI);
+    x64_mov_mr(&c->a, true, XRBP, -24, XRSI);
+    x64_tls_addr(&c->a, XR10, rt_sym(c, "rt_trap_report_frames"));
+    x64_mov_ri32(&c->a, XRAX, c->trap_frames ? 1u : 0u);
+    x64_mov_m8_r8(&c->a, XR10, 0, XRAX);
+    x64_mov_rm(&c->a, false, XRDI, XRBP, -16);
+    x64_mov_rm(&c->a, true, XRSI, XRBP, -24);
     x64_call_sym(&c->a, rt_sym(c, "rt_set_program_args"));
     if (mod->init_index != UINT32_MAX) {
         x64_call_label(&c->a, c->func_labels[mod->init_index]);
     }
     x64_call_label(&c->a, c->func_labels[mod->main_index]);
-    x64_mov_mr(&c->a, false, XRBP, -16, XRAX);
+    x64_mov_mr(&c->a, false, XRBP, -32, XRAX);
     if (mod->fini_index != UINT32_MAX) {
         x64_call_label(&c->a, c->func_labels[mod->fini_index]);
     }
     x64_call_sym(&c->a, rt_sym(c, "rt_exc_pending_any"));
     x64_alu_ri32(&c->a, 4u, false, XRAX, 0xFF);
     x64_jcc_label(&c->a, XCC_JE, ok);
-    emit_trap(c, (uint32_t)RT_TRAP_R0015);
+    x64_call_sym(&c->a, rt_sym(c, "rt_exc_trap_uncaught"));
     x64_bind_label(&c->a, ok);
-    x64_mov_rm(&c->a, false, XRAX, XRBP, -16);
+    x64_mov_rm(&c->a, false, XRAX, XRBP, -32);
     x64_alu_ri32(&c->a, 4u, false, XRAX, 0xFF);
     x64_leave(&c->a);
     x64_ret(&c->a);
@@ -4820,6 +5491,10 @@ static void native_ctx_clear(NCtx *c) {
     free(c->func_binds);
     free(c->tramp_labels);
     free(c->tramp_used);
+    free(c->closure_labels);
+    free(c->closure_used);
+    free(c->closure_ncap);
+    free(c->closure_ftype);
     free(c->str_syms);
     free(c->global_syms);
     free(c->funcname_syms);
@@ -4843,6 +5518,7 @@ static bool native_generate(NCtx *c, const BcModule *mod,
         native_ctx_clear(c);
         return false;
     }
+    c->track_frames = c->trap_frames || module_has_throw(mod);
     source_path = (opts != NULL && opts->source_path != NULL)
                       ? opts->source_path
                       : "<unknown>";
@@ -4865,12 +5541,25 @@ static bool native_generate(NCtx *c, const BcModule *mod,
                            sizeof(uint32_t));
     c->tramp_used =
         (bool *)calloc(mod->nfuncs == 0 ? 1u : mod->nfuncs, sizeof(bool));
+    c->closure_labels =
+        (uint32_t *)calloc(mod->nfuncs == 0 ? 1u : mod->nfuncs,
+                           sizeof(uint32_t));
+    c->closure_used =
+        (bool *)calloc(mod->nfuncs == 0 ? 1u : mod->nfuncs, sizeof(bool));
+    c->closure_ncap =
+        (uint32_t *)calloc(mod->nfuncs == 0 ? 1u : mod->nfuncs,
+                           sizeof(uint32_t));
+    c->closure_ftype =
+        (uint32_t *)calloc(mod->nfuncs == 0 ? 1u : mod->nfuncs,
+                           sizeof(uint32_t));
     c->funcname_syms =
         (uint32_t *)calloc(mod->nfuncs == 0 ? 1u : mod->nfuncs,
                            sizeof(uint32_t));
     if (c->str_syms == NULL || c->global_syms == NULL ||
         c->func_labels == NULL || c->func_syms == NULL ||
         c->tramp_labels == NULL || c->tramp_used == NULL ||
+        c->closure_labels == NULL || c->closure_used == NULL ||
+        c->closure_ncap == NULL || c->closure_ftype == NULL ||
         c->funcname_syms == NULL) {
         *err = "out of memory emitting native module";
         native_ctx_clear(c);
@@ -4880,6 +5569,7 @@ static bool native_generate(NCtx *c, const BcModule *mod,
         c->func_labels[i] = UINT32_MAX;
         c->func_syms[i] = UINT32_MAX;
         c->tramp_labels[i] = UINT32_MAX;
+        c->closure_labels[i] = UINT32_MAX;
         c->funcname_syms[i] = UINT32_MAX;
     }
     for (i = 0; i < mod->nstrings; i++) {
@@ -4901,9 +5591,36 @@ static bool native_generate(NCtx *c, const BcModule *mod,
             return false;
         }
         gk = (TypeKind)mod->types[g->type].kind;
-        if ((g->flags & BC_GLOBAL_STATIC) != 0 &&
-            (gk == TY_BOOL || gk == TY_I32 || gk == TY_I64 ||
-             gk == TY_U32 || gk == TY_U64) && tl.size <= 8u) {
+        if ((g->flags & BC_GLOBAL_TLS) != 0) {
+            uint8_t bytes[16];
+            if (tl.size > sizeof(bytes)) {
+                *err = "invalid thread-local global layout in native backend";
+                native_ctx_clear(c);
+                return false;
+            }
+            memset(bytes, 0, sizeof(bytes));
+            if ((g->flags & BC_GLOBAL_STATIC) != 0) {
+                if (gk == TY_BOOL) {
+                    bytes[0] = g->init_bits != 0 ? 1u : 0u;
+                } else if (gk == TY_I32 || gk == TY_U32) {
+                    uint32_t v = (uint32_t)g->init_bits;
+                    bytes[0] = (uint8_t)(v & 0xFFu);
+                    bytes[1] = (uint8_t)((v >> 8) & 0xFFu);
+                    bytes[2] = (uint8_t)((v >> 16) & 0xFFu);
+                    bytes[3] = (uint8_t)((v >> 24) & 0xFFu);
+                } else if (gk == TY_I64 || gk == TY_U64) {
+                    uint64_t v = g->init_bits;
+                    size_t k;
+                    for (k = 0; k < 8u; k++) {
+                        bytes[k] = (uint8_t)((v >> (8u * k)) & 0xFFu);
+                    }
+                }
+            }
+            c->global_syms[i] = x64_tls_sym(&c->a, name, bytes, tl.size,
+                                            tl.align == 0 ? 1u : tl.align);
+        } else if ((g->flags & BC_GLOBAL_STATIC) != 0 &&
+                   (gk == TY_BOOL || gk == TY_I32 || gk == TY_I64 ||
+                    gk == TY_U32 || gk == TY_U64) && tl.size <= 8u) {
             uint8_t bytes[8];
             memset(bytes, 0, sizeof(bytes));
             if (gk == TY_BOOL) {
@@ -4959,7 +5676,7 @@ static bool native_generate(NCtx *c, const BcModule *mod,
                 x64_new_func_sym(&c->a, name, XSYM_LOCAL);
         }
     }
-    if (c->trap_frames) {
+    if (c->track_frames) {
         for (i = 0; i < mod->nfuncs; i++) {
             const BcFunction *fn = &mod->funcs[i];
             char name[64];
@@ -4977,6 +5694,48 @@ static bool native_generate(NCtx *c, const BcModule *mod,
             snprintf(name, sizeof(name), "ag_fn_name_%u", (unsigned)i);
             c->funcname_syms[i] =
                 x64_rodata_sym(&c->a, name, fname, fn->name_len + 1u, 1u);
+        }
+    }
+    for (i = 0; i < mod->nfuncs; i++) {
+        const BcFunction *fn = &mod->funcs[i];
+        uint32_t pc;
+        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        for (pc = 0; pc < fn->code_len; pc++) {
+            const BcInstr *ins = &fn->code[pc];
+            uint32_t target;
+            uint32_t ncap;
+            TypeId ft;
+            if ((BcOp)ins->op != BC_MAKE_CLOSURE) {
+                continue;
+            }
+            target = ins->operand;
+            ncap = BC_CLOSURE_IMM_NCAP(ins->imm);
+            ft = BC_CLOSURE_IMM_TYPE(ins->imm);
+            if (target >= mod->nfuncs ||
+                (mod->funcs[target].flags & BC_FUNC_EXTERN) != 0 ||
+                (size_t)ft >= mod->ntypes ||
+                mod->types[ft].kind != (uint32_t)TY_FN) {
+                *err = "invalid closure target in native backend";
+                native_ctx_clear(c);
+                return false;
+            }
+            if (c->closure_used[target] &&
+                (c->closure_ncap[target] != ncap ||
+                 c->closure_ftype[target] != (uint32_t)ft)) {
+                *err = "conflicting closure target in native backend";
+                native_ctx_clear(c);
+                return false;
+            }
+            c->closure_used[target] = true;
+            c->closure_ncap[target] = ncap;
+            c->closure_ftype[target] = (uint32_t)ft;
+        }
+    }
+    for (i = 0; i < mod->nfuncs; i++) {
+        if (c->closure_used[i]) {
+            c->closure_labels[i] = x64_new_label(&c->a);
         }
     }
     c->main_sym = x64_new_func_sym(&c->a, "main", XSYM_GLOBAL);
@@ -5003,6 +5762,17 @@ static bool native_generate(NCtx *c, const BcModule *mod,
             if (c->failed) {
                 *err = c->err != NULL ? c->err
                                       : "native trampoline generation failed";
+                native_ctx_clear(c);
+                return false;
+            }
+        }
+    }
+    for (i = 0; i < mod->nfuncs; i++) {
+        if (c->closure_used[i]) {
+            emit_closure_invoke(c, i);
+            if (c->failed) {
+                *err = c->err != NULL ? c->err
+                                      : "native closure generation failed";
                 native_ctx_clear(c);
                 return false;
             }
