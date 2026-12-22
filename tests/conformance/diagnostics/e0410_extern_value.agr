@@ -1,0 +1,7 @@
+// test: extern function cannot be used as a function value
+// expect-error: E0410
+extern "C" i32 ext(i32 x);
+i32 main() {
+    fn(i32) -> i32 f = ext;
+    return f(1);
+}

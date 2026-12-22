@@ -61,7 +61,7 @@ explicitly.
 | Semantic (interpolation format) | [E0360](#E0360) |
 | Semantic (traits/constraints) | [E0362](#E0362) [E0363](#E0363) [E0364](#E0364) [E0365](#E0365) [E0366](#E0366) [E0367](#E0367) [E0419](#E0419) [E0420](#E0420) [E0421](#E0421) [E0422](#E0422) [E0423](#E0423) [E0424](#E0424) |
 | Semantic (unsafe boundary) | [E0368](#E0368) |
-| Semantic (error values) | [E0369](#E0369) [E0370](#E0370) |
+| Semantic (error values) | [E0369](#E0369) [E0370](#E0370) [E0409](#E0409) [E0410](#E0410) [E0411](#E0411) |
 | Semantic (module privacy) | [E0371](#E0371) |
 | Semantic (concurrency extension) | [E0372](#E0372) [E0373](#E0373) |
 | Semantic (concurrency advanced) | [E0439](#E0439) [E0440](#E0440) [E0441](#E0441) |
@@ -3132,12 +3132,18 @@ Spec: §03.22, §04.23, §07.12, §09.3.
 **Base message:** `uncaught exception`
 
 **Meaning:** a typed `throw Error` value reached the outer boundary of `main`
-or of a spawned thread entry without a matching `try`/`catch` in that thread.
+or of a spawned/detached thread entry without a matching `try`/`catch`.
 Scoped locals, parameters, `defer` blocks, and destructors finish unwinding
-before the trap is reported, and the report carries no frame lines because the
-unwind has completed. Exceptions never cross a `spawn` boundary; each spawned
-thread has its own handler stack. Traps `R0000`–`R0015` are never catchable and
-`try` never catches them.
+before the trap is reported. A child thread or async task stores its thrown
+`Error` payload and throw-site backtrace on its handle; `join`, `await`, and
+scope exit re-raise it deterministically in the parent (first child exception
+in spawn order when several scope-tracked threads throw), where a parent
+`try`/`catch` can handle it. If it remains uncaught at `main`, or if a detached
+thread's exception is uncaught, the runtime emits `runtime error[R0015]:
+uncaught exception` followed by the preserved structured frame lines
+(`  at <file>:<line>:<col> in <func>`, innermost first, capped at 32, then
+`  ... N more frames`) and exits 101. Traps `R0000`–`R0015` are never
+catchable and `try` never catches them.
 
 **Trigger (`expect_exit=101`):**
 
@@ -3150,8 +3156,9 @@ i32 main() {
 }
 ```
 
-**Fix:** wrap the throwing code in `try { ... } catch (e) { ... }` in the same
-thread and inspect the bound `Error`.
+**Fix:** wrap the throwing code in `try { ... } catch (e) { ... }` (including
+around `join`/`await` or a `scope` that may propagate a child exception) and
+inspect the bound `Error`.
 
 ```agr
 i32 main() {
@@ -3169,7 +3176,7 @@ i32 main() {
 
 Expected output: `7`.
 
-Spec: §05.18, §03.22, §08.2.
+Spec: §05.18, §05.20, §03.22, §08.2.
 
 ### <a id="W0101"></a>W0101 — unused local variable
 
@@ -3348,13 +3355,31 @@ Spec: §17.2, §09.6.
 
 **Base message:** `invalid error propagation`
 
-**Meaning:** the postfix `?` operator was applied to a value whose type is not
-`Result[T, E]`, or inside a function whose declared return type is not the
-exact same `Result[T, E]` (same `T` and `E`; no implicit conversion or `From`
-trait exists). Reported at the `?` token.
+**Meaning:** the postfix `?` operator was applied to a value that is not a
+result-like enum, or the enclosing function's return type is not a compatible
+result-like enum. Supported operands are `Result[T, E]`, prelude `Option[T]`,
+and custom two-variant enums whose variant 0 is the success payload and
+variant 1 is the error payload (prelude `Error` is excluded). The enclosing
+function must return a matching result-like enum: an `Option` operand requires
+an `Option`-returning function with the same payload type; a `Result`/custom
+operand requires a non-`Option` result-like return with the same success
+payload type. Error-type differences are converted statically through the
+prelude `From[E]` trait and report `E0409` when no conversion exists.
+Reported at the `?` token.
 
-**Fix:** make the enclosing function return the matching `Result[T, E]`, or
-inspect the value with `match`/`result_is_ok`/`result_unwrap_or`.
+**Trigger:**
+
+```agr,expect_error=E0348
+Result[str, i32] f(i32 x) {
+    Result[i32, i32] r = Result[i32, i32]::Ok(x);
+    str y = r?;
+    return Result[str, i32]::Ok("x");
+}
+i32 main() { return 0; }
+```
+
+**Fix:** make the success payload type match the enclosing result-like return
+type, and propagate `Option` only in `Option`-returning functions.
 
 ```agr
 Result[i32, str] parse_pos(i32 x) {
@@ -3370,14 +3395,26 @@ Result[i32, str] twice(i32 x) {
     return Result[i32, str]::Ok(b);
 }
 
+Option[i32] opt_inc(Option[i32] o) {
+    i32 v = o?;
+    return Option[i32]::Some(v + 1);
+}
+
 i32 main() {
     Result[i32, str] r = twice(2);
     print_bool(result_is_ok[i32, str](r)); print_nl(); // expect: true
+    Option[i32] o = opt_inc(Option[i32]::Some(4));
+    print_i32(option_unwrap_or[i32](o, 0)); print_nl(); // expect: 5
     return 0;
 }
 ```
 
-Expected output: `true`.
+Expected output:
+
+```text
+true
+5
+```
 
 Spec: §03.18, §04.19.
 
@@ -4058,55 +4095,228 @@ Spec: §03.22, §05.17, §05.18.
 
 **Base message:** `invalid function type parameter`
 
-**Meaning:** a static function type `fn(T...) -> R` or a static function
-argument is invalid:
+**Meaning:** a first-class function value type `fn(T...) -> R` or a function
+value's signature is invalid:
 
-* `fn` types are allowed only as direct parameter types of a generic function
-  template; using one in a local, field, return type, non-generic function
-  parameter, or struct/enum/array type is rejected at the type token;
-* `fn` parameter and return types must resolve, and by-value parameters cannot
-  be `void`;
-* a generic function with `fn` parameters must be called with one function
-  argument in each corresponding position (wrong count reports at the generic
-  callee);
-* each function argument must be a bare function name naming a defined,
-  non-generic, non-extern, non-drop, non-prototype top-level function (not a
-  local, function-typed value, expression, or lambda), and after substituting
-  the generic type arguments its parameter and return types must exactly match
-  the `fn` type;
-* a `fn` parameter may be used only by calling it directly; using it as a value
-  or supplying type arguments to it is rejected.
+**Meaning:** a first-class function value type `fn(T...) -> R` or a function
+value's signature is invalid:
 
-As static specialization parameters there are no runtime function values or
-closures: calls through a static `fn` parameter lower to a direct call to the
-compile-time-resolved target, so each distinct target produces a distinct
-monomorphized callee and no allocation occurs. Prelude combinators are generic
-functions whose static `fn` parameters accept defined top-level functions only.
-(Separate raw C function-pointer FFI types `fn(...) -> ...` in `extern "C"`/
-export signatures, `@repr(c)` fields, and local declarations map to C function
-pointers and require `unchecked` callback invocation/references; see §11.)
+* function-type parameter and return types must be valid value types: a
+  parameter cannot be `void`, a reference, a slice, a raw pointer, or
+  `Thread`, and a non-`void` return must satisfy the same value-type rule
+  (nested function types are validated recursively);
+* in an FFI callback context, `fn(...)` must be the unwrapped raw C callback
+  type in an `extern "C"`/export signature, `@repr(c)` field, or local
+  declaration; a reference-wrapped callback (`&fn(...)`) or any other wrapped
+  use is rejected at the type token;
+* a function value used in a local declaration, global initializer,
+  assignment, return, or call argument must have exactly the expected function
+  signature (including named functions and lambdas passed to prelude
+  combinators);
+* calling a function value with the wrong argument count or argument types uses
+  `E0305`/`E0306`, and type arguments supplied to a non-generic function value
+  use `E0342`.
+
+Named function values and capture-free lambdas allocate nothing; closures with
+captures allocate one tracked immutable environment record at creation. Aegir
+function values are internal two-word `ag_fn { invoke, env }` values and are
+not FFI-safe; C function-pointer callbacks are the separate raw `fn(...) ->
+...` FFI surface (§11).
 
 **Trigger:**
 
 ```agr,expect_error=E0370
-i32 apply(i32 x, fn(i32) -> i32 f) { return f(x); }
-i32 main() { return 0; }
+i32 inc(i64 x) { return x as i32; }
+i32 main() {
+    fn(i32) -> i32 f = inc;
+    return f(1);
+}
 ```
 
-**Fix:** make the helper generic and pass a matching defined function.
+**Fix:** give function types valid value parameter/return types and use a
+named function or lambda whose signature matches exactly.
 
 ```agr
-T apply[T](T x, fn(T) -> T f) { return f(x); }
 i32 inc(i32 x) { return x + 1; }
+i32 apply(fn(i32) -> i32 f, i32 x) { return f(x); }
 i32 main() {
-    print_i32(apply[i32](3, inc)); print_nl(); // expect: 4
+    fn(i32) -> i32 add = inc;
+    print_i32(add(3)); print_nl(); // expect: 4
+    print_i32(apply(fn(i32 x) -> i32 { return x * 2; }, 4)); print_nl(); // expect: 8
     return 0;
 }
 ```
 
-Expected output: `4`.
+Expected output:
 
-Spec: §03.22, §06.4, §06.12.
+```text
+4
+8
+```
+
+Spec: §03.22, §06.4, §06.12, §04.3.
+
+### <a id="E0409"></a>E0409 — invalid error conversion
+
+**Base message:** `invalid error conversion`
+
+**Meaning:** `?` propagation needs to convert the operand's error type `S` to
+the enclosing function's result-like error type `T` (`S != T`), but no usable
+`From[S] for T` conversion resolves. The prelude declares
+`pub trait From[E] { Self from(E value); }`; an implementation has the form
+`impl[G...] From[S] for T { T from(S e) { ... } }`. The error fires when the
+prelude `From` trait is unavailable or malformed, no visible implementation
+matches target `T` and trait argument `S` (with all needed generic impl
+parameters bound), more than one implementation matches (ambiguous), or the
+instantiated `from` method does not take exactly `S` and return `T`. Reported
+at the `?` token.
+
+**Trigger:**
+
+```agr,expect_error=E0409
+Result[i32, str] f(i32 x) {
+    Result[i32, i32] r = Result[i32, i32]::Ok(x);
+    i32 y = r?;
+    return Result[i32, str]::Ok(y);
+}
+i32 main() { return 0; }
+```
+
+**Fix:** implement `From[Source] for Target` for the operand error type, or
+make the operand and return error types identical.
+
+```agr
+enum SmallErr { Code(i32), Flag(bool) }
+enum BigErr { Info(str), Level(i32) }
+impl From[SmallErr] for BigErr {
+    BigErr from(SmallErr e) {
+        match (e) {
+            SmallErr::Code(c) => { return BigErr::Level(c + 100); }
+            SmallErr::Flag(b) => {
+                if (b) { return BigErr::Info("yes"); }
+                return BigErr::Info("no");
+            }
+        }
+        // lint: allow(W0102): exhaustive match fallback
+        return BigErr::Level(0);
+    }
+}
+Result[i32, BigErr] up(Result[i32, SmallErr] r) {
+    i32 v = r?;
+    return Result[i32, BigErr]::Ok(v + 5);
+}
+i32 main() {
+    Result[i32, BigErr] a = up(Result[i32, SmallErr]::Ok(10));
+    print_bool(result_is_ok[i32, BigErr](a)); print_nl(); // expect: true
+    Result[i32, BigErr] b = up(Result[i32, SmallErr]::Err(SmallErr::Code(7)));
+    print_bool(result_is_err[i32, BigErr](b)); print_nl(); // expect: true
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+true
+true
+```
+
+Spec: §03.18, §03.22, §04.19, §06.16.
+
+### <a id="E0410"></a>E0410 — invalid function value
+
+**Base message:** `invalid function value`
+
+**Meaning:** a function name is used as a first-class function value, but it
+does not denote a concrete defined function. `extern` declarations, exported
+functions, `drop` destructors, prototypes, generic/template functions, and
+other non-value function namespace entries cannot be turned into function
+values. Builtin names used as values report `E0316` instead. Reported at the
+function name identifier.
+
+**Trigger:**
+
+```agr,expect_error=E0410
+extern "C" i32 ext(i32 x);
+i32 main() {
+    fn(i32) -> i32 f = ext;
+    return f(1);
+}
+```
+
+**Fix:** reference a defined non-generic, non-extern function, or wrap the
+needed behavior in a lambda expression.
+
+```agr
+i32 inc(i32 x) { return x + 1; }
+i32 main() {
+    fn(i32) -> i32 f = inc;
+    fn(i32) -> i32 g = fn(i32 x) -> i32 { return x * 2; };
+    print_i32(f(3)); print_nl(); // expect: 4
+    print_i32(g(4)); print_nl(); // expect: 8
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+4
+8
+```
+
+Spec: §03.22, §04.2.
+
+### <a id="E0411"></a>E0411 — invalid lambda expression
+
+**Base message:** `invalid lambda expression`
+
+**Meaning:** a lambda expression (`fn(params) -> ret { block }`) has an
+invalid capture. Captures must have a Copy value type: `bool`, integer,
+`f32`/`f64`, `str`, a Copy handle (`chan`/`mutex`/`atomic`/`buf`), or a nested
+function value. Aggregates (structs/enums), references, slices, raw pointers,
+and fixed arrays cannot be captured, and a block-scoped constant cannot be
+captured (module constants and globals are referenced by name at call time,
+not captured). The captured value is copied when the lambda value is created,
+so later writes to the outer local do not change the closure environment.
+Reported at the captured identifier token.
+
+**Trigger:**
+
+```agr,expect_error=E0411
+struct S { i32 x; }
+i32 main() {
+    S s = S { x: 1 };
+    fn() -> i32 f = fn() -> i32 { return s.x; };
+    print_i32(f()); print_nl();
+    return 0;
+}
+```
+
+**Fix:** capture only Copy values (copy the needed scalar out first), or pass
+non-Copy values explicitly as lambda parameters.
+
+```agr
+struct S { i32 x; }
+i32 main() {
+    S s = S { x: 1 };
+    i32 copy = s.x;
+    fn() -> i32 f = fn() -> i32 { return copy; };
+    fn(S) -> i32 g = fn(S v) -> i32 { return v.x + 1; };
+    print_i32(f()); print_nl(); // expect: 1
+    print_i32(g(s)); print_nl(); // expect: 2
+    return 0;
+}
+```
+
+Expected output:
+
+```text
+1
+2
+```
+
+Spec: §03.22, §04.2.
 
 ### <a id="E0347"></a>E0347 — removed or changed syntax
 
@@ -4450,8 +4660,9 @@ Spec: §03.22, §06.16, §04.23.
 name as a value type or type constructor (trait objects/dynamic dispatch), a
 blanket implementation whose target is a bare type parameter, or a negative
 impl (`impl !Trait for T`) for a trait other than the built-in `Send`/`Share`
-markers. Reported at the offending trait/target token. (Generic
-traits/arguments, associated types/projections, higher-kinded constructor
+markers. Reported at the offending trait/target token. (Generic trait
+declarations/arguments and generic impls including the prelude conversion trait
+`From[E]`, associated types/projections, higher-kinded constructor
 parameters/applications, and inherent methods are accepted; their diagnostics
 are E0419–E0424.)
 
@@ -4463,21 +4674,33 @@ i32 main() { Show x = 1; return 0; }
 ```
 
 **Fix:** use static traits through bounds and implementations, not trait
-values or blanket impls.
+values, blanket impls, or negative impls for other traits; declare generic
+traits with matching type parameters when trait arguments are needed.
 
 ```agr
 trait Show { str show(Self v); }
 
 impl Show for i32 { str show(i32 v) { return "i"; } }
 
+trait Convert[T] { Self convert(Self v, T tag); }
+impl Convert[i32] for i32 {
+    i32 convert(i32 v, i32 tag) { return v + tag; }
+}
+
 i32 main() {
     i32 x = 1;
     print_str(x.show()); print_nl(); // expect: i
+    print_i32(x.convert(2)); print_nl(); // expect: 3
     return 0;
 }
 ```
 
-Expected output: `i`.
+Expected output:
+
+```text
+i
+3
+```
 
 Spec: §03.22, §06.16, §02.17.
 

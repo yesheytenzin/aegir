@@ -1,4 +1,5 @@
 (function_decl) @local.scope
+(lambda_expr) @local.scope
 (block) @local.scope
 (for_stmt) @local.scope
 (while_stmt) @local.scope

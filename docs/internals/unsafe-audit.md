@@ -197,12 +197,13 @@ See [`SECURITY.md`](../../SECURITY.md) and
   cross-package/module package LTO, and C LTO/PGO flags are accepted),
   custom/non-C calling-convention FFI (language-level raw pointers and
   pointer/slice/string/callback/ownership FFI are accepted under `unchecked`),
-  non-Copy generic collections,
+  non-Copy generic collections, user-defined/generic exception types,
   trait objects/dynamic dispatch/blanket impls/unsupported higher-order HKT
-  forms (associated types, generic traits, practical HKT constructor
-  parameters, and inherent methods are accepted; static-dispatch traits,
-  implementations, bounds, supertraits, generic methods, and method calls are
-  accepted), forced preemption of pure-compute task loops, and remaining
+  forms (associated types, generic traits and `From`, practical HKT constructor
+  parameters, inherent methods, static-dispatch traits, implementations,
+  bounds, supertraits, generic methods, method calls, first-class function
+  values/closures/lambdas, and cross-thread exception propagation/backtraces
+  are accepted), forced preemption of pure-compute task loops, and remaining
   deferred features in `spec/features.toml`. Accepted concurrency surfaces
   include generic payload handles, ordered atomics, `select`, scoped threads,
   stackful work-stealing M:N async tasks/timers, Send/Share marker impls/

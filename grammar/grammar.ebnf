@@ -20,9 +20,9 @@
    `requires`/`ensures` or `invariant`/`decreases` start contract clauses
    (all clauses precede the body/statement); after a `for` header `)` the
    `invariant`/`decreases` keywords start loop clauses before the body. In a
-   block item position a builtin type keyword, a reference type declaration
-   shape `& [mut] TYPE IDENT "="`, `* [mut] TYPE IDENT "="`, `& [mut] [TYPE] IDENT "="`,
-   or `IDENT IDENT` starts local_decl; `IDENT "="`
+   block item position a builtin type keyword, `fn` (function type), a reference
+   type declaration shape `& [mut] TYPE IDENT "="`, `* [mut] TYPE IDENT "="`,
+   `& [mut] [TYPE] IDENT "="`, or `IDENT IDENT` starts local_decl; `IDENT "="`
    and lvalue assignments start assign_stmt; `IDENT ":"` starts a labeled loop
    (the label MUST be followed by `while`, `for`, `loop`, or `do`, otherwise
    E0354); `defer` starts defer_stmt (valid only as a direct block item,
@@ -35,7 +35,8 @@
    `mutex`, or `atomic` followed by `[` TYPE... `]` names a payload handle
    type), `async` starts an asynchronous spawn expression like `spawn`, `[` starts an
    array literal, `spawn` starts a spawn_expr, `match "("` starts a
-   match_expr, and `$"` starts an interpolated string literal (with nested
+   match_expr, `fn "("` starts a lambda_expr, and `$"` starts an
+   interpolated string literal (with nested
    expressions lexed/parsed as ordinary expressions; see spec 01.7/01.12). In pattern position a bare `_` identifier is the wildcard
    pattern, `true`/`false` are bool patterns, an integer literal or `-`
    integer literal is an integer pattern, and `IDENT "::"` starts an enum
@@ -100,10 +101,10 @@ type               = "&" , [ "mut" ] , "[" , type , "]"
                    | "*" , [ "mut" ] , ( builtin_type | identifier ,
                      [ type_args ] )
                    | [ "&" , [ "mut" ] ] ,
-                     ( ( builtin_type | identifier ) , [ type_args ] ,
-                       [ "::" , identifier ]
-                       | function_type ) ,
-                     [ "[" , int_literal , "]" ] ;
+                     ( ( ( builtin_type | identifier ) , [ type_args ] ,
+                         [ "::" , identifier ] ,
+                         [ "[" , int_literal , "]" ] )
+                       | function_type ) ;
 function_type      = "fn" , "(" , [ type , { "," , type } ] , ")" ,
                      "->" , type ;
 builtin_type       = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
@@ -210,8 +211,11 @@ primary_expr       = int_literal
                    | struct_lit
                    | spawn_expr
                    | match_expr
+                   | lambda_expr
                    | identifier
                    | "(" , expression , ")" ;
+lambda_expr        = "fn" , "(" , [ param_list ] , ")" , "->" , type ,
+                     block ;
 array_literal      = "[" , [ expression , { "," , expression } ] , "]" ;
 call_expr          = identifier , [ type_args ] , "(" , [ argument_list ] , ")" ;
 variant_expr       = identifier , [ type_args ] , "::" , identifier ,

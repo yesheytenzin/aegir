@@ -191,9 +191,13 @@ AEGIR_RT_NORETURN void rt_trap_detail(RtTrap trap, const char *detail) {
     if (depth > RT_MAX_FRAMES) {
         depth = RT_MAX_FRAMES;
     }
-    while (n < depth && n < RT_REPORT_MAX_FRAMES) {
-        frames[n] = rt_frames[depth - 1u - n];
-        n++;
+    if (rt_trap_report_frames) {
+        while (n < depth && n < RT_REPORT_MAX_FRAMES) {
+            frames[n] = rt_frames[depth - 1u - n];
+            n++;
+        }
+    } else {
+        depth = 0;
     }
     (void)pthread_mutex_lock(&rt_io_mu);
     fflush(stdout);
@@ -643,9 +647,60 @@ AEGIR_RT_THREAD_LOCAL uint32_t rt_call_depth = 0;
 AEGIR_RT_THREAD_LOCAL RtTrapFrame rt_frames[RT_MAX_FRAMES];
 AEGIR_RT_THREAD_LOCAL RtException rt_exception = {0, NULL, 0, 0};
 AEGIR_RT_THREAD_LOCAL bool rt_exception_pending = false;
+AEGIR_RT_THREAD_LOCAL bool rt_trap_report_frames = true;
+AEGIR_RT_THREAD_LOCAL RtExcFrame rt_exc_frames[RT_EXC_MAX_FRAMES];
+AEGIR_RT_THREAD_LOCAL uint32_t rt_exc_nframes = 0;
+AEGIR_RT_THREAD_LOCAL uint32_t rt_exc_total_frames = 0;
+
+void rt_exc_capture_frames(void) {
+    size_t total = (size_t)rt_call_depth;
+    size_t n = 0;
+    if (total > RT_MAX_FRAMES) {
+        total = RT_MAX_FRAMES;
+    }
+    rt_exc_total_frames = (uint32_t)total;
+    while (n < total && n < RT_EXC_MAX_FRAMES) {
+        const RtTrapFrame *src = &rt_frames[total - 1u - n];
+        RtExcFrame *dst = &rt_exc_frames[n];
+        uint32_t flen = src->func_len;
+        size_t k;
+        dst->file = src->file;
+        dst->line = src->line;
+        dst->col = src->col;
+        if (flen > sizeof(dst->func) - 1u) {
+            flen = (uint32_t)(sizeof(dst->func) - 1u);
+        }
+        for (k = 0; k < (size_t)flen; k++) {
+            dst->func[k] = src->func != NULL ? src->func[k] : '\0';
+        }
+        dst->func[flen] = '\0';
+        dst->func_len = flen;
+        n++;
+    }
+    rt_exc_nframes = (uint32_t)n;
+}
+
+void rt_exc_set_frames(const RtExcFrame *frames, uint32_t nframes,
+                       uint32_t total_frames) {
+    uint32_t n = nframes;
+    if (n > RT_EXC_MAX_FRAMES) {
+        n = RT_EXC_MAX_FRAMES;
+    }
+    if (n > 0 && frames != NULL) {
+        memcpy(rt_exc_frames, frames, (size_t)n * sizeof(RtExcFrame));
+    }
+    rt_exc_nframes = n;
+    rt_exc_total_frames = total_frames;
+}
+
+static void rt_exc_clear_frames(void) {
+    rt_exc_nframes = 0;
+    rt_exc_total_frames = 0;
+}
 
 void rt_exc_throw_str(uint32_t tag, const uint8_t *ptr, uint32_t len) {
     RtException ex;
+    rt_exc_capture_frames();
     memset(&ex, 0, sizeof(ex));
     ex.tag = tag;
     ex.str = ptr;
@@ -656,6 +711,7 @@ void rt_exc_throw_str(uint32_t tag, const uint8_t *ptr, uint32_t len) {
 
 void rt_exc_throw_i64(uint32_t tag, int64_t value) {
     RtException ex;
+    rt_exc_capture_frames();
     memset(&ex, 0, sizeof(ex));
     ex.tag = tag;
     ex.i64 = value;
@@ -667,12 +723,74 @@ RtException rt_exc_take(void) {
     RtException ex = rt_exception;
     rt_exception_pending = false;
     memset(&rt_exception, 0, sizeof(rt_exception));
+    rt_exc_clear_frames();
     return ex;
 }
 
 void rt_exc_clear(void) {
     rt_exception_pending = false;
     memset(&rt_exception, 0, sizeof(rt_exception));
+    rt_exc_clear_frames();
+}
+
+static void rt_exc_write_frame_lines(const RtExcFrame *frames, uint32_t n,
+                                     uint32_t total) {
+    char line[512];
+    uint32_t i;
+    if (frames == NULL) {
+        return;
+    }
+    if (n > RT_EXC_MAX_FRAMES) {
+        n = RT_EXC_MAX_FRAMES;
+    }
+    for (i = 0; i < n; i++) {
+        const RtExcFrame *f = &frames[i];
+        const char *file = (f->file != NULL && f->file[0] != '\0')
+                               ? f->file : "<unknown>";
+        const char *func = f->func_len > 0 ? f->func : "<unknown>";
+        int flen = f->func_len > 0 ? (int)f->func_len : 8;
+        int w = snprintf(line, sizeof(line), "  at %s:%u:%u in %.*s\n",
+                         file, (unsigned)f->line, (unsigned)f->col, flen,
+                         func);
+        if (w > 0) {
+            size_t len = (size_t)w;
+            if (len >= sizeof(line)) {
+                len = sizeof(line) - 1u;
+            }
+            (void)rt_write_all_fd(2, line, len);
+        }
+    }
+    if (total > n) {
+        int w = snprintf(line, sizeof(line), "  ... %u more frames\n",
+                         (unsigned)(total - n));
+        if (w > 0) {
+            size_t len = (size_t)w;
+            if (len >= sizeof(line)) {
+                len = sizeof(line) - 1u;
+            }
+            (void)rt_write_all_fd(2, line, len);
+        }
+    }
+}
+
+AEGIR_RT_NORETURN void rt_exc_trap_uncaught(void) {
+    RtExcFrame frames[RT_EXC_MAX_FRAMES];
+    uint32_t n = rt_exc_nframes;
+    uint32_t total = rt_exc_total_frames;
+    if (n > RT_EXC_MAX_FRAMES) {
+        n = RT_EXC_MAX_FRAMES;
+    }
+    if (n > 0) {
+        memcpy(frames, rt_exc_frames, (size_t)n * sizeof(RtExcFrame));
+    }
+    (void)pthread_mutex_lock(&rt_io_mu);
+    fflush(stdout);
+    (void)rt_write_all_fd(
+        2, "runtime error[R0015]: uncaught exception\n",
+        sizeof("runtime error[R0015]: uncaught exception\n") - 1u);
+    rt_exc_write_frame_lines(frames, n, total);
+    (void)pthread_mutex_unlock(&rt_io_mu);
+    _Exit(101);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1893,6 +2011,11 @@ struct RtThread {
     bool started;
     bool is_task;
     bool done;
+    bool has_exc;
+    RtException exc;
+    RtExcFrame exc_frames[RT_EXC_MAX_FRAMES];
+    uint32_t exc_nframes;
+    uint32_t exc_total_frames;
     _Atomic bool cancel_requested;
     _Atomic int state; /* 0 pending, 1 running, 2 done, 3 cancelled */
     RtWaitNode *wait_tasks;
@@ -2200,9 +2323,12 @@ static void rt_task_yield_current(void) {
     rt_task_switch_to_sched(tk, rt_current_worker_ctx);
 }
 
+static void rt_thread_capture_exception(RtThread *t);
+
 static void rt_task_trampoline(void) {
     RtTask *tk = rt_current_task;
     tk->entry(tk->arg);
+    rt_thread_capture_exception(tk->handle);
     tk->finished = true;
     rt_task_finish_current(tk);
 }
@@ -2338,9 +2464,73 @@ static void *rt_task_worker_main(void *arg) {
     return NULL;
 }
 
+static void rt_thread_capture_exception(RtThread *t) {
+    RtException ex;
+    RtExcFrame frames[RT_EXC_MAX_FRAMES];
+    uint32_t n;
+    uint32_t total;
+    bool detached;
+    if (!rt_exception_pending) {
+        return;
+    }
+    ex = rt_exception;
+    n = rt_exc_nframes;
+    total = rt_exc_total_frames;
+    if (n > RT_EXC_MAX_FRAMES) {
+        n = RT_EXC_MAX_FRAMES;
+    }
+    if (n > 0) {
+        memcpy(frames, rt_exc_frames, (size_t)n * sizeof(RtExcFrame));
+    }
+    rt_exc_clear();
+    (void)pthread_mutex_lock(&t->mu);
+    t->exc = ex;
+    if (n > 0) {
+        memcpy(t->exc_frames, frames, (size_t)n * sizeof(RtExcFrame));
+    }
+    t->exc_nframes = n;
+    t->exc_total_frames = total;
+    t->has_exc = true;
+    detached = t->detached;
+    (void)pthread_mutex_unlock(&t->mu);
+    if (detached) {
+        rt_exc_set_frames(frames, n, total);
+        rt_exc_trap_uncaught();
+    }
+}
+
+static void rt_thread_take_exception(RtThread *t) {
+    RtException ex;
+    RtExcFrame frames[RT_EXC_MAX_FRAMES];
+    uint32_t n = 0;
+    uint32_t total = 0;
+    bool has = false;
+    (void)pthread_mutex_lock(&t->mu);
+    if (t->has_exc) {
+        ex = t->exc;
+        n = t->exc_nframes;
+        total = t->exc_total_frames;
+        if (n > RT_EXC_MAX_FRAMES) {
+            n = RT_EXC_MAX_FRAMES;
+        }
+        if (n > 0) {
+            memcpy(frames, t->exc_frames, (size_t)n * sizeof(RtExcFrame));
+        }
+        t->has_exc = false;
+        has = true;
+    }
+    (void)pthread_mutex_unlock(&t->mu);
+    if (has && !rt_exception_pending) {
+        rt_exception = ex;
+        rt_exception_pending = true;
+        rt_exc_set_frames(frames, n, total);
+    }
+}
+
 static void *rt_thread_main(void *p) {
     RtThread *t = (RtThread *)p;
     t->entry(t->arg);
+    rt_thread_capture_exception(t);
     (void)pthread_mutex_lock(&t->mu);
     t->done = true;
     pthread_cond_broadcast(&t->done_cv);
@@ -2553,6 +2743,7 @@ static void rt_thread_join_impl(RtThread *t, bool from_scope) {
             rt_trap_detail(RT_TRAP_R0000, "thread join failed");
         }
     }
+    rt_thread_take_exception(t);
 }
 
 void rt_thread_join(RtThread *t) {
@@ -2575,6 +2766,7 @@ void rt_thread_detach(RtThread *t) {
             rt_trap_detail(RT_TRAP_R0000, "thread detach failed");
         }
     }
+    rt_thread_take_exception(t);
 }
 
 bool rt_task_cancel(RtThread *t) {

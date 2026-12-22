@@ -181,19 +181,23 @@ i32 main() {
 ```
 
 * `trait Name[P...] [: Super+...] { type Item; Ret method(Self first, ...); ... }`
-  declares optional generic parameters, associated types (`type Item;`), and
-  signature-only methods; the first parameter is exactly by-value `Self`.
-  Supertraits (including generic supertraits `Super[Args]`) must be
-  implemented too (`E0363` if missing; wrong trait-argument counts are `E0421`;
-  cyclic supertraits are `E0367`). Trait names conflict with type names
-  (`E0302`).
+  declares optional generic parameters (for example
+  `trait From[E] { Self from(E value); }`), associated types (`type Item;`),
+  and signature-only methods. For a non-generic trait the first parameter is
+  exactly by-value `Self`; generic traits may use `Self` in return/parameter
+  positions (as in `From`, whose conversion methods are reached through `?`
+  conversion resolution). Supertraits (including generic supertraits
+  `Super[Args]`) must be implemented too (`E0363` if missing; wrong
+  trait-argument counts are `E0421`; cyclic supertraits are `E0367`). Trait
+  names conflict with type names (`E0302`).
 * `impl[P: Bound+...] Trait[Args] for Type { type Item = T; method bodies... }`
   supplies trait arguments, associated type bindings, and exactly the trait's
   methods with matching substituted signatures/bounds (`E0365`; missing/extra
   associations are `E0419`). Implementation targets plus trait argument
   patterns are coherent: overlapping/unifiable pairs are `E0364` at the second
-  implementation's trait name. A blanket implementation for a bare type
-  parameter is `E0366`.
+  implementation's trait name. Generic impl parameters are bound from the
+  impl target and trait arguments (used by `From[E]` conversion resolution). A
+  blanket implementation for a bare type parameter is `E0366`.
 * `Self::Item`, `T::Item` (for a bound generic parameter), and concrete
   `Base::Item` projections resolve statically through the unique applicable
   implementation binding (`E0420` if unknown/unbound/ambiguous). They may be
@@ -214,8 +218,9 @@ i32 main() {
   copy, move-only receivers move). There is no implicit borrow/dereference.
   Method calls are direct calls after monomorphization and are not allowed in
   contracts (`E0333`) or constants (`E0352`).
-* Remaining unsupported forms report `E0366`: trait objects/dynamic dispatch
-  and blanket implementations over bare type parameters. Operator overloading,
+* Remaining unsupported forms report `E0366`: trait objects/dynamic dispatch,
+  blanket implementations over bare type parameters, and negative impls for
+  traits other than the built-in `Send`/`Share` markers. Operator overloading,
   higher-order/curried HKT forms, and bounds on HKT constructor parameters do
   not exist (`E0422` for the HKT forms).
 
@@ -580,8 +585,10 @@ documented in [`docs/reference/stdlib/`](stdlib/index.md). See
 Diagnostics are `path:line:col: error[E####]: message` with a source line and
 caret; at most one per invocation. `--json` emits schema version 1 on stdout.
 Runtime traps print `runtime error[R####]: message` plus source-located
-`  at file:line:col in func` frames and exit 101 (an uncaught exception
-`R0015` reports after cleanup has unwound, with no frames). All codes/traps/warnings are
+`  at file:line:col in func` frames and exit 101; an uncaught exception
+`R0015` reports the structured throw-site frame snapshot captured at `throw`
+(preserved across join/await/scope propagation; capped at 32 with a
+`... N more frames` marker). All codes/traps/warnings are
 registered in [`spec/diagnostics.md`](../../spec/diagnostics.md) with fix
 examples in [errors.md](errors.md). Lint warnings `W0101`–`W0106`/`W0199`/`W0200` are
 emitted only by `lang lint`.
@@ -601,10 +608,13 @@ See [`spec/03-types.md`](../../spec/03-types.md) §03.2,
 
 These additions extend M5 without changing existing programs:
 
-* **Error propagation `?`:** `Result[T, E]` values can use postfix `?` inside
-  a function returning the exact same `Result[T, E]`. `Ok(v)` yields `v`;
-  `Err(e)` returns `Result[T, E]::Err(e)` early after `ensures` checks and
-  active destructor drops. Mismatches are `E0348`.
+* **Error propagation `?`:** postfix `?` works on `Result[T, E]`, `Option[T]`
+  (in `Option`-returning functions), and custom two-variant result-like enums
+  (variant 0 success, variant 1 error). Success unwraps; `Err`/`None` returns
+  early after `ensures` checks and active destructor drops. Differing error
+  types convert through the prelude `From[E]` trait (`impl From[S] for T`);
+  missing/ambiguous/invalid conversions are `E0409`, and success/return shape
+  mismatches are `E0348`.
 * **Destructors `drop`:** `drop Type { ... }` declares deterministic RAII for
   a non-generic struct; the implicit value parameter `self` is read as
   `self.field` (moving `self` is `E0349`). Destructors run in reverse
@@ -637,45 +647,55 @@ storage, restricted borrows/reference aliases, drop cleanup) and non-extern
 prototypes (generic and contract-bearing matching) are described under
 Globals and prototypes.
 
-## Error values, static function parameters, and exceptions
+## Error values, first-class functions, and exceptions
 
-* **Static `fn` parameters:** a generic function parameter may be declared
-  `fn(T1, ..., Tn) -> R`; for example, the prelude `option_map` has generic
-  parameters `T, U` and takes `(Option[T] value, fn(T) -> U f)`. The argument
-  is the bare name of a defined,
-  non-generic, non-extern, non-drop, non-prototype function whose signature
-  matches after type substitution (`E0370` otherwise). The parameter is
-  compile-time-resolved: calls through it lower to a direct call and each
-  distinct target creates a distinct monomorphized body, with a dummy `bool`
-  ABI slot and no Aegir runtime function values, closures, captures, or
-  allocation (separately, raw C callback function-pointer types are accepted
-  in FFI signatures/`@repr(c)` fields under `unchecked`, §11).
+* **Function values and lambdas:** `fn(T1, ..., Tn) -> R` is a first-class
+  Copy Send/Share value type (parameters, returns, locals, globals, struct
+  fields, enum payloads, generic arguments; no fixed arrays, `E0343`). A
+  concrete defined top-level function name (non-generic, non-extern,
+  non-export, non-drop, non-prototype) or a lambda
+  `fn(T1 p1, ...) -> R { block }` produces a value; other function namespace
+  entries are `E0410` and builtins `E0316`. Lambdas capture Copy outer locals
+  by value snapshot (scalars, `str`, Copy handles, nested function values;
+  aggregates/references/slices/pointers and block-scoped constants are
+  `E0411`) and may nest. Calling `f(args...)` when `f` is a local/parameter/
+  global of function type is an indirect call; arguments follow ordinary call
+  rules, type arguments on a value are `E0342`, and mismatched signatures are
+  `E0370`. Named function values and capture-free lambdas allocate nothing;
+  closures with captures allocate one tracked environment record at creation.
+  Function values are internal two-word `ag_fn` values and are not FFI-safe;
+  raw C callback `fn(...) -> ...` types in `extern "C"`/`@repr(c)`/local
+  callback positions remain the separate C callback surface (§11). See
+  [`spec/03-types.md`](../../spec/03-types.md) §03.22 and
+  [`spec/04-expressions.md`](../../spec/04-expressions.md) §04.3.
 * **Prelude combinators:** `Error` is a non-generic prelude enum
-  `Message(str) | Code(i64)`. The prelude also provides zero-allocation
-  generic helpers: `option_map`, `option_and_then`, `option_or_else`,
+  `Message(str) | Code(i64)`. The prelude also provides generic helpers
+  `option_map`, `option_and_then`, `option_or_else`,
   `option_unwrap_or_else`, `option_ok_or`, `option_ok_or_else`, `result_map`,
   `result_map_err`, `result_and_then`, `result_or_else`,
-  `result_unwrap_or_else`, `result_ok`, and `result_err`; callbacks run only on
-  the branch that needs them. See [`spec/stdlib.md`](../../spec/stdlib.md)
-  §18.2.
-* **Typed exceptions:** `throw expr;` requires an `Error` value and transfers
-  it to the innermost enclosing `try { ... } catch (e) { ... }` in the same
-  thread, binding `e: Error` for the catch block. Unwinding runs active
-  scoped `defer`s and destructors in reverse order (and `?`/returns in exited
-  functions behave normally); `ensures` clauses of thrown-out functions are
-  skipped. Cleanup bodies may not throw or call a `may_throw` function
-  (`E0357`/`E0369`), and a `throw` directly in a `defer` is `E0357`; `try` or
-  `throw` in a destructor is `E0369`. Traps `R0001`–`R0014` remain
-  process-aborting and are never caught. An exception that reaches `main` or a
-  spawned-thread entry without a catch traps `R0015` (exit 101) after cleanup;
-  exceptions never cross a `spawn` boundary. See
-  [`spec/03-types.md`](../../spec/03-types.md) §03.22 and
-  [`spec/05-statements.md`](../../spec/05-statements.md) §05.18.
+  `result_unwrap_or_else`, `result_ok`, and `result_err`; their callback
+  parameters are first-class `fn` values, so named functions and closures both
+  work, callbacks run only on the branch that needs them, and combinator
+  bodies allocate nothing. See [`spec/stdlib.md`](../../spec/stdlib.md) §18.2.
+* **Typed exceptions:** `throw expr;` requires an `Error` value and unwinds to
+  the innermost enclosing `try { ... } catch (e) { ... }`, binding `e: Error`
+  for the catch block. Unwinding runs active scoped `defer`s and destructors
+  in reverse order (`ensures` of thrown-out functions are skipped). Cleanup
+  bodies may not throw or call a `may_throw` function (`E0357`/`E0369`).
+  Spawned/async targets store an uncaught `Error` plus throw-site backtrace on
+  their handle; `join`/`await` re-raise it in the parent, and `scope` exit
+  joins tracked threads in spawn order and raises the first child exception
+  (an exception already unwinding from the scope body wins). Detached threads
+  trap `R0015` from the child. Traps `R0001`–`R0015` remain process-aborting
+  and are never caught. An exception uncaught at `main` traps `R0015`
+  (exit 101) after cleanup, printing the preserved structured throw-site frame
+  lines. See [`spec/03-types.md`](../../spec/03-types.md) §03.22,
+  [`spec/05-statements.md`](../../spec/05-statements.md) §05.18/§05.20, and
+  [`spec/08-errors.md`](../../spec/08-errors.md) §08.2.
 * **Known limitation:** expression temporaries already pushed onto the
   operand stack when a later call throws (for example a drop-managed argument)
   are discarded without their destructor; scoped locals, parameters, `defer`
-  blocks, and drops run. `?` on `Option`/custom errors, cross-thread
-  exception propagation, and runtime function values remain deferred.
+  blocks, and drops run.
 
 ## Float additions
 
@@ -742,12 +762,9 @@ work-stealing stackful M:N worker pool with `task_cancel`/`task_cancelled`/
 `collections::lockfree`, `@thread_local` globals with per-thread allocator
 builtins, and Send/Share marker impls/opt-out (`E0439`/`E0440`/`E0441`).
 
-Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, runtime function
-pointers/closures/lambdas, cross-thread exception propagation and structured
-backtraces, `?` on `Option`/custom error types, constraint-based error
-conversions, trait objects/dynamic dispatch, blanket trait implementations and
-higher-order/curried higher-kinded forms, non-Copy generic collections,
-printf-style string format macros, custom/non-C calling conventions
-(pointer/slice/string/callback FFI and ownership/allocator helpers are
-accepted under `unchecked`), forced preemption of pure-compute task loops,
-and distributed/remote concurrency surfaces.
+Still deferred: `i8`/`i16`/`u8`/`u16`, `usize`/`isize`, user-defined/generic
+exception types, trait objects/dynamic dispatch, blanket trait implementations
+and higher-order/curried higher-kinded forms, non-Copy generic collections,
+printf-style string format macros, custom/non-C calling conventions, forced
+preemption of pure-compute task loops, and distributed/remote concurrency
+surfaces.

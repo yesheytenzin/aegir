@@ -13,6 +13,8 @@ typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;
 _Static_assert(sizeof(ag_str) == 16u, "ag_str layout");
 typedef struct ag_slice { void *ptr; uint64_t len; } ag_slice;
 _Static_assert(sizeof(ag_slice) == 16u, "ag_slice layout");
+typedef struct ag_fn { void (*invoke)(void *env, const void *const *args, void *ret); void *env; } ag_fn;
+_Static_assert(sizeof(ag_fn) == 16u, "ag_fn layout");
 _Static_assert(AEGIR_RT_ABI_VERSION == 7u, "runtime ABI");
 typedef struct ag_slot_bool { bool v; } ag_slot_bool;
 typedef struct ag_slot_i32 { int32_t v; } ag_slot_i32;
@@ -55,6 +57,7 @@ typedef union ag_val {
     RtAtomic *atomic;
     RtThread *thread;
     RtBuf *buf;
+    ag_fn c_fn;
     ag_ty_14 a14;
 } ag_val;
 
@@ -229,6 +232,7 @@ static void ag_fn_19(void) {
 }
 
 int main(int argc, char **argv) {
+    rt_set_trap_report_frames(false);
     rt_set_program_args(argc, argv);
     (void)ag_strtab_0;
     (void)&ag_fn_0;
@@ -252,6 +256,6 @@ int main(int argc, char **argv) {
     (void)&ag_fn_18;
     (void)&ag_fn_19;
     int32_t ag_rc = ag_fn_0();
-    if (rt_exc_pending()) rt_trap(RT_TRAP_R0015);
+    if (rt_exc_pending()) rt_exc_trap_uncaught();
     return (int)((uint32_t)ag_rc & 0xFFu);
 }

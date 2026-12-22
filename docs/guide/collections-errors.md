@@ -52,9 +52,42 @@ warning `W0103`. Zero-allocation combinators cover mapping, chaining, recovery,
 and conversion: `option_map`, `option_and_then`, `option_or_else`,
 `option_unwrap_or_else`, `option_ok_or`, `option_ok_or_else`, `result_map`,
 `result_map_err`, `result_and_then`, `result_or_else`,
-`result_unwrap_or_else`, `result_ok`, and `result_err`. Their callback
-arguments are bare names of defined top-level functions (static `fn` parameters
-in generic functions); callbacks run only on the branch that needs them.
+`result_unwrap_or_else`, `result_ok`, and `result_err`. Their callbacks are
+first-class `fn` values: pass a named top-level function or a lambda/closure
+(`fn(i32 x) -> i32 { ... }`); closures capture Copy outer values by snapshot.
+Callbacks run only on the branch that needs them and combinator bodies allocate
+nothing.
+
+`?` unwraps `Result`/`Option` (and custom two-variant result-like enums) in a
+matching result-like function; differing error types convert through
+`impl From[Source] for Target` using the prelude `From[E]` trait:
+
+```agr
+enum Low { Code(i32) }
+enum High { Level(i32) }
+impl From[Low] for High {
+    High from(Low e) {
+        match (e) {
+            Low::Code(c) => { return High::Level(c + 100); }
+        }
+        return High::Level(0);
+    }
+}
+Option[i32] inc_opt(Option[i32] o) {
+    i32 v = o?;
+    return Option[i32]::Some(v + 1);
+}
+Result[i32, High] up(Result[i32, Low] r) {
+    i32 v = r?;
+    return Result[i32, High]::Ok(v + 5);
+}
+i32 main() {
+    print_i32(option_unwrap_or[i32](inc_opt(Option[i32]::Some(4)), 0)); print_nl(); // expect: 5
+    Result[i32, High] r = up(Result[i32, Low]::Ok(10));
+    print_bool(result_is_ok[i32, High](r)); print_nl(); // expect: true
+    return 0;
+}
+```
 
 ```agr
 import text::string;
@@ -82,9 +115,13 @@ For explicit unwinding to a lexical handler, the prelude also defines
 `enum Error { Message(str), Code(i64) }` with `throw expr;` and
 `try { ... } catch (e) { ... }`. Unwinding runs scoped `defer`s and destructors
 in reverse order; cleanup bodies cannot throw or call throwing functions.
-Exceptions stay within one thread and never cross `spawn`; an uncaught
-exception at `main` or a thread entry traps `R0014` after cleanup. Traps
-(`R0000`–`R0013`) remain uncatchable.
+Spawned and async tasks store an uncaught `Error` plus throw-site backtrace on
+their handle: `join`/`await` re-raise it in the parent, and `scope` exit joins
+tracked threads in spawn order and raises the first child exception. Detached
+threads trap `R0015` from the child when their exception is uncaught. An
+uncaught exception at `main` traps `R0015` after cleanup and prints the
+preserved structured throw-site frame lines. Traps (`R0000`–`R0015`) remain
+uncatchable.
 
 ```agr
 i32 main() {
@@ -105,8 +142,8 @@ i32 main() {
 `assert(cond)` traps `R0012` with `runtime error[R0012]: assertion failed` when
 false; `testing_expect_*` helpers build on it for tests. The common runtime
 failures are `R0010` (array/slot bounds), `R0011` (string bounds), `R0012`
-(assertion), `R0013` (allocation/size failure), and `R0014` (uncaught typed
-exception). Compile diagnostics are
+(assertion), `R0013` (allocation/size failure), `R0014` (null raw-pointer
+dereference/arithmetic), and `R0015` (uncaught typed exception). Compile diagnostics are
 listed in [`spec/diagnostics.md`](../../spec/diagnostics.md) with fix examples
 in [`docs/reference/errors.md`](../reference/errors.md).
 

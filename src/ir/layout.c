@@ -269,6 +269,10 @@ bool layout_type(const BcModule *mod, TypeId id, TypeLayout *out) {
         out->size = 0;
         out->align = 1;
         return true;
+    case TY_FN:
+        out->size = AEGIR_LAYOUT_PTR_SIZE * 2u;
+        out->align = AEGIR_LAYOUT_PTR_SIZE;
+        return true;
     case TY_ARRAY: {
         TypeLayout el;
         uint64_t total;
@@ -331,7 +335,8 @@ bool layout_validate_recursive_aggregates(const BcModule *mod,
         } else {
             TypeKind k = (TypeKind)td->kind;
             inhabited[i] = typekind_is_copy_value(k) ||
-                           k == TY_REF_SHARED || k == TY_REF_MUT;
+                           k == TY_REF_SHARED || k == TY_REF_MUT ||
+                           k == TY_FN;
         }
     }
     for (iter = 0; iter <= mod->ntypes && changed; iter++) {

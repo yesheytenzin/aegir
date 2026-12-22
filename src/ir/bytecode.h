@@ -228,8 +228,15 @@ typedef enum BcOp {
     BC_SELECT_RUN,
     BC_PUSH_FN,
     BC_CALL_INDIRECT,
+    BC_MAKE_CLOSURE,
+    BC_CALL_FN,
     BC_OP_COUNT
 } BcOp;
+
+#define BC_CLOSURE_IMM(type_id, ncap) \
+    ((((uint64_t)(uint32_t)(type_id)) << 32) | (uint32_t)(ncap))
+#define BC_CLOSURE_IMM_TYPE(imm) ((TypeId)((uint64_t)(imm) >> 32))
+#define BC_CLOSURE_IMM_NCAP(imm) ((uint32_t)((uint64_t)(imm) & UINT32_MAX))
 
 #define BC_GLOBAL_ATOMIC 1u /* sequentially consistent atomic scalar cell */
 #define BC_GLOBAL_STATIC 2u /* init_bits prefilled before runtime init */

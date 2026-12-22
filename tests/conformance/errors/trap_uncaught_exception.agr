@@ -3,6 +3,9 @@
 // expect: clean 4
 // expect-exit: 101
 // expect-stderr: runtime error[R0015]: uncaught exception
+// expect-trap-location: 13:5 f
+// expect-trap-location: 17:5 main
+// expect-trap-frames: 2
 struct Res { i32 id; }
 drop Res { print_str("clean "); print_i32(self.id); print_nl(); }
 void f() {

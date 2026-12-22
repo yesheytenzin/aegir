@@ -22,10 +22,20 @@ short-circuit operators `&&` and `||`:
   required, evaluate the right operand (§04.8). A trap or print in a skipped
   right operand does not occur.
 * **Function calls:** evaluate the argument expressions left-to-right to
-  values, then perform the call. For user functions, the evaluated argument
-  values are bound to the parameters left-to-right, then the body executes.
+  values, then perform the call. For a direct call to a user function, the
+  evaluated argument values are bound to the parameters left-to-right, then
+  the body executes. For an indirect call through a local/parameter/global
+  function value, the function value is read after argument evaluation (a
+  read of a Copy function value, which never moves it) and the call invokes
+  its target with the explicit arguments followed by the closure captures.
   For builtins, the argument values are computed left-to-right and then the
   builtin performs its single output action.
+* **Lambda expressions:** evaluating `fn(params) -> ret { block }` copies the
+  current values of its captured Copy variables (in first-occurrence order)
+  into an immutable closure environment and yields a function value. Creating
+  a capture-free lambda or a named function value has no allocation; a
+  closure with captures allocates one environment record. The body does not
+  execute until the function value is called.
 * **Assignment statement** (`x = e;`, §05.3): evaluate `e` to a value, then
   store it in `x`.
 * **Conditions:** evaluate the condition expression; then choose the branch
@@ -97,21 +107,40 @@ value and is Copy).
   literal (§01.7). No terminating NUL is added; embedded `\0` bytes are part
   of the value.
 * **Identifier expressions** produce the current value of the resolved local
-  variable or parameter. Top-level function names and builtin names are not
-  values (`E0316`). A non-Copy struct/enum variable used in a consuming value
-  context is **moved** (the expression yields its value and the binding becomes
-  moved, §07.1); a Copy variable is copied. Reading a moved variable is
-  `E0401`; reading a variable currently mutably borrowed is `E0402`. Struct
-  field access and borrows read without moving the base variable.
+  variable or parameter. The bare name of a concrete defined top-level
+  function (non-generic, non-extern, non-export, non-drop, non-prototype)
+  produces a Copy function value of its signature (`E0410` for function
+  namespace entries that cannot be values; builtin names are still `E0316`).
+  A non-Copy struct/enum variable used in a consuming value context is
+  **moved** (the expression yields its value and the binding becomes moved,
+  §07.1); a Copy variable is copied. Reading a moved variable is `E0401`;
+  reading a variable currently mutably borrowed is `E0402`. Struct field
+  access and borrows read without moving the base variable.
+* **Lambda expressions** `fn(type name, ...) -> type { block }` (§02.18,
+  §03.22) evaluate to a Copy function value; captures are copied at creation
+  as described in §04.1/§03.22. A lambda expression is not a compile-time
+  constant (`E0352`/`E0358` through the constant path).
 
 ## §04.3 Calls
 
-A call expression has the syntax `identifier ( [ expression { "," expression } ] )`.
-The callee is resolved statically in the function namespace (§03.6): a user
-function declared anywhere in the file, or one of the builtins. There
-are no indirect calls, function values, closures, or recursive syntax
-restrictions beyond the runtime call-depth limit.
+A call expression has the syntax `identifier [ type_args ] ( [ expression { "," expression } ] )`.
+The callee is resolved in order against the local/parameter/global value
+namespace and the function namespace (§03.6): a local, parameter, or module
+global whose type is a function value `fn(T...) -> R` is an **indirect call**
+through that value; otherwise the name resolves to a user function declared
+anywhere in the file or a builtin. An unknown callee reports `E0318`.
+Recursion and indirect calls follow the same runtime call-depth limit.
 
+* For an indirect call, the function value expression's parameter types are
+  the expected argument types and its return type is the expression result
+  type; the arguments are evaluated left-to-right like any call and an
+  incompatible argument count/type reports `E0305`/`E0306`. Supplying type
+  arguments to a function value is `E0342`. A function value's signature must
+  match when bound to a function-typed local/parameter/return/field/argument
+  (`E0370`); calling a non-function value in value position is `E0318` or a
+  normal type diagnostic. Indirect calls are conservatively treated as
+  potentially throwing for exception propagation because their target is only
+  known at runtime.
 * Arguments are checked against the callee's parameter types with no implicit
   conversion (§03.3). Argument count and types are fixed at compile time.
   Struct/enum arguments are passed by value, moving the argument value from a
@@ -561,10 +590,16 @@ reference can be formed in a well-typed program.
 
 `spawn f(args...)` produces a move-only `Thread` value; its argument
 evaluation order is left-to-right and a trap during argument evaluation
-prevents thread creation. The spawned function's execution is concurrent with
-the caller; observable interleaving of prints from different threads is not
-deterministic beyond per-call atomic writes, while joins, channel
+prevents thread creation. The target must name a top-level function (spawn
+does not accept a closure value); a `fn` typed parameter may receive a
+function value as an argument. The spawned function's execution is concurrent
+with the caller; observable interleaving of prints from different threads is
+not deterministic beyond per-call atomic writes, while joins, channel
 synchronization, and sequential-consistency atomics provide defined ordering.
+A child thread/task that ends with a pending typed exception stores it on its
+handle; `join`/`await` re-raise it in the parent (preserving the payload and
+throw-site backtrace), and scoped threads propagate the first child exception
+at scope exit (§05.18, §05.20).
 
 `async f(args...)` evaluates/checks arguments identically and returns a
 move-only `Thread` task handle scheduled on the M:N executor (§10.10).
@@ -648,24 +683,45 @@ before performing their operation:
 ## §04.19 Error propagation (`?`)
 
 `operand?` is a postfix expression (same precedence level as field access and
-indexing, left-to-right; `#`/`§02.4` updated with `postfix_expr`). Evaluation:
+indexing, left-to-right; `#`/`§02.4` updated with `postfix_expr`). The operand
+must have a result-like enum type: prelude `Result[T, E]`, prelude `Option[T]`,
+or a custom enum with exactly two variants where variant 0 is the success
+payload and variant 1 is the single error payload (prelude `Error` is
+excluded). The enclosing function must return a compatible result-like enum:
+`Option[T]` for an `Option` operand, or a non-`Option` result-like enum with
+the same success payload type `T` for a `Result`/custom operand. Evaluation:
 
-1. Evaluate `operand` once, left-to-right, yielding a `Result[T, E]` value
+1. Evaluate `operand` once, left-to-right, yielding the result-like enum value
    (a move if the operand is a local variable; borrow/move rules apply).
-2. If the enum tag is `Ok`, yield its payload `T` as the expression value.
-3. If the enum tag is `Err`, take the error payload `E`, construct
-   `Result[T, E]::Err(payload)` for the enclosing function's return type,
-   run the function's `ensures` clauses with that result, drop all active
+2. If the enum tag is the success variant (`Ok` for `Result`, `Some` for
+   `Option`, variant 0 for a custom result-like enum), yield its payload `T`
+   as the expression value.
+3. If the enum tag is the error variant (`Err`, `None`, or variant 1), take
+   the error payload `E` (if any). For an `Option` operand, construct the
+   enclosing return type's `None` (variant 0, no payload). For a
+   `Result`/custom operand: if the operand error type equals the enclosing
+   return error type, construct the return type's error variant (variant 1)
+   with that payload; if the error types differ, invoke the statically
+   resolved `From[E] for ReturnError` conversion method `from(payload)` once
+   to obtain the return error payload (the conversion is an ordinary
+   function call and may itself throw), then construct the return type's
+   error variant with the converted payload. Missing, ambiguous, or ill-formed
+   conversions are `E0409` at the `?` token. Then run the enclosing function's
+   `ensures` clauses with the constructed result, drop all active
    local/parameter destructors in reverse declaration order (innermost scope
    outward), and return the constructed value from the enclosing function.
 
-`?` is rejected with `E0348` (at the `?` token) when the operand is not
-`Result[T, E]`, the enclosing function does not return `Result[T, E]`, or the
-`T`/`E` types differ. `?` is not allowed in a contract clause (`E0333`). The
-VM, native backend, and reference interpreter execute this identical
-observable behavior: no hidden exceptions or hidden allocation, and `?` Err
-propagates only through explicit return/drop/ensures steps (typed `throw`/
-`try` exceptions are separate explicit syntax, §04.23).
+`?` is rejected with `E0348` (at the `?` token) when the operand is not a
+result-like enum, the enclosing function does not return a compatible
+result-like enum (including `Option` in a non-`Option` function or a
+non-`Option` operand in an `Option` function), or the success payload types
+differ. `E0409` reports failed error conversion. `?` is not allowed in a
+contract clause (`E0333`) or a `defer` body (`E0357`). The VM, native backend,
+and reference interpreter execute this identical observable behavior: no
+hidden exceptions or hidden allocation, and `?` error/None propagation
+proceeds only through the explicit `From` call (when needed), `ensures`, drop,
+and return steps (typed `throw`/`try` exceptions are separate explicit syntax,
+§04.23).
 
 ## §04.20 Bitwise and shift operators
 
@@ -1025,31 +1081,51 @@ method_call = "." , identifier , [ type_args ] ,
   indexing/range expressions evaluate base then indices before any trap;
   pointer dereference evaluates the pointer before any trap.
 
-### Error-value evaluation (static calls and exceptions)
+### Error-value evaluation (function values and exceptions)
 
-* **Static function arguments** (§03.22) are resolved at compile time: at a
-  call to a generic function with `fn` parameters, the bare-identifier static
-  argument expression is not evaluated at runtime and has no observable
-  effect, allocation, move, or trap. Ordinary arguments evaluate
-  left-to-right exactly as in §04.1 before the callee body starts; inside a
-  monomorphized instance a call through a static parameter is a direct call
-  with the target's ordinary evaluation/argument/return rules.
+* **Function values and lambdas.** Evaluating a named function identifier
+  yields a Copy function value `{invoke, env}` with a null environment and no
+  allocation. Evaluating a lambda expression copies each captured Copy value
+  into an immutable environment record (allocated only when the lambda has at
+  least one capture; tracked process-lifetime storage) in first-occurrence
+  capture order, then yields a function value whose target is the hidden
+  lambda function. Captures are snapshots: later changes to the outer binding
+  do not affect the closure. A capture-free lambda allocates nothing.
+* **Indirect calls.** `f(args...)` through a function value evaluates the
+  argument expressions left-to-right exactly as a direct call, reads the
+  function value (Copy; no move), and invokes its target with the explicit
+  argument values followed by the closure captures; the result is the
+  target's return value (or `void`). The target's ordinary argument/move/
+  borrow/return rules apply, and an indirect call is a potential exception
+  source: after it returns, pending-exception state is checked like a
+  `may_throw` direct call.
 * **`throw e;`** evaluates `e` once left-to-right to an `Error` value (moving
-  a variable operand), then transfers the value into the pending exception
-  state of the current thread. No other expression evaluation continues.
+  a variable operand), snapshots the active Aegir frame stack at the throw
+  point (innermost first, max 32 retained with true total), and transfers the
+  value and snapshot into the pending exception state of the current thread.
+  No other expression evaluation continues.
 * **Exception propagation on expressions/calls.** Every evaluating call to a
-  `may_throw` function is followed by a pending-exception check before its
-  result is used for `?`, operators, field/index access, constructors, or
-  assignment. If pending, all in-flight operand-stack values from the current
-  expression are discarded and scoped cleanup executes before the catch or
-  function unwind proceeds (§05.18, §07.9). Only already-scoped locals,
-  parameters, and `defer` entries are owned cleanup targets; a temporary
-  expression value not yet bound to a parameter or local is not retained
-  across the throw (normal programs bind any drop-managed temporary they need
-  to destroy directly into a local).
+  `may_throw` function (including an indirect call) and every `join`/`await`
+  that re-raises a stored child exception is followed by a pending-exception
+  check before its result is used for `?`, operators, field/index access,
+  constructors, or assignment. If pending, all in-flight operand-stack values
+  from the current expression are discarded and scoped cleanup executes before
+  the catch or function unwind proceeds (§05.18, §07.9). Only already-scoped
+  locals, parameters, and `defer` entries are owned cleanup targets; a
+  temporary expression value not yet bound to a parameter or local is not
+  retained across the throw (normal programs bind any drop-managed temporary
+  they need to destroy directly into a local).
+* **Thread/task boundaries.** A spawned or async target that ends with a
+  pending exception stores the payload and frame snapshot on its handle; the
+  child function does not trap. `join`/`await` re-raises the stored exception
+  in the caller after joining, preserving its payload and throw-site
+  backtrace; a `scope` exit joins tracked threads in spawn order and raises
+  the first stored exception. A detached thread's uncaught exception traps
+  `R0015` in that thread with its backtrace (§05.18, §05.20).
 * **Traps remain distinct.** Division by zero (`R0001`), overflow/shift
   (`R0002`), call depth (`R0003`), thread creation (`R0004`), VM extern
   (`R0005`), contracts (`R0006`–`R0009`), bounds/assert/allocation
   (`R0010`–`R0013`), null pointer dereference/arithmetic (`R0014`), and
   uncaught exception (`R0015`) abort immediately per §08.2 and are never caught by `try`. A `try` catches only explicit
-  `throw Error` values propagated from its body or callees.
+  `throw Error` values propagated from its body or callees (including
+  re-raised child-thread errors).

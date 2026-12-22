@@ -1,0 +1,21 @@
+// test: scoped spawned thread exceptions propagate at scope exit to enclosing catch
+// expect: body
+// expect: caught scope boom
+void worker_throw() {
+    throw Error::Message("scope boom");
+}
+i32 main() {
+    try {
+        scope {
+            Thread _t = spawn worker_throw();
+            print_str("body"); print_nl();
+        }
+        print_str("after-scope"); print_nl();
+    } catch (e) {
+        match (e) {
+            Error::Message(m) => { print_str("caught "); print_str(m); print_nl(); }
+            Error::Code(_c) => { print_str("code"); print_nl(); }
+        }
+    }
+    return 0;
+}

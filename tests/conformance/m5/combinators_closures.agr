@@ -1,0 +1,63 @@
+// test: all prelude combinator callbacks accept closures as well as static functions
+// expect: 5
+// expect: 4
+// expect: 9
+// expect: 11
+// expect: true
+// expect: true
+// expect: 3
+// expect: true
+// expect: 12
+// expect: 4
+// expect: -6
+// expect: 8
+// expect: 9
+i32 main() {
+    Option[i32] o1 = Option[i32]::Some(4);
+    Option[i32] m1 = option_map[i32, i32](o1, fn(i32 x) -> i32 { return x + 1; });
+    print_i32(option_unwrap_or[i32](m1, 0)); print_nl();
+    Option[i32] o2 = Option[i32]::Some(8);
+    Option[i32] m2 = option_and_then[i32, i32](o2, fn(i32 x) -> Option[i32] {
+        if (x > 0) { return Option[i32]::Some(x / 2); }
+        return Option[i32]::None;
+    });
+    print_i32(option_unwrap_or[i32](m2, 0)); print_nl();
+    Option[i32] o3 = Option[i32]::None;
+    Option[i32] m3 = option_or_else[i32](o3, fn() -> Option[i32] {
+        return Option[i32]::Some(9);
+    });
+    print_i32(option_unwrap_or[i32](m3, 0)); print_nl();
+    print_i32(option_unwrap_or_else[i32](Option[i32]::None,
+        fn() -> i32 { return 11; })); print_nl();
+    Result[i32, i64] r1 = option_ok_or[i32, i64](Option[i32]::Some(3), 7);
+    print_bool(result_is_ok[i32, i64](r1)); print_nl();
+    Result[i32, i64] r2 = option_ok_or_else[i32, i64](Option[i32]::None,
+        fn() -> i64 { return 5; });
+    print_bool(result_is_err[i32, i64](r2)); print_nl();
+    Result[i32, i64] r3 = Result[i32, i64]::Ok(2);
+    Result[i32, i64] m4 = result_map[i32, i32, i64](r3,
+        fn(i32 x) -> i32 { return x + 1; });
+    print_i32(result_unwrap_or[i32, i64](m4, 0)); print_nl();
+    Result[i32, i32] rerr = Result[i32, i32]::Err(7);
+    Result[i32, i64] m5 = result_map_err[i32, i32, i64](rerr,
+        fn(i32 e) -> i64 { return e as i64; });
+    print_bool(result_is_err[i32, i64](m5)); print_nl();
+    Result[i32, i64] r4 = Result[i32, i64]::Ok(6);
+    Result[i32, i64] m6 = result_and_then[i32, i32, i64](r4,
+        fn(i32 x) -> Result[i32, i64] { return Result[i32, i64]::Ok(x * 2); });
+    print_i32(result_unwrap_or[i32, i64](m6, 0)); print_nl();
+    Result[i32, i64] r5 = Result[i32, i64]::Err(3);
+    Result[i32, i64] m7 = result_or_else[i32, i64, i64](r5,
+        fn(i64 e) -> Result[i32, i64] {
+            return Result[i32, i64]::Ok((e as i32) + 1);
+        });
+    print_i32(result_unwrap_or[i32, i64](m7, 0)); print_nl();
+    Result[i32, i64] r6 = Result[i32, i64]::Err(6);
+    print_i32(result_unwrap_or_else[i32, i64](r6,
+        fn(i64 e) -> i32 { return 0 - (e as i32); })); print_nl();
+    Result[i32, i64] r7 = Result[i32, i64]::Ok(8);
+    print_i32(option_unwrap_or[i32](result_ok[i32, i64](r7), 0)); print_nl();
+    Result[i32, i64] r8 = Result[i32, i64]::Err(9);
+    print_i64(option_unwrap_or[i64](result_err[i32, i64](r8), 0)); print_nl();
+    return 0;
+}

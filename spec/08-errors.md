@@ -76,7 +76,7 @@ The first line's message text is exact:
 | `R0012` | `assertion failed` | `assert` or a stdlib test expectation evaluated false |
 | `R0013` | `allocation failed` | allocation/size/formatting failure (strings, interpolation, buffers, slices, collections) |
 | `R0014` | `null pointer dereference` | raw pointer load/store or pointer arithmetic on a null pointer |
-| `R0015` | `uncaught exception` | a `throw Error` value reaches `main` or a spawned-thread entry without a matching `try`/`catch` (§05.18) |
+| `R0015` | `uncaught exception` | a `throw Error` value reaches `main` or a thread entry without a matching `try`/`catch` after cross-thread join/await/scope propagation, or an uncaught exception occurs in a detached thread; the report is followed by the preserved throw-site backtrace frames (§05.18) |
 
 Exact first lines:
 
@@ -102,19 +102,31 @@ runtime error[R0000]: internal VM error
 
 All traps, including `R0014` and `R0015`, are process-aborting and uncatchable.
 Typed exceptions are ordinary `throw Error`/`try`/`catch` values handled in
-§05.18 and §03.22; an uncaught exception runs scoped cleanup before `R0015` is
-reported (with no active frames because unwinding completed) and exits 101.
+§05.18 and §03.22. A child thread/task stores its thrown `Error` and throw-site
+frame snapshot on its handle; `join`/`await` and scope exit re-raise it in the
+parent (first child exception in spawn order for scopes), where `try`/`catch`
+can handle it. An uncaught exception runs scoped cleanup before `R0015` is
+reported and exits 101; the report retains the structured frame snapshot
+captured at the original `throw` (across join/await/scope propagation) and
+prints those frames after the `runtime error[R0015]: uncaught exception` first
+line, subject to the same 32-frame cap and `... N more frames` marker. A
+detached thread's uncaught exception traps from that child thread with its
+throw-site frames.
 
 R0000 is the only trap whose message may carry an optional `: <detail>` suffix;
-the other messages MUST match exactly. A trap in any thread (main or spawned)
-uses this same process-wide behavior and exit code 101 (§10.4), reporting the
-trapping thread's Aegir frames when frame tracking is active. Traps do not
-print a diagnostic block with source line/caret; source location is carried by
-the frame lines. No value is returned to `main` on a trap; exit code is always
-101. VM bytecode carries a per-instruction source line/column table (version 9);
-the VM and reference interpreter always track equivalent frames. Native C
-emits `#line` directives and frame/location calls at `-O0` or with
-`--trap-frames`; optimized native builds without that flag omit frame lines
+the other messages MUST match exactly. A trap in any thread (main, spawned, or
+detached) uses this same process-wide behavior and exit code 101 (§10.4),
+reporting the trapping thread's or preserved throw-site Aegir frames when
+frame tracking is active. Traps do not print a diagnostic block with source
+line/caret; source location is carried by the frame lines. No value is returned
+to `main` on a trap; exit code is always 101. VM bytecode carries a
+per-instruction source line/column table (version 9); the VM and reference
+interpreter always track equivalent frames and exception snapshots. Native C
+emits `#line` directives and ordinary trap frame/location calls at `-O0` or
+with `--trap-frames`; additionally, modules containing `throw` track
+exception backtraces independently of those flags so `R0015` frame lines are
+identical in VM, reference, and optimized native execution. Optimized native
+builds without `--trap-frames` still omit frame lines for non-exception traps
 and print only the exact first line.
 
 ## §08.3 Compile-time diagnostic rendering

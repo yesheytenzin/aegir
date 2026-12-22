@@ -1187,7 +1187,6 @@ grammar_rules = []
 tests = ["tests/conformance/runtime/trap_call_depth.agr"]
 status = "accepted"
 
-
 [[feature]]
 id = "diag.E0330"
 summary = "Invalid extern declaration (ABI/type not C-compatible; handles, enums, void parameters, and non-FFI structs are rejected)"
@@ -1269,7 +1268,6 @@ grammar_rules = []
 tests = []
 status = "accepted"
 note = "Covered as a VM-vs-native capability test in tests/ffi/run-ffi-tests.sh (native calls the C symbol; VM traps R0005 exit 101)."
-
 
 # ---------------------------------------------------------------------------
 # M2: native backend, runtime, FFI, concurrency, optimizer, gates
@@ -1967,7 +1965,7 @@ status = "accepted"
 
 [[feature]]
 id = "errors.try_propagation"
-summary = "Result error propagation ?: operand must be Result[T,E] matching enclosing function return; Err returns early; Ok unwraps; type-checked and lowered for VM/native/reference parity"
+summary = "Result error propagation ?: Result operand matching enclosing Result return (or converting error types via From); Err returns early; Ok unwraps; type-checked and lowered for VM/native/reference parity"
 spec = ["03.18", "04.19", "07.1"]
 grammar_rules = ["postfix_expr"]
 tests = ["tests/conformance/errors/try_operator.agr", "tests/conformance/diagnostics/e0348_try_non_result.agr", "tests/conformance/diagnostics/e0348_try_return_mismatch.agr", "tests/conformance/diagnostics/e0348_try_void.agr"]
@@ -1975,30 +1973,30 @@ status = "accepted"
 
 [[feature]]
 id = "types.static_fn_parameters"
-summary = "Static function parameters fn(T...) -> R allowed only as generic function parameters; bound per call to defined non-generic function targets, erased to dummy bool ABI slots with direct calls, distinct monomorphized instances per target, zero runtime function values/closures/allocation (E0370)"
+summary = "Static function parameters and function types fn(T...) -> R, now first-class Copy values: bound per call to concrete function targets or lambdas/closures, direct and indirect calls, distinct monomorphized instances per target (E0370/E0410)"
 spec = ["03.22", "02.18", "06.4", "06.12"]
 grammar_rules = ["function_type"]
-tests = ["tests/conformance/m5/combinators.agr", "tests/conformance/diagnostics/e0370_fn_non_generic.agr", "tests/conformance/diagnostics/e0370_fn_not_function.agr", "tests/conformance/diagnostics/e0370_fn_signature.agr", "tests/conformance/diagnostics/e0370_fn_param_value.agr"]
+tests = ["tests/conformance/m5/combinators.agr", "tests/conformance/m5/function_values.agr", "tests/conformance/diagnostics/e0370_fn_not_function.agr", "tests/conformance/diagnostics/e0370_fn_signature.agr", "tests/conformance/diagnostics/e0370_fn_param_value.agr", "tests/conformance/diagnostics/e0370_fn_mismatch.agr"]
 status = "accepted"
-note = "Also covered by formatter round-trip, LSP hover/definition/completion, docs stdlib generation, tree-sitter corpus grammar/tree-sitter/test/corpus/errors_fn.txt, and unit/VM/native/reference parity tests."
+note = "Also covered by formatter round-trip, LSP hover/definition/completion, docs stdlib generation, tree-sitter corpus grammar/tree-sitter/test/corpus/errors_fn.txt, and unit/VM/native/reference parity tests; prelude combinators accept named functions and closures interchangeably."
 
 [[feature]]
 id = "types.prelude_combinators"
-summary = "Zero-allocation generic prelude Option/Result combinators over static fn parameters: option_map, option_and_then, option_or_else, option_unwrap_or_else, option_ok_or, option_ok_or_else, result_map, result_map_err, result_and_then, result_or_else, result_unwrap_or_else, result_ok, result_err"
+summary = "Generic prelude Option/Result combinators over function-value parameters: option_map, option_and_then, option_or_else, option_unwrap_or_else, option_ok_or, option_ok_or_else, result_map, result_map_err, result_and_then, result_or_else, result_unwrap_or_else, result_ok, result_err"
 spec = ["18.2", "03.22", "14.2"]
 grammar_rules = []
-tests = ["tests/conformance/m5/combinators.agr"]
+tests = ["tests/conformance/m5/combinators.agr", "tests/conformance/m5/combinators_closures.agr"]
 status = "accepted"
 note = "Semantics/move parity is covered by tests/conformance/m5/combinators.agr across VM/native/reference, generated prelude docs and doc examples by lang doc --check/lang test --docs, and formatter/LSP/corpus checks in tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, and tests/tools/check_corpus.py."
 
 [[feature]]
 id = "errors.exceptions"
-summary = "Typed catchable exceptions: prelude Error{Message(str),Code(i64)}, throw expr;, try { ... } catch (e) { ... }, cross-function propagation with pending-exception state, lexical cleanup ordering (drop/defer/return/?), cleanup may not throw, traps uncatchable, uncaught boundary trap R0015 (same thread only; no spawn propagation)"
+summary = "Typed catchable exceptions: prelude Error{Message(str),Code(i64)}, throw expr;, try { ... } catch (e) { ... }, cross-function and cross-thread propagation with pending-exception state and structured throw-site backtraces, lexical cleanup ordering (drop/defer/return/?), cleanup may not throw, traps uncatchable, uncaught boundary trap R0015"
 spec = ["03.22", "04.23", "05.17", "05.18", "02.18", "07.9", "08.2"]
 grammar_rules = ["throw_stmt", "try_stmt"]
 tests = ["tests/conformance/errors/throw_try.agr", "tests/conformance/errors/trap_uncaught_exception.agr", "tests/conformance/errors/trap_uncaught_exception_thread.agr", "tests/conformance/errors/throw_skips_ensures.agr", "tests/conformance/errors/trap_not_catchable.agr", "tests/conformance/errors/throw_try_thread.agr", "tests/conformance/errors/throw_return_in_try.agr", "tests/conformance/optimizer/throw_try_optimizer.agr"]
 status = "accepted"
-note = "Also covered by diagnostics E0357/E0369 tests, formatter round-trip, LSP hover/definition/completion, tree-sitter grammar/queries/corpus (grammar/tree-sitter/test/corpus/errors_fn.txt), grammar/tools corpus checks, and VM/native/reference parity."
+note = "Also covered by diagnostics E0357/E0369 tests, formatter round-trip, LSP hover/definition/completion, tree-sitter grammar/queries/corpus (grammar/tree-sitter/test/corpus/errors_fn.txt), grammar/tools corpus checks, and VM/native/reference parity; cross-thread join/await/scope propagation and structured R0015 backtraces are covered by errors.cross_thread_exceptions and errors.exception_backtraces."
 
 [[feature]]
 id = "memory.drop_raii"
@@ -2180,10 +2178,10 @@ note = "Payload mutex[T] handles use mutex_get/mutex_swap (concurrency.generic_p
 
 [[feature]]
 id = "diag.E0348"
-summary = "Invalid ? error propagation"
+summary = "Invalid ? error propagation (non-result-like operand/return, Option/non-Option return mismatch, success payload mismatch, void/non-result-like function)"
 spec = ["09.2", "03.18", "04.19"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0348_try_non_result.agr", "tests/conformance/diagnostics/e0348_try_return_mismatch.agr", "tests/conformance/diagnostics/e0348_try_void.agr"]
+tests = ["tests/conformance/diagnostics/e0348_try_non_result.agr", "tests/conformance/diagnostics/e0348_try_return_mismatch.agr", "tests/conformance/diagnostics/e0348_try_void.agr", "tests/conformance/diagnostics/e0348_try_option_return.agr", "tests/conformance/diagnostics/e0348_try_option_payload.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2209,7 +2207,6 @@ spec = ["09.2", "11.4"]
 grammar_rules = []
 tests = ["tests/conformance/diagnostics/e0351_repr_bad_field.agr", "tests/conformance/diagnostics/e0351_repr_array_field.agr", "tests/conformance/diagnostics/e0351_attr_enum.agr", "tests/conformance/diagnostics/e0351_recursive_repr_c.agr"]
 status = "accepted"
-
 
 [[feature]]
 id = "syntax.const_decl"
@@ -2266,10 +2263,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0370"
-summary = "Invalid function type parameter (fn type outside generic static fn/FFI callback contexts, wrapped fn type, bad signature/target, non-function argument, static fn parameter used as a value)"
-spec = ["09.2", "03.22", "06.4", "06.12"]
-grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0370_fn_non_generic.agr", "tests/conformance/diagnostics/e0370_fn_not_function.agr", "tests/conformance/diagnostics/e0370_fn_signature.agr", "tests/conformance/diagnostics/e0370_fn_param_value.agr", "tests/conformance/diagnostics/e0370_fn_ref.agr"]
+summary = "Invalid function type parameter or function value signature (void/ref/slice/pointer/Thread parameter or return type, wrapped FFI callback type, argument/initializer/assignment/return function-value signature mismatch, wrong callback argument kind)"
+spec = ["09.2", "03.22", "06.4", "06.12", "04.3"]
+grammar_rules = ["function_type"]
+tests = ["tests/conformance/diagnostics/e0370_fn_not_function.agr", "tests/conformance/diagnostics/e0370_fn_signature.agr", "tests/conformance/diagnostics/e0370_fn_param_value.agr", "tests/conformance/diagnostics/e0370_fn_mismatch.agr", "tests/conformance/diagnostics/e0370_fn_ref.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2298,7 +2295,6 @@ grammar_rules = ["function_decl"]
 tests = ["tests/conformance/m5/prototypes_basic.agr", "tests/conformance/diagnostics/e0204_prototype.agr", "tests/conformance/diagnostics/e0302_prototype_duplicate.agr", "tests/conformance/diagnostics/e0359_prototype_missing.agr", "tests/conformance/diagnostics/e0359_prototype_mismatch_return.agr", "tests/conformance/diagnostics/e0359_prototype_mismatch_params.agr", "tests/conformance/diagnostics/e0359_prototype_generic.agr", "tests/conformance/diagnostics/e0359_prototype_contract.agr", "tests/conformance/m5/prototypes_ext.agr", "tests/conformance/diagnostics/e0359_prototype_generic_mismatch.agr", "tests/conformance/diagnostics/e0359_prototype_generic_contract.agr"]
 status = "accepted"
 note = "Prototypes are signature-only and emit no bytecode; generic templates and contract-bearing prototype clauses are matched structurally with alpha-equivalence, and included in package interface descriptors. LSP hover/definition and formatter round-trip are covered by tests/lsp/run_lsp_tests.py and tests/tools/run_tool_tests.sh prototypes/extglob cases."
-
 
 [[feature]]
 id = "syntax.float_literals"
@@ -2449,7 +2445,7 @@ status = "accepted"
 
 [[feature]]
 id = "syntax.traits_impls"
-summary = "Top-level trait declarations (optional generic parameters, associated types, supertraits, signature-only Self methods), trait/inherent impl definitions with generic parameters/target types, and bound lists with trait arguments on generic parameters"
+summary = "Top-level trait declarations (optional generic parameters, associated types, supertraits, signature-only Self/generic-trait methods), trait/inherent impl definitions with generic parameters/target types/trait arguments, and bound lists with trait arguments on generic parameters"
 spec = ["02.17", "06.16", "03.22", "01.5"]
 grammar_rules = ["trait_decl", "impl_decl", "bound_list", "bound", "trait_item", "impl_item", "assoc_type_decl", "assoc_type_binding"]
 tests = ["tests/conformance/semantics/traits_basic.agr", "tests/conformance/semantics/trait_generic_bounds.agr", "tests/conformance/semantics/trait_move_dispatch.agr", "tests/conformance/semantics/associated_types.agr", "tests/conformance/semantics/generic_traits.agr", "tests/conformance/semantics/inherent_methods.agr"]
@@ -2465,12 +2461,12 @@ status = "accepted"
 
 [[feature]]
 id = "semantics.traits"
-summary = "Static-dispatch traits/interfaces: Self method declarations, impl conformance with coherence/overlap rejection, generic bounds (structs/enums/functions/impls/methods) and supertraits, generic implementations and methods, receiver by-value move/Copy rules, deterministic monomorphization/cache, no runtime metadata/vtables, and E0362-E0367/E0419-E0424 diagnostics"
+summary = "Static-dispatch traits/interfaces: Self method declarations, impl conformance with coherence/overlap rejection, generic bounds (structs/enums/functions/impls/methods) and supertraits, generic trait declarations/arguments and generic impls (including prelude From conversions), receiver by-value move/Copy rules, deterministic monomorphization/cache, no runtime metadata/vtables, and E0362-E0367/E0419-E0424 diagnostics"
 spec = ["03.22", "04.23", "06.16", "02.17", "07.1"]
 grammar_rules = []
 tests = ["tests/conformance/semantics/traits_basic.agr", "tests/conformance/semantics/trait_generic_bounds.agr", "tests/conformance/semantics/trait_move_dispatch.agr", "tests/conformance/optimizer/traits.agr"]
 status = "accepted"
-note = "Covered additionally by E0362-E0367 and E0419-E0424 diagnostic fixtures, formatter/LSP/tool tests, package interface/monomorphization tests, unit/reference/native parity runs, and the canonical spec-check budgets; remaining deferred constraints are narrowed in deferred.generic_constraints (trait objects/dynamic dispatch, blanket impls over bare type parameters, higher-order/curried HKT forms, operator overloading)."
+note = "Covered additionally by E0362-E0367 and E0419-E0424 diagnostic fixtures, formatter/LSP/tool tests, package interface/monomorphization tests, unit/reference/native parity runs, and the canonical spec-check budgets; generic trait declarations/arguments and generic impls including the prelude From[E] conversion trait are accepted, and remaining deferred constraints are narrowed in deferred.generic_constraints (trait objects/dynamic dispatch, blanket impls over bare type parameters, operator overloading/where clauses, higher-order/curried HKT forms)."
 
 [[feature]]
 id = "syntax.higher_kinded_generics"
@@ -2602,7 +2598,7 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0366"
-summary = "Unsupported trait or generic constraint form (trait objects/traits as types or constructors, blanket implementation over a bare type parameter, negative impls for non-Send/Share traits)"
+summary = "Unsupported trait or generic constraint form (trait objects/traits as types or constructors, blanket implementation over a bare type parameter, negative impls for non-Send/Share traits); generic traits/From, associated types, HKT constructor params, inherent methods accepted"
 spec = ["09.2", "03.22", "06.16", "02.17"]
 grammar_rules = []
 tests = ["tests/conformance/diagnostics/e0366_trait_as_type.agr", "tests/conformance/diagnostics/e0366_blanket_impl.agr", "tests/conformance/diagnostics/e0366_negative_impl_user_trait.agr"]
@@ -2670,14 +2666,72 @@ note = "Covered by cross-module privacy fixtures (helper modules live under test
 # ---------------------------------------------------------------------------
 
 [[feature]]
-id = "deferred.error_values"
-summary = "Remaining error-value extensions beyond typed throw/try/catch, static fn-parameter combinators, and Result ?: runtime function values/closures, cross-thread exception propagation/backtraces, ? on Option/custom errors, and constraint-based error conversion"
-spec = ["00.6"]
-grammar_rules = []
-tests = []
-status = "deferred"
-note = "Typed `throw Error`/`try`/`catch` exceptions (errors.exceptions, E0369/E0370/R0015), static `fn(T...) -> R` parameters (types.static_fn_parameters), the 13 zero-allocation Option/Result combinators (types.prelude_combinators), and `Result` `?` propagation (errors.try_propagation) are accepted. Remaining deferred extensions are runtime Aegir function values/closures/lambdas (raw C callback pointers are accepted in `ffi.callbacks`), exception propagation across spawn/thread boundaries or structured exception backtraces/context, `?` on Option/custom error types, and trait/constraint-based error conversion (`deferred.generic_constraints`)."
+id = "types.function_values"
+summary = "First-class Copy function values fn(T...) -> R: static top-level function references, lambda expressions fn(params) -> ret { block } with Copy-value captures, nested closures, passing/returning/storing in locals/globals/struct fields/enum payloads/generic arguments, indirect calls, and E0370/E0410/E0411 diagnostics"
+spec = ["03.22", "02.18", "04.3", "04.23", "07.4", "09.2"]
+grammar_rules = ["function_type", "lambda_expr"]
+tests = ["tests/conformance/m5/function_values.agr", "tests/conformance/m5/combinators_closures.agr", "tests/conformance/diagnostics/e0370_fn_mismatch.agr", "tests/conformance/diagnostics/e0410_extern_value.agr", "tests/conformance/diagnostics/e0410_generic_value.agr", "tests/conformance/diagnostics/e0411_capture_block_const.agr", "tests/conformance/diagnostics/e0411_capture_noncopy.agr"]
+status = "accepted"
+note = "Static capture-free function values are a two-pointer {invoke, env} value with no allocation; closures allocate only the captured Copy-value environment (tracked process-lifetime) when ncap > 0. VM, native C, and Python reference implement matching representation/calls; bytecode adds make_closure/call_fn, verifier/optimizer/analyzer validate and skip closure-bearing functions in scalar optimization passes; fmt/LSP/lint/corpus tests cover the syntax."
 
+[[feature]]
+id = "errors.try_option_custom"
+summary = "? propagation on Option[T] in Option-returning functions (None returns None) and on custom result-like enums (exactly two single-payload variants; variant 0 success, variant 1 error); payload/return mismatches are E0348"
+spec = ["03.18", "04.19"]
+grammar_rules = ["postfix_expr"]
+tests = ["tests/conformance/errors/try_option_custom.agr", "tests/conformance/diagnostics/e0348_try_option_return.agr", "tests/conformance/diagnostics/e0348_try_option_payload.agr"]
+status = "accepted"
+
+[[feature]]
+id = "errors.error_conversion"
+summary = "Static ? error conversion via prelude generic trait From[E] and impl From[SourceError] for TargetError; missing, ambiguous, or ill-formed conversions are E0409; generic From impls supported for result-like error types"
+spec = ["03.18", "03.22", "04.19", "06.16", "09.2"]
+grammar_rules = ["trait_decl", "impl_decl", "type_args", "generic_params"]
+tests = ["tests/conformance/errors/try_from_conversion.agr", "tests/conformance/semantics/generic_traits.agr", "tests/conformance/diagnostics/e0409_missing_conversion.agr", "tests/conformance/diagnostics/e0409_from_wrong_source.agr"]
+status = "accepted"
+note = "From is declared in stdlib/prelude.agr as pub trait From[E] { Self from(E value); }; conversions are resolved statically with coherence/overlap checks, no runtime metadata or dynamic dispatch."
+
+[[feature]]
+id = "errors.cross_thread_exceptions"
+summary = "Spawned-thread and async-task exceptions are stored on the thread handle at throw time and propagate deterministically when the parent joins/awaits or a thread scope exits (first exception in spawn order); detached threads with uncaught exceptions trap R0015 from the child thread; VM/reference/native parity"
+spec = ["05.18", "05.20", "08.2", "03.22"]
+grammar_rules = []
+tests = ["tests/conformance/errors/thread_exception_join.agr", "tests/conformance/errors/thread_exception_scope.agr", "tests/conformance/errors/trap_uncaught_exception_thread.agr", "tests/conformance/errors/trap_uncaught_exception_detached.agr", "tests/conformance/errors/throw_try_thread.agr"]
+status = "accepted"
+note = "A child exception preserves its throw-time Error payload and structured frame snapshot across join/await/scope; parent try/catch receives it as an ordinary Error value. Detached uncaught exceptions trap R0015 from the child with its frame lines."
+
+[[feature]]
+id = "errors.exception_backtraces"
+summary = "Structured exception context captured at throw time (innermost first, max 32 frames with true total) preserved through propagation and emitted as source-located frame lines followed by '... N more frames' after the R0015 first line; VM/native/reference parity including native optimized builds"
+spec = ["03.22", "05.18", "08.2", "09.3"]
+grammar_rules = []
+tests = ["tests/conformance/errors/trap_uncaught_exception.agr", "tests/conformance/errors/trap_uncaught_exception_thread.agr", "tests/conformance/errors/trap_uncaught_exception_backtrace.agr"]
+status = "accepted"
+note = "Native frame tracking for throw-bearing modules captures exception backtraces independently of --trap-frames; ordinary trap frame reporting remains gated as documented."
+
+[[feature]]
+id = "diag.E0409"
+summary = "Invalid error conversion (no From[S] for T impl, ambiguous conversion, prelude From trait unavailable or malformed, or conversion method signature does not convert S to T)"
+spec = ["09.2", "03.18", "03.22", "04.19", "06.16"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0409_missing_conversion.agr", "tests/conformance/diagnostics/e0409_from_wrong_source.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0410"
+summary = "Invalid function value (extern, exported, drop, prototype, or generic function/builtin used as a value instead of a concrete defined function)"
+spec = ["09.2", "03.22", "04.2"]
+grammar_rules = []
+tests = ["tests/conformance/diagnostics/e0410_extern_value.agr", "tests/conformance/diagnostics/e0410_generic_value.agr"]
+status = "accepted"
+
+[[feature]]
+id = "diag.E0411"
+summary = "Invalid lambda expression (capture of a block-scoped constant or of a non-Copy value such as an aggregate/reference/slice/pointer)"
+spec = ["09.2", "03.22", "04.2"]
+grammar_rules = ["lambda_expr"]
+tests = ["tests/conformance/diagnostics/e0411_capture_block_const.agr", "tests/conformance/diagnostics/e0411_capture_noncopy.agr"]
+status = "accepted"
 
 [[feature]]
 id = "deferred.generic_constraints"
@@ -2686,7 +2740,7 @@ spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "Associated types/projections (syntax.associated_types/semantics.associated_types, E0419/E0420), generic traits/trait arguments (semantics.generic_traits, E0421), practical higher-kinded constructor parameters F[_]/F[_,_]/F[T] (syntax.higher_kinded_generics/semantics.higher_kinded_generics, E0422), and inherent methods (semantics.inherent_methods, E0423/E0424) are accepted. Trait objects/dynamic dispatch and blanket implementations over bare type parameters remain rejected with E0366; higher-order/curried HKT forms, bounds on constructor parameters, and constructor-kind impl parameters remain rejected with E0422; operator overloading and where clauses are not accepted syntax."
+note = "Associated types/projections (syntax.associated_types/semantics.associated_types, E0419/E0420), generic traits/trait arguments and generic impls including prelude From[E] conversions (semantics.generic_traits, errors.error_conversion, E0421), practical higher-kinded constructor parameters F[_]/F[_,_]/F[T] (syntax.higher_kinded_generics/semantics.higher_kinded_generics, E0422), and inherent methods (semantics.inherent_methods, E0423/E0424) are accepted. Trait objects/dynamic dispatch and blanket implementations over bare type parameters remain rejected with E0366; higher-order/curried HKT forms, bounds on constructor parameters, and constructor-kind impl parameters remain rejected with E0422; operator overloading and where clauses are not accepted syntax."
 
 [[feature]]
 id = "packages.remote_sources"
@@ -2714,7 +2768,6 @@ grammar_rules = []
 tests = []
 status = "accepted"
 note = "Covered by manifest and dependency-manifest rejection tests in tests/security/run_security_tests.py (build, build_script, build-table, scripts, hooks, dependency build key, marker non-execution), tests/tools/run_pkg_cache_tests.py and run_pkg_phase3_tests.py; package commands only use explicit argv subprocesses for git/curl/gzip/openssl and --link for user-chosen FFI objects."
-
 
 [[feature]]
 id = "deferred.self_hosting"

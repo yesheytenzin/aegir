@@ -214,7 +214,6 @@ static bool is_aggregate_field_type(const BcModule *mod, TypeId id) {
     }
     return true;
 }
-
 static bool is_array_elem_type(const BcModule *mod, TypeId id) {
     TypeKind k = type_kind_of(mod, id);
     if (is_scalar_copy_id(id)) {
@@ -231,6 +230,27 @@ static bool type_valid_value(const BcModule *mod, TypeId id, bool allow_ref) {
     td = &mod->types[id];
     if (td->kind == (uint32_t)TY_VOID) {
         return false;
+    }
+    if (td->kind == (uint32_t)TY_FN) {
+        uint32_t j;
+        TypeKind rk;
+        if (!type_id_valid(mod, td->base) || td->nvariants != 0 ||
+            td->array_len != 0 ||
+            (td->nfields > 0 && td->field_types == NULL)) {
+            return false;
+        }
+        rk = type_kind_of(mod, td->base);
+        if (rk != TY_VOID && !type_valid_value(mod, td->base, false)) {
+            return false;
+        }
+        for (j = 0; j < td->nfields; j++) {
+            TypeKind pk = type_kind_of(mod, td->field_types[j]);
+            if (pk == TY_VOID || !type_valid_value(mod, td->field_types[j],
+                                                   false)) {
+                return false;
+            }
+        }
+        return true;
     }
     if (td->kind == (uint32_t)TY_REF_SHARED ||
         td->kind == (uint32_t)TY_REF_MUT) {
@@ -291,7 +311,8 @@ static bool type_valid_value(const BcModule *mod, TypeId id, bool allow_ref) {
            td->kind == (uint32_t)TY_BUF ||
            td->kind == (uint32_t)TY_STRUCT ||
            td->kind == (uint32_t)TY_ENUM ||
-           td->kind == (uint32_t)TY_ARRAY;
+           td->kind == (uint32_t)TY_ARRAY ||
+           td->kind == (uint32_t)TY_FN;
 }
 
 static TypeId find_ref_type(const BcModule *mod, TypeId base, bool is_mut) {
@@ -320,7 +341,7 @@ static bool validate_types(const BcModule *mod, const char **err) {
     }
     for (i = 0; i < mod->ntypes; i++) {
         const BcTypeDef *td = &mod->types[i];
-        if (td->kind > (uint32_t)TY_FN_PTR) {
+        if (td->kind > (uint32_t)TY_FN) {
             return vfail(err, "invalid type kind");
         }
         if (i < AEGIR_BUILTIN_TYPE_COUNT) {
@@ -449,6 +470,25 @@ static bool validate_types(const BcModule *mod, const char **err) {
                 if (!type_valid_value(mod, pt, true) ||
                     type_kind_of(mod, pt) == TY_VOID) {
                     return vfail(err, "invalid function pointer parameter type");
+                }
+            }
+        } else if (td->kind == (uint32_t)TY_FN) {
+            uint32_t j;
+            TypeKind rk;
+            if (td->array_len != 0 || td->nvariants != 0 ||
+                td->variants != NULL || !type_id_valid(mod, td->base) ||
+                td->nfields > AEGIR_MAX_PARAMS ||
+                (td->nfields > 0 && td->field_types == NULL)) {
+                return vfail(err, "invalid function type definition");
+            }
+            rk = type_kind_of(mod, td->base);
+            if (rk != TY_VOID && !type_valid_value(mod, td->base, false)) {
+                return vfail(err, "invalid function return type");
+            }
+            for (j = 0; j < td->nfields; j++) {
+                if (!type_valid_value(mod, td->field_types[j], false) ||
+                    type_kind_of(mod, td->field_types[j]) == TY_VOID) {
+                    return vfail(err, "invalid function parameter type");
                 }
             }
         } else {
@@ -929,6 +969,49 @@ static bool validate_function_shape(const BcModule *mod, uint32_t fi,
         case BC_SELECT_ARM:
             if (ins->operand > 3u || ins->imm != 0) {
                 return vfail(err, "invalid select arm");
+            }
+            break;
+        case BC_MAKE_CLOSURE: {
+            TypeId ft = BC_CLOSURE_IMM_TYPE(ins->imm);
+            uint32_t ncap = BC_CLOSURE_IMM_NCAP(ins->imm);
+            const BcTypeDef *ftd;
+            const BcFunction *callee;
+            uint32_t cj;
+            if (ins->operand >= mod->nfuncs || ft >= mod->ntypes) {
+                return vfail(err, "invalid closure creation");
+            }
+            ftd = &mod->types[ft];
+            callee = &mod->funcs[ins->operand];
+            if (ftd->kind != (uint32_t)TY_FN ||
+                (callee->flags & BC_FUNC_EXTERN) != 0 ||
+                ncap > AEGIR_MAX_PARAMS ||
+                ftd->nfields > AEGIR_MAX_PARAMS - ncap ||
+                callee->nparams != ftd->nfields + ncap ||
+                callee->ret_type != ftd->base ||
+                (callee->nparams > 0 && callee->local_types == NULL)) {
+                return vfail(err, "invalid closure creation");
+            }
+            for (cj = 0; cj < ftd->nfields; cj++) {
+                if (callee->local_types[cj] != ftd->field_types[cj]) {
+                    return vfail(err, "invalid closure target signature");
+                }
+            }
+            for (cj = 0; cj < ncap; cj++) {
+                TypeKind ck = type_kind_of(
+                    mod, callee->local_types[ftd->nfields + cj]);
+                if (ck == TY_VOID || ck == TY_REF_SHARED ||
+                    ck == TY_REF_MUT || ck == TY_SLICE_SHARED ||
+                    ck == TY_SLICE_MUT || ck == TY_PTR ||
+                    ck == TY_PTR_MUT || ck == TY_THREAD) {
+                    return vfail(err, "invalid closure capture type");
+                }
+            }
+            break;
+        }
+        case BC_CALL_FN:
+            if (ins->imm != 0 || ins->operand >= mod->ntypes ||
+                mod->types[ins->operand].kind != (uint32_t)TY_FN) {
+                return vfail(err, "invalid indirect call type");
             }
             break;
         case BC_CONTRACT_CHECK:
@@ -1734,6 +1817,44 @@ static bool verify_cfg(const BcModule *mod, const BcFunction *fn,
                         !verify_chan_payload(mod, chan_ty, &payload) ||
                         !v_pop_any(&v, &out_head, err)) {
                         (void)vfail(err, "select closed requires a channel");
+                        goto cleanup;
+                    }
+                }
+            } else if (op == BC_MAKE_CLOSURE) {
+                TypeId ft = BC_CLOSURE_IMM_TYPE(ins->imm);
+                uint32_t ncap = BC_CLOSURE_IMM_NCAP(ins->imm);
+                const BcTypeDef *ftd = &mod->types[ft];
+                const BcFunction *callee = &mod->funcs[ins->operand];
+                uint32_t ai;
+                for (ai = ncap; ai > 0; ai--) {
+                    if (!v_pop_expect(
+                            &v, &out_head,
+                            callee->local_types[ftd->nfields + ai - 1u],
+                            err)) {
+                        goto cleanup;
+                    }
+                }
+                if (!v_push(&v, &out_head, ft)) {
+                    (void)vfail(err, "verifier node overflow");
+                    goto cleanup;
+                }
+            } else if (op == BC_CALL_FN) {
+                const BcTypeDef *ftd = &mod->types[ins->operand];
+                uint32_t np = ftd->nfields;
+                uint32_t ai;
+                if (!v_pop_expect(&v, &out_head, (TypeId)ins->operand,
+                                  err)) {
+                    goto cleanup;
+                }
+                for (ai = np; ai > 0; ai--) {
+                    if (!v_pop_expect(&v, &out_head,
+                                      ftd->field_types[ai - 1u], err)) {
+                        goto cleanup;
+                    }
+                }
+                if (type_kind_of(mod, ftd->base) != TY_VOID) {
+                    if (!v_push(&v, &out_head, ftd->base)) {
+                        (void)vfail(err, "verifier node overflow");
                         goto cleanup;
                     }
                 }

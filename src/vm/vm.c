@@ -25,6 +25,7 @@ typedef struct Value Value;
 typedef struct Agg Agg;
 typedef struct VmBuf VmBuf;
 typedef struct VmSliceBuf VmSliceBuf;
+typedef struct VmClosure VmClosure;
 
 struct VmBuf {
     Value *items;
@@ -68,7 +69,14 @@ struct Value {
         RtThread *thread;
         VmBuf *vbuf;
         uint32_t fn_idx;
+        VmClosure *fn;
     } v;
+};
+
+struct VmClosure {
+    uint32_t func_idx;
+    uint32_t nenv;
+    Value *env;
 };
 
 struct Agg {
@@ -112,9 +120,7 @@ typedef struct VmState {
     VmBuf *bufs;
     VmSliceBuf *slices;
     Value *tls_vals;
-    bool exc_pending;
-    TypeId exc_type;
-    Value exc_value;
+    bool thread_entry;
 } VmState;
 
 const char *vm_trap_line(TrapCode trap) {
@@ -544,6 +550,14 @@ static Value make_buf(VmBuf *b) {
     memset(&out, 0, sizeof(out));
     out.type = TID_BUF;
     out.v.vbuf = b;
+    return out;
+}
+
+static Value make_closure(TypeId type, VmClosure *cl) {
+    Value out;
+    memset(&out, 0, sizeof(out));
+    out.type = type;
+    out.v.fn = cl;
     return out;
 }
 
@@ -2334,6 +2348,45 @@ static bool vm_enum_new(VmState *vm, const Frame *fr, uint32_t type_id,
     return vm_push(vm, make_agg((TypeId)type_id, agg), trap);
 }
 
+static void vm_exc_capture(VmState *vm) {
+    const BcModule *module = vm->mod;
+    RtExcFrame rf[RT_EXC_MAX_FRAMES];
+    uint32_t total = (uint32_t)vm->depth;
+    uint32_t n = 0;
+    uint32_t i;
+    for (i = 0; i < total && n < RT_EXC_MAX_FRAMES; i++) {
+        uint32_t fi = total - 1u - i;
+        Frame *f = &vm->frames[fi];
+        const BcFunction *bfn = NULL;
+        uint32_t show_pc = 0;
+        uint32_t flen = 0;
+        if (f->func_idx < module->nfuncs) {
+            bfn = &module->funcs[f->func_idx];
+        }
+        if (fi == total - 1u) {
+            show_pc = vm->cur_pc;
+        } else if (f->pc > 0u) {
+            show_pc = f->pc - 1u;
+        }
+        memset(&rf[n], 0, sizeof(rf[n]));
+        rf[n].file = vm->source_path;
+        if (bfn != NULL) {
+            flen = bfn->name_len;
+            if (flen > sizeof(rf[n].func) - 1u) {
+                flen = (uint32_t)(sizeof(rf[n].func) - 1u);
+            }
+            memcpy(rf[n].func, bfn->name, (size_t)flen);
+            rf[n].func_len = flen;
+            if (show_pc < bfn->code_len) {
+                rf[n].line = bfn->code[show_pc].line;
+                rf[n].col = bfn->code[show_pc].col;
+            }
+        }
+        n++;
+    }
+    rt_exc_set_frames(rf, n, total);
+}
+
 static VmResult vm_exec(VmState *vmp, bool require_i32);
 
 static bool vm_clone_value_head(VmState *vm, Agg **head, const Value *src,
@@ -2510,6 +2563,7 @@ static void vm_thread_entry(void *p) {
     vm->frames[0].locals = locals;
     vm->frames[0].local_count = fn->local_count;
     vm->depth = 1;
+    vm->thread_entry = true;
     r = vm_exec(vm, false);
     vm_cleanup(vm);
     free(vm);
@@ -3700,6 +3754,134 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
             }
             break;
         }
+        case BC_MAKE_CLOSURE: {
+            uint32_t target = ins.operand;
+            TypeId ft = BC_CLOSURE_IMM_TYPE(ins.imm);
+            uint32_t ncap = BC_CLOSURE_IMM_NCAP(ins.imm);
+            const BcFunction *callee;
+            const BcTypeDef *ftd;
+            VmClosure *cl;
+            uint32_t k;
+            if (target >= module->nfuncs || ft >= module->ntypes ||
+                (size_t)target >= (size_t)module->nfuncs) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            callee = &module->funcs[target];
+            ftd = vm_type(module, ft);
+            if ((callee->flags & BC_FUNC_EXTERN) != 0 || ftd == NULL ||
+                ftd->kind != (uint32_t)TY_FN ||
+                ncap > AEGIR_MAX_PARAMS ||
+                ftd->nfields + ncap != callee->nparams ||
+                callee->ret_type != ftd->base) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            cl = (VmClosure *)rt_box_alloc(sizeof(VmClosure));
+            cl->func_idx = target;
+            cl->nenv = ncap;
+            if (ncap > 0) {
+                cl->env = (Value *)rt_box_alloc((size_t)ncap * sizeof(Value));
+                for (k = ncap; k > 0; k--) {
+                    Value cv;
+                    if (!vm_pop_any(&vm, fr, &cv, &trap)) {
+                        goto finish;
+                    }
+                    if (cv.type != callee->local_types[ftd->nfields + k - 1u]) {
+                        trap = VM_TRAP_R0000;
+                        goto finish;
+                    }
+                    cl->env[k - 1u] = cv;
+                }
+            }
+            if (!vm_push(&vm, make_closure(ft, cl), &trap)) {
+                goto finish;
+            }
+            break;
+        }
+        case BC_CALL_FN: {
+            TypeId ft = (TypeId)ins.operand;
+            const BcTypeDef *ftd = vm_type(module, ft);
+            Value fv;
+            VmClosure *cl;
+            const BcFunction *callee;
+            uint32_t nargs;
+            uint32_t k;
+            size_t loc_count;
+            Value *locals = NULL;
+            Frame *nf;
+            if (ftd == NULL || ftd->kind != (uint32_t)TY_FN ||
+                ins.imm != 0 ||
+                !vm_pop_typed(&vm, fr, ft, &fv, &trap)) {
+                if (trap == VM_TRAP_NONE) {
+                    trap = VM_TRAP_R0000;
+                }
+                goto finish;
+            }
+            cl = fv.v.fn;
+            if (cl == NULL || cl->func_idx >= module->nfuncs) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            callee = &module->funcs[cl->func_idx];
+            nargs = ftd->nfields;
+            if ((callee->flags & BC_FUNC_EXTERN) != 0 ||
+                callee->nparams != nargs + cl->nenv ||
+                callee->ret_type != ftd->base ||
+                vm.sp < fr->base ||
+                (size_t)nargs > vm.sp - fr->base) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (vm.depth >= (size_t)VM_MAX_CALL_DEPTH) {
+                trap = VM_TRAP_R0003;
+                goto finish;
+            }
+            loc_count = (size_t)callee->local_count;
+            if (loc_count > 0) {
+                size_t bytes = 0;
+                if (callee->local_types == NULL ||
+                    util_mul_overflow(loc_count, sizeof(Value), &bytes)) {
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                locals = (Value *)calloc(1, bytes);
+                if (locals == NULL) {
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                for (k = 0; k < loc_count; k++) {
+                    locals[k].type = callee->local_types[k];
+                }
+            }
+            for (k = 0; k < nargs; k++) {
+                Value arg = vm.stack[vm.sp - (size_t)nargs + k];
+                if (arg.type != ftd->field_types[k]) {
+                    free(locals);
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                locals[k] = arg;
+            }
+            for (k = 0; k < cl->nenv; k++) {
+                Value ev = cl->env[k];
+                if (ev.type != callee->local_types[nargs + k]) {
+                    free(locals);
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                locals[nargs + k] = ev;
+            }
+            vm.sp -= (size_t)nargs;
+            nf = &vm.frames[vm.depth];
+            nf->func_idx = cl->func_idx;
+            nf->pc = 0;
+            nf->base = vm.sp;
+            nf->locals = locals;
+            nf->local_count = callee->local_count;
+            vm.depth++;
+            break;
+        }
         case BC_RETURN_VALUE:
         case BC_RETURN_VOID: {
             bool has_value = (op == BC_RETURN_VALUE);
@@ -3727,7 +3909,13 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
             free(locals);
             vm.depth--;
             if (vm.depth == 0) {
-                if (vm.exc_pending) {
+                if (rt_exc_pending()) {
+                    if (vm.thread_entry) {
+                        result.trapped = false;
+                        result.trap = VM_TRAP_NONE;
+                        result.exit_value = 0;
+                        goto finish;
+                    }
                     trap = VM_TRAP_R0015;
                     goto finish;
                 }
@@ -4279,17 +4467,35 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
             goto finish;
         case BC_THROW: {
             TypeId et = (TypeId)ins.operand;
+            Agg *agg;
             if (et >= module->ntypes || ins.imm != 0 ||
-                vm_kind(module, et) != TY_ENUM || vm.exc_pending) {
+                vm_kind(module, et) != TY_ENUM || rt_exc_pending()) {
                 trap = VM_TRAP_R0000;
                 goto finish;
             }
             if (!vm_pop_typed(&vm, fr, et, &val, &trap)) {
                 goto finish;
             }
-            vm.exc_pending = true;
-            vm.exc_type = et;
-            vm.exc_value = val;
+            agg = val.v.agg;
+            if (agg == NULL || agg->tag > 1u || agg->nfields < 1u) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            if (agg->tag == 0u) {
+                if (agg->fields[0].type != TID_STR) {
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                rt_exc_throw_str(0u, agg->fields[0].v.str.data,
+                                 agg->fields[0].v.str.len);
+            } else {
+                if (agg->fields[0].type != TID_I64) {
+                    trap = VM_TRAP_R0000;
+                    goto finish;
+                }
+                rt_exc_throw_i64(1u, agg->fields[0].v.i64);
+            }
+            vm_exc_capture(&vm);
             break;
         }
         case BC_EXC_CHECK:
@@ -4297,7 +4503,7 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                 trap = VM_TRAP_R0000;
                 goto finish;
             }
-            if (vm.exc_pending) {
+            if (rt_exc_pending()) {
                 vm.sp = fr->base;
                 fr->pc = ins.operand;
             }
@@ -4305,17 +4511,32 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
         case BC_EXC_TAKE: {
             uint32_t slot = ins.operand;
             TypeId et = (TypeId)ins.imm;
+            RtException ex;
+            Agg *agg;
+            Value ev;
             if (slot >= fr->local_count || fr->locals == NULL ||
                 et >= module->ntypes || vm_kind(module, et) != TY_ENUM ||
-                fr->locals[slot].type != et || !vm.exc_pending ||
-                vm.exc_type != et) {
+                fr->locals[slot].type != et || !rt_exc_pending()) {
                 trap = VM_TRAP_R0000;
                 goto finish;
             }
-            fr->locals[slot] = vm.exc_value;
-            vm.exc_pending = false;
-            vm.exc_type = TID_INVALID;
-            memset(&vm.exc_value, 0, sizeof(vm.exc_value));
+            ex = rt_exc_take();
+            if (ex.tag > 1u) {
+                trap = VM_TRAP_R0000;
+                goto finish;
+            }
+            agg = vm_alloc_agg(&vm, et, 1u, &trap);
+            if (agg == NULL) {
+                goto finish;
+            }
+            agg->tag = ex.tag;
+            if (ex.tag == 0u) {
+                agg->fields[0] = make_str(ex.str, ex.str_len);
+            } else {
+                agg->fields[0] = make_i64(ex.i64);
+            }
+            ev = make_agg(et, agg);
+            fr->locals[slot] = ev;
             break;
         }
         case BC_ZERO: {
@@ -4345,31 +4566,47 @@ finish:
         RtTrapFrame rf[RT_REPORT_MAX_FRAMES];
         size_t total = vm.depth;
         size_t nf = 0;
-        for (i = 0; i < total && nf < RT_REPORT_MAX_FRAMES; i++) {
-            size_t fi = total - 1u - i;
-            Frame *f = &vm.frames[fi];
-            const BcFunction *bfn = NULL;
-            uint32_t show_pc = 0;
-            if (f->func_idx < module->nfuncs) {
-                bfn = &module->funcs[f->func_idx];
+        if (trap == VM_TRAP_R0015) {
+            uint32_t n = rt_exc_nframes;
+            if (n > RT_REPORT_MAX_FRAMES) {
+                n = RT_REPORT_MAX_FRAMES;
             }
-            if (fi == total - 1u) {
-                show_pc = vm.cur_pc;
-            } else if (f->pc > 0u) {
-                show_pc = f->pc - 1u;
+            for (i = 0; i < n; i++) {
+                rf[i].file = rt_exc_frames[i].file;
+                rf[i].func = rt_exc_frames[i].func;
+                rf[i].func_len = rt_exc_frames[i].func_len;
+                rf[i].line = rt_exc_frames[i].line;
+                rf[i].col = rt_exc_frames[i].col;
             }
-            rf[nf].file = vm.source_path;
-            rf[nf].func = bfn != NULL ? (const char *)bfn->name : NULL;
-            rf[nf].func_len = bfn != NULL ? bfn->name_len : 0u;
-            rf[nf].line = 0u;
-            rf[nf].col = 0u;
-            if (bfn != NULL && show_pc < bfn->code_len) {
-                rf[nf].line = bfn->code[show_pc].line;
-                rf[nf].col = bfn->code[show_pc].col;
+            rt_emit_trap_report(vm_rt_trap(trap), NULL, rf, n,
+                                (size_t)rt_exc_total_frames);
+        } else {
+            for (i = 0; i < total && nf < RT_REPORT_MAX_FRAMES; i++) {
+                size_t fi = total - 1u - i;
+                Frame *f = &vm.frames[fi];
+                const BcFunction *bfn = NULL;
+                uint32_t show_pc = 0;
+                if (f->func_idx < module->nfuncs) {
+                    bfn = &module->funcs[f->func_idx];
+                }
+                if (fi == total - 1u) {
+                    show_pc = vm.cur_pc;
+                } else if (f->pc > 0u) {
+                    show_pc = f->pc - 1u;
+                }
+                rf[nf].file = vm.source_path;
+                rf[nf].func = bfn != NULL ? (const char *)bfn->name : NULL;
+                rf[nf].func_len = bfn != NULL ? bfn->name_len : 0u;
+                rf[nf].line = 0u;
+                rf[nf].col = 0u;
+                if (bfn != NULL && show_pc < bfn->code_len) {
+                    rf[nf].line = bfn->code[show_pc].line;
+                    rf[nf].col = bfn->code[show_pc].col;
+                }
+                nf++;
             }
-            nf++;
+            rt_emit_trap_report(vm_rt_trap(trap), NULL, rf, nf, total);
         }
-        rt_emit_trap_report(vm_rt_trap(trap), NULL, rf, nf, total);
     }
     if (trap != VM_TRAP_NONE) {
         result.trapped = true;

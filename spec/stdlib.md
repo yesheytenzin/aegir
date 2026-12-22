@@ -35,8 +35,12 @@ generated references; `tools/docs/check_stdlib_dag.py` checks edges.
 `Option[T]` = `None | Some(T)` and `Result[T, E]` = `Ok(T) | Err(E)` are
 generic move-only enums (nested payloads allowed). `Error` is the non-generic
 prelude enum `Message(str) | Code(i64)`; `throw Error` values propagate to
-`try`/`catch` (§03.22, §05.18). All helpers consume their argument (move) and
-are generic over `T`/`E`/`U`/`F`:
+`try`/`catch` (§03.22, §05.18). `From[E]` is the prelude generic conversion
+trait `pub trait From[E] { Self from(E value); }`; implementations
+`impl From[Source] for Target { Target from(Source e) { ... } }` let `?`
+convert differing error types statically (`E0409` when none/multiple/invalid;
+§03.18, §03.22). All helpers consume their argument (move) and are generic
+over `T`/`E`/`U`/`F`:
 
 * Predicates and fallback unwrap:
   `option_is_some[T](Option[T]) -> bool`, `option_is_none[T](Option[T]) -> bool`,
@@ -44,8 +48,11 @@ are generic over `T`/`E`/`U`/`F`:
   `result_is_ok[T, E](Result[T, E]) -> bool`,
   `result_is_err[T, E](Result[T, E]) -> bool`,
   `result_unwrap_or[T, E](Result[T, E], T) -> T`.
-* `Option` combinators (zero allocation; `fn` parameters are static function
-  parameters §03.22, so each call passes a defined top-level function name):
+* `Option` combinators (combinator bodies allocate nothing; `fn` parameters
+  are first-class function values §03.22, so each call may pass a defined
+  top-level function name or a lambda/closure; capture-free lambdas/named
+  functions allocate nothing while closures allocate only their captured
+  environment at creation):
   `option_map[T, U](Option[T], fn(T) -> U) -> Option[U]` applies `f` only to
   `Some` values; `option_and_then[T, U](Option[T], fn(T) -> Option[U]) ->
   Option[U]` chains another `Option`-returning step; `option_or_else[T]

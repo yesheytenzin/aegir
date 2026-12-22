@@ -1,9 +1,9 @@
-// test: ? requires enclosing function returning matching Result
+// test: ? requires enclosing function returning matching success type
 // expect-error: E0348
-Result[i32, str] f(i32 x) {
+Result[str, i32] f(i32 x) {
     Result[i32, i32] r = Result[i32, i32]::Ok(x);
-    i32 y = r?;
-    return Result[i32, str]::Ok(y);
+    str y = r?;
+    return Result[str, i32]::Ok("x");
 }
 i32 main() {
     return 0;

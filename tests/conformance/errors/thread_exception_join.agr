@@ -1,0 +1,33 @@
+// test: child thread and async task exceptions propagate deterministically through join and await
+// expect: start
+// expect: caught 42
+// expect: async 42
+// expect: done
+void worker_throw() {
+    throw Error::Code(42);
+}
+i32 main() {
+    print_str("start"); print_nl();
+    Thread t = spawn worker_throw();
+    try {
+        join(t);
+        print_str("never"); print_nl();
+    } catch (e) {
+        match (e) {
+            Error::Code(c) => { print_str("caught "); print_i64(c); print_nl(); }
+            Error::Message(_m) => { print_str("msg"); print_nl(); }
+        }
+    }
+    Thread t2 = async worker_throw();
+    try {
+        await(t2);
+        print_str("never2"); print_nl();
+    } catch (e) {
+        match (e) {
+            Error::Code(c) => { print_str("async "); print_i64(c); print_nl(); }
+            Error::Message(_m) => { print_str("msg"); print_nl(); }
+        }
+    }
+    print_str("done"); print_nl();
+    return 0;
+}

@@ -191,12 +191,13 @@ Normative rules: [`spec/ffi.md`](../../spec/ffi.md) §11.1–§11.4,
    `extern`/exported (`E0315`); parameter count is ≤255 (`E0205`); duplicate
    parameter names are `E0313`. Generic export/extern declarations are
    syntactically rejected (`E0202` on `[`). Empty parameter lists emit C
-   `(void)`. Exported and extern declarations with `fn(...)` type signatures
-   are accepted in FFI contexts; ordinary non-generic function parameters with
-   `fn(...)` remain `E0370` (static `fn` parameters are accepted only for
-   generic functions per §03.22). Local `fn(...)` pointer bindings are allowed
-   in function bodies and must be initialized from callback parameters, fields,
-   or function references inside `unchecked`.
+   `(void)`. Exported and extern declarations with raw C callback `fn(...)` type
+   signatures are accepted in FFI contexts; ordinary function parameters with
+   `fn(...)` are the first-class function value type (§03.22/§04.3), with
+   invalid parameter/return types or signature mismatches reporting `E0370`.
+   Local raw `fn(...)` pointer bindings are allowed in function bodies and must
+   be initialized from callback parameters, fields, or function references
+   inside `unchecked`.
 2. **Types and ABI mapping.** `void` is return-only (`E0330` for parameters);
    scalars map to `bool`/`int32_t`/`int64_t`/`uint32_t`/`uint64_t`/`float`/
    `double`; `str` maps to `ag_str { const uint8_t *ptr; uint32_t len; }`

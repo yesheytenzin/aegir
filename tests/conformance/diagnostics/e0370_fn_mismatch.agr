@@ -1,0 +1,7 @@
+// test: function value types must match exactly
+// expect-error: E0370
+i32 inc(i64 x) { return x as i32; }
+i32 main() {
+    fn(i32) -> i32 f = inc;
+    return f(1);
+}

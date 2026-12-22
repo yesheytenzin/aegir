@@ -15,14 +15,14 @@ authoritative and this file is defective. Terminal spellings are defined in
 
   | Context | Lookahead decision |
   |---|---|
-  | top-level item | `struct` starts `struct_decl`; `enum` starts `enum_decl`; `extern` starts `extern_decl`; `drop` starts `drop_decl`; `const` starts `const_decl`; `global` starts `global_decl`; `trait` starts `trait_decl`; `impl` starts `impl_decl`; `builtin_type`, `&`, `IDENT IDENT` or other type-start identifier shapes start `function_decl` (a body `{ ... }` or a prototype ending `;`); any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
+  | top-level item | `struct` starts `struct_decl`; `enum` starts `enum_decl`; `extern` starts `extern_decl`; `drop` starts `drop_decl`; `const` starts `const_decl`; `global` starts `global_decl`; `trait` starts `trait_decl`; `impl` starts `impl_decl`; `builtin_type`, `fn`, `&`, `IDENT IDENT`, or other type-start identifier shapes start `function_decl` (a body `{ ... }` or a prototype ending `;`); any other token is `E0201` (except the `E0204` malformed-declaration cases in §02.7) |
   | after function `)` | zero or more `requires`/`ensures` clauses (`contract_clause`) precede the body block or prototype `;` |
   | after while `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
   | after for `)` | zero or more `invariant`/`decreases` clauses (`loop_clause`) precede the body statement |
-  | block item | `const` starts `const_decl`; `defer` starts `defer_stmt`; `goto` starts `goto_stmt`; `IDENT ":"` starts a labeled statement: if the next token is `while`, `for`, `loop`, or `do` it attaches a `loop_label` to that loop (targetable by `break`/`continue`), otherwise it is a general label (`labeled_stmt`, targetable by `goto`); a builtin type keyword, a reference-type declaration shape `& [mut] TYPE IDENT "="`, a slice/pointer declaration shape `& [mut] [TYPE] IDENT "="` or `* [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `for`, `loop`, `do`, `match`, `unchecked`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
+  | block item | `const` starts `const_decl`; `defer` starts `defer_stmt`; `goto` starts `goto_stmt`; `IDENT ":"` starts a labeled statement: if the next token is `while`, `for`, `loop`, or `do` it attaches a `loop_label` to that loop (targetable by `break`/`continue`), otherwise it is a general label (`labeled_stmt`, targetable by `goto`); a builtin type keyword, `fn` (function type), a reference-type declaration shape `& [mut] TYPE IDENT "="`, a slice/pointer declaration shape `& [mut] [TYPE] IDENT "="` or `* [mut] TYPE IDENT "="`, or `IDENT IDENT` starts `local_decl`; `IDENT "="` or an `lvalue` followed by `=` starts `assign_stmt`; other `IDENT`/literal/`(`/unary starts `expr_stmt`; `{`, `if`, `while`, `for`, `loop`, `do`, `match`, `unchecked`, `return`, `break`, `continue`, `;` select their productions; anything else is `E0201` |
   | statement (non-block body of `if`/`else`/`while`/`for`/`loop`/`match` arm) | same as block item except declarations are not permitted: a local declaration or `struct`/`enum`/`trait`/`impl` declaration here is `E0204`; a `defer` statement here is `E0357` (defer is valid only as a direct block item) |
   | after `loop` / `do` keyword | `invariant`/`decreases` are rejected with `E0355` at the clause keyword (contracts are supported on `while` and `for` only); otherwise `loop` takes a `statement` and `do` requires a `block` followed by `while ( expression ) ;` |
-  | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; `match "("` is `match_expr`; other `IDENT` is an identifier expression; integer/float/string/bool literals and `(` select themselves |
+  | primary expression | `IDENT "("` is `call_expr`; `IDENT "::"` is `variant_expr`; `IDENT "{"` is `struct_lit`; `match "("` is `match_expr`; `fn "("` is `lambda_expr`; other `IDENT` is an identifier expression; integer/float/string/bool literals and `(` select themselves |
   | match arm pattern | `_` is the wildcard pattern; `true`/`false` are bool patterns; an integer literal or `-` integer literal is an integer pattern; `IDENT "::"` is an enum pattern; any other token is `E0201` |
   | unary expression | leading `-`, `!`, `~`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
   | postfix expression | an expression followed by `.` and an identifier is field access, or a method call when followed by `(` optionally after explicit type arguments (lookahead scans balanced `[...]` then `(`), `[` starts indexing or range slicing `[lo..hi]`, and `?` is error propagation, repeatedly |
@@ -32,9 +32,12 @@ authoritative and this file is defective. Terminal spellings are defined in
   | block item `defer` | `defer` starts `defer_stmt` (`defer statement`, §05.17); outside direct block-item position it is `E0357` |
   | labeled loop or statement | `IDENT ":"` immediately followed by `while`, `for`, `loop`, or `do` attaches a `loop_label` for `break`/`continue` (§05.8); followed by any other statement it is a general statement label (`labeled_stmt`, §05.18); a label directly before a declaration is `E0204` and one before `}`/`;`-less EOF is `E0201`/`E0202` |
 
-* Function calls are syntactically `IDENT "(" ... ")"` only; trait method
-  calls are the static `base.method[types](args)` form (§04.23). There are no
-  first-class function values or general callable expressions. Field access
+* Calls use `identifier (args...)` syntax: when the name resolves to a local,
+  parameter, or global of function type `fn(T...) -> R`, the call is an
+  indirect call through that first-class function value; otherwise it is a
+  direct function/builtin call (§04.3). Trait method calls are the static
+  `base.method[types](args)` form (§04.23). Lambda expressions
+  `fn(params) -> ret { block }` are primary expressions (§02.18). Field access
   `base.field`, method calls, indexing/range slicing `base[i]`/`base[lo..hi]`,
   and `?` are the postfix forms.
 * Enum construction is written `Enum::Variant` (zero payload) or
@@ -112,8 +115,13 @@ function_decl  = type , identifier , "(" , [ param_list ] , ")" ,
 contract_clause = ( "requires" | "ensures" ) , expression , ";" ;
 param_list     = param , { "," , param } ;
 param          = type , identifier ;
-type           = [ "&" , [ "mut" ] ] , ( builtin_type | identifier ) ,
-                 [ "[" , type , { "," , type } , "]" ] , [ "[" , int_literal , "]" ] ;
+type           = "&" , [ "mut" ] , "[" , type , "]"
+               | "*" , [ "mut" ] , ( builtin_type | identifier , [ type_args ] )
+               | [ "&" , [ "mut" ] ] ,
+                 ( ( ( builtin_type | identifier ) , [ type_args ] ,
+                     [ "[" , int_literal , "]" ] )
+                   | function_type ) ;
+function_type  = "fn" , "(" , [ type , { "," , type } ] , ")" , "->" , type ;
 builtin_type   = "void" | "bool" | "i32" | "i64" | "u32" | "u64"
                | "f32" | "f64" | "str" | "chan" | "mutex" | "atomic" ;
 trait_decl     = "trait" , identifier , [ generic_params ] ,
@@ -268,9 +276,11 @@ postfix_expr   = primary_expr , { method_call | "." , identifier
                    | "[" , expression , "]" | "?" } ;
 method_call    = "." , identifier , [ type_args ] ,
                  "(" , [ argument_list ] , ")" ;
-primary_expr   = int_literal | bool_literal | string_literal
-               | call_expr | variant_expr | struct_lit | spawn_expr
-               | match_expr | identifier | "(" , expression , ")" ;
+primary_expr   = int_literal | float_literal | bool_literal | string_literal
+               | array_literal | call_expr | variant_expr | struct_lit
+               | spawn_expr | match_expr | lambda_expr | identifier
+               | "(" , expression , ")" ;
+lambda_expr    = "fn" , "(" , [ param_list ] , ")" , "->" , type , block ;
 string_literal = '"' , { string_char | escape } , '"'
                | interpolated_string ;
 call_expr      = identifier , "(" , [ argument_list ] , ")" ;
@@ -341,6 +351,8 @@ The normative file `grammar/grammar.ebnf` contains exactly these productions:
 | `local_decl`, `if_stmt`, `loop_label`, `while_stmt`, `loop_clause`, `for_stmt`, `loop_stmt`, `do_stmt`, `match_stmt`, `match_arm`, `match_expr`, `match_expr_arm`, `pattern`, `defer_stmt`, `return_stmt`, `break_stmt`, `continue_stmt`, `assign_stmt`, `lvalue`, `compound_op`, `expr_stmt`, `empty_stmt` | §02.3, §02.10, §02.13, §02.14, §05, §13 |
 | `expression`, `or_expr`, `and_expr`, `equality_expr`, `relational_expr`, `bit_or_expr`, `bit_xor_expr`, `bit_and_expr`, `shift_expr`, `additive_expr`, `multiplicative_expr`, `cast_expr`, `unary_expr`, `postfix_expr`, `primary_expr`, `call_expr`, `variant_expr`, `spawn_expr`, `struct_lit`, `field_init`, `argument_list`, `method_call` | §02.4, §04, §10 |
 | `trait_decl`, `impl_decl`, `bound_list`, `bound`, `generic_params`, `generic_param`, `trait_item`, `impl_item`, `assoc_type_decl`, `assoc_type_binding`, `method_call` | §02.17, §03.22, §04.23, §06.16 |
+| `function_type`, `lambda_expr`, `throw_stmt`, `try_stmt` | §02.18, §03.22, §04.3, §05.18 |
+| `scope_stmt`, `select_stmt`, `select_arm` | §02.19, §05.20, §05.21, §10 |
 | `int_literal`, `float_literal`, `bool_literal`, `string_literal`, `interpolated_string`, `interpolation`, `format_spec`, `string_char`, `escape`, `identifier`, `letter`, `digit`, `whitespace`, `line_comment`, `block_comment` | §01, §02.14, §02.16 |
 
 ## §02.6 Parser limits
@@ -635,8 +647,8 @@ function_decl = type , identifier , [ generic_params ] , "(" ,
   inside a block, earlier block constants in the same or enclosing blocks
   (self-reference is a cycle; later block constants are not in scope). Calls,
   fields, indexing, arrays, structs/enums, constructors, borrows,
-  dereferences, `?`, `spawn`, and local/parameter references are rejected with
-  `E0352` at the offending construct (§04.21, §06.13).
+  dereferences, `?`, `spawn`, lambda expressions, and local/parameter references
+  are rejected with `E0352` at the offending construct (§04.21, §06.13).
 * The `const` section defines compile-time constants; mutable module globals
   use the separate `global NAME: Type = expr;` production (§06.14) and
   non-extern prototypes use `function_decl` with a trailing `;` (§06.15).
@@ -828,7 +840,7 @@ format_spec   = [ "<" | ">" | "^" ] , [ "+" | "-" ] , [ "0" ] ,
 The trait/constraint slices append ten productions without renaming or
 removing existing productions (`trait_decl`, `impl_decl`, `bound_list`,
 `method_call`, `bound`, `generic_param`, `trait_item`, `impl_item`,
-`assoc_type_decl`, `assoc_type_binding`; total **101** productions) and extend
+`assoc_type_decl`, `assoc_type_binding`; total **102** productions after the §02.18–§02.19 additions) and extend
 `generic_params`/`type`/`postfix_expr` in place:
 
 ```ebnf
@@ -903,33 +915,46 @@ method_call        = "." , identifier , [ type_args ] ,
   method conflicts `E0423`, and invalid inherent declarations/methods `E0424`
   with the spans in §03.22/§06.16.
 
-## §02.18 Error values grammar additions (static `fn` parameters and typed exceptions)
+## §02.18 Error values grammar additions (function types, lambdas, and typed exceptions)
 
-The error-values slice appends three productions without renaming or removing
-existing productions (the error-values slice brought the total to **92** productions):
+The error-values slice appends three productions (`function_type`,
+`throw_stmt`, `try_stmt`) and the error-values completion slice appends one
+more (`lambda_expr`), without renaming or removing existing productions
+(current total **102** productions):
 
 ```ebnf
-type          = [ "&" , [ "mut" ] ] ,
-                ( builtin_type | identifier , [ type_args ] | function_type ) ,
-                [ "[" , int_literal , "]" ] ;
 function_type = "fn" , "(" , [ type , { "," , type } ] , ")" , "->" , type ;
+lambda_expr   = "fn" , "(" , [ param_list ] , ")" , "->" , type , block ;
 throw_stmt    = "throw" , expression , ";" ;
 try_stmt      = "try" , block , "catch" , "(" , identifier , ")" , block ;
 ```
 
 * `fn` is a generalized type keyword token (not a `builtin_type`): a
-  `function_type` begins with `fn`, so `fn(...) -> T` is accepted wherever a
-  `type` is parsed. Sema accepts it as (a) a direct parameter of a generic
-  function template (static `fn` parameter, §03.22), or (b) a raw C
-  function-pointer type in `extern "C"`/exported signatures, `@repr(c)`
-  struct fields, and local declarations (§11.2–§11.4); callback invocation and
-  taking a function pointer require `unchecked` (`E0368`). Nested function
-  types, `&fn`, array `fn`, `Option[fn(...)]`, enum payloads, globals, and
-  ordinary non-generic function signature parameters/returns remain parsed and
-  diagnosed `E0370`. `->` is a single maximal-munch token (§01.8). The `type`
-  production keeps its existing optional reference prefix and array suffix
-  shape; a function type never consumes `[N]` array suffix or generic `[...]`
-  arguments.
+  `function_type` begins with `fn`, so `fn(T1, ..., Tn) -> R` is accepted
+  wherever a `type` is parsed (parameters, returns, locals, globals, struct
+  fields, enum payloads, generic arguments, and nested function types).
+  Function-type parameters/returns must be valid value types (parameters may
+  not be `void`, references, slices, raw pointers, or `Thread`; a non-`void`
+  return follows the same rule; invalid types report `E0370`). Fixed arrays of
+  function values are rejected by the array element rule (`E0343`). As a raw C
+  callback type in `extern "C"`/export signatures, `@repr(c)` fields, and local
+  declarations, an unwrapped `fn(...)` maps to a C function pointer and
+  callback invocation/references require `unchecked` (`E0368`); `&fn(...)` or
+  other wrapped callback uses are `E0370`. `->` is a single maximal-munch token
+  (§01.8). A function type does not consume a `[N]` array suffix or generic
+  `[...]` arguments.
+* `lambda_expr` is a primary expression `fn(type name, ...) -> type block`:
+  parameters use the ordinary `param_list` (`type identifier`), the return
+  type is required, and the body is an ordinary `block`. The lambda's type is
+  `fn(param_types...) -> return_type`. A lambda body is typechecked as a
+  separate function scope: `return` returns from the lambda, captures are
+  lexically resolved outer locals copied by value, and outer loop labels,
+  `break`/`continue` targets, and `goto` labels are not in scope. In block
+  item position a leading `fn` that forms a valid `local_decl` type shape
+  (`fn(...) -> T NAME = ...`) starts `local_decl`; otherwise `fn(` in
+  expression position starts `lambda_expr`. A lambda expression in a constant
+  initializer is rejected with the constant diagnostic (`E0352`, or
+  `E0358` for globals).
 * `throw_stmt` and `try_stmt` are ordinary `statement` forms selectable in
   every statement position (`if`/loop/match bodies, blocks, etc.) and are
   listed in `statement`. `throw` requires a following `expression` and `;`
@@ -937,22 +962,22 @@ try_stmt      = "try" , block , "catch" , "(" , identifier , ")" , block ;
   keyword `catch`, `(`, an identifier, `)`, and a `block` (`E0202` at the
   offending token otherwise); `catch` binds a fresh local of the prelude
   `Error` type in the catch block (§03.22, §05.18).
-* In block-item/statement lookahead, `fn` at block-item start parses as a
-  local declaration (`fn(...) -> ... name = init;`) and type resolution
-  accepts raw C function-pointer locals (callback references/invocations
-  require `unchecked`); in an unbraced control body it is a
-  declaration-not-allowed `E0204`. `throw` and
-  `try` are statements in all positions (they are not declarations and add no
-  new lookahead beyond their first keyword). A `fn` type parameter in a
-  generic signature does not change call syntax: `f[T](...)` arguments still
-  use the existing `call_expr` production; static function arguments are bare
-  identifiers, checked and lowered by sema (§03.22).
-* Reserved keywords `fn`, `throw`, `try`, and `catch` join §01.5 (47 total);
-  identifiers using them report `E0347` at the identifier position.
+* In block-item/statement lookahead, `fn` at block-item start is parsed as a
+  local declaration when followed by a valid type shape and identifier
+  (`fn(...) -> T name = init;`); a lambda expression as a statement is an
+  `expr_stmt`; in an unbraced control body a `local_decl` is a
+  declaration-not-allowed `E0204`. `throw` and `try` are statements in all
+  positions (they are not declarations and add no new lookahead beyond their
+  first keyword). Calls to function values use the existing `call_expr`
+  production `name(args...)`; sema resolves the callee and performs
+  indirect-call checking (§03.22, §04.3).
+* Reserved keywords `fn`, `throw`, `try`, and `catch` join §01.5 (51 total
+  with later slices); identifiers using them report `E0347` at the identifier
+  position.
 ## §02.19 Concurrency extension grammar additions
 
 `grammar/grammar.ebnf` adds three productions for the M6 concurrency
-extension (final total **101** productions, budget 101): `scope_stmt = "scope"
+extension (final total **102** productions, budget 102): `scope_stmt = "scope"
 block`, `select_stmt = "select" "{" { select_arm [ "," ] } "}"` with
 `select_arm = expression "=>" statement`, and `spawn_expr = ("spawn" |
 "async") identifier "(" [ argument_list ] ")"`.

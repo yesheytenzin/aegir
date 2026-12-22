@@ -40,6 +40,7 @@ declarations with the same name in the type namespace collide with `E0302`).
 | `&mut [T]` | unique mutable slice view | fat pointer `(ptr, len)` permitting element writes; same placement and borrow rules as `&[T]`; cannot be copied into a local (§03.22) |
 | `*T` | shared raw pointer | nullable Copy machine pointer to `T` (Copy scalar/`str`, or FFI structs/`void` in FFI contexts); creation/dereference/arithmetic require `unchecked`; allowed in locals/params/returns/fields/payloads; FFI-safe as `const T *` with `unchecked` (§11) |
 | `*mut T` | mutable raw pointer | nullable Copy machine pointer permitting writes through `*p = v`; same rules as `*T`; FFI-safe as `T *` with `unchecked` (§11) |
+| `fn(T1, ..., Tn) -> R` | first-class function value | Copy Send/Share callable value carrying a concrete function target and (for closures) an immutable captured Copy-value environment; parameters must be valid non-`void` value types (no reference, slice, raw pointer, or `Thread`; `fn` nests recursively), and `R` is `void` or a valid value type; defined top-level functions and lambdas produce values; called indirectly with `f(args...)`; not storable in fixed arrays (`E0343`) or usable as an FFI type (§03.22, §04.3) |
 | module `global` storage | explicitly synchronized scalar cell (§06.14) | `global NAME: Type = expr;` where `Type` is `bool`, `i32`, `i64`, `u32`, or `u64`; each access is a sequentially consistent atomic load/store; no address/borrow; flat cross-module value namespace |
 
 * All four integer types have two's-complement representation when stored and
@@ -1040,10 +1041,11 @@ signature pass after type declarations:
    structs containing any non-FFI field) `E0330` at the type token; duplicate
    parameter name `E0313`; more than 255 parameters `E0205` at parse time.
 5. `fn(...) -> ...` types are accepted in FFI signatures and `@repr(c)` fields
-   (and local declarations), with `void` parameters rejected (`E0330`); in
-   ordinary non-generic function signatures a `fn` parameter type remains
-   `E0370` (static `fn` parameters are accepted only for generic functions,
-   §03.22).
+   (and local declarations), with `void` parameters rejected (`E0330`) and
+   callback invocation/references gated by `unchecked`; in ordinary function
+   signatures, `fn(T...) -> R` is the first-class function value type
+   (§03.22/§04.3), with invalid parameter/return types or signature mismatches
+   reporting `E0370`.
 6. A call to an extern/export signature containing any pointer, reference,
    slice, `str`, or callback type requires a lexical `unchecked` block
    (`E0368` outside); value-only signatures remain callable from safe code.
@@ -1195,15 +1197,29 @@ The M4 builtin functions added in §03.2 have the following typing:
 ## §03.18 Production safety typing (`?`, `drop`, attributes, exports)
 
 * **Error propagation (`?`).** In expression position `operand?` requires
-  `operand` to have an instantiated `Result[T, E]` enum type (origin prelude
-  `Result` with exactly two type arguments and variants `Ok`, `Err` in that
-  order). The enclosing function's declared return type MUST be
-  `Result[T, E]` with the exact same `T` and `E` (no implicit conversion and no
-  `From` trait); otherwise `E0348` at the `?` token. The expression result type
-  is `T`. Evaluating `operand?` consumes/moves `operand` (moves apply the
-  `E0401`/`E0402` rules and clear any drop flag); `Ok(v)` yields `v`; `Err(e)`
-  constructs `Result[T, E]::Err(e)` and returns it from the enclosing function
-  after running any `ensures` clauses and destructor drops (§07.9, §04.19).
+  `operand` to have a result-like enum type: prelude `Result[T, E]`, prelude
+  `Option[T]`, or a custom enum with exactly two variants where variant 0 is
+  the success payload (one field) and variant 1 is the error payload (one
+  field); prelude `Error` is excluded. For an `Option[T]` operand the enclosing
+  function MUST return `Option[T]` with the same payload type; `None` returns
+  `None` from the enclosing function. For a `Result[T, E]` or custom
+  result-like operand the enclosing function MUST return a non-Option
+  result-like enum with the same success payload type; `Ok`/success unwraps.
+  If the error payload type differs from the enclosing return error type, the
+  compiler resolves a static `From[SourceError] for TargetError` conversion
+  from the prelude generic trait `From[E]` (§03.22, §06.16): exactly one
+  visible impl must match the return error type and operand error type (with
+  generic impl parameters bound), its instantiated `from` method must map
+  `SourceError` to `TargetError`, and any missing, ambiguous, or ill-formed
+  conversion is `E0409` at the `?` token. Success-type mismatch, an
+  Option/non-Option return mismatch, a non-result-like operand/return, or `?`
+  in a void function is `E0348` at the `?` token. The expression result type
+  is the success payload `T`. Evaluating `operand?` consumes/moves `operand`
+  (moves apply the `E0401`/`E0402` rules and clear any drop flag); success
+  yields the payload; error/None constructs the enclosing return enum's error
+  variant (converted via `From` when needed) and returns it after running
+  `ensures` clauses and destructor drops (§07.9, §04.19). `?` is rejected in
+  contract clauses (`E0333`) and deferred bodies (`E0357`).
 * **`drop` declarations.** Top-level `drop Type { ... }` resolves `Type` to a
   non-generic struct declaration and declares its destructor; the synthetic
   function has one parameter `self: Type` (accessed as `self.field`), return
@@ -1420,7 +1436,11 @@ methods, explicit implementations, and bounds (§06.16):
   visible (`E0365`/`E0371`). The target is validated by ordinary type rules
   (unknown types `E0303`, wrong generic arity `E0342`, reference type arguments
   `E0327`, bad arrays `E0343`, voids `E0319`), and every implementation type
-  parameter must occur in the target (`E0365` at the parameter name). A
+  parameter must occur in the target or trait arguments (`E0365` at the
+  parameter name); generic impls such as `impl[T] From[Option[T]] for Target`
+  bind parameters from the target or trait arguments, and an impl whose
+  parameter appears solely in a trait argument is reachable through `?`
+  conversion or a uniquely determined trait context. A
   blanket implementation whose target is a bare type parameter is rejected
   (`E0366` at the target); reference and array targets are permitted. All
   trait methods must be implemented exactly once with matching parameter count,
@@ -1504,13 +1524,20 @@ methods, explicit implementations, and bounds (§06.16):
   not accepted (`E0362` in the trait declaration; `E0365`/`E0424` mismatch in
   an implementation). Method arguments follow ordinary call argument and
   reference-reborrow rules.
-* **Supported vs unsupported forms.** Accepted: generic traits and trait
-  arguments, associated type declarations/bindings/projections, higher-kinded
-  type-constructor parameters of the practical subset above, inherent
-  methods, and static bounds. Explicitly rejected: traits used as value types
-  (trait objects/dynamic dispatch), blanket implementations whose target is a
-  bare type parameter, operator overloading, and the HKT limitations listed
-  above (trait objects/blankets remain `E0366`).
+* **Supported vs unsupported forms.** Accepted: generic trait declarations,
+  trait arguments, generic impls including the prelude conversion trait
+  `From[E]` (impl parameters may bind from the target and trait arguments, for
+  example `impl[T] From[Option[T]] for Target`), associated type
+  declarations/bindings/projections, higher-kinded type-constructor parameters
+  of the practical subset above, inherent methods, first-class function
+  values/lambdas/closures, and static bounds. Explicitly rejected: traits used
+  as value types (trait objects/dynamic dispatch), blanket implementations
+  whose target is a bare type parameter, operator overloading, negative impls
+  for traits other than `Send`/`Share`, and the HKT limitations listed above
+  (trait objects/blankets remain `E0366`). Method-call dispatch selects only
+  implementations whose parameters bind from the receiver target; an
+  implementation whose parameter appears solely in a trait argument is
+  reachable through `?` conversion or a uniquely determined trait context.
 * **Monomorphization/caching and artifacts.** Each implementation method is a
   template instantiated with the combined concrete arguments `(Self, impl
   type args..., method type args...)` and cached by `(template, arguments)`
@@ -1672,58 +1699,87 @@ restriction, and `E0368` operation or FFI call/invocation outside `unchecked`. R
 `R0002` (pointer arithmetic offset overflow), and `R0014` (null raw pointer
 dereference/arithmetic).
 
-### Static function parameters and typed exceptions
+### Function values, typed exceptions, and error conversion
 
-#### Static function parameters (`fn`)
+#### First-class function values, lambdas, and closures
 
-A generic function may declare **static function parameters** whose type is
-`fn(T1, ..., Tn) -> R` (§02.18). Static `fn` parameters are compile-time
-specialization coordinates resolved at each call site. Separately, FFI
-signatures and `@repr(c)` fields accept raw C function-pointer types
-`fn(T1, ..., Tn) -> R` mapped to C `R (*)(...)` pointers with `unchecked`
-callback invocation (§11.2–§11.4); there are still no language closures,
-captures, lambdas, or first-class Aegir callables.
+A `fn(T1, ..., Tn) -> R` type (§02.18) is a first-class Copy value type
+(§03.2). Function values may be stored in locals, parameters, returns, module
+globals, struct fields, enum payloads, and generic type arguments, and passed
+to or returned from functions and prelude combinators.
 
-* **Declaration rules.** As a static specialization parameter, a `fn` type is
-  permitted only as the entire declared type of a parameter of a generic
-  function template (`ntype_params >= 1`). In ordinary non-generic function
-  signatures, a `fn` parameter/return is `E0370` at the first token. FFI
-  function-pointer types in `extern "C"`/exported signatures, `@repr(c)`
-  fields, and local declarations are the raw C callback surface of §11.2 and
-  §11.4; other placements (enum payload, array element, reference base,
-  generic type argument, nested inside a static `fn`) remain `E0370`. At most
-  `AEGIR_MAX_GENERIC_PARAMS` (8) static function parameters are accepted per
-  function (`E0370`); duplicate parameter names remain `E0313`.
-* **Call-site binding.** For a call to a generic template, each static
-  function parameter consumes the corresponding positional call argument in
-  source order. That argument MUST be a bare identifier naming a defined,
-  non-generic, non-extern, non-drop, non-template function (not a prototype,
-  builtin, local, expression, or `Group`) and its resolved parameter and
-  return types MUST exactly match the instantiated `fn` signature after type
-  substitution (`E0370` at that argument identifier; unknown function name is
-  `E0370` here rather than `E0318`). The argument is not evaluated and no
-  callable value exists at runtime; lowering passes a dummy `bool` argument
-  for ABI uniformity that the callee never reads.
-* **Instantiation identity.** A generic instance is cached by the tuple
-  `(template, resolved type arguments, resolved static function targets)`.
-  Two calls with the same type arguments and different functions instantiate
-  distinct monomorphized bodies; calls with identical tuples share one body.
-  The static target is stored in the instance's parameter metadata and its
-  function index is not part of source syntax.
-* **Calls inside the instance.** Inside an instantiated body, calling the
-  static parameter name `f(args)` typechecks and lowers as a direct call to
-  the bound function's concrete instance (ordinary `BC_CALL`); the parameter
-  name is not a local variable and is not in lexical scope: using it outside
-  a call position is `E0370` at the identifier. No indirect call opcode,
-  closure environment, or allocation is generated; static target calls obey
-  the target's ordinary argument, move, borrow, Send, and exception rules.
-* **Zero-allocation combinators.** The prelude defines generic Option/Result
-  combinators over these static parameters (`option_map`, `option_and_then`,
-  `option_or_else`, `option_unwrap_or_else`, `option_ok_or`,
-  `option_ok_or_else`, `result_map`, `result_map_err`, `result_and_then`,
-  `result_or_else`, `result_unwrap_or_else`, `result_ok`, `result_err`;
-  §18.2). Each is ordinary Aegir source compiled and monomorphized like user
-  code; their payload moves follow ordinary move rules.
+* **Function type validity.** Parameters of a function type must be non-`void`
+  value types: Copy scalars/`str`, handles, aggregates, or nested function
+  types; reference, slice, raw-pointer, and `Thread` parameter types are
+  rejected (`E0370`). The return type is `void` or any valid value type
+  (`E0370` otherwise). Fixed arrays of function values remain rejected by the
+  ordinary array element rule (`E0343`). Function values are Copy, Send, and
+  Share; copying copies the target and closure environment reference without
+  allocating, and an immutable closure environment may be shared across
+  threads. Function values are not FFI-safe; raw C callback function-pointer
+  types `fn(...) -> ...` in `extern "C"`/export signatures, `@repr(c)` fields,
+  and local declarations remain the separate C callback surface (§11.2–§11.4).
+* **Named function values.** Evaluating the bare name of a concrete defined
+  top-level function that is non-generic, non-extern, non-export, non-drop,
+  and not a prototype produces a function value with that function's signature.
+  `extern`, exported, `drop`, prototype, and generic/template functions cannot
+  be used as values (`E0410`); builtin names remain `E0316`. Function values
+  are Copy: assigning or passing a named function value creates no allocation.
+* **Lambdas.** `fn(T1 p1, ..., Tn pn) -> R { block }` (ordinary `type name`
+  parameter order, matching function declarations) evaluates to a function
+  value of type `fn(T1, ..., Tn) -> R`. Parameter
+  types and the required return type follow the function-type validity rules
+  (`E0370`, duplicate parameter names `E0313`); the body is typechecked as a
+  separate function body, with parameters in scope, `return` returning from
+  the lambda, and loops/labels/`goto` labels fresh to that body. A lambda is
+  not a compile-time constant expression (constant initializers report
+  `E0352`/`E0358` through the constant path).
+* **Captures.** Free local variables referenced in a lambda body are captured
+  by value when the lambda expression is evaluated. Capture types must be
+  Copy value types: `bool`, integer, `f32`/`f64`, `str`, Copy handles
+  (`chan`/`mutex`/`atomic`/`buf`), or a nested function value; aggregates
+  (struct/enum), references, slices, raw pointers, fixed arrays, and
+  block-scoped constants cannot be captured (`E0411` at the captured
+  identifier for the first two; block constants report `E0411`). Module
+  constants and module globals referenced in the body are not captures; they
+  are resolved at call time. Capturing snapshots the value at creation, so
+  later writes to the outer local do not change the closure's environment.
+  Captures are deduplicated and ordered by first occurrence in the lambda
+  body traversal; the hidden lambda function takes the explicit parameters
+  followed by one capture parameter per captured variable.
+* **Indirect calls.** `f(args...)` where `f` resolves to a local, parameter,
+  or global of function type is an indirect call: the argument expressions are
+  evaluated left-to-right and checked against `f`'s parameter types (`E0305`/
+  `E0306`), the call uses `f`'s return type, and the target function receives
+  the explicit arguments followed by the closure captures. Type arguments on
+  a function value are `E0342`. Assigning, initializing, returning, or passing
+  a function value with a different signature is `E0370`; calling a name that
+  is not a function value/function is resolved by the ordinary call rules
+  (`E0318` for unknown functions). Static top-level function calls and
+  indirect calls follow the same argument evaluation, move, borrow, Send, and
+  exception-propagation rules; an indirect call can throw because its target
+  is only known at runtime (conservative `may_throw`). FFI callback invocation
+  remains `unchecked`-gated per §11.
+* **Representation and cost.** A function value is a two-word
+  `{invoke, env}` value (`ag_fn` in generated C); a named function value has a
+  null environment and allocates nothing. A closure allocates one small
+  immutable environment record only when it has one or more captures (via the
+  runtime's tracked box allocation, reclaimed at process exit); capture-free
+  lambdas allocate nothing. Bytecode v9 appends `make_closure` and `call_fn`;
+  the verifier validates targets, signatures, capture types, and stack types,
+  and the VM/native/reference engines share these semantics. Scalar optimizer
+  passes conservatively skip functions containing closure or exception
+  opcodes.
+* **Prelude combinators.** The 13 prelude Option/Result combinators
+  (`option_map`, `option_and_then`, `option_or_else`,
+  `option_unwrap_or_else`, `option_ok_or`, `option_ok_or_else`, `result_map`,
+  `result_map_err`, `result_and_then`, `result_or_else`,
+  `result_unwrap_or_else`, `result_ok`, `result_err`; §18.2) are ordinary
+  generic source functions whose callback parameters have function-value
+  types. They accept named top-level functions and lambdas/closures
+  interchangeably; combinator bodies allocate nothing, callback capture
+  environments are allocated only when the closure is created, and input
+  payload moves/short-circuit rules follow ordinary `match` semantics.
 
 #### Typed catchable exceptions (`Error`, `throw`, `try`/`catch`)
 
@@ -1764,3 +1820,31 @@ situations that unwind to an enclosing lexical `try`:
   scoped and become invalid as their scopes unwind (no dangling reference can
   reach catch), while references borrowed from outer scopes remain valid in
   catch if their target scope survives.
+* **Cross-thread propagation.** Each OS thread and async task has independent
+  pending-exception state. When a spawned or async target exits with a pending
+  exception, the runtime stores the `Error` payload plus a structured
+  throw-site frame snapshot on its thread handle instead of trapping in the
+  child. `join(handle)` / `await(handle)` waits for completion and then
+  re-raises that stored exception in the joining/awaiting thread (preserving
+  the payload and frame snapshot), where an enclosing `try`/`catch` may catch
+  it or it continues unwinding toward `main`. A `scope { ... }` joins every
+  still-unjoined tracked thread at scope exit (including early `return`/
+  `break`/`continue`/`?` exits) in spawn order and raises the first stored
+  exception after all tracked threads are joined; if the scope body is already
+  unwinding with an exception, child exceptions are not allowed to replace it.
+  `detach(handle)` leaves the thread unjoined; if a detached thread ends with
+  an uncaught exception, it traps `R0015` from that child thread (with its
+  preserved backtrace).
+* **Structured exception backtraces.** Throwing captures the active Aegir
+  frame stack at the throw point (innermost first, up to 32 frames, plus the
+  true activation total). The snapshot survives cross-function and
+  cross-thread propagation (join/await/scope) and is reported when an
+  exception becomes uncaught: the exact first line
+  `runtime error[R0015]: uncaught exception` is followed by
+  `  at <file>:<line>:<col> in <func>` frame lines (capped at 32) and, when
+  deeper, `  ... <N> more frames` (§08.2). A caught exception discards the
+  snapshot when its catch binding is taken; rethrowing a new `throw` captures
+  a fresh snapshot. Native generated code tracks frames for throw-bearing
+  modules independently of the ordinary trap-frame `--trap-frames` flag so
+  exception backtraces are identical across VM, reference, and optimized
+  native builds.

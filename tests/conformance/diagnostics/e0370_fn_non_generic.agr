@@ -1,4 +1,0 @@
-// test: fn parameter types require a generic function
-// expect-error: E0370
-i32 apply(i32 x, fn(i32) -> i32 f) { return f(x); }
-i32 main() { return 0; }

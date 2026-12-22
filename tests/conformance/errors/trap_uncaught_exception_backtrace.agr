@@ -1,0 +1,17 @@
+// test: uncaught exception backtrace keeps 32 frames and reports truncation marker
+// expect: start
+// expect-exit: 101
+// expect-stderr: runtime error[R0015]: uncaught exception
+// expect-trap-location: 9:9 rec
+// expect-trap-frames: 42
+void rec(i32 n) {
+    if (n <= 0) {
+        throw Error::Code(7);
+    }
+    rec(n - 1);
+}
+i32 main() {
+    print_str("start"); print_nl();
+    rec(40);
+    return 0;
+}

@@ -789,14 +789,32 @@ exception statements over the prelude `Error` enum (§03.22, §02.18).
   the statement keyword); additionally, a `defer` or `drop` body may not call
   a `may_throw` function (`E0369` at the callee). This makes cleanup total;
   contract expressions already reject calls (`E0333`).
-* **Function boundaries and threads.** An exception never crosses a thread
-  (`spawn`) boundary: each thread has independent exception state. If no
-  matching `try` catches an exception before it leaves `main` or a spawned
-  thread entry, all scoped cleanup runs and the runtime emits the
-  `R0015` trap (`runtime error[R0015]: uncaught exception`, exit 101, §08.2)
-  with no frame lines. A parent thread's `try` does not catch a child
-  thread's uncaught exception; the process traps `R0015` as for any worker
-  trap.
+* **Function boundaries and threads.** Each thread and async task has
+  independent pending-exception state and lexical `try` scopes. If an
+  exception leaves a spawned/async target, the runtime stores the `Error`
+  payload and the throw-site frame snapshot on its thread handle rather than
+  trapping immediately; `join(handle)`/`await(handle)` then re-raises the
+  stored exception in the joining/awaiting thread (deterministically, after
+  the child has completed), where an enclosing `try`/`catch` may handle it or
+  it continues unwinding toward `main`. A scoped `spawn` thread joins at
+  `scope` exit in spawn order and the first stored child exception (in spawn
+  order) is raised after all tracked threads are joined; if the scope body is
+  already unwinding, its exception takes precedence and child exceptions are
+  discarded. `detach(handle)` does not join; an uncaught exception in a
+  detached thread traps `R0015` from that child thread. If an exception reaches
+  the outer `main` boundary without a matching `catch`, all scoped cleanup runs
+  and the runtime emits `runtime error[R0015]: uncaught exception` (exit 101,
+  §08.2) followed by the structured throw-site frame lines
+  (`  at <file>:<line>:<col> in <func>`, innermost first, capped at 32, then
+  `  ... <N> more frames` when deeper). The frame snapshot captured at the
+  original `throw` is preserved across join/await/scope propagation; a catch
+  consumes the exception and its snapshot, and a new `throw` captures a fresh
+  snapshot.
+* **Backtrace capture.** At `throw`, the runtime captures up to 32 active
+  Aegir frames (innermost first) plus the true activation total. The snapshot
+  is carried with the pending/thread-stored exception and reported only if the
+  exception is uncaught at `main` or in a detached thread; caught exceptions
+  report nothing. Ordinary traps keep their own frame reports (§08.2).
 * **Traps are not exceptions.** `assert`, arithmetic/division/shift traps,
   bounds/string/allocation traps, contract traps (`R0006`–`R0009`), and
   recursion depth remain uncatchable process-aborting traps; they do not run
@@ -811,9 +829,14 @@ with that scope frame (innermost scope wins); arguments may include
 with those borrows held by the borrow checker until the scope body exits.
 On normal exit and on any early transfer (`return`, `break`, `continue`, `?`)
 the body's drops/`defer` cleanups run first, then every still-unjoined scoped
-thread is joined in spawn order, then enclosing cleanups continue. `detach`
-inside a scope is `E0331`; borrowing a local declared inside the scope or a
-non-Share type is `E0331`/`E0332`; nesting depth > 64 is `E0205`.
+thread is joined in spawn order, then enclosing cleanups continue. If one or
+more scoped threads ended with a pending typed exception, scope exit completes
+all joins and raises the first stored exception in spawn order (preserving its
+payload and throw-site backtrace) in the enclosing thread; an exception already
+unwinding out of the scope body takes precedence and discards child
+exceptions. `detach` inside a scope is `E0331`; borrowing a local declared
+inside the scope or a non-Share type is `E0331`/`E0332`; nesting depth > 64 is
+`E0205`.
 `async` tasks are not scoped. See §10.9.
 
 ## §05.21 `select` statements

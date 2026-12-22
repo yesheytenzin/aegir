@@ -1,0 +1,10 @@
+// test: lambda cannot capture a block-scoped constant
+// expect-error: E0411
+i32 main() {
+    {
+        const k: i32 = 7;
+        fn() -> i32 f = fn() -> i32 { return k; };
+        print_i32(f()); print_nl();
+    }
+    return 0;
+}

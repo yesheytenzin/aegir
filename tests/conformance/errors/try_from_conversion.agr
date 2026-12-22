@@ -1,0 +1,94 @@
+// test: ? error conversion via prelude From[E] trait, custom result-like enums, and generic From impls
+// expect: 42
+// expect: 107
+// expect: 15
+// expect: yes
+// expect: 8
+// expect: -1
+enum LowErr { Code(i32), Flag(bool) }
+enum HighErr { Info(str), Level(i32) }
+impl From[LowErr] for HighErr {
+    HighErr from(LowErr e) {
+        match (e) {
+            LowErr::Code(c) => { return HighErr::Level(c + 100); }
+            LowErr::Flag(b) => {
+                if (b) { return HighErr::Info("yes"); }
+                return HighErr::Info("no");
+            }
+        }
+        // lint: allow(W0102): exhaustive match fallback
+        return HighErr::Level(0);
+    }
+}
+impl[T] From[Option[T]] for HighErr {
+    HighErr from(Option[T] o) {
+        match (o) {
+            Option::Some(_v) => { return HighErr::Level(-1); }
+            Option::None => { return HighErr::Level(0); }
+        }
+        // lint: allow(W0102): exhaustive match fallback
+        return HighErr::Level(0);
+    }
+}
+enum Mini { Good(i32), Bad(LowErr) }
+enum Big { Good(i32), Bad(HighErr) }
+Big promote(Mini m) {
+    i32 v = m?;
+    return Big::Good(v * 2);
+}
+Result[i32, HighErr] up(Result[i32, LowErr] r) {
+    i32 v = r?;
+    return Result[i32, HighErr]::Ok(v + 5);
+}
+Result[i32, HighErr] opt_up(Result[i32, Option[i32]] r) {
+    i32 v = r?;
+    return Result[i32, HighErr]::Ok(v + 7);
+}
+i32 main() {
+    Big p1 = promote(Mini::Good(21));
+    match (p1) {
+        Big::Good(v) => { print_i32(v); print_nl(); }
+        Big::Bad(_e) => { print_str("unexpected"); print_nl(); }
+    }
+    Big p2 = promote(Mini::Bad(LowErr::Code(7)));
+    match (p2) {
+        Big::Good(_v) => { print_str("unexpected"); print_nl(); }
+        Big::Bad(e) => {
+            match (e) {
+                HighErr::Level(n) => { print_i32(n); print_nl(); }
+                HighErr::Info(_s) => { print_str("info"); print_nl(); }
+            }
+        }
+    }
+    Result[i32, HighErr] r1 = up(Result[i32, LowErr]::Ok(10));
+    match (r1) {
+        Result::Ok(v) => { print_i32(v); print_nl(); }
+        Result::Err(_e) => { print_str("bad"); print_nl(); }
+    }
+    Result[i32, HighErr] r2 = up(Result[i32, LowErr]::Err(LowErr::Flag(true)));
+    match (r2) {
+        Result::Ok(_v) => { print_str("bad"); print_nl(); }
+        Result::Err(e) => {
+            match (e) {
+                HighErr::Info(s) => { print_str(s); print_nl(); }
+                HighErr::Level(_n) => { print_i32(-9); print_nl(); }
+            }
+        }
+    }
+    Result[i32, HighErr] r3 = opt_up(Result[i32, Option[i32]]::Ok(1));
+    match (r3) {
+        Result::Ok(v) => { print_i32(v); print_nl(); }
+        Result::Err(_e) => { print_str("bad"); print_nl(); }
+    }
+    Result[i32, HighErr] r4 = opt_up(Result[i32, Option[i32]]::Err(Option[i32]::Some(3)));
+    match (r4) {
+        Result::Ok(_v) => { print_str("bad"); print_nl(); }
+        Result::Err(e) => {
+            match (e) {
+                HighErr::Level(n) => { print_i32(n); print_nl(); }
+                HighErr::Info(_s) => { print_str("info"); print_nl(); }
+            }
+        }
+    }
+    return 0;
+}

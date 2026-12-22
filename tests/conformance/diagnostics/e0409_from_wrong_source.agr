@@ -1,0 +1,20 @@
+// test: From impl for an unrelated source type does not convert
+// expect-error: E0409
+enum A { One(i32), Two(bool) }
+enum B { One(str), Two(i64) }
+enum C { Value(i32), Fail(i32) }
+impl From[A] for B {
+    B from(A e) {
+        match (e) {
+            A::One(_n) => { return B::One("a"); }
+            A::Two(_b) => { return B::Two(1); }
+        }
+        // lint: allow(W0102): exhaustive match fallback
+        return B::Two(0);
+    }
+}
+Result[i32, C] f(Result[i32, A] r) {
+    i32 v = r?;
+    return Result[i32, C]::Ok(v);
+}
+i32 main() { return 0; }

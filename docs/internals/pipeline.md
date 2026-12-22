@@ -39,8 +39,9 @@ entry .agr or lang.toml
   ├─ [lexer/lexer] bytes → tokens (51 keywords incl. import for loop do defer goto trait impl drop unchecked const global pub f32 f64 fn throw try catch async select scope)
   ├─ [parser/parser] tokens → AST (arrays, generics/bounds, traits/impls, method calls, slices/pointers, error values, for, strings, assert, select/scope/async)
   └─ [sema/sema] types/builtins (82), generics monomorphization incl.
-                 static fn targets (E0342/E0370), handle payload instantiation,
-                 traits/impls/bounds/coherence/static dispatch (E0362-E0367),
+                 function-value/closure types and monomorphization
+                 (E0342/E0370/E0410/E0411), handle payload instantiation,
+                 traits/impls/bounds/coherence/static dispatch (E0362-E0367/E0419-E0424),
                  arrays (E0343/E0344), calls/control flow/contracts (E0333),
                  throw/try/catch and may_throw effect pass (E0369),
                  FFI (E0330), Send/spawn/scoped borrows (E0331/E0332),
@@ -77,7 +78,7 @@ typed AST
                  globals table/flags/init-fini indices and array types, function name table,
                  module/block constants folded to literals, static/runtime globals,
                  line/column tables, contract check descriptors, extern decls,
-                 string/buffer/array/layout metadata, static fn args erased to dummy bools,
+                 string/buffer/array/layout metadata, function value/closure metadata (TY_FN, make_closure/call_fn),
                  inline throw/try cleanup handlers with throw/exc_check/exc_take/zero)
   [ir/cfg]     → verifier-checked CFG/SSA view of verified bytecode: basic blocks,
                  successors/predecessors, reverse postorder, immediate dominators,
@@ -115,10 +116,7 @@ cache (`<cwd>/build/<config>/cache/<key>.{o,meta}`, override `LANG_CACHE`):
 hits skip C emission and `cc -c`, then link the verified object fresh and
 atomically install it; misses compile and store atomically. Runtime
 `[runtime/rt.c]` implements traps, printing, allocation/string/buffer
-primitives, threads/channels/mutex/atomics, threaded exception state
-(`rt_exception`/`rt_exc_*` for throw/try/catch and `R0015`), generic
-payload/select/scope/task/wait/wake runtime entry points, float/add IEEE
-helpers, and trap frames (ABI version 7).
+primitives, threads/channels/mutex/atomics, threaded exception state and throw-site frame snapshots (`rt_exception`/`rt_exc_*`/`rt_exc_frames`, `rt_thread_*` exception transfer for join/await/scope/detached `R0015`), generic payload/select/scope/task/wait/wake runtime entry points, tracked closure-environment/box allocation, float/add IEEE helpers, and trap frames (ABI version 7).
 
 ## Toolkit and verification
 
@@ -177,24 +175,7 @@ helpers, and trap frames (ABI version 7).
 ## Deferred beyond M5
 
 See `spec/00-overview.md` §00.6 and the `deferred.*` rows in
-`spec/features.toml`: ARM64 direct machine-code codegen (the direct x86-64
-machine-code backend `--backend=native`/`--emit=obj|asm`, direct
-verified-bytecode→LLVM IR lowering for `--emit=llvm`/`--backend=llvm` with
-opt-in clang/llc/LTO toolchain use, cross-package/module package LTO, and
-opt-in C LTO/PGO flags are accepted), full host-C-compiler retirement
-(default C backend/stage0 source build/stage2 bootstrap C compile), generic
-collections of non-Copy types, runtime function pointers/closures/iterators/
-operators, trait objects/dynamic dispatch/blanket impls and unsupported
-higher-order HKT forms (associated types, generic traits, practical
-higher-kinded constructor parameters, and inherent methods are accepted),
-destructors/allocator interfaces,
-custom/non-C calling-convention FFI (pointer/slice/string/callback/ownership
-C FFI is accepted under `unchecked`), cross-thread exception
-propagation/backtraces, `?` on `Option`/custom error types and constraint-based
-error conversion, forced preemption of pure-compute task loops,
-distributed/
-remote caches, publisher/advisory registry APIs beyond protocol v1, external
-package code/build hooks, and self-hosting beyond the M0 bootstrap lane. LSP
+`spec/features.toml`: ARM64 direct machine-code codegen (the direct x86-64 machine-code backend `--backend=native`/`--emit=obj|asm`, direct verified-bytecode→LLVM IR lowering for `--emit=llvm`/`--backend=llvm` with opt-in clang/llc/LTO toolchain use, cross-package/module package LTO, and opt-in C LTO/PGO flags are accepted), full host-C-compiler retirement (default C backend/stage0 source build/stage2 bootstrap C compile), generic collections of non-Copy types, runtime iterators/operators, user-defined/generic exception types, trait objects/dynamic dispatch/blanket impls and unsupported higher-order HKT forms (associated types, generic traits and `From`, practical higher-kinded constructor parameters, inherent methods, first-class function values/closures/lambdas, Option/custom `?` with `From` error conversion, and cross-thread exception propagation/backtraces are accepted), destructors/allocator interfaces, custom/non-C calling-convention FFI (pointer/slice/string/callback/ownership C FFI is accepted under `unchecked`), forced preemption of pure-compute task loops, distributed/remote caches, publisher/advisory registry APIs beyond protocol v1, external package code/build hooks, and self-hosting beyond the M0 bootstrap lane. LSP
 features listed as
 deferred in `spec/tooling.md` (rename/refactor across workspace, semantic
 tokens push, code lenses) are not implemented.

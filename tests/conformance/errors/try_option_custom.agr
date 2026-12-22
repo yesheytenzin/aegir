@@ -1,0 +1,52 @@
+// test: ? propagation on Option[T] and custom result-like enums
+// expect: 5
+// expect: false
+// expect: 12
+// expect: false
+// expect: 12
+// expect: bad x
+// expect: neg
+Option[i32] opt_inc(Option[i32] o) {
+    i32 v = o?;
+    return Option[i32]::Some(v + 1);
+}
+Option[i32] opt_twice(Option[i32] o) {
+    i32 v = opt_inc(o)?;
+    return Option[i32]::Some(v * 2);
+}
+enum Step { Good(i32), Bad(str) }
+Step step(Step s) {
+    i32 v = s?;
+    if (v < 0) { return Step::Bad("neg"); }
+    return Step::Good(v + 1);
+}
+Step step_twice(Step s) {
+    i32 v = step(s)?;
+    return Step::Good(v + 1);
+}
+i32 main() {
+    Option[i32] a = opt_inc(Option[i32]::Some(4));
+    print_i32(option_unwrap_or[i32](a, -1)); print_nl();
+    Option[i32] b = opt_inc(Option[i32]::None);
+    print_bool(option_is_some[i32](b)); print_nl();
+    Option[i32] c = opt_twice(Option[i32]::Some(5));
+    print_i32(option_unwrap_or[i32](c, -1)); print_nl();
+    Option[i32] d = opt_twice(Option[i32]::None);
+    print_bool(option_is_some[i32](d)); print_nl();
+    Step e = step_twice(Step::Good(10));
+    match (e) {
+        Step::Good(v) => { print_i32(v); print_nl(); }
+        Step::Bad(_s) => { print_str("unexpected"); print_nl(); }
+    }
+    Step f = step_twice(Step::Bad("x"));
+    match (f) {
+        Step::Good(_v) => { print_str("unexpected"); print_nl(); }
+        Step::Bad(s) => { print_str("bad "); print_str(s); print_nl(); }
+    }
+    Step g = step(Step::Good(-5));
+    match (g) {
+        Step::Good(_v) => { print_str("unexpected"); print_nl(); }
+        Step::Bad(s) => { print_str(s); print_nl(); }
+    }
+    return 0;
+}

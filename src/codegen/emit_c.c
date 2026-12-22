@@ -163,13 +163,15 @@ static void emit_base_type(Buf *b, const BcModule *mod, TypeId id) {
     case TY_FN_PTR:
         buf_str(b, "ag_generic_fn");
         break;
-        break;
     case TY_SLICE_SHARED:
     case TY_SLICE_MUT:
         buf_str(b, "ag_slice");
         break;
     case TY_CTOR:
         buf_str(b, "void");
+        break;
+    case TY_FN:
+        buf_str(b, "ag_fn");
         break;
     }
 }
@@ -243,6 +245,10 @@ static void emit_slot(Buf *b, uint32_t idx, const BcModule *mod, TypeId id) {
         }
         if (td->kind == (uint32_t)TY_FN_PTR) {
             buf_str(b, "fn");
+            return;
+        }
+        if (td->kind == (uint32_t)TY_FN) {
+            buf_str(b, "c_fn");
             return;
         }
         if (td->kind == (uint32_t)TY_SLICE_SHARED ||
@@ -323,6 +329,10 @@ static void emit_zero_slot(Buf *b, uint32_t idx, const BcModule *mod,
         break;
     case TY_BUF:
         buf_fmt(b, "ag_s[%u].buf = NULL;", (unsigned)idx);
+        break;
+    case TY_FN:
+        buf_fmt(b, "ag_s[%u].c_fn.invoke = NULL; ag_s[%u].c_fn.env = NULL;",
+                (unsigned)idx, (unsigned)idx);
         break;
     case TY_STRUCT:
     case TY_ENUM:
@@ -738,10 +748,26 @@ static bool instr_may_trap(const BcInstr *ins) {
     case BC_SLICE_SET: case BC_SLICE_RANGE:
     case BC_DEREF_LOAD: case BC_DEREF_STORE:
     case BC_PTR_ADD: case BC_PTR_SUB:
+    case BC_THROW:
+    case BC_MAKE_CLOSURE: case BC_CALL_FN:
         return true;
     default:
         return false;
     }
+}
+
+static bool module_has_throw(const BcModule *mod) {
+    uint32_t fi;
+    uint32_t ci;
+    for (fi = 0; fi < mod->nfuncs; fi++) {
+        const BcFunction *fn = &mod->funcs[fi];
+        for (ci = 0; ci < fn->code_len; ci++) {
+            if ((BcOp)fn->code[ci].op == BC_THROW) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 static bool module_uses_slot_get_opt(const BcModule *mod) {
@@ -1493,6 +1519,130 @@ static bool emit_export_wrappers(Buf *b, const BcModule *mod,
     return true;
 }
 
+static bool emit_closure_support(Buf *b, const BcModule *mod,
+                                 const char **err) {
+    uint32_t nf = mod->nfuncs;
+    bool *used = NULL;
+    uint32_t *ncaps = NULL;
+    uint32_t *ftypes = NULL;
+    uint32_t fi;
+    uint32_t i;
+    if (nf == 0) {
+        return true;
+    }
+    used = (bool *)calloc(nf, sizeof(bool));
+    ncaps = (uint32_t *)calloc(nf, sizeof(uint32_t));
+    ftypes = (uint32_t *)calloc(nf, sizeof(uint32_t));
+    if (used == NULL || ncaps == NULL || ftypes == NULL) {
+        free(used);
+        free(ncaps);
+        free(ftypes);
+        *err = "out of memory emitting closures";
+        return false;
+    }
+    for (fi = 0; fi < nf; fi++) {
+        const BcFunction *fn = &mod->funcs[fi];
+        uint32_t pc;
+        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        for (pc = 0; pc < fn->code_len; pc++) {
+            uint32_t target;
+            uint32_t ncap;
+            TypeId ft;
+            if ((BcOp)fn->code[pc].op != BC_MAKE_CLOSURE) {
+                continue;
+            }
+            target = fn->code[pc].operand;
+            ncap = BC_CLOSURE_IMM_NCAP(fn->code[pc].imm);
+            ft = BC_CLOSURE_IMM_TYPE(fn->code[pc].imm);
+            if (target >= nf || ft >= mod->ntypes) {
+                *err = "invalid closure target in C emitter";
+                free(used);
+                free(ncaps);
+                free(ftypes);
+                return false;
+            }
+            if (used[target] &&
+                (ncaps[target] != ncap || ftypes[target] != (uint32_t)ft)) {
+                *err = "conflicting closure target in C emitter";
+                free(used);
+                free(ncaps);
+                free(ftypes);
+                return false;
+            }
+            used[target] = true;
+            ncaps[target] = ncap;
+            ftypes[target] = (uint32_t)ft;
+        }
+    }
+    for (i = 0; i < nf; i++) {
+        const BcFunction *target;
+        const BcTypeDef *ftd;
+        uint32_t ncap;
+        uint32_t nexp;
+        uint32_t j;
+        if (!used[i]) {
+            continue;
+        }
+        target = &mod->funcs[i];
+        ftd = &mod->types[ftypes[i]];
+        ncap = ncaps[i];
+        nexp = ftd->nfields;
+        if (ncap > 0) {
+            buf_fmt(b, "typedef struct ag_env_%u {\n", (unsigned)i);
+            for (j = 0; j < ncap; j++) {
+                buf_str(b, "    ");
+                emit_value_type(b, mod, target->local_types[nexp + j]);
+                buf_fmt(b, " c%u;\n", (unsigned)j);
+            }
+            buf_fmt(b, "} ag_env_%u;\n", (unsigned)i);
+        }
+        buf_fmt(b, "static void ag_invoke_%u(void *envp, const void *const *args, void *ret) {\n",
+                (unsigned)i);
+        buf_str(b, "    (void)envp; (void)args; (void)ret;\n");
+        for (j = 0; j < nexp; j++) {
+            TypeId pt = ftd->field_types[j];
+            buf_str(b, "    ");
+            emit_value_type(b, mod, pt);
+            buf_fmt(b, " ag_a%u; memcpy(&ag_a%u, args[%u], sizeof(ag_a%u));\n",
+                    (unsigned)j, (unsigned)j, (unsigned)j, (unsigned)j);
+        }
+        for (j = 0; j < ncap; j++) {
+            TypeId ct = target->local_types[nexp + j];
+            buf_str(b, "    ");
+            emit_value_type(b, mod, ct);
+            buf_fmt(b, " ag_c%u = ((const ag_env_%u *)envp)->c%u;\n",
+                    (unsigned)j, (unsigned)i, (unsigned)j);
+        }
+        if (ftd->base != (TypeId)TID_VOID) {
+            buf_str(b, "    ");
+            emit_value_type(b, mod, (TypeId)ftd->base);
+            buf_str(b, " ag_r = ");
+        } else {
+            buf_str(b, "    ");
+        }
+        emit_fn_name(b, target, i);
+        buf_str(b, "(");
+        for (j = 0; j < nexp; j++) {
+            buf_fmt(b, "%sag_a%u", j == 0 ? "" : ", ", (unsigned)j);
+        }
+        for (j = 0; j < ncap; j++) {
+            buf_fmt(b, "%sag_c%u", (nexp == 0 && j == 0) ? "" : ", ",
+                    (unsigned)j);
+        }
+        buf_str(b, ");\n");
+        if (ftd->base != (TypeId)TID_VOID) {
+            buf_str(b, "    memcpy(ret, &ag_r, sizeof(ag_r));\n");
+        }
+        buf_str(b, "}\n\n");
+    }
+    free(used);
+    free(ncaps);
+    free(ftypes);
+    return true;
+}
+
 static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                              Buf *b, const char **err) {
     uint32_t i;
@@ -1505,6 +1655,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
     bool emit_main = !split || (opts != NULL && opts->emit_main);
     bool define_globals = !split || (opts != NULL && opts->define_globals);
     bool has_fn = module_has_fn_ptr(mod);
+    bool track_frames = trap_frames || module_has_throw(mod);
 
     buf_str(b, "/* Generated by Aegir M3 C backend. Do not edit. */\n");
     buf_str(b, "#include <stdbool.h>\n#include <stddef.h>\n"
@@ -1534,6 +1685,8 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                    "\"ag_generic_fn layout\");\n",
                 (unsigned)AEGIR_LAYOUT_PTR_SIZE);
     }
+    buf_str(b, "typedef struct ag_fn { void (*invoke)(void *env, const void *const *args, void *ret); void *env; } ag_fn;\n");
+    buf_str(b, "_Static_assert(sizeof(ag_fn) == 16u, \"ag_fn layout\");\n");
     buf_str(b, "_Static_assert(AEGIR_RT_ABI_VERSION == 7u, \"runtime ABI\");\n");
     /* Typed slot-buffer element wrappers. The wrapper struct gives the slot
      * memory a type distinct from RtBuf and the union temporaries, so strict
@@ -1703,7 +1856,8 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                "    RtMutex *mutex;\n"
                "    RtAtomic *atomic;\n"
                "    RtThread *thread;\n"
-               "    RtBuf *buf;\n");
+               "    RtBuf *buf;\n"
+               "    ag_fn c_fn;\n");
     for (i = AEGIR_BUILTIN_TYPE_COUNT; i < mod->ntypes; i++) {
         if (mod->types[i].kind == (uint32_t)TY_STRUCT ||
             mod->types[i].kind == (uint32_t)TY_ENUM ||
@@ -1761,6 +1915,10 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         buf_str(b, ");\n");
     }
     buf_str(b, "\n");
+
+    if (!emit_closure_support(b, mod, err)) {
+        return false;
+    }
 
     /* Mark spawn targets. */
     spawn_used = (bool *)calloc(mod->nfuncs == 0 ? 1u : mod->nfuncs,
@@ -1820,7 +1978,6 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         }
         buf_str(b, ");\n");
         buf_str(b, "    rt_free(ag_a);\n");
-        buf_str(b, "    if (rt_exc_pending()) rt_trap(RT_TRAP_R0015);\n");
         buf_str(b, "}\n\n");
     }
     free(spawn_used);
@@ -1867,7 +2024,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             }
         }
         buf_str(b, ") {\n");
-        if (trap_frames) {
+        if (track_frames) {
             buf_str(b, "    rt_frame_enter(\"");
             buf_bytes(b, fn->name, fn->name_len);
             buf_str(b, "\", ");
@@ -1906,7 +2063,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             if (an.edge_target[pc]) {
                 buf_fmt(b, "L%u: ;\n", (unsigned)pc);
             }
-            if (trap_frames && ins.line != 0u && instr_may_trap(&ins)) {
+            if (track_frames && ins.line != 0u && instr_may_trap(&ins)) {
                 buf_fmt(b, "    rt_set_loc(%u, %u);\n", (unsigned)ins.line,
                         (unsigned)ins.col);
             }
@@ -1952,7 +2109,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 BcInstr fused;
                 SimpleArrayIndex sidx;
                 TypeId lt = fn->local_types[ins.operand];
-                if (!trap_frames && ins.operand < fn->local_count &&
+                if (!track_frames && ins.operand < fn->local_count &&
                     (size_t)lt < (size_t)mod->ntypes &&
                     mod->types[lt].kind == (uint32_t)TY_ARRAY &&
                     match_simple_array_index(fn, &an, pc + 1u, d + 1, &sidx)) {
@@ -3348,7 +3505,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                     emit_slot(b, (uint32_t)(d - 1), mod, base);
                     buf_str(b, " = *ag_p; }\n");
                 } else {
-                    if (!trap_frames && (size_t)base < (size_t)mod->ntypes &&
+                    if (!track_frames && (size_t)base < (size_t)mod->ntypes &&
                         mod->types[base].kind == (uint32_t)TY_STRUCT &&
                         !layout_type_is_recursive(mod, base) &&
                         pc + 2u < fn->code_len &&
@@ -3691,8 +3848,92 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
             case BC_SELECT_RUN:
                 buf_fmt(b, "    ag_s[%d].i64 = rt_select_run();\n", d);
                 break;
+            case BC_MAKE_CLOSURE: {
+                uint32_t target = ins.operand;
+                TypeId ft = BC_CLOSURE_IMM_TYPE(ins.imm);
+                uint32_t ncap = BC_CLOSURE_IMM_NCAP(ins.imm);
+                const BcTypeDef *ftd;
+                uint32_t base;
+                uint32_t cj;
+                if ((size_t)target >= (size_t)mod->nfuncs ||
+                    (size_t)ft >= (size_t)mod->ntypes) {
+                    analysis_free(&an);
+                    *err = "invalid closure creation in C emitter";
+                    return false;
+                }
+                ftd = &mod->types[ft];
+                base = (uint32_t)(d - (int32_t)ncap);
+                if (ncap == 0) {
+                    buf_fmt(b, "    ag_s[%u].c_fn.invoke = &ag_invoke_%u;\n",
+                            base, (unsigned)target);
+                    buf_fmt(b, "    ag_s[%u].c_fn.env = NULL;\n", base);
+                } else {
+                    buf_fmt(b, "    { ag_env_%u *ag_e = (ag_env_%u *)rt_box_alloc(sizeof(ag_env_%u));\n",
+                            (unsigned)target, (unsigned)target,
+                            (unsigned)target);
+                    for (cj = 0; cj < ncap; cj++) {
+                        TypeId ct = mod->funcs[target].local_types[
+                            ftd->nfields + cj];
+                        buf_fmt(b, "      ag_e->c%u = ", (unsigned)cj);
+                        emit_slot(b, base + cj, mod, ct);
+                        buf_str(b, ";\n");
+                    }
+                    buf_fmt(b, "      ag_s[%u].c_fn.invoke = &ag_invoke_%u;\n",
+                            base, (unsigned)target);
+                    buf_fmt(b, "      ag_s[%u].c_fn.env = ag_e; }\n", base);
+                }
+                break;
+            }
+            case BC_CALL_FN: {
+                TypeId ft = (TypeId)ins.operand;
+                const BcTypeDef *ftd;
+                uint32_t np;
+                uint32_t fn_slot;
+                uint32_t base;
+                uint32_t cj;
+                if ((size_t)ft >= (size_t)mod->ntypes ||
+                    mod->types[ft].kind != (uint32_t)TY_FN) {
+                    analysis_free(&an);
+                    *err = "invalid indirect call in C emitter";
+                    return false;
+                }
+                ftd = &mod->types[ft];
+                np = ftd->nfields;
+                fn_slot = (uint32_t)(d - 1);
+                base = (uint32_t)(d - 1 - (int32_t)np);
+                buf_str(b, "    { ");
+                if (np > 0) {
+                    buf_fmt(b, "const void *const ag_args[%u] = { ",
+                            (unsigned)np);
+                    for (cj = 0; cj < np; cj++) {
+                        if (cj > 0) {
+                            buf_str(b, ", ");
+                        }
+                        buf_str(b, "(const void *)");
+                        emit_address_slot(b, base + cj, mod,
+                                          ftd->field_types[cj]);
+                    }
+                    buf_str(b, " };\n");
+                } else {
+                    buf_str(b, "const void *const *ag_args = NULL;\n");
+                }
+                if (ftd->base != (TypeId)TID_VOID) {
+                    buf_str(b, "      ");
+                    emit_value_type(b, mod, (TypeId)ftd->base);
+                    buf_str(b, " ag_r = {0};\n");
+                    buf_fmt(b, "      ag_s[%u].c_fn.invoke(ag_s[%u].c_fn.env, ag_args, &ag_r);\n",
+                            fn_slot, fn_slot);
+                    buf_str(b, "      ");
+                    emit_slot(b, base, mod, (TypeId)ftd->base);
+                    buf_str(b, " = ag_r; }\n");
+                } else {
+                    buf_fmt(b, "      ag_s[%u].c_fn.invoke(ag_s[%u].c_fn.env, ag_args, NULL); }\n",
+                            fn_slot, fn_slot);
+                }
+                break;
+            }
             case BC_RETURN_VALUE:
-                if (trap_frames) {
+                if (track_frames) {
                     buf_str(b, "    { rt_frame_leave(); return ");
                     emit_slot(b, (uint32_t)(d - 1), mod, fn->ret_type);
                     buf_str(b, "; }\n");
@@ -3703,7 +3944,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
                 }
                 break;
             case BC_RETURN_VOID:
-                if (trap_frames) {
+                if (track_frames) {
                     buf_str(b, "    rt_frame_leave();\n    return;\n");
                 } else {
                     buf_str(b, "    return;\n");
@@ -3783,6 +4024,8 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         return !b->failed;
     }
     buf_str(b, "int main(int argc, char **argv) {\n");
+    buf_fmt(b, "    rt_set_trap_report_frames(%s);\n",
+            trap_frames ? "true" : "false");
     buf_str(b, "    rt_set_program_args(argc, argv);\n");
     for (i = 0; i < mod->nstrings; i++) {
         buf_fmt(b, "    (void)ag_strtab_%u;\n", (unsigned)i);
@@ -3807,7 +4050,7 @@ static bool emit_module_impl(const BcModule *mod, const EmitCOptions *opts,
         emit_fn_name(b, &mod->funcs[mod->fini_index], mod->fini_index);
         buf_str(b, "();\n");
     }
-    buf_str(b, "    if (rt_exc_pending()) rt_trap(RT_TRAP_R0015);\n");
+    buf_str(b, "    if (rt_exc_pending()) rt_exc_trap_uncaught();\n");
     buf_str(b, "    return (int)((uint32_t)ag_rc & 0xFFu);\n}\n");
     return !b->failed;
 }

@@ -10,6 +10,7 @@
 
 #define AEGIR_MAX_AGG_FIELDS 16u
 #define AEGIR_MAX_AGG_VARIANTS 64u
+#define AEGIR_MAX_PARAMS 255u
 
 typedef enum TypeKind {
     TY_VOID = 0,
@@ -36,7 +37,8 @@ typedef enum TypeKind {
     TY_PTR,
     TY_PTR_MUT,
     TY_CTOR,
-    TY_FN_PTR
+    TY_FN_PTR,
+    TY_FN
 } TypeKind;
 
 typedef uint32_t TypeId;
@@ -177,6 +179,7 @@ typedef enum BinOp {
 typedef struct Expr Expr;
 typedef struct Stmt Stmt;
 typedef struct MatchArm MatchArm;
+typedef struct Param Param;
 
 typedef struct InterpPart {
     bool is_expr;
@@ -226,7 +229,8 @@ typedef enum ExprKind {
     EX_MATCH,
     EX_METHOD_CALL,
     EX_INTERP,
-    EX_SLICE
+    EX_SLICE,
+    EX_LAMBDA
 } ExprKind;
 
 struct Expr {
@@ -253,11 +257,18 @@ struct Expr {
     bool cast_is_null;
     uint32_t call_type_id;
     uint32_t call_aux_type_id;
+    bool call_is_indirect;
+    uint32_t call_indirect_slot;
+    bool call_indirect_global;
+    uint32_t call_indirect_global_index;
     uint32_t try_temp_slot;
     uint32_t try_enum_type;
     uint32_t try_ret_type;
     uint32_t try_ok_variant;
     uint32_t try_err_variant;
+    uint32_t try_conv_fn;
+    bool try_is_option;
+    bool try_ret_err_has_payload;
     bool moved_out;
     bool is_const;
     bool is_global;
@@ -265,7 +276,6 @@ struct Expr {
     uint32_t fn_ref_target;
     bool is_cb_ref;
     uint32_t cb_ref_target;
-    bool call_is_indirect;
     uint32_t call_cb_type;
     uint32_t call_cb_slot;
     uint32_t global_index;
@@ -403,6 +413,19 @@ struct Expr {
             size_t nparts;
             size_t quote_offset; /* opening quote byte (span.offset is '$') */
         } interp;
+        struct {
+            Param *params;
+            size_t nparams;
+            TypeRef ret_type;
+            Stmt *body;
+            size_t kw_offset;
+            uint32_t lambda_fn_index;
+            uint32_t fn_type_id;
+            Ident *cap_names;
+            uint32_t *cap_slots;
+            TypeId *cap_types;
+            size_t ncap;
+        } lambda;
     } u;
 };
 
@@ -644,12 +667,12 @@ struct Stmt {
     } u;
 };
 
-typedef struct Param {
+struct Param {
     TypeRef type;
     Ident name;
     bool is_fn_param;
     struct FunctionDecl *fn_target;
-} Param;
+};
 
 typedef struct FieldDecl {
     TypeRef type;
@@ -705,7 +728,8 @@ typedef struct TypeDef {
     uint8_t ctor_arity;  /* TY_CTOR constructor arity */
     uint32_t ctor_hash;  /* stable template name hash for TY_CTOR keys */
     Ident ctor_name;
-    TypeId *fn_params; /* TY_FN_PTR parameter types */
+    TypeId fn_ret;
+    TypeId *fn_params; /* TY_FN / TY_FN_PTR parameter types */
     uint32_t nfn_params;
 } TypeDef;
 

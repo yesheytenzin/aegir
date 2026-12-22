@@ -1,0 +1,9 @@
+// test: lambda capture requires a Copy scalar, str, or function value
+// expect-error: E0411
+struct S { i32 x; }
+i32 main() {
+    S s = S { x: 1 };
+    fn() -> i32 f = fn() -> i32 { return s.x; };
+    print_i32(f()); print_nl();
+    return 0;
+}

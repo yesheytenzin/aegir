@@ -1865,6 +1865,9 @@ static bool pass_ssa_cfg(const BcModule *mod, BcFunction *fn,
         err = &dummy;
     }
     *err = NULL;
+    if (fn_has_exception_ops(fn)) {
+        return true;
+    }
     if (!ir_cfg_build(mod, fn, &cfg, &ssa, err)) {
         return false;
     }

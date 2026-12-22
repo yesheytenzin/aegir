@@ -462,7 +462,7 @@ static void lint_expr(LintCtx *x, Expr *e) {
     }
     switch (e->kind) {
     case EX_VAR:
-        if (!e->is_const && !e->is_global &&
+        if (!e->is_const && !e->is_global && !e->is_fn_ref &&
             e->local_slot < x->used_len) {
             x->used[e->local_slot] = 1;
         }
@@ -474,6 +474,10 @@ static void lint_expr(LintCtx *x, Expr *e) {
         }
         break;
     case EX_CALL:
+        if (e->call_is_indirect && !e->call_indirect_global &&
+            e->call_indirect_slot < x->used_len) {
+            x->used[e->call_indirect_slot] = 1;
+        }
         for (i = 0; i < e->u.call.nargs; i++) {
             lint_expr(x, e->u.call.args[i]);
         }
@@ -596,6 +600,14 @@ static void lint_expr(LintCtx *x, Expr *e) {
         for (i = 0; i < e->u.interp.nparts; i++) {
             if (e->u.interp.parts[i].is_expr) {
                 lint_expr(x, e->u.interp.parts[i].expr);
+            }
+        }
+        break;
+    case EX_LAMBDA:
+        for (i = 0; i < e->u.lambda.ncap; i++) {
+            uint32_t cs = e->u.lambda.cap_slots[i];
+            if (cs < x->used_len) {
+                x->used[cs] = 1;
             }
         }
         break;

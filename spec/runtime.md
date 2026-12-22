@@ -7,7 +7,8 @@ and ABI 7 extend the same contract; v7 added IEEE-754 float types/opcodes and
 and `make_global_ref` for runtime-initialized/non-scalar globals and reference
 globals, concurrency extension opcodes (`scope_enter`/`scope_exit`/
 `scope_track`, `select_begin`/`select_arm`/`select_run`) and the async spawn
-flag, plus ABI 6 typed/generic concurrency entry points; M5 adds
+flag, plus ABI 6 typed/generic concurrency entry points and additive
+typed-exception frame/thread-exception helpers (present in ABI 7); M5 adds
 file/argument runtime helpers; the concurrency-advanced slice is additive over
 bytecode v9 (global `BC_GLOBAL_TLS` flag) and bumps runtime ABI to 7 with
 stackful task/timer, raw-pointer, thread-local storage, and per-thread
@@ -270,10 +271,24 @@ through with an empty stack otherwise), `exc_take` (operand = destination
 local slot, imm = `Error` TypeId; moves and clears the pending exception into
 the local for a catch binding), and `zero` (operand = TypeId, imm = 0; pushes a
 canonical zero value of that type, used only to keep the exceptional return
-stack well-typed before a function returns with a pending exception). Static
-`fn` parameters are not an opcode or runtime value: sema erases each one to a
-`bool` parameter/slot carrying a dummy `false`, and calls through it lower to
-a direct `call` to the resolved target function.
+stack well-typed before a function returns with a pending exception).
+First-class function values use type-definition kind `TY_FN` (base = return
+TypeId, field_types = parameter TypeIds) and append two opcodes in bytecode v9:
+`make_closure` (operand = target function index, imm = `BC_CLOSURE_IMM(fn
+TypeId, ncap)`) and `call_fn` (operand = fn TypeId, imm = 0). `make_closure`
+pops `ncap` captured values (topmost last, matching the hidden lambda target's
+trailing capture parameters) and pushes a Copy function value; a named-function
+value uses `ncap = 0`. `call_fn` pops the function value last after its `nargs`
+arguments and invokes the target with the explicit arguments followed by the
+closure captures, pushing the return value unless `void`. The verifier checks
+`TY_FN` definitions (valid return/parameter value types, parameter count),
+closure target signature/capture-type validity (void/ref/slice/ptr/Thread
+captures rejected), `call_fn` stack types/counts, and `exc_check` targets.
+The VM stores function values as `VmClosure { func_idx, nenv, env }`; the
+native C emitter represents them as a 16-byte `ag_fn { invoke, env }` struct
+with per-target `ag_invoke_N` thunks, allocating a closure environment via
+`rt_box_alloc` only when `ncap > 0`. The Python reference uses `FnVal(fn,
+env)` with the same calling convention.
 The concurrency extension appends `scope_enter`/`scope_exit` (operand = 0,
 imm = 0; push/pop a per-thread scope frame and auto-join pending tracked
 threads on exit), `scope_track` (operand = 0, imm = 0; pops/registers a
@@ -502,13 +517,15 @@ function, and no artifact is emitted.
    module order and counts describe the final verified module.
 
 Contracts remain runtime-checked in all engines; proof-backed elision above
-does not remove `BC_CONTRACT_CHECK`. Functions whose code contains any of the
-exception opcodes `throw`/`exc_check`/`exc_take`/`zero` are conservatively
-excluded from proof-backed analysis and from peephole/local-copy/constant
-folding, dead-code removal, and small-function inlining; they remain verified
-as lowered and execute unchanged so pending-exception branches and cleanup
-ordering are never reordered or eliminated. This is a deliberate soundness
-slice (non-exception functions keep full optimization). Expensive passes such as loop-invariant
+does not remove `BC_CONTRACT_CHECK`. Functions whose code contains any
+exception or closure/indirect-call opcodes (`throw`/`exc_check`/`exc_take`/
+`zero`, plus appended `make_closure`/`call_fn`) are conservatively excluded
+from proof-backed analysis, SSA constant propagation/dead-store elimination,
+peephole/local-copy/constant folding, dead-code removal, and small-function
+inlining; they remain verified as lowered and execute unchanged so
+pending-exception branches, cleanup ordering, and closure targets are never
+reordered or eliminated. This is a deliberate soundness slice (functions with
+no exception/closure opcodes keep full optimization). Expensive passes such as loop-invariant
 code motion, cross-function inlining beyond the small-function threshold,
 global value numbering, SSA scalar replacement of aggregates, escape/alias
 analysis, auto-vectorization, and slot-capacity elision across aggregate alias
@@ -554,7 +571,7 @@ lazy creation. Runtime objects (including detached shared VM aggregate boxes)
 stay live until process exit. Additive out-of-line wrappers
 `rt_native_frame_enter(func, file)`, `rt_native_frame_leave()`,
 `rt_native_set_loc(line, col)`, and `rt_exc_pending_any()` support the direct
-machine-code backend's frame/exception lowering without bumping ABI 6 (the C
+machine-code backend's frame/exception lowering without bumping the ABI (ABI 6 at that slice; current ABI 7) (the C
 emitter continues to inline the header helpers). Direct native objects use
 SysV AMD64 value classification for all scalar/aggregate/`str`/slice/pointer
 types, hidden `sret` pointers for aggregates >16 bytes, and a weak hidden
@@ -602,24 +619,35 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 7`):
   its own TLS frame stack (`rt_call_depth`, max 1024) and reports its
   innermost 32 frames, with a `... N more frames` truncation marker when
   deeper.
-* **Typed exception state:** `RtException` (`uint32_t tag`, `const uint8_t
-  *str`, `uint32_t str_len`, `int64_t i64`) is stored in `_Thread_local`
-  `rt_exception`/`rt_exception_pending` with additive helpers
-  `rt_exc_throw_str(tag, ptr, len)`, `rt_exc_throw_i64(tag, value)`,
+* **Typed exception state and cross-thread delivery:** `RtException`
+  (`uint32_t tag`, `const uint8_t *str`, `uint32_t str_len`, `int64_t i64`) is
+  stored in `_Thread_local` `rt_exception`/`rt_exception_pending` with additive
+  helpers `rt_exc_throw_str(tag, ptr, len)`, `rt_exc_throw_i64(tag, value)`,
   `rt_exc_take()`, `rt_exc_clear()`, and `rt_exc_pending()` in runtime ABI 6+
-  (no existing layout changes). Lowering emits `exc_check` after calls to
-  statically `may_throw` functions; a pending exception propagates by the
-  callee returning with empty/zeroed result slots and the caller branching to
-  its inline cleanup handler (dropping scoped locals/params in reverse order,
-  running `defer`s, clearing drop flags, then continuing to the innermost
-  enclosing catch label or function exit). A `try`/`catch` takes the pending
-  value into the catch binding via `rt_exc_take`, clearing the pending flag.
-  At `main`'s C wrapper and each spawn trampoline, a still-pending exception
-  after the generated function returns calls `rt_trap(RT_TRAP_R0015)`; all
-  lexical cleanup has already completed so the report has no frame lines.
-  A spawned thread's state is independent: a parent `try` never catches a
-  child thread's exception, and the child's uncaught exception traps only that
-  thread's process via `R0015`.
+  (present in current ABI 7; no existing layout changes). Structured throw-site
+  context is held in `_Thread_local` `rt_exc_frames[32]`, `rt_exc_nframes`, and
+  `rt_exc_total_frames`; `rt_exc_throw_*` calls `rt_exc_capture_frames()` from
+  the active frame stack, and `rt_exc_set_frames()` restores a preserved
+  snapshot. Lowering emits `exc_check` after calls to statically `may_throw`
+  functions (including indirect `call_fn` and join/await/scope propagation);
+  a pending exception propagates by the callee returning with empty/zeroed
+  result slots and the caller branching to its inline cleanup handler
+  (dropping scoped locals/params in reverse order, running `defer`s, clearing
+  drop flags, then continuing to the innermost enclosing catch label or
+  function exit). A `try`/`catch` takes the pending value into the catch
+  binding via `rt_exc_take`, clearing the pending flag and snapshot. Each
+  spawned/async `RtThread` independently stores a pending exception, payload,
+  and frame snapshot; `rt_thread_join`/`rt_thread_take_exception` moves them
+  into the joining/awaiting thread (without overwriting an already-pending
+  parent exception), and scope exit joins tracked threads in spawn order so
+  the first child exception propagates deterministically. A detached thread
+  with an uncaught exception calls `rt_exc_trap_uncaught()` from the child.
+  At `main`'s C wrapper, a still-pending exception calls
+  `rt_exc_trap_uncaught()` (`R0015`, exit 101), printing the preserved frame
+  lines after the exact first line (capped at 32 with `... N more frames`).
+  Native generated code enables exception backtrace frame tracking for modules
+  containing `throw` independently of `rt_set_trap_report_frames` (ordinary
+  trap frames remain gated by `-O0`/`--trap-frames`).
 * **Checked arithmetic:** generated C calls inline `rt_add_i32`, `rt_sub_i32`,
   `rt_mul_i32`, `rt_div_i32`, `rt_mod_i32`, `rt_neg_i32` and 64-bit variants,
   unsigned `rt_div_*`/`rt_mod_*`, shift helpers `rt_shl_i32`/`rt_shr_i32`
@@ -672,12 +700,14 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 7`):
   counters; installing hooks selects the mutex-serialized hook path without
   changing counts, NULL handling, or hook arguments. Normal release
   execution performs no hidden allocation on arithmetic/field/borrow paths;
-  only explicit `spawn` allocates a small argument record (freed by the
-  trampoline), concurrency handle creation allocates a runtime object, and
-  constructing a recursive aggregate (§03.1, §07.8) allocates one zeroed boxed
-  body via `rt_box_alloc` (tracked by the runtime and freed by atexit cleanup
-  at process exit; recursive aggregate types are never drop-managed and carry
-  no recursive drop glue). Slot-buffer loads/stores preserve distinct
+  `spawn` allocates a small argument record (freed by the trampoline),
+  concurrency handle creation allocates a runtime object, constructing a
+  recursive aggregate (§03.1, §07.8) allocates one zeroed boxed body via
+  `rt_box_alloc`, and a closure with captures allocates one small environment
+  record via `rt_box_alloc` (all tracked by the runtime and freed by atexit
+  cleanup at process exit; recursive aggregate types are never drop-managed
+  and carry no recursive drop glue; named function values and capture-free
+  lambdas allocate nothing). Slot-buffer loads/stores preserve distinct
   `R0000` (NULL handle) and `R0010` (index/capacity) traps; `slot_get_opt`
   returns `None` through a branchless empty-buffer sentinel.
 * **String/byte helpers:** `rt_write_stdout`/`rt_write_stderr` retry EINTR and
@@ -702,7 +732,9 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 7`):
 8/8 (`float`/`double` in C, IEEE-754 binary32/binary64); `str` 16/8
 (`const uint8_t *ptr` at offset 0, `uint32_t len` at offset 8, 4 bytes
 padding); `chan`/`mutex`/`atomic`/`Thread`/reference views/raw pointers
-(`*T`/`*mut T`) 8/8 (opaque pointers); slices (`&[T]`/`&mut [T]`) 16/8
+(`*T`/`*mut T`) 8/8 (opaque pointers); function values
+`ag_fn { void (*invoke)(void *, const void *const *, void *); void *env; }`
+16/8; slices (`&[T]`/`&mut [T]`) 16/8
 (`ag_slice { void *ptr; uint64_t len; }`); structs lay fields in declaration order with natural alignment and
 pad the total size to the maximum field alignment; enums have `uint32_t tag`
 at offset 0 followed by the union of variant payload structs (each variant
@@ -896,17 +928,18 @@ model, TCB, and audit scope.
 
 ## §12.10 Production safety extensions
 
-* **Bytecode/IR:** `?` propagation and `drop` destruction lower to existing
-  verified opcodes (`BC_ENUM_TAG`/`BC_ENUM_PAYLOAD`/`BC_ENUM_NEW`/
-  `BC_JMP_IF_*`/`BC_RETURN_VALUE` and guarded `BC_CALL` drops with hidden
-  `bool` locals). Static `fn` parameters are erased at sema to dummy `bool`
-  runtime parameters and calls lower to direct verified `call` instructions.
-  Typed exceptions append `throw`/`exc_check`/`exc_take`/`zero` (bytecode v9
-  remains, additive) with inline cleanup handlers emitted during lowering and
-  verified by the stack checker; exception-containing functions are excluded
-  from optimizer rewrites (§12.3). Exported functions are
-  ordinary defined functions with `BC_FUNC_EXPORT` affecting only C emission
-  (external linkage/exact symbol); VM/reference execution ignores the flag.
+* **Bytecode/IR:** `?` propagation (including Option/custom result-like
+  operands and `From` conversion calls), `drop` destruction, and function
+  values lower to verified opcodes (`BC_ENUM_TAG`/`BC_ENUM_PAYLOAD`/
+  `BC_ENUM_NEW`/`BC_JMP_IF_*`/`BC_RETURN_VALUE`, guarded `BC_CALL` drops with
+  hidden `bool` locals, and v9 appended `make_closure`/`call_fn` for
+  closures/indirect calls). Typed exceptions append
+  `throw`/`exc_check`/`exc_take`/`zero` (bytecode v9 remains, additive) with
+  inline cleanup handlers emitted during lowering and verified by the stack
+  checker; functions containing exception or closure/indirect-call opcodes are
+  excluded from optimizer rewrites (§12.3). Exported functions are ordinary
+  defined functions with `BC_FUNC_EXPORT` affecting only C emission (external
+  linkage/exact symbol); VM/reference execution ignores the flag.
 * **Unsafe boundary and audit:** `unchecked` is an explicit annotated
   statement with no hidden runtime disable; `lang audit` reports every site
   and validates `waiver:` ids/paths against `spec/unchecked-waivers.toml`.
@@ -917,14 +950,18 @@ model, TCB, and audit scope.
   `_Static_assert` layout checks for all structs and `@repr(c)` types; C
   interop tests compile against the generated header under `-Wall -Wextra
   -Werror`.
-* **Reference parity:** the Python reference interpreter implements `?`,
+* **Reference parity:** the Python reference interpreter implements `?` on
+  Result/Option/custom result-like enums with `From` conversion dispatch,
   moves/drop flags, field move-out, `drop` declarations, `@repr(c)` field
   validation, `unchecked` annotations, exported function bodies, the
   lexical-origin/borrow/capability checks for references stored in struct
-  fields/enum payloads/reference arrays/generic aggregates, static `fn`
-  parameters and the prelude combinators, and typed `throw`/`try`/`catch` with
-  the same cleanup/unwinding ordering and `R0015` thread boundaries so VM,
-  reference, and native outputs agree for all conformance tests.
+  fields/enum payloads/reference arrays/generic aggregates, first-class
+  function values/lambdas/closures/indirect calls and the prelude combinators,
+  generic trait declarations/impls, and typed `throw`/`try`/`catch` with the
+  same cleanup/unwinding ordering, cross-thread join/await/scope propagation,
+  structured throw-site backtraces, detached R0015 behavior, and R0015 thread
+  boundaries so VM, reference, and native outputs agree for all conformance
+  tests.
   Exception temporaries already evaluated onto the operand stack (e.g. a
   drop-managed call argument before a later throwing call) are discarded
   without running their destructor on exceptional unwind; scoped locals,

@@ -152,12 +152,7 @@ enclosing-return `?` propagation; `E0351` reproduces attribute
 syntax/placement/generic/`@repr(c)` field validation and rejects valid
 attributes with a subset-only `E0351`; `E0362`–`E0367` cover trait declaration,
 bounds, coherence, implementation/method conformance, dispatch, unsupported
-forms, and recursive constraints. Error-value codes `E0369`/`E0370` and trap
-`R0015` remain host-only with the error-value surface absent. The
-concurrency-extension host diagnostics `E0372` (invalid select), `E0373`
-(invalid atomic memory ordering), and `E0439`–`E0441` (Send/Share marker
-impls and thread-local declarations) are outside bootstrap subset parity
-coverage;
+forms, and recursive constraints. Error-value codes `E0369`/`E0370`/`E0409`–`E0411` and trap `R0015` remain host-only with the error-value surface (first-class function values/closures, `From` conversion, Option/custom `?`, cross-thread exception propagation/backtraces) absent; generic trait declarations such as prelude `From[E]` are parsed for stdlib compatibility. The concurrency-extension host diagnostics `E0372` (invalid select), `E0373` (invalid atomic memory ordering), and `E0439`–`E0441` (Send/Share marker impls and thread-local declarations) are outside bootstrap subset parity coverage;
 bootstrap rejects `select`/`scope`/`async` and generic handle syntax as
 unsupported host-only syntax. Diagnostics without a source offset (e.g.
 unreadable module file) use `<path>: error[E####]: <message>`; CLI usage errors
@@ -178,9 +173,11 @@ borrows and reference aliases), generic/contract-bearing prototypes, floats,
 match extensions (`E0356`, match expressions, wildcard/bool/integer patterns,
 guards, and non-local match scrutinees), string indexing/ordering
 (`E0344`/`E0314` subset-only), `$"..."` interpolation and format specifiers
-(host-only; bootstrap rejects `$"` at the `$` byte), error values (`fn` static
-parameters, typed `throw`/`try`/`catch`, prelude `Error`/combinators, `E0369`,
-`E0370`, `R0015`; host-only), `loop`/`do ... while` statements and loop
+(host-only; bootstrap rejects `$"` at the `$` byte), error values (first-class
+function values/closures/lambdas, static `fn` parameters, typed
+`throw`/`try`/`catch`, prelude `Error`/`From`/combinators, Option/custom `?`,
+cross-thread propagation/backtraces, `E0369`, `E0370`, `E0409`–`E0411`,
+`R0015`; host-only), `loop`/`do ... while` statements and loop
 labels/labeled jumps (`loop`/`do` keywords are lexed and rejected subset-only
 with `E0201`), `defer` statements and `for` loop contracts (host-only;
 bootstrap rejects them), the concurrency extension (`chan[T]`/`mutex[T]`/

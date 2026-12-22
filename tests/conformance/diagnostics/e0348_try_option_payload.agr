@@ -1,0 +1,7 @@
+// test: Option ? requires matching payload types
+// expect-error: E0348
+Option[i32] f(Option[i64] o) {
+    i64 v = o?;
+    return Option[i32]::Some(v as i32);
+}
+i32 main() { return 0; }

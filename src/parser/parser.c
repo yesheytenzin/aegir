@@ -9,7 +9,6 @@
 #define AEGIR_MAX_BLOCK_DEPTH 256u
 #define AEGIR_MAX_STMT_DEPTH 256u
 #define AEGIR_MAX_EXPR_DEPTH 256u
-#define AEGIR_MAX_PARAMS 255u
 #define AEGIR_MAX_STRUCT_FIELDS 16u
 #define AEGIR_MAX_ENUM_VARIANTS 64u
 #define AEGIR_MAX_VARIANT_PAYLOAD 16u
@@ -647,6 +646,7 @@ static bool expect_kind(Parser *p, TokenKind kind, const char *detail,
 }
 
 static Expr *parse_expression(Parser *p, size_t depth);
+static Stmt *parse_block(Parser *p, size_t block_depth, size_t item_depth);
 
 static bool parse_argument_list(Parser *p, size_t inner_depth,
                                 Expr ***out_args, size_t *out_nargs,
@@ -1164,6 +1164,93 @@ static Expr *parse_primary(Parser *p, size_t depth) {
     }
     case TK_KW_MATCH:
         return parse_match_expr(p, depth);
+    case TK_KW_FN: {
+        const Token *kw = advance(p);
+        Param params_buf[AEGIR_MAX_PARAMS];
+        size_t nparams = 0;
+        TypeRef ret;
+        Stmt *body;
+        if (peek(p)->kind != TK_LPAREN) {
+            fail(p, E0202, peek(p)->span.offset, "expected '('");
+            return NULL;
+        }
+        advance(p);
+        if (peek(p)->kind != TK_RPAREN) {
+            while (true) {
+                const Token *pt = peek(p);
+                Param param;
+                if (!is_type_start_token(pt)) {
+                    fail(p, E0202, pt->span.offset, "expected parameter type");
+                    return NULL;
+                }
+                if (nparams == AEGIR_MAX_PARAMS) {
+                    fail(p, E0205, pt->span.offset,
+                         "too many parameters (max 255)");
+                    return NULL;
+                }
+                if (!parse_type(p, &param.type)) {
+                    return NULL;
+                }
+                pt = peek(p);
+                if (pt->kind != TK_IDENT) {
+                    fail(p, E0202, pt->span.offset, "expected identifier");
+                    return NULL;
+                }
+                advance(p);
+                memset(&param.name, 0, sizeof(param.name));
+                param.name = ident_from_token(p, pt);
+                param.is_fn_param = false;
+                param.fn_target = NULL;
+                params_buf[nparams++] = param;
+                if (peek(p)->kind == TK_COMMA) {
+                    advance(p);
+                    continue;
+                }
+                if (peek(p)->kind == TK_RPAREN) {
+                    break;
+                }
+                fail(p, E0202, peek(p)->span.offset, "expected ',' or ')'");
+                return NULL;
+            }
+        }
+        if (peek(p)->kind != TK_RPAREN) {
+            fail(p, E0202, peek(p)->span.offset, "expected ')'");
+            return NULL;
+        }
+        advance(p);
+        if (peek(p)->kind != TK_ARROW) {
+            fail(p, E0202, peek(p)->span.offset, "expected '->'");
+            return NULL;
+        }
+        advance(p);
+        memset(&ret, 0, sizeof(ret));
+        if (!parse_type(p, &ret)) {
+            return NULL;
+        }
+        if (depth + 1 > AEGIR_MAX_EXPR_DEPTH) {
+            fail(p, E0205, kw->span.offset, "expression nesting limit exceeded");
+            return NULL;
+        }
+        body = parse_block(p, 1, 1);
+        if (body == NULL) {
+            return NULL;
+        }
+        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
+        memset(e, 0, sizeof(*e));
+        e->kind = EX_LAMBDA;
+        e->span.offset = kw->span.offset;
+        e->span.len = (body->span.offset + body->span.len) - kw->span.offset;
+        if (nparams > 0) {
+            e->u.lambda.params = (Param *)arena_alloc(
+                p->arena, nparams * sizeof(Param));
+            memcpy(e->u.lambda.params, params_buf, nparams * sizeof(Param));
+        }
+        e->u.lambda.nparams = nparams;
+        e->u.lambda.ret_type = ret;
+        e->u.lambda.body = body;
+        e->u.lambda.kw_offset = kw->span.offset;
+        return e;
+    }
     case TK_LPAREN: {
         Expr *inner;
         const Token *rp;
@@ -1575,10 +1662,10 @@ static Expr *parse_expression(Parser *p, size_t depth) {
     return parse_or(p, depth);
 }
 
-static bool is_local_decl_start(const Parser *p) {
-    size_t i = p->pos;
-    size_t count = p->tokens->count;
-    if (i >= count) {
+static bool skip_type_tokens(const Parser *p, size_t *ip, size_t count,
+                             size_t depth) {
+    size_t i = *ip;
+    if (depth > 64u || i >= count) {
         return false;
     }
     if (p->tokens->items[i].kind == TK_STAR) {
@@ -1595,54 +1682,50 @@ static bool is_local_decl_start(const Parser *p) {
             return false;
         }
         if (p->tokens->items[i].kind == TK_LBRACKET) {
-            /* slice type &[T] / &mut [T]: skip the bracketed element type */
-            size_t depth = 0;
-            while (i < count) {
-                TokenKind k = p->tokens->items[i].kind;
-                if (k == TK_LBRACKET) {
-                    depth++;
-                } else if (k == TK_RBRACKET) {
-                    depth--;
-                    i++;
-                    if (depth == 0) {
-                        break;
-                    }
-                    continue;
-                } else if (k == TK_EOF) {
-                    return false;
-                }
-                i++;
-            }
-            if (i + 1 >= count) {
+            i++;
+            if (!skip_type_tokens(p, &i, count, depth + 1u)) {
                 return false;
             }
-            if (p->tokens->items[i].kind != TK_IDENT) {
+            if (i >= count || p->tokens->items[i].kind != TK_RBRACKET) {
                 return false;
             }
-            return p->tokens->items[i + 1].kind == TK_ASSIGN ||
-                   p->tokens->items[i + 1].kind == TK_LPAREN;
+            i++;
+            *ip = i;
+            return true;
         }
     }
     if (i >= count) {
         return false;
     }
     if (p->tokens->items[i].kind == TK_KW_FN) {
-        /* Local declaration with a function pointer type: scan to the
-         * declarator identifier followed by '='. */
-        size_t j = i + 1u;
-        while (j < count) {
-            TokenKind k = p->tokens->items[j].kind;
-            if (k == TK_ASSIGN) {
-                return j > i + 1u &&
-                       p->tokens->items[j - 1u].kind == TK_IDENT;
-            }
-            if (k == TK_SEMI || k == TK_LBRACE || k == TK_RBRACE ||
-                k == TK_EOF) {
+        size_t pdepth = 0;
+        i++;
+        if (i >= count || p->tokens->items[i].kind != TK_LPAREN) {
+            return false;
+        }
+        do {
+            TokenKind k = p->tokens->items[i].kind;
+            if (k == TK_LPAREN) {
+                pdepth++;
+            } else if (k == TK_RPAREN) {
+                pdepth--;
+            } else if (k == TK_EOF) {
                 return false;
             }
-            j++;
+            i++;
+            if (i >= count) {
+                return false;
+            }
+        } while (pdepth > 0);
+        if (p->tokens->items[i].kind != TK_ARROW) {
+            return false;
         }
-        return false;
+        i++;
+        if (!skip_type_tokens(p, &i, count, depth + 1u)) {
+            return false;
+        }
+        *ip = i;
+        return true;
     }
     if (!is_builtin_type_token(&p->tokens->items[i]) &&
         p->tokens->items[i].kind != TK_IDENT) {
@@ -1650,15 +1733,15 @@ static bool is_local_decl_start(const Parser *p) {
     }
     i++;
     while (i < count && p->tokens->items[i].kind == TK_LBRACKET) {
-        size_t depth = 0;
+        size_t bdepth = 0;
         while (i < count) {
             TokenKind k = p->tokens->items[i].kind;
             if (k == TK_LBRACKET) {
-                depth++;
+                bdepth++;
             } else if (k == TK_RBRACKET) {
-                depth--;
+                bdepth--;
                 i++;
-                if (depth == 0) {
+                if (bdepth == 0) {
                     break;
                 }
                 continue;
@@ -1672,6 +1755,16 @@ static bool is_local_decl_start(const Parser *p) {
            p->tokens->items[i].kind == TK_COLONCOLON &&
            p->tokens->items[i + 1].kind == TK_IDENT) {
         i += 2;
+    }
+    *ip = i;
+    return true;
+}
+
+static bool is_local_decl_start(const Parser *p) {
+    size_t i = p->pos;
+    size_t count = p->tokens->count;
+    if (!skip_type_tokens(p, &i, count, 0)) {
+        return false;
     }
     if (i + 1 >= count) {
         return false;
@@ -4135,6 +4228,8 @@ static ImplDecl *parse_impl(Parser *p) {
     id->span.len = (rb->span.offset + rb->span.len) - kw->span.offset;
     id->type_params = gparams;
     id->ntype_params = ngparams;
+    id->trait_args = trait_args;
+    id->ntrait_args = ntrait_args;
     id->target = target;
     if (nbindings > 0) {
         size_t bytes = nbindings * sizeof(AssocTypeBinding);

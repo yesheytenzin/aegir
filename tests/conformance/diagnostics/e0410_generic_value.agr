@@ -1,0 +1,7 @@
+// test: generic function cannot be used as a function value
+// expect-error: E0410
+i32 id[T](T x) { return x as i32; }
+i32 main() {
+    fn(i32) -> i32 f = id;
+    return f(1);
+}

@@ -106,14 +106,21 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   `f32`/`f64`, `str`, generic `chan[T]`/`mutex[T]`/`atomic[T]` handles, `Thread`/`buf`,
   fixed arrays
   `T[N]`, references (parameters, lexical locals, non-escaping returns),
-  generic structs/enums/functions, nested aggregates.
+  generic structs/enums/functions, nested aggregates, first-class Copy
+  function values `fn(T...) -> R` with lambdas/closures (Copy-value captures),
+  and generic traits/impls including `From[E]` for `?` error conversion.
 * **Expressions/statements:** `for`, `while`, `if`/`else`, `match`, arrays and
   indexing (including `str` byte indexing `s[i]` and bytewise lexicographic
   `< <= > >=` ordering), string/float print builtins (`print_f32`/`print_f64`), `assert`,
   `eprint_*`, `buf_*`/`slot_*`, contracts
   (`requires`/`ensures`/`invariant`/`decreases`), `for` loop contracts,
   `loop`/`do ... while`/labeled loops, function-scoped `goto`/general statement
-  labels, `defer`, concurrency (generic payloads, ordered atomics/fences,
+  labels, `defer`, `?` on Result/Option/custom result-like enums with static
+  `From` error conversion, prelude Option/Result combinators accepting named
+  functions and closures, first-class function values/lambdas/closures and
+  indirect calls, typed `throw`/`try`/`catch` with cross-thread propagation
+  through `join`/`await`/`scope` and structured throw-site backtraces,
+  concurrency (generic payloads, ordered atomics/fences,
   `select`, `scope`, `async`/`await` stackful work-stealing tasks and timers,
   thread-local globals/allocators, Send/Share marker impls, unchecked wait/wake
   and raw-pointer lock-free nodes), C `extern "C"` FFI (scalars/flat structs,
@@ -135,7 +142,7 @@ are Copy values; references `&T`/`&mut T` are parameter-only views.
   deterministic `--emit=obj|asm`; links with system `ld`/CRT/libc and no C
   compiler (`CC=/bin/false`/compiler-free `PATH`). See
   [`docs/internals/backend-tiering.md`](docs/internals/backend-tiering.md).
-* **Diagnostics:** 97 compile codes (`E0000`–`E0441`), 16 traps
+* **Diagnostics:** 100 compile codes (`E0000`–`E0441`), 16 traps
   (`R0000`–`R0015`), 8 lint warnings (`W0101`–`W0106`, `W0199`, `W0200`), all
   registered in [`spec/diagnostics.md`](spec/diagnostics.md) with entries in
   [`docs/reference/errors.md`](docs/reference/errors.md). Bytecode/IR version
@@ -289,29 +296,28 @@ coverage matrix are in [`docs/internals/unsafe-audit.md`](docs/internals/unsafe-
 
 ## Deferred beyond M5
 
-Runtime function pointers/closures, cross-thread exception propagation and
-structured exception backtraces, `?` on `Option`/custom error types,
-constraint-based error conversion, printf-style string format macros,
-refinement types, custom/non-C calling conventions, forced preemption
-of pure-compute task loops, trait
-objects/dynamic dispatch, blanket trait heuristics over bare type parameters,
-higher-order/curried higher-kinded forms (slices/raw pointers/dynamic array
-literals, static-dispatch traits, generic traits and trait arguments,
-associated types, practical higher-kinded constructor parameters,
+Printf-style string format macros, refinement types, custom/non-C calling
+conventions, user-defined/generic exception types, forced preemption of
+pure-compute task loops, distributed/remote caches, publisher/advisory
+registry APIs beyond protocol v1, external package code/build hooks,
+**full-language self-hosting/host-compiler removal** (the M5 bootstrap subset
+compiler is real and fixpoint-verified; see `spec/bootstrap.md`), and direct
+ARM64 machine-code codegen remain explicitly deferred (slices/raw pointers/
+dynamic array literals, static-dispatch traits, generic traits and trait
+arguments, associated types, practical higher-kinded constructor parameters,
 inherent methods, implementations, bounds, supertraits, generic methods,
-method calls, stored references in fields/payloads/arrays/
-generic aggregates, runtime-initialized/non-scalar/reference mutable globals
-with deterministic ordering, drop cleanup, restricted single-thread borrows/
-aliases, generic/contract-bearing prototypes, explicit `pub` module privacy,
+method calls, first-class function values/lambdas/closures, `?` on
+Result/Option/custom result-like enums, `From` error conversion, typed
+exceptions with cross-thread propagation/backtraces, stored references in
+fields/payloads/arrays/generic aggregates,
+runtime-initialized/non-scalar/reference mutable globals with deterministic
+ordering, drop cleanup, restricted single-thread borrows/aliases,
+generic/contract-bearing prototypes, explicit `pub` module privacy,
 generic concurrency payload handles/orderings/select/scoped threads/async
 tasks/unchecked wait-wake, Send/Share marker impls/opt-out, thread-local
-state and allocators, stackful work-stealing async tasks/timers, and raw
-pointer lock-free nodes are accepted), distributed/remote caches,
-publisher/advisory registry APIs beyond protocol v1, external package
-code/build hooks, and **full-language self-hosting/host-compiler removal**
-(the M5 bootstrap subset compiler is real and fixpoint-verified; see
-`spec/bootstrap.md`), and direct ARM64 machine-code codegen remain explicitly
-deferred in [`spec/features.toml`](spec/features.toml) and
+state and allocators, stackful work-stealing async tasks/timers,
+raw-pointer lock-free nodes, and pointer/slice/string/callback/ownership FFI
+under `unchecked` are accepted) in [`spec/features.toml`](spec/features.toml) and
 `spec/00-overview.md` §00.6. The direct x86-64 Linux machine-code backend
 (`--backend=native`, deterministic `--emit=obj|asm`, system `ld` linking with
 no C compiler/LLVM, and stage0→stage1 native bootstrap build) is accepted

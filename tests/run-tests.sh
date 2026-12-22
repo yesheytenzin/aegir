@@ -246,6 +246,9 @@ base_message() {
         E0371) echo "module-private declaration" ;;
         E0372) echo "invalid select statement" ;;
         E0373) echo "invalid atomic memory ordering" ;;
+        E0409) echo "invalid error conversion" ;;
+        E0410) echo "invalid function value" ;;
+        E0411) echo "invalid lambda expression" ;;
         E0419) echo "invalid associated type declaration or binding" ;;
         E0420) echo "invalid associated type projection" ;;
         E0421) echo "invalid generic trait declaration or argument" ;;

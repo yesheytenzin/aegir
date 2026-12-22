@@ -1,0 +1,77 @@
+// test: first-class function values, lambdas with captures, indirect calls, storage, nested closures, generic higher-order
+// expect: 42
+// expect: 10
+// expect: 15
+// expect: 20
+// expect: 1
+// expect: 123
+// expect: 11
+// expect: hi there
+// expect: 12
+// expect: 11
+// expect: hello
+// expect: 42
+// expect: 6
+// expect: 9
+i32 inc(i32 x) { return x + 1; }
+void hello() { print_str("hello"); print_nl(); }
+struct Pair { i32 a; i32 b; }
+struct Holder { fn(i32) -> i32 f; }
+global gadd: fn(i32) -> i32 = inc;
+fn(i32) -> i32 make_adder(i32 n) {
+    return fn(i32 x) -> i32 { return x + n; };
+}
+fn(i32) -> fn(i32) -> i32 make_nested(i32 a) {
+    return fn(i32 b) -> fn(i32) -> i32 {
+        return fn(i32 c) -> i32 { return a + b + c; };
+    };
+}
+fn(i32) -> i32 make_twice(fn(i32) -> i32 f) {
+    return fn(i32 x) -> i32 { return f(f(x)); };
+}
+fn(str) -> str make_greeter(str prefix) {
+    return fn(str s) -> str { return str_concat(prefix, s); };
+}
+fn(Pair) -> Pair make_swap(i32 bias) {
+    return fn(Pair p) -> Pair {
+        return Pair { a: p.b + bias, b: p.a + bias };
+    };
+}
+U applyg[T, U](T x, fn(T) -> U f) {
+    return f(x);
+}
+i32 main() {
+    fn(i32) -> i32 a = inc;
+    print_i32(a(41)); print_nl();
+    print_i32(applyg[i32, i32](9, inc)); print_nl();
+    fn(i32) -> i32 add5 = make_adder(5);
+    print_i32(add5(10)); print_nl();
+    fn(i32) -> i32 add10 = make_adder(10);
+    print_i32(add10(10)); print_nl();
+    fn() -> i32 snapshot = fn() -> i32 {
+        i32 n = 1;
+        fn() -> i32 get = fn() -> i32 { return n; };
+        n = 99;
+        return get();
+    };
+    print_i32(snapshot()); print_nl();
+    fn(i32) -> fn(i32) -> i32 nested = make_nested(100);
+    fn(i32) -> i32 partial = nested(20);
+    print_i32(partial(3)); print_nl();
+    fn(i32) -> i32 twice = make_twice(add5);
+    print_i32(twice(1)); print_nl();
+    fn(str) -> str greet = make_greeter("hi ");
+    print_str(greet("there")); print_nl();
+    fn(Pair) -> Pair sw = make_swap(10);
+    Pair r = sw(Pair { a: 1, b: 2 });
+    print_i32(r.a); print_nl();
+    print_i32(r.b); print_nl();
+    fn() -> void v = hello;
+    v();
+    print_i32(gadd(41)); print_nl();
+    Holder h = Holder { f: add5 };
+    fn(i32) -> i32 hf = h.f;
+    print_i32(hf(1)); print_nl();
+    print_i32(applyg[i32, i32](3, fn(i32 v) -> i32 { return v * 3; })); print_nl();
+    return 0;
+}

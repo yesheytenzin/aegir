@@ -804,6 +804,11 @@ static void lower_expr(Lower *l, Expr *e) {
                        (uint64_t)e->resolved_type);
             break;
         }
+        if (e->is_fn_ref) {
+            (void)emit(l, BC_MAKE_CLOSURE, e->fn_ref_target,
+                       BC_CLOSURE_IMM(e->resolved_type, 0));
+            break;
+        }
         if (e->is_global) {
             (void)emit(l, BC_GLOBAL_LOAD, e->global_index, 0);
             break;
@@ -820,13 +825,25 @@ static void lower_expr(Lower *l, Expr *e) {
         break;
     case EX_CALL: {
         size_t i;
-        FunctionDecl *callee_decl = NULL;
-        if (!e->call_is_builtin && (size_t)e->call_target < l->prog->nfuncs) {
-            callee_decl = l->prog->funcs[e->call_target];
-        }
         bool skips_order = false;
         size_t nlower;
         uint64_t imm = 0;
+        if (e->call_is_indirect && e->call_cb_type == 0) {
+            for (i = 0; i < e->u.call.nargs; i++) {
+                lower_expr(l, e->u.call.args[i]);
+            }
+            set_loc(l, e->u.call.callee.offset);
+            if (e->call_indirect_global) {
+                (void)emit(l, BC_GLOBAL_LOAD,
+                           e->call_indirect_global_index, 0);
+            } else {
+                (void)emit(l, BC_LOAD, e->call_indirect_slot, 0);
+            }
+            (void)emit(l, BC_CALL_FN, e->call_type_id, 0);
+            set_loc(l, e->span.offset);
+            emit_exception_check(l);
+            break;
+        }
         if (e->call_is_builtin) {
             skips_order =
                 bc_builtin_skips_ordering_arg(e->call_target);
@@ -836,19 +853,14 @@ static void lower_expr(Lower *l, Expr *e) {
             }
         }
         nlower = e->u.call.nargs - (skips_order ? 1u : 0u);
-        if (e->call_is_indirect) {
+        if (e->call_is_indirect && e->call_cb_type != 0) {
             (void)emit(l, BC_LOAD, e->call_cb_slot, 0);
         }
         for (i = 0; i < nlower; i++) {
-            if (callee_decl != NULL && i < callee_decl->nparams &&
-                callee_decl->params[i].is_fn_param) {
-                emit_push_bool(l, false);
-            } else {
-                lower_expr(l, e->u.call.args[i]);
-            }
+            lower_expr(l, e->u.call.args[i]);
         }
         set_loc(l, e->u.call.callee.offset);
-        if (e->call_is_indirect) {
+        if (e->call_is_indirect && e->call_cb_type != 0) {
             (void)emit(l, BC_CALL_INDIRECT, e->call_cb_type,
                        (uint64_t)e->u.call.nargs);
             emit_exception_check(l);
@@ -872,6 +884,11 @@ static void lower_expr(Lower *l, Expr *e) {
             (void)emit(l, BC_SLOT_TRY_PUSH, e->call_type_id, 0);
         } else if (e->call_is_builtin) {
             (void)emit(l, BC_CALL_BUILTIN, e->call_target, imm);
+            if (e->call_target == (uint32_t)BI_JOIN ||
+                e->call_target == (uint32_t)BI_AWAIT) {
+                set_loc(l, e->span.offset);
+                emit_exception_check(l);
+            }
         } else {
             (void)emit(l, BC_CALL, e->call_target, 0);
             if ((size_t)e->call_target < l->prog->nfuncs &&
@@ -1287,11 +1304,25 @@ static void lower_expr(Lower *l, Expr *e) {
         (void)emit(l, BC_PUSH_U32, 0, (uint64_t)e->try_err_variant);
         (void)emit(l, BC_EQ_U32, 0, 0);
         jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
-        (void)emit(l, BC_LOAD, temp, 0);
-        (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)en_ty,
-                   e->try_err_variant);
-        (void)emit(l, BC_ENUM_NEW, (uint32_t)ret_ty,
-                   ((uint64_t)1u << 32) | (uint64_t)e->try_err_variant);
+        if (e->try_ret_err_has_payload) {
+            (void)emit(l, BC_LOAD, temp, 0);
+            (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)en_ty,
+                       e->try_err_variant);
+            if (e->try_conv_fn != UINT32_MAX) {
+                (void)emit(l, BC_CALL, e->try_conv_fn, 0);
+                if ((size_t)e->try_conv_fn < l->prog->nfuncs &&
+                    l->prog->funcs[e->try_conv_fn] != NULL &&
+                    l->prog->funcs[e->try_conv_fn]->may_throw) {
+                    set_loc(l, e->u.try_expr.q_offset);
+                    emit_exception_check(l);
+                }
+            }
+            (void)emit(l, BC_ENUM_NEW, (uint32_t)ret_ty,
+                       ((uint64_t)1u << 32) | (uint64_t)e->try_err_variant);
+        } else {
+            (void)emit(l, BC_ENUM_NEW, (uint32_t)ret_ty,
+                       (uint64_t)e->try_err_variant);
+        }
         if (l->cur_fd != NULL && l->cur_fd->result_slot != UINT32_MAX) {
             (void)emit(l, BC_STORE, l->cur_fd->result_slot, 0);
         }
@@ -1310,6 +1341,16 @@ static void lower_expr(Lower *l, Expr *e) {
         (void)emit(l, BC_LOAD, temp, 0);
         (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)en_ty,
                    (uint64_t)e->try_ok_variant);
+        break;
+    }
+    case EX_LAMBDA: {
+        size_t i;
+        for (i = 0; i < e->u.lambda.ncap; i++) {
+            (void)emit(l, BC_LOAD, e->u.lambda.cap_slots[i], 0);
+        }
+        (void)emit(l, BC_MAKE_CLOSURE, e->u.lambda.lambda_fn_index,
+                   BC_CLOSURE_IMM(e->u.lambda.fn_type_id,
+                                  e->u.lambda.ncap));
         break;
     }
     }
@@ -2187,6 +2228,7 @@ static void lower_stmt(Lower *l, Stmt *st) {
         lower_stmt(l, st->u.scope_s.body);
         emit_drops_to(l, mark);
         l->ndrops = mark;
+        emit_exception_check(l);
         break;
     }
     case ST_SELECT: {
@@ -2491,6 +2533,32 @@ static bool copy_types(const Program *prog, BcModule *mod, const char **err) {
                     return false;
                 }
                 for (j = 0; j < dst->nfields; j++) {
+                    dst->field_types[j] = src->fn_params[j];
+                }
+            }
+        } else if (src->kind == TY_FN) {
+            size_t j;
+            size_t fbytes = 0;
+            if (src->nfn_params > (uint32_t)AEGIR_MAX_PARAMS ||
+                (src->nfn_params > 0 && src->fn_params == NULL) ||
+                src->fn_ret >= prog->ntypes) {
+                *err = "invalid function type during lowering";
+                return false;
+            }
+            dst->base = src->fn_ret;
+            dst->nfields = src->nfn_params;
+            if (src->nfn_params > 0) {
+                if (util_mul_overflow((size_t)src->nfn_params,
+                                      sizeof(TypeId), &fbytes)) {
+                    *err = "function type parameter table size overflow";
+                    return false;
+                }
+                dst->field_types = (TypeId *)malloc(fbytes);
+                if (dst->field_types == NULL) {
+                    *err = "out of memory while lowering";
+                    return false;
+                }
+                for (j = 0; j < (size_t)src->nfn_params; j++) {
                     dst->field_types[j] = src->fn_params[j];
                 }
             }

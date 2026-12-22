@@ -64,9 +64,9 @@ void rt_emit_trap_report(RtTrap trap, const char *detail,
                          size_t total_frames);
 
 /* Typed catchable exception state (prelude Error: variant 0 Message(str),
- * variant 1 Code(i64)). Each thread owns independent state; exceptions do
- * not cross thread boundaries. The unwinding machinery is emitted by the
- * backend/VM and uses these accessors to propagate and bind values. */
+ * variant 1 Code(i64)). Each thread owns independent pending state; a
+ * spawned thread's uncaught exception is stored on its thread handle and
+ * re-raised deterministically in the joining/awaiting thread. */
 typedef struct RtException {
     uint32_t tag;
     const uint8_t *str;
@@ -80,6 +80,33 @@ void rt_exc_throw_str(uint32_t tag, const uint8_t *ptr, uint32_t len);
 void rt_exc_throw_i64(uint32_t tag, int64_t value);
 RtException rt_exc_take(void);
 void rt_exc_clear(void);
+
+/* Structured exception backtrace context captured at throw time (innermost
+ * frame first, capped at 32 with a true activation count). It is preserved
+ * through propagation and across join/await, and is emitted as frame lines
+ * after the R0015 first line when the exception is uncaught. */
+#define RT_EXC_MAX_FRAMES 32u
+typedef struct RtExcFrame {
+    const char *file;
+    uint32_t line;
+    uint32_t col;
+    char func[64];
+    uint32_t func_len;
+} RtExcFrame;
+extern AEGIR_RT_THREAD_LOCAL RtExcFrame rt_exc_frames[RT_EXC_MAX_FRAMES];
+extern AEGIR_RT_THREAD_LOCAL uint32_t rt_exc_nframes;
+extern AEGIR_RT_THREAD_LOCAL uint32_t rt_exc_total_frames;
+void rt_exc_capture_frames(void);
+void rt_exc_set_frames(const RtExcFrame *frames, uint32_t nframes,
+                       uint32_t total_frames);
+/* Report an uncaught exception (R0015) using the current exception frames. */
+AEGIR_RT_NORETURN void rt_exc_trap_uncaught(void);
+/* Native generated code enables trap-report frame lines when --trap-frames
+ * or -O0 is active; exception backtraces are captured independently. */
+extern AEGIR_RT_THREAD_LOCAL bool rt_trap_report_frames;
+static inline void rt_set_trap_report_frames(bool enabled) {
+    rt_trap_report_frames = enabled;
+}
 
 /* Unbuffered, thread-safe stdout primitives. Return false on write error. */
 bool rt_write_stdout(const void *data, size_t len);

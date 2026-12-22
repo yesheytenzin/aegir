@@ -110,6 +110,9 @@ DIAG_BASE = {
     "E0406": "cannot assign to reference",
     "E0407": "cannot move out of borrowed content",
     "E0408": "reference may outlive its target",
+    "E0409": "invalid error conversion",
+    "E0410": "invalid function value",
+    "E0411": "invalid lambda expression",
     "E0330": "invalid extern declaration",
     "E0331": "invalid spawn or thread operation",
     "E0332": "value is not Send",
@@ -963,6 +966,24 @@ def is_enum_type(t):
     return isinstance(t, tuple) and t[0] == "enum"
 
 
+def is_fn_param_ok(t):
+    if t is None:
+        return False
+    if t in ("void", "Thread"):
+        return False
+    if is_ref_like_type(t) or is_ptr_type(t):
+        return False
+    if is_fn_type(t):
+        params, ret = t[1], t[2]
+        return (all(is_fn_param_ok(p) for p in params) and
+                (ret == "void" or is_fn_param_ok(ret)))
+    return True
+
+
+def is_capture_ok(t):
+    return is_fn_type(t) or is_copy_value_type(t)
+
+
 def ref_base(t):
     return t[1]
 
@@ -1013,12 +1034,16 @@ def is_copy_value_type(t):
         return True
     if is_array_type(t):
         return is_copy_value_type(t[1]) and not is_ref_type(t[1])
+    if is_fn_type(t):
+        return True
     return False
 
 
 def is_share_type(t, structs=None, enums=None, seen=None):
     if t is None or is_ref_type(t) or t in ("Thread", "void", "buf"):
         return False
+    if is_fn_type(t):
+        return True
     if handle_kind_of(t) is not None:
         return True
     if is_array_type(t):
@@ -1051,9 +1076,11 @@ def is_share_type(t, structs=None, enums=None, seen=None):
 
 
 def is_send_type(t, structs=None, enums=None, seen=None):
-    if (t is None or is_ref_like_type(t) or is_ptr_type(t) or is_fn_type(t) or
+    if (t is None or is_ref_like_type(t) or is_ptr_type(t) or
             t in ("Thread", "void", "buf")):
         return False
+    if is_fn_type(t):
+        return True
     if handle_kind_of(t) is not None:
         return True
     if is_array_type(t):
@@ -1643,7 +1670,7 @@ class StrLit(Expr):
 
 class Var(Expr):
     __slots__ = ("name", "tok", "sym", "moved_out", "is_const",
-                 "const_value", "is_global", "cb_target")
+                 "const_value", "is_global", "cb_target", "fn_ref")
 
     def __init__(self, name, tok):
         super().__init__((tok.line, tok.col))
@@ -1655,12 +1682,14 @@ class Var(Expr):
         self.const_value = None
         self.is_global = False
         self.cb_target = None
+        self.fn_ref = None
 
 
 class Call(Expr):
     __slots__ = ("name", "tok", "args", "is_old", "old_sym", "type_args",
                  "resolved_name", "intrinsic_type", "payload_type",
-                 "order_code", "handle_type", "is_indirect", "cb_sym")
+                 "order_code", "handle_type", "is_indirect", "cb_sym",
+                 "indirect_sym", "indirect_global")
 
     def __init__(self, name, tok, args, type_args=None):
         super().__init__((tok.line, tok.col))
@@ -1677,6 +1706,8 @@ class Call(Expr):
         self.handle_type = None
         self.is_indirect = False
         self.cb_sym = None
+        self.indirect_sym = None
+        self.indirect_global = None
 
 
 class Unary(Expr):
@@ -1761,9 +1792,25 @@ class Cast(Expr):
         self.null_ptr = False
 
 
+class Lambda(Expr):
+    __slots__ = ("kw_tok", "params", "ret_type", "body", "fn_decl",
+                 "captures", "lambda_type")
+
+    def __init__(self, kw_tok, params, ret_type, body):
+        super().__init__((kw_tok.line, kw_tok.col))
+        self.kw_tok = kw_tok
+        self.params = params
+        self.ret_type = ret_type
+        self.body = body
+        self.fn_decl = None
+        self.captures = []
+        self.lambda_type = None
+
+
 class TryExpr(Expr):
     __slots__ = ("q_tok", "operand", "result_type", "ret_type",
-                 "ok_variant", "err_variant", "typ")
+                 "ok_variant", "err_variant", "ret_err_variant",
+                 "is_option", "conv_name", "typ")
 
     def __init__(self, q_tok, operand):
         super().__init__(operand.pos)
@@ -1773,6 +1820,9 @@ class TryExpr(Expr):
         self.ret_type = None
         self.ok_variant = 0
         self.err_variant = 1
+        self.ret_err_variant = 1
+        self.is_option = False
+        self.conv_name = None
         self.typ = None
 
 
@@ -2174,6 +2224,8 @@ class Parser:
         if tok.kind in ("INT", "FLOAT", "STR", "BOOL", "IDENT"):
             return True
         if tok.is_kw("spawn") or tok.is_kw("async"):
+            return True
+        if tok.is_kw("fn"):
             return True
         if tok.kind == "PUNCT" and tok.text in ("(", "[", "-", "!", "~", "*", "&"):
             return True
@@ -3429,6 +3481,33 @@ class Parser:
                 self.error("E0205", tok, detail="expression nesting depth exceeded")
             args = self.parse_arg_list(depth + 1)
             return Spawn(tok, name, args, is_async=is_async)
+        if tok.is_kw("fn"):
+            self.advance()
+            if not self.cur.is_punct("("):
+                self.error("E0202", detail="expected '('")
+            self.advance()
+            params = []
+            if not self.cur.is_punct(")"):
+                while True:
+                    ptype = self.parse_type()
+                    nt = self.expect_ident()
+                    params.append(Param(ptype, nt))
+                    if self.cur.is_punct(","):
+                        self.advance()
+                        continue
+                    if self.cur.is_punct(")"):
+                        break
+                    self.error("E0202", detail="expected ',' or ')'")
+            self.expect_punct(")")
+            if not self.cur.is_punct("->"):
+                self.error("E0202", detail="expected '->'")
+            self.advance()
+            ret_type = self.parse_type()
+            if depth + 1 > MAX_EXPR_DEPTH:
+                self.error("E0205", tok,
+                           detail="expression nesting depth exceeded")
+            body = self.parse_block(1, 1)
+            return Lambda(tok, params, ret_type, body)
         if tok.kind == "INT":
             self.advance()
             return IntLit(tok.value, tok)
@@ -3823,6 +3902,7 @@ class Sema:
         self.cur_impl = None
         self.assoc_depth = 0
         self.pending_fns = []
+        self.lambda_fns = []
         self.next_inst = 0
         self.inst_depth = 0
         self.inst_aggregates = []
@@ -4269,6 +4349,8 @@ class Sema:
                 return base_ok(t[1])
             if is_ref_type(t):
                 return True
+            if is_fn_type(t):
+                return True
             return t in ("bool", "i32", "i64", "u32", "u64", "f32", "f64",
                          "str", "chan", "mutex", "atomic", "buf")
 
@@ -4560,19 +4642,38 @@ class Sema:
                 self.fail_tok(
                     "E0370", tr.token,
                     detail="function type cannot be wrapped by a reference, pointer, slice, or array")
-            if self.ffi_ctx == 0 and self.local_fn_ctx == 0:
-                self.fail_tok(
-                    "E0370", tr.token,
-                    detail="fn types are only allowed in FFI signatures")
-            fn_params = []
-            for pt in tr.fn_params:
-                pty = self.resolve_type_ref(pt, True, False, False)
-                if pty == "void" and not pt.is_ref:
-                    self.fail_tok("E0330", pt.start_tok,
-                                  detail="function pointer parameter cannot be void")
-                fn_params.append(pty)
-            fn_ret = self.resolve_type_ref(tr.fn_ret, True, True, False)
-            tr.resolved = ("fn", tuple(fn_params), fn_ret)
+            ptypes = []
+            for ptr in tr.fn_params:
+                T = self.resolve_type_ref(ptr, True, False, False)
+                if T == "void":
+                    if self.ffi_ctx > 0 and not ptr.is_ref:
+                        self.fail_tok(
+                            "E0330", ptr.start_tok,
+                            detail="function pointer parameter cannot be void")
+                    self.fail_tok("E0370", ptr.start_tok,
+                                  detail="invalid function type parameter")
+                if self.ffi_ctx > 0:
+                    if (not is_fn_param_ok(T) and
+                            not is_ffi_safe_type(T, self.structs)):
+                        self.fail_tok("E0370", ptr.start_tok,
+                                      detail="invalid function type parameter")
+                elif not is_fn_param_ok(T):
+                    self.fail_tok("E0370", ptr.start_tok,
+                                  detail="invalid function type parameter")
+                ptypes.append(T)
+            if tr.fn_ret is None:
+                self.fail_tok("E0370", tr.token,
+                              detail="invalid function type")
+            ret = self.resolve_type_ref(tr.fn_ret, True, True, False)
+            if self.ffi_ctx > 0:
+                if (ret != "void" and
+                        not is_ffi_safe_type(ret, self.structs)):
+                    self.fail_tok("E0370", tr.fn_ret.start_tok,
+                                  detail="invalid function return type")
+            elif ret != "void" and not is_fn_param_ok(ret):
+                self.fail_tok("E0370", tr.fn_ret.start_tok,
+                              detail="invalid function return type")
+            tr.resolved = ("fn", tuple(ptypes), ret)
             return tr.resolved
         if tr.is_ref and not allow_ref:
             self.fail_tok("E0327", tr.start_tok)
@@ -4693,53 +4794,11 @@ class Sema:
                 self.fail_tok("E0328", tr.token)
         return tr.resolved
 
-    def fn_param_target(self, name):
-        fn = self.current_fn
-        if fn is None:
-            return None
-        for p in fn.params:
-            if getattr(p, "is_fn_param", False) and p.name_tok.text == name:
-                return p.fn_target
-        return None
-
-    def validate_fn_target(self, tr, target, tok):
-        if (target is None or getattr(target, "is_extern", False) or
-                getattr(target, "is_drop", False) or
-                getattr(target, "is_prototype", False) or
-                target.body is None or getattr(target, "type_params", None)):
-            self.fail_tok(
-                "E0370", tok,
-                detail="function argument must name a defined non-generic function")
-        for pt in tr.fn_params:
-            T = self.resolve_type_ref(pt, True, False, False)
-            if not is_ref_type(T) and T == "void":
-                self.fail_tok("E0370", tok,
-                              detail="function parameter type cannot be void")
-        if tr.fn_ret is None:
-            self.fail_tok("E0370", tok, detail="invalid function type")
-        ret = self.resolve_type_ref(tr.fn_ret, True, False, False)
-        if len(target.params) != len(tr.fn_params):
-            self.fail_tok("E0370", tok,
-                          detail="function does not match the fn parameter signature")
-        if target.resolved_ret != ret:
-            self.fail_tok("E0370", tok,
-                          detail="function does not match the fn parameter signature")
-        for p, pt in zip(target.params, tr.fn_params):
-            if getattr(p, "is_fn_param", False) or p.resolved_type != pt.resolved:
-                self.fail_tok(
-                    "E0370", tok,
-                    detail="function does not match the fn parameter signature")
-        return ret
-
-    def instantiate_function(self, name, type_args, fn_targets=None,
-                             fn_toks=None, call_tok=None):
-        fn_targets = tuple(fn_targets) if fn_targets is not None else ()
-        key = (name, tuple(type_args), fn_targets)
+    def instantiate_function(self, name, type_args, call_tok=None):
+        key = (name, tuple(type_args))
         if key in self.func_instances:
             return self.func_instances[key]
         tmpl = self.func_templates[name]
-        if fn_toks is None:
-            fn_toks = []
         if call_tok is None:
             call_tok = tmpl.name_tok
         inst = copy.deepcopy(tmpl)
@@ -4760,30 +4819,14 @@ class Sema:
         try:
             self.resolve_type_ref(inst.ret_type, True, True, False)
             seen = set()
-            fn_idx = 0
             for p in inst.params:
-                if p.type_ref.is_fn:
-                    if fn_idx >= len(fn_targets):
-                        self.fail_tok("E0370", call_tok,
-                                      detail="missing function argument")
-                    target = fn_targets[fn_idx]
-                    tok = fn_toks[fn_idx] if fn_idx < len(fn_toks) else call_tok
-                    fn_idx += 1
-                    self.validate_fn_target(p.type_ref, target, tok)
-                    p.is_fn_param = True
-                    p.fn_target = target
-                    p.resolved_type = "bool"
-                else:
-                    self.resolve_type_ref(p.type_ref, True, False, False)
-                    ptyp = p.type_ref.resolved
-                    p.resolved_type = ptyp
+                self.resolve_type_ref(p.type_ref, True, False, False)
+                ptyp = p.type_ref.resolved
+                p.resolved_type = ptyp
                 if p.name_tok.text in seen:
                     self.fail_tok("E0313", p.name_tok)
                 seen.add(p.name_tok.text)
-                p.sym = Symbol(p.name_tok.text, p.resolved_type)
-            if fn_idx != len(fn_targets):
-                self.fail_tok("E0370", call_tok,
-                              detail="wrong number of function arguments")
+                p.sym = Symbol(p.name_tok.text, ptyp)
             inst.resolved_ret = inst.ret_type.resolved
         finally:
             self.tbind.pop()
@@ -5403,6 +5446,8 @@ class Sema:
             return True
         if isinstance(t, tuple) and t and t[0] in ("chan", "mutex", "atomic"):
             return True
+        if is_fn_type(t):
+            return True
         if (t in ("Thread", "void", "buf") or is_ref_type(t) or
                 is_slice_type(t) or is_ptr_type(t)):
             return False
@@ -5454,7 +5499,7 @@ class Sema:
             b.array_len = 0
             return self._marker_scan_typeref(b, env, impl, depth + 1)
         if getattr(tr, "is_fn", False):
-            return False
+            return True
         if tr.is_builtin:
             return tr.name != "void"
         nm = tr.name
@@ -5659,6 +5704,17 @@ class Sema:
                                    allow_ref, allow_void):
         p1 = p1 if p1 is not None else []
         p2 = p2 if p2 is not None else []
+        if getattr(tr, "is_fn", False):
+            if tr.is_ref:
+                if not allow_ref:
+                    self.fail_tok("E0327", tr.start_tok)
+            for ptr in tr.fn_params:
+                self.validate_typeref_semantics(
+                    ptr, allow_self, p1, p2, True, False)
+            if tr.fn_ret is not None:
+                self.validate_typeref_semantics(
+                    tr.fn_ret, allow_self, p1, p2, True, True)
+            return
         if tr.is_ref:
             if not allow_ref:
                 self.fail_tok("E0327", tr.start_tok)
@@ -5792,7 +5848,8 @@ class Sema:
                 self.fail_tok("E0343", tr.token,
                               detail="array length must be 1..65536")
 
-    def build_tpat(self, tr, allow_self, self_pat, param_map, rigid):
+    def build_tpat(self, tr, allow_self, self_pat, param_map, rigid,
+                   trait_sub=None, impl_sub=None):
         if tr.is_builtin:
             base = ("builtin", tr.name)
         else:
@@ -5801,6 +5858,15 @@ class Sema:
                 if self_pat is None:
                     return None
                 base = self_pat
+            elif (trait_sub is not None and impl_sub is not None and
+                  self.generic_param_index(trait_sub.type_params, nm) >= 0):
+                idx = self.generic_param_index(trait_sub.type_params, nm)
+                if idx >= len(impl_sub.trait_args) or tr.type_args:
+                    return None
+                base = self.build_tpat(impl_sub.trait_args[idx], allow_self,
+                                       self_pat, param_map, rigid)
+                if base is None:
+                    return None
             elif nm in param_map:
                 base = ("var", param_map[nm], rigid)
             elif nm in ("Thread", "buf"):
@@ -5811,7 +5877,7 @@ class Sema:
                 args = []
                 for a in tr.type_args:
                     ap = self.build_tpat(a, allow_self, self_pat, param_map,
-                                         rigid)
+                                         rigid, trait_sub, impl_sub)
                     if ap is None:
                         return None
                     args.append(ap)
@@ -6031,7 +6097,7 @@ class Sema:
             if impl.type_params:
                 self.pop_bind()
 
-    def match_impl_target(self, impl, ty, bindings):
+    def match_impl_target(self, impl, ty, bindings, require_all=True):
         impl_names = {gp.name for gp in impl.type_params}
 
         def match(tr, concrete):
@@ -6090,7 +6156,9 @@ class Sema:
 
         if not match(impl.target, ty):
             return False
-        return all(gp.name in bindings for gp in impl.type_params)
+        if require_all:
+            return all(gp.name in bindings for gp in impl.type_params)
+        return True
 
     def impl_targets_overlap(self, a, b):
         if a.resolved_trait is not b.resolved_trait:
@@ -6224,6 +6292,70 @@ class Sema:
                 sub = self.subst_impl_typeref(impl, x, trait_params)
                 if sub is None or not self.typeref_shape_equal(sub, y):
                     return False
+        return True
+
+    def match_type_ref(self, impl, tr, concrete, bindings):
+        impl_names = {gp.name for gp in impl.type_params}
+        if tr.is_ref:
+            if not (isinstance(concrete, tuple) and
+                    concrete[0] in ("&", "&mut")):
+                return False
+            if (concrete[0] == "&mut") != tr.ref_mut:
+                return False
+            b = copy.copy(tr)
+            b.is_ref = False
+            return self.match_type_ref(impl, b, concrete[1], bindings)
+        if tr.array_len:
+            if not (isinstance(concrete, tuple) and
+                    concrete[0] == "array" and
+                    concrete[2] == tr.array_len):
+                return False
+            b = copy.copy(tr)
+            b.array_len = 0
+            return self.match_type_ref(impl, b, concrete[1], bindings)
+        if tr.is_builtin:
+            return concrete == tr.name
+        nm = tr.name
+        if nm in impl_names:
+            if tr.type_args:
+                return False
+            if nm in bindings:
+                return bindings[nm] == concrete
+            bindings[nm] = concrete
+            return True
+        if nm in ("Thread", "buf"):
+            return concrete == nm and not tr.type_args
+        if nm in self.type_templates:
+            tmpl = self.type_templates[nm]
+            if len(tr.type_args) != len(tmpl.type_params):
+                return False
+            if not (isinstance(concrete, tuple) and
+                    concrete[0] in ("struct", "enum")):
+                return False
+            origin = self.type_origins.get(concrete)
+            if origin is None or origin[0] != nm:
+                return False
+            args = origin[1]
+            if len(args) != len(tr.type_args):
+                return False
+            return all(self.match_type_ref(impl, tr.type_args[i], args[i],
+                                           bindings)
+                       for i in range(len(args)))
+        if nm in self.types:
+            return concrete == self.types[nm] and not tr.type_args
+        return False
+
+    def impl_trait_args_overlap(self, a, b):
+        if len(a.trait_args) != len(b.trait_args):
+            return False
+        ma = {gp.name: i for i, gp in enumerate(a.type_params)}
+        mb = {gp.name: len(a.type_params) + i
+              for i, gp in enumerate(b.type_params)}
+        for ta, tb in zip(a.trait_args, b.trait_args):
+            pa = self.build_tpat(ta, False, None, ma, False)
+            pb = self.build_tpat(tb, False, None, mb, False)
+            if pa is None or pb is None or not tpat_unify(pa, pb, {}):
+                return False
         return True
 
     def impl_method_signature_matches(self, impl, tm, m):
@@ -6689,6 +6821,17 @@ class Sema:
         if not m.params:
             self.fail_tok("E0424" if inherent else "E0365", m.name_tok,
                           detail="impl methods require a leading receiver parameter")
+        if not inherent:
+            td = impl.resolved_trait
+            tm = (self.trait_method_lookup(td, m.name_tok.text)
+                  if td is not None else None)
+            if tm is not None and tm.params:
+                p0tr = tm.params[0].type_ref
+                trait_self = (not p0tr.is_builtin and p0tr.name == "Self" and
+                              not p0tr.is_ref and not p0tr.array_len and
+                              not p0tr.type_args and not p0tr.is_projection)
+                if not trait_self:
+                    return
         sub = self.subst_impl_typeref(impl, m.params[0].type_ref, None)
         if sub is None:
             self.fail_tok("E0420", m.params[0].type_ref.start_tok,
@@ -6727,7 +6870,7 @@ class Sema:
         for bnm in ("Send", "Share"):
             btok = Token("IDENT", bnm, bnm, 0, 0, 0)
             btd = TraitDecl(btok,
-                            [("Send", btok)] if bnm == "Share" else [],
+                            [("Send", btok, [])] if bnm == "Share" else [],
                             [], btok, -1)
             btd.is_pub = True
             btd.module = None
@@ -6794,9 +6937,9 @@ class Sema:
                 self.validate_generic_param_bounds(m.type_params,
                                                    td.type_params, True)
                 self.validate_typeref_semantics(
-                    m.ret_type, True, td.type_params, m.type_params,
-                    True, True)
-                if not m.params:
+                    m.ret_type, True, td.type_params, m.type_params, True,
+                    True)
+                if not td.type_params and not m.params:
                     self.fail_tok("E0362", m.name_tok,
                                   detail="trait methods require a leading Self parameter")
                 seen_params = set()
@@ -6807,12 +6950,14 @@ class Sema:
                     if p.name_tok.text in seen_params:
                         self.fail_tok("E0313", p.name_tok)
                     seen_params.add(p.name_tok.text)
-                p0 = m.params[0].type_ref
-                if (p0.is_builtin or p0.name != "Self" or p0.is_ref or
-                        p0.array_len or p0.type_args or p0.is_projection):
-                    self.fail_tok("E0362", p0.start_tok,
-                                  detail="trait method first parameter must have type Self")
+                if not td.type_params:
+                    p0 = m.params[0].type_ref
+                    if (p0.is_builtin or p0.name != "Self" or p0.is_ref or
+                            p0.array_len or p0.type_args or p0.is_projection):
+                        self.fail_tok("E0362", p0.start_tok,
+                                      detail="trait method first parameter must have type Self")
             self.cur_trait = None
+        # Impl declarations.
         for impl in program.impls:
             self.cur_module = impl.module
             self.cur_trait = None
@@ -6837,7 +6982,8 @@ class Sema:
             self.validate_typeref_semantics(
                 impl.target, False, impl.type_params, None, True, False)
             tg = impl.target
-            is_marker_impl = (impl.trait_tok.text in ("Send", "Share") and
+            is_marker_impl = (not impl.is_inherent and
+                              impl.trait_tok.text in ("Send", "Share") and
                               getattr(td, "index", 0) == -1)
             if impl.is_negative and not is_marker_impl:
                 self.fail_tok(
@@ -6882,7 +7028,11 @@ class Sema:
                             "E0422", gp.tok,
                             detail="higher-kinded impl type parameters are unsupported")
             for gp in impl.type_params:
-                if not self.typeref_mentions_param(impl.target, gp.name):
+                used = self.typeref_mentions_param(impl.target, gp.name)
+                if not used:
+                    used = any(self.typeref_mentions_param(ta, gp.name)
+                               for ta in impl.trait_args)
+                if not used:
                     self.fail_tok("E0365", gp.tok,
                                   detail="impl type parameter is not used in target")
             self.validate_impl_assoc_bindings(impl)
@@ -6949,7 +7099,8 @@ class Sema:
                     continue
                 if (not impl.is_inherent and not prev.is_inherent and
                         prev.resolved_trait is td and
-                        self.impl_targets_overlap(prev, impl)):
+                        self.impl_targets_overlap(prev, impl) and
+                        self.impl_trait_args_overlap(prev, impl)):
                     if impl.trait_tok.text in ("Send", "Share"):
                         self.fail_tok(
                             "E0440", impl.trait_tok,
@@ -6958,13 +7109,36 @@ class Sema:
                                   detail="conflicting or overlapping trait implementation")
             self.cur_impl = None
 
+    def resolve_impl_trait_args(self, impl, self_ty, impl_bindings):
+        args = []
+        trait = impl.resolved_trait
+        trait_params = list(trait.type_params) if trait is not None else []
+        bind = {"Self": self_ty}
+        bind.update({gp.name: impl_bindings[gp.name]
+                     for gp in impl.type_params})
+        self.push_bind_dict(
+            bind, [GenericParam("Self", impl.tok)] + trait_params +
+            list(impl.type_params))
+        try:
+            for i, ta in enumerate(impl.trait_args):
+                gp = trait_params[i] if i < len(trait_params) else None
+                args.append(self.resolve_type_arg(ta, gp, True, ta.start_tok))
+        finally:
+            self.pop_bind()
+        return args
+
     def instantiate_impl_method(self, impl, tmpl, self_ty, impl_bindings,
                                 method_args):
+        trait = impl.resolved_trait
+        trait_params = list(trait.type_params) if trait is not None else []
+        trait_arg_types = self.resolve_impl_trait_args(
+            impl, self_ty, impl_bindings)
         combined_params = ([GenericParam("Self", tmpl.name_tok)] +
+                           trait_params +
                            list(impl.type_params) + list(tmpl.type_params))
         if impl_bindings is None:
             impl_bindings = {}
-        combined_args = ([self_ty] +
+        combined_args = ([self_ty] + trait_arg_types +
                          [impl_bindings[gp.name]
                           for gp in impl.type_params] + list(method_args))
         key = (impl.index, tmpl.orig_name_tok.text,
@@ -7041,7 +7215,7 @@ class Sema:
                 for at, _bty in impl.assoc_bindings:
                     self.resolve_impl_assoc_binding(
                         impl, ty, {}, False, at.text, at)
-            elif impl.trait_tok.text not in ("Send", "Share"):
+            elif impl.is_inherent or impl.trait_tok.text not in ("Send", "Share"):
                 self.validate_impl_target_bounds(impl, impl.target, 0)
             for mi, m in enumerate(impl.methods):
                 m.is_impl_method = True
@@ -7401,7 +7575,16 @@ class Sema:
             return True, False
         if isinstance(e, Call):
             target = self.funcs.get(e.resolved_name)
+            indirect = (e.indirect_sym is not None or
+                        e.indirect_global is not None)
+            if indirect and getattr(self.current_fn, "is_export", False):
+                indirect = False
+            maybe = (indirect or
+                     e.name in ("join", "await") or
+                     e.resolved_name in ("join", "await"))
             if target is not None and getattr(target, "may_throw", False):
+                maybe = True
+            if maybe:
                 if collect:
                     saw = True
                 elif in_cleanup:
@@ -7485,6 +7668,8 @@ class Sema:
                     return False, saw or s
                 saw = saw or s
             return True, saw
+        if isinstance(e, Lambda):
+            return True, False
         if isinstance(e, Interp):
             for pkind, pval, _pspec in e.parts:
                 if pkind != "expr":
@@ -7624,7 +7809,7 @@ class Sema:
     def exception_effect_pass(self):
         seen_ids = set()
         funcs = []
-        for fn in self.funcs.values():
+        for fn in list(self.funcs.values()) + list(self.lambda_fns):
             if id(fn) in seen_ids:
                 continue
             seen_ids.add(id(fn))
@@ -7632,38 +7817,45 @@ class Sema:
         for fn in funcs:
             fn.may_throw = False
         changed = True
-        while changed:
-            changed = False
+        saved_current_fn = self.current_fn
+        try:
+            while changed:
+                changed = False
+                for fn in funcs:
+                    if (getattr(fn, "type_params", None) or fn.is_extern or
+                            fn.body is None or
+                            getattr(fn, "is_prototype", False)):
+                        continue
+                    if fn.may_throw:
+                        continue
+                    self.current_fn = fn
+                    ok, saw = self.scan_stmt_effect(fn.body, False, True)
+                    if not ok:
+                        return False
+                    if saw:
+                        if fn.is_drop:
+                            self.fail_tok("E0369", fn.name_tok,
+                                          detail="destructor body may throw")
+                            return False
+                        fn.may_throw = True
+                        changed = True
             for fn in funcs:
                 if (getattr(fn, "type_params", None) or fn.is_extern or
                         fn.body is None or
                         getattr(fn, "is_prototype", False)):
                     continue
-                if fn.may_throw:
-                    continue
-                ok, saw = self.scan_stmt_effect(fn.body, False, True)
+                if (getattr(fn, "is_export", False) and
+                        getattr(fn, "may_throw", False)):
+                    self.fail_tok("E0369", fn.name_tok,
+                                  detail="exported FFI function may throw")
+                    return False
+                self.current_fn = fn
+                ok, _saw = self.scan_stmt_effect(fn.body, fn.is_drop, False)
                 if not ok:
                     return False
-                if saw:
-                    if fn.is_drop:
-                        self.fail_tok("E0369", fn.name_tok,
-                                      detail="destructor body may throw")
-                        return False
-                    fn.may_throw = True
-                    changed = True
-        for fn in funcs:
-            if (getattr(fn, "type_params", None) or fn.is_extern or
-                    fn.body is None or
-                    getattr(fn, "is_prototype", False)):
-                continue
-            if getattr(fn, "is_export", False) and getattr(fn, "may_throw", False):
-                self.fail_tok("E0369", fn.name_tok,
-                              detail="exported FFI function may throw")
-                return False
-            ok, _saw = self.scan_stmt_effect(fn.body, fn.is_drop, False)
-            if not ok:
-                return False
-        return True
+            return True
+        finally:
+            self.current_fn = saved_current_fn
 
     def eval_const_expr(self, e):
         if isinstance(e, IntLit):
@@ -8110,8 +8302,6 @@ class Sema:
         fn.result_sym = None
         fn.old_syms = {}
         for p in fn.params:
-            if getattr(p, "is_fn_param", False):
-                continue
             self.live[p.sym.id] = True
             self.borrow_s[p.sym.id] = 0
             self.borrow_m[p.sym.id] = 0
@@ -9261,6 +9451,321 @@ class Sema:
 
     # -- expression typing -------------------------------------------------
 
+    def result_like_type(self, t):
+        if not is_enum_type(t):
+            return None
+        origin = self.type_origins.get(t)
+        name = origin[0] if origin is not None else t[1]
+        ed = self.enums.get(t[1])
+        if ed is None or len(ed.variants) != 2:
+            return None
+        v0 = ed.variants[0]
+        v1 = ed.variants[1]
+        if name == "Option":
+            if (v0.name_tok.text == "None" and len(v0.payload) == 0 and
+                    v1.name_tok.text == "Some" and len(v1.payload) == 1):
+                return ("option", v1.payload[0].resolved)
+            return None
+        if name == "Error" and origin is None:
+            return None
+        if len(v0.payload) != 1 or len(v1.payload) != 1:
+            return None
+        return ("result", v0.payload[0].resolved, v1.payload[0].resolved)
+
+    def find_from_conversion(self, from_t, to_t, tok):
+        td = self.traits.get("From")
+        if (td is None or len(td.type_params) != 1 or
+                not self.decl_visible(td)):
+            self.fail_tok(
+                "E0409", tok,
+                detail="prelude From[E] conversion trait is unavailable")
+        tm = self.trait_method_lookup(td, "from")
+        if tm is None or len(tm.params) != 1 or tm.type_params:
+            self.fail_tok(
+                "E0409", tok,
+                detail="prelude From trait has an invalid method signature")
+        found = None
+        for impl in self.impls:
+            if impl.resolved_trait is not td or not self.decl_visible(impl):
+                continue
+            if len(impl.trait_args) != 1:
+                continue
+            bindings = {}
+            if not self.match_impl_target(impl, to_t, bindings,
+                                          require_all=False):
+                continue
+            if not self.match_type_ref(impl, impl.trait_args[0], from_t,
+                                       bindings):
+                continue
+            if any(gp.name not in bindings for gp in impl.type_params):
+                continue
+            if not self.impl_bounds_hold(impl, bindings, tok, False, []):
+                continue
+            im = None
+            for m in impl.methods:
+                if m.trait_method is tm:
+                    im = m
+                    break
+            if im is None:
+                continue
+            if found is not None:
+                self.fail_tok("E0409", tok,
+                              detail="ambiguous From error conversion")
+            found = (impl, im, bindings)
+        if found is None:
+            self.fail_tok(
+                "E0409", tok,
+                detail="no From conversion between the operand and return error types")
+        impl, im, bindings = found
+        inst = self.instantiate_impl_method(impl, im, to_t, bindings, [])
+        if (len(inst.params) != 1 or
+                inst.params[0].resolved_type != from_t or
+                inst.resolved_ret != to_t):
+            self.fail_tok(
+                "E0409", tok,
+                detail="From conversion method must convert the operand error type to the return error type")
+        return inst
+
+    def lambda_collect_captures(self, body, param_names):
+        locals_ = list(param_names)
+        marks = []
+        caps = []
+        cap_ids = set()
+
+        def declare(name):
+            locals_.append(name)
+
+        def push():
+            marks.append(len(locals_))
+
+        def pop():
+            del locals_[marks.pop():]
+
+        def capture_var(tok, name):
+            if name in locals_:
+                return
+            obj, kind = self.lookup_lexical(name)
+            if kind == "const":
+                self.fail_tok(
+                    "E0411", tok,
+                    detail="lambda cannot capture a block-scoped constant")
+            if kind != "sym":
+                return
+            if not is_capture_ok(obj.typ):
+                self.fail_tok(
+                    "E0411", tok,
+                    detail="lambda capture requires a Copy scalar, str, or function value")
+            if obj.id in cap_ids:
+                return
+            cap_ids.add(obj.id)
+            caps.append((obj, tok))
+
+        def walk_expr(x):
+            if x is None:
+                return
+            if isinstance(x, Var):
+                capture_var(x.tok, x.name)
+            elif isinstance(x, Call):
+                capture_var(x.tok, x.name)
+                for a in x.args:
+                    walk_expr(a)
+            elif isinstance(x, Binary):
+                walk_expr(x.left)
+                walk_expr(x.right)
+            elif isinstance(x, (Unary, Cast, Borrow, TryExpr)):
+                walk_expr(x.operand)
+            elif isinstance(x, Group):
+                walk_expr(x.inner)
+            elif isinstance(x, Field):
+                walk_expr(x.base)
+            elif isinstance(x, Index):
+                walk_expr(x.base)
+                walk_expr(x.idx)
+            elif isinstance(x, SliceExpr):
+                walk_expr(x.base)
+                walk_expr(x.lo)
+                walk_expr(x.hi)
+            elif isinstance(x, ArrayLit):
+                for it in x.items:
+                    walk_expr(it)
+            elif isinstance(x, StructLit):
+                for fi in x.fields:
+                    walk_expr(fi.value)
+            elif isinstance(x, VariantCtor):
+                for a in x.args:
+                    walk_expr(a)
+            elif isinstance(x, Spawn):
+                for a in x.args:
+                    walk_expr(a)
+            elif isinstance(x, MethodCall):
+                walk_expr(x.receiver)
+                for a in x.args:
+                    walk_expr(a)
+            elif isinstance(x, Interp):
+                for pkind, pval, _ps in x.parts:
+                    if pkind == "expr":
+                        walk_expr(pval)
+            elif isinstance(x, MatchExpr):
+                walk_expr(x.scrutinee)
+                walk_arms(x.arms)
+            elif isinstance(x, Lambda):
+                push()
+                try:
+                    for p in x.params:
+                        declare(p.name_tok.text)
+                    walk_stmt(x.body)
+                finally:
+                    pop()
+
+        def walk_arms(arms):
+            for arm in arms:
+                push()
+                try:
+                    for bt in arm.pattern.bind_toks:
+                        declare(bt.text)
+                    if arm.guard is not None:
+                        walk_expr(arm.guard)
+                    if arm.body is not None:
+                        walk_stmt(arm.body)
+                    if arm.value is not None:
+                        walk_expr(arm.value)
+                finally:
+                    pop()
+
+        def walk_stmt(st):
+            if st is None:
+                return
+            if isinstance(st, Block):
+                push()
+                try:
+                    for it in st.items:
+                        walk_stmt(it)
+                finally:
+                    pop()
+            elif isinstance(st, LocalDecl):
+                walk_expr(st.init)
+                declare(st.name_tok.text)
+            elif isinstance(st, ConstDecl):
+                walk_expr(st.init)
+                declare(st.name_tok.text)
+            elif isinstance(st, AssignStmt):
+                walk_expr(st.target)
+                walk_expr(st.rhs)
+            elif isinstance(st, ExprStmt):
+                walk_expr(st.expr)
+            elif isinstance(st, IfStmt):
+                walk_expr(st.cond)
+                walk_stmt(st.then_stmt)
+                walk_stmt(st.else_stmt)
+            elif isinstance(st, WhileStmt):
+                walk_expr(st.cond)
+                for cl in st.clauses:
+                    walk_expr(cl.expr)
+                walk_stmt(st.body)
+            elif isinstance(st, ForStmt):
+                push()
+                try:
+                    walk_stmt(st.init)
+                    walk_expr(st.cond)
+                    for cl in st.clauses:
+                        walk_expr(cl.expr)
+                    walk_stmt(st.step)
+                    walk_stmt(st.body)
+                finally:
+                    pop()
+            elif isinstance(st, LoopStmt):
+                walk_stmt(st.body)
+            elif isinstance(st, DoWhileStmt):
+                walk_stmt(st.body)
+                walk_expr(st.cond)
+            elif isinstance(st, ReturnStmt):
+                walk_expr(st.expr)
+            elif isinstance(st, MatchStmt):
+                walk_expr(st.scrutinee)
+                walk_arms(st.arms)
+            elif isinstance(st, UncheckedStmt):
+                walk_stmt(st.body)
+            elif isinstance(st, DeferStmt):
+                walk_stmt(st.body)
+            elif isinstance(st, ThrowStmt):
+                walk_expr(st.expr)
+            elif isinstance(st, TryStmt):
+                walk_stmt(st.body)
+                push()
+                try:
+                    declare(st.catch_name.text)
+                    walk_stmt(st.catch_body)
+                finally:
+                    pop()
+            elif isinstance(st, ScopeStmt):
+                walk_stmt(st.body)
+            elif isinstance(st, SelectStmt):
+                for arm in st.arms:
+                    walk_expr(arm.action)
+                    walk_stmt(arm.body)
+            elif isinstance(st, LabeledStmt):
+                walk_stmt(st.body)
+
+        walk_stmt(body)
+        return caps
+
+    def synth_lambda(self, e):
+        if self.const_mode:
+            self.fail_tok(
+                "E0411", e.kw_tok,
+                detail="lambda expression is not a compile-time constant")
+        names = set()
+        ptypes = []
+        params = []
+        for p in e.params:
+            nm = p.name_tok.text
+            if nm in names:
+                self.fail_tok("E0313", p.name_tok)
+            names.add(nm)
+            T = self.resolve_type_ref(p.type_ref, True, False, False)
+            if not is_fn_param_ok(T):
+                self.fail_tok("E0370", p.type_ref.start_tok,
+                              detail="invalid function type parameter")
+            ptypes.append(T)
+            params.append(p)
+        ret = self.resolve_type_ref(e.ret_type, True, True, False)
+        if ret != "void" and not is_fn_param_ok(ret):
+            self.fail_tok("E0370", e.ret_type.start_tok,
+                          detail="invalid function return type")
+        fnty = ("fn", tuple(ptypes), ret)
+        caps = self.lambda_collect_captures(e.body, [p.name_tok.text
+                                                      for p in params])
+        for p, T in zip(params, ptypes):
+            p.resolved_type = T
+            p.sym = Symbol(p.name_tok.text, T)
+        for sym, tok in caps:
+            tr = TypeRef(False, False, False, "__capture__", tok, tok)
+            tr.resolved = sym.typ
+            cp = Param(tr, tok)
+            cp.resolved_type = sym.typ
+            cp.sym = Symbol(tok.text, sym.typ)
+            params.append(cp)
+        tok = Token("IDENT", f"lambda$g{self.next_inst}", None,
+                    e.kw_tok.line, e.kw_tok.col, e.kw_tok.offset)
+        self.next_inst += 1
+        dummy_ret = TypeRef(False, False, False, "fn", e.kw_tok, e.kw_tok)
+        dummy_ret.resolved = ret
+        fn = FunctionDecl(dummy_ret, tok, params, e.body)
+        fn.resolved_ret = ret
+        merged = {}
+        for b in self.tbind:
+            merged.update(b)
+        fn.bindings = merged
+        fn.module = self.cur_module
+        fn.is_pub = False
+        self.pending_fns.append(fn)
+        self.lambda_fns.append(fn)
+        e.fn_decl = fn
+        e.captures = caps
+        e.lambda_type = fnty
+        e.typ = fnty
+        return ("real", fnty)
+
     def synth(self, e):
         if self.const_mode:
             if isinstance(e, Call):
@@ -9272,7 +9777,7 @@ class Sema:
                               detail="method calls are not a compile-time constant")
             if isinstance(e, (Field, VariantCtor, StructLit, Borrow, Spawn,
                               Index, ArrayLit, TryExpr, MatchExpr,
-                              SliceExpr)):
+                              SliceExpr, Lambda)):
                 self.fail_pos(self.const_error, e.pos,
                               detail="expression is not a compile-time constant")
             if isinstance(e, Interp):
@@ -9281,6 +9786,8 @@ class Sema:
             if isinstance(e, Unary) and e.op == "*":
                 self.fail_tok(self.const_error, e.tok,
                               detail="dereference is not a compile-time constant")
+        if isinstance(e, Lambda):
+            return self.synth_lambda(e)
         if isinstance(e, IntLit):
             return ("lit", e.value)
         if isinstance(e, FloatLit):
@@ -9404,11 +9911,51 @@ class Sema:
                 e.is_global = True
                 e.typ = gd.typ
                 return ("real", gd.typ)
-            if self.fn_param_target(e.name) is not None:
-                self.fail_tok("E0370", e.tok,
-                              detail="function parameter can only be called")
-            if self.in_function_namespace(e.name):
+            if e.name in BUILTIN_SIGS or e.name in BUILTIN_NAMES:
                 self.fail_tok("E0316", e.tok)
+            if e.name in self.funcs:
+                fn = self.funcs[e.name]
+                self.require_visible_decl(fn, e.tok)
+                ffi_cb = (fn.is_export and
+                          (self.unchecked_depth > 0 or self.ffi_ctx > 0))
+                if (fn.is_extern or fn.is_drop or
+                        getattr(fn, "is_prototype", False) or
+                        (getattr(fn, "is_export", False) and not ffi_cb) or
+                        fn.body is None or
+                        getattr(fn, "type_params", None)):
+                    self.fail_tok(
+                        "E0410", e.tok,
+                        detail="function cannot be used as a value")
+                if self.ffi_ctx > 0 and self.unchecked_depth == 0:
+                    self.fail_tok(
+                        "E0368", e.tok,
+                        detail="taking a function pointer requires an unchecked block")
+                ptypes = []
+                for p in fn.params:
+                    ok = is_fn_param_ok(p.resolved_type)
+                    if ffi_cb and not ok:
+                        ok = is_ffi_safe_type(p.resolved_type, self.structs)
+                    if not ok:
+                        self.fail_tok(
+                            "E0410", e.tok,
+                            detail="function parameter type is not allowed in a function value")
+                    ptypes.append(p.resolved_type)
+                ret_ok = True
+                if fn.resolved_ret != "void":
+                    ret_ok = is_fn_param_ok(fn.resolved_ret)
+                    if ffi_cb and not ret_ok:
+                        ret_ok = is_ffi_safe_type(fn.resolved_ret, self.structs)
+                if not ret_ok:
+                    self.fail_tok(
+                        "E0410", e.tok,
+                        detail="function return type is not allowed in a function value")
+                fnty = ("fn", tuple(ptypes), fn.resolved_ret)
+                e.fn_ref = fn
+                e.typ = fnty
+                return ("real", fnty)
+            if self.in_function_namespace(e.name):
+                self.fail_tok("E0410", e.tok,
+                              detail="function cannot be used as a value")
             self.fail_tok("E0301", e.tok)
         if isinstance(e, Call):
             if self.contract_mode:
@@ -9649,39 +10196,56 @@ class Sema:
             r = self.synth(e.operand)
             if r[0] != "real":
                 self.fail_tok("E0348", e.q_tok,
-                              detail="operand must have type Result[T, E]")
+                              detail="operand must have type Result[T, E], Option[T], or a result-like enum")
             t = r[1]
-            origin = self.type_origins.get(t)
-            if origin is None or origin[0] != "Result" or len(origin[1]) != 2:
+            shape = self.result_like_type(t)
+            if shape is None:
                 self.fail_tok("E0348", e.q_tok,
-                              detail="operand must have type Result[T, E]")
-            ok_t, err_t = origin[1]
+                              detail="operand must have type Result[T, E], Option[T], or a result-like enum")
             fn = self.current_fn
             if fn is None:
                 self.fail_tok("E0348", e.q_tok,
-                              detail="enclosing function must return Result[T, E]")
-            ro = self.type_origins.get(fn.resolved_ret)
-            if ro is None or ro[0] != "Result" or len(ro[1]) != 2:
+                              detail="enclosing function must return a Result-like enum")
+            rshape = self.result_like_type(fn.resolved_ret)
+            if shape[0] == "option":
+                ok_t = shape[1]
+                if rshape is None or rshape[0] != "option":
+                    self.fail_tok("E0348", e.q_tok,
+                                  detail="Option ? requires enclosing function returning Option[T]")
+                if rshape[1] != ok_t:
+                    self.fail_tok("E0348", e.q_tok,
+                                  detail="operand Option payload type must match enclosing return type")
+                e.result_type = t
+                e.ret_type = fn.resolved_ret
+                e.is_option = True
+                e.ok_variant = 1
+                e.err_variant = 0
+                e.ret_err_variant = 0
+                e.conv_name = None
+                e.typ = ok_t
+                return ("real", ok_t)
+            if rshape is None or rshape[0] != "result":
                 self.fail_tok("E0348", e.q_tok,
-                              detail="enclosing function must return Result[T, E]")
-            ret_ok, ret_err = ro[1]
-            if ret_ok != ok_t or ret_err != err_t:
+                              detail="enclosing function must return a Result-like enum")
+            ok_t, err_t = shape[1], shape[2]
+            ret_ok, ret_err = rshape[1], rshape[2]
+            if ret_ok != ok_t:
                 self.fail_tok("E0348", e.q_tok,
-                              detail="operand Result type must match enclosing return type")
+                              detail="operand success type must match enclosing return type")
+            conv_name = None
+            if err_t != ret_err:
+                inst = self.find_from_conversion(err_t, ret_err, e.q_tok)
+                conv_name = inst.name_tok.text
             ed = self.enums[t[1]]
-            oi = None
-            ei = None
-            for i, vd in enumerate(ed.variants):
-                if vd.name_tok.text == "Ok":
-                    oi = i
-                elif vd.name_tok.text == "Err":
-                    ei = i
-            if oi is None or ei is None:
-                self.fail_tok("E0348", e.q_tok)
+            oi = 0
+            ei = 1
             e.result_type = t
             e.ret_type = fn.resolved_ret
+            e.is_option = False
             e.ok_variant = oi
             e.err_variant = ei
+            e.ret_err_variant = 1
+            e.conv_name = conv_name
             e.typ = ok_t
             return ("real", ok_t)
         if isinstance(e, StructLit):
@@ -10451,7 +11015,8 @@ class Sema:
         return ("real", ret)
 
     def type_needs_ffi_unchecked(self, t, seen=None):
-        if t in ("str",) or is_ptr_type(t) or is_ref_type(t) or                 is_slice_type(t) or is_fn_type(t):
+        if (t in ("str",) or is_ptr_type(t) or is_ref_type(t) or
+                is_slice_type(t) or is_fn_type(t)):
             return True
         if is_struct_type(t):
             sd = self.structs.get(t[1])
@@ -10471,54 +11036,44 @@ class Sema:
             return self.type_needs_ffi_unchecked(t[1], seen)
         return False
 
-    def try_fn_ref(self, e, T, C):
-        if not is_fn_type(T):
-            return False
-        if isinstance(e, Group):
-            if self.try_fn_ref(e.inner, T, C):
-                e.typ = T
-                return True
-            return False
-        if not isinstance(e, Var):
-            return False
-        _obj, kind = self.lookup_lexical(e.name)
-        if kind is not None:
-            return False
-        target = self.funcs.get(e.name)
-        if target is None:
-            return False
-        if (getattr(target, "type_params", None) or target.is_drop or
-                getattr(target, "is_prototype", False)):
-            self.fail_pos(C, e.pos,
-                          detail="callback target must be a non-generic function")
-        fparams = list(T[1])
-        if (len(target.params) != len(fparams) or
-                target.resolved_ret != T[2] or
-                any(p.resolved_type != fp or getattr(p, "is_fn_param", False)
-                    for p, fp in zip(target.params, fparams))):
-            self.fail_pos(C, e.pos,
-                          detail="callback function does not match function pointer type")
-        if self.unchecked_depth == 0:
+    def synth_indirect_call(self, e, fn_ty, sym=None, global_name=None):
+        if e.type_args:
+            self.fail_tok("E0342", e.tok,
+                          detail="function value is not generic")
+        if self.ffi_ctx > 0 and self.unchecked_depth == 0:
             self.fail_tok("E0368", e.tok,
-                          detail="taking a function pointer requires an unchecked block")
-        e.cb_target = target
-        e.typ = T
-        return True
+                          detail="calling a function pointer requires an unchecked block")
+        param_types = list(fn_ty[1])
+        ret_type = fn_ty[2]
+        if len(e.args) != len(param_types):
+            self.fail_tok("E0305", e.tok)
+        mark_n = len(self.marks)
+        for arg, ptype in zip(e.args, param_types):
+            if is_ref_like_type(ptype):
+                self.check_ref_argument(arg, ptype)
+            else:
+                self.check(arg, ptype, "E0306")
+        if not (is_ref_like_type(ret_type) or self.type_contains_ref(ret_type)):
+            self.release_marks(mark_n)
+        e.indirect_sym = sym
+        e.indirect_global = global_name
+        e.typ = ret_type
+        return ("real", ret_type)
 
     def synth_call(self, e):
-        cb_sym, cb_kind = self.lookup_lexical(e.name)
-        if (cb_kind == "sym" and cb_sym is not None and
-                is_fn_type(cb_sym.typ)):
-            if e.type_args:
-                self.fail_tok("E0342", e.tok,
-                              detail="function pointer call takes no type arguments")
-            if self.unchecked_depth == 0:
-                self.fail_tok("E0368", e.tok,
-                              detail="calling a function pointer requires an unchecked block")
-            fty = cb_sym.typ
-            e.is_indirect = True
-            e.cb_sym = cb_sym
-            return self.finish_call(e, list(fty[1]), fty[2], None)
+        obj, kind = self.lookup_lexical(e.name)
+        if kind == "sym" and obj is not None and is_fn_type(obj.typ):
+            return self.synth_indirect_call(e, obj.typ, sym=obj)
+        if kind is None:
+            gd = self.globals.get(e.name)
+            if gd is not None and is_fn_type(gd.typ):
+                self.require_visible_decl(gd, e.tok)
+                if gd.ref_borrowed or gd.ref_borrowed_mut:
+                    self.fail_tok(
+                        "E0402", e.tok,
+                        detail="global is borrowed by a reference global")
+                return self.synth_indirect_call(
+                    e, gd.typ, global_name=e.name)
         if e.name == "slice_len":
             if e.type_args:
                 self.fail_tok("E0342", e.tok,
@@ -10532,15 +11087,6 @@ class Sema:
             e.resolved_name = "slice_len"
             e.typ = "i64"
             return ("real", "i64")
-        fn_param = self.fn_param_target(e.name)
-        if fn_param is not None:
-            if e.type_args:
-                self.fail_tok("E0370", e.tok,
-                              detail="function parameter cannot take type arguments")
-            e.resolved_name = fn_param.name_tok.text
-            return self.finish_call(
-                e, [p.resolved_type for p in fn_param.params],
-                fn_param.resolved_ret, None)
         if e.name == "detach" and self.thread_scopes:
             self.fail_tok("E0331", e.tok,
                           detail="cannot detach a thread inside a scope")
@@ -10552,7 +11098,7 @@ class Sema:
                               detail="raw memory operation requires an unchecked block")
             param_types, ret_type = RAW_BUILTIN_SIGS[e.name]
             e.resolved_name = e.name
-            return self.finish_call(e, param_types, ret_type, None)
+            return self.finish_call(e, param_types, ret_type)
         hb = self.synth_handle_builtin(e)
         if hb is not None:
             return hb
@@ -10622,36 +11168,11 @@ class Sema:
                     tr, tmpl.type_params[ai], True, tr.start_tok))
             self.check_generic_bounds(tmpl.type_params, arg_types,
                                       e.type_args, e.tok)
-            fn_targets = []
-            fn_toks = []
-            fn_params_expected = sum(
-                1 for p in tmpl.params if getattr(p.type_ref, "is_fn", False))
-            if fn_params_expected:
-                if len(e.args) != len(tmpl.params):
-                    self.fail_tok("E0305", e.tok)
-                for pi, p in enumerate(tmpl.params):
-                    if not getattr(p.type_ref, "is_fn", False):
-                        continue
-                    arg = e.args[pi]
-                    if not isinstance(arg, Var):
-                        self.fail_tok(
-                            "E0370", arg.tok,
-                            detail="function argument must name a defined non-generic function")
-                    target = self.funcs.get(arg.name)
-                    if target is None or getattr(target, "type_params", None):
-                        self.fail_tok(
-                            "E0370", arg.tok,
-                            detail="function argument must name a defined non-generic function")
-                    fn_targets.append(target)
-                    fn_toks.append(arg.tok)
-            inst = self.instantiate_function(e.name, arg_types, fn_targets,
-                                             fn_toks, e.tok)
+            inst = self.instantiate_function(e.name, arg_types, e.tok)
             e.resolved_name = inst.name_tok.text
             param_types = [p.resolved_type for p in inst.params]
             ret_type = inst.resolved_ret
-            return self.finish_call(
-                e, param_types, ret_type,
-                [p.is_fn_param for p in inst.params])
+            return self.finish_call(e, param_types, ret_type)
         if e.type_args:
             self.fail_tok("E0342", e.tok)
         if e.name in BUILTIN_SIGS:
@@ -10677,16 +11198,13 @@ class Sema:
                         detail="FFI call with pointer, slice, string, or callback types requires an unchecked block")
         else:
             self.fail_tok("E0318", e.tok)
-        return self.finish_call(e, param_types, ret_type, None)
+        return self.finish_call(e, param_types, ret_type)
 
-    def finish_call(self, e, param_types, ret_type, static_flags):
+    def finish_call(self, e, param_types, ret_type):
         if len(e.args) != len(param_types):
             self.fail_tok("E0305", e.tok)
         mark_n = len(self.marks)
-        for idx, (arg, ptype) in enumerate(zip(e.args, param_types)):
-            if static_flags is not None and static_flags[idx]:
-                arg.typ = "bool"
-                continue
+        for arg, ptype in zip(e.args, param_types):
             if is_ref_like_type(ptype):
                 self.check_ref_argument(arg, ptype)
             else:
@@ -10795,8 +11313,6 @@ class Sema:
             self.check_array_lit(e.inner, T, C)
             e.typ = T
             return
-        if self.try_fn_ref(e, T, C):
-            return
         r = self.synth(e)
         if r[0] == "lit":
             n = r[1]
@@ -10833,6 +11349,9 @@ class Sema:
             return
         S = r[1]
         if S != T:
+            if is_fn_type(S) or is_fn_type(T):
+                self.fail_pos("E0370", e.pos,
+                              detail="function value type mismatch")
             self.fail_pos(C, e.pos)
         e.typ = T
         if isinstance(e, Var) and e.is_global and is_move_type(S):
@@ -10948,8 +11467,10 @@ def stmt_matches_label(stmt, name):
 
 
 class ThrowSignal(Exception):
-    def __init__(self, value):
+    def __init__(self, value, frames=None, total_frames=0):
         self.value = value
+        self.frames = frames or []
+        self.total_frames = total_frames
 
 
 def loop_signal_matches(sig, label):
@@ -11828,8 +12349,21 @@ class RtThreadHandle:
         self.lock = threading.Lock()
         self.joined = False
         self.detached = False
-        self.thread = threading.Thread(target=target, daemon=True)
+        self.exc = None
+        self.thread = threading.Thread(target=lambda: target(self), daemon=True)
         self.thread.start()
+
+    def store_exception(self, sig):
+        with self.lock:
+            self.exc = sig
+            return self.detached
+
+    def _raise_stored(self, suppress):
+        with self.lock:
+            sig = self.exc
+            self.exc = None
+        if sig is not None and not suppress:
+            raise ThrowSignal(sig.value, sig.frames, sig.total_frames)
 
     def join(self):
         with self.lock:
@@ -11837,19 +12371,25 @@ class RtThreadHandle:
                 raise AssertionError("invalid thread join")
             self.joined = True
         self.thread.join()
+        self._raise_stored(False)
 
-    def join_if_pending(self):
+    def join_if_pending(self, suppress=False):
         with self.lock:
             if self.joined or self.detached:
                 return
             self.joined = True
         self.thread.join()
+        self._raise_stored(suppress)
 
     def detach(self):
         with self.lock:
             if self.joined or self.detached:
                 raise AssertionError("invalid thread detach")
             self.detached = True
+            sig = self.exc
+            self.exc = None
+        if sig is not None:
+            raise ThrowSignal(sig.value, sig.frames, sig.total_frames)
 
     def cancel(self):
         return False
@@ -11868,6 +12408,7 @@ class RtTaskHandle:
         self.detached = False
         self.waiters = []
         self.ctx = None
+        self.exc = None
 
     def start(self):
         with self.cv:
@@ -11908,25 +12449,43 @@ class RtTaskHandle:
                     _cv_wait(self.cv, self.waiters)
             return True
 
+    def store_exception(self, sig):
+        with self.cv:
+            self.exc = sig
+            return self.detached
+
+    def _raise_stored(self, suppress):
+        with self.cv:
+            sig = self.exc
+            self.exc = None
+        if sig is not None and not suppress:
+            raise ThrowSignal(sig.value, sig.frames, sig.total_frames)
+
     def join(self):
         with self.cv:
             if self.joined or self.detached:
                 raise AssertionError("invalid thread join")
             self.joined = True
         self._wait_done()
+        self._raise_stored(False)
 
-    def join_if_pending(self):
+    def join_if_pending(self, suppress=False):
         with self.cv:
             if self.joined or self.detached:
                 return
             self.joined = True
         self._wait_done()
+        self._raise_stored(suppress)
 
     def detach(self):
         with self.cv:
             if self.joined or self.detached:
                 raise AssertionError("invalid thread detach")
             self.detached = True
+            sig = self.exc
+            self.exc = None
+        if sig is not None:
+            raise ThrowSignal(sig.value, sig.frames, sig.total_frames)
 
     def cancel(self):
         with self.cv:
@@ -12081,6 +12640,14 @@ def wrap_for_type(v, typ):
     return v
 
 
+class FnVal:
+    __slots__ = ("fn", "env")
+
+    def __init__(self, fn, env):
+        self.fn = fn
+        self.env = env
+
+
 def copy_value(v):
     if isinstance(v, StructVal):
         return StructVal([copy_value(x) for x in v.fields])
@@ -12207,9 +12774,8 @@ class Evaluator:
             f["line"] = line
             f["col"] = col
 
-    def trap(self, code, msg):
+    def snapshot_frames(self):
         self._init_tls()
-        self.tls.aborting_trap = True
         frames = self.tls.frames
         total = len(frames)
         cap = min(total, 32)
@@ -12218,6 +12784,12 @@ class Evaluator:
             f = frames[total - 1 - i]
             snap.append((f.get("file"), f.get("func"),
                          f.get("line", 0), f.get("col", 0)))
+        return snap, total
+
+    def trap(self, code, msg):
+        self._init_tls()
+        self.tls.aborting_trap = True
+        snap, total = self.snapshot_frames()
         raise Trap(code, msg, snap, total)
 
     def write_trap(self, t):
@@ -12334,9 +12906,10 @@ class Evaluator:
                     self.abort_drop_scopes(saved)
                 self.tls.frames.pop()
                 self.tls.fn_stack.pop()
-        except ThrowSignal:
+        except ThrowSignal as sig:
             self.flush_out()
-            t = Trap("R0015", "uncaught exception", [], 0)
+            t = Trap("R0015", "uncaught exception", sig.frames,
+                     sig.total_frames)
             self.write_trap(t)
             raise t
         except Trap as t:
@@ -12507,10 +13080,22 @@ class Evaluator:
             self.tls.thread_scopes.append(frame)
             try:
                 self.exec_stmt(stmt.body, env, depth)
-            finally:
+            except BaseException:
                 self.tls.thread_scopes.pop()
                 for h in frame:
-                    h.join_if_pending()
+                    h.join_if_pending(suppress=True)
+                raise
+            else:
+                self.tls.thread_scopes.pop()
+                first_exc = None
+                for h in frame:
+                    try:
+                        h.join_if_pending()
+                    except ThrowSignal as sig:
+                        if first_exc is None:
+                            first_exc = sig
+                if first_exc is not None:
+                    raise first_exc
         elif isinstance(stmt, SelectStmt):
             arm = self.eval_select(stmt, env, depth)
             self.exec_stmt(arm.body, env, depth)
@@ -12518,7 +13103,9 @@ class Evaluator:
             self.register_defer(stmt)
         elif isinstance(stmt, ThrowStmt):
             v = self.eval_expr(stmt.expr, env, depth)
-            raise ThrowSignal(v)
+            self.set_loc(stmt.kw_tok.line, stmt.kw_tok.col)
+            snap, total = self.snapshot_frames()
+            raise ThrowSignal(v, snap, total)
         elif isinstance(stmt, TryStmt):
             try:
                 self.exec_stmt(stmt.body, env, depth)
@@ -12926,7 +13513,9 @@ class Evaluator:
             return bytes(out)
         if isinstance(e, Var):
             if getattr(e, "cb_target", None) is not None:
-                return FnPtrVal(e.cb_target)
+                return FnVal(e.cb_target, [])
+            if getattr(e, "fn_ref", None) is not None:
+                return FnVal(e.fn_ref, [])
             if e.is_const:
                 return e.const_value
             if getattr(e, "is_global", False):
@@ -12938,6 +13527,10 @@ class Evaluator:
             if is_array_type(e.typ):
                 return list(v)
             return v
+        if isinstance(e, Lambda):
+            caps = [copy_value(env[sym.id].value)
+                    for sym, _tok in e.captures]
+            return FnVal(e.fn_decl, caps)
         if isinstance(e, MatchExpr):
             v = self.eval_expr(e.scrutinee, env, depth)
             if isinstance(v, Ref):
@@ -13004,8 +13597,14 @@ class Evaluator:
             if not isinstance(v, EnumVal):
                 raise AssertionError("try operand not enum")
             if v.tag == e.err_variant:
-                err_val = v.payload[0]
-                out = EnumVal(e.err_variant, [err_val])
+                if e.is_option:
+                    out = EnumVal(e.ret_err_variant, [])
+                else:
+                    err_val = v.payload[0]
+                    if e.conv_name is not None:
+                        fn = self.funcs[e.conv_name]
+                        err_val = self.invoke_function(fn, [err_val], depth)
+                    out = EnumVal(e.ret_err_variant, [err_val])
                 if self.tls.fn_stack:
                     self.run_ensures(self.tls.fn_stack[-1], env, depth,
                                      out, True)
@@ -13191,22 +13790,26 @@ class Evaluator:
                     fnv = fnv.cell.value
                 vals = [self.eval_expr(arg, env, depth) for arg in e.args]
                 self.set_loc(e.tok.line, e.tok.col)
+                if isinstance(fnv, FnVal):
+                    return self.invoke_function(fnv.fn, vals + list(fnv.env),
+                                                depth)
                 if not isinstance(fnv, FnPtrVal):
                     raise AssertionError("indirect call on non-function")
                 return self.invoke_function(fnv.fn, vals, depth)
-            cname = e.resolved_name if e.resolved_name is not None else e.name
-            fn_hint = self.funcs.get(cname)
-            if (fn_hint is not None and
-                    any(getattr(p, "is_fn_param", False)
-                        for p in fn_hint.params)):
-                vals = [
-                    (False if getattr(p, "is_fn_param", False)
-                     else self.eval_expr(arg, env, depth))
-                    for p, arg in zip(fn_hint.params, e.args)
-                ]
-            else:
-                vals = [self.eval_expr(arg, env, depth) for arg in e.args]
+            vals = [self.eval_expr(arg, env, depth) for arg in e.args]
             self.set_loc(e.tok.line, e.tok.col)
+            if e.indirect_sym is not None or e.indirect_global is not None:
+                if e.indirect_sym is not None:
+                    fv = env[e.indirect_sym.id].value
+                else:
+                    fv = self.globals[e.indirect_global].load()
+                if isinstance(fv, Ref):
+                    fv = fv.cell.value
+                if isinstance(fv, FnPtrVal):
+                    return self.invoke_function(fv.fn, vals, depth)
+                if not isinstance(fv, FnVal):
+                    raise AssertionError("indirect call target is not a function")
+                return self.invoke_function(fv.fn, vals + list(fv.env), depth)
             if e.name == "slice_len":
                 if not isinstance(vals[0], SliceVal):
                     raise AssertionError("slice_len on non-slice")
@@ -13267,16 +13870,19 @@ class Evaluator:
                     self.invoke_function(fn, vals, 0)
                 except Trap as t:
                     self.worker_trap(t)
-                except ThrowSignal:
-                    self.worker_trap(
-                        Trap("R0015", "uncaught exception", [], 0))
+                except ThrowSignal as sig:
+                    if handle is not None and handle.store_exception(sig):
+                        self.flush_out()
+                        self.write_trap(Trap("R0015", "uncaught exception",
+                                             sig.frames, sig.total_frames))
+                        os._exit(101)
                 finally:
                     self.tls.current_task = None
 
             if e.is_async:
                 h = _TASK_SCHED.submit(worker)
             else:
-                h = RtThreadHandle(lambda: worker(None))
+                h = RtThreadHandle(worker)
             if e.is_scoped:
                 self._init_tls()
                 if self.tls.thread_scopes:

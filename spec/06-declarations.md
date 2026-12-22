@@ -140,8 +140,13 @@ true
 * At most **255** parameters are allowed per function; the 256th is `E0205`
   at its type token (§02.6).
 * A parameter type of `void` is `E0319` at the `void` token. Parameter types
-  may otherwise be any built-in non-`void` type; unknown type identifiers are
-  `E0303`.
+  may otherwise be any built-in non-`void` type, a user struct/enum, a
+  reference/slice/raw pointer where permitted, or a first-class function type
+  `fn(T...) -> R`; unknown type identifiers are `E0303`, and invalid function
+  parameter/return types are `E0370`. Function values are Copy values passed
+  by value (a `{invoke, env}` pair; closure environments are immutable and
+  shared by the copy), and a `fn` parameter may be called indirectly or passed
+  onward to another function/combinator (§03.22, §04.3).
 * Duplicate parameter names within one function are `E0313` at the second
   parameter's identifier.
 * Parameters are passed **by value** for non-reference types. Each call
@@ -384,9 +389,11 @@ A bodyless non-extern prototype remains `E0204`.
   analysis (§14.1). All declarations from imported modules share the single
   program namespace; duplicate top-level names across modules are `E0302`.
 * The prelude module is auto-imported for every compilation when available
-  and provides `Option[T]`, `Result[T, E]`, and their predicate/unwrap helpers
-  (§14.2). An explicit `import prelude;` is harmless; importing the same
-  module twice loads it once.
+  and provides `Option[T]`, `Result[T, E]`, the typed `Error` enum, the generic
+  `From[E]` conversion trait, their predicate/unwrap helpers, and the 13
+  Option/Result combinators over first-class function values (§14.2, §18.2).
+  An explicit `import prelude;` is harmless; importing the same module twice
+  loads it once.
 
 ## §06.13 Module and block-scope constants
 
@@ -771,10 +778,15 @@ keyed by trait arguments and target; inherent implementations by target).
   `type Item;`, and signature-only methods `Ret name[U: B...] (Self first, ...);`
   parsed by `function_decl` with a `;` terminator. Bodies or contract clauses
   on trait methods are `E0362` at the method name; methods/parameters are unique
-  within the trait (`E0302`/`E0313`). The first parameter MUST be exactly
-  `Self` by value (no reference, array, projection, or type arguments; else
-  `E0362` at that parameter type); additional parameters and the return type
-  may use trait type parameters, `Self`, and associated type projections
+  within the trait (`E0302`/`E0313`). For a non-generic trait, the first
+  parameter MUST be exactly `Self` by value (no reference, array, projection,
+  or type arguments; else `E0362` at that parameter type); generic traits may
+  declare methods whose `Self` appears in the return and/or parameter types
+  without a leading `Self` parameter (for example `From`'s `Self from(E
+  value)`), and non-`Self`-first generic trait methods are invoked through
+  conversion resolution rather than `receiver.method(...)` syntax unless their
+  target matches uniquely. Additional parameters and the return type may use
+  trait type parameters, `Self`, and associated type projections
   (`Self::Item`, `T::Item`) anywhere a named type may appear. Trait type
   parameters and `Self` are visible in method signatures and method bounds.
   Supertraits must name declared traits with matching argument counts
@@ -796,8 +808,12 @@ keyed by trait arguments and target; inherent implementations by target).
   member is a normal function definition with a body (a `;` prototype inside a
   trait impl is `E0365`). The target and trait arguments use ordinary type
   syntax/validation; implementation type parameters are in scope in trait
-  arguments/target/method signatures and must all occur in the target
-  (`E0365`). Method names are unique (`E0302`); each method must match one
+  arguments/target/method signatures and must all occur in the target or trait
+  arguments (`E0365`); generic impls such as `impl[T] From[Option[T]] for
+  Target` bind their parameters from the target or trait arguments, and an
+  impl whose parameter appears solely in a trait argument is reachable through
+  `?` conversion or a uniquely determined trait context rather than
+  receiver-only method dispatch. Method names are unique (`E0302`); each method must match one
   trait method by name, parameter count, substituted/resolved signature (with
   `Self`, trait parameters, and associated projections substituted), and
   method type-parameter bounds (`E0365` at the method name for

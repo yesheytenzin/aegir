@@ -1404,6 +1404,41 @@ if "$PYTHON" tools/reference/refinterp.py run "$TMP/genericconstraints/main.agr"
 check_rc build-generic-constraints 0 "$LANG_BIN" build --no-cache "$TMP/genericconstraints/main.agr" -o "$TMP/genericconstraints/main.bin"
 "$TMP/genericconstraints/main.bin" > "$TMP/gc_native.out" 2>"$TMP/gc_native.err" || true
 if printf '4\n6\n6\n7\n' | cmp -s - "$TMP/gc_native.out"; then pass build-generic-constraints-native-output; else fail build-generic-constraints-native-output "$(cat "$TMP/gc_native.out") $(cat "$TMP/gc_native.err")"; fi
+# ---------------- function values/lambdas/From/option-try: fmt/lint/parity ------
+mkdir -p "$TMP/errfmt"
+cat > "$TMP/errfmt/main.agr" <<'AGR'
+i32 inc(i32 x){return x+1;}
+fn(i32)->i32 make_adder(i32 n){return fn(i32 x)->i32{return x+n;};}
+enum Low{Code(i32),Flag(bool)}
+enum High{Level(i32),Info(bool)}
+impl From[Low] for High{High from(Low e){match(e){Low::Code(c)=>{return High::Level(c+10);} Low::Flag(b)=>{return High::Info(b);}}// lint: allow(W0102): exhaustive match fallback
+return High::Level(0);}}
+Option[i32] opt_inc(Option[i32] o){i32 v=o?;return Option[i32]::Some(v+1);}
+Result[i32,High] up(Result[i32,Low] r){i32 v=r?;return Result[i32,High]::Ok(v);}
+i32 main(){fn(i32)->i32 add5=make_adder(5);i32 a=option_unwrap_or[i32](opt_inc(Option[i32]::Some(4)),0);i32 b=add5(10);Result[i32,High] r=up(Result[i32,Low]::Err(Low::Code(7)));match(r){Result::Ok(_v)=>{print_i32(-1);print_nl();return 0;}Result::Err(e)=>{match(e){High::Level(n)=>{print_i32(a+b+n);print_nl();}High::Info(_b)=>{print_str("info");print_nl();}}}}return 0;}
+AGR
+check_rc fmt-errfmt 0 "$LANG_BIN" fmt "$TMP/errfmt/main.agr"
+cp "$TMP/errfmt/main.agr" "$TMP/errfmt/main1.agr"
+check_rc fmt-errfmt-idempotent 0 "$LANG_BIN" fmt "$TMP/errfmt/main.agr"
+if cmp -s "$TMP/errfmt/main.agr" "$TMP/errfmt/main1.agr" && \
+   grep -q 'fn(i32) -> i32 make_adder(i32 n) {' "$TMP/errfmt/main.agr" && \
+   grep -q 'return fn(i32 x) -> i32 {' "$TMP/errfmt/main.agr" && \
+   grep -q 'impl From\[Low\] for High {' "$TMP/errfmt/main.agr" && \
+   grep -q 'i32 v = o?;' "$TMP/errfmt/main.agr" && \
+   grep -q 'fn(i32) -> i32 add5 = make_adder(5);' "$TMP/errfmt/main.agr" && \
+   "$LANG_BIN" fmt --check "$TMP/errfmt/main.agr" >/dev/null 2>&1; then
+    pass fmt-errfmt-roundtrip
+else
+    fail fmt-errfmt-roundtrip "$(cat "$TMP/errfmt/main.agr")"
+fi
+check_rc lint-errfmt 0 "$LANG_BIN" lint "$TMP/errfmt/main.agr"
+check_rc run-errfmt 0 "$LANG_BIN" run "$TMP/errfmt/main.agr"
+if printf '37\n' | cmp -s - "$TMP/out"; then pass run-errfmt-output; else fail run-errfmt-output "$(cat "$TMP/out")"; fi
+if "$PYTHON" tools/reference/refinterp.py run "$TMP/errfmt/main.agr" > "$TMP/errfmt_ref.out" 2>/dev/null && \
+   printf '37\n' | cmp -s - "$TMP/errfmt_ref.out"; then pass run-errfmt-ref-parity; else fail run-errfmt-ref-parity "$(cat "$TMP/errfmt_ref.out" 2>/dev/null)"; fi
+check_rc build-errfmt 0 "$LANG_BIN" build --no-cache "$TMP/errfmt/main.agr" -o "$TMP/errfmt/main.bin"
+"$TMP/errfmt/main.bin" > "$TMP/errfmt_native.out" 2>"$TMP/errfmt_native.err" || true
+if printf '37\n' | cmp -s - "$TMP/errfmt_native.out"; then pass build-errfmt-native-output; else fail build-errfmt-native-output "$(cat "$TMP/errfmt_native.out") $(cat "$TMP/errfmt_native.err")"; fi
 
 # ---------------- module privacy/exports (pub): fmt/lint roundtrip ----------
 cat > "$TMP/pubfmt.agr" <<'AGR'

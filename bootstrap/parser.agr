@@ -2352,6 +2352,7 @@ pub bool attr_repr_ok(&mut TypeTab tyt, &mut StructTab st, i64 ty, i64 depth) {
 
 pub i64 parse_trait(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTab tyt, &mut
     StructTab st, &mut FuncTab ft, &mut ListTab lt, &mut AstTab at) {
+    i64 outer_gn = cur.gn;
     i64 kw_off = p_start(tt, cur);
     p_adv(tt, cur);
     i64 name_off = p_start(tt, cur);
@@ -2363,23 +2364,30 @@ pub i64 parse_trait(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTa
         perr(tt, at, name_off, "E0302", "duplicate declaration: duplicate trait declaration");
         return 0 - 1;
     }
+    i64 generic_trait = 0;
+    if (p_kind(tt, cur) == 14) {
+        i64 gp = parse_generic_params(ss, tt, cur, tyt, at);
+        if (gp < 0) {
+            cur.gn = outer_gn;
+            return 0 - 1;
+        }
+        generic_trait = 1;
+    }
     i64 tr_row = gen_tr_add(tyt, name, name_off, kw_off);
+    if (generic_trait != 0) {
+        gen_tr_set(tyt, tr_row, 7, 1);
+    }
     i64 sup_start = gen_state_get(tyt, 1);
     i64 sup_count = 0;
     if (p_kind(tt, cur) == 19) {
         p_adv(tt, cur);
         i64 bp = parse_bound_list(tt, cur, tyt, at);
         if (bp < 0) {
+            cur.gn = outer_gn;
             return 0 - 1;
         }
         sup_start = span_main(bp);
         sup_count = span_sub(bp);
-    }
-    if (p_kind(tt, cur) == 14) {
-        i64 poff = p_start(tt, cur);
-        perr(tt, at, poff, "E0366",
-            "unsupported trait or generic constraint form: generic traits and higher-kinded trait parameters are unsupported");
-        return 0 - 1;
     }
     if (!expect_kind(tt, cur, at, 12, "expected '{'")) {
         return 0 - 1;
@@ -2422,6 +2430,7 @@ pub i64 parse_trait(&mut StrTab ss, &mut TokTab tt, &mut Cursor cur, &mut TypeTa
     gen_tr_set(tyt, tr_row, 4, sup_count);
     gen_tr_set(tyt, tr_row, 5, mstart);
     gen_tr_set(tyt, tr_row, 6, mcount);
+    cur.gn = outer_gn;
     return 0;
 }
 

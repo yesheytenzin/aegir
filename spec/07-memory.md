@@ -11,10 +11,17 @@ callee-local storage.
 ## §07.1 Value semantics, Copy types, and moves
 
 * **Copy types:** `bool`, `i32`, `i64`, `u32`, `u64`, `f32`, `f64`, `str`,
-  `chan`, `mutex`, and `atomic`. Copying a scalar copies its value; copying a `str` copies/share
-  the immutable length-delimited byte sequence (sharing is unobservable
-  because strings are immutable). `chan`/`mutex`/`atomic` are Copy Send/Share
-  handles: copying the handle aliases one synchronized runtime object.
+  `chan`, `mutex`, `atomic`, `buf`, and first-class function values
+  `fn(T...) -> R`. Copying a scalar copies its value; copying a `str`
+  copies/shares the immutable length-delimited byte sequence (sharing is
+  unobservable because strings are immutable). `chan`/`mutex`/`atomic` are
+  Copy Send/Share handles: copying the handle aliases one synchronized runtime
+  object. A function value is a Copy Send/Share `{invoke, env}` pair; copying
+  copies the two-word value and shares its immutable closure environment (or
+  null env for a named function). A closure's captured environment contains
+  only Copy values and is allocated once at lambda creation when non-empty
+  (tracked process-lifetime storage, freed at process exit); no move, copy, or
+  indirect call copies or frees the environment.
   Reference view types (`&T`, `&mut T`) are non-owning Copy views; they may be
   passed to reference parameters, bound to lexically scoped reference locals,
   returned under the non-escaping rules of §07.2, and stored in struct fields,
@@ -345,15 +352,22 @@ inline and only trap on defined conditions):
 | cast `as` | O(1) bit extend/truncate or IEEE numeric conversion; no trap |
 | module global read/write/compound (`global_*`) | O(1) sequentially consistent atomic load/store; no allocation, lock, or hidden copy |
 | function call | O(1) frame setup plus O(locals) zero-init; max 1024 active frames (`R0003`) |
+| named function value / capture-free lambda | O(1) two-word `{invoke, env}` value with null env; no allocation |
+| closure creation with captures | O(number of captured Copy values) value copies + one tracked environment allocation; capture-free closure and named function values allocate nothing |
+| indirect call through function value | O(1) target dispatch plus ordinary call frame setup/arguments; no allocation or vtable |
+| exception throw/propagation | O(depth) frame snapshot copy (max 32 retained frames) at throw time; no allocation; caught exceptions discard the snapshot |
 | loop/branch move checks | compile-time O(1) per variable use; no runtime move checks in release semantics |
 | memory reclamation | no tracing GC, no RC; the VM uses a per-run arena for aggregate values reclaimed on VM exit (unobservable, deterministic); native uses value layout/stack frames per §12.4; concurrency handles stay reachable until process exit |
 
 There are no hidden allocations or copies on move/borrow/field access; the
 only aggregate storage creation is constructing a new struct/enum value (or
 an aggregate temporary), which is proportional to the number of fields and is
-not repeated by moves. `spawn` is the only normal-path operation that allocates
-a small argument record (explicit operation, freed by the thread trampoline),
-and creating a `chan`/`mutex`/`atomic` allocates its runtime object.
+not repeated by moves. `spawn` allocates a small argument record (explicit
+operation, freed by the thread trampoline); `async` task handles allocate their
+runtime object; a closure allocates one small environment record only when it
+captures at least one value; creating a `chan`/`mutex`/`atomic` allocates its
+runtime object. Static function values, capture-free lambdas, and indirect
+calls perform no allocation.
 
 ## §07.5 Deferred memory features
 

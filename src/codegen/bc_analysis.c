@@ -225,6 +225,12 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
             else return false;
         } else if (op == BC_SELECT_RUN) {
             net = 1;
+        } else if (op == BC_MAKE_CLOSURE) {
+            net = 1 - (int32_t)BC_CLOSURE_IMM_NCAP(ins->imm);
+        } else if (op == BC_CALL_FN) {
+            const BcTypeDef *ftd = &mod->types[ins->operand];
+            net = -((int32_t)ftd->nfields + 1) +
+                  (ftd->base == (TypeId)TID_VOID ? 0 : 1);
         } else if (op == BC_RETURN_VALUE) {
             net = -1;
             *out_terminal = true;
@@ -778,6 +784,22 @@ bool analyze_function(const BcModule *mod, const BcFunction *fn,
                 nd -= pops;
             } else if (op == BC_SELECT_RUN) {
                 scratch[nd++] = TID_I64;
+            } else if (op == BC_MAKE_CLOSURE) {
+                uint32_t ncap = BC_CLOSURE_IMM_NCAP(ins.imm);
+                if (nd < (int32_t)ncap) { free(scratch); free(next);
+                    free(queue2); analysis_free(out);
+                    *err = "type stack underflow"; return false; }
+                nd -= (int32_t)ncap;
+                scratch[nd++] = BC_CLOSURE_IMM_TYPE(ins.imm);
+            } else if (op == BC_CALL_FN) {
+                const BcTypeDef *ftd = &mod->types[ins.operand];
+                if (nd < (int32_t)(ftd->nfields + 1u)) { free(scratch);
+                    free(next); free(queue2); analysis_free(out);
+                    *err = "type stack underflow"; return false; }
+                nd -= (int32_t)(ftd->nfields + 1u);
+                if (ftd->base != (TypeId)TID_VOID) {
+                    scratch[nd++] = (TypeId)ftd->base;
+                }
             } else if (op == BC_CONTRACT_CHECK) {
                 if (nd < 1) { free(scratch); free(next); free(queue2);
                     analysis_free(out); *err = "type stack underflow";

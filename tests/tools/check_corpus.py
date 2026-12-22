@@ -35,7 +35,7 @@ grammar = req(TS / "grammar.js", [
     "defer_stmt", "string_literal", "interpolated_string",
     "interpolation", "format_spec", "goto_stmt", "labeled_stmt",
     "trait_decl", "impl_decl", "bound_list", "method_call", "line_comment",
-    "function_type", "throw_stmt", "try_stmt",
+    "function_type", "lambda_expr", "throw_stmt", "try_stmt",
     "assoc_type_decl", "assoc_type_binding",
 ])
 for q in ("highlights.scm", "locals.scm", "folds.scm", "outline.scm"):
@@ -166,6 +166,9 @@ if tree_sitter:
                 ROOT / "tests/conformance/memory/reference_storage_move.agr",
                 ROOT / "tests/conformance/errors/throw_try.agr",
                 ROOT / "tests/conformance/m5/combinators.agr",
+                ROOT / "tests/conformance/m5/function_values.agr",
+                ROOT / "tests/conformance/errors/try_from_conversion.agr",
+                ROOT / "tests/conformance/semantics/generic_traits.agr",
             ]
             for f in parse_targets:
                 r = subprocess.run([tree_sitter, "parse", str(f)], cwd=dst,

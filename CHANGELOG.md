@@ -5,6 +5,95 @@ All notable changes to Aegir are documented here. Versions use
 
 ### Added
 
+- Error-values completion slice (first-class function values/closures,
+  cross-thread exception propagation/backtraces, Option/custom `?`, and `From`
+  error conversion): completes every remaining `deferred.error_values` item
+  and removes that deferred row.
+  * **First-class function values and closures (`types.function_values`):**
+    `fn(T...) -> R` is a Copy Send/Share value type in parameters, returns,
+    locals, globals, struct fields, enum payloads, and generic arguments
+    (fixed arrays remain `E0343`; invalid parameter/return types and signature
+    mismatches are `E0370`; non-value function namespace entries are `E0410`).
+    Concrete defined top-level function names and lambda expressions
+    `fn(T1 p1, ...) -> R { block }` produce values; lambdas capture Copy outer
+    locals by value snapshot (scalars, `str`, Copy handles, nested function
+    values; block-scoped constants and non-Copy captures are `E0411`) and may
+    nest. Indirect calls `f(args...)` use ordinary call checking and lower to
+    new additive bytecode v9 `TY_FN` type definitions and
+    `make_closure`/`call_fn` opcodes; the verifier validates targets,
+    signatures, capture types, and stack types, and scalar optimizer passes
+    conservatively skip closure/indirect-call functions. Runtime
+    representations are 16-byte `ag_fn { invoke, env }` C thunks, `VmClosure`,
+    and Python `FnVal`; named function values and capture-free lambdas
+    allocate nothing, while closures with captures allocate one tracked
+    process-lifetime environment record via `rt_box_alloc`. Prelude
+    Option/Result combinators now accept named functions and closures
+    interchangeably with no combinator-body allocation. Formatter, lint
+    (indirect-call/capture usage), LSP type printing, package artifacts, and
+    tree-sitter/EBNF grammar (`lambda_expr`) cover the syntax.
+  * **`?` on Option/custom result-like enums and static `From` conversion
+    (`errors.try_option_custom`, `errors.error_conversion`):** `?` accepts
+    prelude `Result[T, E]`, prelude `Option[T]` (in `Option`-returning
+    functions; `None` propagates), and custom two-variant single-payload
+    enums (variant 0 success, variant 1 error; prelude `Error` excluded).
+    Success types must match (`E0348`); differing error types convert through
+    the prelude generic trait `pub trait From[E] { Self from(E value); }` and
+    a unique visible `impl[G...] From[Source] for Target` (binding generic impl
+    parameters from target/trait arguments, checking bounds, and calling the
+    instantiated `from` method as an ordinary potentially-throwing call).
+    Missing/ambiguous/ill-formed conversions report `E0409`. Generic trait
+    declarations/arguments and generic impls are accepted for this mechanism
+    (previously deferred), and trait/impl generic parameter name collisions are
+    allowed; `deferred.generic_constraints` narrows to trait objects/dynamic
+    dispatch, blanket impls over bare type parameters, operator overloading/
+    where clauses, and unsupported higher-order HKT forms (associated types,
+    generic traits/arguments, practical higher-kinded constructor parameters,
+    and inherent methods are accepted).
+  * **Cross-thread exception propagation and structured backtraces
+    (`errors.cross_thread_exceptions`, `errors.exception_backtraces`):**
+    spawned/async thread targets store a pending `Error`, payload, and
+    throw-site frame snapshot on their thread handle at exit instead of
+    trapping in the child. `join`/`await` re-raise the stored exception
+    deterministically in the parent (without overwriting an already-pending
+    parent exception); `scope` joins tracked threads in spawn order and raises
+    the first child exception after all joins (an exception already unwinding
+    from the scope body takes precedence). `detach`ed uncaught exceptions trap
+    `R0015` from the child thread. Throwing captures up to 32 active Aegir
+    frames plus the true total in TLS `rt_exc_frames`/`rt_exc_nframes`/
+    `rt_exc_total_frames`; the snapshot is preserved across join/await/scope
+    and emitted as `  at <file>:<line>:<col> in <func>` lines (with
+    `  ... N more frames`) after the exact `R0015` first line. Native C enables
+    exception frame capture for throw-bearing modules independently of
+    `--trap-frames`. VM, native C, and Python reference match exactly,
+    including detached-thread traps and optimized native builds.
+  * **Diagnostics/tooling/docs/tests:** appended compile codes `E0409`
+    (`invalid error conversion`), `E0410` (`invalid function value`), and
+    `E0411` (`invalid lambda expression`); `E0348`/`E0370`/`E0366` semantics
+    updated for Option/custom/result-like `?`, function-value signatures, and
+    generic traits; no new runtime trap codes (`R0015` extended). Runtime ABI remains 7 with additive exception-frame/
+    thread-exception helpers. Added
+    conformance tests (`m5/function_values.agr`, `m5/combinators_closures.agr`,
+    `semantics/generic_traits.agr`, `errors/try_option_custom.agr`,
+    `try_from_conversion.agr`, `thread_exception_join.agr`,
+    `thread_exception_scope.agr`, `trap_uncaught_exception_backtrace.agr`,
+    `trap_uncaught_exception_detached.agr`, and E0348/E0370/E0409/E0410/E0411
+    fixtures), updated existing behavior-changed fixtures
+    (`trap_uncaught_exception_thread.agr`, `e0348_try_return_mismatch.agr`,
+    removed now-valid `e0370_fn_non_generic.agr`), and updated
+    spec/grammar/RFC-0003/errors-reference/language/guide/migration/README/
+    feature matrix/budgets (`102` grammar productions, `100` compile
+    diagnostics)/complexity docs. Full matrix: 51 keywords, 102 grammar
+    productions, 82 builtins, 100 compile diagnostics, 16 traps, 8 warnings,
+    22 prelude items, 331 feature rows (328 accepted / 3 deferred). Behavior
+    changes from the earlier error-values slice: `fn` parameters are now
+    first-class runtime values (named functions and lambdas); child-thread
+    uncaught exceptions propagate at join/await/scope rather than trapping
+    only the child; uncaught `R0015` now prints preserved throw-site frame
+    lines; `?` accepts Option/custom result-like operands and converts
+    differing error types via `From`. The bootstrap subset remains unchanged
+    and excludes these host features; `scripts/stage0-hash.sh update` refreshes
+    the stage0 source pin.
+
 - Completed `deferred.generic_constraints` across the C compiler, lowering/
   bytecode/native/VM, Python reference interpreter, tools, spec/grammar/docs,
   and conformance/unit/LSP tests:
@@ -634,7 +723,10 @@ All notable changes to Aegir are documented here. Versions use
   `E0357`/`E0369`; non-`Error` operands and destructor throws are `E0369`).
   Traps `R0001`–`R0014` remain uncatchable, and an uncaught exception at
   `main` or a spawned-thread entry traps `R0015` (exit 101, no frame lines,
-  after cleanup; exceptions never cross `spawn`). Appended additive bytecode
+  after cleanup; exceptions never cross `spawn`; superseded by the
+  error-values completion slice above, which propagates child exceptions
+  through join/await/scope and prints preserved throw-site frames). Appended
+  additive bytecode
   v9 opcodes (`throw`, `exc_check`, `exc_take`, `zero`), runtime TLS
   `RtException`/`rt_exc_*` helpers (ABI 5), VM/verifier/optimizer/analyzer
   support (exception functions conservatively skipped by optimizer rewrites,
@@ -646,9 +738,11 @@ All notable changes to Aegir are documented here. Versions use
   budgets (47 keywords, 92 productions, 85 compile diagnostics, 16 traps, 22
   prelude items), error/reference/migration/bootstrap/RFC/complexity/pipeline
   docs, and conformance/diagnostic/thread/trap tests are implemented.
-  `deferred.error_values` narrows to runtime function values/closures,
+  `deferred.error_values` narrowed to runtime function values/closures,
   cross-thread exception propagation/backtraces, `?` on `Option`/custom
-  errors, and constraint-based conversion; the known limitation that
+  errors, and constraint-based conversion (subsequently completed by the
+  error-values completion slice above, which removes the deferred row); the
+  known limitation that
   already-evaluated expression temporaries on the operand stack are not
   destructed on exceptional unwind is documented in §03.22/§04.23. The
   bootstrap subset continues to exclude error values; the stage0 source pin is

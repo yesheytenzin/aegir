@@ -83,6 +83,9 @@ const char *diag_code_str(DiagCode code) {
     case E0406: return "E0406";
     case E0407: return "E0407";
     case E0408: return "E0408";
+    case E0409: return "E0409";
+    case E0410: return "E0410";
+    case E0411: return "E0411";
     case E0330: return "E0330";
     case E0331: return "E0331";
     case E0332: return "E0332";
@@ -187,6 +190,9 @@ const char *diag_base_message(DiagCode code) {
     case E0406: return "cannot assign to reference";
     case E0407: return "cannot move out of borrowed content";
     case E0408: return "reference may outlive its target";
+    case E0409: return "invalid error conversion";
+    case E0410: return "invalid function value";
+    case E0411: return "invalid lambda expression";
     case E0330: return "invalid extern declaration";
     case E0331: return "invalid spawn or thread operation";
     case E0332: return "value is not Send";

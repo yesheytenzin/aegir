@@ -864,7 +864,8 @@ static const char *type_name(const AegirCompile *c, TypeId t) {
             return buf;
         }
         return "<ctor>";
-    case TY_FN_PTR: {
+    case TY_FN_PTR:
+    case TY_FN: {
         size_t off;
         uint32_t i;
         off = (size_t)snprintf(buf, 256, "fn(");
@@ -878,8 +879,10 @@ static const char *type_name(const AegirCompile *c, TypeId t) {
             off += (size_t)snprintf(buf + off, 256u - off, ") -> ");
         }
         if (off < 255u) {
-            (void)snprintf(buf + off, 256u - off, "%s",
-                           type_name(c, td->base));
+            TypeId rt = td->kind == (uint32_t)TY_FN &&
+                                td->fn_ret != TID_INVALID
+                            ? td->fn_ret : td->base;
+            (void)snprintf(buf + off, 256u - off, "%s", type_name(c, rt));
         }
         buf[255] = '\0';
         return buf;

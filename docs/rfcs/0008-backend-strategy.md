@@ -146,7 +146,7 @@ Normative rules: [`spec/runtime.md`](../../spec/runtime.md) §12.1–§12.10,
 [`docs/internals/abi.md`](../internals/abi.md), and
 [`docs/internals/backend-tiering.md`](../internals/backend-tiering.md).
 CLI options are in [`docs/reference/cli.md`](../reference/cli.md); bytecode
-version 9 and runtime ABI 6 are recorded in
+version 9 and runtime ABI 7 are recorded in
 [`spec/version.md`](../../spec/version.md) §V.1.
 
 1. **Pipeline and CLI.** `lang check` stops after semantic analysis. `lang
@@ -433,7 +433,7 @@ accepted backend names; unknown backends remain usage errors (exit 2).
 bytecode→LLVM IR lowering; `--lto` (including cross-package/module package
 units), `--pgo-generate=<dir>`, and `--pgo-use=<dir>` are opt-in build flags
 (default path unchanged). Bytecode
-v9 and runtime ABI 6 are versioned; future non-additive IR/ABI changes bump
+v9 and runtime ABI 7 are versioned; future non-additive IR/ABI changes bump
 versions, invalidate content-addressed caches/artifacts, and require
 recompilation—documented in `CHANGELOG.md` and
 [`spec/version.md`](../../spec/version.md) §V.1. Generated C/IR text,

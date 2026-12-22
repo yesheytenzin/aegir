@@ -213,6 +213,6 @@ and every field offset) and by C interop tests.
 * **Deferred surface.** No pointer, slice, string, callback, or
   ownership/allocator FFI mapping remains deferred (`deferred.ffi_pointers`
   is removed). Custom/non-C calling conventions and generic extern/export
-  monomorphization remain rejected (`E0330`/`E0202`); first-class runtime
-  closures/lambdas remain in `deferred.error_values` and are independent of
-  the raw C function-pointer FFI surface.
+  monomorphization remain rejected (`E0330`/`E0202`); first-class Aegir
+  function values/lambdas/closures are accepted independently of the raw C
+  function-pointer FFI surface and are not FFI-safe (`E0410`).

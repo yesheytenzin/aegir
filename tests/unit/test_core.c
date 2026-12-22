@@ -3823,6 +3823,160 @@ static void test_llvm_emitter(void) {
     }
 }
 
+static void test_error_values_completion(void) {
+    const char *err = NULL;
+    OptStats stats;
+    BcModule *m;
+    VmResult vr;
+    TypeLayout tl;
+    uint32_t i;
+    bool saw_fn = false;
+    bool saw_make = false;
+    bool saw_call_fn = false;
+    const char *ok_src =
+        "i32 inc(i32 x) { return x + 1; }\n"
+        "i32 apply(fn(i32) -> i32 f, i32 x) { return f(x); }\n"
+        "fn(i32) -> i32 make_adder(i32 n) {\n"
+        "    return fn(i32 x) -> i32 { return x + n; };\n"
+        "}\n"
+        "enum Low { Code(i32), Flag(bool) }\n"
+        "enum High { Level(i32), Info(bool) }\n"
+        "impl From[Low] for High {\n"
+        "    High from(Low e) {\n"
+        "        match (e) {\n"
+        "            Low::Code(c) => { return High::Level(c + 10); }\n"
+        "            Low::Flag(b) => { return High::Info(b); }\n"
+        "        }\n"
+        "        return High::Level(0);\n"
+        "    }\n"
+        "}\n"
+        "Option[i32] opt_inc(Option[i32] o) {\n"
+        "    i32 v = o?;\n"
+        "    return Option[i32]::Some(v + 1);\n"
+        "}\n"
+        "Result[i32, High] up(Result[i32, Low] r) {\n"
+        "    i32 v = r?;\n"
+        "    return Result[i32, High]::Ok(v);\n"
+        "}\n"
+        "i32 main() {\n"
+        "    fn(i32) -> i32 add5 = make_adder(5);\n"
+        "    i32 a = option_unwrap_or[i32](opt_inc(Option[i32]::Some(10)), 0);\n"
+        "    i32 b = apply(add5, 20);\n"
+        "    Result[i32, High] r = up(Result[i32, Low]::Err(Low::Code(7)));\n"
+        "    match (r) {\n"
+        "        Result::Ok(_v) => { return 0; }\n"
+        "        Result::Err(e) => {\n"
+        "            match (e) {\n"
+        "                High::Level(n) => { return a + b + n; }\n"
+        "                High::Info(_b) => { return 0; }\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n";
+    m = compile_text_module(ok_src, "unit_error_values_completion.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        for (i = AEGIR_BUILTIN_TYPE_COUNT; i < m->ntypes; i++) {
+            if (m->types[i].kind == (uint32_t)TY_FN && !saw_fn) {
+                saw_fn = true;
+                CHECK(layout_type(m, i, &tl) && tl.size == 16 &&
+                      tl.align == 8);
+            }
+        }
+        for (i = 0; i < m->nfuncs; i++) {
+            uint32_t pc;
+            for (pc = 0; pc < m->funcs[i].code_len; pc++) {
+                if ((BcOp)m->funcs[i].code[pc].op == BC_MAKE_CLOSURE) {
+                    saw_make = true;
+                }
+                if ((BcOp)m->funcs[i].code[pc].op == BC_CALL_FN) {
+                    saw_call_fn = true;
+                }
+            }
+        }
+        CHECK(saw_fn && saw_make && saw_call_fn);
+        CHECK(bc_verify(m, &err));
+        CHECK(optimize_module(m, 2, true, &stats, &err));
+        CHECK(bc_verify(m, &err));
+        vr = vm_run(m);
+        CHECK(!vr.trapped && vr.exit_value == 53);
+        destroy_text_module(m);
+    }
+    {
+        const char *missing =
+            "Result[i32, str] f(i32 x) {\n"
+            "    Result[i32, i32] r = Result[i32, i32]::Ok(x);\n"
+            "    i32 y = r?;\n"
+            "    return Result[i32, str]::Ok(y);\n"
+            "}\n"
+            "i32 main() { return 0; }\n";
+        const char *q = strstr(missing, "r?;");
+        CHECK(q != NULL);
+        if (q != NULL) {
+            CHECK(check_text_diag(missing, "unit_errconv_missing.agr",
+                                  E0409, (size_t)(q + 1 - missing)));
+        }
+    }
+    {
+        const char *nonvalue =
+            "i32 id[T](T x) { return x as i32; }\n"
+            "i32 main() {\n"
+            "    fn(i32) -> i32 f = id;\n"
+            "    return f(1);\n"
+            "}\n";
+        const char *t = strstr(nonvalue, "= id;");
+        CHECK(t != NULL);
+        if (t != NULL) {
+            CHECK(check_text_diag(nonvalue, "unit_fnvalue_generic.agr",
+                                  E0410, (size_t)(t + 2 - nonvalue)));
+        }
+    }
+    {
+        const char *capture =
+            "struct S { i32 x; }\n"
+            "i32 main() {\n"
+            "    S s = S { x: 1 };\n"
+            "    fn() -> i32 f = fn() -> i32 { return s.x; };\n"
+            "    return f();\n"
+            "}\n";
+        const char *t = strstr(capture, "return s.x");
+        CHECK(t != NULL);
+        if (t != NULL) {
+            CHECK(check_text_diag(capture, "unit_lambda_noncopy.agr",
+                                  E0411, (size_t)(t + 7 - capture)));
+        }
+    }
+    {
+        const char *option_bad =
+            "Option[i32] f(Option[i64] o) {\n"
+            "    i64 v = o?;\n"
+            "    return Option[i32]::Some(v as i32);\n"
+            "}\n"
+            "i32 main() { return 0; }\n";
+        const char *q = strstr(option_bad, "o?;");
+        CHECK(q != NULL);
+        if (q != NULL) {
+            CHECK(check_text_diag(option_bad, "unit_try_option_payload.agr",
+                                  E0348, (size_t)(q + 1 - option_bad)));
+        }
+    }
+    {
+        const char *sig =
+            "i32 inc(i64 x) { return x as i32; }\n"
+            "i32 main() {\n"
+            "    fn(i32) -> i32 f = inc;\n"
+            "    return f(1);\n"
+            "}\n";
+        const char *t = strstr(sig, "= inc;");
+        CHECK(t != NULL);
+        if (t != NULL) {
+            CHECK(check_text_diag(sig, "unit_fn_sig_mismatch.agr",
+                                  E0370, (size_t)(t + 2 - sig)));
+        }
+    }
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -3861,6 +4015,7 @@ int main(void) {
     test_traits_constraints();
     test_slices_pointers();
     test_llvm_emitter();
+    test_error_values_completion();
     if (test_m3_verify_and_spans() != 0) {
         failures++;
     }

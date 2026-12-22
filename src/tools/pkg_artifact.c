@@ -690,6 +690,9 @@ static bool ast_layout_typeref(LayoutCtx *ctx, const TypeRef *tr, uint64_t *size
     } else if (tr->is_ref) {
         bs = AEGIR_LAYOUT_PTR_SIZE;
         ba = AEGIR_LAYOUT_PTR_SIZE;
+    } else if (tr->is_fn) {
+        bs = AEGIR_LAYOUT_PTR_SIZE * 2u;
+        ba = AEGIR_LAYOUT_PTR_SIZE;
     } else if (!tr->is_named) {
         switch (tr->builtin) {
         case TY_VOID: bs = 0; ba = 1; break;
@@ -1564,7 +1567,8 @@ static void bc_type_key_rec(const BcModule *mod, TypeId id, ABuf *b,
         ab_fmt(b, "ctor{%u}<%u>", (unsigned)td->array_len,
                (unsigned)td->nfields);
         return;
-    case TY_FN_PTR: {
+    case TY_FN_PTR:
+    case TY_FN: {
         uint32_t j;
         ab_puts(b, "fn(");
         for (j = 0; j < td->nfields; j++) {

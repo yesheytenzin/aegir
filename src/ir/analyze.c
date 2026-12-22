@@ -399,6 +399,20 @@ static bool op_effect(const BcModule *mod, const BcFunction *fn,
         *pushes = td->base != (TypeId)TID_VOID ? 1u : 0u;
         return true;
     }
+    case BC_MAKE_CLOSURE:
+        if (ins->operand >= mod->nfuncs) return false;
+        *pops = BC_CLOSURE_IMM_NCAP(ins->imm);
+        *pushes = 1;
+        return true;
+    case BC_CALL_FN: {
+        TypeId ft = (TypeId)ins->operand;
+        if (ft >= mod->ntypes || mod->types[ft].kind != (uint32_t)TY_FN) {
+            return false;
+        }
+        *pops = mod->types[ft].nfields + 1u;
+        *pushes = mod->types[ft].base != (TypeId)TID_VOID ? 1u : 0u;
+        return true;
+    }
     case BC_ARRAY_NEW:
         if (ins->operand >= mod->ntypes) return false;
         *pops = mod->types[ins->operand].array_len;
@@ -1677,6 +1691,35 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
     }
     case BC_SELECT_RUN:
         return push_val(w, val_top((TypeId)TID_I64), a->maxd);
+    case BC_MAKE_CLOSURE: {
+        uint32_t i;
+        uint32_t ncap = BC_CLOSURE_IMM_NCAP(ins->imm);
+        TypeId ft = BC_CLOSURE_IMM_TYPE(ins->imm);
+        if (ft >= mod->ntypes || mod->types[ft].kind != (uint32_t)TY_FN) {
+            return false;
+        }
+        for (i = 0; i < ncap; i++) {
+            if (!pop_any(w)) return false;
+        }
+        return push_val(w, val_top(ft), a->maxd);
+    }
+    case BC_CALL_FN: {
+        TypeId ft = (TypeId)ins->operand;
+        uint32_t i;
+        if (ft >= mod->ntypes || mod->types[ft].kind != (uint32_t)TY_FN) {
+            return false;
+        }
+        if (!pop_any(w)) return false;
+        for (i = 0; i < mod->types[ft].nfields; i++) {
+            if (!pop_any(w)) return false;
+        }
+        if (mod->types[ft].base != (TypeId)TID_VOID) {
+            if (!push_val(w, val_top(mod->types[ft].base), a->maxd)) {
+                return false;
+            }
+        }
+        return true;
+    }
     case BC_CONTRACT_CHECK: {
         if (!pop_any(w)) return false;
         return true;

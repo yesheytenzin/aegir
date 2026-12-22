@@ -6,11 +6,14 @@ This page describes the M5 native ABI. Normative rules are in
 
 `AEGIR_RT_ABI_VERSION` is `7` (ABI 7 adds stackful task/timer, raw-pointer
 allocation/atomic, runtime TLS-slot, and per-thread allocator entry points;
-ABI 6 added typed/generic concurrency runtime entry points: generic channel payload bytes/try/select, payload mutex
-get/swap, ordered atomics/fence/wait/wake, scope frames, and the FIFO M:N task
-scheduler; ABI 5 added the float runtime/formatting helpers and canonical
+ABI 6 added typed/generic concurrency runtime entry points: generic channel
+payload bytes/try/select, payload mutex get/swap, ordered atomics/fence/wait/wake,
+scope frames, the FIFO M:N task scheduler, and additive typed-exception
+frame/thread-exception helpers (`rt_exc_frames`, `rt_thread_*` exception
+transfer); ABI 5 added the float runtime/formatting helpers and canonical
 `print_f32`/`print_f64` output; ABI 4 added the M5 file/argument runtime entry
-points for strings/buffers/arrays/allocator hooks and expanded trap codes). The ABI version is compiled into `librt.a` and emitted C; mismatches
+points for strings/buffers/arrays/allocator hooks and expanded trap codes).
+The ABI version is compiled into `librt.a` and emitted C; mismatches
 are rejected at link time by a static assertion in generated C and at runtime
 by `rt_abi_check`.
 
@@ -34,6 +37,7 @@ by `rt_abi_check`.
 | `&T`/`&mut T` | pointer to value (parameters only) | 8 |
 | `&[T]`/`&mut [T]` | `ag_slice { void *ptr; uint64_t len; }` fat pointer | 16 (8-align) |
 | `*T`/`*mut T` | nullable `void*`/typed machine pointer (represented in the `ptr` slot) | 8 (8-align) |
+| `fn(T...) -> R` | `ag_fn { void (*invoke)(void *env, const void *const *args, void *ret); void *env; }`; closure env is a tracked process-lifetime allocation (null for named functions) | 16 (8-align) |
 
 String bytes are stored in a process-lifetime/allocated buffer with explicit
 length; `str` values are immutable views. Arbitrary string bytes (including
@@ -56,7 +60,11 @@ and total `rt_f32_to_i32`/`rt_f64_to_i32`/`rt_f32_from_f64` cast helpers;
 never trap, canonical NaN results), casts,
 traps (`rt_trap`, `rt_trap_at`),
 trap frame/location registration (`rt_frame_enter`, `rt_frame_exit`,
-`rt_set_loc`), printing (`rt_print_i32`, `rt_print_f32`, `rt_print_f64`
+`rt_set_loc`, `rt_set_trap_report_frames`), typed exception state/frame
+snapshots and cross-thread delivery (`rt_exc_throw_str`, `rt_exc_throw_i64`,
+`rt_exc_take`, `rt_exc_clear`, `rt_exc_pending`, `rt_exc_capture_frames`,
+`rt_exc_set_frames`, `rt_exc_trap_uncaught`, `rt_thread_*` exception
+transfer; additive ABI 6 surface), printing (`rt_print_i32`, `rt_print_f32`, `rt_print_f64`
 with the shared `rt_format_bool`/`rt_format_i32`/`rt_format_i64`/
 `rt_format_u32`/`rt_format_u64`/`rt_format_f32`/`rt_format_f64` helpers,
 `rt_print_str`, `rt_print_nl`, `rt_eprint_*`), allocation/strings/buffers
@@ -96,7 +104,11 @@ C-compatible scalar, flat-struct, pointer, reference, slice, `str`, and
 callback signatures are accepted (`E0330` otherwise). Rejected types are
 `chan`/`mutex`/`atomic` handles, `Thread`, `buf`, enums, fixed arrays, `void`
 parameters, and structs containing any non-FFI field; unknown names are
-`E0303`; generic extern/export declarations are `E0202`.
+`E0303`; generic extern/export declarations are `E0202`. Aegir first-class
+function values (`fn(T...) -> R`) are internal two-word `ag_fn { invoke, env }`
+values and are not FFI-safe; `extern`/exported/generic functions are not Aegir
+function values (`E0410`), and only raw C callback `fn(...) -> ...` types in
+FFI/`@repr(c)`/local callback positions map to C function pointers.
 
 | Aegir FFI type | C ABI representation | Layout |
 |---|---|---|

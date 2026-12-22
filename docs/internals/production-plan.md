@@ -33,13 +33,16 @@ Known production gaps from the M5 evaluation:
   generic/contract prototype matching), slices/raw pointers, dynamic-array
   literals, and unchecked-gated pointer arithmetic are accepted, refinement
   types, forced preemption of pure-compute task loops and distributed/remote
-  task surfaces, and trait objects/dynamic dispatch/blanket impls and
-  unsupported higher-order HKT forms (associated types, generic traits,
-  practical higher-kinded constructor parameters, and inherent methods are
-  accepted; Send/Share marker impls/opt-out, thread-local state/allocators,
-  stackful work-stealing tasks/timers, and raw-pointer lock-free nodes are
-  accepted) (static-dispatch traits, implementations, bounds, supertraits,
-  generic methods, and method calls are accepted; compound/bitwise/shift
+  task surfaces, user-defined/generic exception types, and trait objects/
+  dynamic dispatch/blanket impls and unsupported higher-order HKT forms
+  (associated types, generic traits and `From` conversion, practical
+  higher-kinded constructor parameters, inherent methods, first-class function
+  values/lambdas/closures, Option/custom `?` with `From` error conversion, and
+  cross-thread exception propagation/backtraces are accepted; Send/Share marker
+  impls/opt-out, thread-local state/allocators, stackful work-stealing
+  tasks/timers, and raw-pointer lock-free nodes are accepted) (static-dispatch
+  traits, implementations, bounds, supertraits, generic methods, and method
+  calls are accepted; compound/bitwise/shift
   assignment, integer bitwise/shift operators,
   IEEE-754 `f32`/`f64`, `Result` `?`, `unchecked`, `@repr(c)`/C exports,
   RAII drop/guards, `loop`/`do ... while`/labeled control flow, `defer`,
@@ -170,18 +173,19 @@ optimizing the emitter or adding the large safety surface.
    current semantics (grounded in `spec/`, `spec/features.toml`, diagnostics,
    and conformance/tool/security tests) from explicitly deferred/post-1.0
    items and policy decisions still needing maintainer sign-off before a
-   future RFC: partial moves/allocators; runtime function pointers/closures,
-   cross-thread exception propagation/backtraces, `?` on `Option`/custom error
-   types, and constraint-based error conversions; custom/non-C calling
-   conventions (pointer/slice/string/callback FFI and ownership/allocator
-   transfer are accepted under `unchecked`, documented in `spec/ffi.md` §11);
-   trait objects/dynamic dispatch, blanket impls over bare type parameters,
-   and unsupported higher-order HKT forms (accepted static-dispatch traits/
-   impls/bounds/method calls, associated types, generic traits, practical
-   higher-kinded constructor parameters, inherent methods, Send/Share marker
-   impls/opt-out, thread-local state/allocators, stackful work-stealing
-   tasks/timers, and raw-pointer lock-free nodes are documented in
-   `spec/03-types.md` §03.22 and `spec/concurrency.md` §10);
+   future RFC: partial moves/allocators; user-defined/generic exception types;
+   custom/non-C calling conventions (pointer/slice/string/callback FFI and
+   ownership/allocator transfer are accepted under `unchecked`, documented in
+   `spec/ffi.md` §11); trait objects/dynamic dispatch, blanket impls over bare
+   type parameters, and unsupported higher-order HKT forms (accepted
+   static-dispatch traits/impls/bounds/method calls, associated types, generic
+   traits and `From` conversion, practical higher-kinded constructor
+   parameters, inherent methods, first-class function values/lambdas/closures,
+   `?` on Result/Option/custom result-like enums, cross-thread exception
+   propagation/backtraces, Send/Share marker impls/opt-out, thread-local
+   state/allocators, stackful work-stealing tasks/timers, and raw-pointer
+   lock-free nodes are documented in `spec/03-types.md` §03.22 and
+   `spec/concurrency.md` §10);
    publisher/advisory registry APIs beyond protocol v1, semver `||` unions,
    distributed caches, and build hooks (explicitly rejected);
    direct ARM64 machine-code lowering, full host C compiler retirement, and
@@ -237,9 +241,11 @@ consistent atomic scalar module globals with signature-only non-extern
   (declarations, implementations with coherence/overlap rejection, bounds on
   structs/enums/functions/impls/methods, supertraits, generic
   implementations/methods, static method calls, associated types, generic
-  traits, practical higher-kinded constructor parameters, and inherent
-  methods; trait objects/dynamic dispatch, blanket impls, and unsupported
-  higher-order HKT forms
+  traits and `From` conversion, practical higher-kinded constructor parameters,
+  inherent methods, first-class function values/lambdas/closures, `?` on
+  Option/custom result-like enums, and cross-thread exception
+  propagation/backtraces; trait objects/dynamic dispatch, blanket impls, and
+  unsupported higher-order HKT forms
   remain deferred), generic concurrency payload handles, explicit atomic
   orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks with
   cancellation, Send/Share marker impls/opt-out, thread-local
@@ -268,12 +274,13 @@ boundary. Do not add a second overlapping ownership or error mechanism.
 3. **Unsafe boundary.** Add `unchecked` blocks with required invariant/proof
    annotations, a waiver registry, a complete site report, and tests showing
    safe code cannot reach unchecked behavior without an explicit token.
-4. **Errors.** Add `Result`/`?` propagation for fallible production code, and
-   the explicit typed `Error`/`throw`/`try`/`catch` mechanism plus static
-   `fn(T...) -> R` generic parameters for zero-allocation Option/Result
-   combinators; keep traps process-aborting/uncatchable and defer runtime
-   function values/closures, cross-thread exception propagation, and
-   constraint-based error conversion.
+4. **Errors.** Add `Result`/`Option`/custom result-like `?` propagation with
+   static `From` error conversion, explicit typed
+   `Error`/`throw`/`try`/`catch` with cross-thread propagation and structured
+   backtraces, and first-class `fn(T...) -> R` function values/lambdas/closures
+   for the prelude Option/Result combinators; traps remain
+   process-aborting/uncatchable, and user-defined/generic exception types and
+   FFI callbacks remain deferred.
 5. **Abstraction.** Add the minimal static-dispatch generic constraint/trait
    mechanism needed for production stdlib and user libraries, monomorphized
    through the cache. Reject HM inference, user operator overloading, macros,

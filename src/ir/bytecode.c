@@ -176,6 +176,8 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "select_run",
     "push_fn",
     "call_indirect",
+    "make_closure",
+    "call_fn",
 };
 
 const char *bc_op_name(BcOp op) {
@@ -379,7 +381,7 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
     for (i = 0; i < mod->ntypes; i++) {
         const BcTypeDef *td = &mod->types[i];
         uint32_t j;
-        if (td->kind > (uint32_t)TY_FN_PTR) {
+        if (td->kind > (uint32_t)TY_FN) {
             *err = "invalid type kind";
             goto fail;
         }
@@ -391,15 +393,24 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             goto fail;
         }
         if (td->kind == (uint32_t)TY_STRUCT ||
-            td->kind == (uint32_t)TY_FN_PTR) {
+            td->kind == (uint32_t)TY_FN_PTR ||
+            td->kind == (uint32_t)TY_FN) {
             if (td->nfields > 0 && td->field_types == NULL) {
-                *err = td->kind == (uint32_t)TY_FN_PTR
-                           ? "missing function pointer parameter types"
+                *err = (td->kind == (uint32_t)TY_FN ||
+                        td->kind == (uint32_t)TY_FN_PTR)
+                           ? "missing function type parameters"
                            : "missing struct field types";
                 goto fail;
             }
             if (td->nvariants != 0) {
                 *err = "aggregate type has variants";
+                goto fail;
+            }
+            if ((td->kind == (uint32_t)TY_FN ||
+                 td->kind == (uint32_t)TY_FN_PTR) &&
+                (td->base >= mod->ntypes ||
+                 td->nfields > AEGIR_MAX_PARAMS)) {
+                *err = "invalid function type";
                 goto fail;
             }
             for (j = 0; j < td->nfields; j++) {
@@ -778,7 +789,7 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             !dec_u32(&b, &td->nvariants, err)) {
             goto fail;
         }
-        if (td->kind > (uint32_t)TY_FN_PTR) {
+        if (td->kind > (uint32_t)TY_FN) {
             *err = "invalid type kind";
             goto fail;
         }
@@ -805,9 +816,18 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
             goto fail;
         }
         if (td->kind == (uint32_t)TY_STRUCT ||
-            td->kind == (uint32_t)TY_FN_PTR) {
+            td->kind == (uint32_t)TY_FN_PTR ||
+            td->kind == (uint32_t)TY_FN) {
             if ((size_t)td->nfields > (b.len - b.off) / 4u) {
                 *err = "aggregate fields exceed input";
+                goto fail;
+            }
+            if ((td->kind == (uint32_t)TY_FN ||
+                 td->kind == (uint32_t)TY_FN_PTR) &&
+                (td->base >= out->ntypes ||
+                 td->nfields > AEGIR_MAX_PARAMS ||
+                 td->nvariants != 0)) {
+                *err = "invalid function type";
                 goto fail;
             }
             if (td->nfields > 0) {

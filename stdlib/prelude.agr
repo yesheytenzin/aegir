@@ -55,6 +55,15 @@ pub enum Error {
     Code(i64)
 }
 
+/// Error conversion trait used by `?` when the operand error type differs
+/// from the enclosing result-like error type. Implement it as
+/// `impl From[SourceError] for TargetError { TargetError from(SourceError e) { ... } }`.
+///
+/// Stability: stable.
+pub trait From[E] {
+    Self from(E value);
+}
+
 /// Return true when an Option is Some. Moves `value` into the helper.
 ///
 /// Stability: stable.

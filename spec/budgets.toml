@@ -323,8 +323,8 @@
 #     allocator setup/reset/active/count/bytes) => 82 (budget 82).
 #   - +3 compile diagnostics (`E0439` invalid Send/Share trait implementation,
 #     `E0440` conflicting Send/Share implementation, `E0441` invalid
-#     thread-local declaration) => 97 (budget 97) with the generic-constraints
-#     codes above; raw allocation/pointer builtins outside `unchecked` reuse
+#     thread-local declaration) => 97 at this slice (final merged 100; budget 100) with the
+#     generic-constraints codes above; raw allocation/pointer builtins outside `unchecked` reuse
 #     E0368 and Send/Share bound failures reuse E0332/E0363.
 #   - Adds accepted feature rows concurrency.send_share_markers,
 #     concurrency.thread_local, concurrency.stackful_timers,
@@ -352,7 +352,7 @@
 #     generic trait declaration/argument, `E0422` invalid higher-kinded type
 #     parameter/application, `E0423` duplicate/conflicting inherent method,
 #     `E0424` invalid inherent implementation/method) => 94 before the
-#     concurrency-advanced additions (final merged 97; budget 97);
+#     concurrency-advanced additions (final merged 100; budget 100);
 #     duplicate/arity/visibility/recursive diagnostics reuse E0302/E0304/
 #     E0342/E0362/E0363/E0364/E0365/E0366/E0367/E0371/E0401-E0408.
 #   - no new bytecode opcode or version bump; the existing type table carries
@@ -373,11 +373,37 @@
 #     narrows deferred.self_hosting to full-language self-hosting, full host C
 #     compiler retirement, and ARM64 direct codegen. No language/budget changes.
 
+# Error-values completion slice (first-class function values/closures,
+# cross-thread exception propagation/backtraces, Option/custom ? and From
+# conversion) update justification (compiler-frontend, type-system,
+# spec-and-grammar, diagnostics-and-errors, runtime-and-ffi, simplicity-guard):
+#   - no new keywords or builtins: `fn` already existed and `From`/`impl`/
+#     `trait` reuse existing keyword/trait syntax; `?` reuses `postfix_expr`.
+#   - +1 grammar production (`lambda_expr`: `fn(params) -> type { block }`)
+#     => 102 (budget 102). `trait_decl` gains optional `generic_params` and
+#     `impl_decl` gains optional trait `type_args` in place for `From[E]`.
+#   - +3 compile diagnostics (`E0409` invalid error conversion, `E0410`
+#     invalid function value, `E0411` invalid lambda expression) => 100
+#     (budget 100); capture/type/arity/diagnostic cases reuse E0313/E0317/
+#     E0327/E0332/E0333/E0342/E0345/E0346/E0348/E0352/E0370/E0401/E0402.
+#   - no new runtime trap codes (R0015 extends to cross-thread propagation,
+#     detached-thread uncaught exceptions, and structured backtrace lines).
+#   - no new prelude items (From[E] is a trait, not counted as a prelude
+#     value/function row); bytecode v9 appends make_closure/call_fn and TY_FN
+#     type definitions; runtime ABI 7 includes the additive exception-frame/
+#     thread-exception helpers and tracked closure-environment allocation.
+#   - adds accepted feature rows types.function_values, errors.try_option_custom,
+#     errors.error_conversion, errors.cross_thread_exceptions,
+#     errors.exception_backtraces, and diag.E0409-E0411; removes
+#     deferred.error_values and narrows deferred.generic_constraints to trait
+#     objects/dynamic dispatch, blanket impls, operator overloading/where
+#     clauses, and unsupported higher-order HKT forms.
+
 schema = 1
 max_keywords = 51
-max_grammar_productions = 101
+max_grammar_productions = 102
 max_builtin_functions = 82
-max_compile_diagnostics = 97
+max_compile_diagnostics = 100
 max_runtime_traps = 16
 max_lint_warnings = 8
 # Production-track compile/startup/footprint budgets (Phase 0 baseline,

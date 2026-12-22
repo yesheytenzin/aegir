@@ -4428,6 +4428,7 @@ pub bool sema_generics_validate(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &m
     while (i < ntr) {
         i64 mstart = gen_tr_get(tyt, i, 5);
         i64 mcount = gen_tr_get(tyt, i, 6);
+        i64 generic_trait = gen_tr_get(tyt, i, 7);
         i64 j = 0;
         while (j < mcount) {
             i64 mfi = gen_mref_get(tyt, mstart + j);
@@ -4444,19 +4445,21 @@ pub bool sema_generics_validate(&mut StrTab ss, &TokTab tt, &mut TypeTab tyt, &m
                 k = k + 1;
             }
             i64 pn = slot_load[i64](ft.pn, mfi);
-            if (pn == 0) {
+            if (generic_trait == 0 && pn == 0) {
                 sema_fail(tt, at, moff, "E0362",
                     "invalid trait declaration: trait methods require a leading Self parameter");
                 return false;
             }
             i64 pfirst = slot_load[i64](ft.pfirst, mfi);
-            i64 p0 = func_param_type(ft, mfi, 0);
-            i64 self_tid = gen_state_get(tyt, 14);
-            if (p0 != self_tid) {
-                i64 poff = ast_meta_get(at.poff, pfirst);
-                sema_fail(tt, at, poff, "E0362",
-                    "invalid trait declaration: trait method first parameter must have type Self");
-                return false;
+            if (generic_trait == 0) {
+                i64 p0 = func_param_type(ft, mfi, 0);
+                i64 self_tid = gen_state_get(tyt, 14);
+                if (p0 != self_tid) {
+                    i64 poff = ast_meta_get(at.poff, pfirst);
+                    sema_fail(tt, at, poff, "E0362",
+                        "invalid trait declaration: trait method first parameter must have type Self");
+                    return false;
+                }
             }
             i64 pi = 0;
             while (pi < pn) {

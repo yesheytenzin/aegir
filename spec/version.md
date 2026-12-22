@@ -69,17 +69,25 @@ Versions use `MAJOR.MINOR.PATCH-mN` for pre-1.0 milestone builds:
     `E0362`–`E0367`, the slices/raw-pointers slice adds `&[T]`/`&mut [T]`,
     `*T`/`*mut T`, `a[lo..hi]`, slice literals, `slice_len`, `E0368`, and trap
     `R0014`, the error-values slice adds `fn`/`throw`/`try`/`catch`,
-    `function_type`/`throw_stmt`/`try_stmt`, static `fn`-parameter
-    combinators, typed `Error` exceptions, `E0369`/`E0370`, and `R0015`, the
+    `function_type`/`throw_stmt`/`try_stmt` (later extended by the
+    error-values completion slice with `lambda_expr`, generic trait
+    declarations/arguments and generic `From[E]` impls, first-class
+    function values/closures, Option/custom `?`, cross-thread exception
+    propagation/backtraces, `E0409`–`E0411`, and type conversion via `From`),
+    typed `Error` exceptions, `E0369`/`E0370`, and `R0015`, the
     production Phase 3 package/ecosystem slice adds `pub`, module privacy
     `E0371`, registry protocol/auth/TLS hardening, and explicit build-script
     rejection, and the concurrency extension adds keywords
     `select`/`scope`/`async`, productions `scope_stmt`/`select_stmt`/
     `select_arm`, 19 builtins, and `E0372`/`E0373`; the concurrency-advanced
     slice adds 19 timer/raw-pointer/per-thread-allocator builtins, `E0439`–
-    `E0441`, and Send/Share marker impls/`@thread_local`/stackful tasks
-    (51 keywords, 95 grammar productions, 82 builtins, 91 compile
-    diagnostics, 16 traps, 22 prelude items).
+    `E0441`, and Send/Share marker impls/`@thread_local`/stackful tasks; the
+    error-values completion slice adds first-class function
+    values/lambdas/closures, Option/custom `?` with `From` conversion,
+    cross-thread exception propagation/backtraces, `lambda_expr`, and
+    `E0409`–`E0411` (51 keywords, 102 grammar productions, 82 builtins, 100
+    compile diagnostics, 16 traps, 22 prelude items), with 331 feature rows
+    (328 accepted / 3 deferred).
   * **Diagnostics/warnings:** `E0347` ("removed or changed syntax") with a
     migration hint for M0–M3 identifiers `for`/`import` reserved in
     `0.5.0-m4`; lint warning `W0200` ("use of deprecated item") with structured
@@ -199,7 +207,7 @@ unchecked-gated futex-style `atomic_wait`/`atomic_wake_*`
 | `0.3.0-m2` | 2026-12-17 | M2: verified bytecode/IR v3 with function names/flags and place-stores, native AOT C backend (`lang build`, `lang run --release`, `--emit=c|ir`, `--link`), `librt` runtime ABI, `extern "C"` value-only FFI (E0330), OS-thread concurrency (`spawn`/`Thread`/`chan`/`mutex`/`atomic`, E0331–E0332, R0004–R0005), cheap verified optimizer with identity check elision, fuzzing/property/golden/benchmark/TSan gates, 25 keywords/21 builtins/52 diagnostics/6 traps, updated grammar/spec/docs. |
 | `0.4.0-m3` | 2026-12-18 | M3: contracts (`requires`/`ensures`/`invariant`/`decreases`, E0333, R0006–R0009) with source-located trap stack frames, bytecode v4 line/col tables and `contract_check`, `lang verify` with built-in/external solver, obligation IDs/hashes, waivers, cache, counterexamples, JSON output; `#line`/DWARF debug info and gdb tooling, `-v`/JSON stage timing, JSON diagnostics, security threat model/limits/regression suite, CI/release engineering and mirrored local gates; 29 keywords/58 grammar productions/53 diagnostics/10 traps, updated grammar/spec/docs. |
 | `0.5.0-m4` | 2026-12-18 | M4: modules/imports and package loader, prelude `Option`/`Result`, arrays/indexing, `for`, string builtins, `assert`, `buf`/slot primitives, generics, nested aggregates, E0340–E0346, R0010–R0013; in-language stdlib (`core`, `io`, `math`, `os`, `testing`, `text::string`, `collections::{vec,map,set}`); tools `fmt`/`lint`/`doc`/`test`/`lsp`/`bench` and package commands (`add`/`remove`/`update`/`tree`/`fetch`/`vendor`) with manifest/lock/vendor/offline and content-addressed build cache; lint warnings W0101–W0106/W0199; tree-sitter grammar + editor configs; examples/benchmarks/docs/CI updates; 31 keywords/63 grammar productions/34 builtins/60 diagnostics/14 traps/7 warnings. |
-| `0.6.0-m5` | 2026-12-18 | M5: stability policy (`docs/reference/stability.md`, `spec/compatibility.md`), deprecation marker/`W0200`/`E0347`, `lang fix` codemods, compatibility corpus, migration 0.6.0-m5; agent ergonomics (uniform JSON diagnostics, `version`/`run --json` envelopes, determinism/suggestions/agent harness, complexity report); community/process docs/templates and tested onboarding; five file/arg builtins (39 total), bytecode v6/ABI 4; real self-hosting subset compiler `bootstrap/` with pinned stage0, stage1/stage2/stage3 fixpoint equality, dual stdlib subset, parity tests, and retirement criteria (`spec/bootstrap.md`); production-track M6 additions on the same `0.6.0-m5` lane (safety/declarations/loops/interpolation, goto/labels, static-dispatch traits/bounds, static `fn` parameters and typed exceptions, slices/pointers, module privacy, registry protocol, and the concurrency extension: generic payload handles, explicit atomic orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks with cancellation, unchecked-gated wait/wake): 51 keywords, 95 grammar productions (including match expressions/guards, loop forms, interpolation/format_spec, defer_stmt, global_decl, goto/labels, trait/impl declarations, bounds, method calls, function_type, throw_stmt/try_stmt, scope_stmt/select_stmt/select_arm, and in-place slice/pointer/handle type_args/spawn async forms), 82 builtins, 91 compile diagnostics (E0348–E0441), 16 traps, 8 warnings, 22 prelude items, bytecode v9, runtime ABI 7; string interpolation/format specifiers are accepted (`{expr:spec}` with align/sign/zero/width/precision/radix/notation, `R0013` bounds). |
+| `0.6.0-m5` | 2026-12-18 | M5: stability policy (`docs/reference/stability.md`, `spec/compatibility.md`), deprecation marker/`W0200`/`E0347`, `lang fix` codemods, compatibility corpus, migration 0.6.0-m5; agent ergonomics (uniform JSON diagnostics, `version`/`run --json` envelopes, determinism/suggestions/agent harness, complexity report); community/process docs/templates and tested onboarding; five file/arg builtins (39 total), bytecode v6/ABI 4; real self-hosting subset compiler `bootstrap/` with pinned stage0, stage1/stage2/stage3 fixpoint equality, dual stdlib subset, parity tests, and retirement criteria (`spec/bootstrap.md`); production-track M6 additions on the same `0.6.0-m5` lane (safety/declarations/loops/interpolation, goto/labels, static-dispatch traits/bounds, static `fn` parameters and typed exceptions, slices/pointers, module privacy, registry protocol, and the concurrency extension: generic payload handles, explicit atomic orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks with cancellation, unchecked-gated wait/wake; the error-values completion slice adds first-class function values/lambdas/closures, generic traits/`From` conversion, Option/custom `?`, cross-thread exception propagation/backtraces, `lambda_expr`, and `E0409`–`E0411`): 51 keywords, 102 grammar productions (including match expressions/guards, loop forms, interpolation/format_spec, defer_stmt, global_decl, goto/labels, trait/impl declarations, bounds, method calls, function_type, lambda_expr, throw_stmt/try_stmt, scope_stmt/select_stmt/select_arm, and in-place slice/pointer/handle type_args/spawn async forms), 82 builtins, 100 compile diagnostics (E0348–E0441 including E0409–E0411 and E0419–E0441), 16 traps, 8 warnings, 22 prelude items, 331 feature rows (328 accepted / 3 deferred), bytecode v9, runtime ABI 7; string interpolation/format specifiers are accepted (`{expr:spec}` with align/sign/zero/width/precision/radix/notation, `R0013` bounds) and uncaught `R0015` reports structured throw-site backtraces. |
 
 ## §V.5 Section numbering stability
 
