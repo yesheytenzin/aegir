@@ -1166,7 +1166,8 @@ static Expr *parse_primary(Parser *p, size_t depth) {
         return parse_match_expr(p, depth);
     case TK_KW_FN: {
         const Token *kw = advance(p);
-        Param params_buf[AEGIR_MAX_PARAMS];
+        Param *params_buf = (Param *)arena_alloc(
+            p->arena, AEGIR_MAX_PARAMS * sizeof(Param));
         size_t nparams = 0;
         TypeRef ret;
         Stmt *body;

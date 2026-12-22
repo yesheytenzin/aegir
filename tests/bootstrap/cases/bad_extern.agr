@@ -1,7 +1,7 @@
 // bootstrap-expect-error: E0330
 // bootstrap-expect-span: 4:24
 // bootstrap-expect-message: invalid extern declaration
-extern "C" i32 bad_str(str s);
+extern "C" i32 bad_str(mutex m);
 i32 main() {
     return 0;
 }

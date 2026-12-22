@@ -2,6 +2,6 @@
 // bootstrap-expect-span: 5:5
 // bootstrap-expect-message: invalid attribute or layout
 @repr(c) struct S {
-    str name;
+    chan c;
 }
 i32 main() { return 0; }
