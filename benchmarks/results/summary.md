@@ -11,36 +11,36 @@ workloads away.
 
 | Benchmark | Aegir ms | C ms | Rust ms | L/C | L/Rust |
 |---|---:|---:|---:|---:|---:|
-| arith | 47.90 | 48.25 | 50.90 | 0.99 | 0.94 |
-| fib | 18.52 | 17.69 | 32.77 | 1.05 | 0.57 |
-| struct | 14.51 | 19.48 | 16.25 | 0.74 | 0.89 |
-| threads | 23.56 | 24.44 | 23.94 | 0.96 | 0.98 |
-| vec | 24.30 | 23.34 | 24.54 | 1.04 | 0.99 |
-| strings | 19.68 | 19.55 | 19.55 | 1.01 | 1.01 |
-| generics | 2.78 | 2.78 | 2.94 | 1.00 | 0.95 |
-| hash | 14.00 | 16.34 | 18.00 | 0.86 | 0.78 |
-| json | 14.84 | 14.23 | 15.69 | 1.04 | 0.95 |
-| drop | 13.23 | 12.82 | 12.84 | 1.03 | 1.03 |
-| map | 29.24 | 28.78 | 32.63 | 1.02 | 0.90 |
+| arith | 49.96 | 49.77 | 53.43 | 1.00 | 0.94 |
+| fib | 18.74 | 18.12 | 33.73 | 1.03 | 0.56 |
+| struct | 15.42 | 20.41 | 17.28 | 0.76 | 0.89 |
+| threads | 24.27 | 24.56 | 24.04 | 0.99 | 1.01 |
+| vec | 27.28 | 25.17 | 26.89 | 1.08 | 1.01 |
+| strings | 20.24 | 20.18 | 20.46 | 1.00 | 0.99 |
+| generics | 3.01 | 3.03 | 3.17 | 0.99 | 0.95 |
+| hash | 14.98 | 17.22 | 19.22 | 0.87 | 0.78 |
+| json | 15.65 | 15.09 | 16.58 | 1.04 | 0.94 |
+| drop | 13.86 | 13.58 | 13.54 | 1.02 | 1.02 |
+| map | 30.55 | 30.07 | 34.02 | 1.02 | 0.90 |
 
 ## Compile, startup, and footprint
 
 | Metric | Value | Budget |
 |---|---:|---:|
-| `lang check` hello | 0.71 ms | 10 ms |
-| `lang build` hello | 41.86 ms | 100 ms |
+| `lang check` hello | 0.76 ms | 10 ms |
+| `lang build` hello | 44.32 ms | 100 ms |
 | hello native binary | 214536 bytes | 1000000 bytes |
-| hello native startup | 0.32 ms | 50 ms |
-| stdlib probe check | 1.55 ms | 100 ms |
-| stdlib probe build | 57.77 ms | 1000 ms |
-| 40-module package check | 1.84 ms | 250 ms |
-| 40-module package cold build | 52.11 ms | 1000 ms |
-| package cache hit build | 2.95 ms | 100 ms |
-| one-file edit rebuild | 54.93 ms | 200 ms |
-| generic-heavy check | 1.83 ms | 250 ms |
-| generic-heavy build | 141.90 ms | 1000 ms |
-| 10-dep package DAG `-j1` | 53.32 ms | 1000 ms |
-| 10-dep package DAG `-j4` | 50.14 ms | 1000 ms |
+| hello native startup | 0.48 ms | 50 ms |
+| stdlib probe check | 2.24 ms | 100 ms |
+| stdlib probe build | 66.44 ms | 1000 ms |
+| 40-module package check | 2.21 ms | 250 ms |
+| 40-module package cold build | 56.35 ms | 1000 ms |
+| package cache hit build | 3.15 ms | 100 ms |
+| one-file edit rebuild | 56.87 ms | 200 ms |
+| generic-heavy check | 1.87 ms | 250 ms |
+| generic-heavy build | 155.47 ms | 1000 ms |
+| 10-dep package DAG `-j1` | 55.75 ms | 1000 ms |
+| 10-dep package DAG `-j4` | 53.92 ms | 1000 ms |
 
 Runtime target (`--strict`): within 10% of C (`cc -O2`) and 15% of Rust
 (`rustc -O`) with no absolute timing floor. `--check` enforces the
