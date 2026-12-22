@@ -5792,6 +5792,7 @@ static bool instantiate_impl_method(Sema *s, ImplDecl *impl,
     static const char self_name_bytes[] = "Self";
     GenericParamDecl combo_params[AEGIR_MAX_GENERIC_PARAMS * 3u + 1u];
     TypeId combo_args[AEGIR_MAX_GENERIC_PARAMS * 3u + 1u];
+    TypeId bind_tmp[AEGIR_MAX_GENERIC_PARAMS];
     size_t ntrait = impl->trait != NULL ? impl->trait->ntype_params : 0u;
     size_t ncombo = 1u + ntrait + impl->ntype_params + nmethod_args;
     size_t i;
@@ -5823,7 +5824,6 @@ static bool instantiate_impl_method(Sema *s, ImplDecl *impl,
             return false;
         }
         if (impl->ntype_params > 0) {
-            TypeId bind_tmp[AEGIR_MAX_GENERIC_PARAMS];
             size_t bi;
             for (bi = 0; bi < impl->ntype_params; bi++) {
                 bind_tmp[bi] = impl_args[bi];
