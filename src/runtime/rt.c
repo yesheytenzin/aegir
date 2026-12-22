@@ -844,6 +844,13 @@ static AEGIR_RT_THREAD_LOCAL ucontext_t *rt_current_worker_ctx = NULL;
 #if defined(AEGIR_CONFIG_ASAN)
 static AEGIR_RT_THREAD_LOCAL bool rt_worker_switching = false;
 #endif
+#if defined(__SANITIZE_THREAD__)
+extern void *__tsan_get_current_fiber(void);
+extern void *__tsan_create_fiber(unsigned flags);
+extern void __tsan_destroy_fiber(void *fiber);
+extern void __tsan_switch_to_fiber(void *fiber, unsigned flags);
+static AEGIR_RT_THREAD_LOCAL void *rt_current_worker_fiber = NULL;
+#endif
 
 static void rt_task_wake(RtTask *task, bool force);
 static void rt_task_park_current(bool cancel_wake, bool has_deadline,
@@ -2035,6 +2042,7 @@ struct RtTask {
     RtThread *handle;
     ucontext_t ctx;
     uint8_t *stack;
+    void *tsan_fiber;
     pthread_mutex_t mu;
     _Atomic int state;
     _Atomic bool cancel_requested;
@@ -2042,11 +2050,12 @@ struct RtTask {
     bool fresh;
     bool finished;
     bool yielded;
-    bool parked_with_lock;
+    _Atomic bool parked;
     bool wake_pending;
     bool cancel_wake;
     bool queued;
     bool resume_flag;
+    int home_worker;
     /* Timer wheel entry. */
     bool timer_active;
     int64_t deadline_ms;
@@ -2143,7 +2152,15 @@ static void rt_pool_enqueue_locked(RtTask *tk) {
     if (n > RT_TASK_MAX_WORKERS) {
         n = RT_TASK_MAX_WORKERS;
     }
+#if defined(__SANITIZE_THREAD__)
+    if (tk->home_worker >= 0 && tk->home_worker < n) {
+        idx = tk->home_worker;
+    } else {
+        idx = n == 1 ? 0 : (int)(rt_pool_rr++ % (uint64_t)n);
+    }
+#else
     idx = n == 1 ? 0 : (int)(rt_pool_rr++ % (uint64_t)n);
+#endif
     q = &rt_pool_q[idx];
     tk->next = NULL;
     tk->qprev = q->tail;
@@ -2153,16 +2170,24 @@ static void rt_pool_enqueue_locked(RtTask *tk) {
         q->head = tk;
     }
     q->tail = tk;
+#if defined(__SANITIZE_THREAD__)
+    (void)pthread_cond_broadcast(&rt_pool_cv);
+#else
     (void)pthread_cond_signal(&rt_pool_cv);
+#endif
 }
 
 static void rt_task_wake_locked_pool(RtTask *tk, bool force) {
     bool enqueue = false;
     (void)pthread_mutex_lock(&tk->mu);
     if (atomic_load(&tk->state) == RT_TASK_WAITING) {
-        atomic_store(&tk->state, RT_TASK_READY);
-        tk->wake_pending = false;
-        enqueue = true;
+        if (atomic_load(&tk->parked)) {
+            tk->wake_pending = true;
+        } else {
+            atomic_store(&tk->state, RT_TASK_READY);
+            tk->wake_pending = false;
+            enqueue = true;
+        }
     } else if (force) {
         tk->wake_pending = true;
     }
@@ -2241,6 +2266,9 @@ static void rt_sched_switch_to_task(RtTask *tk, ucontext_t *worker_ctx) {
     }
     rt_worker_switching = false;
 #else
+#if defined(__SANITIZE_THREAD__)
+    __tsan_switch_to_fiber(tk->tsan_fiber, 0u);
+#endif
     if (swapcontext(worker_ctx, &tk->ctx) != 0) {
         rt_trap_detail(RT_TRAP_R0000, "task context switch failed");
     }
@@ -2260,6 +2288,9 @@ static void rt_task_switch_to_sched(RtTask *tk, ucontext_t *worker_ctx) {
     }
     tk->resume_flag = false;
 #else
+#if defined(__SANITIZE_THREAD__)
+    __tsan_switch_to_fiber(rt_current_worker_fiber, 0u);
+#endif
     if (swapcontext(&tk->ctx, worker_ctx) != 0) {
         rt_trap_detail(RT_TRAP_R0000, "task context switch failed");
     }
@@ -2273,6 +2304,9 @@ static void rt_task_finish_current(RtTask *tk) {
         rt_trap_detail(RT_TRAP_R0000, "task context restore failed");
     }
 #else
+#if defined(__SANITIZE_THREAD__)
+    __tsan_switch_to_fiber(rt_current_worker_fiber, 0u);
+#endif
     if (swapcontext(&tk->ctx, rt_current_worker_ctx) != 0) {
         rt_trap_detail(RT_TRAP_R0000, "task context switch failed");
     }
@@ -2303,7 +2337,8 @@ static void rt_task_park_current(bool cancel_wake, bool has_deadline,
         return;
     }
     atomic_store(&tk->state, RT_TASK_WAITING);
-    tk->parked_with_lock = true;
+    atomic_store(&tk->parked, true);
+    (void)pthread_mutex_unlock(&tk->mu);
     rt_task_switch_to_sched(tk, rt_current_worker_ctx);
     (void)pthread_mutex_lock(&tk->mu);
     tk->cancel_wake = false;
@@ -2354,6 +2389,11 @@ static RtTask *rt_pool_pop_locked(int wid) {
         tk->qprev = NULL;
         return tk;
     }
+#if defined(__SANITIZE_THREAD__)
+    (void)k;
+    (void)n;
+    return NULL;
+#else
     for (k = 1; k < n; k++) {
         int j = (wid + k) % n;
         RtWorkerQueue *oq = &rt_pool_q[j];
@@ -2371,6 +2411,7 @@ static RtTask *rt_pool_pop_locked(int wid) {
         }
     }
     return NULL;
+#endif
 }
 
 static void *rt_task_worker_main(void *arg);
@@ -2392,6 +2433,9 @@ static void rt_pool_ensure_workers_locked(void) {
 static void *rt_task_worker_main(void *arg) {
     int wid = (int)(uintptr_t)arg;
     ucontext_t worker_ctx;
+#if defined(__SANITIZE_THREAD__)
+    rt_current_worker_fiber = __tsan_get_current_fiber();
+#endif
     for (;;) {
         RtTask *task;
         (void)pthread_mutex_lock(&rt_pool_mu);
@@ -2416,21 +2460,47 @@ static void *rt_task_worker_main(void *arg) {
                 (void)pthread_mutex_lock(&task->handle->mu);
                 task->handle->task = NULL;
                 (void)pthread_mutex_unlock(&task->handle->mu);
+#if defined(__SANITIZE_THREAD__)
+                if (task->tsan_fiber != NULL) {
+                    __tsan_destroy_fiber(task->tsan_fiber);
+                }
+#endif
                 free(task->stack);
                 pthread_mutex_destroy(&task->mu);
                 free(task);
                 continue;
             }
             task->fresh = false;
+#if defined(__SANITIZE_THREAD__)
+            task->home_worker = wid;
+#endif
         }
+#if defined(__SANITIZE_THREAD__)
+        if (task->home_worker < 0) {
+            task->home_worker = wid;
+        }
+#endif
         atomic_store(&task->state, RT_TASK_RUNNING);
         rt_current_task = task;
         rt_current_worker_ctx = &worker_ctx;
         rt_sched_switch_to_task(task, &worker_ctx);
         rt_current_task = NULL;
-        if (task->parked_with_lock) {
-            task->parked_with_lock = false;
+        if (atomic_exchange(&task->parked, false)) {
+            bool enqueue = false;
+            (void)pthread_mutex_lock(&task->mu);
+            if (task->wake_pending ||
+                (task->cancel_wake &&
+                 atomic_load(&task->cancel_requested))) {
+                task->wake_pending = false;
+                atomic_store(&task->state, RT_TASK_READY);
+                enqueue = true;
+            }
             (void)pthread_mutex_unlock(&task->mu);
+            if (enqueue) {
+                (void)pthread_mutex_lock(&rt_pool_mu);
+                rt_pool_enqueue_locked(task);
+                (void)pthread_mutex_unlock(&rt_pool_mu);
+            }
         }
         if (task->finished) {
             RtThread *h = task->handle;
@@ -2452,6 +2522,11 @@ static void *rt_task_worker_main(void *arg) {
             (void)pthread_cond_broadcast(&h->done_cv);
             (void)pthread_mutex_unlock(&h->mu);
             pthread_mutex_destroy(&task->mu);
+#if defined(__SANITIZE_THREAD__)
+            if (task->tsan_fiber != NULL) {
+                __tsan_destroy_fiber(task->tsan_fiber);
+            }
+#endif
             free(task->stack);
             free(task);
         } else if (task->yielded) {
@@ -2600,9 +2675,17 @@ RtThread *rt_task_spawn(rt_thread_entry entry, void *arg) {
     if (tk->stack == NULL) {
         rt_trap_detail(RT_TRAP_R0000, "task stack allocation failed");
     }
+#if defined(__SANITIZE_THREAD__)
+    tk->tsan_fiber = __tsan_create_fiber(0u);
+    if (tk->tsan_fiber == NULL) {
+        rt_trap_detail(RT_TRAP_R0000, "task fiber creation failed");
+    }
+#endif
     atomic_init(&tk->state, RT_TASK_RUNNING);
     atomic_init(&tk->cancel_requested, false);
     tk->fresh = true;
+    tk->home_worker = -1;
+    atomic_init(&tk->parked, false);
     if (getcontext(&tk->ctx) != 0) {
         rt_trap_detail(RT_TRAP_R0000, "task context init failed");
     }
