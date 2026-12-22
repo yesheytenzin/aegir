@@ -23,9 +23,12 @@ void poller(chan[i64] started, chan[i64] out) {
 void blocker(chan[i64] gate, chan[i64] started) {
     chan_send(started, 1);
     i64 v = 0;
-    while (!chan_try_recv(gate, &mut v)) {
+    while (true) {
         // Keep the single worker occupied without yielding so `never_runs`
         // stays queued until main cancels it.
+        if (chan_try_recv(gate, &mut v)) {
+            break;
+        }
     }
 }
 
